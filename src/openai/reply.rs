@@ -64,7 +64,8 @@ pub fn error(code: &str) -> ModelError {
         "timeout" => "OpenAI did not answer in time. Try again in a moment.",
         "network" | "stream_ended" => "Connection lost. Check your network and try again.",
         "redirect_refused" => "OpenAI answered with a redirect, which is not followed.",
-        "budget_spent" => "Spending limit reached. Raise budget_usd in the settings.",
+        "budget_spent" => "Spending limit reached. Raise it in Settings.",
+        "paused" => "The app is paused.",
         _ => "Could not read the model's answer.",
     };
     ModelError::new(code, hint)

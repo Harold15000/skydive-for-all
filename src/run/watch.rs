@@ -120,7 +120,8 @@ pub fn hook_key(
 }
 
 pub struct Watch {
-    talk: u32,
+    /// None: there is no talk key, and the one it was is like any other.
+    talk: Option<u32>,
     escape: u32,
     detector: TalkKeyDetector,
     takeover: TakeoverWatch,
@@ -129,8 +130,17 @@ pub struct Watch {
 }
 
 impl Watch {
-    pub fn new(talk: u32, escape: u32, only_escape: bool) -> Watch {
+    pub fn new(talk: Option<u32>, escape: u32, only_escape: bool) -> Watch {
         Watch { talk, escape, detector: TalkKeyDetector::default(), takeover: TakeoverWatch::new(only_escape), down: HashSet::new() }
+    }
+
+    /// From now on the talk key is another one, or none. If the old one was down, its press is over.
+    pub fn set_talk(&mut self, talk: Option<u32>) -> Option<Reaction> {
+        if self.talk == talk {
+            return None;
+        }
+        self.talk = talk;
+        self.detector.interrupt().map(Reaction::Talk)
     }
 
     pub fn take(&mut self, raw: Raw, now: f64) -> Vec<Reaction> {
@@ -139,7 +149,7 @@ impl Watch {
             Raw::Key { own: true, .. } | Raw::Button { own: true } | Raw::Wheel { own: true } => {}
             Raw::Key { code, down: true, .. } => {
                 let repeat = !self.down.insert(code);
-                let talk = code == self.talk;
+                let talk = self.talk == Some(code);
                 if !repeat {
                     let input = if talk { KeyInput::TalkDown { others: self.down.len() > 1 } } else { KeyInput::OtherKey };
                     out.extend(self.detector.take(input, now).map(Reaction::Talk));
@@ -152,7 +162,7 @@ impl Watch {
             }
             Raw::Key { code, down: false, .. } => {
                 self.down.remove(&code);
-                if code == self.talk {
+                if self.talk == Some(code) {
                     out.extend(self.detector.take(KeyInput::TalkUp, now).map(Reaction::Talk));
                 }
             }
@@ -179,7 +189,7 @@ impl Watch {
     /// higher-privilege window had the keyboard) stops counting, and the talk key is considered released.
     pub fn check(&mut self, is_down: &dyn Fn(u32) -> bool) -> Option<Reaction> {
         self.down.retain(|code| is_down(*code));
-        self.detector.check(is_down(self.talk)).map(Reaction::Talk)
+        self.detector.check(self.talk.is_some_and(is_down)).map(Reaction::Talk)
     }
 
     pub fn is_talking(&self) -> bool {
@@ -261,7 +271,7 @@ mod tests {
 
     #[test]
     fn holding_the_talk_key_never_takes_over() {
-        let mut w = Watch::new(TALK, ESC, false);
+        let mut w = Watch::new(Some(TALK), ESC, false);
         assert_eq!(w.take(key(TALK, true), 0.0), vec![Reaction::Talk(TalkGesture::Pressed)]);
         assert_eq!(w.take(key(TALK, true), 30.0), vec![], "the repetition does not count");
         assert_eq!(w.take(key(TALK, false), 600.0), vec![Reaction::Talk(TalkGesture::Released)]);
@@ -269,7 +279,7 @@ mod tests {
 
     #[test]
     fn a_shortcut_with_the_talk_key_is_not_talking() {
-        let mut w = Watch::new(TALK, ESC, false);
+        let mut w = Watch::new(Some(TALK), ESC, false);
         w.take(key(TALK, true), 0.0);
         let r = w.take(key(0x43, true), 50.0);
         assert_eq!(r, vec![Reaction::Talk(TalkGesture::Cancelled), Reaction::Stop(Rejection::TakeoverKey)]);
@@ -282,7 +292,7 @@ mod tests {
 
     #[test]
     fn own_input_is_not_the_user() {
-        let mut w = Watch::new(TALK, ESC, false);
+        let mut w = Watch::new(Some(TALK), ESC, false);
         assert!(w.take(Raw::Key { code: 0x41, down: true, own: true }, 0.0).is_empty());
         assert!(w.take(Raw::Button { own: true }, 0.0).is_empty());
         assert!(w.take(Raw::Move { at: Point::new(0.0, 0.0), own: false }, 0.0).is_empty());
@@ -295,7 +305,7 @@ mod tests {
 
     #[test]
     fn only_escape_still_stops_with_escape() {
-        let mut w = Watch::new(TALK, ESC, true);
+        let mut w = Watch::new(Some(TALK), ESC, true);
         // Nothing else stops a task, but a guide hears it: once for each key, and never the talk key.
         assert_eq!(w.take(key(0x41, true), 0.0), vec![Reaction::Input(Rejection::TakeoverKey)]);
         assert!(w.take(key(0x41, true), 0.0).is_empty());
@@ -308,9 +318,28 @@ mod tests {
         assert_eq!(w.take(key(ESC, true), 10.0), vec![Reaction::Stop(Rejection::TakeoverEscape)]);
     }
 
+    /// Without a talk key (the app is on hold) the one it was is a normal key, and another one can take its place.
+    #[test]
+    fn the_talk_key_can_be_another_or_none() {
+        let mut w = Watch::new(Some(TALK), ESC, false);
+        w.take(key(TALK, true), 0.0);
+        assert_eq!(w.set_talk(None), Some(Reaction::Talk(TalkGesture::Cancelled)), "it was down");
+        assert_eq!(w.set_talk(None), None);
+        assert!(w.take(key(TALK, false), 300.0).is_empty());
+        // Like any other key: it does not talk, and it stops a task.
+        assert_eq!(w.take(key(TALK, true), 400.0), vec![Reaction::Stop(Rejection::TakeoverKey)]);
+        assert!(w.take(key(TALK, false), 900.0).is_empty());
+        assert_eq!(w.check(&|_| false), None);
+        const F13: u32 = 0x7C;
+        w.set_talk(Some(F13));
+        assert_eq!(w.take(key(F13, true), 1000.0), vec![Reaction::Talk(TalkGesture::Pressed)]);
+        assert_eq!(w.take(key(F13, false), 1500.0), vec![Reaction::Talk(TalkGesture::Released)]);
+        assert_eq!(w.take(key(TALK, true), 1600.0), vec![Reaction::Stop(Rejection::TakeoverKey)]);
+    }
+
     #[test]
     fn a_lost_release_is_noticed() {
-        let mut w = Watch::new(TALK, ESC, false);
+        let mut w = Watch::new(Some(TALK), ESC, false);
         w.take(key(TALK, true), 0.0);
         assert!(w.is_talking());
         assert_eq!(w.check(&|_| false), None, "once can be a delay");

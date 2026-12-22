@@ -4,7 +4,7 @@
 //! The source text is English. To add a language: add it to `Locale`, give it a text in each `match`, and a table of
 //! fixed notices like `SPANISH`.
 
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Locale {
@@ -12,18 +12,26 @@ pub enum Locale {
     Es,
 }
 
-static LANGUAGE: OnceLock<Locale> = OnceLock::new();
+/// The language in use: 0 while nobody chose one, then `Locale::number`.
+static LANGUAGE: AtomicU8 = AtomicU8::new(0);
 
-/// Sets the language, once, before anything is shown. `setting` is `language` in the settings file; the environment
-/// variable `SKYDIVE_LANG` wins over it.
+/// Sets the language, before anything is shown and each time it changes in the panel. `setting` is `language` in the
+/// settings file; the environment variable `SKYDIVE_LANG` wins over it.
 pub fn choose(setting: &str) {
     let env = std::env::var("SKYDIVE_LANG").ok();
-    let _ = LANGUAGE.set(Locale::from_setting(env.as_deref().unwrap_or(setting), system_language().as_deref()));
+    let chosen = Locale::from_setting(env.as_deref().unwrap_or(setting), system_language().as_deref());
+    LANGUAGE.store(chosen.number(), Ordering::Relaxed);
 }
 
 /// The language in use. English if nobody chose one.
 pub fn ui() -> Locale {
-    *LANGUAGE.get_or_init(|| Locale::from_setting(std::env::var("SKYDIVE_LANG").as_deref().unwrap_or("en"), None))
+    let number = LANGUAGE.load(Ordering::Relaxed);
+    if let Some(chosen) = [Locale::En, Locale::Es].into_iter().find(|l| l.number() == number) {
+        return chosen;
+    }
+    let first = Locale::from_setting(std::env::var("SKYDIVE_LANG").as_deref().unwrap_or("en"), None);
+    let _ = LANGUAGE.compare_exchange(0, first.number(), Ordering::Relaxed, Ordering::Relaxed);
+    first
 }
 
 /// The language of the system, as an ISO 639-1 code («es»).
@@ -69,6 +77,10 @@ pub struct Menu {
     pub steps: &'static str,
     pub resume: &'static str,
     pub stop: &'static str,
+    pub settings: &'static str,
+    /// To put the whole app on hold, and to take it back to work: one or the other.
+    pub pause: &'static str,
+    pub unpause: &'static str,
     pub quit: &'static str,
 }
 
@@ -89,7 +101,8 @@ const SPANISH: &[(&str, &str)] = &[
     ("OpenAI did not answer in time. Try again in a moment.", "OpenAI no contestó a tiempo. Prueba otra vez en un momento."),
     ("Connection lost. Check your network and try again.", "Se cortó la conexión. Revisa la red y prueba otra vez."),
     ("OpenAI answered with a redirect, which is not followed.", "OpenAI contestó con una redirección, que no se sigue."),
-    ("Spending limit reached. Raise budget_usd in the settings.", "Se llegó al tope de gasto. Súbelo en la configuración (budget_usd)."),
+    ("Spending limit reached. Raise it in Settings.", "Se llegó al tope de gasto. Súbelo en Ajustes."),
+    ("The app is paused.", "La app está en pausa."),
     ("Could not read the model's answer.", "La respuesta del modelo no se pudo leer."),
     ("Could not open the microphone.", "No se pudo abrir el micrófono."),
     ("The microphone stopped.", "El micrófono se paró."),
@@ -134,6 +147,15 @@ impl Locale {
             other => other.to_string(),
         };
         if language_of(&code).as_deref() == Some("es") { Self::Es } else { Self::En }
+    }
+
+    fn number(self) -> u8 {
+        self as u8 + 1
+    }
+
+    /// Its ISO 639-1 code.
+    pub fn code(self) -> &'static str {
+        self.text("en", "es")
     }
 
     pub fn text<'a>(self, en: &'a str, es: &'a str) -> &'a str {
@@ -251,8 +273,16 @@ impl Locale {
             steps: self.text("Steps per task", "Pasos por tarea"),
             resume: self.text("Resume", "Continuar"),
             stop: self.text("Stop", "Parar"),
+            settings: self.text("Settings…", "Ajustes…"),
+            pause: self.text("Pause the app", "Pausar la app"),
+            unpause: self.text("Resume the app", "Reanudar la app"),
             quit: self.text("Quit", "Salir"),
         }
+    }
+
+    /// What it means that the whole app is on hold.
+    pub fn on_hold(self) -> &'static str {
+        self.text("It does not listen, look or spend", "No escucha, no mira y no gasta")
     }
 
     pub fn turn_option(self, turns: usize) -> String {
@@ -344,6 +374,9 @@ mod tests {
             (en.steps, es.steps),
             (en.resume, es.resume),
             (en.stop, es.stop),
+            (en.settings, es.settings),
+            (en.pause, es.pause),
+            (en.unpause, es.unpause),
             (en.quit, es.quit),
         ] {
             assert!(!a.is_empty() && !b.is_empty() && a != b, "{a}");

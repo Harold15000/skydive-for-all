@@ -12,6 +12,7 @@ mod ctl;
 mod cursor;
 mod entry;
 mod keys;
+mod live;
 mod locale;
 mod openai;
 // The marks on the screen: the drawing, common to the three systems.
@@ -109,6 +110,7 @@ fn companion_probe(args: &[String]) -> i32 {
         companion: mode,
         cursor: None,
         max_turns: 0,
+        paused: false,
     };
     if gate == companion::GateState::Voice {
         companion::fake_voice(crate::core::clock::now_ms() + (seconds + 1.0) * 1000.0);

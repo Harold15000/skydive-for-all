@@ -122,7 +122,7 @@ fn windows() -> Result<String, String> {
 /// not remove those of an app that is running.
 fn quiet_watch() -> Result<Arc<UserWatch>, String> {
     let handlers = Handlers { talk: Box::new(|_| {}), stop: Box::new(|_| {}), input: Box::new(|_| {}) };
-    UserWatch::start(Compositor::Other, false, crate::core::talk::TalkKey::RightCtrl, false, handlers)
+    UserWatch::start(Compositor::Other, false, Some((crate::core::talk::TalkKey::RightCtrl, false)), handlers)
 }
 
 /// A test gesture of `touch`.
@@ -270,8 +270,7 @@ fn watcher(seconds: f64) -> Result<String, String> {
     let w = UserWatch::start(
         Compositor::detect(),
         false,
-        crate::core::talk::TalkKey::RightCtrl,
-        false,
+        Some((crate::core::talk::TalkKey::RightCtrl, false)),
         Handlers {
             talk: Box::new(|g| println!("{:.0} talk {g:?}", now_ms())),
             stop: Box::new(|r| println!("{:.0} stop {}", now_ms(), r.code())),

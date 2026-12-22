@@ -60,3 +60,13 @@ pub fn load(data: &Path) -> Option<Key> {
     let text = unprotect(&blob).ok()?;
     Key::new(std::str::from_utf8(&text).ok()?)
 }
+
+/// Keeps the key for the next time, encrypted, in the place of the one there was. A `key.txt` would count before it: it goes.
+pub fn save(data: &Path, key: &Key) -> Result<(), String> {
+    let sealed = data.join("key.dpapi");
+    crate::core::files::replace_private(&sealed, &protect(key.secret().as_bytes())?).map_err(|e| format!("key.dpapi: {e}"))?;
+    match std::fs::remove_file(data.join("key.txt")) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("key.txt: {e}")),
+        _ => Ok(()),
+    }
+}

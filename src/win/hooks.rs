@@ -176,8 +176,10 @@ unsafe extern "system" fn keyboard(code: i32, wparam: WPARAM, lparam: LPARAM) ->
         TALK_EXTENDED.store(extended, Ordering::SeqCst);
     }
     // The state, before notifying the watcher: if it checks the key upon receiving the notification, it already finds
-    // it.
-    TALK_HOLD.store(next.code(), Ordering::SeqCst);
+    // it. If the talk key has just changed, what this one was no longer matters.
+    if TALK_VK.load(Ordering::SeqCst) == vk {
+        TALK_HOLD.store(next.code(), Ordering::SeqCst);
+    }
     if action == HookAction::Elsewhere {
         if hold != TalkHold::Away {
             ELSEWHERE.fetch_add(1, Ordering::SeqCst);
@@ -308,8 +310,8 @@ fn is_down(code: u32) -> bool {
 /// a higher-privilege window in front, if Windows removed the hook, or after ten minutes (in case it was lost
 /// otherwise). Then it is considered released, and the microphone does not stay open; if its release arrives, it
 /// passes to the system.
-fn key_down(code: u32, talk: u32) -> bool {
-    if code != talk || TalkHold::from_code(TALK_HOLD.load(Ordering::SeqCst)) != TalkHold::Swallowed {
+fn key_down(code: u32, talk: Option<u32>) -> bool {
+    if Some(code) != talk || TalkHold::from_code(TALK_HOLD.load(Ordering::SeqCst)) != TalkHold::Swallowed {
         return is_down(code);
     }
     let held = !LOST.load(Ordering::SeqCst)
@@ -429,14 +431,27 @@ unsafe fn integrity(process: HANDLE) -> Option<u32> {
     level
 }
 
+/// The talk key and whether the hook swallows it, or none. It can change while the app runs: without one, the key it was
+/// goes to the system like any other, also if it is down.
+pub fn set_talk_key(talk: Option<(TalkKey, bool)>) {
+    TALK_VK.store(0, Ordering::SeqCst);
+    TALK_HOLD.store(TalkHold::Up.code(), Ordering::SeqCst);
+    let Some((key, swallow)) = talk else { return };
+    SWALLOW.store(swallow, Ordering::SeqCst);
+    REPLAY.store(key.is_modifier(), Ordering::SeqCst);
+    TALK_VK.store(key.vk(), Ordering::SeqCst);
+}
+
+fn talk_vk() -> Option<u32> {
+    Some(TALK_VK.load(Ordering::SeqCst)).filter(|vk| *vk != 0)
+}
+
 impl Hooks {
-    /// Once per process. With `swallow`, the hook swallows the talk key.
-    pub fn start(only_escape: bool, talk: TalkKey, swallow: bool, handlers: Handlers) -> Result<Arc<Hooks>, String> {
+    /// Once per process. `talk`: as in `set_talk_key`.
+    pub fn start(only_escape: bool, talk: Option<(TalkKey, bool)>, handlers: Handlers) -> Result<Arc<Hooks>, String> {
         let (tx, rx) = channel();
         *SINK.lock().map_err(|_| "hooks: broken lock")? = Some(tx);
-        TALK_VK.store(talk.vk(), Ordering::SeqCst);
-        SWALLOW.store(swallow, Ordering::SeqCst);
-        REPLAY.store(talk.is_modifier(), Ordering::SeqCst);
+        set_talk_key(talk);
         // What happened before startup was not seen by the hook: the last input Windows saw counts as user input.
         let before = super::idle_ms().map_or(0.0, |ms| ms as f64);
         LAST_USER.store((now_ms() - before).to_bits(), Ordering::SeqCst);
@@ -447,7 +462,7 @@ impl Hooks {
         let counter = takeovers.clone();
         std::thread::Builder::new()
             .name("watcher".into())
-            .spawn(move || watch(rx, talk.vk(), only_escape, handlers, counter))
+            .spawn(move || watch(rx, only_escape, handlers, counter))
             .map_err(|e| format!("watcher: {e}"))?;
         Ok(Arc::new(Hooks { thread: Mutex::new(thread), takeovers }))
     }
@@ -555,14 +570,18 @@ fn react(reaction: Reaction, handlers: &Handlers, takeovers: &AtomicU64) {
     }
 }
 
-fn watch(rx: Receiver<Raw>, talk: u32, only_escape: bool, handlers: Handlers, takeovers: Arc<AtomicU64>) {
-    let mut w = Watch::new(talk, VK_ESCAPE as u32, only_escape);
-    let down = move |code: u32| key_down(code, talk);
+fn watch(rx: Receiver<Raw>, only_escape: bool, handlers: Handlers, takeovers: Arc<AtomicU64>) {
+    let mut w = Watch::new(talk_vk(), VK_ESCAPE as u32, only_escape);
     let mut checked = now_ms();
     let mut lost_told = false;
     let mut elsewhere = ELSEWHERE.load(Ordering::SeqCst);
     loop {
-        match rx.recv_timeout(Duration::from_millis(CHECK_MS)) {
+        let raw = rx.recv_timeout(Duration::from_millis(CHECK_MS));
+        let talk = talk_vk();
+        if let Some(r) = w.set_talk(talk) {
+            react(r, &handlers, &takeovers);
+        }
+        match raw {
             Ok(raw) => {
                 for r in w.take(raw, now_ms()) {
                     react(r, &handlers, &takeovers);
@@ -578,7 +597,7 @@ fn watch(rx: Receiver<Raw>, talk: u32, only_escape: bool, handlers: Handlers, ta
         }
         if now_ms() - checked >= CHECK_MS as f64 {
             checked = now_ms();
-            if let Some(r) = w.check(&down) {
+            if let Some(r) = w.check(&|code| key_down(code, talk)) {
                 react(r, &handlers, &takeovers);
             }
             // Without hooks, no one could stop the app: whatever is running stops.

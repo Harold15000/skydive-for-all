@@ -21,6 +21,7 @@ use crate::core::memory::Memory;
 use crate::core::model::{Model, ModelError};
 use crate::core::rejection::Rejection;
 use crate::core::screen::FrameSource;
+use crate::core::talk::TalkGesture;
 use crate::openai::ear::Ear;
 use crate::openai::spend::Spend;
 use crate::openai::voice::{AudioSource, Callbacks, Connect, SpeechTarget, VoiceInput, VoiceOptions, VoiceStatus};
@@ -77,13 +78,39 @@ impl Hands {
     }
 }
 
+/// The voice in use: what it is made of, and the talk key that listens with it.
+#[derive(Clone)]
+struct Voice {
+    parts: VoiceParts,
+    hold: Arc<HoldToTalk>,
+}
+
+impl Voice {
+    fn start(parts: VoiceParts, bridge: &Arc<Bridge>, log: &Log) -> Voice {
+        let speech = Arc::new(HeldSpeech::new(bridge.clone(), log.clone()));
+        let notify = parts.notify.clone();
+        let key_status =
+            Callbacks { on_status: Arc::new(move |status| notify(TalkKeyEvent::Voice(status))), ..parts.callbacks.clone() };
+        let v = parts.clone();
+        let input = VoiceInput::new(speech.clone(), v.options, v.audio, v.connect, key_status, v.spend);
+        let hold = HoldToTalk::new(input, speech, v.may_listen, log.clone(), v.notify);
+        let weak = Arc::downgrade(&hold);
+        bridge.set_talk(Some(Arc::new(move |gesture| {
+            if let Some(hold) = weak.upgrade() {
+                hold.take(gesture);
+            }
+        })));
+        Voice { parts, hold }
+    }
+}
+
 pub struct Run {
     me: Weak<Run>,
     brain: Brain,
     pub bridge: Arc<Bridge>,
     log: Log,
-    voice: Option<VoiceParts>,
-    hold: Option<Arc<HoldToTalk>>,
+    /// It can change, or go away, while the app runs.
+    voice: Mutex<Option<Voice>>,
     hands: Mutex<Hands>,
     closed: AtomicBool,
     /// Typed words still waiting for the keyboard to return to the user's app.
@@ -109,31 +136,13 @@ impl Run {
         );
         let bridge = Arc::new(Bridge::new(parts.gate, Arc::downgrade(&brain.inner)));
         brain.start();
-        let hold = parts.voice.as_ref().map(|v| {
-            let speech = Arc::new(HeldSpeech::new(bridge.clone(), parts.log.clone()));
-            let notify = v.notify.clone();
-            let key_status = Callbacks {
-                on_status: Arc::new(move |status| notify(TalkKeyEvent::Voice(status))),
-                ..v.callbacks.clone()
-            };
-            let input = VoiceInput::new(speech.clone(), v.options.clone(), v.audio.clone(), v.connect.clone(), key_status, v.spend.clone());
-            HoldToTalk::new(input, speech, v.may_listen.clone(), parts.log.clone(), v.notify.clone())
-        });
-        if let Some(hold) = &hold {
-            let weak = Arc::downgrade(hold);
-            bridge.set_talk(Some(Arc::new(move |gesture| {
-                if let Some(hold) = weak.upgrade() {
-                    hold.take(gesture);
-                }
-            })));
-        }
+        let voice = parts.voice.map(|v| Voice::start(v, &bridge, &parts.log));
         Arc::new_cyclic(|me| Run {
             me: me.clone(),
             brain,
             bridge,
             log: parts.log,
-            voice: parts.voice,
-            hold,
+            voice: Mutex::new(voice),
             hands: Mutex::new(Hands::default()),
             closed: AtomicBool::new(false),
             sending: AtomicUsize::new(0),
@@ -144,8 +153,41 @@ impl Run {
         self.hands.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    fn voice(&self) -> MutexGuard<'_, Option<Voice>> {
+        self.voice.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn hold(&self) -> Option<Arc<HoldToTalk>> {
+        self.voice().as_ref().map(|v| v.hold.clone())
+    }
+
     pub fn has_voice(&self) -> bool {
-        self.voice.is_some()
+        self.voice().is_some()
+    }
+
+    /// Changes the voice: other languages, another key or, with None, no voice at all: from here the talk key and
+    /// hands-free do nothing. What was being said ends. On return, the microphones of the old one are closed.
+    pub fn set_voice(&self, parts: Option<VoiceParts>) {
+        self.bridge.set_talk(None);
+        let old = self.voice().take();
+        if let Some(old) = &old {
+            // The key first: closed, it opens nothing when hands-free gives it the microphone back.
+            old.hold.close();
+        }
+        self.close_voice(false);
+        let closing = self.hands().closing.take();
+        if let Some(closing) = closing {
+            let _ = closing.join();
+        }
+        if old.is_some() {
+            self.bridge.release_speech();
+        }
+        if let Some(parts) = parts
+            && !self.closed.load(Ordering::SeqCst)
+        {
+            let new = Voice::start(parts, &self.bridge, &self.log);
+            *self.voice() = Some(new);
+        }
     }
 
     pub fn is_task_open(&self) -> bool {
@@ -210,6 +252,14 @@ impl Run {
         }
     }
 
+    /// Nothing goes on from here: no microphone stays open, and neither the open task nor the words on their way continue.
+    /// With a reason that is a pause, the task can go on later.
+    pub fn interrupt(&self, reason: Rejection) {
+        self.bridge.talk(TalkGesture::Cancelled);
+        self.close_voice(false);
+        self.end(reason);
+    }
+
     /// The recently sent words keep the task paused on their own.
     pub fn continue_task(&self) {
         if !self.closed.load(Ordering::SeqCst) && self.sending.load(Ordering::SeqCst) == 0 {
@@ -229,23 +279,19 @@ impl Run {
     /// Starts hands-free in its own thread: any previous microphone is closed first, and nothing said counts until
     /// the new one is open. `on_status` receives the state of its microphone.
     pub fn start_voice(self: &Arc<Self>, on_status: Arc<dyn Fn(VoiceStatus) + Send + Sync>) -> Result<(), ModelError> {
-        let Some(parts) = self.voice.clone() else {
+        let Some(Voice { parts, hold }) = self.voice().clone() else {
             return Err(ModelError::new("missing_key", "Voice needs an OpenAI API key."));
         };
         self.stop_voice();
         let request = self.hands().request;
-        if let Some(hold) = &self.hold {
-            hold.hand_over(request);
-        }
+        hold.hand_over(request);
         let closing = self.hands().closing.take();
         if let Some(closing) = closing {
             let _ = closing.join();
         }
         if request != self.hands().request || self.closed.load(Ordering::SeqCst) {
             // The close may have arrived before the talk key sent it.
-            if let Some(hold) = &self.hold {
-                hold.hands_free_ended(request);
-            }
+            hold.hands_free_ended(request);
             return Err(ModelError::new("cancelled", ""));
         }
         self.bridge.set_hearing(true);
@@ -258,16 +304,14 @@ impl Run {
         if hearing {
             ear.keep_ready();
         }
-        let (weak, hold, stopped) = (Arc::downgrade(self), self.hold.clone(), ear.clone());
+        let (weak, key, stopped) = (Arc::downgrade(self), hold.clone(), ear.clone());
         let callbacks = Callbacks {
             on_status: Arc::new(move |status| {
                 if status == VoiceStatus::Transcribing {
                     stopped.speech_stopped();
                 }
                 if status == VoiceStatus::Failed {
-                    if let Some(hold) = &hold {
-                        hold.hands_free_ended(request);
-                    }
+                    key.hands_free_ended(request);
                     // It finished, so a start or close afterwards must not treat it as a microphone mid-sentence.
                     // Note: this is inside the voice engine lock, and `close_voice` takes the two in reverse.
                     if let Some(run) = weak.upgrade() {
@@ -293,6 +337,17 @@ impl Run {
             let mut hands = self.hands();
             hands.voice = Some(input.clone());
             hands.ears.push((input.clone(), ear.clone()));
+        }
+        // It is in place before asking whether the voice is still the same; `set_voice` takes the voice away before
+        // closing what is in place. In any order, one of the two sees the other.
+        if !self.hold().is_some_and(|now| Arc::ptr_eq(&now, &hold)) {
+            input.abort();
+            self.close_ear(&input);
+            let mut hands = self.hands();
+            if hands.voice.as_ref().is_some_and(|v| Arc::ptr_eq(v, &input)) {
+                hands.voice = None;
+            }
+            return Err(ModelError::new("cancelled", ""));
         }
         if let Err(e) = input.start(true) {
             let mut hands = self.hands();
@@ -345,7 +400,7 @@ impl Run {
         hands.request += 1;
         let Some(input) = hands.voice.take() else {
             drop(hands);
-            if let Some(hold) = &self.hold {
+            if let Some(hold) = self.hold() {
                 hold.hands_free_ended(request);
             }
             return;
@@ -355,7 +410,7 @@ impl Run {
         }
         // The new thread is stored under the same lock, so closes happen in order.
         let earlier = hands.closing.take();
-        let hold = self.hold.clone();
+        let hold = self.hold();
         let me = self.me.clone();
         hands.closing = std::thread::Builder::new()
             .name("voice-close".into())
@@ -382,18 +437,10 @@ impl Run {
             return;
         }
         self.brain.shutdown();
-        self.close_voice(false);
-        self.bridge.set_talk(None);
-        if let Some(hold) = &self.hold {
-            hold.close();
-        }
-        let closing = self.hands().closing.take();
-        if let Some(closing) = closing {
-            let _ = closing.join();
-        }
+        self.set_voice(None);
         self.log.write("session_ended", serde_json::json!({}));
     }
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -19,6 +19,12 @@ pub fn load(data: &Path) -> Option<Key> {
     Key::from_file(&file)
 }
 
+/// Keeps the key for the next time, in the place of the one there was.
+pub fn save(data: &Path, key: &Key) -> Result<(), String> {
+    crate::core::files::replace_private(&data.join("key.txt"), format!("{}\n", key.secret()).as_bytes())
+        .map_err(|e| format!("key.txt: {e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -35,6 +41,11 @@ mod tests {
             assert!(load(&dir).is_some());
             assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
         }
+        // Another one takes its place, also private, and nothing else is left.
+        save(&dir, &Key::new("another-made-up-key").unwrap()).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "another-made-up-key\n");
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         std::fs::remove_file(&file).unwrap();
         std::fs::remove_dir(&dir).unwrap();
     }

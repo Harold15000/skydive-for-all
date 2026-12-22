@@ -3,6 +3,7 @@
 //! system defines how the capsule is drawn and how the capture is woken up.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Duration;
 
@@ -13,6 +14,7 @@ use crate::core::clock::now_ms;
 use crate::core::event::{Event, EventKind};
 use crate::core::rejection::Rejection;
 use crate::core::talk::TalkGesture;
+use crate::live::Live;
 use crate::locale::{Locale, ui};
 use crate::openai::voice::{VoiceEvent, VoiceStatus};
 use crate::run::Run;
@@ -35,6 +37,8 @@ pub struct Screen {
     pub cursor: Option<bool>,
     /// `max_steps`: requests to the model per task at most; 0 is unlimited.
     pub max_turns: usize,
+    /// The whole app is on hold: the menu offers to go on, and nothing that needs it.
+    pub paused: bool,
 }
 
 /// What the menu offers for `max_steps`, unlimited first.
@@ -57,8 +61,8 @@ impl NoVoice {
                 "Modelo simulado, sin voz. Haz clic aquí para escribir la tarea.",
             ),
             NoVoice::NoKey => lang.text(
-                "Add your OpenAI API key to start: run the installer again.",
-                "Falta tu clave de OpenAI: ejecuta otra vez el instalador para ponerla.",
+                "Add your OpenAI API key to start: click here and choose Settings.",
+                "Falta tu clave de OpenAI: haz clic aquí y ponla en Ajustes.",
             ),
         }
     }
@@ -84,6 +88,10 @@ pub enum Choice {
     MaxTurns(usize),
     Continue,
     Stop,
+    /// Put the whole app on hold, or take it back to work.
+    Pause(bool),
+    /// Open the window of the settings.
+    Panel,
     Quit,
 }
 
@@ -120,6 +128,14 @@ struct State {
     /// The custom cursor: None if the system does not have one.
     cursor: Option<bool>,
     max_turns: usize,
+    /// Why there is no voice; None if there is.
+    no_voice: Option<NoVoice>,
+    /// The name of the talk key, for notifications.
+    talk_key: &'static str,
+    /// Hands-free was on when the app was put on hold: it comes back with it.
+    hands_free_later: bool,
+    /// Counts what has been shown, so that the panel knows when to look again.
+    shown: u64,
 }
 
 const RESULTS_KEPT: usize = 20;
@@ -191,13 +207,15 @@ pub struct Shell {
     quit: Condvar,
     /// A task finished.
     ended: Condvar,
+    /// Something new is shown.
+    changed: Condvar,
     render: Render,
     wake: Wake,
-    /// Why there is no voice; None if there is.
-    no_voice: Option<NoVoice>,
-    /// The name of the talk key, for notifications.
-    talk_key: &'static str,
+    /// The whole app is on hold. Outside the state, because the watcher of the keys asks and waits for nothing.
+    paused: AtomicBool,
     run: OnceLock<Arc<Run>>,
+    /// The settings and the parts they change. Without it (tests), what is chosen only counts here.
+    live: OnceLock<Weak<Live>>,
     /// The microphone is a WAV (`test_voice`): local control can press the talk key.
     test_voice: std::sync::atomic::AtomicBool,
     /// The configuration folder, to save what is chosen in the capsule. Without it (tests), nothing is saved.
@@ -225,14 +243,19 @@ impl Shell {
                 companion_shown_as: Companion::Moving,
                 cursor: None,
                 max_turns: 0,
+                no_voice,
+                talk_key,
+                hands_free_later: false,
+                shown: 0,
             }),
             quit: Condvar::new(),
             ended: Condvar::new(),
+            changed: Condvar::new(),
             render,
             wake,
-            no_voice,
-            talk_key,
+            paused: AtomicBool::new(false),
             run: OnceLock::new(),
+            live: OnceLock::new(),
             test_voice: std::sync::atomic::AtomicBool::new(false),
             keep_in: Mutex::new(None),
             pointer: Mutex::new(None),
@@ -244,7 +267,14 @@ impl Shell {
         *self.pointer.lock().unwrap_or_else(|e| e.into_inner()) = Some(pointer);
         let mut s = self.lock();
         s.cursor = Some(on);
-        self.show(&s);
+        self.show(&mut s);
+    }
+
+    /// Turns the own cursor on or off, where there is one.
+    pub fn show_cursor(&self, on: bool) {
+        let mut s = self.lock();
+        s.cursor = s.cursor.map(|_| on);
+        self.show(&mut s);
     }
 
     /// Turns the own cursor on or off, and saves it for next time.
@@ -253,40 +283,71 @@ impl Shell {
             let mut s = self.lock();
             let Some(on) = s.cursor else { return };
             s.cursor = Some(!on);
-            self.show(&s);
+            self.show(&mut s);
             !on
         };
         self.keep("cursor", if now { "yes" } else { "no" });
     }
 
-    /// `max_steps` as the configuration says, to display it in the menu.
+    /// `max_steps`, from the next task.
     pub fn set_max_turns(&self, turns: usize) {
-        let mut s = self.lock();
-        s.max_turns = turns;
-        self.show(&s);
-    }
-
-    /// Changes `max_steps` from the next task, and saves it for next time.
-    fn choose_max_turns(&self, turns: usize) {
         {
             let mut s = self.lock();
             s.max_turns = turns;
-            self.show(&s);
+            self.show(&mut s);
         }
         if let Some(run) = self.run() {
             run.set_max_turns(turns);
         }
+    }
+
+    /// Changes `max_steps` from the next task, and saves it for next time.
+    fn choose_max_turns(&self, turns: usize) {
+        self.set_max_turns(turns);
         self.keep("max_steps", &turns.to_string());
     }
 
     /// Saves what is chosen in the menu to the configuration.
     fn keep(&self, key: &str, value: &str) {
-        let keep_in = self.keep_in.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        if let Some(dir) = keep_in
-            && let Err(e) = crate::config::Config::remember(&dir, key, value)
-        {
+        let kept = match self.live() {
+            Some(live) => live.keep(key, value),
+            None => match self.keep_in.lock().unwrap_or_else(|e| e.into_inner()).as_deref() {
+                Some(dir) => crate::config::Config::remember(dir, key, value).map(|_| ()),
+                None => Ok(()),
+            },
+        };
+        if let Err(e) = kept {
             eprintln!("{}: {e}", crate::brand::TECH);
         }
+    }
+
+    /// The settings and the parts they change, once they are ready.
+    pub fn connect(&self, live: &Arc<Live>) {
+        let _ = self.live.set(Arc::downgrade(live));
+    }
+
+    pub fn live(&self) -> Option<Arc<Live>> {
+        self.live.get().and_then(Weak::upgrade)
+    }
+
+    /// Whether there is a voice and with which key, when that changes.
+    pub fn set_voice(&self, no_voice: Option<NoVoice>, talk_key: &'static str) {
+        let mut s = self.lock();
+        if (s.no_voice, s.talk_key) == (no_voice, talk_key) {
+            return;
+        }
+        if s.no_voice != no_voice {
+            // What it said about the key that was there before.
+            s.hud.forget_failure();
+            s.notice = None;
+        }
+        (s.no_voice, s.talk_key) = (no_voice, talk_key);
+        self.show(&mut s);
+    }
+
+    /// Says it all again: in another language, for instance.
+    pub fn refresh(&self) {
+        self.show(&mut self.lock());
     }
 
     /// The companion as the configuration says, and where to save what is chosen in the menu.
@@ -297,7 +358,7 @@ impl Shell {
         if companion.shown() {
             s.companion_shown_as = companion;
         }
-        self.show(&s);
+        self.show(&mut s);
     }
 
     /// Shows or hides the companion, and saves it for next time.
@@ -305,7 +366,7 @@ impl Shell {
         let now = {
             let mut s = self.lock();
             s.companion = if s.companion.shown() { Companion::Hidden } else { s.companion_shown_as };
-            self.show(&s);
+            self.show(&mut s);
             s.companion
         };
         self.keep("companion", now.word());
@@ -346,7 +407,70 @@ impl Shell {
 
     pub fn attach(&self, run: Arc<Run>) {
         let _ = self.run.set(run);
-        self.show(&self.lock());
+        self.refresh();
+    }
+
+    // MARK: On hold
+
+    /// The whole app on hold: it does not listen, look or spend, and the talk key is a normal key. What was running can
+    /// go on afterwards. The parts themselves are stopped and started by `Live`, in its thread.
+    pub fn set_paused(&self, on: bool) {
+        {
+            let mut s = self.lock();
+            if self.paused.swap(on, Ordering::SeqCst) == on {
+                return;
+            }
+            if on {
+                s.hands_free_later = s.hands_free;
+                // An enable on its way ends in nothing.
+                s.hands_request += 1;
+                (s.hands_free, s.holding, s.held, s.heard, s.unheard) = (false, false, Heard::Idle, None, false);
+                s.hud.holding = false;
+                s.hud.voice(false);
+                s.notice = None;
+            }
+            self.show(&mut s);
+        }
+        if on && let Some(run) = self.run() {
+            run.bridge.clear_marks(crate::core::marks::Cleared::Escape);
+            run.interrupt(Rejection::AppPaused);
+        }
+        if let Some(live) = self.live() {
+            live.settle();
+        }
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::SeqCst)
+    }
+
+    /// Hands-free as it was before the app was put on hold. Once: whoever asks turns it on.
+    pub fn take_hands_free_later(&self) -> bool {
+        std::mem::take(&mut self.lock().hands_free_later)
+    }
+
+    pub fn is_hands_free(&self) -> bool {
+        self.lock().hands_free
+    }
+
+    fn open_panel(&self) {
+        if let Some(live) = self.live() {
+            live.open_panel();
+        }
+    }
+
+    /// How many times something has been shown. With `after`, it waits until there is something newer, at most `ms`.
+    pub fn shown(&self, after: Option<u64>, ms: f64) -> u64 {
+        let deadline = now_ms() + ms;
+        let mut s = self.lock();
+        while after == Some(s.shown) && !s.quit {
+            let left = deadline - now_ms();
+            if left <= 0.0 {
+                break;
+            }
+            s = self.changed.wait_timeout(s, Duration::from_millis(left.ceil() as u64)).map(|(g, _)| g).unwrap_or_else(|e| e.into_inner().0);
+        }
+        s.shown
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -360,12 +484,27 @@ impl Shell {
     /// What the capsule says now. It is drawn with the lock held, so two threads do not race.
     fn screen(&self, s: &State) -> Screen {
         let lang = ui();
+        if self.is_paused() {
+            return Screen {
+                title: lang.text("Paused", "En pausa").into(),
+                detail: Some(lang.on_hold().into()),
+                tone: Tone::Neutral,
+                hands_free: false,
+                active: false,
+                resumable: false,
+                gate: GateState::Resting,
+                companion: s.companion,
+                cursor: s.cursor,
+                max_turns: s.max_turns,
+                paused: true,
+            };
+        }
         let hint = if s.unheard {
             Some(lang.text("No words heard. Try again.", "No se oyeron palabras. Prueba otra vez.").to_string())
-        } else if let Some(why) = self.no_voice {
+        } else if let Some(why) = s.no_voice {
             Some(why.hint(lang).to_string())
         } else {
-            Some(lang.talk_hint(self.talk_key))
+            Some(lang.talk_hint(s.talk_key))
         };
         let detail = match (s.hud.detail(), &s.notice, s.hud.phase()) {
             // While speaking, what has been heard so far; the title says if it is already acting.
@@ -373,7 +512,7 @@ impl Shell {
             (Some(d), _, _) => Some(d.to_string()),
             (None, Some(n), _) => Some(n.clone()),
             (None, None, Phase::Listening) if s.holding => {
-                Some(format!("{} {}", lang.text("While you hold", "Mientras mantienes"), lang.talk_key(self.talk_key)))
+                Some(format!("{} {}", lang.text("While you hold", "Mientras mantienes"), lang.talk_key(s.talk_key)))
             }
             (None, None, Phase::Ready) => hint,
             _ => None,
@@ -389,10 +528,13 @@ impl Shell {
             companion: s.companion,
             cursor: s.cursor,
             max_turns: s.max_turns,
+            paused: false,
         }
     }
 
-    fn show(&self, s: &State) {
+    fn show(&self, s: &mut State) {
+        s.shown += 1;
+        self.changed.notify_all();
         (self.render)(self.screen(s));
     }
 
@@ -424,7 +566,7 @@ impl Shell {
                 }
                 self.ended.notify_all();
             }
-            self.show(&s);
+            self.show(&mut s);
             // Without the watcher, nothing said can act yet.
             e.reason == Some(Rejection::ListeningLost) && s.hands_free
         };
@@ -435,6 +577,9 @@ impl Shell {
 
     /// A gesture of the talk key, from the watcher thread: it waits for nothing.
     pub fn talk(&self, gesture: TalkGesture) {
+        if self.is_paused() {
+            return;
+        }
         if gesture == TalkGesture::Pressed {
             (self.wake)();
             if let Some(run) = self.run() {
@@ -480,7 +625,7 @@ impl Shell {
                     "El micrófono no está disponible. Mira la privacidad del micrófono de Windows.",
                 );
                 s.notice = Some(notice.into());
-                self.show(&s);
+                self.show(&mut s);
             }
             TalkKeyEvent::Failed(e) => {
                 let mut s = self.lock();
@@ -491,7 +636,7 @@ impl Shell {
                     Locale::En => format!("The microphone did not start: {why}. You can type the task."),
                     Locale::Es => format!("El micrófono no arrancó: {why}. Puedes escribir la tarea."),
                 });
-                self.show(&s);
+                self.show(&mut s);
             }
         }
     }
@@ -523,17 +668,20 @@ impl Shell {
             }
             _ => return,
         }
-        self.show(&s);
+        self.show(&mut s);
     }
 
     fn held(&self, status: VoiceStatus) {
         let mut s = self.lock();
-        if status == VoiceStatus::Unheard {
-            s.unheard = true;
-            self.show(&s);
+        if self.is_paused() {
+            // The end of what was open when the app was put on hold: it has already been told.
             return;
         }
-        let was_holding = s.holding;
+        if status == VoiceStatus::Unheard {
+            s.unheard = true;
+            self.show(&mut s);
+            return;
+        }
         let was_heard = s.held != Heard::Idle;
         s.holding = status == VoiceStatus::Speaking;
         s.held = match status {
@@ -552,14 +700,13 @@ impl Shell {
         }
         if status == VoiceStatus::Failed {
             let lang = ui();
-            let key = lang.talk_key(self.talk_key);
+            let key = lang.talk_key(s.talk_key);
             s.notice = Some(match lang {
                 Locale::En => format!("The voice stopped. Hold {key} to try again, or type the task."),
                 Locale::Es => format!("La voz se paró. Mantén {key} para probar otra vez, o escribe."),
             });
         }
-        let _ = was_holding;
-        self.show(&s);
+        self.show(&mut s);
     }
 
     fn hands_free_status(&self, status: VoiceStatus, request: u64) {
@@ -585,20 +732,26 @@ impl Shell {
                 s.notice = Some(notice.into());
             }
         }
-        self.show(&s);
+        self.show(&mut s);
     }
 
     /// Turns hands-free on or off. Turning on waits for the previous microphone to close: it runs in its own thread.
+    /// With the app on hold it listens to nothing: it is for when it goes on.
     pub fn set_hands_free(&self, on: bool) {
         let Some(run) = self.run().cloned() else { return };
         let request = {
             let mut s = self.lock();
+            if self.is_paused() {
+                s.hands_free_later = on;
+                self.show(&mut s);
+                return;
+            }
             s.hands_request += 1;
             s.hands_free = on;
             if !on {
                 s.hud.voice(false);
             }
-            self.show(&s);
+            self.show(&mut s);
             s.hands_request
         };
         if !on {
@@ -623,7 +776,7 @@ impl Shell {
                         let why = lang.message(why).trim_end_matches('.');
                         let failed = lang.text("Hands-free did not start", "Manos libres no arrancó");
                         s.notice = Some(format!("{failed}: {why}."));
-                        shell.show(&s);
+                        shell.show(&mut s);
                     }
                 }
             }
@@ -645,6 +798,18 @@ impl Shell {
             self.choose_max_turns(turns);
             return;
         }
+        if let Choice::Pause(on) = choice {
+            self.set_paused(on);
+            return;
+        }
+        if choice == Choice::Panel {
+            self.open_panel();
+            return;
+        }
+        // On hold nothing starts: neither a task nor the capture for it.
+        if self.is_paused() && matches!(choice, Choice::Typing | Choice::Task(_) | Choice::Continue) {
+            return;
+        }
         let Some(run) = self.run().cloned() else {
             if choice == Choice::Quit {
                 self.quit();
@@ -664,13 +829,13 @@ impl Shell {
                 let on = !self.lock().hands_free;
                 self.set_hands_free(on);
             }
-            Choice::Companion | Choice::Cursor | Choice::MaxTurns(_) => {}
+            Choice::Companion | Choice::Cursor | Choice::MaxTurns(_) | Choice::Pause(_) | Choice::Panel => {}
             Choice::Continue => run.continue_task(),
             Choice::Stop => {
                 run.stop();
                 let mut s = self.lock();
                 s.hud.stopped_by_user();
-                self.show(&s);
+                self.show(&mut s);
             }
             Choice::Quit => self.quit(),
         }
@@ -712,6 +877,7 @@ impl Shell {
             "detail": screen.detail,
             "active": screen.active,
             "resumable": screen.resumable,
+            "paused": screen.paused,
             "hands_free": screen.hands_free,
             "last_run": s.last_run,
             "last_result": s.results.back().map(|(_, r)| r.clone()),
@@ -722,26 +888,36 @@ impl Shell {
         self.choose(Choice::Stop);
     }
 
+    /// Takes the app off its hold or, if it is not on hold, goes on with the task that was interrupted.
     pub fn resume(&self) {
-        self.choose(Choice::Continue);
+        if self.is_paused() {
+            self.set_paused(false);
+        } else {
+            self.choose(Choice::Continue);
+        }
     }
 
     /// A notice that stops nothing: it shows below the title until the next task.
     pub fn notice(&self, text: &str) {
         let mut s = self.lock();
         s.notice = Some(ui().diagnostic(text));
-        self.show(&s);
+        self.show(&mut s);
     }
 
     pub fn fail(&self, text: &str) {
         let mut s = self.lock();
         s.hud.fail(&ui().diagnostic(text));
-        self.show(&s);
+        self.show(&mut s);
     }
 
     pub fn quit(&self) {
         self.lock().quit = true;
         self.quit.notify_all();
+        self.changed.notify_all();
+    }
+
+    pub fn is_quitting(&self) -> bool {
+        self.lock().quit
     }
 
     /// Waits for the user to choose Exit.
@@ -773,13 +949,60 @@ mod tests {
     #[test]
     fn ready_says_how_to_talk_or_type() {
         let (s, seen) = shell(true);
-        s.show(&s.lock());
+        s.refresh();
         assert_eq!(last(&seen).title, ui().text("Ready", "Listo"));
         assert!(last(&seen).detail.unwrap().contains(ui().text("Hold Right Ctrl", "Mantén Ctrl derecho")));
         assert_eq!(s.status()["phase"], "ready");
         let (s, seen) = shell(false);
-        s.show(&s.lock());
+        s.refresh();
         assert!(last(&seen).detail.unwrap().contains(ui().text("OpenAI API key", "clave de OpenAI")));
+        // The key arrives, and the talk key is another: it says so at once, without starting again.
+        s.set_voice(None, "F13");
+        assert!(last(&seen).detail.unwrap().contains("F13"));
+    }
+
+    #[test]
+    fn on_hold_it_says_so_and_nothing_starts() {
+        let (s, seen) = shell(true);
+        s.set_companion(Companion::Moving, None);
+        s.held(VoiceStatus::Speaking);
+        s.voice_event(&VoiceEvent::Partial("open the".into(), Some(1)));
+        s.choose(Choice::Pause(true));
+        let shown = last(&seen);
+        assert!(shown.paused && !shown.active && !shown.resumable && !shown.hands_free);
+        assert_eq!(shown.title, ui().text("Paused", "En pausa"));
+        assert_eq!(shown.detail.as_deref(), Some(ui().on_hold()));
+        assert_eq!((shown.gate, shown.companion), (GateState::Resting, Companion::Moving));
+        assert_eq!(s.status()["paused"], true);
+        // What was open ends, and what arrives late does not wake it up.
+        let before = seen.lock().unwrap().len();
+        s.held(VoiceStatus::Listening);
+        s.choose(Choice::Typing);
+        s.submit("open the calculator");
+        assert_eq!(seen.lock().unwrap().len(), before);
+        s.event(&Event::new(EventKind::Stopped, 1).reason(Rejection::AppPaused));
+        assert!(last(&seen).paused);
+        // Afterwards, the task that was half way is offered again. It does not go on alone.
+        s.resume();
+        let shown = last(&seen);
+        assert!(!shown.paused && shown.resumable);
+        assert_eq!(shown.detail.as_deref(), Some(Rejection::AppPaused.user_text(ui())));
+        assert_eq!(s.status()["paused"], false);
+    }
+
+    #[test]
+    fn whoever_waits_for_something_new_is_woken_up() {
+        let (s, _) = shell(true);
+        let seen = s.shown(None, 0.0);
+        assert_eq!(s.shown(Some(seen), 20.0), seen, "nothing new");
+        let waiting = s.clone();
+        let t = std::thread::spawn(move || waiting.shown(Some(seen), 5000.0));
+        s.notice("something");
+        assert_eq!(t.join().unwrap(), seen + 1);
+        let waiting = s.clone();
+        let t = std::thread::spawn(move || waiting.shown(Some(seen + 1), 60_000.0));
+        s.quit();
+        assert_eq!(t.join().unwrap(), seen + 1);
     }
 
     #[test]

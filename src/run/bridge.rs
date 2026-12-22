@@ -141,6 +141,17 @@ impl Bridge {
         }
     }
 
+    /// The microphone is gone in the middle of a sentence, so nobody will say how it ends. What it held back goes on, and
+    /// so does the task that was already acting on its first words.
+    pub fn release_speech(&self) {
+        let ticket = self.gate.ticket();
+        if self.gate.is_live(ticket) {
+            self.brain(|b| b.end_live(ticket, None, None));
+        } else {
+            self.heard_nothing(Some(ticket), true);
+        }
+    }
+
     /// The user takes over, or the watcher is lost. With nothing said or in progress, there is nothing to take.
     pub fn stop(&self, reason: Rejection) {
         self.halt(reason, |_, gate| {

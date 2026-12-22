@@ -70,6 +70,8 @@ pub struct View {
     pub companion: Companion,
     /// `max_steps`, for its menu option.
     pub max_turns: usize,
+    /// The whole app is on hold.
+    pub paused: bool,
     /// The captured monitor.
     pub display: Rect,
 }
@@ -96,6 +98,7 @@ impl View {
             gate: screen.gate,
             companion: screen.companion,
             max_turns: screen.max_turns,
+            paused: screen.paused,
             display,
         }
     }
@@ -378,11 +381,25 @@ enum Item {
     Steps,
     Continue,
     Stop,
+    Settings,
+    /// The whole app on hold, or back to work.
+    Pause,
     Quit,
 }
 
-const ITEMS: [Item; 7] =
-    [Item::Write, Item::HandsFree, Item::Companion, Item::Steps, Item::Continue, Item::Stop, Item::Quit];
+const ITEMS: [Item; 9] = [
+    Item::Write,
+    Item::HandsFree,
+    Item::Companion,
+    Item::Steps,
+    Item::Continue,
+    Item::Stop,
+    Item::Settings,
+    Item::Pause,
+    Item::Quit,
+];
+/// What comes after the line is about the app, and before it, about the tasks.
+const AFTER_LINE: Item = Item::Settings;
 
 impl Item {
     fn label(self, v: &View) -> String {
@@ -394,6 +411,8 @@ impl Item {
             Item::Steps => ui().turns_label(v.max_turns),
             Item::Continue => menu.resume.into(),
             Item::Stop => menu.stop.into(),
+            Item::Settings => menu.settings.into(),
+            Item::Pause => if v.paused { menu.unpause } else { menu.pause }.into(),
             Item::Quit => menu.quit.into(),
         }
     }
@@ -409,6 +428,7 @@ impl Item {
 
     fn enabled(self, v: &View) -> bool {
         match self {
+            Item::Write | Item::HandsFree => !v.paused,
             Item::Continue => v.resumable,
             Item::Stop => v.active,
             _ => true,
@@ -423,6 +443,8 @@ impl Item {
             Item::Steps => Choice::MaxTurns(next_turns(v.max_turns)),
             Item::Continue => Choice::Continue,
             Item::Stop => Choice::Stop,
+            Item::Settings => Choice::Panel,
+            Item::Pause => Choice::Pause(!v.paused),
             Item::Quit => Choice::Quit,
         }
     }
@@ -450,7 +472,7 @@ fn layout(fonts: &Fonts, view: &View, menu: bool) -> Layout {
     if menu {
         y += SEPARATOR_H;
         for item in ITEMS {
-            if item == Item::Quit {
+            if item == AFTER_LINE {
                 y += SEPARATOR_H;
             }
             items.push((item, y));
@@ -484,7 +506,7 @@ fn draw(fonts: &Fonts, view: &View, menu: bool, hover: Option<Item>, s: f64) -> 
         c.rounded(f(PAD), f(line_y), f(WIDTH - 2.0 * PAD), f(1.0).max(1.0), 0.0, [70, 70, 76], 1.0);
         for &(item, top) in &l.items {
             let enabled = item.enabled(view);
-            if item == Item::Quit {
+            if item == AFTER_LINE {
                 let y = top - SEPARATOR_H / 2.0;
                 c.rounded(f(PAD), f(y), f(WIDTH - 2.0 * PAD), f(1.0).max(1.0), 0.0, [70, 70, 76], 1.0);
             }
@@ -1171,6 +1193,7 @@ mod tests {
             gate: GateState::Thinking,
             companion: Companion::Hidden,
             max_turns: 0,
+            paused: false,
             display: Rect::new(0.0, 0.0, 1600.0, 900.0),
         }
     }
@@ -1330,11 +1353,24 @@ mod tests {
         let short = layout(&fonts, &view(None), false);
         assert!(short.height < l.height);
         let menu = layout(&fonts, &view(None), true);
-        assert_eq!(menu.items.len(), 7);
-        assert!(menu.height > short.height + 7.0 * ITEM_H);
+        assert_eq!(menu.items.len(), ITEMS.len());
+        assert!(menu.height > short.height + ITEMS.len() as f64 * ITEM_H);
         // The steps option states what is present and moves to the next.
         assert_eq!(Item::Steps.label(&view(None)), ui().text("Steps per task: unlimited", "Pasos por tarea: sin límite"));
         assert_eq!(Item::Steps.choice(&view(None)), Choice::MaxTurns(20));
+    }
+
+    #[test]
+    fn the_menu_puts_the_app_on_hold_and_back_to_work() {
+        let mut v = view(None);
+        assert_eq!((Item::Pause.label(&v), Item::Pause.choice(&v)), (ui().menu().pause.to_string(), Choice::Pause(true)));
+        assert!(Item::Write.enabled(&v) && Item::HandsFree.enabled(&v));
+        v.paused = true;
+        assert_eq!((Item::Pause.label(&v), Item::Pause.choice(&v)), (ui().menu().unpause.to_string(), Choice::Pause(false)));
+        assert!(!Item::Write.enabled(&v) && !Item::HandsFree.enabled(&v));
+        // The settings are there in any case.
+        assert!(Item::Settings.enabled(&v));
+        assert_eq!(Item::Settings.choice(&v), Choice::Panel);
     }
 
     #[test]

@@ -4,6 +4,10 @@
 use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// The key in use came from the environment.
+static FROM_ENV: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone)]
 pub struct Key(Arc<String>);
@@ -33,7 +37,13 @@ impl Key {
         let key = std::env::var("OPENAI_API_KEY").ok().and_then(|text| Key::new(&text));
         // SAFETY: called at startup, before spawning any other thread.
         unsafe { std::env::remove_var("OPENAI_API_KEY") };
+        FROM_ENV.store(key.is_some(), Ordering::SeqCst);
         key
+    }
+
+    /// The app started with a key in `OPENAI_API_KEY`: the next time that one counts again, and not the one it keeps.
+    pub fn env_wins() -> bool {
+        FROM_ENV.load(Ordering::SeqCst)
     }
 }
 

@@ -23,24 +23,23 @@ use super::desktop::{MacDesktop, window_infos};
 use super::hooks::{Handlers, Hooks};
 use super::input::MacInput;
 use super::key;
-use crate::app::{NoVoice, Screen, Shell};
-use crate::config::{Config, data_base, data_dir, scripted_model};
+use crate::app::{Screen, Shell};
+use crate::config::{Config, data_base, data_dir};
 use crate::core::brain::BrainOptions;
 use crate::core::gate::Gate;
 use crate::core::lessons::Lessons;
 use crate::core::log::Log;
 use crate::core::memory::Memory;
-use crate::core::model::Model;
 use crate::core::os::Os;
 use crate::core::screen::FrameSource;
 use crate::entry::{Entry, Looks, token};
-use crate::locale::{system_language, ui, voice_languages};
-use crate::openai::client::{NoKey, OpenAi};
-use crate::openai::file_audio::FileAudio;
+use crate::live::parts::{self, Maker};
+use crate::live::switch::Switch;
+use crate::live::{Live, Setup};
+use crate::locale::ui;
 use crate::openai::spend::Spend;
-use crate::openai::voice::{AudioSource, VoiceOptions, connector};
 use crate::run::hud::Tone;
-use crate::run::{Parts, Run, VoiceParts};
+use crate::run::{Parts, Run};
 
 /// A visible and blocking warning, only for what prevents startup. Outside the main thread, to the error output.
 pub fn alert(text: &str) {
@@ -108,8 +107,6 @@ fn session(data: &Path) -> Result<(), String> {
     crate::core::safety::block_also(&config.blocked_apps);
     // The ones that are not understood already go in config_unknown.
     let _ = crate::core::safety::block_keys_also(&config.blocked_keys);
-    // The languages the transcription expects.
-    let languages = voice_languages(&config.voice_languages, system_language().as_deref());
     let log = Log::open(&data.join("logs")).unwrap_or_else(|_| Log::none());
     log.write(
         "session_started",
@@ -123,11 +120,13 @@ fn session(data: &Path) -> Result<(), String> {
     memory.start(config.memory);
     let spend = Arc::new(Spend::open(data.join("spend.jsonl"), config.cap_usd));
     let key = if config.is_simulated() { None } else { key::load(data) };
-    let model: Arc<dyn Model> = match &key {
-        Some(k) => OpenAi::new(k.clone(), &config.base_url, &config.model, spend.clone(), log.clone())?,
-        None if !config.is_simulated() => Arc::new(NoKey),
-        None => scripted_model(data, &config),
-    };
+    let maker = Arc::new(Maker {
+        data: data.to_path_buf(),
+        spend: spend.clone(),
+        log: log.clone(),
+        microphone: Box::new(|| Arc::new(MacMic::default())),
+    });
+    let switch = Switch::new(maker.model(&config, key.as_ref())?);
 
     let frames = MacFrames::start()?;
     // macOS asks whether the app may look at the screen when it first does, and again every month. Better now than over
@@ -148,11 +147,7 @@ fn session(data: &Path) -> Result<(), String> {
         let frames = frames.clone();
         Box::new(move || frames.wake())
     };
-    let no_voice = match &key {
-        Some(_) => None,
-        None if config.is_simulated() => Some(NoVoice::Simulated),
-        None => Some(NoVoice::NoKey),
-    };
+    let no_voice = parts::no_voice(&config, key.as_ref());
     let shell = Shell::new(render, wake, no_voice, config.talk_key.label());
     shell.set_companion(config.companion, Some(data.to_path_buf()));
     shell.set_max_turns(config.max_turns);
@@ -169,6 +164,7 @@ fn session(data: &Path) -> Result<(), String> {
         // No own cursor on macOS yet: the menu does not show it.
         cursor: None,
         max_turns: config.max_turns,
+        paused: false,
         display: frames.display(),
     };
     let chooser = shell.clone();
@@ -177,7 +173,7 @@ fn session(data: &Path) -> Result<(), String> {
     *desktop.capsule.lock().unwrap_or_else(|e| e.into_inner()) = capsule.window();
 
     let (talker, stopper, helper) = (shell.clone(), shell.clone(), shell.clone());
-    super::hooks::set_talk_key(config.talk_key);
+    super::hooks::set_talk_key(Some(config.talk_key));
     let hooks = Hooks::start(
         config.only_escape,
         Handlers {
@@ -199,38 +195,7 @@ fn session(data: &Path) -> Result<(), String> {
         log.write("only_new_windows", json!({"folder": gate.folder.is_some()}));
     }
 
-    let voice = match &key {
-        Some(k) => {
-            let notify_shell = shell.clone();
-            // With `test_voice`, a WAV plays the part of the microphone.
-            let audio: Arc<dyn AudioSource> = match &config.test_voice {
-                Some(path) => {
-                    let path = data.join(path);
-                    log.write("test_voice", json!({"file": path.file_name().map(|n| n.to_string_lossy().into_owned())}));
-                    shell.set_test_voice(true);
-                    Arc::new(FileAudio::new(path))
-                }
-                None => Arc::new(MacMic::default()),
-            };
-            // The names of `words` help the transcription; they never go to the log.
-            let words = config.words.clone();
-            Some(VoiceParts {
-                options: VoiceOptions {
-                    languages: languages.clone(),
-                    keywords: Arc::new(move || words.clone()),
-                    ear: config.ear,
-                    ..VoiceOptions::default()
-                },
-                audio,
-                connect: connector(k.clone(), &config.base_url)?,
-                callbacks: crate::app::voice_callbacks(&shell),
-                spend: Some(spend.clone()),
-                may_listen: Arc::new(|| true),
-                notify: Arc::new(move |e| notify_shell.talk_key(e)),
-            })
-        }
-        None => None,
-    };
+    let voice = maker.voice(&config, key.as_ref(), &shell)?;
 
     // Without its layer there are no marks, and the app goes on.
     let marks = crate::core::marks::Board::new();
@@ -241,7 +206,7 @@ fn session(data: &Path) -> Result<(), String> {
     let events = shell.clone();
     let run = Run::start(Parts {
         options,
-        model,
+        model: switch.clone(),
         frames: frames.clone(),
         desktop: desktop.clone(),
         sink,
@@ -257,6 +222,20 @@ fn session(data: &Path) -> Result<(), String> {
     if let Some(e) = frames.last_error() {
         shell.fail(&format!("Screen capture did not start: {e}"));
     }
+
+    // From here on the settings can change, and the app go on hold.
+    let live = Live::start(Setup {
+        data: data.to_path_buf(),
+        config: config.clone(),
+        key,
+        shell: shell.clone(),
+        run: run.clone(),
+        switch,
+        spend,
+        memory: memory.clone(),
+        log: log.clone(),
+        system: maker.system(&shell, Box::new(|talk| super::hooks::set_talk_key(talk.map(|(key, _)| key))), Box::new(|_| {})),
+    })?;
 
     // Local control. Without it, the app continues: it only warns.
     let own = std::process::id();
@@ -305,6 +284,7 @@ fn session(data: &Path) -> Result<(), String> {
     if let Some(e) = entry.as_mut() {
         e.close();
     }
+    live.close();
     run.shutdown();
     capsule.close();
     drop(hooks);

@@ -16,23 +16,22 @@ use super::desktop::LinDesktop;
 use super::input::LinInput;
 use super::key;
 use super::watch::{Handlers, Source, UserWatch};
-use crate::app::{Choice, NoVoice, Screen, Shell};
-use crate::config::{Config, data_dir, scripted_model};
+use crate::app::{Choice, Screen, Shell};
+use crate::config::{Config, data_dir};
 use crate::core::brain::BrainOptions;
 use crate::core::gate::Gate;
 use crate::core::lessons::Lessons;
 use crate::core::log::Log;
 use crate::core::memory::Memory;
-use crate::core::model::Model;
 use crate::core::os::Os;
 use crate::entry::{Entry, Looks, token};
-use crate::locale::{system_language, ui, voice_languages};
-use crate::openai::client::{NoKey, OpenAi};
-use crate::openai::file_audio::FileAudio;
+use crate::live::parts::{self, Maker};
+use crate::live::switch::Switch;
+use crate::live::{Live, Setup};
+use crate::locale::{system_language, ui};
 use crate::openai::spend::Spend;
-use crate::openai::voice::{AudioSource, VoiceOptions, connector};
 use crate::run::hud::Tone;
-use crate::run::{Parts, Run, VoiceParts};
+use crate::run::{Parts, Run};
 
 /// Only one at a time: two watchers and two capsules would get in each other's way. The lock is released when the file is
 /// closed.
@@ -122,7 +121,7 @@ fn session(data: &Path) -> Result<(), String> {
     // The ones that are not understood already go in config_unknown.
     let _ = crate::core::safety::block_keys_also(&config.blocked_keys);
     // The languages the transcription expects, and the names of the apps.
-    let languages = voice_languages(&config.voice_languages, system_language().as_deref());
+    let languages = parts::spoken(&config);
     let log = Log::open(&data.join("logs")).unwrap_or_else(|_| Log::none());
     let compositor = Compositor::detect();
     log.write(
@@ -137,17 +136,19 @@ fn session(data: &Path) -> Result<(), String> {
     memory.start(config.memory);
     let spend = Arc::new(Spend::open(data.join("spend.jsonl"), config.cap_usd));
     let key = if config.is_simulated() { None } else { key::load(data) };
-    let model: Arc<dyn Model> = match &key {
-        Some(k) => OpenAi::new(k.clone(), &config.base_url, &config.model, spend.clone(), log.clone())?,
-        None if !config.is_simulated() => Arc::new(NoKey),
-        None => scripted_model(data, &config),
-    };
+    let maker = Arc::new(Maker {
+        data: data.to_path_buf(),
+        spend: spend.clone(),
+        log: log.clone(),
+        microphone: Box::new(|| Arc::new(LinMic::default())),
+    });
+    let switch = Switch::new(maker.model(&config, key.as_ref())?);
 
     // The capture follows the focus monitor.
     let picker = compositor.clone();
     let frames = LinFrames::start(Box::new(move || picker.focused_output()))?;
     let desktop = Arc::new(LinDesktop::new(frames.clone(), compositor.clone(), config.launch_prefix.clone()));
-    apps::warm(apps::Languages { system: system_language(), spoken: languages.clone() });
+    apps::warm(apps::Languages { system: system_language(), spoken: languages });
 
     let capsule_slot: Arc<OnceLock<Arc<LinCapsule>>> = Arc::new(OnceLock::new());
     let render = {
@@ -165,11 +166,7 @@ fn session(data: &Path) -> Result<(), String> {
             frames.wake();
         })
     };
-    let no_voice = match &key {
-        Some(_) => None,
-        None if config.is_simulated() => Some(NoVoice::Simulated),
-        None => Some(NoVoice::NoKey),
-    };
+    let no_voice = parts::no_voice(&config, key.as_ref());
     // The focused app does not see the talk key, voice only: without it there is nothing to say.
     let swallow = config.swallow_talk_key && no_voice.is_none();
     let shell = Shell::new(render, wake, no_voice, config.talk_key.label());
@@ -186,6 +183,7 @@ fn session(data: &Path) -> Result<(), String> {
         gate: crate::companion::GateState::Idle,
         companion: config.companion,
         max_turns: config.max_turns,
+        paused: false,
         display: frames.display(),
     };
     let (chooser, prompt_compositor, prompt_log) = (shell.clone(), compositor.clone(), log.clone());
@@ -203,8 +201,7 @@ fn session(data: &Path) -> Result<(), String> {
     let watch = UserWatch::start(
         compositor.clone(),
         config.only_escape,
-        config.talk_key,
-        swallow,
+        Some((config.talk_key, swallow)),
         Handlers {
             talk: Box::new(move |g| talker.talk(g)),
             stop: Box::new(move |r| stopper.takeover(r)),
@@ -230,38 +227,7 @@ fn session(data: &Path) -> Result<(), String> {
         log.write("only_new_windows", json!({"folder": gate.folder.is_some()}));
     }
 
-    let voice = match &key {
-        Some(k) => {
-            let notify_shell = shell.clone();
-            // With `test_voice`, a WAV plays the part of the microphone.
-            let audio: Arc<dyn AudioSource> = match &config.test_voice {
-                Some(path) => {
-                    let path = data.join(path);
-                    log.write("test_voice", json!({"file": path.file_name().map(|n| n.to_string_lossy().into_owned())}));
-                    shell.set_test_voice(true);
-                    Arc::new(FileAudio::new(path))
-                }
-                None => Arc::new(LinMic::default()),
-            };
-            // The names of `words` help the transcription; they never go to the log.
-            let words = config.words.clone();
-            Some(VoiceParts {
-                options: VoiceOptions {
-                    languages: languages.clone(),
-                    keywords: Arc::new(move || words.clone()),
-                    ear: config.ear,
-                    ..VoiceOptions::default()
-                },
-                audio,
-                connect: connector(k.clone(), &config.base_url)?,
-                callbacks: crate::app::voice_callbacks(&shell),
-                spend: Some(spend.clone()),
-                may_listen: Arc::new(|| true),
-                notify: Arc::new(move |e| notify_shell.talk_key(e)),
-            })
-        }
-        None => None,
-    };
+    let voice = maker.voice(&config, key.as_ref(), &shell)?;
 
     // The marks on the screen: a layer above everything, which steps aside for the captures of the model.
     let marks = crate::core::marks::Board::new();
@@ -272,7 +238,7 @@ fn session(data: &Path) -> Result<(), String> {
     let events = shell.clone();
     let run = Run::start(Parts {
         options,
-        model,
+        model: switch.clone(),
         frames: frames.clone(),
         desktop: desktop.clone(),
         sink,
@@ -291,6 +257,25 @@ fn session(data: &Path) -> Result<(), String> {
         // Without a keyboard to watch, there is no talk key or Esc: tasks arrive via the menu or local control.
         shell.notice("No keyboard access: the talk key and Esc will not work. See the README.");
     }
+
+    // From here on the settings can change, and the app go on hold.
+    let hears = watch.clone();
+    let live = Live::start(Setup {
+        data: data.to_path_buf(),
+        config: config.clone(),
+        key,
+        shell: shell.clone(),
+        run: run.clone(),
+        switch,
+        spend,
+        memory: memory.clone(),
+        log: log.clone(),
+        system: maker.system(
+            &shell,
+            Box::new(move |talk| hears.set_talk_key(talk)),
+            Box::new(|spoken| apps::warm(apps::Languages { system: system_language(), spoken })),
+        ),
+    })?;
 
     // Local control. Without it, the app continues: it only warns.
     let own = std::process::id();
@@ -335,6 +320,7 @@ fn session(data: &Path) -> Result<(), String> {
     if let Some(e) = entry.as_mut() {
         e.close();
     }
+    live.close();
     run.shutdown();
     capsule.close();
     // The other copies of the watcher (mouse and virtual keyboard) live longer: the shortcuts are removed now.

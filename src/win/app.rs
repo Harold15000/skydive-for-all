@@ -17,23 +17,22 @@ use super::desktop::WinDesktop;
 use super::hooks::{Handlers, Hooks};
 use super::input::WinInput;
 use super::{idle_ms, init, key, session_id, wide, winlist};
-use crate::app::{NoVoice, Screen, Shell};
-use crate::config::{Config, data_dir, scripted_model};
+use crate::app::{Screen, Shell};
+use crate::config::{Config, data_dir};
 use crate::core::brain::BrainOptions;
 use crate::core::gate::Gate;
 use crate::core::lessons::Lessons;
 use crate::core::log::Log;
 use crate::core::memory::Memory;
-use crate::core::model::Model;
 use crate::core::os::Os;
 use crate::entry::{Entry, Looks, token};
-use crate::locale::{system_language, ui, voice_languages};
-use crate::openai::client::{NoKey, OpenAi};
-use crate::openai::file_audio::FileAudio;
+use crate::live::parts::{self, Maker};
+use crate::live::switch::Switch;
+use crate::live::{Live, Setup};
+use crate::locale::ui;
 use crate::openai::spend::Spend;
-use crate::openai::voice::{AudioSource, VoiceOptions, connector};
 use crate::run::hud::Tone;
-use crate::run::{Parts, Run, VoiceParts};
+use crate::run::{Parts, Run};
 
 /// A visible and blocking notice, only for what prevents startup.
 pub fn alert(text: &str) {
@@ -68,8 +67,6 @@ fn session() -> Result<(), String> {
     crate::core::safety::block_also(&config.blocked_apps);
     // The ones that are not understood already go in config_unknown.
     let _ = crate::core::safety::block_keys_also(&config.blocked_keys);
-    // The languages the transcription expects.
-    let languages = voice_languages(&config.voice_languages, system_language().as_deref());
     let log = Log::open(&data.join("logs")).unwrap_or_else(|_| Log::none());
     log.write(
         "session_started",
@@ -83,11 +80,13 @@ fn session() -> Result<(), String> {
     memory.start(config.memory);
     let spend = Arc::new(Spend::open(data.join("spend.jsonl"), config.cap_usd));
     let key = if config.is_simulated() { None } else { key::load(&data) };
-    let model: Arc<dyn Model> = match &key {
-        Some(k) => OpenAi::new(k.clone(), &config.base_url, &config.model, spend.clone(), log.clone())?,
-        None if !config.is_simulated() => Arc::new(NoKey),
-        None => scripted_model(&data, &config),
-    };
+    let maker = Arc::new(Maker {
+        data: data.clone(),
+        spend: spend.clone(),
+        log: log.clone(),
+        microphone: Box::new(|| Arc::new(WinMic::default())),
+    });
+    let switch = Switch::new(maker.model(&config, key.as_ref())?);
 
     let frames = WinFrames::start()?;
     let desktop = Arc::new(WinDesktop::new(frames.clone()));
@@ -109,11 +108,7 @@ fn session() -> Result<(), String> {
             frames.wake();
         })
     };
-    let no_voice = match &key {
-        Some(_) => None,
-        None if config.is_simulated() => Some(NoVoice::Simulated),
-        None => Some(NoVoice::NoKey),
-    };
+    let no_voice = parts::no_voice(&config, key.as_ref());
     // Without voice, the talk key does nothing: let it remain for the apps.
     let swallow = config.swallow_talk_key && no_voice.is_none();
     let shell = Shell::new(render, wake, no_voice, config.talk_key.label());
@@ -131,6 +126,7 @@ fn session() -> Result<(), String> {
         companion: config.companion,
         cursor: Some(config.cursor),
         max_turns: config.max_turns,
+        paused: false,
         display: frames.display(),
     };
     let chooser = shell.clone();
@@ -146,8 +142,7 @@ fn session() -> Result<(), String> {
     let (talker, stopper, helper, away_log) = (shell.clone(), shell.clone(), shell.clone(), log.clone());
     let hooks = Hooks::start(
         config.only_escape,
-        config.talk_key,
-        swallow,
+        Some((config.talk_key, swallow)),
         Handlers {
             talk: Box::new(move |g| talker.talk(g)),
             stop: Box::new(move |r| stopper.takeover(r)),
@@ -173,38 +168,7 @@ fn session() -> Result<(), String> {
         log.write("only_new_windows", json!({"folder": gate.folder.is_some()}));
     }
 
-    let voice = match &key {
-        Some(k) => {
-            let notify_shell = shell.clone();
-            // With `test_voice`, a WAV plays the part of the microphone.
-            let audio: Arc<dyn AudioSource> = match &config.test_voice {
-                Some(path) => {
-                    let path = data.join(path);
-                    log.write("test_voice", json!({"file": path.file_name().map(|n| n.to_string_lossy().into_owned())}));
-                    shell.set_test_voice(true);
-                    Arc::new(FileAudio::new(path))
-                }
-                None => Arc::new(WinMic::default()),
-            };
-            // The names of `words` help the transcription; they never go to the log.
-            let words = config.words.clone();
-            Some(VoiceParts {
-                options: VoiceOptions {
-                    languages: languages.clone(),
-                    keywords: Arc::new(move || words.clone()),
-                    ear: config.ear,
-                    ..VoiceOptions::default()
-                },
-                audio,
-                connect: connector(k.clone(), &config.base_url)?,
-                callbacks: crate::app::voice_callbacks(&shell),
-                spend: Some(spend.clone()),
-                may_listen: Arc::new(|| true),
-                notify: Arc::new(move |e| notify_shell.talk_key(e)),
-            })
-        }
-        None => None,
-    };
+    let voice = maker.voice(&config, key.as_ref(), &shell)?;
 
     // The marks on the screen, in their layered window, which stays out of captures.
     let marks = crate::core::marks::Board::new();
@@ -215,7 +179,7 @@ fn session() -> Result<(), String> {
     let events = shell.clone();
     let run = Run::start(Parts {
         options,
-        model,
+        model: switch.clone(),
         frames: frames.clone(),
         desktop: desktop.clone(),
         sink,
@@ -231,6 +195,21 @@ fn session() -> Result<(), String> {
     if let Some(e) = frames.last_error() {
         shell.fail(&format!("Screen capture did not start: {e}"));
     }
+
+    // From here on the settings can change, and the app go on hold.
+    let live = Live::start(Setup {
+        data: data.clone(),
+        config: config.clone(),
+        key,
+        shell: shell.clone(),
+        run: run.clone(),
+        switch,
+        spend,
+        memory: memory.clone(),
+        log: log.clone(),
+        system: maker.system(&shell, Box::new(super::hooks::set_talk_key), Box::new(|_| {})),
+    })?;
+
     // Local control. Without it, the app continues: it only warns.
     let own = std::process::id();
     let looks = Looks {
@@ -274,6 +253,7 @@ fn session() -> Result<(), String> {
     if let Some(e) = entry.as_mut() {
         e.close();
     }
+    live.close();
     run.shutdown();
     capsule.close();
     super::hooks::remember(&idle_file);

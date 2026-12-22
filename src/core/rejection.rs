@@ -28,6 +28,8 @@ pub enum Rejection {
     Cancelled,
     ListeningLost,
     Typing,
+    /// The user put the whole app on hold, in its menu or its panel.
+    AppPaused,
     SpeechLost,
     NoInstruction,
     CancelledByUser,
@@ -72,6 +74,7 @@ impl Rejection {
             Rejection::Cancelled => "cancelled",
             Rejection::ListeningLost => "listeningLost",
             Rejection::Typing => "typing",
+            Rejection::AppPaused => "appPaused",
             Rejection::SpeechLost => "speechLost",
             Rejection::NoInstruction => "noInstruction",
             Rejection::CancelledByUser => "cancelledByUser",
@@ -102,7 +105,7 @@ impl Rejection {
 
     /// The task is only interrupted: it resumes when the user says so.
     pub fn is_pause(self) -> bool {
-        self.is_takeover() || self == Rejection::Typing || self == Rejection::SpeechLost
+        self.is_takeover() || matches!(self, Rejection::Typing | Rejection::AppPaused | Rejection::SpeechLost)
     }
 
     pub fn is_stale(self) -> bool {
@@ -143,6 +146,7 @@ impl Rejection {
             | Rejection::TakeoverScroll
             | Rejection::TakeoverMove => "The user took control of the computer.",
             Rejection::Typing => "Paused while the user types.",
+            Rejection::AppPaused => "The user paused the assistant.",
             Rejection::SpeechLost => "The user said something that could not be understood.",
             Rejection::NoInstruction => "There is no complete instruction.",
             Rejection::CancelledByUser => "The user asked to stop.",
@@ -191,6 +195,10 @@ impl Rejection {
             Rejection::Timeout => ("Time ran out.", "Se agotó el tiempo."),
             Rejection::Cancelled => ("Cancelled.", "Cancelado."),
             Rejection::Typing => ("Waiting while you type.", "Esperando mientras escribes."),
+            Rejection::AppPaused => (
+                "The task was half way when you paused the app. Choose Resume to go on.",
+                "La tarea quedó a medias al pausar la app. Elige Continuar para seguir.",
+            ),
             Rejection::SpeechLost => ("I did not understand that. Say it again.", "No se entendió lo que dijiste. Dilo otra vez."),
             Rejection::NoInstruction => (
                 "That was not a complete instruction, so nothing was done. Say it or type it again.",

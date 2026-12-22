@@ -68,6 +68,8 @@ pub struct View {
     pub cursor: Option<bool>,
     /// `max_steps`, for its menu option.
     pub max_turns: usize,
+    /// The whole app is on hold.
+    pub paused: bool,
     /// The captured monitor.
     pub display: Rect,
 }
@@ -95,6 +97,7 @@ impl View {
             companion: screen.companion,
             cursor: screen.cursor,
             max_turns: screen.max_turns,
+            paused: screen.paused,
             display,
         }
     }
@@ -119,13 +122,27 @@ enum Item {
     Cursor = 7,
     /// `max_steps`: each click moves to the next option.
     Steps = 8,
+    Settings = 9,
+    /// The whole app on hold, or back to work.
+    Pause = 10,
 }
 
 impl Item {
     fn from_tag(tag: isize) -> Option<Item> {
-        [Item::Write, Item::HandsFree, Item::Continue, Item::Stop, Item::Quit, Item::Companion, Item::Cursor, Item::Steps]
-            .into_iter()
-            .find(|i| *i as isize == tag)
+        [
+            Item::Write,
+            Item::HandsFree,
+            Item::Continue,
+            Item::Stop,
+            Item::Quit,
+            Item::Companion,
+            Item::Cursor,
+            Item::Steps,
+            Item::Settings,
+            Item::Pause,
+        ]
+        .into_iter()
+        .find(|i| *i as isize == tag)
     }
 }
 
@@ -369,6 +386,8 @@ define_class!(
                     let next = next_turns(shared.view().max_turns);
                     shared.choose(Choice::MaxTurns(next));
                 }
+                Some(Item::Settings) => shared.choose(Choice::Panel),
+                Some(Item::Pause) => shared.choose(Choice::Pause(!shared.view().paused)),
                 None => {}
             }
         }
@@ -415,8 +434,8 @@ fn open_menu(view: &CapsuleView) {
         menu.addItem(&entry);
     };
     let texts = ui().menu();
-    add(Item::Write, texts.write, false, true);
-    add(Item::HandsFree, texts.hands_free, v.hands_free, true);
+    add(Item::Write, texts.write, false, !v.paused);
+    add(Item::HandsFree, texts.hands_free, v.hands_free, !v.paused);
     add(Item::Companion, texts.companion, v.companion.shown(), true);
     if let Some(on) = v.cursor {
         add(Item::Cursor, texts.cursor, on, true);
@@ -425,6 +444,8 @@ fn open_menu(view: &CapsuleView) {
     add(Item::Continue, texts.resume, false, v.resumable);
     add(Item::Stop, texts.stop, false, v.active);
     menu.addItem(&NSMenuItem::separatorItem(mtm));
+    add(Item::Settings, texts.settings, false, true);
+    add(Item::Pause, if v.paused { texts.unpause } else { texts.pause }, false, true);
     add(Item::Quit, texts.quit, false, true);
     let below = NSPoint::new(PAD, view.bounds().size.height + 4.0);
     menu.popUpMenuPositioningItem_atLocation_inView(None, below, Some(view));

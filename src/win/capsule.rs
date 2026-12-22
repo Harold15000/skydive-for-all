@@ -22,7 +22,8 @@ use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DispatchMessageW, ES_AUTOHSCROLL,
+    ASFW_ANY, AllowSetForegroundWindow, AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
+    DispatchMessageW, ES_AUTOHSCROLL,
     GetCursorPos, GetForegroundWindow, GetMessageW, GetWindowTextLengthW, GetWindowTextW, HMENU, HWND_TOPMOST,
     IDC_ARROW, KillTimer, LWA_ALPHA, LoadCursorW, MA_NOACTIVATE, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR,
     MF_STRING, MSG,
@@ -78,6 +79,8 @@ pub struct View {
     pub cursor: Option<bool>,
     /// `max_steps`, for its submenu.
     pub max_turns: usize,
+    /// The whole app is on hold.
+    pub paused: bool,
     /// The monitor where it goes.
     pub display: Rect,
 }
@@ -105,6 +108,7 @@ impl View {
             companion: screen.companion,
             cursor: screen.cursor,
             max_turns: screen.max_turns,
+            paused: screen.paused,
             display,
         }
     }
@@ -425,8 +429,9 @@ fn menu(h: HWND, sh: &Shared) {
             let label = crate::win::wide(label);
             let _ = AppendMenuW(m, flags, id, PCWSTR(label.as_ptr()));
         };
-        append(MF_STRING, 1, menu.write);
-        append(MF_STRING | if view.hands_free { MF_CHECKED } else { Default::default() }, 2, menu.hands_free);
+        let works = if view.paused { MF_GRAYED } else { Default::default() };
+        append(MF_STRING | works, 1, menu.write);
+        append(MF_STRING | works | if view.hands_free { MF_CHECKED } else { Default::default() }, 2, menu.hands_free);
         let shown = if view.companion.shown() { MF_CHECKED } else { Default::default() };
         append(MF_STRING | shown, 6, menu.companion);
         if let Some(on) = view.cursor {
@@ -449,6 +454,8 @@ fn menu(h: HWND, sh: &Shared) {
         append(MF_STRING | if view.resumable { Default::default() } else { MF_GRAYED }, 3, menu.resume);
         append(MF_STRING | if view.active { Default::default() } else { MF_GRAYED }, 4, menu.stop);
         let _ = AppendMenuW(m, MF_SEPARATOR, 0, PCWSTR::null());
+        append(MF_STRING, 8, menu.settings);
+        append(MF_STRING, 9, if view.paused { menu.unpause } else { menu.pause });
         append(MF_STRING, 5, menu.quit);
         let mut at = windows::Win32::Foundation::POINT::default();
         let _ = GetCursorPos(&mut at);
@@ -465,6 +472,12 @@ fn menu(h: HWND, sh: &Shared) {
             5 => choose(Choice::Quit),
             6 => choose(Choice::Companion),
             7 => choose(Choice::Cursor),
+            8 => {
+                // The window of the panel belongs to another program: this one, which has the click, lets it come forward.
+                let _ = AllowSetForegroundWindow(ASFW_ANY);
+                choose(Choice::Panel);
+            }
+            9 => choose(Choice::Pause(!view.paused)),
             n if n >= TURNS_ID as i32 => {
                 if let Some(t) = turns.get(n as usize - TURNS_ID) {
                     choose(Choice::MaxTurns(*t));

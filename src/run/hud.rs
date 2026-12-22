@@ -266,6 +266,13 @@ impl Hud {
         self.set(Phase::Failed, Some(text.to_string()));
     }
 
+    /// What failed no longer counts, for example because the key is another one: ready again.
+    pub fn forget_failure(&mut self) {
+        if self.phase == Phase::Failed {
+            self.set(Phase::Ready, None);
+        }
+    }
+
     /// A notice specific to the app, without changing phase (for example, the key pressed).
     pub fn notice(&mut self, phase: Phase, text: Option<String>) {
         self.set(phase, text);

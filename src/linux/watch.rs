@@ -21,7 +21,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -93,8 +93,13 @@ struct Own {
     pointer: Option<Point>,
 }
 
+/// There is no talk key.
+const NO_KEY: u32 = u32::MAX;
+
 struct Shared {
     own: Mutex<Own>,
+    /// The code of the talk key, or `NO_KEY`. It can change while the app runs.
+    talk: AtomicU32,
     talk_down: AtomicBool,
     /// The talk key is held down and the focused app does not see it as a modifier: what sends input does not wait
     /// for it to be released.
@@ -114,6 +119,10 @@ struct Shared {
 }
 
 impl Shared {
+    fn talk(&self) -> Option<u32> {
+        Some(self.talk.load(Ordering::SeqCst)).filter(|code| *code != NO_KEY)
+    }
+
     fn user(&self) {
         self.last_user.store(now_ms().to_bits(), Ordering::SeqCst);
     }
@@ -150,9 +159,10 @@ pub struct UserWatch {
     binds: Mutex<Binds>,
     /// How shortcuts are set in this Hyprland; known when the first one is set.
     dialect: Mutex<Option<Dialect>>,
-    talk: TalkKey,
-    /// That the focused app does not see the talk key.
-    swallow: bool,
+    /// The talk key, if there is one, and that the focused app does not see it.
+    talk: Mutex<Option<(TalkKey, bool)>>,
+    /// Only one thread at a time sets the shortcuts of Esc and the talk key.
+    installing: Mutex<()>,
     /// How the talk key is heard now.
     plan: Mutex<TalkPlan>,
     /// With right Ctrl remapped on real keyboards, the XKB options to restore on exit.
@@ -172,11 +182,14 @@ pub enum TalkPlan {
     /// by its code, swallows it. On virtual ones (LAN Mouse, with its own layout) it remains Ctrl: from them, it is
     /// expected.
     Remapped { physical: Vec<String> },
+    /// There is no talk key: no voice, or the app on hold.
+    Off,
 }
 
 impl TalkPlan {
     pub fn name(&self) -> &'static str {
         match self {
+            TalkPlan::Off => "none",
             TalkPlan::Seen => "apps see it",
             TalkPlan::Key => "not a modifier",
             TalkPlan::Remapped { .. } => "Right Ctrl remapped on real keyboards",
@@ -403,7 +416,8 @@ struct Binds {
 
 /// The talk key shortcuts, depending on how it is heard. Each one, also with CTRL: on releasing right Ctrl, or with
 /// left Ctrl held down, the modifiers carry it.
-fn talk_binds(plan: &TalkPlan, talk: TalkKey, swallow: bool) -> Vec<Bind> {
+fn talk_binds(plan: &TalkPlan, talk: Option<(TalkKey, bool)>) -> Vec<Bind> {
+    let Some((talk, swallow)) = talk else { return vec![] };
     let both = |key: &str, action, consuming, devices: Option<(bool, Vec<String>)>| {
         ["", "CTRL"]
             .into_iter()
@@ -419,6 +433,7 @@ fn talk_binds(plan: &TalkPlan, talk: TalkKey, swallow: bool) -> Vec<Bind> {
             binds.extend(both(RCTRL_CODE, "talk", false, Some((false, physical.clone()))));
             binds
         }
+        TalkPlan::Off => vec![],
     }
 }
 
@@ -437,17 +452,17 @@ fn modmask(mods: &str) -> i64 {
 }
 
 impl UserWatch {
-    /// Starts the best source available. Once per process. `talk` and `swallow`: the talk key and whether the focused
+    /// Starts the best source available. Once per process. `talk`: the talk key, if there is one, and whether the focused
     /// app should not see it.
     pub fn start(
         compositor: Compositor,
         only_escape: bool,
-        talk: TalkKey,
-        swallow: bool,
+        talk: Option<(TalkKey, bool)>,
         handlers: Handlers,
     ) -> Result<Arc<UserWatch>, String> {
         let shared = Arc::new(Shared {
             own: Mutex::new(Own::default()),
+            talk: AtomicU32::new(talk.map_or(NO_KEY, |(key, _)| key.evdev())),
             talk_down: AtomicBool::new(false),
             talk_free: AtomicBool::new(false),
             last_user: AtomicU64::new(now_ms().to_bits()),
@@ -464,7 +479,6 @@ impl UserWatch {
         let takeovers = Arc::new(AtomicU64::new(0));
         let mut source = Source::Nothing;
         let devices = evdev_devices();
-        let talk_code = talk.evdev();
         if !devices.is_empty() {
             source = Source::Evdev;
             let (tx, shared) = (tx.clone(), shared.clone());
@@ -476,9 +490,10 @@ impl UserWatch {
             let conn = super::connect()?;
             source = Source::Hyprland;
             let (tx2, shared2) = (tx.clone(), shared.clone());
+            let label = talk.map_or(TalkKey::DEFAULT, |(key, _)| key).label();
             std::thread::Builder::new()
                 .name("shortcuts".into())
-                .spawn(move || shortcuts_loop(conn, tx2, shared2, talk_code, talk.label()))
+                .spawn(move || shortcuts_loop(conn, tx2, shared2, label))
                 .map_err(|e| format!("watcher: {e}"))?;
             let (tx3, shared3, comp) = (tx.clone(), shared.clone(), compositor.clone());
             std::thread::Builder::new()
@@ -490,7 +505,7 @@ impl UserWatch {
         let watched = shared.clone();
         std::thread::Builder::new()
             .name("watcher".into())
-            .spawn(move || watch(rx, talk_code, only_escape, handlers, counter, watched))
+            .spawn(move || watch(rx, only_escape, handlers, counter, watched))
             .map_err(|e| format!("watcher: {e}"))?;
         let me = Arc::new(UserWatch {
             shared,
@@ -500,9 +515,9 @@ impl UserWatch {
             raw: tx,
             binds: Mutex::new(Binds::default()),
             dialect: Mutex::new(None),
-            talk,
-            swallow,
-            plan: Mutex::new(TalkPlan::Seen),
+            talk: Mutex::new(talk),
+            installing: Mutex::new(()),
+            plan: Mutex::new(if talk.is_some() { TalkPlan::Seen } else { TalkPlan::Off }),
             remapped_from: Mutex::new(None),
             guard: Mutex::new(None),
         });
@@ -517,6 +532,25 @@ impl UserWatch {
             }
         }
         Ok(me)
+    }
+
+    fn talk(&self) -> Option<(TalkKey, bool)> {
+        *self.talk.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Another talk key, or none, while the app runs. Without one, right Ctrl is a normal key for everyone again.
+    pub fn set_talk_key(&self, talk: Option<(TalkKey, bool)>) {
+        *self.talk.lock().unwrap_or_else(|e| e.into_inner()) = talk;
+        self.shared.talk.store(talk.map_or(NO_KEY, |(key, _)| key.evdev()), Ordering::SeqCst);
+        self.shared.talk_free.store(false, Ordering::SeqCst);
+        self.shared.talk_down.store(false, Ordering::SeqCst);
+        if self.source == Source::Hyprland {
+            if let Err(e) = self.install_permanent() {
+                eprintln!("{}: {e}", crate::brand::TECH);
+            }
+        } else {
+            *self.plan.lock().unwrap_or_else(|e| e.into_inner()) = if talk.is_some() { TalkPlan::Seen } else { TalkPlan::Off };
+        }
     }
 
     pub fn source(&self) -> Source {
@@ -539,7 +573,7 @@ impl UserWatch {
     /// The talk key is held down and the focused app sees it as Ctrl: a click would be Ctrl+click. No, if the press
     /// came from a shortcut that swallows it without being a modifier.
     pub fn talk_seen(&self) -> bool {
-        self.talk_held() && self.talk.is_modifier() && !self.shared.talk_free.load(Ordering::SeqCst)
+        self.talk_held() && !self.shared.talk_free.load(Ordering::SeqCst) && self.talk().is_some_and(|(key, _)| key.is_modifier())
     }
 
     /// How the talk key is heard now.
@@ -720,29 +754,34 @@ impl UserWatch {
     /// heard. If changing right Ctrl does not yield all its shortcuts, it is left as it was: with the option set and
     /// no shortcuts, right Ctrl would do nothing.
     fn install_permanent(&self) -> Result<(), String> {
+        let _installing = self.installing.lock().unwrap_or_else(|e| e.into_inner());
+        if self.shared.quit.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let key = self.talk();
         let (mut added, _) = self.install(&plain_binds(&ESC_BINDS));
         let known = self.dialect().is_some();
-        let mut plan = self.prepare_talk();
-        let (mut talk, mut all) = self.install(&talk_binds(&plan, self.talk, self.swallow));
+        let mut plan = self.prepare_talk(key);
+        let (mut talk, mut all) = self.install(&talk_binds(&plan, key));
         // If Esc did not say how they are set (the user already had one), it is known: again, with what applies.
         if !known && self.dialect().is_some() {
-            let better = self.prepare_talk();
+            let better = self.prepare_talk(key);
             if better != plan {
                 self.remove(&talk);
                 plan = better;
-                (talk, all) = self.install(&talk_binds(&plan, self.talk, self.swallow));
+                (talk, all) = self.install(&talk_binds(&plan, key));
             }
         }
         if matches!(plan, TalkPlan::Remapped { .. }) && !all {
             self.remove(&talk);
             self.restore_remap();
             plan = TalkPlan::Seen;
-            talk = self.install(&talk_binds(&plan, self.talk, self.swallow)).0;
+            talk = self.install(&talk_binds(&plan, key)).0;
         }
         self.remove_stale_talk(&talk);
         *self.plan.lock().unwrap_or_else(|e| e.into_inner()) = plan;
         added.extend(talk);
-        if added.is_empty() {
+        if added.is_empty() && key.is_some() {
             return Err("could not set the Hyprland shortcuts (talk key and Esc)".into());
         }
         self.binds.lock().unwrap_or_else(|e| e.into_inner()).permanent = added;
@@ -781,13 +820,17 @@ impl UserWatch {
 
     /// How the talk key will be heard. With right Ctrl swallowed and the configuration in Lua (which allows keyboard
     /// shortcuts), right Ctrl stops being Ctrl on real keyboards.
-    fn prepare_talk(&self) -> TalkPlan {
-        if self.talk != TalkKey::RightCtrl {
+    fn prepare_talk(&self, talk: Option<(TalkKey, bool)>) -> TalkPlan {
+        let Some((talk, swallow)) = talk else {
+            self.restore_remap();
+            return TalkPlan::Off;
+        };
+        if talk != TalkKey::RightCtrl {
             self.restore_remap();
             return TalkPlan::Key;
         }
         let dialect = *self.dialect.lock().unwrap_or_else(|e| e.into_inner());
-        if !self.swallow || dialect != Some(Dialect::Lua) || !self.remap(Dialect::Lua) {
+        if !swallow || dialect != Some(Dialect::Lua) || !self.remap(Dialect::Lua) {
             self.restore_remap();
             return TalkPlan::Seen;
         }
@@ -939,6 +982,8 @@ impl UserWatch {
     pub fn close(&self) {
         self.shared.quit.store(true, Ordering::SeqCst);
         self.shared.acting_signal.notify_all();
+        // What another thread was setting ends first, and nobody sets anything after this.
+        let _installing = self.installing.lock().unwrap_or_else(|e| e.into_inner());
         let binds = std::mem::take(&mut *self.binds.lock().unwrap_or_else(|e| e.into_inner()));
         self.remove(&binds.clicks);
         self.remove(&binds.permanent);
@@ -970,13 +1015,18 @@ fn react(reaction: Reaction, handlers: &Handlers, takeovers: &AtomicU64) {
     }
 }
 
-fn watch(rx: Receiver<Raw>, talk: u32, only_escape: bool, handlers: Handlers, takeovers: Arc<AtomicU64>, shared: Arc<Shared>) {
-    let mut w = Watch::new(talk, KEY_ESC, only_escape);
+fn watch(rx: Receiver<Raw>, only_escape: bool, handlers: Handlers, takeovers: Arc<AtomicU64>, shared: Arc<Shared>) {
+    let mut w = Watch::new(shared.talk(), KEY_ESC, only_escape);
     let mut down: HashSet<u32> = HashSet::new();
     let mut checked = now_ms();
     let mut lost_told = false;
     loop {
-        match rx.recv_timeout(Duration::from_millis(CHECK_MS)) {
+        let raw = rx.recv_timeout(Duration::from_millis(CHECK_MS));
+        let talk = shared.talk();
+        if let Some(r) = w.set_talk(talk) {
+            react(r, &handlers, &takeovers);
+        }
+        match raw {
             Ok(raw) => {
                 match raw {
                     Raw::Key { code, down: true, own: false } => {
@@ -989,7 +1039,7 @@ fn watch(rx: Receiver<Raw>, talk: u32, only_escape: bool, handlers: Handlers, ta
                     Raw::Button { own: false } | Raw::Wheel { own: false } | Raw::Move { own: false, .. } | Raw::Worked => shared.user(),
                     _ => {}
                 }
-                if !matches!(raw, Raw::Worked) && !matches!(raw, Raw::Key { code, .. } if code != talk) {
+                if !matches!(raw, Raw::Worked) && !matches!(raw, Raw::Key { code, .. } if Some(code) != talk) {
                     shared.not_typing();
                 }
                 for r in w.take(raw, now_ms()) {
@@ -1181,8 +1231,6 @@ enum Shortcut {
 struct ShortcutState {
     tx: Sender<Raw>,
     shared: Arc<Shared>,
-    /// The talk key code for the watcher.
-    talk_code: u32,
 }
 
 impl ShortcutState {
@@ -1191,9 +1239,11 @@ impl ShortcutState {
             // Because it is swallowed without being a modifier, the focused app does not see it: it does not wait for
             // release.
             Shortcut::Talk | Shortcut::TalkFree => {
+                // Its last press, when there is no longer a talk key.
+                let Some(code) = self.shared.talk() else { return };
                 self.shared.talk_free.store(down && which == Shortcut::TalkFree, Ordering::SeqCst);
                 self.shared.talk_down.store(down, Ordering::SeqCst);
-                Raw::Key { code: self.talk_code, down, own: false }
+                Raw::Key { code, down, own: false }
             }
             Shortcut::Escape => Raw::Key { code: KEY_ESC, down, own: self.shared.echo_of_key(KEY_ESC) },
             Shortcut::Click if down => Raw::Button { own: self.shared.echo_of_button() },
@@ -1227,7 +1277,7 @@ impl Dispatch<shortcut::HyprlandGlobalShortcutV1, Shortcut> for ShortcutState {
     }
 }
 
-fn shortcuts_loop(conn: Connection, tx: Sender<Raw>, shared: Arc<Shared>, talk_code: u32, talk_label: &str) {
+fn shortcuts_loop(conn: Connection, tx: Sender<Raw>, shared: Arc<Shared>, talk_label: &str) {
     let failed = |shared: &Shared| shared.alive.store(false, Ordering::SeqCst);
     let Ok((globals, mut queue)) = registry_queue_init::<ShortcutState>(&conn) else { return failed(&shared) };
     let qh = queue.handle();
@@ -1245,7 +1295,7 @@ fn shortcuts_loop(conn: Connection, tx: Sender<Raw>, shared: Arc<Shared>, talk_c
         &qh,
         Shortcut::Click,
     );
-    let mut state = ShortcutState { tx, shared: shared.clone(), talk_code };
+    let mut state = ShortcutState { tx, shared: shared.clone() };
     if queue.roundtrip(&mut state).is_err() {
         return failed(&shared);
     }
@@ -1395,7 +1445,7 @@ mod tests {
         // With right Ctrl changed: by its code, swallowed on real keyboards and not swallowed on virtual ones, which
         // still see it as Ctrl.
         let physical = vec!["at-translated-set-2-keyboard".to_string(), "odd \"keyboard\"".to_string()];
-        let binds = talk_binds(&TalkPlan::Remapped { physical: physical.clone() }, TalkKey::RightCtrl, true);
+        let binds = talk_binds(&TalkPlan::Remapped { physical: physical.clone() }, Some((TalkKey::RightCtrl, true)));
         assert_eq!(binds.len(), 4);
         assert!(binds.iter().all(|b| b.key == RCTRL_CODE));
         let free: Vec<&Bind> = binds.iter().filter(|b| b.action == "talk_free").collect();
@@ -1409,13 +1459,13 @@ mod tests {
              \"odd \\\"keyboard\\\"\" } } })"
         );
         // Without changing it, as always: Control_R, not swallowed, and it waits for release.
-        let plain = talk_binds(&TalkPlan::Seen, TalkKey::RightCtrl, true);
+        let plain = talk_binds(&TalkPlan::Seen, Some((TalkKey::RightCtrl, true)));
         assert!(plain.iter().all(|b| b.key == "Control_R" && b.action == "talk" && !b.consuming && b.devices.is_none()));
         // Another key: it is not a modifier; it is swallowed if requested.
-        let pause = talk_binds(&TalkPlan::Key, TalkKey::Pause, true);
+        let pause = talk_binds(&TalkPlan::Key, Some((TalkKey::Pause, true)));
         assert!(pause.iter().all(|b| b.key == "Pause" && b.action == "talk_free" && b.consuming));
         assert_eq!(Dialect::Keyword.bind(&pause[1], "x:talk_free"), "keyword bind CTRL,Pause,global,x:talk_free");
-        assert!(talk_binds(&TalkPlan::Key, TalkKey::F(13), false).iter().all(|b| b.key == "F13" && !b.consuming));
+        assert!(talk_binds(&TalkPlan::Key, Some((TalkKey::F(13), false))).iter().all(|b| b.key == "F13" && !b.consuming));
     }
 
     #[test]

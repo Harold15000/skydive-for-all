@@ -27,8 +27,10 @@ use crate::run::watch::{Raw, Reaction, Watch};
 
 /// The mark of what the app sends («SkyDiv» in ASCII): what it carries is not from the user.
 pub const MARK: i64 = 0x536B_7944_6976;
-/// The key code of the talk key. Right Cmd, OVC's key, unless the settings say another.
-static TALK_CODE: AtomicU32 = AtomicU32::new(54);
+/// There is no talk key.
+const NO_KEY: u32 = u32::MAX;
+/// The key code of the talk key: right Cmd, OVC's key, unless the settings say another.
+static TALK_CODE: AtomicU32 = AtomicU32::new(NO_KEY);
 const ESCAPE_CODE: u32 = 53;
 /// Having seen nothing in this time, it checks that the tap is still alive before acting.
 const QUIET_MS: f64 = 2_000.0;
@@ -59,13 +61,13 @@ static USER_HELD: AtomicU64 = AtomicU64::new(0);
 /// Cmd, Shift, Option and Control of both sides.
 const HELD_KEYS: [u32; 8] = [54, 55, 56, 58, 59, 60, 61, 62];
 
-/// Before `start`.
-pub fn set_talk_key(key: TalkKey) {
-    TALK_CODE.store(key.mac_code(), Ordering::SeqCst);
+/// The talk key, or none. It can change while the app runs.
+pub fn set_talk_key(key: Option<TalkKey>) {
+    TALK_CODE.store(key.map_or(NO_KEY, TalkKey::mac_code), Ordering::SeqCst);
 }
 
-fn talk_code() -> u32 {
-    TALK_CODE.load(Ordering::SeqCst)
+fn talk_code() -> Option<u32> {
+    Some(TALK_CODE.load(Ordering::SeqCst)).filter(|code| *code != NO_KEY)
 }
 
 /// The modifiers the user holds after this event of theirs.
@@ -93,8 +95,8 @@ pub fn modifiers_held() -> bool {
         && any_modifier(CGEventSource::flags_state(CGEventSourceStateID::CombinedSessionState))
 }
 
-fn makes_it_wait(held: u64, talk: u32) -> bool {
-    HELD_KEYS.iter().any(|k| *k != talk && held & (1 << k) != 0)
+fn makes_it_wait(held: u64, talk: Option<u32>) -> bool {
+    HELD_KEYS.iter().any(|k| Some(*k) != talk && held & (1 << k) != 0)
 }
 
 pub fn last_click() -> Option<Point> {
@@ -157,7 +159,7 @@ fn is_down(code: u32) -> bool {
     CGEventSource::key_state(state, state_code(code) as u16)
         || CGEventSource::key_state(state, code as u16)
         || modifier(code).is_some_and(|(mask, _, _)| CGEventSource::flags_state(state).contains(mask))
-        || code == talk_code() && unknown_since(PROGRAM_TALK.load(Ordering::SeqCst), LAST_OWN.load(Ordering::SeqCst))
+        || Some(code) == talk_code() && unknown_since(PROGRAM_TALK.load(Ordering::SeqCst), LAST_OWN.load(Ordering::SeqCst))
 }
 
 /// A program pressed the talk key at `pressed` (0: it was a keyboard), and the app has sent something since. Both are the
@@ -202,7 +204,7 @@ unsafe extern "C-unwind" fn tap_callback(
     if !own && kind == CGEventType::FlagsChanged {
         let held = held_after(USER_HELD.load(Ordering::SeqCst), code, CGEvent::flags(Some(e)));
         USER_HELD.store(held, Ordering::SeqCst);
-        if code == talk_code() && modifier_down(code, CGEvent::flags(Some(e))) {
+        if Some(code) == talk_code() && modifier_down(code, CGEvent::flags(Some(e))) {
             // Only what a program sends says which one.
             let by_program = CGEvent::integer_value_field(Some(e), CGEventField::EventSourceUnixProcessID) != 0;
             PROGRAM_TALK.store(if by_program { now.to_bits() } else { 0 }, Ordering::SeqCst);
@@ -402,7 +404,11 @@ fn watch(rx: Receiver<Raw>, only_escape: bool, handlers: Handlers, takeovers: Ar
     let mut checked = now_ms();
     let mut lost_told = false;
     loop {
-        match rx.recv_timeout(Duration::from_millis(CHECK_MS)) {
+        let raw = rx.recv_timeout(Duration::from_millis(CHECK_MS));
+        if let Some(r) = w.set_talk(talk_code()) {
+            react(r, &handlers, &takeovers);
+        }
+        match raw {
             Ok(raw) => {
                 for r in w.take(raw, now_ms()) {
                     react(r, &handlers, &takeovers);
@@ -451,7 +457,8 @@ mod tests {
         let held = held_after(0, 54, CGEventFlags(RIGHT_CMD));
         assert_eq!(held, 1 << 54);
         // The talk key never makes the app wait, whichever it is.
-        assert!(!makes_it_wait(held, 54) && makes_it_wait(held, 61) && !makes_it_wait(1 << 61, 61));
+        assert!(!makes_it_wait(held, Some(54)) && makes_it_wait(held, Some(61)) && !makes_it_wait(1 << 61, Some(61)));
+        assert!(makes_it_wait(held, None), "without a talk key it is a key like the others");
         let both = held_after(held, 56, CGEventFlags(RIGHT_CMD | LEFT_SHIFT));
         assert_eq!(both, 1 << 54 | 1 << 56);
         assert_eq!(held_after(both, 56, CGEventFlags(RIGHT_CMD)), 1 << 54);

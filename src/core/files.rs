@@ -15,3 +15,18 @@ pub fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
 pub fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     std::fs::write(path, text)
 }
+
+/// Replaces a private file at once: whoever reads it finds the old one or the new one, never half.
+pub fn replace_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let aside = path.with_extension("new");
+    let _ = std::fs::remove_file(&aside);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let written = options.open(&aside).and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()));
+    written.and_then(|()| std::fs::rename(&aside, path)).inspect_err(|_| {
+        let _ = std::fs::remove_file(&aside);
+    })
+}

@@ -9,10 +9,10 @@ use crate::core::model::ScriptedModel;
 use crate::core::os::Os;
 use crate::core::testkit::{FakeDesktop, Frames, Recorder};
 
-struct Session {
-    run: Arc<Run>,
+pub(crate) struct Session {
+    pub run: Arc<Run>,
     sink: Arc<Recorder>,
-    events: Arc<Mutex<Vec<Event>>>,
+    pub events: Arc<Mutex<Vec<Event>>>,
 }
 
 impl Session {
@@ -37,6 +37,10 @@ impl Session {
         script: impl Fn(&crate::core::model::Request) -> Vec<String> + Send + Sync + 'static,
         voice: Option<VoiceParts>,
     ) -> Session {
+        Session::over(Arc::new(ScriptedModel::new(script)), voice)
+    }
+
+    pub fn over(model: Arc<dyn Model>, voice: Option<VoiceParts>) -> Session {
         let sink = Arc::new(Recorder::default());
         let events = Arc::new(Mutex::new(Vec::new()));
         let seen = events.clone();
@@ -44,7 +48,7 @@ impl Session {
         options.settle = 10.0;
         let parts = Parts {
             options,
-            model: Arc::new(ScriptedModel::new(script)),
+            model,
             frames: Arc::new(Frames::grey()),
             desktop: Arc::new(FakeDesktop::notepad(7)),
             sink: sink.clone(),
@@ -59,7 +63,7 @@ impl Session {
         Session { run: Run::start(parts), sink, events }
     }
 
-    fn wait_for(&self, kind: EventKind) -> Event {
+    pub fn wait_for(&self, kind: EventKind) -> Event {
         for _ in 0..400 {
             if let Some(e) = self.events.lock().unwrap().iter().find(|e| e.kind == kind) {
                 return e.clone();
@@ -198,5 +202,179 @@ fn without_a_task_a_takeover_does_nothing() {
     s.run.bridge.stop(Rejection::TakeoverKey);
     sleep_ms(50.0);
     assert!(s.events.lock().unwrap().is_empty());
+    s.run.shutdown();
+}
+
+/// The app on hold: the task stops as when the user takes over, and can go on later.
+#[test]
+fn a_task_interrupted_by_a_pause_can_go_on_later() {
+    let s = Session::new(&["wait 2000", "click 20 20", "done"]);
+    s.run.submit("espera");
+    s.wait_for(EventKind::Command);
+    s.run.interrupt(Rejection::AppPaused);
+    assert_eq!(s.wait_for(EventKind::Stopped).reason, Some(Rejection::AppPaused));
+    assert!(until(|| s.run.can_continue()));
+    s.events.lock().unwrap().clear();
+    s.run.continue_task();
+    s.wait_for(EventKind::Finished);
+    s.run.shutdown();
+}
+
+/// What was sent a moment before the pause does not start a task after it.
+#[test]
+fn words_on_their_way_are_dropped_by_a_pause() {
+    let s = Session::new(&["click 20 20", "done"]);
+    s.run.submit("haz clic");
+    s.run.interrupt(Rejection::AppPaused);
+    sleep_ms(400.0);
+    assert!(!s.run.is_task_open());
+    assert!(s.events.lock().unwrap().iter().all(|e| e.kind != EventKind::Posted), "{:?}", s.events.lock().unwrap());
+    assert!(s.sink.0.lock().unwrap().is_empty());
+    s.run.shutdown();
+}
+
+pub(crate) fn until(done: impl Fn() -> bool) -> bool {
+    for _ in 0..400 {
+        if done() {
+            return true;
+        }
+        sleep_ms(10.0);
+    }
+    false
+}
+
+/// The voice of a run, with its fake service: the microphone, what was sent and how many connections are ready.
+pub(crate) struct FakeVoice {
+    pub parts: VoiceParts,
+    pub mic: Arc<crate::openai::fake_voice::Mic>,
+    pub sent: Arc<Mutex<Vec<serde_json::Value>>>,
+    pub connected: Arc<AtomicUsize>,
+    pub talk: Arc<Mutex<Vec<TalkKeyEvent>>>,
+    _service: crate::openai::fake::Fake,
+}
+
+pub(crate) fn fake_voice(texts: &[&str], languages: &[&str]) -> FakeVoice {
+    use crate::openai::fake_voice::{self, Mic};
+    use crate::openai::voice::VoiceEvent;
+
+    let (service, sent) = fake_voice::transcriber(texts, true);
+    let mic = Arc::new(Mic::default());
+    let connected = Arc::new(AtomicUsize::new(0));
+    let (count, talk) = (connected.clone(), Arc::new(Mutex::new(Vec::new())));
+    let told = talk.clone();
+    let parts = VoiceParts {
+        options: VoiceOptions { languages: languages.iter().map(|l| l.to_string()).collect(), ..VoiceOptions::default() },
+        audio: mic.clone(),
+        connect: fake_voice::connect(&service),
+        callbacks: Callbacks {
+            on_status: Arc::new(|_| {}),
+            on_event: Arc::new(move |e| {
+                if e == VoiceEvent::Connected {
+                    count.fetch_add(1, Ordering::SeqCst);
+                }
+            }),
+            on_level: Arc::new(|_| {}),
+        },
+        spend: None,
+        may_listen: Arc::new(|| true),
+        notify: Arc::new(move |e| told.lock().unwrap().push(e)),
+    };
+    FakeVoice { parts, mic, sent, connected, talk, _service: service }
+}
+
+#[test]
+fn the_voice_can_be_taken_away_and_given_back() {
+    use crate::core::talk::TalkGesture;
+
+    let first = fake_voice(&["una"], &["es"]);
+    let s = Session::with_voice(&["done"], Some(first.parts.clone()));
+    assert!(until(|| first.connected.load(Ordering::SeqCst) == 1));
+    s.run.set_voice(None);
+    assert!(!s.run.has_voice());
+    s.run.bridge.talk(TalkGesture::Pressed);
+    sleep_ms(80.0);
+    s.run.bridge.talk(TalkGesture::Released);
+    assert_eq!(s.run.start_voice(Arc::new(|_| {})).unwrap_err().code, "missing_key");
+    sleep_ms(200.0);
+    assert_eq!(first.mic.opened.load(Ordering::SeqCst), 0, "no microphone");
+    assert_eq!(first.connected.load(Ordering::SeqCst), 1, "and no new connection");
+
+    // With other settings: they count from the next sentence, without restarting the app.
+    let second = fake_voice(&["haz clic en el botón"], &["fr", "de"]);
+    s.run.set_voice(Some(second.parts.clone()));
+    assert!(s.run.has_voice());
+    assert!(until(|| second.connected.load(Ordering::SeqCst) == 1));
+    s.run.bridge.talk(TalkGesture::Pressed);
+    assert!(until(|| second.mic.is_open()));
+    second.mic.speak(0.4, true);
+    s.run.bridge.talk(TalkGesture::Released);
+    s.wait_for(EventKind::Instruction);
+    let languages = |b: &serde_json::Value| b["session"]["audio"]["input"]["transcription"]["languages"].clone();
+    assert!(second.sent.lock().unwrap().iter().any(|b| languages(b) == serde_json::json!(["fr", "de"])));
+    assert!(second.talk.lock().unwrap().iter().all(|e| matches!(e, TalkKeyEvent::Voice(_))));
+    s.run.shutdown();
+    assert!(!second.mic.is_open());
+}
+
+/// With the key held down, taking the voice away closes the microphone and lets go of what it was holding back.
+#[test]
+fn losing_the_voice_half_way_leaves_nothing_waiting() {
+    use crate::core::talk::TalkGesture;
+
+    let voice = fake_voice(&["una"], &[]);
+    let s = Session::with_voice(&["done"], Some(voice.parts.clone()));
+    assert!(until(|| voice.connected.load(Ordering::SeqCst) == 1));
+    s.run.bridge.talk(TalkGesture::Pressed);
+    assert!(until(|| voice.mic.is_open()));
+    assert!(s.run.bridge.gate.is_holding_speech());
+    s.run.set_voice(None);
+    assert!(!voice.mic.is_open(), "closed on return");
+    assert!(!s.run.bridge.gate.is_holding_speech());
+    s.run.submit("haz algo");
+    s.wait_for(EventKind::FinishedWithoutAction);
+    s.run.shutdown();
+}
+
+/// Whatever has the microphone, the pause closes it: whoever pauses does not have to know which one was open.
+#[test]
+fn a_pause_closes_the_microphone() {
+    use crate::core::talk::TalkGesture;
+
+    let voice = fake_voice(&["una"], &[]);
+    let s = Session::with_voice(&["done"], Some(voice.parts.clone()));
+    s.run.start_voice(Arc::new(|_| {})).unwrap();
+    assert!(until(|| voice.mic.is_open()));
+    s.run.interrupt(Rejection::AppPaused);
+    assert!(until(|| !voice.mic.is_open()) && !s.run.is_hands_free());
+    s.run.bridge.talk(TalkGesture::Pressed);
+    assert!(until(|| voice.mic.is_open()));
+    s.run.interrupt(Rejection::AppPaused);
+    assert!(until(|| !voice.mic.is_open() && !s.run.bridge.gate.is_holding_speech()));
+    s.run.shutdown();
+}
+
+#[test]
+fn hands_free_ends_with_the_voice_and_never_comes_back_alone() {
+    let voice = fake_voice(&["una"], &[]);
+    let s = Session::with_voice(&["done"], Some(voice.parts.clone()));
+    let status = Arc::new(Mutex::new(Vec::new()));
+    let seen = status.clone();
+    s.run.start_voice(Arc::new(move |st| seen.lock().unwrap().push(st))).unwrap();
+    assert!(until(|| voice.mic.is_open()));
+    s.run.set_voice(None);
+    assert!(!voice.mic.is_open() && !s.run.is_hands_free());
+    assert_eq!(status.lock().unwrap().last(), Some(&VoiceStatus::Off));
+    // Turning it on and taking the voice away at the same time, in any order, never leaves a microphone open.
+    for i in 0..20 {
+        s.run.set_voice(Some(voice.parts.clone()));
+        let run = s.run.clone();
+        let starting = std::thread::spawn(move || run.start_voice(Arc::new(|_| {})).is_ok());
+        sleep_ms(f64::from(i % 5));
+        s.run.set_voice(None);
+        let _ = starting.join().unwrap();
+        assert!(until(|| !voice.mic.is_open() && !s.run.is_hands_free()), "round {i}");
+        sleep_ms(10.0);
+        assert!(!voice.mic.is_open(), "round {i}");
+    }
     s.run.shutdown();
 }

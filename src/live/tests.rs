@@ -1,0 +1,243 @@
+//! The settings changing with the whole session running, over fake parts.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use super::*;
+use crate::core::clock::sleep_ms;
+use crate::core::event::EventKind;
+use crate::core::model::ScriptedModel;
+use crate::core::os::Os;
+use crate::core::rejection::Rejection;
+use crate::core::talk::TalkGesture;
+use crate::run::tests::{FakeVoice, Session, fake_voice, until};
+
+struct App {
+    live: Arc<Live>,
+    shell: Arc<Shell>,
+    session: Session,
+    switch: Arc<Switch>,
+    data: PathBuf,
+    /// What the parts of the system were asked for, in order.
+    asked: Arc<Mutex<Vec<String>>>,
+    voice: Arc<FakeVoice>,
+}
+
+fn app(name: &str, settings: &str, key: Option<&str>) -> App {
+    let data = std::env::temp_dir().join(format!("skydive-live-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data);
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join(config::FILE), settings).unwrap();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let voice = Arc::new(fake_voice(&["una"], &[]));
+    let tell = |asked: &Arc<Mutex<Vec<String>>>, what: String| asked.lock().unwrap().push(what);
+
+    let (models, voices, keys, tongues, fake) = (asked.clone(), asked.clone(), asked.clone(), asked.clone(), voice.clone());
+    let system = System {
+        model: Box::new(move |_, key| {
+            tell(&models, format!("model {}", key.map_or("-", |k| k.secret())));
+            Ok(Arc::new(ScriptedModel::new(|_| vec!["done".into()])))
+        }),
+        voice: Box::new(move |config, key| {
+            let Some(key) = key else { return Ok(None) };
+            tell(&voices, format!("voice {} {:?} {:?}", key.secret(), parts::spoken(config), config.words));
+            Ok(Some(fake.parts.clone()))
+        }),
+        talk_key: Box::new(move |talk| tell(&keys, format!("key {:?}", talk.map(|(k, swallow)| (k.label(), swallow))))),
+        languages: Box::new(move |l| tell(&tongues, format!("languages {l:?}"))),
+    };
+    let config = Config::load(&data);
+    let key = key.and_then(Key::new);
+    let switch = Switch::new(Arc::new(ScriptedModel::new(|_| vec!["wait 3000".into()])));
+    let session = Session::over(switch.clone(), key.is_some().then(|| voice.parts.clone()));
+    let shell = Shell::new(Box::new(|_| {}), Box::new(|| {}), parts::no_voice(&config, key.as_ref()), config.talk_key.label());
+    shell.set_companion(config.companion, Some(data.clone()));
+    shell.attach(session.run.clone());
+    let live = Live::start(Setup {
+        data: data.clone(),
+        config,
+        key,
+        shell: shell.clone(),
+        run: session.run.clone(),
+        switch: switch.clone(),
+        spend: Arc::new(Spend::in_memory(5.0)),
+        memory: Arc::new(Memory::in_memory(Os::Linux)),
+        log: Log::none(),
+        system,
+    })
+    .unwrap();
+    App { live, shell, session, switch, data, asked, voice }
+}
+
+impl App {
+    /// What was asked of the system since the last time.
+    fn news(&self) -> Vec<String> {
+        assert!(self.live.wait(5000.0));
+        std::mem::take(&mut *self.asked.lock().unwrap())
+    }
+
+    fn text(&self) -> String {
+        std::fs::read_to_string(self.data.join(config::FILE)).unwrap()
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        self.live.close();
+        self.session.run.shutdown();
+        let _ = std::fs::remove_dir_all(&self.data);
+    }
+}
+
+const RIGHT: &str = if cfg!(target_os = "macos") { "right_cmd" } else { "right_ctrl" };
+const OTHER: (&str, &str) = if cfg!(target_os = "macos") { ("right_option", "Right Option") } else { ("f13", "F13") };
+
+#[test]
+fn a_change_counts_at_once_and_only_where_it_differs() {
+    let a = app("changes", "# mine\nvoice_languages = es\nwords = Pixel\nbudget_usd = 2\nmystery = 7\n", Some("one"));
+    assert!(a.news().is_empty(), "the app has started with these");
+    assert_eq!(a.live.raw("mystery").as_deref(), Some("7"));
+
+    a.live.keep("budget_usd", "3.5").unwrap();
+    a.live.keep("max_steps", "40").unwrap();
+    a.live.keep("companion", "still").unwrap();
+    a.live.keep("memory", "no").unwrap();
+    assert!(a.news().is_empty(), "none of them is a matter of the system");
+    assert_eq!(a.live.spend.cap(), 3.5);
+    assert_eq!(a.session.run.max_turns(), 40);
+    assert!(!a.live.memory.is_enabled());
+
+    a.live.keep("words", "Pixel, Agora").unwrap();
+    assert_eq!(a.news(), [r#"voice one ["es"] ["Pixel", "Agora"]"#]);
+    a.live.keep("voice_languages", "es, fr").unwrap();
+    assert_eq!(a.news(), [r#"languages ["es", "fr"]"#, r#"voice one ["es", "fr"] ["Pixel", "Agora"]"#]);
+    a.live.keep("talk_key", OTHER.0).unwrap();
+    assert_eq!(a.news(), [format!("key {:?}", Some((OTHER.1, true)))]);
+    a.live.keep("talk_key", OTHER.0).unwrap();
+    assert!(a.news().is_empty());
+
+    // What it does not understand changes nothing, neither in the file nor in the app.
+    let before = a.text();
+    for (key, value) in [("budget_usd", "lots"), ("talk_key", "escape"), ("companion", "maybe"), ("nothing", "1"), ("words", "a # b")] {
+        assert!(a.live.keep(key, value).is_err(), "{key}");
+    }
+    assert_eq!(a.text(), before);
+    assert!(before.starts_with("# mine\n") && before.contains("mystery = 7"));
+    assert!(a.news().is_empty());
+    assert_eq!(a.live.config().words, ["Pixel", "Agora"]);
+}
+
+#[test]
+fn on_hold_nobody_listens_and_nothing_is_connected() {
+    let a = app("hold", &format!("voice_languages = es\ntalk_key = {RIGHT}\n"), Some("one"));
+    let right = crate::core::talk::TalkKey::DEFAULT.label();
+    assert!(until(|| a.voice.connected.load(Ordering::SeqCst) == 1));
+    a.session.run.submit("wait for me");
+    a.session.wait_for(EventKind::Command);
+
+    a.shell.set_paused(true);
+    assert_eq!(a.news(), ["key None"]);
+    assert!(!a.session.run.has_voice());
+    let stopped = a.session.wait_for(EventKind::Stopped);
+    assert_eq!(stopped.reason, Some(Rejection::AppPaused));
+    a.shell.talk(TalkGesture::Pressed);
+    sleep_ms(100.0);
+    assert_eq!(a.voice.mic.opened.load(Ordering::SeqCst), 0);
+    assert_eq!(a.voice.connected.load(Ordering::SeqCst), 1);
+    // What changes meanwhile is for later.
+    a.live.keep("words", "Pixel").unwrap();
+    a.live.set_key(Key::new("two").unwrap()).unwrap();
+    assert!(a.news().is_empty());
+
+    a.shell.resume();
+    assert_eq!(a.news(), ["model two".to_string(), r#"voice two ["es"] ["Pixel"]"#.into(), format!("key {:?}", Some((right, true)))]);
+    assert!(a.session.run.has_voice() && !a.shell.is_hands_free());
+    // The task that was half way does not go on alone, but it can.
+    assert!(until(|| a.session.run.can_continue()));
+    a.session.events.lock().unwrap().clear();
+    a.shell.resume();
+    assert!(until(|| a.session.events.lock().unwrap().iter().any(|e| e.kind.is_terminal())));
+}
+
+#[test]
+fn hands_free_comes_back_with_the_app() {
+    let a = app("hands", "voice_languages = es\n", Some("one"));
+    a.shell.set_hands_free(true);
+    assert!(until(|| a.voice.mic.is_open()));
+    a.shell.set_paused(true);
+    assert!(a.live.wait(5000.0));
+    assert!(!a.voice.mic.is_open() && !a.shell.is_hands_free());
+    a.shell.set_paused(false);
+    assert!(until(|| a.voice.mic.is_open() && a.shell.is_hands_free()));
+    // With another name to recognize it goes on too, with a new microphone.
+    let opened = a.voice.mic.opened.load(Ordering::SeqCst);
+    a.live.keep("words", "Pixel").unwrap();
+    assert!(until(|| a.voice.mic.opened.load(Ordering::SeqCst) > opened && a.voice.mic.is_open()));
+    assert!(a.shell.is_hands_free());
+    // Turned off on hold, it stays off.
+    a.shell.set_paused(true);
+    a.shell.set_hands_free(false);
+    a.shell.set_paused(false);
+    assert!(a.live.wait(5000.0));
+    sleep_ms(100.0);
+    assert!(!a.voice.mic.is_open() && !a.shell.is_hands_free());
+}
+
+#[test]
+fn a_first_key_brings_the_voice_without_starting_again() {
+    let a = app("key", "voice_languages = es\n", None);
+    assert!(!a.live.has_key() && !a.session.run.has_voice());
+    a.live.set_key(Key::new("made-up").unwrap()).unwrap();
+    assert_eq!(
+        a.news(),
+        ["model made-up".to_string(), r#"voice made-up ["es"] []"#.into(), format!("key {:?}", Some((TalkKey::DEFAULT.label(), true)))]
+    );
+    assert!(a.live.has_key() && a.session.run.has_voice());
+    assert_eq!(store::load(&a.data).unwrap().secret(), "made-up");
+    assert!(!a.text().contains("made-up"));
+}
+
+#[test]
+fn what_is_changed_by_hand_counts_when_it_is_read_again() {
+    let a = app("hand", "voice_languages = es\n", Some("one"));
+    a.live.reload();
+    assert!(a.news().is_empty());
+    std::fs::write(a.data.join(config::FILE), "voice_languages = de\nmodel = simulated\n").unwrap();
+    a.live.reload();
+    // The model is for the next start: until then it goes on with its own.
+    assert_eq!(a.news(), [r#"languages ["de"]"#, r#"voice one ["de"] []"#]);
+    std::fs::remove_file(a.data.join(config::FILE)).unwrap();
+    a.live.reload();
+    assert!(a.news().is_empty());
+}
+
+/// Pausing and resuming many times and very fast ends where the last one says, and nobody is left listening.
+#[test]
+fn the_last_one_wins() {
+    let a = app("last", "voice_languages = es\n", Some("one"));
+    let running = AtomicUsize::new(0);
+    std::thread::scope(|threads| {
+        for i in 0..4 {
+            let (shell, running) = (&a.shell, &running);
+            threads.spawn(move || {
+                for n in 0..15 {
+                    shell.set_paused((n + i) % 2 == 0);
+                    sleep_ms(f64::from((n * 7 + i) % 5));
+                }
+                running.fetch_add(1, Ordering::SeqCst);
+            });
+        }
+    });
+    a.shell.set_paused(true);
+    assert!(a.live.wait(10_000.0));
+    assert!(!a.session.run.has_voice() && a.shell.is_paused());
+    assert_eq!(a.news().last().unwrap(), "key None");
+    let error = a.switch.reflect(
+        &crate::core::model::TextRequest { options: Default::default(), instructions: String::new(), input: String::new(), images: vec![], max_output: 1 },
+        &Log::none(),
+        &std::sync::atomic::AtomicBool::new(true),
+    );
+    assert_eq!(error.unwrap_err().code, "cancelled");
+    a.shell.set_paused(false);
+    assert!(a.live.wait(10_000.0));
+    assert!(a.session.run.has_voice());
+}

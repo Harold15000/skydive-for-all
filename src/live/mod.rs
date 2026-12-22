@@ -1,0 +1,404 @@
+//! The settings while the app runs. Whatever changes them (the panel, the menu of the capsule, the file by hand, the
+//! pause) ends here: one thread compares how the parts of the app are with how they have to be, and changes only the
+//! ones that differ. With nothing to change it sleeps, and costs nothing.
+
+pub mod parts;
+pub mod switch;
+
+use std::path::PathBuf;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use serde_json::json;
+
+use crate::app::{NoVoice, Shell};
+use crate::companion::Companion;
+use crate::config::{self, Config};
+use crate::core::clock::now_ms;
+use crate::core::log::Log;
+use crate::core::memory::Memory;
+use crate::core::model::Model;
+use crate::core::talk::TalkKey;
+#[cfg(target_os = "linux")]
+use crate::linux::key as store;
+use crate::locale;
+#[cfg(target_os = "macos")]
+use crate::mac::key as store;
+use crate::openai::key::Key;
+use crate::openai::spend::Spend;
+use crate::run::{Run, VoiceParts};
+#[cfg(windows)]
+use crate::win::key as store;
+use switch::Switch;
+
+/// The talk key, if there is one, and whether the focused app does not see it.
+pub type Talk = Option<(TalkKey, bool)>;
+
+/// How the parts that a system puts in are made or changed.
+pub struct System {
+    pub model: Box<dyn Fn(&Config, Option<&Key>) -> Result<Arc<dyn Model>, String> + Send + Sync>,
+    pub voice: Box<dyn Fn(&Config, Option<&Key>) -> Result<Option<VoiceParts>, String> + Send + Sync>,
+    pub talk_key: Box<dyn Fn(Talk) + Send + Sync>,
+    /// The languages the user speaks are others.
+    pub languages: Box<dyn Fn(Vec<String>) + Send + Sync>,
+}
+
+pub struct Setup {
+    pub data: PathBuf,
+    /// The settings and the key the app has started with.
+    pub config: Config,
+    pub key: Option<Key>,
+    pub shell: Arc<Shell>,
+    pub run: Arc<Run>,
+    pub switch: Arc<Switch>,
+    pub spend: Arc<Spend>,
+    pub memory: Arc<Memory>,
+    pub log: Log,
+    pub system: System,
+}
+
+/// How the parts of the app have to be.
+#[derive(Clone, Debug, PartialEq)]
+struct Wanted {
+    language: String,
+    cap: f64,
+    turns: usize,
+    companion: Companion,
+    cursor: bool,
+    memory: bool,
+    spoken: Vec<String>,
+    no_voice: Option<NoVoice>,
+    key_label: &'static str,
+    /// On hold there is none of the three: nothing listens, nothing is connected, and the talk key is a normal key.
+    model: Option<u64>,
+    voice: Option<Voice>,
+    talk: Talk,
+}
+
+/// What a voice is made of. The key is not here, only how many times it has changed.
+#[derive(Clone, Debug, PartialEq)]
+struct Voice {
+    key: u64,
+    languages: Vec<String>,
+    words: Vec<String>,
+    ear: bool,
+}
+
+struct State {
+    config: Arc<Config>,
+    /// The text of the file those settings came from: it can have some that this version does not know.
+    text: String,
+    key: Option<Key>,
+    /// How many times the key has changed.
+    keys: u64,
+    /// How many times something has been asked for, and up to which one everything is in place.
+    asked: u64,
+    done: u64,
+    closed: bool,
+}
+
+pub struct Live {
+    data: PathBuf,
+    shell: Arc<Shell>,
+    run: Arc<Run>,
+    switch: Arc<Switch>,
+    spend: Arc<Spend>,
+    memory: Arc<Memory>,
+    log: Log,
+    system: System,
+    /// What the model was at the start: the settings of the model need a restart, and a pause is not one.
+    first: Config,
+    state: Mutex<State>,
+    asked: Condvar,
+    done: Condvar,
+    /// Only one change at a time, from the file to the memory.
+    changing: Mutex<()>,
+    thread: Mutex<Option<JoinHandle<()>>>,
+    panel: OnceLock<Box<dyn Fn() + Send + Sync>>,
+}
+
+impl Live {
+    /// From here on the settings can change. The app has already started with the ones of `setup`.
+    pub fn start(setup: Setup) -> Result<Arc<Live>, String> {
+        let Setup { data, config, key, shell, run, switch, spend, memory, log, system } = setup;
+        let text = config::read_text(&data).ok().flatten().unwrap_or_default();
+        let now = Arc::new(config.clone());
+        config::set_current(now.clone());
+        let live = Arc::new(Live {
+            data,
+            shell: shell.clone(),
+            run,
+            switch,
+            spend,
+            memory,
+            log,
+            system,
+            first: config,
+            state: Mutex::new(State { config: now, text, key, keys: 0, asked: 0, done: 0, closed: false }),
+            asked: Condvar::new(),
+            done: Condvar::new(),
+            changing: Mutex::new(()),
+            thread: Mutex::new(None),
+            panel: OnceLock::new(),
+        });
+        let was = live.wanted(&live.lock(), false);
+        let me = live.clone();
+        let thread = std::thread::Builder::new()
+            .name("settings".into())
+            .spawn(move || me.work(was))
+            .map_err(|e| format!("settings: {e}"))?;
+        *live.thread.lock().unwrap_or_else(|e| e.into_inner()) = Some(thread);
+        shell.connect(&live);
+        Ok(live)
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The settings of now.
+    pub fn config(&self) -> Arc<Config> {
+        self.lock().config.clone()
+    }
+
+    /// A value of the file as it is written, also of a setting this version does not know.
+    pub fn raw(&self, key: &str) -> Option<String> {
+        config::raw(&self.lock().text, key)
+    }
+
+    pub fn has_key(&self) -> bool {
+        self.lock().key.is_some()
+    }
+
+    /// Something of what decides how the app has to be has changed.
+    pub fn settle(&self) {
+        self.lock().asked += 1;
+        self.asked.notify_all();
+    }
+
+    /// Waits until all that has been asked for is in place, `ms` at most.
+    pub fn wait(&self, ms: f64) -> bool {
+        let until = now_ms() + ms;
+        let mut s = self.lock();
+        let asked = s.asked;
+        while s.done < asked && !s.closed {
+            let left = until - now_ms();
+            if left <= 0.0 {
+                return false;
+            }
+            s = self.done.wait_timeout(s, Duration::from_millis(left.ceil() as u64)).map(|(g, _)| g).unwrap_or_else(|e| e.into_inner().0);
+        }
+        s.done >= asked
+    }
+
+    /// Changes a setting, in the file and in the app. If it does not understand it, nothing changes.
+    pub fn keep(&self, key: &str, value: &str) -> Result<(), String> {
+        if !Config::parse(&format!("{key} = {value}")).unknown.is_empty() {
+            return Err(format!("{key}: that value is not understood"));
+        }
+        self.write(key, value)
+    }
+
+    /// The same for one that this version may not know: whoever calls has looked at the value.
+    pub fn write(&self, key: &str, value: &str) -> Result<(), String> {
+        let _changing = self.changing.lock().unwrap_or_else(|e| e.into_inner());
+        let text = Config::remember(&self.data, key, value)?;
+        self.log.write("setting_changed", json!({"key": key}));
+        self.take(text);
+        Ok(())
+    }
+
+    /// Takes what somebody has changed in the file by hand. A file that cannot be read changes nothing.
+    pub fn reload(&self) {
+        let _changing = self.changing.lock().unwrap_or_else(|e| e.into_inner());
+        if let Ok(Some(text)) = config::read_text(&self.data)
+            && text != self.lock().text
+        {
+            self.take(text);
+        }
+    }
+
+    fn take(&self, text: String) {
+        let config = Arc::new(Config::parse(&text));
+        config::set_current(config.clone());
+        {
+            let mut s = self.lock();
+            (s.config, s.text) = (config, text);
+        }
+        self.settle();
+    }
+
+    /// Another OpenAI key, kept for the next time. It goes in and never comes out.
+    pub fn set_key(&self, key: Key) -> Result<(), String> {
+        let _changing = self.changing.lock().unwrap_or_else(|e| e.into_inner());
+        store::save(&self.data, &key)?;
+        self.log.write("key_changed", json!({}));
+        {
+            let mut s = self.lock();
+            s.key = Some(key);
+            s.keys += 1;
+        }
+        self.settle();
+        Ok(())
+    }
+
+    /// What opens the panel, once there is one.
+    pub fn set_panel(&self, open: Box<dyn Fn() + Send + Sync>) {
+        let _ = self.panel.set(open);
+    }
+
+    pub fn open_panel(&self) {
+        if let Some(open) = self.panel.get() {
+            open();
+        }
+    }
+
+    /// Nothing changes from here on.
+    pub fn close(&self) {
+        self.lock().closed = true;
+        self.asked.notify_all();
+        self.done.notify_all();
+        let thread = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(thread) = thread {
+            let _ = thread.join();
+        }
+    }
+
+    fn wanted(&self, s: &State, hold: bool) -> Wanted {
+        let config = self.with_first_model(&s.config);
+        let no_voice = parts::no_voice(&config, s.key.as_ref());
+        let spoken = parts::spoken(&config);
+        let voice = Voice { key: s.keys, languages: spoken.clone(), words: config.words.clone(), ear: config.ear };
+        Wanted {
+            language: config.language.clone(),
+            cap: config.cap_usd,
+            turns: config.max_turns,
+            companion: config.companion,
+            cursor: config.cursor,
+            memory: config.memory,
+            spoken,
+            no_voice,
+            key_label: config.talk_key.label(),
+            model: (!hold).then_some(s.keys),
+            voice: (!hold && no_voice.is_none()).then_some(voice),
+            // Without voice the talk key does nothing: let it remain for the apps.
+            talk: (!hold).then_some((config.talk_key, config.swallow_talk_key && no_voice.is_none())),
+        }
+    }
+
+    /// The settings of now, with the model the app started with.
+    fn with_first_model(&self, config: &Config) -> Config {
+        Config {
+            model: self.first.model.clone(),
+            base_url: self.first.base_url.clone(),
+            script: self.first.script.clone(),
+            test_voice: self.first.test_voice.clone(),
+            ..config.clone()
+        }
+    }
+
+    /// Changes what is not as it has to be.
+    fn apply(&self, was: &Wanted, now: &Wanted, config: &Config, key: Option<&Key>) {
+        if now.language != was.language {
+            locale::choose(&now.language);
+            self.shell.refresh();
+        }
+        if now.cap != was.cap {
+            self.spend.set_cap(now.cap);
+        }
+        if now.turns != was.turns {
+            self.shell.set_max_turns(now.turns);
+        }
+        if now.companion != was.companion {
+            self.shell.set_companion(now.companion, Some(self.data.clone()));
+        }
+        if now.cursor != was.cursor {
+            self.shell.show_cursor(now.cursor);
+        }
+        if now.memory != was.memory {
+            self.memory.set_enabled(now.memory);
+        }
+        if now.spoken != was.spoken {
+            (self.system.languages)(now.spoken.clone());
+        }
+        // To stop, first whoever listens; to start, whoever listens comes last.
+        let stops = now.model.is_none();
+        if stops {
+            self.put_voice(was, now, config, key);
+            self.put_talk_key(was, now);
+        }
+        if now.model != was.model {
+            let model = now.model.and_then(|_| {
+                let made = (self.system.model)(config, key);
+                made.inspect_err(|e| self.log.write("model_failed", json!({"error": e}))).ok()
+            });
+            self.switch.set(model);
+        }
+        self.shell.set_voice(now.no_voice, now.key_label);
+        if !stops {
+            self.put_voice(was, now, config, key);
+            self.put_talk_key(was, now);
+        }
+    }
+
+    fn put_voice(&self, was: &Wanted, now: &Wanted, config: &Config, key: Option<&Key>) {
+        if now.voice == was.voice {
+            return;
+        }
+        let voice = now.voice.as_ref().and_then(|_| {
+            let made = (self.system.voice)(config, key);
+            made.unwrap_or_else(|e| {
+                self.log.write("voice_failed", json!({"error": e}));
+                None
+            })
+        });
+        // Hands-free was with the old voice; it goes on with the new one.
+        let hands_free = self.shell.is_hands_free();
+        self.run.set_voice(voice);
+        if hands_free {
+            self.shell.set_hands_free(now.voice.is_some());
+        }
+    }
+
+    fn put_talk_key(&self, was: &Wanted, now: &Wanted) {
+        if now.talk != was.talk {
+            (self.system.talk_key)(now.talk);
+            let (key, swallowed) = now.talk.map_or((None, false), |(key, swallow)| (Some(key.label()), swallow));
+            self.log.write("talk_key", json!({"key": key, "swallowed": swallowed}));
+        }
+    }
+
+    /// The thread of the settings, until `close`.
+    fn work(&self, mut was: Wanted) {
+        let mut held = false;
+        loop {
+            let (now, config, key, asked, hold) = {
+                let mut s = self.lock();
+                while s.asked == s.done && !s.closed {
+                    s = self.asked.wait(s).unwrap_or_else(|e| e.into_inner());
+                }
+                if s.closed {
+                    return;
+                }
+                let hold = self.shell.is_paused();
+                (self.wanted(&s, hold), self.with_first_model(&s.config), s.key.clone(), s.asked, hold)
+            };
+            self.apply(&was, &now, &config, key.as_ref());
+            was = now;
+            if hold != held {
+                held = hold;
+                self.log.write(if hold { "app_paused" } else { "app_resumed" }, json!({}));
+            }
+            if !hold && self.shell.take_hands_free_later() {
+                self.shell.set_hands_free(true);
+            }
+            self.lock().done = asked;
+            self.done.notify_all();
+        }
+    }
+}
+
+
+#[cfg(test)]
+mod tests;
