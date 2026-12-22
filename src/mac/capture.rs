@@ -31,7 +31,7 @@ use objc2_screen_capture_kit::{
 };
 
 use super::Sendable;
-use crate::core::clock::now_ms;
+use crate::core::clock::{now_ms, sleep_ms};
 use crate::core::geometry::Rect;
 use crate::core::motion::Motion;
 use crate::core::screen::{Bgra, Frame, FrameSource};
@@ -205,8 +205,28 @@ fn shareable_content() -> Result<Retained<SCShareableContent>, String> {
     }
 }
 
+/// How long to look for the app itself in the list of the system.
+const OWN_APP_MS: f64 = 1_500.0;
+
+/// What can be captured, and this app in it, to leave its windows out: the capsule and the marks. The list only has the
+/// apps with some window, and a window that has just been opened takes a moment to be in it. Without this wait, a capture
+/// that starts together with the app would show the model what the app itself draws.
+fn content_with_own_app() -> Result<(Retained<SCShareableContent>, Vec<Retained<SCRunningApplication>>), String> {
+    let own_pid = std::process::id() as i32;
+    let until = now_ms() + OWN_APP_MS;
+    loop {
+        let content = shareable_content()?;
+        // SAFETY: reads from the list of apps provided by the system.
+        let own: Vec<_> = unsafe { content.applications() }.iter().filter(|a| unsafe { a.processID() } == own_pid).collect();
+        if !own.is_empty() || now_ms() > until {
+            return Ok((content, own));
+        }
+        sleep_ms(50.0);
+    }
+}
+
 fn start_stream(shared: &Arc<Shared>) -> Result<Running, String> {
-    let content = shareable_content()?;
+    let (content, own) = content_with_own_app()?;
     let main = CGMainDisplayID();
     // SAFETY: reads from the list of screens and apps provided by the system.
     let displays = unsafe { content.displays() };
@@ -217,10 +237,6 @@ fn start_stream(shared: &Arc<Shared>) -> Result<Running, String> {
     let bounds = CGDisplayBounds(main);
     *shared.display.lock().unwrap_or_else(|e| e.into_inner()) =
         Rect::new(bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height);
-    let own_pid = std::process::id() as i32;
-    let apps = unsafe { content.applications() };
-    let own: Vec<Retained<SCRunningApplication>> =
-        apps.iter().filter(|a| unsafe { a.processID() } == own_pid).collect();
     let own = NSArray::from_retained_slice(&own);
     let none: Retained<NSArray<SCWindow>> = NSArray::new();
     // SAFETY: a new filter with live objects.

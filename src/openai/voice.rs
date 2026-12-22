@@ -114,7 +114,7 @@ pub enum VoiceStatus {
     Transcribing,
     Off,
     Failed,
-    /// What was said had no words. Another state follows immediately.
+    /// The utterance had no words. Another state follows immediately.
     Unheard,
 }
 

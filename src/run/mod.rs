@@ -49,6 +49,8 @@ pub struct Parts {
     pub lessons: Arc<Lessons>,
     /// Recipes and app data.
     pub memory: Arc<Memory>,
+    /// The marks on the screen: the system applies its layer.
+    pub marks: Arc<crate::core::marks::Board>,
     pub log: Log,
     pub on_event: Arc<dyn Fn(Event) + Send + Sync>,
     pub voice: Option<VoiceParts>,
@@ -101,6 +103,7 @@ impl Run {
             parts.gate.clone(),
             parts.lessons,
             parts.memory,
+            parts.marks,
             parts.log.clone(),
             move |e| on_event(e),
         );

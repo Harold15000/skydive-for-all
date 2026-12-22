@@ -24,6 +24,8 @@ pub enum EventKind {
     Asked,
     /// The model finished with a response for the user.
     Answered,
+    /// A guide waits for the user to take the step.
+    Waiting,
 }
 
 impl EventKind {

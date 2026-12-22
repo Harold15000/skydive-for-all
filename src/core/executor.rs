@@ -153,6 +153,8 @@ struct Changed {
 
 const READINGS: usize = 16;
 const READING_MS: f64 = 60_000.0;
+/// How long a modifier can be held down after the user stopped talking.
+const KEYS_HELD_MS: f64 = 10_000.0;
 const ACTED_MS: f64 = WINDOW_MS + ECHO_MS + 2_000.0;
 
 fn refuse(code: &str, message: &str, reason: Rejection) -> Refusal {
@@ -1113,12 +1115,23 @@ impl Executor {
     }
 
     /// Wait for the user to release their keys: with the talk key (right Ctrl) pressed, a click or a key would be
-    /// something else. No limit, because they may keep talking; it ends if they stop or something new arrives.
+    /// something else. No limit while they talk; it ends if they stop or something new arrives. Once the phrase is over,
+    /// a key that does not come up in `KEYS_HELD_MS` is told to the model instead of leaving the task waiting for ever.
     fn wait_keys_up(&mut self, run: u64) -> Result<(), Refusal> {
+        let mut quiet_since = None;
         while self.sink.keys_held() {
             self.user()?;
             if !self.gate.is_current(run) {
                 return Err(Rejection::Superseded.into());
+            }
+            if self.gate.is_live(run) {
+                quiet_since = None;
+            } else if now_ms() - *quiet_since.get_or_insert_with(now_ms) > KEYS_HELD_MS {
+                return Err(refuse(
+                    "keys_held",
+                    "a modifier key is held down, so nothing was sent; ask the user to release it",
+                    Rejection::InputFailed,
+                ));
             }
             sleep_ms(10.0);
         }
@@ -1678,6 +1691,7 @@ mod tests {
     #[test]
     fn refuses_the_lock_shortcut() {
         let (mut exec, _, _, ctx) = setup(7);
-        assert_eq!(exec.perform(&Step::parse("key win+l").unwrap(), &ctx).code(), Some("blocked_key"));
+        let lock = if cfg!(target_os = "macos") { "key ctrl+cmd+q" } else { "key win+l" };
+        assert_eq!(exec.perform(&Step::parse(lock).unwrap(), &ctx).code(), Some("blocked_key"));
     }
 }

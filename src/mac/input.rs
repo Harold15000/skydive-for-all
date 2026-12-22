@@ -10,12 +10,11 @@ use std::sync::{Arc, Mutex};
 
 use objc2_core_foundation::CGPoint;
 use objc2_core_graphics::{
-    CGEvent, CGEventField, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation, CGEventType,
-    CGMouseButton, CGScrollEventUnit,
+    CGEvent, CGEventField, CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton, CGScrollEventUnit,
 };
 use serde_json::json;
 
-use super::hooks::{Hooks, MARK};
+use super::hooks::{Hooks, MARK, modifiers_held};
 use crate::core::clock::{now_ms, sleep_ms};
 use crate::core::commands::{KeyChord, Modifier};
 use crate::core::gate::{InputAction, InputSink};
@@ -26,7 +25,7 @@ use crate::keys::TYPE_GAP_MS;
 
 /// What is expected with the pointer over before pressing, as on Windows.
 const HOVER_MS: f64 = 8.0;
-/// The maximum time to wait for the user to release a modifier (the talk key is one).
+/// The maximum time to wait for the user to release a modifier.
 const MODIFIER_WAIT_MS: f64 = 1_000.0;
 /// The text, in chunks like OVC's.
 const CHUNK_CHARS: usize = 8;
@@ -262,16 +261,35 @@ fn pieces(text: &str) -> Vec<Piece> {
 pub struct MacInput {
     hooks: Arc<Hooks>,
     log: Log,
-    /// The last click, to wait a bit for the keyboard to reach the clicked element before typing.
-    last_click: Mutex<Option<f64>>,
+    /// The last input that takes a moment to have its effect: the following keys wait for it.
+    last: Mutex<Option<Late>>,
+}
+
+/// A click, until the keyboard reaches what was clicked, or a shortcut with Cmd. Those go through the menu of the app,
+/// which does them on its own time: Chrome selects everything some 25 ms after Cmd+A, and a text sent at once goes in
+/// before the selection, not instead of it.
+#[derive(Clone, Copy)]
+struct Late {
+    at: f64,
+    shortcut: bool,
 }
 
 /// What is expected after a recent click before sending keys (as on Windows, without being able to check focus here).
 const CLICK_SETTLE_MS: f64 = 60.0;
+/// The same after a shortcut with Cmd.
+const SHORTCUT_SETTLE_MS: f64 = 90.0;
+
+impl Late {
+    /// What is left to wait at `now`.
+    fn left(self, now: f64) -> f64 {
+        let settle = if self.shortcut { SHORTCUT_SETTLE_MS } else { CLICK_SETTLE_MS };
+        (self.at + settle - now).max(0.0)
+    }
+}
 
 impl MacInput {
     pub fn new(hooks: Arc<Hooks>, log: Log) -> MacInput {
-        MacInput { hooks, log, last_click: Mutex::new(None) }
+        MacInput { hooks, log, last: Mutex::new(None) }
     }
 
     /// The user is holding a modifier: a click would be Cmd+click, for example. Wait for them to release it.
@@ -286,13 +304,20 @@ impl MacInput {
         Ok(())
     }
 
-    fn settle_click(&self) {
-        let Some(at) = self.last_click.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
-        let since = now_ms() - at;
-        if since < CLICK_SETTLE_MS {
-            sleep_ms(CLICK_SETTLE_MS - since);
+    fn sent(&self, shortcut: bool) {
+        *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Some(Late { at: now_ms(), shortcut });
+    }
+
+    /// Before any key: the previous click or shortcut has had its effect.
+    fn settle(&self) {
+        let Some(last) = self.last.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
+        let now = now_ms();
+        let left = last.left(now);
+        if left > 0.0 {
+            sleep_ms(left);
         }
-        self.log.write("keys_after_click", json!({"since_click_ms": since.round()}));
+        let event = if last.shortcut { "keys_after_shortcut" } else { "keys_after_click" };
+        self.log.write(event, json!({"since_ms": (now - last.at).round()}));
     }
 
     fn click(&self, p: Point, down: CGEventType, up: CGEventType, button: CGMouseButton, count: u32) -> Result<(), Rejection> {
@@ -305,13 +330,13 @@ impl MacInput {
             events.push(mouse(up, button, p, n)?);
         }
         post(&events);
-        *self.last_click.lock().unwrap_or_else(|e| e.into_inner()) = Some(now_ms());
+        self.sent(false);
         Ok(())
     }
 
     fn text(&self, text: &str) -> Result<(), Rejection> {
         self.modifiers_up()?;
-        self.settle_click();
+        self.settle();
         let seen = self.hooks.takeovers();
         for (i, piece) in pieces(text).iter().enumerate() {
             if i > 0 {
@@ -328,14 +353,6 @@ impl MacInput {
         }
         Ok(())
     }
-}
-
-/// The user is holding Cmd, Shift, Option, or Control.
-fn modifiers_held() -> bool {
-    let flags = CGEventSource::flags_state(CGEventSourceStateID::CombinedSessionState);
-    [CGEventFlags::MaskCommand, CGEventFlags::MaskShift, CGEventFlags::MaskAlternate, CGEventFlags::MaskControl]
-        .iter()
-        .any(|m| flags.contains(*m))
 }
 
 impl InputSink for MacInput {
@@ -384,8 +401,12 @@ impl InputSink for MacInput {
             InputAction::Key(c) => {
                 let code = key_code(&c.key).ok_or(Rejection::BlockedKey)?;
                 self.modifiers_up()?;
-                self.settle_click();
-                post(&key_pair(code, chord_flags(c), None)?);
+                self.settle();
+                let flags = chord_flags(c);
+                post(&key_pair(code, flags, None)?);
+                if flags.contains(CGEventFlags::MaskCommand) {
+                    self.sent(true);
+                }
                 Ok(())
             }
             InputAction::Text(t) => self.text(t),
@@ -416,6 +437,14 @@ mod tests {
             })
             .collect();
         assert_eq!(shown, ["hola mun", "do, ¿qué", " tal?", "<36>", "adiós", "<48>", "1"]);
+    }
+
+    #[test]
+    fn keys_wait_for_the_last_click_or_shortcut() {
+        let late = |shortcut| Late { at: 1_000.0, shortcut };
+        assert_eq!(late(false).left(1_010.0), CLICK_SETTLE_MS - 10.0);
+        assert_eq!(late(true).left(1_010.0), SHORTCUT_SETTLE_MS - 10.0);
+        assert_eq!(late(true).left(2_000.0), 0.0);
     }
 
     #[test]

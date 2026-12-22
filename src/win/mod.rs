@@ -14,6 +14,7 @@ pub mod hooks;
 pub mod input;
 pub mod key;
 pub mod opening;
+pub mod overlay;
 pub mod uia;
 pub mod winlist;
 

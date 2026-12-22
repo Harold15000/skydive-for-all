@@ -46,6 +46,37 @@ items in a row before you go back, note each finding as soon as you see it, and 
 only with something to do there.\n\
 If a command is reported as not done because the screen changed, look at the new image before trying again.\n"
     );
+    // The marks on the screen and the user's pointer.
+    text.push_str(
+        "To show the user something without acting, draw over the screen with point, circle, box, arrow, highlight and \
+callout: when they ask where something is, ask you to point at, circle, underline or mark something, or to put a note on \
+the screen, and before a click you are unsure about. To explain step by step, mark one step at a time. Marks appear at \
+once, do not end the reply, and fade after a few seconds; your input (a click, typing, a key, scrolling) removes them \
+first. The images never show your marks: the ones on the screen are listed with the image. Keep labels and callout texts \
+short, in the user's language.\n\
+",
+    );
+    // Live guides.
+    text.push_str(
+        "When the user wants to be guided while they do something (learn it, follow along, sing or play in time), \
+build a guide on the screen instead of acting, and write all of it in one reply, ending with done (lines that only draw \
+do not count toward the limit of 6): cards, pills, arrows \
+and numbered steps placed on empty parts so they cover nothing needed. These stay until you erase them or clear the marks; add @id to a \
+drawing command (card@lyrics) to change, erase or strike it later. Draw first what they need first.\n\
+For timing against a moving line (a playback cursor, a progress bar), such as singing or playing along, give: a card \
+with the lyrics or steps; follow over the track; a word at the x of each moment, under the track; an arrow to the first \
+moment with a pill telling them to start when the line reaches it; and on_line x now x y NOW there. Read the exact x of \
+each moment from the image; inspect only if you cannot read it. The app watches the line and lights each word by \
+itself; you are not asked again.\n\
+For a walk through an app: show one step, with a box or arrow on its target and a step number with what to do, then \
+end the reply with wait_user x y w h around the target. You get a new image when they have done it. If every target of \
+the walk is visible already, declare the next steps with on_click instead. Never click or type for them in a guide. \
+When the guide is in place, end with done.\n",
+    );
+    text.push_str(
+        "Spoken words come with where the user's pointer was while saying them. Here, there, this or that, in any \
+language and without another place named, means the place under the pointer.\n",
+    );
     // In classic Win32 fields (EDIT without common controls v6), ctrl+a selects nothing.
     if os == Os::Windows {
         text.push_str(
@@ -107,9 +138,24 @@ mod tests {
         assert!(!l.contains("ctrl+a selects nothing"));
         // On Linux, the capsule appears in the image and the prompt says so, right before the commands; on Windows,
         // it does not.
-        assert!(l.contains("before trying again.\nThe small dark rounded box at the top center"));
+        assert!(l.contains("means the place under the pointer.\nThe small dark rounded box at the top center"));
         assert!(l.contains("it moves out of the way first.\nCommands:\n\n"));
         assert!(!w.contains("rounded box"));
+    }
+
+    #[test]
+    fn marks_and_the_pointer_are_explained_on_every_system() {
+        for os in [Os::Windows, Os::Linux, Os::Mac] {
+            let t = instructions(os);
+            assert!(t.contains("before trying again.\nTo show the user something without acting, draw over the screen"));
+            assert!(t.contains("The images never show your marks: the ones on the screen are listed with the image."));
+            assert!(t.contains("Here, there, this or that, in any language and without another place named, means the place under the pointer."));
+            assert!(t.contains("point <x> <y> [label] - Point at a place without clicking"));
+            assert!(t.contains("callout <x> <y> <text> - Put a short text box on the screen, pointing at x y."));
+            assert!(t.contains("clear_marks - Remove all your marks from the screen.\ncard <x> <y> <text> - "));
+            assert!(t.contains("wait_user [x] [y] [w] [h] - "));
+            assert!(t.contains("follow <x> <y> <w> <h> - "));
+        }
     }
 
     #[test]

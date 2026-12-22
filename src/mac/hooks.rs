@@ -46,6 +46,38 @@ static LAST_USER: AtomicU64 = AtomicU64::new(0);
 /// When there was physical input (from the HID system, not set by any program).
 static LAST_PHYSICAL: AtomicU64 = AtomicU64::new(0);
 
+/// The modifiers the user holds, a bit per key code (54 to 62). What the app sends does not count: macOS keeps the flags
+/// of the last event of anyone as the state of the keyboard, so after a Cmd+A of ours it still says «Cmd is down».
+static USER_HELD: AtomicU64 = AtomicU64::new(0);
+/// Cmd, Shift, Option and Control of both sides, without the talk key.
+const HELD_KEYS: [u32; 7] = [55, 56, 58, 59, 60, 61, 62];
+
+/// The modifiers the user holds after this event of theirs.
+fn held_after(held: u64, code: u32, flags: CGEventFlags) -> u64 {
+    if !(54..=62).contains(&code) {
+        return held;
+    }
+    // No modifier in the flags: none is down, also one whose release was lost.
+    if !any_modifier(flags) {
+        return 0;
+    }
+    if modifier_down(code, flags) { held | 1 << code } else { held & !(1 << code) }
+}
+
+fn any_modifier(flags: CGEventFlags) -> bool {
+    [CGEventFlags::MaskCommand, CGEventFlags::MaskShift, CGEventFlags::MaskAlternate, CGEventFlags::MaskControl]
+        .iter()
+        .any(|m| flags.contains(*m))
+}
+
+/// The user holds Cmd, Shift, Option or Control. The talk key does not count: every event of the app carries its own
+/// flags, so a click while the user speaks is a plain click. If the system says that nothing is down, a release was lost.
+pub fn modifiers_held() -> bool {
+    let held = USER_HELD.load(Ordering::SeqCst);
+    HELD_KEYS.iter().any(|k| held & (1 << k) != 0)
+        && any_modifier(CGEventSource::flags_state(CGEventSourceStateID::CombinedSessionState))
+}
+
 /// How long the user has been without touching mouse or keyboard; what the app sends does not count.
 pub fn user_idle_ms() -> f64 {
     now_ms() - f64::from_bits(LAST_USER.load(Ordering::SeqCst))
@@ -119,6 +151,10 @@ unsafe extern "C-unwind" fn tap_callback(
         }
     }
     let code = CGEvent::integer_value_field(Some(e), CGEventField::KeyboardEventKeycode) as u32;
+    if !own && kind == CGEventType::FlagsChanged {
+        let held = held_after(USER_HELD.load(Ordering::SeqCst), code, CGEvent::flags(Some(e)));
+        USER_HELD.store(held, Ordering::SeqCst);
+    }
     let raw = match kind {
         CGEventType::KeyDown => Some(Raw::Key { code, down: true, own }),
         CGEventType::KeyUp => Some(Raw::Key { code, down: false, own }),
@@ -221,6 +257,8 @@ fn install() -> Result<(), String> {
 pub struct Handlers {
     pub talk: Box<dyn Fn(TalkGesture) + Send>,
     pub stop: Box<dyn Fn(Rejection) + Send>,
+    /// The user clicked, when only Esc stops a task.
+    pub click: Box<dyn Fn() + Send>,
 }
 
 pub struct Hooks {
@@ -298,6 +336,7 @@ fn react(reaction: Reaction, handlers: &Handlers, takeovers: &AtomicU64) {
             takeovers.fetch_add(1, Ordering::SeqCst);
             (handlers.stop)(r);
         }
+        Reaction::Click => (handlers.click)(),
     }
 }
 
@@ -330,5 +369,30 @@ fn watch(rx: Receiver<Raw>, only_escape: bool, handlers: Handlers, takeovers: Ar
             }
             lost_told = lost;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RIGHT_CMD: u64 = 0x10_0010;
+    const LEFT_CMD: u64 = 0x10_0008;
+    const LEFT_SHIFT: u64 = 0x2_0002;
+
+    #[test]
+    fn what_the_user_holds_is_told_by_their_own_keys() {
+        let held = held_after(0, TALK_CODE, CGEventFlags(RIGHT_CMD));
+        assert_eq!(held, 1 << TALK_CODE);
+        assert!(!HELD_KEYS.contains(&TALK_CODE), "the talk key never makes the app wait");
+        let both = held_after(held, 56, CGEventFlags(RIGHT_CMD | LEFT_SHIFT));
+        assert_eq!(both, 1 << TALK_CODE | 1 << 56);
+        assert_eq!(held_after(both, 56, CGEventFlags(RIGHT_CMD)), 1 << TALK_CODE);
+        // The other Cmd is a different key.
+        assert_eq!(held_after(0, 55, CGEventFlags(LEFT_CMD)), 1 << 55);
+        // With no flag left nothing is down, even if a release was lost.
+        assert_eq!(held_after(both, 56, CGEventFlags(0)), 0);
+        // A letter changes nothing.
+        assert_eq!(held_after(both, 0, CGEventFlags(0)), both);
     }
 }

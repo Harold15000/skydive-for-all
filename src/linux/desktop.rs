@@ -11,6 +11,7 @@ use super::apps;
 use super::capsule::LinCapsule;
 use super::capture::LinFrames;
 use super::compositor::{Compositor, Window};
+use super::watch::UserWatch;
 use crate::core::desktop::{AppInfo, AppLaunch, Desktop};
 use crate::core::geometry::{Point, Rect};
 use crate::core::os::Os;
@@ -30,6 +31,8 @@ pub struct LinDesktop {
     locked: Mutex<(f64, bool)>,
     /// `launch_prefix`: the command that precedes each app opened (the sandbox for the tests in Omarchy).
     launch_prefix: Option<String>,
+    /// The user watcher, to keep listening to their clicks while a guide waits for them.
+    watch: OnceLock<Arc<UserWatch>>,
 }
 
 /// How often to re-check for a screen locker.
@@ -97,7 +100,12 @@ impl LinDesktop {
             own: std::process::id(),
             locked: Mutex::new((f64::NEG_INFINITY, false)),
             launch_prefix,
+            watch: OnceLock::new(),
         }
+    }
+
+    pub fn listen_with(&self, watch: Arc<UserWatch>) {
+        let _ = self.watch.set(watch);
     }
 
     pub fn set_capsule(&self, capsule: Arc<LinCapsule>) {
@@ -124,6 +132,12 @@ impl LinDesktop {
 }
 
 impl Desktop for LinDesktop {
+    fn expect_clicks(&self) {
+        if let Some(watch) = self.watch.get() {
+            watch.acting();
+        }
+    }
+
     fn target(&self, _at: Point) -> Target {
         Target::default()
     }
@@ -234,6 +248,11 @@ impl Desktop for LinDesktop {
 
     fn own_pid(&self) -> Pid {
         self.own
+    }
+
+    /// Hyprland says so; it is unknown in sway.
+    fn pointer(&self) -> Option<Point> {
+        self.compositor.cursor()
     }
 }
 

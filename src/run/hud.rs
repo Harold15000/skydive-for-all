@@ -26,6 +26,8 @@ pub enum Phase {
     Asking,
     /// The model finished with a response (`detail`).
     Answered,
+    /// A guide waits for the user to take the step.
+    Waiting,
 }
 
 /// The capsule color.
@@ -94,6 +96,7 @@ impl Hud {
             Phase::Unverified => "unverified",
             Phase::Asking => "asking",
             Phase::Answered => "answered",
+            Phase::Waiting => "waiting",
         }
     }
 
@@ -113,13 +116,16 @@ impl Hud {
             Phase::Unverified => lang.text("Sent · unverified", "Enviado · sin comprobar"),
             Phase::Asking => lang.text("Question", "Pregunta"),
             Phase::Answered => lang.text("Answer", "Respuesta"),
+            Phase::Waiting => lang.text("Your turn", "Tu turno"),
         }
     }
 
     pub fn tone(&self) -> Tone {
         match self.phase {
             Phase::Listening if self.holding => Tone::Warning,
-            Phase::Listening | Phase::Planning | Phase::Checking | Phase::Asking | Phase::Answered => Tone::Accent,
+            Phase::Listening | Phase::Planning | Phase::Checking | Phase::Asking | Phase::Answered | Phase::Waiting => {
+                Tone::Accent
+            }
             Phase::Blocked | Phase::Unverified | Phase::NoAction => Tone::Warning,
             Phase::Done => Tone::Success,
             Phase::Failed => Tone::Danger,
@@ -137,13 +143,14 @@ impl Hud {
             Phase::Done | Phase::Answered => GateState::Happy,
             Phase::Failed => GateState::Worried,
             Phase::Paused | Phase::Stopped => GateState::Resting,
-            Phase::Ready | Phase::Asking | Phase::NoAction | Phase::Unverified => GateState::Idle,
+            // Eyes open, on the user: it is their turn.
+            Phase::Ready | Phase::Asking | Phase::Waiting | Phase::NoAction | Phase::Unverified => GateState::Idle,
         }
     }
 
     /// A task is in progress: Stop has something to stop.
     pub fn is_active(&self) -> bool {
-        matches!(self.phase, Phase::Listening | Phase::Planning | Phase::Checking | Phase::Blocked)
+        matches!(self.phase, Phase::Listening | Phase::Planning | Phase::Checking | Phase::Blocked | Phase::Waiting)
     }
 
     /// Continue is only requested by the user, and only when the agent released. A stopped task is finished.
@@ -196,6 +203,7 @@ impl Hud {
             EventKind::FinishedUnverified => self.set(Phase::Unverified, event.note.as_deref().map(|n| ui().note(n))),
             EventKind::Asked => self.set(Phase::Asking, event.note.clone()),
             EventKind::Answered => self.set(Phase::Answered, event.note.clone()),
+            EventKind::Waiting => self.set(Phase::Waiting, Some(ui().text("Do what is marked and I will go on", "Haz lo marcado y sigo").into())),
             EventKind::Failed => {
                 // The note on a failed request says what type it was; it is fixed text, never from the server.
                 let kind = match event.reason {

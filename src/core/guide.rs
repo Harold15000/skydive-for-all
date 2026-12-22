@@ -1,0 +1,710 @@
+//! The line to track: in the region the model gave, the column that changes from one capture to the next is the
+//! moving line (a video or music editor playhead, a progress bar). Its speed reveals when it reaches each word and
+//! each signal. And where the system does not say where the user clicked (sway), the expected region changing says
+//! it. Here we only look and draw: we never send input.
+
+use std::collections::VecDeque;
+use std::sync::Arc;
+
+use super::clock::{now_ms, sleep_ms};
+use super::geometry::{Point, Rect};
+use super::marks::Board;
+use super::screen::{Frame, FrameSource, still};
+
+/// A pixel changed if any channel moved more than this.
+const CHANGED: u8 = 28;
+/// The line crosses at least this part of the region.
+const COVER: f64 = 0.5;
+/// More columns changing at once than this is not a line, it is another screen (or the view moved).
+const SCENE_PART: usize = 5;
+/// A blob wider than this is not a line (a pointer, a menu).
+const MAX_LINE: usize = 40;
+/// How far back to look for speed, and what is required.
+const SPEED_WINDOW_MS: f64 = 500.0;
+const SPEED_SPAN_MS: f64 = 40.0;
+/// Without moving for this long, the line is stopped.
+const STILL_MS: f64 = 200.0;
+/// What is anticipated: how long the layer takes to paint and the compositor to show it.
+const LEAD_MS: f64 = 25.0;
+/// When starting to move, what is looked at behind where it was (the first word is usually right there).
+const START_SLACK: f64 = 6.0;
+/// After restarting, what is looked at behind where it reappeared.
+const RESTART_SLACK: f64 = 48.0;
+/// How often to look.
+const LOOK_MS: f64 = 4.0;
+/// How often to ask to keep listening to user clicks while waiting.
+const KEEP_CLICKS_MS: f64 = 3_000.0;
+/// What is waited for the screen to change after a click with no target.
+const CLICK_WAIT_MS: f64 = 2_000.0;
+/// The part of the screen that must change (about 400 pixels at 1080p): with less, nothing visible happened.
+const CLICK_CHANGE: f64 = 0.000_2;
+/// Distance between the two pre-click captures.
+const STIRRING_MS: f64 = 300.0;
+/// After the click of a step: how long to wait for something to change, how long without changes is the end of it, and the
+/// most that takes. A click is heard when the button goes down and most apps act when it comes up, some 100 ms later.
+const STEP_CHANGE_MS: f64 = 1_000.0;
+const STEP_QUIET_MS: f64 = 250.0;
+const STEP_CALM_MS: f64 = 1_500.0;
+
+/// A BGRA crop of the tracked region.
+pub struct Band<'a> {
+    pub width: usize,
+    pub height: usize,
+    pub data: &'a [u8],
+}
+
+/// What was seen when looking at another capture. The x, in region pixels, of the front edge of the line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Seen {
+    Nothing,
+    /// Moved from `from` to `to`.
+    Moved { from: f64, to: f64 },
+    /// Jumped backward: playback restarted.
+    Restarted { at: f64 },
+    /// Changed too much: it is not the line.
+    Changed,
+}
+
+/// Tracks a vertical line moving to the right.
+#[derive(Default)]
+pub struct LineTracker {
+    previous: Vec<u8>,
+    size: (usize, usize),
+    /// (capture time, front edge).
+    samples: VecDeque<(f64, f64)>,
+}
+
+impl LineTracker {
+    /// Another capture of the region, taken at `t`. `ignore`, in region pixels, are the pixels of the own marks.
+    pub fn feed(&mut self, band: &Band, ignore: &[Rect], t: f64) -> Seen {
+        let (w, h) = (band.width, band.height);
+        if self.size != (w, h) || self.previous.len() != band.data.len() {
+            self.size = (w, h);
+            self.previous = band.data.to_vec();
+            self.samples.clear();
+            return Seen::Nothing;
+        }
+        let clusters = changed_columns(&self.previous, band.data, w, h, ignore);
+        self.previous.copy_from_slice(band.data);
+        let Some(clusters) = clusters else {
+            self.samples.clear();
+            return Seen::Changed;
+        };
+        if clusters.is_empty() {
+            return Seen::Nothing;
+        }
+        let last = self.samples.back().map(|s| s.1);
+        let (from, to, restarted) = match last {
+            None => {
+                // The first time, the previous site (on the left) and the new one are seen.
+                let first = clusters[0];
+                let lead = clusters[clusters.len() - 1];
+                let from = if clusters.len() > 1 { first.1 } else { first.0 };
+                (from, lead.1, false)
+            }
+            Some(last) => {
+                // What ends where the line was is the gap it left.
+                let moved: Vec<(f64, f64)> = clusters.iter().copied().filter(|c| c.1 > last + 0.5 || c.1 < last - 4.0).collect();
+                match moved.iter().find(|c| c.1 > last + 0.5) {
+                    Some(ahead) => (last, ahead.1, false),
+                    None => match moved.last() {
+                        Some(behind) => (behind.1, behind.1, true),
+                        None => return Seen::Nothing,
+                    },
+                }
+            }
+        };
+        if restarted {
+            self.samples.clear();
+        }
+        self.samples.push_back((t, to));
+        while self.samples.front().is_some_and(|s| s.0 < t - SPEED_WINDOW_MS) {
+            self.samples.pop_front();
+        }
+        if restarted { Seen::Restarted { at: to } } else { Seen::Moved { from, to } }
+    }
+
+    /// Pixels per millisecond, or None if stopped or unknown.
+    pub fn velocity(&self, now: f64) -> Option<f64> {
+        let &(t_last, _) = self.samples.back()?;
+        if now - t_last > STILL_MS {
+            return None;
+        }
+        let used: Vec<(f64, f64)> = self.samples.iter().copied().filter(|s| s.0 >= t_last - SPEED_WINDOW_MS).collect();
+        if used.len() < 3 || t_last - used[0].0 < SPEED_SPAN_MS {
+            return None;
+        }
+        let n = used.len() as f64;
+        let (mt, mx) = (used.iter().map(|s| s.0).sum::<f64>() / n, used.iter().map(|s| s.1).sum::<f64>() / n);
+        let den: f64 = used.iter().map(|s| (s.0 - mt) * (s.0 - mt)).sum();
+        if den <= 0.0 {
+            return None;
+        }
+        let v = used.iter().map(|s| (s.0 - mt) * (s.1 - mx)).sum::<f64>() / den;
+        (v > 0.005).then_some(v)
+    }
+
+    /// Where the edge will be at `at`.
+    pub fn position(&self, at: f64) -> Option<f64> {
+        let &(t_last, x_last) = self.samples.back()?;
+        Some(match self.velocity(at.min(now_ms().max(t_last))) {
+            Some(v) => x_last + v * (at - t_last).clamp(0.0, STILL_MS),
+            None => x_last,
+        })
+    }
+}
+
+/// Column bumps that changed (from their left edge to the right), left to right. None if it changed too much to be a
+/// line.
+fn changed_columns(before: &[u8], after: &[u8], w: usize, h: usize, ignore: &[Rect]) -> Option<Vec<(f64, f64)>> {
+    let mut masked = vec![false; w * h];
+    for r in ignore {
+        let x0 = r.x.floor().max(0.0) as usize;
+        let y0 = r.y.floor().max(0.0) as usize;
+        let x1 = (r.max_x().ceil().max(0.0) as usize).min(w);
+        let y1 = (r.max_y().ceil().max(0.0) as usize).min(h);
+        for y in y0..y1 {
+            masked[y * w + x0.min(x1)..y * w + x1].fill(true);
+        }
+    }
+    let mut cover = vec![0.0f64; w];
+    for (x, c) in cover.iter_mut().enumerate() {
+        let (mut seen, mut changed) = (0usize, 0usize);
+        for y in 0..h {
+            if masked[y * w + x] {
+                continue;
+            }
+            seen += 1;
+            let i = (y * w + x) * 4;
+            let delta = (0..3).map(|k| before[i + k].abs_diff(after[i + k])).max().unwrap_or(0);
+            if delta > CHANGED {
+                changed += 1;
+            }
+        }
+        if seen * 4 >= h && seen > 0 {
+            *c = changed as f64 / seen as f64;
+        }
+    }
+    let top = cover.iter().copied().fold(0.0, f64::max);
+    if top < COVER {
+        return Some(Vec::new());
+    }
+    let need = (top * 0.7).max(COVER);
+    let columns: Vec<usize> = (0..w).filter(|&x| cover[x] >= need).collect();
+    if columns.len() > (w / SCENE_PART).max(MAX_LINE * 2) {
+        return None;
+    }
+    let mut clusters: Vec<(usize, usize)> = Vec::new();
+    for x in columns {
+        match clusters.last_mut() {
+            Some(c) if x <= c.1 + 1 => c.1 = x + 1,
+            _ => clusters.push((x, x + 1)),
+        }
+    }
+    Some(clusters.into_iter().filter(|c| c.1 - c.0 <= MAX_LINE).map(|c| (c.0 as f64, c.1 as f64)).collect())
+}
+
+/// The `area` (of the desktop) cropped from the capture, how many capture pixels make up one desktop unit, and the
+/// desktop x of its column 0.
+fn crop(frame: &Frame, area: Rect) -> Option<(super::screen::Bgra, f64, f64, f64)> {
+    let source = frame.original.as_deref().unwrap_or(&frame.image);
+    let display = frame.geometry.display;
+    let inside = area.intersection(&display)?;
+    let k = source.width as f64 / display.w.max(1.0);
+    let x = ((inside.x - display.x) * k).floor().max(0.0);
+    let y = ((inside.y - display.y) * k).floor().max(0.0);
+    let (w, h) = ((inside.w * k).round(), (inside.h * k).round());
+    if w < 8.0 || h < 4.0 {
+        return None;
+    }
+    let cut = source.crop(x as u32, y as u32, w as u32, h as u32);
+    Some((cut, k, display.x + x / k, display.y + y / k))
+}
+
+/// Where the marks paint, on the desktop: what is not looked at. What just left is remembered for a while.
+#[derive(Default)]
+struct Masks(VecDeque<(f64, Rect)>);
+
+impl Masks {
+    fn add(&mut self, now: f64, rects: impl IntoIterator<Item = Rect>) {
+        while self.0.front().is_some_and(|m| m.0 < now - 1_000.0) {
+            self.0.pop_front();
+        }
+        self.0.extend(rects.into_iter().map(|r| (now, r.inset(-6.0))));
+    }
+
+    fn in_band(&self, k: f64, x0: f64, y0: f64) -> Vec<Rect> {
+        self.0.iter().map(|(_, r)| Rect::new((r.x - x0) * k, (r.y - y0) * k, r.w * k, r.h * k)).collect()
+    }
+}
+
+/// The x of what the line just lit up.
+pub type Reached = Box<dyn Fn(&[f64]) + Send>;
+
+/// The screen from just before a click, to see if the click did anything.
+#[derive(Default)]
+pub struct BeforeClick(VecDeque<Arc<Frame>>);
+
+impl BeforeClick {
+    /// Another capture, still without a click.
+    pub fn keep(&mut self, frame: Arc<Frame>) {
+        if self.0.back().is_none_or(|b| b.id != frame.id) {
+            self.0.push_back(frame);
+        }
+        // Before that: the last one and one from a while ago, to know what was already moving.
+        while self.0.len() > 2 && self.0.back().is_some_and(|b| b.captured_at - self.0[1].captured_at >= STIRRING_MS) {
+            self.0.pop_front();
+        }
+    }
+
+    /// `after` has something new, apart from what was already moving and from the marks (`ignore`, on the desktop).
+    fn changed(&self, after: &Frame, ignore: &[Rect]) -> bool {
+        let Some(before) = self.0.back() else { return false };
+        let older = self.0.front().filter(|o| o.id != before.id);
+        changed_part(older.map(|o| &**o), before, after, ignore) >= CLICK_CHANGE
+    }
+
+    /// Waits until a click at `clicked` changes something. Looking at once would show the model the screen from before,
+    /// and it would ask for the same step again. False if nothing changed in time; `stop` ends the wait.
+    pub fn wait_change(&self, frames: &dyn FrameSource, clicked: f64, ignore: &[Rect], stop: &dyn Fn() -> bool) -> bool {
+        let mut last = 0;
+        while now_ms() < clicked + STEP_CHANGE_MS && !stop() {
+            if let Some(frame) = frames.latest().filter(|f| f.id != last && f.captured_at > clicked) {
+                last = frame.id;
+                if self.changed(&frame, ignore) {
+                    return true;
+                }
+            }
+            sleep_ms(10.0);
+        }
+        false
+    }
+}
+
+/// After the change of a step: until the screen is still, so the model does not get a menu half open.
+pub fn calm(frames: &dyn FrameSource, stop: &dyn Fn() -> bool) {
+    still(frames, STEP_QUIET_MS, STEP_CALM_MS, stop);
+}
+
+/// The clicks whose place the system does not say: the expected area changing tells they were there.
+#[derive(Default)]
+struct Clicks(BeforeClick);
+
+impl Clicks {
+    fn look(&mut self, board: &Board, frames: &dyn FrameSource, now: f64) {
+        let areas = board.click_areas();
+        if areas.is_empty() {
+            self.0 = BeforeClick::default();
+            return;
+        }
+        let Some(frame) = frames.latest() else { return };
+        let Some(t) = board.unseen_click() else {
+            self.0.keep(frame);
+            return;
+        };
+        if now - t > CLICK_WAIT_MS {
+            board.forget_click();
+            return;
+        }
+        if frame.captured_at > t && self.0.changed(&frame, &board.occupied(now, frame.geometry.display)) {
+            self.0 = BeforeClick::default();
+            for area in areas {
+                board.confirm_click(area, now);
+            }
+        }
+    }
+}
+
+/// The part of the screen that changed since `before`, excluding what was already moving (between `older` and
+/// `before`) and where the marks paint (`ignore`, on the desktop). One pixel out of four is looked at.
+fn changed_part(older: Option<&Frame>, before: &Frame, after: &Frame, ignore: &[Rect]) -> f64 {
+    fn pixels(f: &Frame) -> &super::screen::Bgra {
+        f.original.as_deref().unwrap_or(&f.image)
+    }
+    let (a, b) = (pixels(before), pixels(after));
+    if (a.width, a.height) != (b.width, b.height) {
+        return 1.0;
+    }
+    let o = older.map(pixels).filter(|o| (o.width, o.height) == (a.width, a.height));
+    let display = after.geometry.display;
+    let k = a.width as f64 / display.w.max(1.0);
+    let skip: Vec<Rect> = ignore.iter().map(|r| Rect::new((r.x - display.x) * k, (r.y - display.y) * k, r.w * k, r.h * k)).collect();
+    let (w, h) = (a.width as usize, a.height as usize);
+    let differs = |p: &[u8], q: &[u8], i: usize| (0..3).any(|c| p[i + c].abs_diff(q[i + c]) > CHANGED);
+    let (mut seen, mut changed) = (0usize, 0usize);
+    for y in (0..h).step_by(2) {
+        for x in (0..w).step_by(2) {
+            let i = (y * w + x) * 4;
+            if o.as_ref().is_some_and(|o| differs(&o.data, &a.data, i)) {
+                continue;
+            }
+            seen += 1;
+            if differs(&a.data, &b.data, i) && !skip.iter().any(|r| r.contains(Point::new(x as f64, y as f64))) {
+                changed += 1;
+            }
+        }
+    }
+    changed as f64 / seen.max(1) as f64
+}
+
+/// Watches the guide while there is something to follow or a pending signal. If there is already a watcher, it does
+/// nothing. `probe`: the system does not say where the pointer is. `keep` asks to keep listening to clicks.
+pub fn watch(board: Arc<Board>, frames: Arc<dyn FrameSource>, probe: bool, keep: Box<dyn Fn() + Send>, reached: Reached) {
+    if !board.claim_watch() {
+        return;
+    }
+    let spawned = std::thread::Builder::new().name("guia".into()).spawn(move || loop {
+        run(&board, &*frames, probe, &*keep, &*reached);
+        board.release_watch();
+        // Something arrived just as it was leaving: it is followed, if no one else took it.
+        if board.guide_state(now_ms()).is_none() || !board.claim_watch() {
+            return;
+        }
+    });
+    if let Err(e) = spawned {
+        eprintln!("guide: {e}");
+    }
+}
+
+fn run(board: &Board, frames: &dyn FrameSource, probe: bool, keep: &dyn Fn(), reached: &dyn Fn(&[f64])) {
+    let mut clicks = Clicks::default();
+    let mut kept = f64::NEG_INFINITY;
+    let mut tracker = LineTracker::default();
+    let mut masks = Masks::default();
+    let mut generation = None;
+    // How far it has been looked at, in desktop x.
+    let mut reach: Option<f64> = None;
+    let mut last_frame = 0;
+    loop {
+        let now = now_ms();
+        let Some(state) = board.guide_state(now) else { return };
+        if generation != Some(state.generation) {
+            generation = Some(state.generation);
+            tracker = LineTracker::default();
+            reach = None;
+        }
+        board.tick(now);
+        let mut wait = board.next_timed().map_or(50.0, |at| (at - now).clamp(1.0, 50.0));
+        if board.expects_user() {
+            if now - kept >= KEEP_CLICKS_MS {
+                keep();
+                kept = now;
+            }
+            if probe {
+                clicks.look(board, frames, now);
+                wait = wait.min(20.0);
+            }
+        }
+        if let Some(area) = state.follow {
+            wait = wait.min(LOOK_MS);
+            if let Some(frame) = frames.latest().filter(|f| f.id != last_frame) {
+                last_frame = frame.id;
+                if let Some((cut, k, x0, y0)) = crop(&frame, area) {
+                    masks.add(frame.captured_at, board.occupied(now, frame.geometry.display));
+                    let band = Band { width: cut.width as usize, height: cut.height as usize, data: &cut.data };
+                    let to_desktop = |x: f64| x0 + x / k;
+                    match tracker.feed(&band, &masks.in_band(k, x0, y0), frame.captured_at) {
+                        Seen::Moved { from, .. } => {
+                            reach.get_or_insert_with(|| to_desktop(from) - START_SLACK);
+                        }
+                        Seen::Restarted { at } => {
+                            board.rearm(now);
+                            reach = Some(to_desktop(at) - RESTART_SLACK);
+                        }
+                        Seen::Nothing | Seen::Changed => {}
+                    }
+                    if let (Some(x), Some(from)) = (tracker.position(now_ms() + LEAD_MS), reach) {
+                        let x = to_desktop(x);
+                        if x > from {
+                            let hit = board.crossed(from, x, now_ms());
+                            if !hit.is_empty() {
+                                reached(&hit);
+                            }
+                            reach = Some(x);
+                        }
+                    }
+                }
+            } else if let (Some(x), Some(from), Some((k, x0))) = (tracker.position(now + LEAD_MS), reach, scale_of(frames, area)) {
+                // Between captures, with the speed.
+                let x = x0 + x / k;
+                if x > from {
+                    let hit = board.crossed(from, x, now);
+                    if !hit.is_empty() {
+                        reached(&hit);
+                    }
+                    reach = Some(x);
+                }
+            }
+        }
+        sleep_ms(wait);
+    }
+}
+
+/// The scale and x origin of the area, as given by `crop`, without copying anything.
+fn scale_of(frames: &dyn FrameSource, area: Rect) -> Option<(f64, f64)> {
+    let frame = frames.latest()?;
+    let width = frame.original.as_deref().map_or(frame.image.width, |o| o.width);
+    let display = frame.geometry.display;
+    let inside = area.intersection(&display)?;
+    let k = width as f64 / display.w.max(1.0);
+    Some((k, display.x + ((inside.x - display.x) * k).floor().max(0.0) / k))
+}
+
+/// The position of a test line that leaves `x0` at `start` at `speed` px/ms.
+#[cfg(test)]
+pub(crate) fn test_line(x0: f64, speed: f64, start: f64, now: f64) -> f64 {
+    x0 + (now - start).max(0.0) * speed
+}
+
+/// A test area of `w`×`h` gray with a 2 px green line whose leading edge is at `x`.
+#[cfg(test)]
+pub(crate) fn test_band(w: usize, h: usize, x: f64) -> Vec<u8> {
+    let mut data = [60u8, 60, 60, 255].repeat(w * h);
+    let right = x.round().clamp(2.0, w as f64) as usize;
+    for y in 0..h {
+        for col in right - 2..right {
+            data[(y * w + col) * 4..(y * w + col) * 4 + 3].copy_from_slice(&[80, 220, 90]);
+        }
+    }
+    data
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::*;
+    use crate::core::marks::{Lit, MarksView, Shape, Shown};
+    use crate::core::screen::Bgra;
+
+    const W: usize = 400;
+    const H: usize = 40;
+
+    fn feed(tracker: &mut LineTracker, x: f64, t: f64) -> Seen {
+        let data = test_band(W, H, x);
+        tracker.feed(&Band { width: W, height: H, data: &data }, &[], t)
+    }
+
+    #[test]
+    fn a_moving_line_is_found_with_its_speed() {
+        let t0 = now_ms() - 320.0;
+        let mut tracker = LineTracker::default();
+        assert_eq!(feed(&mut tracker, 20.0, t0), Seen::Nothing);
+        // 100 px/s at 60 captures per second.
+        for i in 1..=20 {
+            let t = t0 + f64::from(i) * 16.0;
+            let seen = feed(&mut tracker, test_line(20.0, 0.1, t0, t), t);
+            assert!(matches!(seen, Seen::Moved { .. }), "{i}: {seen:?}");
+        }
+        let now = t0 + 320.0;
+        let v = tracker.velocity(now).unwrap();
+        assert!((v - 0.1).abs() < 0.01, "{v}");
+        // Where it will be in 30 ms.
+        let x = tracker.position(now + 30.0).unwrap();
+        assert!((x - test_line(20.0, 0.1, t0, now + 30.0)).abs() <= 2.0, "{x}");
+    }
+
+    #[test]
+    fn the_first_move_says_where_it_was() {
+        let mut tracker = LineTracker::default();
+        feed(&mut tracker, 100.0, 0.0);
+        assert_eq!(feed(&mut tracker, 112.0, 16.0), Seen::Moved { from: 100.0, to: 112.0 });
+        // Less than its width.
+        assert_eq!(feed(&mut tracker, 113.0, 32.0), Seen::Moved { from: 112.0, to: 113.0 });
+    }
+
+    #[test]
+    fn a_line_that_stops_has_no_speed_and_one_that_jumps_back_restarts() {
+        let t0 = now_ms() - 1_000.0;
+        let mut tracker = LineTracker::default();
+        feed(&mut tracker, 200.0, t0);
+        for i in 1..=10 {
+            feed(&mut tracker, 200.0 + f64::from(i) * 3.0, t0 + f64::from(i) * 16.0);
+        }
+        assert_eq!(feed(&mut tracker, 230.0, t0 + 500.0), Seen::Nothing);
+        assert_eq!(tracker.velocity(t0 + 500.0), None);
+        assert_eq!(tracker.position(t0 + 600.0), Some(230.0));
+        assert_eq!(feed(&mut tracker, 20.0, t0 + 516.0), Seen::Restarted { at: 20.0 });
+        assert!(matches!(feed(&mut tracker, 26.0, t0 + 532.0), Seen::Moved { from, to } if from == 20.0 && to == 26.0));
+    }
+
+    #[test]
+    fn another_screen_or_a_cursor_is_not_the_line_and_the_own_marks_are_not_looked_at() {
+        let mut tracker = LineTracker::default();
+        feed(&mut tracker, 100.0, 0.0);
+        let flipped = vec![200u8; W * H * 4];
+        assert_eq!(tracker.feed(&Band { width: W, height: H, data: &flipped }, &[], 16.0), Seen::Changed);
+        // Something low (a pointer) does not cross the zone.
+        let mut small = flipped.clone();
+        for y in 0..10 {
+            for x in 50..60 {
+                small[(y * W + x) * 4..(y * W + x) * 4 + 3].copy_from_slice(&[0, 0, 0]);
+            }
+        }
+        assert_eq!(tracker.feed(&Band { width: W, height: H, data: &small }, &[], 32.0), Seen::Nothing);
+        // A word that lights up in its own layer does not count.
+        let mut word = small.clone();
+        for y in 0..H {
+            for x in 300..330 {
+                word[(y * W + x) * 4..(y * W + x) * 4 + 3].copy_from_slice(&[0, 200, 250]);
+            }
+        }
+        let own = [Rect::new(300.0, 0.0, 30.0, H as f64)];
+        assert_eq!(tracker.feed(&Band { width: W, height: H, data: &word }, &own, 48.0), Seen::Nothing);
+    }
+
+    /// A screen with the line where it touches at each hour, like a real capture.
+    struct Playing {
+        x0: f64,
+        speed: f64,
+        start: f64,
+        last: Mutex<Option<(u64, Arc<Frame>)>>,
+    }
+
+    impl FrameSource for Playing {
+        fn latest(&self) -> Option<Arc<Frame>> {
+            // A new capture every 16 ms.
+            let tick = ((now_ms() - self.start) / 16.0).floor().max(0.0) as u64;
+            let mut last = self.last.lock().unwrap();
+            if last.as_ref().is_none_or(|l| l.0 != tick) {
+                let at = self.start + tick as f64 * 16.0;
+                let x = test_line(self.x0, self.speed, self.start, at);
+                let data = test_band(W, H, x);
+                let display = Rect::new(0.0, 0.0, W as f64, H as f64);
+                let frame = Frame::from_image(Bgra::new(W as u32, H as u32, data), display, at);
+                *last = Some((tick, Arc::new(frame)));
+            }
+            last.as_ref().map(|l| l.1.clone())
+        }
+
+        fn checked_at(&self) -> f64 {
+            now_ms()
+        }
+    }
+
+    struct Lights(Mutex<Vec<(u64, f64)>>);
+
+    impl MarksView for Lights {
+        fn show(&self, marks: Vec<Shown>) {
+            let mut seen = self.0.lock().unwrap();
+            for m in marks {
+                if let Lit::Now(at) = m.mark.lit
+                    && !seen.iter().any(|s| s.0 == m.mark.id)
+                {
+                    seen.push((m.mark.id, at));
+                }
+            }
+        }
+    }
+
+    /// A gray screen whose box changes color starting from `at`.
+    struct Button {
+        at: f64,
+    }
+
+    impl FrameSource for Button {
+        fn latest(&self) -> Option<Arc<Frame>> {
+            let now = now_ms();
+            let mut data = [60u8, 60, 60, 255].repeat(W * H);
+            if now >= self.at {
+                for y in 10..30 {
+                    for x in 100..180 {
+                        data[(y * W + x) * 4..(y * W + x) * 4 + 3].copy_from_slice(&[200, 120, 40]);
+                    }
+                }
+            }
+            let display = Rect::new(0.0, 0.0, W as f64, H as f64);
+            Some(Arc::new(Frame::from_image(Bgra::new(W as u32, H as u32, data), display, now)))
+        }
+
+        fn checked_at(&self) -> f64 {
+            now_ms()
+        }
+    }
+
+    #[test]
+    fn without_the_pointer_a_click_is_where_something_changes() {
+        let board = Board::new();
+        let area = Rect::new(100.0, 10.0, 80.0, 20.0);
+        board.await_user(Some(area), now_ms());
+        let changes_at = now_ms() + 200.0;
+        watch(board.clone(), Arc::new(Button { at: changes_at }), true, Box::new(|| {}), Box::new(|_| {}));
+        sleep_ms(80.0);
+        // Without a click, the change is not enough; with a click and no change, neither is it.
+        assert!(board.user_clicked(None, now_ms()));
+        sleep_ms(50.0);
+        assert_eq!(board.user_done(), Some(false));
+        sleep_ms(200.0);
+        assert_eq!(board.user_done(), Some(true));
+        board.stop_waiting();
+    }
+
+    #[test]
+    fn the_result_of_a_step_is_the_screen_after_it_changes() {
+        let clicked = now_ms();
+        let frames = Button { at: clicked + 200.0 };
+        let mut before = BeforeClick::default();
+        before.keep(frames.latest().unwrap());
+        assert!(before.wait_change(&frames, clicked, &[], &|| false));
+        calm(&frames, &|| false);
+        let took = now_ms() - clicked;
+        assert!((200.0 + STEP_QUIET_MS..1_200.0).contains(&took), "{took} ms");
+        // What only the marks change does not count, and nothing is waited for ever.
+        let clicked = now_ms();
+        let frames = Button { at: clicked + 100.0 };
+        let mut before = BeforeClick::default();
+        before.keep(frames.latest().unwrap());
+        assert!(!before.wait_change(&frames, clicked, &[Rect::new(98.0, 8.0, 84.0, 24.0)], &|| false));
+        assert!(now_ms() - clicked < STEP_CHANGE_MS + 300.0);
+        // The task ended meanwhile.
+        let clicked = now_ms();
+        assert!(!before.wait_change(&frames, clicked, &[], &|| true));
+        assert!(now_ms() - clicked < 100.0);
+    }
+
+    #[test]
+    fn what_was_already_moving_does_not_count_as_what_the_click_did() {
+        let frame = |spots: &[(usize, usize)]| {
+            let mut data = [60u8, 60, 60, 255].repeat(W * H);
+            for &(x0, y0) in spots {
+                for y in y0..y0 + 10 {
+                    for x in x0..x0 + 20 {
+                        data[(y * W + x) * 4..(y * W + x) * 4 + 3].copy_from_slice(&[220, 220, 220]);
+                    }
+                }
+            }
+            Frame::from_image(Bgra::new(W as u32, H as u32, data), Rect::new(0.0, 0.0, W as f64, H as f64), 0.0)
+        };
+        // An announcement that was already changing at (0, 0); after the click, the same plus more.
+        let (older, before) = (frame(&[]), frame(&[(0, 0)]));
+        assert_eq!(changed_part(Some(&older), &before, &frame(&[]), &[]), 0.0);
+        assert!(changed_part(Some(&older), &before, &frame(&[(100, 20)]), &[]) > CLICK_CHANGE);
+        // What the own marks paint either.
+        assert_eq!(changed_part(None, &older, &frame(&[(100, 20)]), &[Rect::new(98.0, 18.0, 24.0, 14.0)]), 0.0);
+    }
+
+    #[test]
+    fn words_light_on_time_while_the_line_plays() {
+        let board = Board::new();
+        let lights = Arc::new(Lights(Mutex::new(Vec::new())));
+        board.set_view(lights.clone());
+        let start = now_ms() + 100.0;
+        let speed = 0.2;
+        let targets = [60.0, 130.0, 200.0, 270.0];
+        board.follow(Rect::new(0.0, 0.0, W as f64, H as f64), now_ms());
+        for x in targets {
+            board.add(Shape::Word { at: Point::new(x, 20.0), text: "la".into() }, now_ms());
+        }
+        let frames = Arc::new(Playing { x0: 20.0, speed, start, last: Mutex::new(None) });
+        watch(board.clone(), frames, false, Box::new(|| {}), Box::new(|_| {}));
+        sleep_ms(100.0 + (270.0 - 20.0) / speed + 200.0);
+        let seen = lights.0.lock().unwrap().clone();
+        assert_eq!(seen.len(), 4, "{seen:?}");
+        let errors: Vec<f64> = targets.iter().zip(&seen).map(|(x, s)| s.1 - (start + (x - 20.0) / speed)).collect();
+        assert!(errors.iter().all(|e| e.abs() < 100.0), "{errors:?}");
+        board.clear(now_ms());
+        sleep_ms(120.0);
+        assert!(board.claim_watch(), "with the marks gone, the watcher stops");
+        board.release_watch();
+    }
+}

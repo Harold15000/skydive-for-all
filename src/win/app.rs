@@ -143,7 +143,7 @@ fn session() -> Result<(), String> {
         Err(e) => log.write("cursor_failed", json!({"error": e})),
     }
 
-    let (talker, stopper, away_log) = (shell.clone(), shell.clone(), log.clone());
+    let (talker, stopper, clicked, away_log) = (shell.clone(), shell.clone(), shell.clone(), log.clone());
     let hooks = Hooks::start(
         config.only_escape,
         config.talk_key,
@@ -151,6 +151,7 @@ fn session() -> Result<(), String> {
         Handlers {
             talk: Box::new(move |g| talker.talk(g)),
             stop: Box::new(move |r| stopper.takeover(r)),
+            click: Box::new(move || clicked.clicked()),
             // Only listens to the machine that has the pointer: the press was from LAN Mouse, for the other machine.
             elsewhere: Box::new(move || away_log.write("talk_key_elsewhere", json!({}))),
         },
@@ -205,6 +206,12 @@ fn session() -> Result<(), String> {
         None => None,
     };
 
+    // The marks on the screen, in their layered window, which stays out of captures.
+    let marks = crate::core::marks::Board::new();
+    match super::overlay::Overlay::start(true) {
+        Ok(overlay) => marks.set_view(overlay),
+        Err(e) => log.write("marks_failed", json!({"error": e})),
+    }
     let events = shell.clone();
     let run = Run::start(Parts {
         options,
@@ -215,6 +222,7 @@ fn session() -> Result<(), String> {
         gate: Arc::new(Gate::new()),
         lessons: lessons.clone(),
         memory: memory.clone(),
+        marks,
         log: log.clone(),
         on_event: Arc::new(move |e| events.event(&e)),
         voice,

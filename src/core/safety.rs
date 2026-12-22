@@ -320,7 +320,7 @@ mod tests {
     use crate::core::commands::parse_chord;
 
     #[test]
-    fn blocks_password_managers_and_lock() {
+    fn blocks_password_managers() {
         assert!(is_blocked_app(Os::Windows, Some("KeePassXC.exe")));
         assert!(is_blocked_app(Os::Windows, Some("consent")));
         assert!(!is_blocked_app(Os::Windows, Some("notepad")));
@@ -328,6 +328,12 @@ mod tests {
         // Omarchy ships Proton Pass.
         assert!(is_blocked_app(Os::Linux, Some("Proton Pass")));
         assert!(is_blocked_app(Os::Linux, Some("proton-pass")));
+    }
+
+    // The names of the keys of a PC. The Mac has its own test.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn blocks_the_lock_shortcuts_of_a_pc() {
         assert!(is_blocked_chord(&parse_chord("win+l").unwrap()));
         assert!(is_blocked_chord(&parse_chord("ctrl+alt+del").unwrap()));
         assert!(!is_blocked_chord(&parse_chord("ctrl+l").unwrap()));
@@ -376,6 +382,7 @@ mod tests {
         assert!(!is_blocked_app(Os::Windows, Some("appdeprueba-skydive.exe")));
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn a_lone_modifier_blocks_every_chord_with_it() {
         let win = BlockedKey::parse(" Super ").unwrap();
@@ -404,11 +411,13 @@ mod tests {
         assert_eq!(unread, vec!["odd key".to_string()]);
         assert!(is_blocked_chord(&odd));
         // The usual ones still apply.
-        assert!(is_blocked_chord(&parse_chord("win+l").unwrap()));
+        let lock = if cfg!(target_os = "macos") { "ctrl+cmd+q" } else { "win+l" };
+        assert!(is_blocked_chord(&parse_chord(lock).unwrap()));
         block_keys_also(&[]);
         assert!(!is_blocked_chord(&odd));
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn focus_rules() {
         assert!(keeps_focus(&parse_chord("ctrl+a").unwrap()));

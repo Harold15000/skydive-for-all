@@ -214,10 +214,14 @@ fn session(data: &Path) -> Result<(), String> {
     let _ = capsule_slot.set(capsule.clone());
     *desktop.capsule.lock().unwrap_or_else(|e| e.into_inner()) = capsule.window();
 
-    let (talker, stopper) = (shell.clone(), shell.clone());
+    let (talker, stopper, clicked) = (shell.clone(), shell.clone(), shell.clone());
     let hooks = Hooks::start(
         config.only_escape,
-        Handlers { talk: Box::new(move |g| talker.talk(g)), stop: Box::new(move |r| stopper.takeover(r)) },
+        Handlers {
+            talk: Box::new(move |g| talker.talk(g)),
+            stop: Box::new(move |r| stopper.takeover(r)),
+            click: Box::new(move || clicked.clicked()),
+        },
     )?;
     let sink = Arc::new(MacInput::new(hooks.clone(), log.clone()));
 
@@ -265,6 +269,12 @@ fn session(data: &Path) -> Result<(), String> {
         None => None,
     };
 
+    // Without its layer there are no marks, and the app goes on.
+    let marks = crate::core::marks::Board::new();
+    match super::overlay::Overlay::start() {
+        Ok(overlay) => marks.set_view(overlay),
+        Err(e) => log.write("marks_failed", json!({"error": e})),
+    }
     let events = shell.clone();
     let run = Run::start(Parts {
         options,
@@ -275,6 +285,7 @@ fn session(data: &Path) -> Result<(), String> {
         gate: Arc::new(Gate::new()),
         lessons: lessons.clone(),
         memory: memory.clone(),
+        marks,
         log: log.clone(),
         on_event: Arc::new(move |e| events.event(&e)),
         voice,

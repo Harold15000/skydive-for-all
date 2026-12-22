@@ -51,6 +51,7 @@ impl Session {
             gate: Arc::new(Gate::new()),
             lessons: Arc::new(Lessons::in_memory()),
             memory: Arc::new(Memory::in_memory(Os::Windows)),
+            marks: crate::core::marks::Board::new(),
             log: Log::none(),
             on_event: Arc::new(move |e| seen.lock().unwrap().push(e)),
             voice,

@@ -14,6 +14,8 @@ mod entry;
 mod keys;
 mod locale;
 mod openai;
+// The marks on the screen: the drawing, common to the three systems.
+mod overlay;
 mod run;
 #[cfg(target_os = "linux")]
 mod linux;
@@ -61,6 +63,7 @@ fn main() {
         Some("microphone") => std::process::exit(microphone(&args[1..])),
         Some("companion") => std::process::exit(companion_probe(&args[1..])),
         Some("cursor") => std::process::exit(cursor_probe(&args[1..])),
+        Some("marks") => std::process::exit(marks_probe(&args[1..])),
         #[cfg(target_os = "linux")]
         Some("probe") => std::process::exit(linux::probe::main(&args[1..])),
         // The app starts it on Hyprland when it remaps Right Ctrl: if the app ends without putting it back, this does.
@@ -148,6 +151,22 @@ ask_flight_us_max={ask_us:.0}\n",
         Err(e) => format!("cursor: {e}\n"),
     };
     report(&line, args.get(2))
+}
+
+/// `marks [TIMES] [FILE]`: the layer of the marks alone. Draws a red circle in the centre of the monitor and looks whether
+/// the capture of the app sees it: on Windows and macOS, with the window allowed in captures and left out of them; on
+/// Linux, the continuous capture and the one taken with the layer aside, and how long moving it aside takes. It only
+/// counts pixels: the images are not kept. Started in the desktop session of Windows, it writes the line to FILE.
+fn marks_probe(args: &[String]) -> i32 {
+    let times = args.first().and_then(|v| v.parse::<u32>().ok()).unwrap_or(5).clamp(1, 50);
+    #[cfg(windows)]
+    let measured = win::overlay::probe(times);
+    #[cfg(target_os = "linux")]
+    let measured = linux::overlay::probe(times);
+    #[cfg(target_os = "macos")]
+    let measured = mac::overlay::probe(times);
+    let line = measured.unwrap_or_else(|e| format!("marks: {e}\n"));
+    report(&line, args.get(1))
 }
 
 /// A measurement: to FILE if there is one (started in the desktop session of Windows), otherwise to the console.

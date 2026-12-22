@@ -1,0 +1,1505 @@
+//! On-screen marks: what the model points to, circles, underlines, or annotates over any app, and where the user's
+//! pointer was while speaking («here», «there»). Here, without a system: what marks exist, when they fade, and how
+//! they are reported to the model, which does not see them in its images. Each system draws them (`MarksView`).
+
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use super::geometry::{Geometry, Point, Rect};
+
+/// A mark fades 8 s after it is drawn, or after the user finishes speaking.
+pub const HOLD_MS: f64 = 8_000.0;
+/// How long it takes to fade.
+pub const FADE_MS: f64 = 600.0;
+/// How long it takes to appear.
+pub const APPEAR_MS: f64 = 150.0;
+/// At most this many at once: a new one removes the oldest. A guide with its text word by word takes up space.
+pub const MAX_MARKS: usize = 40;
+/// `keep_marks` brings back those that left less than this long ago.
+pub const REVIVE_MS: f64 = 30_000.0;
+/// The «NOW» says «now»: it goes away on its own.
+pub const NOW_MS: f64 = 1_500.0;
+/// A guide with nothing new is removed after this time.
+pub const GUIDE_IDLE_MS: f64 = 600_000.0;
+/// What is drawn up to this time before the first guide piece belongs to it: the arrow usually arrives before the
+/// card.
+const GUIDE_BEFORE_MS: f64 = 10_000.0;
+/// How long it takes for a word to light up, and for something to be struck through.
+pub const LIT_MS: f64 = 140.0;
+pub const STRIKE_MS: f64 = 250.0;
+/// Pending signals, at most.
+pub const MAX_CUES: usize = 40;
+/// Margin around a click area, in desktop units.
+const CLICK_MARGIN: f64 = 8.0;
+
+/// A mark, in image pixels (what the model writes) or desktop pixels (what is drawn).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Shape {
+    Point { at: Point, label: Option<String> },
+    Circle { center: Point, r: f64 },
+    Box(Rect),
+    Arrow { from: Point, to: Point },
+    Highlight(Rect),
+    Callout { at: Point, text: String },
+    // Live guides.
+    /// A card: its top-left corner and its lines; the first is the title.
+    Card { at: Point, text: String },
+    /// A text pill.
+    Pill { at: Point, text: String },
+    /// The green «now» pill, which disappears on its own.
+    Now { at: Point, text: String },
+    /// A numbered step: the center of its number.
+    Step { at: Point, n: u32, text: Option<String> },
+    Check { at: Point },
+    Cross { at: Point },
+    /// A word (or a moment) in its place: the line that follows lights up when it reaches `at.x`.
+    Word { at: Point, text: String },
+}
+
+/// A number for the model: integer.
+fn n(v: f64) -> String {
+    format!("{}", v.round() as i64)
+}
+
+/// A short text for the model, on one line.
+fn short(text: &str) -> String {
+    let one: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let chars: Vec<char> = one.chars().collect();
+    if chars.len() <= 40 { one } else { format!("{}…", chars[..39].iter().collect::<String>()) }
+}
+
+impl Shape {
+    /// The name of its command.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Shape::Point { .. } => "point",
+            Shape::Circle { .. } => "circle",
+            Shape::Box(_) => "box",
+            Shape::Arrow { .. } => "arrow",
+            Shape::Highlight(_) => "highlight",
+            Shape::Callout { .. } => "callout",
+            Shape::Card { .. } => "card",
+            Shape::Pill { .. } => "pill",
+            Shape::Now { .. } => "now",
+            Shape::Step { .. } => "step",
+            Shape::Check { .. } => "check",
+            Shape::Cross { .. } => "cross",
+            Shape::Word { .. } => "word",
+        }
+    }
+
+    /// The pieces of a guide: they stay for its duration.
+    pub fn is_guide(&self) -> bool {
+        matches!(self, Shape::Card { .. } | Shape::Pill { .. } | Shape::Step { .. } | Shape::Word { .. })
+    }
+
+    /// How long it takes to draw or write.
+    pub fn anim_ms(&self) -> f64 {
+        match self {
+            Shape::Point { .. } | Shape::Circle { .. } | Shape::Box(_) | Shape::Arrow { .. } | Shape::Highlight(_) => 320.0,
+            Shape::Callout { .. } => 320.0,
+            Shape::Card { text, .. } => (text.chars().count() as f64 * 12.0).clamp(200.0, 700.0),
+            Shape::Pill { .. } | Shape::Now { .. } | Shape::Word { .. } => 160.0,
+            Shape::Step { .. } => 220.0,
+            Shape::Check { .. } | Shape::Cross { .. } => 260.0,
+        }
+    }
+
+    /// The place it refers to: the one that decides which monitor it is on.
+    pub fn anchor(&self) -> Point {
+        match self {
+            Shape::Point { at, .. }
+            | Shape::Callout { at, .. }
+            | Shape::Card { at, .. }
+            | Shape::Pill { at, .. }
+            | Shape::Now { at, .. }
+            | Shape::Step { at, .. }
+            | Shape::Check { at }
+            | Shape::Cross { at }
+            | Shape::Word { at, .. } => *at,
+            Shape::Circle { center, .. } => *center,
+            Shape::Box(r) | Shape::Highlight(r) => Point::new(r.x, r.y),
+            Shape::Arrow { to, .. } => *to,
+        }
+    }
+
+    /// The same shape with each point changed to `f` and the sizes to `sx`, `sy`. None if `f` does not know one.
+    fn map(&self, f: impl Fn(Point) -> Option<Point>, sx: f64, sy: f64, rect: impl Fn(&Rect) -> Option<Rect>) -> Option<Shape> {
+        Some(match self {
+            Shape::Point { at, label } => Shape::Point { at: f(*at)?, label: label.clone() },
+            Shape::Circle { center, r } => {
+                if !r.is_finite() || *r <= 0.0 {
+                    return None;
+                }
+                Shape::Circle { center: f(*center)?, r: r * (sx + sy) / 2.0 }
+            }
+            Shape::Box(r) => Shape::Box(rect(r)?),
+            Shape::Highlight(r) => Shape::Highlight(rect(r)?),
+            Shape::Arrow { from, to } => Shape::Arrow { from: f(*from)?, to: f(*to)? },
+            Shape::Callout { at, text } => Shape::Callout { at: f(*at)?, text: text.clone() },
+            Shape::Card { at, text } => Shape::Card { at: f(*at)?, text: text.clone() },
+            Shape::Pill { at, text } => Shape::Pill { at: f(*at)?, text: text.clone() },
+            Shape::Now { at, text } => Shape::Now { at: f(*at)?, text: text.clone() },
+            Shape::Step { at, n, text } => Shape::Step { at: f(*at)?, n: *n, text: text.clone() },
+            Shape::Check { at } => Shape::Check { at: f(*at)? },
+            Shape::Cross { at } => Shape::Cross { at: f(*at)? },
+            Shape::Word { at, text } => Shape::Word { at: f(*at)?, text: text.clone() },
+        })
+    }
+
+    /// From the image to the desktop. None if a point falls outside the image; a rectangle that goes out is clipped.
+    pub fn to_desktop(&self, g: &Geometry) -> Option<Shape> {
+        let (sx, sy) = (g.scale_x(), g.scale_y());
+        self.map(|p| g.point(p.x, p.y), sx, sy, |r| area_to_desktop(r, g))
+    }
+
+    /// From the desktop to the current image. None if its place is not in it (another monitor).
+    pub fn to_image(&self, g: &Geometry) -> Option<Shape> {
+        let a = g.to_image(self.anchor());
+        if !(a.x >= 0.0 && a.y >= 0.0 && a.x < g.width as f64 && a.y < g.height as f64) {
+            return None;
+        }
+        let (sx, sy) = (g.scale_x(), g.scale_y());
+        self.map(|p| Some(g.to_image(p)), 1.0 / sx, 1.0 / sy, |r| Some(area_to_image(r, g)))
+    }
+
+    /// For the log: the class and the numbers, rounded; for the texts, only how long they are.
+    pub fn numbers(&self) -> serde_json::Value {
+        use serde_json::json;
+        let r = |v: f64| v.round();
+        let len = |t: &str| t.chars().count();
+        match self {
+            Shape::Point { at, label } => {
+                json!({"kind": "point", "x": r(at.x), "y": r(at.y), "label_length": label.as_ref().map_or(0, |l| len(l))})
+            }
+            Shape::Circle { center, r: radius } => json!({"kind": "circle", "x": r(center.x), "y": r(center.y), "r": r(*radius)}),
+            Shape::Box(b) | Shape::Highlight(b) => {
+                json!({"kind": self.kind(), "x": r(b.x), "y": r(b.y), "w": r(b.w), "h": r(b.h)})
+            }
+            Shape::Arrow { from, to } => {
+                json!({"kind": "arrow", "x1": r(from.x), "y1": r(from.y), "x2": r(to.x), "y2": r(to.y)})
+            }
+            Shape::Callout { at, text }
+            | Shape::Card { at, text }
+            | Shape::Pill { at, text }
+            | Shape::Now { at, text }
+            | Shape::Word { at, text } => {
+                json!({"kind": self.kind(), "x": r(at.x), "y": r(at.y), "text_length": len(text)})
+            }
+            Shape::Step { at, n, text } => {
+                json!({"kind": "step", "x": r(at.x), "y": r(at.y), "n": n, "text_length": text.as_ref().map_or(0, |t| len(t))})
+            }
+            Shape::Check { at } | Shape::Cross { at } => json!({"kind": self.kind(), "x": r(at.x), "y": r(at.y)}),
+        }
+    }
+
+    /// As the model would write it, with texts truncated.
+    pub fn describe(&self) -> String {
+        self.describe_named(None)
+    }
+
+    pub fn describe_named(&self, name: Option<&str>) -> String {
+        let kind = match name {
+            Some(id) => format!("{}@{id}", self.kind()),
+            None => self.kind().to_string(),
+        };
+        match self {
+            Shape::Point { at, label: None } | Shape::Check { at } | Shape::Cross { at } => {
+                format!("{kind} {} {}", n(at.x), n(at.y))
+            }
+            Shape::Point { at, label: Some(l) } => format!("{kind} {} {} «{}»", n(at.x), n(at.y), short(l)),
+            Shape::Circle { center, r } => format!("{kind} {} {} {}", n(center.x), n(center.y), n(*r)),
+            Shape::Box(r) | Shape::Highlight(r) => format!("{kind} {} {} {} {}", n(r.x), n(r.y), n(r.w), n(r.h)),
+            Shape::Arrow { from, to } => format!("{kind} {} {} {} {}", n(from.x), n(from.y), n(to.x), n(to.y)),
+            Shape::Callout { at, text }
+            | Shape::Card { at, text }
+            | Shape::Pill { at, text }
+            | Shape::Now { at, text }
+            | Shape::Word { at, text } => format!("{kind} {} {} «{}»", n(at.x), n(at.y), short(text)),
+            Shape::Step { at, n: number, text } => match text {
+                Some(t) => format!("{kind} {} {} {number} «{}»", n(at.x), n(at.y), short(t)),
+                None => format!("{kind} {} {} {number}", n(at.x), n(at.y)),
+            },
+        }
+    }
+}
+
+/// An area of the image, on the desktop, clipped to the image. None if it starts outside or has no size.
+pub fn area_to_desktop(r: &Rect, g: &Geometry) -> Option<Rect> {
+    if !(r.w.is_finite() && r.h.is_finite()) || r.w <= 0.0 || r.h <= 0.0 {
+        return None;
+    }
+    let at = g.point(r.x, r.y)?;
+    let w = r.w.min(g.width as f64 - r.x) * g.scale_x();
+    let h = r.h.min(g.height as f64 - r.y) * g.scale_y();
+    Some(Rect::new(at.x, at.y, w, h))
+}
+
+fn area_to_image(r: &Rect, g: &Geometry) -> Rect {
+    let at = g.to_image(Point::new(r.x, r.y));
+    Rect::new(at.x, at.y, r.w / g.scale_x(), r.h / g.scale_y())
+}
+
+/// Whether a word is lit.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Lit {
+    #[default]
+    Off,
+    /// The current one, lit since then.
+    Now(f64),
+    /// It has already passed.
+    Past,
+}
+
+/// A drawn mark, in desktop pixels.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mark {
+    pub id: u64,
+    pub shape: Shape,
+    pub drawn_at: f64,
+    /// Its name (`card@lyrics`), to change it or erase it.
+    pub name: Option<String>,
+    pub lit: Lit,
+    pub struck_at: Option<f64>,
+}
+
+impl Mark {
+    fn new(id: u64, shape: Shape, drawn_at: f64, name: Option<String>) -> Mark {
+        Mark { id, shape, drawn_at, name, lit: Lit::Off, struck_at: None }
+    }
+
+    /// How much is drawn, from 0 to 1, at the typing pace.
+    pub fn typed(&self, now: f64) -> f64 {
+        ((now - self.drawn_at) / self.shape.anim_ms()).clamp(0.0, 1.0)
+    }
+
+    /// The same for a stroke, slowing down at the end.
+    pub fn progress(&self, now: f64) -> f64 {
+        let t = self.typed(now);
+        1.0 - (1.0 - t) * (1.0 - t)
+    }
+}
+
+/// What a system draws: each mark, and when it starts to fade (None: it does not fade now).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shown {
+    pub mark: Mark,
+    pub fade_at: Option<f64>,
+}
+
+impl Shown {
+    /// How opaque it looks in `now`: it appears, stays, and fades.
+    pub fn opacity(&self, now: f64) -> f64 {
+        // The «NOW» pops up: it says «now».
+        let appear = match self.mark.shape {
+            Shape::Now { .. } => 1.0,
+            _ => ((now - self.mark.drawn_at) / APPEAR_MS).clamp(0.0, 1.0),
+        };
+        let fade = self.fade_at.map_or(1.0, |at| 1.0 - ((now - at) / FADE_MS).clamp(0.0, 1.0));
+        appear * fade
+    }
+
+    /// It is no longer visible.
+    pub fn gone(&self, now: f64) -> bool {
+        self.fade_at.is_some_and(|at| now >= at + FADE_MS)
+    }
+
+    /// When what is visible changes, or None if it does not change until the marks change.
+    pub fn next_change(&self, now: f64) -> Option<f64> {
+        let m = &self.mark;
+        let moving = now < m.drawn_at + m.shape.anim_ms().max(APPEAR_MS)
+            || matches!(m.lit, Lit::Now(at) if now < at + LIT_MS)
+            || m.struck_at.is_some_and(|at| now < at + STRIKE_MS);
+        if moving {
+            return Some(now);
+        }
+        match self.fade_at {
+            Some(at) if now < at => Some(at),
+            Some(at) if now < at + FADE_MS => Some(now),
+            _ => None,
+        }
+    }
+}
+
+/// How marks are drawn in a system.
+pub trait MarksView: Send + Sync {
+    /// Current marks. Arrive with every change; must not wait for anything.
+    fn show(&self, marks: Vec<Shown>);
+    /// Marks appear in screen captures (Linux): remove them for the model's view.
+    fn in_captures(&self) -> bool {
+        false
+    }
+    /// Remove marks from the screen while `take` runs, receiving from when they are no longer visible.
+    fn hidden(&self, take: &mut dyn FnMut(f64)) {
+        take(super::clock::now_ms());
+    }
+    /// Where they appear in captures, what they occupy in `monitor`: the guide's watcher does not look at them.
+    fn occupied(&self, _marks: &[Shown], _monitor: Rect) -> Vec<Rect> {
+        Vec::new()
+    }
+}
+
+/// Why they were removed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cleared {
+    /// Esc.
+    Escape,
+    /// `clear_marks`.
+    Model,
+    /// Input of the app, which changes the screen.
+    Input,
+    /// The user performed a step of a walk.
+    Step,
+}
+
+impl Cleared {
+    pub fn code(self) -> &'static str {
+        match self {
+            Cleared::Escape => "escape",
+            Cleared::Model => "model",
+            Cleared::Input => "input",
+            Cleared::Step => "step",
+        }
+    }
+}
+
+/// When a signal runs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Trigger {
+    /// The tracked line reaches this x on the desktop. Becomes valid again if the line starts over.
+    Line(f64),
+    /// This time arrives, once.
+    At(f64),
+    /// The user clicks inside, once. They form from one zone into one, in order: a walk.
+    Click(Rect),
+}
+
+/// What a signal does. Only draws: never sends input.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Action {
+    Add(Option<String>, Shape),
+    Erase(String),
+    Strike(String),
+}
+
+#[derive(Clone, Debug)]
+struct Cue {
+    trigger: Trigger,
+    action: Action,
+    fired: bool,
+}
+
+/// Wait for the user to perform the step (`wait_user`), in `area` if present.
+#[derive(Clone, Copy, Debug)]
+struct UserWait {
+    area: Option<Rect>,
+    done: bool,
+}
+
+fn hit(area: Option<Rect>, at: Point) -> bool {
+    area.is_none_or(|a| a.inset(-CLICK_MARGIN).contains(at))
+}
+
+/// What the guide watcher has to look at.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GuideState {
+    /// Changes when marks are removed or another zone is followed: what was learned from the line no longer applies.
+    pub generation: u64,
+    /// The zone, on the desktop, through which the followed line goes.
+    pub follow: Option<Rect>,
+}
+
+/// The current guide: which marks are its own and when it was last touched.
+#[derive(Clone, Copy, Debug)]
+struct Guide {
+    from: f64,
+    /// What is drawn later, from a new task, is no longer its own.
+    until: Option<f64>,
+    touched: f64,
+}
+
+#[derive(Default)]
+struct State {
+    marks: Vec<Mark>,
+    kept: bool,
+    speaking: bool,
+    /// When the user last stopped talking.
+    spoke_at: f64,
+    /// The last ones that faded, and when, for `keep_marks`.
+    gone: Vec<Mark>,
+    gone_at: f64,
+    next_id: u64,
+    guide: Option<Guide>,
+    follow: Option<Rect>,
+    cues: Vec<Cue>,
+    generation: u64,
+    waiting: Option<UserWait>,
+    /// The task in progress is a walk: the user's mouse and keys are part of it until it ends.
+    walking: bool,
+    /// The time of a click whose location the system did not report: the zone changing confirms it.
+    unseen_click: Option<f64>,
+}
+
+impl State {
+    fn fade_at(&self, mark: &Mark) -> Option<f64> {
+        if matches!(mark.shape, Shape::Now { .. }) {
+            return Some(mark.drawn_at + NOW_MS);
+        }
+        if self.kept || self.speaking {
+            return None;
+        }
+        let guided = self
+            .guide
+            .filter(|g| mark.drawn_at >= g.from && g.until.is_none_or(|u| mark.drawn_at < u));
+        Some(match guided {
+            Some(g) => g.touched.max(self.spoke_at) + GUIDE_IDLE_MS,
+            None => mark.drawn_at.max(self.spoke_at) + HOLD_MS,
+        })
+    }
+
+    /// A piece of guide, a signal, or a zone to follow: the guide starts or stays alive.
+    fn touch_guide(&mut self, now: f64) {
+        match self.guide.as_mut() {
+            Some(g) if g.until.is_none() => g.touched = now,
+            _ => self.guide = Some(Guide { from: now - GUIDE_BEFORE_MS, until: None, touched: now }),
+        }
+    }
+
+    /// Draws, or replaces the one with the same name in its place. Returns its number.
+    fn insert(&mut self, name: Option<String>, shape: Shape, now: f64) -> u64 {
+        if shape.is_guide() {
+            self.touch_guide(now);
+        }
+        if let Some(old) = name.as_deref().and_then(|id| self.marks.iter_mut().find(|m| m.name.as_deref() == Some(id))) {
+            let id = old.id;
+            *old = Mark::new(id, shape, now, name);
+            return id;
+        }
+        self.next_id += 1;
+        let id = self.next_id;
+        self.marks.push(Mark::new(id, shape, now, name));
+        let extra = self.marks.len().saturating_sub(MAX_MARKS);
+        self.marks.drain(..extra);
+        id
+    }
+
+    fn remove(&mut self, name: &str) -> bool {
+        let before = self.marks.len();
+        self.marks.retain(|m| m.name.as_deref() != Some(name));
+        self.marks.len() != before
+    }
+
+    fn strike(&mut self, name: &str, now: f64) -> bool {
+        let mut any = false;
+        for m in self.marks.iter_mut().filter(|m| m.name.as_deref() == Some(name)) {
+            m.struck_at.get_or_insert(now);
+            any = true;
+        }
+        any
+    }
+
+    fn run(&mut self, action: Action, now: f64) {
+        match action {
+            Action::Add(name, shape) => {
+                self.insert(name, shape, now);
+            }
+            Action::Erase(name) => {
+                self.remove(&name);
+            }
+            Action::Strike(name) => {
+                self.strike(&name, now);
+            }
+        }
+    }
+
+    /// The armed click zone: the one from the first unfulfilled click signal.
+    fn armed_click(&self) -> Option<Rect> {
+        self.cues.iter().find_map(|c| match c.trigger {
+            Trigger::Click(area) if !c.fired => Some(area),
+            _ => None,
+        })
+    }
+
+    /// The user clicked in the armed zone: its signals run.
+    fn click_cues(&mut self, area: Rect, now: f64) -> usize {
+        let mut due = Vec::new();
+        for cue in self.cues.iter_mut().filter(|c| !c.fired && c.trigger == Trigger::Click(area)) {
+            cue.fired = true;
+            due.push(cue.action.clone());
+        }
+        let count = due.len();
+        for action in due {
+            self.run(action, now);
+        }
+        if count > 0 {
+            self.touch_guide(now);
+        }
+        count
+    }
+
+    /// The ones that already left go to `gone`.
+    fn prune(&mut self, now: f64) {
+        let (mut stay, mut went) = (Vec::new(), Vec::new());
+        for m in std::mem::take(&mut self.marks) {
+            match self.fade_at(&m) {
+                Some(at) if now >= at + FADE_MS => went.push(m),
+                _ => stay.push(m),
+            }
+        }
+        self.marks = stay;
+        // The «NOW» does not return with `keep_marks`: it was for a moment.
+        went.retain(|m| !matches!(m.shape, Shape::Now { .. }));
+        if !went.is_empty() {
+            self.gone = went;
+            self.gone_at = now;
+        }
+    }
+
+    fn snapshot(&self) -> Vec<Shown> {
+        self.marks.iter().map(|m| Shown { mark: m.clone(), fade_at: self.fade_at(m) }).collect()
+    }
+}
+
+/// The marks that exist. The brain sets them, Esc or the input removes them, and a system draws them.
+#[derive(Default)]
+pub struct Board {
+    state: Mutex<State>,
+    view: Mutex<Option<Arc<dyn MarksView>>>,
+    /// There is a guide watcher in progress.
+    watched: std::sync::atomic::AtomicBool,
+}
+
+impl Board {
+    pub fn new() -> Arc<Board> {
+        Arc::new(Board::default())
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn view(&self) -> Option<Arc<dyn MarksView>> {
+        self.view.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub fn set_view(&self, view: Arc<dyn MarksView>) {
+        *self.view.lock().unwrap_or_else(|e| e.into_inner()) = Some(view);
+    }
+
+    /// This system knows how to draw them.
+    pub fn available(&self) -> bool {
+        self.view().is_some()
+    }
+
+    /// What the current marks occupy in the `monitor` captures.
+    pub fn occupied(&self, now: f64, monitor: Rect) -> Vec<Rect> {
+        match self.view().filter(|v| v.in_captures()) {
+            Some(view) => view.occupied(&self.snapshot(now), monitor),
+            None => Vec::new(),
+        }
+    }
+
+    /// Sends the current state to the system, without the lock taken.
+    fn changed(&self, now: f64) {
+        let snapshot = {
+            let mut s = self.lock();
+            s.prune(now);
+            s.snapshot()
+        };
+        if let Some(view) = self.view() {
+            view.show(snapshot);
+        }
+    }
+
+    /// Draws a mark (in desktop pixels) and returns its number.
+    pub fn add(&self, shape: Shape, now: f64) -> u64 {
+        self.add_named(None, shape, now)
+    }
+
+    /// Like `add`; with a name, it replaces the one that already had it.
+    pub fn add_named(&self, name: Option<&str>, shape: Shape, now: f64) -> u64 {
+        let id = {
+            let mut s = self.lock();
+            s.prune(now);
+            s.insert(name.map(str::to_string), shape, now)
+        };
+        self.changed(now);
+        id
+    }
+
+    /// `erase name`. True if there was one.
+    pub fn erase(&self, name: &str, now: f64) -> bool {
+        let had = {
+            let mut s = self.lock();
+            s.prune(now);
+            s.remove(name)
+        };
+        if had {
+            self.changed(now);
+        }
+        had
+    }
+
+    /// `strike name`: struck through, with its check mark. True if there was one.
+    pub fn strike(&self, name: &str, now: f64) -> bool {
+        let had = {
+            let mut s = self.lock();
+            s.prune(now);
+            s.strike(name, now)
+        };
+        if had {
+            self.changed(now);
+        }
+        had
+    }
+
+    /// Removes all of them, with the zone that was followed and the signals. True if there was anything.
+    pub fn clear(&self, now: f64) -> bool {
+        let had = {
+            let mut s = self.lock();
+            s.prune(now);
+            let had = !s.marks.is_empty() || s.follow.is_some() || !s.cues.is_empty() || s.waiting.is_some();
+            s.marks.clear();
+            s.gone.clear();
+            s.kept = false;
+            s.guide = None;
+            s.follow = None;
+            s.cues.clear();
+            s.waiting = None;
+            s.unseen_click = None;
+            s.generation += 1;
+            had
+        };
+        if had {
+            self.changed(now);
+        }
+        had
+    }
+
+    /// `follow x y w h` (on the desktop): the zone through which the line that lights up words and signals goes.
+    pub fn follow(&self, area: Rect, now: f64) {
+        {
+            let mut s = self.lock();
+            s.follow = Some(area);
+            s.generation += 1;
+            s.touch_guide(now);
+        }
+        self.changed(now);
+    }
+
+    /// A new signal. False if there were already too many.
+    pub fn cue(&self, trigger: Trigger, action: Action, now: f64) -> bool {
+        let mut s = self.lock();
+        if s.cues.len() >= MAX_CUES {
+            return false;
+        }
+        s.cues.push(Cue { trigger, action, fired: false });
+        s.touch_guide(now);
+        true
+    }
+
+    /// A new task: what is drawn from now on is no longer from the previous guide, and its pending steps are no
+    /// longer valid.
+    pub fn new_task(&self, now: f64) {
+        let mut s = self.lock();
+        if let Some(g) = s.guide.as_mut().filter(|g| g.until.is_none()) {
+            g.until = Some(now);
+        }
+        s.cues.retain(|c| !matches!(c.trigger, Trigger::Click(_)));
+        s.waiting = None;
+        s.walking = false;
+        s.unseen_click = None;
+    }
+
+    /// The walk ended (the task, or it is about to send input): the user's input takes control back.
+    pub fn end_walk(&self) {
+        let mut s = self.lock();
+        s.walking = false;
+        s.waiting = None;
+        s.unseen_click = None;
+    }
+
+    /// `wait_user`: waits for the user to take the step.
+    pub fn await_user(&self, area: Option<Rect>, now: f64) {
+        let mut s = self.lock();
+        s.walking = true;
+        s.waiting = Some(UserWait { area, done: false });
+        s.unseen_click = None;
+        if s.guide.is_some() {
+            s.touch_guide(now);
+        }
+    }
+
+    /// What is awaited is still pending, already done, or no longer awaited (None).
+    pub fn user_done(&self) -> Option<bool> {
+        self.lock().waiting.map(|w| w.done)
+    }
+
+    pub fn stop_waiting(&self) {
+        let mut s = self.lock();
+        s.waiting = None;
+        s.unseen_click = None;
+    }
+
+    /// There is a guide waiting for the user: their mouse and keys are part of it, they do not take control.
+    pub fn expects_user(&self) -> bool {
+        let s = self.lock();
+        s.walking || s.waiting.is_some() || s.armed_click().is_some()
+    }
+
+    /// The user clicked, at `at` (from the desktop) if the system knows it. True if the guide expected it.
+    pub fn user_clicked(&self, at: Option<Point>, now: f64) -> bool {
+        let (expected, changed) = {
+            let mut s = self.lock();
+            let expected = s.walking || s.waiting.is_some() || s.armed_click().is_some();
+            let mut changed = 0;
+            if let Some(at) = at {
+                if let Some(w) = s.waiting.as_mut().filter(|w| hit(w.area, at)) {
+                    w.done = true;
+                }
+                if let Some(area) = s.armed_click().filter(|a| hit(Some(*a), at)) {
+                    s.prune(now);
+                    changed = s.click_cues(area, now);
+                }
+            } else if expected {
+                s.unseen_click = Some(now);
+            }
+            (expected, changed)
+        };
+        if changed > 0 {
+            self.changed(now);
+        }
+        expected
+    }
+
+    /// The zones to check to find where a click went that the system did not report: the armed signal zone and the
+    /// awaited one (no zone, the whole screen: None).
+    pub fn click_areas(&self) -> Vec<Option<Rect>> {
+        let s = self.lock();
+        let mut out: Vec<Option<Rect>> = s.armed_click().map(Some).into_iter().collect();
+        if let Some(w) = s.waiting.filter(|w| !w.done && !out.contains(&w.area)) {
+            out.push(w.area);
+        }
+        out
+    }
+
+    /// The time of the unlocated click that has not been confirmed yet.
+    pub fn unseen_click(&self) -> Option<f64> {
+        self.lock().unseen_click
+    }
+
+    /// Time passed and the zone did not change: the click was not there.
+    pub fn forget_click(&self) {
+        self.lock().unseen_click = None;
+    }
+
+    /// The zone changed after an unlocated click: it was there.
+    pub fn confirm_click(&self, area: Option<Rect>, now: f64) {
+        let changed = {
+            let mut s = self.lock();
+            s.unseen_click = None;
+            if let Some(w) = s.waiting.as_mut().filter(|w| w.area == area) {
+                w.done = true;
+            }
+            match s.armed_click().filter(|a| Some(*a) == area) {
+                Some(a) => {
+                    s.prune(now);
+                    s.click_cues(a, now)
+                }
+                None => 0,
+            }
+        };
+        if changed > 0 {
+            self.changed(now);
+        }
+    }
+
+    /// What to watch, or None if nothing.
+    pub fn guide_state(&self, now: f64) -> Option<GuideState> {
+        let s = self.lock();
+        let timed = s.cues.iter().any(|c| matches!(c.trigger, Trigger::At(_)));
+        let clicks = s.waiting.is_some_and(|w| !w.done) || s.armed_click().is_some();
+        let idle = s.guide.is_some_and(|g| now >= g.touched + GUIDE_IDLE_MS);
+        ((s.follow.is_some() || timed || clicks) && !idle)
+            .then_some(GuideState { generation: s.generation, follow: s.follow })
+    }
+
+    /// The line moved from `from` to `to` (desktop x): turns on the words and runs the signals it crossed. Returns
+    /// the x of what changed, for the log.
+    pub fn crossed(&self, from: f64, to: f64, now: f64) -> Vec<f64> {
+        let reached = {
+            let mut s = self.lock();
+            if s.follow.is_none() {
+                return Vec::new();
+            }
+            s.prune(now);
+            let inside = |x: f64| x > from && x <= to;
+            let mut reached = Vec::new();
+            let mut words: Vec<(f64, u64)> = s
+                .marks
+                .iter()
+                .filter(|m| m.lit == Lit::Off)
+                .filter_map(|m| match &m.shape {
+                    Shape::Word { at, .. } if inside(at.x) => Some((at.x, m.id)),
+                    _ => None,
+                })
+                .collect();
+            words.sort_by(|a, b| a.0.total_cmp(&b.0));
+            for (x, id) in words {
+                for m in s.marks.iter_mut() {
+                    if m.id == id {
+                        m.lit = Lit::Now(now);
+                    } else if matches!(m.lit, Lit::Now(_)) {
+                        m.lit = Lit::Past;
+                    }
+                }
+                reached.push(x);
+            }
+            let mut due: Vec<(f64, Action)> = Vec::new();
+            for cue in s.cues.iter_mut().filter(|c| !c.fired) {
+                if let Trigger::Line(x) = cue.trigger
+                    && inside(x)
+                {
+                    cue.fired = true;
+                    due.push((x, cue.action.clone()));
+                }
+            }
+            due.sort_by(|a, b| a.0.total_cmp(&b.0));
+            for (x, action) in due {
+                reached.push(x);
+                s.run(action, now);
+            }
+            if !reached.is_empty() {
+                s.touch_guide(now);
+            }
+            reached
+        };
+        if !reached.is_empty() {
+            self.changed(now);
+        }
+        reached
+    }
+
+    /// The line started over: the words turn off and the line signals are valid again.
+    pub fn rearm(&self, now: f64) {
+        let any = {
+            let mut s = self.lock();
+            let mut any = false;
+            for m in s.marks.iter_mut().filter(|m| m.lit != Lit::Off) {
+                m.lit = Lit::Off;
+                any = true;
+            }
+            for c in s.cues.iter_mut().filter(|c| matches!(c.trigger, Trigger::Line(_))) {
+                c.fired = false;
+            }
+            any
+        };
+        if any {
+            self.changed(now);
+        }
+    }
+
+    /// Runs the time signals that are due, in order. Returns how many.
+    pub fn tick(&self, now: f64) -> usize {
+        let count = {
+            let mut s = self.lock();
+            let mut due: Vec<(f64, Action)> = Vec::new();
+            s.cues.retain(|c| match c.trigger {
+                Trigger::At(at) if at <= now => {
+                    due.push((at, c.action.clone()));
+                    false
+                }
+                _ => true,
+            });
+            if due.is_empty() {
+                return 0;
+            }
+            due.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let count = due.len();
+            s.prune(now);
+            for (_, action) in due {
+                s.run(action, now);
+            }
+            s.touch_guide(now);
+            count
+        };
+        self.changed(now);
+        count
+    }
+
+    /// The time of the next time signal.
+    pub fn next_timed(&self) -> Option<f64> {
+        self.lock()
+            .cues
+            .iter()
+            .filter_map(|c| match c.trigger {
+                Trigger::At(at) => Some(at),
+                Trigger::Line(_) | Trigger::Click(_) => None,
+            })
+            .min_by(f64::total_cmp)
+    }
+
+    /// The uncrossed x's, to know when to look.
+    pub fn line_targets(&self) -> Vec<f64> {
+        let s = self.lock();
+        let cues = s.cues.iter().filter(|c| !c.fired).filter_map(|c| match c.trigger {
+            Trigger::Line(x) => Some(x),
+            Trigger::At(_) | Trigger::Click(_) => None,
+        });
+        let words = s.marks.iter().filter(|m| m.lit == Lit::Off).filter_map(|m| match &m.shape {
+            Shape::Word { at, .. } => Some(at.x),
+            _ => None,
+        });
+        cues.chain(words).collect()
+    }
+
+    /// A single watcher: True for whoever keeps it.
+    pub(crate) fn claim_watch(&self) -> bool {
+        !self.watched.swap(true, std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub(crate) fn release_watch(&self) {
+        self.watched.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// `keep_marks`: they do not fade until removed. If there were none, the ones that left recently return. Returns
+    /// how many remain.
+    pub fn keep(&self, now: f64) -> usize {
+        let count = {
+            let mut s = self.lock();
+            s.prune(now);
+            if s.marks.is_empty() && !s.gone.is_empty() && now - s.gone_at < REVIVE_MS {
+                let mut back = std::mem::take(&mut s.gone);
+                for m in &mut back {
+                    m.drawn_at = now;
+                }
+                s.marks = back;
+            }
+            s.kept = !s.marks.is_empty();
+            s.marks.len()
+        };
+        self.changed(now);
+        count
+    }
+
+    /// The user starts or stops talking: while talking, none fade; when done, each gets another `HOLD_MS`.
+    pub fn speaking(&self, on: bool, now: f64) {
+        let any = {
+            let mut s = self.lock();
+            if s.speaking == on {
+                return;
+            }
+            s.prune(now);
+            s.speaking = on;
+            if !on {
+                s.spoke_at = now;
+            }
+            !s.marks.is_empty()
+        };
+        if any {
+            self.changed(now);
+        }
+    }
+
+    /// The visible ones, in desktop pixels.
+    pub fn visible(&self, now: f64) -> Vec<Mark> {
+        let mut s = self.lock();
+        s.prune(now);
+        s.marks.clone()
+    }
+
+    pub fn snapshot(&self, now: f64) -> Vec<Shown> {
+        let mut s = self.lock();
+        s.prune(now);
+        s.snapshot()
+    }
+
+    /// What is told to the model with each image, which does not show them. None if there are no marks in it.
+    pub fn describe(&self, g: &Geometry, now: f64) -> Option<String> {
+        let (marks, kept, follow, cues) = {
+            let mut s = self.lock();
+            s.prune(now);
+            (s.marks.clone(), s.kept, s.follow, s.cues.len())
+        };
+        let listed: Vec<String> =
+            marks.iter().filter_map(|m| Some(m.shape.to_image(g)?.describe_named(m.name.as_deref()))).collect();
+        if listed.is_empty() && follow.is_none() {
+            return None;
+        }
+        let guide = marks.iter().any(|m| m.shape.is_guide()) || follow.is_some();
+        let how = if kept {
+            "kept until the user removes them"
+        } else if guide {
+            "a guide: they stay until you clear them"
+        } else {
+            "they fade by themselves"
+        };
+        let mut out = String::new();
+        if !listed.is_empty() {
+            out = format!(" Your marks on the screen, which the image does not show ({how}): {}.", listed.join("; "));
+        }
+        if let Some(area) = follow {
+            let a = area_to_image(&area, g);
+            out += &format!(
+                " You are following the moving line in {} {} {} {}, with {cues} cues waiting.",
+                n(a.x),
+                n(a.y),
+                n(a.w),
+                n(a.h)
+            );
+        }
+        Some(out)
+    }
+
+    /// A capture for the model without the marks, where they appear in captures (Linux). `take` receives since when
+    /// they are no longer visible. None if not needed: the system leaves them out, or there are none.
+    pub fn without_marks<R>(&self, now: f64, take: impl FnOnce(f64) -> R) -> Option<R> {
+        let view = self.view().filter(|v| v.in_captures())?;
+        if self.visible(now).is_empty() {
+            return None;
+        }
+        let mut take = Some(take);
+        let mut out = None;
+        view.hidden(&mut |since| {
+            if let Some(t) = take.take() {
+                out = Some(t(since));
+            }
+        });
+        out
+    }
+
+    /// The marks appear in this system's captures.
+    pub fn in_captures(&self) -> bool {
+        self.view().is_some_and(|v| v.in_captures())
+    }
+
+    /// Removes them, and where they appear in captures, runs `take` when they are no longer visible (with since
+    /// when). None if there were none or no need to wait.
+    pub fn clear_then<R>(&self, now: f64, take: impl FnOnce(f64) -> R) -> Option<R> {
+        if !self.clear(now) {
+            return None;
+        }
+        let view = self.view().filter(|v| v.in_captures())?;
+        let mut take = Some(take);
+        let mut out = None;
+        view.hidden(&mut |since| {
+            if let Some(t) = take.take() {
+                out = Some(t(since));
+            }
+        });
+        out
+    }
+}
+
+/// Where the user's pointer was while saying each phrase: «here» and «there». In desktop pixels.
+#[derive(Default)]
+pub struct Trail {
+    samples: Mutex<VecDeque<(u64, f64, Point)>>,
+}
+
+/// What is stored: about 30 s looking every 150 ms.
+const TRAIL_KEPT: usize = 200;
+/// The previous locations that are counted, separated by at least this much in the image.
+const TRAIL_EARLIER: usize = 3;
+const TRAIL_GAP: f64 = 40.0;
+
+impl Trail {
+    pub fn push(&self, utterance: u64, at: f64, p: Point) {
+        let mut s = self.samples.lock().unwrap_or_else(|e| e.into_inner());
+        s.push_back((utterance, at, p));
+        while s.len() > TRAIL_KEPT {
+            s.pop_front();
+        }
+    }
+
+    /// The ones from a phrase, from oldest to newest.
+    pub fn of(&self, utterance: u64) -> Vec<Point> {
+        let s = self.samples.lock().unwrap_or_else(|e| e.into_inner());
+        s.iter().filter(|(u, _, _)| *u == utterance).map(|(_, _, p)| *p).collect()
+    }
+
+    /// What goes with the spoken words: the last location and up to three previous ones, in the image. None without
+    /// samples.
+    pub fn describe(points: &[Point], g: &Geometry) -> Option<String> {
+        let last = *points.last()?;
+        let inside = |p: Point| {
+            let i = g.to_image(p);
+            (i.x >= 0.0 && i.y >= 0.0 && i.x < g.width as f64 && i.y < g.height as f64).then_some(i)
+        };
+        let Some(now) = inside(last) else {
+            return Some("(The user's pointer was on another screen while saying it.)".into());
+        };
+        let mut earlier: Vec<Point> = Vec::new();
+        let mut from = now;
+        for p in points.iter().rev().skip(1).filter_map(|p| inside(*p)) {
+            if earlier.len() == TRAIL_EARLIER {
+                break;
+            }
+            if (p.x - from.x).hypot(p.y - from.y) >= TRAIL_GAP {
+                earlier.push(p);
+                from = p;
+            }
+        }
+        earlier.reverse();
+        let at = |p: &Point| format!("{} {}", n(p.x), n(p.y));
+        Some(if earlier.is_empty() {
+            format!("(The user's pointer while saying it: {}.)", at(&now))
+        } else {
+            let before: Vec<String> = earlier.iter().map(at).collect();
+            format!("(The user's pointer while saying it: {}; before that: {}.)", at(&now), before.join(", "))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A 2560×1440 monitor to the right of another, seen in a 1280×720 image.
+    fn geometry() -> Geometry {
+        Geometry { display: Rect::new(1920.0, 0.0, 2560.0, 1440.0), width: 1280, height: 720 }
+    }
+
+    #[derive(Default)]
+    struct Seen {
+        shows: Mutex<Vec<Vec<Shown>>>,
+    }
+
+    impl MarksView for Seen {
+        fn show(&self, marks: Vec<Shown>) {
+            self.shows.lock().unwrap().push(marks);
+        }
+    }
+
+    fn board() -> (Arc<Board>, Arc<Seen>) {
+        let board = Board::new();
+        let seen = Arc::new(Seen::default());
+        board.set_view(seen.clone());
+        (board, seen)
+    }
+
+    fn circle() -> Shape {
+        Shape::Circle { center: Point::new(2000.0, 300.0), r: 40.0 }
+    }
+
+    #[test]
+    fn image_points_go_to_the_desktop_and_back() {
+        let g = geometry();
+        let c = Shape::Circle { center: Point::new(640.0, 360.0), r: 30.0 }.to_desktop(&g).unwrap();
+        assert_eq!(c, Shape::Circle { center: Point::new(3200.0, 720.0), r: 60.0 });
+        assert_eq!(c.to_image(&g).unwrap().describe(), "circle 640 360 30");
+        // A rectangle that extends beyond the image is clipped; one that starts outside is not drawn.
+        let b = Shape::Box(Rect::new(1200.0, 700.0, 200.0, 50.0)).to_desktop(&g).unwrap();
+        assert_eq!(b, Shape::Box(Rect::new(1920.0 + 2400.0, 1400.0, 160.0, 40.0)));
+        assert_eq!(Shape::Box(Rect::new(1300.0, 10.0, 20.0, 20.0)).to_desktop(&g), None);
+        assert_eq!(Shape::Box(Rect::new(10.0, 10.0, 0.0, 20.0)).to_desktop(&g), None);
+        assert_eq!(Shape::Arrow { from: Point::new(1.0, 1.0), to: Point::new(1290.0, 1.0) }.to_desktop(&g), None);
+        assert_eq!(Shape::Circle { center: Point::new(1.0, 1.0), r: f64::NAN }.to_desktop(&g), None);
+        // On another monitor, it does not count.
+        assert_eq!(Shape::Point { at: Point::new(100.0, 100.0), label: None }.to_image(&g), None);
+        let long = "a very long label that goes on and on and never ends";
+        let p = Shape::Point { at: Point::new(2000.4, 20.0), label: Some(long.into()) };
+        assert_eq!(p.to_image(&g).unwrap().describe(), "point 40 10 «a very long label that goes on and on a…»");
+    }
+
+    #[test]
+    fn marks_fade_eight_seconds_after_drawing_unless_kept() {
+        let (board, seen) = board();
+        board.add(circle(), 1000.0);
+        let shown = board.snapshot(1000.0);
+        assert_eq!(shown[0].fade_at, Some(1000.0 + HOLD_MS));
+        assert_eq!(shown[0].opacity(1000.0), 0.0);
+        assert_eq!(shown[0].opacity(1000.0 + APPEAR_MS), 1.0);
+        assert!((shown[0].opacity(1000.0 + HOLD_MS + FADE_MS / 2.0) - 0.5).abs() < 1e-9);
+        assert!(board.visible(1000.0 + HOLD_MS + FADE_MS - 1.0).len() == 1);
+        assert!(board.visible(1000.0 + HOLD_MS + FADE_MS).is_empty());
+        assert_eq!(seen.shows.lock().unwrap().len(), 1);
+        // `keep_marks` brings back the ones that left a moment ago, and they no longer go away on their own.
+        assert_eq!(board.keep(20_000.0), 1);
+        let kept = board.snapshot(20_000.0);
+        assert_eq!((kept[0].fade_at, kept[0].mark.drawn_at), (None, 20_000.0));
+        assert_eq!(board.visible(1e9).len(), 1);
+        // Esc removes them, and then they do not come back.
+        assert!(board.clear(1e9));
+        assert_eq!(board.keep(1e9 + 1.0), 0);
+        assert!(!board.clear(1e9 + 2.0));
+    }
+
+    #[test]
+    fn what_went_long_ago_does_not_come_back() {
+        let (board, _) = board();
+        board.add(circle(), 0.0);
+        assert!(board.visible(HOLD_MS + FADE_MS).is_empty());
+        assert_eq!(board.keep(HOLD_MS + FADE_MS + REVIVE_MS), 0);
+    }
+
+    #[test]
+    fn while_the_user_talks_nothing_fades() {
+        let (board, seen) = board();
+        board.add(circle(), 0.0);
+        // It was already fading: it returns whole while speaking.
+        board.speaking(true, HOLD_MS + 100.0);
+        let shown = board.snapshot(HOLD_MS + 100.0);
+        assert_eq!(shown[0].fade_at, None);
+        assert_eq!(shown[0].opacity(60_000.0), 1.0);
+        assert_eq!(board.visible(60_000.0).len(), 1);
+        // After finishing speaking, another 8 s from that moment.
+        board.speaking(false, 60_000.0);
+        assert_eq!(board.snapshot(60_000.0)[0].fade_at, Some(60_000.0 + HOLD_MS));
+        assert_eq!(seen.shows.lock().unwrap().len(), 3);
+        // No change, nothing to redraw.
+        board.speaking(false, 61_000.0);
+        assert_eq!(seen.shows.lock().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn at_most_twelve_and_a_new_one_takes_the_oldest() {
+        let (board, _) = board();
+        for i in 0..(MAX_MARKS + 2) {
+            board.add(Shape::Circle { center: Point::new(2000.0 + i as f64, 300.0), r: 10.0 }, i as f64);
+        }
+        let marks = board.visible(20.0);
+        assert_eq!(marks.len(), MAX_MARKS);
+        assert_eq!(marks[0].shape.anchor().x, 2002.0);
+    }
+
+    #[test]
+    fn the_model_is_told_which_marks_it_cannot_see() {
+        let (board, _) = board();
+        let g = geometry();
+        assert_eq!(board.describe(&g, 0.0), None);
+        board.add(Shape::Circle { center: Point::new(3200.0, 720.0), r: 60.0 }, 0.0);
+        board.add(Shape::Callout { at: Point::new(2000.0, 100.0), text: "Llamar\na Juan".into() }, 0.0);
+        // This one is on the other monitor.
+        board.add(Shape::Point { at: Point::new(10.0, 10.0), label: None }, 0.0);
+        assert_eq!(
+            board.describe(&g, 10.0).unwrap(),
+            " Your marks on the screen, which the image does not show (they fade by themselves): circle 640 360 30; \
+callout 40 50 «Llamar a Juan»."
+        );
+        board.keep(20.0);
+        assert!(board.describe(&g, 20.0).unwrap().contains("(kept until the user removes them)"));
+    }
+
+    struct InCaptures {
+        hid: Mutex<u32>,
+    }
+
+    impl MarksView for InCaptures {
+        fn show(&self, _: Vec<Shown>) {}
+        fn in_captures(&self) -> bool {
+            true
+        }
+        fn hidden(&self, take: &mut dyn FnMut(f64)) {
+            *self.hid.lock().unwrap() += 1;
+            take(42.0);
+        }
+    }
+
+    #[test]
+    fn a_capture_without_marks_hides_them_only_when_there_are_some() {
+        let board = Board::new();
+        let view = Arc::new(InCaptures { hid: Mutex::new(0) });
+        board.set_view(view.clone());
+        assert_eq!(board.without_marks(0.0, |since| since), None);
+        board.add(circle(), 0.0);
+        assert_eq!(board.without_marks(10.0, |since| since), Some(42.0));
+        assert_eq!(*view.hid.lock().unwrap(), 1);
+        // Where they do not appear in captures, it is never needed.
+        let (other, _) = self::board();
+        other.add(circle(), 0.0);
+        assert_eq!(other.without_marks(10.0, |since| since), None);
+    }
+
+    #[test]
+    fn the_pointer_goes_with_the_words_in_image_pixels() {
+        let g = geometry();
+        let trail = Trail::default();
+        assert_eq!(Trail::describe(&trail.of(7), &g), None);
+        // Still: a single location.
+        for t in 0..5 {
+            trail.push(7, f64::from(t) * 150.0, Point::new(3200.0, 720.0));
+        }
+        assert_eq!(Trail::describe(&trail.of(7), &g).unwrap(), "(The user's pointer while saying it: 640 360.)");
+        // Moving: previous locations, separated, from oldest to newest.
+        let trail = Trail::default();
+        for (i, x) in [2000.0, 2010.0, 2200.0, 2400.0, 2600.0, 2800.0, 3200.0].iter().enumerate() {
+            trail.push(8, i as f64 * 150.0, Point::new(*x, 720.0));
+        }
+        trail.push(9, 2000.0, Point::new(100.0, 100.0));
+        assert_eq!(
+            Trail::describe(&trail.of(8), &g).unwrap(),
+            "(The user's pointer while saying it: 640 360; before that: 240 360, 340 360, 440 360.)"
+        );
+        // On another monitor.
+        assert_eq!(Trail::describe(&trail.of(9), &g).unwrap(), "(The user's pointer was on another screen while saying it.)");
+    }
+
+    // MARK: Live guides
+
+    fn card(text: &str) -> Shape {
+        Shape::Card { at: Point::new(2000.0, 100.0), text: text.into() }
+    }
+
+    fn word(x: f64, text: &str) -> Shape {
+        Shape::Word { at: Point::new(x, 500.0), text: text.into() }
+    }
+
+    fn now_pill() -> Shape {
+        Shape::Now { at: Point::new(2100.0, 400.0), text: "NOW".into() }
+    }
+
+    fn lit(board: &Board, now: f64) -> Vec<Lit> {
+        board.visible(now).iter().filter(|m| matches!(m.shape, Shape::Word { .. })).map(|m| m.lit).collect()
+    }
+
+    #[test]
+    fn a_named_mark_is_replaced_erased_and_struck() {
+        let (board, _) = board();
+        board.add_named(Some("lyrics"), card("uno"), 0.0);
+        board.add(circle(), 10.0);
+        board.add_named(Some("lyrics"), card("dos"), 20.0);
+        let v = board.visible(30.0);
+        assert_eq!(v.len(), 2);
+        // It is replaced in place, with the previous number.
+        assert_eq!((v[0].shape.clone(), v[0].id, v[0].name.as_deref()), (card("dos"), 1, Some("lyrics")));
+        assert!(board.strike("lyrics", 40.0));
+        assert_eq!(board.visible(40.0)[0].struck_at, Some(40.0));
+        assert!(!board.strike("nada", 45.0));
+        assert!(board.erase("lyrics", 50.0));
+        assert!(!board.erase("lyrics", 60.0));
+        assert_eq!(board.visible(60.0).len(), 1);
+    }
+
+    #[test]
+    fn a_guide_stays_until_idle_and_the_now_pill_is_brief() {
+        let (board, _) = board();
+        // The arrow arrives before the card, in the same response: it is also from the guide.
+        board.add(Shape::Arrow { from: Point::new(2000.0, 600.0), to: Point::new(2000.0, 500.0) }, 900.0);
+        board.add(card("Letra"), 1000.0);
+        board.add(now_pill(), 1100.0);
+        assert_eq!(board.visible(1100.0 + NOW_MS - 1.0).len(), 3);
+        // At 8 s, the guide part continues; the «NOW» is gone.
+        assert_eq!(board.visible(1000.0 + HOLD_MS + FADE_MS + 100.0).len(), 2);
+        assert!(board.visible(1100.0 + GUIDE_IDLE_MS + FADE_MS).is_empty());
+    }
+
+    #[test]
+    fn marks_drawn_after_a_new_task_fade_as_usual_and_the_guide_stays() {
+        let (board, _) = board();
+        board.add(card("Letra"), 1000.0);
+        board.new_task(20_000.0);
+        board.add(circle(), 30_000.0);
+        let v = board.visible(30_000.0 + HOLD_MS + FADE_MS);
+        assert_eq!(v.iter().map(|m| m.shape.kind()).collect::<Vec<_>>(), ["card"]);
+    }
+
+    #[test]
+    fn words_light_up_when_the_line_reaches_them_and_cues_fire() {
+        let (board, _) = board();
+        board.follow(Rect::new(1950.0, 400.0, 400.0, 60.0), 0.0);
+        board.add(word(2000.0, "Hold"), 0.0);
+        board.add(word(2100.0, "on"), 0.0);
+        board.cue(Trigger::Line(2000.0), Action::Add(Some("n".into()), now_pill()), 0.0);
+        assert!(board.guide_state(0.0).is_some_and(|g| g.follow == Some(Rect::new(1950.0, 400.0, 400.0, 60.0))));
+        // The line crosses 2000: the word lights up and the «NOW» appears.
+        assert_eq!(board.crossed(1960.0, 2005.0, 100.0), [2000.0, 2000.0]);
+        assert_eq!(lit(&board, 100.0), [Lit::Now(100.0), Lit::Off]);
+        assert_eq!(board.visible(100.0).iter().filter(|m| m.shape.kind() == "now").count(), 1);
+        assert_eq!(board.crossed(2005.0, 2100.0, 600.0), [2100.0]);
+        assert_eq!(lit(&board, 600.0), [Lit::Past, Lit::Now(600.0)]);
+        // It starts over: everything is off and set up again.
+        board.rearm(700.0);
+        assert_eq!(lit(&board, 700.0), [Lit::Off, Lit::Off]);
+        assert_eq!(board.crossed(1960.0, 2000.0, 800.0).len(), 2);
+        // The same name does not accumulate.
+        assert_eq!(board.visible(800.0).iter().filter(|m| m.shape.kind() == "now").count(), 1);
+    }
+
+    #[test]
+    fn timed_cues_fire_once_at_their_time() {
+        let (board, _) = board();
+        board.cue(Trigger::At(500.0), Action::Add(Some("t".into()), card("x")), 0.0);
+        board.cue(Trigger::At(900.0), Action::Erase("t".into()), 0.0);
+        assert_eq!(board.next_timed(), Some(500.0));
+        assert_eq!(board.tick(499.0), 0);
+        assert_eq!(board.tick(500.0), 1);
+        assert_eq!(board.visible(600.0).len(), 1);
+        assert_eq!(board.next_timed(), Some(900.0));
+        assert_eq!(board.tick(901.0), 1);
+        assert!(board.visible(902.0).is_empty());
+        assert_eq!(board.next_timed(), None);
+        assert!(board.guide_state(902.0).is_none(), "with nothing pending, the watcher stops");
+    }
+
+    #[test]
+    fn clearing_stops_the_guide() {
+        let (board, _) = board();
+        board.follow(Rect::new(0.0, 0.0, 100.0, 20.0), 0.0);
+        board.cue(Trigger::Line(50.0), Action::Add(None, now_pill()), 0.0);
+        board.add(word(2000.0, "Hold"), 0.0);
+        let before = board.guide_state(1.0).unwrap().generation;
+        assert!(board.clear(10.0));
+        assert!(board.guide_state(20.0).is_none());
+        assert!(board.crossed(0.0, 1e9, 30.0).is_empty());
+        board.follow(Rect::new(0.0, 0.0, 100.0, 20.0), 40.0);
+        assert_ne!(board.guide_state(40.0).unwrap().generation, before);
+    }
+
+    #[test]
+    fn a_walk_advances_one_armed_area_at_a_time() {
+        let (board, _) = board();
+        let first = Rect::new(2000.0, 100.0, 100.0, 40.0);
+        let second = Rect::new(2000.0, 300.0, 100.0, 40.0);
+        board.add_named(Some("s"), Shape::Step { at: Point::new(1980.0, 120.0), n: 1, text: None }, 0.0);
+        board.cue(Trigger::Click(first), Action::Add(Some("s".into()), Shape::Step { at: Point::new(1980.0, 320.0), n: 2, text: None }), 0.0);
+        board.cue(Trigger::Click(second), Action::Strike("s".into()), 0.0);
+        assert!(board.expects_user());
+        // Outside the armed zone (even if it is the second one): the click was expected, but it does not advance.
+        assert!(board.user_clicked(Some(Point::new(2050.0, 320.0)), 10.0));
+        assert_eq!(board.visible(10.0)[0].shape.anchor(), Point::new(1980.0, 120.0));
+        assert!(board.user_clicked(Some(Point::new(2050.0, 144.0)), 20.0), "with a margin");
+        assert_eq!(board.visible(20.0)[0].shape.anchor(), Point::new(1980.0, 320.0));
+        assert!(board.user_clicked(Some(Point::new(2050.0, 320.0)), 30.0));
+        assert_eq!(board.visible(30.0)[0].struck_at, Some(30.0));
+        assert!(!board.expects_user(), "after the walk, a click is of the user again");
+        assert!(!board.user_clicked(Some(Point::new(2050.0, 320.0)), 40.0));
+    }
+
+    #[test]
+    fn waiting_for_the_user_is_met_by_a_click_in_its_area_or_by_a_confirmed_change() {
+        let (board, _) = board();
+        let area = Rect::new(2000.0, 100.0, 100.0, 40.0);
+        board.await_user(Some(area), 0.0);
+        assert!(board.expects_user() && board.guide_state(0.0).is_some());
+        assert!(board.user_clicked(Some(Point::new(10.0, 10.0)), 1.0));
+        assert_eq!(board.user_done(), Some(false));
+        assert!(board.user_clicked(Some(Point::new(2010.0, 110.0)), 2.0));
+        assert_eq!(board.user_done(), Some(true));
+        board.stop_waiting();
+        assert_eq!(board.user_done(), None);
+        // The walk continues: between steps, its click does not take over, until it ends.
+        assert!(board.expects_user() && board.user_clicked(Some(Point::new(1.0, 1.0)), 2.5));
+        board.end_walk();
+        assert!(!board.expects_user());
+        // Without knowing where: it waits for the zone to change.
+        board.await_user(Some(area), 3.0);
+        assert!(board.user_clicked(None, 4.0));
+        assert_eq!((board.unseen_click(), board.click_areas()), (Some(4.0), vec![Some(area)]));
+        board.confirm_click(Some(area), 5.0);
+        assert_eq!((board.user_done(), board.unseen_click()), (Some(true), None));
+        // A new task forgets it.
+        board.await_user(None, 6.0);
+        board.cue(Trigger::Click(area), Action::Erase("x".into()), 6.0);
+        board.new_task(7.0);
+        assert!(!board.expects_user());
+    }
+
+    #[test]
+    fn a_follow_with_no_marks_still_counts_as_something_to_clear() {
+        let (board, _) = board();
+        board.follow(Rect::new(0.0, 0.0, 100.0, 20.0), 0.0);
+        assert!(board.clear(1.0));
+        assert!(!board.clear(2.0));
+    }
+}

@@ -21,6 +21,8 @@ pub struct AppLaunch {
 }
 
 pub trait Desktop: Send + Sync {
+    /// A guide waits for user clicks: where they are only heard while acting (Hyprland), keep hearing them.
+    fn expect_clicks(&self) {}
     fn target(&self, at: Point) -> Target;
     fn focus(&self) -> Target;
     /// Only the identity of what has focus, cheap to query between text chunks.
@@ -67,6 +69,10 @@ pub trait Desktop: Send + Sync {
     fn move_capsule_aside(&self) {}
     fn own_pid(&self) -> Pid {
         std::process::id()
+    }
+    /// Where the user pointer is, in desktop pixels, for «aquí» and «allí». None if the system does not say so.
+    fn pointer(&self) -> Option<Point> {
+        None
     }
 }
 

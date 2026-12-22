@@ -18,7 +18,7 @@ use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication, NSWorks
 use objc2_application_services::{AXError, AXIsProcessTrusted, AXUIElement};
 use objc2_core_foundation::{CFArray, CFBoolean, CFHash, CFRetained, CFString, CFType};
 use objc2_core_graphics::{
-    CGDisplayBounds, CGMainDisplayID, CGWindowLevelForKey, CGWindowLevelKey, CGWindowListCopyWindowInfo,
+    CGDisplayBounds, CGEvent, CGMainDisplayID, CGWindowLevelForKey, CGWindowLevelKey, CGWindowListCopyWindowInfo,
     CGWindowListOption, kCGNullWindowID,
 };
 use objc2_foundation::{NSArray, NSBundle, NSDictionary, NSError, NSFileManager, NSNumber, NSString, NSURL};
@@ -576,5 +576,10 @@ impl Desktop for MacDesktop {
 
     fn own_pid(&self) -> Pid {
         self.own
+    }
+
+    fn pointer(&self) -> Option<Point> {
+        let at = CGEvent::location(CGEvent::new(None).as_deref());
+        Some(Point::new(at.x, at.y))
     }
 }

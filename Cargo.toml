@@ -1,7 +1,7 @@
 # One binary per system. The visible and the technical name of the app are in src/brand.rs. See docs/BUILDING.md.
 [package]
 name = "skydive-for-all"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT"
@@ -25,6 +25,8 @@ webpki-roots = "1"
 jpeg-encoder = "0.7"
 tiny_http = "0.12"
 getrandom = "0.3"
+# The letters of the capsule and of the marks on the screen.
+ab_glyph = "0.2"
 
 [target.'cfg(windows)'.dependencies.windows]
 version = "=0.62.2"
@@ -82,8 +84,6 @@ rustix = { version = "1", features = ["event", "fs", "mm", "shm"] }
 # The global shortcuts protocol of Hyprland (protocols/, BSD-3) is generated with the same scanner as the others.
 wayland-backend = "0.3"
 wayland-scanner = "0.31"
-# The letters of the capsule.
-ab_glyph = "0.2"
 
 # macOS (experimental): the system APIs through objc2 (MIT). Waiting on sockets works as on Linux.
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -103,7 +103,6 @@ objc2-core-media = "0.3"
 objc2-core-video = "0.3"
 objc2-audio-toolbox = "0.3"
 objc2-core-audio-types = "0.3"
-ab_glyph = "0.2"
 
 [lints.clippy]
 # Callbacks and drawing code read better with their types and arguments in sight.

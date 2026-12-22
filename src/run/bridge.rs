@@ -89,7 +89,7 @@ impl Bridge {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn brain(&self, work: impl FnOnce(&Inner)) {
+    fn brain(&self, work: impl FnOnce(&Arc<Inner>)) {
         if let Some(brain) = self.brain.upgrade() {
             work(&brain);
         }
@@ -165,6 +165,16 @@ impl Bridge {
         if let Some(stopped) = stopped {
             self.brain(|b| b.stop_task(reason, false, Some(stopped)));
         }
+    }
+
+    /// True if a guide was waiting for the input of the user: then it is not a takeover.
+    pub fn user_input(&self, reason: Rejection) -> bool {
+        self.brain.upgrade().is_some_and(|b| b.user_input(reason))
+    }
+
+    /// Takes the marks off the screen.
+    pub fn clear_marks(&self, why: crate::core::marks::Cleared) {
+        self.brain(|b| b.clear_marks(why));
     }
 
     // MARK: Speech

@@ -199,15 +199,20 @@ fn session(data: &Path) -> Result<(), String> {
     let _ = capsule_slot.set(capsule.clone());
     desktop.set_capsule(capsule.clone());
 
-    let (talker, stopper) = (shell.clone(), shell.clone());
+    let (talker, stopper, clicked) = (shell.clone(), shell.clone(), shell.clone());
     let watch = UserWatch::start(
         compositor.clone(),
         config.only_escape,
         config.talk_key,
         swallow,
-        Handlers { talk: Box::new(move |g| talker.talk(g)), stop: Box::new(move |r| stopper.takeover(r)) },
+        Handlers {
+            talk: Box::new(move |g| talker.talk(g)),
+            stop: Box::new(move |r| stopper.takeover(r)),
+            click: Box::new(move || clicked.clicked()),
+        },
     )?;
     log.write("watch_started", json!({"source": watch.source().name()}));
+    desktop.listen_with(watch.clone());
     log.write(
         "talk_key",
         json!({"key": config.talk_key.label(), "swallowed": swallow, "plan": watch.talk_plan().name()}),
@@ -258,6 +263,12 @@ fn session(data: &Path) -> Result<(), String> {
         None => None,
     };
 
+    // The marks on the screen: a layer above everything, which steps aside for the captures of the model.
+    let marks = crate::core::marks::Board::new();
+    match super::overlay::Overlay::start() {
+        Ok(overlay) => marks.set_view(overlay),
+        Err(e) => log.write("marks_failed", json!({"error": e})),
+    }
     let events = shell.clone();
     let run = Run::start(Parts {
         options,
@@ -268,6 +279,7 @@ fn session(data: &Path) -> Result<(), String> {
         gate: Arc::new(Gate::new()),
         lessons: lessons.clone(),
         memory: memory.clone(),
+        marks,
         log: log.clone(),
         on_event: Arc::new(move |e| events.event(&e)),
         voice,

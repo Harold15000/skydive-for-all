@@ -38,7 +38,7 @@ const CONTROL_TYPES: [&str; 41] = [
     "SplitButton", "Window", "Pane", "Header", "HeaderItem", "Table", "TitleBar", "Separator", "SemanticZoom", "AppBar",
 ];
 
-/// Controls whose name says what a click does.
+/// Controls whose name describes what a click does.
 const LABELLED: [&str; 12] = [
     "Button", "MenuItem", "Hyperlink", "SplitButton", "Image", "Text", "CheckBox", "RadioButton", "TabItem", "ListItem",
     "TreeItem", "ComboBox",

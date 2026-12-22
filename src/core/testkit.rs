@@ -64,6 +64,8 @@ pub struct FakeDesktop {
     pub foreign: Mutex<Option<String>>,
     /// How many times it was checked.
     pub screen_checks: Mutex<usize>,
+    /// Where the user's pointer is.
+    pub pointer: Mutex<Option<Point>>,
 }
 
 impl FakeDesktop {
@@ -75,6 +77,7 @@ impl FakeDesktop {
             front: Mutex::new(Some(AppInfo { pid: 7, name: Some("notepad".into()) })),
             foreign: Mutex::new(None),
             screen_checks: Mutex::new(0),
+            pointer: Mutex::new(None),
         }
     }
 }
@@ -140,5 +143,9 @@ impl Desktop for FakeDesktop {
 
     fn is_in_front(&self, app: &AppLaunch) -> bool {
         self.front.lock().unwrap().as_ref().and_then(|f| f.name.clone()) == app.process
+    }
+
+    fn pointer(&self) -> Option<Point> {
+        *self.pointer.lock().unwrap()
     }
 }

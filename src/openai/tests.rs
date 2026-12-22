@@ -14,6 +14,21 @@ use crate::core::log::Log;
 use crate::core::model::{Chain, Message, Model, ModelOptions, ReplyBox, ReplySink, Request};
 use crate::core::screen::synthetic_frame;
 
+/// Return the response as soon as its first line arrives: under load, with a timer, it was being dropped before it
+/// was received.
+struct LeaveAtLine(Collect, Arc<AtomicBool>);
+
+impl ReplySink for LeaveAtLine {
+    fn first(&mut self, at: f64) {
+        self.0.first(at);
+    }
+
+    fn line(&mut self, text: String, at: f64) {
+        self.0.line(text, at);
+        self.1.store(true, Ordering::SeqCst);
+    }
+}
+
 #[derive(Default)]
 struct Collect {
     first: Option<f64>,
@@ -203,19 +218,12 @@ fn cancelling_abandons_the_reply_at_once() {
     });
     let client = client(&fake, Arc::new(Spend::in_memory(0.0)));
     let cancel = Arc::new(AtomicBool::new(false));
-    {
-        let cancel = cancel.clone();
-        std::thread::spawn(move || {
-            sleep_ms(300.0);
-            cancel.store(true, Ordering::SeqCst);
-        });
-    }
     let reply = ReplyBox::default();
-    let mut sink = Collect::default();
+    let mut sink = LeaveAtLine(Collect::default(), cancel.clone());
     let started = now_ms();
     client.respond(&request(vec![Message::user("Instruction: x")], None), &Log::none(), &cancel, &reply, &mut sink).unwrap();
     assert!(now_ms() - started < 1500.0, "it took {} ms", now_ms() - started);
-    assert_eq!(sink.lines, ["wait 100"]);
+    assert_eq!(sink.0.lines, ["wait 100"]);
     assert!(reply.chain().is_none());
 }
 
@@ -237,17 +245,10 @@ fn an_abandoned_reply_still_counts_its_tokens() {
         let client = client(&fake, spend.clone());
         let (log, lines) = Log::memory();
         let cancel = Arc::new(AtomicBool::new(false));
-        {
-            let cancel = cancel.clone();
-            std::thread::spawn(move || {
-                sleep_ms(200.0);
-                cancel.store(true, Ordering::SeqCst);
-            });
-        }
-        let mut sink = Collect::default();
+        let mut sink = LeaveAtLine(Collect::default(), cancel.clone());
         let request = request(vec![Message::user("Instruction: x")], None);
         client.respond(&request, &log.scoped(json!({"task": 7})), &cancel, &ReplyBox::default(), &mut sink).unwrap();
-        assert_eq!(sink.lines, ["answer 56"]);
+        assert_eq!(sink.0.lines, ["answer 56"]);
         let started = now_ms();
         let late = loop {
             let found = lines.lock().unwrap().iter().find(|l| l["event"] == "response_done").cloned();

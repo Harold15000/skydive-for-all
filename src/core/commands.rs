@@ -1,8 +1,9 @@
 //! Commands written by the model, one per line. Port of `Commands.swift` from Open Voice Cursor (MIT, commit
-//! f343f64), with two new commands for cross-session memory: `learn` and `lessons_rewrite`. Coordinates are pixels in
-//! the image the model saw.
+//! f343f64), with two new commands for cross-session memory: `learn` and `lessons_rewrite`, and the marks on
+//! the screen. Coordinates are pixels in the image the model saw.
 
 use super::geometry::{Point, Rect};
+use super::marks::Shape;
 use super::os::Os;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -188,6 +189,31 @@ pub enum Command {
     /// Cross-session memory.
     Learn(String),
     RewriteLessons(String),
+    /// A mark on the screen, in image pixels.
+    Mark(Shape),
+    KeepMarks,
+    ClearMarks,
+    /// Removes the mark with that name.
+    Erase(String),
+    /// The strikethrough, with its checkmark.
+    Strike(String),
+    /// The zone, in image pixels, that the followed line passes through.
+    Follow(Rect),
+    /// Something to draw when an event occurs. Only draws: never sends input.
+    Cue(CueOn, Box<Step>),
+    /// Wait for the user to take the step, with a click in the zone if given.
+    WaitUser(Option<Rect>),
+}
+
+/// When a signal is drawn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CueOn {
+    /// The followed line reaches this x in the image.
+    Line(f64),
+    /// The user clicks in this zone of the image.
+    Click(Rect),
+    /// These milliseconds go by.
+    After(f64),
 }
 
 pub fn is_newline(c: char) -> bool {
@@ -235,6 +261,20 @@ impl Command {
         )
     }
 
+    /// Draws, removes, or waits on screen: does not count toward the cap of input commands in a response.
+    pub fn draws(&self) -> bool {
+        matches!(
+            self,
+            Command::Mark(_)
+                | Command::KeepMarks
+                | Command::ClearMarks
+                | Command::Erase(_)
+                | Command::Strike(_)
+                | Command::Follow(_)
+                | Command::Cue(..)
+        )
+    }
+
     pub fn uses_keyboard(&self) -> bool {
         matches!(self, Command::Type(_) | Command::Key(_))
     }
@@ -256,6 +296,8 @@ impl Command {
 pub struct Step {
     pub name: String,
     pub command: Command,
+    /// The name the model gives to what it draws (`card@lyrics`), to change it or remove it.
+    pub id: Option<String>,
 }
 
 /// `message` returns to the model; only `code`, a fixed name, goes to the log.
@@ -333,7 +375,75 @@ impl CommandSpec {
         let mut scroll = xy();
         scroll.push(p("direction", Kind::Word(&["up", "down"]), "Where the view moves."));
         scroll.push(opt("amount", Kind::Number, "Lines, not pixels: 1 to 30. Default 5."));
-        vec![
+        let mut point = xy();
+        point.push(opt("label", Kind::Rest, ""));
+        let mut circle = xy();
+        circle.push(p("r", Kind::Number, "Radius in image pixels."));
+        let xywh = || {
+            let mut v = xy();
+            v.push(p("w", Kind::Number, ""));
+            v.push(p("h", Kind::Number, ""));
+            v
+        };
+        let arrow = vec![
+            p("x1", Kind::Number, ""),
+            p("y1", Kind::Number, ""),
+            p("x2", Kind::Number, ""),
+            p("y2", Kind::Number, ""),
+        ];
+        let mut callout = xy();
+        callout.push(p("text", Kind::Rest, ""));
+        let with_text = |mut v: Vec<Param>| {
+            let mut all = xy();
+            all.append(&mut v);
+            all.push(p("text", Kind::Rest, ""));
+            all
+        };
+        // The marks and the guides.
+        let marks = vec![
+            spec("point", "Point at a place without clicking: a ring there, with an optional short label.", point),
+            spec("circle", "Draw a circle around a place.", circle),
+            spec("box", "Draw a rectangle around an area: its top left corner, width and height.", xywh()),
+            spec("arrow", "Draw an arrow from x1 y1 to x2 y2.", arrow),
+            spec("highlight", "Mark an area like a highlighter pen, such as a line of text to underline.", xywh()),
+            spec("callout", "Put a short text box on the screen, pointing at x y.", callout),
+            spec("keep_marks", "Keep your marks on the screen until the user removes them.", vec![]),
+            spec("clear_marks", "Remove all your marks from the screen.", vec![]),
+            // Live guides.
+            spec("card", "A dark card of text with its top left corner at x y: the first line is its title, more lines after \\n. For lyrics, notes, instructions or a summary, placed on an empty part of the screen.", with_text(vec![])),
+            spec("pill", "A short label in a dark pill with its top left corner at x y.", with_text(vec![])),
+            spec("now", "A green pill that says it is the moment, NOW by default, and goes away by itself.", {
+                let mut v = xy();
+                v.push(opt("text", Kind::Rest, ""));
+                v
+            }),
+            spec("step", "A numbered circle centred at x y, with an optional short instruction to its right: put it on an empty spot, such as below its target, so neither covers a control or text.", {
+                let mut v = xy();
+                v.push(p("n", Kind::Number, "The step number."));
+                v.push(opt("text", Kind::Rest, ""));
+                v
+            }),
+            spec("check", "A green tick at x y.", xy()),
+            spec("cross", "A red cross at x y.", xy()),
+            spec("word", "One word, syllable or beat: a tick at x, where it must happen on the followed line, and the word below it at y. It lights up when the line reaches x.", with_text(vec![])),
+            spec("follow", "Watch the area x y w h along which a vertical line moves (a playback cursor or a progress bar), so words light up and on_line commands run exactly on time. Give the whole height of the track.", xywh()),
+            spec("on_line", "Run a drawing command (or erase or strike) when the followed line reaches image column x, such as: on_line 640 now 600 300 NOW", vec![p("x", Kind::Number, ""), p("command", Kind::Rest, "")]),
+            spec("after_ms", "Run a drawing command after ms milliseconds.", vec![p("ms", Kind::Number, ""), p("command", Kind::Rest, "")]),
+            spec("on_click", "Run a drawing command when the user clicks inside x y w h: the next step of a walk whose targets are all visible already. Areas are armed one at a time, in order.", {
+                let mut v = xywh();
+                v.push(p("command", Kind::Rest, ""));
+                v
+            }),
+            spec("erase", "Remove the mark with that id.", vec![p("id", Kind::Rest, "")]),
+            spec("strike", "Cross out and tick the mark with that id, such as a finished step.", vec![p("id", Kind::Rest, "")]),
+            spec("wait_user", "Wait for the user to do the step you showed, with a click inside x y w h if given; then your marks are removed and you get a new image to show the next step. Never clicks for them. Last line of a reply.", vec![
+                opt("x", Kind::Number, ""),
+                opt("y", Kind::Number, ""),
+                opt("w", Kind::Number, ""),
+                opt("h", Kind::Number, ""),
+            ]),
+        ];
+        let mut all = vec![
             spec("click", "Click a point.", click),
             spec("drag", "Press at x y, release at to_x to_y.", drag),
             spec("scroll", "Scroll at a point.", scroll),
@@ -404,7 +514,11 @@ impl CommandSpec {
                 "The user's newest words tell you to stop or drop the work you are doing for them. It ends the task at once and nothing after it runs. Not for cancelling something inside an app, such as a Cancel button, an order or a meeting: that is ordinary work. Not for words that only mention or quote stopping, or that are text to type.",
                 vec![],
             ),
-        ]
+        ];
+        // The marks, before the ones that end the task.
+        let at = all.iter().position(|s| s.name == "answer").unwrap_or(all.len());
+        all.splice(at..at, marks);
+        all
     }
 
     pub fn usage(&self) -> String {
@@ -427,7 +541,7 @@ impl CommandSpec {
     }
 }
 
-pub const COMMAND_NAMES: [&str; 22] = [
+pub const COMMAND_NAMES: [&str; 44] = [
     "click",
     "drag",
     "scroll",
@@ -444,6 +558,28 @@ pub const COMMAND_NAMES: [&str; 22] = [
     "notes_rewrite",
     "learn",
     "lessons_rewrite",
+    "point",
+    "circle",
+    "box",
+    "arrow",
+    "highlight",
+    "callout",
+    "keep_marks",
+    "clear_marks",
+    "card",
+    "pill",
+    "now",
+    "step",
+    "check",
+    "cross",
+    "word",
+    "follow",
+    "on_line",
+    "after_ms",
+    "on_click",
+    "erase",
+    "strike",
+    "wait_user",
     "answer",
     "ask_user",
     "done",
@@ -586,6 +722,61 @@ fn build(name: &str, args: &Args) -> Result<Command, CommandError> {
             let at = if get(args, "x").is_none() { None } else { Some(Point::new(n("x")?, n("y")?)) };
             Command::Answer(t("text")?, at)
         }
+        "point" => {
+            let label = match get(args, "label") {
+                Some(Value::Text(s)) => Some(unquote(s)).filter(|s| !s.is_empty()),
+                _ => None,
+            };
+            Command::Mark(Shape::Point { at: Point::new(n("x")?, n("y")?), label })
+        }
+        "circle" => Command::Mark(Shape::Circle { center: Point::new(n("x")?, n("y")?), r: n("r")? }),
+        "box" => Command::Mark(Shape::Box(Rect::new(n("x")?, n("y")?, n("w")?, n("h")?))),
+        "highlight" => Command::Mark(Shape::Highlight(Rect::new(n("x")?, n("y")?, n("w")?, n("h")?))),
+        "arrow" => Command::Mark(Shape::Arrow { from: Point::new(n("x1")?, n("y1")?), to: Point::new(n("x2")?, n("y2")?) }),
+        "callout" => {
+            let at = Point::new(n("x")?, n("y")?);
+            let text = unquote(&t("text")?);
+            if text.is_empty() {
+                return Err(err(format!("{name}: text is missing"), MISSING_VALUE));
+            }
+            Command::Mark(Shape::Callout { at, text })
+        }
+        "keep_marks" => Command::KeepMarks,
+        "clear_marks" => Command::ClearMarks,
+        "card" | "pill" | "word" => {
+            let at = Point::new(n("x")?, n("y")?);
+            let text = unquote(&t("text")?);
+            if text.is_empty() {
+                return Err(err(format!("{name}: text is missing"), MISSING_VALUE));
+            }
+            Command::Mark(match name {
+                "card" => Shape::Card { at, text },
+                "pill" => Shape::Pill { at, text },
+                _ => Shape::Word { at, text },
+            })
+        }
+        "now" => {
+            let at = Point::new(n("x")?, n("y")?);
+            let text = optional_text(get(args, "text")).unwrap_or_else(|| "NOW".into());
+            Command::Mark(Shape::Now { at, text })
+        }
+        "step" => {
+            let at = Point::new(n("x")?, n("y")?);
+            let number = n("n")?.clamp(0.0, 999.0) as u32;
+            Command::Mark(Shape::Step { at, n: number, text: optional_text(get(args, "text")) })
+        }
+        "check" => Command::Mark(Shape::Check { at: Point::new(n("x")?, n("y")?) }),
+        "cross" => Command::Mark(Shape::Cross { at: Point::new(n("x")?, n("y")?) }),
+        "follow" => Command::Follow(Rect::new(n("x")?, n("y")?, n("w")?, n("h")?)),
+        "erase" => Command::Erase(mark_id(&t("id")?).ok_or_else(|| err(format!("{name}: not an id"), BAD_ARGUMENTS))?),
+        "strike" => Command::Strike(mark_id(&t("id")?).ok_or_else(|| err(format!("{name}: not an id"), BAD_ARGUMENTS))?),
+        "wait_user" => {
+            if get(args, "x").is_none() {
+                Command::WaitUser(None)
+            } else {
+                Command::WaitUser(Some(Rect::new(n("x")?, n("y")?, n("w")?, n("h")?)))
+            }
+        }
         "done" => Command::Done,
         "finish" => {
             let kind = match t("status")?.as_str() {
@@ -614,6 +805,79 @@ fn params_of(name: &str) -> Vec<Param> {
 }
 
 const MULTILINE: [&str; 4] = ["note", "notes_rewrite", "learn", "lessons_rewrite"];
+/// Marks with text after the numbers.
+const MARK_TEXTS: [&str; 7] = ["point", "callout", "card", "pill", "word", "now", "step"];
+/// Named drawing commands (`command@name`).
+const DRAWINGS: [&str; 13] = ["point", "circle", "box", "arrow", "highlight", "callout", "card", "pill", "now", "step", "check", "cross", "word"];
+/// Common words: if not followed by numbers (or a single name), it is prose, not a command.
+const PROSE_LIKE: [&str; 7] = ["card", "pill", "now", "step", "check", "cross", "word"];
+
+fn mark_id(text: &str) -> Option<String> {
+    let t = text.trim().trim_matches(|c| c == '@' || c == '.' || c == ',');
+    let ok = !t.is_empty() && t.len() <= 32 && t.chars().all(|c| c.is_alphanumeric() || "_-.".contains(c));
+    ok.then(|| t.to_string())
+}
+
+fn optional_text(value: Option<&Value>) -> Option<String> {
+    match value {
+        Some(Value::Text(s)) => Some(unquote(s)).filter(|s| !s.is_empty()),
+        _ => None,
+    }
+}
+
+/// Separated `command@name`. None: not a command (a name in something that is not drawn).
+fn split_id(head: &str) -> Option<(&str, Option<String>)> {
+    match head.split_once('@') {
+        None => Some((head, None)),
+        Some((name, id)) => {
+            if !DRAWINGS.contains(&name) {
+                return None;
+            }
+            Some((name, Some(mark_id(id)?)))
+        }
+    }
+}
+
+/// `on_line x command…`, `after_ms ms command…` and `on_click x y w h command…`: the command, which can only draw or erase.
+fn cue(name: &str, rest: &str) -> Result<Command, CommandError> {
+    let count = if name == "on_click" { 4 } else { 1 };
+    let words: Vec<&str> = rest.split(' ').filter(|s| !s.is_empty()).collect();
+    if words.len() <= count {
+        return Err(err(format!("{name}: the command to run is missing"), MISSING_VALUE));
+    }
+    let mut numbers = [0.0; 4];
+    for (i, word) in words.iter().take(count).enumerate() {
+        numbers[i] = word
+            .trim_matches(|c| ",();".contains(c))
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .ok_or_else(|| err(format!("{name}: a number is missing"), BAD_NUMBER))?;
+    }
+    let inner = Step::parse(skip_words(rest, count).trim_start_matches(' '))?;
+    let allowed = matches!(inner.command, Command::Mark(_) | Command::Erase(_) | Command::Strike(_));
+    if !allowed {
+        return Err(err(format!("{name}: it can only draw, erase or strike"), UNSUPPORTED_VALUE));
+    }
+    let on = match name {
+        "on_line" => CueOn::Line(numbers[0]),
+        "after_ms" => CueOn::After(numbers[0].clamp(0.0, 600_000.0)),
+        _ => CueOn::Click(Rect::new(numbers[0], numbers[1], numbers[2], numbers[3])),
+    };
+    Ok(Command::Cue(on, Box::new(inner)))
+}
+
+/// Text without its surrounding quotes, if any: "…", «…», “…”, '…', ‘…’ or `…`.
+fn unquote(text: &str) -> String {
+    let t = text.trim();
+    for (open, close) in [('"', '"'), ('«', '»'), ('“', '”'), ('\'', '\''), ('‘', '’'), ('`', '`')] {
+        if t.chars().count() >= 2 && t.starts_with(open) && t.ends_with(close) {
+            let inner = &t[open.len_utf8()..t.len() - close.len_utf8()];
+            return inner.trim().to_string();
+        }
+    }
+    t.to_string()
+}
 
 impl Step {
     /// A line of compact text, e.g. `click 640 400 double`, `key return`, `type hola\n`.
@@ -622,12 +886,28 @@ impl Step {
             return Err(err("line too long", TOO_LONG));
         }
         let line = normalize(raw);
-        let name: String = line.chars().take_while(|c| *c != ' ').collect();
+        let head: String = line.chars().take_while(|c| *c != ' ').collect();
+        let prose = || {
+            let short: String = head.chars().take(20).collect();
+            err(format!("not a command, ignored: {short}"), NOT_A_COMMAND)
+        };
+        let Some((name, id)) = split_id(&head) else { return Err(prose()) };
+        let name = name.to_string();
         if !is_known(&name) {
-            let short: String = name.chars().take(20).collect();
-            return Err(err(format!("not a command, ignored: {short}"), NOT_A_COMMAND));
+            return Err(prose());
         }
-        let rest: &str = if line.len() > name.len() { &line[name.len() + 1..] } else { "" };
+        let rest: &str = if line.len() > head.len() { &line[head.len() + 1..] } else { "" };
+        let first = rest.split(' ').find(|s| !s.is_empty()).unwrap_or("");
+        if PROSE_LIKE.contains(&name.as_str()) && first.trim_matches(|c| ",();".contains(c)).parse::<f64>().is_err() {
+            return Err(prose());
+        }
+        if matches!(name.as_str(), "erase" | "strike") && rest.split_whitespace().count() != 1 {
+            return Err(prose());
+        }
+        if matches!(name.as_str(), "on_line" | "after_ms" | "on_click") {
+            let command = cue(&name, rest)?;
+            return Ok(Step { name, command, id: None });
+        }
         let params = params_of(&name);
         let mut args: Args = Vec::new();
         if name == "answer" {
@@ -670,13 +950,21 @@ impl Step {
             }
             for (param, word) in params.iter().zip(words.iter()) {
                 match param.kind {
-                    Kind::Number => args.push((param.name, Value::Num(word.parse::<f64>().unwrap_or(f64::NAN)))),
+                    // Commas and parentheses around a number are redundant: «point (640, 400) Precio».
+                    Kind::Number => {
+                        let number = word.trim_matches(|c| ",();".contains(c));
+                        args.push((param.name, Value::Num(number.parse::<f64>().unwrap_or(f64::NAN))));
+                    }
+                    // The text of a mark can have line breaks, like a note.
+                    Kind::Rest if MARK_TEXTS.contains(&name.as_str()) => {
+                        args.push((param.name, Value::Text(unescape(word.trim_matches(' ')))));
+                    }
                     _ => args.push((param.name, Value::Text(word.clone()))),
                 }
             }
         }
         let command = build(&name, &args)?;
-        Ok(Step { name, command })
+        Ok(Step { name, command, id })
     }
 
     /// The verb shown in the capsule and the timings.
@@ -716,6 +1004,8 @@ impl Step {
         match &self.command {
             Command::Inspect(r) => r.is_some(),
             Command::Answer(_, p) => p.is_some(),
+            Command::Mark(_) | Command::Follow(_) | Command::Cue(..) => true,
+            Command::WaitUser(r) => r.is_some(),
             _ => !self.coordinates().is_empty(),
         }
     }
@@ -736,7 +1026,8 @@ pub fn capped_scroll(line: &str) -> Option<f64> {
 pub fn known_name(raw: &str) -> Option<&'static str> {
     let head: String = raw.chars().take(200).collect();
     let n = normalize(&head);
-    let name: String = n.chars().take_while(|c| *c != ' ').collect();
+    let head: String = n.chars().take_while(|c| *c != ' ').collect();
+    let name = split_id(&head).map_or(head.as_str(), |s| s.0);
     COMMAND_NAMES.iter().copied().find(|c| !c.is_empty() && *c == name)
 }
 
@@ -939,6 +1230,8 @@ mod tests {
         }
     }
 
+    // The names of the keys of a PC; those of a Mac have their own test in `safety`.
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn delete_is_the_delete_key_of_a_pc() {
         // To delete a file in the Explorer, the model sent «key delete», and the backspace key (the Mac name) came
@@ -976,6 +1269,7 @@ mod tests {
         assert_eq!(Step::parse("type").unwrap_err().code, MISSING_VALUE);
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn keys_map_to_pc_modifiers() {
         let Command::Key(k) = step("key cmd+a") else { panic!() };
@@ -1003,6 +1297,87 @@ mod tests {
         assert_eq!(step("answer 10 20 Son 3 euros"), Command::Answer("Son 3 euros".into(), Some(Point::new(10.0, 20.0))));
         assert_eq!(step("answer 3 euros"), Command::Answer("3 euros".into(), None));
         assert_eq!(step("answer Hola\\nqué tal"), Command::Answer("Hola\nqué tal".into(), None));
+    }
+
+    #[test]
+    fn guide_commands_take_ids_cues_and_waits() {
+        let at = Point::new(640.0, 400.0);
+        let parsed = |line: &str| Step::parse(line).unwrap();
+        let card = parsed("card@letra 640 400 Letra\\nHold on");
+        assert_eq!(card.command, Command::Mark(Shape::Card { at, text: "Letra\nHold on".into() }));
+        assert_eq!(card.id.as_deref(), Some("letra"));
+        assert_eq!(parsed("pill 640 400 SING HERE").command, Command::Mark(Shape::Pill { at, text: "SING HERE".into() }));
+        assert_eq!(parsed("now 640 400").command, Command::Mark(Shape::Now { at, text: "NOW".into() }));
+        assert_eq!(parsed("now 640 400 ¡Ya!").command, Command::Mark(Shape::Now { at, text: "¡Ya!".into() }));
+        assert_eq!(parsed("step 640 400 2 Pulsa Exportar").command, Command::Mark(Shape::Step { at, n: 2, text: Some("Pulsa Exportar".into()) }));
+        assert_eq!(parsed("word 640 400 Hold").command, Command::Mark(Shape::Word { at, text: "Hold".into() }));
+        assert_eq!(parsed("check 640, 400").command, Command::Mark(Shape::Check { at }));
+        assert_eq!(parsed("cross (640, 400)").command, Command::Mark(Shape::Cross { at }));
+        assert_eq!(parsed("follow 10 20 300 40").command, Command::Follow(Rect::new(10.0, 20.0, 300.0, 40.0)));
+        assert_eq!(parsed("erase letra").command, Command::Erase("letra".into()));
+        assert_eq!(parsed("strike @s1").command, Command::Strike("s1".into()));
+        assert_eq!(parsed("wait_user").command, Command::WaitUser(None));
+        assert_eq!(parsed("wait_user 10, 20, 30, 40").command, Command::WaitUser(Some(Rect::new(10.0, 20.0, 30.0, 40.0))));
+        let cue = |line: &str| match parsed(line).command {
+            Command::Cue(on, inner) => (on, inner.command, inner.id),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            cue("on_line 640 now@n 640 400 NOW"),
+            (CueOn::Line(640.0), Command::Mark(Shape::Now { at, text: "NOW".into() }), Some("n".into()))
+        );
+        assert_eq!(cue("after_ms 1500 erase letra"), (CueOn::After(1500.0), Command::Erase("letra".into()), None));
+        assert_eq!(
+            cue("on_click 1 2 3 4 step@s 640 400 2"),
+            (CueOn::Click(Rect::new(1.0, 2.0, 3.0, 4.0)), Command::Mark(Shape::Step { at, n: 2, text: None }), Some("s".into()))
+        );
+        // A signal never sends input or waits for anything.
+        for line in ["on_line 5 click 1 2", "on_click 1 2 3 4 type hola", "after_ms 10 wait_user", "on_line 5 on_line 6 check 1 2"] {
+            assert_eq!(Step::parse(line).unwrap_err().code, UNSUPPORTED_VALUE, "{line}");
+        }
+        // Prose that starts like a command: ignored without cutting the response.
+        for line in ["now click the button", "step one is done", "check the image first", "card with the lyrics", "erase all of it", "click@x 1 2"] {
+            assert_eq!(Step::parse(line).unwrap_err().code, NOT_A_COMMAND, "{line}");
+        }
+        assert_eq!(known_name("card@letra 1 2 x"), Some("card"));
+        assert!(CommandSpec::all(Os::Linux).iter().any(|s| s.name == "wait_user"));
+        assert!(CommandSpec::all(Os::Mac).iter().any(|s| s.name == "card"));
+        // None of these send input.
+        for line in ["card 1 2 x", "follow 1 2 3 4", "wait_user", "on_line 1 check 1 2", "erase a"] {
+            assert!(!parsed(line).command.sends_input(), "{line}");
+        }
+    }
+
+    #[test]
+    fn marks_take_image_points_and_short_texts() {
+        use crate::core::marks::Shape;
+        let at = Point::new(640.0, 400.0);
+        assert_eq!(step("point 640 400"), Command::Mark(Shape::Point { at, label: None }));
+        assert_eq!(step("point 640 400 The blue button"), Command::Mark(Shape::Point { at, label: Some("The blue button".into()) }));
+        // Label quotes are removed; commas between numbers, too.
+        assert_eq!(step("point 640, 400 \"Precio\""), Command::Mark(Shape::Point { at, label: Some("Precio".into()) }));
+        assert_eq!(step("point (640, 400) «Here»"), Command::Mark(Shape::Point { at, label: Some("Here".into()) }));
+        assert_eq!(step("circle 640 400 60"), Command::Mark(Shape::Circle { center: at, r: 60.0 }));
+        assert_eq!(step("circle (640, 400), 60."), Command::Mark(Shape::Circle { center: at, r: 60.0 }));
+        assert_eq!(step("box 10 20 300 40"), Command::Mark(Shape::Box(Rect::new(10.0, 20.0, 300.0, 40.0))));
+        assert_eq!(step("highlight 10 20 300 40"), Command::Mark(Shape::Highlight(Rect::new(10.0, 20.0, 300.0, 40.0))));
+        assert_eq!(step("arrow 1 2 3 4"), Command::Mark(Shape::Arrow { from: Point::new(1.0, 2.0), to: Point::new(3.0, 4.0) }));
+        assert_eq!(
+            step("callout 640 400 Call John (tomorrow)\\nbefore 10"),
+            Command::Mark(Shape::Callout { at, text: "Call John (tomorrow)\nbefore 10".into() })
+        );
+        assert_eq!(step("keep_marks"), Command::KeepMarks);
+        assert_eq!(step("clear_marks"), Command::ClearMarks);
+        assert_eq!(Step::parse("callout 640 400").unwrap_err().code, MISSING_VALUE);
+        assert_eq!(Step::parse("circle 640 400").unwrap_err().code, MISSING_VALUE);
+        assert_eq!(Step::parse("box 1 2 3 4 5").unwrap_err().code, TOO_MANY_VALUES);
+        assert_eq!(Step::parse("point a b").unwrap_err().code, BAD_NUMBER);
+        // They do not send input or move the pointer, but they point to a location in the image.
+        let s = Step::parse("circle 640 400 60").unwrap();
+        assert!(!s.command.sends_input() && !s.command.is_pointer() && s.has_point() && s.coordinates().is_empty());
+        assert!(!Step::parse("clear_marks").unwrap().has_point());
+        // The memory note remains the same, even if it starts with numbers.
+        assert_eq!(step("note 3 4 items left"), Command::Note("3 4 items left".into()));
     }
 
     #[test]

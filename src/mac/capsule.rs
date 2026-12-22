@@ -25,11 +25,6 @@ use objc2_app_kit::{
     NSStringDrawingOptions, NSTextField, NSView, NSWindowCollectionBehavior, NSWindowStyleMask, NSWorkspace,
     NSApplicationActivationOptions,
 };
-use objc2_core_foundation::CFData;
-use objc2_core_graphics::{
-    CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGDataProvider, CGImage, CGImageAlphaInfo,
-    CGImageByteOrderInfo,
-};
 use objc2_foundation::{NSAttributedString, NSDictionary, NSObject, NSPoint, NSRect, NSSize, NSString};
 
 use crate::app::{Choice, Screen, next_turns};
@@ -236,26 +231,7 @@ fn gate_image(shared: &Shared, view: &View, scale: f64) -> Option<(Retained<NSIm
         let p = |v: u8| (f32::from(v) * a).round() as u8;
         bytes.extend_from_slice(&[p(b), p(g), p(r), (a * 255.0).round() as u8]);
     }
-    let data = CFData::from_bytes(&bytes);
-    let provider = CGDataProvider::with_cf_data(Some(&data))?;
-    let space = CGColorSpace::new_device_rgb()?;
-    let info = CGBitmapInfo(CGImageByteOrderInfo::Order32Little.0 | CGImageAlphaInfo::PremultipliedFirst.0);
-    // SAFETY: a `size`×`size` pixel buffer of 4 bytes; no lookup table.
-    let image = unsafe {
-        CGImage::new(
-            mask.size,
-            mask.size,
-            8,
-            32,
-            mask.size * 4,
-            Some(&space),
-            info,
-            Some(&provider),
-            std::ptr::null(),
-            false,
-            CGColorRenderingIntent::RenderingIntentDefault,
-        )
-    }?;
+    let image = super::bgra_image(&bytes, mask.size, mask.size)?;
     let points = mask.size as f64 / scale;
     let image = NSImage::initWithCGImage_size(NSImage::alloc(), &image, NSSize::new(points, points));
     let rect = NSRect::new(NSPoint::new(f64::from(mask.left) / scale, f64::from(mask.top) / scale), NSSize::new(points, points));

@@ -18,6 +18,8 @@ struct Session {
     lessons: Arc<Lessons>,
     memory: Arc<Memory>,
     desktop: Arc<FakeDesktop>,
+    drawn: Arc<Drawn>,
+    frames: Arc<Frames>,
 }
 
 fn last_user(request: &Request) -> String {
@@ -55,20 +57,43 @@ fn session_tuned(model: ScriptedModel, lessons: Arc<Lessons>, memory: Arc<Memory
     options.reflect_quiet_ms = 80.0;
     tune(&mut options);
     let desktop = Arc::new(FakeDesktop::notepad(7));
+    let marks = crate::core::marks::Board::new();
+    let drawn = Arc::new(Drawn::default());
+    marks.set_view(drawn.clone());
+    let frames = Arc::new(Frames::grey());
     let brain = Brain::new(
         options,
         model.clone(),
-        Arc::new(Frames::grey()),
+        frames.clone(),
         desktop.clone(),
         recorder.clone(),
         Arc::new(Gate::new()),
         lessons.clone(),
         memory.clone(),
+        marks,
         log,
         move |e| sink.lock().unwrap().push(e),
     );
     brain.start();
-    Session { brain, events, recorder, model, lines, lessons, memory, desktop }
+    Session { brain, events, recorder, model, lines, lessons, memory, desktop, drawn, frames }
+}
+
+/// What was sent to draw for the marks.
+#[derive(Default)]
+struct Drawn {
+    shows: Mutex<Vec<Vec<crate::core::marks::Shown>>>,
+}
+
+impl crate::core::marks::MarksView for Drawn {
+    fn show(&self, marks: Vec<crate::core::marks::Shown>) {
+        self.shows.lock().unwrap().push(marks);
+    }
+}
+
+impl Drawn {
+    fn last(&self) -> Vec<crate::core::marks::Shape> {
+        self.shows.lock().unwrap().last().map(|m| m.iter().map(|s| s.mark.shape.clone()).collect()).unwrap_or_default()
+    }
 }
 
 impl Session {
@@ -358,7 +383,7 @@ impl Session {
     /// The user presses the key and the phrase starts acting on its first words.
     fn speak(&self, words: &str) -> u64 {
         let held = self.brain.gate.advance(true, false);
-        self.brain.hold_for_speech(held);
+        self.brain.inner.hold_for_speech(held);
         assert!(self.brain.gate.go_live(held));
         self.brain.hear_live(words, held);
         held
@@ -731,5 +756,266 @@ fn new_words_while_it_runs_count_as_a_correction() {
     s.ending();
     // Fixed: the given recipe logs a failure.
     assert_eq!((s.recipe("uses"), s.recipe("fails")), (1.into(), 1.into()));
+    s.brain.shutdown();
+}
+
+// MARK: On-screen marks
+
+use crate::core::marks::Shape;
+
+#[test]
+fn a_circle_is_drawn_at_once_and_a_task_that_only_draws_ends_done() {
+    let s = session(|_| vec!["circle 100 50 30".into(), "done".into()], Arc::new(Lessons::in_memory()));
+    s.brain.submit("circle the button");
+    let end = s.ending();
+    assert_eq!(end.kind, EventKind::Finished, "{:?}", s.kinds());
+    // No input: only the mark, in desktop pixels (here, the same as the image's).
+    assert!(s.sent().is_empty(), "{:?}", s.sent());
+    let drawn = s.drawn.last();
+    assert_eq!(drawn, vec![Shape::Circle { center: Point::new(100.0, 50.0), r: 30.0 }]);
+    let mark = s.logged("mark");
+    assert_eq!((mark.len(), mark[0]["kind"].as_str()), (1, Some("circle")));
+    // No extra requests.
+    assert_eq!(s.model.requests.lock().unwrap().len(), 1);
+    s.brain.shutdown();
+}
+
+#[test]
+fn the_model_hears_of_its_marks_and_its_input_clears_them_first() {
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let n = calls.clone();
+    let s = session(
+        move |_| match n.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+            0 => vec!["box 10 10 100 40".into(), "circle 900 50 10".into()],
+            1 => vec!["circle 100 50 30".into(), "click 100 50".into()],
+            _ => vec!["done".into()],
+        },
+        Arc::new(Lessons::in_memory()),
+    );
+    s.brain.submit("show me where the menu is and then open it");
+    s.ending();
+    let requests = s.model.requests.lock().unwrap().clone();
+    // The second request states which marks exist, which the image does not show, and that the one falling outside
+    // was not drawn.
+    let second = requests[1].to_string();
+    assert!(screen_text(&requests[1]).contains("Your marks on the screen"), "{}", screen_text(&requests[1]));
+    assert!(screen_text(&requests[1]).contains("box 10 10 100 40"), "{}", screen_text(&requests[1]));
+    assert!(second.contains("circle: not drawn, it is outside the image"), "{second}");
+    // The click removed them before exit: subsequent requests have no marks.
+    assert!(!screen_text(&requests[2]).contains("Your marks"), "{}", screen_text(&requests[2]));
+    assert!(s.drawn.last().is_empty(), "{:?}", s.drawn.last());
+    assert!(s.logged("marks_cleared").iter().any(|l| l["why"] == "input"), "{:?}", s.logged("marks_cleared"));
+    assert_eq!(s.sent(), vec![InputAction::Click(Point::new(100.0, 50.0), 1)]);
+    s.brain.shutdown();
+}
+
+#[test]
+fn spoken_words_carry_the_pointer_and_typed_ones_do_not() {
+    let s = session(|_| vec!["answer vale".into()], Arc::new(Lessons::in_memory()));
+    *s.desktop.pointer.lock().unwrap() = Some(Point::new(120.0, 80.0));
+    let held = s.speak("put a circle here");
+    until("the first request", || s.asked("put a circle here"));
+    s.brain.end_live(held, None, None);
+    s.ending();
+    let first = s.model.requests.lock().unwrap()[0].clone();
+    let texts = texts_of(&first);
+    assert!(
+        texts.iter().any(|t| t.ends_with("put a circle here\n(The user's pointer while saying it: 120 80.)")),
+        "{texts:?}"
+    );
+    assert_eq!(s.logged("words_pointer")[0]["x"], 120.0);
+    // Written, the pointer does not say «aquí».
+    s.next_task("circle the button");
+    let last = s.model.requests.lock().unwrap().last().unwrap().clone();
+    let texts = texts_of(&last);
+    assert_eq!(texts.last().map(String::as_str), Some("Instruction: circle the button"), "{texts:?}");
+    s.brain.shutdown();
+}
+
+#[test]
+fn kept_marks_stay_and_escape_clears_them() {
+    let s = session(|_| vec!["point 50 60 \"Here\"".into(), "keep_marks".into(), "done".into()], Arc::new(Lessons::in_memory()));
+    s.brain.submit("point at the menu and leave it there");
+    assert_eq!(s.ending().kind, EventKind::Finished);
+    let shown = s.drawn.shows.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].mark.shape, Shape::Point { at: Point::new(50.0, 60.0), label: Some("Here".into()) });
+    // Saved: it does not fade.
+    assert_eq!(shown[0].fade_at, None);
+    assert_eq!(s.logged("marks_kept")[0]["marks"], 1);
+    s.brain.inner.clear_marks(Cleared::Escape);
+    assert!(s.drawn.last().is_empty());
+    assert_eq!(s.logged("marks_cleared").last().unwrap()["why"], "escape");
+    s.brain.shutdown();
+}
+
+
+// MARK: Live guides
+
+fn waiting(s: &Session, times: usize) {
+    until("esperar al usuario", || s.kinds().iter().filter(|k| **k == EventKind::Waiting).count() >= times && s.brain.inner.marks.expects_user());
+}
+
+#[test]
+fn a_guide_is_declared_in_one_reply_and_sends_no_input() {
+    let s = session(
+        |_| {
+            [
+                "card@letra 10 10 Letra\\nHold on",
+                "arrow 10 80 50 130",
+                "pill 10 90 SING HERE",
+                "follow 0 120 400 40",
+                "word 50 170 Hold",
+                "word 90 170 on",
+                "word 130 170 when",
+                "word 170 170 the",
+                "on_line 50 now@ahora 40 100 NOW",
+                "after_ms 60000 check 5 5",
+                "done",
+            ]
+            .map(String::from)
+            .to_vec()
+        },
+        Arc::new(Lessons::in_memory()),
+    );
+    s.brain.submit("show me when to sing each word");
+    assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
+    // Ten draw commands: the cap of 6 is for input ones.
+    let shown = s.drawn.last();
+    assert_eq!(shown.iter().map(|m| m.kind()).collect::<Vec<_>>(), ["card", "arrow", "pill", "word", "word", "word", "word"]);
+    assert_eq!(s.logged("follow").len(), 1);
+    assert_eq!(s.logged("cue").len(), 2);
+    assert!(s.recorder.0.lock().unwrap().is_empty());
+    // The line crosses the first word: it lights up and «NOW» appears.
+    s.brain.inner.marks.crossed(10.0, 60.0, now_ms());
+    assert_eq!(s.drawn.last().iter().filter(|m| m.kind() == "now").count(), 1);
+    s.brain.inner.clear_marks(Cleared::Escape);
+    s.brain.shutdown();
+}
+
+#[test]
+fn a_walk_waits_for_the_user_and_their_click_does_not_take_over() {
+    let turn = std::sync::atomic::AtomicUsize::new(0);
+    let s = session(
+        move |_| {
+            let lines: &[&str] = match turn.fetch_add(1, Ordering::SeqCst) {
+                0 => &["step@s 40 40 1 Abre", "wait_user 30 30 40 20"],
+                1 => &["step@s 90 90 2 Guarda", "wait_user"],
+                _ => &["done"],
+            };
+            lines.iter().map(|l| l.to_string()).collect()
+        },
+        Arc::new(Lessons::in_memory()),
+    );
+    assert!(!s.brain.inner.user_input(Rejection::TakeoverClick), "without a guide, the click is of the user");
+    s.brain.submit("show me how to save");
+    waiting(&s, 1);
+    // Moving the mouse or clicking outside the zone is part of the step: neither for the task nor does it advance it.
+    *s.desktop.pointer.lock().unwrap() = Some(Point::new(300.0, 150.0));
+    assert!(s.brain.inner.user_input(Rejection::TakeoverMove));
+    assert!(s.brain.inner.user_input(Rejection::TakeoverClick));
+    sleep_ms(60.0);
+    assert_eq!(s.model.requests.lock().unwrap().len(), 1);
+    *s.desktop.pointer.lock().unwrap() = Some(Point::new(50.0, 40.0));
+    assert!(s.brain.inner.user_input(Rejection::TakeoverClick));
+    // Step 2, no zone: any click.
+    waiting(&s, 2);
+    assert!(s.brain.inner.user_input(Rejection::TakeoverClick));
+    assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
+    let requests = s.model.requests.lock().unwrap().clone();
+    assert!(requests.len() >= 3, "{}", requests.len());
+    assert!(requests[1].to_string().contains("wait_user: the user did it"), "{}", requests[1]);
+    // When performing the step, its marks are removed.
+    assert_eq!(s.logged("marks_cleared").iter().filter(|l| l["why"] == "step").count(), 2);
+    assert_eq!(s.logged("user_waited").iter().map(|l| l["outcome"].clone()).collect::<Vec<_>>(), ["done", "done"]);
+    assert!(!s.brain.inner.user_input(Rejection::TakeoverClick), "after the walk, the click is theirs again");
+    assert!(s.recorder.0.lock().unwrap().is_empty());
+    s.brain.shutdown();
+}
+
+/// On macOS the capture starts when a task needs it: the first image takes a moment, and without the permission there is none.
+#[test]
+fn a_task_waits_for_the_first_image_and_starts_once() {
+    let s = session(|_| vec!["done".into()], Arc::new(Lessons::in_memory()));
+    let image = s.frames.0.lock().unwrap().take();
+    s.brain.submit("look at this");
+    sleep_ms(300.0);
+    assert!(s.model.requests.lock().unwrap().is_empty());
+    *s.frames.0.lock().unwrap() = image;
+    s.ending();
+    assert_eq!(s.logged("task_started").len(), 1);
+    assert_eq!(s.model.requests.lock().unwrap().len(), 1);
+    s.brain.shutdown();
+}
+
+#[test]
+fn without_any_image_the_task_fails_once_and_says_why() {
+    let s = session(|_| vec!["done".into()], Arc::new(Lessons::in_memory()));
+    s.frames.0.lock().unwrap().take();
+    s.brain.submit("look at this");
+    let ending = s.ending();
+    assert_eq!((ending.kind, ending.reason), (EventKind::Failed, Some(Rejection::StreamStalled)));
+    assert_eq!(s.logged("task_started").len(), 1);
+    s.brain.shutdown();
+}
+
+#[test]
+fn after_a_step_the_model_sees_what_the_click_did() {
+    let turn = std::sync::atomic::AtomicUsize::new(0);
+    let s = session(
+        move |_| match turn.fetch_add(1, Ordering::SeqCst) {
+            0 => vec!["wait_user 30 30 40 20".into()],
+            _ => vec!["done".into()],
+        },
+        Arc::new(Lessons::in_memory()),
+    );
+    *s.desktop.pointer.lock().unwrap() = Some(Point::new(50.0, 40.0));
+    s.brain.submit("show me how to save");
+    waiting(&s, 1);
+    sleep_ms(60.0);
+    let old = s.frames.frame();
+    // The button goes down; the menu opens when it comes up, 150 ms later.
+    assert!(s.brain.inner.user_input(Rejection::TakeoverClick));
+    sleep_ms(150.0);
+    let mut image = crate::core::screen::Bgra::filled(400, 200, 200, 200, 200);
+    image.fill_rect(Rect::new(30.0, 50.0, 120.0, 90.0), 250, 250, 250);
+    let menu = Arc::new(Frame::from_image(image, old.geometry.display, now_ms()));
+    *s.frames.0.lock().unwrap() = Some(menu.clone());
+    assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
+    let requests = s.model.requests.lock().unwrap().clone();
+    assert!(requests[1].to_string().contains(&menu.data_url()), "the second request has the open menu");
+    assert_eq!(s.logged("step_shown")[0]["changed"], true);
+    s.brain.shutdown();
+}
+
+#[test]
+fn words_while_waiting_end_the_wait_and_reach_the_model() {
+    let s = session(
+        |r| {
+            if last_user(r).contains("what this is") { vec!["done".into()] } else { vec!["wait_user".into()] }
+        },
+        Arc::new(Lessons::in_memory()),
+    );
+    s.brain.submit("show me");
+    waiting(&s, 1);
+    s.brain.submit("better tell me what this is");
+    // «done» without doing anything: a cut short wait does not count as done.
+    assert_eq!(s.ending().kind, EventKind::FinishedWithoutAction, "{:?}", s.kinds());
+    assert_eq!(s.logged("user_waited")[0]["outcome"], "interrupted");
+    s.brain.shutdown();
+}
+
+#[test]
+fn a_declared_walk_advances_by_clicks_after_the_task_ended() {
+    let s = session(
+        |_| vec!["box@a 10 10 40 20".into(), "on_click 10 10 40 20 box@a 100 100 40 20".into(), "done".into()],
+        Arc::new(Lessons::in_memory()),
+    );
+    s.brain.submit("show me the two buttons");
+    assert_eq!(s.ending().kind, EventKind::Finished);
+    *s.desktop.pointer.lock().unwrap() = Some(Point::new(20.0, 20.0));
+    assert!(s.brain.inner.user_input(Rejection::TakeoverClick));
+    assert_eq!(s.drawn.last(), [Shape::Box(Rect::new(100.0, 100.0, 40.0, 20.0))]);
+    assert!(!s.brain.inner.user_input(Rejection::TakeoverClick), "after the walk, the click is theirs again");
     s.brain.shutdown();
 }

@@ -152,6 +152,7 @@ fn result_of(e: &Event) -> Value {
         EventKind::FinishedUnverified => "finished_unverified",
         EventKind::Asked => "asked",
         EventKind::Answered => "answered",
+        EventKind::Waiting => "waiting",
         EventKind::Stopped => "stopped",
         _ => "failed",
     };
@@ -445,10 +446,23 @@ impl Shell {
         }
     }
 
-    /// The user took control, or the watcher was lost.
+    /// The user took control, or the watcher was lost. Esc also takes the marks away, with a task or without it.
     pub fn takeover(&self, reason: Rejection) {
         if let Some(run) = self.run() {
+            if reason == Rejection::TakeoverEscape {
+                run.bridge.clear_marks(crate::core::marks::Cleared::Escape);
+            } else if reason.is_takeover() && run.bridge.user_input(reason) {
+                // A guide was waiting for the user: their click and their mouse are part of it.
+                return;
+            }
             run.bridge.stop(reason);
+        }
+    }
+
+    /// The user clicked and that stops nothing (`only_esc_stops`): it may be the step a guide waits for.
+    pub fn clicked(&self) {
+        if let Some(run) = self.run() {
+            run.bridge.user_input(Rejection::TakeoverClick);
         }
     }
 

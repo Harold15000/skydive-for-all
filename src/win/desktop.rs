@@ -101,4 +101,11 @@ impl Desktop for WinDesktop {
     fn own_pid(&self) -> Pid {
         self.own
     }
+
+    fn pointer(&self) -> Option<Point> {
+        let mut at = windows::Win32::Foundation::POINT::default();
+        // SAFETY: an output of our own.
+        unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut at) }.ok()?;
+        Some(Point::new(f64::from(at.x), f64::from(at.y)))
+    }
 }

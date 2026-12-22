@@ -137,8 +137,8 @@ struct Fonts {
     bold: FontVec,
 }
 
-/// A system font via fontconfig, or the first known one that exists.
-fn find_font(pattern: &str, fallbacks: &[&str]) -> Option<FontVec> {
+/// A system font from fontconfig, or the first known one that exists. Also for the marks.
+pub(crate) fn find_font(pattern: &str, fallbacks: &[&str]) -> Option<FontVec> {
     let matched = std::process::Command::new("fc-match")
         .args(["-f", "%{file}|%{index}", pattern])
         .output()
