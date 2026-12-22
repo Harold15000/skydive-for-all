@@ -174,7 +174,8 @@ main() {
   cat <<END
 
 To finish, open $APP from Applications. macOS asks for two permissions: Accessibility, to use the mouse and
-the keyboard, and Screen Recording, to see the screen. Turn both on, and the app starts by itself.
+the keyboard, and Screen Recording, to see the screen. Turn both on, and the app starts by itself. Choose
+Allow when macOS asks once more about the screen, and about the microphone the first time you talk.
 Then hold the right Command key, say what you want, and release it.
 END
 }

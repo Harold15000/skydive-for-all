@@ -49,8 +49,8 @@ It installs for your user only, without administrator rights. The files are not 
    ```
 
 2. Open **Skydive for All** from Applications. macOS asks for two permissions: *Accessibility*, to use the mouse and the
-   keyboard, and *Screen Recording*, to see the screen. Turn both on in *System Settings*, and the app starts by itself. The first
-   time you talk, macOS also asks for the microphone.
+   keyboard, and *Screen Recording*, to see the screen. Turn both on in *System Settings*, and the app starts by itself. Choose
+   *Allow* when macOS asks once more about the screen, and about the microphone the first time you talk.
 
 Apple has not reviewed the app, so use these lines rather than a browser: macOS blocks unknown apps that a browser downloads. The
 installer signs the app with a certificate that it makes on your Mac, so that the permissions last when you update.

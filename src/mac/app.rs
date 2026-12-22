@@ -32,6 +32,7 @@ use crate::core::log::Log;
 use crate::core::memory::Memory;
 use crate::core::model::Model;
 use crate::core::os::Os;
+use crate::core::screen::FrameSource;
 use crate::entry::{Entry, Looks, token};
 use crate::locale::{system_language, ui, voice_languages};
 use crate::openai::client::{NoKey, OpenAi};
@@ -132,6 +133,9 @@ fn session(data: &Path) -> Result<(), String> {
     };
 
     let frames = MacFrames::start()?;
+    // macOS asks whether the app may look at the screen when it first does, and again every month. Better now than over
+    // the first task.
+    frames.wake();
     let desktop = Arc::new(MacDesktop::new());
 
     let capsule_slot: Arc<OnceLock<Arc<Capsule>>> = Arc::new(OnceLock::new());
@@ -145,10 +149,7 @@ fn session(data: &Path) -> Result<(), String> {
     };
     let wake = {
         let frames = frames.clone();
-        Box::new(move || {
-            use crate::core::screen::FrameSource;
-            frames.wake();
-        })
+        Box::new(move || frames.wake())
     };
     let no_voice = match &key {
         Some(_) => None,
