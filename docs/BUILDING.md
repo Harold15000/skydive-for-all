@@ -24,6 +24,19 @@ rustup target add x86_64-pc-windows-gnu
 cargo build --release --locked --target x86_64-pc-windows-gnu
 ```
 
+## macOS
+
+You need the command line tools of Xcode (`xcode-select --install`):
+
+```sh
+cargo fetch --locked
+python3 tools/release.py OUT
+tar -xzf OUT/skydive-for-all-macos-arm64.tar.gz
+./skydive-for-all-*/install.sh
+```
+
+Install it to try it, instead of starting the program from the terminal: macOS gives the permissions to the app, by its signature.
+
 ## Tests
 
 ```sh
@@ -34,7 +47,7 @@ python3 packaging/test_installers.py
 ```
 
 They need no key, spend nothing and do not touch the desktop. A few use the fonts of the system. The tests of the Windows
-installer also run under WSL, in a temporary folder.
+installer also run under WSL, in a temporary folder; those of the macOS installer, on a Mac with the app closed.
 
 To try the whole app without spending, set `model = simulated` in the settings: it runs the commands of `script.txt`, with
 `---` between one answer of the model and the next.
@@ -56,15 +69,17 @@ be ready.
 
 ## A release
 
+First on a Mac, as [above](#macos). Then on Linux, with the package that came out of it:
+
 ```sh
 cargo fetch --locked
-python3 tools/release.py OUT
+python3 tools/release.py OUT skydive-for-all-macos-arm64.tar.gz
 ```
 
-It builds both programs, adds the licenses of every crate, makes the packages, writes `SHA256SUMS` and checks the result. It
+It builds the programs, adds the licenses of every crate, makes the packages, writes `SHA256SUMS` and checks the result. It
 downloads nothing. With the same commit, the same Rust and the same MinGW-w64, the files come out identical.
 
-Release 0.1.0 was built with Rust 1.99.1.
+Release 0.2.0 was built with Rust 1.99.1, and the one for macOS with Rust 1.100.1.
 
 ## Where things are
 

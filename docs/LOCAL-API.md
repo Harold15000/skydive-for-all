@@ -57,8 +57,8 @@ can use them to listen to the real microphone.
 }
 ```
 
-`phase` is one of `ready`, `listening`, `thinking`, `checking`, `blocked`, `paused`, `asking`, `done`, `answered`,
-`no_action`, `unverified`, `stopped` and `failed`. `title` and `detail` are the words of the capsule, in the language of the
+`phase` is one of `ready`, `listening`, `thinking`, `checking`, `waiting`, `blocked`, `paused`, `asking`, `done`, `answered`,
+`no_action`, `unverified`, `stopped` and `failed`. In `waiting`, a guide has marked a step and waits for the user to do it. `title` and `detail` are the words of the capsule, in the language of the
 app: they can contain what the user said. The fields of `system` depend on the operating system.
 
 ## Result

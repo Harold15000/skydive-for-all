@@ -6,7 +6,7 @@ edition = "2024"
 rust-version = "1.85"
 license = "MIT"
 publish = false
-description = "Talk to your desktop: a voice-driven screen assistant for Windows and Linux"
+description = "Talk to your desktop: a voice-driven screen assistant for Windows, macOS and Linux"
 repository = "https://github.com/Harold15000/skydive-for-all"
 readme = "README.md"
 
@@ -85,7 +85,7 @@ rustix = { version = "1", features = ["event", "fs", "mm", "shm"] }
 wayland-backend = "0.3"
 wayland-scanner = "0.31"
 
-# macOS (experimental): the system APIs through objc2 (MIT). Waiting on sockets works as on Linux.
+# macOS: the system APIs through objc2 (MIT). Waiting on sockets works as on Linux.
 [target.'cfg(target_os = "macos")'.dependencies]
 rustix = { version = "1", features = ["event", "fs"] }
 # When a process started and with which arguments, for the allow list of the tests.

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/banner.png" alt="Skydive for All: say what you want to do. Windows and Linux (Hyprland)." width="860">
+  <img src="assets/banner.png" alt="Skydive for All: say what you want to do. Windows, macOS and Linux (Hyprland)." width="860">
 </p>
 
 <p align="center">
@@ -11,8 +11,8 @@
 </p>
 
 Hold a key, say what you want, and Skydive for All does it on your own desktop: it looks at the screen, clicks, types and
-opens apps. It starts **while you are still talking**, and it works with the apps you already have. Tested in English and in
-Spanish.
+opens apps. It starts **while you are still talking**, and it works with the apps you already have. If you would rather do it
+yourself, it [draws on the screen](#it-shows-you-how) to show you how. Tested in English and in Spanish.
 
 <p align="center">
   <img src="docs/images/demo.webp" alt="The capsule while somebody says “add 125 and 375 in the calculator and tell me the result”. It starts before the sentence ends, and then shows the answer: 500." width="860">
@@ -24,8 +24,9 @@ Spanish.
 
 ## Install
 
-You need Windows 11 or Linux with [Hyprland](https://hypr.land), both x64, and an
-[OpenAI API key](https://platform.openai.com/api-keys) with credit. A ChatGPT subscription does not include API use.
+You need Windows 11 (x64), a Mac with Apple silicon and macOS 14 or later, or Linux (x64) with [Hyprland](https://hypr.land).
+You also need an [OpenAI API key](https://platform.openai.com/api-keys) with credit: a ChatGPT subscription does not include API
+use.
 
 ### Windows
 
@@ -36,13 +37,31 @@ You need Windows 11 or Linux with [Hyprland](https://hypr.land), both x64, and a
 It installs for your user only, without administrator rights. The files are not signed, so Windows may warn you: choose
 *Run*, or *More info → Run anyway*, or [build it yourself](docs/BUILDING.md).
 
+### macOS
+
+1. Paste this in Terminal, and your key when it asks:
+
+   ```sh
+   curl -LO \
+     https://github.com/Harold15000/skydive-for-all/releases/latest/download/skydive-for-all-macos-arm64.tar.gz
+   tar -xzf skydive-for-all-macos-arm64.tar.gz
+   ./skydive-for-all-0.2.0/install.sh
+   ```
+
+2. Open **Skydive for All** from Applications. macOS asks for two permissions: *Accessibility*, to use the mouse and the
+   keyboard, and *Screen Recording*, to see the screen. Turn both on in *System Settings → Privacy & Security*.
+3. Open it again. The first time you talk, it also asks for the microphone.
+
+Apple has not reviewed the app, so use these lines rather than a browser: macOS blocks unknown apps that a browser downloads. The
+installer signs the app with a certificate that it makes on your Mac, so that the permissions last when you update.
+
 ### Linux
 
 ```sh
 curl -LO \
   https://github.com/Harold15000/skydive-for-all/releases/latest/download/skydive-for-all-linux-x64.tar.gz
 tar -xzf skydive-for-all-linux-x64.tar.gz
-./skydive-for-all-*/install.sh
+./skydive-for-all-0.2.0/install.sh
 ```
 
 Then open **Skydive for All** from your launcher. Voice needs `pw-record` (PipeWire) or `parecord` (PulseAudio).
@@ -57,14 +76,28 @@ A small capsule at the top of the screen tells you what it is doing.
 
 | To | Do this |
 | --- | --- |
-| Talk | Hold **Right Ctrl**, speak and release it |
-| Talk hands-free | Tap **Right Ctrl** twice; twice again to turn it off |
+| Talk | Hold **Right Ctrl**, speak and release it. On a Mac, the key is **Right ⌘** |
+| Talk hands-free | Tap that key twice; twice again to turn it off |
 | Stop it and take over | Press **Esc**, or just use the mouse or the keyboard |
 | Let it continue | Click the capsule and choose *Resume*, or say something new |
 | Type instead of talking | Click the capsule and choose *Type a task…* |
 
 Good first tasks: “add 125 and 375 in the calculator and tell me the result”, “search Wikipedia for the Apollo program and
 tell me when it ended”, “create a folder called Holidays in Documents”.
+
+### It shows you how
+
+Ask where something is, and it points at it, circles it or leaves a note, on top of any app. Ask it to teach you, and it guides
+you: it marks one step, waits for *you* to do it, and marks the next.
+
+<p align="center">
+  <img src="docs/images/guide.webp" alt="Somebody asks how to export a report as a PDF. The app marks the File menu, then Export as, then PDF document, and moves on when each one is clicked." width="860">
+</p>
+
+- “Where do I change the size of the text?”
+- “Teach me, step by step, how to export this as a PDF.”
+- “Put a note here that says call Ana”, with the pointer on the place.
+- “Guide me to sing this over the track”, in a music editor: each word lights up when the playhead gets to it.
 
 ### Pilot
 
@@ -89,7 +122,7 @@ in the [settings](docs/CONFIGURATION.md).
 
 ## How fast, how good, how much
 
-Measured on 21 December 2026 with GPT-6.1 Terra on its fast tier. The tasks were everyday ones, on the web, with files, in apps
+Measured on 21 December 2026 with version 0.1.0 and GPT-6.1 Terra on its fast tier. macOS is not measured yet. The tasks were everyday ones, on the web, with files, in apps
 and with music and video, mostly in Spanish. Each one was judged by its result, not by what the model said.
 
 | | Windows 11 | Linux |
@@ -112,10 +145,12 @@ microphone stays open until you turn it off. The requests to the model ask OpenA
 no telemetry and no automatic update.
 
 **What stays.** Your API key, your settings and what it learned are in one folder. Logs have times, sizes and fixed names, never
-what you say, type or see. On Windows the API key is encrypted for your user; on Linux it is a file that only your user can read.
+what you say, type or see. On Windows the API key is encrypted for your user; on macOS and Linux it is a file that only your user can
+read.
 
 **What it refuses.** It does not act on password managers, sign-in windows or a locked session, nor on the apps and shortcuts
-that you [block](docs/CONFIGURATION.md#safety). On Windows it does not click or type in the fields that Windows marks as passwords.
+that you [block](docs/CONFIGURATION.md#safety). On Windows and macOS it does not click or type in the fields that the system marks
+as passwords.
 **On Linux it cannot tell a password field from any other**, so it relies on the model, which is told never to enter passwords.
 
 **What to keep in mind.** The model can make mistakes, and text on the screen could try to mislead it. Close what you would
@@ -128,7 +163,7 @@ They are in one commented text file, `skydive-for-all.conf`, in the data folder.
 ```ini
 language = es           # the capsule in Spanish; auto follows the system
 words = Ágora, Pixel    # names the voice should recognize
-talk_key = f13          # instead of Right Ctrl
+talk_key = f13          # instead of Right Ctrl; not on a Mac
 budget_usd = 20         # the most it spends in total, over all tasks
 max_steps = 40          # stop long tasks; 0 is no limit
 blocked_apps = whatsapp # apps it must never touch
@@ -146,7 +181,8 @@ skydive-for-all ctl status
 skydive-for-all ctl stop
 ```
 
-On Windows the program is `skydive-for-all.exe`, in `%LOCALAPPDATA%\Programs\Skydive for All`.
+On Windows the program is `skydive-for-all.exe`, in `%LOCALAPPDATA%\Programs\Skydive for All`. On a Mac it is
+`/Applications/Skydive for All.app/Contents/MacOS/skydive-for-all`.
 
 There is also a Python SDK:
 
@@ -167,15 +203,18 @@ print(answer["result"]["note"])  # prints 500
 | System | State |
 | --- | --- |
 | Windows 11 x64 | Works. Windows 10 is not tested |
+| macOS 14 or later, on Apple silicon | Works. It is the newest of the three, and it is only tested on macOS 26. There is no version for Intel |
 | Linux x64 with Hyprland | Works. Tested on Omarchy. The download needs glibc 2.39 or newer (Arch, Fedora 40, Ubuntu 24.04…) |
 | Linux compositors based on wlroots, such as Sway | Screen, mouse and typing work. The talk key and Esc only work if your user can read `/dev/input` (group `input`), which also lets any other program of yours read the keyboard |
 | GNOME and KDE on Linux | Do not work: they lack the protocols it needs |
-| macOS | The code is here and compiles, but it has never been run, and there is no download. On a Mac, use [Open Voice Cursor](https://github.com/voice-cursor/open-voice-cursor) |
 
 ## If something does not work
 
 - **“Add your OpenAI API key”:** run the installer again. It asks for the key when there is none.
-- **“OpenAI rejected the API key”:** delete the file `key.dpapi` (Windows) or `key.txt` (Linux) from the
+- **“Missing permission”**, on a Mac: turn on Skydive for All in *Accessibility* and in *Screen Recording*, in *System Settings →
+  Privacy & Security*, and open it again. If it is already on, take it off the list with the − button first.
+- **macOS asks again whether it may see the screen:** it does so from time to time with every app that looks at it. Choose *Allow*.
+- **“OpenAI rejected the API key”:** delete the file `key.dpapi` (Windows) or `key.txt` (macOS and Linux) from the
   [data folder](docs/CONFIGURATION.md), and run the installer again to enter another one.
 - **“Your OpenAI account is out of credit”:** buy API credit on the
   [billing page](https://platform.openai.com/settings/organization/billing/overview). It is separate from ChatGPT.
@@ -188,7 +227,7 @@ them, and never share your API key or the file `token`.
 
 ## Credits
 
-Skydive for All is a port to Rust, for Windows and Linux, of
+Skydive for All is a port to Rust, for Windows, macOS and Linux, of
 [Open Voice Cursor](https://github.com/voice-cursor/open-voice-cursor), by WithAlign AI: its task loop, its command language,
 its safety rules and its voice engine come from there. The Windows side builds on
 [Freefall](https://github.com/walidboulanouar/freefall). Thank you to both. Their notices are in [NOTICE](NOTICE).

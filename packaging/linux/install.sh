@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
-# Skydive for All 0.1.0. Use the system Python, not modules in the archive or user site.
+# Skydive for All. Use the system Python, not modules in the archive or user site.
 set -eu
 umask 077
 exec /usr/bin/python3 -IBS - "$0" "$@" 3<&0 <<'PY'

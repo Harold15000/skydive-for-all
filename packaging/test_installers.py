@@ -4,6 +4,8 @@
 from base64 import b64encode
 import os
 from pathlib import Path
+import platform
+import plistlib
 import select
 import shlex
 import shutil
@@ -246,6 +248,181 @@ class Linux(unittest.TestCase):
     def test_new_key_cannot_replace_file_created_at_prompt(self):
         self.interact(b'dummy-value', success=False, race=True)
         self.assertEqual((self.data / 'key.txt').read_bytes(), b'preserve')
+
+
+class MacScript(unittest.TestCase):
+    def test_mac_install_contract(self):
+        script = HERE / 'macos/install.sh'
+        code = '\n'.join(line for line in script.read_text('ascii').splitlines() if not line.lstrip().startswith('#'))
+        # It connects to nothing, asks for no more rights, and leaves the settings of the system alone.
+        self.assertNotRegex(code, r'\b(curl|wget|nc|ssh|sudo|su|launchctl|osascript|defaults|spctl|tccutil|eval)\b')
+        self.assertEqual(code.count('://'), 1)
+        self.assertIn('https://platform.openai.com/api-keys', code)
+        info = plistlib.loads((HERE / 'macos/Info.plist').read_bytes())
+        self.assertIn(f"ID='{info['CFBundleIdentifier']}'", code)
+        self.assertIn(f"-ge {info['LSMinimumSystemVersion'].split('.')[0]} ]", code)
+        if os.name == 'posix':
+            self.assertTrue(os.access(script, os.X_OK))
+            subprocess.run(['bash', '-n', str(script)], check=True)
+
+
+@unittest.skipUnless(sys.platform == 'darwin' and platform.machine() == 'arm64', 'only on a Mac with Apple silicon')
+class Mac(unittest.TestCase):
+    """The real script, with its folders moved to a temporary one and a program that does nothing in place of the app."""
+
+    def setUp(self):
+        if subprocess.run(['pgrep', '-x', APP], stdout=subprocess.DEVNULL).returncode == 0:
+            self.skipTest('the app is open')
+        temp = tempfile.TemporaryDirectory(prefix='test install ')
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.home, self.apps, self.src = (self.root / name for name in ("Someone's Home", 'All Apps', 'the package'))
+        for folder in (self.home, self.apps, self.src):
+            folder.mkdir()
+        self.data = self.home / '.local/share' / APP
+        self.app = self.apps / 'Skydive for All.app'
+        self.new = self.src / self.app.name
+        self.pack(b'one')
+        source = (HERE / 'macos/install.sh').read_text('ascii')
+        self.assertEqual(source.count("APPLICATIONS='/Applications'"), 1)
+        self.script = self.src / 'install.sh'
+        self.script.write_text(source.replace("APPLICATIONS='/Applications'", f"APPLICATIONS='{self.apps}'"))
+        self.script.chmod(0o755)
+        self.env = {'HOME': str(self.home), 'PATH': '/usr/bin:/bin'}
+        # The list of keychains belongs to the home folder: this one has its own.
+        (self.home / 'Library/Preferences').mkdir(parents=True)
+        login = str(self.home / 'login.keychain-db')
+        self.output('security', 'create-keychain', '-p', 'test', login)
+        self.output('security', 'list-keychains', '-d', 'user', '-s', login)
+        self.keychains = self.output('security', 'list-keychains', '-d', 'user')
+        self.assertEqual(self.keychains.count('keychain-db'), 1, self.keychains)
+
+    def tearDown(self):
+        self.assertEqual(self.output('security', 'list-keychains', '-d', 'user'), self.keychains)
+        self.assertEqual([p.name for p in self.apps.iterdir() if p.name.startswith('.')], [])
+
+    def output(self, *command):
+        done = subprocess.run(command, check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env={**os.environ, **getattr(self, 'env', {})})
+        return done.stdout.decode()
+
+    def pack(self, content, identifier=None):
+        """A download with something different inside, signed as release.py does."""
+        info = plistlib.loads((HERE / 'macos/Info.plist').read_bytes())
+        info['CFBundleIdentifier'] = identifier or info['CFBundleIdentifier']
+        for name in ('MacOS', 'Resources'):
+            (self.new / 'Contents' / name).mkdir(parents=True, exist_ok=True)
+        (self.new / 'Contents/Info.plist').write_bytes(plistlib.dumps(info))
+        (self.new / 'Contents/Resources/LICENSE').write_bytes(content)
+        shutil.copyfile('/usr/bin/true', self.new / 'Contents/MacOS' / APP)
+        (self.new / 'Contents/MacOS' / APP).chmod(0o755)
+        subprocess.run(['codesign', '--force', '--sign', '-', str(self.new)], check=True, stderr=subprocess.DEVNULL)
+
+    def install(self, *args, success=True):
+        done = subprocess.run([str(self.script), *args], cwd=self.root, env=self.env, input=b'', capture_output=True, timeout=60)
+        self.assertEqual(done.returncode == 0, success, done)
+        return (done.stdout + done.stderr).decode()
+
+    def requirement(self):
+        """What macOS remembers of an app to give it back its permissions."""
+        return self.output('codesign', '-d', '-r-', str(self.app)).split('designated => ')[1]
+
+    def test_install_and_update_keep_the_same_identity(self):
+        self.assertNotIn('certificate', self.install('--no-key'))
+        self.output('codesign', '--verify', '--strict', str(self.app))
+        first = self.requirement()
+        self.assertIn('certificate leaf', first)
+        self.assertEqual(stat.S_IMODE(self.app.stat().st_mode), 0o755)
+        self.assertEqual(stat.S_IMODE(self.data.stat().st_mode), 0o700)
+        # Besides a lock of the system, that starts with a dot.
+        kept = {p.name for p in (self.data / 'signing').iterdir() if not p.name.startswith('.')}
+        self.assertEqual(kept, {'password', 'signing.keychain-db'})
+        self.assertFalse((self.data / 'key.txt').exists())
+        (self.data / 'token').write_bytes(b'keep')
+        self.pack(b'two')
+        self.assertIn('no terminal', self.install())
+        self.assertEqual((self.app / 'Contents/Resources/LICENSE').read_bytes(), b'two')
+        self.assertEqual(self.requirement(), first)
+        self.assertEqual((self.data / 'token').read_bytes(), b'keep')
+
+    def test_the_mark_of_a_download_is_not_installed(self):
+        subprocess.run(['xattr', '-w', 'com.apple.quarantine', '0081;00000000;Safari;', str(self.new)], check=True)
+        self.install('--no-key')
+        self.assertNotIn('quarantine', self.output('xattr', '-r', str(self.app)))
+
+    def test_without_rights_it_goes_to_the_apps_of_the_user(self):
+        self.apps.chmod(0o555)
+        self.addCleanup(self.apps.chmod, 0o755)
+        self.install('--no-key')
+        self.assertFalse(self.app.exists())
+        self.assertTrue((self.home / 'Applications' / self.app.name).is_dir())
+
+    def test_another_app_with_the_name_stays(self):
+        self.pack(b'other', 'com.example.other')
+        shutil.copytree(self.new, self.app)
+        self.pack(b'one')
+        self.assertIn('is another app', self.install('--no-key', success=False))
+        self.assertEqual((self.app / 'Contents/Resources/LICENSE').read_bytes(), b'other')
+
+    def test_a_damaged_download_is_refused(self):
+        (self.new / 'Contents/Resources/LICENSE').write_bytes(b'changed')
+        self.assertIn('damaged', self.install('--no-key', success=False))
+        shutil.rmtree(self.new)
+        self.assertIn('is missing', self.install('--no-key', success=False))
+        self.assertFalse(self.app.exists())
+
+    def test_a_linked_data_folder_is_refused(self):
+        self.data.parent.mkdir(parents=True)
+        self.data.symlink_to(self.root)
+        self.assertIn('is a link', self.install(success=False))
+        self.assertFalse(self.app.exists())
+
+    def answer(self, text):
+        """Runs it in a terminal of its own and types that at the prompt. Returns how it ended and what was seen."""
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        # macOS takes the terminal away when the program it belongs to ends, so there is one more, that looks at the end
+        # whether what is typed shows again.
+        owner = ('import fcntl, signal, subprocess, sys, termios\n'
+                 'fcntl.ioctl(0, termios.TIOCSCTTY, 0)\n'
+                 'signal.signal(signal.SIGINT, lambda *_: None)\n'
+                 'status = subprocess.call(sys.argv[1:])\n'
+                 'sys.exit(status if termios.tcgetattr(0)[3] & termios.ECHO else 99)')
+        with subprocess.Popen([sys.executable, '-c', owner, str(self.script)], cwd=self.root, env=self.env,
+                              stdin=slave, stdout=slave, stderr=slave, start_new_session=True) as proc:
+            seen = b''
+            try:
+                # It never stops reading: with something left to show, a program neither changes the terminal nor ends.
+                while b'alone skips' not in seen or termios.tcgetattr(slave)[3] & termios.ECHO:
+                    if select.select([master], [], [], 0.1)[0]:
+                        seen += os.read(master, 4096)
+                    self.assertIsNone(proc.poll(), seen)
+                os.write(master, text)
+                while proc.poll() is None:
+                    if select.select([master], [], [], 0.1)[0]:
+                        seen += os.read(master, 4096)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+        self.assertNotEqual(proc.returncode, 99, 'what is typed stays hidden')
+        return proc.returncode, seen
+
+    def test_the_key_is_typed_hidden(self):
+        key, marker = self.data / 'key.txt', b'test-only-not-a-real-credential'
+        self.assertEqual(self.answer(b'\n')[0], 0)
+        self.assertFalse(key.exists())
+        self.assertNotEqual(self.answer(b'invalid test value\n')[0], 0)
+        self.assertFalse(key.exists())
+        # Control and C.
+        self.assertEqual(self.answer(b'\x03')[0], 130)
+        self.assertFalse(key.exists())
+        status, seen = self.answer(marker + b'\n')
+        self.assertEqual(status, 0, seen)
+        self.assertNotIn(marker, seen)
+        self.assertEqual(key.read_bytes(), marker + b'\n')
+        self.assertEqual(stat.S_IMODE(key.stat().st_mode), 0o600)
+        self.assertIn('Kept your existing key', self.install())
+        self.assertEqual(key.read_bytes(), marker + b'\n')
 
 
 class Windows(unittest.TestCase):

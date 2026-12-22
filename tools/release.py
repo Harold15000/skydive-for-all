@@ -1,16 +1,23 @@
 #!/usr/bin/env python3
-"""Build the files of a release into a folder:
+"""Build the files of a release into a folder. First, on a Mac with Apple silicon, with Rust and the command line tools of Xcode:
 
     cargo fetch --locked
-    python3 tools/release.py OUT
+    python3 tools/release.py MAC
 
-It needs Linux x64 with Rust and its x86_64-pc-windows-gnu target, MinGW-w64 (gcc and windres), and Python with setuptools
-77 or newer. It downloads nothing. The same commit and tools give the same files.
+Then on Linux x64, with the package of the Mac at hand:
+
+    cargo fetch --locked
+    python3 tools/release.py OUT MAC/skydive-for-all-macos-arm64.tar.gz
+
+That part needs Rust and its x86_64-pc-windows-gnu target, MinGW-w64 (gcc and windres), and Python with setuptools 77 or
+newer. Without the package of the Mac, it makes the others. It downloads nothing. The same commit and tools give the same
+files.
 """
 import gzip
 import hashlib
 import io
 import os
+import plistlib
 import re
 import shutil
 import subprocess
@@ -22,6 +29,7 @@ import zipfile
 from pathlib import Path
 
 sys.dont_write_bytecode = True
+from check_release import check_mac  # noqa: E402
 from notices import collect  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -49,13 +57,53 @@ def binary(target, *link):
     return (folder / target / 'release' / (APP + '.exe' if 'windows' in target else APP)).read_bytes()
 
 
+def tar(path, files, programs, when):
+    """A .tar.gz with everything in one folder, owned by nobody in particular."""
+    with open(path, 'wb') as raw, gzip.GzipFile('', 'wb', 9, raw, mtime=when) as packed, \
+            tarfile.open(fileobj=packed, mode='w') as archive:
+        for name, content in sorted(files.items()):
+            info = tarfile.TarInfo(f'{APP}-{VERSION}/{name}')
+            info.size, info.mtime = len(content), when
+            info.mode = 0o755 if name in programs else 0o644
+            archive.addfile(info, io.BytesIO(content))
+
+
+def mac(out, texts, when):
+    """The app, signed without a certificate: the installer signs its copy with one of each Mac."""
+    os.environ['MACOSX_DEPLOYMENT_TARGET'] = '14.0'
+    folder, bundle = ROOT / 'packaging/macos', 'Skydive for All.app'
+    program = f'Contents/MacOS/{APP}'
+    info = plistlib.loads((folder / 'Info.plist').read_bytes())
+    info['CFBundleShortVersionString'] = info['CFBundleVersion'] = VERSION
+    spanish = 'es.lproj/InfoPlist.strings'
+    files = {'Contents/Info.plist': plistlib.dumps(info), 'Contents/PkgInfo': b'APPL????', program: binary('aarch64-apple-darwin'),
+             'Contents/Resources/skydive.icns': (ROOT / 'assets/skydive.icns').read_bytes(),
+             f'Contents/Resources/{spanish}': (folder / spanish).read_bytes(),
+             **{f'Contents/Resources/{name}': content for name, content in texts.items() if name != 'README.md'}}
+    with tempfile.TemporaryDirectory() as temp:
+        app = Path(temp) / bundle
+        for name, content in files.items():
+            (app / name).parent.mkdir(parents=True, exist_ok=True)
+            (app / name).write_bytes(content)
+        (app / program).chmod(0o755)
+        run('codesign', '--force', '--sign', '-', '--timestamp=none', str(app))
+        run('codesign', '--verify', '--strict', str(app))
+        signed = {f'{bundle}/{p.relative_to(app)}': p.read_bytes() for p in app.rglob('*') if p.is_file()}
+    path = out / f'{APP}-macos-arm64.tar.gz'
+    tar(path, {**signed, 'install.sh': (folder / 'install.sh').read_bytes(), **texts}, {'install.sh', f'{bundle}/{program}'}, when)
+    check_mac(path, VERSION)
+
+
 def main():
     out = Path(sys.argv[1]).resolve()
+    ready = [Path(path).resolve() for path in sys.argv[2:]]
     out.mkdir(parents=True)
     when = epoch()
     os.environ['SOURCE_DATE_EPOCH'] = str(when)
     texts = {name: (ROOT / path).read_bytes() for name, path in DOCS.items()}
     texts['THIRD-PARTY.txt'] = collect().encode()
+    if sys.platform == 'darwin':
+        return mac(out, texts, when)
 
     with tempfile.TemporaryDirectory() as temp:
         resource = Path(temp) / 'resource.o'
@@ -75,19 +123,15 @@ def main():
 
         files = {APP: linux, 'install.sh': (ROOT / 'packaging/linux/install.sh').read_bytes(),
                  'skydive.png': (ROOT / 'assets/skydive.png').read_bytes(), **texts}
-        with open(out / f'{APP}-linux-x64.tar.gz', 'wb') as raw, \
-                gzip.GzipFile('', 'wb', 9, raw, mtime=when) as packed, tarfile.open(fileobj=packed, mode='w') as archive:
-            for name, content in sorted(files.items()):
-                info = tarfile.TarInfo(f'{APP}-{VERSION}/{name}')
-                info.size, info.mtime = len(content), when
-                info.mode = 0o755 if name in (APP, 'install.sh') else 0o644
-                archive.addfile(info, io.BytesIO(content))
+        tar(out / f'{APP}-linux-x64.tar.gz', files, {APP, 'install.sh'}, when)
 
         sdk = Path(temp) / 'sdk'
         shutil.copytree(ROOT / 'sdk/python', sdk, ignore=shutil.ignore_patterns('__pycache__', 'build', 'dist', '*.egg-info'))
         build = 'import sys; from setuptools.build_meta import build_wheel; build_wheel(sys.argv[1])'
         run(sys.executable, '-c', build, str(out), cwd=sdk, stdout=subprocess.DEVNULL)
 
+    for path in ready:
+        shutil.copyfile(path, out / path.name)
     names = sorted(p.name for p in out.iterdir())
     sums = [f'{hashlib.sha256((out / name).read_bytes()).hexdigest()}  {name}\n' for name in names]
     (out / 'SHA256SUMS').write_text(''.join(sums))

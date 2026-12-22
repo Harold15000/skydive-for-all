@@ -215,8 +215,8 @@ const TEMPLATE: &[(&str, &str, &str)] = &[
     ),
     (
         "capsule_in_captures = no",
-        "yes: screenshots and recordings show the capsule (the model sees it too)",
-        "yes: la cápsula sale en capturas y grabaciones (y el modelo la ve)",
+        "yes: screenshots and recordings show the capsule, and the model sees it too (Windows only)",
+        "yes: la cápsula sale en capturas y grabaciones, y el modelo la ve (solo en Windows)",
     ),
     ("port = 47613", "local control for your other programs (127.0.0.1)", "la entrada local para otros programas tuyos (127.0.0.1)"),
 ];
@@ -236,12 +236,21 @@ const TEST_KEYS: [&str; 10] = [
     "launch_prefix",
 ];
 
+/// Whether the setting does something on this system: the file does not offer the ones that do not.
+fn offered(setting: &str) -> bool {
+    let is = |names: [&str; 2]| names.iter().any(|name| setting.split_once(" =").is_some_and(|(key, _)| key == *name));
+    let elsewhere = !cfg!(windows) && is(["cursor", "capsule_in_captures"]);
+    // On a Mac the talk key is always the right Cmd, and apps see it.
+    let not_on_mac = cfg!(target_os = "macos") && is(["talk_key", "swallow_talk_key"]);
+    !elsewhere && !not_on_mac
+}
+
 fn template(lang: Locale) -> String {
     let mut text = String::from(lang.text(
         concat!("# Settings of ", app_name!(), ". Remove the first # of a line to change its value, then restart the app.\n"),
         concat!("# Ajustes de ", app_name!(), ". Quita el primer # de una línea para cambiar su valor y reinicia la app.\n"),
     ));
-    for (setting, en, es) in TEMPLATE {
+    for (setting, en, es) in TEMPLATE.iter().filter(|(setting, ..)| offered(setting)) {
         text.push_str(&format!("# {setting:<25} # {}\n", lang.text(en, es)));
     }
     text
@@ -521,6 +530,9 @@ mod tests {
         }
         assert!(template(Locale::En).contains("# budget_usd = 5"));
         assert!(template(Locale::Es).contains("# Ajustes de Skydive for All"));
+        // Only what this system has.
+        assert_eq!(template(Locale::En).contains("# cursor = no"), cfg!(windows));
+        assert_eq!(template(Locale::En).contains("talk_key = "), !cfg!(target_os = "macos"));
     }
 
     /// Every setting that `docs/CONFIGURATION.md` explains exists, and every one that exists is explained.
@@ -529,8 +541,8 @@ mod tests {
         let guide = include_str!("../docs/CONFIGURATION.md").split("## The other files").next().unwrap();
         let explained: Vec<&str> =
             guide.lines().filter_map(|l| l.strip_prefix("| `")).filter_map(|l| l.split_once('`')).map(|(key, _)| key).collect();
-        let offered = TEMPLATE.iter().map(|(s, ..)| s.split_once(" =").unwrap().0);
-        let mut all: Vec<&str> = offered.chain(TEST_KEYS).collect();
+        let regular = TEMPLATE.iter().map(|(s, ..)| s.split_once(" =").unwrap().0);
+        let mut all: Vec<&str> = regular.chain(TEST_KEYS).collect();
         for key in &all {
             assert!(explained.contains(key), "{key} is not in the guide");
         }

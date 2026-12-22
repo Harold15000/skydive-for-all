@@ -1,6 +1,6 @@
 #requires -Version 5.1
 # SPDX-License-Identifier: MIT
-# Skydive for All 0.1.0 - Windows x64, current user only.
+# Skydive for All - Windows x64, current user only.
 param([switch]$NoKey)
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'

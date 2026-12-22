@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- tools/release.py adds the version, from Cargo.toml. -->
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>en</string>
+  <key>CFBundleDisplayName</key>
+  <string>Skydive for All</string>
+  <key>CFBundleExecutable</key>
+  <string>skydive-for-all</string>
+  <key>CFBundleIconFile</key>
+  <string>skydive</string>
+  <key>CFBundleIdentifier</key>
+  <string>io.github.harold15000.skydive-for-all</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>Skydive for All</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>LSApplicationCategoryType</key>
+  <string>public.app-category.productivity</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>14.0</string>
+  <key>LSUIElement</key>
+  <true/>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+  <key>NSHumanReadableCopyright</key>
+  <string>Skydive for All contributors. See LICENSE and NOTICE.</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>To hear what you say while you hold the talk key, or in hands-free mode.</string>
+</dict>
+</plist>

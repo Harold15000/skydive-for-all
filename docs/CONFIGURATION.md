@@ -5,9 +5,10 @@ Skydive for All keeps its settings in `skydive-for-all.conf`, a text file in its
 | System | Data folder |
 | --- | --- |
 | Windows | `%LOCALAPPDATA%\Programs\Skydive for All\data` |
+| macOS | `~/.local/share/skydive-for-all` |
 | Linux | `~/.local/share/skydive-for-all` (or `$XDG_DATA_HOME/skydive-for-all`) |
 
-The app writes the file the first time it starts, with every setting commented out. Remove the first `#` of a line, change
+The app writes the file the first time it starts, with every setting of your system commented out. Remove the first `#` of a line, change
 its value and restart the app. The companion, the cursor and the steps per task can also be changed from the menu of the
 capsule, and take effect at once.
 
@@ -20,8 +21,8 @@ Yes/no settings accept `yes`, `no`, `on`, `off`, `true` and `false`. Lists are s
 | `language` | `auto` | Language of the capsule and its menu: `auto` (the language of the system), `en` or `es`. The environment variable `SKYDIVE_LANG` wins over it. You can *speak* any language. |
 | `voice_languages` | `auto` | Languages the transcription should expect, as two-letter codes: `es, en`. `auto` expects the language of the system plus English, and nothing in particular on an English system. |
 | `words` | | Names the transcription should know: people, projects, products. |
-| `talk_key` | `right_ctrl` | The key you hold to talk. Choose `pause` or `f13`… `f24` to keep Right Ctrl as a modifier. |
-| `swallow_talk_key` | `yes` | Apps do not see the talk key while Skydive is running, so a click can go out while you are still talking. With `no`, apps see it and every click waits until you release Right Ctrl. |
+| `talk_key` | `right_ctrl` | The key you hold to talk. Choose `pause` or `f13`… `f24` to keep Right Ctrl as a modifier. On a Mac it is always the right ⌘. |
+| `swallow_talk_key` | `yes` | Not on a Mac. Apps do not see the talk key while Skydive is running, so a click can go out while you are still talking. With `no`, apps see it and every click waits until you release Right Ctrl. |
 | `live_ear` | `yes` | In hands-free mode, a second live transcription lets it act while you are still speaking. With `no`, each sentence is transcribed once, at its end: about half the voice cost, and slower. |
 
 ## Model and spending
@@ -49,7 +50,7 @@ Yes/no settings accept `yes`, `no`, `on`, `off`, `true` and `false`. Lists are s
 | --- | --- | --- |
 | `companion` | `yes` | The animated face of the capsule. `still` keeps its expressions without motion; `no` shows a plain dot. |
 | `cursor` | `no` | Windows only: a second cursor that flies to every click, to follow what it does. |
-| `capsule_in_captures` | `no` | Let screenshots and recordings show the capsule. The model will see it too. |
+| `capsule_in_captures` | `no` | Windows only: let screenshots and recordings show the capsule. The model will see it too. |
 
 ## Local control
 
@@ -79,7 +80,8 @@ things open, without sending any of that to the model.
 
 | File | What it is |
 | --- | --- |
-| `key.dpapi` (Windows), `key.txt` (Linux) | Your OpenAI API key. On Windows it is encrypted for your user with DPAPI; on Linux only your user can read it. |
+| `key.dpapi` (Windows), `key.txt` (macOS, Linux) | Your OpenAI API key. On Windows it is encrypted for your user with DPAPI; on the others only your user can read it. |
+| `signing/` (macOS) | The certificate the installer made to sign the app on this Mac. Without it, the next update has to ask for the permissions again. |
 | `token` | The secret of the local API. A new one is created if you delete it. |
 | `lessons.md` | Short lessons the model wrote for itself. You can edit it while the app is running. |
 | `recipes.json` | Learned recipes and facts about apps. You can edit it too. |
