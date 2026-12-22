@@ -49,8 +49,8 @@ It installs for your user only, without administrator rights. The files are not 
    ```
 
 2. Open **Skydive for All** from Applications. macOS asks for two permissions: *Accessibility*, to use the mouse and the
-   keyboard, and *Screen Recording*, to see the screen. Turn both on in *System Settings → Privacy & Security*.
-3. Open it again. The first time you talk, it also asks for the microphone.
+   keyboard, and *Screen Recording*, to see the screen. Turn both on in *System Settings*, and the app starts by itself. The first
+   time you talk, macOS also asks for the microphone.
 
 Apple has not reviewed the app, so use these lines rather than a browser: macOS blocks unknown apps that a browser downloads. The
 installer signs the app with a certificate that it makes on your Mac, so that the permissions last when you update.
@@ -211,8 +211,8 @@ print(answer["result"]["note"])  # prints 500
 ## If something does not work
 
 - **“Add your OpenAI API key”:** run the installer again. It asks for the key when there is none.
-- **“Missing permission”**, on a Mac: turn on Skydive for All in *Accessibility* and in *Screen Recording*, in *System Settings →
-  Privacy & Security*, and open it again. If it is already on, take it off the list with the − button first.
+- **It keeps asking for a permission that is on**, on a Mac: in *System Settings → Privacy & Security*, take Skydive for All off that
+  list with the − button, and open the app again.
 - **macOS asks again whether it may see the screen:** it does so from time to time with every app that looks at it. Choose *Allow*.
 - **“OpenAI rejected the API key”:** delete the file `key.dpapi` (Windows) or `key.txt` (macOS and Linux) from the
   [data folder](docs/CONFIGURATION.md), and run the installer again to enter another one.

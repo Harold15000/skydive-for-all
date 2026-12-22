@@ -24,7 +24,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_l
 use super::shm::Shm;
 use crate::core::clock::now_ms;
 use crate::core::geometry::{Point, Rect};
-use crate::core::marks::{MarksView, Shown};
+use crate::core::marks::{MarksView, Shown, out_of_date};
 use crate::overlay::{Canvas, Fonts, Where, mark_bounds, plan};
 
 /// The layer name: the desktop skips it when listing what is on screen, like the other private ones.
@@ -781,9 +781,10 @@ impl Ui {
         }
     }
 
-    fn next_timeout_ms(&self) -> Option<i32> {
+    /// `painted`: when the last frame was.
+    fn next_timeout_ms(&self, painted: f64) -> Option<i32> {
         let now = now_ms();
-        let mut next = self.marks.iter().filter_map(|m| m.next_change(now)).fold(f64::INFINITY, f64::min);
+        let mut next = out_of_date(&self.marks, painted);
         if next.is_finite() {
             next = next.max(now + FRAME_MS);
         }
@@ -800,7 +801,7 @@ impl Ui {
     }
 
     fn run(&mut self) -> Result<(), String> {
-        let mut last_frame = 0.0;
+        let mut painted = 0.0;
         loop {
             self.queue.dispatch_pending(&mut self.state).map_err(|e| format!("marks: {e}"))?;
             if !self.take_wanted() {
@@ -834,19 +835,22 @@ impl Ui {
                 }
             }
             self.arrange(now);
+            if self.layer.is_none() {
+                // Nowhere to paint: there is no frame to wait for.
+                painted = now;
+            }
             // While something appears or fades, another frame when it is due.
-            let animating = self.marks.iter().any(|m| m.next_change(now).is_some_and(|t| t <= now));
-            if animating && now - last_frame >= FRAME_MS - 1.0 {
+            if out_of_date(&self.marks, painted) <= now && now - painted >= FRAME_MS - 1.0 {
                 self.dirty = true;
             }
             if self.dirty && !self.hidden && self.hiding.is_none() && self.layer.as_ref().is_some_and(|l| l.size.is_some()) {
                 self.dirty = false;
-                last_frame = now;
+                painted = now;
                 self.render()?;
             }
             let sent = super::shm::flush(self.conn.flush()).map_err(|e| format!("marks: {e}"))?;
             let Some(guard) = self.queue.prepare_read() else { continue };
-            let timeout = if sent { self.next_timeout_ms() } else { Some(10) };
+            let timeout = if sent { self.next_timeout_ms(painted) } else { Some(10) };
             let (wayland_ready, wake_ready) = {
                 let fd = guard.connection_fd();
                 let flags = if sent { PollFlags::IN } else { PollFlags::IN | PollFlags::OUT };

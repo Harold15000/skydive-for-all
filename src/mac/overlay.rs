@@ -25,7 +25,7 @@ use objc2_foundation::{NSObject, NSPoint, NSRect, NSSize};
 
 use crate::core::clock::now_ms;
 use crate::core::geometry::{Point, Rect};
-use crate::core::marks::{MarksView, Shown};
+use crate::core::marks::{MarksView, Shown, out_of_date};
 use crate::overlay::{Canvas, Fonts, Where, plan};
 
 /// While something appears or fades, one picture every so often.
@@ -300,7 +300,7 @@ fn paint(shared: &Arc<Shared>, fonts: &Fonts, ui: &Arc<MainThreadBound<Ui>>) {
         if closed {
             return;
         }
-        let change = marks.iter().filter_map(|m| m.next_change(now)).fold(f64::INFINITY, f64::min);
+        let change = out_of_date(&marks, now);
         next = change.max(now + FRAME_MS);
     }
 }

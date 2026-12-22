@@ -304,7 +304,7 @@ impl Shown {
         self.fade_at.is_some_and(|at| now >= at + FADE_MS)
     }
 
-    /// When what is visible changes, or None if it does not change until the marks change.
+    /// When it stops looking as in a frame painted at `now`, or None if it stays like that until the marks change.
     pub fn next_change(&self, now: f64) -> Option<f64> {
         let m = &self.mark;
         let moving = now < m.drawn_at + m.shape.anim_ms().max(APPEAR_MS)
@@ -319,6 +319,12 @@ impl Shown {
             _ => None,
         }
     }
+}
+
+/// When a frame painted at `painted` is out of date; infinity if it is good until the marks change. It takes when it was
+/// painted, not the current time: the frame just before the end of a movement still needs one more.
+pub fn out_of_date(marks: &[Shown], painted: f64) -> f64 {
+    marks.iter().filter_map(|m| m.next_change(painted)).fold(f64::INFINITY, f64::min)
 }
 
 /// How marks are drawn in a system.
@@ -1200,6 +1206,22 @@ mod tests {
         let long = "a very long label that goes on and on and never ends";
         let p = Shape::Point { at: Point::new(2000.4, 20.0), label: Some(long.into()) };
         assert_eq!(p.to_image(&g).unwrap().describe(), "point 40 10 «a very long label that goes on and on a…»");
+    }
+
+    #[test]
+    fn a_movement_ends_with_a_frame_of_its_own() {
+        // A note types its text: without that frame, it stays without its last letter.
+        let (board, _) = board();
+        board.add(Shape::Callout { at: Point::new(100.0, 100.0), text: "Saved as report.pdf".into() }, 1000.0);
+        let shown = board.snapshot(1000.0);
+        let end = 1000.0 + shown[0].mark.shape.anim_ms();
+        assert!(shown[0].mark.typed(end - 5.0) < 1.0);
+        assert!(out_of_date(&shown, end - 5.0) <= end);
+        // With everything written, nothing changes until it fades, and the last frame of that is the empty one.
+        let fade = shown[0].fade_at.unwrap();
+        assert_eq!(out_of_date(&shown, end), fade);
+        assert!(out_of_date(&shown, fade + FADE_MS - 5.0) < fade + FADE_MS);
+        assert_eq!(out_of_date(&shown, fade + FADE_MS), f64::INFINITY);
     }
 
     #[test]

@@ -393,10 +393,11 @@ class Mac(unittest.TestCase):
             seen = b''
             try:
                 # It never stops reading: with something left to show, a program neither changes the terminal nor ends.
-                while b'alone skips' not in seen or termios.tcgetattr(slave)[3] & termios.ECHO:
+                while b'alone skips' not in seen:
                     if select.select([master], [], [], 0.1)[0]:
                         seen += os.read(master, 4096)
                     self.assertIsNone(proc.poll(), seen)
+                # At once: it has to be hidden before it asks.
                 os.write(master, text)
                 while proc.poll() is None:
                     if select.select([master], [], [], 0.1)[0]:

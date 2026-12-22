@@ -12,11 +12,7 @@ use std::sync::{Arc, OnceLock};
 use dispatch2::DispatchQueue;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSAlert, NSApplication, NSApplicationActivationPolicy};
-use objc2_application_services::{AXIsProcessTrustedWithOptions, kAXTrustedCheckOptionPrompt};
-use objc2_core_foundation::{CFBoolean, CFDictionary, CFString};
-use objc2_core_graphics::{
-    CGEventSource, CGEventSourceStateID, CGEventType, CGPreflightScreenCaptureAccess, CGRequestScreenCaptureAccess,
-};
+use objc2_core_graphics::{CGEventSource, CGEventSourceStateID, CGEventType};
 use objc2_foundation::NSString;
 use serde_json::json;
 
@@ -37,7 +33,7 @@ use crate::core::memory::Memory;
 use crate::core::model::Model;
 use crate::core::os::Os;
 use crate::entry::{Entry, Looks, token};
-use crate::locale::{Locale, system_language, ui, voice_languages};
+use crate::locale::{system_language, ui, voice_languages};
 use crate::openai::client::{NoKey, OpenAi};
 use crate::openai::file_audio::FileAudio;
 use crate::openai::spend::Spend;
@@ -77,24 +73,6 @@ fn single_instance() -> Result<OwnedFd, String> {
     Ok(fd)
 }
 
-/// The permissions the app needs but does not have yet. Requesting them triggers the system prompt the first time;
-/// macOS requests the Microphone permission itself, the first time it listens.
-fn missing_permissions() -> Vec<&'static str> {
-    let mut missing = Vec::new();
-    // SAFETY: a system key, which does not change.
-    let prompt: &CFString = unsafe { kAXTrustedCheckOptionPrompt };
-    let options = CFDictionary::<CFString, CFBoolean>::from_slices(&[prompt], &[CFBoolean::new(true)]);
-    // SAFETY: a dictionary with the key and the value the function requires.
-    if !unsafe { AXIsProcessTrustedWithOptions(Some(options.as_opaque())) } {
-        missing.push(ui().text("Accessibility", "Accesibilidad"));
-    }
-    if !CGPreflightScreenCaptureAccess() {
-        CGRequestScreenCaptureAccess();
-        missing.push(ui().text("Screen Recording", "Grabación de pantalla"));
-    }
-    missing
-}
-
 /// How long the Mac has been without mouse or keyboard input, from any source (including injected input), in ms.
 fn idle_ms() -> f64 {
     // `kCGAnyInputEventType`: all bits.
@@ -107,25 +85,11 @@ pub fn main() -> Result<(), String> {
     let _single = single_instance()?;
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
-    let missing = missing_permissions();
-    if !missing.is_empty() {
-        let (app, lang) = (app_name!(), ui());
-        let missing = missing.join(lang.text(" and ", " y de "));
-        return Err(match lang {
-            Locale::En => format!(
-                "Missing permission: {missing}. Open System Settings → Privacy & Security, turn on {app} in each list and \
-                 open the app again."
-            ),
-            Locale::Es => format!(
-                "Falta permiso de {missing}. Ábrelo en Ajustes del Sistema → Privacidad y seguridad, activa {app} en cada \
-                 lista y vuelve a abrir la app."
-            ),
-        });
-    }
     let data = data_dir()?;
     std::thread::Builder::new()
         .name("session".into())
         .spawn(move || {
+            super::permissions::wait();
             let result = session(&data);
             DispatchQueue::main().exec_async(move || {
                 let Some(mtm) = MainThreadMarker::new() else { return };

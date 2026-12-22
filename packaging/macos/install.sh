@@ -100,8 +100,13 @@ add_key() {
     return
   fi
   echo 'An OpenAI API key is needed to use the app: https://platform.openai.com/api-keys'
+  # Hidden before asking: `read -s` asks first, and what is pasted at that moment would be seen.
   terminal=$(stty -g)
-  IFS= read -rsp 'Paste it here and press Return (it stays hidden; Return alone skips): ' typed || true
+  stty -echo
+  printf 'Paste it here and press Return (it stays hidden; Return alone skips): '
+  IFS= read -r typed || true
+  stty "$terminal"
+  terminal=''
   echo
   if [ -z "$typed" ]; then
     echo 'No key saved. Run this again to add it.'
@@ -167,10 +172,9 @@ main() {
 
   cat <<END
 
-To finish:
-  1. Open $APP. macOS asks for two permissions: Accessibility, to use the mouse and the keyboard, and
-     Screen Recording, to see the screen. Turn both on in System Settings, Privacy & Security.
-  2. Open it again. Hold the right Command key, say what you want, and release it.
+To finish, open $APP from Applications. macOS asks for two permissions: Accessibility, to use the mouse and
+the keyboard, and Screen Recording, to see the screen. Turn both on, and the app starts by itself.
+Then hold the right Command key, say what you want, and release it.
 END
 }
 

@@ -10,8 +10,7 @@ mouse, to stop it. It sends images of your screen and your voice to OpenAI while
 You need an OpenAI API key with credit: https://platform.openai.com/api-keys
 
 - **Windows:** extract the whole ZIP and double-click `Install.cmd`. No administrator rights are needed.
-- **macOS (Apple silicon):** run `./install.sh` in Terminal. Then open the app, turn on the two permissions it asks for in System
-  Settings, Privacy & Security, and open it again.
+- **macOS (Apple silicon):** run `./install.sh` in Terminal. Then open the app and turn on the two permissions it asks for.
 - **Linux (Hyprland):** run `./install.sh` in a terminal.
 
 The installer asks for the key. Run it again to add the key later, or to update (quit the app first).

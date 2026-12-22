@@ -28,7 +28,7 @@ use windows::core::PCWSTR;
 
 use crate::core::clock::now_ms;
 use crate::core::geometry::{Point, Rect};
-use crate::core::marks::{MarksView, Shown};
+use crate::core::marks::{MarksView, Shown, out_of_date};
 use crate::overlay::{Canvas, Fonts, Where, plan};
 
 const CHANGED: u32 = WM_APP + 1;
@@ -338,7 +338,7 @@ fn surface(w: usize, h: usize) -> Option<Surface> {
 
 /// Timer for the next visual change: none while the marks stay still.
 fn schedule(h: HWND, marks: &[Shown], now: f64) {
-    let next = marks.iter().filter_map(|m| m.next_change(now)).fold(f64::INFINITY, f64::min);
+    let next = out_of_date(marks, now);
     // SAFETY: A timer for this window, on its thread; the same number replaces the previous one.
     unsafe {
         if next.is_finite() {

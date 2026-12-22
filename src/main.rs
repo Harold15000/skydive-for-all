@@ -36,7 +36,7 @@ const USAGE: &str = "{app}: talk, and the model uses your desktop.
   {bin} --version    the version
 
 The settings are in {bin}.conf, in the data folder: data\\ next to the executable on Windows,
-~/.local/share/{bin} on Linux.";
+~/.local/share/{bin} on macOS and Linux.";
 
 fn console() {
     #[cfg(windows)]
@@ -69,6 +69,8 @@ fn main() {
         // The app starts it on Hyprland when it remaps Right Ctrl: if the app ends without putting it back, this does.
         #[cfg(target_os = "linux")]
         Some("keyboard-guard") => std::process::exit(linux::watch::keyboard_guard(args.get(1).map(String::as_str))),
+        #[cfg(target_os = "macos")]
+        Some(mac::permissions::CHECK) => std::process::exit(mac::permissions::check()),
         Some("write") => std::process::exit(write_task()),
         Some(other) => {
             console();
