@@ -21,8 +21,8 @@ pub enum Raw {
 pub enum Reaction {
     Talk(TalkGesture),
     Stop(Rejection),
-    /// The user clicked and that does not stop a task (`only_esc_stops`): a guide may be waiting for it.
-    Click,
+    /// The user did something that would stop a task if it were not for `only_esc_stops`: a guide may be waiting for it.
+    Input(Rejection),
 }
 
 /// The talk key according to the hook that swallows it.
@@ -142,7 +142,10 @@ impl Watch {
                     out.extend(self.detector.take(input, now).map(Reaction::Talk));
                 }
                 let key = UserInput::Key { escape: code == self.escape, talk, repeat };
-                out.extend(self.takeover.take(key, now).map(Reaction::Stop));
+                out.extend(match self.takeover.take(key, now) {
+                    Some(reason) => Some(Reaction::Stop(reason)),
+                    None => (!talk && !repeat).then_some(Reaction::Input(Rejection::TakeoverKey)),
+                });
             }
             Raw::Key { code, down: false, .. } => {
                 self.down.remove(&code);
@@ -152,9 +155,13 @@ impl Watch {
             }
             Raw::Button { own: false } => {
                 out.extend(self.detector.take(KeyInput::Button, now).map(Reaction::Talk));
-                out.push(self.takeover.take(UserInput::Button, now).map_or(Reaction::Click, Reaction::Stop));
+                let stop = self.takeover.take(UserInput::Button, now).map(Reaction::Stop);
+                out.push(stop.unwrap_or(Reaction::Input(Rejection::TakeoverClick)));
             }
-            Raw::Wheel { own: false } => out.extend(self.takeover.take(UserInput::Wheel, now).map(Reaction::Stop)),
+            Raw::Wheel { own: false } => {
+                let stop = self.takeover.take(UserInput::Wheel, now).map(Reaction::Stop);
+                out.push(stop.unwrap_or(Reaction::Input(Rejection::TakeoverScroll)));
+            }
             Raw::Move { own: true, .. } => {
                 self.takeover.take(UserInput::OwnMove, now);
             }
@@ -284,9 +291,15 @@ mod tests {
     #[test]
     fn only_escape_still_stops_with_escape() {
         let mut w = Watch::new(TALK, ESC, true);
+        // Nothing else stops a task, but a guide hears it: once for each key, and never the talk key.
+        assert_eq!(w.take(key(0x41, true), 0.0), vec![Reaction::Input(Rejection::TakeoverKey)]);
         assert!(w.take(key(0x41, true), 0.0).is_empty());
-        assert_eq!(w.take(Raw::Button { own: false }, 0.0), vec![Reaction::Click], "it stops nothing, but a guide hears it");
+        assert_eq!(w.take(Raw::Button { own: false }, 0.0), vec![Reaction::Input(Rejection::TakeoverClick)]);
+        assert_eq!(w.take(Raw::Wheel { own: false }, 0.0), vec![Reaction::Input(Rejection::TakeoverScroll)]);
         assert!(w.take(Raw::Button { own: true }, 0.0).is_empty());
+        w.take(key(0x41, false), 0.0);
+        assert!(!w.take(key(TALK, true), 5.0).iter().any(|r| matches!(r, Reaction::Input(_))));
+        w.take(key(TALK, false), 6.0);
         assert_eq!(w.take(key(ESC, true), 10.0), vec![Reaction::Stop(Rejection::TakeoverEscape)]);
     }
 

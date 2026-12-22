@@ -40,7 +40,7 @@ Yes/no settings accept `yes`, `no`, `on`, `off`, `true` and `false`. Lists are s
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `only_esc_stops` | `no` | By default any click, key press or real mouse movement of yours pauses the task. With `yes`, only Esc does. |
+| `only_esc_stops` | `no` | By default any click, key press or real mouse movement of yours pauses the task. With `yes`, only Esc does, as is always the case while it guides you step by step. |
 | `blocked_apps` | | Apps where it never acts, by process or app name. Password managers and sign-in screens are always blocked. |
 | `blocked_keys` | | Shortcuts it never presses, such as `alt+tab`. A modifier alone (`win`) blocks every shortcut that uses it. |
 
@@ -86,4 +86,4 @@ things open, without sending any of that to the model.
 | `lessons.md` | Short lessons the model wrote for itself. You can edit it while the app is running. |
 | `recipes.json` | Learned recipes and facts about apps. You can edit it too. |
 | `spend.jsonl` | What each request cost, by the estimate of the app. Delete it to start the budget again. |
-| `logs/` | Technical logs: times, sizes and fixed names. They never contain what you say, type or see. |
+| `logs/` | Technical logs: times, sizes, fixed names and positions on the screen. They never contain what you say, type or see. |

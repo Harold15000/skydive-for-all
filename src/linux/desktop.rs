@@ -138,6 +138,10 @@ impl Desktop for LinDesktop {
         }
     }
 
+    fn sees_keys(&self) -> bool {
+        self.watch.get().is_some_and(|w| w.source() == super::watch::Source::Evdev)
+    }
+
     fn target(&self, _at: Point) -> Target {
         Target::default()
     }

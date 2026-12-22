@@ -7,7 +7,7 @@ use super::*;
 use crate::core::clock::sleep_ms;
 use crate::core::gate::InputAction;
 use crate::core::model::ScriptedModel;
-use crate::core::testkit::{FakeDesktop, Frames, Recorder};
+use crate::core::testkit::{DISPLAY, FakeDesktop, Frames, Recorder};
 
 struct Session {
     brain: Brain,
@@ -907,20 +907,20 @@ fn a_walk_waits_for_the_user_and_their_click_does_not_take_over() {
         },
         Arc::new(Lessons::in_memory()),
     );
-    assert!(!s.brain.inner.user_input(Rejection::TakeoverClick), "without a guide, the click is of the user");
+    assert!(!s.brain.inner.user_input(Rejection::TakeoverClick, true), "without a guide, the click is of the user");
     s.brain.submit("show me how to save");
     waiting(&s, 1);
     // Moving the mouse or clicking outside the zone is part of the step: neither for the task nor does it advance it.
     *s.desktop.pointer.lock().unwrap() = Some(Point::new(300.0, 150.0));
-    assert!(s.brain.inner.user_input(Rejection::TakeoverMove));
-    assert!(s.brain.inner.user_input(Rejection::TakeoverClick));
+    assert!(s.brain.inner.user_input(Rejection::TakeoverMove, true));
+    assert!(s.brain.inner.user_input(Rejection::TakeoverClick, true));
     sleep_ms(60.0);
     assert_eq!(s.model.requests.lock().unwrap().len(), 1);
     *s.desktop.pointer.lock().unwrap() = Some(Point::new(50.0, 40.0));
-    assert!(s.brain.inner.user_input(Rejection::TakeoverClick));
+    assert!(s.brain.inner.user_input(Rejection::TakeoverClick, true));
     // Step 2, no zone: any click.
     waiting(&s, 2);
-    assert!(s.brain.inner.user_input(Rejection::TakeoverClick));
+    assert!(s.brain.inner.user_input(Rejection::TakeoverClick, true));
     assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
     let requests = s.model.requests.lock().unwrap().clone();
     assert!(requests.len() >= 3, "{}", requests.len());
@@ -928,7 +928,7 @@ fn a_walk_waits_for_the_user_and_their_click_does_not_take_over() {
     // When performing the step, its marks are removed.
     assert_eq!(s.logged("marks_cleared").iter().filter(|l| l["why"] == "step").count(), 2);
     assert_eq!(s.logged("user_waited").iter().map(|l| l["outcome"].clone()).collect::<Vec<_>>(), ["done", "done"]);
-    assert!(!s.brain.inner.user_input(Rejection::TakeoverClick), "after the walk, the click is theirs again");
+    assert!(!s.brain.inner.user_input(Rejection::TakeoverClick, true), "after the walk, the click is theirs again");
     assert!(s.recorder.0.lock().unwrap().is_empty());
     s.brain.shutdown();
 }
@@ -948,7 +948,171 @@ fn stopping_a_walk_takes_its_marks_away() {
     assert_eq!(s.ending().kind, EventKind::Stopped);
     assert!(s.drawn.last().is_empty(), "{:?}", s.drawn.last());
     assert_eq!(s.logged("marks_cleared").iter().map(|l| l["why"].clone()).collect::<Vec<_>>(), ["ended"]);
-    assert!(!s.brain.inner.user_input(Rejection::TakeoverClick), "the click is theirs again");
+    assert!(!s.brain.inner.user_input(Rejection::TakeoverClick, true), "the click is theirs again");
+    s.brain.shutdown();
+}
+
+/// With a model that takes `line_ms` between lines, as it does while the user already sees the first mark.
+fn written_slowly(line_ms: f64, script: impl Fn(&Request) -> Vec<String> + Send + Sync + 'static) -> Session {
+    let mut model = ScriptedModel::new(script);
+    model.line_ms = line_ms;
+    session_on(model, Arc::new(Lessons::in_memory()))
+}
+
+fn drawn(s: &Session, marks: usize) {
+    until("a mark", || s.logged("mark").len() >= marks);
+}
+
+#[test]
+fn a_step_done_before_the_reply_ends_is_not_a_takeover_and_is_not_lost() {
+    let turn = std::sync::atomic::AtomicUsize::new(0);
+    let s = written_slowly(150.0, move |_| match turn.fetch_add(1, Ordering::SeqCst) {
+        0 => vec!["box 30 30 40 20".into(), "step 40 60 1 Open".into(), "wait_user 30 30 40 20".into()],
+        1 => vec!["box 200 100 40 20".into(), "step 210 130 2 Save".into(), "wait_user 200 100 40 20".into()],
+        _ => vec!["done".into()],
+    });
+    s.brain.submit("show me how to save");
+    for (step, at) in [(1, Point::new(50.0, 40.0)), (2, Point::new(220.0, 110.0))] {
+        // The box is on the screen, and the line that waits for the click is still to come.
+        drawn(&s, step * 2 - 1);
+        *s.desktop.pointer.lock().unwrap() = Some(at);
+        assert!(s.brain.inner.user_input(Rejection::TakeoverMove, true));
+        assert!(s.brain.inner.user_input(Rejection::TakeoverClick, true));
+        assert_eq!(s.logged("user_wait").len(), step - 1);
+    }
+    assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
+    assert_eq!(s.logged("user_waited").iter().map(|l| l["outcome"].clone()).collect::<Vec<_>>(), ["done", "done"]);
+    assert!(s.recorder.0.lock().unwrap().is_empty());
+    s.brain.shutdown();
+}
+
+#[test]
+fn control_taken_while_a_reply_draws_stops_it_before_it_acts() {
+    let s = written_slowly(150.0, |_| vec!["circle 100 50 20".into(), "click 100 50".into(), "done".into()]);
+    s.brain.submit("press the button");
+    drawn(&s, 1);
+    // It may be a guide: nothing stops yet, and nothing is sent either.
+    assert!(s.brain.inner.user_input(Rejection::TakeoverMove, true));
+    let end = s.ending();
+    assert_eq!((end.kind, end.reason), (EventKind::Stopped, Some(Rejection::TakeoverMove)));
+    assert!(s.recorder.0.lock().unwrap().is_empty());
+    assert!(s.drawn.last().is_empty(), "{:?}", s.drawn.last());
+    assert!(!s.brain.inner.user_input(Rejection::TakeoverMove, true));
+    s.brain.shutdown();
+}
+
+#[test]
+fn control_taken_while_a_reply_draws_counts_at_its_end_unless_the_task_ends_there() {
+    // The reply shows something and the task would go on.
+    let s = written_slowly(150.0, |_| vec!["circle 100 50 20".into(), "note seen".into()]);
+    s.brain.submit("look for the button");
+    drawn(&s, 1);
+    assert!(s.brain.inner.user_input(Rejection::TakeoverClick, true));
+    let end = s.ending();
+    assert_eq!((end.kind, end.reason), (EventKind::Stopped, Some(Rejection::TakeoverClick)));
+    assert_eq!(s.model.requests.lock().unwrap().len(), 1);
+    s.brain.shutdown();
+    // It showed what was asked, and that was all: the marks stay. With `only_esc_stops`, nothing is held.
+    for stops in [true, false] {
+        let s = written_slowly(150.0, |_| vec!["circle 100 50 20".into(), "done".into()]);
+        s.brain.submit("where is the button?");
+        drawn(&s, 1);
+        assert!(s.brain.inner.user_input(Rejection::TakeoverMove, stops));
+        assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
+        assert_eq!(s.drawn.last().len(), 1);
+        s.brain.shutdown();
+    }
+}
+
+#[test]
+fn a_step_with_the_keyboard_goes_on_when_the_user_pauses() {
+    let script = || {
+        let turn = std::sync::atomic::AtomicUsize::new(0);
+        move |_: &Request| match turn.fetch_add(1, Ordering::SeqCst) {
+            0 => vec!["step 40 60 1 Type the name".to_string(), "wait_keys 20 20 200 40".into()],
+            _ => vec!["done".into()],
+        }
+    };
+    // Ctrl stays down while they look for the S: that is not a pause.
+    let s = session(script(), Arc::new(Lessons::in_memory()));
+    s.brain.submit("show me how to save");
+    waiting(&s, 1);
+    s.recorder.hold_keys(true);
+    assert!(s.brain.inner.user_input(Rejection::TakeoverKey, true));
+    sleep_ms(crate::core::marks::WORKED_PAUSE_MS + 300.0);
+    assert!(s.logged("user_waited").is_empty());
+    s.recorder.hold_keys(false);
+    assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
+    assert_eq!(s.logged("user_waited")[0]["outcome"], "typed");
+    let requests = s.model.requests.lock().unwrap().clone();
+    assert!(requests[1].to_string().contains("wait_keys: the user did something and paused"), "{}", requests[1]);
+    s.brain.shutdown();
+    // Where the system says nothing of the keys, the text appears on the screen.
+    let s = session(script(), Arc::new(Lessons::in_memory()));
+    s.desktop.blind_to_keys.store(true, Ordering::SeqCst);
+    s.brain.submit("show me how to save");
+    waiting(&s, 1);
+    // The fake capture is of one moment: what is new is what comes after the marks are drawn.
+    let show = |letters: u32| {
+        let mut image = Bgra::filled(400, 200, 200, 200, 200);
+        for i in 0..letters {
+            image.fill_rect(Rect::new(30.0 + 8.0 * f64::from(i), 30.0, 5.0, 14.0), 20, 20, 20);
+        }
+        *s.frames.0.lock().unwrap() = Some(Arc::new(Frame::from_image(image, DISPLAY, now_ms() + 60_000.0)));
+    };
+    show(0);
+    sleep_ms(100.0);
+    show(4);
+    assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
+    assert_eq!(s.logged("user_waited")[0]["outcome"], "typed");
+    s.brain.shutdown();
+}
+
+#[test]
+fn a_click_step_done_with_the_keyboard_goes_on_too() {
+    let turn = std::sync::atomic::AtomicUsize::new(0);
+    let s = session(
+        move |_| match turn.fetch_add(1, Ordering::SeqCst) {
+            0 => vec!["box 100 100 60 24".into(), "wait_user 100 100 60 24".into()],
+            _ => vec!["done".into()],
+        },
+        Arc::new(Lessons::in_memory()),
+    );
+    let show = |button: bool| {
+        let mut image = Bgra::filled(400, 200, 200, 200, 200);
+        if button {
+            image.fill_rect(Rect::new(100.0, 100.0, 60.0, 24.0), 200, 90, 20);
+        }
+        *s.frames.0.lock().unwrap() = Some(Arc::new(Frame::from_image(image, DISPLAY, now_ms() + 60_000.0)));
+    };
+    show(true);
+    s.brain.submit("show me how to save");
+    waiting(&s, 1);
+    sleep_ms(100.0);
+    // They write in another place: the button is still there.
+    s.brain.inner.user_input(Rejection::TakeoverKey, true);
+    sleep_ms(crate::core::marks::WORKED_PAUSE_MS + 200.0);
+    assert!(s.logged("user_waited").is_empty());
+    // Return, and the window with the button closes.
+    s.brain.inner.user_input(Rejection::TakeoverKey, true);
+    show(false);
+    assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
+    assert_eq!(s.logged("user_waited")[0]["outcome"], "typed");
+    s.brain.shutdown();
+}
+
+#[test]
+fn a_step_that_is_not_on_the_screen_yet_does_not_keep_the_user_out() {
+    let s = session(
+        |r| {
+            if last_user(r).contains("Results") { vec!["done".into()] } else { vec!["on_click 10 10 50 50 step 100 100 2 Next".into(), "click 200 100".into()] }
+        },
+        Arc::new(Lessons::in_memory()),
+    );
+    s.brain.submit("press the button");
+    until("the click", || !s.recorder.0.lock().unwrap().is_empty());
+    assert!(!s.brain.inner.marks.expects_user(), "the app acts: the mouse of the user stops it");
+    s.ending();
     s.brain.shutdown();
 }
 
@@ -994,7 +1158,7 @@ fn after_a_step_the_model_sees_what_the_click_did() {
     sleep_ms(60.0);
     let old = s.frames.frame();
     // The button goes down; the menu opens when it comes up, 150 ms later.
-    assert!(s.brain.inner.user_input(Rejection::TakeoverClick));
+    assert!(s.brain.inner.user_input(Rejection::TakeoverClick, true));
     sleep_ms(150.0);
     let mut image = crate::core::screen::Bgra::filled(400, 200, 200, 200, 200);
     image.fill_rect(Rect::new(30.0, 50.0, 120.0, 90.0), 250, 250, 250);
@@ -1033,8 +1197,8 @@ fn a_declared_walk_advances_by_clicks_after_the_task_ended() {
     s.brain.submit("show me the two buttons");
     assert_eq!(s.ending().kind, EventKind::Finished);
     *s.desktop.pointer.lock().unwrap() = Some(Point::new(20.0, 20.0));
-    assert!(s.brain.inner.user_input(Rejection::TakeoverClick));
+    assert!(s.brain.inner.user_input(Rejection::TakeoverClick, true));
     assert_eq!(s.drawn.last(), [Shape::Box(Rect::new(100.0, 100.0, 40.0, 20.0))]);
-    assert!(!s.brain.inner.user_input(Rejection::TakeoverClick), "after the walk, the click is theirs again");
+    assert!(!s.brain.inner.user_input(Rejection::TakeoverClick, true), "after the walk, the click is theirs again");
     s.brain.shutdown();
 }

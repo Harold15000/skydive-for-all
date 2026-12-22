@@ -199,7 +199,7 @@ fn session(data: &Path) -> Result<(), String> {
     let _ = capsule_slot.set(capsule.clone());
     desktop.set_capsule(capsule.clone());
 
-    let (talker, stopper, clicked) = (shell.clone(), shell.clone(), shell.clone());
+    let (talker, stopper, helper) = (shell.clone(), shell.clone(), shell.clone());
     let watch = UserWatch::start(
         compositor.clone(),
         config.only_escape,
@@ -208,7 +208,7 @@ fn session(data: &Path) -> Result<(), String> {
         Handlers {
             talk: Box::new(move |g| talker.talk(g)),
             stop: Box::new(move |r| stopper.takeover(r)),
-            click: Box::new(move || clicked.clicked()),
+            input: Box::new(move |what| helper.user_input(what)),
         },
     )?;
     log.write("watch_started", json!({"source": watch.source().name()}));

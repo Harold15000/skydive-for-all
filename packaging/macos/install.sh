@@ -9,19 +9,23 @@ APP='Skydive for All'
 ID='io.github.harold15000.skydive-for-all'
 APPLICATIONS='/Applications'
 DATA="$HOME/.local/share/skydive-for-all"
-work='' fresh='' terminal='' keychains=()
+work='' fresh='' terminal='' target='' keychains=()
 
 stop() {
   printf 'Install stopped: %s.\n' "$*" >&2
   exit 1
 }
 
-# However this ends, the terminal shows again what is typed, the list of keychains is the one there was, and no temporary
-# copy stays.
+# However this ends, the terminal shows again what is typed, the list of keychains is the one there was, the app that was
+# installed is in its place, and no temporary copy stays.
 tidy() {
   [ -z "$terminal" ] || stty "$terminal" 2>/dev/null </dev/tty || true
   restore_keychains
   [ -z "$fresh" ] || rm -rf "$fresh" || true
+  if [ -n "$work" ] && [ -e "$work/old.app" ] && [ ! -e "$target" ] && ! mv "$work/old.app" "$target"; then
+    printf 'The app you had is in %s\n' "$work/old.app" >&2
+    return
+  fi
   [ -z "$work" ] || rm -rf "$work" || true
 }
 
@@ -121,7 +125,7 @@ add_key() {
 }
 
 main() {
-  local here new folder target
+  local here new folder
   [ $# -eq 0 ] || { [ $# -eq 1 ] && [ "$1" = --no-key ]; } || stop 'usage: ./install.sh [--no-key]'
   [ "$(uname -s)" = Darwin ] || stop 'this is the package for macOS'
   [ "$(id -u)" -ne 0 ] || stop 'run it as your normal user'
@@ -144,7 +148,7 @@ main() {
   target="$folder/$APP.app"
   if [ -e "$target" ] || [ -L "$target" ]; then
     [ ! -L "$target" ] && [ "$(identifier "$target")" = "$ID" ] || stop "$target is another app"
-    ! pgrep -u "$(id -u)" -x skydive-for-all >/dev/null || stop "$APP is open, quit it from its menu and run this again"
+    ! pgrep -u "$(id -u)" -x skydive-for-all >/dev/null || stop "$APP is open. Quit it from its menu, or with: killall skydive-for-all. Then run this again"
   fi
   [ ! -L "$DATA" ] || stop "$DATA is a link"
   mkdir -p "$DATA"
@@ -164,10 +168,7 @@ main() {
     mv "$target" "$work/old.app" 2>/dev/null ||
       stop 'macOS did not let the terminal replace the app. Allow it in System Settings, Privacy & Security, App Management, and run this again'
   fi
-  if ! mv "$work/$APP.app" "$target"; then
-    [ ! -e "$work/old.app" ] || mv "$work/old.app" "$target"
-    stop "could not write in $folder"
-  fi
+  mv "$work/$APP.app" "$target" || stop "could not write in $folder"
   echo "Installed $target"
   [ $# -eq 1 ] || add_key
 

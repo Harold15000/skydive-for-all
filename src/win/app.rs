@@ -143,7 +143,7 @@ fn session() -> Result<(), String> {
         Err(e) => log.write("cursor_failed", json!({"error": e})),
     }
 
-    let (talker, stopper, clicked, away_log) = (shell.clone(), shell.clone(), shell.clone(), log.clone());
+    let (talker, stopper, helper, away_log) = (shell.clone(), shell.clone(), shell.clone(), log.clone());
     let hooks = Hooks::start(
         config.only_escape,
         config.talk_key,
@@ -151,7 +151,7 @@ fn session() -> Result<(), String> {
         Handlers {
             talk: Box::new(move |g| talker.talk(g)),
             stop: Box::new(move |r| stopper.takeover(r)),
-            click: Box::new(move || clicked.clicked()),
+            input: Box::new(move |what| helper.user_input(what)),
             // Only listens to the machine that has the pointer: the press was from LAN Mouse, for the other machine.
             elsewhere: Box::new(move || away_log.write("talk_key_elsewhere", json!({}))),
         },

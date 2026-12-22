@@ -1031,7 +1031,7 @@ pub fn probe_mark(display: Rect) -> (Vec<Shown>, Point) {
     let center = Point::new(display.x + display.w * 0.3, display.y + display.h * 0.4);
     let shape = Shape::Circle { center, r: (display.h / 6.0).max(60.0) };
     let drawn_at = crate::core::clock::now_ms() - 10_000.0;
-    let mark = Mark { id: 1, shape, drawn_at, name: None, lit: Lit::Off, struck_at: None };
+    let mark = Mark { id: 1, shape, drawn_at, name: None, lit: Lit::Off, struck_at: None, kept: false };
     (vec![Shown { mark, fade_at: None }], center)
 }
 
@@ -1053,7 +1053,7 @@ mod tests {
     use crate::core::marks::Mark;
 
     fn shown(shape: Shape) -> Shown {
-        Shown { mark: Mark { id: 1, shape, drawn_at: 0.0, name: None, lit: Lit::Off, struck_at: None }, fade_at: None }
+        Shown { mark: Mark { id: 1, shape, drawn_at: 0.0, name: None, lit: Lit::Off, struck_at: None, kept: false }, fade_at: None }
     }
 
     /// The mark painted in `now` on a 1280×720 canvas with the whole monitor.

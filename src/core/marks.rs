@@ -6,6 +6,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use super::geometry::{Geometry, Point, Rect};
+use super::rejection::Rejection;
 
 /// A mark fades 8 s after it is drawn, or after the user finishes speaking.
 pub const HOLD_MS: f64 = 8_000.0;
@@ -31,6 +32,8 @@ pub const STRIKE_MS: f64 = 250.0;
 pub const MAX_CUES: usize = 40;
 /// Margin around a click area, in desktop units.
 const CLICK_MARGIN: f64 = 8.0;
+/// Without a key for this long, the user has finished typing what a step asked for.
+pub const WORKED_PAUSE_MS: f64 = 1_500.0;
 
 /// A mark, in image pixels (what the model writes) or desktop pixels (what is drawn).
 #[derive(Clone, Debug, PartialEq)]
@@ -261,11 +264,13 @@ pub struct Mark {
     pub name: Option<String>,
     pub lit: Lit,
     pub struck_at: Option<f64>,
+    /// The user asked to leave it there: it does not fade, and it outlives the task.
+    pub kept: bool,
 }
 
 impl Mark {
     fn new(id: u64, shape: Shape, drawn_at: f64, name: Option<String>) -> Mark {
-        Mark { id, shape, drawn_at, name, lit: Lit::Off, struck_at: None }
+        Mark { id, shape, drawn_at, name, lit: Lit::Off, struck_at: None, kept: false }
     }
 
     /// How much is drawn, from 0 to 1, at the typing pace.
@@ -398,11 +403,49 @@ struct Cue {
     fired: bool,
 }
 
-/// Wait for the user to perform the step (`wait_user`), in `area` if present.
+/// What a step waits for: a click inside `area` (`wait_user`; without it, a click anywhere, typing or the wheel), or what
+/// the user types (`wait_keys`), and then `area` is where it shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct UserStep {
+    pub area: Option<Rect>,
+    pub keys: bool,
+}
+
+/// How the awaited step goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Progress {
+    Pending,
+    Clicked,
+    /// They typed and paused.
+    Typed,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct UserWait {
-    area: Option<Rect>,
-    done: bool,
+    step: UserStep,
+    clicked: bool,
+    /// When they last pressed a key or, if the step is not typing, moved the wheel.
+    worked_at: Option<f64>,
+}
+
+impl UserWait {
+    fn paused(&self, now: f64) -> bool {
+        self.worked_at.is_some_and(|t| now - t >= WORKED_PAUSE_MS)
+    }
+
+    fn click(&mut self, at: Point) {
+        self.clicked |= !self.step.keys && hit(self.step.area, at);
+    }
+}
+
+/// What the user does while a reply is drawing and nobody knows yet whether it is a step for them.
+#[derive(Clone, Copy, Debug, Default)]
+struct Early {
+    /// Where they clicked last.
+    click: Option<Point>,
+    typed_at: Option<f64>,
+    /// What takes control, if it was no step after all.
+    held: Option<Rejection>,
 }
 
 fn hit(area: Option<Rect>, at: Point) -> bool {
@@ -430,7 +473,6 @@ struct Guide {
 #[derive(Default)]
 struct State {
     marks: Vec<Mark>,
-    kept: bool,
     speaking: bool,
     /// When the user last stopped talking.
     spoke_at: f64,
@@ -447,6 +489,8 @@ struct State {
     walking: bool,
     /// The time of a click whose location the system did not report: the zone changing confirms it.
     unseen_click: Option<f64>,
+    /// A reply is drawing, and it has sent no input since.
+    early: Option<Early>,
 }
 
 impl State {
@@ -455,7 +499,7 @@ impl State {
             return Some(mark.drawn_at + NOW_MS);
         }
         // While a step is awaited, what is on the screen is that step, whichever task drew it.
-        if self.kept || self.speaking || self.waiting.is_some() {
+        if mark.kept || self.speaking || self.waiting.is_some() {
             return None;
         }
         let guided = self
@@ -481,8 +525,8 @@ impl State {
             self.touch_guide(now);
         }
         if let Some(old) = name.as_deref().and_then(|id| self.marks.iter_mut().find(|m| m.name.as_deref() == Some(id))) {
-            let id = old.id;
-            *old = Mark::new(id, shape, now, name);
+            let (id, kept) = (old.id, old.kept);
+            *old = Mark { kept, ..Mark::new(id, shape, now, name) };
             return id;
         }
         self.next_id += 1;
@@ -520,6 +564,11 @@ impl State {
                 self.strike(&name, now);
             }
         }
+    }
+
+    /// There is a guide waiting for the user.
+    fn expects_user(&self) -> bool {
+        self.walking || self.waiting.is_some() || self.armed_click().is_some()
     }
 
     /// The armed click zone: the one from the first unfulfilled click signal.
@@ -665,18 +714,28 @@ impl Board {
 
     /// Removes all of them, with the zone that was followed and the signals. True if there was anything.
     pub fn clear(&self, now: f64) -> bool {
+        self.remove_marks(false, now)
+    }
+
+    /// The same, except for the ones the user asked to keep.
+    pub fn clear_loose(&self, now: f64) -> bool {
+        self.remove_marks(true, now)
+    }
+
+    fn remove_marks(&self, but_kept: bool, now: f64) -> bool {
         let had = {
             let mut s = self.lock();
             s.prune(now);
-            let had = !s.marks.is_empty() || s.follow.is_some() || !s.cues.is_empty() || s.waiting.is_some();
-            s.marks.clear();
+            let stays = |m: &Mark| but_kept && m.kept;
+            let had = !s.marks.iter().all(stays) || s.follow.is_some() || !s.cues.is_empty() || s.waiting.is_some();
+            s.marks.retain(stays);
             s.gone.clear();
-            s.kept = false;
             s.guide = None;
             s.follow = None;
             s.cues.clear();
             s.waiting = None;
             s.unseen_click = None;
+            s.early = None;
             s.generation += 1;
             had
         };
@@ -699,12 +758,26 @@ impl Board {
 
     /// A new signal. False if there were already too many.
     pub fn cue(&self, trigger: Trigger, action: Action, now: f64) -> bool {
-        let mut s = self.lock();
-        if s.cues.len() >= MAX_CUES {
-            return false;
+        let fired = {
+            let mut s = self.lock();
+            if s.cues.len() >= MAX_CUES {
+                return false;
+            }
+            s.cues.push(Cue { trigger, action, fired: false });
+            s.touch_guide(now);
+            // They already clicked there, on what the first lines of this reply drew.
+            let clicked = s.early.and_then(|e| e.click);
+            match s.armed_click().filter(|a| trigger == Trigger::Click(*a) && clicked.is_some_and(|p| hit(Some(*a), p))) {
+                Some(area) => {
+                    s.prune(now);
+                    s.click_cues(area, now)
+                }
+                None => 0,
+            }
+        };
+        if fired > 0 {
+            self.changed(now);
         }
-        s.cues.push(Cue { trigger, action, fired: false });
-        s.touch_guide(now);
         true
     }
 
@@ -719,6 +792,38 @@ impl Board {
         s.waiting = None;
         s.walking = false;
         s.unseen_click = None;
+        s.early = None;
+    }
+
+    /// A reply drew something. From now on and until `reply_over`, what the user does may be the step it is about to ask
+    /// for, so it is remembered and does not take control yet.
+    pub fn drawing(&self) {
+        self.lock().early.get_or_insert_default();
+    }
+
+    /// The reply ended without a step, or it is about to send input. If the user did something meanwhile that takes
+    /// control, it does now: what it was.
+    pub fn reply_over(&self) -> Option<Rejection> {
+        self.lock().early.take().and_then(|e| e.held)
+    }
+
+    pub fn is_drawing(&self) -> bool {
+        self.lock().early.is_some()
+    }
+
+    /// The user did something that takes control. False if it does right away: no reply is drawing and no step awaited.
+    pub fn hold_takeover(&self, reason: Rejection) -> bool {
+        let mut s = self.lock();
+        if s.expects_user() {
+            return true;
+        }
+        match s.early.as_mut() {
+            Some(early) => {
+                early.held.get_or_insert(reason);
+                true
+            }
+            None => false,
+        }
     }
 
     /// The walk ended (the task, or it is about to send input): the user's input takes control back.
@@ -727,27 +832,31 @@ impl Board {
         s.walking = false;
         s.waiting = None;
         s.unseen_click = None;
+        s.early = None;
     }
 
     /// The task ended, `stopped` by the user or not. If they stopped it, or a step was still to do, its marks say nothing
     /// any more; what they asked to keep stays. True if there was anything.
     pub fn end_task(&self, stopped: bool, now: f64) -> bool {
-        let over = {
-            let s = self.lock();
-            !s.kept && (stopped || s.waiting.is_some())
-        };
-        let had = over && self.clear(now);
+        let over = stopped || self.lock().waiting.is_some();
+        let had = over && self.clear_loose(now);
         self.end_walk();
         had
     }
 
-    /// `wait_user`: waits for the user to take the step. Until then, nothing on the screen fades.
-    pub fn await_user(&self, area: Option<Rect>, now: f64) {
+    /// `wait_user` and `wait_keys`: waits for the user to take the step, which they may have done already, as soon as they
+    /// saw it. Until then, nothing on the screen fades.
+    pub fn await_user(&self, step: UserStep, now: f64) {
         {
             let mut s = self.lock();
             s.prune(now);
             s.walking = true;
-            s.waiting = Some(UserWait { area, done: false });
+            let early = s.early.take().unwrap_or_default();
+            let mut wait = UserWait { step, clicked: false, worked_at: early.typed_at };
+            if let Some(at) = early.click {
+                wait.click(at);
+            }
+            s.waiting = Some(wait);
             s.unseen_click = None;
             if s.guide.is_some() {
                 s.touch_guide(now);
@@ -756,26 +865,69 @@ impl Board {
         self.changed(now);
     }
 
-    /// What is awaited is still pending, already done, or no longer awaited (None).
-    pub fn user_done(&self) -> Option<bool> {
-        self.lock().waiting.map(|w| w.done)
+    /// How the awaited step goes, or None if it is no longer awaited.
+    pub fn user_done(&self, now: f64) -> Option<Progress> {
+        self.lock().waiting.map(|w| {
+            if w.clicked {
+                Progress::Clicked
+            } else if w.paused(now) && (w.step.keys || w.step.area.is_none()) {
+                Progress::Typed
+            } else {
+                Progress::Pending
+            }
+        })
+    }
+
+    /// The user pressed a key, or holds one down (`keys`), or moved the wheel, which is not typing.
+    pub fn user_worked(&self, keys: bool, now: f64) {
+        let mut s = self.lock();
+        if let Some(w) = s.waiting.as_mut() {
+            if keys || !w.step.keys {
+                w.worked_at = Some(now);
+            }
+        } else if let Some(e) = s.early.as_mut().filter(|_| keys) {
+            e.typed_at = Some(now);
+        }
+    }
+
+    /// The user has typed since the step is awaited.
+    pub fn is_typing(&self) -> bool {
+        self.lock().waiting.is_some_and(|w| w.worked_at.is_some())
+    }
+
+    /// A click was awaited, and they typed or moved the wheel instead, and paused. It is told once for each pause.
+    pub fn worked_instead(&self, now: f64) -> bool {
+        let mut s = self.lock();
+        match s.waiting.as_mut().filter(|w| w.paused(now)) {
+            Some(w) => {
+                w.worked_at = None;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// When the last of the marks is wholly drawn.
+    pub fn drawn_by(&self) -> f64 {
+        self.lock().marks.iter().map(|m| m.drawn_at + m.shape.anim_ms()).fold(0.0, f64::max)
     }
 
     /// There is a guide waiting for the user: their mouse and keys are part of it, they do not take control.
     pub fn expects_user(&self) -> bool {
-        let s = self.lock();
-        s.walking || s.waiting.is_some() || s.armed_click().is_some()
+        self.lock().expects_user()
     }
 
     /// The user clicked, at `at` (from the desktop) if the system knows it. True if the guide expected it.
     pub fn user_clicked(&self, at: Option<Point>, now: f64) -> bool {
         let (expected, changed) = {
             let mut s = self.lock();
-            let expected = s.walking || s.waiting.is_some() || s.armed_click().is_some();
+            let expected = s.expects_user();
             let mut changed = 0;
             if let Some(at) = at {
-                if let Some(w) = s.waiting.as_mut().filter(|w| hit(w.area, at)) {
-                    w.done = true;
+                if let Some(w) = s.waiting.as_mut() {
+                    w.click(at);
+                } else if let Some(e) = s.early.as_mut() {
+                    e.click = Some(at);
                 }
                 if let Some(area) = s.armed_click().filter(|a| hit(Some(*a), at)) {
                     s.prune(now);
@@ -797,8 +949,8 @@ impl Board {
     pub fn click_areas(&self) -> Vec<Option<Rect>> {
         let s = self.lock();
         let mut out: Vec<Option<Rect>> = s.armed_click().map(Some).into_iter().collect();
-        if let Some(w) = s.waiting.filter(|w| !w.done && !out.contains(&w.area)) {
-            out.push(w.area);
+        if let Some(w) = s.waiting.filter(|w| !w.clicked && !w.step.keys && !out.contains(&w.step.area)) {
+            out.push(w.step.area);
         }
         out
     }
@@ -818,8 +970,8 @@ impl Board {
         let changed = {
             let mut s = self.lock();
             s.unseen_click = None;
-            if let Some(w) = s.waiting.as_mut().filter(|w| w.area == area) {
-                w.done = true;
+            if let Some(w) = s.waiting.as_mut().filter(|w| !w.step.keys && w.step.area == area) {
+                w.clicked = true;
             }
             match s.armed_click().filter(|a| Some(*a) == area) {
                 Some(a) => {
@@ -838,7 +990,7 @@ impl Board {
     pub fn guide_state(&self, now: f64) -> Option<GuideState> {
         let s = self.lock();
         let timed = s.cues.iter().any(|c| matches!(c.trigger, Trigger::At(_)));
-        let clicks = s.waiting.is_some_and(|w| !w.done) || s.armed_click().is_some();
+        let clicks = s.waiting.is_some_and(|w| !w.clicked) || s.armed_click().is_some();
         let idle = s.guide.is_some_and(|g| now >= g.touched + GUIDE_IDLE_MS);
         ((s.follow.is_some() || timed || clicks) && !idle)
             .then_some(GuideState { generation: s.generation, follow: s.follow })
@@ -995,7 +1147,9 @@ impl Board {
                 }
                 s.marks = back;
             }
-            s.kept = !s.marks.is_empty();
+            for m in &mut s.marks {
+                m.kept = true;
+            }
             s.marks.len()
         };
         self.changed(now);
@@ -1036,13 +1190,19 @@ impl Board {
 
     /// What is told to the model with each image, which does not show them. None if there are no marks in it.
     pub fn describe(&self, g: &Geometry, now: f64) -> Option<String> {
-        let (marks, kept, follow, cues) = {
+        let (marks, follow, cues) = {
             let mut s = self.lock();
             s.prune(now);
-            (s.marks.clone(), s.kept, s.follow, s.cues.len())
+            (s.marks.clone(), s.follow, s.cues.len())
         };
-        let listed: Vec<String> =
-            marks.iter().filter_map(|m| Some(m.shape.to_image(g)?.describe_named(m.name.as_deref()))).collect();
+        let kept = marks.iter().all(|m| m.kept);
+        let listed: Vec<String> = marks
+            .iter()
+            .filter_map(|m| {
+                let text = m.shape.to_image(g)?.describe_named(m.name.as_deref());
+                Some(if m.kept && !kept { format!("{text} (kept until the user removes it)") } else { text })
+            })
+            .collect();
         if listed.is_empty() && follow.is_none() {
             return None;
         }
@@ -1200,6 +1360,10 @@ mod tests {
 
     fn circle() -> Shape {
         Shape::Circle { center: Point::new(2000.0, 300.0), r: 40.0 }
+    }
+
+    fn click_in(area: Rect) -> UserStep {
+        UserStep { area: Some(area), keys: false }
     }
 
     #[test]
@@ -1506,26 +1670,26 @@ callout 40 50 «Llamar a Juan»."
     fn waiting_for_the_user_is_met_by_a_click_in_its_area_or_by_a_confirmed_change() {
         let (board, _) = board();
         let area = Rect::new(2000.0, 100.0, 100.0, 40.0);
-        board.await_user(Some(area), 0.0);
+        board.await_user(click_in(area), 0.0);
         assert!(board.expects_user() && board.guide_state(0.0).is_some());
         assert!(board.user_clicked(Some(Point::new(10.0, 10.0)), 1.0));
-        assert_eq!(board.user_done(), Some(false));
+        assert_eq!(board.user_done(1.0), Some(Progress::Pending));
         assert!(board.user_clicked(Some(Point::new(2010.0, 110.0)), 2.0));
-        assert_eq!(board.user_done(), Some(true));
+        assert_eq!(board.user_done(2.0), Some(Progress::Clicked));
         board.clear(2.2);
-        assert_eq!(board.user_done(), None);
+        assert_eq!(board.user_done(2.2), None);
         // The walk continues: between steps, its click does not take over, until it ends.
         assert!(board.expects_user() && board.user_clicked(Some(Point::new(1.0, 1.0)), 2.5));
         board.end_walk();
         assert!(!board.expects_user());
         // Without knowing where: it waits for the zone to change.
-        board.await_user(Some(area), 3.0);
+        board.await_user(click_in(area), 3.0);
         assert!(board.user_clicked(None, 4.0));
         assert_eq!((board.unseen_click(), board.click_areas()), (Some(4.0), vec![Some(area)]));
         board.confirm_click(Some(area), 5.0);
-        assert_eq!((board.user_done(), board.unseen_click()), (Some(true), None));
+        assert_eq!((board.user_done(5.0), board.unseen_click()), (Some(Progress::Clicked), None));
         // A new task forgets it.
-        board.await_user(None, 6.0);
+        board.await_user(UserStep::default(), 6.0);
         board.cue(Trigger::Click(area), Action::Erase("x".into()), 6.0);
         board.new_task(7.0);
         assert!(!board.expects_user());
@@ -1538,7 +1702,7 @@ callout 40 50 «Llamar a Juan»."
         board.add(Shape::Step { at: Point::new(1980.0, 120.0), n: 1, text: None }, 0.0);
         board.new_task(20_000.0);
         board.add(circle(), 20_000.0);
-        board.await_user(None, 21_000.0);
+        board.await_user(UserStep::default(), 21_000.0);
         assert_eq!(board.visible(250_000.0).len(), 2);
         assert!(seen.shows.lock().unwrap().last().unwrap().iter().all(|m| m.fade_at.is_none()), "the system knows it too");
         // The task ends with the step still to do.
@@ -1560,6 +1724,109 @@ callout 40 50 «Llamar a Juan»."
         board.keep(60.0);
         assert!(!board.end_task(true, 70.0));
         assert_eq!(board.visible(99_000.0).len(), 1);
+    }
+
+    #[test]
+    fn a_step_done_while_the_reply_was_still_arriving_counts() {
+        let area = Rect::new(2000.0, 100.0, 40.0, 20.0);
+        let (board, _) = board();
+        // Nothing drawn: a click is not for the guide.
+        assert!(!board.user_clicked(Some(Point::new(2010.0, 110.0)), 0.0) && !board.is_drawing());
+        board.await_user(click_in(area), 1.0);
+        assert_eq!(board.user_done(1.0), Some(Progress::Pending));
+        board.end_walk();
+        // The box is there, and the line that waits is not yet.
+        board.drawing();
+        board.add(Shape::Box(area), 2.0);
+        board.user_clicked(Some(Point::new(2010.0, 110.0)), 3.0);
+        board.await_user(click_in(area), 4.0);
+        assert_eq!(board.user_done(4.0), Some(Progress::Clicked));
+        board.clear(5.0);
+        // It was somewhere else.
+        board.drawing();
+        board.user_clicked(Some(Point::new(10.0, 10.0)), 6.0);
+        board.await_user(click_in(area), 7.0);
+        assert_eq!(board.user_done(7.0), Some(Progress::Pending));
+        board.end_walk();
+        // The same with the steps that are declared in advance: all that this click triggers, and only that.
+        board.clear(8.0);
+        board.drawing();
+        board.add_named(Some("one"), Shape::Box(area), 8.0);
+        board.user_clicked(Some(Point::new(2010.0, 110.0)), 9.0);
+        let next = Rect::new(2400.0, 500.0, 40.0, 20.0);
+        assert!(board.cue(Trigger::Click(area), Action::Erase("one".into()), 10.0));
+        assert!(board.cue(Trigger::Click(area), Action::Add(Some("two".into()), Shape::Box(next)), 11.0));
+        assert!(board.cue(Trigger::Click(next), Action::Erase("two".into()), 12.0));
+        let names: Vec<_> = board.visible(13.0).into_iter().map(|m| m.name.unwrap()).collect();
+        assert_eq!(names, ["two"]);
+        assert_eq!(board.click_areas(), vec![Some(next)]);
+    }
+
+    #[test]
+    fn a_step_with_the_keyboard_ends_when_the_user_pauses() {
+        let (board, _) = board();
+        board.await_user(UserStep { area: None, keys: true }, 0.0);
+        // The click that puts the cursor in the field, and the wheel, are not typing.
+        board.user_clicked(Some(Point::new(2010.0, 110.0)), 10.0);
+        board.user_worked(false, 20.0);
+        assert_eq!((board.user_done(9_000.0), board.is_typing()), (Some(Progress::Pending), false));
+        for at in [10_000.0, 11_000.0, 12_400.0] {
+            board.user_worked(true, at);
+            assert_eq!(board.user_done(at + WORKED_PAUSE_MS - 1.0), Some(Progress::Pending));
+        }
+        assert!(board.is_typing());
+        assert_eq!(board.user_done(12_400.0 + WORKED_PAUSE_MS), Some(Progress::Typed));
+        // Without an area, a click step also ends like that. With one, it is told, once for each pause.
+        board.await_user(UserStep::default(), 20_000.0);
+        board.user_worked(false, 20_100.0);
+        assert_eq!(board.user_done(22_000.0), Some(Progress::Typed));
+        board.await_user(click_in(Rect::new(2000.0, 100.0, 40.0, 20.0)), 30_000.0);
+        board.user_worked(true, 30_100.0);
+        assert!(!board.worked_instead(31_000.0));
+        assert_eq!(board.user_done(32_000.0), Some(Progress::Pending));
+        assert!(board.worked_instead(32_000.0) && !board.worked_instead(40_000.0));
+        // Typed as soon as the step was seen.
+        board.clear(50_000.0);
+        board.drawing();
+        board.user_worked(true, 50_100.0);
+        board.await_user(UserStep { area: None, keys: true }, 50_200.0);
+        assert_eq!(board.user_done(50_100.0 + WORKED_PAUSE_MS), Some(Progress::Typed));
+    }
+
+    #[test]
+    fn control_is_taken_when_the_reply_turns_out_not_to_be_a_step() {
+        let (board, _) = board();
+        assert!(!board.hold_takeover(Rejection::TakeoverMove), "nothing is drawing: it is taken now");
+        board.drawing();
+        assert!(board.hold_takeover(Rejection::TakeoverMove) && board.hold_takeover(Rejection::TakeoverClick));
+        assert_eq!(board.reply_over(), Some(Rejection::TakeoverMove));
+        assert_eq!(board.reply_over(), None);
+        assert!(!board.hold_takeover(Rejection::TakeoverMove));
+        // It was a step: the mouse is part of it.
+        board.drawing();
+        board.hold_takeover(Rejection::TakeoverMove);
+        board.await_user(UserStep::default(), 0.0);
+        assert!(board.hold_takeover(Rejection::TakeoverMove));
+        assert_eq!(board.reply_over(), None);
+    }
+
+    #[test]
+    fn only_what_was_there_is_kept() {
+        let (board, _) = board();
+        let note = |text: &str| Shape::Callout { at: Point::new(2000.0, 300.0), text: text.into() };
+        board.add_named(Some("note"), note("call Ana"), 0.0);
+        assert_eq!(board.keep(10.0), 1);
+        // What comes later fades, and a guide that is stopped goes; the note does not, not even with another text.
+        board.add(circle(), 20.0);
+        board.add_named(Some("note"), note("call Ana today"), 30.0);
+        let text = board.describe(&geometry(), 40.0).unwrap();
+        assert_eq!(text.matches("(kept until the user removes it)").count(), 1, "{text}");
+        assert_eq!(board.visible(20_000.0).len(), 1);
+        assert!(board.describe(&geometry(), 20_000.0).unwrap().contains("(kept until the user removes them)"));
+        board.add(Shape::Step { at: Point::new(2100.0, 400.0), n: 1, text: None }, 20_000.0);
+        assert!(board.end_task(true, 20_100.0) && !board.end_task(true, 20_200.0));
+        assert_eq!(board.visible(1e9).len(), 1);
+        assert!(board.clear(1e9) && board.visible(1e9).is_empty());
     }
 
     #[test]

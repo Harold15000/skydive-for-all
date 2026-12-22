@@ -203,6 +203,8 @@ pub enum Command {
     Cue(CueOn, Box<Step>),
     /// Wait for the user to take the step, with a click in the zone if given.
     WaitUser(Option<Rect>),
+    /// The same for a step done with the keyboard; the area is where what they type shows.
+    WaitKeys(Option<Rect>),
 }
 
 /// When a signal is drawn.
@@ -385,6 +387,7 @@ impl CommandSpec {
             v.push(p("h", Kind::Number, ""));
             v
         };
+        let maybe_xywh = || ["x", "y", "w", "h"].map(|name| opt(name, Kind::Number, "")).to_vec();
         let arrow = vec![
             p("x1", Kind::Number, ""),
             p("y1", Kind::Number, ""),
@@ -436,12 +439,8 @@ impl CommandSpec {
             }),
             spec("erase", "Remove the mark with that id.", vec![p("id", Kind::Rest, "")]),
             spec("strike", "Cross out and tick the mark with that id, such as a finished step.", vec![p("id", Kind::Rest, "")]),
-            spec("wait_user", "Wait for the user to do the step you showed, with a click inside x y w h if given; then your marks are removed and you get a new image to show the next step. Never clicks for them. Last line of a reply.", vec![
-                opt("x", Kind::Number, ""),
-                opt("y", Kind::Number, ""),
-                opt("w", Kind::Number, ""),
-                opt("h", Kind::Number, ""),
-            ]),
+            spec("wait_user", "Wait for the user to do the step you showed, with a click inside x y w h if given; then your marks are removed and you get a new image to show the next step. Never clicks for them. Last line of a reply.", maybe_xywh()),
+            spec("wait_keys", "The same for a step done with the keyboard, such as typing a name or pressing a shortcut: it ends when they pause, and clicks do not count. Give x y w h around the place where the text shows, if there is one. Last line of a reply.", maybe_xywh()),
         ];
         let mut all = vec![
             spec("click", "Click a point.", click),
@@ -541,7 +540,7 @@ impl CommandSpec {
     }
 }
 
-pub const COMMAND_NAMES: [&str; 44] = [
+pub const COMMAND_NAMES: [&str; 45] = [
     "click",
     "drag",
     "scroll",
@@ -580,6 +579,7 @@ pub const COMMAND_NAMES: [&str; 44] = [
     "erase",
     "strike",
     "wait_user",
+    "wait_keys",
     "answer",
     "ask_user",
     "done",
@@ -775,6 +775,13 @@ fn build(name: &str, args: &Args) -> Result<Command, CommandError> {
                 Command::WaitUser(None)
             } else {
                 Command::WaitUser(Some(Rect::new(n("x")?, n("y")?, n("w")?, n("h")?)))
+            }
+        }
+        "wait_keys" => {
+            if get(args, "x").is_none() {
+                Command::WaitKeys(None)
+            } else {
+                Command::WaitKeys(Some(Rect::new(n("x")?, n("y")?, n("w")?, n("h")?)))
             }
         }
         "done" => Command::Done,
@@ -1005,7 +1012,7 @@ impl Step {
             Command::Inspect(r) => r.is_some(),
             Command::Answer(_, p) => p.is_some(),
             Command::Mark(_) | Command::Follow(_) | Command::Cue(..) => true,
-            Command::WaitUser(r) => r.is_some(),
+            Command::WaitUser(r) | Command::WaitKeys(r) => r.is_some(),
             _ => !self.coordinates().is_empty(),
         }
     }

@@ -23,6 +23,10 @@ pub struct AppLaunch {
 pub trait Desktop: Send + Sync {
     /// A guide waits for user clicks: where they are only heard while acting (Hyprland), keep hearing them.
     fn expect_clicks(&self) {}
+    /// The app is told that the user presses keys, never which. False on Hyprland without `/dev/input`.
+    fn sees_keys(&self) -> bool {
+        true
+    }
     fn target(&self, at: Point) -> Target;
     fn focus(&self) -> Target;
     /// Only the identity of what has focus, cheap to query between text chunks.

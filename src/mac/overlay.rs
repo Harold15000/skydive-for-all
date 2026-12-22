@@ -365,7 +365,7 @@ mod tests {
         let fonts = Fonts::load().unwrap();
         let display = Rect::new(0.0, 0.0, 400.0, 300.0);
         let shape = Shape::Circle { center: Point::new(390.0, 150.0), r: 40.0 };
-        let mark = Mark { id: 1, shape, drawn_at: -10_000.0, name: None, lit: Lit::Off, struck_at: None };
+        let mark = Mark { id: 1, shape, drawn_at: -10_000.0, name: None, lit: Lit::Off, struck_at: None, kept: false };
         let shown = [Shown { mark, fade_at: None }];
         let p = picture(&shown, &fonts, 0.0, display, 2.0).unwrap();
         // It ends at the edge of the display, and its size in points is its size in pixels by the scale.

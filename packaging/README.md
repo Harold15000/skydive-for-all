@@ -3,7 +3,8 @@
 Talk, and it uses your desktop. Instructions, settings and source code: https://github.com/Harold15000/skydive-for-all
 
 **It moves your mouse and types on your keyboard, and nobody asks you to confirm each action.** Press Esc, or just move the
-mouse, to stop it. It sends images of your screen and your voice to OpenAI while you use it.
+mouse, to stop it. While it guides you step by step, only Esc does. It sends images of your screen and your voice to OpenAI
+while you use it.
 
 ## Install
 

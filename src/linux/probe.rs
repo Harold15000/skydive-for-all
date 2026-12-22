@@ -119,7 +119,7 @@ fn windows() -> Result<String, String> {
 /// A silent watcher for the test devices. Without a compositor: on Hyprland it sets no shortcuts, and when it ends it does
 /// not remove those of an app that is running.
 fn quiet_watch() -> Result<Arc<UserWatch>, String> {
-    let handlers = Handlers { talk: Box::new(|_| {}), stop: Box::new(|_| {}), click: Box::new(|| {}) };
+    let handlers = Handlers { talk: Box::new(|_| {}), stop: Box::new(|_| {}), input: Box::new(|_| {}) };
     UserWatch::start(Compositor::Other, false, crate::core::talk::TalkKey::RightCtrl, false, handlers)
 }
 
@@ -261,7 +261,7 @@ fn watcher(seconds: f64) -> Result<String, String> {
         Handlers {
             talk: Box::new(|g| println!("{:.0} talk {g:?}", now_ms())),
             stop: Box::new(|r| println!("{:.0} stop {}", now_ms(), r.code())),
-            click: Box::new(|| println!("{:.0} click", now_ms())),
+            input: Box::new(|what| println!("{:.0} {}", now_ms(), what.code())),
         },
     )?;
     println!("source={}", w.source().name());

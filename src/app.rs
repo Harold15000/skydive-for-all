@@ -451,7 +451,7 @@ impl Shell {
         if let Some(run) = self.run() {
             if reason == Rejection::TakeoverEscape {
                 run.bridge.clear_marks(crate::core::marks::Cleared::Escape);
-            } else if reason.is_takeover() && run.bridge.user_input(reason) {
+            } else if reason.is_takeover() && run.bridge.user_input(reason, true) {
                 // A guide was waiting for the user: their click and their mouse are part of it.
                 return;
             }
@@ -459,10 +459,10 @@ impl Shell {
         }
     }
 
-    /// The user clicked and that stops nothing (`only_esc_stops`): it may be the step a guide waits for.
-    pub fn clicked(&self) {
+    /// The user did something and that stops nothing (`only_esc_stops`): it may be the step a guide waits for.
+    pub fn user_input(&self, what: Rejection) {
         if let Some(run) = self.run() {
-            run.bridge.user_input(Rejection::TakeoverClick);
+            run.bridge.user_input(what, false);
         }
     }
 

@@ -66,6 +66,8 @@ pub struct FakeDesktop {
     pub screen_checks: Mutex<usize>,
     /// Where the user's pointer is.
     pub pointer: Mutex<Option<Point>>,
+    /// The system does not say that the user presses keys.
+    pub blind_to_keys: std::sync::atomic::AtomicBool,
 }
 
 impl FakeDesktop {
@@ -78,6 +80,7 @@ impl FakeDesktop {
             foreign: Mutex::new(None),
             screen_checks: Mutex::new(0),
             pointer: Mutex::new(None),
+            blind_to_keys: Default::default(),
         }
     }
 }
@@ -85,6 +88,10 @@ impl FakeDesktop {
 impl Desktop for FakeDesktop {
     fn target(&self, _at: Point) -> Target {
         Target::default()
+    }
+
+    fn sees_keys(&self) -> bool {
+        !self.blind_to_keys.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     fn focus(&self) -> Target {

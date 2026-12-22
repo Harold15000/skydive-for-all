@@ -11,7 +11,7 @@ Bug reports, fixes and new languages are welcome.
 A few rules of the code:
 
 - What does not depend on the system goes in `src/core/`, which has no `unsafe` code and calls no system API.
-- Nothing the user says, types or sees goes to the logs: only times, sizes and fixed names.
+- Nothing the user says, types or sees goes to the logs: only times, sizes, fixed names and positions on the screen.
 - What the model reads is in English. What the user reads is in `src/locale.rs`.
 - A change to the local API changes the app, `ctl`, the SDK and `docs/LOCAL-API.md` at the same time.
 

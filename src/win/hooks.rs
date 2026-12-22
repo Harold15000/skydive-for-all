@@ -220,8 +220,8 @@ unsafe extern "system" fn mouse(code: i32, wparam: WPARAM, lparam: LPARAM) -> LR
 pub struct Handlers {
     pub talk: Box<dyn Fn(TalkGesture) + Send>,
     pub stop: Box<dyn Fn(Rejection) + Send>,
-    /// The user clicked, when only Esc stops a task.
-    pub click: Box<dyn Fn() + Send>,
+    /// The user did something, when only Esc stops a task: a guide may be waiting for it.
+    pub input: Box<dyn Fn(Rejection) + Send>,
     /// A press of the talk key belonged to another program (LAN Mouse controlling another machine): it was not heard.
     pub elsewhere: Box<dyn Fn() + Send>,
 }
@@ -540,7 +540,7 @@ fn react(reaction: Reaction, handlers: &Handlers, takeovers: &AtomicU64) {
             takeovers.fetch_add(1, Ordering::SeqCst);
             (handlers.stop)(r);
         }
-        Reaction::Click => (handlers.click)(),
+        Reaction::Input(r) => (handlers.input)(r),
     }
 }
 

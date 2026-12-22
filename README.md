@@ -88,7 +88,7 @@ tell me when it ended”, “create a folder called Holidays in Documents”.
 ### It shows you how
 
 Ask where something is, and it points at it, circles it or leaves a note, on top of any app. Ask it to teach you, and it guides
-you: it marks one step, waits for *you* to do it, and marks the next.
+you: it marks one step, waits for *you* to do it, and marks the next. A step can be a click or something you type.
 
 <p align="center">
   <img src="docs/images/guide.webp" alt="Somebody asks how to export a report as a PDF. The app marks the File menu, then Export as, then PDF document, and moves on when each one is clicked." width="860">
@@ -98,6 +98,9 @@ you: it marks one step, waits for *you* to do it, and marks the next.
 - “Teach me, step by step, how to export this as a PDF.”
 - “Put a note here that says call Ana”, with the pointer on the place.
 - “Guide me to sing this over the track”, in a music editor: each word lights up when the playhead gets to it.
+
+While it guides you, your mouse and keyboard do not stop it, because you need them for each step. **Esc** ends the guide and
+removes its marks. If it does not notice that you did a step, tell it.
 
 ### Pilot
 
@@ -140,13 +143,13 @@ Hyprland. Your tasks, your network and your account will give other numbers.
 ## Privacy and safety
 
 **What leaves your computer.** While a task runs, OpenAI receives images of the monitor where the pointer is, your words,
-and what the app has learned that applies. While you hold the talk key it also receives your voice; in hands-free mode, the
-microphone stays open until you turn it off. The requests to the model ask OpenAI not to store them. There is no other server,
-no telemetry and no automatic update.
+where the pointer was while you said them, and what the app has learned that applies. While you hold the talk key it also receives
+your voice; in hands-free mode, the microphone stays open until you turn it off. The requests to the model ask OpenAI not to store
+them. There is no other server, no telemetry and no automatic update.
 
-**What stays.** Your API key, your settings and what it learned are in one folder. Logs have times, sizes and fixed names, never
-what you say, type or see. On Windows the API key is encrypted for your user; on macOS and Linux it is a file that only your user can
-read.
+**What stays.** Your API key, your settings and what it learned are in one folder. Logs have times, sizes, fixed names and
+positions on the screen, never what you say, type or see. On Windows the API key is encrypted for your user; on macOS and Linux it
+is a file that only your user can read.
 
 **What it refuses.** It does not act on password managers, sign-in windows or a locked session, nor on the apps and shortcuts
 that you [block](docs/CONFIGURATION.md#safety). On Windows and macOS it does not click or type in the fields that the system marks
@@ -211,8 +214,8 @@ print(answer["result"]["note"])  # prints 500
 ## If something does not work
 
 - **“Add your OpenAI API key”:** run the installer again. It asks for the key when there is none.
-- **It keeps asking for a permission that is on**, on a Mac: in *System Settings → Privacy & Security*, take Skydive for All off that
-  list with the − button, and open the app again.
+- **It keeps asking for a permission that is on**, on a Mac: quit the app and open it again. It starts that permission over, so turn
+  it on once more.
 - **macOS asks again whether it may see the screen:** it does so from time to time with every app that looks at it. Choose *Allow*.
 - **“OpenAI rejected the API key”:** delete the file `key.dpapi` (Windows) or `key.txt` (macOS and Linux) from the
   [data folder](docs/CONFIGURATION.md), and run the installer again to enter another one.

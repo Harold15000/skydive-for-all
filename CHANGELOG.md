@@ -4,8 +4,8 @@
 
 - **macOS**, on Apple silicon, with an installer of its own. The talk key is the right ⌘.
 - **It draws on the screen**, on the three systems: it points, circles, underlines, and leaves arrows and notes on top of any app.
-- **It guides you.** It marks one step, waits for you to do it and marks the next. Over the playhead of a music or video editor, each
-  word lights up in time.
+- **It guides you.** It marks one step, waits for you to do it, with a click or with the keyboard, and marks the next. Over the
+  playhead of a music or video editor, each word lights up in time.
 - “Here”, “there” and “this” mean the place where the pointer was while you said it.
 - The settings file only offers what each system has.
 - Clearer texts in the Spanish capsule.

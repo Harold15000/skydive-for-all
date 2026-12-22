@@ -38,6 +38,10 @@ const KEEP_CLICKS_MS: f64 = 3_000.0;
 const CLICK_WAIT_MS: f64 = 2_000.0;
 /// The part of the screen that must change (about 400 pixels at 1080p): with less, nothing visible happened.
 const CLICK_CHANGE: f64 = 0.000_2;
+/// What has to change for it to be typing, in square desktop units: a couple of letters. A cursor is some 20 to 40.
+const TYPED_CHANGE: f64 = 60.0;
+/// The part of a target that has to change for it to be gone. When the pointer is on a button, it changes less than that.
+const REPLACED: f64 = 0.08;
 /// Distance between the two pre-click captures.
 const STIRRING_MS: f64 = 300.0;
 /// After the click of a step: how long to wait for something to change, how long without changes is the end of it, and the
@@ -246,6 +250,10 @@ pub type Reached = Box<dyn Fn(&[f64]) + Send>;
 pub struct BeforeClick(VecDeque<Arc<Frame>>);
 
 impl BeforeClick {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     /// Another capture, still without a click.
     pub fn keep(&mut self, frame: Arc<Frame>) {
         if self.0.back().is_none_or(|b| b.id != frame.id) {
@@ -279,6 +287,48 @@ impl BeforeClick {
         }
         false
     }
+}
+
+/// The parts of two captures that show `area` of the desktop, or all of it. None if they are not alike.
+fn both(a: &Frame, b: &Frame, area: Option<Rect>) -> Option<(super::screen::Bgra, super::screen::Bgra, f64)> {
+    let area = area.unwrap_or(b.geometry.display);
+    let ((a, k, ..), (b, ..)) = (crop(a, area)?, crop(b, area)?);
+    ((a.width, a.height) == (b.width, b.height)).then_some((a, b, k))
+}
+
+/// How many pixels differ.
+fn differing(a: &super::screen::Bgra, b: &super::screen::Bgra) -> usize {
+    let (a, b) = (a.data.chunks_exact(4), b.data.chunks_exact(4));
+    a.zip(b).filter(|(p, q)| (0..3).any(|c| p[c].abs_diff(q[c]) > CHANGED)).count()
+}
+
+/// What the user types, where the system does not say that they press keys: it shows on the screen.
+#[derive(Default)]
+pub struct Typing(Option<Arc<Frame>>);
+
+impl Typing {
+    /// True if `area` shows something new since the last time this said so, or since the first capture. A cursor that
+    /// blinks is not enough.
+    pub fn look(&mut self, frame: &Arc<Frame>, area: Option<Rect>) -> bool {
+        let Some(last) = &self.0 else {
+            self.0 = Some(frame.clone());
+            return false;
+        };
+        if last.id == frame.id {
+            return false;
+        }
+        let new = both(last, frame, area).is_none_or(|(a, b, k)| differing(&a, &b) as f64 >= TYPED_CHANGE * k * k);
+        if new {
+            self.0 = Some(frame.clone());
+        }
+        new
+    }
+}
+
+/// `area` no longer shows what it did: the button of a step went away, or moved with the page.
+pub fn replaced(before: &Frame, after: &Frame, area: Rect) -> bool {
+    both(before, after, Some(area))
+        .is_none_or(|(a, b, _)| differing(&a, &b) as f64 >= REPLACED * f64::from(a.width) * f64::from(a.height))
 }
 
 /// After the change of a step: until the screen is still, so the model does not get a menu half open.
@@ -474,7 +524,7 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
-    use crate::core::marks::{Lit, MarksView, Shape, Shown};
+    use crate::core::marks::{Lit, MarksView, Progress, Shape, Shown, UserStep};
     use crate::core::screen::Bgra;
 
     const W: usize = 400;
@@ -632,17 +682,17 @@ mod tests {
     fn without_the_pointer_a_click_is_where_something_changes() {
         let board = Board::new();
         let area = Rect::new(100.0, 10.0, 80.0, 20.0);
-        board.await_user(Some(area), now_ms());
+        board.await_user(UserStep { area: Some(area), keys: false }, now_ms());
         let button = Arc::new(Button::at(f64::INFINITY));
         watch(board.clone(), button.clone(), true, Box::new(|| {}), Box::new(|_| {}));
         sleep_ms(80.0);
         // Without a click, the change is not enough; with a click and no change, neither is it.
         assert!(board.user_clicked(None, now_ms()));
         sleep_ms(50.0);
-        assert_eq!(board.user_done(), Some(false));
+        assert_eq!(board.user_done(now_ms()), Some(Progress::Pending));
         let changed = now_ms();
         *button.at.lock().unwrap() = changed;
-        while board.user_done() != Some(true) {
+        while board.user_done(now_ms()) != Some(Progress::Clicked) {
             assert!(now_ms() < changed + CLICK_WAIT_MS, "the click was not seen");
             sleep_ms(5.0);
         }
@@ -691,6 +741,46 @@ mod tests {
         assert!(changed_part(Some(&older), &before, &frame(&[(100, 20)]), &[]) > CLICK_CHANGE);
         // What the own marks paint either.
         assert_eq!(changed_part(None, &older, &frame(&[(100, 20)]), &[Rect::new(98.0, 18.0, 24.0, 14.0)]), 0.0);
+    }
+
+    /// A white screen with `spots` of black: x, y, width and height.
+    fn page(spots: &[(usize, usize, usize, usize)]) -> Arc<Frame> {
+        let mut data = vec![255u8; W * H * 4];
+        for &(x0, y0, w, h) in spots {
+            for y in y0..y0 + h {
+                for x in x0..x0 + w {
+                    data[(y * W + x) * 4..(y * W + x) * 4 + 3].copy_from_slice(&[20, 20, 20]);
+                }
+            }
+        }
+        Arc::new(Frame::from_image(Bgra::new(W as u32, H as u32, data), Rect::new(0.0, 0.0, W as f64, H as f64), 0.0))
+    }
+
+    #[test]
+    fn what_the_user_types_shows_and_a_cursor_is_not_typing() {
+        let field = Some(Rect::new(100.0, 8.0, 150.0, 24.0));
+        let (cursor, letter) = ((104, 10, 2, 18), |x| (x, 12, 4, 14));
+        let mut typing = Typing::default();
+        assert!(!typing.look(&page(&[]), field), "the first capture is what there was");
+        for spots in [&[cursor][..], &[], &[cursor]] {
+            assert!(!typing.look(&page(spots), field));
+        }
+        assert!(typing.look(&page(&[letter(104), letter(110)]), field));
+        assert!(!typing.look(&page(&[letter(104), letter(110)]), field));
+        assert!(typing.look(&page(&[letter(104), letter(110), letter(116), letter(122)]), field));
+        // Something moves somewhere else.
+        assert!(!typing.look(&page(&[letter(104), letter(110), letter(116), letter(122), (300, 4, 60, 30)]), field));
+        assert!(Typing(Some(page(&[]))).look(&page(&[(300, 4, 60, 30)]), None), "without a place, all the screen counts");
+    }
+
+    #[test]
+    fn a_target_is_gone_when_its_place_shows_something_else() {
+        let button = Rect::new(100.0, 8.0, 60.0, 24.0);
+        let (face, label) = ((100, 8, 60, 24), (120, 16, 10, 4));
+        assert!(!replaced(&page(&[label]), &page(&[label]), button));
+        // The pointer passes over it, and something opens beside it.
+        assert!(!replaced(&page(&[label]), &page(&[label, (100, 31, 60, 1), (200, 0, 100, 40)]), button));
+        assert!(replaced(&page(&[face]), &page(&[]), button));
     }
 
     #[test]

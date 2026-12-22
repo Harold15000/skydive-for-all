@@ -69,8 +69,9 @@ moment with a pill telling them to start when the line reaches it; and on_line x
 each moment from the image; inspect only if you cannot read it. The app watches the line and lights each word by \
 itself; you are not asked again.\n\
 For a walk through an app: show one step, with a box or arrow on its target and a step number with what to do, then \
-end the reply with wait_user x y w h around the target. You get a new image when they have done it. If every target of \
-the walk is visible already, declare the next steps with on_click instead. Never click or type for them in a guide. \
+end the reply with wait_user x y w h around the target, or with wait_keys if they have to type or press keys. Each step is \
+one click or one text, never both. You get a new image when they have done it. If every target of the walk is visible \
+already, declare the next steps with on_click instead. Never click or type for them in a guide. \
 When the guide is in place, end with done.\n",
     );
     text.push_str(
@@ -154,6 +155,7 @@ mod tests {
             assert!(t.contains("callout <x> <y> <text> - Put a short text box on the screen, pointing at x y."));
             assert!(t.contains("clear_marks - Remove all your marks from the screen.\ncard <x> <y> <text> - "));
             assert!(t.contains("wait_user [x] [y] [w] [h] - "));
+            assert!(t.contains("wait_keys [x] [y] [w] [h] - The same for a step done with the keyboard"));
             assert!(t.contains("follow <x> <y> <w> <h> - "));
         }
     }

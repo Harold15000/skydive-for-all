@@ -179,13 +179,13 @@ fn session(data: &Path) -> Result<(), String> {
     let _ = capsule_slot.set(capsule.clone());
     *desktop.capsule.lock().unwrap_or_else(|e| e.into_inner()) = capsule.window();
 
-    let (talker, stopper, clicked) = (shell.clone(), shell.clone(), shell.clone());
+    let (talker, stopper, helper) = (shell.clone(), shell.clone(), shell.clone());
     let hooks = Hooks::start(
         config.only_escape,
         Handlers {
             talk: Box::new(move |g| talker.talk(g)),
             stop: Box::new(move |r| stopper.takeover(r)),
-            click: Box::new(move || clicked.clicked()),
+            input: Box::new(move |what| helper.user_input(what)),
         },
     )?;
     let sink = Arc::new(MacInput::new(hooks.clone(), log.clone()));

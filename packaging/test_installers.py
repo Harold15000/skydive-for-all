@@ -346,6 +346,18 @@ class Mac(unittest.TestCase):
         self.assertEqual(self.requirement(), first)
         self.assertEqual((self.data / 'token').read_bytes(), b'keep')
 
+    def test_an_update_that_stops_halfway_leaves_the_app_that_was_there(self):
+        self.install('--no-key')
+        self.pack(b'two')
+        source, line = self.script.read_text(), '  mv "$work/$APP.app" "$target"'
+        self.assertEqual(source.count(line), 1)
+        # Ended by the user just then, and a disk that fails.
+        for instead in ('  kill -TERM $$', '  false'):
+            self.script.write_text(source.replace(line, instead))
+            self.install('--no-key', success=False)
+            self.assertEqual((self.app / 'Contents/Resources/LICENSE').read_bytes(), b'one')
+            self.output('codesign', '--verify', '--strict', str(self.app))
+
     def test_the_mark_of_a_download_is_not_installed(self):
         subprocess.run(['xattr', '-w', 'com.apple.quarantine', '0081;00000000;Safari;', str(self.new)], check=True)
         self.install('--no-key')

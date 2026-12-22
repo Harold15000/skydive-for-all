@@ -167,9 +167,10 @@ impl Bridge {
         }
     }
 
-    /// True if a guide was waiting for the input of the user: then it is not a takeover.
-    pub fn user_input(&self, reason: Rejection) -> bool {
-        self.brain.upgrade().is_some_and(|b| b.user_input(reason))
+    /// True if the input of the user does not take control now: a guide expects it, or may be about to. `stops` says
+    /// whether it would.
+    pub fn user_input(&self, reason: Rejection, stops: bool) -> bool {
+        self.brain.upgrade().is_some_and(|b| b.user_input(reason, stops))
     }
 
     /// Takes the marks off the screen.

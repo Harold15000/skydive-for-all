@@ -55,6 +55,18 @@ impl Permission {
                 && std::env::current_exe().and_then(|app| Command::new(app).arg(CHECK).status()).is_ok_and(|s| s.success())
     }
 
+    /// Takes the app off that list. After an update with another signature it stays there, turned on and giving nothing, and
+    /// nobody would guess that it has to be taken off and put back.
+    fn start_over(self) {
+        let service = match self {
+            Permission::Accessibility => "Accessibility",
+            Permission::Screen => "ScreenCapture",
+        };
+        if let Some(id) = NSBundle::mainBundle().bundleIdentifier() {
+            let _ = Command::new("/usr/bin/tccutil").args(["reset", service, &id.to_string()]).output();
+        }
+    }
+
     /// The window of macOS, with a button that opens the right list of System Settings. It also adds the app to that list.
     fn request(self) {
         match self {
@@ -110,12 +122,12 @@ fn reminder(missing: Permission, lang: Locale) -> String {
     let (what, app) = (missing.what(lang), app_name!());
     match lang {
         Locale::En => format!(
-            "It still has no permission for {what}.\n\nTurn on {app} in System Settings. If it is already on, take it off the \
-             list with the − button and open the app again."
+            "It still has no permission for {what}.\n\nTurn on {app} in System Settings. If it is not in the list, choose Quit \
+             and open the app again."
         ),
         Locale::Es => format!(
-            "Sigue sin permiso de {what}.\n\nActiva {app} en Ajustes del Sistema. Si ya está activada, quítala de la lista con \
-             el botón − y vuelve a abrir la app."
+            "Sigue sin permiso de {what}.\n\nActiva {app} en Ajustes del Sistema. Si no está en la lista, elige Salir y vuelve \
+             a abrir la app."
         ),
     }
 }
@@ -154,6 +166,7 @@ pub fn wait() {
     let Some(&next) = missing.first() else { return };
     let lang = ui();
     tell(first_notice(&missing, lang), lang.text("Continue", "Continuar"));
+    next.start_over();
     next.request();
     let mut since = Instant::now();
     while !next.granted_now() {
