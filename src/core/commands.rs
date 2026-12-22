@@ -1033,6 +1033,14 @@ pub fn known_name(raw: &str) -> Option<&'static str> {
     COMMAND_NAMES.iter().copied().find(|c| !c.is_empty() && *c == name)
 }
 
+/// `screen <n>`: what comes next is for that monitor. It is not among the commands of the fixed instructions, because it only
+/// means something with several: there, the brain asks this about each line before reading it as a command.
+pub fn chosen_screen(raw: &str) -> Option<usize> {
+    let line = normalize(raw).to_lowercase();
+    let number = line.strip_prefix("screen ")?.trim_matches(|c| " <>().,;:".contains(c));
+    number.chars().all(|c| c.is_ascii_digit()).then(|| number.parse().ok())?
+}
+
 /// Prose or a list item. After a note, this is more note text with real line breaks.
 pub fn reads_as_text(line: &str) -> bool {
     let line = line.trim_matches(|c| c == ' ' || c == '\t');
@@ -1350,6 +1358,20 @@ mod tests {
         for line in ["card 1 2 x", "follow 1 2 3 4", "wait_user", "on_line 1 check 1 2", "erase a"] {
             assert!(!parsed(line).command.sends_input(), "{line}");
         }
+    }
+
+    #[test]
+    fn a_line_can_choose_the_screen() {
+        for line in ["screen 3", " Screen 3", "screen <3>", "`screen 3`", "- screen 3", "screen 3.", "screen 3 "] {
+            assert_eq!(chosen_screen(line), Some(3), "{line}");
+        }
+        for line in ["screen", "screen three", "screen 3 is on the right", "screen -1", "screen 1.5", "screenshot 3", "the screen 3", "type screen 3"] {
+            assert_eq!(chosen_screen(line), None, "{line}");
+        }
+        // Only the brain, and only with several monitors, reads it as a command: with one it is still prose.
+        assert_eq!(Step::parse("screen 3").unwrap_err().code, NOT_A_COMMAND);
+        assert!(reads_as_text("screen 3"));
+        assert!(!CommandSpec::all(Os::Windows).iter().any(|s| s.name == "screen"));
     }
 
     #[test]

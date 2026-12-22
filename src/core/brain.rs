@@ -1967,7 +1967,7 @@ have changed things since, so only the new image counts. Never repeat what was s
             }
         }
         let notes = s.ledger.notes_block();
-        let earlier = if options.max_images > 1 { s.earlier_screens.see(&frame, app.clone(), blocked) } else { vec![] };
+        let earlier = if options.max_images > 1 { s.earlier_screens.see(&frame, app.clone(), None, blocked) } else { vec![] };
         // A scroll that moved nothing is how the model knows it reached the end.
         if let Some(old) = s.scrolled_from.take() {
             if !old.signature.is_empty() && !frame.signature.is_empty() && !frame.differs_materially(&old) {
@@ -1992,6 +1992,7 @@ have changed things since, so only the new image counts. Never repeat what was s
             instructions: s.instructions.clone(),
             history: s.history.clone(),
             frame: frame.clone(),
+            scene: None,
             chain,
             focus: focus_text,
             detail,

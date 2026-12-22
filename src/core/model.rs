@@ -84,11 +84,26 @@ pub fn efforts(model: &str) -> &'static [&'static str] {
     }
 }
 
+/// With several monitors, what a request says about them. With one, nothing is said.
+#[derive(Clone, Debug)]
+pub struct Scene {
+    /// How many there are, where they are and how to go from one to another. The first request of an order says it, and any
+    /// other that goes without the chain.
+    pub intro: String,
+    /// What changed since the last image: «WhatsApp is on screen 3 (right). ».
+    pub notice: String,
+    /// The number of the screen it works on, which is the one in `Request::frame`.
+    pub number: usize,
+    /// In the first request of an order, all of them: «Screen 1 (left)» and its image.
+    pub all: Vec<(String, Arc<Frame>)>,
+}
+
 pub struct Request {
     pub options: ModelOptions,
     pub instructions: Arc<String>,
     pub history: Vec<Message>,
     pub frame: Arc<Frame>,
+    pub scene: Option<Scene>,
     /// The response from which this request continues, when nothing happened that the model does not know.
     pub chain: Option<Chain>,
     /// What is in front and has the keyboard, in fixed technical names.
@@ -105,19 +120,37 @@ pub struct Request {
 }
 
 impl Request {
-    /// The images this request adds to what the server stores.
+    /// The images this request adds to what the server stores. Those of all the screens go once in each order and count as
+    /// one: they are not a reason to end the chain sooner.
     pub fn pictures(&self, chained: bool) -> usize {
         1 + usize::from(self.detail.is_some()) + if chained { 0 } else { self.earlier.len() }
+    }
+
+    /// What it shows now, and what it says about it.
+    fn screen(&self, is_chained: bool) -> Vec<Value> {
+        let text = |text: String| json!({"type": "input_text", "text": text});
+        let image = |frame: &Frame| json!({"type": "input_image", "image_url": frame.data_url(), "detail": "high"});
+        let (frame, focus) = (&self.frame, &self.focus);
+        let size = |frame: &Frame| format!("{} x {} pixels:", frame.width(), frame.height());
+        let Some(scene) = &self.scene else {
+            return vec![text(format!("Current screen, {}{focus}", size(frame))), image(frame)];
+        };
+        let Scene { intro, notice, number, all } = scene;
+        if all.is_empty() {
+            let intro = if is_chained { String::new() } else { format!("{intro} ") };
+            return vec![text(format!("{intro}{notice}Current screen {number}, {}{focus}", size(frame))), image(frame)];
+        }
+        let mut content = vec![text(format!("{notice}{intro}{focus}"))];
+        for (name, frame) in all {
+            content.extend([text(format!("{name}, {}", size(frame))), image(frame)]);
+        }
+        content
     }
 
     /// The request body. With `chain` it carries only the new part since that response (and nothing of previous notes
     /// or screens). `stream` goes only over HTTPS.
     pub fn body(&self, chain: Option<&Chain>, stream: bool) -> Value {
-        let frame = &self.frame;
-        let mut content = vec![
-            json!({"type": "input_text", "text": format!("Current screen, {} x {} pixels:{}", frame.width(), frame.height(), self.focus)}),
-            json!({"type": "input_image", "image_url": frame.data_url(), "detail": "high"}),
-        ];
+        let mut content = self.screen(chain.is_some());
         if let Some(detail) = &self.detail {
             let r = detail.region;
             content.push(json!({"type": "input_text", "text": format!(
@@ -150,9 +183,14 @@ impl Request {
                     .enumerate()
                     .flat_map(|(i, s)| {
                         let app = s.app.as_ref().map(|a| format!(", with {a} in front")).unwrap_or_default();
+                        // With several monitors, «screen 1» is one of them.
+                        let (what, of) = match s.monitor {
+                            Some(number) => ("image", format!(", of screen {number}")),
+                            None => ("screen", String::new()),
+                        };
                         [
                             json!({"type": "input_text", "text": format!(
-                                "Earlier screen {} of {n}, oldest first{app}. Only to read: it is not the current screen.", i + 1)}),
+                                "Earlier {what} {} of {n}, oldest first{of}{app}. Only to read: it is not the current {what}.", i + 1)}),
                             json!({"type": "input_image", "image_url": s.data_url(), "detail": "high"}),
                         ]
                     })
@@ -383,5 +421,106 @@ impl Model for ScriptedModel {
             }
             super::clock::sleep_ms(5.0);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::geometry::Rect;
+    use crate::core::screen::Bgra;
+
+    fn image(width: u32, height: u32, x: f64) -> Arc<Frame> {
+        let rect = Rect::new(x, 0.0, width as f64, height as f64);
+        Arc::new(Frame::from_image(Bgra::filled(width, height, 90, 90, 90), rect, 0.0))
+    }
+
+    fn request(scene: Option<Scene>) -> Request {
+        Request {
+            options: ModelOptions::default(),
+            instructions: Arc::new("the fixed block".into()),
+            history: vec![Message::user("Instruction: x")],
+            frame: image(320, 200, 0.0),
+            scene,
+            chain: None,
+            focus: " In front: notepad.".into(),
+            detail: None,
+            notes: None,
+            earlier: vec![],
+            http_only: false,
+            cache_tail: true,
+        }
+    }
+
+    fn chain() -> Chain {
+        Chain { response_id: "r1".into(), lane: "lane-1".into(), link: 1, pictures: 3, from: 1, lines: 1 }
+    }
+
+    /// Of the last message, the texts, and «image» where there is one.
+    fn parts(body: &Value) -> Vec<String> {
+        let last = body["input"].as_array().unwrap().last().unwrap();
+        let text = |p: &Value| p["text"].as_str().map_or("image".to_string(), str::to_string);
+        last["content"].as_array().unwrap().iter().map(text).collect()
+    }
+
+    #[test]
+    fn with_one_screen_nothing_is_said_about_screens() {
+        assert_eq!(parts(&request(None).body(None, false)), ["Current screen, 320 x 200 pixels: In front: notepad.", "image"]);
+        assert_eq!(request(None).pictures(false), 1);
+    }
+
+    #[test]
+    fn the_first_request_of_an_order_has_an_image_of_every_screen() {
+        let all = vec![("Screen 1 (left)".to_string(), image(160, 100, -160.0)), ("Screen 2 (right)".to_string(), image(320, 200, 0.0))];
+        let scene = Scene { intro: "The user has 2 screens.".into(), notice: String::new(), number: 2, all };
+        let r = request(Some(scene));
+        let body = r.body(None, false);
+        assert_eq!(
+            parts(&body),
+            [
+                "The user has 2 screens. In front: notepad.",
+                "Screen 1 (left), 160 x 100 pixels:",
+                "image",
+                "Screen 2 (right), 320 x 200 pixels:",
+                "image",
+            ]
+        );
+        let last = body["input"].as_array().unwrap().last().unwrap();
+        assert_eq!(last["content"][2]["detail"], "high");
+        assert_eq!(last["content"][4]["image_url"], json!(r.frame.data_url()));
+        // They go once in each order: they do not make the chain end sooner.
+        assert_eq!(r.pictures(false), 1);
+    }
+
+    #[test]
+    fn the_next_ones_only_have_the_screen_it_works_on() {
+        let scene = Scene {
+            intro: "The user has 2 screens.".into(),
+            notice: "WhatsApp is on screen 1 (left). ".into(),
+            number: 1,
+            all: vec![],
+        };
+        let mut r = request(Some(scene));
+        r.chain = Some(chain());
+        assert_eq!(
+            parts(&r.body(r.chain.as_ref(), false)),
+            ["WhatsApp is on screen 1 (left). Current screen 1, 320 x 200 pixels: In front: notepad.", "image"]
+        );
+        // Without the chain, the model does not have what the first one said.
+        assert_eq!(
+            parts(&r.body(None, false))[0],
+            "The user has 2 screens. WhatsApp is on screen 1 (left). Current screen 1, 320 x 200 pixels: In front: notepad."
+        );
+    }
+
+    #[test]
+    fn an_earlier_image_says_which_screen_it_was() {
+        let mut r = request(None);
+        let seen = image(64, 40, 0.0);
+        r.earlier = vec![EarlierScreen::new(&seen, Some("Chrome".into()), None)];
+        let caption = |r: &Request| r.body(None, false)["input"][1]["content"][0]["text"].clone();
+        assert_eq!(caption(&r), "Earlier screen 1 of 1, oldest first, with Chrome in front. Only to read: it is not the current screen.");
+        r.earlier = vec![EarlierScreen::new(&seen, Some("Chrome".into()), Some(3))];
+        assert_eq!(caption(&r), "Earlier image 1 of 1, oldest first, of screen 3, with Chrome in front. Only to read: it is not the current image.");
     }
 }

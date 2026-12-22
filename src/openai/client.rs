@@ -188,6 +188,7 @@ impl OpenAi {
             instructions,
             history: vec![Message::user("Instruction: none yet. Write done.")],
             frame: Arc::new(synthetic_frame_of(WARM_UP_SIZE.0, WARM_UP_SIZE.1)),
+            scene: None,
             chain: None,
             focus: String::new(),
             detail: None,

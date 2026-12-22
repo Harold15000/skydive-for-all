@@ -52,6 +52,7 @@ fn request(history: Vec<Message>, chain: Option<Chain>) -> Request {
         instructions: Arc::new("instrucciones".into()),
         history,
         frame: Arc::new(synthetic_frame()),
+        scene: None,
         chain,
         focus: String::new(),
         detail: None,
