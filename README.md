@@ -45,7 +45,7 @@ It installs for your user only, without administrator rights. The files are not 
    curl -LO \
      https://github.com/Harold15000/skydive-for-all/releases/latest/download/skydive-for-all-macos-arm64.tar.gz
    tar -xzf skydive-for-all-macos-arm64.tar.gz
-   ./skydive-for-all-0.2.0/install.sh
+   ./skydive-for-all-0.2.1/install.sh
    ```
 
 2. Open **Skydive for All** from Applications. macOS asks for two permissions: *Accessibility*, to use the mouse and the
@@ -61,7 +61,7 @@ installer signs the app with a certificate that it makes on your Mac, so that th
 curl -LO \
   https://github.com/Harold15000/skydive-for-all/releases/latest/download/skydive-for-all-linux-x64.tar.gz
 tar -xzf skydive-for-all-linux-x64.tar.gz
-./skydive-for-all-0.2.0/install.sh
+./skydive-for-all-0.2.1/install.sh
 ```
 
 Then open **Skydive for All** from your launcher. Voice needs `pw-record` (PipeWire) or `parecord` (PulseAudio).
@@ -117,6 +117,8 @@ in the [settings](docs/CONFIGURATION.md).
   before you finish. What cannot be undone waits for the whole sentence.
 - **Check before it acts.** Each click is compared with the newest image of the screen. If the target moved or another window
   came up, it looks again instead of clicking blindly. A video playing behind does not confuse it.
+- **Keep the thread.** “Now the next one”, “do the same on this page”, “put the price we found before”: a new order goes on
+  from the ones of the last two days and how they ended, also after you close the app.
 - **Learn.** After a long task it writes down the short way to do it, and uses that next time. You can read, edit or turn
   off [what it learned](docs/CONFIGURATION.md#the-other-files-of-the-data-folder).
 - **Stay in your budget.** It stops for good at 5 USD in total, by its own estimate, until you raise `budget_usd` in the settings.
@@ -143,11 +145,12 @@ Hyprland. Your tasks, your network and your account will give other numbers.
 ## Privacy and safety
 
 **What leaves your computer.** While a task runs, OpenAI receives images of the monitor where the pointer is, your words,
-where the pointer was while you said them, and what the app has learned that applies. While you hold the talk key it also receives
+where the pointer was while you said them, what you asked in the last two days, and what the app has learned that applies. While you hold the talk key it also receives
 your voice; in hands-free mode, the microphone stays open until you turn it off. The requests to the model ask OpenAI not to store
 them. There is no other server, no telemetry and no automatic update.
 
-**What stays.** Your API key, your settings and what it learned are in one folder. Logs have times, sizes, fixed names and
+**What stays.** Your API key, your settings, what it learned and what you asked in the last two days are in one folder.
+`skydive-for-all ctl forget` deletes what you asked, and `memory = no` keeps none of it on the disk. Logs have times, sizes, fixed names and
 positions on the screen, never what you say, type or see. On Windows the API key is encrypted for your user; on macOS and Linux it
 is a file that only your user can read.
 

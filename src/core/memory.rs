@@ -17,6 +17,7 @@ use std::time::{Instant, SystemTime};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use super::conversation::Conversation;
 use super::os::Os;
 
 /// This is how the recipe message for a task starts; with this, it is removed from the history when the next one
@@ -110,6 +111,8 @@ pub struct Memory {
     os: Os,
     enabled: AtomicBool,
     state: Mutex<State>,
+    /// What was asked and done in the tasks before, next to the recipes.
+    pub conversation: Conversation,
 }
 
 struct State {
@@ -134,14 +137,16 @@ pub fn today() -> String {
 
 impl Memory {
     pub fn in_memory(os: Os) -> Memory {
-        Memory { path: None, os, enabled: AtomicBool::new(true), state: Mutex::new(State { stored: Stored::default(), seen: None }) }
+        let state = Mutex::new(State { stored: Stored::default(), seen: None });
+        Memory { path: None, os, enabled: AtomicBool::new(true), state, conversation: Conversation::in_memory() }
     }
 
     /// Reads `recipes.json`. An unreadable file is not overwritten until the first change.
     pub fn load(path: PathBuf, os: Os) -> Memory {
         let seen = modified(&path);
         let stored = read(&path).unwrap_or_default();
-        Memory { path: Some(path), os, enabled: AtomicBool::new(true), state: Mutex::new(State { stored, seen }) }
+        let conversation = Conversation::load(path.with_file_name("conversation.json"));
+        Memory { path: Some(path), os, enabled: AtomicBool::new(true), state: Mutex::new(State { stored, seen }), conversation }
     }
 
     pub fn is_enabled(&self) -> bool {

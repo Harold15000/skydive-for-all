@@ -34,7 +34,7 @@ Yes/no settings accept `yes`, `no`, `on`, `off`, `true` and `false`. Lists are s
 | `tier` | `fast` | OpenAI service tier. Leave it blank to use the standard one, at half the price and slower. |
 | `budget_usd` | `5` | The most the app spends in total, over all its sessions, by its own estimate. When it gets there it stops sending requests and says so. `0` removes the limit. |
 | `max_steps` | `0` | Requests to the model per task; `0` is no limit. |
-| `memory` | `yes` | Learn from finished tasks and use what was learned. `no` turns both off. |
+| `memory` | `yes` | Learn from finished tasks and use what was learned, and remember what you asked after the app is closed. `no` turns all of it off: what you ask is then only remembered while the app is open. |
 
 ## Safety
 
@@ -85,5 +85,6 @@ things open, without sending any of that to the model.
 | `token` | The secret of the local API. A new one is created if you delete it. |
 | `lessons.md` | Short lessons the model wrote for itself. You can edit it while the app is running. |
 | `recipes.json` | Learned recipes and facts about apps. You can edit it too. |
+| `conversation.json` | What you asked in the last two days, what the app sent, how each task ended and its notes, so that a new order can go on from there. Only your user can read it. Delete it, or use `skydive-for-all ctl forget`, and it is forgotten, also while the app is open. |
 | `spend.jsonl` | What each request cost, by the estimate of the app. Delete it to start the budget again. |
 | `logs/` | Technical logs: times, sizes, fixed names and positions on the screen. They never contain what you say, type or see. |

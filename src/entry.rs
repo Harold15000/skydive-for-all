@@ -16,6 +16,7 @@ use tiny_http::{Header, Method, Request, Response, Server};
 
 use crate::app::Shell;
 use crate::core::clock::now_ms;
+use crate::core::files::write_private;
 use crate::core::geometry::Rect;
 use crate::core::lessons::{Learned, Lessons};
 use crate::core::log::Log;
@@ -44,20 +45,6 @@ pub fn token(data: &Path) -> Result<String, String> {
     let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
     write_private(&path, &token).map_err(|e| format!("could not save the token: {e}"))?;
     Ok(token)
-}
-
-#[cfg(unix)]
-fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?;
-    f.write_all(text.as_bytes())
-}
-
-/// On Windows, the data folder is under the user profile, which is already private.
-#[cfg(not(unix))]
-fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
-    std::fs::write(path, text)
 }
 
 /// Compares without stopping at the first difference.
@@ -386,6 +373,12 @@ fn commands(request: &mut Request, ctx: &Ctx) -> (u16, Value) {
                 Ok(app) => (200, json!({"ok": true, "app": app})),
                 Err(reason) => (400, error(reason, "The fact did not pass the check.")),
             }
+        }
+        // What was asked before and how it ended, which every task starts with.
+        (Method::Get, "/conversation") => (200, json!({"ok": true, "conversation": ctx.memory.conversation.export()})),
+        (Method::Post, "/forget") => {
+            ctx.memory.conversation.clear();
+            (200, json!({"ok": true}))
         }
         (Method::Post, "/memory") => match body.get("enabled").and_then(Value::as_bool) {
             Some(on) => {

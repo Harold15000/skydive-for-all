@@ -25,6 +25,8 @@ const USAGE: &str = "{bin} ctl status
 {bin} ctl delete-recipe ID
 {bin} ctl app-fact APP \"text\"  in English; an empty text deletes it
 {bin} ctl memory yes|no        learn and use what it learned, until the app is closed
+{bin} ctl conversation         what was asked in the last two days and how it ended, which every task starts with
+{bin} ctl forget               forgets it
 {bin} ctl talk MS              for tests: holds the talk key for MS milliseconds; only with test_voice
 {bin} ctl hands-free yes|no    for tests: hands-free with the sentence of test_voice; only with it";
 
@@ -141,6 +143,8 @@ fn parse(args: &[String], stdin: impl FnOnce() -> String) -> Result<Call, String
         }
         "rewrite" => Ok(call("PUT", "/lessons", Some(json!({"text": stdin()})), 10.0)),
         "recipes" => simple("GET", "/recipes"),
+        "conversation" => simple("GET", "/conversation"),
+        "forget" => simple("POST", "/forget"),
         "recipe" => {
             let text = words(rest);
             let text = if text.trim().is_empty() { stdin() } else { text };

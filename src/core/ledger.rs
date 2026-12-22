@@ -28,12 +28,41 @@ impl ActionState {
     }
 }
 
-/// A task command and its outcome. Stores only the fixed command name, never its text.
+/// A task command and its outcome.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ActionRecord {
     pub id: usize,
-    pub name: String,
+    /// The command as the model wrote it, in short; of what is done with the pointer, only its name, because the place says
+    /// nothing later. Task content: it goes to the model, never to the log.
+    pub what: String,
     pub state: ActionState,
+}
+
+/// One line of at most `limit` characters; «…» says that there was more.
+pub fn cut(text: &str, limit: usize) -> String {
+    let one = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one.chars().count() <= limit { one } else { format!("{}…", one.chars().take(limit.saturating_sub(1)).collect::<String>()) }
+}
+
+/// The words of the user in a task, whole if they fit. If not, the first ones, which say what it is about, and the newest.
+pub fn joined(words: &[String], between: &str, limit: usize) -> String {
+    let Some((first, rest)) = words.split_first() else { return String::new() };
+    let first = cut(first, if rest.is_empty() { limit } else { limit * 2 / 3 });
+    let mut left = limit.saturating_sub(first.chars().count());
+    let mut out = vec![];
+    for w in rest.iter().rev() {
+        let w = cut(w, limit);
+        let length = w.chars().count() + between.chars().count();
+        if length > left {
+            out.push("…".to_string());
+            break;
+        }
+        left -= length;
+        out.push(w);
+    }
+    out.push(first);
+    out.reverse();
+    out.join(between)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +83,9 @@ pub struct Ledger {
 pub const NOTES_LIMIT: usize = 6000;
 pub const NOTE_LIMIT: usize = 600;
 pub const NOTES_WARNING: usize = 4800;
+/// What is kept of the text of a command, and of the words of the user when they are summed up.
+const ACTION_LIMIT: usize = 60;
+const INSTRUCTIONS_LIMIT: usize = 3_000;
 
 impl Ledger {
     pub fn notes_length(&self) -> usize {
@@ -118,9 +150,9 @@ impl Ledger {
         }
     }
 
-    pub fn queue(&mut self, name: &str) -> usize {
+    pub fn queue(&mut self, what: &str) -> usize {
         let id = self.actions.last().map_or(0, |a| a.id) + 1;
-        self.actions.push(ActionRecord { id, name: name.to_string(), state: ActionState::Queued });
+        self.actions.push(ActionRecord { id, what: cut(what, ACTION_LIMIT), state: ActionState::Queued });
         id
     }
 
@@ -138,6 +170,21 @@ impl Ledger {
         self.count(&[ActionState::Sent, ActionState::Partial, ActionState::Verified]) > 0
     }
 
+    /// What was sent, for the tasks that come later: the last ones, and how many times each if they repeat.
+    pub fn sent(&self) -> String {
+        let mut runs: Vec<(&str, usize)> = vec![];
+        for a in self.actions.iter().filter(|a| matches!(a.state, ActionState::Sent | ActionState::Partial | ActionState::Verified)) {
+            match runs.last_mut() {
+                Some((what, times)) if *what == a.what => *times += 1,
+                _ => runs.push((&a.what, 1)),
+            }
+        }
+        let start = runs.len().saturating_sub(12);
+        let list: Vec<String> =
+            runs[start..].iter().map(|(what, times)| if *times > 1 { format!("{what} x{times}") } else { (*what).to_string() }).collect();
+        list.join(", ")
+    }
+
     /// For the model: words so far and the last steps. Deliberately short; the new image says the rest.
     pub fn summary(&self, machine: &str) -> String {
         let list = |states: &[ActionState]| {
@@ -150,14 +197,13 @@ impl Ledger {
                 .rev()
                 .take(20)
                 .rev()
-                .map(|a| format!("#{} {}{}", a.id, a.name, if a.state == ActionState::Partial { " (partly)" } else { "" }))
+                .map(|a| format!("#{} {}{}", a.id, a.what, if a.state == ActionState::Partial { " (partly)" } else { "" }))
                 .collect();
             if found.is_empty() { "nothing".to_string() } else { found.join(", ") }
         };
-        let start = self.instructions.len().saturating_sub(6);
         format!(
             "Instruction: {}\nSent to the {}: {}. Not done: {}.",
-            self.instructions[start..].join("\nThen: "),
+            joined(&self.instructions, "\nThen: ", INSTRUCTIONS_LIMIT),
             machine,
             list(&[ActionState::Sent, ActionState::Partial, ActionState::Verified]),
             list(&[ActionState::Queued, ActionState::Refused, ActionState::Cancelled]),
@@ -245,16 +291,21 @@ mod tests {
     fn notes_and_summary() {
         let mut l = Ledger::default();
         l.told("open notepad");
-        let a = l.queue("open_app");
+        let a = l.queue("open_app notepad");
         l.settle(a, ActionState::Sent);
-        let b = l.queue("type");
+        let b = l.queue("type Ana");
         l.settle(b, ActionState::Partial);
         let c = l.queue("click");
         l.settle(c, ActionState::Refused);
         assert_eq!(
             l.summary("PC"),
-            "Instruction: open notepad\nSent to the PC: #1 open_app, #2 type (partly). Not done: #3 click."
+            "Instruction: open notepad\nSent to the PC: #1 open_app notepad, #2 type Ana (partly). Not done: #3 click."
         );
+        for _ in 0..3 {
+            let d = l.queue("click");
+            l.settle(d, ActionState::Verified);
+        }
+        assert_eq!(l.sent(), "open_app notepad, type Ana, click x3");
         assert_eq!(l.note(&"x".repeat(700)), NoteResult::Cut);
         assert_eq!(l.notes_length(), 600);
         for _ in 0..9 {
@@ -264,6 +315,20 @@ mod tests {
         assert!(l.notes_block().unwrap().contains("Notes are nearly full (6000 of 6000 characters)"));
         assert!(l.rewrite_notes("short"));
         assert_eq!(l.notes_block().unwrap(), "Your notes from earlier screens of this task, oldest first:\n1. short");
+    }
+
+    #[test]
+    fn what_a_task_is_about_is_not_lost_among_the_words_that_follow() {
+        let mut l = Ledger::default();
+        l.told("the guests are Ana, Luis and Marta");
+        for i in 0..300 {
+            l.told(&format!("next, number {i}"));
+        }
+        let text = l.summary("PC");
+        assert!(text.starts_with("Instruction: the guests are Ana, Luis and Marta\nThen: …\nThen: next, number "), "{text}");
+        assert!(text.contains("Then: next, number 299\nSent") && text.chars().count() < INSTRUCTIONS_LIMIT + 200, "{text}");
+        assert_eq!(joined(&["a".into(), "b".into()], " / ", 100), "a / b");
+        assert_eq!(cut("one\n two  three", 9), "one two …");
     }
 
     #[test]

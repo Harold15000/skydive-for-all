@@ -191,7 +191,11 @@ const TEMPLATE: &[(&str, &str, &str)] = &[
     ("tier = fast", "leave blank to not ask for a service tier", "vacío para no pedir nivel de servicio"),
     ("budget_usd = 5", "the most it spends on OpenAI in total; 0: no limit", "lo más que gasta en OpenAI en total; 0: sin tope"),
     ("max_steps = 0", "requests per task; 0: no limit (also in the menu)", "peticiones por tarea; 0: sin límite (también en el menú)"),
-    ("memory = yes", "no: do not learn or use what was learned (recipes.json)", "no: no aprende ni usa lo aprendido (recipes.json)"),
+    (
+        "memory = yes",
+        "no: do not learn, and forget what you asked when the app is closed",
+        "no: no aprende, y al cerrar la app olvida lo que le has pedido",
+    ),
     ("only_esc_stops = no", "yes: your mouse and keyboard do not pause a task", "yes: tu ratón y tu teclado no paran una tarea"),
     (
         "blocked_apps =",

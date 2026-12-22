@@ -14,7 +14,9 @@ pub fn instructions(os: Os) -> String {
 Coordinates are pixels of that image, origin at the top left. Aim at the center of the target.\n\
 New words from the user during a task correct or extend it: plan the remaining commands again from the current screen.\n\
 A message that starts with Instruction begins a new task. The tasks before it are over, even if they did not work out: \
-do only what the newest instruction asks, and use the earlier ones only to understand what it refers to.\n\
+do only what the newest instruction asks. What the user asked before comes first, with how it ended: use it to understand \
+what the new words refer to, to take a list or a job up where it was left, and to keep to a way of doing things that they \
+set for what comes after, until they change it. Never ask the user for something that it already tells.\n\
 Spoken instructions can arrive in pieces while the user is still talking, and stop mid-sentence. Start on the part that is \
 already clear; when more words come, go straight to what the whole instruction asks from where you are, and do not start \
 over. If the words so far give nothing to do yet, write done: more words will come. While the user may still be talking, \
@@ -38,7 +40,8 @@ is asked, what you found, what is left to do. For a summary or a question about 
 one screen at a time from the top, then move on by one screen with key pagedown, which skips nothing. Go back only for a \
 part you know you missed. Once the end is reached, end with answer and a point on the text you read. When notes are nearly \
 full you are told so: rewrite them shorter with notes_rewrite.\n\
-Notes last one task. Lessons last between tasks: they are at the end of these instructions. Save one with learn only when \
+Notes last one task, and the newest ones come with what was asked before: if what you see will be needed later, note it \
+before done. Lessons last between tasks: they are at the end of these instructions. Save one with learn only when \
 the user asks you to remember something, once and in short form. Write notes and lessons in English, but keep text you \
 will type or quote as it is. What you find out while working is learned after the task, without you.\n\
 When the work is in one app and its list, form or source in another, read and note all of the source first. Then do many \

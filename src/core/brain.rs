@@ -28,6 +28,7 @@ use super::event::{Event, EventKind};
 use super::executor::{Evidence, Executor, StepContext};
 use super::gate::{Gate, InputSink};
 use super::geometry::{Geometry, Point, Rect};
+use super::conversation;
 use super::ledger::{ActionState, EarlierScreens, Ledger, NoteResult, NOTES_LIMIT, NOTES_WARNING, NOTE_LIMIT};
 use super::lessons::{Learned, Lessons, LESSONS_LIMIT, LESSONS_WARNING, LESSON_LIMIT};
 use super::log::Log;
@@ -247,6 +248,10 @@ struct State {
     /// Pending signals for the loop thread: one per open task.
     wakes: usize,
     draft: Draft,
+    /// What was asked and done before this task, as the model got it: a long task keeps it when it is summed up.
+    before: Option<String>,
+    /// Where the messages of the task before this one start in the history.
+    last_from: usize,
     /// Apps whose data the model already saw in the current chain: without a chain, they are given again.
     facts_seen: HashSet<String>,
     last_task: Option<LastTask>,
@@ -338,6 +343,9 @@ fn merge_more(pending: Vec<Words>) -> Vec<Words> {
     out
 }
 
+/// Of a task that is over, or that is summed up, the last messages go as they were.
+const LAST_MESSAGES: usize = 12;
+
 fn short(text: &str, length: usize) -> String {
     text.trim().chars().take(length).collect()
 }
@@ -416,6 +424,8 @@ impl Brain {
                 instructions,
                 wakes: 0,
                 draft: Draft::default(),
+                before: None,
+                last_from: 0,
                 facts_seen: HashSet::new(),
                 last_task: None,
             }),
@@ -1112,6 +1122,10 @@ the same one again if it is not finished, or end the task."
         self.marks.new_task(now_ms());
         s.task_open = true;
         s.ledger = s.interrupted.as_ref().map(|i| i.0.clone()).unwrap_or_default();
+        if s.interrupted.is_some() {
+            // It goes on: its end will tell both.
+            self.memory.conversation.take_last();
+        }
         s.task_count += 1;
         s.task_ended = false;
         s.draft = Draft { started: now_ms(), ..Draft::default() };
@@ -1123,11 +1137,24 @@ the same one again if it is not finished, or end the task."
         self.frames.wake();
     }
 
-    fn close_task(&self, s: &mut State, outcome: &str, reason: Option<Rejection>, failure: Option<&str>) {
+    /// `end`: how it ended, for the model, in the tasks that come later.
+    fn close_task(&self, s: &mut State, outcome: &str, reason: Option<Rejection>, failure: Option<&str>, end: &str) {
         if s.task_ended {
             return;
         }
         s.task_ended = true;
+        if !s.ledger.instructions.is_empty() {
+            let entry = conversation::Entry {
+                at: wall_ms(now_ms()),
+                asked: s.ledger.instructions.clone(),
+                app: s.draft.apps.last().cloned().unwrap_or_default(),
+                sent: s.ledger.sent(),
+                end: end.to_string(),
+                notes: s.ledger.notes.clone(),
+                ..Default::default()
+            };
+            self.memory.conversation.add(entry, self.memory.is_enabled());
+        }
         s.task_log.write(
             "task_ended",
             json!({
@@ -1233,7 +1260,7 @@ the same one again if it is not finished, or end the task."
                 self.fail(error);
             }
             let mut s = self.lock();
-            self.close_task(&mut s, "replaced", None, None);
+            self.close_task(&mut s, "replaced", None, None, "cut off by the words that came next");
             self.stop_requested.store(false, Ordering::SeqCst);
             // Words that arrived while the last task was ending start the next one.
             if s.pending.is_empty() {
@@ -1355,11 +1382,18 @@ the same one again if it is not finished, or end the task."
             // A task starts from the text of previous ones, never from their images.
             s.chain = None;
             s.socket_failed = false;
-            let keep = s.history.len().saturating_sub(12);
-            s.history.drain(..keep);
+            // All of them go in short, and of the last one also its last messages.
+            let from = s.last_from.max(s.history.len().saturating_sub(LAST_MESSAGES)).min(s.history.len());
+            s.history.drain(..from);
             // The recipes were for the previous task; the ones for this one are searched with its words.
-            s.history.retain(|m| !(m.role == "user" && m.content.starts_with(RECIPES_LEAD)));
+            s.history.retain(|m| !(m.role == "user" && (m.content.starts_with(RECIPES_LEAD) || m.content.starts_with(conversation::LEAD))));
+            s.before = self.memory.conversation.text(wall_ms(now_ms()), self.memory.is_enabled());
+            if let Some(text) = s.before.clone() {
+                s.task_log.write("conversation_given", json!({"length": text.chars().count(), "tasks": text.matches("\n- ").count()}));
+                s.history.insert(0, Message::user(text));
+            }
             s.draft.from = s.history.len();
+            s.last_from = s.draft.from;
             // Lessons are read at the start of each task: this way a whole task uses the same instructions.
             s.instructions = Arc::new(prompt::with_lessons(options.os, &self.lessons.text()));
             if s.posted { s.last_input_at.map(|t| t + options.settle) } else { None }
@@ -1688,17 +1722,19 @@ different way is left."
         true
     }
 
-    /// A long task keeps its words, what was done, and the last steps; the images were never here.
+    /// A long task keeps what came before it, its words, what was done, and the last steps; the images were never here.
     fn compact(s: &mut State, os: Os) {
         if s.history.len() <= 40 {
             return;
         }
-        let tail: Vec<Message> = s.history[s.history.len() - 12..].to_vec();
-        let mut history = vec![Message::user(format!("The task so far.\n{}", s.ledger.summary(os.owner_machine())))];
+        let tail: Vec<Message> = s.history[s.history.len() - LAST_MESSAGES..].to_vec();
+        let mut history: Vec<Message> = s.before.iter().map(|text| Message::user(text.clone())).collect();
+        s.draft.from = history.len();
+        s.last_from = s.draft.from;
+        history.push(Message::user(format!("The task so far.\n{}", s.ledger.summary(os.owner_machine()))));
         history.extend(tail);
         s.history = history;
         s.chain = None;
-        s.draft.from = 0;
     }
 
     fn take_words(&self, s: &mut State, first: bool, geometry: &Geometry) {
@@ -2376,7 +2412,8 @@ have changed things since, so only the new image counts. Never repeat what was s
             event.point = step.coordinates().first().and_then(|p| frame.geometry.point(p.x, p.y));
             self.emit(&s, event);
             let latest = self.frames.latest();
-            let action = (step.name != "wait").then(|| s.ledger.queue(&step.name));
+            let what = if matches!(step.command, Command::Type(_) | Command::Key(_) | Command::OpenApp(_)) { &line } else { &step.name };
+            let action = (step.name != "wait").then(|| s.ledger.queue(what));
             let context = StepContext {
                 run,
                 turn,
@@ -2675,7 +2712,17 @@ on the current screen, or note what you need from it first."
             EventKind::Failed => "failed",
             _ => "stopped",
         };
-        self.close_task(s, outcome, event.reason, failure);
+        let note = event.note.as_deref().unwrap_or("").trim();
+        let end = match event.kind {
+            EventKind::Finished if note.is_empty() || note == "Done" => "done".to_string(),
+            EventKind::Finished => format!("done, {note}"),
+            EventKind::Answered => format!("you answered \"{note}\""),
+            EventKind::Asked => format!("you asked \"{note}\""),
+            EventKind::FinishedWithoutAction | EventKind::FinishedUnverified => note.to_string(),
+            EventKind::Failed => format!("it was not finished: {note}"),
+            _ => format!("it was stopped: {note}"),
+        };
+        self.close_task(s, outcome, event.reason, failure, end.trim_end_matches('.'));
         if !s.ended.insert(run) {
             return;
         }

@@ -717,6 +717,105 @@ fn a_new_task_cuts_the_reflection_and_it_comes_back_later() {
     s.brain.shutdown();
 }
 
+/// A folder of its own, for what is read again when the app opens.
+fn folder(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("{}-brain-{name}-{}", crate::brand::TECH, std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// The messages of each request that has the instructions, without the image.
+fn told(s: &Session) -> Vec<Vec<String>> {
+    let requests = s.model.requests.lock().unwrap();
+    let list = |r: &serde_json::Value| r["input"].as_array().unwrap().iter().filter_map(|m| m["content"].as_str().map(str::to_string)).collect();
+    requests.iter().filter(|r| r["input"][0]["role"] == "developer").map(list).collect()
+}
+
+/// Types a word in each of `steps` turns of the first task, notes something and ends; the ones after it are done at once.
+fn one_long_task(steps: usize) -> impl Fn(&Request) -> Vec<String> {
+    let turn = std::sync::atomic::AtomicUsize::new(0);
+    move |_| match turn.fetch_add(1, Ordering::SeqCst) {
+        i if i < steps => vec![format!("type word{i}")],
+        i if i == steps => vec!["note the last one was row 9".into(), "done".into()],
+        _ => vec!["done".into()],
+    }
+}
+
+#[test]
+fn new_words_go_on_from_a_long_task_also_after_the_app_was_closed() {
+    let dir = folder("goes-on");
+    let open = || Arc::new(Memory::load(dir.join("recipes.json"), Os::Windows));
+    let s = session_with(ScriptedModel::new(one_long_task(9)), Arc::new(Lessons::in_memory()), open());
+    s.brain.submit("write the guests: Ana, Luis and Marta");
+    assert_eq!(s.ending().kind, EventKind::Finished);
+    s.next_task("now the next one");
+    let given = |s: &Session| told(s).into_iter().find(|m| m.last().unwrap().contains("next one")).unwrap();
+    let history = given(&s);
+    let first = &history[0];
+    assert!(first.starts_with(crate::core::conversation::LEAD), "{first}");
+    assert!(first.contains("- In notepad, \"write the guests: Ana, Luis and Marta\" You sent: type word0, "), "{first}");
+    assert!(first.contains("type word8. It ended: done. Your notes from it: the last one was row 9"), "{first}");
+    // Of its messages, only the last ones.
+    assert_eq!(history.len(), 1 + LAST_MESSAGES + 1);
+    assert_eq!(history.iter().filter(|m| m.starts_with(crate::core::conversation::LEAD)).count(), 1);
+    s.brain.shutdown();
+
+    let s = session_with(ScriptedModel::new(|_| vec!["done".into()]), Arc::new(Lessons::in_memory()), open());
+    s.brain.submit("and the next one");
+    s.ending();
+    let history = given(&s);
+    assert_eq!(history.len(), 2);
+    let first = &history[0];
+    assert!(first.contains("Ana, Luis and Marta") && first.contains("\"now the next one\" It ended: "), "{first}");
+    s.brain.shutdown();
+    // Without memory, it only lasts while the app is open.
+    let memory = open();
+    memory.set_enabled(false);
+    let s = session_with(ScriptedModel::new(|_| vec!["done".into()]), Arc::new(Lessons::in_memory()), memory);
+    s.brain.submit("and the next one");
+    s.ending();
+    assert_eq!(given(&s).len(), 1);
+    s.next_task("the next one again");
+    assert!(told(&s).last().unwrap()[0].contains("\"and the next one\""));
+    s.brain.shutdown();
+    assert!(!std::fs::read_to_string(dir.join("conversation.json")).unwrap().contains("and the next one again"));
+}
+
+#[test]
+fn a_task_that_is_summed_up_keeps_what_was_asked_before() {
+    let turn = std::sync::atomic::AtomicUsize::new(0);
+    let s = session(
+        move |_| match turn.fetch_add(1, Ordering::SeqCst) {
+            0 => vec!["done".into()],
+            i if i < 40 => vec![format!("type word{i}")],
+            _ => vec!["done".into()],
+        },
+        Arc::new(Lessons::in_memory()),
+    );
+    s.brain.submit("the guests are Ana, Luis and Marta");
+    s.ending();
+    s.next_task("write them all");
+    let last = told(&s).pop().unwrap();
+    assert!(last.len() <= 41 && last[0].contains("the guests are Ana, Luis and Marta"), "{}", last[0]);
+    assert!(last[1].starts_with("The task so far.\nInstruction: write them all\nSent to the PC: "), "{}", last[1]);
+    assert!(last[1].contains(" type word"), "{}", last[1]);
+    s.brain.shutdown();
+}
+
+#[test]
+fn a_task_that_was_paused_and_goes_on_is_told_once() {
+    let s = slow_session(150.0, |r| if last_user(r).contains("go on") { vec!["done".into()] } else { vec!["ask_user which one?".into()] });
+    s.brain.submit("write the first guest");
+    assert_eq!(s.ending().kind, EventKind::Asked);
+    s.next_task("Ana, go on");
+    s.next_task("go on with the next");
+    let first = told(&s).last().unwrap()[0].clone();
+    assert_eq!(first.matches("write the first guest").count(), 1, "{first}");
+    assert!(first.contains("\"write the first guest\" and then \"Ana, go on\" It ended: "), "{first}");
+    s.brain.shutdown();
+}
+
 #[test]
 fn with_memory_off_nothing_is_given_or_kept() {
     let memory = memory_with_calculator();
