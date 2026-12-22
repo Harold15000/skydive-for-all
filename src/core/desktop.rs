@@ -74,6 +74,11 @@ pub trait Desktop: Send + Sync {
     fn own_pid(&self) -> Pid {
         std::process::id()
     }
+    /// Where the user last clicked. The click itself tells, if the system hears it: with a remote desktop or a tablet, the
+    /// pointer can get there after it.
+    fn clicked_at(&self) -> Option<Point> {
+        self.pointer()
+    }
     /// Where the user pointer is, in desktop pixels, for «aquí» and «allí». None if the system does not say so.
     fn pointer(&self) -> Option<Point> {
         None

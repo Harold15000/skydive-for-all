@@ -68,6 +68,8 @@ static LAST_USER: AtomicU64 = AtomicU64::new(0);
 /// inject: GlazeWM sends its own event to bring a window to the front, and that counts in LAST_USER (it does not
 /// carry the mark of the app) even if no one touched anything. The task tests look at this one.
 static LAST_PHYSICAL: AtomicU64 = AtomicU64::new(0);
+/// Where the user last clicked.
+static LAST_CLICK: Mutex<Option<Point>> = Mutex::new(None);
 /// The virtual talk key (0: none) and whether the hook swallows it while in use.
 static TALK_VK: AtomicU32 = AtomicU32::new(0);
 static SWALLOW: AtomicBool = AtomicBool::new(false);
@@ -204,7 +206,12 @@ unsafe extern "system" fn mouse(code: i32, wparam: WPARAM, lparam: LPARAM) -> LR
         note(m.dwExtraInfo, m.flags & LLMHF_INJECTED != 0);
         let raw = match wparam.0 as u32 {
             WM_MOUSEMOVE => Some(Raw::Move { at: Point::new(m.pt.x as f64, m.pt.y as f64), own }),
-            WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN => Some(Raw::Button { own }),
+            WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN => {
+                if !own && let Ok(mut last) = LAST_CLICK.lock() {
+                    *last = Some(Point::new(m.pt.x as f64, m.pt.y as f64));
+                }
+                Some(Raw::Button { own })
+            }
             WM_MOUSEWHEEL | WM_MOUSEHWHEEL => Some(Raw::Wheel { own }),
             _ => None,
         };
@@ -214,6 +221,10 @@ unsafe extern "system" fn mouse(code: i32, wparam: WPARAM, lparam: LPARAM) -> LR
     }
     // SAFETY: as above.
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+pub fn last_click() -> Option<Point> {
+    *LAST_CLICK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// What the watcher does with what it sees. Called from its thread: it must not wait for anything.

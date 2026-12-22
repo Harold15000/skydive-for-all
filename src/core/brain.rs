@@ -828,7 +828,7 @@ impl Inner {
         }
         match reason {
             Rejection::TakeoverClick => {
-                let at = self.desktop.pointer();
+                let at = self.desktop.clicked_at();
                 self.marks.user_clicked(at, now_ms());
                 self.log.write("guide_click", json!({"pointer_known": at.is_some()}));
             }

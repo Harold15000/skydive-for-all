@@ -46,6 +46,8 @@ static LAST_USER: AtomicU64 = AtomicU64::new(0);
 /// When there was physical input (from the HID system, not set by any program).
 static LAST_PHYSICAL: AtomicU64 = AtomicU64::new(0);
 
+/// Where the user last clicked.
+static LAST_CLICK: Mutex<Option<Point>> = Mutex::new(None);
 /// When the app last sent something.
 static LAST_OWN: AtomicU64 = AtomicU64::new(0);
 /// When a program, and not a keyboard, pressed the talk key; 0 if it was a keyboard.
@@ -81,6 +83,10 @@ pub fn modifiers_held() -> bool {
     let held = USER_HELD.load(Ordering::SeqCst);
     HELD_KEYS.iter().any(|k| held & (1 << k) != 0)
         && any_modifier(CGEventSource::flags_state(CGEventSourceStateID::CombinedSessionState))
+}
+
+pub fn last_click() -> Option<Point> {
+    *LAST_CLICK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// How long the user has been without touching mouse or keyboard; what the app sends does not count.
@@ -195,6 +201,10 @@ unsafe extern "C-unwind" fn tap_callback(
         CGEventType::KeyUp => Some(Raw::Key { code, down: false, own }),
         CGEventType::FlagsChanged => Some(Raw::Key { code, down: modifier_down(code, CGEvent::flags(Some(e))), own }),
         CGEventType::LeftMouseDown | CGEventType::RightMouseDown | CGEventType::OtherMouseDown => {
+            if !own && let Ok(mut last) = LAST_CLICK.lock() {
+                let at = CGEvent::location(Some(e));
+                *last = Some(Point::new(at.x, at.y));
+            }
             Some(Raw::Button { own })
         }
         CGEventType::ScrollWheel => Some(Raw::Wheel { own }),

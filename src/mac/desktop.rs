@@ -578,6 +578,10 @@ impl Desktop for MacDesktop {
         self.own
     }
 
+    fn clicked_at(&self) -> Option<Point> {
+        super::hooks::last_click().or_else(|| self.pointer())
+    }
+
     fn pointer(&self) -> Option<Point> {
         let at = CGEvent::location(CGEvent::new(None).as_deref());
         Some(Point::new(at.x, at.y))

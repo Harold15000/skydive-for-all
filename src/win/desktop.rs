@@ -102,6 +102,10 @@ impl Desktop for WinDesktop {
         self.own
     }
 
+    fn clicked_at(&self) -> Option<Point> {
+        super::hooks::last_click().or_else(|| self.pointer())
+    }
+
     fn pointer(&self) -> Option<Point> {
         let mut at = windows::Win32::Foundation::POINT::default();
         // SAFETY: an output of our own.
