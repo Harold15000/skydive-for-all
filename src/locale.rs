@@ -209,19 +209,19 @@ impl Locale {
 
     fn action(self, verb: &str) -> &'static str {
         match verb {
-            "click" => self.text("clicking", "el clic"),
-            "double_click" => self.text("double-clicking", "el doble clic"),
-            "right_click" => self.text("right-clicking", "el clic derecho"),
-            "type" => self.text("typing", "el texto"),
-            "key" => self.text("pressing the key", "la tecla"),
-            "scroll" => self.text("scrolling", "el desplazamiento"),
-            "drag" => self.text("dragging", "el arrastre"),
-            "hold" => self.text("holding the mouse button", "el arrastre"),
-            "release" => self.text("releasing the mouse button", "el arrastre"),
-            "move" => self.text("moving the pointer", "el arrastre"),
+            "click" => self.text("clicking", "hacer clic"),
+            "double_click" => self.text("double-clicking", "hacer doble clic"),
+            "right_click" => self.text("right-clicking", "hacer clic derecho"),
+            "type" => self.text("typing", "escribir"),
+            "key" => self.text("pressing the key", "pulsar la tecla"),
+            "scroll" => self.text("scrolling", "desplazar"),
+            "drag" => self.text("dragging", "arrastrar"),
+            "hold" => self.text("holding the mouse button", "arrastrar"),
+            "release" => self.text("releasing the mouse button", "arrastrar"),
+            "move" => self.text("moving the pointer", "mover el puntero"),
             "open_app" => self.text("opening the app", "abrir la app"),
-            "wait" => self.text("waiting", "la espera"),
-            _ => self.text("running the command", "la orden"),
+            "wait" => self.text("waiting", "esperar"),
+            _ => self.text("running the command", "ejecutar la orden"),
         }
     }
 
@@ -229,7 +229,7 @@ impl Locale {
         let action = self.action(verb);
         match self {
             Self::En => format!("Checking the screen before {action}"),
-            Self::Es => format!("Comprobando {action} con la pantalla"),
+            Self::Es => format!("Mirando la pantalla antes de {action}"),
         }
     }
 
@@ -237,7 +237,7 @@ impl Locale {
         let action = self.action(verb);
         match self {
             Self::En => format!("Checking the screen after {action}"),
-            Self::Es => format!("Hecho {action}. Mirando otra vez"),
+            Self::Es => format!("Mirando la pantalla después de {action}"),
         }
     }
 
@@ -316,9 +316,9 @@ mod tests {
     #[test]
     fn commands_are_described_in_words() {
         assert_eq!(Locale::En.checking("open_app"), "Checking the screen before opening the app");
-        assert_eq!(Locale::Es.checking("open_app"), "Comprobando abrir la app con la pantalla");
+        assert_eq!(Locale::Es.checking("open_app"), "Mirando la pantalla antes de abrir la app");
         assert_eq!(Locale::En.posted("double_click"), "Checking the screen after double-clicking");
-        assert_eq!(Locale::Es.posted("double_click"), "Hecho el doble clic. Mirando otra vez");
+        assert_eq!(Locale::Es.posted("double_click"), "Mirando la pantalla después de hacer doble clic");
         assert_eq!(Locale::En.checking("unknown_verb"), "Checking the screen before running the command");
     }
 

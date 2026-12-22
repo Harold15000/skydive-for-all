@@ -182,7 +182,8 @@ places: \"pon un vídeo de {{tema}} en YouTube\". It is how the next request lik
 - app: the app where it starts, lowercase as in \"Apps in front\"; empty if it starts from anywhere.\n\
 - steps: at most 6 short steps. Use the assistant's commands where they fit (key, type, open_app, wait), and plain words \
 for what to click or look for, by its label and where it is: \"click Settings at the top right\". Keyboard shortcuts \
-and addresses beat clicks. Never coordinates.\n\
+and addresses beat clicks. Never coordinates, and never a step about waiting for the user to speak or to finish the \
+request: the assistant acts while they talk.\n\
 - avoid: at most 2 traps seen in these tasks, or none.\n\
 \n\
 After the text come small images, one for each click: what was under the pointer when the assistant clicked, with a red \

@@ -312,7 +312,7 @@ mod tests {
         c.verb = Some("open_app".into());
         h.apply(&c);
         assert_eq!(h.title(), ui().text("Checking", "Comprobando"));
-        assert_eq!(h.detail(), Some(ui().text("Checking the screen before opening the app", "Comprobando abrir la app con la pantalla")));
+        assert_eq!(h.detail(), Some(ui().text("Checking the screen before opening the app", "Mirando la pantalla antes de abrir la app")));
         assert!(h.is_active());
         assert_eq!(h.gate(), crate::companion::GateState::Working);
         h.apply(&ev(EventKind::Finished, 1).note("Calculator open"));
