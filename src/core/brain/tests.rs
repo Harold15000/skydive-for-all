@@ -82,11 +82,17 @@ fn session_tuned(model: ScriptedModel, lessons: Arc<Lessons>, memory: Arc<Memory
 #[derive(Default)]
 struct Drawn {
     shows: Mutex<Vec<Vec<crate::core::marks::Shown>>>,
+    /// The marks show in the captures, as on Linux.
+    captured: AtomicBool,
 }
 
 impl crate::core::marks::MarksView for Drawn {
     fn show(&self, marks: Vec<crate::core::marks::Shown>) {
         self.shows.lock().unwrap().push(marks);
+    }
+
+    fn in_captures(&self) -> bool {
+        self.captured.load(Ordering::SeqCst)
     }
 }
 
@@ -1002,6 +1008,22 @@ fn control_taken_while_a_reply_draws_stops_it_before_it_acts() {
 }
 
 #[test]
+fn control_taken_while_a_reply_draws_is_not_lost_with_its_marks_nor_when_it_gives_up() {
+    // It removes what it drew and goes on to act. Or it gives up, and it would be told to try another way.
+    for last in ["click 100 50", "finish stuck no way"] {
+        let s = written_slowly(150.0, move |_| vec!["circle 100 50 20".into(), "clear_marks".into(), last.into()]);
+        s.brain.submit("press the button");
+        drawn(&s, 1);
+        assert!(s.brain.inner.user_input(Rejection::TakeoverMove, true));
+        let end = s.ending();
+        assert_eq!((end.kind, end.reason), (EventKind::Stopped, Some(Rejection::TakeoverMove)), "{last}");
+        assert!(s.recorder.0.lock().unwrap().is_empty());
+        assert_eq!(s.model.requests.lock().unwrap().len(), 1);
+        s.brain.shutdown();
+    }
+}
+
+#[test]
 fn control_taken_while_a_reply_draws_counts_at_its_end_unless_the_task_ends_there() {
     // The reply shows something and the task would go on.
     let s = written_slowly(150.0, |_| vec!["circle 100 50 20".into(), "note seen".into()]);
@@ -1026,15 +1048,15 @@ fn control_taken_while_a_reply_draws_counts_at_its_end_unless_the_task_ends_ther
 
 #[test]
 fn a_step_with_the_keyboard_goes_on_when_the_user_pauses() {
-    let script = || {
-        let turn = std::sync::atomic::AtomicUsize::new(0);
-        move |_: &Request| match turn.fetch_add(1, Ordering::SeqCst) {
-            0 => vec!["step 40 60 1 Type the name".to_string(), "wait_keys 20 20 200 40".into()],
+    let turn = std::sync::atomic::AtomicUsize::new(0);
+    let s = session(
+        move |_| match turn.fetch_add(1, Ordering::SeqCst) {
+            0 => vec!["step 40 60 1 Type the name".into(), "wait_keys".into()],
             _ => vec!["done".into()],
-        }
-    };
+        },
+        Arc::new(Lessons::in_memory()),
+    );
     // Ctrl stays down while they look for the S: that is not a pause.
-    let s = session(script(), Arc::new(Lessons::in_memory()));
     s.brain.submit("show me how to save");
     waiting(&s, 1);
     s.recorder.hold_keys(true);
@@ -1047,58 +1069,41 @@ fn a_step_with_the_keyboard_goes_on_when_the_user_pauses() {
     let requests = s.model.requests.lock().unwrap().clone();
     assert!(requests[1].to_string().contains("wait_keys: the user did something and paused"), "{}", requests[1]);
     s.brain.shutdown();
-    // Where the system says nothing of the keys, the text appears on the screen.
-    let s = session(script(), Arc::new(Lessons::in_memory()));
-    s.desktop.blind_to_keys.store(true, Ordering::SeqCst);
-    s.brain.submit("show me how to save");
-    waiting(&s, 1);
-    // The fake capture is of one moment: what is new is what comes after the marks are drawn.
-    let show = |letters: u32| {
-        let mut image = Bgra::filled(400, 200, 200, 200, 200);
-        for i in 0..letters {
-            image.fill_rect(Rect::new(30.0 + 8.0 * f64::from(i), 30.0, 5.0, 14.0), 20, 20, 20);
-        }
-        *s.frames.0.lock().unwrap() = Some(Arc::new(Frame::from_image(image, DISPLAY, now_ms() + 60_000.0)));
-    };
-    show(0);
-    sleep_ms(100.0);
-    show(4);
-    assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
-    assert_eq!(s.logged("user_waited")[0]["outcome"], "typed");
-    s.brain.shutdown();
 }
 
 #[test]
-fn a_click_step_done_with_the_keyboard_goes_on_too() {
-    let turn = std::sync::atomic::AtomicUsize::new(0);
-    let s = session(
-        move |_| match turn.fetch_add(1, Ordering::SeqCst) {
-            0 => vec!["box 100 100 60 24".into(), "wait_user 100 100 60 24".into()],
-            _ => vec!["done".into()],
-        },
-        Arc::new(Lessons::in_memory()),
-    );
-    let show = |button: bool| {
-        let mut image = Bgra::filled(400, 200, 200, 200, 200);
-        if button {
-            image.fill_rect(Rect::new(100.0, 100.0, 60.0, 24.0), 200, 90, 20);
-        }
-        *s.frames.0.lock().unwrap() = Some(Arc::new(Frame::from_image(image, DISPLAY, now_ms() + 60_000.0)));
-    };
-    show(true);
-    s.brain.submit("show me how to save");
-    waiting(&s, 1);
-    sleep_ms(100.0);
-    // They write in another place: the button is still there.
-    s.brain.inner.user_input(Rejection::TakeoverKey, true);
-    sleep_ms(crate::core::marks::WORKED_PAUSE_MS + 200.0);
-    assert!(s.logged("user_waited").is_empty());
-    // Return, and the window with the button closes.
-    s.brain.inner.user_input(Rejection::TakeoverKey, true);
-    show(false);
-    assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
-    assert_eq!(s.logged("user_waited")[0]["outcome"], "typed");
-    s.brain.shutdown();
+fn a_click_step_done_with_the_keyboard_goes_on_when_the_page_changes() {
+    for captured in [false, true] {
+        let turn = std::sync::atomic::AtomicUsize::new(0);
+        let s = session(
+            move |_| match turn.fetch_add(1, Ordering::SeqCst) {
+                0 => vec!["box 100 100 60 24".into(), "wait_user 100 100 60 24".into()],
+                _ => vec!["done".into()],
+            },
+            Arc::new(Lessons::in_memory()),
+        );
+        s.drawn.captured.store(captured, Ordering::SeqCst);
+        // The screen is still until something happens: there is one image, from before the step was shown.
+        let show = |button: bool| {
+            let mut image = Bgra::filled(400, 200, 200, 200, 200);
+            if button {
+                image.fill_rect(Rect::new(100.0, 100.0, 60.0, 24.0), 200, 90, 20);
+            }
+            *s.frames.0.lock().unwrap() = Some(Arc::new(Frame::from_image(image, DISPLAY, now_ms())));
+        };
+        show(true);
+        s.brain.submit("show me how to save");
+        waiting(&s, 1);
+        sleep_ms(60.0);
+        // They press Return, and the page takes longer than their pause to change.
+        s.brain.inner.user_input(Rejection::TakeoverKey, true);
+        sleep_ms(crate::core::marks::WORKED_PAUSE_MS + 400.0);
+        assert!(s.logged("user_waited").is_empty(), "the button is still there");
+        show(false);
+        assert_eq!(s.ending().kind, EventKind::Finished, "{captured}: {:?}", s.kinds());
+        assert_eq!(s.logged("user_waited")[0]["outcome"], "typed");
+        s.brain.shutdown();
+    }
 }
 
 #[test]

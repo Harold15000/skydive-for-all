@@ -8,6 +8,10 @@
 //!   Hyprland socket. Shortcuts also fire on the app's keys and clicks: what arrives immediately after one of its own
 //!   is echo. Other keys are not seen (like with `only_esc_stops`).
 //!
+//! In both cases there are keys that are not seen: the ones just said, or those that come from another computer (LAN
+//! Mouse). While a guide waits for the user, the compositor tells when they do something (`idle::listen`), and what is
+//! neither the pointer, a click nor the talk key counts as typing.
+//!
 //! Without either (sway without group `input`), no one can stop the app from the keyboard: only the capsule and local
 //! control.
 
@@ -49,6 +53,10 @@ const CURSOR_POLL_MS: f64 = 40.0;
 const RESCAN_MS: f64 = 3_000.0;
 /// The value of one touch panel step relative to a mouse pixel, to measure how much it moved.
 const ABS_SCALE: f64 = 0.25;
+/// How long the user is listened to after a guide says that it waits for them. It says so again every 3 s.
+const GUIDING_MS: f64 = 5_000.0;
+/// What the app hears and what the compositor tells of the same thing come this close.
+const SAME_MS: f64 = 50.0;
 
 /// What the watcher does with what it sees. Called from its thread: it must not wait for anything.
 pub struct Handlers {
@@ -95,6 +103,11 @@ struct Shared {
     acting_until: AtomicU64,
     acting: Mutex<bool>,
     acting_signal: Condvar,
+    guiding_until: AtomicU64,
+    /// There is a thread for `idle::listen`.
+    listening: AtomicBool,
+    /// When something last happened that is not typing, or that the app did itself.
+    not_typing_at: AtomicU64,
     alive: AtomicBool,
     quit: AtomicBool,
 }
@@ -116,6 +129,14 @@ impl Shared {
     fn acting(&self) -> bool {
         now_ms() < f64::from_bits(self.acting_until.load(Ordering::SeqCst))
     }
+
+    fn guiding(&self) -> bool {
+        now_ms() < f64::from_bits(self.guiding_until.load(Ordering::SeqCst)) && !self.quit.load(Ordering::SeqCst)
+    }
+
+    fn not_typing(&self) {
+        self.not_typing_at.store(now_ms().to_bits(), Ordering::SeqCst);
+    }
 }
 
 pub struct UserWatch {
@@ -123,6 +144,8 @@ pub struct UserWatch {
     takeovers: Arc<AtomicU64>,
     source: Source,
     compositor: Compositor,
+    /// To the watcher.
+    raw: Sender<Raw>,
     binds: Mutex<Binds>,
     /// How shortcuts are set in this Hyprland; known when the first one is set.
     dialect: Mutex<Option<Dialect>>,
@@ -430,6 +453,9 @@ impl UserWatch {
             acting_until: AtomicU64::new(0f64.to_bits()),
             acting: Mutex::new(false),
             acting_signal: Condvar::new(),
+            guiding_until: AtomicU64::new(0f64.to_bits()),
+            listening: AtomicBool::new(false),
+            not_typing_at: AtomicU64::new(0f64.to_bits()),
             alive: AtomicBool::new(true),
             quit: AtomicBool::new(false),
         });
@@ -470,6 +496,7 @@ impl UserWatch {
             takeovers,
             source,
             compositor,
+            raw: tx,
             binds: Mutex::new(Binds::default()),
             dialect: Mutex::new(None),
             talk,
@@ -530,6 +557,25 @@ impl UserWatch {
 
     /// The app is about to act: it checks the pointer and, in Hyprland, sets the click shortcuts.
     pub fn acting(&self) {
+        self.shared.not_typing();
+        self.watch_mouse();
+    }
+
+    /// A guide waits for the user, or may be about to: their mouse is watched too, and the compositor tells of their keys.
+    pub fn guiding(&self) {
+        self.watch_mouse();
+        self.shared.guiding_until.store((now_ms() + GUIDING_MS).to_bits(), Ordering::SeqCst);
+        if self.shared.listening.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let (shared, compositor, tx) = (self.shared.clone(), self.compositor.clone(), self.raw.clone());
+        let spawned = std::thread::Builder::new().name("activity".into()).spawn(move || activity_loop(compositor, tx, shared));
+        if spawned.is_err() {
+            self.shared.listening.store(false, Ordering::SeqCst);
+        }
+    }
+
+    fn watch_mouse(&self) {
         let was = self.shared.acting();
         self.shared.acting_until.store((now_ms() + ACTING_MS).to_bits(), Ordering::SeqCst);
         if !was {
@@ -939,8 +985,11 @@ fn watch(rx: Receiver<Raw>, talk: u32, only_escape: bool, handlers: Handlers, ta
                     Raw::Key { code, down: false, own: false } => {
                         down.remove(&code);
                     }
-                    Raw::Button { own: false } | Raw::Wheel { own: false } | Raw::Move { own: false, .. } => shared.user(),
+                    Raw::Button { own: false } | Raw::Wheel { own: false } | Raw::Move { own: false, .. } | Raw::Worked => shared.user(),
                     _ => {}
+                }
+                if !matches!(raw, Raw::Worked) && !matches!(raw, Raw::Key { code, .. } if code != talk) {
+                    shared.not_typing();
                 }
                 for r in w.take(raw, now_ms()) {
                     react(r, &handlers, &takeovers);
@@ -1228,6 +1277,31 @@ fn cursor_loop(compositor: Compositor, tx: Sender<Raw>, shared: Arc<Shared>) {
             }
         }
         sleep_ms(CURSOR_POLL_MS);
+    }
+}
+
+/// While a guide waits for the user, what they do that is not the pointer, a click or the talk key: they type.
+fn activity_loop(compositor: Compositor, tx: Sender<Raw>, shared: Arc<Shared>) {
+    loop {
+        let mut pointer = compositor.cursor();
+        let result = super::idle::listen(&|| shared.guiding(), &mut |began| {
+            let at = compositor.cursor();
+            let moved = std::mem::replace(&mut pointer, at) != at;
+            let other = f64::from_bits(shared.not_typing_at.load(Ordering::SeqCst)) > began - SAME_MS;
+            if !moved && !other {
+                let _ = tx.send(Raw::Worked);
+            }
+        });
+        if let Err(e) = result {
+            // It would fail again: a guide goes on when the user says that they did the step.
+            eprintln!("activity: {e}");
+            return;
+        }
+        shared.listening.store(false, Ordering::SeqCst);
+        // A guide asked for more just as this was leaving.
+        if !shared.guiding() || shared.listening.swap(true, Ordering::SeqCst) {
+            return;
+        }
     }
 }
 

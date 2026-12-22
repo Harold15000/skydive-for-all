@@ -31,7 +31,7 @@ pub struct LinDesktop {
     locked: Mutex<(f64, bool)>,
     /// `launch_prefix`: the command that precedes each app opened (the sandbox for the tests in Omarchy).
     launch_prefix: Option<String>,
-    /// The user watcher, to keep listening to their clicks while a guide waits for them.
+    /// The user watcher, to listen to them while a guide waits for them.
     watch: OnceLock<Arc<UserWatch>>,
 }
 
@@ -132,15 +132,10 @@ impl LinDesktop {
 }
 
 impl Desktop for LinDesktop {
-    fn expect_clicks(&self) {
+    fn expect_user(&self) {
         if let Some(watch) = self.watch.get() {
-            watch.acting();
+            watch.guiding();
         }
-    }
-
-    /// Without `/dev/input` none is seen, and with it, not the ones that come from another computer, as with LAN Mouse.
-    fn sees_keys(&self) -> bool {
-        false
     }
 
     fn target(&self, _at: Point) -> Target {

@@ -159,6 +159,8 @@ struct TurnResult {
     ending: Option<Ending>,
     cancelled: bool,
     pacing: Pacing,
+    /// The user took control while it drew, and it ended the task: it counts if the task goes on after all.
+    held: Option<Rejection>,
 }
 
 /// What is noted from the current task to learn from it.
@@ -859,20 +861,30 @@ impl Inner {
             let xs: Vec<f64> = xs.iter().map(|x| x.round()).collect();
             log.write("line_reached", json!({"x": xs, "wall_ms": wall_ms(now_ms()).round()}));
         };
-        let keep = move || desktop.expect_clicks();
+        let keep = move || desktop.expect_user();
         guide::watch(self.marks.clone(), self.frames.clone(), probe, Box::new(keep), Box::new(reached));
     }
 
-    /// `wait_user` and `wait_keys`: until the user takes a step, speaks, or stops, or `USER_WAIT_MS` elapses. Returns since
-    /// when the screen shows what came of the step, to look at it from that point.
-    fn await_user(&self, step: UserStep, run: u64, turn: usize, log: &Log) -> Option<f64> {
+    /// This reply drew something, which may be a step for the user: what they do from now on may be the step.
+    fn drawing(&self) {
+        self.marks.drawing(now_ms());
+        self.desktop.expect_user();
+    }
+
+    /// `wait_user` and `wait_keys`: until the user takes a step, speaks, or stops, or `USER_WAIT_MS` elapses. `seen`: the
+    /// image that the model asked for it from, and until when that one shows what the user did. Returns since when the
+    /// screen shows what came of the step, to look at it from that point.
+    fn await_user(&self, step: UserStep, seen: (&Arc<Frame>, f64), run: u64, turn: usize, log: &Log) -> Option<f64> {
         // Where the system does not say where a click was, the change it made has already told it was a step.
         let located = self.desktop.pointer().is_some();
         let mut before = guide::BeforeClick::default();
-        // Where it does not say that the user presses keys, what they type shows on the screen.
-        let mut sight = (step.keys && !self.desktop.sees_keys()).then(guide::Typing::default);
-        // The step as it was shown.
-        let mut shown: Option<Arc<Frame>> = None;
+        let target = match step {
+            UserStep::Click(area) => area,
+            UserStep::Keys => None,
+        };
+        // The target as it was before the user did anything. Where the captures have the marks, it has to have them too.
+        let mut shown = (!self.marks.in_captures()).then(|| seen.0.clone());
+        let mut compared = 0;
         let interrupted = || {
             let s = self.lock();
             s.run != run
@@ -882,14 +894,14 @@ impl Inner {
                 || self.is_speaking_now()
                 || !self.gate.is_current(run)
         };
-        self.marks.await_user(step, now_ms());
+        self.marks.await_user(step, seen.1, now_ms());
         self.start_guide();
         {
             let s = self.lock();
             self.emit(&s, Event::new(EventKind::Waiting, run).turn(turn));
         }
-        let mut wait = step.area.map_or_else(|| json!({}), |a| Shape::Box(a).numbers());
-        wait["keys"] = json!(step.keys);
+        let mut wait = target.map_or_else(|| json!({}), |a| Shape::Box(a).numbers());
+        wait["keys"] = json!(step == UserStep::Keys);
         log.write("user_wait", wait);
         let started = now_ms();
         let outcome = loop {
@@ -904,18 +916,20 @@ impl Inner {
                 Some(Progress::Typed) => break "typed",
                 None => break "removed",
                 Some(Progress::Pending) => {
+                    // Asked before taking the image, which is at least as new. On a still screen, no newer one comes.
+                    let current = self.frames.checked_at();
                     if let Some(frame) = self.frames.latest() {
-                        // Once the marks are wholly drawn: some systems capture them.
-                        if frame.captured_at > self.marks.drawn_by() + MARKS_SETTLE_MS {
-                            let first = shown.get_or_insert_with(|| frame.clone());
-                            if sight.as_mut().is_some_and(|s| s.look(&frame, step.area)) {
-                                self.marks.user_worked(true, now);
-                            }
-                            // Return instead of the button, or the wheel: what was marked is no longer there.
-                            if let Some(area) = step.area.filter(|_| !step.keys)
-                                && self.marks.worked_instead(now)
-                                && guide::replaced(first, &frame, area)
-                            {
+                        if shown.is_none() && current.max(frame.captured_at) > self.marks.drawn_by() + MARKS_SETTLE_MS {
+                            shown = Some(frame.clone());
+                        }
+                        // Return instead of the button, or the wheel: what was marked is no longer there. A page can take
+                        // its time, so every new image is looked at.
+                        if let (Some(area), Some(first)) = (target, &shown)
+                            && frame.id != compared
+                            && self.marks.worked_instead(now)
+                        {
+                            compared = frame.id;
+                            if guide::replaced(first, &frame, area) {
                                 break "typed";
                             }
                         }
@@ -967,7 +981,7 @@ the same one again if it is not finished, or end the task."
             _ => "the user spoke or stopped before doing it.",
         };
         let mut s = self.lock();
-        let name = if step.keys { "wait_keys" } else { "wait_user" };
+        let name = if step == UserStep::Keys { "wait_keys" } else { "wait_user" };
         s.history.push(Message::user(format!("Results:\n{name}: {said}")));
         done.then(now_ms)
     }
@@ -1487,6 +1501,10 @@ the same one again if it is not finished, or end the task."
                     {
                         drop(s);
                         if !self.must_hold() {
+                            if let Some(reason) = result.held {
+                                self.take_over(reason);
+                                break;
+                            }
                             self.push_back();
                             continue;
                         }
@@ -1817,6 +1835,8 @@ have changed things since, so only the new image counts. Never repeat what was s
     fn turn(self: &Arc<Self>, exec: &mut Executor, frame: Arc<Frame>) -> Result<TurnResult, TaskError> {
         let options = &self.options;
         let frame = self.allowed_frame(frame)?;
+        // Until when it shows what the user did.
+        let current_until = self.frames.latest().filter(|f| f.id != frame.id).map_or_else(now_ms, |f| f.captured_at);
         // What is asked of the system, without the lock.
         let front = self.desktop.front_app();
         let focus = self.desktop.focused_element();
@@ -2167,7 +2187,7 @@ have changed things since, so only the new image counts. Never repeat what was s
                     if !self.marks.available() {
                         results.push(format!("{}: not drawn, this computer cannot draw on the screen", step.name));
                     } else if let Some(on_screen) = shape.to_desktop(&frame.geometry) {
-                        self.marks.drawing();
+                        self.drawing();
                         let id = self.marks.add_named(step.id.as_deref(), on_screen.clone(), now_ms());
                         s.acted = true;
                         let mut numbers = on_screen.numbers();
@@ -2201,7 +2221,7 @@ have changed things since, so only the new image counts. Never repeat what was s
                     if !self.marks.available() {
                         results.push("follow: not done, this computer cannot draw on the screen".into());
                     } else if let Some(on_screen) = area_to_desktop(area, &frame.geometry) {
-                        self.marks.drawing();
+                        self.drawing();
                         self.marks.follow(on_screen, now_ms());
                         s.acted = true;
                         self.start_guide();
@@ -2219,7 +2239,7 @@ have changed things since, so only the new image counts. Never repeat what was s
                         results.push(format!("{}: not done, this computer cannot draw on the screen", step.name));
                     } else if let Some((trigger, action)) = cue_on_screen(on, inner, &frame.geometry, now_ms()) {
                         let numbers = cue_numbers(&trigger, &action, now_ms());
-                        self.marks.drawing();
+                        self.drawing();
                         if self.marks.cue(trigger, action, now_ms()) {
                             s.acted = true;
                             self.start_guide();
@@ -2232,16 +2252,21 @@ have changed things since, so only the new image counts. Never repeat what was s
                     }
                     continue;
                 }
-                Command::WaitUser(area) | Command::WaitKeys(area) => {
+                Command::WaitUser(area) => {
                     commands += 1;
                     match area.map(|a| area_to_desktop(&a, &frame.geometry)) {
                         Some(None) => results.push(format!("{}: not done, the area is outside the image", step.name)),
                         inside => {
-                            let keys = matches!(step.command, Command::WaitKeys(_));
-                            await_user = Some(UserStep { area: inside.flatten(), keys });
+                            await_user = Some(UserStep::Click(inside.flatten()));
                             s.acted = true;
                         }
                     }
+                    break;
+                }
+                Command::WaitKeys => {
+                    commands += 1;
+                    await_user = Some(UserStep::Keys);
+                    s.acted = true;
                     break;
                 }
                 Command::KeepMarks => {
@@ -2598,14 +2623,19 @@ on the current screen, or note what you need from it first."
             return Err(TaskError::Cancelled);
         }
         let goes_on = ending.is_none() && !is_cancelled && lost.is_none() && current_run == run;
+        let mut held = None;
         if let Some(step) = await_user.filter(|_| goes_on) {
             // The response ended; before the next image, wait for the user to take the step.
-            if let Some(at) = self.await_user(step, run, turn, &log) {
+            if let Some(at) = self.await_user(step, (&frame, current_until), run, turn, &log) {
                 pacing = Pacing { input: Some(at), wait: None, click: None };
             }
-        } else if let Some(reason) = self.marks.reply_over().filter(|_| goes_on && !void) {
+        } else if let Some(reason) = self.marks.reply_over().filter(|_| !void) {
             // It only drew, with no step for the user, and they took control meanwhile.
-            self.take_over(reason);
+            if goes_on {
+                self.take_over(reason);
+            } else if ending.is_some() {
+                held = Some(reason);
+            }
         }
         // Speech cancelled this request, so its end is not a task failure.
         if let Some(lost) = lost {
@@ -2613,7 +2643,7 @@ on the current screen, or note what you need from it first."
                 return Err(TaskError::Model(lost));
             }
         }
-        Ok(TurnResult { ending, cancelled: is_cancelled, pacing })
+        Ok(TurnResult { ending, cancelled: is_cancelled, pacing, held })
     }
 
     // MARK: Events

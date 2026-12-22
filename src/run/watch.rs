@@ -15,6 +15,9 @@ pub enum Raw {
     Button { own: bool },
     Wheel { own: bool },
     Move { at: Point, own: bool },
+    /// The user did something with the keyboard, as far as it can be told (`linux::idle`). It only counts for a guide.
+    #[cfg(target_os = "linux")]
+    Worked,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -166,6 +169,8 @@ impl Watch {
                 self.takeover.take(UserInput::OwnMove, now);
             }
             Raw::Move { at, own: false } => out.extend(self.takeover.take(UserInput::Move(at), now).map(Reaction::Stop)),
+            #[cfg(target_os = "linux")]
+            Raw::Worked => out.push(Reaction::Input(Rejection::TakeoverKey)),
         }
         out
     }

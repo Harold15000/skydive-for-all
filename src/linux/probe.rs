@@ -265,10 +265,10 @@ fn watcher(seconds: f64) -> Result<String, String> {
         },
     )?;
     println!("source={}", w.source().name());
-    w.acting();
     let until = now_ms() + seconds * 1000.0;
     while now_ms() < until {
-        w.acting();
+        // As while a guide waits for the user: it also says when they type.
+        w.guiding();
         sleep_ms(200.0);
     }
     Ok("end".into())

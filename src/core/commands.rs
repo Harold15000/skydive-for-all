@@ -203,8 +203,8 @@ pub enum Command {
     Cue(CueOn, Box<Step>),
     /// Wait for the user to take the step, with a click in the zone if given.
     WaitUser(Option<Rect>),
-    /// The same for a step done with the keyboard; the area is where what they type shows.
-    WaitKeys(Option<Rect>),
+    /// The same for a step done with the keyboard.
+    WaitKeys,
 }
 
 /// When a signal is drawn.
@@ -440,7 +440,7 @@ impl CommandSpec {
             spec("erase", "Remove the mark with that id.", vec![p("id", Kind::Rest, "")]),
             spec("strike", "Cross out and tick the mark with that id, such as a finished step.", vec![p("id", Kind::Rest, "")]),
             spec("wait_user", "Wait for the user to do the step you showed, with a click inside x y w h if given; then your marks are removed and you get a new image to show the next step. Never clicks for them. Last line of a reply.", maybe_xywh()),
-            spec("wait_keys", "The same for a step done with the keyboard, such as typing a name or pressing a shortcut: it ends when they pause, and clicks do not count. Give x y w h around the place where the text shows, if there is one. Last line of a reply.", maybe_xywh()),
+            spec("wait_keys", "The same for a step done with the keyboard, such as typing a name or pressing a shortcut: it ends when they pause, and clicks do not count. Last line of a reply.", vec![]),
         ];
         let mut all = vec![
             spec("click", "Click a point.", click),
@@ -777,13 +777,7 @@ fn build(name: &str, args: &Args) -> Result<Command, CommandError> {
                 Command::WaitUser(Some(Rect::new(n("x")?, n("y")?, n("w")?, n("h")?)))
             }
         }
-        "wait_keys" => {
-            if get(args, "x").is_none() {
-                Command::WaitKeys(None)
-            } else {
-                Command::WaitKeys(Some(Rect::new(n("x")?, n("y")?, n("w")?, n("h")?)))
-            }
-        }
+        "wait_keys" => Command::WaitKeys,
         "done" => Command::Done,
         "finish" => {
             let kind = match t("status")?.as_str() {
@@ -951,8 +945,9 @@ impl Step {
                 usize::MAX
             };
             let words = split_limited(rest, limit);
-            // `done` can have a comment after it; other commands must match their syntax.
-            if words.len() > params.len() && name != "done" {
+            // `done` can have a comment after it, and `wait_keys` a place, like `wait_user`; other commands must match
+            // their syntax.
+            if words.len() > params.len() && !matches!(name.as_str(), "done" | "wait_keys") {
                 return Err(err(format!("{name}: too many values"), TOO_MANY_VALUES));
             }
             for (param, word) in params.iter().zip(words.iter()) {
@@ -1012,7 +1007,7 @@ impl Step {
             Command::Inspect(r) => r.is_some(),
             Command::Answer(_, p) => p.is_some(),
             Command::Mark(_) | Command::Follow(_) | Command::Cue(..) => true,
-            Command::WaitUser(r) | Command::WaitKeys(r) => r.is_some(),
+            Command::WaitUser(r) => r.is_some(),
             _ => !self.coordinates().is_empty(),
         }
     }
@@ -1325,6 +1320,8 @@ mod tests {
         assert_eq!(parsed("strike @s1").command, Command::Strike("s1".into()));
         assert_eq!(parsed("wait_user").command, Command::WaitUser(None));
         assert_eq!(parsed("wait_user 10, 20, 30, 40").command, Command::WaitUser(Some(Rect::new(10.0, 20.0, 30.0, 40.0))));
+        // The model may give it a place too.
+        assert!(["wait_keys", "wait_keys 10 20 30 40"].iter().all(|line| parsed(line).command == Command::WaitKeys));
         let cue = |line: &str| match parsed(line).command {
             Command::Cue(on, inner) => (on, inner.command, inner.id),
             other => panic!("{other:?}"),

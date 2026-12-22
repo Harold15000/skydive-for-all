@@ -155,7 +155,7 @@ mod tests {
             assert!(t.contains("callout <x> <y> <text> - Put a short text box on the screen, pointing at x y."));
             assert!(t.contains("clear_marks - Remove all your marks from the screen.\ncard <x> <y> <text> - "));
             assert!(t.contains("wait_user [x] [y] [w] [h] - "));
-            assert!(t.contains("wait_keys [x] [y] [w] [h] - The same for a step done with the keyboard"));
+            assert!(t.contains("wait_keys - The same for a step done with the keyboard"));
             assert!(t.contains("follow <x> <y> <w> <h> - "));
         }
     }
