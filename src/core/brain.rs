@@ -830,7 +830,7 @@ impl Inner {
             Rejection::TakeoverClick => {
                 let at = self.desktop.clicked_at();
                 self.marks.user_clicked(at, now_ms());
-                self.log.write("guide_click", json!({"pointer_known": at.is_some()}));
+                self.log.write("guide_click", json!({"x": at.map(|p| p.x.round()), "y": at.map(|p| p.y.round())}));
             }
             Rejection::TakeoverKey => self.marks.user_worked(true, now_ms()),
             Rejection::TakeoverScroll => self.marks.user_worked(false, now_ms()),
@@ -888,7 +888,9 @@ impl Inner {
             let s = self.lock();
             self.emit(&s, Event::new(EventKind::Waiting, run).turn(turn));
         }
-        log.write("user_wait", json!({"area": step.area.is_some(), "keys": step.keys}));
+        let mut wait = step.area.map_or_else(|| json!({}), |a| Shape::Box(a).numbers());
+        wait["keys"] = json!(step.keys);
+        log.write("user_wait", wait);
         let started = now_ms();
         let outcome = loop {
             sleep_ms(15.0);

@@ -423,6 +423,8 @@ pub enum Progress {
 #[derive(Clone, Copy, Debug)]
 struct UserWait {
     step: UserStep,
+    /// Where they clicked last, and whether that was the step.
+    click: Option<Point>,
     clicked: bool,
     /// When they last pressed a key or, if the step is not typing, moved the wheel.
     worked_at: Option<f64>,
@@ -434,6 +436,7 @@ impl UserWait {
     }
 
     fn click(&mut self, at: Point) {
+        self.click = Some(at);
         self.clicked |= !self.step.keys && hit(self.step.area, at);
     }
 }
@@ -844,16 +847,17 @@ impl Board {
         had
     }
 
-    /// `wait_user` and `wait_keys`: waits for the user to take the step, which they may have done already, as soon as they
-    /// saw it. Until then, nothing on the screen fades.
+    /// `wait_user` and `wait_keys`: waits for the user to take the step. They may have done it already: as soon as they saw
+    /// it, or after their own words interrupted the wait, which starts again. Until then, nothing on the screen fades.
     pub fn await_user(&self, step: UserStep, now: f64) {
         {
             let mut s = self.lock();
             s.prune(now);
             s.walking = true;
-            let early = s.early.take().unwrap_or_default();
-            let mut wait = UserWait { step, clicked: false, worked_at: early.typed_at };
-            if let Some(at) = early.click {
+            let (early, last) = (s.early.take().unwrap_or_default(), s.waiting.take());
+            let worked_at = early.typed_at.or(last.and_then(|w| w.worked_at));
+            let mut wait = UserWait { step, click: None, clicked: false, worked_at };
+            if let Some(at) = early.click.or(last.and_then(|w| w.click)) {
                 wait.click(at);
             }
             s.waiting = Some(wait);
@@ -1747,6 +1751,12 @@ callout 40 50 «Llamar a Juan»."
         board.user_clicked(Some(Point::new(10.0, 10.0)), 6.0);
         board.await_user(click_in(area), 7.0);
         assert_eq!(board.user_done(7.0), Some(Progress::Pending));
+        // Their own words interrupted the wait, and they did the step before it started again.
+        board.user_clicked(Some(Point::new(2010.0, 110.0)), 7.1);
+        board.await_user(click_in(area), 7.2);
+        assert_eq!(board.user_done(7.2), Some(Progress::Clicked));
+        board.await_user(click_in(Rect::new(2400.0, 500.0, 40.0, 20.0)), 7.3);
+        assert_eq!(board.user_done(7.3), Some(Progress::Pending), "what they said was about something else");
         board.end_walk();
         // The same with the steps that are declared in advance: all that this click triggers, and only that.
         board.clear(8.0);
@@ -1777,9 +1787,11 @@ callout 40 50 «Llamar a Juan»."
         assert!(board.is_typing());
         assert_eq!(board.user_done(12_400.0 + WORKED_PAUSE_MS), Some(Progress::Typed));
         // Without an area, a click step also ends like that. With one, it is told, once for each pause.
+        board.clear(19_000.0);
         board.await_user(UserStep::default(), 20_000.0);
         board.user_worked(false, 20_100.0);
         assert_eq!(board.user_done(22_000.0), Some(Progress::Typed));
+        board.clear(29_000.0);
         board.await_user(click_in(Rect::new(2000.0, 100.0, 40.0, 20.0)), 30_000.0);
         board.user_worked(true, 30_100.0);
         assert!(!board.worked_instead(31_000.0));
