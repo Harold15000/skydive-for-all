@@ -46,6 +46,11 @@ static LAST_USER: AtomicU64 = AtomicU64::new(0);
 /// When there was physical input (from the HID system, not set by any program).
 static LAST_PHYSICAL: AtomicU64 = AtomicU64::new(0);
 
+/// When the app last sent something.
+static LAST_OWN: AtomicU64 = AtomicU64::new(0);
+/// When a program, and not a keyboard, pressed the talk key; 0 if it was a keyboard.
+static PROGRAM_TALK: AtomicU64 = AtomicU64::new(0);
+
 /// The modifiers the user holds, a bit per key code (54 to 62). What the app sends does not count: macOS keeps the flags
 /// of the last event of anyone as the state of the keyboard, so after a Cmd+A of ours it still says «Cmd is down».
 static USER_HELD: AtomicU64 = AtomicU64::new(0);
@@ -113,11 +118,34 @@ fn modifier_down(code: u32, flags: CGEventFlags) -> bool {
     flags.contains(mask) && (own == 0 || raw & own != 0 || raw & twin == 0)
 }
 
-/// Both sources must say so: a false «up» would cut the user off mid-sentence (OVC).
+/// macOS keeps the state of the two keys of a modifier under the left one.
+fn state_code(code: u32) -> u32 {
+    match code {
+        54 => 55,
+        60 => 56,
+        61 => 58,
+        62 => 59,
+        other => other,
+    }
+}
+
+/// Whether a key is still down, to notice a release that was lost. All of it has to say no: a false «up» would cut the
+/// user off mid-sentence (OVC). The flags are not enough: anything the app sends without Cmd, such as a click while the
+/// user speaks, clears them for everybody. What a keyboard pressed stays in the state of the key. What a program pressed,
+/// such as LAN Mouse or a remote desktop, goes with the flags: after something of the app nobody knows, so it counts as
+/// down, and its release or the next key of the user tells.
 fn is_down(code: u32) -> bool {
     let state = CGEventSourceStateID::CombinedSessionState;
-    let key = CGEventSource::key_state(state, code as u16);
-    key || modifier(code).is_some_and(|(mask, _, _)| CGEventSource::flags_state(state).contains(mask))
+    CGEventSource::key_state(state, state_code(code) as u16)
+        || CGEventSource::key_state(state, code as u16)
+        || modifier(code).is_some_and(|(mask, _, _)| CGEventSource::flags_state(state).contains(mask))
+        || code == TALK_CODE && unknown_since(PROGRAM_TALK.load(Ordering::SeqCst), LAST_OWN.load(Ordering::SeqCst))
+}
+
+/// A program pressed the talk key at `pressed` (0: it was a keyboard), and the app has sent something since. Both are the
+/// bits of a time.
+fn unknown_since(pressed: u64, own: u64) -> bool {
+    pressed != 0 && f64::from_bits(own) >= f64::from_bits(pressed)
 }
 
 unsafe extern "C-unwind" fn tap_callback(
@@ -149,11 +177,18 @@ unsafe extern "C-unwind" fn tap_callback(
         {
             LAST_PHYSICAL.store(now.to_bits(), Ordering::SeqCst);
         }
+    } else {
+        LAST_OWN.store(now.to_bits(), Ordering::SeqCst);
     }
     let code = CGEvent::integer_value_field(Some(e), CGEventField::KeyboardEventKeycode) as u32;
     if !own && kind == CGEventType::FlagsChanged {
         let held = held_after(USER_HELD.load(Ordering::SeqCst), code, CGEvent::flags(Some(e)));
         USER_HELD.store(held, Ordering::SeqCst);
+        if code == TALK_CODE && modifier_down(code, CGEvent::flags(Some(e))) {
+            // Only what a program sends says which one.
+            let by_program = CGEvent::integer_value_field(Some(e), CGEventField::EventSourceUnixProcessID) != 0;
+            PROGRAM_TALK.store(if by_program { now.to_bits() } else { 0 }, Ordering::SeqCst);
+        }
     }
     let raw = match kind {
         CGEventType::KeyDown => Some(Raw::Key { code, down: true, own }),
@@ -379,6 +414,15 @@ mod tests {
     const RIGHT_CMD: u64 = 0x10_0010;
     const LEFT_CMD: u64 = 0x10_0008;
     const LEFT_SHIFT: u64 = 0x2_0002;
+
+    #[test]
+    fn a_talk_key_pressed_by_a_program_is_not_given_up_after_something_of_the_app() {
+        let at = |ms: f64| ms.to_bits();
+        assert!(!unknown_since(0, at(5_000.0)), "a keyboard pressed it: its state tells");
+        assert!(!unknown_since(at(1_000.0), 0) && !unknown_since(at(1_000.0), at(900.0)));
+        assert!(unknown_since(at(1_000.0), at(1_200.0)));
+        assert_eq!([54, 55, 60, 61, 62, 53].map(state_code), [55, 55, 56, 58, 59, 53]);
+    }
 
     #[test]
     fn what_the_user_holds_is_told_by_their_own_keys() {
