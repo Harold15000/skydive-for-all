@@ -1,0 +1,396 @@
+//! A running session: capture, brain, input watcher, real input, and voice. Port of `LiveBrainRun` from OVC (MIT,
+//! commit f343f64), with no system-specific code: each system puts its pieces in `Parts`.
+
+pub mod bridge;
+pub mod hold;
+pub mod hud;
+pub mod watch;
+
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::thread::JoinHandle;
+
+use crate::core::brain::{Brain, BrainOptions, Sent};
+use crate::core::clock::now_ms;
+use crate::core::desktop::Desktop;
+use crate::core::event::Event;
+use crate::core::gate::{Gate, InputSink};
+use crate::core::lessons::Lessons;
+use crate::core::log::Log;
+use crate::core::memory::Memory;
+use crate::core::model::{Model, ModelError};
+use crate::core::rejection::Rejection;
+use crate::core::screen::FrameSource;
+use crate::openai::ear::Ear;
+use crate::openai::spend::Spend;
+use crate::openai::voice::{AudioSource, Callbacks, Connect, SpeechTarget, VoiceInput, VoiceOptions, VoiceStatus};
+use bridge::{Bridge, HeldSpeech};
+use hold::{HoldToTalk, MayListen, Notify, TalkKeyEvent};
+
+/// What is needed for voice. Without a key there is no voice: only typing.
+#[derive(Clone)]
+pub struct VoiceParts {
+    pub options: VoiceOptions,
+    pub audio: Arc<dyn AudioSource>,
+    pub connect: Connect,
+    pub callbacks: Callbacks,
+    pub spend: Option<Arc<Spend>>,
+    pub may_listen: MayListen,
+    pub notify: Notify,
+}
+
+pub struct Parts {
+    pub options: BrainOptions,
+    pub model: Arc<dyn Model>,
+    pub frames: Arc<dyn FrameSource>,
+    pub desktop: Arc<dyn Desktop>,
+    pub sink: Arc<dyn InputSink>,
+    pub gate: Arc<Gate>,
+    pub lessons: Arc<Lessons>,
+    /// Recipes and app data.
+    pub memory: Arc<Memory>,
+    pub log: Log,
+    pub on_event: Arc<dyn Fn(Event) + Send + Sync>,
+    pub voice: Option<VoiceParts>,
+}
+
+/// Hands-free.
+#[derive(Default)]
+struct Hands {
+    voice: Option<Arc<VoiceInput>>,
+    /// The last startup or shutdown. A startup that finds a newer one yields.
+    request: u64,
+    /// Shutdown, with phrases still in flight. It waits until they finish so they arrive.
+    finishing: Vec<Arc<VoiceInput>>,
+    /// Closes each removed microphone in order and waits for what they still deliver.
+    closing: Option<JoinHandle<()>>,
+    /// The live ear of each hands-free microphone: it closes when its microphone is fully done.
+    ears: Vec<(Arc<VoiceInput>, Arc<Ear>)>,
+}
+
+impl Hands {
+    fn ear_of(&mut self, input: &Arc<VoiceInput>) -> Option<Arc<Ear>> {
+        let i = self.ears.iter().position(|(v, _)| Arc::ptr_eq(v, input))?;
+        Some(self.ears.remove(i).1)
+    }
+}
+
+pub struct Run {
+    me: Weak<Run>,
+    brain: Brain,
+    pub bridge: Arc<Bridge>,
+    log: Log,
+    voice: Option<VoiceParts>,
+    hold: Option<Arc<HoldToTalk>>,
+    hands: Mutex<Hands>,
+    closed: AtomicBool,
+    /// Typed words still waiting for the keyboard to return to the user's app.
+    sending: AtomicUsize,
+}
+
+impl Run {
+    /// Starts the brain and, with voice, the talk key. The system input watcher calls `bridge`.
+    pub fn start(parts: Parts) -> Arc<Run> {
+        let on_event = parts.on_event.clone();
+        let brain = Brain::new(
+            parts.options,
+            parts.model,
+            parts.frames,
+            parts.desktop,
+            parts.sink,
+            parts.gate.clone(),
+            parts.lessons,
+            parts.memory,
+            parts.log.clone(),
+            move |e| on_event(e),
+        );
+        let bridge = Arc::new(Bridge::new(parts.gate, Arc::downgrade(&brain.inner)));
+        brain.start();
+        let hold = parts.voice.as_ref().map(|v| {
+            let speech = Arc::new(HeldSpeech::new(bridge.clone(), parts.log.clone()));
+            let notify = v.notify.clone();
+            let key_status = Callbacks {
+                on_status: Arc::new(move |status| notify(TalkKeyEvent::Voice(status))),
+                ..v.callbacks.clone()
+            };
+            let input = VoiceInput::new(speech.clone(), v.options.clone(), v.audio.clone(), v.connect.clone(), key_status, v.spend.clone());
+            HoldToTalk::new(input, speech, v.may_listen.clone(), parts.log.clone(), v.notify.clone())
+        });
+        if let Some(hold) = &hold {
+            let weak = Arc::downgrade(hold);
+            bridge.set_talk(Some(Arc::new(move |gesture| {
+                if let Some(hold) = weak.upgrade() {
+                    hold.take(gesture);
+                }
+            })));
+        }
+        Arc::new_cyclic(|me| Run {
+            me: me.clone(),
+            brain,
+            bridge,
+            log: parts.log,
+            voice: parts.voice,
+            hold,
+            hands: Mutex::new(Hands::default()),
+            closed: AtomicBool::new(false),
+            sending: AtomicUsize::new(0),
+        })
+    }
+
+    fn hands(&self) -> MutexGuard<'_, Hands> {
+        self.hands.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn has_voice(&self) -> bool {
+        self.voice.is_some()
+    }
+
+    pub fn is_task_open(&self) -> bool {
+        self.brain.is_task_open()
+    }
+
+    pub fn can_continue(&self) -> bool {
+        self.brain.can_continue()
+    }
+
+    /// Typed words. What was said before is voided by its ticket, even if its end arrives later; what was running for
+    /// this, and a stop or a takeover from now on, also drops these words.
+    pub fn submit(self: &Arc<Self>, text: &str) {
+        if self.closed.load(Ordering::SeqCst) {
+            return;
+        }
+        let sent_at = now_ms();
+        let ticket = self.brain.hold_for_typing();
+        self.sending.fetch_add(1, Ordering::SeqCst);
+        let (run, text) = (self.clone(), text.to_string());
+        let _ = std::thread::Builder::new().name("typed".into()).spawn(move || {
+            // The first look must see the app the user names, with the keyboard already back in it.
+            let start = now_ms();
+            let ready = run.brain.wait_for_focus(start, ticket);
+            run.sending.fetch_sub(1, Ordering::SeqCst);
+            let sent = Sent { at: sent_at, wait_ms: now_ms() - sent_at, focus_ready: ready };
+            if run.closed.load(Ordering::SeqCst) {
+                return run.brain.log_dropped(Some(sent), Rejection::Cancelled);
+            }
+            match run.brain.gate.advance_from(ticket, false, false, true) {
+                Some(next) => run.brain.hear(&text, Some(next), Some(sent), None),
+                // The newest typed words speak for themselves; a stop must be shown.
+                None if run.brain.gate.was_stopped_since(ticket) => run.brain.report_dropped(run.bridge.last_stop(), Some(sent)),
+                // The user pressed the key right after Send and is already talking: both count.
+                None => run.brain.hear_earlier(&text, ticket, Some(sent), None),
+            }
+        });
+    }
+
+    pub fn stop(&self) {
+        self.end(Rejection::Cancelled);
+    }
+
+    /// Requests to the model per task at most, starting from the next task; 0 is unlimited.
+    pub fn set_max_turns(&self, turns: usize) {
+        self.brain.set_max_turns(turns);
+    }
+
+    pub fn max_turns(&self) -> usize {
+        self.brain.max_turns()
+    }
+
+    pub fn open_connection(&self) {
+        if !self.closed.load(Ordering::SeqCst) {
+            self.brain.open_connection();
+        }
+    }
+
+    pub fn pause_for_typing(&self) {
+        if self.brain.is_task_open() {
+            self.end(Rejection::Typing);
+        }
+    }
+
+    /// The recently sent words keep the task paused on their own.
+    pub fn continue_task(&self) {
+        if !self.closed.load(Ordering::SeqCst) && self.sending.load(Ordering::SeqCst) == 0 {
+            self.brain.continue_task();
+        }
+    }
+
+    fn end(&self, reason: Rejection) {
+        self.bridge.note(reason);
+        self.brain.stop_task(reason, true, None);
+    }
+
+    pub fn is_hands_free(&self) -> bool {
+        self.hands().voice.is_some()
+    }
+
+    /// Starts hands-free in its own thread: any previous microphone is closed first, and nothing said counts until
+    /// the new one is open. `on_status` receives the state of its microphone.
+    pub fn start_voice(self: &Arc<Self>, on_status: Arc<dyn Fn(VoiceStatus) + Send + Sync>) -> Result<(), ModelError> {
+        let Some(parts) = self.voice.clone() else {
+            return Err(ModelError::new("missing_key", "Voice needs an OpenAI API key."));
+        };
+        self.stop_voice();
+        let request = self.hands().request;
+        if let Some(hold) = &self.hold {
+            hold.hand_over(request);
+        }
+        let closing = self.hands().closing.take();
+        if let Some(closing) = closing {
+            let _ = closing.join();
+        }
+        if request != self.hands().request || self.closed.load(Ordering::SeqCst) {
+            // The close may have arrived before the talk key sent it.
+            if let Some(hold) = &self.hold {
+                hold.hands_free_ended(request);
+            }
+            return Err(ModelError::new("cancelled", ""));
+        }
+        self.bridge.set_hearing(true);
+        // Live words also in hands-free: a live ear with the talk key's model, which listens only while the service
+        // says speech is happening.
+        let ear = Ear::new(self.bridge.clone(), parts.options.clone(), parts.connect.clone(), parts.callbacks.on_event.clone(), parts.spend.clone());
+        // With `live_ear = no`, the live ear does not connect or hear anything: hands-free is as it was before the
+        // live ear.
+        let hearing = parts.options.ear;
+        if hearing {
+            ear.keep_ready();
+        }
+        let (weak, hold, stopped) = (Arc::downgrade(self), self.hold.clone(), ear.clone());
+        let callbacks = Callbacks {
+            on_status: Arc::new(move |status| {
+                if status == VoiceStatus::Transcribing {
+                    stopped.speech_stopped();
+                }
+                if status == VoiceStatus::Failed {
+                    if let Some(hold) = &hold {
+                        hold.hands_free_ended(request);
+                    }
+                    // It finished, so a start or close afterwards must not treat it as a microphone mid-sentence.
+                    // Note: this is inside the voice engine lock, and `close_voice` takes the two in reverse.
+                    if let Some(run) = weak.upgrade() {
+                        let _ = std::thread::Builder::new().name("voice-failure".into()).spawn(move || {
+                            let failed = {
+                                let mut hands = run.hands();
+                                if hands.request == request { hands.voice.take() } else { None }
+                            };
+                            if let Some(input) = failed {
+                                run.close_ear(&input);
+                            }
+                        });
+                    }
+                }
+                on_status(status);
+            }),
+            ..parts.callbacks.clone()
+        };
+        let (target, audio): (Arc<dyn SpeechTarget>, _) =
+            if hearing { (ear.target(), ear.audio(parts.audio)) } else { (self.bridge.clone(), parts.audio) };
+        let input = VoiceInput::new(target, parts.options, audio, parts.connect, callbacks, parts.spend);
+        {
+            let mut hands = self.hands();
+            hands.voice = Some(input.clone());
+            hands.ears.push((input.clone(), ear.clone()));
+        }
+        if let Err(e) = input.start(true) {
+            let mut hands = self.hands();
+            if hands.voice.as_ref().is_some_and(|v| Arc::ptr_eq(v, &input)) {
+                drop(hands);
+                self.close_voice(false);
+            } else {
+                hands.voice = None;
+                drop(hands);
+            }
+            self.close_ear(&input);
+            return Err(e);
+        }
+        if request != self.hands().request {
+            // It closed while opening; the close may have arrived before there was anything to close.
+            input.abort();
+            self.close_ear(&input);
+            return Err(ModelError::new("cancelled", ""));
+        }
+        Ok(())
+    }
+
+    /// The live ear of a hands-free microphone that already finished. Outside the hands-free lock: closing it
+    /// notifies from inside its engine.
+    fn close_ear(&self, input: &Arc<VoiceInput>) {
+        let ear = self.hands().ear_of(input);
+        if let Some(ear) = ear {
+            ear.close();
+        }
+    }
+
+    /// Turning off hands-free closes its microphone immediately. A phrase said before, or one currently being said,
+    /// is delivered as usual; nothing said after is heard.
+    pub fn stop_voice(&self) {
+        self.close_voice(true);
+    }
+
+    /// `finishing: false`: nothing said counts from here, and every microphone closes right away.
+    fn close_voice(&self, finishing: bool) {
+        if !finishing {
+            self.bridge.set_hearing(false);
+            // Outside the lock: a voice engine that finishes notifies from inside its own.
+            let finishing = self.hands().finishing.clone();
+            for input in finishing {
+                input.abort();
+            }
+        }
+        let mut hands = self.hands();
+        let request = hands.request;
+        hands.request += 1;
+        let Some(input) = hands.voice.take() else {
+            drop(hands);
+            if let Some(hold) = &self.hold {
+                hold.hands_free_ended(request);
+            }
+            return;
+        };
+        if finishing {
+            hands.finishing.push(input.clone());
+        }
+        // The new thread is stored under the same lock, so closes happen in order.
+        let earlier = hands.closing.take();
+        let hold = self.hold.clone();
+        let me = self.me.clone();
+        hands.closing = std::thread::Builder::new()
+            .name("voice-close".into())
+            .spawn(move || {
+                if let Some(earlier) = earlier {
+                    let _ = earlier.join();
+                }
+                if finishing { input.finish() } else { input.abort() }
+                // The talk key may have the microphone back before the last transcription arrives.
+                if let Some(hold) = hold {
+                    hold.hands_free_ended(request);
+                }
+                input.until_over();
+                if let Some(run) = me.upgrade() {
+                    run.hands().finishing.retain(|v| !Arc::ptr_eq(v, &input));
+                    run.close_ear(&input);
+                }
+            })
+            .ok();
+    }
+
+    pub fn shutdown(&self) {
+        if self.closed.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        self.brain.shutdown();
+        self.close_voice(false);
+        self.bridge.set_talk(None);
+        if let Some(hold) = &self.hold {
+            hold.close();
+        }
+        let closing = self.hands().closing.take();
+        if let Some(closing) = closing {
+            let _ = closing.join();
+        }
+        self.log.write("session_ended", serde_json::json!({}));
+    }
+}
+
+#[cfg(test)]
+mod tests;

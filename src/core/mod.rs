@@ -1,0 +1,26 @@
+//! The Open Voice Cursor harness ported to Rust, with nothing OS-specific.
+
+pub mod allow;
+pub mod brain;
+pub mod clock;
+pub mod commands;
+pub mod desktop;
+pub mod event;
+pub mod executor;
+pub mod gate;
+pub mod geometry;
+pub mod ledger;
+pub mod lessons;
+pub mod log;
+pub mod memory;
+pub mod model;
+pub mod motion;
+pub mod os;
+pub mod prompt;
+pub mod reflect;
+pub mod rejection;
+pub mod safety;
+pub mod screen;
+pub mod talk;
+#[cfg(test)]
+pub mod testkit;

@@ -1,0 +1,413 @@
+//! Open apps on Linux: `.desktop` entries from XDG `applications` folders (the same ones the launcher shows), with
+//! their Spanish name if they have one. They are launched via their `Exec` line from the compositor. An app that
+//! already has a window is brought to the front instead of opening another, like on Windows.
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use super::compositor::{Compositor, Window};
+use crate::core::clock::now_ms;
+use crate::core::desktop::AppLaunch;
+use crate::core::safety::Pid;
+
+/// The list is re-read at most this often (unless the requested app is missing).
+const REFRESH_MS: f64 = 60_000.0;
+
+/// Apps requested with different names depending on the language (already lowercase and without accents).
+const ALIASES: [(&str, &str); 12] = [
+    ("calculator", "calculadora"),
+    ("files", "archivos"),
+    ("file manager", "gestor de archivos"),
+    ("text editor", "editor de texto"),
+    ("settings", "configuracion"),
+    ("browser", "navegador"),
+    ("web browser", "navegador web"),
+    ("terminal", "terminal"),
+    ("calendar", "calendario"),
+    ("clock", "reloj"),
+    ("music", "musica"),
+    ("image viewer", "visor de imagenes"),
+];
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Entry {
+    /// The name the launcher shows (Spanish if available).
+    pub name: String,
+    /// Other names to search by: the generic one, the English one, and keywords.
+    pub other_names: Vec<String>,
+    /// The Exec line without field codes (%u, %F…).
+    pub exec: String,
+    pub terminal: bool,
+    /// The window classes it may have: StartupWMClass, the file ID, and the program, in lowercase.
+    pub classes: Vec<String>,
+}
+
+struct Catalog {
+    read_at: f64,
+    entries: Vec<Entry>,
+}
+
+static CATALOG: Mutex<Catalog> = Mutex::new(Catalog { read_at: f64::NEG_INFINITY, entries: Vec::new() });
+
+/// Lowercase and without accents, for comparison.
+pub fn plain(text: &str) -> String {
+    text.trim()
+        .to_lowercase()
+        .chars()
+        .map(|c| match c {
+            'á' | 'à' | 'ä' | 'â' => 'a',
+            'é' | 'è' | 'ë' | 'ê' => 'e',
+            'í' | 'ì' | 'ï' | 'î' => 'i',
+            'ó' | 'ò' | 'ö' | 'ô' => 'o',
+            'ú' | 'ù' | 'ü' | 'û' => 'u',
+            other => other,
+        })
+        .collect()
+}
+
+/// `needle` is in `haystack` as whole words.
+fn has_words(haystack: &str, needle: &str) -> bool {
+    let edge = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
+    haystack.match_indices(needle).any(|(i, _)| edge(haystack[..i].chars().next_back()) && edge(haystack[i + needle.len()..].chars().next()))
+}
+
+fn other_language(query: &str) -> Option<&'static str> {
+    ALIASES.iter().find_map(|&(en, es)| if query == en { Some(es) } else if query == es { Some(en) } else { None })
+}
+
+/// XDG `applications` folders, from highest to lowest priority.
+fn dirs() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    match std::env::var_os("XDG_DATA_HOME") {
+        Some(d) => out.push(PathBuf::from(d).join("applications")),
+        None => {
+            if let Some(h) = &home {
+                out.push(h.join(".local/share/applications"));
+            }
+        }
+    }
+    let data = std::env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".into());
+    for d in data.split(':').filter(|d| !d.is_empty()) {
+        out.push(Path::new(d).join("applications"));
+    }
+    out
+}
+
+/// Strip field codes from an Exec line («firefox %u» → «firefox»).
+fn clean_exec(exec: &str) -> String {
+    let mut out = String::new();
+    let mut chars = exec.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '%' {
+            if chars.next() == Some('%') {
+                out.push('%');
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The program in an Exec line, without path or `env VAR=…` prefix.
+fn program(exec: &str) -> Option<String> {
+    let mut words = exec.split_whitespace();
+    let mut first = words.next()?;
+    if first == "env" {
+        first = words.find(|w| !w.contains('='))?;
+    }
+    Some(first.trim_matches('"').rsplit('/').next()?.to_lowercase())
+}
+
+/// The languages in which the names of the apps matter.
+#[derive(Clone, Debug, Default)]
+pub struct Languages {
+    /// The one of the system: the names that are on screen.
+    pub system: Option<String>,
+    /// Those the user speaks: other names for the same app.
+    pub spoken: Vec<String>,
+}
+
+static LANGUAGES: Mutex<Languages> = Mutex::new(Languages { system: None, spoken: Vec::new() });
+
+/// Reads a `.desktop` entry. None if it is not an app that is shown.
+pub fn parse(id: &str, text: &str, languages: &Languages) -> Option<Entry> {
+    let mut in_entry = false;
+    let (mut name, mut name_here) = (None, None);
+    let (mut exec, mut terminal, mut class, mut others) = (None, false, None, Vec::new());
+    let mut is_app = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_entry = line == "[Desktop Entry]";
+            continue;
+        }
+        if !in_entry {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else { continue };
+        let value = value.trim();
+        // `Name[es]`, `Name[es_ES]`: only in the languages that matter.
+        let (key, tag) = match key.trim().trim_end_matches(']').split_once('[') {
+            Some((key, tag)) => (key, tag.split(['_', '@', '.']).next()),
+            None => (key.trim(), None),
+        };
+        let here = tag.is_some() && tag == languages.system.as_deref();
+        if tag.is_some_and(|t| !here && !languages.spoken.iter().any(|s| s == t)) {
+            continue;
+        }
+        match key {
+            "Type" => is_app = value == "Application",
+            "NoDisplay" | "Hidden" if value == "true" => return None,
+            "Name" if tag.is_none() => name = Some(value.to_string()),
+            "Name" if here => name_here = Some(value.to_string()),
+            "Name" | "GenericName" => others.push(value.to_string()),
+            "Exec" => exec = Some(clean_exec(value)),
+            "Terminal" => terminal = value == "true",
+            "StartupWMClass" => class = Some(value.to_lowercase()),
+            "Keywords" => others.extend(value.split(';').filter(|k| !k.is_empty()).map(str::to_string)),
+            _ => {}
+        }
+    }
+    let exec = exec.filter(|e| !e.is_empty())?;
+    if !is_app {
+        return None;
+    }
+    let shown = name_here.or(name.clone())?;
+    let mut other_names: Vec<String> = name.into_iter().chain(others).filter(|n| *n != shown).collect();
+    other_names.dedup();
+    let mut classes: Vec<String> = Vec::new();
+    for c in [class, Some(id.to_lowercase()), id.rsplit('.').next().map(str::to_lowercase), program(&exec)].into_iter().flatten() {
+        if !c.is_empty() && !classes.contains(&c) {
+            classes.push(c);
+        }
+    }
+    Some(Entry { name: shown, other_names, exec, terminal, classes })
+}
+
+fn read() -> Vec<Entry> {
+    let languages = LANGUAGES.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let mut seen: Vec<String> = Vec::new();
+    let mut out = Vec::new();
+    for dir in dirs() {
+        let Ok(list) = std::fs::read_dir(&dir) else { continue };
+        for f in list.flatten() {
+            let file = f.file_name().to_string_lossy().into_owned();
+            let Some(id) = file.strip_suffix(".desktop") else { continue };
+            // The first folder wins: the user folder overrides the system folder.
+            if seen.iter().any(|s| s == id) {
+                continue;
+            }
+            seen.push(id.to_string());
+            if let Some(entry) = std::fs::read_to_string(f.path()).ok().and_then(|t| parse(id, &t, &languages)) {
+                out.push(entry);
+            }
+        }
+    }
+    out
+}
+
+fn catalog(fresh: bool) -> Vec<Entry> {
+    let mut c = CATALOG.lock().unwrap_or_else(|e| e.into_inner());
+    if fresh || now_ms() - c.read_at > REFRESH_MS {
+        c.entries = read();
+        c.read_at = now_ms();
+    }
+    c.entries.clone()
+}
+
+/// Reads the list in another thread when the app starts.
+pub fn warm(languages: Languages) {
+    *LANGUAGES.lock().unwrap_or_else(|e| e.into_inner()) = languages;
+    let _ = std::thread::Builder::new().name("apps".into()).spawn(|| {
+        catalog(true);
+    });
+}
+
+/// How well `query` describes the app; None if it does not.
+fn score(query: &str, entry: &Entry) -> Option<u32> {
+    let shown = plain(&entry.name);
+    if shown == query {
+        return Some(100);
+    }
+    if entry.classes.iter().any(|c| *c == query || c.replace(['-', '_'], " ") == query) {
+        return Some(90);
+    }
+    if entry.other_names.iter().any(|n| plain(n) == query) {
+        return Some(85);
+    }
+    if shown.starts_with(query) {
+        return Some(70);
+    }
+    if has_words(&shown, query) {
+        return Some(50);
+    }
+    None
+}
+
+/// How well `query` describes an open window, by title or by class.
+fn window_score(query: &str, w: &Window) -> Option<u32> {
+    let title = plain(&w.title);
+    if title == query {
+        return Some(100);
+    }
+    let class = w.class.rsplit('.').next().unwrap_or(&w.class);
+    if w.class == query || class == query || class.replace(['-', '_'], " ") == query {
+        return Some(90);
+    }
+    if title.rsplit(" - ").next().is_some_and(|tail| tail == query) {
+        return Some(80);
+    }
+    if title.starts_with(query) {
+        return Some(70);
+    }
+    if has_words(&title, query) {
+        return Some(50);
+    }
+    None
+}
+
+/// The prefix for `AppLaunch::launch` on an already open window.
+const WINDOW: &str = "window:";
+
+fn owns(entry_classes: &[String], w: &Window) -> bool {
+    let class = w.class.as_str();
+    entry_classes.iter().any(|c| c == class || class.rsplit('.').next() == Some(c.as_str()))
+}
+
+/// The app with that name: its window if already open, otherwise the `.desktop` entry.
+pub fn find(compositor: &Compositor, name: &str, own: Pid) -> Option<AppLaunch> {
+    let query = plain(name);
+    if query.is_empty() {
+        return None;
+    }
+    let alias = other_language(&query);
+    let queries: Vec<&str> = [Some(query.as_str()), alias].into_iter().flatten().collect();
+    let pick = |entries: &[Entry]| {
+        entries
+            .iter()
+            .filter_map(|e| {
+                let best = queries.iter().filter_map(|q| score(q, e)).max()?;
+                Some((best, std::cmp::Reverse(e.name.chars().count()), e.clone()))
+            })
+            .max_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)))
+            .map(|(best, _, e)| (best, e))
+    };
+    let installed = pick(&catalog(false)).or_else(|| pick(&catalog(true)));
+    let windows: Vec<Window> = compositor.windows().into_iter().filter(|w| w.layer == 0 && w.pid != own).collect();
+    if let Some((_, entry)) = &installed {
+        if let Some(w) = windows.iter().find(|w| owns(&entry.classes, w)) {
+            return Some(window_launch(entry.name.clone(), w));
+        }
+    }
+    let open = windows.iter().filter_map(|w| Some((queries.iter().filter_map(|q| window_score(q, w)).max()?, w))).fold(
+        None::<(u32, &Window)>,
+        |best, w| match best {
+            Some(b) if b.0 >= w.0 => Some(b),
+            _ => Some(w),
+        },
+    );
+    match (installed, open) {
+        (Some((by_name, _)), Some((by_window, w))) if by_window > by_name => Some(window_launch(w.title.clone(), w)),
+        (Some((_, e)), _) => Some(entry_launch(&e)),
+        (None, Some((_, w))) => Some(window_launch(w.title.clone(), w)),
+        (None, None) => None,
+    }
+}
+
+fn window_launch(name: String, w: &Window) -> AppLaunch {
+    AppLaunch { name, launch: format!("{WINDOW}{}", w.id), process: Some(w.class.clone()) }
+}
+
+fn entry_launch(e: &Entry) -> AppLaunch {
+    let launch = if e.terminal { format!("xdg-terminal-exec {}", e.exec) } else { e.exec.clone() };
+    AppLaunch { name: e.name.clone(), launch, process: Some(e.classes.join(" ")) }
+}
+
+/// Opens an app, or brings its window to the front. With `prefix` (`launch_prefix`), the command goes after it: in
+/// Omarchy, the tests sandbox, so that what the model opens also sees nothing of the user.
+pub fn launch(compositor: &Compositor, app: &AppLaunch, prefix: Option<&str>) -> Result<(), String> {
+    if let Some(id) = app.launch.strip_prefix(WINDOW) {
+        let id: u64 = id.parse().map_err(|_| "window without a number".to_string())?;
+        return compositor.focus_window(id);
+    }
+    match prefix {
+        Some(p) => compositor.exec(&format!("{p} {}", app.launch)),
+        None => compositor.exec(&app.launch),
+    }
+}
+
+/// The front app is this one: the requested window, or by its class, or by its name in the title.
+pub fn is_in_front(compositor: &Compositor, app: &AppLaunch) -> bool {
+    let Some(front) = compositor.focused() else { return false };
+    if app.launch.strip_prefix(WINDOW).and_then(|r| r.parse::<u64>().ok()) == Some(front.id) {
+        return true;
+    }
+    let classes: Vec<String> = app.process.as_deref().unwrap_or_default().split(' ').map(str::to_string).collect();
+    if owns(&classes, &front) {
+        return true;
+    }
+    let name = plain(&app.name);
+    !name.is_empty() && plain(&front.title).contains(&name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::geometry::Rect;
+
+    const CALC: &str = "[Desktop Entry]\nName=Calculator\nName[es]=Calculadora\nGenericName=Calculator\nExec=gnome-calculator %U\nType=Application\nStartupWMClass=org.gnome.Calculator\nKeywords=math;sum;\n\n[Desktop Action new]\nName=New\nExec=x\n";
+
+    #[test]
+    fn desktop_entries() {
+        let (english, spanish) = (Languages::default(), Languages { system: Some("es".into()), spoken: vec![] });
+        assert_eq!(parse("org.gnome.Calculator", CALC, &english).unwrap().name, "Calculator");
+        assert!(!parse("org.gnome.Calculator", CALC, &english).unwrap().other_names.contains(&"Calculadora".to_string()));
+        // An English system and a user who also speaks Spanish.
+        let both = parse("org.gnome.Calculator", CALC, &Languages { system: Some("en".into()), spoken: vec!["es".into()] }).unwrap();
+        assert_eq!(both.name, "Calculator");
+        assert!(both.other_names.contains(&"Calculadora".to_string()));
+        let e = parse("org.gnome.Calculator", CALC, &spanish).unwrap();
+        assert_eq!(e.name, "Calculadora");
+        assert_eq!(e.exec, "gnome-calculator");
+        assert!(e.other_names.contains(&"Calculator".to_string()));
+        assert!(e.classes.contains(&"org.gnome.calculator".to_string()));
+        assert!(e.classes.contains(&"calculator".to_string()));
+        assert!(e.classes.contains(&"gnome-calculator".to_string()));
+        assert_eq!(parse("x", "[Desktop Entry]\nName=X\nExec=x\nType=Application\nNoDisplay=true\n", &english), None);
+        assert_eq!(parse("x", "[Desktop Entry]\nName=X\nType=Link\nURL=y\n", &english), None);
+        assert_eq!(clean_exec("env FOO=1 app --x %f %%"), "env FOO=1 app --x %");
+        assert_eq!(program("env FOO=1 /usr/bin/App --x").as_deref(), Some("app"));
+    }
+
+    #[test]
+    fn names_match_in_both_languages() {
+        let e = parse("org.gnome.Calculator", CALC, &Languages { system: Some("es".into()), spoken: vec![] }).unwrap();
+        assert_eq!(score("calculadora", &e), Some(100));
+        assert_eq!(score("calculator", &e), Some(90));
+        assert_eq!(score("calc", &e), Some(70));
+        assert_eq!(score("math", &e), Some(85));
+        assert_eq!(score("dora", &e), None);
+        assert_eq!(other_language("calculator"), Some("calculadora"));
+    }
+
+    #[test]
+    fn windows_match_by_title_or_class() {
+        let w = Window {
+            id: 1,
+            pid: 2,
+            class: "org.gnome.texteditor".into(),
+            title: "Notas - Editor de texto".into(),
+            rect: Rect::new(0.0, 0.0, 1.0, 1.0),
+            focused: true,
+            layer: 0,
+        };
+        assert_eq!(window_score("texteditor", &w), Some(90));
+        assert_eq!(window_score("editor de texto", &w), Some(80));
+        assert_eq!(window_score("notas", &w), Some(70));
+        assert!(owns(&["org.gnome.texteditor".to_string()], &w));
+        assert!(owns(&["texteditor".to_string()], &w));
+        assert!(!owns(&["gedit".to_string()], &w));
+    }
+}

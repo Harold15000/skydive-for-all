@@ -1,0 +1,87 @@
+# Settings
+
+Skydive for All keeps its settings in `skydive-for-all.conf`, a text file in its data folder:
+
+| System | Data folder |
+| --- | --- |
+| Windows | `%LOCALAPPDATA%\Programs\Skydive for All\data` |
+| Linux | `~/.local/share/skydive-for-all` (or `$XDG_DATA_HOME/skydive-for-all`) |
+
+The app writes the file the first time it starts, with every setting commented out. Remove the first `#` of a line, change
+its value and restart the app. The companion, the cursor and the steps per task can also be changed from the menu of the
+capsule, and take effect at once.
+
+Yes/no settings accept `yes`, `no`, `on`, `off`, `true` and `false`. Lists are separated by commas.
+
+## Language and voice
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `language` | `auto` | Language of the capsule and its menu: `auto` (the language of the system), `en` or `es`. The environment variable `SKYDIVE_LANG` wins over it. You can *speak* any language. |
+| `voice_languages` | `auto` | Languages the transcription should expect, as two-letter codes: `es, en`. `auto` expects the language of the system plus English, and nothing in particular on an English system. |
+| `words` | | Names the transcription should know: people, projects, products. |
+| `talk_key` | `right_ctrl` | The key you hold to talk. Choose `pause` or `f13`… `f24` to keep Right Ctrl as a modifier. |
+| `swallow_talk_key` | `yes` | Apps do not see the talk key while Skydive is running, so a click can go out while you are still talking. With `no`, apps see it and every click waits until you release Right Ctrl. |
+| `live_ear` | `yes` | In hands-free mode, a second live transcription lets it act while you are still speaking. With `no`, each sentence is transcribed once, at its end: about half the voice cost, and slower. |
+
+## Model and spending
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `model` | `gpt-6.1-terra` | The OpenAI model that looks at the screen and acts. `simulated` makes no requests: it answers what `script` says. |
+| `effort` | `low` | Reasoning effort: `none`, `low`, `medium`, `high`. More effort is slower. |
+| `tier` | `fast` | OpenAI service tier. Leave it blank to use the standard one, at half the price and slower. |
+| `budget_usd` | `5` | The most the app spends in total, over all its sessions, by its own estimate. When it gets there it stops sending requests and says so. `0` removes the limit. |
+| `max_steps` | `0` | Requests to the model per task; `0` is no limit. |
+| `memory` | `yes` | Learn from finished tasks and use what was learned. `no` turns both off. |
+
+## Safety
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `only_esc_stops` | `no` | By default any click, key press or real mouse movement of yours pauses the task. With `yes`, only Esc does. |
+| `blocked_apps` | | Apps where it never acts, by process or app name. Password managers and sign-in screens are always blocked. |
+| `blocked_keys` | | Shortcuts it never presses, such as `alt+tab`. A modifier alone (`win`) blocks every shortcut that uses it. |
+
+## Appearance
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `companion` | `yes` | The animated face of the capsule. `still` keeps its expressions without motion; `no` shows a plain dot. |
+| `cursor` | `no` | Windows only: a second cursor that flies to every click, to follow what it does. |
+| `capsule_in_captures` | `no` | Let screenshots and recordings show the capsule. The model will see it too. |
+
+## Local control
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `port` | `47613` | Port of the [local API](LOCAL-API.md) on 127.0.0.1. |
+
+## For tests
+
+These are not in the file the app writes, but they work. They exist to try the app on a computer where somebody has their own
+things open, without sending any of that to the model.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `api_url` | `https://api.openai.com/v1` | Another server that speaks the same API. |
+| `script` | `script.txt` | With `model = simulated`, a file of the data folder with the commands to run: one per line, `---` between requests. |
+| `test_voice` | | A WAV file (16-bit PCM, mono, 24 kHz) that plays the part of the microphone. |
+| `only_new_windows` | `no` | Send the screen to the model only if everything on it was opened after the app. Otherwise the task ends without sending it. |
+| `allowed_apps` | | With `only_new_windows`: the programs that may be on screen, such as `msedge, calculatorapp`. |
+| `test_folder` | | With `only_new_windows`: File Explorer may show this folder. |
+| `browser_profile` | | With `only_new_windows`: browsers must run with this profile (`--user-data-dir`). |
+| `ignored_overlays` | | With `only_new_windows`: window classes of transparent layers that do not count. |
+| `sandbox_marker` | | Linux, with `only_new_windows`: apps must see this file, which exists only inside your sandbox. |
+| `launch_prefix` | | Linux: a command that goes before every app it opens, such as a `bwrap` script. |
+
+## The other files of the data folder
+
+| File | What it is |
+| --- | --- |
+| `key.dpapi` (Windows), `key.txt` (Linux) | Your OpenAI API key. On Windows it is encrypted for your user with DPAPI; on Linux only your user can read it. |
+| `token` | The secret of the local API. A new one is created if you delete it. |
+| `lessons.md` | Short lessons the model wrote for itself. You can edit it while the app is running. |
+| `recipes.json` | Learned recipes and facts about apps. You can edit it too. |
+| `spend.jsonl` | What each request cost, by the estimate of the app. Delete it to start the budget again. |
+| `logs/` | Technical logs: times, sizes and fixed names. They never contain what you say, type or see. |

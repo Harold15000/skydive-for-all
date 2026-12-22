@@ -1,0 +1,1683 @@
+//! Executes a model command after checking it. Port of `Executor` from OVC (MIT, commit f343f64): the quick guard of
+//! the patch before each click, the window under the point, the focus before each key, the capsule that moves aside,
+//! the text in 8-character chunks, and the wait that ends early if the screen changes.
+
+use std::collections::{HashSet, VecDeque};
+use std::sync::Arc;
+
+use super::clock::{now_ms, sleep_ms};
+use super::commands::{ClickKind, Command, Direction, KeyChord, Step, is_newline};
+use super::desktop::{Desktop, Opening, Outcome, Refusal};
+use super::gate::{Gate, InputAction, InputSink};
+use super::geometry::{Geometry, Point};
+use super::motion::{ECHO_MS, Moving, WINDOW_MS};
+use super::os::Os;
+use super::rejection::Rejection;
+use super::safety::{
+    edits, hit, is_blocked_app, is_blocked_chord, keeps_focus, quick_check, window_top, ElementRef, Hit, Pid, Target,
+    Verdict, WindowStamp,
+};
+use super::screen::{Frame, FrameSource, MATERIAL_CELLS, PATCH_H, PATCH_W, still};
+
+/// What is told to the model when the command would open a file with a blocked app.
+const OPENS_IN_BLOCKED_APP: &str = "that would open a file in an app that is off limits; check which file or menu entry \
+                                    is under the pointer";
+
+/// What is told to the model when the command lands in a window of the app or the app has the keyboard.
+const OWN_WINDOW: &str = concat!(app_name!(), "'s own window is at the target");
+const OWN_KEYBOARD: &str = concat!(app_name!(), " has the keyboard; type into the target app");
+
+/// What the executor needs from the brain for a command.
+#[derive(Clone)]
+pub struct StepContext {
+    pub run: u64,
+    pub turn: usize,
+    pub frame: Arc<Frame>,
+    /// The windows of all layers when the turn started; the quick guard compares against them.
+    pub windows: Arc<Vec<WindowStamp>>,
+    /// The front app and what had the keyboard when the model looked.
+    pub front: Option<Pid>,
+    pub focus: Option<ElementRef>,
+}
+
+/// What already proves the last command worked, without looking at the screen again.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Evidence {
+    None,
+    Confirmed,
+    /// A click in a text field proves nothing, and it does not need its own proof once text arrives there.
+    Focusing,
+    /// The text is confirmed when the same field contains it one more time than before.
+    Typed(String, ElementRef, usize),
+}
+
+#[derive(Clone)]
+struct Click {
+    turn: usize,
+    target: Target,
+    pid: Option<Pid>,
+    focus_before: Option<ElementRef>,
+    /// The keyboard already had its time to follow this click. The next key does not wait again.
+    waited: bool,
+    /// A double click outside a text field opens something (a folder, a file): the image before it and when it
+    /// appeared, until a key has waited for what it opens.
+    opens: Option<(Arc<Frame>, f64)>,
+}
+
+/// The most a key waits to see what a double click from the same response opened.
+const OPEN_WAIT_MS: f64 = 1_000.0;
+/// And how long the screen must stay still, once it changed, to consider it open.
+const OPEN_QUIET_MS: f64 = 120.0;
+
+/// Where the keys of a response go: what the model saw and what the commands themselves did with it. None (external)
+/// for what one of those commands could reasonably change.
+#[derive(Clone)]
+struct Keyboard {
+    turn: usize,
+    front: Option<Option<Pid>>,
+    focus: Option<Option<ElementRef>>,
+    frame: Arc<Frame>,
+    windows: Arc<Vec<WindowStamp>>,
+    /// From an `open_app` that brought another app to the front to the first key after it: when that key can fire.
+    opening: Option<f64>,
+    /// The response brought another app to the front: the image points the model saw are no longer valid.
+    has_switched_app: bool,
+}
+
+#[derive(Default)]
+struct Inspection {
+    targets: Vec<Target>,
+    fronts: Vec<Hit>,
+    app: Option<Pid>,
+}
+
+pub type UserCheck = Box<dyn Fn() -> Result<(), Refusal> + Send>;
+
+pub struct Executor {
+    pub sink: Arc<dyn InputSink>,
+    pub gate: Arc<Gate>,
+    pub desktop: Arc<dyn Desktop>,
+    pub frames: Arc<dyn FrameSource>,
+    pub os: Os,
+    /// Fails when the user stopped, took control, or a new instruction arrived.
+    pub check_user: UserCheck,
+    /// How long the last quick guard took.
+    pub guard_ms: Option<f64>,
+    /// Actual input sent by the last command, even if it was partially rejected: (first, count).
+    pub posted: Option<(f64, usize)>,
+    /// The newest image before the last command, when it is a left click.
+    pub before_click: Option<Arc<Frame>>,
+    /// Accessibility could not describe what is in the target. The command runs anyway.
+    pub unreadable: bool,
+    pub evidence: Evidence,
+    /// Consecutive keys held back because the screen changed significantly.
+    pub held_back: usize,
+    /// The last wait ended because the screen changed.
+    pub woke_early: bool,
+    /// The last key waited for what a double click opened: whether the screen changed, and how long it waited (ms).
+    pub open_wait: Option<(bool, f64)>,
+    /// Screen cells that were moving on their own in the last check (a video), for the log.
+    pub moving_cells: Option<usize>,
+    /// The last click was on a zone that changed, with the same element underneath as before checking the model.
+    pub second_look: bool,
+    /// The patch of a changed click, split: which part was static and how much of it changed. For the log.
+    pub patch_split: Option<(f64, f64)>,
+    early_wakes: usize,
+    last_click: Option<Click>,
+    keyboard: Option<Keyboard>,
+    held_at: Point,
+    /// When we send something: what changes right after in a static zone is because of that, not moving on its own.
+    acted: VecDeque<f64>,
+    /// What was under the last points where action was attempted.
+    readings: VecDeque<Reading>,
+}
+
+/// What accessibility said about a point (in the model image) and when.
+#[derive(Clone, Debug)]
+struct Reading {
+    at: Point,
+    geometry: Geometry,
+    window: Option<u64>,
+    element: Option<ElementRef>,
+    read_at: f64,
+}
+
+/// A click point where the image changed since the model looked.
+#[derive(Clone, Copy, Debug)]
+struct Changed {
+    index: usize,
+    fraction: f64,
+    /// Only changed what moves on its own.
+    moving: bool,
+}
+
+const READINGS: usize = 16;
+const READING_MS: f64 = 60_000.0;
+const ACTED_MS: f64 = WINDOW_MS + ECHO_MS + 2_000.0;
+
+fn refuse(code: &str, message: &str, reason: Rejection) -> Refusal {
+    Refusal::new(code, message, reason)
+}
+
+fn has_break(text: &str) -> bool {
+    text.chars().any(|c| is_newline(c) || c == '\t')
+}
+
+/// How this key or text would open files in the file explorer: Intro opens the selection, and each line written and
+/// ended with a newline selects and opens the first item starting that way. Without a newline, it only selects.
+fn openings(command: &Command) -> Vec<Opening> {
+    match command {
+        Command::Key(chord) if chord.key == "return" || chord.key == "numpadenter" => vec![Opening::Enter],
+        Command::Type(text) => {
+            let mut out = Vec::new();
+            let mut line = String::new();
+            for c in text.chars() {
+                if is_newline(c) {
+                    out.push(if line.is_empty() { Opening::Enter } else { Opening::TypeAhead(line.clone()) });
+                    line.clear();
+                } else {
+                    line.push(c);
+                }
+            }
+            out
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn occurrences(text: &str, field: &str) -> usize {
+    if text.is_empty() { 0 } else { field.matches(text).count() }
+}
+
+/// Characters as a person sees them: a letter with its marks, an emoji with its joins, and «\r\n» together.
+pub fn clusters(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut join_next = false;
+    for c in text.chars() {
+        let extends = matches!(c as u32,
+            0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE00..=0xFE0F
+            | 0xFE20..=0xFE2F | 0x1F3FB..=0x1F3FF | 0xE0020..=0xE007F | 0x200D);
+        let crlf = c == '\n' && out.last().is_some_and(|l| l == "\r");
+        if let Some(last) = out.last_mut().filter(|_| extends || join_next || crlf) {
+            last.push(c);
+        } else {
+            out.push(c.to_string());
+        }
+        join_next = c == '\u{200D}';
+    }
+    out
+}
+
+impl Executor {
+    pub fn new(
+        sink: Arc<dyn InputSink>,
+        gate: Arc<Gate>,
+        desktop: Arc<dyn Desktop>,
+        frames: Arc<dyn FrameSource>,
+        os: Os,
+    ) -> Executor {
+        Executor {
+            sink,
+            gate,
+            desktop,
+            frames,
+            os,
+            check_user: Box::new(|| Ok(())),
+            guard_ms: None,
+            posted: None,
+            before_click: None,
+            unreadable: false,
+            evidence: Evidence::None,
+            held_back: 0,
+            woke_early: false,
+            open_wait: None,
+            moving_cells: None,
+            second_look: false,
+            patch_split: None,
+            early_wakes: 0,
+            last_click: None,
+            keyboard: None,
+            held_at: Point::default(),
+            acted: VecDeque::new(),
+            readings: VecDeque::new(),
+        }
+    }
+
+    /// An app receives the text a moment after it is sent.
+    pub fn confirm(&self, evidence: &Evidence) -> bool {
+        let Evidence::Typed(text, element, before) = evidence else { return *evidence == Evidence::Confirmed };
+        let deadline = now_ms() + 200.0;
+        loop {
+            if let Some(field) = self.desktop.text_of(element) {
+                if occurrences(text, &field) > *before {
+                    return true;
+                }
+            }
+            if now_ms() >= deadline {
+                return false;
+            }
+            sleep_ms(20.0);
+        }
+    }
+
+    pub fn perform(&mut self, step: &Step, ctx: &StepContext) -> Outcome {
+        self.posted = None;
+        self.before_click = None;
+        self.evidence = Evidence::None;
+        self.unreadable = false;
+        self.guard_ms = None;
+        self.open_wait = None;
+        self.moving_cells = None;
+        self.second_look = false;
+        self.patch_split = None;
+        match self.run(step, ctx) {
+            Ok(outcome) => outcome,
+            Err(refusal) => refusal.into(),
+        }
+    }
+
+    fn user(&self) -> Result<(), Refusal> {
+        (self.check_user)()
+    }
+
+    /// The name of the app for `pid`, if it is blocked.
+    fn blocked_name(&self, pid: Pid) -> Option<String> {
+        let name = self.desktop.app_name(pid);
+        is_blocked_app(self.os, name.as_deref()).then(|| name.unwrap_or_default())
+    }
+
+    /// The first blocked app that would open a file this way.
+    fn blocked_opening(&self, how: &Opening) -> Option<String> {
+        self.desktop.opened_with(how).into_iter().find(|name| is_blocked_app(self.os, Some(name)))
+    }
+
+    fn front_pid(&self) -> Option<Pid> {
+        self.desktop.front_app().map(|a| a.pid)
+    }
+
+    fn run(&mut self, step: &Step, ctx: &StepContext) -> Result<Outcome, Refusal> {
+        self.user()?;
+        let command = &step.command;
+        // Opening an app does not send input: it exits even if the user is holding the talk key.
+        if command.sends_input() && !matches!(command, Command::OpenApp(_)) {
+            self.wait_keys_up(ctx.run)?;
+        }
+        if command.commits() {
+            self.wait_speech_end(ctx.run)?;
+        }
+        if command.uses_keyboard() {
+            self.finish_opening(ctx)?;
+        }
+        let frame = &ctx.frame;
+        let mut points = Vec::new();
+        for p in step.coordinates() {
+            let Some(point) = frame.geometry.point(p.x, p.y) else {
+                return Err(refuse("outside", "point is outside the image", Rejection::OutOfBounds));
+            };
+            points.push(point);
+        }
+        if !points.is_empty() && self.desktop.display() != frame.geometry.display {
+            return Err(refuse("display_changed", "the display changed, use the new image", Rejection::DisplayChanged));
+        }
+        if command.is_pointer() || command.is_scroll() {
+            self.clear_capsule(&points)?;
+        }
+        // While the button is held, the dragged item moves with the pointer: what is in front says nothing.
+        let holding = self.gate.is_holding();
+        match command {
+            Command::Move { .. } | Command::Wait { .. } => {}
+            Command::Release { .. } => {
+                if !holding {
+                    return Err(refuse("not_held", "no mouse button is held", Rejection::Invalid));
+                }
+            }
+            _ => {
+                if holding {
+                    return Err(refuse("held", "the mouse button is held; release it first", Rejection::Invalid));
+                }
+            }
+        }
+        let mut changed = None;
+        let mut moved = Vec::new();
+        if command.is_pointer() && !holding {
+            let (worst, at) = self.guard_point(step, ctx)?;
+            changed = Some(worst);
+            moved = at;
+        }
+        self.wait_for_open(step, ctx.turn)?;
+        self.wait_for_focus(step, ctx.turn)?;
+        let inspected = self.inspect(step, &points, ctx.turn)?;
+        if command.is_pointer() && !holding {
+            self.look_again(step, ctx, &inspected, &moved)?;
+        }
+        let target = inspected.targets.first().cloned().unwrap_or_default();
+        let fronts = inspected.fronts;
+        self.user()?;
+        // Without a screen image, nothing can be checked.
+        if command.sends_input() && self.frames.latest().is_none() {
+            return Err(Rejection::StreamStalled.into());
+        }
+        if command.uses_keyboard() {
+            self.check_keyboard(ctx, target.element.as_ref())?;
+        }
+        // Something may have opened over the target since the last query: a menu, a notice, a dropdown.
+        if !points.is_empty() && !holding {
+            let now = self.desktop.windows();
+            for (point, before) in points.iter().zip(fronts.iter()) {
+                if hit(*point, &now) != *before {
+                    return Err(refuse(
+                        "window_changed",
+                        "something new is in front of the target; look at the new image",
+                        Rejection::WindowChanged,
+                    ));
+                }
+            }
+        }
+        let started = now_ms();
+        let latest = self.frames.latest();
+        let windows = if command.uses_keyboard() { Arc::new(self.desktop.windows()) } else { Arc::new(vec![]) };
+        let front = self.front_pid();
+        // What the keyboard had before a click, to know if the click moved it.
+        let before = if command.is_pointer() { self.desktop.focused_element() } else { None };
+        if let Command::Click { kind: ClickKind::Left, .. } = command {
+            self.before_click = self.frames.latest();
+        }
+        let opens = match command {
+            Command::Click { kind: ClickKind::Double, .. } if !target.is_text_input() => {
+                self.frames.latest().map(|f| (f, now_ms()))
+            }
+            _ => None,
+        };
+        let mut typed = None;
+        if let Command::Type(text) = command {
+            if !has_break(text) {
+                if let Some(element) = &target.element {
+                    if let Some(field) = self.desktop.text_of(element) {
+                        typed = Some(Evidence::Typed(text.clone(), element.clone(), occurrences(text, &field)));
+                    }
+                }
+            }
+        }
+        let seen = self.expected(ctx).frame;
+        self.inject(command, &points, &target, &seen, ctx.run)?;
+        if !matches!(command, Command::Wait { .. }) {
+            self.early_wakes = 0;
+        }
+        if let Some(typed) = typed {
+            self.evidence = typed;
+        }
+        self.note_keyboard(command, ctx, target.element.clone(), started, latest, windows, front);
+        match command {
+            Command::Click { kind, .. } => {
+                if *kind == ClickKind::Left && target.is_text_input() {
+                    self.evidence = Evidence::Focusing;
+                }
+                self.last_click = Some(Click {
+                    turn: ctx.turn,
+                    target: target.clone(),
+                    pid: inspected.app,
+                    focus_before: before,
+                    waited: false,
+                    opens,
+                });
+            }
+            Command::Wait { .. } | Command::Scroll { .. } | Command::Move { .. } => {}
+            // Tab, Return, and most shortcuts move the keyboard on purpose.
+            Command::Key(chord) => {
+                if !keeps_focus(chord) {
+                    self.last_click = None;
+                }
+            }
+            Command::Type(text) => {
+                if has_break(text) {
+                    self.last_click = None;
+                }
+            }
+            Command::OpenApp(_) => {
+                self.last_click = None;
+                self.evidence = Evidence::Confirmed;
+            }
+            _ => self.last_click = None,
+        }
+        Ok(Outcome::Executed { started_at: started, finished_at: now_ms(), changed })
+    }
+
+    /// A new task starts from what the user focused in the meantime.
+    pub fn forget_click(&mut self) {
+        self.last_click = None;
+        self.early_wakes = 0;
+        self.keyboard = None;
+        self.held_back = 0;
+    }
+
+    /// Much of the screen is different: another page, or a dialog covering most of it. What moves on its own (a
+    /// video, a GIF) does not count: with it in front, a key is only stopped by the focus, the window, the app in
+    /// front, or a large change in the static parts.
+    pub fn has_changed_much(&mut self, since: &Frame) -> bool {
+        let Some(latest) = self.frames.latest() else { return false };
+        let moving = self.moving_since(since);
+        self.moving_cells = Some(moving.count());
+        moving.changed_much(since, &latest)
+    }
+
+    fn expected(&self, ctx: &StepContext) -> Keyboard {
+        if let Some(k) = &self.keyboard {
+            if k.turn == ctx.turn {
+                return k.clone();
+            }
+        }
+        Keyboard {
+            turn: ctx.turn,
+            front: Some(ctx.front),
+            focus: Some(ctx.focus.clone()),
+            frame: ctx.frame.clone(),
+            windows: ctx.windows.clone(),
+            opening: None,
+            has_switched_app: false,
+        }
+    }
+
+    /// The `turn` response brought another app to the front and no key has been pressed yet.
+    pub fn is_opening_app(&self, turn: usize) -> bool {
+        self.keyboard.as_ref().is_some_and(|k| k.turn == turn && k.opening.is_some())
+    }
+
+    /// The `turn` response brought another app to the front.
+    pub fn has_switched_app(&self, turn: usize) -> bool {
+        self.keyboard.as_ref().is_some_and(|k| k.turn == turn && k.has_switched_app)
+    }
+
+    /// A wait after `open_app` ends early on the next image. A key that follows does not need an image but a ready
+    /// app, so it receives the remaining time requested by the model.
+    fn finish_opening(&self, ctx: &StepContext) -> Result<(), Refusal> {
+        while let Some(ready) = self.expected(ctx).opening {
+            let left = ready - now_ms();
+            if left <= 0.0 {
+                break;
+            }
+            sleep_ms(left.min(20.0));
+            self.user()?;
+        }
+        Ok(())
+    }
+
+    /// A click is verified against the pixels and the window at its point. A key has no point, so it counts what it
+    /// would receive now and that the screen remains the one on which it was planned.
+    fn check_keyboard(&mut self, ctx: &StepContext, focus: Option<&ElementRef>) -> Result<(), Refusal> {
+        let expected = self.expected(ctx);
+        if let Some(front) = expected.front {
+            if self.front_pid() != front {
+                return Err(refuse(
+                    "front_app",
+                    "another app came to the front; look at the new image",
+                    Rejection::FocusChanged,
+                ));
+            }
+        }
+        // Only a focus that could be read may have changed. Not being able to read it is also a change.
+        if let Some(Some(seen)) = &expected.focus {
+            if focus != Some(seen) {
+                return Err(refuse(
+                    "focus_changed",
+                    "something else has the keyboard now; look at the new image",
+                    Rejection::FocusChanged,
+                ));
+            }
+        }
+        if expected.opening.is_some() {
+            return Ok(());
+        }
+        // A small dialog may keep the key even if the same field still claims to have the keyboard.
+        let seen: HashSet<u64> = expected.windows.iter().map(|w| w.id).collect();
+        let front = self.front_pid();
+        if self.desktop.windows().iter().any(|w| Some(w.pid) == front && !w.is_own && !seen.contains(&w.id)) {
+            return Err(refuse("window_changed", "a new window opened; look at the new image", Rejection::WindowChanged));
+        }
+        if self.has_changed_much(&expected.frame) {
+            self.held_back += 1;
+            return Err(refuse("stale", "much of the screen changed; look at the new image", Rejection::StaleTarget));
+        }
+        Ok(())
+    }
+
+    /// What the next key in the response can wait for after `command`.
+    #[allow(clippy::too_many_arguments)]
+    fn note_keyboard(
+        &mut self,
+        command: &Command,
+        ctx: &StepContext,
+        focus: Option<ElementRef>,
+        started: f64,
+        latest: Option<Arc<Frame>>,
+        windows: Arc<Vec<WindowStamp>>,
+        front: Option<Pid>,
+    ) {
+        let mut next = self.expected(ctx);
+        let stays = match command {
+            Command::Wait { ms } => {
+                if self.woke_early && self.is_opening_app(ctx.turn) {
+                    if let Some(k) = self.keyboard.as_mut() {
+                        k.opening = Some(started + *ms as f64);
+                    }
+                }
+                return;
+            }
+            Command::Scroll { .. } | Command::Move { .. } => return,
+            Command::Key(chord) => keeps_focus(chord),
+            Command::Type(text) => !has_break(text),
+            _ => false,
+        };
+        if command.uses_keyboard() {
+            self.held_back = 0;
+            next.front = Some(self.front_pid());
+        } else {
+            next.front = None;
+        }
+        let was_opening = next.opening.is_some();
+        next.opening = None;
+        let opened = self.front_pid();
+        if matches!(command, Command::OpenApp(_)) && opened.is_some() && opened != front {
+            // It returns only when the app is in front, and the following keys are for it.
+            next.front = Some(opened);
+            next.opening = Some(started);
+            next.has_switched_app = true;
+        } else if command.uses_keyboard() && was_opening {
+            // From here, a change is no longer the app opening.
+            if let Some(latest) = latest {
+                next.frame = latest;
+                next.windows = windows;
+            }
+        }
+        // What this key received, the next one receives too, even after a click: anything else has intervened.
+        next.focus = if stays && focus.is_some() { Some(focus) } else { None };
+        self.keyboard = Some(next);
+    }
+
+    /// Why the keyboard is not where the last click should have put it. None if it is, or if no click says otherwise.
+    /// A click on something that could not be read says nothing about where the keyboard should be.
+    fn focus_doubt(&self, step: &Step, focus: &Target, turn: usize) -> Option<&'static str> {
+        let last = self.last_click.as_ref()?;
+        if !last.target.is_known() || !focus.is_known() || focus.is_related(&last.target) {
+            return None;
+        }
+        let types = matches!(step.command, Command::Type(_));
+        let edits = edits(&step.command);
+        if last.target.is_text_input() {
+            return (last.turn == turn || edits)
+                .then_some("keyboard focus is not on the field that was clicked; look at the new image and click the field again");
+        }
+        // A button or icon can open a field. In the same turn, it only counts if the click moved the keyboard to a
+        // field.
+        if !(edits && last.turn == turn) {
+            return None;
+        }
+        if (focus.is_text_input() || !types) && focus.element != last.focus_before {
+            return None;
+        }
+        Some("the click did not put the keyboard in a text field; look at the new image before typing")
+    }
+
+    /// A double click opens something, and the key that follows in the same response is for what opened («enter the
+    /// folder and paste»). Explorer takes time to show the new folder: a ctrl+v came 29 ms after the double click and
+    /// pasted into the previous one. The key waits for the screen to change and settle, at most `OPEN_WAIT_MS` from
+    /// the click; then the usual checks apply (if it changed a lot, it does not proceed and the model looks again).
+    fn wait_for_open(&mut self, step: &Step, turn: usize) -> Result<(), Refusal> {
+        if !step.command.uses_keyboard() {
+            return Ok(());
+        }
+        let Some(click) = self.last_click.as_mut().filter(|c| c.turn == turn) else { return Ok(()) };
+        let Some((before, at)) = click.opens.take() else { return Ok(()) };
+        let start = now_ms();
+        let deadline = at + OPEN_WAIT_MS;
+        let mut changed = false;
+        while now_ms() < deadline {
+            if self.frames.latest().is_some_and(|f| f.differs_materially(&before)) {
+                changed = true;
+                break;
+            }
+            sleep_ms(10.0);
+            self.user()?;
+        }
+        if changed {
+            let left = (deadline - now_ms()).max(OPEN_QUIET_MS);
+            still(&*self.frames, OPEN_QUIET_MS, left, &|| (self.check_user)().is_err());
+            self.user()?;
+        }
+        self.open_wait = Some((changed, now_ms() - start));
+        Ok(())
+    }
+
+    /// Apps move the focus a moment after the click, so typing in the same turn waits a bit.
+    fn wait_for_focus(&mut self, step: &Step, turn: usize) -> Result<(), Refusal> {
+        if !step.command.uses_keyboard() {
+            return Ok(());
+        }
+        let released = now_ms() + 300.0;
+        while self.desktop.owns_keyboard() && now_ms() < released {
+            sleep_ms(10.0);
+            self.user()?;
+        }
+        let deadline = now_ms() + 300.0;
+        let last = match &self.last_click {
+            Some(l) if l.turn == turn => l.clone(),
+            _ => {
+                // An app that hides its tree builds it a moment after being asked.
+                if !edits(&step.command) || self.desktop.focus().is_known() {
+                    return Ok(());
+                }
+                let Some(front) = self.desktop.front_app() else { return Ok(()) };
+                if is_blocked_app(self.os, front.name.as_deref()) || !self.desktop.wake_accessibility(front.pid) {
+                    return Ok(());
+                }
+                while now_ms() < deadline && !self.desktop.focus().is_known() {
+                    sleep_ms(10.0);
+                    self.user()?;
+                }
+                return Ok(());
+            }
+        };
+        if last.waited {
+            return Ok(());
+        }
+        while now_ms() < deadline {
+            let focus = self.desktop.focus();
+            if !focus.is_known() {
+                if let Some(pid) = self.front_pid() {
+                    self.desktop.wake_accessibility(pid);
+                }
+            }
+            // After a click on something unreadable, only a moved focus proves the click arrived.
+            if focus.is_known()
+                && (last.target.is_known() || focus.element != last.focus_before)
+                && self.front_pid() == last.pid.or(focus.pid)
+                && self.focus_doubt(step, &focus, turn).is_none()
+            {
+                return Ok(());
+            }
+            sleep_ms(10.0);
+            self.user()?;
+        }
+        if let Some(l) = self.last_click.as_mut() {
+            l.waited = true;
+        }
+        Ok(())
+    }
+
+    /// The capsule covers a point the model wants to reach: it moves aside, and the command proceeds when the window
+    /// list no longer shows it there. If it persists after half a second, the usual checks reject the command.
+    fn clear_capsule(&self, points: &[Point]) -> Result<(), Refusal> {
+        if points.is_empty() {
+            return Ok(());
+        }
+        let Some(id) = self.desktop.capsule_window() else { return Ok(()) };
+        let covers = || {
+            let windows = self.desktop.windows();
+            points.iter().any(|p| windows.iter().any(|w| w.id == id && w.bounds.contains(*p)))
+        };
+        if !covers() {
+            return Ok(());
+        }
+        self.desktop.move_capsule_aside();
+        let deadline = now_ms() + 500.0;
+        while covers() && now_ms() < deadline {
+            sleep_ms(10.0);
+            self.user()?;
+        }
+        Ok(())
+    }
+
+    /// The quick check: the newest frame in memory against what the model saw, plus the window under the point.
+    /// Returns the largest fraction changed and the points where the image changed, which decides `look_again`.
+    fn guard_point(&mut self, step: &Step, ctx: &StepContext) -> Result<(f64, Vec<Changed>), Refusal> {
+        let started = now_ms();
+        let now = self.desktop.windows();
+        // The image excludes the app's windows, so the model saw what was underneath.
+        let seen: Vec<WindowStamp> = ctx.windows.iter().filter(|w| !w.is_own).cloned().collect();
+        let latest = self.frames.latest();
+        let moving = self.moving_since(&ctx.frame);
+        self.moving_cells = Some(moving.count());
+        // Another page: the screen's stillness changed a lot. No video masks it.
+        let other_page = moving.count() > 0
+            && latest.as_ref().is_some_and(|l| l.geometry == ctx.frame.geometry && moving.changed_much(&ctx.frame, l));
+        let mut worst: f64 = 0.0;
+        let mut changed = Vec::new();
+        for (index, p) in step.coordinates().into_iter().enumerate() {
+            let Some(point) = ctx.frame.geometry.point(p.x, p.y) else { continue };
+            let found = hit(point, &now);
+            let fail = |code: &str, message: &str, reason: Rejection| refuse(code, message, reason);
+            if found.top.as_ref().map(|w| w.is_own) != Some(true) && found != hit(point, &seen) {
+                self.guard_ms = Some(now_ms() - started);
+                return Err(fail(
+                    "window_changed",
+                    "another window is now at the target; look at the new image",
+                    Rejection::WindowChanged,
+                ));
+            }
+            let verdict =
+                quick_check(&ctx.frame, latest.as_ref(), p, window_top(point, &seen), found.top.as_ref(), &moving);
+            match verdict {
+                Verdict::Clear(f) => worst = worst.max(f),
+                Verdict::Moving(f) if other_page => {
+                    self.guard_ms = Some(now_ms() - started);
+                    let mut r =
+                        fail("stale", "the screen changed at the target; look at the new image", Rejection::StaleTarget);
+                    r.changed = Some(f);
+                    return Err(r);
+                }
+                Verdict::Stale(f) | Verdict::Moving(f) => {
+                    worst = worst.max(f);
+                    changed.push(Changed { index, fraction: f, moving: matches!(verdict, Verdict::Moving(_)) });
+                    if self.patch_split.is_none() {
+                        self.patch_split = latest
+                            .as_ref()
+                            .and_then(|l| crate::core::motion::patch(&ctx.frame, l, p, &moving))
+                            .map(|s| (s.still_share, s.still));
+                    }
+                }
+                Verdict::WindowChanged => {
+                    self.guard_ms = Some(now_ms() - started);
+                    return Err(fail(
+                        "window_changed",
+                        "another window is now at the target; look at the new image",
+                        Rejection::WindowChanged,
+                    ));
+                }
+                Verdict::OwnWindow => {
+                    self.guard_ms = Some(now_ms() - started);
+                    return Err(fail("own_window", OWN_WINDOW, Rejection::OwnWindow));
+                }
+            }
+        }
+        self.guard_ms = Some(now_ms() - started);
+        Ok((worst, changed))
+    }
+
+    /// A click where the image changed since the model looked. If only self-moving things changed (a video), pixels
+    /// say nothing: it proceeds if under the point the same window and element read there before the model looked
+    /// remain, or if no element is readable there. If the still parts changed, it only proceeds with the same element
+    /// read. What is readable now is kept for next time, so a spot yields at most a `stale`. A new page or a menu
+    /// opened on top changes the element.
+    fn look_again(&mut self, step: &Step, ctx: &StepContext, inspected: &Inspection, changed: &[Changed]) -> Result<(), Refusal> {
+        let now = now_ms();
+        let mut refusal = None;
+        for (i, p) in step.coordinates().into_iter().enumerate() {
+            let window = inspected.fronts.get(i).and_then(|h| h.top.as_ref()).map(|w| w.id);
+            let element = inspected.targets.get(i).and_then(|t| t.element.clone());
+            if let Some(c) = changed.iter().find(|c| c.index == i) {
+                let same = self.reading_near(p, &ctx.frame).is_some_and(|r| {
+                    r.window == window
+                        && match (&r.element, &element) {
+                            (Some(then), Some(now)) => then == now,
+                            (None, None) => c.moving,
+                            _ => false,
+                        }
+                });
+                if same {
+                    self.second_look = true;
+                } else if refusal.is_none() {
+                    let mut r =
+                        refuse("stale", "the screen changed at the target; look at the new image", Rejection::StaleTarget);
+                    r.changed = Some(c.fraction);
+                    refusal = Some(r);
+                }
+            }
+            self.readings.push_back(Reading { at: p, geometry: ctx.frame.geometry, window, element, read_at: now });
+            while self.readings.len() > READINGS {
+                self.readings.pop_front();
+            }
+        }
+        refusal.map_or(Ok(()), Err)
+    }
+
+    /// What was read near `p` before `seen` was captured.
+    fn reading_near(&self, p: Point, seen: &Frame) -> Option<&Reading> {
+        let now = now_ms();
+        self.readings.iter().rev().find(|r| {
+            r.geometry == seen.geometry
+                && r.read_at <= seen.captured_at
+                && now - r.read_at <= READING_MS
+                && (r.at.x - p.x).abs() <= PATCH_W / 2.0
+                && (r.at.y - p.y).abs() <= PATCH_H / 2.0
+        })
+    }
+
+    /// What was self-moving when `seen` was captured, and still is.
+    fn moving_since(&self, seen: &Frame) -> Moving {
+        let acted: Vec<f64> = self.acted.iter().copied().collect();
+        self.frames.motion().map_or_else(Moving::none, |m| m.moving(seen, now_ms(), &acted))
+    }
+
+    fn note_action(&mut self) {
+        let now = now_ms();
+        self.acted.push_back(now);
+        while self.acted.front().is_some_and(|t| now - t > ACTED_MS) {
+            self.acted.pop_front();
+        }
+    }
+
+    /// A normal window in front owns the click. Under a higher layer, accessibility says what is really there.
+    fn app_at(found: &Hit, target: &Target) -> Option<Pid> {
+        if let Some(front) = &found.front {
+            if front.layer == 0 {
+                return Some(front.pid);
+            }
+        }
+        target.pid.or(found.top.as_ref().map(|w| w.pid)).or(found.front.as_ref().map(|w| w.pid))
+    }
+
+    /// Vetoes first, then what is known about the target. One that cannot be read is not a reason to reject.
+    fn inspect(&mut self, step: &Step, points: &[Point], turn: usize) -> Result<Inspection, Refusal> {
+        let own = self.desktop.own_pid();
+        let own_window = || refuse("own_window", OWN_WINDOW, Rejection::OwnWindow);
+        let blocked = |app: Option<String>| refuse("blocked_app", "this app is off limits", Rejection::BlockedApp).with_app(app);
+        // Opening a file with a blocked app: the model may have hit another file, and it must know that.
+        let blocked_file =
+            |app: String| refuse("blocked_app", OPENS_IN_BLOCKED_APP, Rejection::BlockedApp).with_app(Some(app));
+        let command = &step.command;
+        match command {
+            Command::Click { .. }
+            | Command::Drag { .. }
+            | Command::Scroll { .. }
+            | Command::Move { .. }
+            | Command::Hold { .. }
+            | Command::Release { .. } => {
+                let windows = self.desktop.windows();
+                for point in points {
+                    let window = window_top(*point, &windows);
+                    if window.is_some_and(|w| w.is_own) {
+                        return Err(own_window());
+                    }
+                    if let Some(name) = window.and_then(|w| self.blocked_name(w.pid)) {
+                        return Err(blocked(Some(name)));
+                    }
+                }
+                let targets: Vec<Target> = points.iter().map(|p| self.desktop.target(*p)).collect();
+                // After the accessibility queries, this catches it before sending what will be opened on top later.
+                let after = self.desktop.windows();
+                let fronts: Vec<Hit> = points.iter().map(|p| hit(*p, &after)).collect();
+                if fronts.iter().any(|h| h.front.as_ref().is_some_and(|w| w.is_own) || h.top.as_ref().is_some_and(|w| w.is_own)) {
+                    return Err(own_window());
+                }
+                // The floating panel of a blocked app counts too, even if accessibility does not read it.
+                if let Some(name) = fronts.iter().find_map(|h| h.front.as_ref().and_then(|w| self.blocked_name(w.pid))) {
+                    return Err(blocked(Some(name)));
+                }
+                for target in &targets {
+                    if target.pid == Some(own) {
+                        return Err(own_window());
+                    }
+                    if let Some(name) = target.pid.and_then(|pid| self.blocked_name(pid)) {
+                        return Err(blocked(Some(name)));
+                    }
+                    if target.is_password == Some(true) && command.is_pointer() {
+                        return Err(refuse(
+                            "password",
+                            "password entry is active; the user must do this",
+                            Rejection::SecureField,
+                        ));
+                    }
+                }
+                self.unreadable = !targets.iter().all(|t| t.is_known());
+                // A double click on a file opens it with its usual app, and a click on a menu entry can open the
+                // selection or name the app that opens it: either of the two can be blocked.
+                if let Command::Click { kind, .. } = command {
+                    let how = match kind {
+                        ClickKind::Left => Some(Opening::Click(points[0])),
+                        ClickKind::Double => Some(Opening::DoubleClick(points[0])),
+                        ClickKind::Right => None,
+                    };
+                    if let Some(name) = how.and_then(|how| self.blocked_opening(&how)) {
+                        return Err(blocked_file(name));
+                    }
+                }
+                if command.is_scroll() {
+                    return Ok(Inspection { targets: vec![], fronts, app: None });
+                }
+                let app = Self::app_at(&fronts[0], &targets[0]);
+                Ok(Inspection { targets, fronts, app })
+            }
+            Command::Type(_) | Command::Key(_) => {
+                if let Command::Key(chord) = command {
+                    if is_blocked_chord(chord) {
+                        return Err(refuse("blocked_key", "that shortcut is off limits", Rejection::BlockedKey));
+                    }
+                }
+                let front = self.desktop.front_app();
+                let front_name = front.as_ref().and_then(|f| f.name.clone());
+                if is_blocked_app(self.os, front_name.as_deref()) {
+                    return Err(blocked(front_name));
+                }
+                let mut focus = self.desktop.focus();
+                if self.desktop.secure_input() {
+                    focus.is_password = Some(true);
+                }
+                if focus.is_password == Some(true) {
+                    return Err(refuse("password", "password entry is active; the user must do this", Rejection::SecureField));
+                }
+                if focus.pid == Some(own) || front.as_ref().is_some_and(|f| f.pid == own) || self.desktop.owns_keyboard() {
+                    return Err(refuse("own_window", OWN_KEYBOARD, Rejection::OwnWindow));
+                }
+                let Some(front) = front else {
+                    return Err(refuse("unknown_target", "no app has the keyboard", Rejection::UnknownTarget));
+                };
+                if focus.pid.is_some_and(|pid| pid != front.pid) {
+                    return Err(refuse(
+                        "focus_changed",
+                        "keyboard focus is in another app; look at the new image",
+                        Rejection::FocusChanged,
+                    ));
+                }
+                self.unreadable = !focus.is_known();
+                // Typing right after a click must land in what that click focused, not in another field or another
+                // app.
+                if self.last_click.as_ref().and_then(|c| c.pid).is_some_and(|pid| pid != front.pid) {
+                    return Err(refuse(
+                        "focus_changed",
+                        "another app has the keyboard since the click; look at the new image",
+                        Rejection::FocusChanged,
+                    ));
+                }
+                if let Some(message) = self.focus_doubt(step, &focus, turn) {
+                    return Err(refuse("focus_changed", message, Rejection::FocusChanged));
+                }
+                // Enter, or a name and a line break, open files in the file explorer.
+                for how in openings(command) {
+                    if let Some(name) = self.blocked_opening(&how) {
+                        return Err(blocked_file(name));
+                    }
+                }
+                Ok(Inspection { targets: vec![focus], fronts: vec![], app: Some(front.pid) })
+            }
+            _ => Ok(Inspection::default()),
+        }
+    }
+
+    fn inject(
+        &mut self,
+        command: &Command,
+        points: &[Point],
+        target: &Target,
+        seen: &Arc<Frame>,
+        run: u64,
+    ) -> Result<(), Refusal> {
+        match command {
+            Command::Wait { ms } => self.wait(*ms, seen),
+            Command::OpenApp(name) => {
+                self.open_app(name, run)?;
+                if !self.gate.is_current(run) {
+                    return Err(Rejection::Superseded.into());
+                }
+                Ok(())
+            }
+            Command::Click { kind, .. } => match kind {
+                ClickKind::Left => self.post(&InputAction::Click(points[0], 1), run),
+                ClickKind::Right => self.post(&InputAction::RightClick(points[0]), run),
+                ClickKind::Double => {
+                    self.post(&InputAction::Click(points[0], 1), run)?;
+                    self.post(&InputAction::Click(points[0], 2), run)
+                }
+            },
+            Command::Drag { .. } => {
+                let result = self.drag(points[0], points[1], run);
+                // Never leave the button pressed, even when stopping.
+                self.gate.release_run(run);
+                result
+            }
+            Command::Hold { .. } => {
+                self.post(&InputAction::DragDown(points[0]), run)?;
+                self.held_at = points[0];
+                Ok(())
+            }
+            Command::Move { .. } => {
+                if !self.gate.is_holding() {
+                    return self.post(&InputAction::Move(points[0]), run);
+                }
+                let from = self.held_at;
+                self.slide(from, points[0], run)
+            }
+            Command::Release { .. } => {
+                let from = self.held_at;
+                self.slide(from, points[0], run)?;
+                self.post(&InputAction::DragUp(points[0]), run)
+            }
+            Command::Scroll { direction, amount, .. } => {
+                let lines = if *direction == Direction::Down { *amount } else { -*amount };
+                self.post(&InputAction::Scroll(points[0], lines), run)
+            }
+            Command::Key(chord) => self.post(&InputAction::Key(chord.clone()), run),
+            Command::Type(text) => self.type_text(text, target, run),
+            _ => Ok(()), // The brain's
+        }
+    }
+
+    fn drag(&mut self, from: Point, to: Point, run: u64) -> Result<(), Refusal> {
+        self.post(&InputAction::DragDown(from), run)?;
+        self.held_at = from;
+        self.slide(from, to, run)?;
+        let last = self.held_at;
+        self.post(&InputAction::DragUp(last), run)
+    }
+
+    fn open_app(&mut self, name: &str, run: u64) -> Result<(), Refusal> {
+        let short: String = name.chars().take(40).collect();
+        if is_blocked_app(self.os, Some(name)) {
+            return Err(refuse("blocked_app", "this app is off limits", Rejection::BlockedApp).with_app(Some(short)));
+        }
+        let Some(app) = self.desktop.find_app(name) else {
+            return Err(refuse("no_app", &format!("no app named {short}"), Rejection::UnknownTarget));
+        };
+        if is_blocked_app(self.os, app.process.as_deref()) || is_blocked_app(self.os, Some(&app.name)) {
+            let found = app.process.clone().unwrap_or_else(|| app.name.clone());
+            return Err(refuse("blocked_app", "this app is off limits", Rejection::BlockedApp).with_app(Some(found)));
+        }
+        let desktop = self.desktop.clone();
+        let launch = app.clone();
+        self.gate.start(run, &*self.sink, || {
+            desktop.launch(&launch).map_err(|_| refuse("open_failed", &format!("could not open {short}"), Rejection::InputFailed))
+        })?;
+        self.note_post();
+        self.note_action();
+        // The next command usually writes, and until the change ends another app still has the keyboard.
+        for _ in 0..150 {
+            if self.desktop.is_in_front(&app) {
+                return Ok(());
+            }
+            sleep_ms(10.0);
+            self.user()?;
+        }
+        if self.desktop.is_in_front(&app) {
+            return Ok(());
+        }
+        Err(refuse(
+            "not_in_front",
+            &format!("{short} did not come to the front yet; look at the new image"),
+            Rejection::FocusChanged,
+        ))
+    }
+
+    /// Apps follow a drag only when the pointer passes through the intermediate points.
+    fn slide(&mut self, start: Point, end: Point, run: u64) -> Result<(), Refusal> {
+        if start == end {
+            return Ok(());
+        }
+        for step in 1..=12 {
+            sleep_ms(12.0);
+            self.user()?;
+            let part = step as f64 / 12.0;
+            let point =
+                if step == 12 { end } else { Point::new(start.x + (end.x - start.x) * part, start.y + (end.y - start.y) * part) };
+            self.post(&InputAction::DragMove(point), run)?;
+            self.held_at = point;
+        }
+        Ok(())
+    }
+
+    /// Wait for the user to release their keys: with the talk key (right Ctrl) pressed, a click or a key would be
+    /// something else. No limit, because they may keep talking; it ends if they stop or something new arrives.
+    fn wait_keys_up(&mut self, run: u64) -> Result<(), Refusal> {
+        while self.sink.keys_held() {
+            self.user()?;
+            if !self.gate.is_current(run) {
+                return Err(Rejection::Superseded.into());
+            }
+            sleep_ms(10.0);
+        }
+        Ok(())
+    }
+
+    /// What is not undone waits for the phrase that is already acting to end: its end can change everything. If it
+    /// brings new words, the gate has already passed to them and this is voided.
+    fn wait_speech_end(&mut self, run: u64) -> Result<(), Refusal> {
+        while self.gate.is_live(run) {
+            self.user()?;
+            sleep_ms(10.0);
+        }
+        if !self.gate.is_current(run) {
+            return Err(Rejection::Superseded.into());
+        }
+        Ok(())
+    }
+
+    fn post(&mut self, action: &InputAction, run: u64) -> Result<(), Refusal> {
+        self.gate.post(action, run, &self.sink)?;
+        self.note_post();
+        self.note_action();
+        Ok(())
+    }
+
+    fn note_post(&mut self) {
+        self.posted = Some(match self.posted {
+            Some((first, count)) => (first, count + 1),
+            None => (now_ms(), 1),
+        });
+    }
+
+    /// Wait for the screen to differ from `seen`, at most `ms`. A screen that never rests cannot spend all the turns:
+    /// after two early ends with no other action in between, a wait runs fully.
+    fn wait(&mut self, ms: u32, seen: &Arc<Frame>) -> Result<(), Refusal> {
+        self.woke_early = false;
+        let deadline = now_ms() + ms as f64;
+        let mut checked = seen.id;
+        // A video that follows is not the page that just loaded: what moves on its own does not wake the wait.
+        let moving = self.moving_since(seen);
+        self.moving_cells = Some(moving.count());
+        loop {
+            self.user()?;
+            if self.early_wakes < 2 {
+                if let Some(latest) = self.frames.latest() {
+                    if latest.id != checked {
+                        checked = latest.id;
+                        if moving.changed_still(seen, &latest) >= MATERIAL_CELLS {
+                            self.early_wakes += 1;
+                            self.woke_early = true;
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+            let left = deadline - now_ms();
+            if left <= 0.0 {
+                break;
+            }
+            sleep_ms(left.min(20.0));
+        }
+        self.early_wakes = 0;
+        Ok(())
+    }
+
+    fn type_text(&mut self, text: &str, target: &Target, run: u64) -> Result<(), Refusal> {
+        let total = clusters(text).len();
+        let mut typed = 0;
+        match self.type_pieces(text, target, run, &mut typed) {
+            Ok(()) => Ok(()),
+            Err(e) if typed > 0 => Err(Refusal {
+                code: e.code,
+                message: format!("only the first {typed} of {total} characters were typed: {}", e.message),
+                reason: e.reason,
+                changed: None,
+                app: e.app,
+            }),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn type_pieces(&mut self, text: &str, target: &Target, run: u64, typed: &mut usize) -> Result<(), Refusal> {
+        let app = self.front_pid();
+        let pieces = pieces(text);
+        let mut field = target.element.clone();
+        for (index, piece) in pieces.iter().enumerate() {
+            self.user()?;
+            if self.front_pid() != app {
+                return Err(refuse("front_app", "another app came to the front while typing", Rejection::FocusChanged));
+            }
+            if self.desktop.owns_keyboard() {
+                return Err(refuse("own_window", OWN_KEYBOARD, Rejection::OwnWindow));
+            }
+            if self.desktop.secure_input() {
+                return Err(refuse("password", "password entry is active; the user must do this", Rejection::SecureField));
+            }
+            // The rest of the text must not follow the keyboard to another field in the same app.
+            if target.is_known() {
+                let now = self.desktop.focused_element();
+                if field.as_ref().is_some_and(|f| Some(f) != now.as_ref()) {
+                    return Err(refuse(
+                        "focus_changed",
+                        "keyboard focus moved while typing; look at the new image",
+                        Rejection::FocusChanged,
+                    ));
+                }
+                field = now;
+            }
+            let action = match piece.as_str() {
+                "\n" => InputAction::Key(KeyChord::parse("return").expect("return")),
+                "\t" => InputAction::Key(KeyChord::parse("tab").expect("tab")),
+                _ => InputAction::Text(piece.clone()),
+            };
+            self.post(&action, run)?;
+            // Return and Tab can intentionally move to another field.
+            if piece == "\n" || piece == "\t" {
+                field = None;
+            }
+            *typed += clusters(piece).len();
+            if index < pieces.len() - 1 {
+                sleep_ms(4.0);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Text events carry at most 8 characters and 20 UTF-16 units. Never split a character; line breaks and tabs go
+/// alone, like real keys.
+pub fn pieces(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let (mut count, mut units) = (0usize, 0usize);
+    for cluster in clusters(text) {
+        let first = cluster.chars().next().unwrap_or(' ');
+        let single = if is_newline(first) {
+            Some("\n")
+        } else if cluster == "\t" {
+            Some("\t")
+        } else {
+            None
+        };
+        let size: usize = cluster.chars().map(char::len_utf16).sum();
+        if single.is_some() || count == 8 || units + size > 20 {
+            if !current.is_empty() {
+                out.push(std::mem::take(&mut current));
+            }
+            count = 0;
+            units = 0;
+        }
+        if let Some(s) = single {
+            out.push(s.to_string());
+        } else if !cluster.chars().any(char::is_control) {
+            current.push_str(&cluster);
+            count += 1;
+            units += size;
+        }
+    }
+    if !current.is_empty() {
+        out.push(current);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::desktop::{AppInfo, AppLaunch};
+    use crate::core::geometry::Rect;
+    use crate::core::motion::Motion;
+    use crate::core::screen::{Bgra, SIGNATURE_CELLS};
+    use std::sync::Mutex;
+
+    #[test]
+    fn splits_text_like_ovc() {
+        assert_eq!(pieces("hola mundo, qué tal"), vec!["hola mun", "do, qué ", "tal"]);
+        assert_eq!(pieces("a\r\nb\tc"), vec!["a", "\n", "b", "\t", "c"]);
+        assert_eq!(pieces(&"😀".repeat(11)), vec!["😀".repeat(8), "😀".repeat(3)]);
+        // A thumb with a skin tone is 4 UTF-16 units and is never split.
+        assert_eq!(pieces(&"👍🏽".repeat(6)), vec!["👍🏽".repeat(5), "👍🏽".to_string()]);
+        assert_eq!(clusters("e\u{301}x").len(), 2);
+    }
+
+    #[derive(Default)]
+    struct Recorder(Mutex<Vec<InputAction>>);
+
+    impl InputSink for Recorder {
+        fn perform(&self, action: &InputAction) -> Result<(), Rejection> {
+            self.0.lock().unwrap().push(action.clone());
+            Ok(())
+        }
+    }
+
+    struct Frames(Mutex<Option<Arc<Frame>>>, Motion);
+
+    impl FrameSource for Frames {
+        fn latest(&self) -> Option<Arc<Frame>> {
+            self.0.lock().unwrap().clone()
+        }
+        fn checked_at(&self) -> f64 {
+            now_ms()
+        }
+        fn motion(&self) -> Option<&Motion> {
+            Some(&self.1)
+        }
+    }
+
+    struct FakeDesktop {
+        windows: Mutex<Vec<WindowStamp>>,
+        focus: Mutex<Target>,
+        /// What accessibility says at any point.
+        under: Mutex<Target>,
+        /// The apps that would open a file, and how it was asked.
+        opens: Vec<String>,
+        asked: Mutex<Vec<Opening>>,
+    }
+
+    const DISPLAY: Rect = Rect::new(0.0, 0.0, 400.0, 200.0);
+
+    impl Desktop for FakeDesktop {
+        fn target(&self, _at: Point) -> Target {
+            self.under.lock().unwrap().clone()
+        }
+        fn focus(&self) -> Target {
+            self.focus.lock().unwrap().clone()
+        }
+        fn focused_element(&self) -> Option<ElementRef> {
+            self.focus.lock().unwrap().element.clone()
+        }
+        fn display(&self) -> Rect {
+            DISPLAY
+        }
+        fn front_app(&self) -> Option<AppInfo> {
+            Some(AppInfo { pid: 7, name: Some("notepad".into()) })
+        }
+        fn app_name(&self, pid: Pid) -> Option<String> {
+            Some(if pid == 9 { "keepassxc".into() } else { "notepad".into() })
+        }
+        fn windows(&self) -> Vec<WindowStamp> {
+            self.windows.lock().unwrap().clone()
+        }
+        fn owns_keyboard(&self) -> bool {
+            false
+        }
+        fn text_of(&self, _field: &ElementRef) -> Option<String> {
+            None
+        }
+        fn apps(&self) -> Vec<String> {
+            vec!["notepad".into()]
+        }
+        fn find_app(&self, _name: &str) -> Option<AppLaunch> {
+            None
+        }
+        fn launch(&self, _app: &AppLaunch) -> Result<(), String> {
+            Ok(())
+        }
+        fn is_in_front(&self, _app: &AppLaunch) -> bool {
+            true
+        }
+        fn opened_with(&self, how: &Opening) -> Vec<String> {
+            self.asked.lock().unwrap().push(how.clone());
+            self.opens.clone()
+        }
+    }
+
+    fn setup(window_pid: Pid) -> (Executor, Arc<Recorder>, Arc<Frames>, StepContext) {
+        let (exec, recorder, frames, ctx, _) = setup_with(window_pid, &[]);
+        (exec, recorder, frames, ctx)
+    }
+
+    /// Like `setup`, with the apps that would open a file.
+    fn setup_with(
+        window_pid: Pid,
+        opens: &[&str],
+    ) -> (Executor, Arc<Recorder>, Arc<Frames>, StepContext, Arc<FakeDesktop>) {
+        let frame = Arc::new(Frame::from_image(Bgra::filled(400, 200, 200, 200, 200), DISPLAY, now_ms()));
+        let frames = Arc::new(Frames(Mutex::new(Some(frame.clone())), Motion::default()));
+        let window = WindowStamp { id: 1, pid: window_pid, bounds: DISPLAY, is_own: false, layer: 0 };
+        let desktop = Arc::new(FakeDesktop {
+            windows: Mutex::new(vec![window.clone()]),
+            focus: Mutex::new(Target::default()),
+            under: Mutex::new(Target::default()),
+            opens: opens.iter().map(|s| s.to_string()).collect(),
+            asked: Mutex::new(Vec::new()),
+        });
+        let recorder = Arc::new(Recorder::default());
+        let gate = Arc::new(Gate::new());
+        let run = gate.advance(false, false);
+        gate.accept(run);
+        let exec = Executor::new(recorder.clone(), gate, desktop.clone(), frames.clone(), Os::Windows);
+        let ctx = StepContext { run, turn: 1, frame, windows: Arc::new(vec![window]), front: Some(7), focus: None };
+        (exec, recorder, frames, ctx, desktop)
+    }
+
+    /// Regression test: a double click by the model in the test folder could open a PDF, which on that PC opens with
+    /// a blocked browser. Now a file does not open with a blocked app: not with a double click, not with Enter, not
+    /// by typing its name and a line break.
+    #[test]
+    fn does_not_open_files_with_a_blocked_app() {
+        let (mut exec, rec, _, ctx, desktop) = setup_with(7, &["keepassxc"]);
+        let outcome = exec.perform(&Step::parse("click 100 50 double").unwrap(), &ctx);
+        assert!(
+            matches!(&outcome, Outcome::Refused { code, app: Some(a), .. } if code == "blocked_app" && a == "keepassxc"),
+            "{outcome:?}"
+        );
+        // The model knows it is because of the file: it may have hit another one.
+        assert!(outcome.for_model().contains("open a file"), "{}", outcome.for_model());
+        assert_eq!(exec.perform(&Step::parse("click 100 50").unwrap(), &ctx).code(), Some("blocked_app"));
+        assert_eq!(exec.perform(&Step::parse("key return").unwrap(), &ctx).code(), Some("blocked_app"));
+        assert_eq!(exec.perform(&Step::parse("type factura\\n").unwrap(), &ctx).code(), Some("blocked_app"));
+        assert!(rec.0.lock().unwrap().is_empty(), "nothing went out");
+        let asked = desktop.asked.lock().unwrap().clone();
+        assert!(matches!(asked[..2], [Opening::DoubleClick(_), Opening::Click(_)]), "{asked:?}");
+        assert_eq!(asked[2..], [Opening::Enter, Opening::TypeAhead("factura".into())]);
+    }
+
+    #[test]
+    fn opens_files_with_other_apps_and_only_asks_when_something_opens() {
+        let (mut exec, _, _, ctx, _) = setup_with(7, &["Photos"]);
+        assert!(exec.perform(&Step::parse("click 100 50 double").unwrap(), &ctx).ran());
+        assert!(exec.perform(&Step::parse("key return").unwrap(), &ctx).ran());
+        // A right click, another key, or typing without a line break opens nothing: it is not even asked.
+        let (mut exec, _, _, ctx, desktop) = setup_with(7, &["keepassxc"]);
+        assert!(exec.perform(&Step::parse("click 100 50 right").unwrap(), &ctx).ran());
+        assert!(exec.perform(&Step::parse("key tab").unwrap(), &ctx).ran());
+        assert!(exec.perform(&Step::parse("type factura").unwrap(), &ctx).ran());
+        assert!(desktop.asked.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn each_finished_line_is_an_opening() {
+        let lines = openings(&Command::Type("a\n\nb\nc".into()));
+        assert_eq!(lines, [Opening::TypeAhead("a".into()), Opening::Enter, Opening::TypeAhead("b".into())]);
+        assert_eq!(openings(&Command::Key(KeyChord::parse("return").unwrap())), [Opening::Enter]);
+        assert!(openings(&Command::Key(KeyChord::parse("ctrl+c").unwrap())).is_empty());
+    }
+
+    /// Regression test, in Explorer: double click in the Playa folder and ctrl+v in the same response. The key came
+    /// out 29 ms later and pasted in the previous folder. Now it waits until what is opened is seen.
+    #[test]
+    fn a_key_after_a_double_click_waits_for_what_it_opens() {
+        let (mut exec, rec, frames, ctx) = setup(7);
+        assert!(exec.perform(&Step::parse("click 100 50 double").unwrap(), &ctx).ran());
+        let clicked = now_ms();
+        let shown = frames.clone();
+        let opening = std::thread::spawn(move || {
+            sleep_ms(200.0);
+            let mut img = Bgra::filled(400, 200, 200, 200, 200);
+            img.fill_rect(Rect::new(0.0, 60.0, 400.0, 30.0), 0, 0, 0);
+            *shown.0.lock().unwrap() = Some(Arc::new(Frame::from_image(img, DISPLAY, now_ms())));
+        });
+        let outcome = exec.perform(&Step::parse("key ctrl+v").unwrap(), &ctx);
+        opening.join().unwrap();
+        assert!(outcome.ran(), "{outcome:?}");
+        assert!(now_ms() - clicked >= 200.0 + OPEN_QUIET_MS, "it went out before what was opened could be seen");
+        assert_eq!(exec.open_wait.map(|w| w.0), Some(true));
+        assert!(matches!(rec.0.lock().unwrap().last(), Some(InputAction::Key(_))));
+        // Another key from the same response does not wait again.
+        assert!(exec.perform(&Step::parse("key ctrl+v").unwrap(), &ctx).ran());
+        assert_eq!(exec.open_wait, None);
+    }
+
+    #[test]
+    fn clicks_when_the_target_is_unchanged() {
+        let (mut exec, rec, _, ctx) = setup(7);
+        let step = Step::parse("click 100 50").unwrap();
+        let outcome = exec.perform(&step, &ctx);
+        assert!(outcome.ran(), "{outcome:?}");
+        assert_eq!(rec.0.lock().unwrap().as_slice(), &[InputAction::Click(Point::new(100.0, 50.0), 1)]);
+    }
+
+    #[test]
+    fn refuses_a_click_on_a_changed_patch() {
+        let (mut exec, rec, frames, ctx) = setup(7);
+        let mut img = Bgra::filled(400, 200, 200, 200, 200);
+        img.fill_rect(Rect::new(80.0, 40.0, 40.0, 20.0), 0, 0, 0);
+        *frames.0.lock().unwrap() = Some(Arc::new(Frame::from_image(img, DISPLAY, now_ms())));
+        let outcome = exec.perform(&Step::parse("click 100 50").unwrap(), &ctx);
+        assert_eq!(outcome.code(), Some("stale"));
+        assert!(rec.0.lock().unwrap().is_empty());
+        assert_eq!(outcome.for_model(), "not done: the screen changed at the target; look at the new image");
+    }
+
+    /// The test screen with a «video» in the left half and the page on the right.
+    fn screen(video: u8, page: u8, at: f64) -> Arc<Frame> {
+        let mut img = Bgra::filled(400, 200, page, page, page);
+        img.fill_rect(Rect::new(0.0, 0.0, 200.0, 200.0), video, video, video);
+        Arc::new(Frame::from_image(img, DISPLAY, at))
+    }
+
+    /// The video changes between `from` and `to` every 100 ms, and the capture notes it.
+    fn play(frames: &Frames, from: f64, to: f64) {
+        let (mut t, mut n) = (from, 0);
+        while t <= to {
+            frames.1.observe(&screen(if n % 2 == 0 { 40 } else { 160 }, 230, t));
+            (t, n) = (t + 100.0, n + 1);
+        }
+    }
+
+    /// Regression case: with a video in front, three keys rejected as `stale` (838, 943, and 837 cells changed) and
+    /// the task ended `stuck`. What moves on its own no longer counts; a large change in what is still does.
+    #[test]
+    fn a_video_does_not_hold_keys_back_but_another_page_does() {
+        let (mut exec, rec, frames, ctx) = setup(7);
+        let now = now_ms();
+        play(&frames, now - 4000.0, now);
+        let ctx = StepContext { frame: screen(40, 230, now - 1500.0), ..ctx };
+        *frames.0.lock().unwrap() = Some(screen(160, 230, now));
+        let outcome = exec.perform(&Step::parse("key k").unwrap(), &ctx);
+        assert!(outcome.ran(), "{outcome:?}");
+        assert_eq!(exec.moving_cells, Some(SIGNATURE_CELLS / 2));
+        // The page next to it changes entirely: it is another page, and the key does not fire.
+        *frames.0.lock().unwrap() = Some(screen(160, 20, now_ms()));
+        assert_eq!(exec.perform(&Step::parse("key k").unwrap(), &ctx).code(), Some("stale"));
+        assert_eq!(rec.0.lock().unwrap().len(), 1);
+        // With nothing moving before looking, the same video change is another screen: the key waits.
+        let (mut exec, _, frames, ctx) = setup(7);
+        let now = now_ms();
+        let ctx = StepContext { frame: screen(40, 230, now - 1500.0), ..ctx };
+        *frames.0.lock().unwrap() = Some(screen(160, 230, now));
+        assert_eq!(exec.perform(&Step::parse("key k").unwrap(), &ctx).code(), Some("stale"));
+    }
+
+    /// Regression test: the capture stops after 15 s of no use, and the first key of each task saw the video as
+    /// another screen (`stale` with 897 cells changed, 0.6 s after starting). What moves after waking counts.
+    #[test]
+    fn a_key_right_after_the_capture_wakes_is_not_held_back_by_a_video() {
+        let (mut exec, rec, frames, ctx) = setup(7);
+        let now = now_ms();
+        play(&frames, now - 30_000.0, now - 29_000.0);
+        frames.1.awake(now - 900.0);
+        play(&frames, now - 900.0, now);
+        let ctx = StepContext { frame: screen(40, 230, now - 900.0), ..ctx };
+        *frames.0.lock().unwrap() = Some(screen(160, 230, now));
+        let outcome = exec.perform(&Step::parse("key k").unwrap(), &ctx);
+        assert!(outcome.ran(), "{outcome:?}");
+        assert_eq!(rec.0.lock().unwrap().len(), 1);
+        // Another page is still another page.
+        *frames.0.lock().unwrap() = Some(screen(160, 20, now_ms()));
+        assert_eq!(exec.perform(&Step::parse("key k").unwrap(), &ctx).code(), Some("stale"));
+    }
+
+    /// A click on a video: pixels do not decide. The first time there is nothing to compare the element below with,
+    /// so it is rejected once; the second time, with the same element, it goes. With a different element below (a
+    /// menu opened on top) or the page changed, it does not.
+    #[test]
+    fn a_click_on_a_video_goes_the_second_time_with_the_same_element() {
+        let (mut exec, rec, frames, ctx, desktop) = setup_with(7, &[]);
+        let video = ElementRef { pid: 7, role: "video".into(), key: "1".into() };
+        *desktop.under.lock().unwrap() = Target::with(video.clone(), vec![], false, String::new());
+        let now = now_ms();
+        play(&frames, now - 4000.0, now);
+        let ctx = StepContext { frame: screen(40, 230, now - 1500.0), ..ctx };
+        *frames.0.lock().unwrap() = Some(screen(160, 230, now));
+        assert_eq!(exec.perform(&Step::parse("click 100 100").unwrap(), &ctx).code(), Some("stale"));
+        assert!(rec.0.lock().unwrap().is_empty());
+        // The model looks again and the video continues: the same element, and it fires.
+        let ctx = StepContext { frame: screen(160, 230, now_ms()), ..ctx };
+        *frames.0.lock().unwrap() = Some(screen(40, 230, now_ms()));
+        let second = exec.perform(&Step::parse("click 104 102").unwrap(), &ctx);
+        assert!(second.ran(), "{second:?}");
+        assert!(exec.second_look);
+        // A menu opened on top of the video: another element below.
+        let menu = ElementRef { pid: 7, role: "menu item".into(), key: "2".into() };
+        *desktop.under.lock().unwrap() = Target::with(menu, vec![], false, String::new());
+        let ctx = StepContext { frame: screen(40, 230, now_ms()), ..ctx };
+        *frames.0.lock().unwrap() = Some(screen(160, 230, now_ms()));
+        assert_eq!(exec.perform(&Step::parse("click 100 100").unwrap(), &ctx).code(), Some("stale"));
+        // Another page: the still part changed entirely, even if the same element remains under the point.
+        *desktop.under.lock().unwrap() = Target::with(video, vec![], false, String::new());
+        let ctx = StepContext { frame: screen(40, 230, now_ms()), ..ctx };
+        *frames.0.lock().unwrap() = Some(screen(160, 20, now_ms()));
+        assert_eq!(exec.perform(&Step::parse("click 100 100").unwrap(), &ctx).code(), Some("stale"));
+        assert_eq!(rec.0.lock().unwrap().len(), 1, "only the second click went out");
+    }
+
+    /// Where no element is read, in a video the second time goes; in the still, never without an element.
+    #[test]
+    fn without_an_element_only_motion_gets_a_second_look() {
+        let (mut exec, rec, frames, ctx) = setup(7);
+        let now = now_ms();
+        play(&frames, now - 4000.0, now);
+        let seen = StepContext { frame: screen(40, 230, now - 1500.0), ..ctx };
+        *frames.0.lock().unwrap() = Some(screen(160, 230, now));
+        assert_eq!(exec.perform(&Step::parse("click 100 100").unwrap(), &seen).code(), Some("stale"));
+        let again = StepContext { frame: screen(160, 230, now_ms()), ..seen };
+        *frames.0.lock().unwrap() = Some(screen(40, 230, now_ms()));
+        assert!(exec.perform(&Step::parse("click 100 100").unwrap(), &again).ran());
+        // On the (still) page that changes under the point, without an element: a `stale` every time.
+        let mut img = Bgra::filled(400, 200, 230, 230, 230);
+        img.fill_rect(Rect::new(0.0, 0.0, 200.0, 200.0), 40, 40, 40);
+        img.fill_rect(Rect::new(280.0, 80.0, 40.0, 40.0), 0, 0, 0);
+        for _ in 0..2 {
+            let look = StepContext { frame: screen(40, 230, now_ms()), ..again.clone() };
+            *frames.0.lock().unwrap() = Some(Arc::new(Frame::from_image(img.clone(), DISPLAY, now_ms())));
+            assert_eq!(exec.perform(&Step::parse("click 300 100").unwrap(), &look).code(), Some("stale"));
+        }
+        assert_eq!(rec.0.lock().unwrap().len(), 1);
+    }
+
+    /// A wait ends early if the screen changes, but a continuing video is not that.
+    #[test]
+    fn a_video_does_not_cut_a_wait_short() {
+        let (mut exec, _, frames, ctx) = setup(7);
+        let now = now_ms();
+        play(&frames, now - 4000.0, now);
+        let ctx = StepContext { frame: screen(40, 230, now - 1500.0), ..ctx };
+        *frames.0.lock().unwrap() = Some(screen(160, 230, now));
+        let started = now_ms();
+        assert!(exec.perform(&Step::parse("wait 300").unwrap(), &ctx).ran());
+        assert!(!exec.woke_early);
+        assert!(now_ms() - started >= 300.0);
+        *frames.0.lock().unwrap() = Some(screen(160, 20, now_ms()));
+        assert!(exec.perform(&Step::parse("wait 300").unwrap(), &ctx).ran());
+        assert!(exec.woke_early);
+    }
+
+    #[test]
+    fn refuses_blocked_apps_and_points_outside() {
+        let (mut exec, rec, _, ctx) = setup(9);
+        let outcome = exec.perform(&Step::parse("click 100 50").unwrap(), &ctx);
+        assert_eq!(outcome.code(), Some("blocked_app"));
+        // The log says which app blocked it; the model only reads that it is blocked.
+        assert!(matches!(&outcome, Outcome::Refused { app: Some(a), .. } if a == "keepassxc"), "{outcome:?}");
+        assert_eq!(outcome.for_model(), "not done: this app is off limits");
+        let (mut exec, _, _, ctx) = setup(7);
+        assert_eq!(exec.perform(&Step::parse("click 400 50").unwrap(), &ctx).code(), Some("outside"));
+        assert!(rec.0.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn types_in_pieces_and_reports_partial_text() {
+        let (mut exec, rec, _, ctx) = setup(7);
+        let outcome = exec.perform(&Step::parse("type hola mundo cruel").unwrap(), &ctx);
+        assert!(outcome.ran(), "{outcome:?}");
+        assert_eq!(rec.0.lock().unwrap().len(), 2);
+        // A mid-run stop: the model knows how much was written.
+        let gate = exec.gate.clone();
+        let count = Arc::new(Mutex::new(0));
+        let c = count.clone();
+        exec.check_user = Box::new(move || {
+            let mut n = c.lock().unwrap();
+            *n += 1;
+            if *n > 3 {
+                gate.advance(false, true);
+                Err(Rejection::TakeoverKey.into())
+            } else {
+                Ok(())
+            }
+        });
+        let outcome = exec.perform(&Step::parse("type hola mundo cruel").unwrap(), &ctx);
+        assert_eq!(outcome.code(), Some("takeoverKey"));
+        assert!(outcome.for_model().starts_with("not done: only the first 8 of 16 characters were typed"), "{}", outcome.for_model());
+    }
+
+    #[test]
+    fn refuses_the_lock_shortcut() {
+        let (mut exec, _, _, ctx) = setup(7);
+        assert_eq!(exec.perform(&Step::parse("key win+l").unwrap(), &ctx).code(), Some("blocked_key"));
+    }
+}

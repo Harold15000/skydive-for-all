@@ -1,0 +1,337 @@
+//! GPT via the Responses API: first the session WebSocket; if it cannot handle a request and no response has arrived
+//! yet, send the same full request over HTTPS (SSE). Port of `respond` from `LiveBrain` and `LiveAPI.read`.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+
+use serde_json::{Value, json};
+
+use super::http;
+use super::key::Key;
+use super::net::{self, Url};
+use super::reply::{self, Reply, Usage};
+use super::socket::{ResponsesSocket, SocketError, Timeouts};
+use super::spend::Spend;
+use super::ws::Ws;
+use crate::core::clock::now_ms;
+use crate::core::log::Log;
+use crate::core::model::{Chain, Message, Model, ModelError, ModelOptions, ReplyBox, ReplySink, Request, TextRequest};
+use crate::core::screen::synthetic_frame_of;
+
+pub const API: &str = "https://api.openai.com/v1";
+/// Warmup runs only if no request has been sent in this time window: after a recent one, the server is already warm
+/// and the fixed block remains in the cache (lasts at least 30 minutes). OVC uses 20 s counting only warmups.
+pub const WARM_UP_EVERY: f64 = 300_000.0;
+/// The synthetic image for warmup: small, to keep it cheap (about 1 200 tokens less than a screen).
+const WARM_UP_SIZE: (u32, u32) = (320, 200);
+
+/// The model of an app without an OpenAI key: every task ends saying that the key is missing.
+pub struct NoKey;
+
+impl Model for NoKey {
+    fn respond(&self, _: &Request, _: &Log, _: &AtomicBool, _: &ReplyBox, _: &mut dyn ReplySink) -> Result<(), ModelError> {
+        Err(reply::error("missing_key"))
+    }
+}
+
+pub struct OpenAi {
+    key: Key,
+    /// `https://api.openai.com/v1` or that of a fake server.
+    base: Url,
+    socket: Arc<ResponsesSocket>,
+    spend: Arc<Spend>,
+    /// The server does not accept `service_tier` for this model: do not send it anymore.
+    tier_refused: Arc<AtomicBool>,
+    /// When the last request was sent, whether for warmup or a task.
+    last_request: Mutex<Option<f64>>,
+    /// Itself, so that the warmup requested by the brain can continue on another thread.
+    me: Weak<OpenAi>,
+}
+
+impl OpenAi {
+    pub fn new(key: Key, base: &str, model: &str, spend: Arc<Spend>, log: Log) -> Result<Arc<OpenAi>, String> {
+        let base = Url::parse(base)?;
+        let socket_url = Url { tls: base.tls, host: base.host.clone(), port: base.port, path: format!("{}/responses", base.path.trim_end_matches('/')) };
+        let connect_key = key.clone();
+        let timeouts = Timeouts::default();
+        let connect = Box::new(move || {
+            let auth = connect_key.bearer();
+            Ws::connect(&socket_url, &[("Authorization", auth.as_str())], timeouts.handshake as u64)
+        });
+        let counted = spend.clone();
+        let name = model.to_string();
+        let on_completed = Box::new(move |response: &Value| {
+            if let Some(usage) = Usage::of(response) {
+                counted.add("turn", response["model"].as_str().unwrap_or(&name), &usage);
+            }
+        });
+        let socket = ResponsesSocket::new(timeouts, log, connect, on_completed);
+        Ok(Arc::new_cyclic(|me| OpenAi {
+            key,
+            base,
+            socket,
+            spend,
+            tier_refused: Arc::new(AtomicBool::new(false)),
+            last_request: Mutex::new(None),
+            me: me.clone(),
+        }))
+    }
+
+    pub fn spend(&self) -> &Spend {
+        &self.spend
+    }
+
+    fn responses_url(&self) -> Url {
+        self.base.with_path(&format!("{}/responses", self.base.path.trim_end_matches('/')))
+    }
+
+    fn strip_tier(&self, body: &mut Value) {
+        if self.tier_refused.load(Ordering::SeqCst) {
+            if let Some(o) = body.as_object_mut() {
+                o.remove("service_tier");
+            }
+        }
+    }
+
+    /// The full context over HTTPS, with the response in streaming.
+    fn read_http(&self, request: &Request, log: &Log, cancel: &AtomicBool, sink: &mut dyn ReplySink) -> Result<(), ModelError> {
+        let mut body = request.body(None, true);
+        self.strip_tier(&mut body);
+        let bytes = body.to_string();
+        log.write("request_sent", json!({"transport": "http", "chained": false, "body_bytes": bytes.len(), "host": self.base.host}));
+        let auth = self.key.bearer();
+        let headers = [("Authorization", auth.as_str()), ("Content-Type", "application/json"), ("Accept", "text/event-stream")];
+        let mut response = match http::post(&self.responses_url(), &headers, bytes.as_bytes(), 10_000, 60_000) {
+            Ok(r) => r,
+            Err(_) if cancel.load(Ordering::SeqCst) => return Ok(()),
+            Err(e) => return Err(reply::error(if net::is_later(&e) { "timeout" } else { "network" })),
+        };
+        if response.status != 200 {
+            let text = response.text(65_536, 5000.0);
+            if cancel.load(Ordering::SeqCst) {
+                return Ok(());
+            }
+            if response.status == 400 && text.contains("service_tier") && !self.tier_refused.swap(true, Ordering::SeqCst) {
+                log.write("request_retried", json!({"reason": "tier_refused"}));
+                return self.read_http(request, log, cancel, sink);
+            }
+            return Err(reply::from_status(response.status, &text));
+        }
+        let mut reply = Reply::default();
+        loop {
+            match response.line(cancel, 60_000.0) {
+                Ok(Some(line)) => {
+                    let Some(data) = line.strip_prefix("data:") else { continue };
+                    let Ok(event) = serde_json::from_str::<Value>(data.trim()) else { continue };
+                    if event["type"] == "response.completed" {
+                        if let Some(usage) = Usage::of(&event["response"]) {
+                            self.spend.add("turn", &request.options.model, &usage);
+                        }
+                    }
+                    if reply.take(&event, log, sink)? {
+                        return Ok(());
+                    }
+                }
+                Ok(None) => return Err(reply::error("stream_ended")),
+                Err(_) if cancel.load(Ordering::SeqCst) => {
+                    self.finish_unread(response, &request.options.model, log, "turn", false);
+                    return Ok(());
+                }
+                Err(e) => return Err(reply::error(if net::is_later(&e) { "timeout" } else { "stream_ended" })),
+            }
+        }
+    }
+
+    /// A response that is no longer read (the task ended or stopped, or the reflection was cut) keeps being read
+    /// separately, without delivering anything, to track what it costs in spend and in the log, as the socket does.
+    fn finish_unread(&self, mut response: http::Response, model: &str, log: &Log, kind: &'static str, standard: bool) {
+        let (spend, model, log) = (self.spend.clone(), model.to_string(), log.clone());
+        let _ = std::thread::Builder::new().name("rest".into()).spawn(move || {
+            let never = AtomicBool::new(false);
+            while let Ok(Some(line)) = response.line(&never, 60_000.0) {
+                let Some(data) = line.strip_prefix("data:") else { continue };
+                let Ok(event) = serde_json::from_str::<Value>(data.trim()) else { continue };
+                match event["type"].as_str() {
+                    Some("response.completed") => {
+                        if let Some(usage) = Usage::of(&event["response"]) {
+                            if standard {
+                                spend.add_standard(kind, &model, &usage);
+                            } else {
+                                spend.add(kind, &model, &usage);
+                            }
+                        }
+                        reply::log_late(&log, &event["response"]);
+                        return;
+                    }
+                    Some("response.failed" | "response.incomplete" | "error") => return,
+                    _ => {}
+                }
+            }
+        });
+    }
+
+    /// The first request of a session takes much longer than the following ones, so a throwaway one, with a synthetic
+    /// image, absorbs that cost before the user asks for anything. Its response is ignored. It does not send the
+    /// screen nor execute anything. Same instructions as tasks, so the prompt cache applies.
+    pub fn warm_up(self: &Arc<Self>, options: &ModelOptions, instructions: Arc<String>, log: Log) {
+        {
+            let mut last = self.last_request.lock().unwrap_or_else(|e| e.into_inner());
+            if last.is_some_and(|at| now_ms() - at < WARM_UP_EVERY) || self.spend.allow().is_err() {
+                return;
+            }
+            *last = Some(now_ms());
+        }
+        let mut options = options.clone();
+        options.effort = "low".into();
+        let request = Request {
+            options,
+            instructions,
+            history: vec![Message::user("Instruction: none yet. Write done.")],
+            frame: Arc::new(synthetic_frame_of(WARM_UP_SIZE.0, WARM_UP_SIZE.1)),
+            chain: None,
+            focus: String::new(),
+            detail: None,
+            notes: None,
+            earlier: vec![],
+            http_only: true,
+            cache_tail: false,
+        };
+        let me = self.clone();
+        let _ = std::thread::Builder::new().name("warm-up".into()).spawn(move || {
+            struct First(Option<f64>);
+            impl ReplySink for First {
+                fn first(&mut self, at: f64) {
+                    self.0.get_or_insert(at);
+                }
+                fn line(&mut self, _text: String, _at: f64) {}
+            }
+            let started = now_ms();
+            let mut first = First(None);
+            let quiet = Log::none();
+            let never = AtomicBool::new(false);
+            let result = me.read_http(&request, &quiet, &never, &mut first);
+            let mut fields = json!({"ok": result.is_ok()});
+            if let Some(at) = first.0 {
+                fields["first_output_ms"] = json!(((at - started) * 10.0).round() / 10.0);
+            }
+            log.write("prime_done", fields);
+        });
+    }
+}
+
+impl Model for OpenAi {
+    fn respond(
+        &self,
+        request: &Request,
+        log: &Log,
+        cancel: &AtomicBool,
+        reply: &ReplyBox,
+        sink: &mut dyn ReplySink,
+    ) -> Result<(), ModelError> {
+        self.spend.allow()?;
+        *self.last_request.lock().unwrap_or_else(|e| e.into_inner()) = Some(now_ms());
+        let result = if request.http_only {
+            Err(SocketError::Unavailable(String::new()))
+        } else {
+            let message = |chain: Option<&Chain>, lane: &str| {
+                let mut body = request.body(chain, false);
+                body["type"] = json!("response.create");
+                body["stream_id"] = json!(lane);
+                self.strip_tier(&mut body);
+                body
+            };
+            self.socket.respond(request, message, &self.tier_refused, log, cancel, sink)
+        };
+        match result {
+            Ok(chain) => {
+                *reply.chain.lock().unwrap_or_else(|e| e.into_inner()) = chain;
+                Ok(())
+            }
+            Err(SocketError::Cancelled) => Ok(()),
+            Err(SocketError::Model(e)) => Err(e),
+            Err(SocketError::Unavailable(reason)) => {
+                if !request.http_only {
+                    reply.fell_back.store(true, Ordering::SeqCst);
+                    log.write("transport_fallback", json!({"reason": reason}));
+                }
+                if cancel.load(Ordering::SeqCst) {
+                    return Ok(());
+                }
+                self.read_http(request, log, cancel, sink)
+            }
+        }
+    }
+
+    fn open(&self) {
+        self.socket.open();
+    }
+
+    fn prime(&self, options: &ModelOptions, instructions: Arc<String>, log: &Log) {
+        if let Some(me) = self.me.upgrade() {
+            me.warm_up(options, instructions, log.clone());
+        }
+    }
+
+    /// Over HTTPS, never over the task WebSocket: so it shares nothing with them. It does not count as a request for
+    /// warmup, because it does not carry the fixed block of tasks.
+    fn reflect(&self, request: &TextRequest, log: &Log, cancel: &AtomicBool) -> Result<String, ModelError> {
+        self.spend.allow()?;
+        let mut body = request.body(true);
+        self.strip_tier(&mut body);
+        let standard = body.get("service_tier").is_none();
+        let bytes = body.to_string();
+        log.write("reflection_sent", json!({"body_bytes": bytes.len(), "standard": standard}));
+        let auth = self.key.bearer();
+        let headers = [("Authorization", auth.as_str()), ("Content-Type", "application/json"), ("Accept", "text/event-stream")];
+        let cancelled = || ModelError::new("cancelled", "");
+        let mut response = match http::post(&self.responses_url(), &headers, bytes.as_bytes(), 10_000, 60_000) {
+            Ok(r) => r,
+            Err(_) if cancel.load(Ordering::SeqCst) => return Err(cancelled()),
+            Err(e) => return Err(reply::error(if net::is_later(&e) { "timeout" } else { "network" })),
+        };
+        if response.status != 200 {
+            let text = response.text(65_536, 5000.0);
+            return Err(if cancel.load(Ordering::SeqCst) { cancelled() } else { reply::from_status(response.status, &text) });
+        }
+        let model = request.options.model.clone();
+        let mut text = String::new();
+        loop {
+            match response.line(cancel, 60_000.0) {
+                Ok(Some(line)) => {
+                    let Some(data) = line.strip_prefix("data:") else { continue };
+                    let Ok(event) = serde_json::from_str::<Value>(data.trim()) else { continue };
+                    match event["type"].as_str() {
+                        Some("response.output_text.delta") => text.push_str(event["delta"].as_str().unwrap_or("")),
+                        Some("response.completed") => {
+                            if let Some(usage) = Usage::of(&event["response"]) {
+                                if standard {
+                                    self.spend.add_standard("reflection", &model, &usage);
+                                } else {
+                                    self.spend.add("reflection", &model, &usage);
+                                }
+                            }
+                            log.write("reflection_answered", reply::done_fields(Some(&event["response"])));
+                            return Ok(text);
+                        }
+                        Some("response.failed" | "response.incomplete" | "error") => {
+                            return Err(reply::failure(reply::error_code(&event).as_deref()));
+                        }
+                        _ => {}
+                    }
+                }
+                Ok(None) => return Err(reply::error("stream_ended")),
+                Err(_) if cancel.load(Ordering::SeqCst) => {
+                    self.finish_unread(response, &model, log, "reflection", standard);
+                    return Err(cancelled());
+                }
+                Err(e) => return Err(reply::error(if net::is_later(&e) { "timeout" } else { "stream_ended" })),
+            }
+        }
+    }
+}
+
+impl Drop for OpenAi {
+    fn drop(&mut self) {
+        self.socket.close();
+    }
+}

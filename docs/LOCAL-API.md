@@ -1,0 +1,75 @@
+# Local API
+
+While it runs, Skydive for All answers HTTP on `127.0.0.1:47613`, so that your own scripts and assistants can give it tasks,
+read how they ended and look after what it has learned. The command line (`skydive-for-all ctl`) and the
+[Python SDK](../sdk/python/README.md) are clients of this API.
+
+**A task sent here does the same as one said aloud: it uses your mouse and keyboard, and it costs money.** Send only
+instructions you trust.
+
+## Rules
+
+- It listens on 127.0.0.1 only. The port is `port` in the [settings](CONFIGURATION.md).
+- Every request needs `Authorization: Bearer TOKEN`, where TOKEN is the text of the file `token` in the data folder. Any
+  program that can read that file can use your desktop through the app: keep it private.
+- It refuses requests with an `Origin` header (web pages) or with a `Host` other than `127.0.0.1:PORT` or `localhost:PORT`.
+- Bodies and answers are JSON. A success has `"ok": true`; an error has `"ok": false`, `error` (a fixed code) and `message`.
+
+```sh
+token=$(cat ~/.local/share/skydive-for-all/token)
+curl -s -H "Authorization: Bearer $token" http://127.0.0.1:47613/status
+curl -s -H "Authorization: Bearer $token" http://127.0.0.1:47613/task \
+     -d '{"text": "add 125 and 375 in the calculator and tell me the result", "wait": true}'
+```
+
+## Routes
+
+| Route | Body or query | Answer |
+| --- | --- | --- |
+| `GET /status` | | `state`: what the capsule shows, and how the last task ended |
+| `POST /task` | `text`, `wait` (false), `max_s` (120, at most 600) | Without `wait`, 202 and `after`. With it, `result`, or 504 if the task goes on |
+| `GET /result` | `?after=N&max_s=S` | `result` of the first task newer than run N, or 504 |
+| `POST /stop` | | Stops the task |
+| `POST /resume` | | Goes on with a paused task |
+| `POST /quit` | | Closes the app |
+| `GET /windows` | | `windows`: title, program, rectangle and focus of the app windows |
+| `GET /screen` | `?x=&y=&w=&h=` (optional) | A JPEG of the screen, or of that region at full resolution. Its geometry goes in the header `X-skydive-for-all-meta` |
+| `GET /lessons` | | `lessons` (text) and `length` |
+| `POST /lessons` | `text` | Adds a lesson. `outcome`: `kept`, `kept_cut`, `known` or `full` |
+| `PUT /lessons` | `text` | Replaces all the lessons, one per line |
+| `GET /recipes` | | `memory`: `recipes`, `app_facts` and `enabled` |
+| `POST /recipe` | `when`, `steps`; optional `id`, `said`, `app`, `avoid` | Adds a recipe, or improves the one with that `id` |
+| `POST /recipe/delete` | `id` | |
+| `POST /app-fact` | `app`, `text` | Sets the fact about an app; an empty text deletes it |
+| `POST /memory` | `enabled` | Turns learning on or off until the app closes |
+
+`POST /talk` and `POST /hands-free` press the talk key for a test. They work only with the `test_voice` setting, so nobody
+can use them to listen to the real microphone.
+
+## State
+
+```json
+{
+  "phase": "ready", "title": "Ready", "detail": null,
+  "active": false, "resumable": false, "hands_free": false,
+  "last_run": 7, "last_result": {"run": 7, "end": "answered", "note": "500", "posted": true, "reason": null, "reason_text": null},
+  "system": {"user_idle_ms": 5300}
+}
+```
+
+`phase` is one of `ready`, `listening`, `thinking`, `checking`, `blocked`, `paused`, `asking`, `done`, `answered`,
+`no_action`, `unverified`, `stopped` and `failed`. `title` and `detail` are the words of the capsule, in the language of the
+app: they can contain what the user said. The fields of `system` depend on the operating system.
+
+## Result
+
+| Field | |
+| --- | --- |
+| `run` | The number of the task in this session |
+| `end` | `finished`, `finished_unverified` (sent, but not seen on the screen), `finished_without_action`, `answered`, `asked`, `stopped` or `failed` |
+| `note` | What the model said: the answer, the question or a summary |
+| `reason`, `reason_text` | Why it stopped or failed: a fixed code, and the same in English |
+| `posted` | Whether any click, key or text reached the system |
+
+`after` is a position in the session, not the number of a task. If two programs send tasks at the same time, the first result
+may belong to the other one.

@@ -1,0 +1,580 @@
+//! Mac desktop for the core: accessibility (AX), apps (NSWorkspace), and windows (CGWindowList). Port of
+//! `SystemDesktop`, `LiveAccessibility`, and `WindowList` from OVC (MIT, commit f343f64).
+//!
+//! Apps are named by their package identifier (`com.apple.Safari`), like OVC blocks; the model receives their visible
+//! names. An AX element cannot be stored in the core: its `key` is its CF hash, and the last ones read are kept here
+//! to read their text later.
+
+use std::collections::{HashSet, VecDeque};
+use std::ptr::NonNull;
+use std::sync::Mutex;
+use std::sync::mpsc;
+use std::time::Duration;
+
+use block2::RcBlock;
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication, NSWorkspace, NSWorkspaceOpenConfiguration};
+use objc2_application_services::{AXError, AXIsProcessTrusted, AXUIElement};
+use objc2_core_foundation::{CFArray, CFBoolean, CFHash, CFRetained, CFString, CFType};
+use objc2_core_graphics::{
+    CGDisplayBounds, CGMainDisplayID, CGWindowLevelForKey, CGWindowLevelKey, CGWindowListCopyWindowInfo,
+    CGWindowListOption, kCGNullWindowID,
+};
+use objc2_foundation::{NSArray, NSBundle, NSDictionary, NSError, NSFileManager, NSNumber, NSString, NSURL};
+
+use super::Sendable;
+use crate::core::desktop::{AppInfo, AppLaunch, Desktop};
+use crate::core::geometry::{Point, Rect};
+use crate::core::safety::{ElementRef, Pid, Target, WindowStamp};
+
+/// What the app expects from an AX query: a hung app cannot stop the loop (OVC).
+const AX_TIMEOUT_S: f32 = 0.25;
+/// Read elements kept to read their text later.
+const KEPT_ELEMENTS: usize = 64;
+/// The maximum length read from a field to verify what was written.
+const MAX_FIELD_CHARS: i64 = 20_000;
+/// Roles whose name helps identify what was pressed (OVC).
+const LABELLED_ROLES: [&str; 12] = [
+    "AXButton",
+    "AXMenuItem",
+    "AXLink",
+    "AXMenuButton",
+    "AXDockItem",
+    "AXImage",
+    "AXStaticText",
+    "AXMenuBarItem",
+    "AXCheckBox",
+    "AXRadioButton",
+    "AXPopUpButton",
+    "AXTab",
+];
+const APP_FOLDERS: [&str; 4] =
+    ["/Applications", "/System/Applications", "/System/Applications/Utilities", "/System/Library/CoreServices"];
+
+#[link(name = "Carbon", kind = "framework")]
+unsafe extern "C" {
+    fn IsSecureEventInputEnabled() -> u8;
+}
+
+pub fn secure_input() -> bool {
+    // SAFETY: query only.
+    unsafe { IsSecureEventInputEnabled() != 0 }
+}
+
+fn trusted() -> bool {
+    // SAFETY: query only.
+    unsafe { AXIsProcessTrusted() }
+}
+
+fn system() -> CFRetained<AXUIElement> {
+    // SAFETY: the system-wide element; the wait cap applies to queries made with it.
+    unsafe {
+        let element = AXUIElement::new_system_wide();
+        element.set_messaging_timeout(AX_TIMEOUT_S);
+        element
+    }
+}
+
+fn application(pid: Pid) -> CFRetained<AXUIElement> {
+    // SAFETY: like `system`.
+    unsafe {
+        let element = AXUIElement::new_application(pid as i32);
+        element.set_messaging_timeout(AX_TIMEOUT_S);
+        element
+    }
+}
+
+fn value(element: &AXUIElement, name: &str) -> Option<CFRetained<CFType>> {
+    let mut out: *const CFType = std::ptr::null();
+    // SAFETY: the output pointer lives for the duration of the call; what it returns is ours (Copy rule).
+    let error = unsafe { element.copy_attribute_value(&CFString::from_str(name), NonNull::from(&mut out)) };
+    if error != AXError::Success {
+        return None;
+    }
+    // SAFETY: on success, `out` is a retained object for us.
+    NonNull::new(out.cast_mut()).map(|p| unsafe { CFRetained::from_raw(p) })
+}
+
+fn string(element: &AXUIElement, name: &str) -> Option<String> {
+    value(element, name)?.downcast::<CFString>().ok().map(|s| s.to_string())
+}
+
+fn child(element: &AXUIElement, name: &str) -> Option<CFRetained<AXUIElement>> {
+    value(element, name)?.downcast::<AXUIElement>().ok()
+}
+
+fn number(element: &AXUIElement, name: &str) -> Option<i64> {
+    value(element, name)?.downcast::<objc2_core_foundation::CFNumber>().ok()?.as_i64()
+}
+
+fn pid_of(element: &AXUIElement) -> Option<Pid> {
+    let mut pid: i32 = 0;
+    // SAFETY: valid output pointer.
+    let error = unsafe { element.pid(NonNull::from(&mut pid)) };
+    (error == AXError::Success && pid > 0).then_some(pid as Pid)
+}
+
+fn set_true(element: &AXUIElement, name: &str) -> AXError {
+    // SAFETY: a boolean attribute of the app; those that do not know it reject it outright.
+    unsafe { element.set_attribute_value(&CFString::from_str(name), CFBoolean::new(true)) }
+}
+
+fn ns(text: &str) -> Retained<NSString> {
+    NSString::from_str(text)
+}
+
+/// The app ships the Chromium Embedded Framework, like Spotify (OVC).
+fn is_chromium_embedded(bundle: &str) -> bool {
+    std::path::Path::new(bundle).join("Contents/Frameworks/Chromium Embedded Framework.framework").exists()
+}
+
+fn running(pid: Pid) -> Option<Retained<NSRunningApplication>> {
+    NSRunningApplication::runningApplicationWithProcessIdentifier(pid as i32)
+}
+
+fn bundle_path(app: &NSRunningApplication) -> Option<String> {
+    app.bundleURL().and_then(|u| u.path()).map(|p| p.to_string())
+}
+
+fn bundle_id(app: &NSRunningApplication) -> Option<String> {
+    app.bundleIdentifier().map(|b| b.to_string())
+}
+
+/// Windowed apps (not menu bar apps or background processes).
+fn regular_apps() -> Vec<Retained<NSRunningApplication>> {
+    NSWorkspace::sharedWorkspace()
+        .runningApplications()
+        .iter()
+        .filter(|a| a.activationPolicy() == NSApplicationActivationPolicy::Regular)
+        .collect()
+}
+
+pub struct MacDesktop {
+    own: Pid,
+    /// The most recently read elements, by their `key`.
+    elements: Mutex<VecDeque<(String, Sendable<CFRetained<AXUIElement>>)>>,
+    /// Apps that have already been asked for their accessibility tree (OVC, AccessibilityTreeSwitch), with each
+    /// attribute.
+    asked_manual: Mutex<HashSet<Pid>>,
+    asked_voice_over: Mutex<HashSet<Pid>>,
+    /// The capsule, while on screen, and the own windows that let clicks pass through.
+    pub capsule: Mutex<Option<u64>>,
+    pub click_through: Mutex<HashSet<u64>>,
+}
+
+impl MacDesktop {
+    pub fn new() -> MacDesktop {
+        MacDesktop {
+            own: std::process::id(),
+            elements: Mutex::new(VecDeque::new()),
+            asked_manual: Mutex::new(HashSet::new()),
+            asked_voice_over: Mutex::new(HashSet::new()),
+            capsule: Mutex::new(None),
+            click_through: Mutex::new(HashSet::new()),
+        }
+    }
+
+    fn element_ref(&self, element: &CFRetained<AXUIElement>) -> ElementRef {
+        let pid = pid_of(element).unwrap_or(0);
+        let role = string(element, "AXRole").unwrap_or_default();
+        let as_type: &CFType = element;
+        let key = format!("{:x}", CFHash(Some(as_type)));
+        let mut kept = self.elements.lock().unwrap_or_else(|e| e.into_inner());
+        if !kept.iter().any(|(k, _)| *k == key) {
+            kept.push_back((key.clone(), Sendable(element.clone())));
+            while kept.len() > KEPT_ELEMENTS {
+                kept.pop_front();
+            }
+        }
+        ElementRef { pid, role, key }
+    }
+
+    fn kept(&self, field: &ElementRef) -> Option<CFRetained<AXUIElement>> {
+        let kept = self.elements.lock().unwrap_or_else(|e| e.into_inner());
+        kept.iter().find(|(k, _)| *k == field.key).map(|(_, e)| e.0.clone())
+    }
+
+    /// The element, and a bit above it: a click inside a button usually returns its text or icon (OVC).
+    fn describe(&self, start: &CFRetained<AXUIElement>) -> Target {
+        let first = self.element_ref(start);
+        let mut lineage = Vec::new();
+        let mut label = String::new();
+        let mut is_password = false;
+        let mut current = Some(start.clone());
+        for depth in 0..4 {
+            let Some(element) = current else { break };
+            let role = string(&element, "AXRole").unwrap_or_default();
+            lineage.push(if depth == 0 { first.clone() } else { self.element_ref(&element) });
+            if string(&element, "AXSubrole").as_deref() == Some("AXSecureTextField") {
+                is_password = true;
+            }
+            if label.is_empty() && LABELLED_ROLES.contains(&role.as_str()) {
+                let last = if role == "AXStaticText" { "AXValue" } else { "AXTitle" };
+                label = ["AXTitle", "AXDescription", "AXHelp", last]
+                    .iter()
+                    .filter_map(|n| string(&element, n))
+                    .find(|s| !s.is_empty())
+                    .unwrap_or_default();
+            }
+            current = child(&element, "AXParent");
+        }
+        Target::with(first, lineage, is_password, label)
+    }
+
+    /// Electron and Chromium Embedded apps have their tree off until someone asks for it: ask each app once. One that
+    /// starts, or lacks permission yet, may respond later: ask again (OVC).
+    fn expose_tree(&self, pid: Pid) -> bool {
+        if pid == 0 || pid == self.own || !self.asked_manual.lock().unwrap_or_else(|e| e.into_inner()).insert(pid) {
+            return false;
+        }
+        let app = application(pid);
+        let manual = set_true(&app, "AXManualAccessibility");
+        // Chromium Embedded ones, like Spotify, only respond to VoiceOver, which changes how the others behave.
+        let result = match running(pid).and_then(|a| bundle_path(&a)) {
+            Some(path) if is_chromium_embedded(&path) => {
+                let enhanced = set_true(&app, "AXEnhancedUserInterface");
+                if [AXError::CannotComplete, AXError::APIDisabled].contains(&enhanced) { enhanced } else { manual }
+            }
+            _ => manual,
+        };
+        if [AXError::CannotComplete, AXError::APIDisabled].contains(&result) {
+            self.asked_manual.lock().unwrap_or_else(|e| e.into_inner()).remove(&pid);
+            return false;
+        }
+        true
+    }
+
+    fn front(&self) -> Option<Retained<NSRunningApplication>> {
+        NSWorkspace::sharedWorkspace().frontmostApplication()
+    }
+
+    /// Each window from front to back, across all layers except the pointer, including the own ones (OVC,
+    /// `WindowList`).
+    fn window_list(&self) -> Vec<WindowStamp> {
+        let pointer = i64::from(CGWindowLevelForKey(CGWindowLevelKey::CursorWindowLevelKey));
+        let through = self.click_through.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        window_infos()
+            .into_iter()
+            .filter(|w| w.layer < pointer && w.alpha > 0.0 && !(w.pid == self.own && through.contains(&w.id)))
+            .map(|w| WindowStamp { id: w.id, pid: w.pid, bounds: w.bounds, is_own: w.pid == self.own, layer: w.layer as i32 })
+            .collect()
+    }
+}
+
+/// A window on screen, as reported by the system. The title only arrives with Screen Recording permission.
+pub struct WindowInfo {
+    pub id: u64,
+    pub pid: Pid,
+    pub layer: i64,
+    pub alpha: f64,
+    pub bounds: Rect,
+    pub owner: String,
+    pub title: String,
+}
+
+/// The windows on screen, from front to back, excluding the desktop ones.
+pub fn window_infos() -> Vec<WindowInfo> {
+    window_infos_with(CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements)
+}
+
+fn window_infos_with(options: CGWindowListOption) -> Vec<WindowInfo> {
+    let Some(list) = CGWindowListCopyWindowInfo(options, kCGNullWindowID) else { return vec![] };
+    // SAFETY: CFArray and NSArray are the same object (zero-cost bridge); it lives as long as `list`.
+    let array: &NSArray<AnyObject> = unsafe { &*(&*list as *const CFArray).cast::<NSArray<AnyObject>>() };
+    let number = |info: &NSDictionary<AnyObject, AnyObject>, key: &str| -> Option<Retained<NSNumber>> {
+        info.objectForKey(&ns(key))?.downcast::<NSNumber>().ok()
+    };
+    let text = |info: &NSDictionary<AnyObject, AnyObject>, key: &str| -> String {
+        info.objectForKey(&ns(key)).and_then(|v| v.downcast::<NSString>().ok()).map(|s| s.to_string()).unwrap_or_default()
+    };
+    let mut out = Vec::new();
+    for item in array.iter() {
+        let Ok(info) = item.downcast::<NSDictionary<AnyObject, AnyObject>>() else { continue };
+        let (Some(id), Some(pid)) = (number(&info, "kCGWindowNumber"), number(&info, "kCGWindowOwnerPID")) else { continue };
+        let Some(bounds) =
+            info.objectForKey(&ns("kCGWindowBounds")).and_then(|b| b.downcast::<NSDictionary<AnyObject, AnyObject>>().ok())
+        else {
+            continue;
+        };
+        let side = |k: &str| number(&bounds, k).map(|n| n.doubleValue());
+        let (Some(x), Some(y), Some(w), Some(h)) = (side("X"), side("Y"), side("Width"), side("Height")) else { continue };
+        out.push(WindowInfo {
+            id: id.integerValue() as u64,
+            pid: pid.integerValue() as Pid,
+            layer: number(&info, "kCGWindowLayer").map_or(0, |n| n.integerValue() as i64),
+            alpha: number(&info, "kCGWindowAlpha").map_or(1.0, |n| n.doubleValue()),
+            bounds: Rect::new(x, y, w, h),
+            owner: text(&info, "kCGWindowOwnerName"),
+            title: text(&info, "kCGWindowName"),
+        });
+    }
+    out
+}
+
+impl Default for MacDesktop {
+    fn default() -> Self {
+        MacDesktop::new()
+    }
+}
+
+/// The process of a window, for the allowlist: its app identifier (or its executable, if not an app), when it
+/// started, and its arguments.
+fn process_info(pid: Pid) -> Option<super::allow::Proc> {
+    let name = running(pid).and_then(|a| bundle_id(&a)).map(|b| b.to_lowercase()).or_else(|| executable_name(pid))?;
+    Some(super::allow::Proc { name, started_ms: started_ms(pid), args: process_args(pid) })
+}
+
+fn executable_name(pid: Pid) -> Option<String> {
+    let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: the buffer is ours and of the stated size.
+    let n = unsafe { libc::proc_pidpath(pid as libc::c_int, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    if n <= 0 {
+        return None;
+    }
+    buf.truncate(n as usize);
+    let path = String::from_utf8_lossy(&buf).into_owned();
+    std::path::Path::new(&path).file_name().map(|f| f.to_string_lossy().to_lowercase())
+}
+
+/// When it started, in ms since 1970.
+fn started_ms(pid: Pid) -> Option<f64> {
+    // SAFETY: a C struct of integers, for which zeros are valid.
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    // SAFETY: the struct is ours and of the stated size.
+    let got = unsafe { libc::proc_pidinfo(pid as libc::c_int, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size) };
+    (got == size).then(|| info.pbi_start_tvsec as f64 * 1000.0 + info.pbi_start_tvusec as f64 / 1000.0)
+}
+
+/// Its arguments. Only those from same-user processes are read; none from others.
+fn process_args(pid: Pid) -> Vec<String> {
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid as libc::c_int];
+    let mut size: libc::size_t = 0;
+    // SAFETY: with a null buffer, it only reports the size.
+    let asked = unsafe { libc::sysctl(mib.as_mut_ptr(), 3, std::ptr::null_mut(), &raw mut size, std::ptr::null_mut(), 0) };
+    if asked != 0 || size == 0 {
+        return Vec::new();
+    }
+    let mut buf = vec![0u8; size];
+    // SAFETY: the buffer is ours and of the stated size; the system writes what it wrote into `size`.
+    let read = unsafe {
+        libc::sysctl(mib.as_mut_ptr(), 3, buf.as_mut_ptr().cast(), &raw mut size, std::ptr::null_mut(), 0)
+    };
+    if read != 0 {
+        return Vec::new();
+    }
+    buf.truncate(size);
+    super::allow::parse_procargs(&buf)
+}
+
+/// An app by its visible name, package name, or identifier (OVC, `findApp`).
+fn find_bundle(name: &str) -> Option<String> {
+    let wanted = name.to_lowercase().replace(".app", "");
+    if let Some(path) = regular_apps()
+        .iter()
+        .find(|a| a.localizedName().is_some_and(|n| n.to_string().to_lowercase() == wanted))
+        .and_then(|a| bundle_path(a))
+    {
+        return Some(path);
+    }
+    let files = NSFileManager::defaultManager();
+    let home = std::env::var("HOME").map(|h| format!("{h}/Applications")).unwrap_or_default();
+    for folder in APP_FOLDERS.iter().copied().chain(std::iter::once(home.as_str())) {
+        let Ok(entries) = std::fs::read_dir(folder) else { continue };
+        for entry in entries.flatten() {
+            let file = entry.file_name().to_string_lossy().to_string();
+            if !file.ends_with(".app") {
+                continue;
+            }
+            let path = format!("{folder}/{file}");
+            let shown = files.displayNameAtPath(&ns(&path)).to_string();
+            let names = [file.trim_end_matches(".app").to_string(), shown];
+            if names.iter().any(|n| n.to_lowercase().replace(".app", "") == wanted) {
+                return Some(path);
+            }
+        }
+    }
+    NSWorkspace::sharedWorkspace().URLForApplicationWithBundleIdentifier(&ns(name)).and_then(|u| u.path()).map(|p| p.to_string())
+}
+
+impl Desktop for MacDesktop {
+    fn target(&self, at: Point) -> Target {
+        if !trusted() || !at.x.is_finite() || !at.y.is_finite() {
+            return Target::default();
+        }
+        let mut found: *const AXUIElement = std::ptr::null();
+        // SAFETY: valid output pointer; on success, the returned value is ours.
+        let error = unsafe { system().copy_element_at_position(at.x as f32, at.y as f32, NonNull::from(&mut found)) };
+        let Some(found) = (error == AXError::Success).then_some(found).and_then(|p| NonNull::new(p.cast_mut())) else {
+            return Target::default();
+        };
+        // SAFETY: as above.
+        let element = unsafe { CFRetained::from_raw(found) };
+        let target = self.describe(&element);
+        // A click usually precedes typing: the tree starts building before the field is read.
+        if let Some(pid) = target.pid {
+            self.expose_tree(pid);
+        }
+        target
+    }
+
+    fn focus(&self) -> Target {
+        if !trusted() {
+            return Target::default();
+        }
+        if let Some(front) = self.front() {
+            self.expose_tree(front.processIdentifier() as Pid);
+        }
+        let mut target = child(&system(), "AXFocusedUIElement").map(|e| self.describe(&e)).unwrap_or_default();
+        if secure_input() {
+            target.is_password = Some(true);
+        }
+        // Enter presses the window's default button: another button in its place is a different target (OVC).
+        if target.label.is_empty() {
+            if let Some(button) = self
+                .front()
+                .and_then(|f| child(&application(f.processIdentifier() as Pid), "AXFocusedWindow"))
+                .and_then(|w| child(&w, "AXDefaultButton"))
+            {
+                target.label = self.describe(&button).label;
+            }
+        }
+        target
+    }
+
+    fn focused_element(&self) -> Option<ElementRef> {
+        if !trusted() {
+            return None;
+        }
+        child(&system(), "AXFocusedUIElement").map(|e| self.element_ref(&e))
+    }
+
+    /// The VoiceOver attribute wakes the hidden tree of almost all web apps: only for those that need it, once each
+    /// (OVC).
+    fn wake_accessibility(&self, pid: Pid) -> bool {
+        if pid == 0 || pid == self.own || !self.asked_voice_over.lock().unwrap_or_else(|e| e.into_inner()).insert(pid) {
+            return false;
+        }
+        let result = set_true(&application(pid), "AXEnhancedUserInterface");
+        if [AXError::CannotComplete, AXError::APIDisabled].contains(&result) {
+            self.asked_voice_over.lock().unwrap_or_else(|e| e.into_inner()).remove(&pid);
+            return false;
+        }
+        true
+    }
+
+    fn display(&self) -> Rect {
+        let b = CGDisplayBounds(CGMainDisplayID());
+        Rect::new(b.origin.x, b.origin.y, b.size.width, b.size.height)
+    }
+
+    fn front_app(&self) -> Option<AppInfo> {
+        self.front().map(|a| AppInfo { pid: a.processIdentifier() as Pid, name: bundle_id(&a) })
+    }
+
+    fn app_name(&self, pid: Pid) -> Option<String> {
+        running(pid).and_then(|a| bundle_id(&a))
+    }
+
+    fn windows(&self) -> Vec<WindowStamp> {
+        self.window_list()
+    }
+
+    fn secure_input(&self) -> bool {
+        secure_input()
+    }
+
+    /// The app is in front only when the user types in it (the capsule does not come to the front on its own).
+    fn owns_keyboard(&self) -> bool {
+        self.front().is_some_and(|a| a.processIdentifier() as Pid == self.own)
+    }
+
+    /// Never from a password field, even with secure input enabled.
+    fn text_of(&self, field: &ElementRef) -> Option<String> {
+        if !trusted() || secure_input() {
+            return None;
+        }
+        let element = self.kept(field)?;
+        if string(&element, "AXSubrole").as_deref() == Some("AXSecureTextField") {
+            return None;
+        }
+        let length = number(&element, "AXNumberOfCharacters")?;
+        if length > MAX_FIELD_CHARS {
+            return None;
+        }
+        string(&element, "AXValue")
+    }
+
+    fn apps(&self) -> Vec<String> {
+        let front = self.front().map(|f| f.processIdentifier());
+        let mut names: Vec<String> = Vec::new();
+        if let Some(name) = self.front().and_then(|f| f.localizedName()) {
+            names.push(name.to_string());
+        }
+        for app in regular_apps() {
+            if Some(app.processIdentifier()) == front {
+                continue;
+            }
+            if let Some(name) = app.localizedName() {
+                names.push(name.to_string());
+            }
+        }
+        names
+    }
+
+    fn find_app(&self, name: &str) -> Option<AppLaunch> {
+        let path = find_bundle(name)?;
+        let bundle = NSBundle::bundleWithPath(&ns(&path));
+        let process = bundle.as_ref().and_then(|b| b.bundleIdentifier()).map(|b| b.to_string());
+        let shown = NSFileManager::defaultManager().displayNameAtPath(&ns(&path)).to_string();
+        Some(AppLaunch { name: shown.trim_end_matches(".app").to_string(), launch: path, process })
+    }
+
+    fn launch(&self, app: &AppLaunch) -> Result<(), String> {
+        let url = NSURL::fileURLWithPath(&ns(&app.launch));
+        let (tx, rx) = mpsc::channel::<bool>();
+        let tx = Mutex::new(Some(tx));
+        let done = RcBlock::new(move |_app: *mut NSRunningApplication, error: *mut NSError| {
+            if let Some(tx) = tx.lock().ok().and_then(|mut t| t.take()) {
+                let _ = tx.send(error.is_null());
+            }
+        });
+        let configuration = NSWorkspaceOpenConfiguration::configuration();
+        NSWorkspace::sharedWorkspace().openApplicationAtURL_configuration_completionHandler(&url, &configuration, Some(&done));
+        match rx.recv_timeout(Duration::from_secs(10)) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(format!("could not open {}", app.name)),
+            Err(_) => Err(format!("{} did not answer when it was opened", app.name)),
+        }
+    }
+
+    fn is_in_front(&self, app: &AppLaunch) -> bool {
+        let Some(front) = self.front() else { return false };
+        bundle_path(&front).is_some_and(|p| p == app.launch)
+            || (app.process.is_some() && bundle_id(&front) == app.process)
+    }
+
+    fn capsule_window(&self) -> Option<u64> {
+        *self.capsule.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// With `only_new_windows`: everything visible, front to back, including the desktop background and icons, must
+    /// belong to the tests (`mac::allow`). The pointer does not count.
+    fn screen_is_new(&self, gate: &crate::core::allow::NewWindows) -> Result<(), String> {
+        let pointer = i64::from(CGWindowLevelForKey(CGWindowLevelKey::CursorWindowLevelKey));
+        let windows: Vec<super::allow::MacWindow> = window_infos_with(CGWindowListOption::OptionOnScreenOnly)
+            .into_iter()
+            .filter(|w| w.layer < pointer && w.alpha > 0.0)
+            .map(|w| super::allow::MacWindow { pid: w.pid, layer: w.layer, alpha: w.alpha, bounds: w.bounds, owner: w.owner })
+            .collect();
+        if windows.is_empty() {
+            return Err("the system listed no windows".into());
+        }
+        super::allow::check_with(self.own, self.display(), gate, &windows, &process_info)
+    }
+
+    fn own_pid(&self) -> Pid {
+        self.own
+    }
+}

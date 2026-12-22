@@ -1,0 +1,2289 @@
+//! The task loop. Port of `LiveBrain` from OVC (MIT, commit f343f64), using threads instead of `async`: inputs
+//! (voice, text, stop, takeover) arrive from other threads and mutate state under a lock; the loop runs on its own
+//! thread and releases the lock while waiting for a frame, reading the model, or executing a command.
+//!
+//! Each model response is read on another thread, and each line executes as soon as it arrives, without waiting for a
+//! new frame. New words or the user starting to speak cancel the response and start a new one with the latest frame.
+//! A changing screen does not cancel it: each command is checked right before sending, and one that no longer fits
+//! drops the rest of the response. All input passes through the gate; stop, takeover, speaking, and new words advance
+//! it, which invalidates previous sends.
+//!
+//! To act while the user speaks, words arrive as `Words` with their ticket. A provisional version enters through the
+//! same `hear` with a mark, and the executor (`check_user`) decides which commands can go out meanwhile.
+
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use serde_json::json;
+
+use super::clock::{now_ms, sleep_ms, wall_ms};
+pub use super::allow::NewWindows;
+use super::commands::{capped_scroll, known_name, reads_as_text, ClickKind, Command, FinishKind, Step, NOT_A_COMMAND};
+use super::desktop::{Desktop, Outcome, Refusal};
+use super::event::{Event, EventKind};
+use super::executor::{Evidence, Executor, StepContext};
+use super::gate::{Gate, InputSink};
+use super::geometry::{Point, Rect};
+use super::ledger::{ActionState, EarlierScreens, Ledger, NoteResult, NOTES_LIMIT, NOTES_WARNING, NOTE_LIMIT};
+use super::lessons::{Learned, Lessons, LESSONS_LIMIT, LESSONS_WARNING, LESSON_LIMIT};
+use super::log::Log;
+use super::memory::{self, Memory, RECIPES_LEAD};
+use super::model::{efforts, Chain, Message, Model, ModelError, ModelOptions, ReplyBox, ReplySink, Request};
+use super::os::Os;
+use super::prompt;
+use super::reflect::{self, Reflector, TaskRecord};
+use super::rejection::Rejection;
+use super::safety::is_blocked_app;
+use super::screen::{settled, still, Bgra, ClickResult, Frame, FrameSource, Pacing, VIEW_QUALITY};
+
+/// Consecutive responses with no command before the task stops as unusable.
+pub const MAX_EMPTY_REPLIES: usize = 3;
+/// Consecutive changes to another app, with nothing done in between, before telling the model.
+pub const MAX_IDLE_SWITCHES: usize = 4;
+/// How long the end of a response whose rest was discarded can still take, in ms. WebSocket only.
+pub const REPLY_TAIL: f64 = 150.0;
+pub const MAX_PUSHBACKS: usize = 2;
+/// A similar task that starts before this after the previous one ends repeats it: the previous one did not finish.
+pub const REPEAT_WITHIN: f64 = 60_000.0;
+/// The final check waits at least this long after the last input, then this calm (at most the cap).
+pub const CHECK_DELAY: f64 = 700.0;
+pub const CHECK_QUIET: f64 = 250.0;
+pub const CHECK_TIMEOUT: f64 = 1500.0;
+/// With `only_new_windows`, what is invalid is rechecked during this before cutting the task (an app starting up).
+pub const WITHHELD_GRACE_MS: f64 = 5_000.0;
+const WITHHELD_RETRY_MS: f64 = 250.0;
+/// Rejections that mean the user spoke, stopped, or took control, not that the plan failed.
+const INTERRUPTIONS: [&str; 4] = ["superseded", "speaking", "stopped", "cancelled"];
+
+#[derive(Clone, Debug)]
+pub struct BrainOptions {
+    pub os: Os,
+    pub model: ModelOptions,
+    /// Wait after the last input before taking the next frame.
+    pub settle: f64,
+    /// How many requests a task can make. None (like OpenAI) is unlimited.
+    pub max_turns: Option<usize>,
+    pub max_turns_with_notes: usize,
+    pub fps: f64,
+    pub max_commands_per_turn: usize,
+    pub max_images: usize,
+    pub pushes_back_on_stuck: bool,
+    /// The calm the reflection waits for, in ms.
+    pub reflect_quiet_ms: f64,
+    /// `only_new_windows`: the screen is only sent if everything visible is from the tests.
+    pub only_new_windows: Option<NewWindows>,
+}
+
+impl BrainOptions {
+    pub fn new(os: Os) -> BrainOptions {
+        BrainOptions {
+            os,
+            model: ModelOptions::default(),
+            settle: 120.0,
+            max_turns: None,
+            max_turns_with_notes: 80,
+            fps: 10.0,
+            max_commands_per_turn: 6,
+            max_images: 6,
+            pushes_back_on_stuck: true,
+            reflect_quiet_ms: reflect::QUIET_MS,
+            only_new_windows: None,
+        }
+    }
+}
+
+/// A Send from the text box: when it happened, and how long focus and the first frame after it took.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sent {
+    pub at: f64,
+    pub wait_ms: f64,
+    pub focus_ready: bool,
+}
+
+/// How spoken or typed words arrive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Said {
+    /// A complete sentence: typed, or the final transcription.
+    Whole,
+    /// The first words of a sentence the user is still speaking.
+    Live,
+    /// More words of that same sentence.
+    More,
+    /// The final transcription changed words already spoken: the sentence arrives in full.
+    Retold,
+}
+
+#[derive(Clone, Debug)]
+struct Words {
+    utterance: u64,
+    text: String,
+    said: Said,
+    at: f64,
+    sent: Option<Sent>,
+    /// When the user stopped speaking (key release or end of voice), to measure the transcription.
+    speech_end: Option<f64>,
+}
+
+impl Words {
+    /// The user's «sigue», which carries no words.
+    fn is_continue(&self) -> bool {
+        self.text.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Ending {
+    Done(Option<String>),
+    Unverified(String),
+    Stuck(String),
+    Asked(String),
+    Answered(String, Option<Point>),
+}
+
+struct TurnResult {
+    ending: Option<Ending>,
+    cancelled: bool,
+    pacing: Pacing,
+}
+
+/// What is noted from the current task to learn from it.
+#[derive(Default)]
+struct Draft {
+    /// Where their messages start in the history.
+    from: usize,
+    started: f64,
+    said: Vec<String>,
+    /// How many chunks of `said` have already been searched in the recipes.
+    searched: usize,
+    given: Vec<String>,
+    apps: Vec<String>,
+    steps: u32,
+    corrected: bool,
+    /// What was under each click, uncompressed: it compresses only if the task goes to reflection. From a long task,
+    /// the first and last clicks remain.
+    views: Vec<(String, Bgra)>,
+    /// How many clicks the task saw, even if not all remain in `views`.
+    clicks: usize,
+}
+
+/// The previous task, to see if the next one repeats it.
+struct LastTask {
+    task: usize,
+    terms: Vec<String>,
+    ended: f64,
+    given: Vec<String>,
+    counted_win: bool,
+}
+
+enum TaskError {
+    Cancelled,
+    Rejection(Rejection),
+    Model(ModelError),
+    /// `only_new_windows`: the screen was not sent for this reason (program and class, no titles).
+    Withheld(String),
+}
+
+enum Piece {
+    First(f64),
+    Line(String, f64),
+    End(Result<(), ModelError>),
+}
+
+struct State {
+    history: Vec<Message>,
+    pending: Vec<Words>,
+    task_open: bool,
+    /// Ticket for the newest words. A stop before it is for something older.
+    heard_at: u64,
+    streaming: bool,
+    turn_count: usize,
+    empty_replies: usize,
+    utterance: u64,
+    ended: HashSet<u64>,
+    acted: bool,
+    refusal: Option<Rejection>,
+    posted: bool,
+    ledger: Ledger,
+    unseen: Vec<(usize, Evidence)>,
+    verifying: bool,
+    looks: usize,
+    pushbacks: usize,
+    effort: String,
+    last_input_at: Option<f64>,
+    interrupted: Option<(Ledger, String)>,
+    close_up: Option<Option<Rect>>,
+    scrolled_from: Option<Arc<Frame>>,
+    wrote_note: bool,
+    earlier_screens: EarlierScreens,
+    idle_switches: usize,
+    run: u64,
+    chain: Option<Chain>,
+    socket_failed: bool,
+    task_count: usize,
+    task_ended: bool,
+    task_start_utterance: Option<u64>,
+    asked_question: Option<String>,
+    task_log: Log,
+    request_log: Log,
+    reader_cancel: Option<Arc<AtomicBool>>,
+    instructions: Arc<String>,
+    /// Pending signals for the loop thread: one per open task.
+    wakes: usize,
+    draft: Draft,
+    /// Apps whose data the model already saw in the current chain: without a chain, they are given again.
+    facts_seen: HashSet<String>,
+    last_task: Option<LastTask>,
+}
+
+pub struct Inner {
+    pub gate: Arc<Gate>,
+    pub options: BrainOptions,
+    model: Arc<dyn Model>,
+    frames: Arc<dyn FrameSource>,
+    desktop: Arc<dyn Desktop>,
+    sink: Arc<dyn InputSink>,
+    lessons: Arc<Lessons>,
+    pub memory: Arc<Memory>,
+    reflector: Arc<Reflector>,
+    log: Log,
+    on_event: Box<dyn Fn(Event) + Send + Sync>,
+    state: Mutex<State>,
+    wake: Condvar,
+    stop_requested: AtomicBool,
+    speaking: AtomicBool,
+    /// The running command must be cancelled (`running?.cancel()` from OVC).
+    command_cancel: AtomicBool,
+    shut: AtomicBool,
+    /// Model requests per task at most, 0 for unlimited: starts as the options say and changes from the capsule menu;
+    /// counts from the next task.
+    max_turns: AtomicUsize,
+}
+
+pub struct Brain {
+    pub inner: Arc<Inner>,
+    thread: Mutex<Option<JoinHandle<()>>>,
+    reflection: Mutex<Option<JoinHandle<()>>>,
+}
+
+struct ChannelSink(mpsc::Sender<Piece>);
+
+impl ReplySink for ChannelSink {
+    fn first(&mut self, at: f64) {
+        let _ = self.0.send(Piece::First(at));
+    }
+
+    fn line(&mut self, text: String, at: f64) {
+        let _ = self.0.send(Piece::Line(text, at));
+    }
+}
+
+fn quoted(text: Option<&str>) -> String {
+    match text {
+        Some(t) if !t.is_empty() => format!(" The model replied: “{t}”"),
+        _ => String::new(),
+    }
+}
+
+/// Some words change the plan and cut the running response: all except those that follow the phrase already acting
+/// (`More`), which wait for the next turn. They arrive every few hundred milliseconds and Terra takes longer for its
+/// first line: if they cut, nothing happens until the phrase ends.
+fn has_new_words(pending: &[Words]) -> bool {
+    pending.iter().any(|w| w.said != Said::More)
+}
+
+/// Pieces of the same phrase waiting for a turn go together: the model sees one instruction, not several.
+fn merge_more(pending: Vec<Words>) -> Vec<Words> {
+    let mut out: Vec<Words> = Vec::with_capacity(pending.len());
+    for words in pending {
+        match out.last_mut() {
+            Some(last)
+                if words.said == Said::More
+                    && matches!(last.said, Said::Live | Said::More)
+                    && last.utterance == words.utterance =>
+            {
+                last.text.push(' ');
+                last.text.push_str(&words.text);
+            }
+            _ => out.push(words),
+        }
+    }
+    out
+}
+
+fn short(text: &str, length: usize) -> String {
+    text.trim().chars().take(length).collect()
+}
+
+fn number(value: f64) -> String {
+    if value == value.round() && value.abs() < 1e15 { format!("{}", value as i64) } else { format!("{value}") }
+}
+
+impl Brain {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        options: BrainOptions,
+        model: Arc<dyn Model>,
+        frames: Arc<dyn FrameSource>,
+        desktop: Arc<dyn Desktop>,
+        sink: Arc<dyn InputSink>,
+        gate: Arc<Gate>,
+        lessons: Arc<Lessons>,
+        memory: Arc<Memory>,
+        log: Log,
+        on_event: impl Fn(Event) + Send + Sync + 'static,
+    ) -> Brain {
+        let effort = options.model.effort.clone();
+        let instructions = Arc::new(prompt::with_lessons(options.os, &lessons.text()));
+        let quiet = options.reflect_quiet_ms;
+        let max_turns = AtomicUsize::new(options.max_turns.unwrap_or(0));
+        let inner = Arc::new(Inner {
+            gate,
+            options,
+            model,
+            frames,
+            desktop,
+            sink,
+            lessons,
+            memory,
+            reflector: Reflector::new(quiet),
+            log: log.clone(),
+            on_event: Box::new(on_event),
+            state: Mutex::new(State {
+                history: vec![],
+                pending: vec![],
+                task_open: false,
+                heard_at: 0,
+                streaming: false,
+                turn_count: 0,
+                empty_replies: 0,
+                utterance: 0,
+                ended: HashSet::new(),
+                acted: false,
+                refusal: None,
+                posted: false,
+                ledger: Ledger::default(),
+                unseen: vec![],
+                verifying: false,
+                looks: 0,
+                pushbacks: 0,
+                effort,
+                last_input_at: None,
+                interrupted: None,
+                close_up: None,
+                scrolled_from: None,
+                wrote_note: false,
+                earlier_screens: EarlierScreens::default(),
+                idle_switches: 0,
+                run: 0,
+                chain: None,
+                socket_failed: false,
+                task_count: 0,
+                task_ended: true,
+                task_start_utterance: None,
+                asked_question: None,
+                task_log: log.clone(),
+                request_log: log,
+                reader_cancel: None,
+                instructions,
+                wakes: 0,
+                draft: Draft::default(),
+                facts_seen: HashSet::new(),
+                last_task: None,
+            }),
+            wake: Condvar::new(),
+            stop_requested: AtomicBool::new(false),
+            speaking: AtomicBool::new(false),
+            command_cancel: AtomicBool::new(false),
+            shut: AtomicBool::new(false),
+            max_turns,
+        });
+        Brain { inner, thread: Mutex::new(None), reflection: Mutex::new(None) }
+    }
+
+    /// Model requests per task at most from the next task; 0 is unlimited.
+    pub fn set_max_turns(&self, turns: usize) {
+        self.inner.max_turns.store(turns, Ordering::SeqCst);
+    }
+
+    pub fn max_turns(&self) -> usize {
+        self.inner.max_turns.load(Ordering::SeqCst)
+    }
+
+    pub fn start(&self) {
+        let mut thread = self.thread.lock().unwrap_or_else(|e| e.into_inner());
+        if thread.is_some() {
+            return;
+        }
+        let inner = self.inner.clone();
+        inner.log.write("session_started", json!({"build": env!("CARGO_PKG_VERSION"), "os": inner.options.os.system()}));
+        inner.model.open();
+        inner.prime();
+        let mut executor =
+            Executor::new(inner.sink.clone(), inner.gate.clone(), inner.desktop.clone(), inner.frames.clone(), inner.options.os);
+        let check = inner.clone();
+        executor.check_user = Box::new(move || {
+            if check.command_cancel.load(Ordering::SeqCst) || check.shut.load(Ordering::SeqCst) {
+                return Err(Refusal::new("cancelled", "cancelled", Rejection::Cancelled));
+            }
+            if check.stop_requested.load(Ordering::SeqCst) {
+                return Err(Refusal::new("stopped", "the user stopped", Rejection::Cancelled));
+            }
+            if check.speaking.load(Ordering::SeqCst) {
+                return Err(Refusal::new("speaking", "the user started speaking", Rejection::Superseded));
+            }
+            Ok(())
+        });
+        // Reflection asks if something is running without taking its own lock; to cut it immediately, the brain warns
+        // it when opening a task or when the user starts speaking.
+        let weak = Arc::downgrade(&inner);
+        let is_busy = Box::new(move || weak.upgrade().is_none_or(|i| i.is_busy()));
+        *self.reflection.lock().unwrap_or_else(|e| e.into_inner()) = Some(reflect::start(
+            inner.reflector.clone(),
+            inner.model.clone(),
+            inner.memory.clone(),
+            inner.options.model.clone(),
+            inner.options.os,
+            inner.log.clone(),
+            is_busy,
+        ));
+        *thread = Some(
+            std::thread::Builder::new()
+                .name("brain".into())
+                .spawn(move || inner.run_loop(executor))
+                .expect("brain thread"),
+        );
+    }
+
+    pub fn shutdown(&self) {
+        self.inner.shutdown();
+        self.inner.reflector.shut();
+        if let Some(t) = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            let _ = t.join();
+        }
+        if let Some(t) = self.reflection.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            let _ = t.join();
+        }
+    }
+}
+
+impl std::ops::Deref for Brain {
+    type Target = Inner;
+    fn deref(&self) -> &Inner {
+        &self.inner
+    }
+}
+
+impl Inner {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn stopping(&self) -> bool {
+        self.stop_requested.load(Ordering::SeqCst)
+    }
+
+    fn is_speaking_now(&self) -> bool {
+        self.speaking.load(Ordering::SeqCst)
+    }
+
+    pub fn is_task_open(&self) -> bool {
+        self.lock().task_open
+    }
+
+    /// There is unfinished work to continue with.
+    pub fn can_continue(&self) -> bool {
+        let s = self.lock();
+        !s.task_open && s.interrupted.is_some()
+    }
+
+    /// While a spoken phrase has started and its end has not arrived.
+    pub fn is_awaiting_speech(&self) -> bool {
+        self.is_speaking_now() || self.gate.is_speaking()
+    }
+
+    /// Something is running: a task, words to take, or the user speaking. Reflection waits until there is none.
+    fn is_busy(&self) -> bool {
+        if self.is_awaiting_speech() {
+            return true;
+        }
+        let s = self.lock();
+        s.task_open || !s.pending.is_empty()
+    }
+
+    /// Tasks waiting for reflection, and if one is running now.
+    pub fn reflection_state(&self) -> (usize, bool) {
+        (self.reflector.waiting(), self.reflector.is_running())
+    }
+
+    /// The user is about to give a task: make sure the connection, model, and capture are ready. It does not send
+    /// anything of its own.
+    pub fn open_connection(&self) {
+        self.model.open();
+        self.prime();
+        self.frames.wake();
+    }
+
+    /// Warms up the model with the same instructions the next task will use. The model decides if it is needed: it
+    /// does not repeat if it did so recently.
+    fn prime(&self) {
+        let instructions = Arc::new(prompt::with_lessons(self.options.os, &self.lessons.text()));
+        self.model.prime(&self.options.model, instructions, &self.log);
+    }
+
+    // MARK: Input
+
+    /// Written text, or a finalized voice transcription.
+    pub fn submit(&self, text: &str) {
+        self.hear(text, None, None, None);
+    }
+
+    /// Words that start a task or correct the open one. `ticket` is one the caller already took from the gate; if the
+    /// gate has already passed it, something newer happened and the words are dropped.
+    pub fn hear(&self, raw: &str, ticket: Option<u64>, sent: Option<Sent>, speech_end: Option<f64>) {
+        let text = raw.trim();
+        if text.is_empty() {
+            return;
+        }
+        let ticket = ticket.unwrap_or_else(|| self.gate.advance(false, false));
+        if !self.gate.accept(ticket) {
+            return;
+        }
+        self.take_in(Words { utterance: ticket, text: text.to_string(), said: Said::Whole, at: now_ms(), sent, speech_end });
+    }
+
+    /// The first words of a phrase the user is still saying. `ticket` is the one for the phrase, which the gate has
+    /// already let act. They start a task or correct the open one, like any new words.
+    pub fn hear_live(&self, raw: &str, ticket: u64) {
+        let text = raw.trim();
+        if text.is_empty() || !self.gate.is_live(ticket) {
+            return;
+        }
+        self.take_in(Words { utterance: ticket, text: text.to_string(), said: Said::Live, at: now_ms(), sent: None, speech_end: None });
+    }
+
+    /// More words from the phrase that is already acting. They enter the next turn: what is running is not cut off.
+    pub fn hear_more(&self, raw: &str, ticket: u64) {
+        let text = raw.trim();
+        if text.is_empty() || !self.gate.is_live(ticket) {
+            return;
+        }
+        let mut s = self.lock();
+        let words = Words { utterance: ticket, text: text.to_string(), said: Said::More, at: now_ms(), sent: None, speech_end: None };
+        if !s.task_open || self.stopping() {
+            // The task ended for another reason: what follows starts a new one.
+            drop(s);
+            return self.take_in(Words { said: Said::Live, ..words });
+        }
+        s.task_log.write_at("words_more", words.at, json!({"utterance": ticket}));
+        s.pending.push(words);
+    }
+
+    /// The phrase that was already acting ended, with its final transcription. With nothing new, what is running
+    /// continues and the task can close. With words the model has not seen, including pieces still waiting for their
+    /// turn, what is running is canceled and re-planned with them: nothing that commits goes out without the model
+    /// seeing them.
+    pub fn end_live(&self, ticket: u64, words: Option<(String, Said)>, speech_end: Option<f64>) {
+        if !self.gate.is_live(ticket) {
+            return;
+        }
+        let mut s = self.lock();
+        if let Some((text, said)) = words.filter(|(t, _)| !t.trim().is_empty()) {
+            s.pending.push(Words { utterance: ticket, text: text.trim().to_string(), said, at: now_ms(), sent: None, speech_end });
+        }
+        let unseen = !s.pending.is_empty();
+        // If the gate has already passed to something else, a stop or a new phrase decides.
+        let Some(next) = self.gate.end_live(ticket, unseen) else { return };
+        s.task_log.write("speech_ended", json!({"utterance": ticket, "new_words": unseen, "speech_end_ms": speech_end}));
+        if !unseen {
+            return;
+        }
+        if s.task_open && !self.stopping() {
+            self.replan(&mut s, "words");
+            self.command_cancel.store(true, Ordering::SeqCst);
+        }
+        s.run = next;
+        s.heard_at = next;
+        s.empty_replies = 0;
+        if !s.task_open {
+            self.open_task(&mut s);
+            self.signal(&mut s);
+        }
+    }
+
+    fn take_in(&self, words: Words) {
+        let ticket = words.utterance;
+        let text = words.text.clone();
+        let mut s = self.lock();
+        self.log.write_at("text_submitted", words.at, json!({"utterance": ticket, "live": words.said == Said::Live}));
+        self.speaking.store(false, Ordering::SeqCst);
+        s.pending.push(words);
+        if s.task_open && !self.stopping() {
+            self.replan(&mut s, "words");
+            self.command_cancel.store(true, Ordering::SeqCst);
+        }
+        s.run = ticket;
+        s.heard_at = ticket;
+        s.empty_replies = 0;
+        let run = s.run;
+        self.emit(&s, Event::new(EventKind::Instruction, run).note(text));
+        if !s.task_open {
+            self.open_task(&mut s);
+            self.signal(&mut s);
+        }
+    }
+
+    /// The end of a phrase that a newer one has already interrupted. It is part of the request, but nothing runs
+    /// until the new words arrive.
+    pub fn hear_earlier(&self, raw: &str, ticket: u64, sent: Option<Sent>, speech_end: Option<f64>) {
+        let text = raw.trim();
+        if text.is_empty() {
+            return;
+        }
+        if self.gate.is_discarded(ticket) {
+            return self.log_dropped(sent, Rejection::Superseded);
+        }
+        // What interrupted it had no words and has already ended, so there will be no others to start it.
+        if let Some(next) = self.gate.ticket_for_earlier_words() {
+            return self.hear(text, Some(next), sent, speech_end);
+        }
+        let mut s = self.lock();
+        self.log.write("text_submitted", json!({"utterance": ticket}));
+        s.heard_at = s.heard_at.max(ticket);
+        s.pending.push(Words { utterance: ticket, text: text.to_string(), said: Said::Whole, at: now_ms(), sent, speech_end });
+        if !s.task_open {
+            self.open_task(&mut s);
+            self.signal(&mut s);
+        }
+    }
+
+    /// The user returns control. The task continues from a new image and what it actually did; nothing in the queue
+    /// is sent, and the instruction is not given again as if it were new.
+    pub fn continue_task(&self) {
+        let mut s = self.lock();
+        if s.interrupted.is_none() && !s.task_open && !self.gate.is_working() {
+            let reason = Rejection::NoInstruction;
+            (self.on_event)(Event::new(EventKind::Stopped, self.gate.ticket()).reason(reason).note(reason.text()));
+            return;
+        }
+        if s.interrupted.is_none() || s.pending.iter().any(|w| w.sent.is_some() || w.is_continue()) {
+            return;
+        }
+        let Some(ticket) = self.gate.replace_speech(false) else { return };
+        self.log.write("task_continued", json!({}));
+        s.run = ticket;
+        s.heard_at = ticket;
+        self.speaking.store(false, Ordering::SeqCst);
+        s.empty_replies = 0;
+        s.pending =
+            vec![Words { utterance: ticket, text: String::new(), said: Said::Whole, at: now_ms(), sent: None, speech_end: None }];
+        let run = s.run;
+        self.emit(&s, Event::new(EventKind::Preparing, run));
+        if !s.task_open {
+            self.open_task(&mut s);
+            self.signal(&mut s);
+        }
+    }
+
+    /// The user started typing over what was said or what was running. Returns the ticket for the written words.
+    pub fn hold_for_typing(&self) -> u64 {
+        let Some(ticket) = self.gate.replace_speech(true) else { return self.gate.ticket() };
+        self.open_connection();
+        self.lock().pending.clear();
+        self.hold_for_speech(ticket);
+        ticket
+    }
+
+    /// Waits for the keyboard to return to the user's app and the newest image to show it, up to 200 ms.
+    pub fn wait_for_focus(&self, sent_at: f64, ticket: u64) -> bool {
+        let mut focus = super::screen::FocusReturn::new(sent_at);
+        let own = self.desktop.own_pid();
+        while self.gate.is_current(ticket) {
+            let held = self.desktop.owns_keyboard() || self.desktop.front_app().is_none_or(|a| a.pid == own);
+            match focus.check(now_ms(), held, self.frames.checked_at()) {
+                super::screen::FocusVerdict::Confirmed => return true,
+                super::screen::FocusVerdict::TimedOut => return false,
+                super::screen::FocusVerdict::Wait => sleep_ms(5.0),
+            }
+        }
+        false
+    }
+
+    /// Words rejected because the user stopped or took control before. It says so instead of staying silent.
+    pub fn report_dropped(&self, reason: Rejection, sent: Option<Sent>) {
+        let s = self.lock();
+        self.report_dropped_locked(&s, reason, sent);
+    }
+
+    fn report_dropped_locked(&self, s: &State, reason: Rejection, sent: Option<Sent>) {
+        self.log_dropped(sent, reason);
+        if s.task_open {
+            return;
+        }
+        let reason = if reason.is_pause() && s.interrupted.is_none() { Rejection::Cancelled } else { reason };
+        (self.on_event)(Event::new(EventKind::Stopped, self.gate.ticket()).reason(reason).note(reason.text()));
+    }
+
+    pub fn log_dropped(&self, sent: Option<Sent>, reason: Rejection) {
+        let Some(sent) = sent else { return };
+        self.log.write(
+            "send_dropped",
+            json!({"sent_ms": sent.at, "wall_ms": wall_ms(sent.at), "dry_run": false, "reason": reason.code()}),
+        );
+    }
+
+    /// The user started speaking, or resumed after a short pause. The in-progress command and response are left as
+    /// is; the task waits for words that correct it, or a stop. The caller already advanced the gate and passes that
+    /// ticket.
+    pub fn hold_for_speech(&self, ticket: u64) {
+        if !self.gate.is_current(ticket) {
+            return;
+        }
+        self.speaking.store(true, Ordering::SeqCst);
+        self.reflector.busy();
+        self.frames.wake();
+        let mut s = self.lock();
+        if !s.task_open || self.stopping() {
+            drop(s);
+            self.model.open();
+            self.prime();
+            return;
+        }
+        s.task_log.write("speech_hold", json!({}));
+        self.replan(&mut s, "speech");
+        self.command_cancel.store(true, Ordering::SeqCst);
+    }
+
+    /// A wordless sound held the task, and the gate released it with `ticket`. The task resumes from a new frame.
+    pub fn resume_after_noise(&self, ticket: u64) {
+        if !self.gate.is_current(ticket) {
+            return;
+        }
+        self.speaking.store(false, Ordering::SeqCst);
+        let mut s = self.lock();
+        if !s.task_open || self.stopping() || !self.gate.go_on(ticket, s.heard_at) {
+            return;
+        }
+        s.task_log.write("speech_released", json!({}));
+        self.replan(&mut s, "speech");
+        self.command_cancel.store(true, Ordering::SeqCst);
+        s.run = ticket;
+        self.emit(&s, Event::new(EventKind::Preparing, ticket));
+    }
+
+    /// Ends the open task without asking the model. Takeover, losing the live ear, and stop arrive here. `advance` is
+    /// false if the caller already moved the gate. `ticket` is from its stop: from another thread it may arrive after
+    /// newer words, which it must leave alone.
+    pub fn stop_task(&self, reason: Rejection, advance: bool, ticket: Option<u64>) {
+        let mut s = self.lock();
+        self.stop_task_locked(&mut s, reason, advance, ticket);
+    }
+
+    fn stop_task_locked(&self, s: &mut State, reason: Rejection, advance: bool, ticket: Option<u64>) {
+        if let Some(ticket) = ticket {
+            if s.heard_at > ticket && reason != Rejection::ListeningLost {
+                return;
+            }
+        }
+        if advance {
+            self.gate.advance(false, true);
+        }
+        // Words that arrived after a previous stop and still have no task.
+        if self.stopping() {
+            for w in &s.pending {
+                self.log_dropped(w.sent, reason);
+            }
+        }
+        let waiting: Vec<Words> = s.pending.iter().filter(|w| !w.is_continue()).cloned().collect();
+        s.pending.clear();
+        self.speaking.store(self.gate.is_speaking(), Ordering::SeqCst);
+        if !s.task_open || self.stopping() {
+            if reason == Rejection::ListeningLost || (reason.is_takeover() && !s.task_open) {
+                self.report_dropped_locked(s, reason, None);
+            }
+            // Stop is final, even for work that was only interrupted.
+            if !reason.is_pause() && reason != Rejection::ListeningLost {
+                s.interrupted = None;
+            }
+            return;
+        }
+        s.task_log.write("task_stopped", json!({"reason": reason.code()}));
+        // Words that no request has used yet still belong to the task.
+        for w in waiting {
+            if s.interrupted.is_none() || w.sent.is_some() {
+                s.ledger.told(&w.text);
+            }
+        }
+        let keep = (reason.is_pause() || reason == Rejection::ListeningLost).then(|| reason.text().to_string());
+        Self::keep(s, keep);
+        self.stop_requested.store(true, Ordering::SeqCst);
+        self.replan(s, "stop");
+        self.command_cancel.store(true, Ordering::SeqCst);
+        let run = s.run;
+        self.end(s, run, Event::new(EventKind::Stopped, run).reason(reason).note(reason.text()), None);
+    }
+
+    pub fn shutdown(&self) {
+        self.gate.close();
+        self.stop_task(Rejection::Cancelled, true, None);
+        self.shut.store(true, Ordering::SeqCst);
+        let mut s = self.lock();
+        if let Some(c) = &s.reader_cancel {
+            c.store(true, Ordering::SeqCst);
+        }
+        s.wakes += 1;
+        self.wake.notify_all();
+    }
+
+    // MARK: Tasks
+
+    fn signal(&self, s: &mut State) {
+        s.wakes += 1;
+        self.wake.notify_all();
+    }
+
+    /// Saves the open task for later, or forgets it if there is no reason to continue.
+    fn keep(s: &mut State, reason: Option<String>) {
+        s.interrupted = reason.and_then(|r| (!s.ledger.instructions.is_empty()).then(|| (s.ledger.clone(), r)));
+    }
+
+    fn open_task(&self, s: &mut State) {
+        // First: let the in-progress reflection release the net.
+        self.reflector.busy();
+        s.task_open = true;
+        s.ledger = s.interrupted.as_ref().map(|i| i.0.clone()).unwrap_or_default();
+        s.task_count += 1;
+        s.task_ended = false;
+        s.draft = Draft { started: now_ms(), ..Draft::default() };
+        s.task_log = self.log.scoped(json!({"task": s.task_count}));
+        let start = s.pending.first().map_or(now_ms(), |w| w.sent.map_or(w.at, |x| x.at));
+        s.task_log.write("task_started", json!({"sent_ms": start, "wall_ms": wall_ms(start), "dry_run": false}));
+        s.asked_question = None;
+        s.task_start_utterance = s.pending.first().map(|w| w.utterance);
+        self.frames.wake();
+    }
+
+    fn close_task(&self, s: &mut State, outcome: &str, reason: Option<Rejection>, failure: Option<&str>) {
+        if s.task_ended {
+            return;
+        }
+        s.task_ended = true;
+        s.task_log.write(
+            "task_ended",
+            json!({
+                "outcome": outcome,
+                "reason": reason.map(|r| r.code()),
+                "failure": failure,
+                "sent": s.ledger.count(&[ActionState::Sent, ActionState::Partial]),
+                "verified": s.ledger.count(&[ActionState::Verified]),
+                "not_done": s.ledger.count(&[ActionState::Queued, ActionState::Refused, ActionState::Cancelled]),
+            }),
+        );
+        self.learn_from(s, outcome, reason);
+    }
+
+    /// What remains of a task, without a model: the figures of the recipes it was given, whether the previous one
+    /// repeated, and the log for reflection, which will arrive when there is calm.
+    fn learn_from(&self, s: &mut State, outcome: &str, reason: Option<Rejection>) {
+        let draft = std::mem::take(&mut s.draft);
+        if !self.memory.is_enabled() || draft.said.is_empty() {
+            return;
+        }
+        let now = now_ms();
+        let said = draft.said.join(" ");
+        let terms = memory::terms(&said);
+        // Requesting the same thing right after says the previous one did not succeed, even if it seemed done.
+        let mut retry = false;
+        if let Some(last) = s.last_task.take() {
+            if draft.started - last.ended < REPEAT_WITHIN && memory::similar(&last.terms, &terms) >= 0.6 {
+                retry = true;
+                if last.counted_win {
+                    self.memory.record_repeat(&last.given);
+                }
+                self.reflector.mark_repeated(last.task);
+                s.task_log.write("task_repeated", json!({"previous": last.task}));
+            }
+        }
+        let won = outcome == "finished" && !draft.corrected;
+        let lost = draft.corrected || matches!(outcome, "stopped" | "failed" | "replaced");
+        // If the model did not answer (network, cost cap), the recipes were never tested.
+        let untried = reason == Some(Rejection::ModelFailed);
+        if !draft.given.is_empty() && (won || lost) && !untried {
+            self.memory.record_use(&draft.given, won, draft.steps);
+        }
+        s.last_task = Some(LastTask {
+            task: s.task_count,
+            terms,
+            ended: now,
+            given: draft.given.clone(),
+            counted_win: won && !draft.given.is_empty(),
+        });
+        let from = draft.from.min(s.history.len());
+        let mut lines = vec![];
+        let mut typed = vec![];
+        for m in &s.history[from..] {
+            if m.role == "assistant" {
+                typed.extend(m.content.lines().filter_map(|l| l.strip_prefix("type ")).map(str::to_string));
+                lines.push(format!("Assistant:\n{}", m.content));
+            } else if !m.content.starts_with(RECIPES_LEAD) {
+                lines.push(m.content.clone());
+            }
+        }
+        let record = TaskRecord {
+            task: s.task_count,
+            said,
+            transcript: lines.join("\n"),
+            typed,
+            outcome: outcome.to_string(),
+            reason: reason.map(|r| r.code().to_string()),
+            steps: draft.steps,
+            seconds: ((now - draft.started) / 100.0).round() / 10.0,
+            apps: draft.apps,
+            corrected: draft.corrected,
+            repeated: false,
+            retry,
+            given: draft.given,
+            views: vec![],
+            clicks: draft.clicks,
+        };
+        if record.worth_it() {
+            let views: Vec<reflect::View> =
+                draft.views.into_iter().map(|(line, image)| reflect::View { line, jpeg: image.jpeg(VIEW_QUALITY) }).collect();
+            let bytes: usize = views.iter().map(|v| v.jpeg.len()).sum();
+            s.task_log.write("task_kept_for_reflection", json!({"steps": record.steps, "views": views.len(), "view_bytes": bytes}));
+            self.reflector.push(TaskRecord { views, ..record });
+        }
+    }
+
+    fn run_loop(self: Arc<Self>, mut executor: Executor) {
+        loop {
+            {
+                let mut s = self.lock();
+                while s.wakes == 0 {
+                    s = self.wake.wait(s).unwrap_or_else(|e| e.into_inner());
+                }
+                s.wakes -= 1;
+            }
+            if self.shut.load(Ordering::SeqCst) {
+                return;
+            }
+            let result = self.task(&mut executor);
+            self.lock().earlier_screens = EarlierScreens::default();
+            if let Err(error) = result {
+                self.fail(error);
+            }
+            let mut s = self.lock();
+            self.close_task(&mut s, "replaced", None, None);
+            self.stop_requested.store(false, Ordering::SeqCst);
+            // Words that arrived while the last task was ending start the next one.
+            if s.pending.is_empty() {
+                s.task_open = false;
+                self.gate.finish(s.run);
+            } else {
+                self.open_task(&mut s);
+                self.signal(&mut s);
+            }
+            if self.shut.load(Ordering::SeqCst) {
+                return;
+            }
+        }
+    }
+
+    /// A failure of the old plan must not end the task that new words just started.
+    fn fail(&self, error: TaskError) {
+        let mut s = self.lock();
+        if !s.pending.is_empty() || self.stopping() {
+            return;
+        }
+        let run = s.run;
+        match error {
+            TaskError::Cancelled => {}
+            TaskError::Rejection(r) => {
+                Self::keep(&mut s, Some(r.text().to_string()));
+                self.end(&mut s, run, Event::new(EventKind::Failed, run).reason(r).note(r.text()), None);
+            }
+            TaskError::Model(e) => {
+                Self::keep(&mut s, Some("The connection to the model failed.".into()));
+                let event = Event::new(EventKind::Failed, run).reason(Rejection::ModelFailed).note(e.hint.clone());
+                self.end(&mut s, run, event, Some(&e.code));
+            }
+            // Without reflection: from a screen that was not seen, there is nothing to learn. The note says what was
+            // there, for the tests.
+            TaskError::Withheld(why) => {
+                let event = Event::new(EventKind::Failed, run).reason(Rejection::ForeignScreen).note(why);
+                self.end(&mut s, run, event, None);
+            }
+        }
+    }
+
+    fn replan(&self, s: &mut State, reason: &str) {
+        // The last response may already be complete while the next screen settles.
+        s.chain = None;
+        if !s.streaming {
+            return;
+        }
+        s.streaming = false;
+        s.request_log.write("stream_cancelled", json!({"reason": reason}));
+        if let Some(c) = &s.reader_cancel {
+            c.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// The user is speaking and their words have not acted yet, or they stopped from another thread and the stop is
+    /// still on its way.
+    fn must_hold(&self) -> bool {
+        let heard_at = self.lock().heard_at;
+        !self.stopping()
+            && (self.is_speaking_now() || self.gate.is_holding_speech() || self.gate.was_stopped_since(heard_at))
+    }
+
+    /// Before closing: wait for the phrase still being spoken to finish, or for new words or a stop.
+    fn wait_while_live(&self) {
+        loop {
+            {
+                let s = self.lock();
+                if !s.pending.is_empty() || !self.gate.is_live(s.run) {
+                    return;
+                }
+            }
+            if self.stopping() || self.shut.load(Ordering::SeqCst) {
+                return;
+            }
+            sleep_ms(10.0);
+        }
+    }
+
+    fn calm_frame(&self, since: f64) -> Option<Arc<Frame>> {
+        let stop = || self.shut.load(Ordering::SeqCst);
+        let _ = settled(&*self.frames, since + CHECK_DELAY, None, 600.0, &stop);
+        still(&*self.frames, CHECK_QUIET, CHECK_TIMEOUT, &stop)
+    }
+
+    fn task(self: &Arc<Self>, exec: &mut Executor) -> Result<(), TaskError> {
+        let options = &self.options;
+        let mut look_at = {
+            let mut s = self.lock();
+            s.empty_replies = 0;
+            s.acted = false;
+            s.refusal = None;
+            s.unseen.clear();
+            s.close_up = None;
+            s.verifying = false;
+            s.scrolled_from = None;
+            s.earlier_screens = EarlierScreens::default();
+            s.idle_switches = 0;
+            s.posted = s.ledger.has_sent();
+            s.pushbacks = 0;
+            s.effort = options.model.effort.clone();
+            // Continue: what was sent earlier still needs to be seen.
+            if s.posted {
+                s.unseen = vec![(0, Evidence::None)];
+            }
+            // A task starts from the text of previous ones, never from their images.
+            s.chain = None;
+            s.socket_failed = false;
+            let keep = s.history.len().saturating_sub(12);
+            s.history.drain(..keep);
+            // The recipes were for the previous task; the ones for this one are searched with its words.
+            s.history.retain(|m| !(m.role == "user" && m.content.starts_with(RECIPES_LEAD)));
+            s.draft.from = s.history.len();
+            // Lessons are read at the start of each task: this way a whole task uses the same instructions.
+            s.instructions = Arc::new(prompt::with_lessons(options.os, &self.lessons.text()));
+            if s.posted { s.last_input_at.map(|t| t + options.settle) } else { None }
+        };
+        exec.forget_click();
+        let mut click: Option<ClickResult> = None;
+        let mut first = true;
+        let mut outdated = 0;
+        let mut turns = 0;
+        let most = Some(self.max_turns.load(Ordering::SeqCst)).filter(|t| *t > 0);
+        let mut limit = most;
+        let mut check_calm = false;
+        let stop_waiting = || self.shut.load(Ordering::SeqCst);
+        while limit.is_none_or(|l| turns < l) {
+            turns += 1;
+            if self.shut.load(Ordering::SeqCst) {
+                return Err(TaskError::Cancelled);
+            }
+            let mut frame;
+            // While the user speaks, nothing runs; the following words decide.
+            loop {
+                while self.must_hold() {
+                    sleep_ms(10.0);
+                    if self.shut.load(Ordering::SeqCst) {
+                        return Err(TaskError::Cancelled);
+                    }
+                }
+                frame = None;
+                if self.stopping() {
+                    break;
+                }
+                let (since, turn_count) = {
+                    let s = self.lock();
+                    (s.last_input_at, s.turn_count)
+                };
+                // After switching to another app, the image counts when its window stops moving.
+                frame = if check_calm && since.is_some() {
+                    self.calm_frame(since.unwrap_or_default())
+                } else if !first && exec.has_switched_app(turn_count) {
+                    still(&*self.frames, 120.0, 800.0, &stop_waiting)
+                } else if let Some(at) = look_at {
+                    settled(&*self.frames, at, click.as_ref(), 600.0, &stop_waiting)
+                } else {
+                    self.frames.latest()
+                };
+                if !self.must_hold() {
+                    break;
+                }
+            }
+            check_calm = false;
+            if self.stopping() {
+                break;
+            }
+            let Some(frame) = frame else { return Err(TaskError::Rejection(Rejection::StreamStalled)) };
+            // Input that cannot be sent does not deserve a request or a capture.
+            if self.sink.check_listening().is_err() {
+                self.stop_task(Rejection::ListeningLost, true, None);
+                break;
+            }
+            let is_new = {
+                let mut s = self.lock();
+                // A stopped capture returns the old image again: that one shows nothing of what was sent.
+                let is_new = s
+                    .last_input_at
+                    .is_none_or(|t| frame.captured_at > t || self.frames.checked_at() >= t + options.settle);
+                if is_new {
+                    s.unseen.clear();
+                }
+                self.take_words(&mut s, first);
+                Self::compact(&mut s, options.os);
+                is_new
+            };
+            first = false;
+            let result = self.turn(exec, frame.clone())?;
+            {
+                let s = self.lock();
+                // Reading something long takes one turn per screen.
+                if s.wrote_note {
+                    if let (Some(most), Some(now)) = (most, limit) {
+                        limit = Some(most.max(options.max_turns_with_notes).min(now + 1));
+                    }
+                }
+            }
+            click = result.pacing.click.clone();
+            look_at = result.pacing.look_at(options.settle, 1000.0 / options.fps.max(1.0));
+            if self.stopping() {
+                break;
+            }
+            if result.cancelled {
+                // Only if these are still the newest words.
+                let (pending_empty, run) = {
+                    let s = self.lock();
+                    (s.pending.is_empty(), s.run)
+                };
+                if pending_empty && self.gate.advance_from(run, false, true, false).is_some() {
+                    self.stop_task(Rejection::CancelledByUser, false, None);
+                }
+                if self.stopping() {
+                    break;
+                }
+                continue;
+            }
+            let mut s = self.lock();
+            if let Some(ending) = result.ending.clone() {
+                // The user is still saying the phrase: what is missing can change everything.
+                if s.pending.is_empty() && !self.stopping() && self.gate.is_live(s.run) {
+                    s.task_log.write("ending_waits_for_speech", json!({}));
+                    drop(s);
+                    self.wait_while_live();
+                    s = self.lock();
+                }
+                if s.pending.is_empty() && !self.stopping() {
+                    // Whoever asks for a hard task wants it tried another way before giving up.
+                    if matches!(ending, Ending::Stuck(_))
+                        && options.pushes_back_on_stuck
+                        && !s.verifying
+                        && s.pushbacks < MAX_PUSHBACKS
+                    {
+                        drop(s);
+                        if !self.must_hold() {
+                            self.push_back();
+                            continue;
+                        }
+                        s = self.lock();
+                    }
+                    // The screen changed while the model assumed the old one was done.
+                    let is_outdated = exec.has_changed_much(&frame);
+                    if matches!(ending, Ending::Done(_)) && is_outdated && (s.verifying || !s.acted) {
+                        let count = if s.verifying {
+                            s.looks += 1;
+                            s.looks
+                        } else {
+                            outdated += 1;
+                            outdated
+                        };
+                        if count > 2 {
+                            self.conclude(&mut s, Ending::Unverified(String::new()));
+                            return Ok(());
+                        }
+                        s.history.push(Message::user("Much of the screen changed while you replied. Look at the new image: is it done?"));
+                        continue;
+                    }
+                    if matches!(ending, Ending::Done(_)) && (!s.unseen.is_empty() || is_outdated) {
+                        drop(s);
+                        let confirmed = !is_outdated && self.is_confirmed(exec);
+                        s = self.lock();
+                        if !confirmed {
+                            if !is_new {
+                                // The capture is stopped: there is nothing to check against.
+                                self.conclude(&mut s, Ending::Unverified(String::new()));
+                                return Ok(());
+                            }
+                            s.verifying = true;
+                            s.looks = 0;
+                            // Check after the screen has already reacted and settled (final check with calm).
+                            check_calm = true;
+                            click = None;
+                            s.task_log.write("checking_result", json!({}));
+                            s.history.push(Message::user(
+                                "You wrote done before the result could be seen. The new image shows the screen after it. \
+Only look now; commands that act do not run. If it shows what was asked, write done. If it does not tell, or something is \
+missing, write finish unverified and what you see. wait and inspect are allowed.",
+                            ));
+                            continue;
+                        }
+                    }
+                    if !s.pending.is_empty() || self.stopping() {
+                        continue;
+                    }
+                    self.conclude(&mut s, ending);
+                    return Ok(());
+                }
+            }
+            if self.stopping() {
+                break;
+            }
+            if exec.held_back >= 3 && s.pending.is_empty() {
+                self.conclude(&mut s, Ending::Stuck("The screen kept changing, so no key was pressed.".into()));
+                return Ok(());
+            }
+            if s.verifying && s.pending.is_empty() {
+                s.looks += 1;
+                if s.looks > 2 {
+                    self.conclude(&mut s, Ending::Unverified(String::new()));
+                    return Ok(());
+                }
+            }
+            if s.empty_replies >= MAX_EMPTY_REPLIES {
+                Self::keep(&mut s, Some("The model gave no command that could run.".into()));
+                let run = s.run;
+                let event = Event::new(EventKind::Failed, run)
+                    .reason(Rejection::Invalid)
+                    .note("The model gave no command it could run.");
+                self.end(&mut s, run, event, None);
+                return Ok(());
+            }
+        }
+        let mut s = self.lock();
+        if self.stopping() {
+            if s.interrupted.is_none() {
+                s.history.push(Message::user("The user stopped this task. Do not continue it."));
+            }
+        } else if s.pending.is_empty() {
+            Self::keep(&mut s, Some(Rejection::MaxTurns.text().into()));
+            let run = s.run;
+            let event = Event::new(EventKind::Failed, run).reason(Rejection::MaxTurns).note(Rejection::MaxTurns.text());
+            self.end(&mut s, run, event, None);
+        }
+        Ok(())
+    }
+
+    fn push_back(&self) {
+        let mut s = self.lock();
+        s.pushbacks += 1;
+        let offered = efforts(&self.options.model.model);
+        if let Some(i) = offered.iter().position(|e| *e == s.effort) {
+            if i + 1 < offered.len() {
+                s.effort = offered[i + 1].to_string();
+            }
+        }
+        let (pushbacks, effort) = (s.pushbacks, s.effort.clone());
+        s.task_log.write("stuck_pushed_back", json!({"pushbacks": pushbacks, "effort": effort}));
+        let last = if pushbacks == MAX_PUSHBACKS { "This is the last chance. " } else { "" };
+        s.history.push(Message::user(format!(
+            "{last}You wrote finish stuck, but the task is not finished and the user still wants it done. Try a clearly \
+different way than before: for example the app's menus or its search, a keyboard shortcut, a right-click, another app that \
+can do the job, or opening the file another way. The new image shows the screen now. Write finish stuck only when no \
+different way is left."
+        )));
+    }
+
+    fn conclude(&self, s: &mut State, ending: Ending) {
+        let run = s.run;
+        match ending {
+            Ending::Answered(text, point) => {
+                s.interrupted = None;
+                s.task_log.write(
+                    "answer_given",
+                    json!({"text_length": text.chars().count(), "notes_length": s.ledger.notes_length(), "confirmed": point.is_some()}),
+                );
+                let mut event = Event::new(EventKind::Answered, run).note(text);
+                event.point = point;
+                self.end(s, run, event, None);
+            }
+            Ending::Asked(question) => {
+                s.asked_question = Some(question.clone());
+                Self::keep(s, Some(format!("You asked the user: {question}")));
+                self.end(s, run, Event::new(EventKind::Asked, run).note(question), None);
+            }
+            Ending::Stuck(why) => {
+                Self::keep(s, Some("You could not go on.".into()));
+                let mut event = Event::new(EventKind::Failed, run).reason(Rejection::Stuck);
+                if !why.is_empty() {
+                    event.note = Some(why);
+                }
+                self.end(s, run, event, None);
+            }
+            Ending::Unverified(why) if s.posted => {
+                Self::keep(s, Some("The screen did not show whether it worked.".into()));
+                let note = format!("Everything was sent, but the screen does not show whether it worked.{}", quoted(Some(&why)));
+                self.end(s, run, Event::new(EventKind::FinishedUnverified, run).note(note), None);
+            }
+            Ending::Done(_) if !s.acted && s.refusal.is_some() => {
+                let refusal = s.refusal.unwrap_or(Rejection::Invalid);
+                s.task_log.write("done_without_action", json!({"reason": refusal.code()}));
+                Self::keep(s, Some(refusal.text().into()));
+                self.end(s, run, Event::new(EventKind::Failed, run).reason(refusal).note(refusal.text()), None);
+            }
+            Ending::Done(remark) if s.acted => {
+                s.interrupted = None;
+                self.end(s, run, Event::new(EventKind::Finished, run).note(remark.unwrap_or_else(|| "Done".into())), None);
+            }
+            Ending::Done(remark) => {
+                // Saying «done» is just the model's word. Nothing ran for these words, and it is not a failure.
+                s.interrupted = None;
+                let lead = if s.posted { "No further action was taken." } else { "No action was taken." };
+                let note = format!("{lead}{}", quoted(remark.as_deref()));
+                self.end(s, run, Event::new(EventKind::FinishedWithoutAction, run).note(note), None);
+            }
+            Ending::Unverified(why) => {
+                s.interrupted = None;
+                let note = format!("No action was taken.{}", quoted(Some(&why)));
+                self.end(s, run, Event::new(EventKind::FinishedWithoutAction, run).note(note), None);
+            }
+        }
+    }
+
+    /// If the system itself shows that everything sent from the newest image worked.
+    fn is_confirmed(&self, exec: &Executor) -> bool {
+        let unseen = self.lock().unseen.clone();
+        let Some(last) = unseen.last() else { return false };
+        if last.1 == Evidence::Focusing {
+            return false;
+        }
+        for (id, evidence) in unseen.iter().filter(|(_, e)| *e != Evidence::Focusing) {
+            if !exec.confirm(evidence) {
+                return false;
+            }
+            self.lock().ledger.settle(*id, ActionState::Verified);
+        }
+        true
+    }
+
+    /// A long task keeps its words, what was done, and the last steps; the images were never here.
+    fn compact(s: &mut State, os: Os) {
+        if s.history.len() <= 40 {
+            return;
+        }
+        let tail: Vec<Message> = s.history[s.history.len() - 12..].to_vec();
+        let mut history = vec![Message::user(format!("The task so far.\n{}", s.ledger.summary(os.owner_machine())))];
+        history.extend(tail);
+        s.history = history;
+        s.chain = None;
+        s.draft.from = 0;
+    }
+
+    fn take_words(&self, s: &mut State, first: bool) {
+        if first {
+            if let Some((ledger, reason)) = &s.interrupted {
+                let text = format!(
+                    "The task before this was interrupted: {reason}\n{}\nCommands that were not done are gone. The user may \
+have changed things since, so only the new image counts. Never repeat what was sent unless the image shows that it is needed.",
+                    ledger.summary(self.options.os.owner_machine())
+                );
+                s.history.push(Message::user(text));
+            }
+        }
+        // New words start from what is on the screen now, not from images taken for the old ones.
+        if !s.pending.is_empty() {
+            s.earlier_screens = EarlierScreens::default();
+            s.idle_switches = 0;
+        }
+        let pending = merge_more(std::mem::take(&mut s.pending));
+        for (index, words) in pending.iter().enumerate() {
+            let continues = words.is_continue();
+            s.verifying = false;
+            let opens = first && index == 0 && s.interrupted.is_none();
+            // For learning: everything said, and if a new phrase arrived with the task already in progress.
+            if !continues {
+                if !s.draft.said.is_empty() && matches!(words.said, Said::Whole | Said::Live) {
+                    s.draft.corrected = true;
+                }
+                s.draft.said.push(words.text.clone());
+            }
+            let lead = match words.said {
+                _ if continues => "The user gives control back: go on with that task.",
+                Said::Whole if opens => "Instruction: ",
+                Said::Whole => "New words from the user: ",
+                Said::Live if opens => "Instruction (from speech; the user may still be talking): ",
+                Said::Live => "New words from the user (they may still be talking): ",
+                Said::More => "More words from the user (same request; they kept talking): ",
+                Said::Retold => "The user's whole sentence, transcribed again: ",
+            };
+            s.history.push(Message::user(format!("{lead}{}", words.text)));
+            // A different instruction is judged by its own actions; continuation, by the whole task. The words
+            // following a phrase are the same instruction.
+            if continues {
+                s.acted = s.posted;
+                s.refusal = None;
+            } else if words.said == Said::More {
+                s.ledger.told_more(&words.text);
+            } else if words.said == Said::Retold {
+                s.ledger.told_again(&words.text);
+            } else {
+                s.acted = false;
+                s.refusal = None;
+                s.ledger.told(&words.text);
+            }
+            s.utterance = words.utterance;
+            s.task_log.write(
+                "words_used",
+                json!({
+                    "utterance": words.utterance,
+                    "sent_ms": words.sent.map_or(words.at, |x| x.at),
+                    "typed": words.sent.is_some(),
+                    "wait_ms": words.sent.map(|x| x.wait_ms),
+                    "focus_ready": words.sent.map(|x| x.focus_ready),
+                    "speech_end_ms": words.speech_end,
+                }),
+            );
+        }
+        if first {
+            s.task_start_utterance = None;
+        }
+        s.interrupted = None;
+    }
+
+    fn reader_ended(&self, turn: usize) {
+        let mut s = self.lock();
+        if s.turn_count == turn {
+            s.streaming = false;
+        }
+    }
+
+    // MARK: A turn
+
+    /// The tests on a PC with someone's stuff: what it did not open does not leave here. It is checked with the image
+    /// already taken and before sending anything; what was there, only by class and program (never titles).
+    ///
+    /// A Store app that starts shows its frame briefly without the app inside, and that frame belongs to the system
+    /// (seen with the Media Player). So what is invalid is checked again, with a new image each time, during
+    /// `WITHHELD_GRACE_MS`; what remains there stops the task. Meanwhile, nothing leaves.
+    fn allowed_frame(&self, frame: Arc<Frame>) -> Result<Arc<Frame>, TaskError> {
+        let Some(gate) = &self.options.only_new_windows else { return Ok(frame) };
+        let start = now_ms();
+        let mut frame = frame;
+        let mut first: Option<String> = None;
+        loop {
+            match self.desktop.screen_is_new(gate) {
+                Ok(()) => {
+                    if let Some(why) = first {
+                        let waited = (now_ms() - start).round();
+                        self.lock().task_log.write("screen_withheld_passed", json!({"why": why, "waited_ms": waited}));
+                    }
+                    return Ok(frame);
+                }
+                Err(why) if now_ms() - start >= WITHHELD_GRACE_MS || self.stopping() => {
+                    let waited = (now_ms() - start).round();
+                    self.lock().task_log.write("screen_withheld", json!({"why": why, "waited_ms": waited}));
+                    return Err(TaskError::Withheld(why));
+                }
+                Err(why) => {
+                    first.get_or_insert(why);
+                    sleep_ms(WITHHELD_RETRY_MS);
+                    // The image before checking again: the one sent is never from after the check.
+                    if let Some(latest) = self.frames.latest() {
+                        frame = latest;
+                    }
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn turn(self: &Arc<Self>, exec: &mut Executor, frame: Arc<Frame>) -> Result<TurnResult, TaskError> {
+        let options = &self.options;
+        let frame = self.allowed_frame(frame)?;
+        // What is asked of the system, without the lock.
+        let front = self.desktop.front_app();
+        let focus = self.desktop.focused_element();
+        let windows = Arc::new(self.desktop.windows());
+        let app = front.as_ref().and_then(|f| f.name.clone());
+        let blocked = is_blocked_app(options.os, app.as_deref());
+
+        let mut s = self.lock();
+        let mut model = options.model.clone();
+        model.effort = s.effort.clone();
+        let chain = s.chain.take();
+        s.draft.steps += 1;
+        if let Some(app) = app.as_ref().filter(|a| !s.draft.apps.contains(a)) {
+            s.draft.apps.push(app.clone());
+        }
+        let learned = self.memory.is_enabled();
+        // Recipes for what the user asks: with the first words and with each new piece. They follow their words, not
+        // the fixed block, so the prompt cache does not change.
+        if learned && s.draft.searched < s.draft.said.len() {
+            s.draft.searched = s.draft.said.len();
+            let found = self.memory.search(&s.draft.said.join(" "), app.as_deref(), &s.draft.given);
+            let ids: Vec<String> = found.recipes.iter().map(|r| r.id.clone()).collect();
+            s.task_log.write("recipes_searched", json!({"micros": found.micros, "found": ids}));
+            if let Some(text) = memory::given_text(&found.recipes, options.os.owner_machine()) {
+                s.draft.given.extend(ids);
+                s.history.push(Message::user(text));
+            }
+        }
+        // Without the chain, the model does not see the previous screens: The app data is given to it again.
+        if chain.is_none() {
+            s.facts_seen.clear();
+        }
+        let mut focus_text = String::new();
+        if let Some(app) = &app {
+            focus_text = format!(" In front: {app}.");
+            if let Some(f) = &focus {
+                focus_text += &format!(" Keyboard focus: {}.", f.role);
+            }
+            if learned && s.facts_seen.insert(app.clone()) {
+                if let Some(fact) = self.memory.fact_for(app) {
+                    focus_text += &format!(" Known about {app} on this {}: {fact}", options.os.owner_machine());
+                }
+            }
+        }
+        let mut detail = None;
+        if let Some(region) = s.close_up.take() {
+            if options.max_images > 1 {
+                if let Some(r) = region {
+                    match frame.detail(r.x, r.y, r.w, r.h) {
+                        Ok(d) => {
+                            detail = Some(d);
+                            s.task_log.write("looked_closer", json!({}));
+                        }
+                        Err(_) => focus_text += " The part you asked for could not be shown.",
+                    }
+                }
+            }
+        }
+        let notes = s.ledger.notes_block();
+        let earlier = if options.max_images > 1 { s.earlier_screens.see(&frame, app.clone(), blocked) } else { vec![] };
+        // A scroll that moved nothing is how the model knows it reached the end.
+        if let Some(old) = s.scrolled_from.take() {
+            if !old.signature.is_empty() && !frame.signature.is_empty() && !frame.differs_materially(&old) {
+                focus_text += " The screen did not change after your last scroll: you may be at the end of it.";
+            }
+        }
+        s.wrote_note = false;
+        let utterance = s.utterance;
+        s.turn_count += 1;
+        let turn = s.turn_count;
+        let log = s.task_log.scoped(json!({"request": turn}));
+        s.request_log = log.clone();
+        s.streaming = true;
+        let run = s.run;
+        let started = now_ms();
+        let request = Request {
+            options: model,
+            instructions: s.instructions.clone(),
+            history: s.history.clone(),
+            frame: frame.clone(),
+            chain,
+            focus: focus_text,
+            detail,
+            notes,
+            earlier,
+            http_only: s.socket_failed,
+            // The final check does not continue: its output is not written to the cache.
+            cache_tail: !s.verifying,
+        };
+        let uses_socket = !request.http_only;
+        let cancel = Arc::new(AtomicBool::new(false));
+        s.reader_cancel = Some(cancel.clone());
+        let reply = Arc::new(ReplyBox::default());
+        self.emit(&s, Event::new(EventKind::Request, run).turn(turn));
+        drop(s);
+
+        // Reading in its own thread keeps the arrival times correct while a command is still running.
+        let (tx, rx) = mpsc::channel::<Piece>();
+        {
+            let model = self.model.clone();
+            let log = log.clone();
+            let cancel = cancel.clone();
+            let reply = reply.clone();
+            let me = Arc::downgrade(self);
+            std::thread::Builder::new()
+                .name(format!("reader-{turn}"))
+                .spawn(move || {
+                    let mut sink = ChannelSink(tx.clone());
+                    let result = model.respond(&request, &log, &cancel, &reply, &mut sink);
+                    if let Err(e) = &result {
+                        if !cancel.load(Ordering::SeqCst) {
+                            log.write("request_failed", json!({"failure": e.code}));
+                        }
+                    }
+                    if let Some(me) = me.upgrade() {
+                        me.reader_ended(turn);
+                    }
+                    let result = if cancel.load(Ordering::SeqCst) { Ok(()) } else { result };
+                    let _ = tx.send(Piece::End(result));
+                })
+                .expect("reader thread");
+        }
+
+        let mut said: Vec<String> = vec![];
+        let mut results: Vec<String> = vec![];
+        let mut ending: Option<Ending> = None;
+        let mut is_cancelled = false;
+        let mut commands = 0usize;
+        let mut pacing = Pacing::default();
+        let mut line_count = 0usize;
+        let mut skipped = 0usize;
+        let mut refused = false;
+        let mut woke_up = false;
+        let mut held_up = false;
+        let mut noted = false;
+        let mut invalid: Option<&'static str> = None;
+        let mut switched = false;
+        let mut worked = false;
+        // The last line was a wait that ended early while an app was opening. Only one key follows it.
+        let mut cut_short = false;
+        let mut lost: Option<ModelError> = None;
+
+        loop {
+            let piece = match rx.recv_timeout(Duration::from_millis(5)) {
+                Ok(p) => p,
+                Err(RecvTimeoutError::Timeout) => {
+                    if cancel.load(Ordering::SeqCst) || self.shut.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    continue;
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+            };
+            let (line, arrived) = match piece {
+                Piece::End(Ok(())) => break,
+                Piece::End(Err(e)) => {
+                    lost = Some(e);
+                    break;
+                }
+                other => {
+                    // The user changed the plan, started talking, or stopped: the rest must not run, whether it
+                    // arrived or not.
+                    let s = self.lock();
+                    if has_new_words(&s.pending)
+                        || self.stopping()
+                        || self.is_speaking_now()
+                        || cancel.load(Ordering::SeqCst)
+                        || s.run != run
+                    {
+                        break;
+                    }
+                    drop(s);
+                    match other {
+                        Piece::First(at) => {
+                            let s = self.lock();
+                            let mut event = Event::new(EventKind::FirstDelta, run).turn(turn);
+                            event.ms = Some(at - started);
+                            self.emit(&s, event);
+                            continue;
+                        }
+                        Piece::Line(line, arrived) => (line, arrived),
+                        Piece::End(_) => unreachable!(),
+                    }
+                }
+            };
+            if commands == options.max_commands_per_turn {
+                results.push(format!("only {commands} commands run per turn"));
+                break;
+            }
+            if cut_short {
+                if !Step::parse(&line).is_ok_and(|s| s.command.uses_keyboard()) {
+                    woke_up = true;
+                    break;
+                }
+                cut_short = false;
+                if let Some(last) = results.last_mut() {
+                    *last = "wait: sent".into();
+                }
+            }
+            said.push(line.clone());
+            line_count += 1;
+            // A note can quote the screen, so a page could execute its own lines.
+            if noted && reads_as_text(&line) {
+                log.write(
+                    "line_rejected",
+                    json!({"name": known_name(&line).unwrap_or("other"), "reason": NOT_A_COMMAND, "line": line_count, "utterance": utterance}),
+                );
+                results.push(
+                    "note: a line after it read like more of the note, so nothing from there on was kept or run; write line breaks in a note as \\n"
+                        .into(),
+                );
+                break;
+            }
+            let step = match Step::parse(&line) {
+                Ok(step) => step,
+                Err(error) => {
+                    // Only the fixed name and the code go to the log, never the line.
+                    log.write(
+                        "line_rejected",
+                        json!({"name": known_name(&line).unwrap_or("other"), "reason": error.code, "line": line_count, "utterance": utterance}),
+                    );
+                    if error.code == NOT_A_COMMAND {
+                        // The explanatory text is never executed; the surrounding commands are.
+                        skipped += 1;
+                        continue;
+                    }
+                    results.push(error.message);
+                    invalid = Some(error.code);
+                    let mut s = self.lock();
+                    s.refusal = Some(Rejection::Invalid);
+                    self.emit(
+                        &s,
+                        Event::new(EventKind::Rejected, run)
+                            .turn(turn)
+                            .reason(Rejection::Invalid)
+                            .note(concat!("The model wrote a command ", app_name!(), " could not read.")),
+                    );
+                    drop(s);
+                    break;
+                }
+            };
+            // The keys for an app that the response brought to the front do not need a new image. One point is from
+            // the previous one.
+            if step.has_point() && exec.has_switched_app(turn) {
+                results.push(format!(
+                    "{}: not done: the point is from the image before the app opened; look at the new image",
+                    step.name
+                ));
+                refused = true;
+                commands += 1;
+                break;
+            }
+            let mut s = self.lock();
+            match &step.command {
+                Command::CancelCurrentTask => {
+                    // The newest words decide.
+                    is_cancelled = s.pending.is_empty() && !self.stopping() && !self.is_speaking_now() && self.gate.is_current(run);
+                }
+                Command::Note(text) | Command::RewriteNotes(text) => {
+                    commands += 1;
+                    noted = true;
+                    let kept;
+                    if matches!(step.command, Command::Note(_)) {
+                        let result = s.ledger.note(text);
+                        kept = result != NoteResult::Full;
+                        if result == NoteResult::Cut {
+                            results.push(format!("note: kept, but cut to {NOTE_LIMIT} characters"));
+                        }
+                        if result == NoteResult::Full {
+                            results.push("note: not kept, notes are full; rewrite them shorter with notes_rewrite first".into());
+                        }
+                    } else {
+                        kept = s.ledger.rewrite_notes(text);
+                        results.push(if kept {
+                            format!("notes_rewrite: done, {} of {NOTES_LIMIT} characters", s.ledger.notes_length())
+                        } else {
+                            format!("notes_rewrite: not done, longer than {NOTES_LIMIT} characters")
+                        });
+                    }
+                    if kept && s.ledger.notes_length() >= NOTES_WARNING && matches!(step.command, Command::Note(_)) {
+                        results.push(format!("notes: nearly full, {} of {NOTES_LIMIT} characters", s.ledger.notes_length()));
+                    }
+                    s.wrote_note = s.wrote_note || kept;
+                    // A pause in the middle of the response already set the task aside.
+                    if s.interrupted.is_some() {
+                        let ledger = s.ledger.clone();
+                        if let Some(i) = s.interrupted.as_mut() {
+                            i.0 = ledger;
+                        }
+                    }
+                    log.write(
+                        "note_kept",
+                        json!({"name": step.name, "text_length": text.chars().count(), "notes_length": s.ledger.notes_length(), "confirmed": kept}),
+                    );
+                    continue;
+                }
+                Command::Learn(text) | Command::RewriteLessons(text) => {
+                    commands += 1;
+                    noted = true;
+                    let kept = if matches!(step.command, Command::Learn(_)) {
+                        let learned = self.lessons.learn(text);
+                        let length = self.lessons.length();
+                        results.push(match learned {
+                            Learned::Kept => format!("learn: kept for later tasks, {length} of {LESSONS_LIMIT} characters"),
+                            Learned::Cut => format!("learn: kept for later tasks, but cut to {LESSON_LIMIT} characters"),
+                            Learned::Full => {
+                                "learn: not kept, lessons are full; rewrite them shorter with lessons_rewrite first".into()
+                            }
+                            Learned::Known => "learn: already a lesson".into(),
+                        });
+                        let kept = matches!(learned, Learned::Kept | Learned::Cut);
+                        if kept && length >= LESSONS_WARNING {
+                            results.push(format!("lessons: nearly full, {length} of {LESSONS_LIMIT} characters"));
+                        }
+                        kept
+                    } else {
+                        let kept = self.lessons.rewrite(text);
+                        results.push(if kept {
+                            format!("lessons_rewrite: done, {} of {LESSONS_LIMIT} characters", self.lessons.length())
+                        } else {
+                            format!("lessons_rewrite: not done, longer than {LESSONS_LIMIT} characters")
+                        });
+                        kept
+                    };
+                    log.write(
+                        "lesson_kept",
+                        json!({"name": step.name, "text_length": text.chars().count(), "lessons_length": self.lessons.length(), "confirmed": kept}),
+                    );
+                    continue;
+                }
+                Command::Done | Command::Finish(..) | Command::AskUser(_) | Command::Answer(..) => {
+                    // Nothing is done when the response explained instead of acting.
+                    if !(step.command == Command::Done && commands == 0 && skipped > 0) {
+                        ending = Some(match &step.command {
+                            Command::AskUser(question) => Ending::Asked(short(question, 300)),
+                            Command::Finish(FinishKind::Unverified, why) => Ending::Unverified(short(why, 200)),
+                            Command::Finish(FinishKind::Stuck, why) => Ending::Stuck(short(why, 200)),
+                            Command::Answer(text, at) => {
+                                // Two numbers outside the image were the start of the response, not a point.
+                                let point = at.and_then(|p| frame.geometry.point(p.x, p.y));
+                                let reply = match (at, point) {
+                                    (Some(p), None) => format!("{} {} {text}", number(p.x), number(p.y)),
+                                    _ => text.clone(),
+                                };
+                                Ending::Answered(short(&reply, 2000), point)
+                            }
+                            _ => {
+                                let remark = line.split_once(' ').map(|(_, r)| short(r, 200)).filter(|r| !r.is_empty());
+                                Ending::Done(remark)
+                            }
+                        });
+                    }
+                }
+                Command::ListApps => {
+                    commands += 1;
+                    drop(s);
+                    let apps: Vec<String> = self.desktop.apps().into_iter().take(40).collect();
+                    s = self.lock();
+                    results.push(format!("list_apps: {}", apps.join(", ")));
+                }
+                Command::Inspect(region) => {
+                    commands += 1;
+                    s.close_up = Some(*region);
+                    results.push("inspect: see the new image".into());
+                }
+                _ => {}
+            }
+            if s.verifying && step.command.sends_input() {
+                ending = Some(Ending::Unverified(String::new()));
+                results.push(format!("{}: not run, only looking was allowed", step.name));
+                break;
+            }
+            // These end the response: what follows would not know its outcome.
+            if !step.command.sends_input() && step.name != "wait" {
+                break;
+            }
+            log.write_at(
+                "command_ready",
+                arrived,
+                json!({"name": step.name, "frame_ms": frame.captured_at, "utterance": utterance}),
+            );
+            let mut event = Event::new(EventKind::Command, run).turn(turn);
+            event.verb = Some(step.verb().to_string());
+            // Where the pointer goes on the screen: the own cursor moves now, without waiting for the click.
+            event.point = step.coordinates().first().and_then(|p| frame.geometry.point(p.x, p.y));
+            self.emit(&s, event);
+            let latest = self.frames.latest();
+            let action = (step.name != "wait").then(|| s.ledger.queue(&step.name));
+            let context = StepContext {
+                run,
+                turn,
+                frame: frame.clone(),
+                windows: windows.clone(),
+                front: front.as_ref().map(|f| f.pid),
+                focus: focus.clone(),
+            };
+            self.command_cancel.store(false, Ordering::SeqCst);
+            drop(s);
+            let outcome = exec.perform(&step, &context);
+            let mut s = self.lock();
+            // What was under the pointer, taken from the screen the model saw, so the reflection knows what was
+            // pressed. It is copying a slice of the capture: microseconds. From a long task, the first clicks remain,
+            // where it went wrong, and the last ones, the path that arrived.
+            if learned && outcome.ran() {
+                if let Some(view) = step.pressed_at().and_then(|p| frame.view_at(p.x, p.y)) {
+                    s.draft.clicks += 1;
+                    s.draft.views.push((line.clone(), view));
+                    if s.draft.views.len() > reflect::MAX_VIEWS {
+                        s.draft.views.remove(reflect::FIRST_VIEWS);
+                    }
+                }
+            }
+            let state = match &outcome {
+                Outcome::Executed { .. } => ActionState::Sent,
+                Outcome::Refused { code, .. } => {
+                    if exec.posted.is_some() {
+                        ActionState::Partial
+                    } else if INTERRUPTIONS.contains(&code.as_str()) {
+                        ActionState::Cancelled
+                    } else {
+                        ActionState::Refused
+                    }
+                }
+            };
+            if let Some(action) = action {
+                s.ledger.settle(action, state);
+                if s.interrupted.is_some() {
+                    let ledger = s.ledger.clone();
+                    if let Some(i) = s.interrupted.as_mut() {
+                        i.0 = ledger;
+                    }
+                }
+                if state == ActionState::Sent || state == ActionState::Partial {
+                    let evidence = if state == ActionState::Sent { exec.evidence.clone() } else { Evidence::None };
+                    s.unseen.push((action, evidence));
+                }
+            }
+            if exec.posted.is_some() {
+                s.last_input_at = Some(now_ms());
+            }
+            log_command(&log, &step, &outcome, &frame, latest.as_deref(), commands, arrived, action, state, utterance, exec);
+            if exec.posted.is_some() {
+                s.posted = true;
+            }
+            match &outcome {
+                Outcome::Executed { .. } => {
+                    if step.name != "wait" {
+                        s.acted = true;
+                    }
+                    let mut event = Event::new(EventKind::Posted, run).turn(turn);
+                    event.verb = Some(step.verb().to_string());
+                    event.ms = Some(now_ms() - started);
+                    event.changed = outcome.changed();
+                    self.emit(&s, event);
+                }
+                Outcome::Refused { code, message, reason, changed, .. } => {
+                    // A user interruption is not an action failure, and it leaves no response to continue from.
+                    if INTERRUPTIONS.contains(&code.as_str()) {
+                        held_up = true;
+                    } else {
+                        refused = true;
+                        s.refusal = Some(*reason);
+                    }
+                    if self.gate.is_current(run) {
+                        let mut event = Event::new(EventKind::Rejected, run).turn(turn).reason(*reason).note(message.clone());
+                        event.verb = Some(step.verb().to_string());
+                        event.changed = *changed;
+                        self.emit(&s, event);
+                    }
+                    // Without a user watchdog, nothing can be sent; asking the model again does not fix it. With the
+                    // session locked, the same: there is nothing to do until it is unlocked.
+                    if *reason == Rejection::ListeningLost || *reason == Rejection::SessionLocked {
+                        self.stop_task_locked(&mut s, *reason, true, None);
+                    }
+                }
+            }
+            let woke_early = step.name == "wait" && outcome.ran() && exec.woke_early;
+            let prefix = action.map(|a| format!("#{a} ")).unwrap_or_default();
+            let said_back = if woke_early {
+                "the screen changed, so the lines after it did not run; look at the new image".to_string()
+            } else {
+                outcome.for_model()
+            };
+            results.push(format!("{prefix}{}: {said_back}", step.name));
+            // A model that counts in pixels would skip what it wanted to read.
+            if outcome.ran() {
+                if let Some(asked) = capped_scroll(&line) {
+                    results.push(format!(
+                        "scroll: amount is in lines, not pixels; {} was cut to 30 lines, more than a screen",
+                        asked as i64
+                    ));
+                }
+            }
+            commands += 1;
+            if outcome.ran() || exec.posted.is_some() {
+                if matches!(step.command, Command::OpenApp(_)) {
+                    switched = true;
+                } else if step.command.sends_input() {
+                    worked = true;
+                }
+            }
+            s.scrolled_from = if outcome.ran() && step.name == "scroll" {
+                Some(frame.clone())
+            } else if step.name == "wait" {
+                s.scrolled_from.take()
+            } else {
+                None
+            };
+            if outcome.ran() && step.name == "wait" {
+                pacing.wait = Some(now_ms());
+                pacing.click = None;
+            } else if outcome.ran() || exec.posted.is_some() {
+                // Text written only in part also changed the screen.
+                let now = now_ms();
+                let is_only = commands == 1 && outcome.ran();
+                let pixel = step.coordinates().first().copied();
+                pacing.click = if is_only {
+                    exec.before_click.clone().and_then(|before| pixel.map(|p| ClickResult { before, pixel: p, at: now }))
+                } else {
+                    None
+                };
+                pacing.input = Some(now);
+            }
+            // A rejected command means the plan no longer fits: drop the rest and look again.
+            cut_short = woke_early && exec.is_opening_app(turn);
+            if !outcome.ran() || (woke_early && !cut_short) {
+                woke_up = woke_early;
+                break;
+            }
+        }
+
+        let mut s = self.lock();
+        // Speech without words leaves no more trace than a new turn.
+        let is_void = |s: &State| {
+            cancel.load(Ordering::SeqCst)
+                || s.run != run
+                || self.stopping()
+                || self.is_speaking_now()
+                || has_new_words(&s.pending)
+                || !self.gate.is_current(run)
+        };
+        // The rest of a discarded response is usually a few words away. Once it arrives, the next request can
+        // continue from there and the model keeps all the images it saw.
+        if (refused || woke_up) && !held_up && uses_socket && lost.is_none() && ending.is_none() && !is_void(&s) {
+            let end = now_ms() + REPLY_TAIL;
+            while s.streaming && reply.chain().is_none() && !reply.fell_back() && now_ms() < end && !is_void(&s) {
+                drop(s);
+                sleep_ms(5.0);
+                s = self.lock();
+            }
+        }
+        let cancelled = cancel.load(Ordering::SeqCst) || s.run != run;
+        if lost.is_some() {
+            // What already ran must reach the next request, or the model would do it again.
+            if commands > 0 {
+                results.push("The connection was lost, so the rest of your reply did not arrive or run.".into());
+            }
+        } else if ending.is_none()
+            && !is_cancelled
+            && commands == 0
+            && !cancelled
+            && s.pending.is_empty()
+            && !self.stopping()
+            && !self.is_speaking_now()
+        {
+            // A response with nothing to execute is not a response, and it never counts as done.
+            s.empty_replies += 1;
+            let reason = invalid.unwrap_or(if line_count == 0 {
+                "empty_reply"
+            } else if skipped > 0 {
+                "text_only"
+            } else {
+                "no_command"
+            });
+            log.write(
+                "no_command",
+                json!({"reason": reason, "lines": line_count, "utterance": utterance, "streak": s.empty_replies}),
+            );
+            if invalid.is_none() {
+                self.emit(
+                    &s,
+                    Event::new(EventKind::Rejected, run)
+                        .turn(turn)
+                        .reason(Rejection::Invalid)
+                        .note("The model replied without a command."),
+                );
+            }
+            results.push(
+                concat!("Your reply had no command ", app_name!(), " can run. Reply only with commands from the list, one per line.").into(),
+            );
+        } else if commands > 0 {
+            s.empty_replies = 0;
+        }
+        if !said.is_empty() {
+            s.history.push(Message::assistant(said.join("\n")));
+        }
+        if reply.fell_back() {
+            s.socket_failed = true;
+        }
+        // The next request can carry only the new stuff if the model's memory of this turn is what happened.
+        if commands > 0 && commands == line_count && lost.is_none() && !held_up && !is_void(&s) {
+            if let Some(mut next) = reply.chain() {
+                if next.lines == line_count || (next.lines > line_count && (refused || woke_up)) {
+                    if refused && next.lines > line_count {
+                        results.push("The lines after that one did not run.".into());
+                    }
+                    next.from = s.history.len();
+                    s.chain = Some(next);
+                }
+            }
+        }
+        s.idle_switches = if worked || s.wrote_note { 0 } else { s.idle_switches + usize::from(switched) };
+        if s.idle_switches >= MAX_IDLE_SWITCHES {
+            s.idle_switches = 0;
+            results.push(
+                "You have switched between apps several times without doing anything in them. Do not switch again now: work \
+on the current screen, or note what you need from it first."
+                    .into(),
+            );
+        }
+        if !results.is_empty() {
+            s.history.push(Message::user(format!("Results:\n{}", results.join("\n"))));
+        }
+        // A button left pressed by the response is released here, whatever the outcome.
+        cancel.store(true, Ordering::SeqCst);
+        s.streaming = false;
+        self.gate.release_run(s.run);
+        let current_run = s.run;
+        drop(s);
+        if self.shut.load(Ordering::SeqCst) {
+            return Err(TaskError::Cancelled);
+        }
+        // Speech cancelled this request, so its end is not a task failure.
+        if let Some(lost) = lost {
+            if ending.is_none() && !is_cancelled && !self.is_speaking_now() && current_run == run {
+                return Err(TaskError::Model(lost));
+            }
+        }
+        Ok(TurnResult { ending, cancelled: is_cancelled, pacing })
+    }
+
+    // MARK: Events
+
+    fn emit(&self, s: &State, event: Event) {
+        if s.ended.contains(&event.run) {
+            return;
+        }
+        (self.on_event)(event);
+    }
+
+    /// Each turn has at most one final event.
+    fn end(&self, s: &mut State, run: u64, mut event: Event, failure: Option<&str>) {
+        let outcome = match event.kind {
+            EventKind::Finished | EventKind::Answered => "finished",
+            EventKind::FinishedWithoutAction => {
+                if s.posted {
+                    "finished"
+                } else {
+                    "no_action"
+                }
+            }
+            EventKind::FinishedUnverified => "unverified",
+            EventKind::Asked => "asked",
+            EventKind::Failed => "failed",
+            _ => "stopped",
+        };
+        self.close_task(s, outcome, event.reason, failure);
+        if !s.ended.insert(run) {
+            return;
+        }
+        event.posted = s.posted;
+        (self.on_event)(event);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn log_command(
+    log: &Log,
+    step: &Step,
+    outcome: &Outcome,
+    frame: &Frame,
+    current: Option<&Frame>,
+    position: usize,
+    ready_at: f64,
+    action: Option<usize>,
+    state: ActionState,
+    utterance: u64,
+    exec: &Executor,
+) {
+    let cells = current.map_or(0, |c| c.changed_cells(frame));
+    let stale = current.is_some_and(|c| c.differs_materially(frame));
+    let mut fields = json!({
+        "name": step.name, "frame_ms": frame.captured_at, "position": position, "stale": stale,
+        "changed_cells": cells, "utterance": utterance, "ready_ms": ready_at, "dry_run": false,
+        "patch_changed": outcome.changed(), "guard_ms": exec.guard_ms,
+        "posted_ms": exec.posted.map(|p| p.0), "posts": exec.posted.map(|p| p.1),
+    });
+    if let Some(action) = action {
+        fields["action"] = json!(action);
+        fields["state"] = json!(state.name());
+    }
+    if let Command::Type(text) = &step.command {
+        fields["text_length"] = json!(text.chars().count());
+    }
+    if let Command::Key(chord) = &step.command {
+        fields["keys"] = json!(chord.describe());
+    }
+    // Where and how it clicks, in the model image, and which app it requests: to see what happened without saving the
+    // screen.
+    if let Command::Click { x, y, kind } = &step.command {
+        fields["at"] = json!([x.round(), y.round()]);
+        fields["kind"] = json!(match kind {
+            ClickKind::Left => "left",
+            ClickKind::Right => "right",
+            ClickKind::Double => "double",
+        });
+    }
+    if let Command::OpenApp(name) = &step.command {
+        fields["app_asked"] = json!(name.chars().take(40).collect::<String>());
+    }
+    if matches!(step.command, Command::Wait { .. }) {
+        fields["woke_early"] = json!(exec.woke_early);
+    }
+    if exec.unreadable {
+        fields["unreadable"] = json!(true);
+    }
+    if let Some((changed, ms)) = exec.open_wait {
+        fields["open_wait"] = json!({"changed": changed, "ms": ms.round()});
+    }
+    // What was moving on its own (a video) and did not count as a change, and whether a click happened because the
+    // element was still the same.
+    if let Some(cells) = exec.moving_cells.filter(|c| *c > 0) {
+        fields["moving_cells"] = json!(cells);
+    }
+    if exec.second_look {
+        fields["second_look"] = json!(true);
+    }
+    if let Some((share, still)) = exec.patch_split {
+        fields["patch_still_share"] = json!((share * 100.0).round() / 100.0);
+        fields["patch_still_changed"] = json!((still * 100.0).round() / 100.0);
+    }
+    match outcome {
+        Outcome::Executed { started_at, finished_at, .. } => {
+            fields["started_ms"] = json!(started_at);
+            log.write_at("command_executed", *finished_at, fields);
+        }
+        Outcome::Refused { code, app, .. } => {
+            fields["reason"] = json!(code);
+            fields["stale"] = json!(stale || code == "stale");
+            // Which blocked app prevented it, by process name: no window titles.
+            if let Some(app) = app {
+                fields["app"] = json!(app);
+            }
+            log.write("command_refused", fields);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

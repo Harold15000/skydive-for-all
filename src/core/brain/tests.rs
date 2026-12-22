@@ -1,0 +1,735 @@
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
+
+use serde_json::Value;
+
+use super::*;
+use crate::core::clock::sleep_ms;
+use crate::core::gate::InputAction;
+use crate::core::model::ScriptedModel;
+use crate::core::testkit::{FakeDesktop, Frames, Recorder};
+
+struct Session {
+    brain: Brain,
+    events: Arc<Mutex<Vec<Event>>>,
+    recorder: Arc<Recorder>,
+    model: Arc<ScriptedModel>,
+    lines: Arc<Mutex<Vec<Value>>>,
+    lessons: Arc<Lessons>,
+    memory: Arc<Memory>,
+    desktop: Arc<FakeDesktop>,
+}
+
+fn last_user(request: &Request) -> String {
+    request.history.iter().rev().find(|m| m.role == "user").map(|m| m.content.clone()).unwrap_or_default()
+}
+
+fn session(script: impl Fn(&Request) -> Vec<String> + Send + Sync + 'static, lessons: Arc<Lessons>) -> Session {
+    session_on(ScriptedModel::new(script), lessons)
+}
+
+/// With a model that takes `first_ms` to emit its first line, like Terra (0.5 to 1 s).
+fn slow_session(first_ms: f64, script: impl Fn(&Request) -> Vec<String> + Send + Sync + 'static) -> Session {
+    let mut model = ScriptedModel::new(script);
+    model.first_ms = first_ms;
+    model.line_ms = 20.0;
+    session_on(model, Arc::new(Lessons::in_memory()))
+}
+
+fn session_on(model: ScriptedModel, lessons: Arc<Lessons>) -> Session {
+    session_with(model, lessons, Arc::new(Memory::in_memory(Os::Windows)))
+}
+
+fn session_with(model: ScriptedModel, lessons: Arc<Lessons>, memory: Arc<Memory>) -> Session {
+    session_tuned(model, lessons, memory, |_| {})
+}
+
+fn session_tuned(model: ScriptedModel, lessons: Arc<Lessons>, memory: Arc<Memory>, tune: impl FnOnce(&mut BrainOptions)) -> Session {
+    let model = Arc::new(model);
+    let recorder = Arc::new(Recorder::default());
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let (log, lines) = Log::memory();
+    let sink = events.clone();
+    let mut options = BrainOptions::new(Os::Windows);
+    // In tests, the reflection does not wait for 6 s of silence.
+    options.reflect_quiet_ms = 80.0;
+    tune(&mut options);
+    let desktop = Arc::new(FakeDesktop::notepad(7));
+    let brain = Brain::new(
+        options,
+        model.clone(),
+        Arc::new(Frames::grey()),
+        desktop.clone(),
+        recorder.clone(),
+        Arc::new(Gate::new()),
+        lessons.clone(),
+        memory.clone(),
+        log,
+        move |e| sink.lock().unwrap().push(e),
+    );
+    brain.start();
+    Session { brain, events, recorder, model, lines, lessons, memory, desktop }
+}
+
+impl Session {
+    /// It waits for the task's final event, up to 5 s.
+    fn ending(&self) -> Event {
+        for _ in 0..500 {
+            if let Some(e) = self.events.lock().unwrap().iter().find(|e| e.kind.is_terminal()) {
+                return e.clone();
+            }
+            sleep_ms(10.0);
+        }
+        panic!("the task did not end: {:?}", self.events.lock().unwrap());
+    }
+
+    fn kinds(&self) -> Vec<EventKind> {
+        self.events.lock().unwrap().iter().map(|e| e.kind).collect()
+    }
+
+    fn logged(&self, event: &str) -> Vec<Value> {
+        self.lines.lock().unwrap().iter().filter(|l| l["event"] == event).cloned().collect()
+    }
+
+    fn efforts(&self) -> Vec<String> {
+        self.model.requests.lock().unwrap().iter().map(|b| b["reasoning"]["effort"].as_str().unwrap_or("").to_string()).collect()
+    }
+}
+
+#[test]
+fn finishes_after_looking_at_the_result() {
+    let s = session(
+        |r| {
+            if last_user(r).contains("You wrote done before the result could be seen") {
+                vec!["done".into()]
+            } else {
+                vec!["click 100 50".into(), "done".into()]
+            }
+        },
+        Arc::new(Lessons::in_memory()),
+    );
+    s.brain.submit("pulsa el botón");
+    let end = s.ending();
+    assert_eq!(end.kind, EventKind::Finished, "{:?}", s.kinds());
+    assert_eq!(s.recorder.0.lock().unwrap().as_slice(), &[InputAction::Click(Point::new(100.0, 50.0), 1)]);
+    // Two requests: the command and the result check.
+    let requests = s.model.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2);
+    // First the fixed instructions (developer message with the cache point), then the instruction.
+    assert_eq!(requests[0]["input"][0]["role"], "developer");
+    assert_eq!(requests[0]["input"][1]["content"], "Instruction: pulsa el botón");
+    // Like in OVC, a response ending in done does not chain: the check carries the full context.
+    assert!(requests[1].get("previous_response_id").is_none());
+    assert_eq!(requests[1]["input"][0]["role"], "developer");
+    assert_eq!(requests[1]["input"][1]["content"], "Instruction: pulsa el botón");
+    // The command writes to the cache until the end (a chain may follow); the check, only the fixed block.
+    assert_eq!(requests[0]["prompt_cache_options"]["mode"], "implicit");
+    assert_eq!(requests[1]["prompt_cache_options"]["mode"], "explicit");
+    let task = s.logged("task_ended");
+    assert_eq!(task[0]["outcome"], "finished");
+    assert_eq!(task[0]["sent"], 1);
+    assert_eq!(s.logged("command_executed").len(), 1);
+    assert_eq!(s.logged("checking_result").len(), 1);
+    s.brain.shutdown();
+}
+
+#[test]
+fn a_whole_reply_chains_the_next_request() {
+    let s = session(
+        |r| if r.chain.is_none() { vec!["click 100 50".into()] } else { vec!["done".into()] },
+        Arc::new(Lessons::in_memory()),
+    );
+    s.brain.submit("pulsa");
+    assert_eq!(s.ending().kind, EventKind::Finished);
+    let requests = s.model.requests.lock().unwrap().clone();
+    assert_eq!(requests[1]["previous_response_id"], "resp_1");
+    // Only the new parts: the result and the current screen.
+    let input = requests[1]["input"].as_array().unwrap();
+    assert_eq!(input.len(), 2);
+    assert_eq!(input[0]["content"], "Results:\n#1 click: sent");
+    s.brain.shutdown();
+}
+
+#[test]
+fn a_stop_ends_the_task_and_keeps_nothing_running() {
+    let s = session(|_| vec!["wait 5000".into(), "click 10 10".into()], Arc::new(Lessons::in_memory()));
+    s.brain.submit("espera");
+    sleep_ms(150.0);
+    s.brain.stop_task(Rejection::CancelledByUser, true, None);
+    let end = s.ending();
+    assert_eq!(end.kind, EventKind::Stopped);
+    assert_eq!(end.reason, Some(Rejection::CancelledByUser));
+    sleep_ms(100.0);
+    assert!(s.recorder.0.lock().unwrap().is_empty());
+    assert!(!s.brain.is_task_open());
+    s.brain.shutdown();
+}
+
+#[test]
+fn lessons_last_until_the_next_task() {
+    let s = session(
+        |r| {
+            if r.instructions.contains("- Calculator opens with open_app Calculator") {
+                vec!["answer ya lo sé".into()]
+            } else {
+                vec!["learn Calculator opens with open_app Calculator".into(), "answer aprendido".into()]
+            }
+        },
+        Arc::new(Lessons::in_memory()),
+    );
+    s.brain.submit("aprende algo");
+    assert_eq!(s.ending().note.as_deref(), Some("aprendido"));
+    assert_eq!(s.lessons.text(), "- Calculator opens with open_app Calculator");
+    s.events.lock().unwrap().clear();
+    sleep_ms(50.0);
+    s.brain.submit("¿y ahora?");
+    assert_eq!(s.ending().note.as_deref(), Some("ya lo sé"));
+    assert_eq!(s.logged("lesson_kept").len(), 1);
+    s.brain.shutdown();
+}
+
+#[test]
+fn primes_the_model_with_the_next_task_instructions() {
+    let s = session(|_| vec!["done".into()], Arc::new(Lessons::in_memory()));
+    // At startup, with the first task's instructions.
+    {
+        let primed = s.model.primed.lock().unwrap();
+        assert_eq!(primed.len(), 1);
+        assert!(primed[0].ends_with("Lessons from earlier tasks on this PC: none yet."), "{}", primed[0]);
+    }
+    // Before a task, with the lessons at that moment: the same ones the task will read.
+    s.lessons.learn("Calculator opens with open_app Calculator");
+    s.brain.open_connection();
+    let primed = s.model.primed.lock().unwrap().clone();
+    assert_eq!(primed.len(), 2);
+    assert!(primed[1].ends_with("- Calculator opens with open_app Calculator"), "{}", primed[1]);
+    s.brain.shutdown();
+}
+
+#[test]
+fn replies_without_commands_fail_after_three() {
+    let s = session(|_| vec!["I would click the button now.".into()], Arc::new(Lessons::in_memory()));
+    s.brain.submit("haz algo");
+    let end = s.ending();
+    assert_eq!(end.kind, EventKind::Failed);
+    assert_eq!(end.reason, Some(Rejection::Invalid));
+    assert_eq!(s.model.requests.lock().unwrap().len(), 3);
+    s.brain.shutdown();
+}
+
+#[test]
+fn stuck_is_pushed_back_with_more_effort() {
+    let s = session(|_| vec!["finish stuck no way".into()], Arc::new(Lessons::in_memory()));
+    s.brain.submit("algo difícil");
+    let end = s.ending();
+    assert_eq!(end.kind, EventKind::Failed);
+    assert_eq!(end.reason, Some(Rejection::Stuck));
+    assert_eq!(s.efforts(), vec!["low", "medium", "high"]);
+    s.brain.shutdown();
+}
+
+fn battery_gate(o: &mut BrainOptions) {
+    o.only_new_windows = Some(crate::core::allow::NewWindows {
+        since_ms: 0.0,
+        apps: vec!["msedge".into()],
+        folder: None,
+        browser_profile: None,
+        overlays: vec![],
+        sandbox_marker: None,
+    });
+}
+
+#[test]
+fn a_screen_with_something_foreign_is_never_sent() {
+    // The allowlist: if something on screen is not from the tests, the task stops before sending anything, and it
+    // says what it was without titles.
+    let model = ScriptedModel::new(|_| vec!["click 10 10".into(), "done".into()]);
+    let s = session_tuned(model, Arc::new(Lessons::in_memory()), Arc::new(Memory::in_memory(Os::Windows)), battery_gate);
+    *s.desktop.foreign.lock().unwrap() = Some("chrome (Chrome_WidgetWin_1)".into());
+    s.brain.submit("busca vídeos de gatos");
+    let end = s.ending();
+    assert_eq!(end.kind, EventKind::Failed, "{:?}", s.kinds());
+    assert_eq!(end.reason, Some(Rejection::ForeignScreen));
+    assert_eq!(end.note.as_deref(), Some("chrome (Chrome_WidgetWin_1)"), "the test reads what was there");
+    assert!(s.model.requests.lock().unwrap().is_empty(), "no screen was sent");
+    assert!(s.recorder.0.lock().unwrap().is_empty(), "nor was anything done");
+    assert_eq!(s.logged("screen_withheld")[0]["why"], "chrome (Chrome_WidgetWin_1)");
+    s.brain.shutdown();
+}
+
+#[test]
+fn an_app_that_is_starting_gets_a_moment_before_the_task_is_cut() {
+    // Regression test: the Media Player started and its frame, still without the app inside, belongs to the system.
+    // It is checked again with a new image; nothing exits meanwhile.
+    let model = ScriptedModel::new(|_| vec!["done".into()]);
+    let s = session_tuned(model, Arc::new(Lessons::in_memory()), Arc::new(Memory::in_memory(Os::Windows)), battery_gate);
+    let frame = "applicationframehost (ApplicationFrameWindow)";
+    *s.desktop.foreign.lock().unwrap() = Some(frame.into());
+    let desktop = s.desktop.clone();
+    let starting = std::thread::spawn(move || {
+        sleep_ms(600.0);
+        *desktop.foreign.lock().unwrap() = None;
+    });
+    s.brain.submit("pon la canción");
+    let end = s.ending();
+    starting.join().unwrap();
+    assert_ne!(end.kind, EventKind::Failed, "{:?}", s.kinds());
+    assert_eq!(s.model.requests.lock().unwrap().len(), 1, "a single request, once it was fine");
+    let passed = s.logged("screen_withheld_passed");
+    assert_eq!(passed[0]["why"], frame);
+    assert!(passed[0]["waited_ms"].as_f64().unwrap() >= 500.0);
+    assert!(s.logged("screen_withheld").is_empty());
+    s.brain.shutdown();
+}
+
+#[test]
+fn the_gate_looks_before_every_request_and_lets_the_battery_through() {
+    let model = ScriptedModel::new(|r| vec![if r.history.len() < 4 { "click 10 10".into() } else { "done".into() }]);
+    let s = session_tuned(model, Arc::new(Lessons::in_memory()), Arc::new(Memory::in_memory(Os::Windows)), battery_gate);
+    s.brain.submit("busca vídeos de gatos");
+    let end = s.ending();
+    assert_ne!(end.kind, EventKind::Failed, "{:?}", s.kinds());
+    let sent = s.model.requests.lock().unwrap().len();
+    assert!(sent >= 2);
+    assert_eq!(*s.desktop.screen_checks.lock().unwrap(), sent, "one look per request");
+    assert!(s.logged("screen_withheld").is_empty());
+    s.brain.shutdown();
+    // Without the option, it is not checked.
+    let plain = session(|_| vec!["done".into()], Arc::new(Lessons::in_memory()));
+    plain.brain.submit("hola");
+    plain.ending();
+    assert_eq!(*plain.desktop.screen_checks.lock().unwrap(), 0);
+    plain.brain.shutdown();
+}
+
+#[test]
+fn a_task_that_never_ends_stops_at_its_turn_limit() {
+    // Searching without finding, a different click in each request, never saying done.
+    let model = ScriptedModel::new(|r| vec![format!("click {} 50", 100 + r.history.len())]);
+    let s = session_tuned(model, Arc::new(Lessons::in_memory()), Arc::new(Memory::in_memory(Os::Windows)), |o| {
+        o.max_turns = Some(4)
+    });
+    s.brain.submit("descarga una copia de mis datos");
+    let end = s.ending();
+    assert_eq!(end.kind, EventKind::Failed, "{:?}", s.kinds());
+    assert_eq!(end.reason, Some(Rejection::MaxTurns));
+    assert_eq!(s.model.requests.lock().unwrap().len(), 4);
+    assert_eq!(s.recorder.0.lock().unwrap().len(), 4);
+    assert_eq!(s.logged("task_ended")[0]["outcome"], "failed");
+    s.brain.shutdown();
+}
+
+#[test]
+fn opening_an_app_then_typing_goes_to_it() {
+    let s = session(
+        |r| {
+            if last_user(r).starts_with("Instruction") {
+                vec!["open_app Calculator".into(), "type 2+2".into(), "done".into()]
+            } else {
+                vec!["done".into()]
+            }
+        },
+        Arc::new(Lessons::in_memory()),
+    );
+    s.brain.submit("abre la calculadora y suma 2+2");
+    let end = s.ending();
+    assert_eq!(end.kind, EventKind::Finished, "{:?}", s.events.lock().unwrap());
+    assert_eq!(s.recorder.0.lock().unwrap().as_slice(), &[InputAction::Text("2+2".into())]);
+    s.brain.shutdown();
+}
+
+// MARK: the task starts while the user is speaking
+
+/// Wait for it to complete, up to 5 s.
+fn until(what: &str, done: impl Fn() -> bool) {
+    for _ in 0..500 {
+        if done() {
+            return;
+        }
+        sleep_ms(10.0);
+    }
+    panic!("it did not happen: {what}");
+}
+
+const LIVE: &str = "Instruction (from speech; the user may still be talking): ";
+const MORE: &str = "More words from the user (same request; they kept talking): ";
+
+impl Session {
+    /// The user presses the key and the phrase starts acting on its first words.
+    fn speak(&self, words: &str) -> u64 {
+        let held = self.brain.gate.advance(true, false);
+        self.brain.hold_for_speech(held);
+        assert!(self.brain.gate.go_live(held));
+        self.brain.hear_live(words, held);
+        held
+    }
+
+    fn sent(&self) -> Vec<InputAction> {
+        self.recorder.0.lock().unwrap().clone()
+    }
+
+    fn asked(&self, text: &str) -> bool {
+        self.model.requests.lock().unwrap().iter().any(|b| b.to_string().contains(text))
+    }
+
+    fn has_ended(&self) -> bool {
+        self.kinds().iter().any(|k| k.is_terminal())
+    }
+}
+
+fn key(name: &str) -> InputAction {
+    InputAction::Key(crate::core::commands::KeyChord::parse(name).unwrap())
+}
+
+#[test]
+fn the_first_words_start_the_task_while_the_user_still_talks() {
+    let s = session(
+        |r| {
+            let last = last_user(r);
+            if last.starts_with(&format!("{MORE}calculadora")) {
+                vec!["click 100 50".into(), "done".into()]
+            } else {
+                vec!["done".into()]
+            }
+        },
+        Arc::new(Lessons::in_memory()),
+    );
+    let held = s.speak("abre la");
+    until("the first request", || s.asked(&format!("{LIVE}abre la")));
+    sleep_ms(150.0);
+    // With half a phrase there is nothing to do: the task waits for more words instead of ending.
+    assert!(!s.has_ended(), "{:?}", s.kinds());
+    s.brain.hear_more("calculadora", held);
+    until("the click, still talking", || s.sent().len() == 1);
+    assert!(s.brain.gate.is_live(held));
+    sleep_ms(150.0);
+    assert!(!s.has_ended(), "{:?}", s.kinds());
+    s.brain.end_live(held, None, None);
+    let end = s.ending();
+    assert_eq!(end.kind, EventKind::Finished, "{:?}", s.events.lock().unwrap());
+    assert_eq!(s.logged("task_started").len(), 1);
+    // The following words do not cut anything.
+    assert!(s.logged("stream_cancelled").is_empty(), "{:?}", s.logged("stream_cancelled"));
+    s.brain.shutdown();
+}
+
+#[test]
+fn more_words_do_not_cut_the_reply_that_is_running() {
+    // Partial words arrive every few hundred milliseconds and Terra takes longer on its first line: if each one cut
+    // the response in progress, nothing would happen until the phrase ends (the test in the sway).
+    let s = slow_session(300.0, |r| {
+        let last = last_user(r);
+        if last.starts_with(LIVE) {
+            vec!["click 100 50".into(), "done".into()]
+        } else {
+            vec!["done".into()]
+        }
+    });
+    let held = s.speak("abre la calculadora");
+    until("the first request", || s.asked(&format!("{LIVE}abre la calculadora")));
+    sleep_ms(80.0);
+    s.brain.hear_more("y calcula", held);
+    sleep_ms(80.0);
+    s.brain.hear_more("25 por 4", held);
+    // The response to the first words continues and its click goes out, still speaking.
+    until("the click of the first answer", || s.sent().len() == 1);
+    assert!(s.brain.gate.is_live(held));
+    // The words that followed go together in the next request.
+    until("the request with what followed", || s.asked(&format!("{MORE}y calcula 25 por 4")));
+    s.brain.end_live(held, None, None);
+    assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.events.lock().unwrap());
+    assert!(s.logged("stream_cancelled").is_empty(), "{:?}", s.logged("stream_cancelled"));
+    s.brain.shutdown();
+}
+
+#[test]
+fn what_cannot_be_undone_waits_for_the_end_of_the_sentence() {
+    let s = session(
+        |r| {
+            if last_user(r).starts_with(LIVE) {
+                vec!["type hola".into(), "key return".into(), "done".into()]
+            } else {
+                vec!["done".into()]
+            }
+        },
+        Arc::new(Lessons::in_memory()),
+    );
+    let held = s.speak("escribe hola y manda");
+    until("lo escrito", || s.sent() == vec![InputAction::Text("hola".into())]);
+    sleep_ms(200.0);
+    assert_eq!(s.sent(), vec![InputAction::Text("hola".into())]);
+    s.brain.end_live(held, None, None);
+    until("the return key, after the final sentence", || s.sent().len() == 2);
+    assert_eq!(s.sent()[1], key("return"));
+    assert_eq!(s.ending().kind, EventKind::Finished);
+    // The log says which key it was (to know why a task failed), but of what was written only the length.
+    until("the key, in the log", || s.logged("command_executed").iter().any(|e| e["keys"] == "return"));
+    assert!(s.logged("command_executed").iter().all(|e| e.get("text").is_none()));
+    s.brain.shutdown();
+}
+
+#[test]
+fn new_words_at_the_end_cancel_what_was_waiting() {
+    let s = session(
+        |r| {
+            if last_user(r).starts_with(LIVE) {
+                vec!["type hola".into(), "key return".into(), "done".into()]
+            } else {
+                vec!["done".into()]
+            }
+        },
+        Arc::new(Lessons::in_memory()),
+    );
+    let held = s.speak("escribe hola");
+    until("lo escrito", || s.sent().len() == 1);
+    s.brain.end_live(held, Some(("y no lo mandes".into(), Said::More)), None);
+    until("the new words", || s.asked(&format!("{MORE}y no lo mandes")));
+    assert!(s.ending().kind.is_terminal());
+    assert_eq!(s.sent(), vec![InputAction::Text("hola".into())]);
+    s.brain.shutdown();
+}
+
+#[test]
+fn a_sentence_transcribed_differently_goes_whole() {
+    let s = session(|_| vec!["done".into()], Arc::new(Lessons::in_memory()));
+    let held = s.speak("abre la");
+    until("the first request", || s.asked(&format!("{LIVE}abre la")));
+    s.brain.end_live(held, Some(("Abre Lola.".into(), Said::Retold)), None);
+    until("the whole sentence", || s.asked("The user's whole sentence, transcribed again: Abre Lola."));
+    assert!(s.ending().kind.is_terminal());
+    s.brain.shutdown();
+}
+
+#[test]
+fn nothing_goes_out_while_the_talk_key_is_held() {
+    let s = session(
+        |r| if last_user(r).starts_with(LIVE) { vec!["click 100 50".into(), "done".into()] } else { vec!["done".into()] },
+        Arc::new(Lessons::in_memory()),
+    );
+    s.recorder.hold_keys(true);
+    let held = s.speak("haz clic ahí");
+    until("the first request", || s.asked(LIVE));
+    sleep_ms(200.0);
+    assert!(s.sent().is_empty());
+    s.recorder.hold_keys(false);
+    until("the click on release", || s.sent().len() == 1);
+    s.brain.end_live(held, None, None);
+    assert_eq!(s.ending().kind, EventKind::Finished);
+    s.brain.shutdown();
+}
+
+// MARK: learn to do tasks
+
+fn memory_with_calculator() -> Arc<Memory> {
+    let memory = Arc::new(Memory::in_memory(Os::Windows));
+    let recipe = memory::Change::Recipe {
+        id: None,
+        when: "calculate {operation} in Calculator".into(),
+        said: "calcula {operación} en la calculadora".into(),
+        app: String::new(),
+        steps: vec!["open_app Calculator".into(), "type {operation}=".into()],
+        avoid: vec![],
+    };
+    memory.apply(recipe, &HashSet::new(), "entry").unwrap();
+    memory
+}
+
+/// Click, click and done: three steps, which is when a task is worth a reflection.
+fn three_steps(r: &Request) -> Vec<String> {
+    match r.history.iter().filter(|m| m.content.starts_with("Results")).count() {
+        0 => vec!["click 100 50".into()],
+        1 => vec!["click 120 60".into()],
+        _ => vec!["done".into()],
+    }
+}
+
+fn texts_of(request: &Value) -> Vec<String> {
+    request["input"].as_array().unwrap().iter().filter_map(|m| m["content"].as_str().map(str::to_string)).collect()
+}
+
+fn screen_text(request: &Value) -> String {
+    request["input"].as_array().unwrap().last().unwrap()["content"][0]["text"].as_str().unwrap().to_string()
+}
+
+impl Session {
+    fn next_task(&self, text: &str) -> Event {
+        self.events.lock().unwrap().clear();
+        self.brain.submit(text);
+        self.ending()
+    }
+
+    fn recipe(&self, field: &str) -> Value {
+        self.memory.export()["recipes"][0][field].clone()
+    }
+}
+
+#[test]
+fn recipes_follow_the_instruction_and_leave_with_their_task() {
+    let s = session_with(ScriptedModel::new(|_| vec!["answer listo".into()]), Arc::new(Lessons::in_memory()), memory_with_calculator());
+    s.brain.submit("calcula 25 por 4 en la calculadora");
+    s.ending();
+    let first = s.model.requests.lock().unwrap()[0].clone();
+    assert_eq!(first["input"][1]["content"], "Instruction: calcula 25 por 4 en la calculadora");
+    let given = first["input"][2]["content"].as_str().unwrap().to_string();
+    assert!(given.starts_with("Recipes from earlier tasks on this PC that may fit."), "{given}");
+    assert!(given.contains("When: calculate {operation} in Calculator."));
+    assert!(given.contains("Steps: open_app Calculator | type {operation}="));
+    assert_eq!(s.logged("recipes_searched")[0]["found"], serde_json::json!(["r1"]));
+    // It ended well: one use and one success, in one step.
+    assert_eq!((s.recipe("uses"), s.recipe("wins"), s.recipe("best_steps")), (1.into(), 1.into(), 1.into()));
+    // The next task does not drag it.
+    s.next_task("abre el bloc de notas");
+    let last = s.model.requests.lock().unwrap().last().unwrap().clone();
+    let texts = texts_of(&last);
+    assert!(texts.iter().all(|t| !t.starts_with(RECIPES_LEAD)), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "Instruction: abre el bloc de notas"));
+    s.brain.shutdown();
+}
+
+#[test]
+fn an_app_fact_rides_on_the_screen_text_once_per_chain() {
+    let memory = Arc::new(Memory::in_memory(Os::Windows));
+    memory.apply(memory::Change::Fact { app: "notepad".into(), text: "ctrl+s guarda".into() }, &HashSet::new(), "entry").unwrap();
+    let model = ScriptedModel::new(|r| if r.chain.is_none() { vec!["click 100 50".into()] } else { vec!["done".into()] });
+    let s = session_with(model, Arc::new(Lessons::in_memory()), memory);
+    s.brain.submit("pulsa");
+    assert_eq!(s.ending().kind, EventKind::Finished);
+    let requests = s.model.requests.lock().unwrap().clone();
+    assert!(screen_text(&requests[0]).ends_with(" In front: notepad. Known about notepad on this PC: ctrl+s guarda"), "{}", screen_text(&requests[0]));
+    // In the chain the model already has it.
+    assert!(requests[1].get("previous_response_id").is_some());
+    assert!(!screen_text(&requests[1]).contains("Known about"));
+    s.brain.shutdown();
+}
+
+#[test]
+fn a_long_task_is_reflected_on_when_all_is_calm() {
+    let mut model = ScriptedModel::new(three_steps);
+    model.reflect_script = Some(Box::new(|_| {
+        Ok(r#"{"changes": [{"type": "recipe", "id": null, "when": "guardar el documento", "app": "notepad", "steps": ["key ctrl+s"], "avoid": []}]}"#.into())
+    }));
+    let s = session_with(model, Arc::new(Lessons::in_memory()), Arc::new(Memory::in_memory(Os::Windows)));
+    s.brain.submit("guarda el documento");
+    assert_eq!(s.ending().kind, EventKind::Finished);
+    until("the reflection", || !s.logged("reflection_done").is_empty());
+    assert_eq!(s.memory.recipe_count(), 1);
+    assert_eq!(s.logged("memory_changed")[0]["kind"], "recipe");
+    let sent = s.model.reflections.lock().unwrap()[0].clone();
+    assert!(sent.input.starts_with("Task 1: it finished, and the result was seen on the screen, after 3 steps"), "{}", sent.input);
+    assert!(sent.input.contains("Instruction: guarda el documento\nAssistant:\nclick 100 50\nResults:"));
+    assert!(sent.input.contains("Apps in front: notepad."));
+    // Each click carries what was under the pointer.
+    let captions: Vec<&str> = sent.images.iter().map(|(c, _)| c.as_str()).collect();
+    assert_eq!(captions, ["Task 1: click 100 50", "Task 1: click 120 60"]);
+    assert!(sent.images.iter().all(|(_, jpeg)| jpeg.starts_with(&[0xFF, 0xD8])));
+    assert_eq!(s.logged("task_kept_for_reflection")[0]["views"], 2);
+    // The next time it comes out as a recipe.
+    s.next_task("guarda el documento otra vez");
+    assert_eq!(s.logged("recipes_searched").last().unwrap()["found"], serde_json::json!(["r1"]));
+    s.brain.shutdown();
+}
+
+#[test]
+fn a_long_search_sends_its_first_clicks_and_the_ones_that_found_it() {
+    // 12 clicks searching, and the good path at the end.
+    let mut model = ScriptedModel::new(|r| {
+        let done = r.history.iter().filter(|m| m.content.starts_with("Results")).count();
+        if done < 12 { vec![format!("click {} 50", 100 + 10 * done)] } else { vec!["done".into()] }
+    });
+    model.reflect_script = Some(Box::new(|_| Ok("{\"changes\": []}".into())));
+    let s = session_with(model, Arc::new(Lessons::in_memory()), Arc::new(Memory::in_memory(Os::Windows)));
+    s.brain.submit("descarga una copia de mis datos");
+    assert_eq!(s.ending().kind, EventKind::Finished);
+    until("the reflection", || !s.logged("reflection_done").is_empty());
+    let sent = s.model.reflections.lock().unwrap()[0].clone();
+    let captions: Vec<&str> = sent.images.iter().map(|(c, _)| c.as_str()).collect();
+    let clicks = [0, 1, 6, 7, 8, 9, 10, 11].map(|i| format!("Task 1: click {} 50", 100 + 10 * i));
+    assert_eq!(captions, clicks);
+    assert!(sent.input.contains("8 images after the text, marked \"Task 1\": the first 2 and the last 6 of its 12 clicks."), "{}", sent.input);
+    assert_eq!(s.logged("task_kept_for_reflection")[0]["views"], 8);
+    s.brain.shutdown();
+}
+
+#[test]
+fn a_task_the_model_could_not_answer_does_not_count_for_its_recipes() {
+    // Upon reaching the spending cap, each task logged a failure to its recipes without having tried them.
+    let s = session_with(
+        ScriptedModel::new(|_| vec!["!fail budget_spent".into()]),
+        Arc::new(Lessons::in_memory()),
+        memory_with_calculator(),
+    );
+    s.brain.submit("calcula 25 por 4 en la calculadora");
+    let end = s.ending();
+    assert_eq!(end.kind, EventKind::Failed, "{:?}", s.kinds());
+    assert_eq!(end.reason, Some(Rejection::ModelFailed));
+    assert_eq!(s.logged("recipes_searched")[0]["found"], serde_json::json!(["r1"]));
+    assert_eq!((s.recipe("uses"), s.recipe("fails")), (0.into(), 0.into()));
+    s.brain.shutdown();
+}
+
+#[test]
+fn a_new_task_cuts_the_reflection_and_it_comes_back_later() {
+    let mut model = ScriptedModel::new(three_steps);
+    model.reflect_ms = 800.0;
+    model.reflect_script = Some(Box::new(|_| Ok("{\"changes\": []}".into())));
+    let s = session_with(model, Arc::new(Lessons::in_memory()), Arc::new(Memory::in_memory(Os::Windows)));
+    s.brain.submit("guarda el documento");
+    s.ending();
+    until("the reflection starts", || s.model.reflections.lock().unwrap().len() == 1);
+    s.next_task("cierra el menú");
+    until("the reflection is cut off", || !s.logged("reflection_cancelled").is_empty());
+    // It returns calmly, with the expected task.
+    until("the reflection again", || !s.logged("reflection_done").is_empty());
+    let sent = s.model.reflections.lock().unwrap().clone();
+    assert!(sent.len() >= 2);
+    assert!(sent[1].input.contains("Instruction: guarda el documento"));
+    s.brain.shutdown();
+}
+
+#[test]
+fn with_memory_off_nothing_is_given_or_kept() {
+    let memory = memory_with_calculator();
+    memory.set_enabled(false);
+    let mut model = ScriptedModel::new(three_steps);
+    model.reflect_script = Some(Box::new(|_| Ok("{\"changes\": []}".into())));
+    let s = session_with(model, Arc::new(Lessons::in_memory()), memory);
+    s.brain.submit("calcula 25 por 4 en la calculadora");
+    s.ending();
+    sleep_ms(300.0);
+    let requests = s.model.requests.lock().unwrap().clone();
+    assert!(requests.iter().flat_map(texts_of).all(|t| !t.starts_with(RECIPES_LEAD)));
+    assert!(s.logged("recipes_searched").is_empty());
+    assert!(s.model.reflections.lock().unwrap().is_empty());
+    assert_eq!(s.recipe("uses"), 0);
+    s.brain.shutdown();
+}
+
+#[test]
+fn asking_again_right_after_counts_against_the_recipes() {
+    let s = session_with(ScriptedModel::new(|_| vec!["answer listo".into()]), Arc::new(Lessons::in_memory()), memory_with_calculator());
+    s.brain.submit("calcula 25 por 4 en la calculadora");
+    s.ending();
+    assert_eq!(s.recipe("wins"), 1);
+    s.next_task("calcula 25 por 4 en la calculadora");
+    assert_eq!(s.logged("task_repeated").len(), 1);
+    // The first hit becomes a miss; the second attempt counts separately.
+    assert_eq!((s.recipe("uses"), s.recipe("wins"), s.recipe("fails")), (2.into(), 1.into(), 1.into()));
+    s.brain.shutdown();
+}
+
+#[test]
+fn new_words_while_it_runs_count_as_a_correction() {
+    let s = session_with(
+        ScriptedModel::new(|r| if last_user(r).starts_with("New words") { vec!["answer vale".into()] } else { vec!["wait 400".into()] }),
+        Arc::new(Lessons::in_memory()),
+        memory_with_calculator(),
+    );
+    s.brain.submit("calcula 25 por 4 en la calculadora");
+    until("the first request", || !s.model.requests.lock().unwrap().is_empty());
+    sleep_ms(100.0);
+    s.brain.submit("no, mejor 25 por 5");
+    s.ending();
+    // Fixed: the given recipe logs a failure.
+    assert_eq!((s.recipe("uses"), s.recipe("fails")), (1.into(), 1.into()));
+    s.brain.shutdown();
+}

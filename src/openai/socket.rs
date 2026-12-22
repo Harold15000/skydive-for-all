@@ -1,0 +1,541 @@
+//! One WebSocket for the whole session (the `LiveSocket` port), so a turn does not build a request from scratch and
+//! can send only what is new. The protocol does not allow cancelling a response: each request has its own lane
+//! (`stream_id`) on the connection, and a cancelled one is abandoned with its lane; anything that still arrives on it
+//! goes nowhere. Nothing here is sent on its own. Opening the connection is a greeting with no content.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use super::reply::{self, Reply};
+use super::ws::{Ws, WsError};
+use crate::core::clock::{now_ms, sleep_ms};
+use crate::core::log::Log;
+use crate::core::model::{Chain, ModelError, ReplySink, Request};
+
+#[derive(Clone, Copy, Debug)]
+pub struct Timeouts {
+    pub handshake: f64,
+    pub first_event: f64,
+    pub gap: f64,
+    /// A connection idle for a long time may be dead without notice, and the server closes each one after an hour.
+    pub idle: f64,
+    pub age: f64,
+}
+
+impl Default for Timeouts {
+    fn default() -> Timeouts {
+        Timeouts { handshake: 3000.0, first_event: 10_000.0, gap: 60_000.0, idle: 240_000.0, age: 3_300_000.0 }
+    }
+}
+
+/// Images that a context may have on the server. A request that would exceed it starts over.
+pub const MAX_PICTURES: usize = 6;
+const MAX_LANES: usize = 32;
+const LAST_EVENTS: [&str; 4] = ["response.completed", "response.failed", "response.incomplete", "error"];
+
+/// Why the request did not go out over the socket.
+#[derive(Debug, PartialEq)]
+pub enum SocketError {
+    /// The socket cannot handle it and no response arrived, so HTTPS can.
+    Unavailable(String),
+    Model(ModelError),
+    Cancelled,
+}
+
+enum Exchange {
+    Retry(&'static str, bool),
+    Done(Result<Option<Chain>, SocketError>),
+}
+
+enum Inbound {
+    Event(Value),
+    Lost,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum LinkState {
+    Opening,
+    Open,
+}
+
+struct Link {
+    state: LinkState,
+    ws: Option<Arc<Ws>>,
+    made_at: f64,
+    used_at: f64,
+    requests: usize,
+    lanes: usize,
+    free: Vec<String>,
+    inboxes: HashMap<String, mpsc::Sender<Inbound>>,
+    /// The log of each request abandoned before its last event: its tokens are recorded there as they arrive.
+    late: HashMap<String, Log>,
+}
+
+#[derive(Default)]
+struct Shared {
+    links: HashMap<u64, Link>,
+    current: Option<u64>,
+    count: u64,
+    closed: bool,
+    /// The last greeting failed, so the next one has little time before HTTPS takes over.
+    handshake_failed: bool,
+    /// Why this server does not answer over the socket. In this session it is not tried again.
+    unusable: Option<String>,
+}
+
+pub type Connect = Box<dyn Fn() -> Result<Ws, WsError> + Send + Sync>;
+/// Receives every complete response that arrives on the connection, including one from an abandoned lane: it costs
+/// the same.
+pub type OnCompleted = Box<dyn Fn(&Value) + Send + Sync>;
+
+pub struct ResponsesSocket {
+    connect: Connect,
+    on_completed: OnCompleted,
+    timeouts: Timeouts,
+    log: Log,
+    shared: Mutex<Shared>,
+}
+
+/// When a request ends, its lane stops delivering: anything that still arrives goes to no one. If it is abandoned
+/// before its last event, its response is still recorded in the request log (late `response_done`).
+struct InboxGuard<'a> {
+    socket: &'a ResponsesSocket,
+    number: u64,
+    lane: String,
+    rx: mpsc::Receiver<Inbound>,
+    log: Log,
+}
+
+impl Drop for InboxGuard<'_> {
+    fn drop(&mut self) {
+        let mut unread = Vec::new();
+        {
+            let mut s = self.socket.lock();
+            let Some(link) = s.links.get_mut(&self.number) else { return };
+            link.inboxes.remove(&self.lane);
+            // With no mailbox, nothing more arrives; what arrived and was not read is checked here.
+            let mut ended = link.free.contains(&self.lane);
+            while let Ok(Inbound::Event(fields)) = self.rx.try_recv() {
+                let kind = fields["type"].as_str().unwrap_or_default();
+                ended |= LAST_EVENTS.contains(&kind);
+                if kind == "response.completed" {
+                    unread.push(fields);
+                }
+            }
+            if !ended {
+                link.late.insert(self.lane.clone(), self.log.clone());
+            }
+        }
+        for fields in unread {
+            reply::log_late(&self.log, &fields["response"]);
+        }
+    }
+}
+
+impl ResponsesSocket {
+    pub fn new(timeouts: Timeouts, log: Log, connect: Connect, on_completed: OnCompleted) -> Arc<ResponsesSocket> {
+        Arc::new(ResponsesSocket { connect, on_completed, timeouts, log, shared: Mutex::new(Shared::default()) })
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Shared> {
+        self.shared.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    // MARK: Connection
+
+    /// Ensures there is a connection or one is on the way.
+    pub fn open(self: &Arc<Self>) {
+        let (old, number, made_at) = {
+            let mut s = self.lock();
+            if s.closed || s.unusable.is_some() {
+                return;
+            }
+            let now = now_ms();
+            let mut old = None;
+            if let Some(n) = s.current {
+                if let Some(link) = s.links.get(&n) {
+                    let is_old = now - link.made_at > self.timeouts.age;
+                    if !(is_old || now - link.used_at > self.timeouts.idle) || !link.inboxes.is_empty() {
+                        return;
+                    }
+                    old = Some((n, if is_old { "age" } else { "idle" }));
+                }
+            }
+            s.count += 1;
+            let number = s.count;
+            let link = Link {
+                state: LinkState::Opening,
+                ws: None,
+                made_at: now,
+                used_at: now,
+                requests: 0,
+                lanes: 0,
+                free: vec![],
+                inboxes: HashMap::new(),
+                late: HashMap::new(),
+            };
+            s.links.insert(number, link);
+            s.current = Some(number);
+            (old, number, now)
+        };
+        if let Some((n, reason)) = old {
+            self.lose(n, reason);
+        }
+        let me = self.clone();
+        let _ = std::thread::Builder::new().name(format!("socket-{number}")).spawn(move || {
+            let ws = match (me.connect)() {
+                Ok(ws) => Arc::new(ws),
+                Err(_) => return me.lose(number, "handshake"),
+            };
+            if !me.mark_open(number, ws.clone()) {
+                return ws.close();
+            }
+            me.log.write("socket_opened", json!({"connect_ms": now_ms() - made_at}));
+            loop {
+                match ws.receive(-1) {
+                    Ok(Some(text)) => me.route(&text, number),
+                    Ok(None) => {}
+                    Err(_) => return me.lose(number, "connection_lost"),
+                }
+            }
+        });
+    }
+
+    /// Ends the connection for good. In-flight responses end with it.
+    pub fn close(&self) {
+        let current = {
+            let mut s = self.lock();
+            s.closed = true;
+            s.current
+        };
+        if let Some(n) = current {
+            self.lose(n, "session_ended");
+        }
+    }
+
+    fn mark_open(&self, number: u64, ws: Arc<Ws>) -> bool {
+        let mut s = self.lock();
+        let Some(link) = s.links.get_mut(&number) else { return false };
+        (link.state, link.ws) = (LinkState::Open, Some(ws));
+        s.handshake_failed = false;
+        true
+    }
+
+    fn give_up(&self, reason: &str) -> SocketError {
+        self.lock().unusable = Some(reason.to_string());
+        SocketError::Unavailable(reason.to_string())
+    }
+
+    /// `reason` is a fixed name. Only the first one counts: closing also ends the read.
+    fn lose(&self, number: u64, reason: &str) {
+        let (link, now) = {
+            let mut s = self.lock();
+            let Some(link) = s.links.remove(&number) else { return };
+            if link.state == LinkState::Opening {
+                s.handshake_failed = true;
+            }
+            if s.current == Some(number) {
+                s.current = None;
+            }
+            (link, now_ms())
+        };
+        self.log.write(
+            "socket_closed",
+            json!({"reason": reason, "alive_ms": now - link.made_at, "idle_ms": now - link.used_at, "requests": link.requests}),
+        );
+        if let Some(ws) = &link.ws {
+            ws.close();
+        }
+        for inbox in link.inboxes.values() {
+            let _ = inbox.send(Inbound::Lost);
+        }
+    }
+
+    fn route(&self, text: &str, number: u64) {
+        let Ok(fields) = serde_json::from_str::<Value>(text) else { return };
+        let Some(kind) = fields["type"].as_str() else { return };
+        if kind == "response.completed" {
+            (self.on_completed)(&fields["response"]);
+        }
+        let is_last = LAST_EVENTS.contains(&kind);
+        let lane = fields["stream_id"].as_str();
+        let mut s = self.lock();
+        let Some(link) = s.links.get_mut(&number) else { return };
+        link.used_at = now_ms();
+        let late = match lane {
+            Some(lane) if is_last && !link.inboxes.contains_key(lane) => link.late.remove(lane),
+            _ => None,
+        };
+        let targets: Vec<String> = match lane {
+            Some(lane) => vec![lane.to_string()],
+            None => {
+                // An error in the connection itself, or a server that does not name lanes while only one is in use.
+                let is_for_all = kind == "error" || link.lanes - link.free.len() == 1;
+                if is_for_all { link.inboxes.keys().cloned().collect() } else { vec![] }
+            }
+        };
+        for target in targets {
+            // Nothing follows on this lane, so an abandoned one can be used again.
+            if lane.is_some() && is_last && !link.free.contains(&target) {
+                link.free.push(target.clone());
+            }
+            if let Some(inbox) = link.inboxes.get(&target) {
+                let _ = inbox.send(Inbound::Event(fields.clone()));
+            }
+        }
+        drop(s);
+        if let Some(log) = late.filter(|_| kind == "response.completed") {
+            reply::log_late(&log, &fields["response"]);
+        }
+    }
+
+    // MARK: Requests
+
+    /// Sends a request and delivers each complete line as it arrives. Returns where the next one can continue. Only
+    /// resends while no response has arrived, and at most once per reason.
+    #[allow(clippy::too_many_arguments)]
+    pub fn respond(
+        self: &Arc<Self>,
+        request: &Request,
+        body: impl Fn(Option<&Chain>, &str) -> Value,
+        tier_refused: &AtomicBool,
+        log: &Log,
+        cancel: &AtomicBool,
+        sink: &mut dyn ReplySink,
+    ) -> Result<Option<Chain>, SocketError> {
+        let mut tried: HashSet<&'static str> = HashSet::new();
+        let mut chain = request.chain.clone();
+        loop {
+            let began = now_ms();
+            let number = self.ready(cancel)?;
+            if chain.as_ref().is_some_and(|c| c.link != number) {
+                chain = None;
+            }
+            if chain.as_ref().is_some_and(|c| c.pictures + request.pictures(true) > MAX_PICTURES) {
+                chain = None;
+            }
+            let Some(lane) = self.take_lane(number, chain.as_ref().map(|c| c.lane.clone())) else {
+                self.lose(number, "connection_limit");
+                continue;
+            };
+            let connect_ms = now_ms() - began;
+            match self.exchange(request, &body, tier_refused, chain.as_ref(), &lane, number, connect_ms, log, cancel, sink) {
+                Exchange::Done(result) => return result,
+                Exchange::Retry(reason, drops_link) => {
+                    if drops_link {
+                        self.lose(number, reason);
+                    }
+                    if !tried.insert(reason) {
+                        return Err(SocketError::Unavailable(reason.to_string()));
+                    }
+                    chain = None;
+                    log.write("request_retried", json!({"reason": reason}));
+                }
+            }
+        }
+    }
+
+    fn ready(self: &Arc<Self>, cancel: &AtomicBool) -> Result<u64, SocketError> {
+        self.open();
+        let (current, closed, reason, hurry) = {
+            let s = self.lock();
+            (s.current, s.closed, s.unusable.clone(), s.handshake_failed)
+        };
+        let Some(number) = current else {
+            if closed {
+                return Err(SocketError::Cancelled);
+            }
+            return Err(SocketError::Unavailable(reason.unwrap_or_else(|| "handshake".into())));
+        };
+        let wait = if hurry { self.timeouts.handshake.min(300.0) } else { self.timeouts.handshake };
+        let deadline = now_ms() + wait;
+        loop {
+            let (state, closed) = {
+                let s = self.lock();
+                (s.links.get(&number).map(|l| l.state), s.closed)
+            };
+            match state {
+                Some(LinkState::Open) => return Ok(number),
+                None if closed => return Err(SocketError::Cancelled),
+                None => return Err(SocketError::Unavailable("handshake".into())),
+                Some(LinkState::Opening) => {
+                    if now_ms() >= deadline {
+                        self.lose(number, "handshake");
+                        return Err(SocketError::Unavailable("handshake".into()));
+                    }
+                    if cancel.load(Ordering::SeqCst) {
+                        return Err(SocketError::Cancelled);
+                    }
+                    sleep_ms(5.0);
+                }
+            }
+        }
+    }
+
+    fn take_lane(&self, number: u64, wanted: Option<String>) -> Option<String> {
+        let mut s = self.lock();
+        let link = s.links.get_mut(&number)?;
+        if let Some(lane) = wanted.or_else(|| link.free.last().cloned()) {
+            link.free.retain(|l| *l != lane);
+            return Some(lane);
+        }
+        if link.lanes >= MAX_LANES {
+            return None;
+        }
+        link.lanes += 1;
+        Some(format!("lane-{}", link.lanes))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn exchange(
+        self: &Arc<Self>,
+        request: &Request,
+        body: &impl Fn(Option<&Chain>, &str) -> Value,
+        tier_refused: &AtomicBool,
+        chain: Option<&Chain>,
+        lane: &str,
+        number: u64,
+        connect_ms: f64,
+        log: &Log,
+        cancel: &AtomicBool,
+        sink: &mut dyn ReplySink,
+    ) -> Exchange {
+        let encoding = now_ms();
+        let message = body(chain, lane).to_string();
+        let encoded = now_ms();
+        let (tx, rx) = mpsc::channel();
+        let link = {
+            let mut s = self.lock();
+            match s.links.get_mut(&number) {
+                Some(link) if link.state == LinkState::Open && !cancel.load(Ordering::SeqCst) => {
+                    link.inboxes.insert(lane.to_string(), tx);
+                    link.late.remove(lane);
+                    link.requests += 1;
+                    link.used_at = encoded;
+                    link.ws.clone().map(|ws| (ws, link.requests > 1))
+                }
+                Some(link) => {
+                    link.free.push(lane.to_string());
+                    None
+                }
+                None => None,
+            }
+        };
+        let Some((ws, reused)) = link else {
+            if cancel.load(Ordering::SeqCst) {
+                return Exchange::Done(Err(SocketError::Cancelled));
+            }
+            return Exchange::Retry("connection_lost", true);
+        };
+        // From here, nothing that arrives late on this lane reaches anyone.
+        let guard = InboxGuard { socket: self, number, lane: lane.to_string(), rx, log: log.clone() };
+        log.write(
+            "request_sent",
+            json!({"transport": "ws", "host": "api.openai.com", "reused": reused, "chained": chain.is_some(),
+                "connect_ms": connect_ms, "encode_ms": encoded - encoding, "body_bytes": message.len(),
+                "effort": request.options.effort, "earlier_screens": if chain.is_none() { request.earlier.len() } else { 0 }}),
+        );
+        // Sending cannot be cancelled, so it must not delay a correction.
+        {
+            let me = self.clone();
+            let log = log.clone();
+            let _ = std::thread::Builder::new().name("send".into()).spawn(move || match ws.send(message) {
+                Ok(()) => log.write("request_uploaded", json!({})),
+                Err(_) => me.lose(number, "connection_lost"),
+            });
+        }
+        let mut reply = Reply::default();
+        let (mut last, mut any) = (now_ms(), false);
+        loop {
+            let limit = last + if any { self.timeouts.gap } else { self.timeouts.first_event };
+            let wait = (limit - now_ms()).clamp(0.0, 20.0);
+            match guard.rx.recv_timeout(Duration::from_micros((wait * 1000.0) as u64)) {
+                Ok(Inbound::Event(fields)) => {
+                    (last, any) = (now_ms(), true);
+                    if cancel.load(Ordering::SeqCst) {
+                        return Exchange::Done(Err(SocketError::Cancelled));
+                    }
+                    if !reply.has_output {
+                        if let Some(problem) = self.problem(&fields, tier_refused) {
+                            return problem;
+                        }
+                    }
+                    match reply.take(&fields, log, sink) {
+                        Err(e) => return Exchange::Done(Err(SocketError::Model(e))),
+                        Ok(false) => {}
+                        Ok(true) => {
+                            let pictures = chain.map_or(0, |c| c.pictures) + request.pictures(chain.is_some());
+                            let next = reply.id.clone().filter(|_| pictures < MAX_PICTURES).map(|id| Chain {
+                                response_id: id,
+                                lane: lane.to_string(),
+                                link: number,
+                                pictures,
+                                from: 0,
+                                lines: reply.lines,
+                            });
+                            return Exchange::Done(Ok(next));
+                        }
+                    }
+                }
+                Ok(Inbound::Lost) | Err(RecvTimeoutError::Disconnected) => {
+                    if cancel.load(Ordering::SeqCst) || self.lock().closed {
+                        return Exchange::Done(Err(SocketError::Cancelled));
+                    }
+                    if reply.has_output {
+                        return Exchange::Done(Err(SocketError::Model(reply::error("stream_ended"))));
+                    }
+                    return Exchange::Retry("connection_lost", true);
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    if cancel.load(Ordering::SeqCst) {
+                        return Exchange::Done(Err(SocketError::Cancelled));
+                    }
+                    if now_ms() >= limit {
+                        self.lose(number, "no_answer");
+                        if reply.has_output {
+                            return Exchange::Done(Err(SocketError::Model(reply::error("timeout"))));
+                        }
+                        return Exchange::Done(Err(self.give_up("no_answer")));
+                    }
+                }
+            }
+        }
+    }
+
+    /// What to do with an error that arrived instead of a response. Only codes are checked; server text is not
+    /// stored.
+    fn problem(&self, event: &Value, tier_refused: &AtomicBool) -> Option<Exchange> {
+        let kind = event["type"].as_str();
+        if kind != Some("error") && kind != Some("response.failed") {
+            return None;
+        }
+        let code = reply::error_code(event);
+        match code.as_deref() {
+            Some("previous_response_not_found") => return Some(Exchange::Retry("chain_missing", false)),
+            Some("websocket_connection_limit_reached" | "websocket_stream_limit_reached" | "invalid_stream_id") => {
+                return Some(Exchange::Retry("connection_limit", true));
+            }
+            _ => {}
+        }
+        let status = event["status"].as_u64().filter(|s| *s >= 400);
+        let Some(status) = status else {
+            return Some(Exchange::Done(Err(SocketError::Model(reply::failure(code.as_deref())))));
+        };
+        let error = event.get("response").and_then(|r| r.get("error")).or_else(|| event.get("error"));
+        let text = error.map(Value::to_string).unwrap_or_default();
+        if status == 400 && !tier_refused.load(Ordering::SeqCst) && text.contains("service_tier") {
+            tier_refused.store(true, Ordering::SeqCst);
+            return Some(Exchange::Retry("tier_refused", false));
+        }
+        // A request the socket does not accept may work over HTTPS, and if not, that will say why.
+        if [400, 404, 405, 426].contains(&status) {
+            return Some(Exchange::Done(Err(self.give_up("not_supported"))));
+        }
+        Some(Exchange::Done(Err(SocketError::Model(reply::from_status(status as u16, &text)))))
+    }
+}

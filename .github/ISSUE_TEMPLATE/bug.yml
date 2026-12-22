@@ -1,0 +1,28 @@
+name: Something does not work
+description: Tell us what you asked for and what happened.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Look at screenshots and logs before you attach them: they can show private things. Never share the files `token` or `key`.
+        For a security problem, use *Security → Report a vulnerability* instead.
+  - type: input
+    id: system
+    attributes:
+      label: Your system
+      placeholder: Windows 11, or Arch Linux with Hyprland 0.56
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: What `skydive-for-all --version` says.
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What you asked for, and what happened
+    validations:
+      required: true

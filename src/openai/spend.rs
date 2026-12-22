@@ -1,0 +1,161 @@
+//! What each request costs, written down in `spend.jsonl`, and the limit. Past the limit no more requests go out. Prices are
+//! per token, of the fast tier of GPT-6.1 Terra; for other tiers they are an upper bound. The transcription is estimated
+//! by seconds of audio when the server gives no tokens.
+
+use std::fs::OpenOptions;
+use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde_json::{Value, json};
+
+use super::reply::{Usage, error};
+use crate::core::model::ModelError;
+
+/// GPT-6.1 Terra costs 1 USD/M for input and 5 for output; the fast tier costs double. Cache reads are 0.05× input,
+/// and writes are 1.25× (30 minutes) or 2.5× (12 hours).
+pub const INPUT: f64 = 2e-6;
+pub const CACHED: f64 = 0.1e-6;
+pub const WRITTEN: f64 = 2.5e-6;
+pub const WRITTEN_LONG: f64 = 5e-6;
+pub const OUTPUT: f64 = 10e-6;
+/// Transcription: input audio and output text per token, and per second when only duration is known.
+pub const AUDIO_INPUT: f64 = 6e-6;
+pub const AUDIO_TEXT_INPUT: f64 = 2.5e-6;
+pub const AUDIO_OUTPUT: f64 = 10e-6;
+pub const AUDIO_SECOND: f64 = 0.0001;
+
+pub fn cost(usage: &Usage) -> f64 {
+    let plain = usage.input.saturating_sub(usage.cached + usage.written + usage.written_long);
+    plain as f64 * INPUT
+        + usage.cached as f64 * CACHED
+        + usage.written as f64 * WRITTEN
+        + usage.written_long as f64 * WRITTEN_LONG
+        + usage.output as f64 * OUTPUT
+}
+
+pub struct Spend {
+    path: Option<PathBuf>,
+    /// In dollars. 0 means no cap.
+    pub cap: f64,
+    total: Mutex<f64>,
+}
+
+impl Spend {
+    /// Reads the amount spent so far in `path`.
+    pub fn open(path: PathBuf, cap: f64) -> Spend {
+        let mut total = 0.0;
+        if let Ok(file) = std::fs::File::open(&path) {
+            for line in BufReader::new(file).lines().map_while(Result::ok) {
+                if let Ok(entry) = serde_json::from_str::<Value>(&line) {
+                    total += entry["usd"].as_f64().unwrap_or(0.0);
+                }
+            }
+        }
+        Spend { path: Some(path), cap, total: Mutex::new(total) }
+    }
+
+    pub fn in_memory(cap: f64) -> Spend {
+        Spend { path: None, cap, total: Mutex::new(0.0) }
+    }
+
+    pub fn total(&self) -> f64 {
+        *self.total.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether more can be sent.
+    pub fn allow(&self) -> Result<(), ModelError> {
+        if self.cap > 0.0 && self.total() >= self.cap {
+            return Err(error("budget_spent"));
+        }
+        Ok(())
+    }
+
+    fn append(&self, mut entry: Value, usd: f64) -> f64 {
+        let mut total = self.total.lock().unwrap_or_else(|e| e.into_inner());
+        *total += usd;
+        let at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+        entry["at_ms"] = json!(at);
+        entry["usd"] = json!((usd * 1e6).round() / 1e6);
+        entry["total_usd"] = json!((*total * 1e6).round() / 1e6);
+        if let Some(path) = &self.path {
+            if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
+                let _ = writeln!(file, "{entry}");
+            }
+        }
+        *total
+    }
+
+    /// A model response. `kind` is `turn` or `warmup`.
+    pub fn add(&self, kind: &str, model: &str, usage: &Usage) -> f64 {
+        let mut entry = usage.fields();
+        entry["kind"] = json!(kind);
+        entry["model"] = json!(model);
+        self.append(entry, cost(usage))
+    }
+
+    /// A response requested without `service_tier`, at the normal tier, which costs half of the fast tier. This is
+    /// the reflection: nobody waits for it, so it does not pay for speed.
+    pub fn add_standard(&self, kind: &str, model: &str, usage: &Usage) -> f64 {
+        let mut entry = usage.fields();
+        entry["kind"] = json!(kind);
+        entry["model"] = json!(model);
+        entry["tier"] = json!("standard");
+        self.append(entry, cost(usage) / 2.0)
+    }
+
+    /// A transcribed phrase: by tokens if the server provides them, otherwise by seconds of audio sent.
+    pub fn add_audio(&self, model: &str, seconds: f64, usage: Option<&Value>) -> f64 {
+        let mut entry = json!({"kind": "transcription", "model": model, "audio_seconds": (seconds * 10.0).round() / 10.0});
+        let usd = match usage {
+            Some(u) if u["type"] == "tokens" || u.get("input_tokens").is_some() => {
+                let details = &u["input_token_details"];
+                let audio = details["audio_tokens"].as_u64().unwrap_or_else(|| u["input_tokens"].as_u64().unwrap_or(0));
+                let text = details["text_tokens"].as_u64().unwrap_or(0);
+                let output = u["output_tokens"].as_u64().unwrap_or(0);
+                entry["input_tokens"] = json!(audio + text);
+                entry["output_tokens"] = json!(output);
+                audio as f64 * AUDIO_INPUT + text as f64 * AUDIO_TEXT_INPUT + output as f64 * AUDIO_OUTPUT
+            }
+            Some(u) if u["type"] == "duration" => u["seconds"].as_f64().unwrap_or(seconds) * AUDIO_SECOND,
+            _ => {
+                entry["estimated"] = json!(true);
+                seconds * AUDIO_SECOND
+            }
+        };
+        self.append(entry, usd)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts_and_stops_at_the_cap() {
+        let dir = std::env::temp_dir().join(format!("skydive-spend-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("spend.jsonl");
+        let _ = std::fs::remove_file(&path);
+        let spend = Spend::open(path.clone(), 0.02);
+        let usage = Usage { input: 5000, cached: 3600, output: 20, ..Default::default() };
+        // 1400 × 2e-6 + 3600 × 0.1e-6 + 20 × 10e-6 = 0.00336
+        assert!((spend.add("turn", "gpt-6.1-terra", &usage) - 0.00336).abs() < 1e-9);
+        // Writing to the cache costs 1.25× input: 1000 × 2e-6 + 1000 × 2.5e-6 = 0.0045.
+        let writing = Usage { input: 2000, written: 1000, ..Default::default() };
+        assert!((cost(&writing) - 0.0045).abs() < 1e-9);
+        assert!(spend.allow().is_ok());
+        for _ in 0..5 {
+            spend.add("turn", "gpt-6.1-terra", &usage);
+        }
+        assert_eq!(spend.allow().unwrap_err().code, "budget_spent");
+        // Spending carries over to the next session.
+        let again = Spend::open(path.clone(), 0.02);
+        assert!((again.total() - 6.0 * 0.00336).abs() < 1e-6);
+        assert!(again.allow().is_err());
+        assert!(Spend::open(path.clone(), 0.0).allow().is_ok());
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir(&dir);
+    }
+}

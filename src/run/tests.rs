@@ -1,0 +1,201 @@
+//! The whole session with fake parts: desktop, capture, input, and scripted model.
+
+use std::sync::{Arc, Mutex};
+
+use super::*;
+use crate::core::clock::sleep_ms;
+use crate::core::event::EventKind;
+use crate::core::model::ScriptedModel;
+use crate::core::os::Os;
+use crate::core::testkit::{FakeDesktop, Frames, Recorder};
+
+struct Session {
+    run: Arc<Run>,
+    sink: Arc<Recorder>,
+    events: Arc<Mutex<Vec<Event>>>,
+}
+
+impl Session {
+    fn new(replies: &[&str]) -> Session {
+        Session::with_voice(replies, None)
+    }
+
+    fn with_voice(replies: &[&str], voice: Option<VoiceParts>) -> Session {
+        // Responds in order, one response per request; then `done`.
+        let replies: Vec<String> = replies.iter().map(|r| r.to_string()).collect();
+        let next = Mutex::new(0usize);
+        let script = move |_: &crate::core::model::Request| {
+            let mut n = next.lock().unwrap();
+            let reply = replies.get(*n).cloned().unwrap_or_else(|| "done".into());
+            *n += 1;
+            reply.lines().map(str::to_string).collect()
+        };
+        Session::scripted(script, voice)
+    }
+
+    fn scripted(
+        script: impl Fn(&crate::core::model::Request) -> Vec<String> + Send + Sync + 'static,
+        voice: Option<VoiceParts>,
+    ) -> Session {
+        let sink = Arc::new(Recorder::default());
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let seen = events.clone();
+        let mut options = BrainOptions::new(Os::Windows);
+        options.settle = 10.0;
+        let parts = Parts {
+            options,
+            model: Arc::new(ScriptedModel::new(script)),
+            frames: Arc::new(Frames::grey()),
+            desktop: Arc::new(FakeDesktop::notepad(7)),
+            sink: sink.clone(),
+            gate: Arc::new(Gate::new()),
+            lessons: Arc::new(Lessons::in_memory()),
+            memory: Arc::new(Memory::in_memory(Os::Windows)),
+            log: Log::none(),
+            on_event: Arc::new(move |e| seen.lock().unwrap().push(e)),
+            voice,
+        };
+        Session { run: Run::start(parts), sink, events }
+    }
+
+    fn wait_for(&self, kind: EventKind) -> Event {
+        for _ in 0..400 {
+            if let Some(e) = self.events.lock().unwrap().iter().find(|e| e.kind == kind) {
+                return e.clone();
+            }
+            sleep_ms(10.0);
+        }
+        panic!("{kind:?} did not arrive: {:?}", self.events.lock().unwrap());
+    }
+}
+
+#[test]
+fn typed_words_run_a_task() {
+    let s = Session::new(&["click 100 50\nwait 50", "done"]);
+    s.run.submit("haz clic en el botón");
+    let end = s.wait_for(EventKind::Finished);
+    assert!(end.posted);
+    let actions = s.sink.0.lock().unwrap().clone();
+    assert!(actions.iter().any(|a| matches!(a, crate::core::gate::InputAction::Click(p, 1) if p.x == 100.0 && p.y == 50.0)));
+    s.run.shutdown();
+}
+
+#[test]
+fn a_takeover_pauses_and_continue_goes_on() {
+    let s = Session::new(&["wait 2000", "click 20 20", "done"]);
+    s.run.submit("espera");
+    s.wait_for(EventKind::Command);
+    s.run.bridge.stop(Rejection::TakeoverClick);
+    let stopped = s.wait_for(EventKind::Stopped);
+    assert_eq!(stopped.reason, Some(Rejection::TakeoverClick));
+    // The task closes when its in-progress command is cancelled.
+    for _ in 0..200 {
+        if s.run.can_continue() {
+            break;
+        }
+        sleep_ms(10.0);
+    }
+    assert!(s.run.can_continue());
+    s.events.lock().unwrap().clear();
+    s.run.continue_task();
+    s.wait_for(EventKind::Finished);
+    s.run.shutdown();
+}
+
+#[test]
+fn holding_the_key_gives_a_task() {
+    use crate::core::talk::TalkGesture;
+    use crate::openai::fake_voice::{self, Mic};
+    use crate::openai::voice::VoiceEvent;
+
+    let (fake, _) = fake_voice::transcriber(&["haz clic en el botón"], true);
+    let mic = Arc::new(Mic::default());
+    let heard = Arc::new(Mutex::new(Vec::<VoiceEvent>::new()));
+    let seen = heard.clone();
+    let talk = Arc::new(Mutex::new(Vec::<TalkKeyEvent>::new()));
+    let told = talk.clone();
+    let voice = VoiceParts {
+        options: VoiceOptions::default(),
+        audio: mic.clone(),
+        connect: fake_voice::connect(&fake),
+        callbacks: Callbacks {
+            on_status: Arc::new(|_| {}),
+            on_event: Arc::new(move |e| seen.lock().unwrap().push(e)),
+            on_level: Arc::new(|_| {}),
+        },
+        spend: None,
+        may_listen: Arc::new(|| true),
+        notify: Arc::new(move |e| told.lock().unwrap().push(e)),
+    };
+    // A half-sentence has nothing to do; with «botón», it does. The final phrase may arrive before or after the first
+    // request, so it responds according to what is asked.
+    let script = |r: &crate::core::model::Request| -> Vec<String> {
+        let last = r.history.iter().rev().find(|m| m.role == "user").map(|m| m.content.clone()).unwrap_or_default();
+        if last.contains("botón") { vec!["click 100 50".into(), "done".into()] } else { vec!["done".into()] }
+    };
+    let s = Session::scripted(script, Some(voice));
+    // The talk key has a ready connection before pressing it.
+    for _ in 0..300 {
+        if heard.lock().unwrap().contains(&VoiceEvent::Connected) {
+            break;
+        }
+        sleep_ms(10.0);
+    }
+    assert!(heard.lock().unwrap().contains(&VoiceEvent::Connected));
+    s.run.bridge.talk(TalkGesture::Pressed);
+    for _ in 0..300 {
+        if mic.is_open() {
+            break;
+        }
+        sleep_ms(5.0);
+    }
+    mic.speak(0.4, true);
+    s.run.bridge.talk(TalkGesture::Released);
+    // The task starts with the first finished words, before the final phrase.
+    let words = s.wait_for(EventKind::Instruction);
+    let first = words.note.unwrap_or_default();
+    assert!(first.split_whitespace().count() >= 2 && "haz clic en el botón".starts_with(&first), "{first}");
+    let end = s.wait_for(EventKind::Finished);
+    assert!(end.posted);
+    assert!(talk.lock().unwrap().iter().all(|e| matches!(e, TalkKeyEvent::Voice(_))));
+    s.run.shutdown();
+    drop(fake);
+}
+
+#[test]
+fn a_tap_of_the_key_changes_nothing() {
+    use crate::core::talk::TalkGesture;
+    use crate::openai::fake_voice::{self, Mic};
+
+    let (fake, sent) = fake_voice::transcriber(&["nada"], true);
+    let mic = Arc::new(Mic::default());
+    let voice = VoiceParts {
+        options: VoiceOptions::default(),
+        audio: mic.clone(),
+        connect: fake_voice::connect(&fake),
+        callbacks: Callbacks { on_status: Arc::new(|_| {}), on_event: Arc::new(|_| {}), on_level: Arc::new(|_| {}) },
+        spend: None,
+        may_listen: Arc::new(|| true),
+        notify: Arc::new(|_| {}),
+    };
+    let s = Session::with_voice(&["done"], Some(voice));
+    s.run.bridge.talk(TalkGesture::Pressed);
+    sleep_ms(60.0);
+    s.run.bridge.talk(TalkGesture::Tapped);
+    sleep_ms(200.0);
+    assert!(s.events.lock().unwrap().iter().all(|e| e.kind != EventKind::Instruction));
+    assert!(!sent.lock().unwrap().iter().any(|b| b["type"] == "input_audio_buffer.commit"));
+    // The gate no longer holds: what is written after runs.
+    s.run.submit("haz algo");
+    s.wait_for(EventKind::FinishedWithoutAction);
+    s.run.shutdown();
+}
+
+#[test]
+fn without_a_task_a_takeover_does_nothing() {
+    let s = Session::new(&["done"]);
+    s.run.bridge.stop(Rejection::TakeoverKey);
+    sleep_ms(50.0);
+    assert!(s.events.lock().unwrap().is_empty());
+    s.run.shutdown();
+}

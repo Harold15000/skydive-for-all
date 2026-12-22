@@ -1,0 +1,27 @@
+/target/
+/dist/
+__pycache__/
+*.py[cod]
+*.egg-info/
+/sdk/python/build/
+/sdk/python/dist/
+.venv/
+.DS_Store
+*.log
+
+# What the app writes in its data folder: never commit it.
+/data/
+/logs/
+token
+key.txt
+*.dpapi
+*.jsonl
+*.conf
+recipes.json
+lessons.md
+*.wav
+
+# Secrets.
+.env*
+*.key
+*.pem

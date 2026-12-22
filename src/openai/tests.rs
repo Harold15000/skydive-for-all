@@ -1,0 +1,323 @@
+//! Client against the fake server: no network and no cost.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use serde_json::{Value, json};
+
+use super::client::OpenAi;
+use super::fake::{Fake, reply_events};
+use super::key::Key;
+use super::spend::Spend;
+use crate::core::clock::{now_ms, sleep_ms};
+use crate::core::log::Log;
+use crate::core::model::{Chain, Message, Model, ModelOptions, ReplyBox, ReplySink, Request};
+use crate::core::screen::synthetic_frame;
+
+#[derive(Default)]
+struct Collect {
+    first: Option<f64>,
+    lines: Vec<String>,
+}
+
+impl ReplySink for Collect {
+    fn first(&mut self, at: f64) {
+        self.first.get_or_insert(at);
+    }
+
+    fn line(&mut self, text: String, _at: f64) {
+        self.lines.push(text);
+    }
+}
+
+fn request(history: Vec<Message>, chain: Option<Chain>) -> Request {
+    Request {
+        options: ModelOptions::default(),
+        instructions: Arc::new("instrucciones".into()),
+        history,
+        frame: Arc::new(synthetic_frame()),
+        chain,
+        focus: String::new(),
+        detail: None,
+        notes: None,
+        earlier: vec![],
+        http_only: false,
+        cache_tail: true,
+    }
+}
+
+fn client(fake: &Fake, spend: Arc<Spend>) -> Arc<OpenAi> {
+    OpenAi::new(Key::new("not-a-real-key").unwrap(), &fake.base, "gpt-6.1-terra", spend, Log::none()).unwrap()
+}
+
+fn ask(client: &OpenAi, request: &Request) -> (Result<(), crate::core::model::ModelError>, ReplyBox, Collect) {
+    let reply = ReplyBox::default();
+    let mut sink = Collect::default();
+    let result = client.respond(request, &Log::none(), &AtomicBool::new(false), &reply, &mut sink);
+    (result, reply, sink)
+}
+
+#[test]
+fn streams_lines_over_the_socket() {
+    let fake = Fake::start(true, |_| reply_events("resp_1", "click 10 20\ndone"));
+    let spend = Arc::new(Spend::in_memory(0.0));
+    let client = client(&fake, spend.clone());
+    let (log, lines) = Log::memory();
+    let reply = ReplyBox::default();
+    let mut sink = Collect::default();
+    let r = request(vec![Message::user("Instruction: pulsa")], None);
+    client.respond(&r, &log, &AtomicBool::new(false), &reply, &mut sink).unwrap();
+    assert_eq!(sink.lines, ["click 10 20", "done"]);
+    assert!(sink.first.is_some());
+    let chain = reply.chain().unwrap();
+    assert_eq!((chain.response_id.as_str(), chain.lane.as_str(), chain.link, chain.pictures, chain.lines), ("resp_1", "lane-1", 1, 1, 2));
+    let sent = fake.seen.socket.lock().unwrap()[0].clone();
+    assert_eq!(sent["type"], "response.create");
+    assert_eq!(sent["stream_id"], "lane-1");
+    // Cache: the fixed block first, with its explicit point, and implicit mode for the rest.
+    assert_eq!(sent["input"][0]["role"], "developer");
+    assert_eq!(sent["input"][0]["content"][0]["prompt_cache_breakpoint"]["mode"], "explicit");
+    assert_eq!(sent["prompt_cache_options"]["mode"], "implicit");
+    assert!(sent.get("instructions").is_none());
+    assert!(sent.get("stream").is_none());
+    assert_eq!(sent["store"], false);
+    assert_eq!(fake.seen.authorizations.lock().unwrap()[0], "Bearer not-a-real-key");
+    assert_eq!(fake.seen.paths.lock().unwrap()[0], "/v1/responses");
+    assert!(!reply.fell_back());
+    assert!((spend.total() - (1000.0 * 2e-6 + 4000.0 * 0.1e-6 + 10.0 * 10e-6)).abs() < 1e-9);
+    let events: Vec<String> = lines.lock().unwrap().iter().map(|l| l["event"].as_str().unwrap().to_string()).collect();
+    for wanted in ["request_sent", "request_accepted", "first_output", "response_done"] {
+        assert!(events.iter().any(|e| e == wanted), "{wanted} is missing: {events:?}");
+    }
+}
+
+#[test]
+fn a_chained_request_sends_only_what_is_new() {
+    let fake = Fake::start(true, |body| {
+        let id = if body.get("previous_response_id").is_some() { "resp_2" } else { "resp_1" };
+        reply_events(id, "done")
+    });
+    let client = client(&fake, Arc::new(Spend::in_memory(0.0)));
+    let (_, reply, _) = ask(&client, &request(vec![Message::user("Instruction: pulsa")], None));
+    let mut chain = reply.chain().unwrap();
+    let history = vec![Message::user("Instruction: pulsa"), Message::assistant("click 1 1"), Message::user("Results:\n#1 click: sent")];
+    chain.from = 2;
+    let (result, reply, _) = ask(&client, &request(history, Some(chain)));
+    result.unwrap();
+    let sent = fake.seen.socket.lock().unwrap()[1].clone();
+    assert_eq!(sent["previous_response_id"], "resp_1");
+    assert_eq!(sent["stream_id"], "lane-1");
+    let input = sent["input"].as_array().unwrap();
+    assert_eq!(input.len(), 2);
+    assert_eq!(input[0]["content"], "Results:\n#1 click: sent");
+    assert_eq!(reply.chain().unwrap().pictures, 2);
+    // One connection for both.
+    assert_eq!(fake.seen.paths.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_lost_chain_is_sent_again_whole() {
+    let fake = Fake::start(true, |body| {
+        if body.get("previous_response_id").is_some() {
+            vec![json!({"type": "error", "status": 400, "error": {"code": "previous_response_not_found", "message": "x"}})]
+        } else {
+            reply_events("resp_1", "done")
+        }
+    });
+    let client = client(&fake, Arc::new(Spend::in_memory(0.0)));
+    let (_, reply, _) = ask(&client, &request(vec![Message::user("Instruction: a")], None));
+    let chain = reply.chain().unwrap();
+    let (log, lines) = Log::memory();
+    let reply = ReplyBox::default();
+    let mut sink = Collect::default();
+    let r = request(vec![Message::user("Instruction: a"), Message::user("New words from the user: b")], Some(chain));
+    client.respond(&r, &log, &AtomicBool::new(false), &reply, &mut sink).unwrap();
+    assert_eq!(sink.lines, ["done"]);
+    let sent = fake.seen.socket.lock().unwrap().clone();
+    assert_eq!(sent.len(), 3);
+    assert!(sent[1].get("previous_response_id").is_some());
+    assert!(sent[2].get("previous_response_id").is_none());
+    assert!(lines.lock().unwrap().iter().any(|l| l["event"] == "request_retried" && l["reason"] == "chain_missing"));
+}
+
+#[test]
+fn without_sockets_it_falls_back_to_https() {
+    let fake = Fake::start(false, |_| reply_events("resp_h", "scroll 640 400 down 3\ndone"));
+    let spend = Arc::new(Spend::in_memory(0.0));
+    let client = client(&fake, spend.clone());
+    let (result, reply, sink) = ask(&client, &request(vec![Message::user("Instruction: baja")], None));
+    result.unwrap();
+    assert_eq!(sink.lines, ["scroll 640 400 down 3", "done"]);
+    assert!(reply.fell_back());
+    assert!(reply.chain().is_none());
+    let sent = fake.seen.http.lock().unwrap()[0].clone();
+    assert_eq!(sent["stream"], true);
+    assert!(sent.get("previous_response_id").is_none());
+    assert!(spend.total() > 0.0);
+}
+
+#[test]
+fn http_errors_say_what_happened() {
+    let fake = Fake::start(false, |_| vec![json!({"type": "_status", "status": 401, "body": {"error": {"code": "invalid_api_key"}}})]);
+    let client = client(&fake, Arc::new(Spend::in_memory(0.0)));
+    let (result, _, _) = ask(&client, &request(vec![Message::user("Instruction: x")], None));
+    assert_eq!(result.unwrap_err().code, "unauthorized");
+}
+
+#[test]
+fn a_refused_tier_is_left_out_from_then_on() {
+    let fake = Fake::start(true, |body: &Value| {
+        if body.get("service_tier").is_some() {
+            vec![json!({"type": "error", "status": 400, "error": {"code": "invalid_value", "param": "service_tier"}})]
+        } else {
+            reply_events("resp_t", "done")
+        }
+    });
+    let client = client(&fake, Arc::new(Spend::in_memory(0.0)));
+    let (result, _, sink) = ask(&client, &request(vec![Message::user("Instruction: x")], None));
+    result.unwrap();
+    assert_eq!(sink.lines, ["done"]);
+    let sent = fake.seen.socket.lock().unwrap().clone();
+    assert_eq!(sent.len(), 2);
+    assert!(sent[1].get("service_tier").is_none());
+}
+
+#[test]
+fn a_failed_reply_reports_its_code() {
+    let fake = Fake::start(true, |_| vec![json!({"type": "response.failed", "response": {"error": {"code": "insufficient_quota"}}})]);
+    let client = client(&fake, Arc::new(Spend::in_memory(0.0)));
+    let (result, _, _) = ask(&client, &request(vec![Message::user("Instruction: x")], None));
+    assert_eq!(result.unwrap_err().code, "quota_exceeded");
+}
+
+#[test]
+fn cancelling_abandons_the_reply_at_once() {
+    let fake = Fake::start(true, |_| {
+        let mut events = vec![
+            json!({"type": "response.created", "response": {"id": "r"}}),
+            json!({"type": "response.output_text.delta", "item_id": "m1", "content_index": 0, "delta": "wait 100\n"}),
+            json!({"type": "_wait", "ms": 3000}),
+        ];
+        events.extend(reply_events("r", "done"));
+        events
+    });
+    let client = client(&fake, Arc::new(Spend::in_memory(0.0)));
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let cancel = cancel.clone();
+        std::thread::spawn(move || {
+            sleep_ms(300.0);
+            cancel.store(true, Ordering::SeqCst);
+        });
+    }
+    let reply = ReplyBox::default();
+    let mut sink = Collect::default();
+    let started = now_ms();
+    client.respond(&request(vec![Message::user("Instruction: x")], None), &Log::none(), &cancel, &reply, &mut sink).unwrap();
+    assert!(now_ms() - started < 1500.0, "it took {} ms", now_ms() - started);
+    assert_eq!(sink.lines, ["wait 100"]);
+    assert!(reply.chain().is_none());
+}
+
+/// An abandoned response (the task ended early) costs the same: its tokens go to the cost and the log of its task,
+/// over the socket and over HTTPS.
+#[test]
+fn an_abandoned_reply_still_counts_its_tokens() {
+    for sockets in [true, false] {
+        let fake = Fake::start(sockets, |_| {
+            let mut events = vec![
+                json!({"type": "response.created", "response": {"id": "r"}}),
+                json!({"type": "response.output_text.delta", "item_id": "m1", "content_index": 0, "delta": "answer 56\n"}),
+                json!({"type": "_wait", "ms": 600}),
+            ];
+            events.extend(reply_events("r", ""));
+            events
+        });
+        let spend = Arc::new(Spend::in_memory(0.0));
+        let client = client(&fake, spend.clone());
+        let (log, lines) = Log::memory();
+        let cancel = Arc::new(AtomicBool::new(false));
+        {
+            let cancel = cancel.clone();
+            std::thread::spawn(move || {
+                sleep_ms(200.0);
+                cancel.store(true, Ordering::SeqCst);
+            });
+        }
+        let mut sink = Collect::default();
+        let request = request(vec![Message::user("Instruction: x")], None);
+        client.respond(&request, &log.scoped(json!({"task": 7})), &cancel, &ReplyBox::default(), &mut sink).unwrap();
+        assert_eq!(sink.lines, ["answer 56"]);
+        let started = now_ms();
+        let late = loop {
+            let found = lines.lock().unwrap().iter().find(|l| l["event"] == "response_done").cloned();
+            if let Some(line) = found {
+                break line;
+            }
+            assert!(now_ms() - started < 3000.0, "no response_done (socket: {sockets})");
+            sleep_ms(20.0);
+        };
+        assert_eq!(late["late"], true);
+        assert_eq!(late["task"], 7);
+        assert_eq!(late["input_tokens"], 5000);
+        assert!(spend.total() > 0.0, "no spending (socket: {sockets})");
+    }
+}
+
+#[test]
+fn no_warm_up_right_after_a_task_request() {
+    let fake = Fake::start(true, |_| reply_events("r", "done"));
+    let client = client(&fake, Arc::new(Spend::in_memory(0.0)));
+    let (result, _, _) = ask(&client, &request(vec![Message::user("Instruction: x")], None));
+    result.unwrap();
+    let (log, lines) = Log::memory();
+    client.warm_up(&ModelOptions::default(), Arc::new("instrucciones".into()), log);
+    sleep_ms(200.0);
+    assert!(fake.seen.http.lock().unwrap().is_empty());
+    assert!(!lines.lock().unwrap().iter().any(|l| l["event"] == "prime_done"));
+}
+
+#[test]
+fn the_warm_up_goes_once_and_costs_like_a_turn() {
+    let fake = Fake::start(false, |_| reply_events("r", "done"));
+    let spend = Arc::new(Spend::in_memory(0.0));
+    let client = client(&fake, spend.clone());
+    let (log, lines) = Log::memory();
+    let options = ModelOptions { effort: "none".into(), ..ModelOptions::default() };
+    client.warm_up(&options, Arc::new("instrucciones".into()), log.clone());
+    client.warm_up(&options, Arc::new("instrucciones".into()), log);
+    for _ in 0..200 {
+        if lines.lock().unwrap().iter().any(|l| l["event"] == "prime_done") {
+            break;
+        }
+        sleep_ms(10.0);
+    }
+    let done: Vec<Value> = lines.lock().unwrap().iter().filter(|l| l["event"] == "prime_done").cloned().collect();
+    assert_eq!(done.len(), 1);
+    assert_eq!(done[0]["ok"], true);
+    assert!(done[0]["first_output_ms"].as_f64().is_some());
+    let sent = fake.seen.http.lock().unwrap().clone();
+    assert_eq!(sent.len(), 1);
+    // Always with low effort, which every model accepts, and with the same instructions as a task: first, in a
+    // developer message with the cache point, so the task reads them from the cache.
+    assert_eq!(sent[0]["reasoning"]["effort"], "low");
+    assert!(sent[0].get("instructions").is_none());
+    let developer = &sent[0]["input"][0];
+    assert_eq!(developer["role"], "developer");
+    assert_eq!(developer["content"][0]["text"], "instrucciones");
+    assert_eq!(developer["content"][0]["prompt_cache_breakpoint"]["mode"], "explicit");
+    // Only the fixed block goes to the cache: the synthetic image and the fill command are not written.
+    assert_eq!(sent[0]["prompt_cache_options"]["mode"], "explicit");
+    assert!(spend.total() > 0.0);
+}
+
+#[test]
+fn nothing_is_sent_past_the_cap() {
+    let fake = Fake::start(true, |_| reply_events("r", "done"));
+    let spend = Arc::new(Spend::in_memory(0.001));
+    spend.add("turn", "gpt-6.1-terra", &super::reply::Usage { input: 1000, ..Default::default() });
+    let client = client(&fake, spend);
+    let (result, _, _) = ask(&client, &request(vec![Message::user("Instruction: x")], None));
+    assert_eq!(result.unwrap_err().code, "budget_spent");
+    assert!(fake.seen.socket.lock().unwrap().is_empty());
+}

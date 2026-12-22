@@ -1,0 +1,352 @@
+//! `skydive-for-all ctl …`: the client of local control, for an assistant and for tests. It reads the token and the port
+//! from the data folder of the same user, speaks HTTP/1.1 with 127.0.0.1 and prints the JSON answer.
+
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use crate::config::{Config, data_dir};
+
+/// With `{bin}`, which `usage` fills in.
+const USAGE: &str = "{bin} ctl status
+{bin} ctl task \"text\" [--wait] [--max SECONDS]
+{bin} ctl result [--after N] [--max SECONDS]
+{bin} ctl stop | resume | quit
+{bin} ctl windows              the app windows, with their rectangle in screen pixels
+{bin} ctl screen FILE.jpg [--region X Y WIDTH HEIGHT]
+{bin} ctl lessons
+{bin} ctl learn \"text\"         in English, like everything the model reads
+{bin} ctl rewrite              the new lessons, one per line, from standard input
+{bin} ctl recipes              what it learned: recipes and app facts
+{bin} ctl recipe 'JSON'        adds or improves one: {\"id\", \"when\", \"said\", \"app\", \"steps\": [], \"avoid\": []}; in English, except
+                               said: the request as people say it, with the same gaps. Without JSON, from standard input
+{bin} ctl delete-recipe ID
+{bin} ctl app-fact APP \"text\"  in English; an empty text deletes it
+{bin} ctl memory yes|no        learn and use what it learned, until the app is closed
+{bin} ctl talk MS              for tests: holds the talk key for MS milliseconds; only with test_voice
+{bin} ctl hands-free yes|no    for tests: hands-free with the sentence of test_voice; only with it";
+
+pub fn usage() -> String {
+    crate::brand::fill(USAGE)
+}
+
+/// The header with the geometry of a `ctl pantalla` capture.
+pub const META_HEADER: &str = concat!("X-", tech_name!(), "-meta");
+
+#[derive(Debug, PartialEq)]
+struct Call {
+    method: &'static str,
+    path: String,
+    body: Option<Value>,
+    /// How long the response may take.
+    wait_s: f64,
+    /// Where to save an image.
+    save_to: Option<String>,
+}
+
+fn flag_value(args: &[String], name: &str) -> Result<Option<f64>, String> {
+    match args.iter().position(|a| a == name) {
+        None => Ok(None),
+        Some(i) => args.get(i + 1).and_then(|v| v.parse::<f64>().ok()).map(Some).ok_or(format!("{name} needs a number")),
+    }
+}
+
+/// The words that are not options (nor their count).
+fn words(args: &[String]) -> String {
+    let mut out = Vec::new();
+    let mut skip = false;
+    for a in args {
+        if skip {
+            skip = false;
+            continue;
+        }
+        match a.as_str() {
+            "--max" | "--after" => skip = true,
+            "--wait" => {}
+            _ => out.push(a.as_str()),
+        }
+    }
+    out.join(" ")
+}
+
+/// `yes` or `no`, as the first word.
+fn switch(args: &[String]) -> Option<bool> {
+    match args.first()?.to_lowercase().as_str() {
+        "yes" | "on" => Some(true),
+        "no" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+fn call(method: &'static str, path: impl Into<String>, body: Option<Value>, wait_s: f64) -> Call {
+    Call { method, path: path.into(), body, wait_s, save_to: None }
+}
+
+fn parse(args: &[String], stdin: impl FnOnce() -> String) -> Result<Call, String> {
+    let (command, rest) = args.split_first().ok_or("a command is missing")?;
+    let max = flag_value(rest, "--max")?;
+    let simple = |method, path: &str| Ok(call(method, path, None, 10.0));
+    match command.as_str() {
+        "status" => simple("GET", "/status"),
+        "stop" => simple("POST", "/stop"),
+        "talk" => {
+            let ms: f64 = rest.first().and_then(|v| v.parse().ok()).ok_or("usage: ctl talk MS")?;
+            Ok(call("POST", "/talk", Some(json!({"ms": ms})), 10.0))
+        }
+        "hands-free" => {
+            let on = switch(rest).ok_or("usage: ctl hands-free yes|no")?;
+            Ok(call("POST", "/hands-free", Some(json!({"on": on})), 10.0))
+        }
+        "resume" => simple("POST", "/resume"),
+        "lessons" => simple("GET", "/lessons"),
+        "windows" => simple("GET", "/windows"),
+        "quit" => simple("POST", "/quit"),
+        "screen" => {
+            let file = rest.first().filter(|f| !f.starts_with("--")).ok_or("the file for the image is missing")?;
+            let path = match rest.iter().position(|a| a == "--region") {
+                None => "/screen".to_string(),
+                Some(i) => {
+                    let n: Vec<f64> = rest.iter().skip(i + 1).take(4).filter_map(|v| v.parse().ok()).collect();
+                    if n.len() != 4 {
+                        return Err("--region needs X Y WIDTH HEIGHT".into());
+                    }
+                    format!("/screen?x={}&y={}&w={}&h={}", n[0], n[1], n[2], n[3])
+                }
+            };
+            Ok(Call { save_to: Some(file.clone()), ..call("GET", path, None, 15.0) })
+        }
+        "task" => {
+            let text = words(rest);
+            if text.trim().is_empty() {
+                return Err("the text of the task is missing".into());
+            }
+            let wait = rest.iter().any(|a| a == "--wait");
+            let max = max.unwrap_or(crate::entry::DEFAULT_WAIT_S);
+            let body = json!({"text": text, "wait": wait, "max_s": max});
+            Ok(call("POST", "/task", Some(body), if wait { max + 10.0 } else { 10.0 }))
+        }
+        "result" => {
+            let after = flag_value(rest, "--after")?.unwrap_or(0.0) as u64;
+            let max = max.unwrap_or(crate::entry::DEFAULT_WAIT_S);
+            Ok(call("GET", format!("/result?after={after}&max_s={max}"), None, max + 10.0))
+        }
+        "learn" => {
+            let text = words(rest);
+            if text.trim().is_empty() {
+                return Err("the text of the lesson is missing".into());
+            }
+            Ok(call("POST", "/lessons", Some(json!({"text": text})), 10.0))
+        }
+        "rewrite" => Ok(call("PUT", "/lessons", Some(json!({"text": stdin()})), 10.0)),
+        "recipes" => simple("GET", "/recipes"),
+        "recipe" => {
+            let text = words(rest);
+            let text = if text.trim().is_empty() { stdin() } else { text };
+            let body: Value = serde_json::from_str(&text).map_err(|_| "the recipe is not JSON".to_string())?;
+            Ok(call("POST", "/recipe", Some(body), 10.0))
+        }
+        "delete-recipe" => {
+            let id = rest.first().ok_or("usage: ctl delete-recipe ID")?;
+            Ok(call("POST", "/recipe/delete", Some(json!({"id": id})), 10.0))
+        }
+        "app-fact" => {
+            let (app, text) = rest.split_first().ok_or("usage: ctl app-fact APP \"text\"")?;
+            Ok(call("POST", "/app-fact", Some(json!({"app": app, "text": words(text)})), 10.0))
+        }
+        "memory" => {
+            let on = switch(rest).ok_or("usage: ctl memory yes|no")?;
+            Ok(call("POST", "/memory", Some(json!({"enabled": on})), 10.0))
+        }
+        other => Err(format!("unknown command: {other}")),
+    }
+}
+
+/// Removes chunked encoding from an HTTP/1.1 body.
+fn unchunk(body: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut rest = body;
+    while let Some(end) = rest.windows(2).position(|w| w == b"\r\n") {
+        let size = String::from_utf8_lossy(&rest[..end]).to_string();
+        let Ok(n) = usize::from_str_radix(size.split(';').next().unwrap_or("").trim(), 16) else { break };
+        let after = &rest[end + 2..];
+        if n == 0 || after.len() < n {
+            break;
+        }
+        out.extend_from_slice(&after[..n]);
+        rest = after[n..].strip_prefix(b"\r\n").unwrap_or(&after[n..]);
+    }
+    out
+}
+
+struct Answer {
+    status: u16,
+    /// The headers, in lowercase.
+    head: String,
+    body: Vec<u8>,
+}
+
+impl Answer {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.head.lines().find_map(|l| l.split_once(':').filter(|(k, _)| k.trim() == name).map(|(_, v)| v.trim()))
+    }
+}
+
+fn send(port: u16, token: &str, call: &Call) -> Result<Answer, String> {
+    let address: SocketAddr = ([127, 0, 0, 1], port).into();
+    let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(2))
+        .map_err(|_| format!("{} is not running (nothing listens on 127.0.0.1:{port}).", crate::brand::NAME))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs_f64(call.wait_s)));
+    let body = call.body.as_ref().map(Value::to_string).unwrap_or_default();
+    let request = format!(
+        "{} {} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        call.method,
+        call.path,
+        body.len()
+    );
+    stream.write_all(request.as_bytes()).map_err(|e| format!("could not send: {e}"))?;
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).map_err(|e| format!("no answer came: {e}"))?;
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n").ok_or("the answer has no headers")?;
+    // The headers in lowercase for lookup; the geometry one carries JSON, which does not change meaning because of
+    // that.
+    let head = String::from_utf8_lossy(&raw[..split]).to_lowercase();
+    let body = &raw[split + 4..];
+    let status = head.get(9..12).and_then(|s| s.parse::<u16>().ok()).ok_or("the answer has no status")?;
+    let chunked = head.lines().any(|l| l.starts_with("transfer-encoding:") && l.contains("chunked"));
+    Ok(Answer { status, head, body: if chunked { unchunk(body) } else { body.to_vec() } })
+}
+
+/// Sends a task to the running session, without waiting for it to finish (for the «Escribir tarea…» box on Linux).
+pub fn send_task(text: &str) -> Result<(), String> {
+    let data = data_dir()?;
+    let config = Config::load(&data);
+    let token = std::fs::read_to_string(data.join(crate::entry::TOKEN_FILE))
+        .map_err(|_| concat!("there is no token: start ", app_name!(), " once.").to_string())?;
+    let answer = send(config.port, token.trim(), &call("POST", "/task", Some(json!({"text": text})), 10.0))?;
+    if (200..300).contains(&answer.status) {
+        Ok(())
+    } else {
+        let body: Value = serde_json::from_slice(&answer.body).unwrap_or(Value::Null);
+        Err(body["message"].as_str().or(body["error"].as_str()).unwrap_or("the app refused the task").to_string())
+    }
+}
+
+/// Returns the exit code: 0 ok, 1 input said no, 2 usage, 3 no connection.
+pub fn main(args: &[String]) -> i32 {
+    let call = match parse(args, || {
+        let mut text = String::new();
+        let _ = std::io::stdin().read_to_string(&mut text);
+        text
+    }) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{} ctl: {e}\n\n{}", crate::brand::TECH, usage());
+            return 2;
+        }
+    };
+    let data = match data_dir() {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("{} ctl: {e}", crate::brand::TECH);
+            return 3;
+        }
+    };
+    let config = Config::load(&data);
+    let Ok(token) = std::fs::read_to_string(data.join(crate::entry::TOKEN_FILE)) else {
+        eprintln!(concat!(tech_name!(), " ctl: there is no token: start ", app_name!(), " once."));
+        return 3;
+    };
+    match send(config.port, token.trim(), &call) {
+        Ok(answer) if answer.header("content-type") == Some("image/jpeg") => {
+            let Some(file) = &call.save_to else { return 1 };
+            if let Err(e) = std::fs::write(file, &answer.body) {
+                eprintln!("{} ctl: could not save {file}: {e}", crate::brand::TECH);
+                return 1;
+            }
+            let header = META_HEADER.to_lowercase();
+            let meta = answer.header(&header).and_then(|m| serde_json::from_str::<Value>(m).ok()).unwrap_or(Value::Null);
+            println!("{}", json!({"ok": true, "file": file, "bytes": answer.body.len(), "geometry": meta}));
+            0
+        }
+        Ok(answer) => {
+            let body = String::from_utf8_lossy(&answer.body).to_string();
+            let shown = serde_json::from_str::<Value>(&body).ok().and_then(|v| serde_json::to_string_pretty(&v).ok()).unwrap_or(body);
+            println!("{shown}");
+            if (200..300).contains(&answer.status) { 0 } else { 1 }
+        }
+        Err(e) => {
+            eprintln!("{} ctl: {e}", crate::brand::TECH);
+            3
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn commands_become_requests() {
+        let c = parse(&args(&["task", "open", "the", "calculator", "--wait", "--max", "60"]), String::new).unwrap();
+        assert_eq!((c.method, c.path.as_str()), ("POST", "/task"));
+        assert_eq!(c.body.unwrap(), json!({"text": "open the calculator", "wait": true, "max_s": 60.0}));
+        assert_eq!(c.wait_s, 70.0);
+        let c = parse(&args(&["result", "--after", "12"]), String::new).unwrap();
+        assert_eq!(c.path, "/result?after=12&max_s=120");
+        let c = parse(&args(&["rewrite"]), || "one\ntwo\n".into()).unwrap();
+        assert_eq!((c.method, c.path.as_str()), ("PUT", "/lessons"));
+        assert_eq!(c.body.unwrap()["text"], "one\ntwo\n");
+        assert!(parse(&args(&["task", "--wait"]), String::new).is_err());
+        assert!(parse(&args(&["fly"]), String::new).is_err());
+        assert!(parse(&args(&["task", "x", "--max"]), String::new).is_err());
+    }
+
+    #[test]
+    fn every_command_of_the_usage_exists() {
+        for line in USAGE.lines().filter_map(|l| l.strip_prefix("{bin} ctl ")) {
+            for name in line.split("  ").next().unwrap().split('|').map(|n| n.split_whitespace().next().unwrap()) {
+                if name == "no" {
+                    continue;
+                }
+                let words = args(&[name, "1", "2"]);
+                let answer = parse(&words, || "{}".into());
+                assert!(!matches!(&answer, Err(e) if e.starts_with("unknown")), "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn recipes_and_memory_commands() {
+        let c = parse(&args(&["recipe", r#"{"when": "open {x}", "steps": ["key ctrl+o"]}"#]), String::new).unwrap();
+        assert_eq!((c.method, c.path.as_str()), ("POST", "/recipe"));
+        assert_eq!(c.body.unwrap()["steps"][0], "key ctrl+o");
+        let c = parse(&args(&["recipe"]), || r#"{"when": "w", "steps": ["k"]}"#.into()).unwrap();
+        assert_eq!(c.body.unwrap()["when"], "w");
+        assert!(parse(&args(&["recipe", "not json"]), String::new).is_err());
+        let c = parse(&args(&["app-fact", "chrome", "ctrl+l", "goes", "to", "the", "bar"]), String::new).unwrap();
+        assert_eq!(c.body.unwrap(), json!({"app": "chrome", "text": "ctrl+l goes to the bar"}));
+        assert_eq!(parse(&args(&["memory", "no"]), String::new).unwrap().body.unwrap(), json!({"enabled": false}));
+        assert!(parse(&args(&["memory", "maybe"]), String::new).is_err());
+        assert_eq!(parse(&args(&["delete-recipe", "r3"]), String::new).unwrap().body.unwrap(), json!({"id": "r3"}));
+    }
+
+    #[test]
+    fn chunked_bodies_are_joined() {
+        assert_eq!(unchunk(b"5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n"), b"hello world");
+    }
+
+    #[test]
+    fn a_picture_goes_to_a_file() {
+        let c = parse(&args(&["screen", "p.jpg", "--region", "10", "20", "300", "200"]), String::new).unwrap();
+        assert_eq!(c.path, "/screen?x=10&y=20&w=300&h=200");
+        assert_eq!(c.save_to.as_deref(), Some("p.jpg"));
+        assert!(parse(&args(&["screen"]), String::new).is_err());
+        assert!(parse(&args(&["screen", "p.jpg", "--region", "1", "2"]), String::new).is_err());
+    }
+}

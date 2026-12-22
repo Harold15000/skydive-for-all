@@ -1,0 +1,201 @@
+//! What the core needs from each system. `LiveDesktop` from OVC (MIT, commit f343f64), with app opening split into
+//! find, launch, and verify, so the logic (blocks, gate, wait) stays in the core.
+
+use super::geometry::{Point, Rect};
+use super::rejection::Rejection;
+use super::safety::{ElementRef, Pid, Target, WindowStamp};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AppInfo {
+    pub pid: Pid,
+    /// Process name without `.exe` (Windows) or window class (Wayland), in lowercase. For blocks.
+    pub name: Option<String>,
+}
+
+/// An app that can be opened. `launch` tells the system what to run; `process`, which process brings it to the front.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AppLaunch {
+    pub name: String,
+    pub launch: String,
+    pub process: Option<String>,
+}
+
+pub trait Desktop: Send + Sync {
+    fn target(&self, at: Point) -> Target;
+    fn focus(&self) -> Target;
+    /// Only the identity of what has focus, cheap to query between text chunks.
+    fn focused_element(&self) -> Option<ElementRef>;
+    /// Could not read the focus of this app: ask it to show its accessibility tree. True if asked now.
+    fn wake_accessibility(&self, _pid: Pid) -> bool {
+        false
+    }
+    /// Current bounds of the captured monitor, in virtual desktop pixels.
+    fn display(&self) -> Rect;
+    fn front_app(&self) -> Option<AppInfo>;
+    fn app_name(&self, pid: Pid) -> Option<String>;
+    /// All windows from front to back. Those that let clicks pass do not count.
+    fn windows(&self) -> Vec<WindowStamp>;
+    /// Secure input active system-wide (no equivalent on Windows and Linux: false).
+    fn secure_input(&self) -> bool {
+        false
+    }
+    /// A window of the app has the keyboard.
+    fn owns_keyboard(&self) -> bool;
+    /// Text of this same field, to verify what was typed. None if unreadable, long, or a password.
+    fn text_of(&self, field: &ElementRef) -> Option<String>;
+    /// Names of open apps, front one first.
+    fn apps(&self) -> Vec<String>;
+    fn find_app(&self, name: &str) -> Option<AppLaunch>;
+    fn launch(&self, app: &AppLaunch) -> Result<(), String>;
+    fn is_in_front(&self, app: &AppLaunch) -> bool;
+    /// The capsule window while on screen.
+    fn capsule_window(&self) -> Option<u64> {
+        None
+    }
+    /// For `only_new_windows` (the tests on a PC with someone's stuff): Ok if everything visible on the captured
+    /// screen belongs to the tests (`core::allow`). Err says what does not, without titles. A system that cannot
+    /// check says no: without the check, nothing is sent.
+    fn screen_is_new(&self, _gate: &super::allow::NewWindows) -> Result<(), String> {
+        Err("this system cannot check it".into())
+    }
+    /// Apps that would open what this command opens in the file explorer, by program name and by what the system
+    /// gives: a double click on a file, Enter with selected files, the start of a name and a newline, or an entry in
+    /// its menu. Empty if it opens no file or it is unknown.
+    fn opened_with(&self, _how: &Opening) -> Vec<String> {
+        Vec::new()
+    }
+    fn move_capsule_aside(&self) {}
+    fn own_pid(&self) -> Pid {
+        std::process::id()
+    }
+}
+
+/// How a command can open files in the file explorer.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Opening {
+    /// A single click at this point: in a menu, «Open» opens the selection, and other entries name the app used to
+    /// open it.
+    Click(Point),
+    /// A double click at this point.
+    DoubleClick(Point),
+    /// Enter, which opens the selection.
+    Enter,
+    /// Type the beginning of a name (selects the first match) and a line break.
+    TypeAhead(String),
+}
+
+/// Why a command did not run. `message` goes back to the model; `code`, a fixed name, goes to the log.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Refusal {
+    pub code: String,
+    pub message: String,
+    pub reason: Rejection,
+    pub changed: Option<f64>,
+    /// The blocked app that prevented it, by process or app name: for the log, not for the model.
+    pub app: Option<String>,
+}
+
+impl Refusal {
+    pub fn new(code: &str, message: impl Into<String>, reason: Rejection) -> Refusal {
+        Refusal { code: code.to_string(), message: message.into(), reason, changed: None, app: None }
+    }
+
+    pub fn with_app(mut self, app: Option<String>) -> Refusal {
+        self.app = app;
+        self
+    }
+}
+
+impl From<Rejection> for Refusal {
+    fn from(r: Rejection) -> Refusal {
+        Refusal { code: r.code().to_string(), message: r.text().to_string(), reason: r, changed: None, app: None }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Outcome {
+    Executed { started_at: f64, finished_at: f64, changed: Option<f64> },
+    Refused { code: String, message: String, reason: Rejection, changed: Option<f64>, app: Option<String> },
+}
+
+impl Outcome {
+    pub fn for_model(&self) -> String {
+        match self {
+            Outcome::Executed { .. } => "sent".to_string(),
+            Outcome::Refused { message, .. } => format!("not done: {message}"),
+        }
+    }
+
+    pub fn ran(&self) -> bool {
+        matches!(self, Outcome::Executed { .. })
+    }
+
+    pub fn changed(&self) -> Option<f64> {
+        match self {
+            Outcome::Executed { changed, .. } | Outcome::Refused { changed, .. } => *changed,
+        }
+    }
+
+    pub fn reason(&self) -> Option<Rejection> {
+        match self {
+            Outcome::Refused { reason, .. } => Some(*reason),
+            _ => None,
+        }
+    }
+
+    pub fn code(&self) -> Option<&str> {
+        match self {
+            Outcome::Refused { code, .. } => Some(code),
+            _ => None,
+        }
+    }
+}
+
+impl From<Refusal> for Outcome {
+    fn from(r: Refusal) -> Outcome {
+        Outcome::Refused { code: r.code, message: r.message, reason: r.reason, changed: r.changed, app: r.app }
+    }
+}
+
+/// Menu entries that open the selection, with the system verb they use.
+const MENU_VERBS: [(&str, &str); 6] =
+    [("open", "open"), ("abrir", "open"), ("edit", "edit"), ("editar", "edit"), ("print", "print"), ("imprimir", "print")];
+/// How many consecutive words of a menu entry are checked as an app name («google chrome»).
+const NAME_WORDS: usize = 4;
+
+/// What a file menu entry can open, by name: the verb used to open the selection («Open» → open), and chunks of up to
+/// four consecutive words, in case one is an app («Edit in Notepad», «Google Chrome» under «Open with»). Without the
+/// keyboard shortcut or ellipsis.
+pub fn menu_entry(label: &str) -> (Option<&'static str>, Vec<String>) {
+    let label = label.split('\t').next().unwrap_or("").replace('&', "").to_lowercase();
+    let label = label.trim().trim_end_matches(['.', '…']).trim();
+    let verb = MENU_VERBS.iter().find(|(name, _)| *name == label).map(|(_, verb)| *verb);
+    let words: Vec<&str> = label.split_whitespace().collect();
+    let mut runs = Vec::new();
+    for start in 0..words.len() {
+        for end in start + 1..=words.len().min(start + NAME_WORDS) {
+            runs.push(words[start..end].join(" "));
+        }
+    }
+    (verb, runs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_menu_entry_gives_its_verb_and_the_apps_it_may_name() {
+        assert_eq!(menu_entry("&Abrir").0, Some("open"));
+        assert_eq!(menu_entry("Open\tEnter").0, Some("open"));
+        assert_eq!(menu_entry("Imprimir…").0, Some("print"));
+        // «Open with» leads to app selection: it does not open anything by itself.
+        assert_eq!(menu_entry("Abrir con...").0, None);
+        let (verb, runs) = menu_entry("Edit in Notepad");
+        assert_eq!(verb, None);
+        assert!(runs.contains(&"notepad".to_string()), "{runs:?}");
+        assert!(menu_entry("Google Chrome").1.contains(&"google chrome".to_string()));
+        assert!(menu_entry("Editar en el Bloc de notas").1.contains(&"bloc de notas".to_string()));
+        assert!(menu_entry("   ").1.is_empty());
+    }
+}

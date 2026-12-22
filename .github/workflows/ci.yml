@@ -1,0 +1,65 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUST: 1.99.1
+
+jobs:
+  linux:
+    name: Linux, and the packages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust, MinGW-w64 and a font
+        run: |
+          rustup toolchain install "$RUST" --profile minimal --component clippy --target x86_64-pc-windows-gnu
+          rustup default "$RUST"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-dejavu-core gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64
+      - run: cargo test --locked
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo clippy --locked --target x86_64-pc-windows-gnu -- -D warnings
+      - name: Installers
+        run: python3 packaging/test_installers.py
+      - name: Python SDK
+        run: python3 -m unittest discover -s tests
+        working-directory: sdk/python
+      - name: Build and check the packages
+        run: |
+          python3 -m venv "$RUNNER_TEMP/python"
+          "$RUNNER_TEMP/python/bin/pip" install --quiet setuptools==80.9.0
+          cargo fetch --locked
+          "$RUNNER_TEMP/python/bin/python" tools/release.py "$RUNNER_TEMP/release"
+
+  windows:
+    name: Windows
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust
+        run: |
+          rustup toolchain install $env:RUST --profile minimal
+          rustup default $env:RUST
+      - run: cargo test --locked
+      - name: Installer
+        run: python packaging/test_installers.py
+      - name: Python SDK
+        run: python -m unittest discover -s tests
+        working-directory: sdk/python

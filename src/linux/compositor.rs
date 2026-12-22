@@ -1,0 +1,472 @@
+//! The compositor via its command socket: Hyprland (`.socket.sock`, JSON) or sway (i3-ipc, for tests and sway users).
+//! Provides windows, focused monitor, pointer, opens apps, and sets shortcuts.
+
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use serde_json::Value;
+
+use crate::core::geometry::{Point, Rect};
+use crate::core::safety::Pid;
+
+/// A window or layer (bar, notifications, launcher) on screen.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Window {
+    pub id: u64,
+    pub pid: Pid,
+    /// The window class (app_id in Wayland) or the layer namespace, in lowercase.
+    pub class: String,
+    pub title: String,
+    pub rect: Rect,
+    pub focused: bool,
+    /// 0 for normal windows; 1 for overlay layers (bars, launchers, notifications); -1 for underlay layers
+    /// (background).
+    pub layer: i32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Compositor {
+    Hyprland(PathBuf),
+    Sway(PathBuf),
+    /// Another Wayland compositor: no window list.
+    Other,
+}
+
+const IPC_TIMEOUT: Duration = Duration::from_millis(1500);
+
+impl Compositor {
+    pub fn detect() -> Compositor {
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+        if let (Some(sig), Some(runtime)) = (std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE"), runtime.as_ref()) {
+            let socket = runtime.join("hypr").join(sig).join(".socket.sock");
+            if socket.exists() {
+                return Compositor::Hyprland(socket);
+            }
+        }
+        if let Some(sock) = std::env::var_os("SWAYSOCK").map(PathBuf::from) {
+            if sock.exists() {
+                return Compositor::Sway(sock);
+            }
+        }
+        Compositor::Other
+    }
+
+    pub fn name(&self) -> &'static str {
+        match self {
+            Compositor::Hyprland(_) => "hyprland",
+            Compositor::Sway(_) => "sway",
+            Compositor::Other => "other",
+        }
+    }
+
+    /// A Hyprland command («j/clients», «dispatch exec …»). The response text.
+    pub fn hypr(&self, command: &str) -> Result<String, String> {
+        let Compositor::Hyprland(socket) = self else { return Err("not Hyprland".into()) };
+        let mut stream = UnixStream::connect(socket).map_err(|e| format!("hyprland: {e}"))?;
+        stream.set_read_timeout(Some(IPC_TIMEOUT)).ok();
+        stream.set_write_timeout(Some(IPC_TIMEOUT)).ok();
+        stream.write_all(command.as_bytes()).map_err(|e| format!("hyprland: {e}"))?;
+        let mut out = String::new();
+        stream.read_to_string(&mut out).map_err(|e| format!("hyprland: {e}"))?;
+        Ok(out)
+    }
+
+    fn hypr_json(&self, what: &str) -> Option<Value> {
+        serde_json::from_str(&self.hypr(&format!("j/{what}")).ok()?).ok()
+    }
+
+    /// Hyprland shortcuts (`j/binds`). None on another compositor or if it does not respond.
+    pub fn hypr_binds(&self) -> Option<Value> {
+        self.hypr_json("binds")
+    }
+
+    /// An i3-ipc message to sway: type and content. The response content, already read as JSON.
+    fn sway(&self, kind: u32, payload: &str) -> Option<Value> {
+        let Compositor::Sway(socket) = self else { return None };
+        let mut stream = UnixStream::connect(socket).ok()?;
+        stream.set_read_timeout(Some(IPC_TIMEOUT)).ok();
+        let mut message = b"i3-ipc".to_vec();
+        message.extend_from_slice(&(payload.len() as u32).to_ne_bytes());
+        message.extend_from_slice(&kind.to_ne_bytes());
+        message.extend_from_slice(payload.as_bytes());
+        stream.write_all(&message).ok()?;
+        let mut header = [0u8; 14];
+        stream.read_exact(&mut header).ok()?;
+        let len = u32::from_ne_bytes(header[6..10].try_into().ok()?) as usize;
+        let mut body = vec![0u8; len];
+        stream.read_exact(&mut body).ok()?;
+        serde_json::from_slice(&body).ok()
+    }
+
+    /// The session is locked. While locked, what the app writes goes to the lock screen: its password field, and with
+    /// several failed attempts PAM blocks the account. Hyprland reports this per monitor: it cannot be «solitary» via
+    /// `LOCK`. No need to know what locks it: in Omarchy it is its shell (quickshell), not hyprlock. In sway it is
+    /// unknown: false.
+    pub fn session_locked(&self) -> bool {
+        match self {
+            Compositor::Hyprland(_) => self.hypr_json("monitors").is_some_and(|m| monitors_locked(&m)),
+            _ => false,
+        }
+    }
+
+    /// Visible windows and layers, front to back (approximate: Wayland does not provide the real order).
+    pub fn windows(&self) -> Vec<Window> {
+        match self {
+            Compositor::Hyprland(_) => self.hypr_windows(),
+            Compositor::Sway(_) => self.sway(4, "").map(|tree| sway_windows(&tree)).unwrap_or_default(),
+            Compositor::Other => Vec::new(),
+        }
+    }
+
+    fn hypr_windows(&self) -> Vec<Window> {
+        let (Some(clients), Some(monitors)) = (self.hypr_json("clients"), self.hypr_json("monitors")) else { return Vec::new() };
+        let mut out = hypr_clients(&clients, &monitors);
+        if let Some(layers) = self.hypr_json("layers") {
+            let (front, back) = hypr_layers(&layers);
+            out.splice(0..0, front);
+            out.extend(back);
+        }
+        out
+    }
+
+    /// The window with keyboard focus.
+    pub fn focused(&self) -> Option<Window> {
+        match self {
+            Compositor::Hyprland(_) => {
+                let active = self.hypr_json("activewindow")?;
+                let w = hypr_client(&active, 0)?;
+                Some(Window { focused: true, ..w })
+            }
+            Compositor::Sway(_) => self.sway(4, "").and_then(|tree| sway_windows(&tree).into_iter().find(|w| w.focused)),
+            Compositor::Other => None,
+        }
+    }
+
+    /// The name of the focused monitor.
+    pub fn focused_output(&self) -> Option<String> {
+        let list = match self {
+            Compositor::Hyprland(_) => self.hypr_json("monitors")?,
+            Compositor::Sway(_) => self.sway(3, "")?,
+            Compositor::Other => return None,
+        };
+        list.as_array()?.iter().find(|m| m["focused"].as_bool() == Some(true)).and_then(|m| m["name"].as_str()).map(str::to_string)
+    }
+
+    /// Pointer position, in logical coordinates (Hyprland only).
+    pub fn cursor(&self) -> Option<Point> {
+        let pos = self.hypr_json("cursorpos")?;
+        Some(Point::new(pos["x"].as_f64()?, pos["y"].as_f64()?))
+    }
+
+    /// Whether this Hyprland reads its configuration in Lua (0.56 with `hyprland.lua`, like Omarchy). Then `dispatch`
+    /// is Lua code (`hl.dispatch(…)`) and `keyword` does not apply. Asked once; if the socket fails it is not
+    /// recorded.
+    pub fn hypr_lua(&self) -> bool {
+        static LUA: Mutex<Option<bool>> = Mutex::new(None);
+        let mut known = LUA.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(lua) = *known {
+            return lua;
+        }
+        // With the classic config, it replies «eval is only supported with the lua config manager»; an old Hyprland,
+        // «unknown request».
+        let Ok(reply) = self.hypr("eval local _ = 1") else { return false };
+        let lua = reply.trim() == "ok";
+        *known = Some(lua);
+        lua
+    }
+
+    /// Runs a shell command from the compositor (so that what it opens stays out of the process tree of this app).
+    pub fn exec(&self, command: &str) -> Result<(), String> {
+        self.launch(command, None)
+    }
+
+    /// Same, in a floating, centered window of that logical size where possible (in Hyprland, with rules that apply
+    /// only to that window).
+    pub fn exec_floating(&self, command: &str, size: (u32, u32)) -> Result<(), String> {
+        self.launch(command, Some(size))
+    }
+
+    fn launch(&self, command: &str, floating: Option<(u32, u32)>) -> Result<(), String> {
+        match self {
+            Compositor::Hyprland(_) => {
+                let request = match (self.hypr_lua(), floating) {
+                    (true, None) => format!("dispatch hl.dsp.exec_cmd({})", lua_string(command)),
+                    (true, Some((w, h))) => format!(
+                        "dispatch hl.dsp.exec_cmd({}, {{ float = true, center = true, size = {{ {w}, {h} }} }})",
+                        lua_string(command)
+                    ),
+                    (false, None) => format!("dispatch exec {command}"),
+                    (false, Some((w, h))) => format!("dispatch exec [float; size {w} {h}; center] {command}"),
+                };
+                expect_ok(self.hypr(&request)?)
+            }
+            Compositor::Sway(_) => sway_ok(self.sway(0, &format!("exec {command}"))),
+            Compositor::Other => {
+                std::process::Command::new("sh")
+                    .args(["-c", &format!("setsid -f {command} >/dev/null 2>&1")])
+                    .spawn()
+                    .and_then(|mut c| c.wait())
+                    .map_err(|e| format!("could not launch it: {e}"))?;
+                Ok(())
+            }
+        }
+    }
+
+    /// Brings an already open window to the front.
+    pub fn focus_window(&self, id: u64) -> Result<(), String> {
+        match self {
+            Compositor::Hyprland(_) => {
+                let request = if self.hypr_lua() {
+                    format!("dispatch hl.dsp.focus({{ window = \"address:0x{id:x}\" }})")
+                } else {
+                    format!("dispatch focuswindow address:0x{id:x}")
+                };
+                expect_ok(self.hypr(&request)?)
+            }
+            Compositor::Sway(_) => sway_ok(self.sway(0, &format!("[con_id={id}] focus"))),
+            Compositor::Other => Err("this compositor does not let windows be brought to the front".into()),
+        }
+    }
+
+    /// Several Hyprland commands at once («keyword bindn …»). Errors if any did not return «ok».
+    pub fn hypr_batch(&self, commands: &[String]) -> Result<(), String> {
+        let reply = self.hypr(&format!("[[BATCH]]{}", commands.join(";")))?;
+        if reply.split("\n\n").all(|part| part.trim().is_empty() || part.trim() == "ok") {
+            Ok(())
+        } else {
+            Err(format!("hyprland: {}", reply.trim()))
+        }
+    }
+}
+
+/// Any text as a quoted Lua string: backslashes, quotes and control characters, escaped.
+pub(super) fn lua_string(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            c if (c as u32) < 0x20 || c == '\u{7f}' => out.push_str(&format!("\\{:03}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn expect_ok(reply: String) -> Result<(), String> {
+    if reply.trim() == "ok" { Ok(()) } else { Err(format!("hyprland: {}", reply.trim())) }
+}
+
+fn sway_ok(reply: Option<Value>) -> Result<(), String> {
+    let reply = reply.ok_or("sway did not answer")?;
+    let all = reply.as_array().is_some_and(|a| a.iter().all(|r| r["success"].as_bool() == Some(true)));
+    if all { Ok(()) } else { Err(format!("sway: {reply}")) }
+}
+
+fn number(v: &Value) -> f64 {
+    v.as_f64().unwrap_or(0.0)
+}
+
+fn hypr_client(c: &Value, layer: i32) -> Option<Window> {
+    let address = c["address"].as_str()?;
+    let id = u64::from_str_radix(address.trim_start_matches("0x"), 16).ok()?;
+    Some(Window {
+        id,
+        pid: c["pid"].as_i64().filter(|p| *p > 0).unwrap_or(0) as Pid,
+        class: c["class"].as_str().unwrap_or_default().to_lowercase(),
+        title: c["title"].as_str().unwrap_or_default().to_string(),
+        rect: Rect::new(number(&c["at"][0]), number(&c["at"][1]), number(&c["size"][0]), number(&c["size"][1])),
+        focused: false,
+        layer,
+    })
+}
+
+/// Hyprland windows in the visible workspaces: full-screen, pinned and floating in front; among them, the most
+/// recently used first.
+fn hypr_clients(clients: &Value, monitors: &Value) -> Vec<Window> {
+    let mut visible: Vec<i64> = Vec::new();
+    for m in monitors.as_array().into_iter().flatten() {
+        if let Some(id) = m["activeWorkspace"]["id"].as_i64() {
+            visible.push(id);
+        }
+        if let Some(id) = m["specialWorkspace"]["id"].as_i64().filter(|id| *id != 0) {
+            visible.push(id);
+        }
+    }
+    let mut list: Vec<(i64, i64, i64, i64, Window)> = clients
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|c| c["mapped"].as_bool() != Some(false) && c["hidden"].as_bool() != Some(true))
+        .filter(|c| c["workspace"]["id"].as_i64().is_some_and(|id| visible.contains(&id)) || c["pinned"].as_bool() == Some(true))
+        .filter_map(|c| {
+            let w = hypr_client(c, 0)?;
+            let fullscreen = c["fullscreen"].as_i64().unwrap_or(0).min(1);
+            let pinned = i64::from(c["pinned"].as_bool() == Some(true));
+            let floating = i64::from(c["floating"].as_bool() == Some(true));
+            let history = c["focusHistoryID"].as_i64().unwrap_or(i64::MAX);
+            Some((-fullscreen, -pinned, -floating, history, Window { focused: history == 0, ..w }))
+        })
+        .collect();
+    list.sort_by_key(|t| (t.0, t.1, t.2, t.3));
+    list.into_iter().map(|t| t.4).collect()
+}
+
+/// Some Hyprland monitor (`j/monitors`) says the session is locked: `LOCK` in `solitaryBlockedBy`.
+fn monitors_locked(monitors: &Value) -> bool {
+    monitors.as_array().is_some_and(|all| {
+        all.iter().any(|m| m["solitaryBlockedBy"].as_array().is_some_and(|why| why.iter().any(|w| w == "LOCK")))
+    })
+}
+
+/// Hyprland layers: the ones on top (2 and 3) and the ones below (0 and 1).
+fn hypr_layers(layers: &Value) -> (Vec<Window>, Vec<Window>) {
+    let (mut front, mut back) = (Vec::new(), Vec::new());
+    for (_, monitor) in layers.as_object().into_iter().flatten() {
+        for (level, list) in monitor["levels"].as_object().into_iter().flatten() {
+            let level: i32 = level.parse().unwrap_or(0);
+            for l in list.as_array().into_iter().flatten() {
+                let Some(address) = l["address"].as_str() else { continue };
+                let Ok(id) = u64::from_str_radix(address.trim_start_matches("0x"), 16) else { continue };
+                let w = Window {
+                    id,
+                    pid: l["pid"].as_i64().filter(|p| *p > 0).unwrap_or(0) as Pid,
+                    class: l["namespace"].as_str().unwrap_or_default().to_lowercase(),
+                    title: String::new(),
+                    rect: Rect::new(number(&l["x"]), number(&l["y"]), number(&l["w"]), number(&l["h"])),
+                    focused: false,
+                    layer: if level >= 2 { 1 } else { -1 },
+                };
+                if w.rect.w <= 0.0 || w.rect.h <= 0.0 {
+                    continue;
+                }
+                if level >= 2 {
+                    front.push((-level, w));
+                } else {
+                    back.push((-level, w));
+                }
+            }
+        }
+    }
+    front.sort_by_key(|t| t.0);
+    back.sort_by_key(|t| t.0);
+    (front.into_iter().map(|t| t.1).collect(), back.into_iter().map(|t| t.1).collect())
+}
+
+/// Sway windows in view: floating in front, the focused one first.
+fn sway_windows(tree: &Value) -> Vec<Window> {
+    let mut found: Vec<(bool, Window)> = Vec::new();
+    fn walk(node: &Value, floating: bool, out: &mut Vec<(bool, Window)>) {
+        if let Some(pid) = node["pid"].as_i64() {
+            if node["visible"].as_bool() != Some(false) {
+                let class = node["app_id"].as_str().or_else(|| node["window_properties"]["class"].as_str()).unwrap_or_default();
+                let r = &node["rect"];
+                out.push((
+                    floating,
+                    Window {
+                        id: node["id"].as_u64().unwrap_or(0),
+                        pid: pid.max(0) as Pid,
+                        class: class.to_lowercase(),
+                        title: node["name"].as_str().unwrap_or_default().to_string(),
+                        rect: Rect::new(number(&r["x"]), number(&r["y"]), number(&r["width"]), number(&r["height"])),
+                        focused: node["focused"].as_bool() == Some(true),
+                        layer: 0,
+                    },
+                ));
+            }
+        }
+        for child in node["nodes"].as_array().into_iter().flatten() {
+            walk(child, floating, out);
+        }
+        for child in node["floating_nodes"].as_array().into_iter().flatten() {
+            walk(child, true, out);
+        }
+    }
+    walk(tree, false, &mut found);
+    found.sort_by_key(|(floating, w)| (!floating, !w.focused));
+    found.into_iter().map(|(_, w)| w).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_locked_session_is_seen_on_its_monitors() {
+        // Omarchy locked (Hyprland 0.56), and unlocked.
+        let locked = json!([{"name": "DP-1", "solitaryBlockedBy": ["LOCK", "WINDOWED", "CANDIDATE"]}]);
+        let open = json!([{"name": "DP-1", "solitaryBlockedBy": ["WINDOWED", "CANDIDATE"]}]);
+        assert!(monitors_locked(&locked));
+        assert!(!monitors_locked(&open));
+        // A Hyprland without that field, or a weird response: unknown, so it does not count as locked.
+        assert!(!monitors_locked(&json!([{"name": "DP-1"}])));
+        assert!(!monitors_locked(&json!({"error": "x"})));
+    }
+
+    #[test]
+    fn hyprland_clients_on_visible_workspaces_in_front_order() {
+        let monitors = json!([{"name": "DP-1", "focused": true, "activeWorkspace": {"id": 1}, "specialWorkspace": {"id": 0}}]);
+        let clients = json!([
+            {"address": "0x10", "mapped": true, "hidden": false, "at": [0, 0], "size": [800, 900], "workspace": {"id": 1},
+             "floating": false, "pinned": false, "fullscreen": 0, "class": "Alacritty", "title": "term", "pid": 11, "focusHistoryID": 1},
+            {"address": "0x20", "mapped": true, "hidden": false, "at": [100, 100], "size": [300, 200], "workspace": {"id": 1},
+             "floating": true, "pinned": false, "fullscreen": 0, "class": "org.gnome.Calculator", "title": "Calc", "pid": 22, "focusHistoryID": 2},
+            {"address": "0x30", "mapped": true, "hidden": false, "at": [800, 0], "size": [800, 900], "workspace": {"id": 1},
+             "floating": false, "pinned": false, "fullscreen": 0, "class": "chromium", "title": "web", "pid": 33, "focusHistoryID": 0},
+            {"address": "0x40", "mapped": true, "hidden": false, "at": [0, 0], "size": [10, 10], "workspace": {"id": 2},
+             "floating": false, "pinned": false, "fullscreen": 0, "class": "hidden", "title": "", "pid": 44, "focusHistoryID": 3}
+        ]);
+        let list = hypr_clients(&clients, &monitors);
+        let ids: Vec<u64> = list.iter().map(|w| w.id).collect();
+        assert_eq!(ids, vec![0x20, 0x30, 0x10]);
+        assert!(list[1].focused);
+        assert_eq!(list[0].class, "org.gnome.calculator");
+        assert_eq!(list[0].rect, Rect::new(100.0, 100.0, 300.0, 200.0));
+    }
+
+    #[test]
+    fn hyprland_layers_split_front_and_back() {
+        let layers = json!({"DP-1": {"levels": {
+            "0": [{"address": "0x1", "x": 0, "y": 0, "w": 1600, "h": 900, "namespace": "hyprpaper", "pid": 5}],
+            "2": [{"address": "0x2", "x": 0, "y": 0, "w": 1600, "h": 26, "namespace": "waybar", "pid": 6}],
+            "3": [{"address": "0x3", "x": 500, "y": 300, "w": 600, "h": 300, "namespace": "walker", "pid": 7}]
+        }}});
+        let (front, back) = hypr_layers(&layers);
+        assert_eq!(front.iter().map(|w| w.class.as_str()).collect::<Vec<_>>(), vec!["walker", "waybar"]);
+        assert_eq!(back[0].class, "hyprpaper");
+        assert_eq!(back[0].layer, -1);
+        assert_eq!(front[0].layer, 1);
+    }
+
+    #[test]
+    fn sway_tree() {
+        let tree = json!({"id": 1, "nodes": [{"id": 2, "type": "output", "nodes": [{"id": 3, "type": "workspace",
+            "nodes": [{"id": 4, "pid": 100, "app_id": "Alacritty", "name": "t", "visible": true, "focused": false,
+                       "rect": {"x": 0, "y": 0, "width": 960, "height": 1080}},
+                      {"id": 5, "pid": 101, "app_id": null, "window_properties": {"class": "XTerm"}, "name": "x",
+                       "visible": true, "focused": true, "rect": {"x": 960, "y": 0, "width": 960, "height": 1080}}],
+            "floating_nodes": [{"id": 6, "pid": 102, "app_id": "pop", "name": "p", "visible": true, "focused": false,
+                                "rect": {"x": 10, "y": 10, "width": 100, "height": 100}}]}]}]});
+        let list = sway_windows(&tree);
+        assert_eq!(list.iter().map(|w| w.id).collect::<Vec<_>>(), vec![6, 5, 4]);
+        assert_eq!(list[1].class, "xterm");
+    }
+
+    #[test]
+    fn commands_become_lua_strings() {
+        assert_eq!(lua_string("foot"), "\"foot\"");
+        assert_eq!(
+            lua_string("env XDG_DATA_HOME='/tmp/a b' '/x/app' write"),
+            "\"env XDG_DATA_HOME='/tmp/a b' '/x/app' write\""
+        );
+        assert_eq!(lua_string("sh -c \"echo \\\"hola\\\"\""), "\"sh -c \\\"echo \\\\\\\"hola\\\\\\\"\\\"\"");
+        assert_eq!(lua_string("a\nb\tc"), "\"a\\010b\\009c\"");
+        assert_eq!(lua_string("ñandú ]] €"), "\"ñandú ]] €\"");
+    }
+}

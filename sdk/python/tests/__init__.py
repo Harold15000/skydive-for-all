@@ -1,0 +1,1 @@
+"""Local SDK contract tests."""

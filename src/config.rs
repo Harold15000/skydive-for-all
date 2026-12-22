@@ -1,0 +1,633 @@
+//! The settings: `skydive-for-all.conf` in the data folder, with `key = value` lines and `#` comments. If the file does
+//! not exist, it is written with the default values commented out, ready to be edited by hand.
+
+use std::path::{Path, PathBuf};
+
+use crate::locale::{Locale, ui};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Config {
+    /// `language`: the language of the capsule and its menu: `auto` (the one of the system), `en` or `es`. People can speak
+    /// any language.
+    pub language: String,
+    /// `voice_languages`: the languages the transcription should expect, as ISO 639-1 codes, or `auto`.
+    pub voice_languages: String,
+    /// `model`: the OpenAI model, or `simulated` (free: it answers what `script` says).
+    pub model: String,
+    /// `effort`: none, low, medium…
+    pub effort: String,
+    /// `tier`: the service tier (fast); empty to leave it out.
+    pub tier: Option<String>,
+    /// `budget_usd`: the most that is spent on OpenAI, counting every session; 0 is no limit.
+    pub cap_usd: f64,
+    /// `only_esc_stops`: only Esc stops a task; the mouse and the keyboard do not.
+    pub only_escape: bool,
+    /// `api_url`: the OpenAI API.
+    pub base_url: String,
+    /// `port`: local control for an assistant or another program of the user, on 127.0.0.1.
+    pub port: u16,
+    /// `script`: with the simulated model, the file with its answers, in the data folder.
+    pub script: String,
+    /// `capsule_in_captures`: the capsule shows up in screenshots (to test or to record). By default the model never
+    /// sees it.
+    pub capsule_in_captures: bool,
+    /// `test_voice`: a WAV (16-bit PCM, mono, 24 kHz) that plays the part of the microphone, to test the voice. A
+    /// relative path starts at the data folder.
+    pub test_voice: Option<String>,
+    /// `words`: names the transcription should know (the user's, their things), separated by commas.
+    pub words: Vec<String>,
+    /// `memory`: learn how to do tasks (recipes and app facts). With `no`, nothing is learned or looked up.
+    pub memory: bool,
+    /// `max_steps`: how many requests a task can make to the model; 0 is no limit.
+    pub max_turns: usize,
+    /// `companion`: the animated face next to the title of the capsule: `yes`, `still` (no motion) or `no`.
+    pub companion: crate::companion::Companion,
+    /// `cursor`: a cursor of its own that flies to where it is going to click. Only on Windows, and off by default.
+    pub cursor: bool,
+    /// `live_ear`: in hands-free mode, a second live ear to act while the user is still speaking. With `no`, a sentence
+    /// arrives whole at its end and is transcribed once.
+    pub ear: bool,
+    /// `blocked_apps`: apps where it never acts, besides the built-in ones (password managers, sign-in screens), by
+    /// process or app name and separated by commas.
+    pub blocked_apps: Vec<String>,
+    /// `blocked_keys`: shortcuts it never presses, besides the built-in ones (lock the session), separated by commas. A
+    /// modifier alone (`win`) blocks that key and every combination with it.
+    pub blocked_keys: Vec<String>,
+    /// `only_new_windows`: the screen goes to the model only if what is on it belongs to programs that started after the
+    /// app, or is the empty desktop; if not, the task ends before sending it. For test runs on a computer with somebody's
+    /// things open.
+    pub only_new_windows: bool,
+    /// `test_folder`: with `only_new_windows`, File Explorer is also fine if it shows this folder or something inside,
+    /// even though its process is the one of the desktop. A relative path starts at the data folder.
+    pub test_folder: Option<String>,
+    /// `allowed_apps`: with `only_new_windows`, the programs (name of the executable) whose windows are fine if they
+    /// started after the app. Without a list, none.
+    pub allowed_apps: Vec<String>,
+    /// `browser_profile`: with `only_new_windows`, a browser is only fine if it was opened with this profile
+    /// (`--user-data-dir`), never with the usual one. A relative path starts at the data folder.
+    pub browser_profile: Option<String>,
+    /// `ignored_overlays`: with `only_new_windows`, window classes (exact name) of transparent layers that do not count
+    /// while they let clicks through, such as the cursor of another agent. Without a list, all of them count.
+    pub ignored_overlays: Vec<String>,
+    /// `sandbox_marker`: with `only_new_windows`, on Linux, a window is only fine if its process sees this file (absolute
+    /// path), which only exists inside the sandbox (`bwrap`) where the tests open their apps.
+    pub sandbox_marker: Option<String>,
+    /// `launch_prefix`: on Linux, a command that goes before every app the model opens (the sandbox of the tests).
+    pub launch_prefix: Option<String>,
+    /// `talk_key`: Right Ctrl, or Pause, F13… F24 to keep Right Ctrl. On Windows and Linux.
+    pub talk_key: crate::core::talk::TalkKey,
+    /// `swallow_talk_key`: apps do not see the talk key while it is in use, and a click can go out while the user speaks.
+    /// With `no` they see it, and with Right Ctrl every input waits until it is released.
+    pub swallow_talk_key: bool,
+    /// Keys that were not understood, to report them.
+    pub unknown: Vec<String>,
+}
+
+impl Default for Config {
+    fn default() -> Config {
+        Config {
+            language: "auto".into(),
+            voice_languages: "auto".into(),
+            model: "gpt-6.1-terra".into(),
+            effort: "low".into(),
+            tier: Some("fast".into()),
+            cap_usd: 5.0,
+            only_escape: false,
+            base_url: "https://api.openai.com/v1".into(),
+            port: 47613,
+            script: "script.txt".into(),
+            capsule_in_captures: false,
+            test_voice: None,
+            words: Vec::new(),
+            memory: true,
+            // No limit of steps by default: the budget is the net.
+            max_turns: 0,
+            companion: crate::companion::Companion::Moving,
+            cursor: false,
+            ear: true,
+            blocked_apps: Vec::new(),
+            blocked_keys: Vec::new(),
+            only_new_windows: false,
+            test_folder: None,
+            allowed_apps: Vec::new(),
+            browser_profile: None,
+            ignored_overlays: Vec::new(),
+            sandbox_marker: None,
+            launch_prefix: None,
+            talk_key: crate::core::talk::TalkKey::RightCtrl,
+            swallow_talk_key: true,
+            unknown: Vec::new(),
+        }
+    }
+}
+
+pub const FILE: &str = crate::brand::CONFIG_FILE;
+
+/// Where apps keep their data on Linux and macOS: `$XDG_DATA_HOME`, or `~/.local/share`.
+pub fn data_base() -> Option<PathBuf> {
+    std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+}
+
+/// The data folder: `data` next to the executable on Windows, the app's own XDG folder elsewhere. It is not created.
+fn data_path() -> Result<PathBuf, String> {
+    if cfg!(windows) {
+        let exe = std::env::current_exe().map_err(|e| format!("cannot find the executable: {e}"))?;
+        Ok(exe.parent().ok_or("the executable is not in a folder")?.join("data"))
+    } else {
+        Ok(data_base().ok_or("HOME is not set")?.join(crate::brand::TECH))
+    }
+}
+
+/// The data folder, created if needed.
+pub fn data_dir() -> Result<PathBuf, String> {
+    let dir = data_path()?;
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    // For this user only: next to the key there is what the app learned and what it spent.
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(&dir).map_err(|e| format!("could not create {}: {e}", dir.display()))?;
+    Ok(dir)
+}
+
+/// `language`, read before anything else so that every notice comes out in it. Writes nothing.
+pub fn language() -> String {
+    let text = data_path().ok().and_then(|d| std::fs::read_to_string(d.join(FILE)).ok()).unwrap_or_default();
+    Config::parse(&text).language
+}
+
+/// Each setting with its default value, and what it does in English and Spanish.
+const TEMPLATE: &[(&str, &str, &str)] = &[
+    ("language = auto", "language of the capsule: auto (the system's), en, es", "idioma de la cápsula: auto (el del sistema), en, es"),
+    (
+        "voice_languages = auto",
+        "languages you speak, e.g. es, en",
+        "idiomas en los que hablas: «es, en»",
+    ),
+    (
+        "words =",
+        "names the voice should recognize, e.g. Agora, Pixel",
+        "nombres que la voz debe reconocer, con comas: «Ágora, Pixel»",
+    ),
+    (
+        "talk_key = right_ctrl",
+        "or pause, f13… f24 to keep Right Ctrl as a modifier",
+        "o pause, f13… f24, para conservar Ctrl derecho",
+    ),
+    (
+        "swallow_talk_key = yes",
+        "no: apps also see the talk key (with Right Ctrl, clicks wait until you release it)",
+        "no: las apps también ven la tecla de hablar (con Ctrl derecho, un clic espera a soltarla)",
+    ),
+    (
+        "live_ear = yes",
+        "no: in hands-free mode, act when you finish a sentence instead of while you say it (half the voice cost)",
+        "no: en manos libres actúa al acabar la frase, no mientras se dice (la mitad de gasto en voz)",
+    ),
+    ("model = gpt-6.1-terra", "or simulated: free, answers what script says", "o simulated: sin gastar, contesta lo que diga script"),
+    ("effort = low", "none, low, medium, high", "none, low, medium, high"),
+    ("tier = fast", "leave blank to not ask for a service tier", "vacío para no pedir nivel de servicio"),
+    ("budget_usd = 5", "the most it spends on OpenAI in total; 0: no limit", "lo más que gasta en OpenAI en total; 0: sin tope"),
+    ("max_steps = 0", "requests per task; 0: no limit (also in the menu)", "peticiones por tarea; 0: sin límite (también en el menú)"),
+    ("memory = yes", "no: do not learn or use what was learned (recipes.json)", "no: no aprende ni usa lo aprendido (recipes.json)"),
+    ("only_esc_stops = no", "yes: your mouse and keyboard do not pause a task", "yes: tu ratón y tu teclado no paran una tarea"),
+    (
+        "blocked_apps =",
+        "apps where it never acts, e.g. whatsapp, chrome (besides the built-in ones)",
+        "apps donde no actúa nunca: «whatsapp, chrome» (además de las de siempre)",
+    ),
+    (
+        "blocked_keys =",
+        "shortcuts it never presses, e.g. win, alt+tab (win alone: every shortcut with it)",
+        "atajos que no pulsa nunca: «win, alt+tab» (win solo: todo atajo con esa tecla)",
+    ),
+    (
+        "companion = yes",
+        "still: no motion; no: hide the face (also in the menu)",
+        "still: sin movimiento; no: ocultar la cara (también en el menú)",
+    ),
+    (
+        "cursor = no",
+        "yes: a second cursor flies to each click (Windows only; also in the menu)",
+        "yes: un cursor propio va a cada clic (solo en Windows; también en el menú)",
+    ),
+    (
+        "capsule_in_captures = no",
+        "yes: screenshots and recordings show the capsule (the model sees it too)",
+        "yes: la cápsula sale en capturas y grabaciones (y el modelo la ve)",
+    ),
+    ("port = 47613", "local control for your other programs (127.0.0.1)", "la entrada local para otros programas tuyos (127.0.0.1)"),
+];
+
+/// The settings for test runs: they work, but the file does not offer them. See `docs/TESTING.md`.
+#[cfg(test)]
+const TEST_KEYS: [&str; 10] = [
+    "api_url",
+    "script",
+    "test_voice",
+    "only_new_windows",
+    "test_folder",
+    "allowed_apps",
+    "browser_profile",
+    "ignored_overlays",
+    "sandbox_marker",
+    "launch_prefix",
+];
+
+fn template(lang: Locale) -> String {
+    let mut text = String::from(lang.text(
+        concat!("# Settings of ", app_name!(), ". Remove the first # of a line to change its value, then restart the app.\n"),
+        concat!("# Ajustes de ", app_name!(), ". Quita el primer # de una línea para cambiar su valor y reinicia la app.\n"),
+    ));
+    for (setting, en, es) in TEMPLATE {
+        text.push_str(&format!("# {setting:<25} # {}\n", lang.text(en, es)));
+    }
+    text
+}
+
+fn yes(value: &str) -> Option<bool> {
+    match value.to_lowercase().as_str() {
+        "yes" | "true" | "on" | "1" | "sí" | "si" => Some(true),
+        "no" | "false" | "off" | "0" => Some(false),
+        _ => None,
+    }
+}
+
+/// The items of a comma-separated value.
+fn list(value: &str) -> Vec<String> {
+    value.split(',').map(str::trim).filter(|w| !w.is_empty()).map(str::to_string).collect()
+}
+
+impl Config {
+    pub fn parse(text: &str) -> Config {
+        let mut c = Config::default();
+        for line in text.lines() {
+            let line = line.split('#').next().unwrap_or("").trim();
+            let Some((key, value)) = line.split_once('=') else {
+                if !line.is_empty() {
+                    c.unknown.push(line.to_string());
+                }
+                continue;
+            };
+            let (key, value) = (key.trim().to_lowercase(), value.trim());
+            if !c.set(&key, value) {
+                c.unknown.push(key);
+            }
+        }
+        c
+    }
+
+    /// Sets one value. False if the key or the value is not understood.
+    fn set(&mut self, key: &str, value: &str) -> bool {
+        let flag = |to: &mut bool| yes(value).map(|v| *to = v).is_some();
+        let filled = |to: &mut String| {
+            if !value.is_empty() {
+                *to = value.to_string();
+            }
+            !value.is_empty()
+        };
+        let path = |to: &mut Option<String>| {
+            *to = (!value.is_empty()).then(|| value.to_string());
+            to.is_some()
+        };
+        match key {
+            "language" if ["auto", "en", "es"].contains(&value.to_lowercase().as_str()) => {
+                self.language = value.to_lowercase();
+                true
+            }
+            "voice_languages" => {
+                self.voice_languages = value.to_lowercase();
+                true
+            }
+            "model" => filled(&mut self.model),
+            "effort" => filled(&mut self.effort) && {
+                self.effort = self.effort.to_lowercase();
+                true
+            },
+            "tier" => {
+                self.tier = (!value.is_empty()).then(|| value.to_string());
+                true
+            }
+            "budget_usd" => {
+                value.replace(',', ".").parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0).map(|v| self.cap_usd = v).is_some()
+            }
+            "only_esc_stops" => flag(&mut self.only_escape),
+            "api_url" => filled(&mut self.base_url) && {
+                self.base_url = self.base_url.trim_end_matches('/').to_string();
+                true
+            },
+            "port" => value.parse::<u16>().ok().filter(|p| *p != 0).map(|p| self.port = p).is_some(),
+            "script" => filled(&mut self.script),
+            "capsule_in_captures" => flag(&mut self.capsule_in_captures),
+            "test_voice" => {
+                self.test_voice = (!value.is_empty()).then(|| value.to_string());
+                true
+            }
+            "words" => {
+                self.words = list(value);
+                true
+            }
+            "memory" => flag(&mut self.memory),
+            "max_steps" => value.parse::<usize>().ok().map(|v| self.max_turns = v).is_some(),
+            "companion" => crate::companion::Companion::parse(value).map(|v| self.companion = v).is_some(),
+            "cursor" => flag(&mut self.cursor),
+            "live_ear" => flag(&mut self.ear),
+            "blocked_apps" => {
+                self.blocked_apps = list(value);
+                true
+            }
+            "blocked_keys" => {
+                // Those that are not understood are reported one by one; the others count.
+                let (good, bad): (Vec<_>, Vec<_>) =
+                    list(value).into_iter().partition(|k| crate::core::safety::BlockedKey::parse(k).is_some());
+                self.unknown.extend(bad.iter().map(|k| format!("blocked_keys: {k}")));
+                self.blocked_keys = good;
+                true
+            }
+            "only_new_windows" => flag(&mut self.only_new_windows),
+            "test_folder" => path(&mut self.test_folder),
+            "allowed_apps" => {
+                self.allowed_apps = list(value);
+                true
+            }
+            "browser_profile" => path(&mut self.browser_profile),
+            "ignored_overlays" => {
+                self.ignored_overlays = list(value);
+                true
+            }
+            "sandbox_marker" if value.starts_with('/') => path(&mut self.sandbox_marker),
+            "launch_prefix" => path(&mut self.launch_prefix),
+            "talk_key" => crate::core::talk::TalkKey::parse(value).map(|k| self.talk_key = k).is_some(),
+            "swallow_talk_key" => flag(&mut self.swallow_talk_key),
+            _ => false,
+        }
+    }
+
+    /// Reads the settings of the data folder; without a file, it leaves the template and uses the default values.
+    pub fn load(data: &Path) -> Config {
+        let path = data.join(FILE);
+        match std::fs::read_to_string(&path) {
+            Ok(text) => Config::parse(&text),
+            Err(_) => {
+                let _ = std::fs::write(&path, template(ui()));
+                Config::default()
+            }
+        }
+    }
+
+    /// The allow list of `only_new_windows`, from now on (when the app starts): what starts later can belong to the test
+    /// run. The folder and the profile start at the data folder.
+    pub fn new_windows_gate(&self, data: &Path) -> Option<crate::core::allow::NewWindows> {
+        let program = |a: &String| {
+            let a = a.to_lowercase();
+            a.strip_suffix(".exe").unwrap_or(&a).to_string()
+        };
+        self.only_new_windows.then(|| crate::core::allow::NewWindows {
+            since_ms: crate::core::clock::wall_ms(crate::core::clock::now_ms()),
+            apps: self.allowed_apps.iter().map(program).collect(),
+            folder: self.test_folder.as_ref().map(|f| data.join(f)),
+            browser_profile: self.browser_profile.as_ref().map(|p| data.join(p)),
+            overlays: self.ignored_overlays.clone(),
+            sandbox_marker: self.sandbox_marker.as_ref().map(PathBuf::from),
+        })
+    }
+
+    pub fn is_simulated(&self) -> bool {
+        self.model == "simulated"
+    }
+
+    /// Keeps a value chosen in the capsule (hiding the companion, for instance) for the next time: it changes the line of
+    /// that key, or uncomments the one of the template, and leaves everything else as it was.
+    pub fn remember(data: &Path, key: &str, value: &str) -> Result<(), String> {
+        let path = data.join(FILE);
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|_| template(ui()));
+        let next = with_value(&text, key, value);
+        let tmp = data.join(format!("{FILE}.new"));
+        std::fs::write(&tmp, next).map_err(|e| format!("{FILE}: {e}"))?;
+        std::fs::rename(&tmp, &path).map_err(|e| format!("{FILE}: {e}"))
+    }
+
+    /// The limit of requests per task for the brain; `max_steps = 0` is no limit.
+    pub fn turn_limit(&self) -> Option<usize> {
+        (self.max_turns > 0).then_some(self.max_turns)
+    }
+}
+
+/// The text of the settings with `key = value`: on the active line of that key, if there is one; if not, on the one of
+/// the template (commented out); failing that, at the end.
+fn with_value(text: &str, key: &str, value: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let is_key = |line: &str| line.split('#').next().and_then(|l| l.split_once('=')).is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case(key));
+    let active = lines.iter().position(|l| is_key(l));
+    let commented = || lines.iter().position(|l| l.trim_start().starts_with('#') && is_key(l.trim_start().trim_start_matches('#')));
+    let mut out: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+    match active.or_else(commented) {
+        Some(i) => {
+            // The comment of the line stays, if it had one.
+            let body = out[i].trim_start().trim_start_matches('#');
+            let note = body.split_once('#').map(|(_, n)| n.trim()).filter(|n| !n.is_empty());
+            out[i] = match note {
+                Some(n) => format!("{key} = {value}    # {n}"),
+                None => format!("{key} = {value}"),
+            };
+        }
+        None => out.push(format!("{key} = {value}")),
+    }
+    let mut joined = out.join("\n");
+    joined.push('\n');
+    joined
+}
+
+/// The script of the simulated model: blocks of commands separated by `---` lines. Each request gets the next block; when
+/// the script is over, `done`.
+pub fn script_blocks(text: &str) -> Vec<Vec<String>> {
+    let mut blocks = vec![Vec::new()];
+    for line in text.lines() {
+        let line = line.trim();
+        if line == "---" {
+            blocks.push(Vec::new());
+        } else if !line.is_empty() && !line.starts_with('#') {
+            if let Some(last) = blocks.last_mut() {
+                last.push(line.to_string());
+            }
+        }
+    }
+    blocks.retain(|b| !b.is_empty());
+    blocks
+}
+
+/// The simulated model of the app (`model = simulated`): each new task starts the script from the beginning. A task is
+/// told apart by the last words of the user (the history keeps messages of the previous ones; after a takeover, what is
+/// said comes in as «New words from the user»): two tasks in a row need different texts.
+pub fn scripted_model(data: &Path, config: &Config) -> std::sync::Arc<dyn crate::core::model::Model> {
+    let path = data.join(&config.script);
+    let state: std::sync::Mutex<(String, usize)> = std::sync::Mutex::new((String::new(), 0));
+    std::sync::Arc::new(crate::core::model::ScriptedModel::new(move |request| {
+        let task = request
+            .history
+            .iter()
+            .rev()
+            .find(|m| {
+                m.role == "user"
+                    && (m.content.starts_with("Instruction: ") || m.content.starts_with("New words from the user: "))
+            })
+            .map(|m| m.content.clone())
+            .unwrap_or_default();
+        let blocks = script_blocks(&std::fs::read_to_string(&path).unwrap_or_default());
+        let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+        if s.0 != task {
+            *s = (task, 0);
+        }
+        let block = blocks.get(s.1).cloned().unwrap_or_else(|| vec!["done".to_string()]);
+        s.1 += 1;
+        let g = request.frame.geometry;
+        block.iter().map(|line| to_image(line, g.display, g.width, g.height)).collect()
+    }))
+}
+
+/// In the script, `click@ X Y …`, `move@ X Y` and `scroll@ X Y …` take screen pixels; the model speaks in pixels of its
+/// image. This turns them into the image of the request (`display` is the monitor in view, `width`×`height` the image).
+/// The other lines stay as they are.
+pub fn to_image(line: &str, display: crate::core::geometry::Rect, width: u32, height: u32) -> String {
+    let Some((verb, rest)) = line.split_once(' ') else { return line.to_string() };
+    let Some(verb) = verb.strip_suffix('@').filter(|v| ["click", "move", "scroll"].contains(v)) else { return line.to_string() };
+    let mut parts = rest.split_whitespace();
+    let (Some(x), Some(y)) = (parts.next().and_then(|v| v.parse::<f64>().ok()), parts.next().and_then(|v| v.parse::<f64>().ok())) else {
+        return line.to_string();
+    };
+    let ix = ((x - display.x) * width as f64 / display.w).round();
+    let iy = ((y - display.y) * height as f64 / display.h).round();
+    let tail: Vec<&str> = parts.collect();
+    let tail = if tail.is_empty() { String::new() } else { format!(" {}", tail.join(" ")) };
+    format!("{verb} {ix} {iy}{tail}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::companion::Companion;
+    use crate::core::talk::TalkKey;
+
+    #[test]
+    fn the_template_is_the_default_configuration() {
+        for lang in [Locale::En, Locale::Es] {
+            let text = template(lang);
+            assert_eq!(Config::parse(&text), Config::default(), "all commented out");
+            // Uncommented, it is still the default one: no key misspelled, no value out of date.
+            let active: String = text.lines().skip(1).map(|l| format!("{}\n", l.trim_start_matches("# "))).collect();
+            assert_eq!(Config::parse(&active), Config::default(), "{active}");
+        }
+        assert!(template(Locale::En).contains("# budget_usd = 5"));
+        assert!(template(Locale::Es).contains("# Ajustes de Skydive for All"));
+    }
+
+    /// Every setting that `docs/CONFIGURATION.md` explains exists, and every one that exists is explained.
+    #[test]
+    fn the_guide_explains_every_setting() {
+        let guide = include_str!("../docs/CONFIGURATION.md").split("## The other files").next().unwrap();
+        let explained: Vec<&str> =
+            guide.lines().filter_map(|l| l.strip_prefix("| `")).filter_map(|l| l.split_once('`')).map(|(key, _)| key).collect();
+        let offered = TEMPLATE.iter().map(|(s, ..)| s.split_once(" =").unwrap().0);
+        let mut all: Vec<&str> = offered.chain(TEST_KEYS).collect();
+        for key in &all {
+            assert!(explained.contains(key), "{key} is not in the guide");
+        }
+        all.sort_unstable();
+        let mut listed = explained.clone();
+        listed.sort_unstable();
+        assert_eq!(listed, all);
+    }
+
+    #[test]
+    fn values_are_read_and_mistakes_are_reported() {
+        let c = Config::parse(
+            "model = gpt-6.2-sol\neffort = Medium\ntier =\nbudget_usd = 1,5\nonly_esc_stops = yes # note\nport = 0\ncolor = red\n",
+        );
+        assert_eq!((c.model.as_str(), c.effort.as_str()), ("gpt-6.2-sol", "medium"));
+        assert_eq!(c.tier, None);
+        assert_eq!(c.cap_usd, 1.5);
+        assert!(c.only_escape);
+        assert_eq!(c.port, 47613, "a port that is not valid changes nothing");
+        assert_eq!(c.unknown, ["port", "color"]);
+        assert_eq!(Config::parse("budget_usd = NaN\n").unknown, ["budget_usd"]);
+        assert_eq!(Config::parse("budget_usd = -1\n").cap_usd, 5.0);
+
+        let v = Config::parse("test_voice = C:\\Temp\\sentence.wav\nwords = Ágora, Pixel ,,Linux\n");
+        assert_eq!(v.test_voice.as_deref(), Some("C:\\Temp\\sentence.wav"));
+        assert_eq!(v.words, ["Ágora", "Pixel", "Linux"]);
+        assert!(v.memory && v.ear && v.swallow_talk_key);
+        assert!(!Config::parse("memory = no\n").memory);
+        assert!(!Config::parse("live_ear = off\n").ear);
+
+        assert_eq!((v.talk_key, v.max_turns), (TalkKey::RightCtrl, 0));
+        let k = Config::parse("talk_key = F13\nswallow_talk_key = no\nmax_steps = 40\n");
+        assert_eq!((k.talk_key, k.swallow_talk_key, k.max_turns), (TalkKey::F(13), false, 40));
+        let bad = Config::parse("talk_key = space\nmax_steps = many\nlanguage = klingon\n");
+        assert_eq!((bad.talk_key, bad.max_turns, bad.language.as_str()), (TalkKey::RightCtrl, 0, "auto"));
+        assert_eq!(bad.unknown, ["talk_key", "max_steps", "language"]);
+
+        assert_eq!(Config::parse("language = ES\n").language, "es");
+        assert_eq!(Config::parse("blocked_apps = chrome, WhatsApp.exe ,,\n").blocked_apps, ["chrome", "WhatsApp.exe"]);
+        assert_eq!(Config::parse("max_steps = 40\n").turn_limit(), Some(40));
+        assert_eq!(Config::default().turn_limit(), None);
+    }
+
+    #[test]
+    fn the_settings_for_test_runs_are_read() {
+        // Extra keys: those that are understood count; each one that is not is reported on its own.
+        let k = Config::parse("blocked_keys = win, alt+tab, odd key ,, ctrl+esc\n");
+        assert_eq!(k.blocked_keys, ["win", "alt+tab", "ctrl+esc"]);
+        assert_eq!(k.unknown, ["blocked_keys: odd key"]);
+
+        let n = Config::parse("only_new_windows = yes\ntest_folder = ..\\..\\Tests\n");
+        assert!(n.only_new_windows && n.unknown.is_empty());
+        assert_eq!(n.test_folder.as_deref(), Some("..\\..\\Tests"));
+        let bad = Config::parse("only_new_windows = sometimes\ntest_folder =\nbrowser_profile =\nsandbox_marker = relative\n");
+        assert!(!bad.only_new_windows);
+        assert_eq!(bad.unknown, ["only_new_windows", "test_folder", "browser_profile", "sandbox_marker"]);
+
+        // Without the option there is no list; with it, programs without «.exe» and in lower case, and paths from the data.
+        assert_eq!(Config::default().new_windows_gate(Path::new("/d")), None);
+        let all = Config::parse(
+            "only_new_windows = yes\ntest_folder = ../Tests\nallowed_apps = MSEdge.exe, calculatorapp\nbrowser_profile = ../edge\nignored_overlays = Cua.AgentCursorOverlay\n",
+        );
+        let gate = all.new_windows_gate(Path::new("/d/data")).expect("with the option, there is a list");
+        assert_eq!(gate.apps, ["msedge", "calculatorapp"]);
+        assert_eq!(gate.overlays, ["Cua.AgentCursorOverlay"], "the class, as it is");
+        assert_eq!(gate.folder.as_deref(), Some(Path::new("/d/data/../Tests")));
+        assert_eq!(gate.browser_profile.as_deref(), Some(Path::new("/d/data/../edge")));
+        let wall = crate::core::clock::wall_ms(crate::core::clock::now_ms());
+        assert!((wall - gate.since_ms).abs() < 5_000.0, "since the app started");
+        let bare = Config::parse("only_new_windows = yes\n").new_windows_gate(Path::new("/d")).unwrap();
+        assert!(bare.apps.is_empty() && bare.folder.is_none() && bare.browser_profile.is_none());
+        assert!(bare.overlays.is_empty(), "without a list, every layer counts");
+    }
+
+    #[test]
+    fn a_choice_in_the_capsule_stays_for_next_time() {
+        // From the template: the line loses its # and keeps its comment; nothing else changes.
+        let initial = template(Locale::En);
+        let hidden = with_value(&initial, "companion", "no");
+        assert_eq!(Config::parse(&hidden).companion, Companion::Hidden);
+        assert_eq!(Config::parse(&hidden).unknown, Vec::<String>::new());
+        assert_eq!(hidden.lines().count(), initial.lines().count());
+        assert!(hidden.contains("\ncompanion = no    # still: no motion"), "{hidden}");
+        // Again, on the line that is already active: no duplicate.
+        assert_eq!(with_value("model = simulated\nCompanion = still\n", "companion", "yes"), "model = simulated\ncompanion = yes\n");
+        // Without the line, at the end.
+        assert_eq!(with_value("model = simulated", "companion", "no"), "model = simulated\ncompanion = no\n");
+        let dir = std::env::temp_dir().join(format!("{}-remember-{}", crate::brand::TECH, std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        Config::remember(&dir, "companion", "still").unwrap();
+        assert_eq!(Config::load(&dir).companion, Companion::Still);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_script_is_split_in_turns() {
+        let s = script_blocks("# a test\nopen_app Notepad\n---\n\ntype \"hello\"\nwait 500\n---\n---\ndone\n");
+        assert_eq!(s, vec![vec!["open_app Notepad".to_string()], vec!["type \"hello\"".into(), "wait 500".into()], vec!["done".into()]]);
+    }
+}
