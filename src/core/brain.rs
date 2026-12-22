@@ -177,6 +177,8 @@ struct Draft {
     /// All the apps that were in front, and the one that is now.
     apps: Vec<String>,
     front: String,
+    /// It goes on from a task that ended with the memory off: its words do not go to the disk.
+    unsaved: bool,
     steps: u32,
     corrected: bool,
     /// What was under each click, uncompressed: it compresses only if the task goes to reflection. From a long task,
@@ -254,6 +256,8 @@ struct State {
     before: Option<Message>,
     /// Where the messages of the task before this one start in the history.
     last_from: usize,
+    /// The user made it forget while a task was open.
+    forgotten: bool,
     /// Apps whose data the model already saw in the current chain: without a chain, they are given again.
     facts_seen: HashSet<String>,
     last_task: Option<LastTask>,
@@ -428,6 +432,7 @@ impl Brain {
                 draft: Draft::default(),
                 before: None,
                 last_from: 0,
+                forgotten: false,
                 facts_seen: HashSet::new(),
                 last_task: None,
             }),
@@ -545,8 +550,10 @@ impl Inner {
 
     /// The user made it forget what they had asked: neither the last messages nor unfinished work are left.
     fn forget_if_asked(&self, s: &mut State) -> bool {
-        let wiped = self.memory.conversation.take_wiped();
+        let wiped = self.memory.conversation.take_wiped() || s.forgotten;
         if wiped {
+            // While a task ends, its last reply can still come: it goes when the next one opens.
+            s.forgotten = s.task_open;
             s.history.clear();
             s.last_from = 0;
             s.before = None;
@@ -720,6 +727,9 @@ impl Inner {
     /// is sent, and the instruction is not given again as if it were new.
     pub fn continue_task(&self) {
         let mut s = self.lock();
+        if !s.task_open || s.task_ended {
+            self.forget_if_asked(&mut s);
+        }
         if s.interrupted.is_none() && !s.task_open && !self.gate.is_working() {
             let reason = Rejection::NoInstruction;
             (self.on_event)(Event::new(EventKind::Stopped, self.gate.ticket()).reason(reason).note(reason.text()));
@@ -1138,16 +1148,15 @@ the same one again if it is not finished, or end the task."
         self.reflector.busy();
         // What is drawn is no longer from the previous guide, and its pending steps no longer apply.
         self.marks.new_task(now_ms());
-        s.task_open = true;
+        s.task_open = false;
         self.forget_if_asked(s);
+        s.task_open = true;
         s.ledger = s.interrupted.as_ref().map(|i| i.0.clone()).unwrap_or_default();
-        if s.interrupted.is_some() {
-            // It goes on: its end will tell both.
-            self.memory.conversation.take_last();
-        }
+        // It goes on: its end will tell both.
+        let last = s.interrupted.as_ref().and_then(|_| self.memory.conversation.take_last());
         s.task_count += 1;
         s.task_ended = false;
-        s.draft = Draft { started: now_ms(), ..Draft::default() };
+        s.draft = Draft { started: now_ms(), unsaved: last.is_some_and(|e| e.unsaved), ..Draft::default() };
         s.task_log = self.log.scoped(json!({"task": s.task_count}));
         let start = s.pending.first().map_or(now_ms(), |w| w.sent.map_or(w.at, |x| x.at));
         s.task_log.write("task_started", json!({"sent_ms": start, "wall_ms": wall_ms(start), "dry_run": false}));
@@ -1175,7 +1184,7 @@ the same one again if it is not finished, or end the task."
                 notes: s.ledger.notes.clone(),
                 ..Default::default()
             };
-            self.memory.conversation.add(entry, self.memory.is_enabled());
+            self.memory.conversation.add(entry, self.memory.is_enabled() && !s.draft.unsaved);
         }
         s.task_log.write(
             "task_ended",

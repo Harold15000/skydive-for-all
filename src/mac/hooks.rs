@@ -2,12 +2,12 @@
 //! (requests Accessibility, not Input Monitoring), but lets every event pass through unchanged. A copy goes over a
 //! channel to another thread, which decides using `run::watch` (the talk key, Esc, and takeover), as on Windows.
 //!
-//! The talk key is the right Cmd, OVC's key (a MacBook Air has no right Ctrl). macOS disables a slow tap: it is
-//! re-enabled, and before sending input it checks that the tap is still alive.
+//! The talk key is the right Cmd, OVC's key (a MacBook Air has no right Ctrl), or another modifier of that side. macOS
+//! disables a slow tap: it is re-enabled, and before sending input it checks that the tap is still alive.
 
 use std::ffi::c_void;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -22,13 +22,13 @@ use objc2_core_graphics::{
 use crate::core::clock::{now_ms, sleep_ms, wall_ms};
 use crate::core::geometry::Point;
 use crate::core::rejection::Rejection;
-use crate::core::talk::TalkGesture;
+use crate::core::talk::{TalkGesture, TalkKey};
 use crate::run::watch::{Raw, Reaction, Watch};
 
 /// The mark of what the app sends («SkyDiv» in ASCII): what it carries is not from the user.
 pub const MARK: i64 = 0x536B_7944_6976;
-/// Right Cmd, OVC's key.
-pub const TALK_CODE: u32 = 54;
+/// The key code of the talk key. Right Cmd, OVC's key, unless the settings say another.
+static TALK_CODE: AtomicU32 = AtomicU32::new(54);
 const ESCAPE_CODE: u32 = 53;
 /// Having seen nothing in this time, it checks that the tap is still alive before acting.
 const QUIET_MS: f64 = 2_000.0;
@@ -56,8 +56,17 @@ static PROGRAM_TALK: AtomicU64 = AtomicU64::new(0);
 /// The modifiers the user holds, a bit per key code (54 to 62). What the app sends does not count: macOS keeps the flags
 /// of the last event of anyone as the state of the keyboard, so after a Cmd+A of ours it still says «Cmd is down».
 static USER_HELD: AtomicU64 = AtomicU64::new(0);
-/// Cmd, Shift, Option and Control of both sides, without the talk key.
-const HELD_KEYS: [u32; 7] = [55, 56, 58, 59, 60, 61, 62];
+/// Cmd, Shift, Option and Control of both sides.
+const HELD_KEYS: [u32; 8] = [54, 55, 56, 58, 59, 60, 61, 62];
+
+/// Before `start`.
+pub fn set_talk_key(key: TalkKey) {
+    TALK_CODE.store(key.mac_code(), Ordering::SeqCst);
+}
+
+fn talk_code() -> u32 {
+    TALK_CODE.load(Ordering::SeqCst)
+}
 
 /// The modifiers the user holds after this event of theirs.
 fn held_after(held: u64, code: u32, flags: CGEventFlags) -> u64 {
@@ -80,9 +89,12 @@ fn any_modifier(flags: CGEventFlags) -> bool {
 /// The user holds Cmd, Shift, Option or Control. The talk key does not count: every event of the app carries its own
 /// flags, so a click while the user speaks is a plain click. If the system says that nothing is down, a release was lost.
 pub fn modifiers_held() -> bool {
-    let held = USER_HELD.load(Ordering::SeqCst);
-    HELD_KEYS.iter().any(|k| held & (1 << k) != 0)
+    makes_it_wait(USER_HELD.load(Ordering::SeqCst), talk_code())
         && any_modifier(CGEventSource::flags_state(CGEventSourceStateID::CombinedSessionState))
+}
+
+fn makes_it_wait(held: u64, talk: u32) -> bool {
+    HELD_KEYS.iter().any(|k| *k != talk && held & (1 << k) != 0)
 }
 
 pub fn last_click() -> Option<Point> {
@@ -145,7 +157,7 @@ fn is_down(code: u32) -> bool {
     CGEventSource::key_state(state, state_code(code) as u16)
         || CGEventSource::key_state(state, code as u16)
         || modifier(code).is_some_and(|(mask, _, _)| CGEventSource::flags_state(state).contains(mask))
-        || code == TALK_CODE && unknown_since(PROGRAM_TALK.load(Ordering::SeqCst), LAST_OWN.load(Ordering::SeqCst))
+        || code == talk_code() && unknown_since(PROGRAM_TALK.load(Ordering::SeqCst), LAST_OWN.load(Ordering::SeqCst))
 }
 
 /// A program pressed the talk key at `pressed` (0: it was a keyboard), and the app has sent something since. Both are the
@@ -190,7 +202,7 @@ unsafe extern "C-unwind" fn tap_callback(
     if !own && kind == CGEventType::FlagsChanged {
         let held = held_after(USER_HELD.load(Ordering::SeqCst), code, CGEvent::flags(Some(e)));
         USER_HELD.store(held, Ordering::SeqCst);
-        if code == TALK_CODE && modifier_down(code, CGEvent::flags(Some(e))) {
+        if code == talk_code() && modifier_down(code, CGEvent::flags(Some(e))) {
             // Only what a program sends says which one.
             let by_program = CGEvent::integer_value_field(Some(e), CGEventField::EventSourceUnixProcessID) != 0;
             PROGRAM_TALK.store(if by_program { now.to_bits() } else { 0 }, Ordering::SeqCst);
@@ -386,7 +398,7 @@ fn react(reaction: Reaction, handlers: &Handlers, takeovers: &AtomicU64) {
 }
 
 fn watch(rx: Receiver<Raw>, only_escape: bool, handlers: Handlers, takeovers: Arc<AtomicU64>) {
-    let mut w = Watch::new(TALK_CODE, ESCAPE_CODE, only_escape);
+    let mut w = Watch::new(talk_code(), ESCAPE_CODE, only_escape);
     let mut checked = now_ms();
     let mut lost_told = false;
     loop {
@@ -436,12 +448,13 @@ mod tests {
 
     #[test]
     fn what_the_user_holds_is_told_by_their_own_keys() {
-        let held = held_after(0, TALK_CODE, CGEventFlags(RIGHT_CMD));
-        assert_eq!(held, 1 << TALK_CODE);
-        assert!(!HELD_KEYS.contains(&TALK_CODE), "the talk key never makes the app wait");
+        let held = held_after(0, 54, CGEventFlags(RIGHT_CMD));
+        assert_eq!(held, 1 << 54);
+        // The talk key never makes the app wait, whichever it is.
+        assert!(!makes_it_wait(held, 54) && makes_it_wait(held, 61) && !makes_it_wait(1 << 61, 61));
         let both = held_after(held, 56, CGEventFlags(RIGHT_CMD | LEFT_SHIFT));
-        assert_eq!(both, 1 << TALK_CODE | 1 << 56);
-        assert_eq!(held_after(both, 56, CGEventFlags(RIGHT_CMD)), 1 << TALK_CODE);
+        assert_eq!(both, 1 << 54 | 1 << 56);
+        assert_eq!(held_after(both, 56, CGEventFlags(RIGHT_CMD)), 1 << 54);
         // The other Cmd is a different key.
         assert_eq!(held_after(0, 55, CGEventFlags(LEFT_CMD)), 1 << 55);
         // With no flag left nothing is down, even if a release was lost.

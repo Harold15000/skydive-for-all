@@ -14,9 +14,12 @@ pub const MOVE_TAKEOVER: f64 = 24.0;
 /// A movement that starts after this pause measures from where it starts.
 const MOVE_RESET: f64 = 500.0;
 
-/// The talk key (`talk_key`): right Ctrl by default, or a non-modifier key, for those who want to keep right Ctrl.
+/// The talk key (`talk_key`): right Ctrl by default, or a non-modifier key, for those who want to keep right Ctrl. On a Mac,
+/// one of the modifiers of the right side.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TalkKey {
+    RightCmd,
+    RightOption,
     RightCtrl,
     Pause,
     /// From F13 to F24.
@@ -24,8 +27,22 @@ pub enum TalkKey {
 }
 
 impl TalkKey {
+    pub const DEFAULT: TalkKey = if cfg!(target_os = "macos") { TalkKey::RightCmd } else { TalkKey::RightCtrl };
+
     pub fn parse(value: &str) -> Option<TalkKey> {
+        Self::parse_on(value, cfg!(target_os = "macos"))
+    }
+
+    fn parse_on(value: &str, mac: bool) -> Option<TalkKey> {
         let v = value.trim().to_lowercase().replace([' ', '-'], "_");
+        if mac {
+            return match v.as_str() {
+                "right_cmd" | "right_command" => Some(TalkKey::RightCmd),
+                "right_option" | "right_alt" => Some(TalkKey::RightOption),
+                "right_ctrl" | "right_control" => Some(TalkKey::RightCtrl),
+                _ => None,
+            };
+        }
         match v.as_str() {
             "right_ctrl" | "right_control" | "ctrl_r" | "control_r" | "rctrl" => Some(TalkKey::RightCtrl),
             "pause" => Some(TalkKey::Pause),
@@ -37,16 +54,27 @@ impl TalkKey {
     pub fn label(self) -> &'static str {
         const F: [&str; 12] = ["F13", "F14", "F15", "F16", "F17", "F18", "F19", "F20", "F21", "F22", "F23", "F24"];
         match self {
+            TalkKey::RightCmd => "Right Cmd",
+            TalkKey::RightOption => "Right Option",
             TalkKey::RightCtrl => "Right Ctrl",
             TalkKey::Pause => "Pause",
             TalkKey::F(n) => F[usize::from(n.clamp(13, 24) - 13)],
         }
     }
 
+    /// Its key code on a Mac, where the others are not offered.
+    pub fn mac_code(self) -> u32 {
+        match self {
+            TalkKey::RightOption => 61,
+            TalkKey::RightCtrl => 62,
+            _ => 54,
+        }
+    }
+
     /// Its virtual key on Windows.
     pub fn vk(self) -> u32 {
         match self {
-            TalkKey::RightCtrl => 0xA3,
+            TalkKey::RightCmd | TalkKey::RightOption | TalkKey::RightCtrl => 0xA3,
             TalkKey::Pause => 0x13,
             TalkKey::F(n) => 0x7C + u32::from(n.clamp(13, 24) - 13),
         }
@@ -55,7 +83,7 @@ impl TalkKey {
     /// Its evdev code on Linux.
     pub fn evdev(self) -> u32 {
         match self {
-            TalkKey::RightCtrl => 97,
+            TalkKey::RightCmd | TalkKey::RightOption | TalkKey::RightCtrl => 97,
             TalkKey::Pause => 119,
             TalkKey::F(n) => 183 + u32::from(n.clamp(13, 24) - 13),
         }
@@ -65,7 +93,7 @@ impl TalkKey {
     pub fn keysym(self) -> &'static str {
         const F: [&str; 12] = ["F13", "F14", "F15", "F16", "F17", "F18", "F19", "F20", "F21", "F22", "F23", "F24"];
         match self {
-            TalkKey::RightCtrl => "Control_R",
+            TalkKey::RightCmd | TalkKey::RightOption | TalkKey::RightCtrl => "Control_R",
             TalkKey::Pause => "Pause",
             TalkKey::F(n) => F[usize::from(n.clamp(13, 24) - 13)],
         }
@@ -73,7 +101,7 @@ impl TalkKey {
 
     /// When pressed, it changes what a click does (Ctrl+click): while the system sees it, the input sender waits.
     pub fn is_modifier(self) -> bool {
-        self == TalkKey::RightCtrl
+        matches!(self, TalkKey::RightCmd | TalkKey::RightOption | TalkKey::RightCtrl)
     }
 }
 
@@ -233,15 +261,16 @@ mod tests {
 
     #[test]
     fn the_talk_key_is_right_ctrl_or_one_that_is_not_a_modifier() {
-        assert_eq!(TalkKey::parse("right_ctrl"), Some(TalkKey::RightCtrl));
-        assert_eq!(TalkKey::parse("Right Ctrl"), Some(TalkKey::RightCtrl));
-        assert_eq!(TalkKey::parse("pause"), Some(TalkKey::Pause));
-        assert_eq!(TalkKey::parse("F13"), Some(TalkKey::F(13)));
-        assert_eq!(TalkKey::parse("f24"), Some(TalkKey::F(24)));
+        let parse = |v: &str| TalkKey::parse_on(v, false);
+        assert_eq!(parse("right_ctrl"), Some(TalkKey::RightCtrl));
+        assert_eq!(parse("Right Ctrl"), Some(TalkKey::RightCtrl));
+        assert_eq!(parse("pause"), Some(TalkKey::Pause));
+        assert_eq!(parse("F13"), Some(TalkKey::F(13)));
+        assert_eq!(parse("f24"), Some(TalkKey::F(24)));
         // F1 to F12 belong to apps, and left Ctrl to the user.
-        assert_eq!(TalkKey::parse("f5"), None);
-        assert_eq!(TalkKey::parse("left_ctrl"), None);
-        assert_eq!(TalkKey::parse("f25"), None);
+        assert_eq!(parse("f5"), None);
+        assert_eq!(parse("left_ctrl"), None);
+        assert_eq!(parse("f25"), None);
         let f13 = TalkKey::F(13);
         assert_eq!((f13.vk(), f13.evdev(), f13.keysym(), f13.label()), (0x7C, 183, "F13", "F13"));
         let f24 = TalkKey::F(24);
@@ -250,6 +279,12 @@ mod tests {
         assert_eq!((ctrl.vk(), ctrl.evdev(), ctrl.keysym(), ctrl.label()), (0xA3, 97, "Control_R", "Right Ctrl"));
         assert_eq!((TalkKey::Pause.vk(), TalkKey::Pause.evdev(), TalkKey::Pause.keysym()), (0x13, 119, "Pause"));
         assert!(ctrl.is_modifier() && !TalkKey::Pause.is_modifier() && !f13.is_modifier());
+        // On a Mac, the modifiers of the right side.
+        let on_mac = |v: &str| TalkKey::parse_on(v, true).map(|k| (k.label(), k.mac_code()));
+        assert_eq!(on_mac("right_cmd"), Some(("Right Cmd", 54)));
+        assert_eq!(on_mac("Right Option"), Some(("Right Option", 61)));
+        assert_eq!(on_mac("right_ctrl"), Some(("Right Ctrl", 62)));
+        assert_eq!((on_mac("f13"), on_mac("left_option"), parse("right_option")), (None, None, None));
     }
 
     #[test]

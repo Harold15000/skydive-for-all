@@ -42,9 +42,6 @@ use crate::openai::voice::{AudioSource, VoiceOptions, connector};
 use crate::run::hud::Tone;
 use crate::run::{Parts, Run, VoiceParts};
 
-/// The one from OVC: the right Cmd.
-pub const TALK_KEY: &str = "Right Cmd";
-
 /// A visible and blocking warning, only for what prevents startup. Outside the main thread, to the error output.
 pub fn alert(text: &str) {
     let Some(mtm) = MainThreadMarker::new() else {
@@ -156,7 +153,7 @@ fn session(data: &Path) -> Result<(), String> {
         None if config.is_simulated() => Some(NoVoice::Simulated),
         None => Some(NoVoice::NoKey),
     };
-    let shell = Shell::new(render, wake, no_voice, TALK_KEY);
+    let shell = Shell::new(render, wake, no_voice, config.talk_key.label());
     shell.set_companion(config.companion, Some(data.to_path_buf()));
     shell.set_max_turns(config.max_turns);
 
@@ -180,6 +177,7 @@ fn session(data: &Path) -> Result<(), String> {
     *desktop.capsule.lock().unwrap_or_else(|e| e.into_inner()) = capsule.window();
 
     let (talker, stopper, helper) = (shell.clone(), shell.clone(), shell.clone());
+    super::hooks::set_talk_key(config.talk_key);
     let hooks = Hooks::start(
         config.only_escape,
         Handlers {

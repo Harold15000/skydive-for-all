@@ -74,7 +74,7 @@ pub struct Config {
     pub sandbox_marker: Option<String>,
     /// `launch_prefix`: on Linux, a command that goes before every app the model opens (the sandbox of the tests).
     pub launch_prefix: Option<String>,
-    /// `talk_key`: Right Ctrl, or Pause, F13… F24 to keep Right Ctrl. On Windows and Linux.
+    /// `talk_key`: Right Ctrl, or Pause, F13… F24 to keep Right Ctrl. On a Mac, the right Cmd, Option or Ctrl.
     pub talk_key: crate::core::talk::TalkKey,
     /// `swallow_talk_key`: apps do not see the talk key while it is in use, and a click can go out while the user speaks.
     /// With `no` they see it, and with Right Ctrl every input waits until it is released.
@@ -114,7 +114,7 @@ impl Default for Config {
             ignored_overlays: Vec::new(),
             sandbox_marker: None,
             launch_prefix: None,
-            talk_key: crate::core::talk::TalkKey::RightCtrl,
+            talk_key: crate::core::talk::TalkKey::DEFAULT,
             swallow_talk_key: true,
             unknown: Vec::new(),
         }
@@ -171,6 +171,9 @@ const TEMPLATE: &[(&str, &str, &str)] = &[
         "names the voice should recognize, e.g. Agora, Pixel",
         "nombres que la voz debe reconocer, con comas: «Ágora, Pixel»",
     ),
+    #[cfg(target_os = "macos")]
+    ("talk_key = right_cmd", "or right_option, right_ctrl", "o right_option (Opción derecha), right_ctrl (Control derecho)"),
+    #[cfg(not(target_os = "macos"))]
     (
         "talk_key = right_ctrl",
         "or pause, f13… f24 to keep Right Ctrl as a modifier",
@@ -242,10 +245,10 @@ const TEST_KEYS: [&str; 10] = [
 
 /// Whether the setting does something on this system: the file does not offer the ones that do not.
 fn offered(setting: &str) -> bool {
-    let is = |names: [&str; 2]| names.iter().any(|name| setting.split_once(" =").is_some_and(|(key, _)| key == *name));
-    let elsewhere = !cfg!(windows) && is(["cursor", "capsule_in_captures"]);
-    // On a Mac the talk key is always the right Cmd, and apps see it.
-    let not_on_mac = cfg!(target_os = "macos") && is(["talk_key", "swallow_talk_key"]);
+    let is = |names: &[&str]| names.iter().any(|name| setting.split_once(" =").is_some_and(|(key, _)| key == *name));
+    let elsewhere = !cfg!(windows) && is(&["cursor", "capsule_in_captures"]);
+    // On a Mac, apps always see the talk key.
+    let not_on_mac = cfg!(target_os = "macos") && is(&["swallow_talk_key"]);
     !elsewhere && !not_on_mac
 }
 
@@ -536,7 +539,8 @@ mod tests {
         assert!(template(Locale::Es).contains("# Ajustes de Skydive for All"));
         // Only what this system has.
         assert_eq!(template(Locale::En).contains("# cursor = no"), cfg!(windows));
-        assert_eq!(template(Locale::En).contains("talk_key = "), !cfg!(target_os = "macos"));
+        assert_eq!(template(Locale::En).contains("swallow_talk_key = "), !cfg!(target_os = "macos"));
+        assert!(template(Locale::En).contains(if cfg!(target_os = "macos") { "# talk_key = right_cmd" } else { "# talk_key = right_ctrl" }));
     }
 
     /// Every setting that `docs/CONFIGURATION.md` explains exists, and every one that exists is explained.
@@ -577,11 +581,12 @@ mod tests {
         assert!(!Config::parse("memory = no\n").memory);
         assert!(!Config::parse("live_ear = off\n").ear);
 
-        assert_eq!((v.talk_key, v.max_turns), (TalkKey::RightCtrl, 0));
-        let k = Config::parse("talk_key = F13\nswallow_talk_key = no\nmax_steps = 40\n");
-        assert_eq!((k.talk_key, k.swallow_talk_key, k.max_turns), (TalkKey::F(13), false, 40));
+        assert_eq!((v.talk_key, v.max_turns), (TalkKey::DEFAULT, 0));
+        let (name, key) = if cfg!(target_os = "macos") { ("Right_Option", TalkKey::RightOption) } else { ("F13", TalkKey::F(13)) };
+        let k = Config::parse(&format!("talk_key = {name}\nswallow_talk_key = no\nmax_steps = 40\n"));
+        assert_eq!((k.talk_key, k.swallow_talk_key, k.max_turns), (key, false, 40));
         let bad = Config::parse("talk_key = space\nmax_steps = many\nlanguage = klingon\n");
-        assert_eq!((bad.talk_key, bad.max_turns, bad.language.as_str()), (TalkKey::RightCtrl, 0, "auto"));
+        assert_eq!((bad.talk_key, bad.max_turns, bad.language.as_str()), (TalkKey::DEFAULT, 0, "auto"));
         assert_eq!(bad.unknown, ["talk_key", "max_steps", "language"]);
 
         assert_eq!(Config::parse("language = ES\n").language, "es");

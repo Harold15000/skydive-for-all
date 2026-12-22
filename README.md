@@ -170,7 +170,7 @@ They are in one commented text file, `skydive-for-all.conf`, in the data folder.
 ```ini
 language = es           # the capsule in Spanish; auto follows the system
 words = Ágora, Pixel    # names the voice should recognize
-talk_key = f13          # instead of Right Ctrl; not on a Mac
+talk_key = f13          # instead of Right Ctrl; on a Mac, right_option instead of the right ⌘
 budget_usd = 20         # the most it spends in total, over all tasks
 max_steps = 40          # stop long tasks; 0 is no limit
 blocked_apps = whatsapp # apps it must never touch

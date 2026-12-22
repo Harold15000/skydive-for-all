@@ -823,6 +823,54 @@ fn unfinished_work_is_also_forgotten() {
 }
 
 #[test]
+fn there_is_nothing_to_continue_after_it_forgets() {
+    let s = slow_session(150.0, |_| vec!["ask_user which one?".into()]);
+    s.brain.submit("write the secret word");
+    s.ending();
+    s.memory.conversation.clear();
+    let before = s.model.requests.lock().unwrap().len();
+    s.brain.continue_task();
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(s.model.requests.lock().unwrap().len(), before);
+    assert_eq!(s.events.lock().unwrap().last().unwrap().reason, Some(Rejection::NoInstruction));
+    s.brain.shutdown();
+}
+
+#[test]
+fn what_a_task_says_after_it_was_forgotten_and_stopped_goes_too() {
+    let mut model = ScriptedModel::new(|r| if last_user(r).contains("secret") { vec!["note the secret".into(), "wait 3".into(), "done".into()] } else { vec!["done".into()] });
+    model.first_ms = 100.0;
+    let s = session_on(model, Arc::new(Lessons::in_memory()));
+    s.brain.submit("write the secret word");
+    std::thread::sleep(Duration::from_millis(400));
+    s.memory.conversation.clear();
+    s.brain.stop_task(Rejection::Cancelled, true, None);
+    s.ending();
+    std::thread::sleep(Duration::from_millis(300));
+    s.next_task("open the calculator");
+    let last = told(&s).pop().unwrap();
+    assert!(last.len() == 1 && !last[0].contains("secret"), "{last:?}");
+    s.brain.shutdown();
+}
+
+#[test]
+fn a_task_from_when_the_memory_was_off_never_goes_to_the_disk() {
+    let dir = folder("off");
+    let memory = Arc::new(Memory::load(dir.join("recipes.json"), Os::Windows));
+    memory.set_enabled(false);
+    let script = |r: &Request| if last_user(r).contains("one") { vec!["done".into()] } else { vec!["ask_user which one?".into()] };
+    let s = session_with(ScriptedModel::new(script), Arc::new(Lessons::in_memory()), memory.clone());
+    s.brain.submit("write the secret word");
+    assert_eq!(s.ending().kind, EventKind::Asked);
+    memory.set_enabled(true);
+    s.next_task("the first one");
+    s.next_task("and another one");
+    let file = std::fs::read_to_string(dir.join("conversation.json")).unwrap();
+    assert!(file.contains("another one") && !file.contains("secret") && !file.contains("first one"), "{file}");
+    s.brain.shutdown();
+}
+
+#[test]
 fn a_task_that_is_summed_up_keeps_what_was_asked_before() {
     let turn = std::sync::atomic::AtomicUsize::new(0);
     let s = session(

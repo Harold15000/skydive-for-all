@@ -7,6 +7,7 @@
   first words out, and what it had noted was lost when the task ended. It lasts two days, in a file that only your user can
   read; `ctl conversation` shows it and `ctl forget` deletes it.
 - A long task no longer loses its first instruction, nor what was asked before it.
+- On a Mac, the talk key can also be the right Option or the right Control: `talk_key` in the settings.
 - When the OpenAI account has no credit left, it says so. It said that it could not read the answer.
 
 ## 0.2.0

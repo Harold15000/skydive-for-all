@@ -21,7 +21,7 @@ Yes/no settings accept `yes`, `no`, `on`, `off`, `true` and `false`. Lists are s
 | `language` | `auto` | Language of the capsule and its menu: `auto` (the language of the system), `en` or `es`. The environment variable `SKYDIVE_LANG` wins over it. You can *speak* any language. |
 | `voice_languages` | `auto` | Languages the transcription should expect, as two-letter codes: `es, en`. `auto` expects the language of the system plus English, and nothing in particular on an English system. |
 | `words` | | Names the transcription should know: people, projects, products. |
-| `talk_key` | `right_ctrl` | The key you hold to talk. Choose `pause` or `f13`… `f24` to keep Right Ctrl as a modifier. On a Mac it is always the right ⌘. |
+| `talk_key` | `right_ctrl`; on a Mac, `right_cmd` | The key you hold to talk. Choose `pause` or `f13`… `f24` to keep Right Ctrl as a modifier. On a Mac it is the right ⌘, and it can be `right_option` or `right_ctrl`. |
 | `swallow_talk_key` | `yes` | Not on a Mac. Apps do not see the talk key while Skydive is running, so a click can go out while you are still talking. With `no`, apps see it and every click waits until you release Right Ctrl. |
 | `live_ear` | `yes` | In hands-free mode, a second live transcription lets it act while you are still speaking. With `no`, each sentence is transcribed once, at its end: about half the voice cost, and slower. |
 

@@ -160,6 +160,7 @@ impl Locale {
         match (self, label) {
             (Self::Es, "Right Ctrl") => "Ctrl derecho",
             (Self::Es, "Right Cmd") => "Cmd derecho",
+            (Self::Es, "Right Option") => "Opción derecha",
             (Self::Es, "Pause") => "Pausa",
             _ => label,
         }
