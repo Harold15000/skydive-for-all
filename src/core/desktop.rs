@@ -38,6 +38,11 @@ pub trait Desktop: Send + Sync {
     fn app_name(&self, pid: Pid) -> Option<String>;
     /// All windows from front to back. Those that let clicks pass do not count.
     fn windows(&self) -> Vec<WindowStamp>;
+    /// The window with the keyboard: the first one of the app in front.
+    fn front_window(&self) -> Option<WindowStamp> {
+        let front = self.front_app()?.pid;
+        self.windows().into_iter().find(|w| w.pid == front && w.layer == 0 && !w.is_own && !w.bounds.is_empty())
+    }
     /// Secure input active system-wide (no equivalent on Windows and Linux: false).
     fn secure_input(&self) -> bool {
         false

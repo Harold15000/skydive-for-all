@@ -6,9 +6,11 @@ use super::clock::now_ms;
 use super::desktop::{AppInfo, AppLaunch, Desktop};
 use super::gate::{InputAction, InputSink};
 use super::geometry::{Point, Rect};
+use super::motion::Motion;
 use super::rejection::Rejection;
 use super::safety::{ElementRef, Pid, Target, WindowStamp};
-use super::screen::{Bgra, Frame, FrameSource};
+use super::screen::{Bgra, Frame, FrameSource, Screen};
+use super::screens::Monitor;
 
 pub const DISPLAY: Rect = Rect::new(0.0, 0.0, 400.0, 200.0);
 
@@ -56,6 +58,115 @@ impl FrameSource for Frames {
     }
 }
 
+/// One of `Several`: what is on it and what moves there on its own.
+pub struct OneScreen {
+    pub monitor: Monitor,
+    pub image: Mutex<Option<Arc<Frame>>>,
+    pub motion: Motion,
+}
+
+impl OneScreen {
+    /// A grey monitor with `density` image pixels for each desktop pixel.
+    pub fn new(id: &str, rect: Rect, density: f64) -> Arc<OneScreen> {
+        let (width, height) = ((rect.w * density) as u32, (rect.h * density) as u32);
+        let monitor = Monitor { id: id.into(), name: format!("Monitor {id}"), rect, width, height, scale: density };
+        let image = Frame::from_image(Bgra::filled(width, height, 200, 200, 200), rect, now_ms());
+        Arc::new(OneScreen { monitor, image: Mutex::new(Some(Arc::new(image))), motion: Motion::default() })
+    }
+
+    pub fn frame(&self) -> Arc<Frame> {
+        self.image.lock().unwrap().clone().unwrap()
+    }
+
+    /// From now on this is drawn over the grey: the part that goes from `from` to `to` of its width, in this shade.
+    pub fn paint(&self, from: f64, to: f64, shade: u8) {
+        let (w, h) = (self.monitor.width as f64, self.monitor.height as f64);
+        let mut image = Bgra::filled(self.monitor.width, self.monitor.height, 200, 200, 200);
+        image.fill_rect(Rect::new(w * from, 0.0, w * (to - from), h), shade, shade, shade);
+        *self.image.lock().unwrap() = Some(Arc::new(Frame::from_image(image, self.monitor.rect, now_ms())));
+    }
+}
+
+impl FrameSource for OneScreen {
+    fn latest(&self) -> Option<Arc<Frame>> {
+        self.image.lock().unwrap().clone()
+    }
+
+    fn checked_at(&self) -> f64 {
+        now_ms() + 1_000_000.0
+    }
+
+    fn motion(&self) -> Option<&Motion> {
+        Some(&self.motion)
+    }
+}
+
+/// Several monitors, each with its own capture.
+pub struct Several {
+    pub all: Mutex<Vec<Arc<OneScreen>>>,
+    /// Those the user does not let the app see.
+    pub hidden: Mutex<Vec<String>>,
+    /// The one with the pointer.
+    pub here: Mutex<String>,
+}
+
+impl Several {
+    /// `left`, with its own scale and a negative origin; `main`, at `DISPLAY` and with the pointer; and `right`, on its side.
+    pub fn three() -> Arc<Several> {
+        let all = vec![
+            OneScreen::new("left", Rect::new(-400.0, -40.0, 400.0, 240.0), 2.0),
+            OneScreen::new("main", DISPLAY, 1.0),
+            OneScreen::new("right", Rect::new(400.0, 0.0, 200.0, 300.0), 1.5),
+        ];
+        Arc::new(Several { all: Mutex::new(all), hidden: Mutex::default(), here: Mutex::new("main".into()) })
+    }
+
+    pub fn one(&self, id: &str) -> Arc<OneScreen> {
+        self.all.lock().unwrap().iter().find(|s| s.monitor.id == id).cloned().expect("a monitor that is there")
+    }
+
+    pub fn unplug(&self, id: &str) {
+        self.all.lock().unwrap().retain(|s| s.monitor.id != id);
+    }
+
+    pub fn hide(&self, id: &str) {
+        self.hidden.lock().unwrap().push(id.into());
+    }
+
+    fn current(&self) -> Option<Arc<OneScreen>> {
+        let (all, hidden, here) = (self.all.lock().unwrap(), self.hidden.lock().unwrap(), self.here.lock().unwrap());
+        let mut seen = all.iter().filter(|s| !hidden.contains(&s.monitor.id));
+        seen.clone().find(|s| s.monitor.id == *here).or(seen.next()).cloned()
+    }
+}
+
+impl FrameSource for Several {
+    fn latest(&self) -> Option<Arc<Frame>> {
+        self.current()?.latest()
+    }
+
+    fn checked_at(&self) -> f64 {
+        now_ms() + 1_000_000.0
+    }
+
+    fn screens(&self) -> Vec<Screen> {
+        let (all, hidden) = (self.all.lock().unwrap(), self.hidden.lock().unwrap());
+        if all.len() < 2 {
+            return Vec::new();
+        }
+        all.iter()
+            .map(|s| Screen {
+                monitor: s.monitor.clone(),
+                frames: (!hidden.contains(&s.monitor.id)).then(|| s.clone() as Arc<dyn FrameSource>),
+            })
+            .collect()
+    }
+
+    fn user_on(&self) -> Option<String> {
+        Some(self.here.lock().unwrap().clone())
+    }
+}
+
 pub struct FakeDesktop {
     pub windows: Mutex<Vec<WindowStamp>>,
     pub focus: Mutex<Target>,
@@ -66,6 +177,8 @@ pub struct FakeDesktop {
     pub screen_checks: Mutex<usize>,
     /// Where the user's pointer is.
     pub pointer: Mutex<Option<Point>>,
+    /// Where the calculator opens; None: it opens without a window.
+    pub opens_at: Mutex<Option<Rect>>,
 }
 
 impl FakeDesktop {
@@ -78,7 +191,16 @@ impl FakeDesktop {
             foreign: Mutex::new(None),
             screen_checks: Mutex::new(0),
             pointer: Mutex::new(None),
+            opens_at: Mutex::new(None),
         }
+    }
+
+    /// A window of this app at `bounds` comes to the front.
+    pub fn bring(&self, id: u64, pid: Pid, name: &str, bounds: Rect) {
+        let mut windows = self.windows.lock().unwrap();
+        windows.retain(|w| w.id != id);
+        windows.insert(0, WindowStamp { id, pid, bounds, is_own: false, layer: 0 });
+        *self.front.lock().unwrap() = Some(AppInfo { pid, name: Some(name.into()) });
     }
 }
 
@@ -137,7 +259,10 @@ impl Desktop for FakeDesktop {
     }
 
     fn launch(&self, _app: &AppLaunch) -> Result<(), String> {
-        *self.front.lock().unwrap() = Some(AppInfo { pid: 11, name: Some("calculatorapp".into()) });
+        match *self.opens_at.lock().unwrap() {
+            Some(bounds) => self.bring(20, 11, "calculatorapp", bounds),
+            None => *self.front.lock().unwrap() = Some(AppInfo { pid: 11, name: Some("calculatorapp".into()) }),
+        }
         Ok(())
     }
 

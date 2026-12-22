@@ -9,6 +9,7 @@ use base64::Engine;
 
 use super::clock::{now_ms, sleep_ms};
 use super::geometry::{Geometry, Point, Rect};
+use super::screens::Monitor;
 
 /// Long side of the image seen by the model.
 pub const LONG_EDGE: u32 = 1280;
@@ -361,6 +362,31 @@ pub trait FrameSource: Send + Sync {
     fn motion(&self) -> Option<&super::motion::Motion> {
         None
     }
+    /// All the monitors, in the order they are numbered, when there are several. None with only one: this is its capture.
+    fn screens(&self) -> Vec<Screen> {
+        Vec::new()
+    }
+    /// `Monitor::id` of the one the user is on: where the pointer is or, if the system does not say, the keyboard.
+    fn user_on(&self) -> Option<String> {
+        None
+    }
+}
+
+/// One of several monitors.
+#[derive(Clone)]
+pub struct Screen {
+    pub monitor: Monitor,
+    /// Its capture. None if the user does not let the app see it (`screens`).
+    pub frames: Option<Arc<dyn FrameSource>>,
+}
+
+/// The capture of the monitor at `display`, among several: None if it is gone. With only one, `frames` itself.
+pub fn capture_of(frames: &Arc<dyn FrameSource>, display: Rect) -> Option<Arc<dyn FrameSource>> {
+    let screens = frames.screens();
+    if screens.is_empty() {
+        return Some(frames.clone());
+    }
+    screens.into_iter().find(|s| s.monitor.rect == display)?.frames
 }
 
 /// The newest frame once the screen is known up to `time`. A click whose result is already visible does not wait.

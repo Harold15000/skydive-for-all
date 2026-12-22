@@ -2453,6 +2453,7 @@ have changed things since, so only the new image counts. Never repeat what was s
                 run,
                 turn,
                 frame: frame.clone(),
+                keys: None,
                 windows: windows.clone(),
                 front: front.as_ref().map(|f| f.pid),
                 focus: focus.clone(),
