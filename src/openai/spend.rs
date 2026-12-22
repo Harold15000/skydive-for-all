@@ -6,6 +6,7 @@ use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
@@ -37,8 +38,8 @@ pub fn cost(usage: &Usage) -> f64 {
 
 pub struct Spend {
     path: Option<PathBuf>,
-    /// In dollars. 0 means no cap.
-    pub cap: f64,
+    /// In dollars, as the bits of an `f64`: it can change while the app runs. 0 means no cap.
+    cap: AtomicU64,
     total: Mutex<f64>,
 }
 
@@ -53,20 +54,30 @@ impl Spend {
                 }
             }
         }
-        Spend { path: Some(path), cap, total: Mutex::new(total) }
+        Spend { path: Some(path), cap: AtomicU64::new(cap.to_bits()), total: Mutex::new(total) }
     }
 
     pub fn in_memory(cap: f64) -> Spend {
-        Spend { path: None, cap, total: Mutex::new(0.0) }
+        Spend { path: None, cap: AtomicU64::new(cap.to_bits()), total: Mutex::new(0.0) }
     }
 
     pub fn total(&self) -> f64 {
         *self.total.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    pub fn cap(&self) -> f64 {
+        f64::from_bits(self.cap.load(Ordering::Relaxed))
+    }
+
+    /// From the next request on.
+    pub fn set_cap(&self, cap: f64) {
+        self.cap.store(cap.to_bits(), Ordering::Relaxed);
+    }
+
     /// Whether more can be sent.
     pub fn allow(&self) -> Result<(), ModelError> {
-        if self.cap > 0.0 && self.total() >= self.cap {
+        let cap = self.cap();
+        if cap > 0.0 && self.total() >= cap {
             return Err(error("budget_spent"));
         }
         Ok(())
@@ -150,6 +161,13 @@ mod tests {
             spend.add("turn", "gpt-6.1-terra", &usage);
         }
         assert_eq!(spend.allow().unwrap_err().code, "budget_spent");
+        // A higher cap counts at once, and so does a lower one.
+        spend.set_cap(1.0);
+        assert!(spend.allow().is_ok());
+        spend.set_cap(0.01);
+        assert_eq!((spend.cap(), spend.allow().is_err()), (0.01, true));
+        spend.set_cap(0.0);
+        assert!(spend.allow().is_ok(), "no cap");
         // Spending carries over to the next session.
         let again = Spend::open(path.clone(), 0.02);
         assert!((again.total() - 6.0 * 0.00336).abs() < 1e-6);

@@ -154,7 +154,7 @@ pub fn data_dir() -> Result<PathBuf, String> {
 
 /// `language`, read before anything else so that every notice comes out in it. Writes nothing.
 pub fn language() -> String {
-    let text = data_path().ok().and_then(|d| std::fs::read_to_string(d.join(FILE)).ok()).unwrap_or_default();
+    let text = data_path().ok().and_then(|d| read_text(&d).ok().flatten()).unwrap_or_default();
     Config::parse(&text).language
 }
 
@@ -254,8 +254,18 @@ fn offered(setting: &str) -> bool {
 
 fn template(lang: Locale) -> String {
     let mut text = String::from(lang.text(
-        concat!("# Settings of ", app_name!(), ". Remove the first # of a line to change its value, then restart the app.\n"),
-        concat!("# Ajustes de ", app_name!(), ". Quita el primer # de una línea para cambiar su valor y reinicia la app.\n"),
+        concat!(
+            "# Settings of ",
+            app_name!(),
+            ". The everyday ones change at once in the panel of the app. By hand: remove the first # of a line, change its value ",
+            "and restart the app.\n"
+        ),
+        concat!(
+            "# Ajustes de ",
+            app_name!(),
+            ". Los de cada día se cambian al momento en el panel de la app. A mano: quita el primer # de una línea, cambia su ",
+            "valor y reinicia la app.\n"
+        ),
     ));
     for (setting, en, es) in TEMPLATE.iter().filter(|(setting, ..)| offered(setting)) {
         text.push_str(&format!("# {setting:<25} # {}\n", lang.text(en, es)));
@@ -279,7 +289,7 @@ fn list(value: &str) -> Vec<String> {
 impl Config {
     pub fn parse(text: &str) -> Config {
         let mut c = Config::default();
-        for line in text.lines() {
+        for line in text.trim_start_matches(BOM).lines() {
             let line = line.split('#').next().unwrap_or("").trim();
             let Some((key, value)) = line.split_once('=') else {
                 if !line.is_empty() {
@@ -383,13 +393,13 @@ impl Config {
 
     /// Reads the settings of the data folder; without a file, it leaves the template and uses the default values.
     pub fn load(data: &Path) -> Config {
-        let path = data.join(FILE);
-        match std::fs::read_to_string(&path) {
-            Ok(text) => Config::parse(&text),
-            Err(_) => {
-                let _ = std::fs::write(&path, template(ui()));
+        match read_text(data) {
+            Ok(Some(text)) => Config::parse(&text),
+            Ok(None) => {
+                let _ = std::fs::write(data.join(FILE), template(ui()));
                 Config::default()
             }
+            Err(_) => Config::default(),
         }
     }
 
@@ -414,15 +424,22 @@ impl Config {
         self.model == "simulated"
     }
 
-    /// Keeps a value chosen in the capsule (hiding the companion, for instance) for the next time: it changes the line of
-    /// that key, or uncomments the one of the template, and leaves everything else as it was.
-    pub fn remember(data: &Path, key: &str, value: &str) -> Result<(), String> {
-        let path = data.join(FILE);
-        let text = std::fs::read_to_string(&path).unwrap_or_else(|_| template(ui()));
+    /// Keeps a value chosen in the capsule or in the panel for the next time: it changes the line of that key, or
+    /// uncomments the one of the template, and leaves everything else as it was. Returns the new text.
+    pub fn remember(data: &Path, key: &str, value: &str) -> Result<String, String> {
+        /// Between reading and writing, nobody else writes.
+        static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        // A `#` starts a comment, and a new line another setting.
+        if value.contains('#') || value.chars().any(char::is_control) || !key.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') {
+            return Err(format!("{key}: that value does not fit in {FILE}"));
+        }
+        let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+        let text = read_text(data)?.unwrap_or_else(|| template(ui()));
         let next = with_value(&text, key, value);
-        let tmp = data.join(format!("{FILE}.new"));
-        std::fs::write(&tmp, next).map_err(|e| format!("{FILE}: {e}"))?;
-        std::fs::rename(&tmp, &path).map_err(|e| format!("{FILE}: {e}"))
+        if next != text {
+            write_text(data, &next)?;
+        }
+        Ok(next)
     }
 
     /// The limit of requests per task for the brain; `max_steps = 0` is no limit.
@@ -431,29 +448,110 @@ impl Config {
     }
 }
 
+/// The mark that some editors of Windows put at the start of the file.
+const BOM: char = '\u{feff}';
+
+/// `key = value` of a line, without its comment.
+fn setting(line: &str) -> Option<(&str, &str)> {
+    let (key, value) = line.trim_start_matches(BOM).split('#').next()?.split_once('=')?;
+    Some((key.trim(), value.trim()))
+}
+
+/// The value of `key` as it is in the text, if there is one: the last active line, which is the one that counts.
+pub fn raw(text: &str, key: &str) -> Option<String> {
+    text.lines().rev().filter_map(setting).find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| v.to_string())
+}
+
 /// The text of the settings with `key = value`: on the active line of that key, if there is one; if not, on the one of
-/// the template (commented out); failing that, at the end.
+/// the template (commented out); failing that, below the comments that name it, or at the end. No other line changes.
 fn with_value(text: &str, key: &str, value: &str) -> String {
-    let lines: Vec<&str> = text.lines().collect();
-    let is_key = |line: &str| line.split('#').next().and_then(|l| l.split_once('=')).is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case(key));
-    let active = lines.iter().position(|l| is_key(l));
-    let commented = || lines.iter().position(|l| l.trim_start().starts_with('#') && is_key(l.trim_start().trim_start_matches('#')));
-    let mut out: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
-    match active.or_else(commented) {
-        Some(i) => {
-            // The comment of the line stays, if it had one.
-            let body = out[i].trim_start().trim_start_matches('#');
-            let note = body.split_once('#').map(|(_, n)| n.trim()).filter(|n| !n.is_empty());
-            out[i] = match note {
-                Some(n) => format!("{key} = {value}    # {n}"),
-                None => format!("{key} = {value}"),
-            };
-        }
-        None => out.push(format!("{key} = {value}")),
+    let is_key = |s: Option<(&str, &str)>| s.is_some_and(|(k, _)| k.eq_ignore_ascii_case(key));
+    let comment = |line: &str| line.trim_start_matches(BOM).trim_start().strip_prefix('#').map(str::to_string);
+    let offered = TEMPLATE.iter().filter_map(|(s, ..)| setting(s)).find(|(k, _)| k.eq_ignore_ascii_case(key));
+    let ends = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut lines: Vec<String> = text.split_inclusive('\n').map(str::to_string).collect();
+    if let Some(last) = lines.last_mut().filter(|l| !l.ends_with('\n')) {
+        last.push_str(ends);
     }
-    let mut joined = out.join("\n");
-    joined.push('\n');
-    joined
+    let active = lines.iter().rposition(|l| is_key(setting(l)));
+    let of_the_template = || lines.iter().rposition(|l| offered.is_some() && comment(l).is_some_and(|c| setting(&c) == offered));
+    let Some(i) = active.or_else(of_the_template) else {
+        let below = lines.iter().rposition(|l| comment(l).is_some_and(|c| is_key(setting(&c)))).map_or(lines.len(), |i| i + 1);
+        lines.insert(below, format!("{key} = {value}{ends}"));
+        return lines.concat();
+    };
+    let old = &lines[i];
+    let mark = if old.starts_with(BOM) { BOM.to_string() } else { String::new() };
+    let body = comment(old).unwrap_or_else(|| old.clone());
+    // The comment of the line stays, if it had one.
+    let note = body.split_once('#').map(|(_, n)| n.trim()).filter(|n| !n.is_empty());
+    let note = note.map(|n| format!("    # {n}")).unwrap_or_default();
+    let end = if old.ends_with("\r\n") { "\r\n" } else { "\n" };
+    lines[i] = format!("{mark}{key} = {value}{note}{end}");
+    lines.concat()
+}
+
+/// The text of the settings file, in whatever encoding an editor saved it. None if there is no file yet; an error if
+/// there is one that cannot be read, which is not the same.
+pub fn read_text(data: &Path) -> Result<Option<String>, String> {
+    let bytes = match std::fs::read(data.join(FILE)) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{FILE}: {e}")),
+    };
+    let wide = |pair: fn([u8; 2]) -> u16| {
+        let units: Vec<u16> = bytes[2..].chunks_exact(2).map(|c| pair([c[0], c[1]])).collect();
+        String::from_utf16_lossy(&units)
+    };
+    Ok(Some(match bytes.as_slice() {
+        [0xff, 0xfe, ..] => wide(u16::from_le_bytes),
+        [0xfe, 0xff, ..] => wide(u16::from_be_bytes),
+        // Not UTF-8: one byte per letter, as the old editors of Windows save.
+        _ => String::from_utf8(bytes).unwrap_or_else(|e| e.into_bytes().iter().map(|b| *b as char).collect()),
+    }))
+}
+
+/// Replaces the settings file at once: whoever reads it finds the old text or the new one, never half.
+fn write_text(data: &Path, text: &str) -> Result<(), String> {
+    let explain = |e: std::io::Error| format!("{FILE}: {e}");
+    let path = data.join(FILE);
+    // A link stays a link: what changes is the file it leads to.
+    let path = std::fs::canonicalize(&path).unwrap_or(path);
+    let tmp = path.with_extension("conf.new");
+    let mut file = std::fs::File::create(&tmp).map_err(explain)?;
+    std::io::Write::write_all(&mut file, text.as_bytes()).and_then(|()| file.sync_all()).map_err(explain)?;
+    drop(file);
+    #[cfg(unix)]
+    if let Ok(old) = std::fs::metadata(&path) {
+        let _ = std::fs::set_permissions(&tmp, old.permissions());
+    }
+    // On Windows, an antivirus can have it open for a moment.
+    let mut tries = 0;
+    loop {
+        match std::fs::rename(&tmp, &path) {
+            Ok(()) => return Ok(()),
+            Err(e) if tries == 10 => {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(explain(e));
+            }
+            Err(_) => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+    }
+}
+
+/// The settings as they are now, for whoever needs them while the app runs: they change without restarting it.
+static CURRENT: std::sync::RwLock<Option<std::sync::Arc<Config>>> = std::sync::RwLock::new(None);
+
+/// The settings of this moment. Read them where the work starts (each order), not only once when the app does.
+pub fn current() -> std::sync::Arc<Config> {
+    CURRENT.read().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default()
+}
+
+pub fn set_current(config: std::sync::Arc<Config>) {
+    *CURRENT.write().unwrap_or_else(|e| e.into_inner()) = Some(config);
 }
 
 /// The script of the simulated model: blocks of commands separated by `---` lines. Each request gets the next block; when
@@ -639,10 +737,128 @@ mod tests {
         assert_eq!(with_value("model = simulated\nCompanion = still\n", "companion", "yes"), "model = simulated\ncompanion = yes\n");
         // Without the line, at the end.
         assert_eq!(with_value("model = simulated", "companion", "no"), "model = simulated\ncompanion = no\n");
-        let dir = std::env::temp_dir().join(format!("{}-remember-{}", crate::brand::TECH, std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = folder("remember");
         Config::remember(&dir, "companion", "still").unwrap();
         assert_eq!(Config::load(&dir).companion, Companion::Still);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("{}-{name}-{}", crate::brand::TECH, std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Changing a setting touches its line and no other: comments, settings that this version does not know, blank lines,
+    /// the order and the ends of line of whoever wrote the file.
+    #[test]
+    fn a_change_leaves_the_rest_of_the_file_as_it_was() {
+        let mine = "\u{feff}# my settings\r\n\r\nfuture = 1 # of a newer version\r\nbudget_usd = 2 # not more\r\n  words = Ana\r\nodd line\r\n";
+        assert_eq!(Config::parse(mine).cap_usd, 2.0);
+        assert_eq!(
+            with_value(mine, "budget_usd", "7"),
+            mine.replace("budget_usd = 2 # not more", "budget_usd = 7    # not more"),
+            "only that line, with its comment"
+        );
+        assert_eq!(with_value(mine, "companion", "no"), format!("{mine}companion = no\r\n"));
+        // The mark at the start of the file is not part of the first setting.
+        let first = "\u{feff}budget_usd = 2\nwords = Ana\n";
+        assert_eq!(Config::parse(first).cap_usd, 2.0);
+        assert_eq!(with_value(first, "budget_usd", "3"), "\u{feff}budget_usd = 3\nwords = Ana\n");
+        // With the setting twice, the last one counts when reading: that is the one that changes.
+        let twice = with_value("budget_usd = 1\nbudget_usd = 2\n", "budget_usd", "9");
+        assert_eq!((twice.as_str(), Config::parse(&twice).cap_usd), ("budget_usd = 1\nbudget_usd = 9\n", 9.0));
+    }
+
+    /// Only the line that the template wrote loses its `#`. What the user commented out is theirs: it stays, and the
+    /// setting goes right below.
+    #[test]
+    fn a_comment_of_the_user_is_not_a_setting() {
+        let mine = "# budget_usd = 20 was too much\n# words = Ana, Luis    # names\nmodel = simulated\n";
+        let next = with_value(&with_value(mine, "budget_usd", "3"), "words", "Eva");
+        assert_eq!(
+            next,
+            "# budget_usd = 20 was too much\nbudget_usd = 3\n# words = Ana, Luis    # names\nwords = Eva\nmodel = simulated\n"
+        );
+    }
+
+    /// Every setting that the file offers can be written and is read back, with any language of the template.
+    #[test]
+    fn every_offered_setting_can_be_changed() {
+        for lang in [Locale::En, Locale::Es] {
+            for (setting, ..) in TEMPLATE.iter().filter(|(setting, ..)| offered(setting)) {
+                let (key, value) = setting.split_once(" =").map(|(k, v)| (k, v.trim())).unwrap();
+                let next = with_value(&template(lang), key, value);
+                assert_eq!(next.lines().count(), template(lang).lines().count(), "{key}: no line is added");
+                assert_eq!(raw(&next, key).as_deref(), Some(value));
+                assert_eq!(Config::parse(&next), Config::default());
+            }
+        }
+        assert_eq!(raw("# screens = all\n", "screens"), None, "commented out");
+        assert_eq!(raw("Screens = DP-1, HDMI-1 # two\n", "screens").as_deref(), Some("DP-1, HDMI-1"));
+    }
+
+    #[test]
+    fn a_value_that_would_break_the_file_is_refused() {
+        let dir = folder("refused");
+        Config::remember(&dir, "words", "Ana").unwrap();
+        let before = std::fs::read(dir.join(FILE)).unwrap();
+        for bad in ["Ana\nbudget_usd = 0", "Ana\rmemory = no", "C#", "\u{0}"] {
+            assert!(Config::remember(&dir, "words", bad).is_err(), "{bad:?}");
+        }
+        assert!(Config::remember(&dir, "words = x\nmodel", "y").is_err(), "nor through the name");
+        assert_eq!(std::fs::read(dir.join(FILE)).unwrap(), before);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A file that cannot be read is not a file that does not exist: the template never goes over it.
+    #[test]
+    fn a_file_in_another_encoding_is_read_and_not_replaced() {
+        let dir = folder("encoding");
+        let path = dir.join(FILE);
+        // As an old editor of Windows saves it.
+        std::fs::write(&path, b"words = \xc1gora\r\nbudget_usd = 2\r\n").unwrap();
+        let c = Config::load(&dir);
+        assert_eq!((c.words, c.cap_usd), (vec!["Ágora".to_string()], 2.0));
+        Config::remember(&dir, "budget_usd", "3").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "words = Ágora\r\nbudget_usd = 3\r\n");
+        let wide: Vec<u8> = [0xff, 0xfe].into_iter().chain("words = Ágora\n".encode_utf16().flat_map(u16::to_le_bytes)).collect();
+        std::fs::write(&path, &wide).unwrap();
+        assert_eq!(Config::load(&dir).words, ["Ágora"]);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert_eq!(Config::load(&dir), Config::default());
+        assert!(Config::remember(&dir, "budget_usd", "3").is_err());
+        assert!(path.is_dir(), "it stays as it was");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Whoever keeps their settings in another folder has a link here: the change goes to the real file.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_file_stays_linked() {
+        let dir = folder("linked");
+        let real = dir.join("real.conf");
+        std::fs::write(&real, "budget_usd = 2\n").unwrap();
+        std::os::unix::fs::symlink(&real, dir.join(FILE)).unwrap();
+        Config::remember(&dir, "budget_usd", "4").unwrap();
+        assert!(std::fs::symlink_metadata(dir.join(FILE)).unwrap().is_symlink());
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), "budget_usd = 4\n");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Two changes at the same time are both kept.
+    #[test]
+    fn changes_at_the_same_time_do_not_step_on_each_other() {
+        let dir = folder("together");
+        std::thread::scope(|s| {
+            for (key, value) in [("companion", "no"), ("budget_usd", "3"), ("words", "Ana"), ("max_steps", "20"), ("memory", "no")] {
+                let dir = &dir;
+                s.spawn(move || Config::remember(dir, key, value).unwrap());
+            }
+        });
+        let c = Config::load(&dir);
+        assert_eq!((c.companion, c.cap_usd, c.words.len(), c.max_turns, c.memory), (Companion::Hidden, 3.0, 1, 20, false));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
