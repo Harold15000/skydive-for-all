@@ -174,7 +174,8 @@ that reached the result, leaving out the ones that led nowhere. A task that had 
 one that most needs a recipe; or\n\
 - a recipe it was given was wrong or did not help, or the user stopped, corrected or repeated the task.\n\
 Do not write one when the task already went the shortest way with the recipe it was given.\n\
-To fix a recipe that is shown to you, use its id; never add a near copy of one. The fields:\n\
+To fix a recipe that is shown to you, use its id; never add a near copy of one. One that came with the app was tested \
+before: fix it only if its steps did not work in these tasks. The fields:\n\
 - when: the kind of task, with placeholders in braces for what changes from one time to the next: \"play a video \
 about {{topic}} on YouTube\".\n\
 - said: the user's request in their own words and language, copied from the task, with placeholders in the same \
@@ -224,8 +225,9 @@ pub fn input(batch: &[TaskRecord], memory: &Memory) -> String {
             let app = if r.app.is_empty() { "-" } else { &r.app };
             let said = if r.said.is_empty() { "-" } else { &r.said };
             let avoid = if r.avoid.is_empty() { "-".to_string() } else { r.avoid.join(" | ") };
+            let factory = if r.is_factory() { ", which came with the app" } else { "" };
             text += &format!(
-                "{}: when {}; said {said}; app {app}; steps: {}; avoid: {avoid}; worked {} of {} times.\n",
+                "{}{factory}: when {}; said {said}; app {app}; steps: {}; avoid: {avoid}; worked {} of {} times.\n",
                 r.id,
                 r.when,
                 r.steps.join(" | "),

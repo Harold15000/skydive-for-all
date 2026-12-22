@@ -7,9 +7,10 @@
 //! - The file can be edited by hand with the app open: it is re-read if it changes.
 //! - Everything is in English, keys and texts, except `said`: the request as the user said it, to find the recipe in
 //!   their language. Files with Spanish keys from before are still read.
+//! - The app comes with recipes of its own (`catalog`), for the places that the learned ones leave.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Instant, SystemTime};
@@ -19,6 +20,9 @@ use serde_json::{json, Value};
 
 use super::conversation::Conversation;
 use super::os::Os;
+
+mod catalog;
+use catalog::{Catalog, Local, Wanted};
 
 /// This is how the recipe message for a task starts; with this, it is removed from the history when the next one
 /// starts.
@@ -70,9 +74,18 @@ pub struct Recipe {
     pub best_steps: u32,
     #[serde(default)]
     pub last_used: String,
-    /// `reflection`, `entry` (local control) or `hand`. It only informs: nothing compares it.
+    /// `reflection`, `entry` (local control), `hand` or `factory` (it came with the app).
     #[serde(default)]
     pub origin: String,
+    /// The one of the catalog that this one of the user corrects: it is given in its place.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub replaces: String,
+}
+
+impl Recipe {
+    pub fn is_factory(&self) -> bool {
+        self.origin == "factory"
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -107,26 +120,70 @@ pub enum Change {
 }
 
 pub struct Memory {
-    path: Option<PathBuf>,
     os: Os,
     enabled: AtomicBool,
     state: Mutex<State>,
+    catalog: Catalog,
     /// What was asked and done in the tasks before, next to the recipes.
     pub conversation: Conversation,
 }
 
 struct State {
-    stored: Stored,
-    /// The file date from the last time it was read or written: if it changes, someone edited it.
-    seen: Option<SystemTime>,
+    learned: Kept<Stored>,
+    /// How the recipes of the catalog did here.
+    local: Kept<Local>,
+    /// Whether the settings want them.
+    wanted: Kept<Wanted>,
 }
 
-fn modified(path: &PathBuf) -> Option<SystemTime> {
+/// A file of the data folder and what it says.
+struct Kept<T> {
+    /// None: only in memory.
+    path: Option<PathBuf>,
+    /// The file date from the last time it was read or written: if it changes, someone edited it.
+    seen: Option<SystemTime>,
+    parse: fn(&str) -> Option<T>,
+    value: T,
+}
+
+fn modified(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
-fn read(path: &PathBuf) -> Option<Stored> {
-    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+impl<T: Default> Kept<T> {
+    fn open(path: Option<PathBuf>, parse: fn(&str) -> Option<T>) -> Kept<T> {
+        let mut kept = Kept { path, seen: None, parse, value: T::default() };
+        kept.refresh();
+        kept
+    }
+
+    /// Reads it again if it changed. One that cannot be read leaves things as they were, and is not overwritten until the
+    /// first change.
+    fn refresh(&mut self) {
+        let Some(path) = &self.path else { return };
+        let now = modified(path);
+        if now.is_some() && now != self.seen {
+            if let Some(value) = std::fs::read_to_string(path).ok().and_then(|text| (self.parse)(&text)) {
+                self.value = value;
+            }
+            self.seen = now;
+        }
+    }
+}
+
+impl<T: Serialize> Kept<T> {
+    fn save(&mut self) {
+        let Some(path) = &self.path else { return };
+        let Ok(text) = serde_json::to_string_pretty(&self.value) else { return };
+        let tmp = path.with_extension("json.tmp");
+        if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, path).is_ok() {
+            self.seen = modified(path);
+        }
+    }
+}
+
+fn from_json<T: serde::de::DeserializeOwned>(text: &str) -> Option<T> {
+    serde_json::from_str(text).ok()
 }
 
 /// Today's UTC date, «2026-12-20».
@@ -136,17 +193,29 @@ pub fn today() -> String {
 }
 
 impl Memory {
+    /// Keeps nothing, and has no catalog.
     pub fn in_memory(os: Os) -> Memory {
-        let state = Mutex::new(State { stored: Stored::default(), seen: None });
-        Memory { path: None, os, enabled: AtomicBool::new(true), state, conversation: Conversation::in_memory() }
+        Memory::new(None, os, Catalog::default(), Conversation::in_memory())
     }
 
-    /// Reads `recipes.json`. An unreadable file is not overwritten until the first change.
+    /// Reads `recipes.json`, and what goes with it from the same folder.
     pub fn load(path: PathBuf, os: Os) -> Memory {
-        let seen = modified(&path);
-        let stored = read(&path).unwrap_or_default();
+        Memory::load_with(path, os, Catalog::of_the_app(os))
+    }
+
+    fn load_with(path: PathBuf, os: Os, catalog: Catalog) -> Memory {
         let conversation = Conversation::load(path.with_file_name("conversation.json"));
-        Memory { path: Some(path), os, enabled: AtomicBool::new(true), state: Mutex::new(State { stored, seen }), conversation }
+        Memory::new(Some(path), os, catalog, conversation)
+    }
+
+    fn new(path: Option<PathBuf>, os: Os, catalog: Catalog, conversation: Conversation) -> Memory {
+        let next_to_it = |name: &str| path.as_ref().map(|p| p.with_file_name(name));
+        let state = State {
+            local: Kept::open(next_to_it("catalog.json"), from_json),
+            wanted: Kept::open(next_to_it(crate::brand::CONFIG_FILE), Wanted::parse),
+            learned: Kept::open(path, from_json),
+        };
+        Memory { os, enabled: AtomicBool::new(true), state: Mutex::new(state), catalog, conversation }
     }
 
     pub fn is_enabled(&self) -> bool {
@@ -167,25 +236,15 @@ impl Memory {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(path) = &self.path {
-            let now = modified(path);
-            if now.is_some() && now != s.seen {
-                if let Some(stored) = read(path) {
-                    s.stored = stored;
-                }
-                s.seen = now;
-            }
-        }
+        s.learned.refresh();
         s
     }
 
-    fn save(&self, s: &mut State) {
-        let Some(path) = &self.path else { return };
-        let Ok(text) = serde_json::to_string_pretty(&s.stored) else { return };
-        let tmp = path.with_extension("json.tmp");
-        if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, path).is_ok() {
-            s.seen = modified(path);
-        }
+    /// The recipes that came with the app, with what is known of them here; none if the settings do not want them.
+    fn factory<'a>(&'a self, s: &mut State) -> &'a [catalog::Entry] {
+        s.wanted.refresh();
+        s.local.refresh();
+        if s.wanted.value.0 { self.catalog.entries() } else { &[] }
     }
 
     fn system(&self) -> &'static str {
@@ -200,16 +259,58 @@ impl Memory {
         system.is_empty() || system.eq_ignore_ascii_case(self.system())
     }
 
+    /// How many recipes were learned.
     pub fn recipe_count(&self) -> usize {
-        self.lock().stored.recipes.len()
+        self.lock().learned.value.recipes.len()
     }
 
     // MARK: Buscar
 
-    /// Recipes that may fit these words with this app in front, excluding those already given.
+    /// Recipes that may fit these words with this app in front, excluding those already given to the task. The learned
+    /// ones go first.
     pub fn search(&self, words: &str, app: Option<&str>, skip: &[String]) -> Found {
         let started = Instant::now();
-        let s = self.lock();
+        let mut s = self.lock();
+        let mut found = self.search_learned(&s.learned.value.recipes, words, app, skip);
+        self.add_factory(&mut s, words, app, skip, &mut found);
+        found.micros = started.elapsed().as_micros() as u64;
+        found
+    }
+
+    /// The recipes of the catalog take the places that are left, up to `MAX_GIVEN` in the whole task, and only for what the
+    /// user has none of their own.
+    fn add_factory(&self, s: &mut State, words: &str, app: Option<&str>, skip: &[String], found: &mut Found) {
+        let mut places = MAX_GIVEN.saturating_sub(skip.len() + found.recipes.len());
+        if places == 0 || self.factory(s).is_empty() {
+            return;
+        }
+        let learned = &s.learned.value.recipes;
+        let mut own: Vec<&Recipe> = learned.iter().filter(|r| skip.contains(&r.id) || found.recipes.iter().any(|f| f.id == r.id)).collect();
+        for (score, entry) in self.catalog.search(words, app) {
+            let recipe = s.local.value.recipe(entry);
+            if places == 0 {
+                break;
+            }
+            if skip.contains(&recipe.id) || s.local.value.is_forgotten(entry) || own.iter().any(|r| entry.same_task(r)) {
+                continue;
+            }
+            let corrected = learned.iter().find(|r| entry.is(&r.replaces) && self.is_given(r));
+            if corrected.is_none() && !self.is_given(&recipe) {
+                continue;
+            }
+            own.extend(corrected);
+            found.recipes.push(corrected.cloned().unwrap_or(recipe));
+            found.scores.push(score);
+            places -= 1;
+        }
+    }
+
+    /// Whether it works for this system and did not fail the last times.
+    fn is_given(&self, r: &Recipe) -> bool {
+        self.fits_here(&r.system) && r.fails_in_row < DEMOTED_AFTER
+    }
+
+    fn search_learned(&self, recipes: &[Recipe], words: &str, app: Option<&str>, skip: &[String]) -> Found {
         let unique = |list: Vec<String>| -> Vec<String> {
             let mut seen = HashSet::new();
             list.into_iter().filter(|t| seen.insert(t.clone())).collect()
@@ -217,15 +318,9 @@ impl Memory {
         // The utterance decides which recipes are valid; the front app only helps rank them.
         let spoken = unique(terms(words));
         let query = unique(spoken.iter().cloned().chain(app.map(terms).unwrap_or_default()).collect());
-        let candidates: Vec<&Recipe> = s
-            .stored
-            .recipes
-            .iter()
-            .filter(|r| self.fits_here(&r.system) && r.fails_in_row < DEMOTED_AFTER && !skip.contains(&r.id))
-            .collect();
+        let candidates: Vec<&Recipe> = recipes.iter().filter(|r| self.is_given(r) && !skip.contains(&r.id)).collect();
         let mut found = Found::default();
         if spoken.is_empty() || candidates.is_empty() {
-            found.micros = started.elapsed().as_micros() as u64;
             return found;
         }
         let docs: Vec<Vec<String>> = candidates.iter().map(|r| document(r)).collect();
@@ -274,32 +369,23 @@ impl Memory {
             found.recipes.push(candidates[i].clone());
             found.scores.push(score);
         }
-        found.micros = started.elapsed().as_micros() as u64;
         found
     }
 
     /// App data for this system.
     pub fn fact_for(&self, app: &str) -> Option<String> {
         let s = self.lock();
-        s.stored
-            .facts
-            .iter()
-            .find(|f| f.app.eq_ignore_ascii_case(app) && self.fits_here(&f.system))
-            .map(|f| f.text.clone())
+        let mut facts = s.learned.value.facts.iter();
+        facts.find(|f| f.app.eq_ignore_ascii_case(app) && self.fits_here(&f.system)).map(|f| f.text.clone())
     }
 
     // MARK: Signals
 
     /// Count one use of each given recipe: success (with the steps it took) or failure.
     pub fn record_use(&self, ids: &[String], success: bool, steps: u32) {
-        if ids.is_empty() {
-            return;
-        }
-        let mut s = self.lock();
-        let day = today();
-        for r in s.stored.recipes.iter_mut().filter(|r| ids.contains(&r.id)) {
+        self.count(ids, |r| {
             r.uses += 1;
-            r.last_used = day.clone();
+            r.last_used = today();
             if success {
                 r.wins += 1;
                 r.fails_in_row = 0;
@@ -310,19 +396,35 @@ impl Memory {
                 r.fails += 1;
                 r.fails_in_row += 1;
             }
-        }
-        self.save(&mut s);
+        });
     }
 
     /// The task repeated immediately: what was counted as a success was not.
     pub fn record_repeat(&self, ids: &[String]) {
-        let mut s = self.lock();
-        for r in s.stored.recipes.iter_mut().filter(|r| ids.contains(&r.id)) {
+        self.count(ids, |r| {
             r.wins = r.wins.saturating_sub(1);
             r.fails += 1;
             r.fails_in_row += 1;
+        });
+    }
+
+    /// Notes down what happened with these recipes: the learned ones and the ones of the catalog, each in its file.
+    fn count(&self, ids: &[String], tally: impl Fn(&mut Recipe)) {
+        let mut s = self.lock();
+        let mut learned: Vec<&mut Recipe> = s.learned.value.recipes.iter_mut().filter(|r| ids.contains(&r.id)).collect();
+        learned.iter_mut().for_each(|r| tally(r));
+        if !learned.is_empty() {
+            s.learned.save();
         }
-        self.save(&mut s);
+        for entry in self.catalog.entries().iter().filter(|e| ids.iter().any(|id| id == e.id())) {
+            s.local.refresh();
+            if !s.local.value.is_forgotten(entry) {
+                let mut recipe = s.local.value.recipe(entry);
+                tally(&mut recipe);
+                s.local.value.keep(entry, recipe);
+                s.local.save();
+            }
+        }
     }
 
     // MARK: Changes
@@ -341,12 +443,15 @@ impl Memory {
                 check_text(&when, private)?;
                 check_text(&said, private)?;
                 check_text(&app, private)?;
+                // The lines that a correction leaves as they came with the app are not of the user.
+                let corrected = id.as_deref().and_then(|id| self.catalog.entry(id));
+                let check_line = |line: &str| if corrected.is_some_and(|e| e.has_line(line)) { Ok(()) } else { check_text(line, private) };
                 let mut kept_steps = vec![];
                 for step in steps.iter().map(|x| clean(x, STEP_CHARS)).filter(|x| !x.is_empty()).take(MAX_STEPS) {
                     if has_coordinates(&step) {
                         continue;
                     }
-                    check_text(&step, private)?;
+                    check_line(&step)?;
                     kept_steps.push(step);
                 }
                 if kept_steps.is_empty() {
@@ -354,19 +459,21 @@ impl Memory {
                 }
                 let mut kept_avoid = vec![];
                 for a in avoid.iter().map(|x| clean(x, STEP_CHARS)).filter(|x| !x.is_empty()).take(MAX_AVOID) {
-                    check_text(&a, private)?;
+                    check_line(&a)?;
                     kept_avoid.push(a);
                 }
+                let replaces = corrected.map(|e| e.id().to_string());
                 let mut s = self.lock();
+                let recipes = &mut s.learned.value.recipes;
                 let system = self.system().to_string();
-                let target = id
-                    .as_ref()
-                    .and_then(|id| s.stored.recipes.iter().position(|r| &r.id == id))
+                let target = recipes
+                    .iter()
+                    .position(|r| id.as_ref() == Some(&r.id) || corrected.is_some_and(|e| e.is(&r.replaces)))
                     .or_else(|| {
                         // Nearly the same task: the same «when», or the utterance as its «said» or as the Spanish
                         // «when» of a previous recipe.
                         let (new_when, new_said) = (terms(&when), terms(&said));
-                        s.stored.recipes.iter().position(|r| {
+                        recipes.iter().position(|r| {
                             r.app.eq_ignore_ascii_case(&app)
                                 && self.fits_here(&r.system)
                                 && (similar(&terms(&r.when), &new_when) >= 0.7
@@ -377,7 +484,7 @@ impl Memory {
                     });
                 let id = match target {
                     Some(i) => {
-                        let r = &mut s.stored.recipes[i];
+                        let r = &mut recipes[i];
                         r.when = when;
                         // Without a new «said», the existing one stays.
                         if !said.is_empty() {
@@ -388,11 +495,12 @@ impl Memory {
                         r.avoid = kept_avoid;
                         r.fails_in_row = 0;
                         r.origin = origin.to_string();
+                        r.replaces = replaces.unwrap_or_else(|| std::mem::take(&mut r.replaces));
                         r.id.clone()
                     }
                     None => {
-                        let id = next_id(&s.stored.recipes);
-                        s.stored.recipes.push(Recipe {
+                        let id = next_id(recipes);
+                        recipes.push(Recipe {
                             id: id.clone(),
                             when,
                             said,
@@ -401,27 +509,26 @@ impl Memory {
                             steps: kept_steps,
                             avoid: kept_avoid,
                             origin: origin.to_string(),
+                            replaces: replaces.unwrap_or_default(),
                             last_used: today(),
                             ..Recipe::default()
                         });
-                        if s.stored.recipes.len() > MAX_RECIPES {
+                        if recipes.len() > MAX_RECIPES {
                             // The least useful one goes: fewer successes and, on a tie, the one used longest ago.
-                            if let Some(worst) = s
-                                .stored
-                                .recipes
+                            if let Some(worst) = recipes
                                 .iter()
                                 .enumerate()
                                 .filter(|(_, r)| r.id != id)
                                 .min_by(|a, b| a.1.wins.cmp(&b.1.wins).then(a.1.last_used.cmp(&b.1.last_used)))
                                 .map(|(i, _)| i)
                             {
-                                s.stored.recipes.remove(worst);
+                                recipes.remove(worst);
                             }
                         }
                         id
                     }
                 };
-                self.save(&mut s);
+                s.learned.save();
                 Ok(id)
             }
             Change::Fact { app, text } => {
@@ -438,31 +545,50 @@ impl Memory {
                 }
                 let mut s = self.lock();
                 let system = self.system().to_string();
-                s.stored.facts.retain(|f| !(f.app == app && f.system == system));
+                let facts = &mut s.learned.value.facts;
+                facts.retain(|f| !(f.app == app && f.system == system));
                 if !text.is_empty() {
-                    s.stored.facts.push(AppFact { app: app.clone(), system, text });
+                    facts.push(AppFact { app: app.clone(), system, text });
                 }
-                self.save(&mut s);
+                s.learned.save();
                 Ok(app)
             }
         }
     }
 
+    /// Forgets a recipe. One that came with the app never comes back.
     pub fn remove(&self, id: &str) -> bool {
         let mut s = self.lock();
-        let before = s.stored.recipes.len();
-        s.stored.recipes.retain(|r| r.id != id);
-        let removed = s.stored.recipes.len() < before;
-        if removed {
-            self.save(&mut s);
+        s.local.refresh();
+        let recipes = &mut s.learned.value.recipes;
+        let own = recipes.iter().position(|r| r.id == id).map(|i| recipes.remove(i));
+        // Without the one that corrected it, the one of the catalog would be back.
+        let factory = own.as_ref().map_or(id, |r| &r.replaces);
+        let is_there = self.catalog.entry(factory).is_some_and(|e| !s.local.value.is_forgotten(e));
+        if own.is_some() {
+            s.learned.save();
         }
-        removed
+        if is_there || (own.is_some() && !factory.is_empty()) {
+            s.local.value.forget(factory);
+            s.local.save();
+        }
+        own.is_some() || is_there
     }
 
-    /// Everything, for local control.
+    /// Everything, for local control: first what was learned, then what came with the app and is still used as it came.
     pub fn export(&self) -> Value {
-        let s = self.lock();
-        json!({"recipes": s.stored.recipes, "app_facts": s.stored.facts, "enabled": self.is_enabled()})
+        let mut s = self.lock();
+        let factory = self.factory(&mut s);
+        let mut recipes = s.learned.value.recipes.clone();
+        let as_it_came = |e: &&catalog::Entry| !s.local.value.is_forgotten(e) && !recipes.iter().any(|r| e.is(&r.replaces));
+        let came: Vec<Recipe> = factory.iter().filter(as_it_came).map(|e| s.local.value.recipe(e)).collect();
+        recipes.extend(came);
+        json!({
+            "recipes": recipes,
+            "app_facts": s.learned.value.facts,
+            "enabled": self.is_enabled(),
+            "catalog": s.wanted.value.0,
+        })
     }
 
     /// What reflection needs to see to improve instead of duplicate: the given recipes and similar ones, and the app
@@ -470,7 +596,9 @@ impl Memory {
     pub fn related(&self, ids: &[String], words: &str, apps: &[String]) -> (Vec<Recipe>, Vec<AppFact>) {
         let mut recipes: Vec<Recipe> = {
             let s = self.lock();
-            s.stored.recipes.iter().filter(|r| ids.contains(&r.id)).cloned().collect()
+            let learned = s.learned.value.recipes.iter().filter(|r| ids.contains(&r.id)).cloned();
+            let factory = self.catalog.entries().iter().filter(|e| ids.iter().any(|id| id == e.id()));
+            learned.chain(factory.map(|e| s.local.value.recipe(e))).collect()
         };
         let known: Vec<String> = recipes.iter().map(|r| r.id.clone()).collect();
         for app in apps.iter().map(String::as_str).chain(std::iter::once("")) {
@@ -482,13 +610,8 @@ impl Memory {
             }
         }
         let s = self.lock();
-        let facts = s
-            .stored
-            .facts
-            .iter()
-            .filter(|f| self.fits_here(&f.system) && apps.iter().any(|a| a.eq_ignore_ascii_case(&f.app)))
-            .cloned()
-            .collect();
+        let of_these = |f: &&AppFact| self.fits_here(&f.system) && apps.iter().any(|a| a.eq_ignore_ascii_case(&f.app));
+        let facts = s.learned.value.facts.iter().filter(of_these).cloned().collect();
         (recipes, facts)
     }
 }
@@ -497,9 +620,10 @@ impl Memory {
 
 /// The recipe message that follows the instruction. Truncated at `GIVEN_CHARS`.
 pub fn given_text(recipes: &[Recipe], owner: &str) -> Option<String> {
+    let others = if recipes.iter().any(Recipe::is_factory) { " or tested on others" } else { "" };
     let mut text = format!(
-        "{RECIPES_LEAD} on this {owner} that may fit. They are hints that worked before, not orders: check every screen and \
-follow it when it differs."
+        "{RECIPES_LEAD} on this {owner}{others} that may fit. They are hints that worked before, not orders: check every \
+screen and follow it when it differs."
     );
     let mut count = 0;
     for r in recipes {
