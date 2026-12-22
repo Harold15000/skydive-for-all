@@ -107,6 +107,10 @@ pub fn from_status(status: u16, body: &str) -> ModelError {
 /// The error code of an `error` or `response.failed` event.
 pub fn error_code(event: &Value) -> Option<String> {
     let error = event.get("response").and_then(|r| r.get("error")).filter(|e| e.is_object()).or_else(|| event.get("error"));
+    // The type says that there is no credit left; the code has changed (`credit_balance_exhausted`).
+    if error.and_then(|e| e.get("type")).and_then(Value::as_str) == Some("insufficient_quota") {
+        return Some("insufficient_quota".into());
+    }
     let code = error
         .and_then(|e| e.get("code").and_then(Value::as_str).or_else(|| e.get("type").and_then(Value::as_str)))
         .or_else(|| event.get("code").and_then(Value::as_str));
@@ -274,5 +278,10 @@ mod tests {
         assert!(!e.hint.contains("secreto"));
         assert_eq!(from_status(429, "{\"code\":\"insufficient_quota\"}").code, "quota_exceeded");
         assert_eq!(from_status(503, "").code, "server_error");
+        // As it came from the server on 22 December 2026, over the socket and over HTTPS.
+        let empty = json!({"type": "error", "error": {"type": "insufficient_quota", "code": "credit_balance_exhausted", "message": "x"}});
+        assert_eq!(Reply::default().take(&empty, &log, &mut sink).unwrap_err().code, "quota_exceeded");
+        assert_eq!(failure(error_code(&empty).as_deref()).code, "quota_exceeded");
+        assert_eq!(from_status(429, &empty["error"].to_string()).code, "quota_exceeded");
     }
 }

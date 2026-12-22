@@ -174,7 +174,9 @@ struct Draft {
     /// How many chunks of `said` have already been searched in the recipes.
     searched: usize,
     given: Vec<String>,
+    /// All the apps that were in front, and the one that is now.
     apps: Vec<String>,
+    front: String,
     steps: u32,
     corrected: bool,
     /// What was under each click, uncompressed: it compresses only if the task goes to reflection. From a long task,
@@ -249,7 +251,7 @@ struct State {
     wakes: usize,
     draft: Draft,
     /// What was asked and done before this task, as the model got it: a long task keeps it when it is summed up.
-    before: Option<String>,
+    before: Option<Message>,
     /// Where the messages of the task before this one start in the history.
     last_from: usize,
     /// Apps whose data the model already saw in the current chain: without a chain, they are given again.
@@ -534,8 +536,24 @@ impl Inner {
 
     /// There is unfinished work to continue with.
     pub fn can_continue(&self) -> bool {
-        let s = self.lock();
+        let mut s = self.lock();
+        if !s.task_open {
+            self.forget_if_asked(&mut s);
+        }
         !s.task_open && s.interrupted.is_some()
+    }
+
+    /// The user made it forget what they had asked: neither the last messages nor unfinished work are left.
+    fn forget_if_asked(&self, s: &mut State) -> bool {
+        let wiped = self.memory.conversation.take_wiped();
+        if wiped {
+            s.history.clear();
+            s.last_from = 0;
+            s.before = None;
+            s.interrupted = None;
+            s.chain = None;
+        }
+        wiped
     }
 
     /// While a spoken phrase has started and its end has not arrived.
@@ -1121,6 +1139,7 @@ the same one again if it is not finished, or end the task."
         // What is drawn is no longer from the previous guide, and its pending steps no longer apply.
         self.marks.new_task(now_ms());
         s.task_open = true;
+        self.forget_if_asked(s);
         s.ledger = s.interrupted.as_ref().map(|i| i.0.clone()).unwrap_or_default();
         if s.interrupted.is_some() {
             // It goes on: its end will tell both.
@@ -1143,11 +1162,14 @@ the same one again if it is not finished, or end the task."
             return;
         }
         s.task_ended = true;
-        if !s.ledger.instructions.is_empty() {
+        if self.forget_if_asked(s) {
+            // It includes this task: nothing is learned from it either.
+            s.draft = Draft::default();
+        } else if !s.ledger.instructions.is_empty() {
             let entry = conversation::Entry {
                 at: wall_ms(now_ms()),
                 asked: s.ledger.instructions.clone(),
-                app: s.draft.apps.last().cloned().unwrap_or_default(),
+                app: s.draft.front.clone(),
                 sent: s.ledger.sent(),
                 end: end.to_string(),
                 notes: s.ledger.notes.clone(),
@@ -1207,7 +1229,9 @@ the same one again if it is not finished, or end the task."
         });
         let from = draft.from.min(s.history.len());
         let mut lines = vec![];
-        let mut typed = vec![];
+        // Also what was typed before the history was summed up, because the summary has it.
+        let mut typed: Vec<String> =
+            s.ledger.actions.iter().filter_map(|a| a.what.strip_prefix("type ")).map(|t| t.trim_end_matches('…').to_string()).collect();
         for m in &s.history[from..] {
             if m.role == "assistant" {
                 typed.extend(m.content.lines().filter_map(|l| l.strip_prefix("type ")).map(str::to_string));
@@ -1387,10 +1411,11 @@ the same one again if it is not finished, or end the task."
             s.history.drain(..from);
             // The recipes were for the previous task; the ones for this one are searched with its words.
             s.history.retain(|m| !(m.role == "user" && (m.content.starts_with(RECIPES_LEAD) || m.content.starts_with(conversation::LEAD))));
-            s.before = self.memory.conversation.text(wall_ms(now_ms()), self.memory.is_enabled());
-            if let Some(text) = s.before.clone() {
-                s.task_log.write("conversation_given", json!({"length": text.chars().count(), "tasks": text.matches("\n- ").count()}));
-                s.history.insert(0, Message::user(text));
+            s.before = self.memory.conversation.text(wall_ms(now_ms()), self.memory.is_enabled()).map(Message::told);
+            if let Some(told) = s.before.clone() {
+                let tasks = told.content.matches("\n- ").count();
+                s.task_log.write("conversation_given", json!({"length": told.content.chars().count(), "tasks": tasks}));
+                s.history.insert(0, told);
             }
             s.draft.from = s.history.len();
             s.last_from = s.draft.from;
@@ -1728,7 +1753,7 @@ different way is left."
             return;
         }
         let tail: Vec<Message> = s.history[s.history.len() - LAST_MESSAGES..].to_vec();
-        let mut history: Vec<Message> = s.before.iter().map(|text| Message::user(text.clone())).collect();
+        let mut history: Vec<Message> = s.before.iter().cloned().collect();
         s.draft.from = history.len();
         s.last_from = s.draft.from;
         history.push(Message::user(format!("The task so far.\n{}", s.ledger.summary(os.owner_machine()))));
@@ -1885,6 +1910,7 @@ have changed things since, so only the new image counts. Never repeat what was s
         model.effort = s.effort.clone();
         let chain = s.chain.take();
         s.draft.steps += 1;
+        s.draft.front = app.clone().unwrap_or_default();
         if let Some(app) = app.as_ref().filter(|a| !s.draft.apps.contains(a)) {
             s.draft.apps.push(app.clone());
         }

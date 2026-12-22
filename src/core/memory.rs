@@ -153,6 +153,14 @@ impl Memory {
         self.enabled.load(Ordering::SeqCst)
     }
 
+    /// What the settings say when the app opens. Turned off, what was asked before leaves the disk too.
+    pub fn start(&self, on: bool) {
+        self.set_enabled(on);
+        if !on {
+            self.conversation.clear();
+        }
+    }
+
     pub fn set_enabled(&self, on: bool) {
         self.enabled.store(on, Ordering::SeqCst);
     }

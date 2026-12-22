@@ -11,6 +11,7 @@ use super::key::Key;
 use super::spend::Spend;
 use crate::core::clock::{now_ms, sleep_ms};
 use crate::core::log::Log;
+use crate::core::conversation::Told;
 use crate::core::model::{Chain, Message, Model, ModelOptions, ReplyBox, ReplySink, Request};
 use crate::core::screen::synthetic_frame;
 
@@ -70,6 +71,20 @@ fn ask(client: &OpenAi, request: &Request) -> (Result<(), crate::core::model::Mo
     let mut sink = Collect::default();
     let result = client.respond(request, &Log::none(), &AtomicBool::new(false), &reply, &mut sink);
     (result, reply, sink)
+}
+
+#[test]
+fn what_was_asked_before_is_marked_for_the_cache_in_two_blocks() {
+    let content = |stable: usize| {
+        let told = Message::told(Told { text: "What the user asked\n- «ñ»\n- new".into(), stable });
+        request(vec![told, Message::user("Instruction: x")], None).body(None, false)["input"][1]["content"].clone()
+    };
+    let first = "What the user asked\n- «ñ»";
+    let parts = content(first.len());
+    assert_eq!((parts[0]["text"].as_str(), parts[1]["text"].as_str()), (Some(first), Some("\n- new")));
+    assert!(parts.as_array().unwrap().iter().all(|p| p["prompt_cache_breakpoint"]["mode"] == "explicit"));
+    // While there are few, there is only one.
+    assert_eq!(content(0).as_array().unwrap().len(), 1);
 }
 
 #[test]

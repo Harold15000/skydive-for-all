@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 
+use super::conversation::Told;
 use super::ledger::EarlierScreen;
 use super::screen::{Detail, Frame};
 
@@ -13,15 +14,38 @@ use super::screen::{Detail, Frame};
 pub struct Message {
     pub role: &'static str,
     pub content: String,
+    /// Where each block ends that later requests start with too, in bytes. Empty: nothing of it is marked for the cache.
+    pub blocks: Vec<usize>,
 }
 
 impl Message {
     pub fn user(text: impl Into<String>) -> Message {
-        Message { role: "user", content: text.into() }
+        Message { role: "user", content: text.into(), blocks: vec![] }
+    }
+
+    /// What was asked before: the part that the next tasks start with too, and all of it, for the rest of this one.
+    pub fn told(told: Told) -> Message {
+        let blocks = vec![told.stable, told.text.len()];
+        Message { role: "user", content: told.text, blocks }
     }
 
     pub fn assistant(text: impl Into<String>) -> Message {
-        Message { role: "assistant", content: text.into() }
+        Message { role: "assistant", content: text.into(), blocks: vec![] }
+    }
+
+    fn body(&self) -> Value {
+        if self.blocks.is_empty() {
+            return json!(self.content);
+        }
+        let mut from = 0;
+        let mut parts = vec![];
+        for &end in self.blocks.iter().filter(|&&end| end > 0) {
+            parts.push(json!({
+                "type": "input_text", "text": &self.content[from..end], "prompt_cache_breakpoint": {"mode": "explicit"},
+            }));
+            from = end;
+        }
+        json!(parts)
     }
 }
 
@@ -138,7 +162,7 @@ impl Request {
         }
         let from = chain.map_or(0, |c| c.from.min(self.history.len()));
         for m in &self.history[from..] {
-            input.push(json!({"role": m.role, "content": m.content}));
+            input.push(json!({"role": m.role, "content": m.body()}));
         }
         input.push(json!({"role": "user", "content": content}));
         let mut body = json!({

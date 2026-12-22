@@ -145,12 +145,13 @@ Hyprland. Your tasks, your network and your account will give other numbers.
 ## Privacy and safety
 
 **What leaves your computer.** While a task runs, OpenAI receives images of the monitor where the pointer is, your words,
-where the pointer was while you said them, what you asked in the last two days, and what the app has learned that applies. While you hold the talk key it also receives
+where the pointer was while you said them, and what the app has learned that applies. So that it can go on from there, it also
+receives your orders of the last two days with how they ended: what the app answered and, of the newest, what it typed and noted. While you hold the talk key it also receives
 your voice; in hands-free mode, the microphone stays open until you turn it off. The requests to the model ask OpenAI not to store
 them. There is no other server, no telemetry and no automatic update.
 
-**What stays.** Your API key, your settings, what it learned and what you asked in the last two days are in one folder.
-`skydive-for-all ctl forget` deletes what you asked, and `memory = no` keeps none of it on the disk. Logs have times, sizes, fixed names and
+**What stays.** Your API key, your settings, what it learned and those orders of the last two days are in one folder.
+`skydive-for-all ctl forget` deletes the orders, and with `memory = no` they are never on the disk. Logs have times, sizes, fixed names and
 positions on the screen, never what you say, type or see. On Windows the API key is encrypted for your user; on macOS and Linux it
 is a file that only your user can read.
 

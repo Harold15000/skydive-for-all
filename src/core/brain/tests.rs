@@ -728,7 +728,15 @@ fn folder(name: &str) -> std::path::PathBuf {
 /// The messages of each request that has the instructions, without the image.
 fn told(s: &Session) -> Vec<Vec<String>> {
     let requests = s.model.requests.lock().unwrap();
-    let list = |r: &serde_json::Value| r["input"].as_array().unwrap().iter().filter_map(|m| m["content"].as_str().map(str::to_string)).collect();
+    let text = |m: &serde_json::Value| match &m["content"] {
+        serde_json::Value::String(text) => Some(text.clone()),
+        // What was asked before comes in blocks. The image also does, and the instructions, which are not from the user.
+        parts if m["role"] == "user" && parts[parts.as_array()?.len() - 1]["type"] == "input_text" => {
+            Some(parts.as_array()?.iter().filter_map(|p| p["text"].as_str()).collect())
+        }
+        _ => None,
+    };
+    let list = |r: &serde_json::Value| r["input"].as_array().unwrap().iter().filter_map(text).collect();
     requests.iter().filter(|r| r["input"][0]["role"] == "developer").map(list).collect()
 }
 
@@ -780,6 +788,38 @@ fn new_words_go_on_from_a_long_task_also_after_the_app_was_closed() {
     assert!(told(&s).last().unwrap()[0].contains("\"and the next one\""));
     s.brain.shutdown();
     assert!(!std::fs::read_to_string(dir.join("conversation.json")).unwrap().contains("and the next one again"));
+}
+
+#[test]
+fn when_the_user_makes_it_forget_nothing_of_the_last_task_is_left() {
+    let dir = folder("forget");
+    let memory = Arc::new(Memory::load(dir.join("recipes.json"), Os::Windows));
+    let s = session_with(ScriptedModel::new(one_long_task(2)), Arc::new(Lessons::in_memory()), memory.clone());
+    s.brain.submit("write the secret word");
+    s.ending();
+    memory.conversation.clear();
+    s.next_task("open the calculator");
+    let last = told(&s).pop().unwrap();
+    assert_eq!(last.len(), 1, "{last:?}");
+    assert!(memory.conversation.export().to_string().contains("calculator"));
+    // Deleting the file is the same.
+    std::fs::remove_file(dir.join("conversation.json")).unwrap();
+    s.next_task("and close it");
+    assert_eq!(told(&s).pop().unwrap().len(), 1);
+    s.brain.shutdown();
+}
+
+#[test]
+fn unfinished_work_is_also_forgotten() {
+    let s = slow_session(150.0, |_| vec!["ask_user which one?".into()]);
+    s.brain.submit("write the secret word");
+    assert_eq!(s.ending().kind, EventKind::Asked);
+    s.memory.conversation.clear();
+    assert!(!s.brain.can_continue());
+    s.next_task("the first one");
+    let last = told(&s).pop().unwrap();
+    assert!(last.len() == 1 && !last[0].contains("secret"), "{last:?}");
+    s.brain.shutdown();
 }
 
 #[test]

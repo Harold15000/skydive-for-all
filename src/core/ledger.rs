@@ -38,31 +38,43 @@ pub struct ActionRecord {
     pub state: ActionState,
 }
 
+/// In one line. The items of a list stay apart: «Ana / Luis / Marta».
+pub fn one_line(text: &str) -> String {
+    let lines = text.lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "));
+    lines.filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" / ")
+}
+
 /// One line of at most `limit` characters; «…» says that there was more.
 pub fn cut(text: &str, limit: usize) -> String {
-    let one = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let one = one_line(text);
     if one.chars().count() <= limit { one } else { format!("{}…", one.chars().take(limit.saturating_sub(1)).collect::<String>()) }
 }
 
-/// The words of the user in a task, whole if they fit. If not, the first ones, which say what it is about, and the newest.
-pub fn joined(words: &[String], between: &str, limit: usize) -> String {
-    let Some((first, rest)) = words.split_first() else { return String::new() };
-    let first = cut(first, if rest.is_empty() { limit } else { limit * 2 / 3 });
-    let mut left = limit.saturating_sub(first.chars().count());
-    let mut out = vec![];
-    for w in rest.iter().rev() {
-        let w = cut(w, limit);
-        let length = w.chars().count() + between.chars().count();
-        if length > left {
-            out.push("…".to_string());
+/// The newest of the pieces that fit in `limit`, whole and in their order; «…» says that there were more. If the last one
+/// alone does not fit, how it starts and how it ends.
+pub fn newest(pieces: &[String], between: &str, limit: usize) -> String {
+    let mut kept: Vec<String> = vec![];
+    let mut left = limit;
+    for piece in pieces.iter().rev() {
+        let length = piece.chars().count() + between.chars().count();
+        if length > left && !kept.is_empty() {
+            kept.push("…".into());
             break;
         }
-        left -= length;
-        out.push(w);
+        left = left.saturating_sub(length);
+        kept.push(ends(piece, limit));
     }
-    out.push(first);
-    out.reverse();
-    out.join(between)
+    kept.reverse();
+    kept.join(between)
+}
+
+fn ends(text: &str, limit: usize) -> String {
+    let all: Vec<char> = text.chars().collect();
+    if all.len() <= limit {
+        return text.to_string();
+    }
+    let half = limit / 2;
+    all[..half].iter().chain(['…'].iter()).chain(&all[all.len() - half..]).collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,7 +95,7 @@ pub struct Ledger {
 pub const NOTES_LIMIT: usize = 6000;
 pub const NOTE_LIMIT: usize = 600;
 pub const NOTES_WARNING: usize = 4800;
-/// What is kept of the text of a command, and of the words of the user when they are summed up.
+/// What is kept of the text of a command, and of the words that followed the first ones when they are summed up.
 const ACTION_LIMIT: usize = 60;
 const INSTRUCTIONS_LIMIT: usize = 3_000;
 
@@ -201,9 +213,13 @@ impl Ledger {
                 .collect();
             if found.is_empty() { "nothing".to_string() } else { found.join(", ") }
         };
+        // The first words say what it is about: they always go whole, as they came. Of the ones that followed, the newest.
+        let words = match self.instructions.split_first() {
+            Some((first, rest)) if !rest.is_empty() => format!("{first}\nThen: {}", newest(rest, "\nThen: ", INSTRUCTIONS_LIMIT)),
+            first => first.map(|(first, _)| first.clone()).unwrap_or_default(),
+        };
         format!(
-            "Instruction: {}\nSent to the {}: {}. Not done: {}.",
-            joined(&self.instructions, "\nThen: ", INSTRUCTIONS_LIMIT),
+            "Instruction: {words}\nSent to the {}: {}. Not done: {}.",
             machine,
             list(&[ActionState::Sent, ActionState::Partial, ActionState::Verified]),
             list(&[ActionState::Queued, ActionState::Refused, ActionState::Cancelled]),
@@ -320,15 +336,22 @@ mod tests {
     #[test]
     fn what_a_task_is_about_is_not_lost_among_the_words_that_follow() {
         let mut l = Ledger::default();
-        l.told("the guests are Ana, Luis and Marta");
+        let list = format!("write these guests:\n{}", "Ana Ruiz\n".repeat(900));
+        l.told(&list);
         for i in 0..300 {
             l.told(&format!("next, number {i}"));
         }
         let text = l.summary("PC");
-        assert!(text.starts_with("Instruction: the guests are Ana, Luis and Marta\nThen: …\nThen: next, number "), "{text}");
-        assert!(text.contains("Then: next, number 299\nSent") && text.chars().count() < INSTRUCTIONS_LIMIT + 200, "{text}");
-        assert_eq!(joined(&["a".into(), "b".into()], " / ", 100), "a / b");
-        assert_eq!(cut("one\n two  three", 9), "one two …");
+        assert!(text.starts_with(&format!("Instruction: {list}\nThen: …\nThen: next, number ")), "{text}");
+        assert!(text.contains("Then: next, number 299\nSent"), "{text}");
+        assert!(text.chars().count() < list.chars().count() + INSTRUCTIONS_LIMIT + 100);
+        let pieces = |list: &[&str]| list.iter().map(|p| p.to_string()).collect::<Vec<_>>();
+        assert_eq!(newest(&pieces(&["one", "two", "three"]), " / ", 100), "one / two / three");
+        assert_eq!(newest(&pieces(&["one", "two", "three"]), " / ", 16), "… / two / three");
+        assert_eq!(newest(&pieces(&["one", "0123456789"]), " / ", 6), "… / 012…789");
+        assert_eq!(newest(&[], " / ", 6), "");
+        assert_eq!(one_line("one\n\n  two   three\n"), "one / two three");
+        assert_eq!(cut("one\n two  three", 9), "one / tw…");
     }
 
     #[test]

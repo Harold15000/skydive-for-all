@@ -134,7 +134,7 @@ fn session(data: &Path) -> Result<(), String> {
     }
     let lessons = Arc::new(Lessons::load(data.join("lessons.md")));
     let memory = Arc::new(Memory::load(data.join("recipes.json"), Os::Linux));
-    memory.set_enabled(config.memory);
+    memory.start(config.memory);
     let spend = Arc::new(Spend::open(data.join("spend.jsonl"), config.cap_usd));
     let key = if config.is_simulated() { None } else { key::load(data) };
     let model: Arc<dyn Model> = match &key {
