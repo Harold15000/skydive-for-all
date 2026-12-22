@@ -11,6 +11,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 PRIVATE = re.compile(r'(?i)token|\.env|\.dpapi|\.pyc|key\.txt|\.conf$|\.jsonl|\.log$|recipes\.json|lessons\.md|/\.git')
 COMMON = {'README.md', 'LICENSE', 'NOTICE', 'THIRD-PARTY.txt'}
+# The folder of whoever built it.
+HOME = re.compile(rb'(/home/|/Users/|[A-Z]:\\Users\\)[\w.-]+[/\\][\w./\\-]{0,60}')
 
 
 def check_names(names, required, archive):
@@ -19,6 +21,11 @@ def check_names(names, required, archive):
     assert not [n for n in names if PRIVATE.search(n)], names
     assert set(names) == required | COMMON, (archive, names)
     print(archive, len(names), 'files: OK')
+
+
+def check_program(data, start):
+    assert data.startswith(start), data[:16]
+    assert not HOME.search(data), HOME.search(data).group()
 
 
 def check_tar(path, version, required, programs):
@@ -41,7 +48,7 @@ def check_mac(path, version):
     files = check_tar(path, version, {'install.sh', program, app + 'Info.plist', app + 'PkgInfo', app + '_CodeSignature/CodeResources',
                                       *(f'{app}Resources/{name}' for name in resources)}, {'install.sh', program})
     # A 64-bit Mach-O for arm64.
-    assert files[program].startswith(bytes.fromhex('cffaedfe0c000001'))
+    check_program(files[program], bytes.fromhex('cffaedfe0c000001'))
     info = plistlib.loads(files[app + 'Info.plist'])
     assert info['CFBundleShortVersionString'] == info['CFBundleVersion'] == version, info
     # The installer only accepts and replaces the app of this identifier.
@@ -59,11 +66,11 @@ def main():
         check_names(f.namelist(), {'Install.cmd', 'Install.ps1', 'skydive-for-all.exe', 'skydive.ico'}, windows)
         assert f.testzip() is None
         program = f.read('skydive-for-all.exe')
-        assert program.startswith(b'MZ')
+        check_program(program, b'MZ')
         assert f'ProductVersion\0{version}\0'.encode('utf-16-le') in program, 'assets/skydive.rc has another version'
 
     files = check_tar(root / linux, version, {'install.sh', 'skydive-for-all', 'skydive.png'}, {'install.sh', 'skydive-for-all'})
-    assert files['skydive-for-all'].startswith(b'\x7fELF')
+    check_program(files['skydive-for-all'], b'\x7fELF')
     if mac in names:
         check_mac(root / mac, version)
     else:

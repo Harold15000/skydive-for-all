@@ -51,8 +51,9 @@ def epoch():
 
 def binary(target, *link):
     command = ['cargo', 'rustc', '--release', '--frozen', '--bin', APP, '--target', target]
-    run(*command, '--', *[f'-Clink-arg={a}' for a in link], f'--remap-path-prefix={ROOT}=.',
-        f'--remap-path-prefix={Path.home()}=~')
+    # In the libraries too: nothing in the program says where it was built. The last one that fits counts.
+    flags = '\x1f'.join(f'--remap-path-prefix={folder}={name}' for folder, name in ((Path.home(), '~'), (ROOT, '.')))
+    run(*command, '--', *[f'-Clink-arg={a}' for a in link], env={**os.environ, 'CARGO_ENCODED_RUSTFLAGS': flags})
     folder = Path(os.environ.get('CARGO_TARGET_DIR', ROOT / 'target'))
     return (folder / target / 'release' / (APP + '.exe' if 'windows' in target else APP)).read_bytes()
 
