@@ -23,7 +23,7 @@ pub struct AppLaunch {
 pub trait Desktop: Send + Sync {
     /// A guide waits for user clicks: where they are only heard while acting (Hyprland), keep hearing them.
     fn expect_clicks(&self) {}
-    /// The app is told that the user presses keys, never which. False on Hyprland without `/dev/input`.
+    /// The app is told of every key the user presses, never which. If not, what they type shows on the screen.
     fn sees_keys(&self) -> bool {
         true
     }

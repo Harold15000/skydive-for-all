@@ -138,8 +138,9 @@ impl Desktop for LinDesktop {
         }
     }
 
+    /// Without `/dev/input` none is seen, and with it, not the ones that come from another computer, as with LAN Mouse.
     fn sees_keys(&self) -> bool {
-        self.watch.get().is_some_and(|w| w.source() == super::watch::Source::Evdev)
+        false
     }
 
     fn target(&self, _at: Point) -> Target {
