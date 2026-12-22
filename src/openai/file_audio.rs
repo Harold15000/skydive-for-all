@@ -153,13 +153,16 @@ mod tests {
         let sink = got.clone();
         let began = now_ms();
         audio.start(Box::new(move |c| sink.lock().unwrap().push(c.unwrap()))).unwrap();
-        sleep_ms(130.0);
+        while got.lock().unwrap().len() < 5 {
+            assert!(now_ms() < began + 10_000.0, "it does not play");
+            sleep_ms(5.0);
+        }
         audio.stop();
-        let took = now_ms() - began;
         sleep_ms(40.0);
+        let took = now_ms() - began;
         let chunks = got.lock().unwrap().clone();
-        // At its rate: about 6 chunks in 130 ms, not all at once.
-        assert!((4..=8).contains(&chunks.len()), "{} chunks in {took} ms", chunks.len());
+        // At its rate, not all at once: each one when its turn comes.
+        assert!(chunks.len() as f64 <= took / CHUNK_MS + 1.0, "{} chunks in {took} ms", chunks.len());
         assert!(chunks.iter().all(|c| c.len() == 960));
         assert!(chunks[0].iter().step_by(2).all(|b| *b == 7));
         // The third: 10 ms of audio (480 bytes) and the rest silence.

@@ -9,6 +9,7 @@
 //!   probe keymap                   the codes and levels it would use for characters outside the layout
 //!   probe watch SECONDS            shows what the watcher of the user sees
 //!   probe idle SECONDS             waits until the user has not touched the PC for SECONDS (or says that they are using it)
+//!   probe activity SECONDS         when the user does something, as the compositor tells it (it sets nothing up)
 //!   probe partials WAV [hands_free]  when each piece of the transcription of a recorded sentence arrives
 
 use std::sync::Arc;
@@ -50,12 +51,13 @@ pub fn main(args: &[String]) -> i32 {
             super::idle::wait_idle(seconds)
                 .map(|idle| if idle { format!("idle: {seconds:.0} s without use") } else { "active: somebody is using it".into() })
         }
+        Some("activity") => activity(number(1).unwrap_or(10.0)),
         Some("partials") => super::probe_voice::partials(arg(1), arg(2)),
         Some("text_after") => match (number(1), arg(2)) {
             (Some(ms), Some(t)) => act_after(ms, InputAction::Text(t)),
             _ => Err("usage: probe text_after MS TEXT".into()),
         },
-        _ => Err(concat!("usage: ", tech_name!(), " probe screen|windows|click|key|text|text_after|keymap|watch|idle|partials …").to_string()),
+        _ => Err(concat!("usage: ", tech_name!(), " probe screen|windows|click|key|text|text_after|keymap|watch|idle|activity|partials …").to_string()),
     };
     match result {
         Ok(line) => {
@@ -250,6 +252,18 @@ fn act_after(ms: f64, action: InputAction) -> Result<String, String> {
     // Let the compositor process it before exiting (on close, the virtual keyboard disappears).
     sleep_ms(150.0);
     Ok(format!("done in {:.0} ms", now_ms() - started))
+}
+
+fn activity(seconds: f64) -> Result<String, String> {
+    let compositor = Compositor::detect();
+    let until = now_ms() + seconds * 1000.0;
+    let mut pointer = compositor.cursor();
+    super::idle::listen(&|| now_ms() < until, &mut |began| {
+        let at = compositor.cursor();
+        let moved = std::mem::replace(&mut pointer, at) != at;
+        println!("{:.0} since {began:.0}, the pointer {}", now_ms(), if moved { "moved" } else { "did not move" });
+    })?;
+    Ok("end".into())
 }
 
 fn watcher(seconds: f64) -> Result<String, String> {
