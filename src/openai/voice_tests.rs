@@ -274,7 +274,8 @@ fn hold_to_talk_delivers_the_sentence() {
 
 #[test]
 fn a_tap_sends_nothing() {
-    let s = Setup::new(&["no"], true, VoiceOptions::default());
+    // Far longer than the tap, also on a busy machine.
+    let s = Setup::new(&["no"], true, VoiceOptions { hold_after: 5_000.0, ..VoiceOptions::default() });
     s.input.keep_ready(|| true);
     s.wait_event(|e| *e == VoiceEvent::Connected);
     s.input.start(false).unwrap();

@@ -599,14 +599,20 @@ mod tests {
 
     /// A gray screen whose box changes color starting from `at`.
     struct Button {
-        at: f64,
+        at: std::sync::Mutex<f64>,
+    }
+
+    impl Button {
+        fn at(at: f64) -> Button {
+            Button { at: at.into() }
+        }
     }
 
     impl FrameSource for Button {
         fn latest(&self) -> Option<Arc<Frame>> {
             let now = now_ms();
             let mut data = [60u8, 60, 60, 255].repeat(W * H);
-            if now >= self.at {
+            if now >= *self.at.lock().unwrap() {
                 for y in 10..30 {
                     for x in 100..180 {
                         data[(y * W + x) * 4..(y * W + x) * 4 + 3].copy_from_slice(&[200, 120, 40]);
@@ -627,22 +633,26 @@ mod tests {
         let board = Board::new();
         let area = Rect::new(100.0, 10.0, 80.0, 20.0);
         board.await_user(Some(area), now_ms());
-        let changes_at = now_ms() + 200.0;
-        watch(board.clone(), Arc::new(Button { at: changes_at }), true, Box::new(|| {}), Box::new(|_| {}));
+        let button = Arc::new(Button::at(f64::INFINITY));
+        watch(board.clone(), button.clone(), true, Box::new(|| {}), Box::new(|_| {}));
         sleep_ms(80.0);
         // Without a click, the change is not enough; with a click and no change, neither is it.
         assert!(board.user_clicked(None, now_ms()));
         sleep_ms(50.0);
         assert_eq!(board.user_done(), Some(false));
-        sleep_ms(200.0);
-        assert_eq!(board.user_done(), Some(true));
+        let changed = now_ms();
+        *button.at.lock().unwrap() = changed;
+        while board.user_done() != Some(true) {
+            assert!(now_ms() < changed + CLICK_WAIT_MS, "the click was not seen");
+            sleep_ms(5.0);
+        }
         board.stop_waiting();
     }
 
     #[test]
     fn the_result_of_a_step_is_the_screen_after_it_changes() {
         let clicked = now_ms();
-        let frames = Button { at: clicked + 200.0 };
+        let frames = Button::at(clicked + 200.0);
         let mut before = BeforeClick::default();
         before.keep(frames.latest().unwrap());
         assert!(before.wait_change(&frames, clicked, &[], &|| false));
@@ -651,7 +661,7 @@ mod tests {
         assert!((200.0 + STEP_QUIET_MS..1_200.0).contains(&took), "{took} ms");
         // What only the marks change does not count, and nothing is waited for ever.
         let clicked = now_ms();
-        let frames = Button { at: clicked + 100.0 };
+        let frames = Button::at(clicked + 100.0);
         let mut before = BeforeClick::default();
         before.keep(frames.latest().unwrap());
         assert!(!before.wait_change(&frames, clicked, &[Rect::new(98.0, 8.0, 84.0, 24.0)], &|| false));
