@@ -933,6 +933,25 @@ fn a_walk_waits_for_the_user_and_their_click_does_not_take_over() {
     s.brain.shutdown();
 }
 
+#[test]
+fn stopping_a_walk_takes_its_marks_away() {
+    let s = session(
+        |_| vec!["box 30 30 40 20".into(), "step 40 60 1 Open".into(), "wait_user 30 30 40 20".into()],
+        Arc::new(Lessons::in_memory()),
+    );
+    s.brain.submit("show me how to save");
+    waiting(&s, 1);
+    // Drawn, and staying while the step is awaited.
+    assert!(s.drawn.shows.lock().unwrap().last().unwrap().iter().all(|m| m.fade_at.is_none()));
+    assert_eq!(s.drawn.last().len(), 2);
+    s.brain.stop_task(Rejection::Cancelled, true, None);
+    assert_eq!(s.ending().kind, EventKind::Stopped);
+    assert!(s.drawn.last().is_empty(), "{:?}", s.drawn.last());
+    assert_eq!(s.logged("marks_cleared").iter().map(|l| l["why"].clone()).collect::<Vec<_>>(), ["ended"]);
+    assert!(!s.brain.inner.user_input(Rejection::TakeoverClick), "the click is theirs again");
+    s.brain.shutdown();
+}
+
 /// On macOS the capture starts when a task needs it: the first image takes a moment, and without the permission there is none.
 #[test]
 fn a_task_waits_for_the_first_image_and_starts_once() {

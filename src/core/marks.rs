@@ -356,6 +356,8 @@ pub enum Cleared {
     Input,
     /// The user performed a step of a walk.
     Step,
+    /// The task was stopped, or ended with a step still to do.
+    Ended,
 }
 
 impl Cleared {
@@ -365,6 +367,7 @@ impl Cleared {
             Cleared::Model => "model",
             Cleared::Input => "input",
             Cleared::Step => "step",
+            Cleared::Ended => "ended",
         }
     }
 }
@@ -451,7 +454,8 @@ impl State {
         if matches!(mark.shape, Shape::Now { .. }) {
             return Some(mark.drawn_at + NOW_MS);
         }
-        if self.kept || self.speaking {
+        // While a step is awaited, what is on the screen is that step, whichever task drew it.
+        if self.kept || self.speaking || self.waiting.is_some() {
             return None;
         }
         let guided = self
@@ -725,26 +729,36 @@ impl Board {
         s.unseen_click = None;
     }
 
-    /// `wait_user`: waits for the user to take the step.
+    /// The task ended, `stopped` by the user or not. If they stopped it, or a step was still to do, its marks say nothing
+    /// any more; what they asked to keep stays. True if there was anything.
+    pub fn end_task(&self, stopped: bool, now: f64) -> bool {
+        let over = {
+            let s = self.lock();
+            !s.kept && (stopped || s.waiting.is_some())
+        };
+        let had = over && self.clear(now);
+        self.end_walk();
+        had
+    }
+
+    /// `wait_user`: waits for the user to take the step. Until then, nothing on the screen fades.
     pub fn await_user(&self, area: Option<Rect>, now: f64) {
-        let mut s = self.lock();
-        s.walking = true;
-        s.waiting = Some(UserWait { area, done: false });
-        s.unseen_click = None;
-        if s.guide.is_some() {
-            s.touch_guide(now);
+        {
+            let mut s = self.lock();
+            s.prune(now);
+            s.walking = true;
+            s.waiting = Some(UserWait { area, done: false });
+            s.unseen_click = None;
+            if s.guide.is_some() {
+                s.touch_guide(now);
+            }
         }
+        self.changed(now);
     }
 
     /// What is awaited is still pending, already done, or no longer awaited (None).
     pub fn user_done(&self) -> Option<bool> {
         self.lock().waiting.map(|w| w.done)
-    }
-
-    pub fn stop_waiting(&self) {
-        let mut s = self.lock();
-        s.waiting = None;
-        s.unseen_click = None;
     }
 
     /// There is a guide waiting for the user: their mouse and keys are part of it, they do not take control.
@@ -1498,7 +1512,7 @@ callout 40 50 «Llamar a Juan»."
         assert_eq!(board.user_done(), Some(false));
         assert!(board.user_clicked(Some(Point::new(2010.0, 110.0)), 2.0));
         assert_eq!(board.user_done(), Some(true));
-        board.stop_waiting();
+        board.clear(2.2);
         assert_eq!(board.user_done(), None);
         // The walk continues: between steps, its click does not take over, until it ends.
         assert!(board.expects_user() && board.user_clicked(Some(Point::new(1.0, 1.0)), 2.5));
@@ -1515,6 +1529,37 @@ callout 40 50 «Llamar a Juan»."
         board.cue(Trigger::Click(area), Action::Erase("x".into()), 6.0);
         board.new_task(7.0);
         assert!(!board.expects_user());
+    }
+
+    #[test]
+    fn nothing_fades_while_a_step_is_awaited_whichever_task_drew_it() {
+        let (board, seen) = board();
+        // The step of an earlier task, and a mark that is not a piece of a guide.
+        board.add(Shape::Step { at: Point::new(1980.0, 120.0), n: 1, text: None }, 0.0);
+        board.new_task(20_000.0);
+        board.add(circle(), 20_000.0);
+        board.await_user(None, 21_000.0);
+        assert_eq!(board.visible(250_000.0).len(), 2);
+        assert!(seen.shows.lock().unwrap().last().unwrap().iter().all(|m| m.fade_at.is_none()), "the system knows it too");
+        // The task ends with the step still to do.
+        assert!(board.end_task(false, 250_000.0));
+        assert!(board.visible(250_000.0).is_empty() && seen.shows.lock().unwrap().last().unwrap().is_empty());
+        assert!(!board.expects_user());
+    }
+
+    #[test]
+    fn a_stopped_task_takes_its_marks_away_and_a_finished_one_leaves_them() {
+        let (board, _) = board();
+        board.add(circle(), 0.0);
+        assert!(!board.end_task(false, 10.0));
+        assert_eq!(board.visible(20.0).len(), 1);
+        assert!(board.end_task(true, 30.0));
+        assert!(board.visible(40.0).is_empty());
+        // What the user asked to keep stays.
+        board.add(circle(), 50.0);
+        board.keep(60.0);
+        assert!(!board.end_task(true, 70.0));
+        assert_eq!(board.visible(99_000.0).len(), 1);
     }
 
     #[test]

@@ -646,7 +646,7 @@ mod tests {
             assert!(now_ms() < changed + CLICK_WAIT_MS, "the click was not seen");
             sleep_ms(5.0);
         }
-        board.stop_waiting();
+        board.end_walk();
     }
 
     #[test]

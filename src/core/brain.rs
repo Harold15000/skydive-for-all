@@ -885,19 +885,19 @@ impl Inner {
             }
         };
         let at = now_ms();
-        if outcome != "interrupted" {
-            self.marks.stop_waiting();
-        }
         // If the user spoke, the zone remains armed: the walk continues in the next response.
         log.write("user_waited", json!({"outcome": outcome, "ms": (at - started).round()}));
+        // Otherwise the marks of the step no longer apply.
+        let over = |why: Cleared| {
+            if self.marks.clear(at) {
+                log.write("marks_cleared", json!({"why": why.code()}));
+            }
+        };
         let said = match outcome {
             "done" => {
                 // Where the marks are in the captures, that they go away is not what the click did.
                 let own = self.frames.latest().map_or_else(Vec::new, |f| self.marks.occupied(at, f.geometry.display));
-                // The done-step marks no longer apply.
-                if self.marks.clear(at) {
-                    log.write("marks_cleared", json!({"why": Cleared::Step.code()}));
-                }
+                over(Cleared::Step);
                 let changed = !located || before.wait_change(&*self.frames, at, &own, &interrupted);
                 if changed {
                     guide::calm(&*self.frames, &interrupted);
@@ -905,7 +905,10 @@ impl Inner {
                 log.write("step_shown", json!({"changed": changed, "ms": (now_ms() - at).round()}));
                 "the user did it, and your marks were removed. Look at the new image and show the next step, or end the task."
             }
-            "timeout" => "the user did not do it in five minutes. End the task with answer or done.",
+            "timeout" => {
+                over(Cleared::Ended);
+                "the user did not do it in five minutes, and your marks were removed. End the task with answer or done."
+            }
             "removed" => "the user removed the marks.",
             _ => "the user spoke or stopped before doing it.",
         };
@@ -2248,10 +2251,6 @@ have changed things since, so only the new image counts. Never repeat what was s
             if !step.command.sends_input() && step.name != "wait" {
                 break;
             }
-            // If it is going to send input, it is no longer a walk: the user can take control again.
-            if step.command.sends_input() {
-                self.marks.end_walk();
-            }
             // Input changes the screen: marks are removed first. Where they appear in captures, the click check
             // needs a capture that no longer has them.
             if step.command.sends_input() && !self.marks.visible(now_ms()).is_empty() {
@@ -2266,6 +2265,10 @@ have changed things since, so only the new image counts. Never repeat what was s
                     "marks_cleared",
                     json!({"why": Cleared::Input.code(), "waited_ms": waited.map(|_| (now_ms() - cleared_at).round())}),
                 );
+            }
+            // If it is going to send input, it is no longer a walk: the user can take control again.
+            if step.command.sends_input() {
+                self.marks.end_walk();
             }
             log.write_at(
                 "command_ready",
@@ -2553,7 +2556,10 @@ on the current screen, or note what you need from it first."
 
     /// Each turn has at most one final event.
     fn end(&self, s: &mut State, run: u64, mut event: Event, failure: Option<&str>) {
-        self.marks.end_walk();
+        let stopped = event.kind == EventKind::Stopped && !event.reason.is_some_and(Rejection::is_pause);
+        if self.marks.end_task(stopped, now_ms()) {
+            s.task_log.write("marks_cleared", json!({"why": Cleared::Ended.code()}));
+        }
         let outcome = match event.kind {
             EventKind::Finished | EventKind::Answered => "finished",
             EventKind::FinishedWithoutAction => {
