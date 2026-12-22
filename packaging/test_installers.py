@@ -339,6 +339,8 @@ class Mac(unittest.TestCase):
         self.assertFalse((self.data / 'key.txt').exists())
         (self.data / 'token').write_bytes(b'keep')
         self.pack(b'two')
+        # As it is after the Mac restarts.
+        self.output('security', 'lock-keychain', str(self.data / 'signing/signing.keychain-db'))
         self.assertIn('no terminal', self.install())
         self.assertEqual((self.app / 'Contents/Resources/LICENSE').read_bytes(), b'two')
         self.assertEqual(self.requirement(), first)

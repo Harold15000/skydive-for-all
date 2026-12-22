@@ -53,8 +53,9 @@ sign() {
   [ ${#keychains[@]} -gt 0 ] || return 1
 
   [ -f "$keychain" ] || security create-keychain -p "$password" "$keychain" || return 1
-  security set-keychain-settings "$keychain" || return 1
+  # In this order: with it locked, as after a restart, macOS would ask for its password to change the settings.
   security unlock-keychain -p "$password" "$keychain" || return 1
+  security set-keychain-settings "$keychain" || return 1
   security list-keychains -d user -s "${keychains[@]}" "$keychain" || return 1
 
   id=$(identity "$keychain")
