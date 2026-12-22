@@ -55,8 +55,9 @@ const RESCAN_MS: f64 = 3_000.0;
 const ABS_SCALE: f64 = 0.25;
 /// How long the user is listened to after a guide says that it waits for them. It says so again every 3 s.
 const GUIDING_MS: f64 = 5_000.0;
-/// What the app hears and what the compositor tells of the same thing come this close.
-const SAME_MS: f64 = 50.0;
+/// What the compositor tells this long after a click or a move of the pointer is not typing: the end of the same, or the
+/// input method that wakes up in the field that was clicked. No hand gets to the keyboard so soon.
+const NOT_TYPING_MS: f64 = 400.0;
 
 /// What the watcher does with what it sees. Called from its thread: it must not wait for anything.
 pub struct Handlers {
@@ -1063,13 +1064,15 @@ const BTN_MOUSE_FIRST: u16 = 0x110;
 const BTN_MOUSE_LAST: u16 = 0x117;
 const BTN_TOUCH: u16 = 0x14a;
 
+fn is_button(kind: u16, code: u16) -> bool {
+    kind == EV_KEY && ((BTN_MOUSE_FIRST..=BTN_MOUSE_LAST).contains(&code) || code == BTN_TOUCH)
+}
+
 /// An evdev event in the form understood by `run::watch`. `at` is the imaginary pointer that sums the movements.
 fn evdev_raw(kind: u16, code: u16, value: i32, device: &mut Device, at: &mut Point) -> Option<Raw> {
     match kind {
         EV_KEY if (1..0x100).contains(&code) => Some(Raw::Key { code: code as u32, down: value != 0, own: false }),
-        EV_KEY if (BTN_MOUSE_FIRST..=BTN_MOUSE_LAST).contains(&code) || code == BTN_TOUCH => {
-            (value == 1).then_some(Raw::Button { own: false })
-        }
+        EV_KEY if is_button(kind, code) => (value == 1).then_some(Raw::Button { own: false }),
         EV_REL => match code {
             0 => {
                 at.x += value as f64;
@@ -1129,6 +1132,10 @@ fn evdev_loop(mut devices: Vec<Device>, tx: Sender<Raw>, shared: Arc<Shared>) {
                                 let kind = u16::from_ne_bytes([e[16], e[17]]);
                                 let code = u16::from_ne_bytes([e[18], e[19]]);
                                 let value = i32::from_ne_bytes([e[20], e[21], e[22], e[23]]);
+                                // When it comes up too, long after it went down.
+                                if is_button(kind, code) {
+                                    shared.not_typing();
+                                }
                                 if let Some(raw) = evdev_raw(kind, code, value, device, &mut at) {
                                     if tx.send(raw).is_err() {
                                         return;
@@ -1190,7 +1197,7 @@ impl ShortcutState {
             }
             Shortcut::Escape => Raw::Key { code: KEY_ESC, down, own: self.shared.echo_of_key(KEY_ESC) },
             Shortcut::Click if down => Raw::Button { own: self.shared.echo_of_button() },
-            Shortcut::Click => return,
+            Shortcut::Click => return self.shared.not_typing(),
         };
         let _ = self.tx.send(raw);
     }
@@ -1287,7 +1294,7 @@ fn activity_loop(compositor: Compositor, tx: Sender<Raw>, shared: Arc<Shared>) {
         let result = super::idle::listen(&|| shared.guiding(), &mut |began| {
             let at = compositor.cursor();
             let moved = std::mem::replace(&mut pointer, at) != at;
-            let other = f64::from_bits(shared.not_typing_at.load(Ordering::SeqCst)) > began - SAME_MS;
+            let other = f64::from_bits(shared.not_typing_at.load(Ordering::SeqCst)) > began - NOT_TYPING_MS;
             if !moved && !other {
                 let _ = tx.send(Raw::Worked);
             }

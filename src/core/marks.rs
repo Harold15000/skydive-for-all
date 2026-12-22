@@ -877,16 +877,18 @@ impl Board {
         self.changed(now);
     }
 
-    /// How the awaited step goes, or None if it is no longer awaited.
+    /// How the awaited step goes, or None if it is no longer awaited. A click that did it is spent: it does not do the next
+    /// one too.
     pub fn user_done(&self, now: f64) -> Option<Progress> {
-        self.lock().waiting.map(|w| {
-            if w.clicked {
-                Progress::Clicked
-            } else if w.paused(now) && matches!(w.step, UserStep::Keys | UserStep::Click(None)) {
-                Progress::Typed
-            } else {
-                Progress::Pending
-            }
+        let mut s = self.lock();
+        let w = s.waiting?;
+        Some(if w.clicked {
+            s.did.click = None;
+            Progress::Clicked
+        } else if w.paused(now) && matches!(w.step, UserStep::Keys | UserStep::Click(None)) {
+            Progress::Typed
+        } else {
+            Progress::Pending
         })
     }
 
@@ -995,9 +997,10 @@ impl Board {
     pub fn guide_state(&self, now: f64) -> Option<GuideState> {
         let s = self.lock();
         let timed = s.cues.iter().any(|c| matches!(c.trigger, Trigger::At(_)));
-        let clicks = s.waiting.is_some_and(|w| !w.clicked) || s.armed_click().is_some();
+        // Also between the steps of a walk: the user may do more while the model thinks.
+        let user = s.expects_user();
         let idle = s.guide.is_some_and(|g| now >= g.touched + GUIDE_IDLE_MS);
-        ((s.follow.is_some() || timed || clicks) && !idle)
+        ((s.follow.is_some() || timed || user) && !idle)
             .then_some(GuideState { generation: s.generation, follow: s.follow })
     }
 
@@ -1761,8 +1764,17 @@ callout 40 50 «Llamar a Juan»."
             assert_eq!(board.user_done(32_000.0), Some(Progress::Clicked));
         }
         // The model saw it done and asks for another one.
+        board.user_clicked(outside, 39_000.0);
         board.await_user(UserStep::Click(None), 40_000.0, 42_000.0);
         assert_eq!(board.user_done(42_000.0), Some(Progress::Pending));
+        // «Next», and «Next» again in the same place: one click for each, however soon the new image comes.
+        for step in [43_000.0, 45_000.0] {
+            board.await_user(click_in(area), step, step);
+            assert_eq!(board.user_done(step), Some(Progress::Pending));
+            board.user_clicked(inside, step + 1_800.0);
+            assert_eq!(board.user_done(step + 1_800.0), Some(Progress::Clicked));
+            board.clear_loose(step + 1_800.0);
+        }
         board.end_walk();
         // The same with the steps that are declared in advance: all that this click triggers, and only that.
         board.clear(50_000.0);
