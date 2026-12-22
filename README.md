@@ -10,10 +10,6 @@
   <a href="docs/BUILDING.md">Build it</a>
 </p>
 
-<p align="center">
-  <a href="https://github.com/Harold15000/skydive-for-all/actions/workflows/ci.yml"><img src="https://github.com/Harold15000/skydive-for-all/actions/workflows/ci.yml/badge.svg" alt="Tests"></a>
-</p>
-
 Hold a key, say what you want, and Skydive for All does it on your own desktop: it looks at the screen, clicks, types and
 opens apps. It starts **while you are still talking**, and it works with the apps you already have. Tested in English and in
 Spanish.
