@@ -426,6 +426,54 @@ fn a_window_that_comes_up_late_goes_there_too() {
     assert_eq!(b.calculators(), [(CALCULATOR_WINDOW, "right")]);
 }
 
+/// A rule of the window manager can send an app to another monitor, where sway opens it without the keyboard.
+#[test]
+fn a_window_that_opens_without_the_keyboard_gets_it() {
+    for (asked, ends) in [(None, "left"), (Some("right"), "right")] {
+        let mut b = asked.map_or_else(|| Bench::on("main"), |id| Bench::opening_on(id, true));
+        b.desktop.is_shy.store(true, Ordering::SeqCst);
+        b.opens_on("left");
+        let opened = b.run("open_app calculator");
+        assert!(opened.ran(), "{opened:?}");
+        assert_eq!(b.calculators(), [(CALCULATOR_WINDOW, ends)]);
+        assert_eq!(b.desktop.front_window().map(|w| w.id), Some(CALCULATOR_WINDOW));
+    }
+}
+
+/// Two web apps are two windows of the same browser, and here each one is on its screen.
+#[test]
+fn an_app_of_the_same_process_on_another_screen_is_another_app() {
+    let mut b = Bench::on("main");
+    b.desktop.bring(5, CALCULATOR, "calculatorapp", b.display("main"));
+    b.desktop.is_secretive.store(true, Ordering::SeqCst);
+    (b.ctx.front, b.ctx.windows) = (Some(CALCULATOR), Arc::new(b.desktop.windows()));
+    b.opens_on("left");
+    assert!(b.run("open_app calculator").ran());
+    assert_eq!(b.calculators(), [(5, "main"), (CALCULATOR_WINDOW + 1, "left")]);
+    let typed = b.run("type 2");
+    assert!(typed.ran(), "{typed:?}");
+}
+
+#[test]
+fn it_gets_it_too_when_it_comes_up_late() {
+    let mut b = Bench::on("main");
+    b.desktop.is_slow.store(true, Ordering::SeqCst);
+    assert_eq!(b.run("open_app calculator").code(), Some("not_in_front"));
+    let (desktop, left) = (b.desktop.clone(), b.display("left"));
+    let late = std::thread::spawn(move || {
+        sleep_ms(200.0);
+        desktop.show(CALCULATOR_WINDOW, CALCULATOR, left);
+    });
+    assert!(b.run("wait 1000").ran());
+    late.join().unwrap();
+    assert!(b.exec.woke_early, "what it waits for is there");
+    assert_eq!(b.desktop.front_window().map(|w| w.id), Some(CALCULATOR_WINDOW));
+    // Another one that comes up later on its own does not take the keyboard from the one in use.
+    b.desktop.show(31, CALCULATOR, b.display("right"));
+    assert_eq!(b.exec.place_opened(), None);
+    assert_eq!(b.desktop.front_window().map(|w| w.id), Some(CALCULATOR_WINDOW));
+}
+
 #[test]
 fn an_app_that_is_asked_for_again_while_it_opens_still_goes_there() {
     let mut b = Bench::opening_on("right", true);

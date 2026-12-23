@@ -517,7 +517,7 @@ pub fn script_blocks(text: &str) -> Vec<Vec<String>> {
 /// said comes in as «New words from the user»): two tasks in a row need different texts.
 pub fn scripted_model(data: &Path, config: &Config) -> std::sync::Arc<dyn crate::core::model::Model> {
     let path = data.join(&config.script);
-    let state: std::sync::Mutex<(String, usize)> = std::sync::Mutex::new((String::new(), 0));
+    let state: std::sync::Mutex<(String, usize, Vec<Geometry>)> = Default::default();
     std::sync::Arc::new(crate::core::model::ScriptedModel::new(move |request| {
         let task = request
             .history
@@ -532,14 +532,25 @@ pub fn scripted_model(data: &Path, config: &Config) -> std::sync::Arc<dyn crate:
         let blocks = script_blocks(&std::fs::read_to_string(&path).unwrap_or_default());
         let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
         if s.0 != task {
-            *s = (task, 0);
+            *s = (task, 0, Vec::new());
         }
         let block = blocks.get(s.1).cloned().unwrap_or_else(|| vec!["done".to_string()]);
         s.1 += 1;
         let others = request.scene.iter().flat_map(|s| s.all.iter().map(|(_, frame)| frame));
-        let seen: Vec<Geometry> = std::iter::once(&request.frame).chain(others).map(|f| f.geometry).collect();
-        block.iter().map(|line| to_image(line, &seen)).collect()
+        let now = std::iter::once(&request.frame).chain(others).map(|f| f.geometry).collect();
+        s.2 = recall(now, &s.2);
+        block.iter().map(|line| to_image(line, &s.2)).collect()
     }))
+}
+
+/// The images the script can point at: those of this request and, as a model remembers them, the ones it was given before.
+fn recall(mut now: Vec<Geometry>, before: &[Geometry]) -> Vec<Geometry> {
+    for old in before {
+        if now.iter().all(|g| g.display != old.display) {
+            now.push(*old);
+        }
+    }
+    now
 }
 
 /// In the script, `click@ X Y …`, `move@ X Y` and `scroll@ X Y …` take screen pixels; the model speaks in pixels of its
@@ -610,6 +621,17 @@ mod tests {
         let c = Config::parse("screens = all\nopen_on = DP-1\n");
         assert_eq!(c.rules(), Rules { seen: Seen::All, open_on: OpenOn::Screen("DP-1".into()) });
         assert_eq!(Config::parse("screens =\nopen_on =\n"), Config::default());
+    }
+
+    /// After the first request there is only the image of one screen, and the model still remembers the others.
+    #[test]
+    fn the_script_can_point_at_a_screen_of_an_earlier_image() {
+        let left = Geometry { display: Rect::new(-1280.0, 180.0, 1280.0, 720.0), width: 1280, height: 720 };
+        let middle = Geometry { display: Rect::new(0.0, 0.0, 2048.0, 1152.0), width: 1280, height: 720 };
+        let sharper = Geometry { width: 2048, height: 1152, ..middle };
+        let seen = recall(vec![sharper], &[middle, left]);
+        assert_eq!(seen, [sharper, left]);
+        assert_eq!(to_image("click@ -1270 190", &seen), "click 10 10");
     }
 
     #[test]

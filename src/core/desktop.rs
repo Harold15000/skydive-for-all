@@ -1,6 +1,8 @@
 //! What the core needs from each system. `LiveDesktop` from OVC (MIT, commit f343f64), with app opening split into
 //! find, launch, and verify, so the logic (blocks, gate, wait) stays in the core.
 
+use std::collections::HashSet;
+
 use super::geometry::{Point, Rect};
 use super::rejection::Rejection;
 use super::safety::{ElementRef, Pid, Target, WindowStamp};
@@ -66,6 +68,9 @@ pub trait Desktop: Send + Sync {
     fn launch_on(&self, app: &AppLaunch, _display: Rect) -> Result<(), String> {
         self.launch(app)
     }
+    /// If this app, which has just been opened, has a window that is not one of `known` and it does not have the keyboard, gives
+    /// it. For the systems where a new window can come up without it.
+    fn bring_new(&self, _app: &AppLaunch, _known: &HashSet<u64>) {}
     /// Takes a window to the monitor at `display`, and the keyboard with it.
     fn move_window(&self, _window: u64, _display: Rect) -> Result<(), String> {
         Err("this system cannot move windows".into())

@@ -1,9 +1,9 @@
-//! With several monitors: the app that was asked to open on one of them ends up there, also if its window comes up late, or
-//! somewhere else.
+//! With several monitors: the window of an app that has just been opened gets the keyboard wherever it comes up and, if the app
+//! was asked to open on one of them, it ends up there, also if it comes up late or somewhere else.
 
 use super::*;
 
-/// How long the new windows of the app go on being taken there: a browser that starts from nothing takes some seconds, and it
+/// How long the new windows of the app go on being looked after: a browser that starts from nothing takes some seconds, and it
 /// can ask first which profile to use.
 const PLACING_MS: f64 = 15_000.0;
 /// While the one in front is a window that the app already had, how long a new one can still take to open.
@@ -40,7 +40,8 @@ pub(super) struct Placing {
     /// As the model called it.
     name: String,
     app: AppLaunch,
-    at: OpenAt,
+    /// None: wherever it opens.
+    at: Option<OpenAt>,
     /// The windows there were before, and the ones that have already been taken care of.
     known: HashSet<u64>,
     /// The one that was in front.
@@ -53,7 +54,7 @@ pub(super) struct Placing {
 }
 
 impl Placing {
-    pub(super) fn new(name: &str, app: AppLaunch, at: OpenAt, desktop: &dyn Desktop) -> Placing {
+    pub(super) fn new(name: &str, app: AppLaunch, at: Option<OpenAt>, desktop: &dyn Desktop) -> Placing {
         Placing {
             name: name.to_string(),
             app,
@@ -70,14 +71,24 @@ impl Placing {
         now_ms() - self.started > PLACING_MS
     }
 
+    /// The app has to be on a given monitor.
+    pub(super) fn has_place(&self) -> bool {
+        self.at.is_some()
+    }
+
     /// Where this app has to be, if it is the one that was asked for and it has not come up yet.
     pub(super) fn still_opening(&self, name: &str) -> Option<OpenAt> {
-        (!self.is_settled && !self.is_over() && self.name.eq_ignore_ascii_case(name)).then_some(self.at)
+        self.at.filter(|_| !self.is_settled && !self.is_over() && self.name.eq_ignore_ascii_case(name))
+    }
+
+    /// This window is what opening the app had to bring.
+    fn is_the_one(&self, window: u64) -> bool {
+        !self.known.contains(&window) || (!self.is_settled && self.app.window == Some(window))
     }
 
     /// With this window of the app in front: it has to be where it opens, or wherever it is. None if another one can still come.
-    fn may_move(&mut self, window: u64) -> Option<bool> {
-        if !self.known.contains(&window) || (!self.is_settled && self.app.window == Some(window)) {
+    fn may_move(&mut self, window: u64, is_asked: bool) -> Option<bool> {
+        if self.is_the_one(window) {
             return Some(true);
         }
         if self.is_settled {
@@ -85,27 +96,35 @@ impl Placing {
         }
         let now = now_ms();
         let patience = if self.front == Some(window) { NEW_WINDOW_MS } else { RAISED_MS };
-        (now - *self.known_since.get_or_insert(now) >= patience).then_some(self.at.is_asked)
+        (now - *self.known_since.get_or_insert(now) >= patience).then_some(is_asked)
     }
 }
 
 impl Executor {
-    /// Takes the window of the app that is opening to the monitor where it has to be, if it has come up. None while it has not,
-    /// or if no app has to be anywhere.
+    /// Looks after the window of the app that is opening, once it has come up: it gets the keyboard and, if it has to be on a
+    /// given monitor, it is taken there. None while it has not come up, or if it does not have to be anywhere.
     pub fn place_opened(&mut self) -> Option<Placed> {
         let placing = self.placing.as_mut()?;
         if placing.is_over() {
             self.placing = None;
             return None;
         }
+        if !placing.is_settled {
+            self.desktop.bring_new(&placing.app, &placing.known);
+        } else if !placing.has_place() {
+            return None;
+        }
         if !self.desktop.is_in_front(&placing.app) {
             return None;
         }
         let window = self.desktop.front_window()?;
-        let may_move = placing.may_move(window.id)?;
+        let Some(OpenAt { display, is_asked }) = placing.at else {
+            placing.is_settled = placing.is_the_one(window.id);
+            return None;
+        };
+        let may_move = placing.may_move(window.id, is_asked)?;
         placing.known.insert(window.id);
         placing.is_settled = true;
-        let display = placing.at.display;
         Some(if self.is_on(&window, display) {
             Placed::There
         } else if !may_move {
@@ -119,12 +138,9 @@ impl Executor {
 
     /// Opening the app has left another window in front, or the same one on another monitor.
     pub(super) fn has_another_window(&self) -> bool {
-        let before = self.placing.as_ref().and_then(|p| p.front);
-        match self.placed {
-            Some(Placed::Moved) => true,
-            Some(Placed::There) => self.desktop.front_window().map(|w| w.id) != before,
-            _ => false,
-        }
+        self.placing.as_ref().is_some_and(|placing| {
+            self.placed == Some(Placed::Moved) || self.desktop.front_window().map(|w| w.id) != placing.front
+        })
     }
 
     fn is_on(&self, window: &WindowStamp, display: Rect) -> bool {

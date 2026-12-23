@@ -1250,7 +1250,7 @@ impl Executor {
         self.before_launch = self.frames.screens().iter().filter_map(|s| s.frames.as_ref()?.latest()).collect();
         // `open_on` is for what opens now: a window that is already open stays where the user has it.
         let at = at.filter(|at| at.is_asked || app.window.is_none());
-        self.placing = at.map(|at| Placing::new(name, app.clone(), at, &*self.desktop));
+        self.placing = (!self.frames.screens().is_empty()).then(|| Placing::new(name, app.clone(), at, &*self.desktop));
         let desktop = self.desktop.clone();
         let launch = app.clone();
         let started = self.gate.start(run, &*self.sink, || {
@@ -1283,10 +1283,10 @@ impl Executor {
 
     /// The app that was opened is in front and, if it had to be on a given monitor, there.
     fn has_come_up(&mut self, app: &AppLaunch) -> Result<bool, Refusal> {
-        if self.placing.is_none() {
+        self.placed = self.place_opened();
+        if !self.placing.as_ref().is_some_and(Placing::has_place) {
             return Ok(self.desktop.is_in_front(app));
         }
-        self.placed = self.place_opened();
         if self.placed == Some(Placed::Stuck) {
             return Err(refuse(
                 "not_moved",

@@ -2,6 +2,7 @@
 //! their Spanish name if they have one. They are launched via their `Exec` line from the compositor. An app that
 //! already has a window is brought to the front instead of opening another, like on Windows.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -374,18 +375,27 @@ pub fn launch(compositor: &Compositor, app: &AppLaunch, prefix: Option<&str>) ->
     }
 }
 
-/// The front app is this one: the requested window, or by its class, or by its name in the title.
+/// The window that this app has just opened, if it does not have the keyboard: one that is not among the `known`.
+pub fn newcomer(app: &AppLaunch, windows: &[Window], known: &HashSet<u64>) -> Option<u64> {
+    windows.iter().find(|w| w.layer == 0 && !w.focused && !known.contains(&w.id) && is_of(app, w)).map(|w| w.id)
+}
+
+/// The front app is this one.
 pub fn is_in_front(compositor: &Compositor, app: &AppLaunch) -> bool {
-    let Some(front) = compositor.focused() else { return false };
-    if app.launch.strip_prefix(WINDOW).and_then(|r| r.parse::<u64>().ok()) == Some(front.id) {
+    compositor.focused().is_some_and(|front| is_of(app, &front))
+}
+
+/// The window is of this app: the requested one, or by its class, or by its name in the title.
+fn is_of(app: &AppLaunch, w: &Window) -> bool {
+    if app.launch.strip_prefix(WINDOW).and_then(|r| r.parse::<u64>().ok()) == Some(w.id) {
         return true;
     }
     let classes: Vec<String> = app.process.as_deref().unwrap_or_default().split(' ').map(str::to_string).collect();
-    if owns(&classes, &front) {
+    if owns(&classes, w) {
         return true;
     }
     let name = plain(&app.name);
-    !name.is_empty() && plain(&front.title).contains(&name)
+    !name.is_empty() && plain(&w.title).contains(&name)
 }
 
 #[cfg(test)]
@@ -448,6 +458,20 @@ mod tests {
             &Languages::default(),
         )
         .unwrap()
+    }
+
+    /// Sway opens without the keyboard a window that a rule sends to another monitor.
+    #[test]
+    fn a_new_window_without_the_keyboard_is_found() {
+        let app = entry_launch(&browser(), "web");
+        let editor = window(1, "editor", "Letter", 0.0);
+        let new = window(3, "web", "News", 1000.0);
+        let known = HashSet::from([1, 2]);
+        assert_eq!(newcomer(&app, &[editor.clone(), new.clone()], &known), Some(3));
+        assert_eq!(newcomer(&app, &[editor.clone(), window(2, "web", "Mail", 0.0)], &known), None, "it was already there");
+        assert_eq!(newcomer(&app, &[Window { focused: true, ..new.clone() }], &known), None, "it has the keyboard");
+        assert_eq!(newcomer(&app, &[editor, window(4, "chat", "Marta", 0.0)], &known), None, "it is of another app");
+        assert_eq!(newcomer(&app, &[Window { layer: 1, ..new }], &known), None, "a notification");
     }
 
     #[test]

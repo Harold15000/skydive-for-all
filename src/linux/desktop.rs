@@ -5,6 +5,7 @@
 //! `target` and `focus` say «desconocido», like in Windows with an app that does not expose its tree. Password
 //! managers are still blocked, by window class or by program.
 
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use super::apps;
@@ -265,6 +266,13 @@ impl Desktop for LinDesktop {
             let _ = self.ask(|| self.compositor.focus_output(&output));
         }
         self.launch(app)
+    }
+
+    /// Sway opens without the keyboard a window that a rule sends to another monitor.
+    fn bring_new(&self, app: &AppLaunch, known: &HashSet<u64>) {
+        if let Some(window) = apps::newcomer(app, &self.compositor.windows(), known) {
+            let _ = self.ask(|| self.compositor.focus_window(window));
+        }
     }
 
     fn move_window(&self, window: u64, display: Rect) -> Result<(), String> {

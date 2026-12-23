@@ -1,5 +1,6 @@
 //! Fake desktop, capture, and input for core tests.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -209,6 +210,10 @@ pub struct FakeDesktop {
     pub opens_at: Mutex<Option<Rect>>,
     /// It takes its time: opening it shows nothing yet.
     pub is_slow: AtomicBool,
+    /// Its new windows open without the keyboard.
+    pub is_shy: AtomicBool,
+    /// It does not say which windows are its own.
+    pub is_secretive: AtomicBool,
     /// It has a single window: opening it again brings that one.
     pub is_single: AtomicBool,
     /// Its windows stay where they are.
@@ -233,6 +238,8 @@ impl FakeDesktop {
             pointer: Mutex::new(None),
             opens_at: Mutex::new(None),
             is_slow: AtomicBool::new(false),
+            is_shy: AtomicBool::new(false),
+            is_secretive: AtomicBool::new(false),
             is_single: AtomicBool::new(false),
             is_fixed: AtomicBool::new(false),
             moved: Mutex::default(),
@@ -253,6 +260,11 @@ impl FakeDesktop {
         windows.retain(|w| w.id != id);
         windows.insert(0, WindowStamp { id, pid, bounds, is_own: false, layer: 0 });
         *self.front.lock().unwrap() = Some(AppInfo { pid, name: Some(name.into()) });
+    }
+
+    /// A window that opens without the keyboard.
+    pub fn show(&self, id: u64, pid: Pid, bounds: Rect) {
+        self.windows.lock().unwrap().push(WindowStamp { id, pid, bounds, is_own: false, layer: 0 });
     }
 }
 
@@ -307,7 +319,7 @@ impl Desktop for FakeDesktop {
             name: "Calculator".into(),
             launch: "calc.exe".into(),
             process: Some("calculatorapp".into()),
-            window: self.calculator(|_| true).map(|w| w.id),
+            window: self.calculator(|_| !self.is_secretive.load(Ordering::SeqCst)).map(|w| w.id),
         })
     }
 
@@ -326,11 +338,23 @@ impl Desktop for FakeDesktop {
             (Some(w), _) => self.bring(w.id, CALCULATOR, "calculatorapp", w.bounds),
             (None, Some(bounds)) => {
                 let open = self.windows.lock().unwrap().iter().filter(|w| w.pid == CALCULATOR).count();
-                self.bring(CALCULATOR_WINDOW + open as u64, CALCULATOR, "calculatorapp", bounds);
+                let id = CALCULATOR_WINDOW + open as u64;
+                if self.is_shy.load(Ordering::SeqCst) {
+                    self.show(id, CALCULATOR, bounds);
+                } else {
+                    self.bring(id, CALCULATOR, "calculatorapp", bounds);
+                }
             }
             (None, None) => *self.front.lock().unwrap() = Some(AppInfo { pid: CALCULATOR, name: Some("calculatorapp".into()) }),
         }
         Ok(())
+    }
+
+    fn bring_new(&self, _app: &AppLaunch, known: &HashSet<u64>) {
+        let front = self.front_window().map(|w| w.id);
+        if let Some(new) = self.calculator(|w| !known.contains(&w.id) && Some(w.id) != front) {
+            self.bring(new.id, CALCULATOR, "calculatorapp", new.bounds);
+        }
     }
 
     fn move_window(&self, window: u64, display: Rect) -> Result<(), String> {
