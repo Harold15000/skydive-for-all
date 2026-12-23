@@ -28,7 +28,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     IDC_ARROW, KillTimer, LWA_ALPHA, LoadCursorW, MA_NOACTIVATE, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR,
     MF_STRING, MSG,
     PostMessageW, RegisterClassExW, SPI_GETCLIENTAREAANIMATION, SW_HIDE, SW_SHOWNOACTIVATE, SW_SHOWNORMAL,
-    SWP_NOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetForegroundWindow, SetLayeredWindowAttributes, SetTimer,
+    SWP_NOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW, SetForegroundWindow, SetLayeredWindowAttributes, SetTimer,
     SetWindowDisplayAffinity, SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW, TPM_RETURNCMD,
     TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WA_INACTIVE, WDA_EXCLUDEFROMCAPTURE,
     WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP,
@@ -48,6 +48,8 @@ use crate::run::hud::Tone;
 
 const UPDATE: u32 = WM_APP + 1;
 const OPEN_BOX: u32 = WM_APP + 2;
+/// Of the edit controls of Windows: which piece of the text is selected.
+const EM_SETSEL: u32 = 0xB1;
 const DONE_TIMER: usize = 1;
 /// The companion frames while it moves.
 const GATE_TIMER: usize = 2;
@@ -504,19 +506,22 @@ fn open_box(sh: &Shared) {
             sh.before_box.store(front.0 as isize, Ordering::SeqCst);
         }
         layout(sh);
-        let _ = SetWindowTextW(edit, w!(""));
         let _ = ShowWindow(boxed, SW_SHOWNORMAL);
         let _ = SetForegroundWindow(boxed);
         let _ = SetFocus(Some(edit));
+        // What was being written when the user went to another window is still there. Selected, typing replaces it.
+        SendMessageW(edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
     }
     choose(Choice::Typing);
 }
 
-/// Closes the box and returns the keyboard to the previous window.
+/// Closes the box, with nothing left in it, and returns the keyboard to the previous window.
 fn close_box(sh: &Shared) {
     let boxed = hwnd(sh.task_box.load(Ordering::SeqCst));
+    let edit = hwnd(sh.edit.load(Ordering::SeqCst));
     // SAFETY: as above.
     unsafe {
+        let _ = SetWindowTextW(edit, w!(""));
         let _ = ShowWindow(boxed, SW_HIDE);
         let before = hwnd(sh.before_box.swap(0, Ordering::SeqCst));
         if !before.0.is_null() {
@@ -601,7 +606,7 @@ unsafe extern "system" fn capsule_proc(h: HWND, msg: u32, wparam: WPARAM, lparam
 unsafe extern "system" fn box_proc(h: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_ACTIVATE if (wparam.0 & 0xFFFF) as u32 == WA_INACTIVE => {
-            // Clicked outside: the box closes without sending anything. SAFETY: own window.
+            // Clicked outside: the box closes without sending anything, and keeps it. SAFETY: own window.
             unsafe {
                 let _ = ShowWindow(h, SW_HIDE);
             }

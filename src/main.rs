@@ -411,33 +411,9 @@ fn start(_show: bool) {
     std::process::exit(1);
 }
 
-/// `write`: the box of «Type a task…» of the capsule on Linux. It reads a line from the terminal and sends it to the running
-/// app. If it is empty, it sends nothing.
+/// `write`: the box of «Type a task…» of the capsule on Linux.
 fn write_task() -> i32 {
-    use std::io::Write;
     console();
     locale::choose(&config::language());
-    let lang = locale::ui();
-    let ask = lang.text(
-        concat!("Task for ", app_name!(), " (Enter sends it; empty, nothing):\n> "),
-        concat!("Tarea para ", app_name!(), " (Intro la manda; vacía, nada):\n> "),
-    );
-    print!("{ask}");
-    let _ = std::io::stdout().flush();
-    let mut line = String::new();
-    if std::io::stdin().read_line(&mut line).is_err() {
-        return 1;
-    }
-    let text = line.trim();
-    if text.is_empty() {
-        return 0;
-    }
-    match ctl::send_task(text) {
-        Ok(()) => 0,
-        Err(e) => {
-            eprintln!("{}: {e}", lang.text("The task was not sent", "No se mandó"));
-            std::thread::sleep(std::time::Duration::from_secs(3));
-            1
-        }
-    }
+    ctl::type_task(&mut std::io::stdin().lock(), &mut ctl::send_task)
 }

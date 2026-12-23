@@ -1,7 +1,7 @@
 //! `skydive-for-all ctl …`: the client of local control, for an assistant and for tests. It reads the token and the port
 //! from the data folder of the same user, speaks HTTP/1.1 with 127.0.0.1 and prints the JSON answer.
 
-use std::io::{Read, Write};
+use std::io::{BufRead, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -252,13 +252,46 @@ fn order(path: &str, body: Option<Value>) -> Result<(), String> {
         Ok(())
     } else {
         let body: Value = serde_json::from_slice(&answer.body).unwrap_or(Value::Null);
-        Err(body["message"].as_str().or(body["error"].as_str()).unwrap_or("the app refused it").to_string())
+        // The message is for programs; this is for somebody who has just written a task.
+        let paused = (body["error"] == "paused").then_some("The app is paused.");
+        Err(paused.or(body["message"].as_str()).or(body["error"].as_str()).unwrap_or("the app refused it").to_string())
     }
 }
 
-/// Sends a task to the running session, without waiting for it to finish (for the «Escribir tarea…» box on Linux).
+/// Sends a task to the running session, without waiting for it to finish.
 pub fn send_task(text: &str) -> Result<(), String> {
     order("/task", Some(json!({"text": text})))
+}
+
+/// «Type a task…» in a terminal, for the capsule on Linux: it reads a line and sends it; if it is empty, it sends nothing.
+/// What cannot be sent, because the app is on hold, is not lost: it asks again. Returns the exit code.
+pub fn type_task(input: &mut dyn BufRead, send: &mut dyn FnMut(&str) -> Result<(), String>) -> i32 {
+    let lang = crate::locale::ui();
+    let title = lang.text(
+        concat!("Task for ", app_name!(), " (Enter sends it; empty, nothing):"),
+        concat!("Tarea para ", app_name!(), " (Intro la manda; vacía, nada):"),
+    );
+    println!("{title}");
+    let mut task = String::new();
+    loop {
+        print!("> ");
+        let _ = std::io::stdout().flush();
+        let mut line = String::new();
+        match input.read_line(&mut line) {
+            Ok(0) if task.is_empty() => return 0,
+            Ok(0) | Err(_) => return 1,
+            Ok(_) => {}
+        }
+        if !line.trim().is_empty() {
+            task = line.trim().to_string();
+        }
+        if task.is_empty() {
+            return 0;
+        }
+        let Err(e) = send(&task) else { return 0 };
+        eprintln!("{}: {}", lang.text("The task was not sent", "No se mandó"), lang.diagnostic(&e));
+        eprintln!("{}", lang.text("Enter sends it again; if you write another one, that one goes.", "Intro la manda otra vez; si escribes otra, va esa."));
+    }
 }
 
 /// The app is already open. Opening it again shows its settings; if it opens with the session (`show` false), there is
@@ -378,6 +411,25 @@ mod tests {
         assert_eq!(parse(&args(&["memory", "no"]), String::new).unwrap().body.unwrap(), json!({"enabled": false}));
         assert!(parse(&args(&["memory", "maybe"]), String::new).is_err());
         assert_eq!(parse(&args(&["delete-recipe", "r3"]), String::new).unwrap().body.unwrap(), json!({"id": "r3"}));
+    }
+
+    #[test]
+    fn a_task_that_could_not_be_sent_is_not_lost() {
+        let run = |typed: &str, refused: usize| {
+            let mut sent = Vec::new();
+            let code = type_task(&mut typed.as_bytes(), &mut |text| {
+                sent.push(text.to_string());
+                if sent.len() > refused { Ok(()) } else { Err("The app is paused.".into()) }
+            });
+            (code, sent.join("|"))
+        };
+        assert_eq!(run("", 0), (0, String::new()));
+        assert_eq!(run("\n", 0), (0, String::new()));
+        assert_eq!(run(" open the mail \n", 0), (0, "open the mail".into()));
+        // Enter sends the same one, and another takes its place.
+        assert_eq!(run("one\n\ntwo\n", 2), (0, "one|one|two".into()));
+        // From a script, there is nobody to ask again.
+        assert_eq!(run("one\n", 1), (1, "one".into()));
     }
 
     #[test]
