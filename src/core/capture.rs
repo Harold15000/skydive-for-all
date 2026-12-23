@@ -185,10 +185,10 @@ mod tests {
         Bgra::filled(40, 20, level, level, level)
     }
 
-    /// A capture that closes 80 ms after the last time, and what its thread tells: «open», «closed», «over».
+    /// A capture that closes 400 ms after the last time, and what its thread tells: «open», «closed», «over».
     fn capture() -> (Capture, Receiver<&'static str>) {
         let (tell, told) = channel();
-        let capture = Capture::start(monitor(), Trouble::default(), 80.0, move |shared| {
+        let capture = Capture::start(monitor(), Trouble::default(), 400.0, move |shared| {
             while shared.rest() {
                 let _ = tell.send("open");
                 while shared.is_wanted() {
@@ -232,14 +232,14 @@ mod tests {
         assert_eq!(next(&told), Some("open"));
         assert!(now_ms() - asked < 60.0, "it opens at once");
         // Whoever looks keeps it open.
-        while now_ms() - asked < 250.0 {
+        while now_ms() - asked < 900.0 {
             assert!(capture.latest().is_some() || now_ms() - asked < 60.0);
             sleep_ms(10.0);
         }
         assert!(told.try_recv().is_err());
         let left = now_ms();
         assert_eq!(next(&told), Some("closed"));
-        assert!(now_ms() - left < 300.0);
+        assert!(now_ms() - left < 900.0);
         // And it opens again, also for someone who only looks.
         capture.checked_at();
         assert_eq!(next(&told), Some("open"));

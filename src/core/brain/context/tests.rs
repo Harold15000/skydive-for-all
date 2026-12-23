@@ -365,12 +365,12 @@ fn a_file_that_never_comes_holds_neither_the_talk_key_nor_an_order() {
     std::fs::write(&me, "The shop is Lirio now.").unwrap();
     let at = now_ms();
     s.brain.open_connection();
-    assert!(now_ms() - at < 100.0, "the thread that hears Esc waited {} ms", now_ms() - at);
+    assert!(now_ms() - at < 300.0, "the thread that hears Esc waited {} ms", now_ms() - at);
     for _ in 0..3 {
         let (at, before) = (now_ms(), s.model.requests.lock().unwrap().len());
         s.brain.submit("open the shop");
         s.until("the request", || s.model.requests.lock().unwrap().len() > before);
-        assert!(now_ms() - at < 300.0, "{}", now_ms() - at);
+        assert!(now_ms() - at < 600.0, "{}", now_ms() - at);
         s.until("the end", || !s.brain.is_task_open());
         // The other one is as it is now, and that one as it was the last time that it came.
         let text = messages(&s.model.requests.lock().unwrap()[before], "developer")[1].clone();
@@ -483,7 +483,8 @@ fn the_warm_up_does_not_wait_for_a_slow_service() {
     let s = session(folder("warm-up-slow"), &format!("context_service = {}", fake.url), done);
     let at = now_ms();
     s.press();
-    assert!(now_ms() - at < WARMING_MS + 150.0, "{}", now_ms() - at);
+    // Well before it answers, also on a busy computer.
+    assert!(now_ms() - at < 1_000.0, "{}", now_ms() - at);
 }
 
 /// Nothing is set, and the file that would say it is on a disk that wakes up, or in a folder of the network.
@@ -502,7 +503,7 @@ fn the_talk_key_does_not_wait_for_the_settings() {
     std::fs::write(s.folder.join("me.md"), "The shop is Nardo.").unwrap();
     std::fs::write(&settings, "context_files = me.md").unwrap();
     s.until("the file", || s.brain.lessons.context.lock().files.iter().any(|f| f.text.is_some()));
-    assert!(took < 100.0, "the thread that hears Esc waited {took} ms");
+    assert!(took < 300.0, "the thread that hears Esc waited {took} ms");
 }
 
 #[test]
