@@ -2,6 +2,7 @@
 
 use std::io::Write;
 use std::os::unix::net::UnixListener;
+use std::path::PathBuf;
 use std::sync::atomic::AtomicUsize;
 
 use serde_json::json;
@@ -41,6 +42,13 @@ struct Put {
 struct Hyprland {
     version: Version,
     put: Mutex<Vec<Put>>,
+    socket: PathBuf,
+}
+
+impl Drop for Hyprland {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.socket);
+    }
 }
 
 impl Hyprland {
@@ -129,14 +137,15 @@ fn watcher(version: Version, talk: Option<(TalkKey, bool)>) -> (Arc<Hyprland>, U
     let socket = std::env::temp_dir().join(format!("skydive-hypr-{}-{number}", std::process::id()));
     let _ = std::fs::remove_file(&socket);
     let listener = UnixListener::bind(&socket).unwrap();
-    let hyprland = Arc::new(Hyprland { version, put: Mutex::new(Vec::new()) });
-    let serves = hyprland.clone();
+    let hyprland = Arc::new(Hyprland { version, put: Mutex::new(Vec::new()), socket: socket.clone() });
+    let serves = Arc::downgrade(&hyprland);
     std::thread::spawn(move || {
         for stream in listener.incoming() {
+            let Some(hyprland) = serves.upgrade() else { return };
             let mut stream = stream.unwrap();
             let mut request = [0u8; 4096];
             let read = stream.read(&mut request).unwrap();
-            let _ = stream.write_all(serves.answer(&String::from_utf8_lossy(&request[..read])).as_bytes());
+            let _ = stream.write_all(hyprland.answer(&String::from_utf8_lossy(&request[..read])).as_bytes());
         }
     });
     let watch = UserWatch {
