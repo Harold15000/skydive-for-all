@@ -248,6 +248,7 @@ impl TalkPlan {
 
 /// The XKB option that leaves right Ctrl as Hangul: a non-modifier key.
 const RCTRL_OPTION: &str = "korean:rctrl_hangul";
+const RCTRL_NAME: &str = "Control_R";
 /// Right Ctrl by its XKB code (evdev 97 + 8): the shortcut does not depend on its value on each keyboard.
 const RCTRL_CODE: &str = "code:105";
 /// Virtual keyboards in Hyprland: they bring their own layout, and the option does not change them.
@@ -288,11 +289,18 @@ struct Bind {
     consuming: bool,
     /// Only these keyboards (`true`) or all except these (`false`). Lua only.
     devices: Option<(bool, Vec<String>)>,
+    /// If it goes by code, what else that key is called.
+    names: &'static [&'static str],
 }
 
 impl Bind {
     fn plain(mods: &'static str, key: &str, action: &'static str) -> Bind {
-        Bind { mods, key: key.to_string(), action, consuming: false, devices: None }
+        Bind { mods, key: key.to_string(), action, consuming: false, devices: None, names: &[] }
+    }
+
+    /// A talk key that is not a modifier. By its code, because of what `keysyms` says.
+    fn free_key(talk: TalkKey, consuming: bool) -> Bind {
+        Bind { consuming, names: talk.keysyms(), ..Bind::plain("", &talk.xkb_code(), "talk_free") }
     }
 
     /// The same keys as an existing shortcut. One per code whose code could not be read (`UNKNOWN_CODE`) may be this:
@@ -303,6 +311,12 @@ impl Bind {
                 Some(code) => e.keycode == code || (e.key.is_empty() && e.keycode == UNKNOWN_CODE),
                 None => e.key == self.key.to_lowercase(),
             }
+    }
+
+    /// The user already has a shortcut on that key, with any of its names: both would go off.
+    fn is_taken(&self, e: &Existing) -> bool {
+        let named = e.modmask == modmask(self.mods) && self.names.iter().any(|name| e.key.eq_ignore_ascii_case(name));
+        e.ours().is_none() && (named || self.same_keys(e))
     }
 }
 
@@ -481,19 +495,15 @@ struct Binds {
 /// left Ctrl held down, the modifiers carry it.
 fn talk_binds(plan: &TalkPlan, talk: Option<(TalkKey, bool)>) -> Vec<Bind> {
     let Some((talk, swallow)) = talk else { return vec![] };
-    let both = |key: &str, action, consuming, devices: Option<(bool, Vec<String>)>| {
-        ["", "CTRL"]
-            .into_iter()
-            .map(|mods| Bind { mods, key: key.to_string(), action, consuming, devices: devices.clone() })
-            .collect::<Vec<_>>()
-    };
+    let both = |bind: Bind| ["", "CTRL"].into_iter().map(|mods| Bind { mods, ..bind.clone() }).collect::<Vec<_>>();
     match plan {
-        TalkPlan::Seen => both(TalkKey::RightCtrl.keysym(), "talk", false, None),
+        TalkPlan::Seen => both(Bind::plain("", RCTRL_NAME, "talk")),
         // Not a modifier: the focused app sees nothing that changes a click, whether it swallows it or not.
-        TalkPlan::Key => both(talk.keysym(), "talk_free", swallow, None),
+        TalkPlan::Key => both(Bind::free_key(talk, swallow)),
         TalkPlan::Remapped { physical } => {
-            let mut binds = both(RCTRL_CODE, "talk_free", true, Some((true, physical.clone())));
-            binds.extend(both(RCTRL_CODE, "talk", false, Some((false, physical.clone()))));
+            let on = |action, real| Bind { consuming: real, devices: Some((real, physical.clone())), ..Bind::plain("", RCTRL_CODE, action) };
+            let mut binds = both(on("talk_free", true));
+            binds.extend(both(on("talk", false)));
             binds
         }
         TalkPlan::Off => vec![],
@@ -605,10 +615,10 @@ impl UserWatch {
         }
     }
 
-    /// Whether the app would hear that talk key. Through the shortcuts of the desktop, not one that the user already has.
+    /// Whether that talk key would be only for the app. Through the shortcuts of the desktop, not one that the user already has.
     pub fn is_free(&self, key: TalkKey) -> bool {
-        let bind = Bind::plain("", key.keysym(), "talk");
-        self.source != Source::Hyprland || !self.existing().iter().any(|e| e.ours().is_none() && bind.same_keys(e))
+        let bind = if key.is_modifier() { Bind::plain("", RCTRL_NAME, "talk") } else { Bind::free_key(key, true) };
+        self.source != Source::Hyprland || !self.existing().iter().any(|e| bind.is_taken(e))
     }
 
     /// Tells what of the keyboard the system keeps from the app: now, and each time that it can be something else.
@@ -768,12 +778,11 @@ impl UserWatch {
             if usable.contains(&keys) || blocked.contains(&keys) {
                 continue;
             }
-            let there: Vec<&Existing> = existing.iter().filter(|e| b.same_keys(e)).collect();
-            if there.iter().any(|e| e.ours().is_none()) {
+            if existing.iter().any(|e| b.is_taken(e)) {
                 blocked.push(keys);
                 continue;
             }
-            if let Some(found) = there.iter().find_map(|e| e.ours()) {
+            if let Some(found) = existing.iter().filter(|e| b.same_keys(e)).find_map(|e| e.ours()) {
                 let dialect = *self.dialect.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(found);
                 if !self.compositor.hypr(&dialect.unbind(b.mods, &b.key)).is_ok_and(|r| r.trim() == "ok") {
                     blocked.push(keys);
@@ -877,16 +886,18 @@ impl UserWatch {
         let existing = self.existing();
         let tags = ["talk", "talk_free"].map(|action| shortcut_tag(crate::brand::TECH, action));
         let ours = |e: &Existing| tags.iter().any(|tag| e.arg == *tag || e.description == *tag);
-        let mut keys: Vec<String> = vec![TalkKey::RightCtrl.keysym().into(), RCTRL_CODE.into(), TalkKey::Pause.keysym().into()];
-        keys.extend((13..=24).map(|n| TalkKey::F(n).keysym().to_string()));
+        // Earlier versions set them all by name.
+        let keys = TalkKey::choices().into_iter().flat_map(|k| [k.keysyms()[0].to_string(), k.xkb_code()]);
         let mut commands = Vec::new();
         for key in keys {
+            // One whose code could not be read can only be right Ctrl: with another code, it could be a shortcut of the user that goes.
+            let is_read = |e: &Existing| e.keycode != UNKNOWN_CODE || key == RCTRL_CODE;
             for mods in ["", "CTRL"] {
                 if kept.iter().any(|(m, k)| m == mods && *k == key) {
                     continue;
                 }
                 let probe = Bind::plain(mods, &key, "talk");
-                if existing.iter().any(|e| ours(e) && probe.same_keys(e)) {
+                if existing.iter().any(|e| ours(e) && is_read(e) && probe.same_keys(e)) {
                     commands.push(dialect.unbind(mods, &key));
                 }
             }
@@ -1536,9 +1547,28 @@ mod tests {
         assert!(plain.iter().all(|b| b.key == "Control_R" && b.action == "talk" && !b.consuming && b.devices.is_none()));
         // Another key: it is not a modifier; it is swallowed if requested.
         let pause = talk_binds(&TalkPlan::Key, Some((TalkKey::Pause, true)));
-        assert!(pause.iter().all(|b| b.key == "Pause" && b.action == "talk_free" && b.consuming));
-        assert_eq!(Dialect::Keyword.bind(&pause[1], "x:talk_free"), "keyword bind CTRL,Pause,global,x:talk_free");
-        assert!(talk_binds(&TalkPlan::Key, Some((TalkKey::F(13), false))).iter().all(|b| b.key == "F13" && !b.consuming));
+        assert!(pause.iter().all(|b| b.key == "code:127" && b.action == "talk_free" && b.consuming));
+        assert_eq!(Dialect::Keyword.bind(&pause[1], "x:talk_free"), "keyword bind CTRL,code:127,global,x:talk_free");
+        assert!(talk_binds(&TalkPlan::Key, Some((TalkKey::F(13), false))).iter().all(|b| b.key == "code:191" && !b.consuming));
+    }
+
+    #[test]
+    fn a_talk_key_is_taken_whatever_the_user_calls_it() {
+        let existing = |modmask, key: &str, keycode, arg: &str| Existing {
+            modmask,
+            key: key.to_lowercase(),
+            keycode,
+            arg: arg.into(),
+            description: String::new(),
+        };
+        // Many desktops mute the microphone with the key that XKB calls so, and it is F20.
+        let f20 = Bind::free_key(TalkKey::F(20), true);
+        for (key, code) in [("XF86AudioMicMute", 0), ("F20", 0), ("", 198)] {
+            assert!(f20.is_taken(&existing(0, key, code, "wpctl")), "{key} {code}");
+            assert!(!f20.is_taken(&existing(64, key, code, "wpctl")), "with Super it is another shortcut");
+            assert!(!f20.is_taken(&existing(0, key, code, "skydive-for-all:talk_free")), "it is of the app");
+            assert!(!Bind::free_key(TalkKey::F(19), true).is_taken(&existing(0, key, code, "wpctl")));
+        }
     }
 
     #[test]

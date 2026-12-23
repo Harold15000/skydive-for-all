@@ -102,12 +102,30 @@ impl TalkKey {
         }
     }
 
-    /// Its XKB name, for Hyprland shortcuts.
-    pub fn keysym(self) -> &'static str {
-        const F: [&str; 12] = ["F13", "F14", "F15", "F16", "F17", "F18", "F19", "F20", "F21", "F22", "F23", "F24"];
+    /// Its XKB code, which is the one of evdev and 8 more, as the shortcuts of Hyprland write it.
+    pub fn xkb_code(self) -> String {
+        format!("code:{}", self.evdev() + 8)
+    }
+
+    /// What XKB can call it. From F13 on, most keyboards say another name, or none: a shortcut by name would never be heard.
+    pub fn keysyms(self) -> &'static [&'static str] {
+        const F: [&[&str]; 12] = [
+            &["F13", "XF86Tools"],
+            &["F14", "XF86Launch5"],
+            &["F15", "XF86Launch6"],
+            &["F16", "XF86Launch7"],
+            &["F17", "XF86Launch8"],
+            &["F18", "XF86Launch9"],
+            &["F19"],
+            &["F20", "XF86AudioMicMute"],
+            &["F21", "XF86TouchpadToggle"],
+            &["F22", "XF86TouchpadOn"],
+            &["F23", "XF86TouchpadOff"],
+            &["F24"],
+        ];
         match self {
-            TalkKey::RightCmd | TalkKey::RightOption | TalkKey::RightCtrl => "Control_R",
-            TalkKey::Pause => "Pause",
+            TalkKey::RightCmd | TalkKey::RightOption | TalkKey::RightCtrl => &["Control_R"],
+            TalkKey::Pause => &["Pause"],
             TalkKey::F(n) => F[usize::from(n.clamp(13, 24) - 13)],
         }
     }
@@ -284,13 +302,13 @@ mod tests {
         assert_eq!(parse("f5"), None);
         assert_eq!(parse("left_ctrl"), None);
         assert_eq!(parse("f25"), None);
+        let codes = |k: TalkKey| (k.vk(), k.evdev(), k.xkb_code(), k.keysyms()[0], k.label());
         let f13 = TalkKey::F(13);
-        assert_eq!((f13.vk(), f13.evdev(), f13.keysym(), f13.label()), (0x7C, 183, "F13", "F13"));
-        let f24 = TalkKey::F(24);
-        assert_eq!((f24.vk(), f24.evdev(), f24.keysym(), f24.label()), (0x87, 194, "F24", "F24"));
+        assert_eq!(codes(f13), (0x7C, 183, "code:191".into(), "F13", "F13"));
+        assert_eq!(codes(TalkKey::F(24)), (0x87, 194, "code:202".into(), "F24", "F24"));
         let ctrl = TalkKey::RightCtrl;
-        assert_eq!((ctrl.vk(), ctrl.evdev(), ctrl.keysym(), ctrl.label()), (0xA3, 97, "Control_R", "Right Ctrl"));
-        assert_eq!((TalkKey::Pause.vk(), TalkKey::Pause.evdev(), TalkKey::Pause.keysym()), (0x13, 119, "Pause"));
+        assert_eq!(codes(ctrl), (0xA3, 97, "code:105".into(), "Control_R", "Right Ctrl"));
+        assert_eq!(codes(TalkKey::Pause), (0x13, 119, "code:127".into(), "Pause", "Pause"));
         assert!(ctrl.is_modifier() && !TalkKey::Pause.is_modifier() && !f13.is_modifier());
         // On a Mac, the modifiers of the right side.
         let on_mac = |v: &str| TalkKey::parse_on(v, true).map(|k| (k.label(), k.mac_code()));
