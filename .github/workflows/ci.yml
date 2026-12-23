@@ -34,6 +34,8 @@ jobs:
       - run: cargo clippy --locked --target x86_64-pc-windows-gnu -- -D warnings
       - name: Installers
         run: python3 packaging/test_installers.py
+      - name: Catalog of recipes
+        run: python3 tools/catalog/test_prove.py
       - name: Python SDK
         run: python3 -m unittest discover -s tests
         working-directory: sdk/python

@@ -503,6 +503,27 @@ mod tests {
         assert_eq!(both, ["f1", "f3"]);
     }
 
+    /// «Send … on WhatsApp» is also in «send a file on WhatsApp»: without this rule, both would be given.
+    #[test]
+    fn of_two_that_are_asked_for_the_one_with_more_of_the_words_is_given() {
+        let dir = Folder::new("more-words");
+        let general = RECIPES.replace("\"manda un WhatsApp a {nombre}\"", "\"manda … WhatsApp\"");
+        let m = dir.open(Os::Linux, &general);
+        assert_eq!(ids(&m, "manda un audio por WhatsApp a Ana"), ["f1"]);
+        assert_eq!(ids(&m, "manda un archivo por WhatsApp a Ana"), ["f2"]);
+    }
+
+    #[test]
+    fn of_two_that_fit_the_same_the_one_of_the_app_in_front_goes_first() {
+        let two = r#"{"recipes": [
+            {"id": "f1", "when": "full screen in the player", "app": "vlc", "said": {"en": ["make it full screen"]}, "steps": ["key f"]},
+            {"id": "f2", "when": "full screen in the browser", "app": "chrome", "said": {"en": ["make it full screen"]}, "steps": ["key f11"]}
+        ]}"#;
+        let m = Folder::new("front").open(Os::Linux, two);
+        let first = |front: &str| m.search("make it full screen", Some(front), &[]).recipes[0].app.clone();
+        assert_eq!((first("vlc"), first("chrome")), ("vlc".to_string(), "chrome".to_string()));
+    }
+
     #[test]
     fn what_the_user_learned_wins() {
         let dir = Folder::new("wins");
@@ -542,7 +563,24 @@ mod tests {
         // Of two for the same, the one that did better.
         let short = m.apply(learned("text {name} on WhatsApp", "escribe a {nombre} por WhatsApp"), &none(), "entry").unwrap();
         m.record_use(std::slice::from_ref(&short), true, 2);
-        assert_eq!(ids(&m, "Schick Ana eine WhatsApp"), [short]);
+        assert_eq!(ids(&m, "Schick Ana eine WhatsApp"), std::slice::from_ref(&short));
+        for _ in 0..2 {
+            m.record_use(std::slice::from_ref(&own), true, 2);
+        }
+        assert_eq!(ids(&m, "Schick Ana eine WhatsApp"), std::slice::from_ref(&own));
+        // But the one that corrects it goes before.
+        let fix = m.apply(fixed("f1", "send a WhatsApp message to {name}", "key ctrl+k"), &none(), "reflection").unwrap();
+        assert_ne!(fix, short);
+        assert_eq!(ids(&m, "Schick Ana eine WhatsApp"), [fix]);
+    }
+
+    /// What it is for is not always clear in its English words.
+    #[test]
+    fn what_the_user_learned_wins_by_the_words_of_the_user_too() {
+        let dir = Folder::new("by-said");
+        let m = dir.open(Os::Linux, RECIPES);
+        let own = m.apply(learned("contact {name}", "manda un WhatsApp a {nombre}"), &none(), "reflection").unwrap();
+        assert_eq!(ids(&m, "Schick Ana eine WhatsApp"), [own]);
     }
 
     /// One that is for many tasks, and one that is for a single one, whatever the city.
@@ -816,6 +854,67 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_correction_that_is_rewritten_is_the_correction_again() {
+        let dir = Folder::new("again");
+        let words = "manda un WhatsApp a Ana diciendo que ya voy";
+        let m = dir.open(Os::Linux, RECIPES);
+        let own = m.apply(fixed("f1", "send a WhatsApp message to {name}", "key ctrl+k"), &none(), "reflection").unwrap();
+        for _ in 0..2 {
+            m.record_use(std::slice::from_ref(&own), false, 4);
+        }
+        // Meanwhile, the first one is used.
+        m.record_use(&["f1".to_string()], true, 2);
+        m.apply(fixed(&own, "send a WhatsApp message to {name}", "key ctrl+j"), &none(), "reflection").unwrap();
+        assert_eq!(ids(&m, words), std::slice::from_ref(&own));
+        assert!(m.remove(&own) && ids(&m, words).is_empty());
+    }
+
+    /// The least useful one leaves when there are too many.
+    #[test]
+    fn when_the_correction_leaves_for_lack_of_room_the_first_one_is_back() {
+        let dir = Folder::new("room");
+        let words = "manda un WhatsApp a Ana diciendo que ya voy";
+        let recipe = |n: usize| json!({"id": format!("r{n}"), "when": format!("do thing number{n}"), "steps": ["key ctrl+l"], "uses": 1, "wins": 1});
+        let many: Vec<Value> = (1..MAX_RECIPES).map(recipe).collect();
+        std::fs::write(dir.0.join("recipes.json"), json!({"recipes": many}).to_string()).unwrap();
+        let m = dir.open(Os::Linux, RECIPES);
+        let own = m.apply(fixed("f1", "send a WhatsApp message to {name}", "key ctrl+k"), &none(), "reflection").unwrap();
+        assert_eq!((ids(&m, words), m.recipe_count()), (vec![own], MAX_RECIPES));
+        m.apply(learned("open the calendar", "abre el calendario"), &none(), "reflection").unwrap();
+        assert_eq!((ids(&m, words), m.recipe_count()), (vec!["f1".to_string()], MAX_RECIPES));
+        assert_eq!(ids(&dir.open(Os::Linux, RECIPES), words), ["f1"]);
+    }
+
+    /// `catalog.json` of the data folder, by hand and with the app open.
+    #[test]
+    fn what_is_edited_in_its_file_counts_from_the_next_thing_it_does() {
+        let words = "manda un WhatsApp a Ana diciendo que ya voy";
+        let forgotten = r#"{"recipes": {"f1": {"forgotten": true}}}"#;
+        let used = |m: &Memory| m.related(&["f3".to_string()], "", &[]).0[0].wins;
+        let open = |name: &str, text: &str| {
+            let dir = Folder::new(&format!("edited-{name}"));
+            let m = dir.open(Os::Linux, RECIPES);
+            m.record_use(&["f3".to_string()], true, 2);
+            dir.write("catalog.json", text, 5);
+            (dir, m)
+        };
+        // To look for one.
+        let (_dir, m) = open("search", forgotten);
+        assert!(ids(&m, words).is_empty());
+        // To correct it.
+        let (_dir, m) = open("apply", forgotten);
+        assert_eq!(m.apply(fixed("f1", "send a WhatsApp message to {name}", "key ctrl+k"), &none(), "reflection"), Err("forgotten"));
+        // To count how it did.
+        let (dir, m) = open("count", forgotten);
+        m.record_use(&["f3".to_string()], true, 2);
+        assert_eq!((ids(&dir.open(Os::Linux, RECIPES), words).len(), used(&m)), (0, 1));
+        // To forget another one.
+        let (dir, m) = open("remove", forgotten);
+        assert!(m.remove("f2"));
+        assert!(ids(&dir.open(Os::Linux, RECIPES), words).is_empty());
+    }
+
+    #[test]
     fn a_failed_correction_leaves_after_a_change_of_number_too() {
         let dir = Folder::new("renumbered");
         let words = "manda un WhatsApp a Ana diciendo que ya voy";
@@ -987,6 +1086,9 @@ mod tests {
         assert_eq!(text.chars().count(), GIVEN_CHARS);
         let factory = Recipe { origin: "factory".into(), ..long("f1", 0) };
         assert_eq!(given_text(&[own[0].clone(), own[1].clone(), factory.clone()], "PC").unwrap(), text);
+        // One that does not fit takes no place of a shorter one.
+        let text = given_text(&[own[0].clone(), long("r3", GIVEN_CHARS), long("r4", 9)], "PC").unwrap();
+        assert!(text.contains("\n1. When: r1.") && text.contains("\n2. When: r4."), "{text}");
         // With room for all of them, it is told how to use the one that is tested.
         let text = given_text(&[own[0].clone(), factory], "PC").unwrap();
         assert!(text.contains("\n1. When: r1.") && text.contains("\n2. When: f1. Tested.") && text.contains("If a tested one fits"), "{text}");
@@ -1103,12 +1205,15 @@ mod tests {
                 if line.is_empty() || line.chars().count() > STEP_CHARS || has_coordinates(line) || line.contains('\n') {
                     say(&format!("a line that is too long or has coordinates: {line}"));
                 }
-                let key = line.strip_prefix("key ").map(|k| k.split([' ', ',']).next().unwrap_or_default());
                 let is_for = |system: &str| r.systems.is_empty() || r.systems.iter().any(|s| s == system);
                 // «win» is the name that the Cmd of a Mac has in all of them: this may be running on another.
                 let on_mac = |k: &str| parse_chord(&k.replace("mod+", "cmd+").replace("cmd+", "win+")).is_ok();
                 let elsewhere = |k: &str| parse_chord(&k.replace("mod+", "ctrl+")).is_ok();
-                if key.is_some_and(|k| (is_for("mac") && !on_mac(k)) || ((is_for("windows") || is_for("linux")) && !elsewhere(k))) {
+                let is_one = |k: &str| (!is_for("mac") || on_mac(k)) && (!(is_for("windows") || is_for("linux")) || elsewhere(k));
+                // The one of each `key`, wherever it is. The comma of «mod+t,» is of the text, and the one of «shift+,», of the key.
+                let words: Vec<&str> = line.split_whitespace().collect();
+                let mut keys = words.windows(2).filter(|two| two[0].trim_start_matches('(') == "key").map(|two| two[1]);
+                if !keys.all(|k| is_one(k) || is_one(k.trim_end_matches([',', ';', ':', '.', ')']))) {
                     say(&format!("a key that is not one: {line}"));
                 }
             }
@@ -1157,6 +1262,8 @@ mod tests {
             (r#""abre mis archivos""#, r#""archivos""#, "in es"),
             (r#""it": ["apri i miei file"]"#, r#""it": []"#, "in it"),
             ("key mod+l", "key mod+nothing", "a key"),
+            ("key mod+l", "if it is not open: key mod+t, then key mod+nothing", "a key"),
+            (r"type {place}\\n", "type {place}, key retrun", "a key"),
             ("key mod+l", "click 100 200", "coordinates"),
             (r#""steps": ["#, r#""steps": ["wait 1", "wait 2", "wait 3", "wait 4", "wait 5", "#, "too many"),
             ("https://example.org/keys", "somebody said so", "no source"),
