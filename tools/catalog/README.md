@@ -15,7 +15,7 @@ data folder, a new browser profile and, on Linux, a screen of its own. A recipe 
 - the app finds it by the words of the task, in the three languages of its test.
 
 Whether the task is done is read from the page, from the settings of the browser or from the files, never from what the model
-says.
+says. It works when that is so and the app says that it finished: «sent, unverified» is not enough.
 
 The sites that ask for an account are tested on a local copy (`replicas/`), with the shortcuts and the addresses of their
 official help and nothing else. The recipe says so: `"tested": "replica"`, and `sources` has the pages of that help.
@@ -36,6 +36,12 @@ after, and with a 429 it stops: what was running does not count.
 There, `runs.jsonl` has every run, and `runs/` what the app wrote in each one and the last screen, which is where to look when
 one goes wrong. `--simulated` uses no model and no money: it is to test the tool itself.
 
+With Ctrl+C, what has begun ends and counts, and nothing else begins; `--first` goes on from there. Two of these can run at
+the same time with another `--port`: each lane uses two.
+
+The requests are the figure to look at. The seconds of the same task go from 3 to 30 with how busy the model is, so they say
+something only when both ways were measured at the same time.
+
 It needs Python 3.10 or later and nothing else and, on Linux, `sway` and `grim`.
 
 ## On Windows and macOS
@@ -49,7 +55,11 @@ What the app may see and do there is limited by its own settings, which the tool
 while everything on it was opened by the test (`only_new_windows`), it does not open the browser from the menu or the
 programs that have an account in them (`blocked_apps`), and it does not change to other windows (`blocked_keys`). So before
 starting, close or minimize what is open, or use an empty desktop: a run that sees something else stops without sending it.
-The browser has a profile of its own and no sound.
+The browser has a profile of its own and no sound, and it has to be in front: nothing is measured while the keyboard is
+somewhere else.
+
+On a Mac, `--app` is the executable inside the installed app (`Contents/MacOS/`), which already has the permissions for the
+screen and the keyboard.
 
 A task that opens another program, as the settings of Windows, waits until `--allow` names it: `--allow systemsettings`. That
 program shows the account of whoever is there, so it is for a computer without anybody's data.
@@ -91,7 +101,18 @@ Ctrl on a Mac. When it does not work there, the run with `--write` takes it out 
        python3 tools/catalog/prove.py … --pending --only NAME --write
 
 What helps is what the model does not know or what lets it write several commands at once: it receives a new image after
-each reply. What it already does well needs no recipe, and most of what looks useful turns out to be that.
+each reply. So a step of a recipe is one reply:
+
+- everything up to the next time that it has to look goes in the same step: `key ctrl+alt+n, type {name}, wait 1500`;
+- a `wait` goes only at the end. It is over as soon as the screen changes, and what comes after it in that reply is not
+  sent. For the same reason a long one costs nothing, and two in a row are of no use;
+- a click on something that moves is refused, and what appears with the pointer hides again. In a player, a key, or stop it
+  first.
+
+What the model already does well needs no recipe, and most of what looks useful turns out to be that. These were measured
+without one and are left out: a WhatsApp to a number, finding mail and marking it as read, clearing the history of the
+browser, the permissions of the sites, reopening closed tabs, counting the words of a document, a timer, looking for flights,
+the way to a place in Maps.
 
 The numbers (`f12`) are for ever: the app remembers with them what each user forgot. The tool gives them; `next` is the
 one that nobody has had. If a recipe takes the place of others, `replaces` has their numbers.

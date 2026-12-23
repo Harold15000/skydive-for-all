@@ -225,6 +225,38 @@ class TheBrowser(unittest.TestCase):
         self.assertIsNone(three.evaluate("done", "empty"))
 
 
+    def opened(self, focus):
+        """What it asks the browser for to open two pages, when the first one says that about the keyboard."""
+        asked = []
+        one = browser.Browser.__new__(browser.Browser)
+        one.pages = {"first": "page of first", "second": "page of second"}
+        one.tabs = lambda: [{"targetId": "blank", "url": "about:blank"}]
+
+        def call(method, params, page=None):
+            asked.append((method, params.get("url") or params["targetId"], page))
+            return {"targetId": "first" if len(asked) == 1 else "second"}
+
+        one.call = call
+        one.evaluate = lambda script, site=None: focus if "hasFocus" in script else "complete"
+        one.open(["about:blank"])
+        self.assertEqual(asked, [])
+        one.open(["https://a.example/", "https://b.example/?c#d"])
+        return asked
+
+    def test_the_pages_of_the_beginning_go_in_new_tabs_where_the_keyboard_is_in_the_page(self):
+        # Not with its address from the start: the page would be asked for before the local copies are in place. And not from
+        # a blank one, where the keyboard is in the address bar and can stay there.
+        self.assertEqual(self.opened(focus=True), [
+            ("Target.createTarget", "data:,", None), ("Page.navigate", "https://a.example/", "page of first"),
+            ("Target.createTarget", "data:,", None), ("Page.navigate", "https://b.example/?c#d", "page of second"),
+            ("Target.closeTarget", "blank", None),
+        ])
+
+    def test_nothing_is_measured_while_the_keyboard_is_out_of_the_page(self):
+        with mock.patch.object(browser, "TO_FOCUS", 0.1), self.assertRaisesRegex(TimeoutError, "in front"):
+            self.opened(focus=False)
+
+
 class OnSomebodysComputer(unittest.TestCase):
     """There, the tests share the screen, the keyboard and the programs of whoever has it."""
 

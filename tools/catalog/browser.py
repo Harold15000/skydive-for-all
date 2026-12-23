@@ -34,6 +34,8 @@ FLAGS = [
     # Never heard: the test may run on a computer with somebody next to it.
     "--mute-audio",
 ]
+#: Seconds for the keyboard to be in the page that was opened.
+TO_FOCUS = 5
 #: «Reject all» to the cookies of Google, already answered: a new profile is asked on its first visit, a user is not.
 ANSWERED = [
     {"name": "SOCS", "value": "CAI", "domain": domain, "path": "/", "secure": True}
@@ -256,18 +258,26 @@ class Browser:
         return said
 
     def open(self, pages):
-        """The first page in the tab that is there, and one tab more for each of the others."""
-        for i, url in enumerate(pages):
-            if i:
-                self.call("Target.createTarget", {"url": url})
-            else:
-                self.call("Page.navigate", {"url": url}, self.pages[self.tabs()[0]["targetId"]])
+        """Each one in a new tab, with the keyboard in the page, as for somebody who was using it."""
+        pages = [page for page in pages if page != "about:blank"]
+        if not pages:
+            return
+        blank = self.tabs()[0]["targetId"]
+        for page in pages:
+            # Its address goes later, when the local copies are in place in that tab. And the tab does not begin blank: there
+            # the keyboard is in the address bar, and sometimes it stays.
+            tab = self.call("Target.createTarget", {"url": "data:,"})["targetId"]
+            self._until(lambda tab=tab: tab in self.pages, 10, "a tab did not open")
+            self.call("Page.navigate", {"url": page}, self.pages[tab])
+        self.call("Target.closeTarget", {"targetId": blank})
         for _ in range(200):
             sites = [re.escape(re.split("[?#]", page)[0]) for page in pages if page.startswith("http")]
             states = [self.evaluate("document.readyState", site) for site in sites]
             if all(s == "complete" for s in states):
-                return
+                break
             time.sleep(0.1)
+        self._until(lambda: self.evaluate("document.hasFocus()") is True, TO_FOCUS,
+                    "the keyboard is not in the page: the browser of the test has to be in front")
 
     def close(self):
         try:
