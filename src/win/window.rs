@@ -97,8 +97,7 @@ fn end_with_its_window(mut browser: Child) {
         }
         if looks.is_some_and(|n| n >= LOOKS) {
             let opened = OPENED.lock().unwrap_or_else(|e| e.into_inner());
-            if now_ms() - *opened > PASSING_MS {
-                let _ = browser.kill();
+            if now_ms() - *opened > PASSING_MS && browser.kill().is_ok() {
                 // The next one finds the folder free.
                 let _ = browser.wait();
             }

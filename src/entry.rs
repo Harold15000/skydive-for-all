@@ -51,9 +51,9 @@ fn save_token(data: &Path, token: &str) -> std::io::Result<()> {
     replace_for_now(&path, token.as_bytes()).or_else(|_| write_private(&path, token))
 }
 
-/// Where the app of this data folder answers, with this port in its settings.
-pub fn port(data: &Path, port: u16) -> u16 {
-    std::fs::read_to_string(data.join(PORT_FILE)).ok().and_then(|text| text.trim().parse().ok()).unwrap_or(port)
+/// Where the app of this data folder answers. None if it is not open.
+pub fn port(data: &Path) -> Option<u16> {
+    std::fs::read_to_string(data.join(PORT_FILE)).ok()?.trim().parse().ok()
 }
 
 /// What the input can inspect about the system, for diagnostics and for a companion.
@@ -838,20 +838,20 @@ mod tests {
         let usual = taken.local_addr().unwrap().port();
         let mut before = {
             let entry = open(usual);
-            let own = port(&data, usual);
+            let own = port(&data).unwrap();
             assert!(own != usual && token().len() == 48 && works(own, &token()));
             assert_eq!(entry.port(), own);
             token()
         };
         // Once closed, nobody is sent there; and with the port free, everything is as always.
-        assert_eq!(port(&data, usual), usual);
+        assert_eq!(port(&data), None);
         // With nowhere to write that, the settings are there all the same.
         assert!(open_in(&data.join("nowhere"), usual).panel().invitation().is_ok());
         drop(taken);
         for _ in 0..2 {
             let _entry = open(usual);
             // Whoever changes the port in the settings with the app open sends nothing to somebody else.
-            assert!(port(&data, usual - 1) == usual && works(usual, &token()));
+            assert!(port(&data) == Some(usual) && works(usual, &token()));
             // Whoever had the port while the app was closed can have been sent the one of before.
             assert!(before != token() && !works(usual, &before));
             before = token();

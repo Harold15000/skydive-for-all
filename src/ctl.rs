@@ -250,7 +250,8 @@ pub fn ask(port: u16, token: &str, path: &str) -> Result<Value, String> {
 fn address(data: &Path) -> Result<(u16, String), String> {
     let token = std::fs::read_to_string(data.join(crate::entry::TOKEN_FILE))
         .map_err(|_| concat!("there is no token: start ", app_name!(), " once.").to_string())?;
-    Ok((crate::entry::port(data, Config::load(data)?.port), token.trim().to_string()))
+    let port = crate::entry::port(data).map_or_else(|| Config::load(data).map(|c| c.port), Ok)?;
+    Ok((port, token.trim().to_string()))
 }
 
 fn order(path: &str, body: Option<Value>) -> Result<(), String> {

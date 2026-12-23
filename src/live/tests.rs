@@ -448,3 +448,31 @@ fn after_forgetting_halfway_the_next_task_is_learned_from() {
         assert!(sent.iter().any(|r| r.input.contains("cierra el menú")), "forgets: {forgets}. The next task was thrown away: {} sent", sent.len());
     }
 }
+
+/// A recipe is forgotten while a task waits to be learned from, and then everything.
+#[test]
+fn after_forgetting_a_recipe_and_then_all_the_next_task_is_learned_from() {
+    let a = app("forget-twice", "voice_languages = es\n", Some("one"));
+    let turn = AtomicUsize::new(0);
+    let mut model = ScriptedModel::new(move |_| match turn.fetch_add(1, Ordering::SeqCst) % 3 {
+        0 => vec!["click 100 50".into()],
+        1 => vec!["click 120 60".into()],
+        _ => vec!["done".into()],
+    });
+    model.reflect_script = Some(Box::new(|_| Ok("{\"changes\": []}".into())));
+    let model = Arc::new(model);
+    a.switch.set(Some(model.clone()));
+    a.session.run.submit("guarda el documento");
+    assert!(until(|| a.session.run.learning().0 == 1));
+    a.live.learn_no_more();
+    assert!(a.live.forget_asked());
+    assert_eq!(a.session.run.learning().0, 0);
+    a.session.run.submit("cierra el menú");
+    assert!(until(|| a.session.run.learning().0 == 1));
+    let end = now_ms() + 20_000.0;
+    while now_ms() < end && a.session.run.learning() != (0, false) {
+        sleep_ms(20.0);
+    }
+    let sent = model.reflections.lock().unwrap();
+    assert!(sent.iter().any(|r| r.input.contains("cierra el menú")), "thrown away: {} sent", sent.len());
+}

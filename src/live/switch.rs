@@ -92,6 +92,12 @@ impl Switch {
         self.changed.notify_all();
     }
 
+    /// Whoever calls has emptied the queue: no task of before is to come.
+    pub fn none_waits(&self) {
+        let _model = self.lock();
+        self.waiting.store(0, Ordering::SeqCst);
+    }
+
     fn may_learn(&self) -> bool {
         !self.forgotten.load(Ordering::SeqCst) && self.learns.get().is_none_or(|wanted| wanted())
     }

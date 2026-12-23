@@ -310,6 +310,7 @@ impl Live {
         self.shell.forgotten();
         // The tasks that wait go away with it, now or when the one under way ends: counted here, the next ones would be thrown
         // away in their place.
+        self.switch.none_waits();
         self.cut_learning();
         !file.exists()
     }
