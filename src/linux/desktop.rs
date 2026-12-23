@@ -142,7 +142,7 @@ impl Desktop for LinDesktop {
         Target::default()
     }
 
-    fn screen_is_new(&self, gate: &crate::core::allow::NewWindows) -> Result<(), String> {
+    fn screen_is_new(&self, gate: &crate::core::allow::NewWindows, display: Rect) -> Result<(), String> {
         if self.compositor == Compositor::Other {
             return Err("this compositor does not list the windows".into());
         }
@@ -154,7 +154,7 @@ impl Desktop for LinDesktop {
         if windows.is_empty() {
             return Err("the compositor listed no windows".into());
         }
-        super::allow::check(self.own, self.display(), gate, &windows)
+        super::allow::check(self.own, display, gate, &windows)
     }
 
     fn focus(&self) -> Target {

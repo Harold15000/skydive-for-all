@@ -60,10 +60,10 @@ pub trait Desktop: Send + Sync {
     fn capsule_window(&self) -> Option<u64> {
         None
     }
-    /// For `only_new_windows` (the tests on a PC with someone's stuff): Ok if everything visible on the captured
-    /// screen belongs to the tests (`core::allow`). Err says what does not, without titles. A system that cannot
-    /// check says no: without the check, nothing is sent.
-    fn screen_is_new(&self, _gate: &super::allow::NewWindows) -> Result<(), String> {
+    /// For `only_new_windows` (the tests on a PC with someone's stuff): Ok if everything visible on the monitor at
+    /// `display`, whose image is going to be sent, belongs to the tests (`core::allow`). Err says what does not,
+    /// without titles. A system that cannot check says no: without the check, nothing is sent.
+    fn screen_is_new(&self, _gate: &super::allow::NewWindows, _display: Rect) -> Result<(), String> {
         Err("this system cannot check it".into())
     }
     /// Apps that would open what this command opens in the file explorer, by program name and by what the system

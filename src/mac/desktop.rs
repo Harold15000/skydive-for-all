@@ -561,7 +561,7 @@ impl Desktop for MacDesktop {
 
     /// With `only_new_windows`: everything visible, front to back, including the desktop background and icons, must
     /// belong to the tests (`mac::allow`). The pointer does not count.
-    fn screen_is_new(&self, gate: &crate::core::allow::NewWindows) -> Result<(), String> {
+    fn screen_is_new(&self, gate: &crate::core::allow::NewWindows, display: Rect) -> Result<(), String> {
         let pointer = i64::from(CGWindowLevelForKey(CGWindowLevelKey::CursorWindowLevelKey));
         let windows: Vec<super::allow::MacWindow> = window_infos_with(CGWindowListOption::OptionOnScreenOnly)
             .into_iter()
@@ -571,7 +571,7 @@ impl Desktop for MacDesktop {
         if windows.is_empty() {
             return Err("the system listed no windows".into());
         }
-        super::allow::check_with(self.own, self.display(), gate, &windows, &process_info)
+        super::allow::check_with(self.own, display, gate, &windows, &process_info)
     }
 
     fn own_pid(&self) -> Pid {

@@ -56,8 +56,8 @@ impl Desktop for WinDesktop {
         winlist::stamps(self.own)
     }
 
-    fn screen_is_new(&self, gate: &crate::core::allow::NewWindows) -> Result<(), String> {
-        super::allow::check(self.own, self.display(), gate)
+    fn screen_is_new(&self, gate: &crate::core::allow::NewWindows, display: Rect) -> Result<(), String> {
+        super::allow::check(self.own, display, gate)
     }
 
     fn opened_with(&self, how: &crate::core::desktop::Opening) -> Vec<String> {

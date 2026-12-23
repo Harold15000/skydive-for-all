@@ -26,6 +26,7 @@ pub mod rejection;
 pub mod safety;
 pub mod screen;
 pub mod screens;
+pub mod stage;
 pub mod talk;
 #[cfg(test)]
 pub mod testkit;

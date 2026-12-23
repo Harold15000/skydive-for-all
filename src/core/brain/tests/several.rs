@@ -1,0 +1,500 @@
+//! A task with several monitors: what each request shows and says, where each command lands, and what happens when the
+//! work moves to another one.
+
+use super::*;
+use crate::core::commands::KeyChord;
+use crate::core::testkit::{OneScreen, Several};
+
+/// The nth request gets the nth reply; after the last one, «done».
+fn turns(replies: &[&[&str]]) -> ScriptedModel {
+    let replies: Vec<Vec<String>> = replies.iter().map(|r| r.iter().map(|l| l.to_string()).collect()).collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    ScriptedModel::new(move |_| replies.get(next.fetch_add(1, Ordering::SeqCst)).cloned().unwrap_or_else(|| vec!["done".into()]))
+}
+
+/// A task on these monitors.
+fn over(several: &Arc<Several>, model: ScriptedModel) -> Session {
+    over_tuned(several, model, |_| {})
+}
+
+fn over_tuned(several: &Arc<Several>, model: ScriptedModel, tune: impl FnOnce(&mut BrainOptions)) -> Session {
+    let (lessons, memory) = (Arc::new(Lessons::in_memory()), Arc::new(Memory::in_memory(Os::Windows)));
+    session_over(model, lessons, memory, tune, Some(several.clone()))
+}
+
+impl Session {
+    fn requests(&self) -> Vec<Value> {
+        self.model.requests.lock().unwrap().clone()
+    }
+}
+
+/// The texts of what a request shows, without the images.
+fn shown(request: &Value) -> Vec<String> {
+    let parts = request["input"].as_array().unwrap().last().unwrap()["content"].as_array().unwrap();
+    parts.iter().filter_map(|p| p["text"].as_str().map(str::to_string)).collect()
+}
+
+/// The images it carries.
+fn images(request: &Value) -> Vec<String> {
+    let parts = request["input"].as_array().unwrap().last().unwrap()["content"].as_array().unwrap();
+    parts.iter().filter_map(|p| p["image_url"].as_str().map(str::to_string)).collect()
+}
+
+fn image_of(several: &Several, id: &str) -> String {
+    several.one(id).frame().data_url()
+}
+
+const INTRO: &str = "The user has 3 screens. From left to right: 1, 2 and 3. The pointer is on screen 2. Commands act on \
+screen 2. To act on another one, write first the line: screen <n>. Coordinates are pixels of the image of that screen.";
+
+#[test]
+fn the_first_request_shows_every_screen_and_the_next_ones_only_the_one_it_works_on() {
+    let several = Several::three();
+    let s = over(&several, turns(&[&["click 100 50"]]));
+    s.brain.submit("pulsa el botón");
+    assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
+    let requests = s.requests();
+    assert_eq!(requests[0]["input"][1]["content"], "Instruction: pulsa el botón");
+    assert_eq!(
+        shown(&requests[0]),
+        [
+            format!("{INTRO} In front: notepad, on screen 2.").as_str(),
+            "Screen 1 (left), 800 x 480 pixels:",
+            "Screen 2 (middle), 400 x 200 pixels:",
+            "Screen 3 (right), 300 x 450 pixels:",
+        ]
+    );
+    assert_eq!(images(&requests[0]), ["left", "main", "right"].map(|id| image_of(&several, id)));
+    assert_eq!(requests[1]["previous_response_id"], "resp_1");
+    assert_eq!(shown(&requests[1]), ["Current screen 2, 400 x 200 pixels: In front: notepad."]);
+    assert_eq!(images(&requests[1]), [image_of(&several, "main")]);
+    s.brain.shutdown();
+}
+
+#[test]
+fn a_command_after_a_screen_line_lands_on_that_screen_and_the_chain_goes_on() {
+    let several = Several::three();
+    let s = over(&several, turns(&[&["screen 1", "click 400 240"], &["screen 3", "click 30 60"]]));
+    s.brain.submit("abre el correo de Marta");
+    s.ending();
+    let at = |x, y| InputAction::Click(Point::new(x, y), 1);
+    assert_eq!(s.sent(), [at(-200.0, 80.0), at(420.0, 40.0)]);
+    let requests = s.requests();
+    // `screen 1` is part of the reply: the next request can go on from it.
+    assert_eq!(requests[1]["previous_response_id"], "resp_1");
+    assert_eq!(shown(&requests[1]), ["Current screen 1, 800 x 480 pixels: In front: notepad, on screen 2."]);
+    assert_eq!(images(&requests[1]), [image_of(&several, "left")]);
+    assert_eq!(shown(&requests[2]), ["Current screen 3, 300 x 450 pixels: In front: notepad, on screen 2."]);
+    s.brain.shutdown();
+}
+
+#[test]
+fn it_follows_an_app_to_the_screen_where_it_opens() {
+    let several = Several::three();
+    let s = over(&several, turns(&[&["open_app Calculator"], &["click 150 225", "type 2+2"]]));
+    *s.desktop.opens_at.lock().unwrap() = Some(Rect::new(400.0, 0.0, 200.0, 300.0));
+    s.brain.submit("abre la calculadora y suma dos y dos");
+    assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
+    let requests = s.requests();
+    assert_eq!(
+        shown(&requests[1]),
+        ["calculatorapp is on screen 3 (right). Current screen 3, 300 x 450 pixels: In front: calculatorapp."]
+    );
+    assert_eq!(images(&requests[1]), [image_of(&several, "right")]);
+    assert_eq!(s.sent(), [InputAction::Click(Point::new(500.0, 150.0), 1), InputAction::Text("2+2".into())]);
+    assert!(s.logged("command_refused").is_empty(), "{:?}", s.logged("command_refused"));
+    s.brain.shutdown();
+}
+
+#[test]
+fn it_follows_a_window_that_comes_up_late_and_does_not_wait_the_whole_time() {
+    let several = Several::three();
+    let s = over(&several, turns(&[&["click 10 190"], &["wait 4000"]]));
+    let desktop = s.desktop.clone();
+    let late = std::thread::spawn(move || {
+        sleep_ms(700.0);
+        desktop.bring(30, 12, "whatsapp", Rect::new(-300.0, 0.0, 200.0, 150.0));
+    });
+    let started = now_ms();
+    s.brain.submit("abre WhatsApp");
+    s.ending();
+    late.join().unwrap();
+    let requests = s.requests();
+    assert_eq!(shown(&requests[1]), ["Current screen 2, 400 x 200 pixels: In front: notepad."]);
+    assert_eq!(
+        shown(&requests[2]),
+        ["whatsapp is on screen 1 (left). Current screen 1, 800 x 480 pixels: In front: whatsapp."]
+    );
+    assert!(now_ms() - started < 3_500.0, "it waited {} ms", now_ms() - started);
+    s.brain.shutdown();
+}
+
+#[test]
+fn a_reply_that_only_chooses_a_screen_gets_its_image() {
+    let several = Several::three();
+    let s = over(&several, turns(&[&["screen 3"], &["click 30 60"]]));
+    s.brain.submit("mira qué hay a la derecha y púlsalo");
+    assert_ne!(s.ending().kind, EventKind::Failed, "{:?}", s.kinds());
+    let requests = s.requests();
+    assert_eq!(requests[1]["previous_response_id"], "resp_1");
+    assert_eq!(shown(&requests[1]), ["Current screen 3, 300 x 450 pixels: In front: notepad, on screen 2."]);
+    assert_eq!(s.sent(), [InputAction::Click(Point::new(420.0, 40.0), 1)]);
+    assert!(s.logged("no_command").is_empty());
+    s.brain.shutdown();
+}
+
+#[test]
+fn without_the_chain_it_looks_at_a_screen_before_acting_there() {
+    let several = Several::three();
+    // The prose breaks the chain: the model that answers next has only the image of the screen it was on.
+    let s = over(&several, turns(&[&["click 100 50", "Now the other one."], &["screen 1", "click 400 240"], &["click 400 240"]]));
+    s.brain.submit("pulsa los dos");
+    s.ending();
+    let requests = s.requests();
+    assert!(requests[1].get("previous_response_id").is_none());
+    let text = &shown(&requests[1])[0];
+    assert!(text.starts_with(INTRO) && text.ends_with(" Current screen 2, 400 x 200 pixels: In front: notepad."), "{text}");
+    assert_eq!(images(&requests[1]).len(), 1);
+    // That click did not go out, and the next image is of there.
+    assert_eq!(shown(&requests[2]), ["Current screen 1, 800 x 480 pixels: In front: notepad, on screen 2."]);
+    assert!(requests[2].to_string().contains("screen: you had no image of screen 1; this is the new one"), "{}", requests[2]);
+    let clicks: Vec<InputAction> = [(100.0, 50.0), (-200.0, 80.0)].map(|(x, y)| InputAction::Click(Point::new(x, y), 1)).into();
+    assert_eq!(s.sent(), clicks);
+    s.brain.shutdown();
+}
+
+#[test]
+fn if_the_chain_is_lost_on_the_way_it_does_not_act_on_another_screen_from_memory() {
+    let several = Several::three();
+    let s = over(&several, turns(&[&["click 100 50"], &["!lost", "screen 1", "click 400 240"], &["click 400 240"]]));
+    s.brain.submit("pulsa los dos");
+    s.ending();
+    let requests = s.requests();
+    assert!(requests[1].get("previous_response_id").is_none());
+    assert_eq!(images(&requests[1]), [image_of(&several, "main")]);
+    assert!(requests[2].to_string().contains("screen: you had no image of screen 1; this is the new one"), "{}", requests[2]);
+    let clicks: Vec<InputAction> = [(100.0, 50.0), (-200.0, 80.0)].map(|(x, y)| InputAction::Click(Point::new(x, y), 1)).into();
+    assert_eq!(s.sent(), clicks);
+    s.brain.shutdown();
+}
+
+#[test]
+fn a_screen_that_does_not_exist_is_said() {
+    let several = Several::three();
+    let s = over(&several, turns(&[&["screen 4", "click 30 60"]]));
+    s.brain.submit("pulsa a la derecha del todo");
+    s.ending();
+    assert!(s.sent().is_empty(), "{:?}", s.sent());
+    let request = s.requests()[1].to_string();
+    assert!(request.contains("screen: not done: there is no screen 4, only 1, 2 and 3"), "{request}");
+    s.brain.shutdown();
+}
+
+#[test]
+fn keys_go_to_the_screen_it_chose_or_they_do_not_go() {
+    let several = Several::three();
+    let s = over(&several, turns(&[&["screen 3", "type hola"], &["screen 2", "type hola"]]));
+    s.brain.submit("escribe hola a la derecha");
+    s.ending();
+    let refused = &s.logged("command_refused")[0];
+    assert_eq!(refused["reason"], "keyboard_elsewhere");
+    let requests = s.requests();
+    assert!(requests[1].to_string().contains("the keyboard is not on that screen but on screen 2"), "{}", requests[1]);
+    // On the one with the window in front, they do.
+    assert_eq!(s.sent(), [InputAction::Text("hola".into())]);
+    s.brain.shutdown();
+}
+
+#[test]
+fn what_is_typed_in_the_window_in_front_is_checked_and_shown_where_it_is() {
+    let several = Several::three();
+    let s = over(&several, turns(&[&["key ctrl+a"]]));
+    s.desktop.bring(1, 7, "notepad", Rect::new(420.0, 20.0, 150.0, 200.0));
+    s.brain.submit("selecciona todo");
+    s.ending();
+    assert_eq!(s.sent(), [InputAction::Key(KeyChord::parse("ctrl+a").unwrap())]);
+    let requests = s.requests();
+    assert!(shown(&requests[0])[0].ends_with(" In front: notepad, on screen 3."), "{:?}", shown(&requests[0]));
+    assert_eq!(
+        shown(&requests[1]),
+        ["notepad is on screen 3 (right). Current screen 3, 300 x 450 pixels: In front: notepad."]
+    );
+    s.brain.shutdown();
+}
+
+#[test]
+fn the_final_check_looks_at_the_screen_where_it_acted() {
+    let several = Several::three();
+    let s = over(&several, turns(&[&["screen 1", "click 400 240", "done"]]));
+    s.brain.submit("dale a me gusta al vídeo");
+    assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
+    let requests = s.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[1].to_string().contains("You wrote done before the result could be seen"));
+    assert!(shown(&requests[1])[0].contains(" Current screen 1, 800 x 480 pixels:"), "{:?}", shown(&requests[1]));
+    assert_eq!(images(&requests[1]), [image_of(&several, "left")]);
+    s.brain.shutdown();
+}
+
+#[test]
+fn a_monitor_unplugged_halfway_is_told_and_the_rest_are_shown_again() {
+    let several = Several::three();
+    let unplug = several.clone();
+    let step = std::sync::atomic::AtomicUsize::new(0);
+    let model = ScriptedModel::new(move |_| match step.fetch_add(1, Ordering::SeqCst) {
+        0 => vec!["screen 3".into(), "click 30 60".into()],
+        1 => {
+            unplug.unplug("left");
+            vec!["click 40 60".into()]
+        }
+        2 => vec!["screen 1".into(), "click 100 50".into()],
+        3 => {
+            unplug.unplug("right");
+            vec!["click 110 50".into()]
+        }
+        4 => vec!["click 120 50".into()],
+        _ => vec!["done".into()],
+    });
+    let s = over(&several, model);
+    s.brain.submit("pulsa los tres");
+    s.ending();
+    let requests = s.requests();
+    // The one it works on is still there, with another number.
+    assert_eq!(
+        shown(&requests[2]),
+        [
+            "The screens changed. The user has 2 screens. From left to right: 1 and 2. The pointer is on screen 1. Commands act on \
+screen 2. To act on another one, write first the line: screen <n>. Coordinates are pixels of the image of that screen. In front: \
+notepad, on screen 1.",
+            "Screen 1 (left), 400 x 200 pixels:",
+            "Screen 2 (right), 300 x 450 pixels:",
+        ]
+    );
+    // With one left, everything is as with a single monitor.
+    assert_eq!(shown(&requests[4]), ["Current screen, 400 x 200 pixels: In front: notepad."]);
+    assert!(requests[4].to_string().contains("Only one screen is left, the one in the new image"), "{}", requests[4]);
+    let at = |x, y| InputAction::Click(Point::new(x, y), 1);
+    assert_eq!(s.sent(), [at(420.0, 40.0), at(400.0 + 40.0 / 1.5, 40.0), at(100.0, 50.0), at(110.0, 50.0), at(120.0, 50.0)]);
+    s.brain.shutdown();
+}
+
+#[test]
+fn a_click_on_a_monitor_that_was_just_unplugged_does_not_go_out() {
+    let several = Several::three();
+    let unplug = several.clone();
+    let step = std::sync::atomic::AtomicUsize::new(0);
+    let model = ScriptedModel::new(move |_| match step.fetch_add(1, Ordering::SeqCst) {
+        0 => {
+            unplug.unplug("right");
+            vec!["screen 3".into(), "click 30 60".into()]
+        }
+        _ => vec!["done".into()],
+    });
+    let s = over(&several, model);
+    s.brain.submit("pulsa a la derecha");
+    s.ending();
+    assert!(s.sent().is_empty(), "{:?}", s.sent());
+    assert_eq!(s.logged("command_refused")[0]["reason"], "display_changed");
+    s.brain.shutdown();
+}
+
+#[test]
+fn a_screen_that_is_off_limits_is_never_sent_nor_typed_on() {
+    let several = Several::three();
+    several.hide("right");
+    let s = over(&several, turns(&[&["open_app Calculator", "type 2+2"], &["finish stuck it is off limits"]]));
+    *s.desktop.opens_at.lock().unwrap() = Some(Rect::new(400.0, 0.0, 200.0, 300.0));
+    s.brain.submit("abre la calculadora y suma dos y dos");
+    s.ending();
+    assert!(s.sent().is_empty(), "{:?}", s.sent());
+    assert_eq!(s.logged("command_refused")[0]["reason"], "hidden_screen");
+    let requests = s.requests();
+    let hidden = image_of(&several, "right");
+    assert!(requests.iter().all(|r| !r.to_string().contains(&hidden)), "it was not sent");
+    assert!(shown(&requests[0])[0].contains("The right one is off limits"), "{:?}", shown(&requests[0]));
+    assert_eq!(
+        shown(&requests[1]),
+        ["calculatorapp is on the right screen, which is off limits. Current screen 2, 400 x 200 pixels: In front: calculatorapp, on \
+a screen that is off limits."]
+    );
+    s.brain.shutdown();
+}
+
+#[test]
+fn with_none_of_the_screens_it_may_see_it_says_so_and_looks_at_nothing() {
+    let several = Several::three();
+    for id in ["left", "main", "right"] {
+        several.hide(id);
+    }
+    let s = over(&several, turns(&[&["click 10 10"]]));
+    s.brain.submit("pulsa el botón");
+    let end = s.ending();
+    assert_eq!((end.kind, end.reason), (EventKind::Failed, Some(Rejection::HiddenScreen)));
+    sleep_ms(200.0);
+    assert!(s.requests().is_empty());
+    assert_eq!(s.logged("task_started").len(), 1, "the same words do not start it again");
+    s.brain.shutdown();
+}
+
+#[test]
+fn spoken_words_say_on_which_screen_the_pointer_was() {
+    let several = Several::three();
+    *several.here.lock().unwrap() = "right".into();
+    let s = over(&several, turns(&[&["answer vale"]]));
+    *s.desktop.pointer.lock().unwrap() = Some(Point::new(420.0, 40.0));
+    let held = s.speak("pon un círculo aquí");
+    until("the first request", || s.asked("pon un círculo aquí"));
+    s.brain.end_live(held, None, None);
+    s.ending();
+    let texts = texts_of(&s.requests()[0]);
+    let said = "pon un círculo aquí\n(The user's pointer while saying it: 30 60 on screen 3.)";
+    assert!(texts.iter().any(|t| t.ends_with(said)), "{texts:?}");
+    s.brain.shutdown();
+}
+
+#[test]
+fn a_new_order_halfway_sees_every_screen_again() {
+    let several = Several::three();
+    let mut model = turns(&[&["screen 3", "click 30 60"], &["wait 3000", "click 40 60"], &["click 50 60"]]);
+    model.line_ms = 5.0;
+    let s = over(&several, model);
+    s.brain.submit("dale a me gusta al vídeo");
+    until("the second request", || s.requests().len() == 2);
+    s.brain.submit("no, abre el correo de la izquierda");
+    s.ending();
+    let requests = s.requests();
+    let texts = shown(&requests[2]);
+    assert!(texts[0].starts_with("The user has 3 screens.") && texts[0].contains(" Commands act on screen 3. "), "{texts:?}");
+    assert_eq!(images(&requests[2]).len(), 3);
+    s.brain.shutdown();
+}
+
+#[test]
+fn a_mark_is_drawn_on_the_screen_it_was_asked_for() {
+    let several = Several::three();
+    let s = over(&several, turns(&[&["screen 1", "circle 400 240 20", "done"]]));
+    s.brain.submit("señala el botón");
+    s.ending();
+    let circle = crate::core::marks::Shape::Circle { center: Point::new(-200.0, 80.0), r: 10.0 };
+    assert_eq!(s.drawn.last(), [circle]);
+    s.brain.shutdown();
+}
+
+#[test]
+fn an_answer_points_at_the_screen_it_talks_about() {
+    let several = Several::three();
+    let s = over(&several, turns(&[&["screen 3", "answer 30 60 El total son 40 euros"]]));
+    s.brain.submit("¿cuánto es la factura?");
+    let end = s.ending();
+    assert_eq!((end.kind, end.point), (EventKind::Answered, Some(Point::new(420.0, 40.0))));
+    s.brain.shutdown();
+}
+
+#[test]
+fn a_step_of_the_user_that_opens_something_on_another_screen_goes_on_there() {
+    let several = Several::three();
+    let s = over(&several, turns(&[&["screen 1", "step 400 240 1 Abre", "wait_user 380 220 40 40"], &["step 30 60 2 Guarda"]]));
+    *s.desktop.pointer.lock().unwrap() = Some(Point::new(-200.0, 80.0));
+    s.brain.submit("enséñame a guardarlo");
+    waiting(&s, 1);
+    sleep_ms(60.0);
+    assert!(s.brain.inner.user_input(Rejection::TakeoverClick, true));
+    s.desktop.bring(40, 13, "editor", Rect::new(410.0, 10.0, 180.0, 200.0));
+    // What the click did where it was, a moment later.
+    sleep_ms(150.0);
+    several.one("left").paint(0.2, 0.8, 90);
+    s.ending();
+    let requests = s.requests();
+    assert_eq!(s.logged("step_shown")[0]["changed"], true);
+    // Before it, what the screens are, if the end of the reply had not arrived yet when the wait began.
+    let text = &shown(&requests[1])[0];
+    assert!(text.ends_with("editor is on screen 3 (right). Current screen 3, 300 x 450 pixels: In front: editor."), "{text}");
+    let step = crate::core::marks::Shape::Step { at: Point::new(420.0, 40.0), n: 2, text: Some("Guarda".into()) };
+    assert_eq!(s.drawn.last(), [step]);
+    s.brain.shutdown();
+}
+
+#[test]
+fn a_part_asked_of_one_screen_is_not_cut_from_another() {
+    // Only a big one can be shown closer than in its image.
+    let big = |id: &str, x: f64| {
+        let screen = OneScreen::new(id, Rect::new(x, 0.0, 1_200.0, 900.0), 2.0);
+        let whole = Frame::from_capture(Bgra::filled(2_400, 1_800, 200, 200, 200), screen.monitor.rect, now_ms());
+        *screen.image.lock().unwrap() = Some(Arc::new(whole));
+        screen
+    };
+    let several = Several::with(vec![big("main", 0.0), big("right", 1_200.0)], "main");
+    let mut model = turns(&[&["inspect 10 10 60 40"], &["inspect 10 10 60 40"]]);
+    model.first_ms = 150.0;
+    let s = over(&several, model);
+    s.brain.submit("lee lo de arriba");
+    until("the first request", || s.requests().len() == 1);
+    s.desktop.bring(30, 12, "whatsapp", Rect::new(1_300.0, 0.0, 150.0, 150.0));
+    s.ending();
+    let requests = s.requests();
+    let texts = shown(&requests[1]);
+    assert_eq!((texts.len(), images(&requests[1]).len()), (1, 1), "{texts:?}");
+    assert!(texts[0].ends_with(" In front: whatsapp. The part you asked for could not be shown."), "{texts:?}");
+    // On its own screen, it is.
+    assert_eq!(images(&requests[2]).len(), 2, "{:?}", shown(&requests[2]));
+    s.brain.shutdown();
+}
+
+#[test]
+fn a_scroll_is_only_compared_with_an_image_of_its_own_screen() {
+    let several = Several::three();
+    let s = over(&several, turns(&[&["scroll 100 50 down 5", "wait 3000"], &["scroll 30 60 down 5"]]));
+    let desktop = s.desktop.clone();
+    s.brain.submit("baja");
+    until("the first scroll", || !s.logged("command_executed").is_empty());
+    desktop.bring(30, 12, "whatsapp", Rect::new(420.0, 0.0, 150.0, 150.0));
+    s.ending();
+    let requests = s.requests();
+    let end = " The screen did not change after your last scroll: you may be at the end of it.";
+    // Both are grey: the same image, but of two screens.
+    let texts = shown(&requests[1]);
+    assert!(texts[0].starts_with("whatsapp is on screen 3 (right). ") && !texts[0].contains(end), "{texts:?}");
+    assert!(shown(&requests[2])[0].ends_with(end), "{:?}", shown(&requests[2]));
+    s.brain.shutdown();
+}
+
+#[test]
+fn going_from_screen_to_screen_without_doing_anything_is_told() {
+    let several = Several::three();
+    let s = over(&several, turns(&[&["screen 1"], &["screen 3"], &["screen 1"], &["screen 3"], &["click 30 60"]]));
+    s.brain.submit("busca el correo de Marta");
+    assert_ne!(s.ending().kind, EventKind::Failed, "{:?}", s.kinds());
+    let requests = s.requests();
+    let told = "You have switched between apps or screens several times without doing anything in them.";
+    assert!(!requests[3].to_string().contains(told) && requests[4].to_string().contains(told), "{}", requests[4]);
+    s.brain.shutdown();
+}
+
+#[test]
+fn every_screen_that_goes_out_is_checked_first() {
+    let several = Several::three();
+    let s = over_tuned(&several, turns(&[&["screen 3", "click 30 60"]]), battery_gate);
+    s.brain.submit("pulsa a la derecha");
+    s.ending();
+    let checked = s.desktop.screen_checks.lock().unwrap().clone();
+    let place = |id: &str| several.one(id).monitor.rect;
+    // All of them before the first request, and then the one it works on.
+    assert_eq!(checked[..4], [place("left"), place("main"), place("right"), place("right")]);
+    s.brain.shutdown();
+}
+
+#[test]
+fn with_one_screen_a_line_that_chooses_one_is_only_prose() {
+    let s = session(
+        |r| if last_user(r).starts_with("Instruction") { vec!["screen 1".into(), "click 100 50".into()] } else { vec!["done".into()] },
+        Arc::new(Lessons::in_memory()),
+    );
+    s.brain.submit("pulsa el botón");
+    assert_eq!(s.ending().kind, EventKind::Finished);
+    assert_eq!(s.sent(), [InputAction::Click(Point::new(100.0, 50.0), 1)]);
+    assert_eq!(s.logged("line_rejected")[0]["reason"], NOT_A_COMMAND);
+    let requests = s.requests();
+    assert!(requests[1].get("previous_response_id").is_none(), "prose ends the chain, as always");
+    assert_eq!(shown(&requests[0]), ["Current screen, 400 x 200 pixels: In front: notepad."]);
+    s.brain.shutdown();
+}

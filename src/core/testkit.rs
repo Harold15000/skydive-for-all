@@ -1,5 +1,6 @@
 //! Fake desktop, capture, and input for core tests.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::clock::now_ms;
@@ -63,6 +64,10 @@ pub struct OneScreen {
     pub monitor: Monitor,
     pub image: Mutex<Option<Arc<Frame>>>,
     pub motion: Motion,
+    /// Its capture stopped: this is the last image it took, and when.
+    asleep: Mutex<Option<(Option<Arc<Frame>>, f64)>>,
+    /// Its capture does not start again.
+    pub is_stuck: AtomicBool,
 }
 
 impl OneScreen {
@@ -71,7 +76,18 @@ impl OneScreen {
         let (width, height) = ((rect.w * density) as u32, (rect.h * density) as u32);
         let monitor = Monitor { id: id.into(), name: format!("Monitor {id}"), rect, width, height, scale: density };
         let image = Frame::from_image(Bgra::filled(width, height, 200, 200, 200), rect, now_ms());
-        Arc::new(OneScreen { monitor, image: Mutex::new(Some(Arc::new(image))), motion: Motion::default() })
+        Arc::new(OneScreen {
+            monitor,
+            image: Mutex::new(Some(Arc::new(image))),
+            motion: Motion::default(),
+            asleep: Mutex::default(),
+            is_stuck: AtomicBool::new(false),
+        })
+    }
+
+    /// Nobody looks at it for a while, so its capture stops. What changes from now on is not in its last image.
+    pub fn sleep(&self) {
+        *self.asleep.lock().unwrap() = Some((self.latest(), now_ms() - 20_000.0));
     }
 
     pub fn frame(&self) -> Arc<Frame> {
@@ -89,11 +105,18 @@ impl OneScreen {
 
 impl FrameSource for OneScreen {
     fn latest(&self) -> Option<Arc<Frame>> {
-        self.image.lock().unwrap().clone()
+        let asleep = self.asleep.lock().unwrap().clone();
+        asleep.map_or_else(|| self.image.lock().unwrap().clone(), |(last, _)| last)
     }
 
     fn checked_at(&self) -> f64 {
-        now_ms() + 1_000_000.0
+        self.asleep.lock().unwrap().as_ref().map_or(now_ms() + 1_000_000.0, |(_, at)| *at)
+    }
+
+    fn wake(&self) {
+        if !self.is_stuck.load(Ordering::SeqCst) {
+            *self.asleep.lock().unwrap() = None;
+        }
     }
 
     fn motion(&self) -> Option<&Motion> {
@@ -118,7 +141,12 @@ impl Several {
             OneScreen::new("main", DISPLAY, 1.0),
             OneScreen::new("right", Rect::new(400.0, 0.0, 200.0, 300.0), 1.5),
         ];
-        Arc::new(Several { all: Mutex::new(all), hidden: Mutex::default(), here: Mutex::new("main".into()) })
+        Several::with(all, "main")
+    }
+
+    /// These ones, in the order they are numbered, with the pointer on `here`.
+    pub fn with(all: Vec<Arc<OneScreen>>, here: &str) -> Arc<Several> {
+        Arc::new(Several { all: Mutex::new(all), hidden: Mutex::default(), here: Mutex::new(here.into()) })
     }
 
     pub fn one(&self, id: &str) -> Arc<OneScreen> {
@@ -173,8 +201,8 @@ pub struct FakeDesktop {
     pub front: Mutex<Option<AppInfo>>,
     /// What is not from the tests and is on screen, for `only_new_windows`; None: everything is.
     pub foreign: Mutex<Option<String>>,
-    /// How many times it was checked.
-    pub screen_checks: Mutex<usize>,
+    /// Which monitor was looked at, each time.
+    pub screen_checks: Mutex<Vec<Rect>>,
     /// Where the user's pointer is.
     pub pointer: Mutex<Option<Point>>,
     /// Where the calculator opens; None: it opens without a window.
@@ -189,7 +217,7 @@ impl FakeDesktop {
             focus: Mutex::new(Target::default()),
             front: Mutex::new(Some(AppInfo { pid: 7, name: Some("notepad".into()) })),
             foreign: Mutex::new(None),
-            screen_checks: Mutex::new(0),
+            screen_checks: Mutex::default(),
             pointer: Mutex::new(None),
             opens_at: Mutex::new(None),
         }
@@ -233,8 +261,8 @@ impl Desktop for FakeDesktop {
         self.windows.lock().unwrap().clone()
     }
 
-    fn screen_is_new(&self, _gate: &super::allow::NewWindows) -> Result<(), String> {
-        *self.screen_checks.lock().unwrap() += 1;
+    fn screen_is_new(&self, _gate: &super::allow::NewWindows, display: Rect) -> Result<(), String> {
+        self.screen_checks.lock().unwrap().push(display);
         self.foreign.lock().unwrap().clone().map_or(Ok(()), Err)
     }
 

@@ -22,10 +22,12 @@ use serde_json::json;
 
 use super::clock::{now_ms, sleep_ms, wall_ms};
 pub use super::allow::NewWindows;
-use super::commands::{capped_scroll, known_name, reads_as_text, ClickKind, Command, CueOn, FinishKind, Step, NOT_A_COMMAND};
+use super::commands::{
+    capped_scroll, chosen_screen, known_name, reads_as_text, ClickKind, Command, CueOn, FinishKind, Step, NOT_A_COMMAND,
+};
 use super::desktop::{Desktop, Outcome, Refusal};
 use super::event::{Event, EventKind};
-use super::executor::{Evidence, Executor, StepContext};
+use super::executor::{Around, Evidence, Executor, StepContext};
 use super::gate::{Gate, InputSink};
 use super::geometry::{Geometry, Point, Rect};
 use super::conversation;
@@ -35,13 +37,14 @@ use super::log::Log;
 use super::guide;
 use super::marks::{Action, Board, Cleared, Progress, Shape, Trail, Trigger, UserStep, area_to_desktop};
 use super::memory::{self, Memory, RECIPES_LEAD};
-use super::model::{efforts, Chain, Message, Model, ModelError, ModelOptions, ReplyBox, ReplySink, Request};
+use super::model::{efforts, Chain, Message, Model, ModelError, ModelOptions, ReplyBox, ReplySink, Request, Scene};
 use super::os::Os;
 use super::prompt;
 use super::reflect::{self, Reflector, TaskRecord};
 use super::rejection::Rejection;
 use super::safety::is_blocked_app;
-use super::screen::{settled, still, Bgra, ClickResult, Frame, FrameSource, Pacing, VIEW_QUALITY};
+use super::screen::{capture_of, settled, still, Bgra, ClickResult, Frame, FrameSource, Pacing, VIEW_QUALITY};
+use super::stage::{Acted, Choice, Stage};
 
 /// Consecutive responses with no command before the task stops as unusable.
 pub const MAX_EMPTY_REPLIES: usize = 3;
@@ -66,6 +69,15 @@ const INTERRUPTIONS: [&str; 4] = ["superseded", "speaking", "stopped", "cancelle
 const MAX_DRAWN_PER_TURN: usize = 60;
 /// The most a task waits for the first image of the screen.
 const FIRST_IMAGE_MS: f64 = 3_000.0;
+/// With several monitors, the image of one is from now if its capture looked this recently: they are not all watched all the time.
+const RECENT_MS: f64 = 250.0;
+/// The most a request waits for the captures that were stopped.
+const LOOK_AROUND_MS: f64 = 500.0;
+/// How many times the window in front can go to another monitor while its image is being taken.
+const MAX_MOVES: usize = 3;
+/// What the model is told when the rest of the monitors are gone in the middle of a task.
+const ONE_SCREEN_LEFT: &str = "Only one screen is left, the one in the new image. Coordinates are pixels of that image, and there \
+are no other screens to act on.";
 /// What `wait_user` waits for from the user.
 const USER_WAIT_MS: f64 = 300_000.0;
 /// From the time the marks of a step are wholly drawn until a capture has them like that.
@@ -162,6 +174,9 @@ struct TurnResult {
     pacing: Pacing,
     /// The user took control while it drew, and it ended the task: it counts if the task goes on after all.
     held: Option<Rejection>,
+    /// The image that its last commands were for, and what they did.
+    frame: Arc<Frame>,
+    acted: Acted,
 }
 
 /// What is noted from the current task to learn from it.
@@ -233,7 +248,8 @@ struct State {
     effort: String,
     last_input_at: Option<f64>,
     interrupted: Option<(Ledger, String)>,
-    close_up: Option<Option<Rect>>,
+    /// The part that `inspect` asked for, and the monitor it is of.
+    close_up: Option<(Option<Rect>, Rect)>,
     scrolled_from: Option<Arc<Frame>>,
     wrote_note: bool,
     earlier_screens: EarlierScreens,
@@ -920,6 +936,7 @@ impl Inner {
             UserStep::Click(area) => area,
             UserStep::Keys => None,
         };
+        let frames = self.capture_of(seen.0);
         // The target as it was before the user did anything. Where the captures have the marks, it has to have them too.
         let mut shown = (!self.marks.in_captures()).then(|| seen.0.clone());
         let mut compared = 0;
@@ -955,8 +972,8 @@ impl Inner {
                 None => break "removed",
                 Some(Progress::Pending) => {
                     // Asked before taking the image, which is at least as new. On a still screen, no newer one comes.
-                    let current = self.frames.checked_at();
-                    if let Some(frame) = self.frames.latest() {
+                    let current = frames.checked_at();
+                    if let Some(frame) = frames.latest() {
                         if shown.is_none() && current.max(frame.captured_at) > self.marks.drawn_by() + MARKS_SETTLE_MS {
                             shown = Some(frame.clone());
                         }
@@ -995,13 +1012,13 @@ impl Inner {
         let said = match outcome {
             "done" | "typed" => {
                 // Where the marks are in the captures, that they go away is not what the click did.
-                let own = self.frames.latest().map_or_else(Vec::new, |f| self.marks.occupied(at, f.geometry.display));
+                let own = frames.latest().map_or_else(Vec::new, |f| self.marks.occupied(at, f.geometry.display));
                 over(Cleared::Step);
                 // What they typed already shows, and so does what a click from before the wait did.
                 let shows = outcome == "typed" || !located || before.is_empty();
-                let changed = shows || before.wait_change(&*self.frames, at, &own, &interrupted);
+                let changed = shows || before.wait_change(&*frames, at, &own, &interrupted);
                 if changed {
-                    guide::calm(&*self.frames, &interrupted);
+                    guide::calm(&*frames, &interrupted);
                 }
                 log.write("step_shown", json!({"changed": changed, "ms": (now_ms() - at).round()}));
                 if outcome == "typed" {
@@ -1350,16 +1367,16 @@ the same one again if it is not finished, or end the task."
     }
 
     /// Where the capture starts when somebody needs it (macOS), the first image takes a moment.
-    fn first_frame(&self, stop: &dyn Fn() -> bool) -> Option<Arc<Frame>> {
+    fn first_frame(&self, frames: &dyn FrameSource, stop: &dyn Fn() -> bool) -> Option<Arc<Frame>> {
         let until = now_ms() + FIRST_IMAGE_MS;
-        self.frames.wake();
+        frames.wake();
         while now_ms() < until && !stop() && !self.stopping() {
-            if let Some(frame) = self.frames.latest() {
+            if let Some(frame) = frames.latest() {
                 return Some(frame);
             }
             sleep_ms(10.0);
         }
-        self.frames.latest()
+        frames.latest()
     }
 
     /// The user is speaking and their words have not acted yet, or they stopped from another thread and the stop is
@@ -1386,10 +1403,85 @@ the same one again if it is not finished, or end the task."
         }
     }
 
-    fn calm_frame(&self, since: f64) -> Option<Arc<Frame>> {
+    fn calm_frame(&self, frames: &dyn FrameSource, since: f64) -> Option<Arc<Frame>> {
         let stop = || self.shut.load(Ordering::SeqCst);
-        let _ = settled(&*self.frames, since + CHECK_DELAY, None, 600.0, &stop);
-        still(&*self.frames, CHECK_QUIET, CHECK_TIMEOUT, &stop)
+        let _ = settled(frames, since + CHECK_DELAY, None, 600.0, &stop);
+        still(frames, CHECK_QUIET, CHECK_TIMEOUT, &stop)
+    }
+
+    /// The capture of the screen that the commands act on. With one monitor, the only one there is.
+    fn working_on(&self, stage: Option<&Stage>) -> Arc<dyn FrameSource> {
+        stage.map_or_else(|| self.frames.clone(), |s| s.current().frames.clone())
+    }
+
+    /// The capture that `frame` is from. If its monitor is gone, or there is only one, the usual one.
+    fn capture_of(&self, frame: &Frame) -> Arc<dyn FrameSource> {
+        capture_of(&self.frames, frame.geometry.display).unwrap_or_else(|| self.frames.clone())
+    }
+
+    /// The monitors for the next request, as they are now. None if there is only one: then nothing here changes.
+    fn set_stage(&self, stage: Option<Stage>, is_first: bool) -> Result<Option<Stage>, TaskError> {
+        let screens = self.frames.screens();
+        if screens.is_empty() {
+            if stage.is_some() {
+                self.lock().history.push(Message::user(ONE_SCREEN_LEFT));
+            }
+            return Ok(None);
+        }
+        let user_on = self.frames.user_on();
+        let next = match stage {
+            Some(stage) if stage.is_still(&screens) => return Ok(Some(stage)),
+            Some(stage) => stage.moved_to(screens, user_on.as_deref()),
+            None => Stage::new(screens, user_on.as_deref()).map(|mut stage| {
+                stage.note_front(self.desktop.front_window().as_ref());
+                if !is_first {
+                    stage.changed();
+                }
+                stage
+            }),
+        };
+        if next.is_none() {
+            // Left there, these words would start the same task again at once, and again, for ever.
+            self.lock().pending.clear();
+            return Err(TaskError::Rejection(Rejection::HiddenScreen));
+        }
+        Ok(next)
+    }
+
+    /// With several monitors, the work goes where the window in front went. True if that is another screen.
+    fn follow_front(&self, stage: &mut Stage, acted: Acted) -> bool {
+        let window = self.desktop.front_window();
+        let app = self.desktop.front_app().and_then(|a| a.name);
+        stage.follow(window.as_ref(), app.as_deref(), acted)
+    }
+
+    /// With several monitors, the image to work on, as `take` takes it. If the window in front goes to another one, also while
+    /// it is being taken, it is of that one, once it stops moving.
+    fn frame_in_front(
+        &self,
+        stage: &mut Stage,
+        acted: Option<Acted>,
+        take: &dyn Fn(&dyn FrameSource) -> Option<Arc<Frame>>,
+        stop: &dyn Fn() -> bool,
+    ) -> Option<Arc<Frame>> {
+        let has_moved = acted.is_some_and(|a| self.follow_front(stage, a));
+        let watched = |stage: &Stage| {
+            let frames = stage.current().frames.clone();
+            frames.wake();
+            settled(&*frames, now_ms() - RECENT_MS, None, RECENT_MS + LOOK_AROUND_MS, stop);
+            frames
+        };
+        let settle = |stage: &Stage| still(&*watched(stage), 120.0, 800.0, stop);
+        let mut frame = if has_moved { settle(stage) } else { take(&*watched(stage)) };
+        // What it did is already counted. If it asked for a screen, it stays there.
+        let then = if acted == Some(Acted::Chose) { Acted::Chose } else { Acted::No };
+        for _ in 0..MAX_MOVES {
+            if acted.is_none() || stop() || !self.follow_front(stage, then) {
+                break;
+            }
+            frame = settle(stage);
+        }
+        frame
     }
 
     fn task(self: &Arc<Self>, exec: &mut Executor) -> Result<(), TaskError> {
@@ -1440,6 +1532,9 @@ the same one again if it is not finished, or end the task."
         let most = Some(self.max_turns.load(Ordering::SeqCst)).filter(|t| *t > 0);
         let mut limit = most;
         let mut check_calm = false;
+        // With several monitors: what the model knows of them, and what its last reply did.
+        let mut stage: Option<Stage> = None;
+        let mut acted: Option<Acted> = None;
         let stop_waiting = || self.shut.load(Ordering::SeqCst);
         while limit.is_none_or(|l| turns < l) {
             turns += 1;
@@ -1459,19 +1554,26 @@ the same one again if it is not finished, or end the task."
                 if self.stopping() {
                     break;
                 }
+                stage = self.set_stage(stage.take(), first)?;
                 let (since, turn_count) = {
                     let s = self.lock();
                     (s.last_input_at, s.turn_count)
                 };
                 // After switching to another app, the image counts when its window stops moving.
-                frame = if check_calm && since.is_some() {
-                    self.calm_frame(since.unwrap_or_default())
-                } else if !first && exec.has_switched_app(turn_count) {
-                    still(&*self.frames, 120.0, 800.0, &stop_waiting)
-                } else if let Some(at) = look_at {
-                    settled(&*self.frames, at, click.as_ref(), 600.0, &stop_waiting)
-                } else {
-                    self.frames.latest()
+                let take = |frames: &dyn FrameSource| {
+                    if check_calm && since.is_some() {
+                        self.calm_frame(frames, since.unwrap_or_default())
+                    } else if !first && exec.has_switched_app(turn_count) {
+                        still(frames, 120.0, 800.0, &stop_waiting)
+                    } else if let Some(at) = look_at {
+                        settled(frames, at, click.as_ref(), 600.0, &stop_waiting)
+                    } else {
+                        frames.latest()
+                    }
+                };
+                frame = match &mut stage {
+                    Some(stage) => self.frame_in_front(stage, acted, &take, &stop_waiting),
+                    None => take(&*self.frames),
                 };
                 if !self.must_hold() {
                     break;
@@ -1481,7 +1583,8 @@ the same one again if it is not finished, or end the task."
             if self.stopping() {
                 break;
             }
-            let frame = frame.or_else(|| self.first_frame(&stop_waiting));
+            let frames = self.working_on(stage.as_ref());
+            let frame = frame.or_else(|| self.first_frame(&*frames, &stop_waiting));
             if self.stopping() {
                 break;
             }
@@ -1495,9 +1598,27 @@ the same one again if it is not finished, or end the task."
                 self.stop_task(Rejection::ListeningLost, true, None);
                 break;
             }
+            // What the user asks for can be on any screen, also halfway through.
+            if let Some(stage) = &mut stage
+                && !first
+                && has_new_words(&self.lock().pending)
+            {
+                stage.introduce(self.frames.user_on().as_deref());
+            }
+            let mut shows_all = stage.as_mut().filter(|s| s.shows_all());
             // Where the marks appear in captures (Linux), the model receives one without them.
             let asked = now_ms();
-            let frame = match self.marks.without_marks(asked, |since| settled(&*self.frames, since, None, 400.0, &stop_waiting)) {
+            let hidden = self.marks.without_marks(asked, |since| {
+                let clean = settled(&*frames, since, None, 400.0, &stop_waiting);
+                if let Some(stage) = &mut shows_all {
+                    stage.look_around(since, 400.0, &stop_waiting);
+                }
+                clean
+            });
+            if let Some(stage) = shows_all.filter(|_| hidden.is_none()) {
+                stage.look_around(asked - RECENT_MS, LOOK_AROUND_MS, &stop_waiting);
+            }
+            let frame = match hidden {
                 Some(Some(clean)) => {
                     let s = self.lock();
                     s.task_log.write(
@@ -1513,16 +1634,17 @@ the same one again if it is not finished, or end the task."
                 // A stopped capture returns the old image again: that one shows nothing of what was sent.
                 let is_new = s
                     .last_input_at
-                    .is_none_or(|t| frame.captured_at > t || self.frames.checked_at() >= t + options.settle);
+                    .is_none_or(|t| frame.captured_at > t || frames.checked_at() >= t + options.settle);
                 if is_new {
                     s.unseen.clear();
                 }
-                self.take_words(&mut s, first, &frame.geometry);
+                self.take_words(&mut s, first, &frame.geometry, stage.as_ref());
                 Self::compact(&mut s, options.os);
                 is_new
             };
             first = false;
-            let result = self.turn(exec, frame.clone())?;
+            let result = self.turn(exec, frame, stage.as_mut())?;
+            acted = Some(result.acted);
             {
                 let s = self.lock();
                 // Reading something long takes one turn per screen.
@@ -1579,7 +1701,7 @@ the same one again if it is not finished, or end the task."
                         s = self.lock();
                     }
                     // The screen changed while the model assumed the old one was done.
-                    let is_outdated = exec.has_changed_much(&frame);
+                    let is_outdated = exec.has_changed_much(&result.frame);
                     if matches!(ending, Ending::Done(_)) && is_outdated && (s.verifying || !s.acted) {
                         let count = if s.verifying {
                             s.looks += 1;
@@ -1771,7 +1893,7 @@ different way is left."
         s.chain = None;
     }
 
-    fn take_words(&self, s: &mut State, first: bool, geometry: &Geometry) {
+    fn take_words(&self, s: &mut State, first: bool, geometry: &Geometry, stage: Option<&Stage>) {
         if first {
             if let Some((ledger, reason)) = &s.interrupted {
                 let text = format!(
@@ -1810,7 +1932,11 @@ have changed things since, so only the new image counts. Never repeat what was s
             };
             // Spoken, with where the pointer was meanwhile. What is written in the capsule does not carry it.
             let points = if continues || words.sent.is_some() { vec![] } else { self.trail.of(words.utterance) };
-            match Trail::describe(&points, geometry) {
+            let pointer = match stage {
+                Some(stage) => Trail::describe_on(&points, &stage.geometries()),
+                None => Trail::describe(&points, geometry),
+            };
+            match pointer {
                 Some(pointer) => {
                     s.history.push(Message::user(format!("{lead}{}\n{pointer}", words.text)));
                     if let Some(p) = points.last() {
@@ -1870,13 +1996,16 @@ have changed things since, so only the new image counts. Never repeat what was s
     /// A Store app that starts shows its frame briefly without the app inside, and that frame belongs to the system
     /// (seen with the Media Player). So what is invalid is checked again, with a new image each time, during
     /// `WITHHELD_GRACE_MS`; what remains there stops the task. Meanwhile, nothing leaves.
-    fn allowed_frame(&self, frame: Arc<Frame>) -> Result<Arc<Frame>, TaskError> {
+    ///
+    /// With several monitors, all those that the request shows are checked.
+    fn allowed_frame(&self, frame: Arc<Frame>, mut stage: Option<&mut Stage>) -> Result<Arc<Frame>, TaskError> {
         let Some(gate) = &self.options.only_new_windows else { return Ok(frame) };
         let start = now_ms();
         let mut frame = frame;
         let mut first: Option<String> = None;
         loop {
-            match self.desktop.screen_is_new(gate) {
+            let going_out = stage.as_deref().map_or_else(|| vec![frame.geometry.display], |s| s.outgoing(&frame));
+            match going_out.iter().try_for_each(|display| self.desktop.screen_is_new(gate, *display)) {
                 Ok(()) => {
                     if let Some(why) = first {
                         let waited = (now_ms() - start).round();
@@ -1892,9 +2021,12 @@ have changed things since, so only the new image counts. Never repeat what was s
                 Err(why) => {
                     first.get_or_insert(why);
                     sleep_ms(WITHHELD_RETRY_MS);
-                    // The image before checking again: the one sent is never from after the check.
-                    if let Some(latest) = self.frames.latest() {
+                    // The images before checking again: the ones sent are never from after the check.
+                    if let Some(latest) = self.capture_of(&frame).latest() {
                         frame = latest;
+                    }
+                    if let Some(stage) = stage.as_deref_mut() {
+                        stage.look_again();
                     }
                 }
             }
@@ -1902,13 +2034,21 @@ have changed things since, so only the new image counts. Never repeat what was s
     }
 
     #[allow(clippy::too_many_lines)]
-    fn turn(self: &Arc<Self>, exec: &mut Executor, frame: Arc<Frame>) -> Result<TurnResult, TaskError> {
+    fn turn(
+        self: &Arc<Self>,
+        exec: &mut Executor,
+        frame: Arc<Frame>,
+        mut stage: Option<&mut Stage>,
+    ) -> Result<TurnResult, TaskError> {
         let options = &self.options;
-        let frame = self.allowed_frame(frame)?;
+        // The image that the commands are for: another one if the model chooses another screen.
+        let mut frame = self.allowed_frame(frame, stage.as_deref_mut())?;
+        let mut capture = self.working_on(stage.as_deref());
         // Until when it shows what the user did.
-        let current_until = self.frames.latest().filter(|f| f.id != frame.id).map_or_else(now_ms, |f| f.captured_at);
+        let mut current_until = capture.latest().filter(|f| f.id != frame.id).map_or_else(now_ms, |f| f.captured_at);
         // What is asked of the system, without the lock.
         let front = self.desktop.front_app();
+        let in_front = stage.as_ref().and_then(|_| self.desktop.front_window());
         let focus = self.desktop.focused_element();
         let windows = Arc::new(self.desktop.windows());
         let app = front.as_ref().and_then(|f| f.name.clone());
@@ -1939,10 +2079,14 @@ have changed things since, so only the new image counts. Never repeat what was s
         // Without the chain, the model does not see the previous screens: The app data is given to it again.
         if chain.is_none() {
             s.facts_seen.clear();
+            if let Some(stage) = stage.as_deref_mut() {
+                stage.forget_images();
+            }
         }
         let mut focus_text = String::new();
         if let Some(app) = &app {
-            focus_text = format!(" In front: {app}.");
+            let place = stage.as_deref().map(|stage| stage.front_note(in_front.as_ref())).unwrap_or_default();
+            focus_text = format!(" In front: {app}{place}.");
             if let Some(f) = &focus {
                 focus_text += &format!(" Keyboard focus: {}.", f.role);
             }
@@ -1953,29 +2097,36 @@ have changed things since, so only the new image counts. Never repeat what was s
             }
         }
         let mut detail = None;
-        if let Some(region) = s.close_up.take() {
+        // With several monitors, this image can be of another one than the last.
+        let is_of = |display: &Rect| stage.is_none() || *display == frame.geometry.display;
+        if let Some((region, display)) = s.close_up.take() {
             if options.max_images > 1 {
                 if let Some(r) = region {
-                    match frame.detail(r.x, r.y, r.w, r.h) {
-                        Ok(d) => {
+                    match frame.detail(r.x, r.y, r.w, r.h).ok().filter(|_| is_of(&display)) {
+                        Some(d) => {
                             detail = Some(d);
                             s.task_log.write("looked_closer", json!({}));
                         }
-                        Err(_) => focus_text += " The part you asked for could not be shown.",
+                        None => focus_text += " The part you asked for could not be shown.",
                     }
                 }
             }
         }
         let notes = s.ledger.notes_block();
-        let earlier = if options.max_images > 1 { s.earlier_screens.see(&frame, app.clone(), None, blocked) } else { vec![] };
+        let screen = stage.as_deref().map(Stage::number);
+        let earlier = if options.max_images > 1 { s.earlier_screens.see(&frame, app.clone(), screen, blocked) } else { vec![] };
         // A scroll that moved nothing is how the model knows it reached the end.
-        if let Some(old) = s.scrolled_from.take() {
+        if let Some(old) = s.scrolled_from.take().filter(|old| is_of(&old.geometry.display)) {
             if !old.signature.is_empty() && !frame.signature.is_empty() && !frame.differs_materially(&old) {
                 focus_text += " The screen did not change after your last scroll: you may be at the end of it.";
             }
         }
         // The marks that exist, which the image does not show.
-        if let Some(marks) = self.marks.describe(&frame.geometry, now_ms()) {
+        let marks = match stage.as_deref() {
+            Some(stage) => self.marks.describe_on(&stage.geometries(), now_ms()),
+            None => self.marks.describe(&frame.geometry, now_ms()),
+        };
+        if let Some(marks) = marks {
             focus_text += &marks;
         }
         s.wrote_note = false;
@@ -1987,12 +2138,18 @@ have changed things since, so only the new image counts. Never repeat what was s
         s.streaming = true;
         let run = s.run;
         let started = now_ms();
+        let scene = stage.as_deref_mut().map(|stage| {
+            let (intro, number, notice) = (stage.intro(), stage.number(), stage.take_notice());
+            let all = stage.pictures(&frame, started);
+            log.write("screens_sent", json!({"screen": number, "images": all.len().max(1)}));
+            Scene { intro, notice, number, all }
+        });
         let request = Request {
             options: model,
             instructions: s.instructions.clone(),
             history: s.history.clone(),
             frame: frame.clone(),
-            scene: None,
+            scene,
             chain,
             focus: focus_text,
             detail,
@@ -2044,6 +2201,9 @@ have changed things since, so only the new image counts. Never repeat what was s
         let mut pacing = Pacing::default();
         let mut line_count = 0usize;
         let mut skipped = 0usize;
+        // With several monitors: how many lines chose one, and what the last thing it did was.
+        let mut chosen = 0usize;
+        let mut acted = Acted::No;
         let mut refused = false;
         // How many of the commands only draw, and the step that the user has to take.
         let mut drawn = 0;
@@ -2123,6 +2283,37 @@ have changed things since, so only the new image counts. Never repeat what was s
             }
             said.push(line.clone());
             line_count += 1;
+            // With several monitors, `screen <n>` chooses the one for the commands after it.
+            if let Some(stage) = stage.as_deref_mut() {
+                // This request had to go without the ones before it: the model has none of their images.
+                if reply.starts_over() {
+                    stage.forget_older();
+                }
+                if let Some(number) = chosen_screen(&line) {
+                    let choice = stage.choose(number);
+                    log.write(
+                        "screen_chosen",
+                        json!({"screen": number, "seen": matches!(choice, Choice::Seen(..)), "line": line_count, "utterance": utterance}),
+                    );
+                    chosen += 1;
+                    results.push(match choice {
+                        Choice::Seen(image, sent) => {
+                            acted = Acted::Chose;
+                            capture = stage.current().frames.clone();
+                            current_until = capture.latest().filter(|f| f.id != image.id).map_or_else(now_ms, |_| sent);
+                            frame = image;
+                            continue;
+                        }
+                        Choice::Unseen => {
+                            acted = Acted::Chose;
+                            format!("screen: you had no image of screen {number}; this is the new one")
+                        }
+                        Choice::Missing => format!("screen: not done: there is no screen {number}, only {}", stage.numbers()),
+                    });
+                    refused = true;
+                    break;
+                }
+            }
             // A note can quote the screen, so a page could execute its own lines.
             if noted && reads_as_text(&line) {
                 log.write(
@@ -2173,6 +2364,10 @@ have changed things since, so only the new image counts. Never repeat what was s
                 refused = true;
                 commands += 1;
                 break;
+            }
+            // With a mark there, or a step for the user, it no longer waits to see that screen.
+            if step.command.draws() || matches!(step.command, Command::WaitUser(_) | Command::WaitKeys) {
+                acted = Acted::No;
             }
             let mut s = self.lock();
             match &step.command {
@@ -2393,7 +2588,7 @@ have changed things since, so only the new image counts. Never repeat what was s
                 }
                 Command::Inspect(region) => {
                     commands += 1;
-                    s.close_up = Some(*region);
+                    s.close_up = Some((*region, frame.geometry.display));
                     results.push("inspect: see the new image".into());
                 }
                 _ => {}
@@ -2423,7 +2618,7 @@ have changed things since, so only the new image counts. Never repeat what was s
                 let cleared_at = now_ms();
                 let stop_waiting = || self.shut.load(Ordering::SeqCst);
                 let waited = self.marks.clear_then(cleared_at, |since| {
-                    let _ = settled(&*self.frames, since, None, 300.0, &stop_waiting);
+                    let _ = settled(&*capture, since, None, 300.0, &stop_waiting);
                 });
                 s = self.lock();
                 log.write(
@@ -2447,21 +2642,35 @@ have changed things since, so only the new image counts. Never repeat what was s
             // Where the pointer goes on the screen: the own cursor moves now, without waiting for the click.
             event.point = step.coordinates().first().and_then(|p| frame.geometry.point(p.x, p.y));
             self.emit(&s, event);
-            let latest = self.frames.latest();
-            let what = if matches!(step.command, Command::Type(_) | Command::Key(_) | Command::OpenApp(_)) { &line } else { &step.name };
+            let latest = capture.latest();
+            let is_for_keys = matches!(step.command, Command::Type(_) | Command::Key(_) | Command::OpenApp(_));
+            let what = if is_for_keys { &line } else { &step.name };
             let action = (step.name != "wait").then(|| s.ledger.queue(what));
             let context = StepContext {
                 run,
                 turn,
                 frame: frame.clone(),
-                keys: None,
                 windows: windows.clone(),
                 front: front.as_ref().map(|f| f.pid),
                 focus: focus.clone(),
+                around: stage.as_deref().map_or_else(Around::default, |stage| Around {
+                    in_front: in_front.clone(),
+                    shown: stage.images(),
+                    is_chosen: stage.is_chosen(),
+                }),
             };
             self.command_cancel.store(false, Ordering::SeqCst);
             drop(s);
             let outcome = exec.perform(&step, &context);
+            let is_elsewhere = matches!(&outcome, Outcome::Refused { code, .. } if code == "keyboard_elsewhere");
+            if outcome.ran() || exec.posted.is_some() {
+                if step.command.sends_input() {
+                    acted = if is_for_keys { Acted::Keys } else { Acted::Pointer };
+                }
+            } else if is_elsewhere && !context.around.is_chosen {
+                // It is for the window in front, which the model has to see first.
+                acted = Acted::Keys;
+            }
             let mut s = self.lock();
             // What was under the pointer, taken from the screen the model saw, so the reflection knows what was
             // pressed. It is copying a slice of the capture: microseconds. From a long task, the first clicks remain,
@@ -2622,7 +2831,7 @@ have changed things since, so only the new image counts. Never repeat what was s
             }
         } else if ending.is_none()
             && !is_cancelled
-            && commands == 0
+            && commands + chosen == 0
             && !cancelled
             && s.pending.is_empty()
             && !self.stopping()
@@ -2653,7 +2862,7 @@ have changed things since, so only the new image counts. Never repeat what was s
             results.push(
                 concat!("Your reply had no command ", app_name!(), " can run. Reply only with commands from the list, one per line.").into(),
             );
-        } else if commands > 0 {
+        } else if commands + chosen > 0 {
             s.empty_replies = 0;
         }
         if !said.is_empty() {
@@ -2663,7 +2872,8 @@ have changed things since, so only the new image counts. Never repeat what was s
             s.socket_failed = true;
         }
         // The next request can carry only the new stuff if the model's memory of this turn is what happened.
-        if commands > 0 && commands == line_count && lost.is_none() && !held_up && !is_void(&s) {
+        let read = commands + chosen;
+        if read > 0 && read == line_count && lost.is_none() && !held_up && !is_void(&s) {
             if let Some(mut next) = reply.chain() {
                 if next.lines == line_count || (next.lines > line_count && (refused || woke_up)) {
                     if refused && next.lines > line_count {
@@ -2674,14 +2884,15 @@ have changed things since, so only the new image counts. Never repeat what was s
                 }
             }
         }
+        let switched = switched || (chosen > 0 && commands == 0);
         s.idle_switches = if worked || s.wrote_note { 0 } else { s.idle_switches + usize::from(switched) };
         if s.idle_switches >= MAX_IDLE_SWITCHES {
             s.idle_switches = 0;
-            results.push(
-                "You have switched between apps several times without doing anything in them. Do not switch again now: work \
+            let between = if stage.is_some() { "apps or screens" } else { "apps" };
+            results.push(format!(
+                "You have switched between {between} several times without doing anything in them. Do not switch again now: work \
 on the current screen, or note what you need from it first."
-                    .into(),
-            );
+            ));
         }
         if !results.is_empty() {
             s.history.push(Message::user(format!("Results:\n{}", results.join("\n"))));
@@ -2717,7 +2928,7 @@ on the current screen, or note what you need from it first."
                 return Err(TaskError::Model(lost));
             }
         }
-        Ok(TurnResult { ending, cancelled: is_cancelled, pacing, held })
+        Ok(TurnResult { ending, cancelled: is_cancelled, pacing, held, frame, acted })
     }
 
     // MARK: Events

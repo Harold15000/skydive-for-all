@@ -24,7 +24,10 @@ impl Bench {
         gate.accept(run);
         let exec = Executor::new(sent.clone(), gate, desktop.clone(), screens.clone(), Os::Windows);
         let windows = Arc::new(desktop.windows());
-        let ctx = StepContext { run, turn: 1, frame, keys: None, windows, front: Some(7), focus: None };
+        // As after the first request, which shows all of them.
+        let shown = ["left", "main", "right"].map(|id| screens.one(id).frame()).into();
+        let around = Around { in_front: desktop.front_window(), shown, is_chosen: false };
+        let ctx = StepContext { run, turn: 1, frame, windows, front: Some(7), focus: None, around };
         Bench { exec, sent, screens, desktop, ctx }
     }
 
@@ -40,6 +43,7 @@ impl Bench {
     fn front_on(&mut self, id: &str) {
         self.desktop.bring(2, 8, "editor", self.screens.one(id).monitor.rect);
         self.ctx.front = Some(8);
+        self.ctx.around.in_front = self.desktop.front_window();
         self.ctx.windows = Arc::new(self.desktop.windows());
     }
 }
@@ -118,6 +122,65 @@ fn a_wait_looks_at_its_own_screen() {
 }
 
 #[test]
+fn a_wait_ends_when_an_app_comes_up_on_another_screen() {
+    let mut b = Bench::on("main");
+    let (desktop, right) = (b.desktop.clone(), b.screens.one("right").monitor.rect);
+    let late = std::thread::spawn(move || {
+        sleep_ms(200.0);
+        desktop.bring(20, 11, "whatsapp", right);
+    });
+    let start = now_ms();
+    assert!(b.run("wait 4000").ran());
+    assert!(b.exec.woke_early && now_ms() - start < 1_000.0, "{} ms", now_ms() - start);
+    late.join().unwrap();
+    // It came up between the click and the wait: the model does not know either.
+    let start = now_ms();
+    assert!(b.run("wait 4000").ran());
+    assert!(b.exec.woke_early && now_ms() - start < 1_000.0, "{} ms", now_ms() - start);
+}
+
+#[test]
+fn a_window_that_was_already_in_front_on_another_screen_ends_no_wait() {
+    let mut b = Bench::on("right");
+    b.front_on("main");
+    let start = now_ms();
+    assert!(b.run("wait 300").ran());
+    assert!(!b.exec.woke_early && now_ms() - start >= 300.0);
+}
+
+#[test]
+fn keys_for_a_screen_it_chose_do_not_go_to_another() {
+    let mut b = Bench::on("right");
+    b.ctx.around.is_chosen = true;
+    assert!(b.run("key k").ran());
+    b.front_on("main");
+    let refused = b.run("type hola");
+    assert_eq!(refused.code(), Some("keyboard_elsewhere"), "{refused:?}");
+    assert_eq!(b.sent().len(), 1);
+    // A click there takes the keyboard there, a moment later.
+    let (desktop, right) = (b.desktop.clone(), b.screens.one("right").monitor.rect);
+    let late = std::thread::spawn(move || {
+        sleep_ms(400.0);
+        desktop.bring(1, 7, "notepad", right);
+    });
+    b.ctx.turn = 2;
+    assert!(b.run("click 150 75").ran());
+    let typed = b.run("type hola");
+    late.join().unwrap();
+    assert!(typed.ran(), "{typed:?}");
+}
+
+#[test]
+fn keys_after_opening_an_app_are_for_it_wherever_it_is() {
+    let mut b = Bench::on("main");
+    b.ctx.around.is_chosen = true;
+    *b.desktop.opens_at.lock().unwrap() = Some(b.screens.one("right").monitor.rect);
+    assert!(b.run("open_app calculator").ran());
+    let typed = b.run("type 2");
+    assert!(typed.ran(), "{typed:?}");
+}
+
+#[test]
 fn a_double_click_opens_on_its_own_screen() {
     let mut b = Bench::on("right");
     assert!(b.run("click 150 75 double").ran());
@@ -151,12 +214,49 @@ fn after_opening_an_app_it_looks_where_it_opened() {
 fn keys_are_checked_on_the_screen_where_they_land() {
     let mut b = Bench::on("main");
     b.front_on("right");
-    b.ctx.keys = Some(b.screens.one("right").frame());
     b.screens.one("main").paint(0.0, 1.0, 0);
     let key = b.run("key k");
     assert!(key.ran(), "{key:?}");
     b.screens.one("right").paint(0.0, 1.0, 0);
     assert_eq!(b.run("key k").code(), Some("stale"));
+}
+
+#[test]
+fn keys_do_not_go_to_a_screen_the_model_has_no_image_of() {
+    let mut b = Bench::on("main");
+    b.front_on("right");
+    b.ctx.around.shown.retain(|f| f.geometry.display != b.screens.one("right").monitor.rect);
+    let blind = b.run("type hola");
+    assert_eq!(blind.code(), Some("keyboard_elsewhere"), "{blind:?}");
+    assert!(blind.for_model().contains("on screen 3, and you have no image of it"), "{}", blind.for_model());
+    assert!(b.sent().is_empty());
+}
+
+/// A click on the taskbar of a screen brings up a window that was already open on another one.
+#[test]
+fn keys_after_a_click_are_for_the_screen_that_was_clicked() {
+    let mut b = Bench::on("main");
+    assert!(b.run("click 10 190").ran());
+    b.desktop.bring(2, 8, "editor", b.screens.one("right").monitor.rect);
+    let typed = b.run("type hola");
+    assert_eq!(typed.code(), Some("keyboard_elsewhere"), "{typed:?}");
+}
+
+/// Nobody was looking at that screen: its last image can be from long ago.
+#[test]
+fn a_screen_that_nobody_was_watching_is_looked_at_before_acting_there() {
+    let mut b = Bench::on("right");
+    let right = b.screens.one("right");
+    right.sleep();
+    right.paint(0.0, 1.0, 0);
+    assert_eq!(b.run("click 150 75").code(), Some("stale"));
+    // One that does not wake up lets nothing go.
+    right.sleep();
+    right.is_stuck.store(true, std::sync::atomic::Ordering::SeqCst);
+    let start = now_ms();
+    assert_eq!(b.run("click 150 75").code(), Some("streamStalled"));
+    assert!(now_ms() - start < 1_500.0);
+    assert!(b.sent().is_empty());
 }
 
 #[test]

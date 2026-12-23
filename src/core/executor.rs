@@ -17,7 +17,7 @@ use super::safety::{
     edits, hit, is_blocked_app, is_blocked_chord, keeps_focus, quick_check, window_top, ElementRef, Hit, Pid, Target,
     Verdict, WindowStamp,
 };
-use super::screen::{Frame, FrameSource, MATERIAL_CELLS, PATCH_H, PATCH_W, Screen, capture_of, still};
+use super::screen::{Frame, FrameSource, MATERIAL_CELLS, PATCH_H, PATCH_W, Screen, capture_of, settled, still};
 use super::screens::holding;
 
 /// What is told to the model when the command would open a file with a blocked app.
@@ -31,19 +31,37 @@ const OWN_KEYBOARD: &str = concat!(app_name!(), " has the keyboard; type into th
 /// What is told to the model when the keys would go to a screen it may not see.
 const KEYBOARD_HIDDEN: &str = "the app with the keyboard is on a screen you may not see; click or open the one you need first";
 
+/// With several monitors, a capture that has not looked for this long may have stopped because nobody needed it, and what it has
+/// is old.
+const UNWATCHED_MS: f64 = 1_000.0;
+/// The most a command waits for that capture to start again.
+const WATCH_AGAIN_MS: f64 = 500.0;
+/// How often a wait asks where the window in front is.
+const FRONT_EVERY_MS: f64 = 100.0;
+
 /// What the executor needs from the brain for a command.
 #[derive(Clone)]
 pub struct StepContext {
     pub run: u64,
     pub turn: usize,
     pub frame: Arc<Frame>,
-    /// With several monitors, when the keyboard is on another one: what the model saw of it.
-    pub keys: Option<Arc<Frame>>,
     /// The windows of all layers when the turn started; the quick guard compares against them.
     pub windows: Arc<Vec<WindowStamp>>,
     /// The front app and what had the keyboard when the model looked.
     pub front: Option<Pid>,
     pub focus: Option<ElementRef>,
+    pub around: Around,
+}
+
+/// With several monitors, what the model knew of the others. Nothing with one.
+#[derive(Clone, Default)]
+pub struct Around {
+    /// The window in front, on whichever it was.
+    pub in_front: Option<WindowStamp>,
+    /// The images it has in mind, one of each screen it saw.
+    pub shown: Vec<Arc<Frame>>,
+    /// It wrote `screen <n>`: the keys are for that one too.
+    pub is_chosen: bool,
 }
 
 /// What already proves the last command worked, without looking at the screen again.
@@ -334,6 +352,10 @@ impl Executor {
         if self.has_lost_display(&on, !points.is_empty(), command.uses_keyboard()) {
             return Err(refuse("display_changed", "the display changed, use the new image", Rejection::DisplayChanged));
         }
+        let is_watched = self.watch(&on);
+        if !is_watched && command.sends_input() && !matches!(command, Command::OpenApp(_)) {
+            return Err(Rejection::StreamStalled.into());
+        }
         if command.is_pointer() || command.is_scroll() {
             self.clear_capsule(&points)?;
         }
@@ -361,6 +383,9 @@ impl Executor {
         }
         self.wait_for_open(step, ctx.turn)?;
         self.wait_for_focus(step, ctx.turn)?;
+        if command.uses_keyboard() {
+            self.check_screen(ctx)?;
+        }
         let inspected = self.inspect(step, &points, ctx.turn)?;
         if command.is_pointer() && !holding {
             self.look_again(step, ctx, &inspected, &moved)?;
@@ -416,7 +441,7 @@ impl Executor {
         // A wait is about what the commands before it did, wherever that was.
         let has_acted = self.keyboard.as_ref().is_some_and(|k| k.turn == ctx.turn);
         let seen = if has_acted { self.expected(ctx).frame } else { frame.clone() };
-        self.inject(command, &points, &target, &seen, ctx.run)?;
+        self.inject(command, &points, &target, &seen, ctx)?;
         if !matches!(command, Command::Wait { .. }) {
             self.early_wakes = 0;
         }
@@ -478,26 +503,87 @@ impl Executor {
     }
 
     fn expected(&self, ctx: &StepContext) -> Keyboard {
-        if let Some(k) = &self.keyboard {
-            if k.turn == ctx.turn {
-                let mut k = k.clone();
-                // Some apps show up on one screen and jump to the one where they were closed.
-                if let Some(there) = k.opening.and_then(|_| self.image_in_front(&k.before)) {
-                    k.frame = there;
-                }
-                return k;
-            }
-        }
-        Keyboard {
+        let mut k = self.keyboard.clone().filter(|k| k.turn == ctx.turn).unwrap_or_else(|| Keyboard {
             turn: ctx.turn,
             front: Some(ctx.front),
             focus: Some(ctx.focus.clone()),
-            frame: ctx.keys.as_ref().unwrap_or(&ctx.frame).clone(),
+            frame: ctx.frame.clone(),
             windows: ctx.windows.clone(),
             opening: None,
             has_switched_app: false,
             before: Vec::new(),
+        });
+        // With several monitors, the keys land where the window in front is. An app that is opening can show up on one and jump to
+        // the one where it was closed.
+        let images = if k.opening.is_some() { &k.before } else { &ctx.around.shown };
+        if let Some(there) = self.image_in_front(images).filter(|f| f.geometry.display != k.frame.geometry.display) {
+            k.frame = there;
         }
+        k
+    }
+
+    /// With several monitors, makes sure that the last image of this screen is from now. False if it is not.
+    fn watch(&self, seen: &Frame) -> bool {
+        if self.frames.screens().is_empty() {
+            return true;
+        }
+        // On one that is off limits there is nothing to watch, and the checks after this one say so.
+        let Some(capture) = self.capture(seen) else { return true };
+        let now = now_ms();
+        if capture.checked_at() >= now - UNWATCHED_MS {
+            return true;
+        }
+        capture.wake();
+        settled(&*capture, now, None, WATCH_AGAIN_MS, &|| (self.check_user)().is_err());
+        capture.checked_at() >= now
+    }
+
+    /// With several monitors, the keys go to the window in front, wherever it is. If the model chose a screen, or clicked on
+    /// one in this response, they are for there: a click takes the keyboard there a moment later. On any other one, it has to
+    /// know what is there. After `open_app` they are for that app, wherever it opened.
+    fn check_screen(&self, ctx: &StepContext) -> Result<(), Refusal> {
+        if self.frames.screens().is_empty() || self.has_switched_app(ctx.turn) {
+            return Ok(());
+        }
+        let here = ctx.frame.geometry.display;
+        let clicked = self.last_click.as_ref().is_some_and(|c| c.turn == ctx.turn);
+        let deadline = now_ms() + if clicked { 300.0 } else { 0.0 };
+        loop {
+            let Some(there) = self.screen_in_front().filter(|s| s.monitor.rect != here) else { return Ok(()) };
+            if now_ms() < deadline {
+                sleep_ms(10.0);
+                self.user()?;
+                continue;
+            }
+            // On one that is off limits, `inspect` says it.
+            if there.frames.is_none() {
+                return Ok(());
+            }
+            let display = there.monitor.rect;
+            let number = 1 + self.frames.screens().iter().filter(|s| s.frames.is_some()).take_while(|s| s.monitor.rect != display).count();
+            let message = if ctx.around.is_chosen || clicked {
+                format!(
+                    "the keyboard is not on that screen but on screen {number}; click the window you need first, or write screen {number}"
+                )
+            } else if ctx.around.shown.iter().any(|f| f.geometry.display == display) {
+                return Ok(());
+            } else {
+                format!("the app with the keyboard is on screen {number}, and you have no image of it; look at the new one")
+            };
+            return Err(refuse("keyboard_elsewhere", &message, Rejection::FocusChanged));
+        }
+    }
+
+    /// A window came to the front on another screen than the one of this image, and it was not there before.
+    fn came_up_elsewhere(&self, seen: &Frame, before: Option<&WindowStamp>) -> bool {
+        let rects: Vec<Rect> = self.frames.screens().iter().map(|s| s.monitor.rect).collect();
+        if rects.is_empty() {
+            return false;
+        }
+        let Some(now) = self.desktop.front_window() else { return false };
+        let Some(at) = holding(&rects, &now.bounds) else { return false };
+        let is_the_same = |w: &WindowStamp| w.id == now.id && holding(&rects, &w.bounds) == Some(at);
+        rects[at] != seen.geometry.display && !before.is_some_and(is_the_same)
     }
 
     /// The capture of the screen this image is from.
@@ -1070,10 +1156,11 @@ impl Executor {
         points: &[Point],
         target: &Target,
         seen: &Arc<Frame>,
-        run: u64,
+        ctx: &StepContext,
     ) -> Result<(), Refusal> {
+        let run = ctx.run;
         match command {
-            Command::Wait { ms } => self.wait(*ms, seen),
+            Command::Wait { ms } => self.wait(*ms, seen, ctx.around.in_front.as_ref()),
             Command::OpenApp(name) => {
                 self.open_app(name, run)?;
                 if !self.gate.is_current(run) {
@@ -1237,16 +1324,26 @@ impl Executor {
     }
 
     /// Wait for the screen to differ from `seen`, at most `ms`. A screen that never rests cannot spend all the turns:
-    /// after two early ends with no other action in between, a wait runs fully.
-    fn wait(&mut self, ms: u32, seen: &Arc<Frame>) -> Result<(), Refusal> {
+    /// after two early ends with no other action in between, a wait runs fully. With several monitors, a window that comes to
+    /// the front on another one, instead of `in_front`, ends it too: what it waits for may be there.
+    fn wait(&mut self, ms: u32, seen: &Arc<Frame>, in_front: Option<&WindowStamp>) -> Result<(), Refusal> {
         self.woke_early = false;
         let deadline = now_ms() + ms as f64;
         let mut checked = seen.id;
         // A video that follows is not the page that just loaded: what moves on its own does not wake the wait.
         let moving = self.moving_since(seen);
         self.moving_cells = Some(moving.count());
+        let mut asked_front = 0.0;
         loop {
             self.user()?;
+            if self.early_wakes < 2 && now_ms() - asked_front >= FRONT_EVERY_MS {
+                asked_front = now_ms();
+                if self.came_up_elsewhere(seen, in_front) {
+                    self.early_wakes += 1;
+                    self.woke_early = true;
+                    return Ok(());
+                }
+            }
             if self.early_wakes < 2 {
                 if let Some(latest) = self.latest(seen) {
                     if latest.id != checked {
@@ -1497,7 +1594,8 @@ mod tests {
         let run = gate.advance(false, false);
         gate.accept(run);
         let exec = Executor::new(recorder.clone(), gate, desktop.clone(), frames.clone(), Os::Windows);
-        let ctx = StepContext { run, turn: 1, frame, keys: None, windows: Arc::new(vec![window]), front: Some(7), focus: None };
+        let windows = Arc::new(vec![window]);
+        let ctx = StepContext { run, turn: 1, frame, windows, front: Some(7), focus: None, around: Around::default() };
         (exec, recorder, frames, ctx, desktop)
     }
 
