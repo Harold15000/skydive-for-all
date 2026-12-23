@@ -82,12 +82,20 @@ the seconds are of another computer.
    | `name` | how the tool and the tasks call it |
    | `systems` | `windows`, `mac`, `linux`; without it, all of them |
    | `when` | what it is for, in English: the model reads it |
-   | `said` | how people ask for it, in `en`, `es`, `fr`, `de`, `pt` and `it`, with gaps for what changes: `play {song} on YouTube`. The app gives the recipe when all the words of one of these were said, except the small ones, so each one needs at least two that matter, and no word that not everybody would say |
+   | `said` | how people ask for it, in `en`, `es`, `fr`, `de`, `pt` and `it`. The first one is a sentence, with gaps for what changes: `play {song} on YouTube`. The others can be shorter and have several words for the same: `play\|put\|watch {song} on YouTube`, `write\|send … Gmail` |
+   | `not` | the words that say that it is another task, in any language: `full screen`, for the one that plays a song |
    | `app` | the app it is for, if it is only for one |
    | `steps`, `avoid` | for the model, in English: up to six and up to two. `mod+` is Cmd on a Mac and Ctrl elsewhere. Shortcuts and addresses before buttons: they do not depend on the language or the design |
    | `tested`, `sources` | `site`, `replica` or `app`, and the official pages that say those shortcuts and addresses |
 
-2. Write its task in `tasks.json`, with the same name:
+   One out of place is worse than none, so the app is strict: the words of a phrase have to be said in that order from where
+   an order begins, and nothing of `not` in it. `src/core/memory/asked.rs` says how it is.
+
+2. Write in `requests.txt` how anybody would ask for it, `NAME|request`, and what is close to it and it is not for, with `-`
+   in the place of the name. `cargo test` says which ones do not find it, and which ones find it and should not. What was
+   written to be found always is, so ask somebody else for some, and look at them only at the end.
+
+3. Write its task in `tasks.json`, with the same name:
 
    | | |
    |---|---|
@@ -98,7 +106,7 @@ the seconds are of another computer.
    | `programs` | what it opens besides the browser, for `--allow` |
    | `before`, `after` | commands that leave the computer as it has to be before the task, and as it was after it |
 
-3. Look at what the app does with it, once, and then prove it:
+4. Look at what the app does with it, once, and then prove it:
 
        python3 tools/catalog/prove.py … --pending --only NAME --runs 1
        python3 tools/catalog/prove.py … --pending --only NAME --write
@@ -120,5 +128,5 @@ the way to a place in Maps.
 The numbers (`f12`) are for ever: the app remembers with them what each user forgot. The tool gives them; `next` is the
 one that nobody has had. If a recipe takes the place of others, `replaces` has their numbers.
 
-`cargo test` looks at the catalog and at the sentences of the tasks; `python3 -m unittest discover tools/catalog`, at the
-tool, the tasks and the ones that wait.
+`cargo test` looks at the catalog and at what each request finds; `python3 -m unittest discover tools/catalog`, at the tool,
+the tasks and the ones that wait.

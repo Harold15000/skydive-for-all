@@ -21,6 +21,7 @@ use serde_json::{json, Value};
 use super::conversation::Conversation;
 use super::os::Os;
 
+mod asked;
 mod catalog;
 use catalog::{Catalog, Local, Wanted};
 

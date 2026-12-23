@@ -11,20 +11,9 @@ use std::collections::{BTreeMap, HashSet};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::asked::{Phrase, Said};
 use super::{Recipe, similar, terms};
 use crate::core::os::Os;
-
-/// Small words of other languages that `terms` keeps, cut to 5 letters like the rest: nobody has to say them for a recipe
-/// to fit.
-const SMALL: &[&str] = &[
-    "any", "into", "its", "our", "some", "their", // English
-    "aux", "avec", "cette", "chez", "dans", "des", "leur", "mes", "moi", "mon", "pour", "ses", "sur", "une", "vers", // French
-    "auf", "aus", "bei", "bitte", "das", "dass", "dem", "den", "der", "des", "die", "ein", "eine", "einem", "einen", "einer", "fur",
-    "ich", "mal", "mein", "meine", "mich", "mir", "mit", "nach", "und", "vom", "von", "zum", "zur", // German
-    "agli", "alla", "allo", "che", "dal", "dalla", "della", "delle", "dello", "gli", "mia", "miei", "mio", "nel", "nella", "nello",
-    "per", "sul", "sulla", // Italian
-    "aos", "com", "dos", "meu", "meus", "minha", "nas", "num", "numa", "para", "pela", "pelo", "seu", "sua", "uma", // Portuguese
-];
 
 /// A recipe as the file has it.
 #[derive(Deserialize)]
@@ -37,9 +26,12 @@ struct Written {
     #[serde(default)]
     systems: Vec<String>,
     when: String,
-    /// The ways to ask for it, by language.
+    /// The ways to ask for it, by language; `asked.rs` says how they are written.
     #[serde(default)]
     said: BTreeMap<String, Vec<String>>,
+    /// What says that it is another task.
+    #[serde(default)]
+    not: Vec<String>,
     #[serde(default)]
     app: String,
     /// `mod+` is the key of the shortcuts: Cmd on a Mac, Ctrl elsewhere.
@@ -52,8 +44,9 @@ pub struct Entry {
     recipe: Recipe,
     replaces: Vec<String>,
     said: BTreeMap<String, Vec<String>>,
-    /// The words of each way to ask for it.
-    phrases: Vec<HashSet<String>>,
+    /// The ways to ask for it, and what says that it is another task.
+    phrases: Vec<Phrase>,
+    not: Vec<Said>,
     /// Another when its steps change.
     version: String,
 }
@@ -103,9 +96,9 @@ impl Catalog {
 
     /// The recipes that these words ask for. First, the ones that account for more of them and the ones of the app in front.
     pub fn search(&self, words: &str, front: Option<&str>) -> Vec<(f64, &Entry)> {
-        let said: HashSet<String> = terms(words).into_iter().collect();
+        let said = Said::new(words);
         let front = terms(front.unwrap_or_default());
-        let asked: Vec<(HashSet<&str>, &Entry)> =
+        let asked: Vec<(HashSet<usize>, &Entry)> =
             self.entries.iter().map(|e| (e.asked_by(&said), e)).filter(|(words, _)| !words.is_empty()).collect();
         let mut found: Vec<(f64, &Entry)> = asked
             .iter()
@@ -127,7 +120,8 @@ impl Entry {
         let key = if os == Os::Mac { "cmd+" } else { "ctrl+" };
         let here = |lines: Vec<String>| lines.into_iter().map(|l| l.replace("mod+", key)).collect();
         // One word is not a way to ask for anything.
-        let phrases = r.said.values().flatten().chain([&r.when]).map(|p| needed(p)).filter(|p| p.len() > 1).collect();
+        let phrases = r.said.values().flatten().chain([&r.when]).map(|p| Phrase::new(p)).filter(|p| p.length() > 1).collect();
+        let not = r.not.iter().map(|n| Said::new(n)).collect();
         let recipe = Recipe {
             id: r.id,
             when: r.when,
@@ -137,7 +131,7 @@ impl Entry {
             origin: "factory".into(),
             ..Recipe::default()
         };
-        Entry { recipe, replaces: r.replaces, said: r.said, phrases, version }
+        Entry { recipe, replaces: r.replaces, said: r.said, phrases, not, version }
     }
 
     pub fn id(&self) -> &str {
@@ -153,23 +147,18 @@ impl Entry {
         self.recipe.steps.iter().chain(&self.recipe.avoid).any(|l| l == line)
     }
 
-    /// The words said that ask for it; none, if they do not. They do when all the words of one of its phrases were said: a
-    /// recipe out of place is worse than none.
-    fn asked_by(&self, said: &HashSet<String>) -> HashSet<&str> {
-        self.phrases.iter().filter(|p| p.is_subset(said)).flatten().map(String::as_str).collect()
+    /// Where the words that ask for it are in what was said; none, if it does not.
+    fn asked_by(&self, said: &Said) -> HashSet<usize> {
+        let writes = self.recipe.steps.iter().any(|s| s.contains("{text}"));
+        self.phrases.iter().filter_map(|p| p.asked(said, &self.not, writes)).flatten().collect()
     }
 
     /// Whether this recipe of the user is for the same task.
     pub fn same_task(&self, own: &Recipe) -> bool {
         self.is(&own.replaces)
-            || [&own.when, &own.said].iter().any(|text| !self.asked_by(&needed(text)).is_empty())
+            || [&own.when, &own.said].iter().any(|text| !self.asked_by(&Said::new(text)).is_empty())
             || similar(&terms(&own.when), &terms(&self.recipe.when)) >= 0.5
     }
-}
-
-/// The words of a phrase that somebody has to say.
-fn needed(phrase: &str) -> HashSet<String> {
-    terms(phrase).into_iter().filter(|t| !SMALL.contains(&t.as_str())).collect()
 }
 
 /// FNV-1a: the same on every computer and with every compiler.
@@ -288,11 +277,12 @@ mod tests {
          "said": {"en": ["send a WhatsApp to {name}", "text {name} on WhatsApp"],
                   "es": ["manda un WhatsApp a {nombre}", "escribe a {nombre} por WhatsApp"],
                   "de": ["schick {Name} eine WhatsApp"]},
+         "not": ["sticker"],
          "steps": ["key mod+f", "type {name}\\n", "type {text}\\n"], "avoid": ["a second mod+f closes the search"]},
         {"id": "f2", "name": "whatsapp-file", "when": "send a file on WhatsApp",
          "said": {"es": ["manda un archivo por WhatsApp a {nombre}"]}, "steps": ["click the plus next to the message box"]},
         {"id": "f3", "name": "maps-route", "when": "get directions to {place} on Google Maps",
-         "said": {"en": ["directions to {place} on Google Maps"], "es": ["cómo llegar a {lugar} con Google Maps"]},
+         "said": {"en": ["directions to {place} on Google Maps"], "es": ["cómo llegar a {lugar} con Google Maps", "dime cómo llegar a {lugar} con Google Maps"]},
          "steps": ["key mod+l", "type https://www.google.com/maps/dir/?api=1&destination={place}\\n"]},
         {"id": "f4", "name": "windows-dark", "systems": ["windows"], "when": "turn on the dark mode of Windows",
          "said": {"es": ["pon Windows en modo oscuro"]}, "steps": ["open_app Settings"]}
@@ -378,9 +368,23 @@ mod tests {
     fn a_word_or_two_in_common_are_not_enough() {
         let dir = Folder::new("strict");
         let m = dir.open(Os::Linux, RECIPES);
-        for words in ["abre WhatsApp", "qué me ha dicho Ana por WhatsApp", "manda un correo a Ana", "busca hoteles en Google", "WhatsApp", ""] {
+        for words in [
+            "abre WhatsApp",
+            "qué me ha dicho Ana por WhatsApp",
+            "manda un correo a Ana",
+            "busca hoteles en Google",
+            "WhatsApp",
+            "",
+            // All the words of a phrase are there, but it is not what is asked.
+            "léeme el WhatsApp que me manda Ana",
+            "abre la foto que Ana manda por WhatsApp",
+            // Nor when it is, with something that the recipe does not do.
+            "manda un WhatsApp a Ana con un sticker",
+        ] {
             assert!(ids(&m, words).is_empty(), "{words}");
         }
+        // What is dictated can say anything.
+        assert_eq!(ids(&m, "manda un WhatsApp a Ana diciendo que le paso un sticker"), ["f1"]);
     }
 
     #[test]
@@ -389,7 +393,7 @@ mod tests {
         let m = dir.open(Os::Linux, RECIPES);
         assert_eq!(ids(&m, "manda un archivo por WhatsApp a Ana"), ["f2"]);
         // Two things asked at once: a recipe for each.
-        let mut both = ids(&m, "mira cómo llegar a Bilbao con Google Maps y manda un WhatsApp a Ana diciendo la hora");
+        let mut both = ids(&m, "dime cómo llegar a Bilbao con Google Maps y manda un WhatsApp a Ana diciendo la hora");
         both.sort();
         assert_eq!(both, ["f1", "f3"]);
     }
@@ -724,8 +728,12 @@ mod tests {
             }
             for language in ["en", "es", "fr", "de", "pt", "it"] {
                 let ways = r.said.get(language).map_or(&[][..], |w| w);
-                if ways.is_empty() || ways.iter().any(|w| w.len() > SAID_CHARS || needed(w).len() < 2) {
+                if ways.is_empty() || ways.iter().any(|w| Phrase::new(w).length() < 2) {
                     say(&format!("no way to ask for it in {language}, or one with a single word"));
+                }
+                // The first one is shown to people.
+                if ways.first().is_some_and(|w| w.len() > SAID_CHARS || w.contains(['|', '…'])) {
+                    say(&format!("the first way to ask for it in {language} is not one that somebody says"));
                 }
             }
             if r.steps.is_empty() || r.steps.len() > MAX_STEPS || r.avoid.len() > MAX_AVOID {
@@ -821,55 +829,54 @@ mod tests {
         assert_eq!(wrong, Vec::<String>::new());
     }
 
-    /// Usual requests that no recipe is for.
-    const OTHER_TASKS: &[&str] = &[
-        "abre WhatsApp", "léeme el último WhatsApp de Ana", "llama a Juan por WhatsApp", "abre YouTube", "pon música",
-        "sube este vídeo a YouTube", "resume este vídeo de YouTube", "descarga el vídeo", "graba un vídeo de la pantalla",
-        "manda un correo a Juan", "lee mis correos", "borra este correo", "busca en el navegador recetas de paella",
-        "cierra el navegador", "abre el navegador", "pon el portátil en modo oscuro", "pon el móvil en modo avión",
-        "abre este PDF", "qué dice este PDF", "imprime esta página", "traduce esta página", "haz una captura de pantalla",
-        "abre el documento de Google de las vacaciones", "pega el texto en el documento de Google", "crea un documento de Word",
-        "crea una carpeta en el escritorio", "comparte la carpeta de Drive con Ana", "sube este archivo a Drive",
-        "qué tengo hoy en el calendario", "borra el evento del calendario de Google", "únete a la reunión de Google Meet",
-        "cuelga la reunión de Meet", "baja el volumen", "apaga el ordenador", "abre la calculadora", "qué hora es en Tokio",
-        "abre la hoja de cálculo de Google de los gastos", "abre Google Maps", "repite el último mensaje",
-        "pon una alarma a las siete", "cuánto queda del temporizador", "reserva una mesa para dos", "cuánto cuesta el hotel",
-        "open WhatsApp", "read me the last WhatsApp from Ana", "open YouTube", "play some music", "upload this video to YouTube",
-        "summarize this video", "download the video", "open my email", "delete this email", "search the web for a paella recipe",
-        "close the browser", "put my laptop in dark mode", "open this PDF", "print this page", "translate this page",
-        "take a screenshot", "open the Google Doc about holidays", "create a Word document", "create a folder on the desktop",
-        "share the Drive folder with Ana", "what is on my calendar today", "join the Google Meet call", "turn down the volume",
-        "turn off the computer", "open the calculator", "what time is it in Tokyo", "set an alarm for seven",
-        "how much is the hotel", "ouvre WhatsApp", "mets de la musique", "télécharge la vidéo", "supprime ce mail",
-        "ferme le navigateur", "imprime cette page", "ouvre le document Google des vacances", "crée un dossier sur le bureau",
-        "baisse le volume", "éteins l'ordinateur", "mets une alarme à sept heures", "öffne WhatsApp", "mach die Musik lauter",
-        "lade das Video herunter", "lösche diese E-Mail", "drucke diese Seite", "mach den Computer aus", "abre o WhatsApp",
-        "toca uma música", "baixa o vídeo", "apaga este e-mail", "fecha o navegador", "desliga o computador", "apri WhatsApp",
-        "metti della musica", "scarica il video", "stampa questa pagina", "spegni il computer",
-    ];
-
-    /// With the sentences that each recipe is tested with.
-    #[test]
-    fn what_is_asked_finds_its_recipe_and_no_other() {
-        let tasks: Value = serde_json::from_str(include_str!("../../../tools/catalog/tasks.json")).unwrap();
+    /// What the catalog finds with each request, and what it should: the names of the recipes. On a Mac, where the shortcuts
+    /// are others, the one for the same task has the name with `-mac`.
+    fn finds(os: Os, requests: &[(&str, &str)]) -> Vec<(Vec<String>, Vec<String>, String)> {
         let whole: Value = serde_json::from_str(OF_THE_APP).unwrap();
-        let mut wrong = Vec::new();
+        let catalog = Catalog::parse(OF_THE_APP, os).unwrap();
+        let task = |name: &str| name.trim_end_matches("-mac").to_string();
+        let names: HashMap<&str, String> =
+            whole["recipes"].as_array().unwrap().iter().map(|r| (r["id"].as_str().unwrap(), task(r["name"].as_str().unwrap()))).collect();
+        let here: HashSet<&String> = catalog.entries().iter().map(|e| &names[e.id()]).collect();
+        let one = |(name, words): &(&str, &str)| {
+            let found = catalog.search(words, None).iter().map(|(_, e)| names[e.id()].clone()).collect();
+            (found, Some(task(name)).filter(|n| here.contains(n)).into_iter().collect(), format!("{os:?}: «{words}»"))
+        };
+        requests.iter().map(one).collect()
+    }
+
+    #[test]
+    fn the_sentences_that_a_recipe_is_tested_with_find_it() {
+        let tasks: Value = serde_json::from_str(include_str!("../../../tools/catalog/tasks.json")).unwrap();
+        let mut all = vec![];
+        for (name, task) in tasks.as_object().unwrap() {
+            all.extend(task["say"].as_array().unwrap().iter().map(|s| (name.as_str(), s["text"].as_str().unwrap())));
+        }
         for os in [Os::Windows, Os::Mac, Os::Linux] {
-            let catalog = Catalog::parse(OF_THE_APP, os).unwrap();
-            let found = |words: &str| catalog.search(words, None).iter().map(|(_, e)| e.id().to_string()).collect::<Vec<_>>();
-            for r in whole["recipes"].as_array().unwrap() {
-                let (id, name) = (r["id"].as_str().unwrap(), r["name"].as_str().unwrap());
-                let its_own = if catalog.entry(id).is_some() { vec![id.to_string()] } else { vec![] };
-                for say in tasks[name]["say"].as_array().unwrap_or_else(|| panic!("no task for {name}")) {
-                    let words = say["text"].as_str().unwrap();
-                    if found(words) != its_own {
-                        wrong.push(format!("{os:?}: «{words}» finds {:?}, not {its_own:?}", found(words)));
-                    }
+            for (found, its_own, what) in finds(os, &all) {
+                assert_eq!(found, its_own, "{what}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_anybody_asks_finds_its_recipe_and_no_other() {
+        let lines = include_str!("../../../tools/catalog/requests.txt").lines().filter(|l| !l.starts_with('#'));
+        let all: Vec<(&str, &str)> = lines.filter_map(|l| l.split_once('|')).collect();
+        assert!(all.len() > 1000);
+        for os in [Os::Windows, Os::Mac, Os::Linux] {
+            let (mut asked, mut missed) = (0, vec![]);
+            for (found, its_own, what) in finds(os, &all) {
+                // Out of place it is worse than none.
+                assert!(found.is_empty() || found == its_own, "{what} finds {found:?}, not {its_own:?}");
+                asked += its_own.len();
+                if found != its_own {
+                    missed.push(what);
                 }
             }
-            wrong.extend(OTHER_TASKS.iter().filter(|w| !found(w).is_empty()).map(|w| format!("{os:?}: «{w}» finds {:?}", found(w))));
+            // Nobody can write all the ways to ask for something.
+            assert!(missed.len() * 20 < asked, "{} of {asked}:\n{}", missed.len(), missed.join("\n"));
         }
-        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     /// While the user speaks: next to what takes looking for it in all that was learned, it cannot be noticed.
