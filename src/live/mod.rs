@@ -169,6 +169,11 @@ impl Live {
         Ok(live)
     }
 
+    /// Nothing more goes out to OpenAI from this moment, or it can again. The rest is for `settle`.
+    pub fn hold(&self, on: bool) {
+        self.switch.hold(on);
+    }
+
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }

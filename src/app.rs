@@ -356,8 +356,12 @@ impl Shell {
     /// The settings and the parts they change, once they are ready.
     pub fn connect(&self, live: &Arc<Live>) {
         // In order with a pause: either the pause sees them, or they see the pause.
-        let _order = self.lock();
-        let _ = self.live.set(Arc::downgrade(live));
+        let _pausing = self.pausing.lock().unwrap_or_else(|e| e.into_inner());
+        {
+            let _order = self.lock();
+            let _ = self.live.set(Arc::downgrade(live));
+        }
+        live.hold(self.is_paused());
     }
 
     pub fn live(&self) -> Option<Arc<Live>> {
@@ -488,6 +492,9 @@ impl Shell {
             self.show(&mut s);
             live
         };
+        if let Some(live) = &live {
+            live.hold(on);
+        }
         if on && let Some(run) = self.run() {
             run.bridge.clear_marks(crate::core::marks::Cleared::Escape);
             run.interrupt(Rejection::AppPaused);

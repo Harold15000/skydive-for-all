@@ -48,6 +48,10 @@ pub struct Switch {
     forgotten: AtomicBool,
     /// How many tasks of before that are still to come: they go together with the ones that they ask for next.
     waiting: AtomicUsize,
+    /// The app is on hold, whoever is there.
+    held: AtomicBool,
+    /// How many times it has been.
+    holds: AtomicUsize,
 }
 
 impl Switch {
@@ -58,7 +62,22 @@ impl Switch {
             learns: OnceLock::new(),
             forgotten: AtomicBool::new(false),
             waiting: AtomicUsize::new(0),
+            held: AtomicBool::new(false),
+            holds: AtomicUsize::new(0),
         })
+    }
+
+    /// The app is on hold from this moment, or no more: the model itself leaves, or comes, a little later (`set`). An order that was
+    /// being prepared does not go out, not even afterwards: it carries the screen of before.
+    pub fn hold(&self, on: bool) {
+        let _model = self.lock();
+        self.held.store(on, Ordering::SeqCst);
+        self.holds.fetch_add(usize::from(on), Ordering::SeqCst);
+        self.changed.notify_all();
+    }
+
+    fn is_held(&self) -> bool {
+        self.held.load(Ordering::SeqCst)
     }
 
     pub fn learn_while(&self, wanted: Learns) {
@@ -97,17 +116,17 @@ impl Switch {
     }
 
     fn now(&self) -> Place {
-        self.lock().clone()
+        self.lock().clone().filter(|_| !self.is_held())
     }
 
     /// The model of now or, with nobody there, the one that comes in the next `ms`. None also if it is not wanted any more.
     fn coming(&self, is_over: &dyn Fn() -> bool, ms: f64) -> Place {
         let until = now_ms() + ms;
         let mut model = self.lock();
-        while model.is_none() && !is_over() && now_ms() < until {
+        while (model.is_none() || self.is_held()) && !is_over() && now_ms() < until {
             model = self.wait(model);
         }
-        model.clone().filter(|_| !is_over())
+        model.clone().filter(|_| !is_over() && !self.is_held())
     }
 }
 
@@ -120,11 +139,13 @@ impl Model for Switch {
         reply: &ReplyBox,
         sink: &mut dyn ReplySink,
     ) -> Result<(), ModelError> {
+        let holds = self.holds.load(Ordering::SeqCst);
         {
             let _model = self.lock();
             self.forgotten.store(self.waiting.load(Ordering::SeqCst) > 0, Ordering::SeqCst);
         }
-        match self.coming(&|| cancel.load(Ordering::SeqCst), COMING_MS) {
+        let is_over = || cancel.load(Ordering::SeqCst) || self.is_held() || self.holds.load(Ordering::SeqCst) != holds;
+        match self.coming(&is_over, COMING_MS) {
             Some(model) => model.respond(request, log, cancel, reply, sink),
             None if cancel.load(Ordering::SeqCst) => Ok(()),
             None => Err(reply::error("paused")),
@@ -162,7 +183,7 @@ impl Model for Switch {
             threads.spawn(|| {
                 let mut now = self.lock();
                 while !done.load(Ordering::SeqCst) {
-                    if is_over() || !now.as_ref().is_some_and(|now| Arc::ptr_eq(now, &model)) {
+                    if is_over() || self.is_held() || !now.as_ref().is_some_and(|now| Arc::ptr_eq(now, &model)) {
                         return cut.store(true, Ordering::SeqCst);
                     }
                     now = self.wait(now);
@@ -221,6 +242,37 @@ mod tests {
         switch.set(Some(model.clone()));
         assert_eq!(thread.join().unwrap().unwrap(), "learned");
         assert_eq!(model.reflections.lock().unwrap().len(), 1);
+    }
+
+    /// It carries the screen of before the pause, and nobody has asked for it again.
+    #[test]
+    fn an_order_of_before_the_pause_never_goes_out() {
+        let model = Arc::new(ScriptedModel::new(|_| vec!["done".into()]));
+        let switch = Switch::new(model.clone());
+        let ask = |switch: &Switch| {
+            switch.respond(&order(), &Log::none(), &AtomicBool::new(false), &ReplyBox::default(), &mut Collect::default())
+        };
+        // The model has not left yet, as while a microphone is closing.
+        switch.hold(true);
+        let began = now_ms();
+        assert_eq!(ask(&switch).unwrap_err().code, "paused");
+        switch.prime(&ModelOptions::default(), Arc::new("fixed".into()), &Log::none());
+        assert!(now_ms() - began < 1000.0 && model.primed.lock().unwrap().is_empty());
+        switch.hold(false);
+        assert!(ask(&switch).is_ok());
+
+        // It was waiting for the model of another key when the pause came, and the app goes on at once.
+        switch.set(None);
+        // An order undoes this as it comes in.
+        switch.forget(0);
+        let waiting = switch.clone();
+        let thread = std::thread::spawn(move || ask(&waiting));
+        assert!(until(|| !switch.forgotten.load(Ordering::SeqCst)));
+        switch.hold(true);
+        switch.hold(false);
+        switch.set(Some(model.clone()));
+        assert_eq!(thread.join().unwrap().unwrap_err().code, "paused");
+        assert!(ask(&switch).is_ok());
     }
 
     #[test]
