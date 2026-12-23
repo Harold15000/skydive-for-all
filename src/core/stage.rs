@@ -211,11 +211,14 @@ impl Stage {
         self.has_changed = true;
     }
 
-    /// These are the monitors it knows: the same ones, in the same place and with the same permissions.
+    /// These are the monitors it knows: the same ones, in the same place, with the same permissions and, the ones it sees, with the
+    /// same capture.
     pub fn is_still(&self, screens: &[Screen]) -> bool {
         self.spots.len() == screens.len()
-            && self.spots.iter().zip(screens).all(|(spot, screen)| {
-                spot.id == screen.monitor.id && spot.rect == screen.monitor.rect && spot.view.is_some() == screen.frames.is_some()
+            && self.spots.iter().zip(screens).all(|(spot, screen)| match (spot.view, &screen.frames) {
+                (Some(view), Some(_)) => self.views[view].monitor.is_as(&screen.monitor),
+                (None, None) => spot.id == screen.monitor.id && spot.rect == screen.monitor.rect,
+                _ => false,
             })
     }
 
@@ -782,6 +785,12 @@ them. The pointer is on the left one."
         let moved = row(&["main", "left"]);
         let before = Stage::new(row(&["left", "main"]).screens(), None).unwrap();
         assert!(!before.is_still(&moved.screens()));
+        // In the same place, but with another resolution: its capture is another one.
+        let at = |density| {
+            let one = |id, x, density| OneScreen::new(id, Rect::new(x, 0.0, 400.0, 200.0), density);
+            Several::with(vec![one("a", 0.0, density), one("b", 400.0, 1.0)], "a").screens()
+        };
+        assert!(!Stage::new(at(1.0), None).unwrap().is_still(&at(2.0)));
     }
 
     #[test]
