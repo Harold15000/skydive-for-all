@@ -1612,6 +1612,15 @@ impl VoiceInput {
         }
     }
 
+    /// The same, and nothing opens after it: not even the microphone that was about to.
+    pub fn finish_for_good(&self) {
+        {
+            let mut c = self.lock();
+            c.is_aborted |= c.engine.is_none();
+        }
+        self.finish();
+    }
+
     pub fn cancel_speaking(&self) {
         let engine = self.lock().engine.clone();
         if let Some(engine) = engine {

@@ -309,6 +309,16 @@ fn what_is_cut_half_way_is_counted() {
     }
 }
 
+/// Hands-free can be turned off when its microphone is still about to open.
+#[test]
+fn what_ends_before_it_opens_does_not_open() {
+    let s = Setup::new(&["una"], true, VoiceOptions::default());
+    s.input.finish_for_good();
+    s.input.until_over();
+    assert_eq!(s.input.start(true).unwrap_err().code, "cancelled");
+    assert_eq!(s.mic.opened.load(Ordering::SeqCst), 0);
+}
+
 #[test]
 fn hands_free_hears_each_sentence() {
     let s = Setup::new(&["pon un vídeo", "más alto"], true, VoiceOptions::default());

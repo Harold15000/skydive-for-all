@@ -336,31 +336,15 @@ impl Run {
         let (target, audio): (Arc<dyn SpeechTarget>, _) =
             if hearing { (ear.target(), ear.audio(parts.audio)) } else { (self.bridge.clone(), parts.audio) };
         let input = VoiceInput::new(target, parts.options, audio, parts.connect, callbacks, parts.spend);
-        {
-            let mut hands = self.hands();
-            hands.voice = Some(input.clone());
-            hands.ears.push((input.clone(), ear.clone()));
-        }
-        // It is in place before asking whether the voice is still the same; `set_voice` takes the voice away before
-        // closing what is in place. In any order, one of the two sees the other.
-        if !self.hold().is_some_and(|now| Arc::ptr_eq(&now, &hold)) {
-            input.abort();
-            self.close_ear(&input);
-            let mut hands = self.hands();
-            if hands.voice.as_ref().is_some_and(|v| Arc::ptr_eq(v, &input)) {
-                hands.voice = None;
-            }
+        if !self.put_in_place(request, &input, &ear) {
+            ear.close();
+            hold.hands_free_ended(request);
             return Err(ModelError::new("cancelled", ""));
         }
         if let Err(e) = input.start(true) {
-            let mut hands = self.hands();
-            if hands.voice.as_ref().is_some_and(|v| Arc::ptr_eq(v, &input)) {
-                drop(hands);
-                self.close_voice(false);
-            } else {
-                hands.voice = None;
-                drop(hands);
-            }
+            // What is in place now can be a newer one.
+            self.hands().voice.take_if(|v| Arc::ptr_eq(v, &input));
+            hold.hands_free_ended(request);
             self.close_ear(&input);
             return Err(e);
         }
@@ -371,6 +355,18 @@ impl Run {
             return Err(ModelError::new("cancelled", ""));
         }
         Ok(())
+    }
+
+    /// From here on, whoever turns hands-free off finds this one and closes it. False if its turn has passed, because it was
+    /// turned off or on again meanwhile: in the place of a newer one, it would leave that one open for ever.
+    fn put_in_place(&self, request: u64, input: &Arc<VoiceInput>, ear: &Arc<Ear>) -> bool {
+        let mut hands = self.hands();
+        let is_its_turn = request == hands.request;
+        if is_its_turn {
+            hands.voice = Some(input.clone());
+            hands.ears.push((input.clone(), ear.clone()));
+        }
+        is_its_turn
     }
 
     /// The live ear of a hands-free microphone that already finished. Outside the hands-free lock: closing it
@@ -421,7 +417,7 @@ impl Run {
                 if let Some(earlier) = earlier {
                     let _ = earlier.join();
                 }
-                if finishing { input.finish() } else { input.abort() }
+                if finishing { input.finish_for_good() } else { input.abort() }
                 // The talk key may have the microphone back before the last transcription arrives.
                 if let Some(hold) = hold {
                     hold.hands_free_ended(request);

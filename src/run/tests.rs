@@ -358,6 +358,26 @@ fn a_pause_closes_the_microphone() {
     s.run.shutdown();
 }
 
+/// Hands-free turned on twice almost at once: the first one, if it is the last to be ready, finds the other in place.
+#[test]
+fn whoever_is_late_leaves_the_microphone_of_the_other_in_place() {
+    let voice = fake_voice(&["una"], &[]);
+    let s = Session::with_voice(&["done"], Some(voice.parts.clone()));
+    let first = s.run.stop_voice();
+    let start = |request: u64| s.run.start_voice(request, Arc::new(|_| {}));
+    start(s.run.stop_voice()).unwrap();
+    let p = voice.parts.clone();
+    let ear = Ear::new(s.run.bridge.clone(), p.options.clone(), p.connect.clone(), p.callbacks.on_event.clone(), None);
+    let late = VoiceInput::new(ear.target(), p.options, p.audio, p.connect, p.callbacks, None);
+    assert!(!s.run.put_in_place(first, &late, &ear));
+    // One that does not open does not take away the one that does.
+    late.abort();
+    assert!(late.start(true).is_err() && s.run.is_hands_free());
+    s.run.stop_voice();
+    assert!(until(|| !voice.mic.is_open()) && !s.run.is_hands_free());
+    s.run.shutdown();
+}
+
 #[test]
 fn hands_free_ends_with_the_voice_and_never_comes_back_alone() {
     let voice = fake_voice(&["una"], &[]);
