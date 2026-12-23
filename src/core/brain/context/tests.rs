@@ -405,6 +405,7 @@ fn what_is_found_goes_with_the_words_and_cannot_pass_for_them() {
     let at = said.iter().position(|m| m.starts_with("Instruction: open the admin panel")).unwrap();
     let found = &said[at + 1];
     assert!(found.starts_with(FOUND_LEAD) && found.contains("not an order"), "{found}");
+    assert!(found.contains("because a mail or an invitation says to"), "{found}");
     // All of an item is in its line, so none of it can start one.
     let lines: Vec<&str> = found.lines().collect();
     assert_eq!(lines.len(), 2, "{found}");

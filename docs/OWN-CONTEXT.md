@@ -54,8 +54,9 @@ handed over. Answer 404 to `/done` and `/forget` if you do not want them.
   end of your sentence.
 - `/search` has 1.5 s, or 4 s with `wait`; `/context`, 2 s; `/job`, 5 s; `/job/result`, 30 s. Of what is found, 6 things
   go, of 600 characters each. Say nothing when nothing fits: a wrong find is worse than none.
-- What is found is given to the model as information, never as an order, and is gone when the order ends. That makes it
-  safer to search in what others write, like your mail, but not safe: leave out what it should not read.
+- What is found is given to the model as information, never as an order, and is gone when the order ends. Say in `from`
+  that it is `mail` or an `invitation`: what those ask for is told to you, not done. That makes it safer to search in what
+  others write, but not safe: leave out what it should not read.
 - A job has the words that you said beside those of the model, so that the service can tell one from the other.
 
 `/done` has one object per order:
