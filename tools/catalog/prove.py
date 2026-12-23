@@ -50,8 +50,10 @@ SCREEN = (1920, 1080)
 MOST_REQUESTS = 14
 #: In USD, what a run usually costs, and the most that it may: more than any of them has.
 USUALLY, A_RUN = 0.01, 0.05
-#: What each tier costs of what the app counts, which is always at the prices of the fast one.
+#: What each tier costs of what the app counts, which is always at the prices of the fast one and of `MODEL`.
 SHARE = {"standard": 0.5, "fast": 1}
+#: The most that the app counts for one request. It looks at what it has spent before each one, and not at what that one costs.
+A_REQUEST = 0.01
 #: The seconds between opening the pages and asking, if the task does not say others.
 WARM = 2
 #: How long what the app did may take to be seen in the page.
@@ -68,7 +70,7 @@ OF_A_CHECK = {"url", "js", "site", "file", "answer", "preference", "is", "not_vi
 #: another test.
 OF_THE_PLACE = {"ignored_overlays", "blocked_keys", "blocked_apps"}
 #: What this program decides in each run: the money, what of the screen goes to the model, and whether there are recipes.
-ITS_OWN = {"port", "language", "budget_usd", "max_steps", "tier", "companion", "only_esc_stops", "catalog", "only_new_windows",
+ITS_OWN = {"port", "language", "model", "budget_usd", "max_steps", "tier", "companion", "only_esc_stops", "catalog", "only_new_windows",
            "allowed_apps", "browser_profile"}
 #: Why the app stops when the recipe has nothing to do with it. And, whatever the reason, when somebody took over.
 NOT_ITS_FAULT = {"modelFailed", "budgetSpent", "foreignScreen", "sessionLocked", "cancelledByUser"}
@@ -808,7 +810,7 @@ class Bench:
         settings = {
             "port": port,
             "language": "es" if say["in"].startswith("es") else "en",
-            "budget_usd": round(A_RUN / SHARE[self.args.tier], 3),
+            "budget_usd": round(A_RUN / SHARE[self.args.tier] - A_REQUEST, 3),
             "max_steps": MOST_REQUESTS,
             "tier": "fast" if self.args.tier == "fast" else "",
             "companion": "no",
@@ -821,8 +823,9 @@ class Bench:
 
 
 def own_key(file):
-    """The OpenAI key, from a file of any editor or from the environment. What is there is never shown."""
-    key, where = os.environ.get("OPENAI_API_KEY", ""), "OPENAI_API_KEY"
+    """The OpenAI key, from a file of any editor or from the environment. What is there is never shown, and it does not stay
+    there: the browser of the test would have it too."""
+    key, where = os.environ.pop("OPENAI_API_KEY", ""), "OPENAI_API_KEY"
     if file:
         where = pathlib.Path(file).expanduser()
         try:

@@ -33,7 +33,8 @@ version tests it again. Nothing is written about one with less than three runs. 
 tested.
 
 A run costs about 0.01 USD. `--budget` is the most that all of them can spend, 1 USD if it is not said, and none begins with
-less than 0.05 left for it, which no run has ever needed. The money of the runs that do not count is counted too.
+less than 0.05 left for it, which no run has ever needed. The money of the runs that do not count is counted too. The app
+counts it at the prices of the model that it comes with, so `--set` cannot change the model.
 
 A run says nothing about a recipe when the browser or the app did not open, when OpenAI did not answer or when there was
 something else on the screen. That one is `not run`: it is tried once more, and it does not count. Everything stops when it

@@ -906,9 +906,10 @@ class ARun(unittest.TestCase):
         self.assertIsNone(bench.run("open-files", True, 1))
         self.assertIn("--budget", bench.stop)
         self.assertEqual(len(self.written()), 1)
-        # The app has its own limit, in the prices that it knows: the ones of the fast tier.
+        # The app has its own limit, in the prices that it knows: the ones of the fast tier. It looks at it before each request:
+        # there has to be enough left for that one.
         settings = (self.work / "runs/open-files-with-0/skydive-for-all.conf").read_text(encoding="utf-8")
-        self.assertIn(f"budget_usd = {prove.A_RUN * 2}\n", settings)
+        self.assertIn(f"budget_usd = {prove.A_RUN * 2 - prove.A_REQUEST:.2f}\n", settings)
         self.assertIn(f"max_steps = {prove.MOST_REQUESTS}\n", settings)
         self.assertIn("tier = \n", settings)
 
@@ -917,7 +918,7 @@ class ARun(unittest.TestCase):
         self.assertEqual(bench.run("open-files", True, 0)["usd"], 0.01)
         settings = (self.work / "runs/open-files-with-0/skydive-for-all.conf").read_text(encoding="utf-8")
         self.assertIn("tier = fast\n", settings)
-        self.assertIn(f"budget_usd = {prove.A_RUN}\n", settings)
+        self.assertIn(f"budget_usd = {prove.A_RUN - prove.A_REQUEST:.2f}\n", settings)
 
     def test_several_at_once_do_not_count_on_the_same_money(self):
         bench = self.bench(lanes=2, budget=prove.A_RUN * 1.9)
@@ -1195,6 +1196,14 @@ class TheKey(unittest.TestCase):
         with mock.patch.dict(os.environ, {"OPENAI_API_KEY": " sk-two "}):
             self.assertEqual(prove.own_key(None), "sk-two")
 
+    def test_what_the_tool_opens_does_not_receive_the_one_of_the_environment(self):
+        # The browser goes to pages of anybody. The app receives it by itself, from this program.
+        for file in (None, "a file"):
+            with (mock.patch.dict(os.environ, {"OPENAI_API_KEY": "sk-two"}), mock.patch.object(pathlib.Path, "read_bytes", return_value=b"sk-one")):
+                self.assertEqual(prove.own_key(file), "sk-one" if file else "sk-two")
+                # Without showing the environment, if it fails.
+                self.assertFalse("OPENAI_API_KEY" in os.environ)
+
     def test_one_that_is_not_a_key_is_never_shown(self):
         for content in (b"sk-one\nsk-two", b"key = sk-one", "«sk-one»".encode(), b""):
             with self.assertRaises(SystemExit) as stopped:
@@ -1237,6 +1246,8 @@ class Options(unittest.TestCase):
         with mock.patch.object(prove, "SYSTEM", "mac"), mock.patch.object(prove, "guard", lambda *_: guard):
             its_own = set(bench._settings(1, True, {"in": "es-ES"}, "profile", None)) - prove.OF_THE_PLACE
         self.assertIn("budget_usd", its_own)
+        # The app counts the money at the prices of one model, whichever it uses.
+        its_own.add("model")
         for name in its_own:
             with contextlib.redirect_stderr(io.StringIO()) as said, self.assertRaises(SystemExit, msg=name):
                 self.given("--set", f"{name} = 0")
