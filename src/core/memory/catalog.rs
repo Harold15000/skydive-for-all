@@ -249,6 +249,11 @@ impl Local {
         here.find(|id| !id.is_empty())
     }
 
+    /// The ids of the ones of the user that correct one, also of those that are not there any more.
+    pub fn corrections(&self) -> impl Iterator<Item = &str> {
+        self.recipes.values().map(|here| here.corrected_by.as_str())
+    }
+
     /// The number of the one that this one of the user corrects.
     pub fn corrects(&self, id: &str) -> Option<String> {
         self.recipes.iter().find(|(_, here)| !id.is_empty() && here.corrected_by == id).map(|(number, _)| number.clone())
@@ -924,6 +929,24 @@ mod tests {
         let (dir, m) = open("remove", forgotten);
         assert!(m.remove("f2"));
         assert!(ids(&dir.open(Os::Linux, RECIPES), words).is_empty());
+    }
+
+    /// Another one with its number would be the correction, and with it the one of the catalog would be back.
+    #[test]
+    fn the_number_of_a_correction_deleted_by_hand_is_not_used_again() {
+        let dir = Folder::new("by-hand");
+        let words = "escribe a Ana por WhatsApp";
+        let m = dir.open(Os::Linux, RECIPES);
+        let own = m.apply(fixed("f1", "send a WhatsApp message to {name}", "key ctrl+k"), &none(), "reflection").unwrap();
+        dir.write("recipes.json", r#"{"recipes": []}"#, 5);
+        assert!(ids(&m, words).is_empty());
+        let other = learned("send a WhatsApp to Luis with the rent", "manda un WhatsApp a Luis con el alquiler");
+        let other = m.apply(other, &none(), "reflection").unwrap();
+        assert_ne!(own, other);
+        for _ in 0..2 {
+            m.record_use(std::slice::from_ref(&other), false, 4);
+        }
+        assert!(ids(&m, words).is_empty());
     }
 
     #[test]

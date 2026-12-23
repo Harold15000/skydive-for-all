@@ -535,6 +535,7 @@ impl Memory {
                     });
                 let is_of = |e: &&catalog::Entry| s.correction(e).is_some_and(|r| target.is_some_and(|i| recipes[i].id == r.id));
                 let was_of = self.catalog.entries().iter().find(is_of);
+                let another = next_id(recipes.iter().map(|r| r.id.as_str()).chain(s.local.value.corrections()));
                 let recipes = &mut s.learned.value.recipes;
                 let id = match target {
                     Some(i) => {
@@ -552,7 +553,7 @@ impl Memory {
                         r.id.clone()
                     }
                     None => {
-                        let id = next_id(recipes);
+                        let id = another;
                         recipes.push(Recipe {
                             id: id.clone(),
                             when,
@@ -826,8 +827,9 @@ pub fn similar(a: &[String], b: &[String]) -> f64 {
     if union == 0 { 0.0 } else { a.intersection(&b).count() as f64 / union as f64 }
 }
 
-fn next_id(recipes: &[Recipe]) -> String {
-    let top = recipes.iter().filter_map(|r| r.id.strip_prefix('r')?.parse::<u64>().ok()).max().unwrap_or(0);
+/// One after all of these.
+fn next_id<'a>(ids: impl Iterator<Item = &'a str>) -> String {
+    let top = ids.filter_map(|id| id.strip_prefix('r')?.parse::<u64>().ok()).max().unwrap_or(0);
     format!("r{}", top + 1)
 }
 
