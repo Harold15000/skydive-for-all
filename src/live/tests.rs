@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use serde_json::Value;
 
 use super::*;
-use crate::core::clock::sleep_ms;
+use crate::core::clock::{now_ms, sleep_ms};
 use crate::core::event::EventKind;
 use crate::core::model::{Model, ModelOptions, ScriptedModel, TextRequest};
 use crate::core::os::Os;
@@ -213,6 +213,22 @@ fn on_hold_the_key_does_not_wait_for_the_microphone() {
     assert!(until(|| !a.asked.lock().unwrap().is_empty()));
     assert!(!a.live.wait(0.0), "the microphone is still opening");
     assert_eq!(a.news(), ["key None"]);
+    assert!(!a.voice.mic.is_open() && !a.session.run.has_voice());
+}
+
+/// Nor do the menus of the capsule, from which it is put on hold.
+#[test]
+fn putting_it_on_hold_does_not_wait_for_a_microphone_turned_off_while_opening() {
+    let a = app("slow-hands", "voice_languages = es\n", Some("one"));
+    a.voice.mic.slow.store(1500, Ordering::SeqCst);
+    a.shell.set_hands_free(true);
+    assert!(until(|| a.voice.mic.opened.load(Ordering::SeqCst) == 1));
+    a.shell.set_hands_free(false);
+    let asked = now_ms();
+    a.shell.set_paused(true);
+    assert!(now_ms() - asked < 700.0);
+    assert!(!a.live.wait(0.0), "the microphone is still opening");
+    assert!(a.live.wait(5000.0));
     assert!(!a.voice.mic.is_open() && !a.session.run.has_voice());
 }
 

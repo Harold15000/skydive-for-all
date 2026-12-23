@@ -389,28 +389,26 @@ impl Run {
         self.close_voice(true)
     }
 
-    /// `finishing: false`: nothing said counts from here, and every microphone closes right away.
+    /// `finishing: false`: nothing said counts from here, and every microphone closes right away. Nobody waits for that here:
+    /// one that is still opening can take seconds.
     fn close_voice(&self, finishing: bool) -> u64 {
         if !finishing {
             self.bridge.set_hearing(false);
-            // Outside the lock: a voice engine that finishes notifies from inside its own.
-            let finishing = self.hands().finishing.clone();
-            for input in finishing {
-                input.abort();
-            }
         }
         let mut hands = self.hands();
         let request = hands.request;
         hands.request += 1;
-        let Some(input) = hands.voice.take() else {
+        let input = hands.voice.take();
+        let turned_off = if finishing { vec![] } else { hands.finishing.clone() };
+        if input.is_none() && turned_off.is_empty() {
             drop(hands);
             if let Some(hold) = self.hold() {
                 hold.hands_free_ended(request);
             }
             return request + 1;
-        };
+        }
         if finishing {
-            hands.finishing.push(input.clone());
+            hands.finishing.extend(input.clone());
         }
         // The new thread is stored under the same lock, so closes happen in order.
         let earlier = hands.closing.take();
@@ -419,14 +417,19 @@ impl Run {
         hands.closing = std::thread::Builder::new()
             .name("voice-close".into())
             .spawn(move || {
+                // The one of before waits for what these were still delivering.
+                turned_off.iter().for_each(|other| other.abort());
                 if let Some(earlier) = earlier {
                     let _ = earlier.join();
                 }
-                if finishing { input.finish_for_good() } else { input.abort() }
+                if let Some(input) = &input {
+                    if finishing { input.finish_for_good() } else { input.abort() }
+                }
                 // The talk key may have the microphone back before the last transcription arrives.
                 if let Some(hold) = hold {
                     hold.hands_free_ended(request);
                 }
+                let Some(input) = input else { return };
                 input.until_over();
                 if let Some(run) = me.upgrade() {
                     run.hands().finishing.retain(|v| !Arc::ptr_eq(v, &input));
