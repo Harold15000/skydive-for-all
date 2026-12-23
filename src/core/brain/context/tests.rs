@@ -649,6 +649,7 @@ fn the_files_can_be_anywhere() {
     let data = std::path::Path::new("/data");
     let s = Settings::parse("# context_files = no\nContext_Files = notes/me.md, ~/a b.md , /etc/x.md # three", data, Some(PathBuf::from("/home/u")));
     assert_eq!(s.files, [data.join("notes/me.md"), PathBuf::from("/home/u/a b.md"), PathBuf::from("/etc/x.md")]);
+    assert_eq!(Settings::parse("\u{feff}context_files = me.md", data, None).files, [data.join("me.md")]);
 }
 
 /// A system that can draw.

@@ -79,7 +79,8 @@ impl Settings {
     /// `~` is the folder of the user, and a path that does not start at the root starts at the data folder.
     pub fn parse(text: &str, folder: &Path, home: Option<PathBuf>) -> Settings {
         let mut settings = Settings::default();
-        for line in text.lines() {
+        // Some editors put a mark at the start of the file.
+        for line in text.trim_start_matches('\u{feff}').lines() {
             let Some((key, value)) = line.split('#').next().unwrap_or("").split_once('=') else { continue };
             match key.trim().to_lowercase().as_str() {
                 "context_files" => {
