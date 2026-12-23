@@ -13,6 +13,7 @@ use crate::core::model::ScriptedModel;
 use crate::core::testkit::{DISPLAY, FakeDesktop, Frames, Recorder};
 
 mod jobs;
+mod marks;
 
 type Answer = dyn Fn(&str, &Value) -> (u16, Value) + Send + Sync;
 
@@ -915,20 +916,6 @@ fn marks_are_drawn_without_an_order() {
     assert!(board.visible(now_ms()).is_empty());
     assert_eq!(draw(json!({"lines": []})).0, 400);
     assert_eq!(draw(json!({"lines": "circle 1 1 1"})).0, 400);
-}
-
-#[test]
-fn another_program_does_not_take_away_what_a_guide_waits_for() {
-    let s = session(folder("guide"), "", |r| {
-        if r.history.iter().any(|m| m.content.contains("Results:")) { vec!["done".into()] } else { vec!["circle 100 50 20".into(), "wait_user".into()] }
-    });
-    s.brain.marks.set_view(Arc::new(View));
-    s.brain.submit("show me where it is");
-    s.until("the wait", || s.events.lock().unwrap().iter().any(|e| e.kind == EventKind::Waiting));
-    let (status, reply) = draw(Some(&s.brain.marks), &Frames::grey(), &json!({"lines": ["clear_marks"]}));
-    assert_eq!((status, &reply["drawn"], &reply["not_drawn"][0]["why"]), (200, &json!(0), &json!("a guide is waiting for the user")));
-    sleep_ms(100.0);
-    assert!(s.logged("user_waited").is_empty() && s.brain.is_task_open());
 }
 
 /// The local control of an app that sees `frames`, and how to ask it: the head of the answer and its body.

@@ -1992,6 +1992,7 @@ have changed things since, so only the new image counts. Never repeat what was s
         if let Some(marks) = self.marks.describe(&frame.geometry, now_ms()) {
             focus_text += &marks;
         }
+        focus_text += &context::drawn_outside(&self.marks);
         s.wrote_note = false;
         let utterance = s.utterance;
         s.turn_count += 1;

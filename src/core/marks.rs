@@ -256,6 +256,10 @@ pub enum Lit {
     Past,
 }
 
+/// How the names of what another program of the user draws start. The model cannot write it in a name, so neither one
+/// changes what the other drew.
+pub const OUTSIDE: char = '/';
+
 /// A drawn mark, in desktop pixels.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mark {
@@ -273,6 +277,11 @@ pub struct Mark {
 impl Mark {
     fn new(id: u64, shape: Shape, drawn_at: f64, name: Option<String>) -> Mark {
         Mark { id, shape, drawn_at, name, lit: Lit::Off, struck_at: None, kept: false }
+    }
+
+    /// Another program drew it, not the model.
+    pub fn is_outside(&self) -> bool {
+        self.name.as_deref().is_some_and(|n| n.starts_with(OUTSIDE))
     }
 
     /// How much is drawn, from 0 to 1, at the typing pace.
@@ -512,6 +521,11 @@ impl State {
         if mark.kept || self.speaking || self.waiting.is_some() {
             return None;
         }
+        if mark.is_outside() {
+            // Each on its own: a card of another program is not part of the guide of the model.
+            let stays = if mark.shape.is_guide() { GUIDE_IDLE_MS } else { HOLD_MS };
+            return Some(mark.drawn_at.max(self.spoke_at) + stays);
+        }
         let guided = self
             .guide
             .filter(|g| mark.drawn_at >= g.from && g.until.is_none_or(|u| mark.drawn_at < u));
@@ -531,20 +545,26 @@ impl State {
 
     /// Draws, or replaces the one with the same name in its place. Returns its number.
     fn insert(&mut self, name: Option<String>, shape: Shape, now: f64) -> u64 {
-        if shape.is_guide() {
+        let mark = Mark::new(self.next_id + 1, shape, now, name.clone());
+        let is_outside = mark.is_outside();
+        if mark.shape.is_guide() && !is_outside {
             self.touch_guide(now);
         }
         if let Some(old) = name.as_deref().and_then(|id| self.marks.iter_mut().find(|m| m.name.as_deref() == Some(id))) {
             let (id, kept) = (old.id, old.kept);
-            *old = Mark { kept, ..Mark::new(id, shape, now, name) };
+            *old = Mark { id, kept, ..mark };
             return id;
         }
         self.next_id += 1;
-        let id = self.next_id;
-        self.marks.push(Mark::new(id, shape, now, name));
-        let extra = self.marks.len().saturating_sub(MAX_MARKS);
-        self.marks.drain(..extra);
-        id
+        self.marks.push(mark);
+        // Each one has its room: another program does not push out what an order shows.
+        let is_like_it = |m: &Mark| m.is_outside() == is_outside;
+        if self.marks.iter().filter(|m| is_like_it(m)).count() > MAX_MARKS
+            && let Some(oldest) = self.marks.iter().position(is_like_it)
+        {
+            self.marks.remove(oldest);
+        }
+        self.next_id
     }
 
     fn remove(&mut self, name: &str) -> bool {
@@ -727,7 +747,7 @@ impl Board {
         self.remove_marks(false, now)
     }
 
-    /// The same, except for the ones the user asked to keep.
+    /// The same, except for the ones the user asked to keep and those of another program.
     pub fn clear_loose(&self, now: f64) -> bool {
         self.remove_marks(true, now)
     }
@@ -736,7 +756,7 @@ impl Board {
         let had = {
             let mut s = self.lock();
             s.prune(now);
-            let stays = |m: &Mark| but_kept && m.kept;
+            let stays = |m: &Mark| but_kept && (m.kept || m.is_outside());
             let had = !s.marks.iter().all(stays) || s.follow.is_some() || !s.cues.is_empty() || s.waiting.is_some();
             s.marks.retain(stays);
             s.gone.clear();
@@ -1164,6 +1184,16 @@ impl Board {
         count
     }
 
+    /// What another program drew, and only that, does not fade until it is removed.
+    pub fn keep_outside(&self, now: f64) {
+        {
+            let mut s = self.lock();
+            s.prune(now);
+            s.marks.iter_mut().filter(|m| m.is_outside()).for_each(|m| m.kept = true);
+        }
+        self.changed(now);
+    }
+
     /// The user starts or stops talking: while talking, none fade; when done, each gets another `HOLD_MS`.
     pub fn speaking(&self, on: bool, now: f64) {
         let any = {
@@ -1196,12 +1226,12 @@ impl Board {
         s.snapshot()
     }
 
-    /// What is told to the model with each image, which does not show them. None if there are no marks in it.
+    /// What is told to the model with each image, which does not show them: its own. None if there are no marks in it.
     pub fn describe(&self, g: &Geometry, now: f64) -> Option<String> {
         let (marks, follow, cues) = {
             let mut s = self.lock();
             s.prune(now);
-            (s.marks.clone(), s.follow, s.cues.len())
+            (s.marks.iter().filter(|m| !m.is_outside()).cloned().collect::<Vec<_>>(), s.follow, s.cues.len())
         };
         let kept = marks.iter().all(|m| m.kept);
         let listed: Vec<String> = marks

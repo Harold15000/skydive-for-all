@@ -1,5 +1,8 @@
 //! Drawing on the screen without an order: another program of the user writes the same lines as the model, and nothing of
-//! it goes through the model nor sends input.
+//! it goes through the model nor sends input. It has its own marks: it does not change those of an order, nor an order
+//! those. The model only knows that they are there, because what they say was written by neither it nor the user.
+
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Value, json};
 
@@ -7,12 +10,14 @@ use super::{Board, now_ms};
 use crate::core::commands::{Command, Step};
 use crate::core::geometry::{Geometry, Rect};
 use crate::core::ledger::cut;
+use crate::core::marks::OUTSIDE;
 use crate::core::screen::FrameSource;
 
 const MOST_LINES: usize = 60;
 
-/// `POST /marks`: `lines`, with the commands that draw. Their points are those of `/screen` as it is now or, if it was a crop
-/// or another screen, of the image that `image` (its size) and `region` (the part of the desktop that it shows) describe.
+/// `POST /marks`: `lines`, with the commands that draw. Their points are those of `/screen` as it is now or, if it was a
+/// crop or another screen, of the image that `image` (its size) and `region` (the part of the desktop that it shows)
+/// describe.
 pub fn draw(board: Option<&Board>, frames: &dyn FrameSource, body: &Value) -> (u16, Value) {
     let error = |status: u16, code: &str, text: &str| (status, json!({"ok": false, "error": code, "message": text}));
     let lines: Vec<&str> = body["lines"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
@@ -66,26 +71,42 @@ fn described(body: &Value) -> Option<(Option<(u32, u32)>, Option<Rect>)> {
 }
 
 fn put(board: &Board, line: &str, geometry: &Geometry) -> Result<(), String> {
+    /// Those without a name have one that nobody can write, with a space.
+    static NAMELESS: AtomicU64 = AtomicU64::new(0);
     let step = Step::parse(line).map_err(|e| e.message)?;
+    let named = |id: &str| format!("{OUTSIDE}{id}");
     let is_there = |found: bool| if found { Ok(()) } else { Err("there is no mark with that id".to_string()) };
     match &step.command {
         Command::Mark(shape) => {
             let shape = shape.to_desktop(geometry).ok_or("it is outside the image")?;
-            board.add_named(step.id.as_deref(), shape, now_ms());
+            let id = step.id.unwrap_or_else(|| format!(" {}", NAMELESS.fetch_add(1, Ordering::Relaxed)));
+            board.add_named(Some(&named(&id)), shape, now_ms());
             Ok(())
         }
-        Command::Erase(id) => is_there(board.erase(id, now_ms())),
-        Command::Strike(id) => is_there(board.strike(id, now_ms())),
+        Command::Erase(id) => is_there(board.erase(&named(id), now_ms())),
+        Command::Strike(id) => is_there(board.strike(&named(id), now_ms())),
         Command::KeepMarks => {
-            board.keep(now_ms());
+            board.keep_outside(now_ms());
             Ok(())
         }
-        // What it waits for is marked there, and without it the order would go on as if the user had taken it away.
-        Command::ClearMarks if board.expects_user() => Err("a guide is waiting for the user".into()),
         Command::ClearMarks => {
-            board.clear(now_ms());
+            for name in board.visible(now_ms()).iter().filter(|m| m.is_outside()).filter_map(|m| m.name.as_deref()) {
+                board.erase(name, now_ms());
+            }
             Ok(())
         }
         _ => Err("only what draws: it sends nothing and waits for nothing".into()),
     }
+}
+
+/// What the model is told of what others drew: that it is there, so that it can take it away if the user asks. Nothing if
+/// there is none.
+pub fn drawn_outside(board: &Board) -> String {
+    let marks = match board.visible(now_ms()).iter().filter(|m| m.is_outside()).count() {
+        0 => return String::new(),
+        1 => "1 mark".into(),
+        n => format!("{n} marks"),
+    };
+    let how = "which the image does not show; clear_marks removes them as well";
+    format!(" Another program of the user drew {marks} too, {how}.")
 }
