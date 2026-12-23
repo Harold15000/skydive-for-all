@@ -203,7 +203,7 @@ impl Said {
         static IS_SMALL: LazyLock<HashSet<&str>> = LazyLock::new(|| SMALL.iter().copied().collect());
         // Without their accents, the Portuguese verb is a small word, «it is» joins two orders and «no sé» is «no se».
         let text = format!(" {}", text.to_lowercase()).replace("pôr", "põe").replace(" é ", " est ").replace(" è ", " est ");
-        let text = text.replace(" no sé ", " know ").replace(" non so ", " know ");
+        let text = text.replace("'è ", " est ").replace("’è ", " est ").replace(" no sé ", " know ").replace(" non so ", " know ");
         // A word with its accents apart is the same one.
         let plain = marked(&text).chars().filter(|c| !('\u{300}'..='\u{36f}').contains(c)).map(fold).collect::<String>();
         let text: Vec<char> = named(&plain).chars().collect();

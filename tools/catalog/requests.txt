@@ -1461,6 +1461,12 @@ calendar-event|Metti su Google Calendar dentista martedì alle dieci
 calendar-event|Põe no Google Agenda dentista na terça às dez
 calendar-event|Stell in den Google Kalender Zahnarzt am Dienstag um zehn
 calendar-event|Put the dentist on Tuesday at ten in my Google Calendar
+whatsapp-message|Send a WhatsApp to Ana saying that I'm on Telegram
+whatsapp-message|Mándale un WhatsApp a Ana diciendo que me escriba por Telegram
+whatsapp-message|Schick Ana eine WhatsApp und sag ihr, dass ich auf Telegram bin
+whatsapp-message|C'è Ana che aspetta, mandale un WhatsApp dicendo che arrivo tardi
+gmail-write|Send an email with Gmail to Ana saying that my Outlook is not working
+gmail-write|Escribe a Ana con Gmail diciendo que no me va el WhatsApp
 
 # Close to them, but of another task
 -|¿Qué me ha mandado Ana por WhatsApp?
@@ -3981,6 +3987,34 @@ windows-settings|Põe o Windows no modo claro
 -|Não mandes um WhatsApp à Ana
 -|Escribe un WhatsApp a Ana pero no lo mandes
 -|Schick nicht die WhatsApp an Ana
+-|Send an SMS to Ana saying that my WhatsApp is not working
+-|Text Ana on Telegram that my WhatsApp doesn't work
+-|Send a message to Ana on Signal saying that I left WhatsApp
+-|Escribe a Ana por Telegram que no me llega el WhatsApp
+-|Mándale un SMS a mi madre diciendo que mire el WhatsApp
+-|Escribe por Instagram a Ana que he perdido el WhatsApp
+-|Envoie un SMS à Ana pour lui dire que mon WhatsApp ne marche pas
+-|Écris à Ana sur Messenger que je n'ai plus WhatsApp
+-|Schick Ana eine SMS, dass mein WhatsApp nicht geht
+-|Schreib Ana auf Telegram, dass ich WhatsApp gelöscht habe
+-|Manda um SMS à Ana a dizer que o meu WhatsApp não funciona
+-|Escreve à Ana no Telegram que já não tenho WhatsApp
+-|Manda un SMS ad Ana dicendo che il mio WhatsApp non funziona
+-|Scrivi ad Ana su Telegram che non mi funziona WhatsApp
+-|Write an email to Ana with Outlook saying that my Gmail is not working
+-|Escribe un correo a Ana con Outlook diciendo que mi Gmail no va
+-|Écris un mail à Ana avec Outlook pour lui dire que mon Gmail ne marche pas
+-|Schreib Ana mit Outlook eine Mail, dass mein Gmail nicht geht
+-|Escreve um email à Ana no Outlook a dizer que o meu Gmail não funciona
+-|Scrivi una mail ad Ana con Outlook dicendo che il mio Gmail non funziona
+-|Send a Telegram to Ana saying that my Gmail is not working
+-|Non c'è bisogno di mandare un WhatsApp ad Ana
+-|Non c’è bisogno di mandare un WhatsApp ad Ana
+-|Non c'è bisogno di scrivere una mail ad Ana con Gmail
+-|Non c'è bisogno di creare una cartella su Google Drive
+-|Non c'è bisogno di avviare un Google Meet
+-|Non c'è bisogno di mettere Chrome in modalità scura
+-|Non c'è bisogno di aggiungere la cena a Google Calendar
 
 # The usual ones that no recipe is for
 -|abre WhatsApp
