@@ -147,7 +147,8 @@ async function start() {
     [key, seal = ''] = (sessionStorage.getItem(KEPT) ?? '').split(' ');
   } catch { /* Nothing is kept. */ }
   if (came.key) ({key, seal} = came);
-  if (!key) return end('shut');
+  // The app can close while its window is still coming in.
+  if (!key) return end(ticket && came.status !== 401 ? 'gone' : 'shut');
   monitors = (await ask('/panel/screens')).screens ?? null;
   follow();
 }
