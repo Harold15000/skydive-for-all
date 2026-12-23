@@ -345,6 +345,8 @@ impl Config {
                 self.words = list(value);
                 true
             }
+            // Read by core/brain/context, at the start of each order.
+            "context_files" | "context_service" => true,
             "memory" => flag(&mut self.memory),
             "max_steps" => value.parse::<usize>().ok().map(|v| self.max_turns = v).is_some(),
             "companion" => crate::companion::Companion::parse(value).map(|v| self.companion = v).is_some(),

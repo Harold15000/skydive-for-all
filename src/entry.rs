@@ -378,6 +378,7 @@ fn commands(request: &mut Request, ctx: &Ctx) -> (u16, Value) {
         (Method::Get, "/conversation") => (200, json!({"ok": true, "conversation": ctx.memory.conversation.export()})),
         (Method::Post, "/forget") => {
             ctx.memory.conversation.clear();
+            ctx.lessons.context.forget();
             (200, json!({"ok": true}))
         }
         (Method::Post, "/memory") => match body.get("enabled").and_then(Value::as_bool) {

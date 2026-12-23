@@ -2,9 +2,11 @@
 //! stored in a text file that can be read and edited by hand, and they go to the end of the instructions for each new
 //! task. Changing them mid-task does not change the instructions for that task, so the prompt cache is not broken.
 
-use std::path::PathBuf;
-use std::sync::Mutex;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
+
+use super::brain::context::Context;
 
 pub const LESSONS_LIMIT: usize = 4000;
 pub const LESSON_LIMIT: usize = 300;
@@ -22,6 +24,8 @@ pub enum Learned {
 pub struct Lessons {
     path: Option<PathBuf>,
     state: Mutex<State>,
+    /// What the user brings of their own, with its settings in the same folder.
+    pub context: Arc<Context>,
 }
 
 struct State {
@@ -48,14 +52,15 @@ fn modified(path: &PathBuf) -> Option<SystemTime> {
 
 impl Lessons {
     pub fn in_memory() -> Lessons {
-        Lessons { path: None, state: Mutex::new(State { items: vec![], seen: None }) }
+        Lessons { path: None, state: Mutex::new(State { items: vec![], seen: None }), context: Context::new(None) }
     }
 
     /// Reads `lessons.md`.
     pub fn load(path: PathBuf) -> Lessons {
         let seen = modified(&path);
         let items = parse(&std::fs::read_to_string(&path).unwrap_or_default());
-        Lessons { path: Some(path), state: Mutex::new(State { items, seen }) }
+        let context = Context::new(path.parent().map(Path::to_path_buf));
+        Lessons { path: Some(path), state: Mutex::new(State { items, seen }), context }
     }
 
     /// The lessons, re-read if the file changed since the last time: the user (or an assistant) can correct them by

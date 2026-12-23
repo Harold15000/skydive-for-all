@@ -466,6 +466,7 @@ impl Brain {
         let inner = self.inner.clone();
         inner.log.write("session_started", json!({"build": env!("CARGO_PKG_VERSION"), "os": inner.options.os.system()}));
         inner.model.open();
+        inner.lessons.context.attach(&inner.log);
         inner.prime();
         let mut executor =
             Executor::new(inner.sink.clone(), inner.gate.clone(), inner.desktop.clone(), inner.frames.clone(), inner.options.os);
@@ -552,6 +553,7 @@ impl Inner {
     fn forget_if_asked(&self, s: &mut State) -> bool {
         let wiped = self.memory.conversation.take_wiped() || s.forgotten;
         if wiped {
+            self.lessons.context.forget();
             // While a task ends, its last reply can still come: it goes when the next one opens.
             s.forgotten = s.task_open;
             s.history.clear();
@@ -594,7 +596,8 @@ impl Inner {
     /// does not repeat if it did so recently.
     fn prime(&self) {
         let instructions = Arc::new(prompt::with_lessons(self.options.os, &self.lessons.text()));
-        self.model.prime(&self.options.model, instructions, &self.log);
+        let (model, options, log) = (self.model.clone(), self.options.model.clone(), self.log.clone());
+        self.lessons.context.refresh(move |context| model.prime(&ModelOptions { context, ..options }, instructions, &log));
     }
 
     // MARK: Input
@@ -643,6 +646,7 @@ impl Inner {
         }
         s.task_log.write_at("words_more", words.at, json!({"utterance": ticket}));
         s.pending.push(words);
+        self.search_own(&s);
     }
 
     /// The phrase that was already acting ended, with its final transcription. With nothing new, what is running
@@ -675,6 +679,7 @@ impl Inner {
             self.open_task(&mut s);
             self.signal(&mut s);
         }
+        self.search_own(&s);
     }
 
     fn take_in(&self, words: Words) {
@@ -697,6 +702,7 @@ impl Inner {
             self.open_task(&mut s);
             self.signal(&mut s);
         }
+        self.search_own(&s);
     }
 
     /// The end of a phrase that a newer one has already interrupted. It is part of the request, but nothing runs
@@ -1148,6 +1154,7 @@ the same one again if it is not finished, or end the task."
         self.reflector.busy();
         // What is drawn is no longer from the previous guide, and its pending steps no longer apply.
         self.marks.new_task(now_ms());
+        self.lessons.context.open();
         s.task_open = false;
         self.forget_if_asked(s);
         s.task_open = true;
@@ -1184,6 +1191,7 @@ the same one again if it is not finished, or end the task."
                 notes: s.ledger.notes.clone(),
                 ..Default::default()
             };
+            self.tell_own(s, &entry, outcome);
             self.memory.conversation.add(entry, self.memory.is_enabled() && !s.draft.unsaved);
         }
         s.task_log.write(
@@ -1245,7 +1253,7 @@ the same one again if it is not finished, or end the task."
             if m.role == "assistant" {
                 typed.extend(m.content.lines().filter_map(|l| l.strip_prefix("type ")).map(str::to_string));
                 lines.push(format!("Assistant:\n{}", m.content));
-            } else if !m.content.starts_with(RECIPES_LEAD) {
+            } else if !m.content.starts_with(RECIPES_LEAD) && !m.content.starts_with(context::FOUND_LEAD) {
                 lines.push(m.content.clone());
             }
         }
@@ -1394,6 +1402,7 @@ the same one again if it is not finished, or end the task."
 
     fn task(self: &Arc<Self>, exec: &mut Executor) -> Result<(), TaskError> {
         let options = &self.options;
+        self.lessons.context.begin();
         let mut look_at = {
             let mut s = self.lock();
             s.empty_replies = 0;
@@ -1420,6 +1429,7 @@ the same one again if it is not finished, or end the task."
             s.history.drain(..from);
             // The recipes were for the previous task; the ones for this one are searched with its words.
             s.history.retain(|m| !(m.role == "user" && (m.content.starts_with(RECIPES_LEAD) || m.content.starts_with(conversation::LEAD))));
+            s.history.retain(|m| !m.content.starts_with(context::FOUND_LEAD));
             s.before = self.memory.conversation.text(wall_ms(now_ms()), self.memory.is_enabled()).map(Message::told);
             if let Some(told) = s.before.clone() {
                 let tasks = told.content.matches("\n- ").count();
@@ -1913,10 +1923,12 @@ have changed things since, so only the new image counts. Never repeat what was s
         let windows = Arc::new(self.desktop.windows());
         let app = front.as_ref().and_then(|f| f.name.clone());
         let blocked = is_blocked_app(options.os, app.as_deref());
+        self.lessons.context.wait_found();
 
         let mut s = self.lock();
         let mut model = options.model.clone();
         model.effort = s.effort.clone();
+        model.context = self.lessons.context.carried();
         let chain = s.chain.take();
         s.draft.steps += 1;
         s.draft.front = app.clone().unwrap_or_default();
@@ -1936,6 +1948,7 @@ have changed things since, so only the new image counts. Never repeat what was s
                 s.history.push(Message::user(text));
             }
         }
+        s.history.extend(self.lessons.context.found().map(Message::user));
         // Without the chain, the model does not see the previous screens: The app data is given to it again.
         if chain.is_none() {
             s.facts_seen.clear();
@@ -2133,6 +2146,16 @@ have changed things since, so only the new image counts. Never repeat what was s
                         .into(),
                 );
                 break;
+            }
+            // The two commands that the user's own service can add.
+            if let Some(did) = self.own_command(&line, run, &cancel, &log) {
+                commands += 1;
+                results.push(did.result);
+                if did.ends {
+                    (held_up, refused) = (did.was_cut, true);
+                    break;
+                }
+                continue;
             }
             let step = match Step::parse(&line) {
                 Ok(step) => step,
@@ -2880,5 +2903,6 @@ fn cue_numbers(trigger: &Trigger, action: &Action, now: f64) -> serde_json::Valu
     json!({"when": when, "mark": mark})
 }
 
+pub mod context;
 #[cfg(test)]
 mod tests;
