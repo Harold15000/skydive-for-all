@@ -19,10 +19,11 @@ const ENDS = {
 };
 
 let texts = {}, lang = '', key = '';
-/** The last state the app gave, and the changes that are on their way: until they are back, nothing else is shown. */
-let last = null, asking = 0, over = false;
-/** The last change of each setting that was asked for. */
-const turns = {};
+/** The last state the app gave. */
+let last = null, over = false;
+/** Of each setting: the last change that was asked for, and how many are on their way. Until they are back, its control shows
+ * what the user chose. */
+const turns = {}, waiting = {};
 let tab = '', updates = [], rows = 0;
 /** The lists that are asked for apart: what it has learned, and the screens. */
 let learned = null, monitors = null;
@@ -65,21 +66,22 @@ async function ask(path, body) {
 }
 
 /** Asks for a change and says in its row how it went. What the page shows afterwards is what the app answers. A `value` that
- * starts from the one there is, like one more name for a list, comes as a function. */
-async function change(what, value, row, words = {}) {
-  asking++;
-  say(row, words.meanwhile ?? '');
+ * starts from the one there is, like one more name for a list, comes as a function; `after` brings what is not in that answer. */
+async function change(what, value, row, {meanwhile = '', done = '', after} = {}) {
+  waiting[what] = (waiting[what] ?? 0) + 1;
+  say(row, meanwhile);
   const turn = async before => {
     // Of the same setting, one at a time: whoever writes two names in a hurry gets both.
     await before;
     const answer = await ask('/panel/change', {what, value: typeof value === 'function' ? value() : value});
     if (answer.state) await take(answer.state);
+    await after?.();
     return answer;
   };
   const answer = await (turns[what] = turn(turns[what]));
-  asking--;
+  waiting[what]--;
   if (last) show(last);
-  say(row, answer.message || (answer.ok ? words.done ?? '' : t('failed')), !answer.ok);
+  say(row, answer.message || (answer.ok ? done : t('failed')), !answer.ok);
   return answer.ok === true;
 }
 
@@ -89,7 +91,7 @@ async function take(state) {
   const first = !last;
   last = state;
   if (!$('tabs')) build();
-  if (!asking) show(state);
+  show(state);
   if (first) begin(state);
 }
 
@@ -125,10 +127,11 @@ async function start() {
   // It is good only once, and there is no reason to leave it in sight.
   history.replaceState(null, '', location.pathname);
   await speak();
-  key = sessionStorage.getItem(KEPT) ?? '';
+  // Some browsers let no page keep anything. This one works all the same, until it is loaded again.
+  try { key = sessionStorage.getItem(KEPT) ?? ''; } catch { /* Nothing kept. */ }
   if (ticket) {
-    const answer = await ask('/panel/enter', {ticket});
-    if (answer.key) sessionStorage.setItem(KEPT, key = answer.key);
+    key = (await ask('/panel/enter', {ticket})).key ?? key;
+    try { sessionStorage.setItem(KEPT, key); } catch { /* Not kept. */ }
   }
   if (!key) return end('shut');
   monitors = (await ask('/panel/screens')).screens ?? null;
@@ -213,7 +216,7 @@ async function look() {
   } else {
     monitors = (await ask('/panel/screens')).screens ?? null;
   }
-  if (last && !asking) show(last);
+  if (last) show(last);
 }
 
 function side(state) {
@@ -270,17 +273,17 @@ function say(row, text, wrong) {
   if (text && !wrong) said.timer = setTimeout(() => { said.textContent = ''; }, 6000);
 }
 
-function toggle(what, name, about, read) {
+function toggle(what, name, about, read, words) {
   const button = el('button', {
-    id: 'c-' + what, className: 'sw', type: 'button', role: 'switch',
+    id: 'c-' + what, className: 'sw', type: 'button', role: 'switch', 'aria-checked': false,
     onclick: () => {
       const on = button.getAttribute('aria-checked') !== 'true';
       button.setAttribute('aria-checked', on);
-      change(what, on, line);
+      change(what, on, line, words);
     },
   });
   const line = row(name, about, button);
-  updates.push(state => button.setAttribute('aria-checked', read(state)));
+  updates.push(state => { if (!waiting[what]) button.setAttribute('aria-checked', read(state)); });
   return line;
 }
 
@@ -290,6 +293,7 @@ function choice(what, name, about, choices, read) {
   const list = el('select', {id: 'c-' + what, onchange: () => change(what, shown[list.selectedIndex][0], line)});
   const line = row(name, about, list, {wrap: true});
   updates.push(state => {
+    if (waiting[what] && shown) return;
     const now = choices(state);
     if (!same(now, shown)) list.replaceChildren(...now.map(([value, text]) => el('option', {value, textContent: text})));
     shown = now;
@@ -342,10 +346,7 @@ function screens() {
       const parts = [m.name, size, m.seen ? '' : t('screen_unseen'), m.pointer ? t('screen_pointer') : ''];
       const screen = el('button', {
         id: 'screen-' + i, className: 'mon', type: 'button', 'aria-pressed': m.seen, 'aria-label': parts.filter(Boolean).join('. '), title: m.model,
-        onclick: async () => {
-          await change('screen', {id: m.id, seen: !m.seen}, {said});
-          look();
-        },
+        onclick: () => change('screen', {id: m.id, seen: !m.seen}, {said}, {after: look}),
       }, el('b', {textContent: m.name}), el('small', {textContent: m.seen ? size : t('screen_unseen')}));
       const [x, y, w, h] = [(m.at[0] - left) / width, (m.at[1] - top) / height, m.at[2] / width, m.at[3] / height];
       Object.assign(screen.style, {
@@ -377,13 +378,18 @@ function voice() {
   const names = new Intl.DisplayNames([lang], {type: 'language'});
   const nameOf = code => capital(names.of(code) ?? code);
 
-  const others = el('select', {id: 'c-voice_languages', onchange: () => {
+  // With a button: going through a list with the keyboard chooses everything on the way.
+  const others = el('select', {id: 'c-voice_languages', 'aria-label': t('add_language')});
+  const another = el('form', {className: 'add', onsubmit: event => {
+    event.preventDefault();
     const chosen = others.value;
+    others.focus();
+    if (!chosen) return;
     others.selectedIndex = 0;
-    if (chosen) speaks(now => [...now, chosen]);
-  }});
+    speaks(now => [...now, chosen]);
+  }}, others, el('button', {className: 'btn', textContent: t('add'), 'aria-label': `${t('add')}: ${t('languages')}`}));
   const [spoken, speak] = chips(code => speaks(now => now.filter(l => l !== code)), others);
-  const languages = row(t('languages'), t('languages_auto'), others, {wrap: true, below: [spoken]});
+  const languages = row(t('languages'), t('languages_auto'), null, {below: [spoken, another]});
   const speaks = next => change('voice_languages', () => next(last.voice.languages), languages);
   let left = null;
   updates.push(({voice: v}) => {
@@ -392,7 +398,10 @@ function voice() {
     speak(v.languages.map(code => [code, nameOf(code)]));
     const now = v.all_languages.filter(code => !v.languages.includes(code)).map(code => [code, nameOf(code)]);
     now.sort((a, b) => a[1].localeCompare(b[1], lang));
-    if (!same(now, left)) others.replaceChildren(...[['', t('add_language')], ...now].map(([value, text]) => el('option', {value, textContent: text})));
+    if (same(now, left)) return;
+    const chosen = others.value;
+    others.replaceChildren(...[['', t('add_language')], ...now].map(([value, text]) => el('option', {value, textContent: text})));
+    others.value = now.some(([code]) => code === chosen) ? chosen : '';
     left = now;
   });
 
@@ -406,7 +415,7 @@ function voice() {
     // The next one can be written at once. One that is not kept comes back, if nothing has been written since.
     word.value = '';
     if (!await change('words', () => [...last.voice.words, name], words) && !word.value) word.value = name;
-  }}, word, el('button', {className: 'btn', textContent: t('add')}));
+  }}, word, el('button', {className: 'btn', textContent: t('add'), 'aria-label': `${t('add')}: ${t('words')}`}));
   const words = row(t('words'), t('words_about'), null, {below: [known, add]});
   updates.push(({voice: v}) => know(v.words.map(w => [w, w])));
 
@@ -430,15 +439,25 @@ function drawing() {
   const color = row(t('color'), null, colors, {wrap: true});
   const width = el('input', {
     id: 'c-mark_width', type: 'range', min: 2, max: 11, step: 0.5,
-    oninput: () => sample.style.setProperty('--width', width.value),
-    onchange: () => change('mark_width', width.valueAsNumber, thick),
+    oninput: () => {
+      moving = true;
+      sample.style.setProperty('--width', width.value);
+    },
+    onchange: () => {
+      moving = false;
+      change('mark_width', width.valueAsNumber, thick);
+    },
+    // Let go where it was, nothing changes.
+    onblur: () => { moving = false; },
   });
   const thick = row(t('width'), null, width, {wrap: true});
-  let shown = null;
+  let shown = null, moving = false;
   updates.push(({pen}) => {
     sample.style.setProperty('--pen', pen.rgb);
-    sample.style.setProperty('--width', pen.width);
-    if (document.activeElement !== width) width.value = pen.width;
+    if (!moving && !waiting.mark_width) {
+      sample.style.setProperty('--width', pen.width);
+      width.value = pen.width;
+    }
     // One written by hand in the file is one more.
     const all = pen.colors.some(([name]) => name === pen.color) ? pen.colors : [...pen.colors, [pen.color, pen.rgb]];
     if (!same(all, shown)) {
@@ -450,7 +469,7 @@ function drawing() {
         return one;
       }));
     }
-    for (const one of colors.children) one.checked = one.value === pen.color;
+    if (!waiting.mark_color) for (const one of colors.children) one.checked = one.value === pen.color;
   });
   return [...head(t('drawing_title'), t('drawing_about')), sample, color, thick];
 }
@@ -465,15 +484,21 @@ function memory() {
   const [programs, advice] = [[t('programs'), facts], [t('advice'), lessons]].map(([text, items]) => el('details', {}, el('summary', {textContent: text}), items));
   let all = false, shown = null;
 
+  // Whoever goes with the keyboard stays where they were, also when the list is another one: each button says what it is for.
+  const go = (items, of) => ([...items.querySelectorAll('button')].find(button => button.dataset.of === of) ?? title).focus();
+  const fill = (items, lines) => {
+    const here = items.contains(document.activeElement) ? document.activeElement.dataset.of : null;
+    items.replaceChildren(...lines);
+    if (here !== null) go(items, here);
+  };
   /** One of the things it knows, and the button that makes it forget it. */
   const item = (name, tag, what, value, own) => {
-    const button = el('button', {className: 'btn', type: 'button', textContent: t('forget'), 'aria-label': t('forget_one', {name}), onclick: async () => {
-      const line = button.closest('li');
-      // Whoever goes with the keyboard stays where they were.
-      const next = (line.nextElementSibling ?? line.previousElementSibling)?.querySelector('button');
+    const button = el('button', {className: 'btn', type: 'button', textContent: t('forget'), 'aria-label': t('forget_one', {name}), 'data-of': value, onclick: async () => {
+      const line = button.closest('li'), items = line.parentNode;
+      const next = (line.nextElementSibling ?? line.previousElementSibling)?.querySelector('button').dataset.of;
       if (!await change(what, value, {said}, {done: t('forgotten')})) return;
       line.remove();
-      (next ?? title).focus();
+      go(items, next);
       look();
     }});
     return el('li', {className: 'row'}, el('div', {}, el('b', {textContent: name}), tag && el('p', {className: own ? 'tag own' : 'tag', textContent: tag})), button);
@@ -485,7 +510,7 @@ function memory() {
     // What it learned with the user, first.
     found.sort((a, b) => a.factory - b.factory);
     const few = all || words.length || found.length <= FEW + 2 ? found : found.slice(0, FEW);
-    recipes.replaceChildren(...few.map(r => {
+    fill(recipes, few.map(r => {
       const from = r.factory ? t('built_in') : t('learned_here');
       return item(r.name, r.app ? `${from} · ${capital(r.app)}` : from, 'forget_recipe', r.id, !r.factory);
     }));
@@ -499,21 +524,21 @@ function memory() {
     if (!learned || same(learned, shown)) return;
     shown = learned;
     list();
-    facts.replaceChildren(...shown.facts.map(f => item(capital(f.app), f.text, 'forget_fact', f.app)));
-    lessons.replaceChildren(...shown.lessons.map(l => item(l, null, 'forget_lesson', l)));
+    fill(facts, shown.facts.map(f => item(capital(f.app), f.text, 'forget_fact', f.app)));
+    fill(lessons, shown.lessons.map(l => item(l, null, 'forget_lesson', l)));
     programs.hidden = !shown.facts.length;
     advice.hidden = !shown.lessons.length;
   });
 
-  const forget = el('button', {id: 'c-forget_asked', className: 'btn', type: 'button', textContent: t('forget_all'), onclick: async () => {
-    await change('forget_asked', true, asked, {done: t('forgotten')});
-    look();
-  }});
+  const forget = el('button', {
+    id: 'c-forget_asked', className: 'btn', type: 'button', textContent: t('forget_all'),
+    onclick: () => change('forget_asked', true, asked, {done: t('forgotten'), after: look}),
+  });
   const asked = row(t('asked'), t('asked_about'), forget, {wrap: true});
   // The name of the button says what it forgets.
   forget.setAttribute('aria-label', `${t('forget_all')}: ${t('asked')}`);
   forget.removeAttribute('aria-labelledby');
-  const catalog = toggle('catalog', t('catalog'), null, () => learned?.catalog === true);
+  const catalog = toggle('catalog', t('catalog'), null, () => learned?.catalog === true, {after: look});
   let mark = null;
   updates.push(state => {
     catalog.hidden = typeof learned?.catalog !== 'boolean';
@@ -537,7 +562,11 @@ function spending() {
   const bar = el('div', {className: 'bar', 'aria-hidden': true}, part);
   const field = el('input', {
     id: 'c-limit', className: 'txt money', inputMode: 'decimal', autocomplete: 'off',
-    onchange: () => change('limit', field.value, limit, {done: t('saved')}),
+    onchange: async () => {
+      const written = field.value;
+      // It is seen as it was kept, unless something else has been written since.
+      if (await change('limit', written, limit, {done: t('saved')}) && field.value === written) field.value = amount.format(last.spending.limit);
+    },
   });
   const sides = lang === 'en' ? ['$', field] : [field, '$'];
   const limit = row(t('limit'), t('limit_about'), el('div', {className: 'pair'}, ...sides), {target: field});
@@ -548,7 +577,7 @@ function spending() {
     const share = s.limit > 0 ? Math.min(1, s.total / s.limit) : 0;
     part.style.width = `${share * 100}%`;
     bar.classList.toggle('full', share === 1);
-    if (document.activeElement !== field) field.value = amount.format(s.limit);
+    if (!waiting.limit && document.activeElement !== field) field.value = amount.format(s.limit);
   });
 
   // It is hidden like a password, but it is not one: the browser would offer to keep it.
@@ -558,7 +587,10 @@ function spending() {
     autocapitalize: 'off', placeholder: 'sk-…', 'aria-label': t('key_new'),
   });
   const save = el('button', {className: 'btn strong', textContent: t('save')});
+  const leave = el('button', {className: 'btn', type: 'button', textContent: t('cancel'), onclick: () => edit(false)});
   const edit = on => {
+    // Once it is on its way there is no going back: the app keeps it if OpenAI takes it.
+    if (waiting.key) return;
     form.hidden = !on;
     written.value = '';
     (on ? written : button).focus();
@@ -572,13 +604,13 @@ function spending() {
       const value = written.value;
       if (!value.trim()) return written.focus();
       written.value = '';
-      save.disabled = true;
+      save.disabled = leave.disabled = true;
       const kept = await change('key', value, whole, {meanwhile: t('checking')});
-      save.disabled = false;
+      save.disabled = leave.disabled = false;
       if (kept) form.hidden = true;
       (kept ? button : written).focus();
     },
-  }, el('p', {className: 'about', textContent: t('key_about')}), written, save, el('button', {className: 'btn', type: 'button', textContent: t('cancel'), onclick: () => edit(false)}));
+  }, el('p', {className: 'about', textContent: t('key_about')}), written, save, leave);
   const button = el('button', {id: 'c-key', className: 'btn', type: 'button', onclick: () => edit(true)});
   const whole = row(t('key'), ' ', button, {wrap: true, below: [form]});
   button.removeAttribute('aria-labelledby');

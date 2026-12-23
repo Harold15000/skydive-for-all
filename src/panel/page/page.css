@@ -99,6 +99,8 @@ select {
   background-image: linear-gradient(45deg, #0000 50%, var(--soft) 50%), linear-gradient(-45deg, #0000 50%, var(--soft) 50%);
   background-position: right 19px center, right 14px center; background-size: 5px 5px; background-repeat: no-repeat;
 }
+/* As wide as its longest choice: what gives way is what explains it. */
+.row > select { flex: none; max-width: 62% }
 .btn { flex: none; white-space: nowrap; font-weight: 500 }
 .btn:hover, select:hover { border-color: var(--ink) }
 .btn.strong { background: var(--ink); color: var(--paper); border-color: var(--ink) }
@@ -117,7 +119,7 @@ select {
 .chips button { border: 0; background: none; border-radius: 99px; width: 32px; height: 34px; flex: none; color: var(--soft); font-size: 18px; line-height: 1 }
 .chips button:hover { color: var(--ink) }
 .add { display: flex; gap: 10px; margin-top: 12px; max-width: 420px }
-.add .txt { flex: 1 }
+.add .txt, .add select { flex: 1 }
 
 /* The screens, where they are on the desk. */
 .map { position: relative; margin: 0 0 26px; max-width: 100% }
@@ -206,7 +208,7 @@ details .know { padding-left: 16px }
   .mon { font-size: 13px; border-width: 2px }
   .mon small { font-size: 12px }
   .row.wrap { flex-direction: column; align-items: stretch }
-  .row.wrap select, .row.wrap input[type=range] { width: 100% }
+  .row.wrap select, .row.wrap input[type=range] { width: 100%; max-width: none }
 }
 @media (prefers-reduced-motion: reduce) {
   .sky .pilot > g { animation: none }
