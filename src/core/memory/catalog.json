@@ -1,1 +1,473 @@
-{"next": 1, "recipes": []}
+{
+ "next": 11,
+ "recipes": [
+  {
+   "id": "f1",
+   "name": "whatsapp-message",
+   "systems": ["windows", "linux"],
+   "when": "send a WhatsApp message to {name}",
+   "said": {
+    "en": [
+     "send a WhatsApp to {name}",
+     "message {name} on WhatsApp",
+     "text {name} on WhatsApp",
+     "tell {name} on WhatsApp",
+     "write to {name} on WhatsApp"
+    ],
+    "es": [
+     "manda un WhatsApp a {nombre}",
+     "envía un WhatsApp a {nombre}",
+     "escribe a {nombre} por WhatsApp",
+     "dile a {nombre} por WhatsApp",
+     "ponle un WhatsApp a {nombre}"
+    ],
+    "fr": ["envoie un WhatsApp à {nom}", "écris à {nom} sur WhatsApp", "dis à {nom} sur WhatsApp"],
+    "de": ["schick {Name} eine WhatsApp", "schreib {Name} auf WhatsApp", "sende {Name} eine WhatsApp"],
+    "pt": ["manda um WhatsApp para {nome}", "envia um WhatsApp para {nome}", "escreve para {nome} no WhatsApp"],
+    "it": ["manda un WhatsApp a {nome}", "scrivi a {nome} su WhatsApp", "invia un WhatsApp a {nome}"]
+   },
+   "app": "WhatsApp",
+   "steps": [
+    "if it is not open: open_app WhatsApp, or on Linux key mod+t, type https://web.whatsapp.com\\n; then wait 5000",
+    "key ctrl+alt+n, type {name}, wait 1500",
+    "when the list shows {name} first: key return, wait 1000",
+    "the cursor is in the box of the message: type {text}\\n"
+   ],
+   "avoid": ["clicking the chat or the box: the keyboard is already there"],
+   "tested": "replica",
+   "sources": ["https://faq.whatsapp.com/6204576529560565"],
+   "proof": [
+    {
+     "system": "linux",
+     "model": "gpt-6.1-terra",
+     "tier": "standard",
+     "app": "0.2.1",
+     "date": "2026-12-23",
+     "with": {"runs": 3, "wins": 3, "requests": 6, "seconds": 19.01},
+     "without": {"runs": 3, "wins": 3, "requests": 7, "seconds": 41.01}
+    }
+   ]
+  },
+  {
+   "id": "f2",
+   "name": "gmail-write",
+   "when": "write and send an email with Gmail",
+   "said": {
+    "en": ["write an email with Gmail", "send an email with Gmail"],
+    "es": ["escribe con Gmail a {dirección}", "manda un correo con Gmail", "envía un correo con Gmail"],
+    "fr": ["écris un e-mail avec Gmail", "envoie un e-mail avec Gmail"],
+    "de": ["schreib eine E-Mail mit Gmail", "schick eine E-Mail mit Gmail"],
+    "pt": ["escreve um e-mail no Gmail", "envia um e-mail pelo Gmail", "manda um e-mail pelo Gmail"],
+    "it": ["scrivi una mail con Gmail", "manda una mail con Gmail", "invia una mail con Gmail"]
+   },
+   "steps": [
+    "if Gmail is not open: key mod+t, type https://mail.google.com\\n, wait 5000",
+    "click Compose, wait 1500",
+    "the cursor is in the first box: type {address}, key tab, type {subject}, key tab, type {text}, key mod+return"
+   ],
+   "avoid": ["clicking the boxes or the Send button"],
+   "tested": "replica",
+   "sources": ["https://support.google.com/mail/answer/6594"],
+   "proof": [
+    {
+     "system": "linux",
+     "model": "gpt-6.1-terra",
+     "tier": "standard",
+     "app": "0.2.1",
+     "date": "2026-12-23",
+     "with": {"runs": 3, "wins": 3, "requests": 4, "seconds": 18.8},
+     "without": {"runs": 3, "wins": 3, "requests": 5, "seconds": 34.83}
+    }
+   ]
+  },
+  {
+   "id": "f3",
+   "name": "youtube-play",
+   "when": "play {song or video} on YouTube",
+   "said": {
+    "en": ["play {song} on YouTube", "put {song} on YouTube", "watch {video} on YouTube"],
+    "es": ["pon {canción} en YouTube", "reproduce {canción} en YouTube", "ponme {vídeo} en YouTube"],
+    "fr": ["mets {chanson} sur YouTube", "joue {chanson} sur YouTube", "lance {vidéo} sur YouTube"],
+    "de": ["spiel {Lied} auf YouTube", "spiele {Lied} auf YouTube"],
+    "pt": ["toca {música} no YouTube", "põe {música} no YouTube", "coloca {música} no YouTube"],
+    "it": ["metti {canzone} su YouTube", "riproduci {canzone} su YouTube"]
+   },
+   "steps": [
+    "key mod+t, type https://www.youtube.com/results?search_query={words+with+pluses}\\n, wait 5000",
+    "click the title of the right video, wait 5000",
+    "when its page is open it is done: it plays by itself, after its advert if it has one"
+   ],
+   "avoid": ["waiting for an advert to end, or clicking the video to start it: that pauses it"],
+   "tested": "site",
+   "sources": ["https://support.google.com/youtube/answer/7631406"],
+   "proof": [
+    {
+     "system": "linux",
+     "model": "gpt-6.1-terra",
+     "tier": "standard",
+     "app": "0.2.1",
+     "date": "2026-12-23",
+     "with": {"runs": 3, "wins": 3, "requests": 5, "seconds": 23.03},
+     "without": {"runs": 3, "wins": 3, "requests": 8, "seconds": 35.92}
+    }
+   ]
+  },
+  {
+   "id": "f4",
+   "name": "page-to-pdf",
+   "when": "save the web page that is open as a PDF",
+   "said": {
+    "en": ["save this page as a PDF", "save this web as a PDF", "print this page to PDF"],
+    "es": ["guarda esta página en PDF", "guarda esta web en PDF", "pasa esta página a PDF"],
+    "fr": ["enregistre cette page en PDF", "sauvegarde cette page en PDF"],
+    "de": ["speichere die Seite als PDF", "sichere die Seite als PDF"],
+    "pt": ["salva esta página em PDF", "guarda esta página em PDF"],
+    "it": ["salva la pagina in PDF"]
+   },
+   "steps": [
+    "key mod+p, wait 5000",
+    "when the destination says Save as PDF: key return, wait 4000",
+    "key return, to accept the name and the folder, wait 1500"
+   ],
+   "avoid": ["looking for the file afterwards: the browser says nothing when it has saved it"],
+   "tested": "site",
+   "sources": ["https://support.google.com/chrome/answer/1069693"],
+   "proof": [
+    {
+     "system": "linux",
+     "model": "gpt-6.1-terra",
+     "tier": "standard",
+     "app": "0.2.1",
+     "date": "2026-12-23",
+     "with": {"runs": 3, "wins": 3, "requests": 4, "seconds": 13.57},
+     "without": {"runs": 3, "wins": 0, "requests": 5, "seconds": 34.21}
+    }
+   ]
+  },
+  {
+   "id": "f5",
+   "name": "docs-new",
+   "when": "create a Google Doc, with its name and its text",
+   "said": {
+    "en": ["create a Google Doc", "a new Google Doc", "make a Google Doc", "write a Google Doc"],
+    "es": ["crea un documento de Google", "un documento nuevo de Google", "escribe un documento de Google"],
+    "fr": ["crée un document Google", "un nouveau document Google"],
+    "de": ["erstell ein Google-Dokument", "ein neues Google-Dokument"],
+    "pt": ["cria um documento do Google", "um novo documento do Google"],
+    "it": ["crea un documento Google", "un nuovo documento Google"]
+   },
+   "steps": [
+    "key mod+t, type https://docs.new\\n, wait 5000 (sheets.new, slides.new and forms.new for the others)",
+    "click the name at the top left, key mod+a, type {name}\\n, click the page, type {text}"
+   ],
+   "tested": "replica",
+   "sources": ["https://support.google.com/a/users/answer/13004165"],
+   "proof": [
+    {
+     "system": "linux",
+     "model": "gpt-6.1-terra",
+     "tier": "standard",
+     "app": "0.2.1",
+     "date": "2026-12-23",
+     "with": {"runs": 3, "wins": 3, "requests": 3, "seconds": 18.08},
+     "without": {"runs": 3, "wins": 3, "requests": 7, "seconds": 39.18}
+    }
+   ]
+  },
+  {
+   "id": "f6",
+   "name": "drive-new-folder",
+   "when": "create a folder in Google Drive",
+   "said": {
+    "en": ["create a folder in Drive", "make a folder in Drive", "a new folder in Drive"],
+    "es": ["crea una carpeta en Drive", "una carpeta nueva en Drive", "haz una carpeta en Google Drive"],
+    "fr": ["crée un dossier dans Drive", "un nouveau dossier dans Drive"],
+    "de": ["erstell einen Ordner in Drive", "ein neuer Ordner in Drive"],
+    "pt": ["cria uma pasta no Drive", "uma nova pasta no Drive"],
+    "it": ["crea una cartella in Drive", "una nuova cartella in Drive"]
+   },
+   "systems": ["windows", "linux"],
+   "steps": [
+    "if Drive is not open: key mod+t, type https://drive.google.com\\n, wait 5000",
+    "key alt+c, key f, wait 1500",
+    "type {name}\\n, wait 1500"
+   ],
+   "avoid": ["the New button"],
+   "tested": "replica",
+   "sources": ["https://support.google.com/drive/answer/2563044"],
+   "proof": [
+    {
+     "system": "linux",
+     "model": "gpt-6.1-terra",
+     "tier": "standard",
+     "app": "0.2.1",
+     "date": "2026-12-23",
+     "with": {"runs": 3, "wins": 3, "requests": 4, "seconds": 10.64},
+     "without": {"runs": 3, "wins": 3, "requests": 5, "seconds": 11.21}
+    }
+   ]
+  },
+  {
+   "id": "f7",
+   "name": "calendar-event",
+   "when": "add {event} to Google Calendar",
+   "said": {
+    "en": ["add {event} to Google Calendar", "put {event} in Google Calendar"],
+    "es": [
+     "apunta {evento} en Google Calendar",
+     "añade {evento} a Google Calendar",
+     "pon {evento} en Google Calendar",
+     "crea un evento en Google Calendar"
+    ],
+    "fr": [
+     "ajoute {événement} dans Google Agenda",
+     "mets {événement} dans Google Agenda",
+     "note {événement} dans Google Agenda"
+    ],
+    "de": ["trag {Termin} in Google Kalender ein", "ein neuer Termin in Google Kalender"],
+    "pt": [
+     "adiciona {evento} ao Google Agenda",
+     "marca {evento} no Google Agenda",
+     "anota {evento} no Google Calendar"
+    ],
+    "it": [
+     "aggiungi {evento} a Google Calendar",
+     "metti {evento} su Google Calendar",
+     "segna {evento} su Google Calendar"
+    ]
+   },
+   "steps": [
+    "key mod+t, type https://cal.new\\n, wait 5000",
+    "the cursor is in the title: type {title}, click the first date, key mod+a, type {date}\\n, click the start time, type {time}\\n",
+    "key mod+s, wait 1500"
+   ],
+   "avoid": ["the Create button and the small window it opens"],
+   "tested": "replica",
+   "sources": ["https://whats.new/shortcuts/", "https://support.google.com/calendar/answer/37034"],
+   "proof": [
+    {
+     "system": "linux",
+     "model": "gpt-6.1-terra",
+     "tier": "standard",
+     "app": "0.2.1",
+     "date": "2026-12-23",
+     "with": {"runs": 3, "wins": 3, "requests": 4, "seconds": 24.0},
+     "without": {"runs": 3, "wins": 2, "requests": 7.0, "seconds": 39.67}
+    }
+   ]
+  },
+  {
+   "id": "f8",
+   "name": "meet-new",
+   "when": "start a Google Meet call, or get a link for one",
+   "said": {
+    "en": ["start a Google Meet", "a new Google Meet", "create a Meet link", "start a Meet meeting"],
+    "es": [
+     "empieza una reunión de Meet",
+     "crea una reunión de Meet",
+     "inicia una reunión de Meet",
+     "una videollamada de Meet"
+    ],
+    "fr": ["lance une réunion Meet", "démarre une réunion Meet", "crée une réunion Meet"],
+    "de": ["starte ein Google Meet", "ein neues Google Meet"],
+    "pt": ["inicia uma reunião no Meet", "cria uma reunião no Meet", "começa uma reunião no Meet"],
+    "it": ["avvia una riunione su Meet", "crea una riunione su Meet"]
+   },
+   "steps": [
+    "key mod+t, type https://meet.new\\n, wait 5000",
+    "when the address has the code of the call, that is the link to share"
+   ],
+   "tested": "replica",
+   "sources": ["https://whats.new/shortcuts/"],
+   "proof": [
+    {
+     "system": "linux",
+     "model": "gpt-6.1-terra",
+     "tier": "standard",
+     "app": "0.2.1",
+     "date": "2026-12-23",
+     "with": {"runs": 3, "wins": 3, "requests": 2, "seconds": 5.49},
+     "without": {"runs": 3, "wins": 3, "requests": 4, "seconds": 24.75}
+    }
+   ]
+  },
+  {
+   "id": "f9",
+   "name": "youtube-keys",
+   "when": "control the YouTube video that is open",
+   "said": {
+    "en": [
+     "the video at {number} speed",
+     "a faster video",
+     "a slower video",
+     "slow the video",
+     "the subtitles of the video",
+     "the captions of the video",
+     "turn on the subtitles",
+     "turn off the subtitles",
+     "turn on the captions",
+     "the video in full screen",
+     "pause the video",
+     "mute the video",
+     "unmute the video",
+     "the next video",
+     "the video from the beginning",
+     "restart the video",
+     "forward the video",
+     "rewind the video"
+    ],
+    "es": [
+     "el vídeo a velocidad {número}",
+     "el vídeo más rápido",
+     "el vídeo más lento",
+     "acelera el vídeo",
+     "ralentiza el vídeo",
+     "los subtítulos del vídeo",
+     "pon los subtítulos",
+     "quita los subtítulos",
+     "activa los subtítulos",
+     "desactiva los subtítulos",
+     "el vídeo a pantalla completa",
+     "pausa el vídeo",
+     "silencia el vídeo",
+     "quita el sonido del vídeo",
+     "el siguiente vídeo",
+     "el vídeo desde el principio",
+     "adelanta el vídeo",
+     "retrocede el vídeo"
+    ],
+    "fr": [
+     "la vidéo en vitesse {nombre}",
+     "la vidéo plus vite",
+     "la vidéo plus lente",
+     "accélère la vidéo",
+     "ralentis la vidéo",
+     "les sous-titres de la vidéo",
+     "mets les sous-titres",
+     "enlève les sous-titres",
+     "active les sous-titres",
+     "la vidéo en plein écran",
+     "mets la vidéo en pause",
+     "coupe le son de la vidéo",
+     "la vidéo suivante",
+     "la vidéo depuis le début",
+     "avance la vidéo",
+     "recule la vidéo"
+    ],
+    "de": [
+     "das Video mit {Zahl}-facher Geschwindigkeit",
+     "das Video schneller",
+     "das Video langsamer",
+     "die Untertitel des Videos",
+     "Untertitel einschalten",
+     "Untertitel ausschalten",
+     "schalte die Untertitel ein",
+     "das Video im Vollbild",
+     "pausiere das Video",
+     "das Video stumm",
+     "das nächste Video",
+     "das Video von Anfang an",
+     "spul das Video"
+    ],
+    "pt": [
+     "o vídeo na velocidade {número}",
+     "o vídeo mais rápido",
+     "o vídeo mais lento",
+     "acelera o vídeo",
+     "as legendas do vídeo",
+     "põe as legendas",
+     "tira as legendas",
+     "liga as legendas",
+     "desliga as legendas",
+     "o vídeo em tela cheia",
+     "o vídeo em ecrã inteiro",
+     "pausa o vídeo",
+     "tira o som do vídeo",
+     "o próximo vídeo",
+     "o vídeo desde o início",
+     "avança o vídeo"
+    ],
+    "it": [
+     "il video a velocità {numero}",
+     "il video più veloce",
+     "il video più lento",
+     "rallenta il video",
+     "i sottotitoli del video",
+     "metti i sottotitoli",
+     "togli i sottotitoli",
+     "attiva i sottotitoli",
+     "il video a schermo intero",
+     "metti in pausa il video",
+     "togli l'audio al video",
+     "il prossimo video",
+     "il video dall'inizio"
+    ]
+   },
+   "steps": [
+    "key shift+. is 0.25 faster, key shift+, slower: from normal, 1.5 is key shift+. twice",
+    "key c subtitles, key f full screen, key k pause, key m sound",
+    "key j and key l 10 seconds back and forward, key 0 the start, key shift+n the next one",
+    "then wait 1000"
+   ],
+   "avoid": ["the buttons of the player: they hide, and clicks on a moving picture are refused"],
+   "tested": "site",
+   "sources": ["https://support.google.com/youtube/answer/7631406"],
+   "proof": [
+    {
+     "system": "linux",
+     "model": "gpt-6.1-terra",
+     "tier": "standard",
+     "app": "0.2.1",
+     "date": "2026-12-23",
+     "with": {"runs": 3, "wins": 3, "requests": 3, "seconds": 2.9},
+     "without": {"runs": 3, "wins": 2, "requests": 5.0, "seconds": 41.49}
+    }
+   ]
+  },
+  {
+   "id": "f10",
+   "name": "hotels",
+   "when": "look for a hotel in {city} for some dates",
+   "said": {
+    "en": [
+     "find a hotel in {city}",
+     "look for a hotel in {city}",
+     "search for hotels in {city}",
+     "find hotels in {city}"
+    ],
+    "es": [
+     "busca un hotel en {ciudad}",
+     "búscame un hotel en {ciudad}",
+     "busca hoteles en {ciudad}",
+     "encuentra un hotel en {ciudad}"
+    ],
+    "fr": ["cherche un hôtel à {ville}", "trouve un hôtel à {ville}", "cherche des hôtels à {ville}"],
+    "de": [
+     "such ein Hotel in {Stadt}",
+     "suche ein Hotel in {Stadt}",
+     "finde ein Hotel in {Stadt}",
+     "such Hotels in {Stadt}"
+    ],
+    "pt": ["procura um hotel em {cidade}", "busca um hotel em {cidade}", "procura hotéis em {cidade}"],
+    "it": ["cerca un hotel a {città}", "trova un hotel a {città}", "cerca un albergo a {città}"]
+   },
+   "steps": [
+    "key mod+t, type https://www.google.com/travel/search?q=hotels+in+{city}+from+{2027-01-15}+to+{2027-01-18}\\n, wait 5000"
+   ],
+   "avoid": ["choosing the days in the calendar"],
+   "tested": "site",
+   "sources": ["https://www.google.com/travel/hotels"],
+   "proof": [
+    {
+     "system": "linux",
+     "model": "gpt-6.1-terra",
+     "tier": "standard",
+     "app": "0.2.1",
+     "date": "2026-12-23",
+     "with": {"runs": 3, "wins": 3, "requests": 3, "seconds": 19.27},
+     "without": {"runs": 3, "wins": 3, "requests": 5, "seconds": 39.64}
+    }
+   ]
+  }
+ ]
+}

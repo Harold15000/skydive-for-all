@@ -1,0 +1,615 @@
+{
+ "recipes": [
+  {
+   "name": "gmail-delete-all",
+   "when": "delete all the emails of a tab, a sender or a search in Gmail",
+   "said": {
+    "en": ["delete the Promotions in Gmail", "empty the Promotions in Gmail"],
+    "es": ["borra las promociones de Gmail", "elimina las promociones de Gmail", "vacía las promociones de Gmail"],
+    "fr": ["supprime les promotions de Gmail", "efface les promotions de Gmail"],
+    "de": ["lösch die Werbung in Gmail", "lösch die Werbemails in Gmail"],
+    "pt": ["apaga as promoções do Gmail", "exclui as promoções do Gmail"],
+    "it": ["elimina le promozioni di Gmail", "cancella le promozioni di Gmail"]
+   },
+   "steps": [
+    "if Gmail is not open: key mod+t, type https://mail.google.com\\n, wait 5000, wait 3000",
+    "all at once: click the tab, wait 1500, click the box above the list, wait 800",
+    "all at once: click the link that selects all the conversations, not only the 50 of the page, wait 500, click the bin",
+    "confirm, wait 2000"
+   ],
+   "tested": "replica",
+   "sources": ["https://support.google.com/mail/answer/7401"],
+   "why": "no better than without it: 7 requests against 6 (once each)"
+  },
+  {
+   "name": "youtube-time",
+   "when": "go to a minute of the YouTube video that is open",
+   "said": {
+    "en": ["jump to minute {time}", "skip to minute {time}", "forward the video to minute {time}"],
+    "es": ["salta al minuto {tiempo}", "adelanta el vídeo al minuto {tiempo}", "vuelve al minuto {tiempo}"],
+    "fr": ["passe à la minute {temps}", "avance la vidéo à la minute {temps}", "reviens à la minute {temps}"],
+    "de": ["spring zu Minute {Zeit}", "spul das Video zu Minute {Zeit}"],
+    "pt": ["pula para o minuto {tempo}", "salta para o minuto {tempo}", "avança o vídeo para o minuto {tempo}"],
+    "it": ["salta al minuto {tempo}", "manda il video al minuto {tempo}"]
+   },
+   "steps": [
+    "key mod+l, key right, type &t={seconds}s\\n, wait 5000 (for minute 3:20, &t=200s)",
+    "when the page is back it is done: the video starts there, although its time is hidden"
+   ],
+   "avoid": ["playing it if it is paused: only the minute was asked for"],
+   "tested": "site",
+   "sources": ["https://support.google.com/youtube/answer/57741"],
+   "why": "not tested yet"
+  },
+  {
+   "name": "browser-search-engine",
+   "when": "change the search engine of the browser to {name}",
+   "said": {
+    "en": ["{name} as the search engine"],
+    "es": [
+     "{nombre} como buscador predeterminado del navegador",
+     "cambia el buscador del navegador",
+     "{nombre} como motor de búsqueda"
+    ],
+    "fr": ["{nom} comme moteur de recherche"],
+    "de": ["{Name} als Suchmaschine", "Suchmaschine ändern"],
+    "pt": ["{nome} como motor de busca", "{nome} como motor de pesquisa", "{nome} como mecanismo de pesquisa"],
+    "it": ["{nome} come motore di ricerca"]
+   },
+   "steps": [
+    "key mod+t, type chrome://settings/search\\n, wait 1500",
+    "click Change, the button next to the engine of now",
+    "in one go: click {name} in the list, then click the button of the dialog that sets it as default"
+   ],
+   "avoid": ["the list of site searches: its menus are longer"],
+   "tested": "site",
+   "sources": ["https://support.google.com/chrome/answer/95426"],
+   "why": "no better than without it: 8 requests both ways (once each), because the engine has to be added by hand first"
+  },
+  {
+   "name": "slack-message",
+   "when": "send a message to {name} on Slack",
+   "said": {
+    "en": [
+     "send {name} a message on Slack",
+     "tell {name} on Slack",
+     "message {name} on Slack",
+     "write to {name} on Slack"
+    ],
+    "es": [
+     "manda un mensaje a {nombre} por Slack",
+     "escribe a {nombre} por Slack",
+     "dile a {nombre} por Slack",
+     "envía a {nombre} por Slack"
+    ],
+    "fr": ["envoie un message à {nom} sur Slack", "écris à {nom} sur Slack", "dis à {nom} sur Slack"],
+    "de": ["schick {Name} eine Nachricht auf Slack", "schreib {Name} auf Slack"],
+    "pt": ["manda uma mensagem para {nome} no Slack", "escreve para {nome} no Slack", "envia para {nome} no Slack"],
+    "it": ["manda un messaggio a {nome} su Slack", "scrivi a {nome} su Slack", "invia a {nome} su Slack"]
+   },
+   "app": "Slack",
+   "steps": [
+    "key mod+k, type {name}, wait 1200",
+    "when the list shows {name} first: key return, wait 1000",
+    "the cursor is in the box of the message: type {text}\\n"
+   ],
+   "avoid": ["clicking the person or the box: the keyboard is already there"],
+   "tested": "replica",
+   "sources": ["https://slack.com/help/articles/201374536"],
+   "why": "no better than without it: 5 requests against 4 (once each)"
+  },
+  {
+   "name": "windows-settings",
+   "systems": ["windows"],
+   "when": "change a setting of Windows: dark mode, transparency, taskbar, Bluetooth, night light, default apps",
+   "said": {
+    "en": [
+     "Windows in dark mode",
+     "Windows in light mode",
+     "the transparency effects",
+     "align the taskbar",
+     "turn on the night light",
+     "turn off the night light",
+     "turn on Bluetooth",
+     "turn off Bluetooth",
+     "the screen resolution",
+     "the default browser"
+    ],
+    "es": [
+     "Windows en modo oscuro",
+     "Windows en modo claro",
+     "los efectos de transparencia",
+     "alinea la barra de tareas",
+     "activa la luz nocturna",
+     "quita la luz nocturna",
+     "activa el Bluetooth",
+     "desactiva el Bluetooth",
+     "la resolución de la pantalla",
+     "el navegador predeterminado"
+    ],
+    "fr": [
+     "Windows en mode sombre",
+     "Windows en mode clair",
+     "les effets de transparence",
+     "aligne la barre des tâches",
+     "active l'éclairage nocturne",
+     "désactive l'éclairage nocturne",
+     "active le Bluetooth",
+     "désactive le Bluetooth",
+     "la résolution de l'écran",
+     "le navigateur par défaut"
+    ],
+    "de": [
+     "Windows im Dunkelmodus",
+     "die Transparenzeffekte ausschalten",
+     "den Nachtmodus einschalten",
+     "Bluetooth einschalten",
+     "Bluetooth ausschalten",
+     "die Bildschirmauflösung ändern"
+    ],
+    "pt": [
+     "Windows no modo escuro",
+     "Windows no modo claro",
+     "os efeitos de transparência",
+     "alinha a barra de tarefas",
+     "ativa a luz noturna",
+     "ativa o Bluetooth",
+     "desativa o Bluetooth",
+     "a resolução da tela",
+     "a resolução do ecrã"
+    ],
+    "it": [
+     "Windows in modalità scura",
+     "Windows in modalità chiara",
+     "gli effetti di trasparenza",
+     "allinea la barra delle applicazioni",
+     "attiva la luce notturna",
+     "attiva il Bluetooth",
+     "disattiva il Bluetooth",
+     "la risoluzione dello schermo"
+    ]
+   },
+   "steps": [
+    "open_app Settings, wait 4000",
+    "type {two words of the setting, in the language of Windows}, wait 2000",
+    "click its result, wait 2000",
+    "change it there, wait 1000"
+   ],
+   "avoid": ["going through the pages one by one"],
+   "tested": "app",
+   "sources": [
+    "https://support.microsoft.com/en-us/windows/keyboard-shortcuts-in-windows-dcc61a57-8ff0-cffe-9796-cb9706c75eec"
+   ],
+   "why": "needs a Windows without anybody's data: its programs show the account and the files of whoever is there"
+  },
+  {
+   "name": "windows-folder",
+   "systems": ["windows"],
+   "when": "create a folder on this computer",
+   "said": {
+    "en": [
+     "create a folder in Documents",
+     "create a folder in Downloads",
+     "create a folder on the desktop",
+     "make a folder on the desktop",
+     "a new folder on the desktop",
+     "a new folder in Documents",
+     "a new folder in Downloads"
+    ],
+    "es": [
+     "crea una carpeta en Documentos",
+     "crea una carpeta en Descargas",
+     "crea una carpeta en el escritorio",
+     "haz una carpeta en el escritorio",
+     "una carpeta nueva en el escritorio",
+     "una carpeta nueva en Documentos"
+    ],
+    "fr": [
+     "crée un dossier dans Documents",
+     "crée un dossier dans Téléchargements",
+     "crée un dossier sur le bureau",
+     "un nouveau dossier sur le bureau"
+    ],
+    "de": [
+     "erstell einen Ordner auf dem Desktop",
+     "erstell einen Ordner in Dokumente",
+     "ein neuer Ordner auf dem Desktop"
+    ],
+    "pt": [
+     "cria uma pasta em Documentos",
+     "cria uma pasta na área de trabalho",
+     "uma nova pasta na área de trabalho",
+     "uma pasta no ambiente de trabalho"
+    ],
+    "it": [
+     "crea una cartella in Documenti",
+     "crea una cartella sul desktop",
+     "crea una cartella sulla scrivania",
+     "una nuova cartella sul desktop"
+    ]
+   },
+   "steps": [
+    "open_app File Explorer, wait 3000",
+    "key alt+d, type {its place, such as %USERPROFILE%\\Downloads}\\n, wait 2000",
+    "key ctrl+shift+n, type {name}\\n, wait 1000"
+   ],
+   "avoid": ["the menus and the buttons above"],
+   "tested": "app",
+   "sources": [
+    "https://support.microsoft.com/en-us/windows/keyboard-shortcuts-in-windows-dcc61a57-8ff0-cffe-9796-cb9706c75eec"
+   ],
+   "why": "needs a Windows without anybody's data: its programs show the account and the files of whoever is there"
+  },
+  {
+   "name": "mac-folder",
+   "systems": ["mac"],
+   "when": "create a folder on this Mac",
+   "said": {
+    "en": [
+     "create a folder in Documents",
+     "create a folder in Downloads",
+     "create a folder on the desktop",
+     "make a folder on the desktop",
+     "a new folder on the desktop",
+     "a new folder in Documents",
+     "a new folder in Downloads"
+    ],
+    "es": [
+     "crea una carpeta en Documentos",
+     "crea una carpeta en Descargas",
+     "crea una carpeta en el escritorio",
+     "haz una carpeta en el escritorio",
+     "una carpeta nueva en el escritorio",
+     "una carpeta nueva en Documentos"
+    ],
+    "fr": [
+     "crée un dossier dans Documents",
+     "crée un dossier dans Téléchargements",
+     "crée un dossier sur le bureau",
+     "un nouveau dossier sur le bureau"
+    ],
+    "de": [
+     "erstell einen Ordner auf dem Desktop",
+     "erstell einen Ordner in Dokumente",
+     "ein neuer Ordner auf dem Desktop"
+    ],
+    "pt": [
+     "cria uma pasta em Documentos",
+     "cria uma pasta na área de trabalho",
+     "uma nova pasta na área de trabalho",
+     "uma pasta no ambiente de trabalho"
+    ],
+    "it": [
+     "crea una cartella in Documenti",
+     "crea una cartella sul desktop",
+     "crea una cartella sulla scrivania",
+     "una nuova cartella sul desktop"
+    ]
+   },
+   "steps": [
+    "open_app Finder, wait 1500",
+    "key cmd+shift+d for the desktop, key cmd+shift+o for Documents, key alt+cmd+l for Downloads, wait 1000",
+    "key cmd+shift+n, type {name}\\n, wait 1000"
+   ],
+   "tested": "app",
+   "sources": ["https://support.apple.com/en-us/102650"],
+   "why": "needs a Mac"
+  },
+  {
+   "name": "whatsapp-message-mac",
+   "systems": ["mac"],
+   "when": "send a WhatsApp message to {name}",
+   "said": {
+    "en": [
+     "send a WhatsApp to {name}",
+     "message {name} on WhatsApp",
+     "text {name} on WhatsApp",
+     "tell {name} on WhatsApp",
+     "write to {name} on WhatsApp"
+    ],
+    "es": [
+     "manda un WhatsApp a {nombre}",
+     "envía un WhatsApp a {nombre}",
+     "escribe a {nombre} por WhatsApp",
+     "dile a {nombre} por WhatsApp",
+     "ponle un WhatsApp a {nombre}"
+    ],
+    "fr": ["envoie un WhatsApp à {nom}", "écris à {nom} sur WhatsApp", "dis à {nom} sur WhatsApp"],
+    "de": ["schick {Name} eine WhatsApp", "schreib {Name} auf WhatsApp", "sende {Name} eine WhatsApp"],
+    "pt": ["manda um WhatsApp para {nome}", "envia um WhatsApp para {nome}", "escreve para {nome} no WhatsApp"],
+    "it": ["manda un WhatsApp a {nome}", "scrivi a {nome} su WhatsApp", "invia un WhatsApp a {nome}"]
+   },
+   "app": "WhatsApp",
+   "steps": [
+    "if it is not open: key cmd+t, type https://web.whatsapp.com\\n, wait 5000",
+    "key cmd+ctrl+n, type {name}, wait 1500",
+    "when the list shows {name} first: key return, wait 1000",
+    "the cursor is in the box of the message: type {text}\\n"
+   ],
+   "avoid": ["clicking the chat or the box: the keyboard is already there"],
+   "tested": "replica",
+   "sources": ["https://faq.whatsapp.com/6204576529560565"],
+   "why": "needs a Mac: its shortcuts are others there"
+  },
+  {
+   "name": "drive-new-folder-mac",
+   "when": "create a folder in Google Drive",
+   "said": {
+    "en": ["create a folder in Drive", "make a folder in Drive", "a new folder in Drive"],
+    "es": ["crea una carpeta en Drive", "una carpeta nueva en Drive", "haz una carpeta en Google Drive"],
+    "fr": ["crée un dossier dans Drive", "un nouveau dossier dans Drive"],
+    "de": ["erstell einen Ordner in Drive", "ein neuer Ordner in Drive"],
+    "pt": ["cria uma pasta no Drive", "uma nova pasta no Drive"],
+    "it": ["crea una cartella in Drive", "una nuova cartella in Drive"]
+   },
+   "systems": ["mac"],
+   "steps": [
+    "if Drive is not open: key mod+t, type https://drive.google.com\\n, wait 5000",
+    "key ctrl+c, key f, wait 1500",
+    "type {name}\\n, wait 1500"
+   ],
+   "avoid": ["the New button"],
+   "tested": "replica",
+   "sources": ["https://support.google.com/drive/answer/2563044"],
+   "why": "needs a Mac: its shortcuts are others there"
+  },
+  {
+   "name": "maps-directions",
+   "when": "how to go from {place} to {place}, or how long it takes: by car, on foot or by public transport",
+   "said": {
+    "en": [
+     "directions to {place} in Google Maps",
+     "how long does it take to drive to {place}",
+     "how long does it take to walk to {place}",
+     "the route to {place} by car",
+     "the route to {place} on foot",
+     "the walking route to {place}",
+     "the driving route to {place}",
+     "get to {place} by public transport",
+     "show {place} in Google Maps"
+    ],
+    "es": [
+     "la ruta en coche a {sitio}",
+     "la ruta a pie a {sitio}",
+     "la ruta andando a {sitio}",
+     "se tarda en coche a {sitio}",
+     "se tarda andando a {sitio}",
+     "se tarda en metro a {sitio}",
+     "en transporte público a {sitio}",
+     "llegar a {sitio} con Google Maps",
+     "la ruta en Google Maps"
+    ],
+    "fr": [
+     "l'itinéraire en voiture pour {lieu}",
+     "l'itinéraire à pied pour {lieu}",
+     "l'itinéraire en transports pour {lieu}",
+     "l'itinéraire sur Google Maps",
+     "le trajet en voiture pour {lieu}",
+     "le trajet à pied pour {lieu}",
+     "le trajet en transports en commun",
+     "aller à {lieu} avec Google Maps"
+    ],
+    "de": [
+     "die Route mit dem Auto nach {Ort}",
+     "die Route zu Fuß nach {Ort}",
+     "die Route in Google Maps",
+     "der Weg zu Fuß nach {Ort}",
+     "mit öffentlichen Verkehrsmitteln nach {Ort}"
+    ],
+    "pt": [
+     "o caminho de carro para {lugar}",
+     "a rota de carro para {lugar}",
+     "a rota no Google Maps",
+     "de transporte público para {lugar}"
+    ],
+    "it": [
+     "il percorso in auto per {luogo}",
+     "il percorso a piedi per {luogo}",
+     "il percorso su Google Maps",
+     "con i mezzi pubblici a {luogo}"
+    ]
+   },
+   "steps": [
+    "key mod+t, type https://www.google.com/maps/dir/?api=1&origin={place}&destination={place}&travelmode={driving, walking or transit}\\n, wait 5000",
+    "the ways and their times are on the left"
+   ],
+   "avoid": ["filling in the boxes of the map"],
+   "tested": "site",
+   "sources": ["https://developers.google.com/maps/documentation/urls/get-started"],
+   "why": "not tested yet"
+  },
+  {
+   "name": "youtube-loop",
+   "when": "play the YouTube video that is open again and again, in a loop",
+   "said": {
+    "en": ["loop the video", "the video in a loop", "repeat the video"],
+    "es": ["el vídeo en bucle", "repite el vídeo", "que se repita el vídeo"],
+    "fr": ["la vidéo en boucle", "répète la vidéo"],
+    "de": ["das Video in Dauerschleife", "das Video wiederholen"],
+    "pt": ["o vídeo em loop", "repete o vídeo"],
+    "it": ["il video in loop", "ripeti il video"]
+   },
+   "steps": [
+    "key k, wait 700: it stops, so that its picture does not move",
+    "right click on the video, wait 700",
+    "click Loop, key k, wait 700"
+   ],
+   "avoid": ["clicks while it plays: they are refused"],
+   "tested": "site",
+   "sources": ["https://support.google.com/youtube/answer/10788593"],
+   "why": "not tested yet"
+  },
+  {
+   "name": "youtube-quality",
+   "when": "change the quality of the YouTube video that is open",
+   "said": {
+    "en": [
+     "the quality of the video",
+     "the video in 1080p",
+     "the video in 720p",
+     "the video in 480p",
+     "the video in 360p",
+     "the video in high definition"
+    ],
+    "es": [
+     "la calidad del vídeo",
+     "el vídeo en 1080p",
+     "el vídeo en 720p",
+     "el vídeo en 480p",
+     "el vídeo en 360p",
+     "el vídeo en alta definición"
+    ],
+    "fr": [
+     "la qualité de la vidéo",
+     "la vidéo en 1080p",
+     "la vidéo en 720p",
+     "la vidéo en 480p",
+     "la vidéo en 360p",
+     "la vidéo en haute définition"
+    ],
+    "de": ["die Qualität des Videos", "das Video in 1080p", "das Video in 720p", "das Video in 480p"],
+    "pt": [
+     "a qualidade do vídeo",
+     "o vídeo em 1080p",
+     "o vídeo em 720p",
+     "o vídeo em 480p",
+     "o vídeo em alta definição"
+    ],
+    "it": [
+     "la qualità del video",
+     "il video in 1080p",
+     "il video in 720p",
+     "il video in 480p",
+     "il video in alta definizione"
+    ]
+   },
+   "steps": [
+    "key k, move over the video, wait 800: it stops, and its buttons stay",
+    "click the gear, wait 700",
+    "click Quality, wait 700",
+    "click the number, key k, wait 1000"
+   ],
+   "avoid": ["clicks while it plays: they are refused"],
+   "tested": "site",
+   "sources": ["https://support.google.com/youtube/answer/91449"],
+   "why": "not tested yet"
+  },
+  {
+   "name": "sheets-new",
+   "when": "create a Google Sheets spreadsheet, with its name and its data",
+   "said": {
+    "en": [
+     "create a Google spreadsheet",
+     "a new Google spreadsheet",
+     "make a Google spreadsheet",
+     "create a Google Sheet",
+     "a new Google Sheet",
+     "make a Google Sheet"
+    ],
+    "es": ["crea una hoja de cálculo de Google", "una hoja de cálculo nueva de Google"],
+    "fr": ["crée une feuille de calcul Google", "une nouvelle feuille de calcul Google"],
+    "de": ["erstell eine Google-Tabelle", "eine neue Google-Tabelle"],
+    "pt": ["cria uma planilha do Google", "uma nova planilha do Google", "cria uma folha de cálculo do Google"],
+    "it": ["crea un foglio di calcolo Google", "un nuovo foglio di calcolo Google"]
+   },
+   "steps": [
+    "key mod+t, type https://sheets.new\\n, wait 5000",
+    "click the name at the top left, key mod+a, type {name}\\n, click the first cell, type its data: \\n goes to the cell below"
+   ],
+   "tested": "replica",
+   "sources": ["https://support.google.com/a/users/answer/13004165", "https://support.google.com/docs/answer/46973"],
+   "why": "not tested yet"
+  },
+  {
+   "name": "docs-menus",
+   "when": "download as PDF, number the pages, turn the page or do anything else of the menus of a Google Doc",
+   "said": {
+    "en": ["download the Google Doc as a PDF", "the Google Doc in landscape", "page numbers in the Google Doc"],
+    "es": [
+     "descarga el documento de Google en PDF",
+     "el documento de Google en horizontal",
+     "números de página en el documento de Google"
+    ],
+    "fr": [
+     "télécharge le document Google en PDF",
+     "le document Google en paysage",
+     "les numéros de page du document Google"
+    ],
+    "de": ["das Google-Dokument als PDF", "das Google-Dokument im Querformat", "Seitenzahlen im Google-Dokument"],
+    "pt": [
+     "o documento do Google em PDF",
+     "o documento do Google na horizontal",
+     "números de página no documento do Google"
+    ],
+    "it": [
+     "il documento Google in PDF",
+     "il documento Google in orizzontale",
+     "i numeri di pagina nel documento Google"
+    ]
+   },
+   "steps": [
+    "key alt+/ (option+/ on a Mac), type {one word of the command, in the language of the menus}, wait 1500",
+    "when the first one is it: key return, wait 1500"
+   ],
+   "avoid": ["opening the menus one by one"],
+   "tested": "replica",
+   "sources": ["https://support.google.com/docs/answer/179738"],
+   "why": "not tested yet"
+  },
+  {
+   "name": "page-screenshot",
+   "when": "take a screenshot of a whole web page, also of what is not seen",
+   "said": {
+    "en": ["a screenshot of the whole page", "a full page screenshot", "a screenshot of the entire page"],
+    "es": ["una captura de la página entera", "una captura de la página completa"],
+    "fr": ["une capture de toute la page", "une capture de la page entière"],
+    "de": ["einen Screenshot der ganzen Seite", "ein Bildschirmfoto der ganzen Seite"],
+    "pt": ["uma captura da página inteira", "um print da página inteira"],
+    "it": ["uno screenshot di tutta la pagina", "uno screenshot della pagina intera"]
+   },
+   "steps": [
+    "key f12, wait 3000",
+    "key mod+shift+p, type full size, wait 1500",
+    "key return, wait 3000",
+    "key f12, wait 800: the picture is in the downloads"
+   ],
+   "tested": "site",
+   "sources": ["https://developer.chrome.com/docs/devtools/command-menu"],
+   "why": "not tested yet"
+  },
+  {
+   "name": "browser-dark",
+   "when": "put the browser (Chrome, Edge, Brave) in dark or light mode",
+   "said": {
+    "en": ["the browser in dark mode", "Chrome in dark mode", "Edge in dark mode", "the browser in light mode"],
+    "es": [
+     "el navegador en modo oscuro",
+     "Chrome en modo oscuro",
+     "Edge en modo oscuro",
+     "el navegador en modo claro"
+    ],
+    "fr": [
+     "le navigateur en mode sombre",
+     "Chrome en mode sombre",
+     "Edge en mode sombre",
+     "le navigateur en mode clair"
+    ],
+    "de": ["den Browser im Dunkelmodus", "Chrome im Dunkelmodus", "Edge im Dunkelmodus"],
+    "pt": ["o navegador no modo escuro", "Chrome no modo escuro", "Edge no modo escuro", "o navegador no modo claro"],
+    "it": [
+     "il browser in modalità scura",
+     "Chrome in modalità scura",
+     "Edge in modalità scura",
+     "il browser in modalità chiara"
+    ]
+   },
+   "steps": [
+    "key mod+t, type chrome://settings/appearance\\n (edge:// in Edge), wait 5000",
+    "click the list next to Mode, type {first letter of the word for Dark in the language of that page}, key return, wait 800"
+   ],
+   "tested": "site",
+   "sources": ["https://support.google.com/chrome/answer/9275525"],
+   "why": "not tested yet"
+  }
+ ]
+}

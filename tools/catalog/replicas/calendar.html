@@ -1,0 +1,127 @@
+<!doctype html>
+<!-- A local stand-in for Google Calendar, to test recipes without an account: where things are, cal.new, which starts an
+     event (https://whats.new/shortcuts/), and Ctrl+S, which saves it (https://support.google.com/calendar/answer/37034).
+     Nothing else is of the real one. The other shortcuts have to be turned on in the real one, and here they do not work.
+     What was saved is in window.lab.events. -->
+<meta charset="utf-8">
+<title>Google Calendar</title>
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  body { height: 100vh; overflow: hidden; font: 14px "Noto Sans", Roboto, system-ui, sans-serif; color: #1f1f1f; background: #f8fafd; }
+  button { border: 0; background: none; font: inherit; color: inherit; cursor: pointer; }
+  input, textarea { font: inherit; border: 0; outline: 0; background: none; }
+  #top { height: 64px; display: flex; align-items: center; gap: 24px; padding: 0 20px; font-size: 22px; }
+  #top button { font-size: 14px; border: 1px solid #747775; border-radius: 20px; padding: 9px 22px; }
+  #side { position: absolute; left: 14px; top: 72px; width: 230px; }
+  #create { height: 56px; padding: 0 22px; border-radius: 16px; background: #fff; box-shadow: 0 1px 3px #0005; font-weight: 500; margin-bottom: 18px; }
+  #days { position: absolute; left: 256px; right: 16px; top: 68px; bottom: 16px; background: #fff; border-radius: 24px; display: grid; grid-template-columns: 60px repeat(7, 1fr); overflow: hidden; }
+  .day { border-left: 1px solid #dadce0; padding-top: 12px; text-align: center; color: #5f6368; position: relative; background: repeating-linear-gradient(#0000 0 47px, #dadce0 47px 48px) 0 80px; }
+  .day b { display: block; font-size: 24px; font-weight: 400; color: #1f1f1f; }
+  .event { position: absolute; left: 2px; right: 10px; background: #039be5; color: #fff; border-radius: 6px; padding: 4px 8px; text-align: left; font-size: 12px; }
+  .menu { position: absolute; background: #fff; box-shadow: 0 2px 8px #0005; border-radius: 6px; padding: 8px 0; width: 230px; z-index: 3; }
+  .menu button { display: block; width: 100%; padding: 9px 20px; text-align: left; }
+  .menu button:hover { background: #f1f3f4; }
+  #quick { position: absolute; left: 600px; top: 200px; width: 450px; background: #f0f4f9; border-radius: 24px; box-shadow: 0 8px 30px #0005; padding: 20px 24px; line-height: 2.8; z-index: 2; }
+  .title { font-size: 22px; border-bottom: 1px solid #747775; width: 100%; padding: 4px 0; }
+  .title:focus { border-bottom: 2px solid #0b57d0; }
+  .when input { background: #e6eaf1; border-radius: 4px; padding: 7px 10px; width: 128px; margin-right: 6px; }
+  .when input:focus { outline: 2px solid #0b57d0; }
+  .save { background: #0b57d0; color: #fff !important; border-radius: 20px; padding: 0 26px !important; height: 40px; line-height: 40px; font-weight: 500; }
+  #quick footer { text-align: right; }
+  #quick footer button { padding: 0 16px; color: #0b57d0; font-weight: 500; }
+  #full { padding: 14px 24px; line-height: 3.4; }
+  #full .title { width: 640px; }
+  #toast { position: fixed; left: 24px; bottom: 24px; background: #202124; color: #fff; padding: 14px 24px; border-radius: 4px; }
+</style>
+<body>
+<script>
+const T = {
+  en: { create: "Create", kinds: ["Event", "Task", "Appointment schedule"], title: "Add title", save: "Save", more: "More options", to: "to", all: "All day", repeat: "Does not repeat", tabs: "Event details", guests: "Add guests", place: "Add location", note: "Add description", saved: "Event saved", today: "Today", when: "Date and time" },
+  es: { create: "Crear", kinds: ["Evento", "Tarea", "Agenda de citas"], title: "Añade un título", save: "Guardar", more: "Más opciones", to: "a", all: "Todo el día", repeat: "No se repite", tabs: "Detalles del evento", guests: "Añade invitados", place: "Añade una ubicación", note: "Añade una descripción", saved: "Evento guardado", today: "Hoy", when: "Fecha y hora" },
+  fr: { create: "Créer", kinds: ["Événement", "Tâche", "Planning des rendez-vous"], title: "Ajouter un titre", save: "Enregistrer", more: "Autres options", to: "à", all: "Toute la journée", repeat: "Une seule fois", tabs: "Détails de l'événement", guests: "Ajouter des invités", place: "Ajouter un lieu", note: "Ajouter une description", saved: "Événement enregistré", today: "Aujourd'hui", when: "Date et heure" },
+}[navigator.language.slice(0, 2)] ?? {};
+const lab = window.lab = { events: [] };
+const $ = id => document.getElementById(id);
+const safe = s => s.replace(/[&<>"]/g, c => `&#${c.charCodeAt()};`);
+const two = n => String(n).padStart(2, "0"), day = d => `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
+const said = d => d.toLocaleDateString(navigator.language, { day: "numeric", month: "short", year: "numeric" });
+const MONTHS = ["en", "es", "fr"].flatMap(l => Array.from({ length: 12 }, (_, m) => ["short", "long"].map(s => [new Date(2027, m, 1).toLocaleDateString(l, { month: s }).toLowerCase().replace(".", ""), m]))).flat();
+/** A date as people write it: 14/1/2027, Jan 14, 2027, 14 de enero de 2027… Without a year, the next one. */
+function date(text) {
+  const t = text.toLowerCase().trim(), numbers = (t.match(/\d+/g) ?? []).map(Number);
+  let y, m, d;
+  if (/^\d{4}-/.test(t)) [y, m, d] = [numbers[0], numbers[1] - 1, numbers[2]];
+  else if (/^\d+[/.-]\d+/.test(t)) [d, m, y] = navigator.language === "en-US" ? [numbers[1], numbers[0] - 1, numbers[2]] : [numbers[0], numbers[1] - 1, numbers[2]];
+  else { m = MONTHS.find(([name]) => t.split(/[^\p{L}]+/u).includes(name))?.[1]; d = numbers[0]; y = numbers[1]; }
+  if (m === undefined || !d) return null;
+  y ??= new Date(new Date().getFullYear(), m, d) < new Date() ? new Date().getFullYear() + 1 : new Date().getFullYear();
+  return new Date(y < 100 ? 2000 + y : y, m, d);
+}
+/** 17:00, 5pm, 5:30 PM, 17h. */
+function hour(text) {
+  const [, h, m, half] = text.toLowerCase().match(/^\s*(\d{1,2})(?:[:.h](\d{2})?)?\s*([ap])?/) ?? [];
+  return h === undefined ? null : `${two(+h % (half ? 12 : 24) + (half === "p" ? 12 : 0))}:${m ?? "00"}`;
+}
+const draft = { title: "", date: new Date(), start: "12:00", end: "13:00" };
+const fields = () => `<input id="d1" autocomplete="off" value="${said(draft.date)}"><input id="t1" style="width:84px" autocomplete="off" value="${draft.start}"> ${T.to} <input id="t2" style="width:84px" autocomplete="off" value="${draft.end}"> <input id="d2" autocomplete="off" value="${said(draft.date)}">`;
+function bind(done) {
+  $("t").value = draft.title;
+  $("t").oninput = () => { draft.title = $("t").value; };
+  const change = (id, parse, set) => {
+    $(id).onfocus = () => $(id).select();
+    $(id).onchange = () => { const v = parse($(id).value); if (v) set(v); $("d1").value = $("d2").value = said(draft.date); $("t1").value = draft.start; $("t2").value = draft.end; };
+    $(id).onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); $(id).onchange(); $(id).blur(); } };
+  };
+  const later = t => `${two((+t.slice(0, 2) + 1) % 24)}${t.slice(2)}`;
+  change("d1", date, v => { draft.date = v; });
+  change("d2", date, () => {});
+  change("t1", hour, v => { draft.start = v; draft.end = later(v); });
+  change("t2", hour, v => { draft.end = v; });
+  $("save").onclick = () => save(done);
+}
+function save(done) {
+  if ($("d1") && document.activeElement?.closest(".when")) document.activeElement.onchange?.();
+  lab.events.push({ title: draft.title, date: day(draft.date), start: draft.start, end: draft.end });
+  Object.assign(draft, { title: "", start: "12:00", end: "13:00" });
+  done();
+  document.body.insertAdjacentHTML("beforeend", `<div id="toast">${T.saved}</div>`);
+  setTimeout(() => $("toast")?.remove(), 6000);
+}
+function week() {
+  history.replaceState(null, "", "/calendar/u/0/r");
+  const monday = new Date(lab.events.at(-1)?.date ?? Date.now());
+  monday.setDate(monday.getDate() - (monday.getDay() + 6) % 7);
+  const days = Array.from({ length: 7 }, (_, i) => new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + i));
+  document.title = "Google Calendar";
+  document.body.innerHTML = `<div id="top">☰ &nbsp;Calendar<button>${T.today}</button>‹ &nbsp; › &nbsp; ${monday.toLocaleDateString(navigator.language, { month: "long", year: "numeric" })}</div><div id="side"><button id="create">＋ &nbsp; ${T.create} &nbsp; ▾</button></div>
+    <div id="days"><span></span>${days.map(d => `<div class="day">${d.toLocaleDateString(navigator.language, { weekday: "short" })}<b>${d.getDate()}</b>${lab.events.filter(e => e.date === day(d)).map(e => `<div class="event" style="top:${80 + (+e.start.slice(0, 2) - 7) * 48}px">${safe(e.title)}<br>${e.start}</div>`).join("")}</div>`).join("")}</div>`;
+  $("create").onclick = () => {
+    if (document.querySelector(".menu")) return document.querySelector(".menu").remove();
+    $("side").insertAdjacentHTML("beforeend", `<div class="menu" style="top:62px">${T.kinds.map(k => `<button>${k}</button>`).join("")}</div>`);
+    document.querySelector(".menu button").onclick = () => { document.querySelector(".menu").remove(); quick(); };
+  };
+}
+function quick() {
+  document.body.insertAdjacentHTML("beforeend", `<div id="quick"><input class="title" id="t" autocomplete="off" placeholder="${T.title}"><p><b>${T.kinds[0]}</b> &nbsp; ${T.kinds[1]} &nbsp; ${T.kinds[2]}</p><p id="folded" style="cursor:pointer">🕒 &nbsp; ${said(draft.date)} &nbsp; ${draft.start} – ${draft.end}</p><p>👥 &nbsp; ${T.guests}</p><p>📍 &nbsp; ${T.place}</p><footer><button id="more">${T.more}</button><button class="save" id="save">${T.save}</button></footer></div>`);
+  $("t").oninput = () => { draft.title = $("t").value; };
+  $("folded").onclick = () => { $("folded").outerHTML = `<p class="when">🕒 ${fields()}</p>`; $("quick").style.width = "600px"; bind(week); };
+  $("save").onclick = () => save(week);
+  $("more").onclick = full;
+  $("t").focus();
+}
+function full() {
+  history.replaceState(null, "", "/calendar/u/0/r/eventedit");
+  document.title = `${T.kinds[0]} - Google Calendar`;
+  document.body.innerHTML = `<div id="full"><p><button id="shut">✕</button> &nbsp; <input class="title" id="t" autocomplete="off" placeholder="${T.title}"> &nbsp; <button class="save" id="save">${T.save}</button></p><p class="when">&nbsp; &nbsp; &nbsp;${fields()}</p><p>&nbsp; &nbsp; ☐ ${T.all} &nbsp; &nbsp; ${T.repeat} ▾</p><h4>${T.tabs}</h4><p>📍 ${T.place}</p><p>🔔 30 min</p><p>≡ ${T.note}</p></div>`;
+  bind(week);
+  $("shut").onclick = week;
+  $("t").focus();
+}
+document.addEventListener("keydown", e => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); if ($("full")) save(week); }
+  else if (e.key === "Escape") $("quick")?.remove();
+});
+if (location.hostname !== "calendar.google.com") location.replace("https://calendar.google.com/calendar/u/0/r/eventedit");
+else if (/eventedit/.test(location.pathname)) full();
+else week();
+</script>

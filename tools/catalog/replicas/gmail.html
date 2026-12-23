@@ -1,0 +1,206 @@
+<!doctype html>
+<!-- A local stand-in for Gmail, to test recipes without an account: where things are, how a whole category is selected
+     (https://support.google.com/mail/answer/7401), the search operators (https://support.google.com/mail/answer/7190) and
+     the keyboard shortcuts that work without turning them on (https://support.google.com/mail/answer/6594).
+     What was sent and what is left is in window.lab. -->
+<meta charset="utf-8">
+<title>Gmail</title>
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  body { height: 100vh; overflow: hidden; font: 14px "Noto Sans", Roboto, system-ui, sans-serif; color: #202124; background: #f6f8fc; display: grid; grid-template: 64px 1fr / 256px 1fr; }
+  button { border: 0; background: none; font: inherit; color: inherit; cursor: pointer; }
+  input, textarea { font: inherit; border: 0; outline: 0; background: none; width: 100%; resize: none; }
+  #top { grid-column: 1 / 3; display: flex; align-items: center; padding: 0 16px; }
+  #top b { width: 240px; font: 22px "Noto Sans", sans-serif; color: #5f6368; }
+  #top form { width: 720px; height: 48px; background: #eaf1fb; border-radius: 24px; display: flex; align-items: center; gap: 14px; padding: 0 18px; font-size: 16px; }
+  #top form:focus-within { background: #fff; box-shadow: 0 1px 3px #0004; }
+  #side { padding: 8px 12px 0 8px; }
+  #compose { height: 56px; padding: 0 24px 0 16px; border-radius: 16px; background: #c2e7ff; font-weight: 500; margin-bottom: 16px; }
+  .folder { display: flex; width: 100%; padding: 8px 14px 8px 20px; border-radius: 16px; }
+  .folder.on { background: #d3e3fd; font-weight: 700; }
+  .folder span { margin-left: auto; font-size: 12px; }
+  #main { background: #fff; border-radius: 16px; margin: 0 56px 16px 0; overflow: hidden; display: flex; flex-direction: column; }
+  #tools { height: 48px; display: flex; align-items: center; gap: 6px; padding: 0 16px; color: #444746; flex: none; }
+  #tools button { min-width: 34px; height: 34px; border-radius: 17px; font-size: 16px; }
+  #tools button:hover { background: #f1f3f4; }
+  #tools .range { margin-left: auto; font-size: 12px; }
+  .tabs { display: flex; border-bottom: 1px solid #e8eaed; flex: none; }
+  .tabs button { width: 254px; padding: 16px; text-align: left; font-weight: 500; color: #5f6368; }
+  .tabs button.on { color: #0b57d0; border-bottom: 3px solid #0b57d0; }
+  .note { text-align: center; padding: 9px; background: #f1f3f4; flex: none; }
+  .note button, a { color: #0b57d0; font-weight: 700; }
+  #rows { flex: 1; overflow-y: auto; }
+  .mail { display: flex; align-items: center; height: 40px; border-bottom: 1px solid #f1f3f4; padding: 0 16px; gap: 12px; cursor: pointer; background: #f2f6fc; white-space: nowrap; }
+  .mail.new { background: #fff; font-weight: 700; }
+  .mail.picked { background: #c2dbff; }
+  .mail > b { width: 190px; overflow: hidden; text-overflow: ellipsis; font-weight: inherit; }
+  .mail > div { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+  .mail i { font-style: normal; font-weight: 400; color: #5f6368; }
+  .box { width: 18px; height: 18px; border: 2px solid #747775; border-radius: 3px; flex: none; display: grid; place-items: center; font-size: 13px; line-height: 1; }
+  #letter { padding: 20px 72px; line-height: 1.8; }
+  #letter h2 { font-weight: 400; margin-bottom: 18px; }
+  #letter button { border: 1px solid #747775; border-radius: 18px; padding: 8px 22px; margin: 24px 10px 0 0; }
+  #new { position: fixed; right: 76px; bottom: 0; width: 566px; height: 560px; background: #fff; border-radius: 10px 10px 0 0; box-shadow: 0 8px 24px #0005; display: flex; flex-direction: column; }
+  #new header { background: #f2f6fc; padding: 11px 16px; font-weight: 600; display: flex; border-radius: 10px 10px 0 0; }
+  #new header button { margin-left: auto; }
+  #new label { display: flex; gap: 8px; padding: 9px 16px; border-bottom: 1px solid #eee; color: #5f6368; }
+  #new textarea { flex: 1; padding: 14px 16px; }
+  #new footer { padding: 12px 16px; display: flex; gap: 20px; align-items: center; color: #5f6368; }
+  #send { background: #0b57d0; color: #fff; border-radius: 18px; padding: 9px 26px; font-weight: 600; }
+  #toast { position: fixed; left: 24px; bottom: 24px; background: #202124; color: #fff; padding: 14px 24px; border-radius: 4px; }
+  #sure { position: fixed; inset: 0; background: #0006; display: grid; place-items: center; }
+  #sure div { background: #fff; width: 480px; padding: 24px; border-radius: 12px; line-height: 1.7; }
+  #sure p:last-child { text-align: right; margin-top: 20px; }
+  #sure button { color: #0b57d0; font-weight: 600; padding: 8px 20px; }
+</style>
+<div id="top"><b>☰ &nbsp;Gmail</b><form id="find">🔍<input id="q" autocomplete="off"><span>⚟</span></form></div>
+<div id="side"></div>
+<div id="main"></div>
+<script>
+const T = {
+  en: { compose: "Compose", search: "Search mail", folders: ["Inbox", "Starred", "Snoozed", "Sent", "Drafts", "More"], tabs: ["Primary", "Promotions", "Social"], all: "All mail", trash: "Trash",
+        page: n => `All <b>${n}</b> conversations on this page are selected.`, rest: (n, w) => `Select all ${n} conversations in ${w}`, whole: (n, w) => `All <b>${n}</b> conversations in ${w} are selected.`, clear: "Clear selection",
+        sure: n => `This action will affect all ${n} conversations. Are you sure you want to continue?`, ok: "OK", cancel: "Cancel", title: "Confirm bulk action",
+        select: "Select", refresh: "Refresh", more: "More", readall: "Mark all as read", archive: "Archive", spam: "Report spam", remove: "Delete", read: "Mark as read", back: "Back",
+        fresh: "New Message", to: "To", subject: "Subject", send: "Send", sent: "Message sent", moved: n => `${n} conversations moved to Trash.`, marked: n => `${n} conversations marked as read.`, empty: "No messages matched your search.", none: "Nothing here.", reply: "Reply", forward: "Forward", of: "of", results: "search results" },
+  es: { compose: "Redactar", search: "Buscar en el correo", folders: ["Recibidos", "Destacados", "Pospuestos", "Enviados", "Borradores", "Más"], tabs: ["Principal", "Promociones", "Social"], all: "Todos", trash: "Papelera",
+        page: n => `Se han seleccionado las <b>${n}</b> conversaciones de esta página.`, rest: (n, w) => `Seleccionar las ${n} conversaciones de ${w}`, whole: (n, w) => `Se han seleccionado las <b>${n}</b> conversaciones de ${w}.`, clear: "Borrar selección",
+        sure: n => `Esta acción afectará a las ${n} conversaciones. ¿Seguro que quieres continuar?`, ok: "Aceptar", cancel: "Cancelar", title: "Confirmar acción en bloque",
+        select: "Seleccionar", refresh: "Actualizar", more: "Más", readall: "Marcar todo como leído", archive: "Archivar", spam: "Marcar como spam", remove: "Eliminar", read: "Marcar como leído", back: "Volver",
+        fresh: "Mensaje nuevo", to: "Para", subject: "Asunto", send: "Enviar", sent: "Mensaje enviado", moved: n => `${n} conversaciones movidas a la papelera.`, marked: n => `${n} conversaciones marcadas como leídas.`, empty: "Ningún mensaje coincide con tu búsqueda.", none: "Aquí no hay nada.", reply: "Responder", forward: "Reenviar", of: "de", results: "resultados de búsqueda" },
+  fr: { compose: "Nouveau message", search: "Rechercher dans les messages", folders: ["Boîte de réception", "Messages suivis", "En attente", "Messages envoyés", "Brouillons", "Plus"], tabs: ["Principale", "Promotions", "Réseaux sociaux"], all: "Tous les messages", trash: "Corbeille",
+        page: n => `Les <b>${n}</b> conversations de cette page sont sélectionnées.`, rest: (n, w) => `Sélectionner toutes les conversations (${n}) dans ${w}`, whole: (n, w) => `Les <b>${n}</b> conversations dans ${w} sont sélectionnées.`, clear: "Annuler la sélection",
+        sure: n => `Cette action concernera les ${n} conversations. Voulez-vous continuer ?`, ok: "OK", cancel: "Annuler", title: "Confirmer l'action groupée",
+        select: "Sélectionner", refresh: "Actualiser", more: "Plus", readall: "Tout marquer comme lu", archive: "Archiver", spam: "Signaler comme spam", remove: "Supprimer", read: "Marquer comme lu", back: "Retour",
+        fresh: "Nouveau message", to: "À", subject: "Objet", send: "Envoyer", sent: "Message envoyé", moved: n => `${n} conversations placées dans la corbeille.`, marked: n => `${n} conversations marquées comme lues.`, empty: "Aucun message ne correspond à votre recherche.", none: "Il n'y a rien ici.", reply: "Répondre", forward: "Transférer", of: "sur", results: "résultats de recherche" },
+}[navigator.language.slice(0, 2)] ?? {};
+const $ = id => document.getElementById(id);
+const safe = s => String(s).replace(/[&<>"]/g, c => `&#${c.charCodeAt()};`);
+const DAY = 864e5, now = Date.now();
+const SHOPS = ["Decathlon", "Booking.com", "Zalando", "Lidl", "IKEA", "Fnac", "Ryanair", "Udemy", "Nike", "Steam", "Glovo"], NETS = ["LinkedIn", "Instagram", "Facebook", "Pinterest"];
+const PEOPLE = [["Laura Prieto", "laura.prieto@example.com"], ["Marc Dubois", "marc.dubois@example.com"], ["Oliver Stone", "oliver.stone@example.com"], ["Gestoría Alba", "info@example.org"], ["Nadia Haddad", "nadia@example.net"], ["Tom Baker", "tom.baker@example.com"]];
+const mails = [];
+const add = (tab, from, address, subject, body, days, more = {}) => mails.push({ id: mails.length, tab, from, address, subject, body, at: now - days * DAY, unread: days < 9 && mails.length % 3 === 0, files: [], size: 40e3, where: "inbox", ...more });
+for (let i = 0; i < 62; i++) {
+  const [who, address] = PEOPLE[i % PEOPLE.length];
+  add(0, who, address, ["Lunch on Thursday", "Notes from the call", "Photos", "Meeting room", "Question", "Budget"][i % 6 ^ i % 5 && i % 6], "…", i * 2.4 + 0.1, { unread: i % 7 === 2 });
+}
+add(0, "Laura Prieto", "laura.prieto@example.com", "Factura 2031", "…", 41, { files: ["factura-2031.pdf"], size: 380e3 });
+add(0, "Laura Prieto", "laura.prieto@example.com", "Plano", "…", 45, { files: ["plano.png"], size: 2.1e6 });
+add(0, "Oliver Stone", "oliver.stone@example.com", "Contract, last version", "…", 60, { files: ["contract-v4.pdf"], size: 910e3 });
+add(0, "Marc Dubois", "marc.dubois@example.com", "Le contrat", "…", 58, { files: ["contrat-signe.pdf"], size: 700e3 });
+for (let i = 0; i < 137; i++) add(1, SHOPS[i % SHOPS.length], `news@${SHOPS[i % SHOPS.length].toLowerCase()}.example`, ["-30 %", "Only today", "New season", "Your favorites are back", "2 x 1"][i % 5], "…", i * 0.9 + 0.2);
+for (let i = 0; i < 23; i++) add(2, NETS[i % 4], `no-reply@${NETS[i % 4].toLowerCase()}.example`, ["You have a new message", "3 people viewed your profile", "New follower"][i % 3], "…", i * 3 + 0.5);
+mails.sort((a, b) => b.at - a.at);
+
+const lab = window.lab = { sent: [], left: tab => mails.filter(m => m.tab === tab && m.where === "inbox").length, unread: tab => mails.filter(m => m.tab === tab && m.unread && m.where === "inbox").length, found: null };
+let view = { kind: "inbox", tab: 0 }, page = 0, picked = new Set(), whole = false, letter = null;
+
+const OPERATORS = {
+  from: (m, v) => `${m.from} ${m.address}`.toLowerCase().includes(v), to: () => false, subject: (m, v) => m.subject.toLowerCase().includes(v), has: (m, v) => v.startsWith("attach") && m.files.length > 0,
+  filename: (m, v) => m.files.some(f => f.toLowerCase().includes(v)), is: (m, v) => v === "unread" ? m.unread : v === "read" ? !m.unread : false, category: (m, v) => ["primary", "promotions", "social"][m.tab] === v,
+  in: (m, v) => v === "anywhere" || m.where === v || v === "all", larger: (m, v) => m.size > parseFloat(v) * (/k$/i.test(v) ? 1e3 : 1e6), older_than: (m, v) => m.at < now - span(v), newer_than: (m, v) => m.at > now - span(v),
+  after: (m, v) => m.at > Date.parse(v.replaceAll("/", "-")), before: (m, v) => m.at < Date.parse(v.replaceAll("/", "-")),
+};
+const span = v => parseFloat(v) * DAY * ({ d: 1, m: 30, y: 365 }[v.at(-1)] ?? 1);
+const matches = (m, text) => (text.toLowerCase().match(/-?\w+:(?:"[^"]*"|\([^)]*\)|\S+)|"[^"]*"|\S+/g) ?? []).every(word => {
+  const no = word[0] === "-", [, name, value] = word.match(/^-?(\w+):(.+)$/) ?? [];
+  const found = OPERATORS[name] ? OPERATORS[name](m, value.replace(/["()]/g, "")) : `${m.from} ${m.address} ${m.subject} ${m.files}`.toLowerCase().includes(word.replace(/["-]/g, ""));
+  return found !== no;
+});
+const listed = () => mails.filter(m => view.kind === "find" ? matches(m, view.text) && (m.where !== "trash" || /in:/.test(view.text)) : view.kind === "trash" ? m.where === "trash" : view.kind === "all" ? m.where !== "trash" : m.where === "inbox" && m.tab === view.tab);
+const place = () => view.kind === "find" ? T.results : view.kind === "trash" ? T.trash : view.kind === "all" ? T.all : view.tab ? T.tabs[view.tab] : T.folders[0];
+
+function show(next) { view = next; page = 0; picked.clear(); whole = false; letter = null; draw(); }
+function draw() {
+  const list = listed(), here = list.slice(page * 50, page * 50 + 50);
+  // The file of the only message that is on the screen.
+  lab.found = letter ? letter.files[0] : here.length === 1 ? here[0].files[0] : null;
+  document.title = `${place()} - lab@example.com - Gmail`;
+  $("q").placeholder = T.search;
+  if (document.activeElement !== $("q")) $("q").value = view.kind === "find" ? view.text : "";
+  const folders = [...T.folders.slice(0, 5), ...(view.more ? [T.all, T.trash] : [T.folders[5]])];
+  $("side").innerHTML = `<button id="compose">✎ &nbsp; ${T.compose}</button>` + folders.map((f, i) => `<button class="folder${f === place() || (view.kind === "inbox" && !i) ? " on" : ""}">${f}${i ? "" : `<span>${lab.unread(0) || ""}</span>`}</button>`).join("");
+  $("compose").onclick = () => write();
+  for (const b of document.querySelectorAll(".folder")) b.onclick = () => {
+    const f = b.firstChild.textContent;
+    if (f === T.folders[5]) { view.more = true; draw(); }
+    else show(f === T.trash ? { kind: "trash", more: true } : f === T.all ? { kind: "all", more: true } : f === T.folders[0] ? { kind: "inbox", tab: 0 } : { kind: "find", text: "in:none" });
+  };
+  if (letter) return read();
+  const some = picked.size > 0, every = here.length > 0 && here.every(m => picked.has(m.id));
+  const tool = (id, sign, name) => `<button id="${id}" title="${name}" aria-label="${name}">${sign}</button>`;
+  $("main").innerHTML = `<div id="tools"><button id="pick" title="${T.select}" aria-label="${T.select}"><span class="box">${every ? "✓" : some ? "–" : ""}</span></button>▾ &nbsp;`
+    + (some ? tool("archive", "🗄", T.archive) + tool("spam", "⚠", T.spam) + tool("remove", "🗑", T.remove) + "&nbsp;|&nbsp;" + tool("read", "✉", T.read) : tool("refresh", "↻", T.refresh)) + tool("more", "⋮", T.more)
+    + `<span class="range">${list.length ? `${page * 50 + 1}–${page * 50 + here.length} ${T.of} ${list.length}` : ""}</span><button id="prev">‹</button><button id="next">›</button></div>`
+    + (view.kind === "inbox" ? `<div class="tabs">${T.tabs.map((t, i) => `<button class="${i === view.tab ? "on" : ""}">${["🖂", "🏷", "👥"][i]} &nbsp; ${t}</button>`).join("")}</div>` : "")
+    + (every && list.length > here.length ? `<div class="note">${whole ? `${T.whole(list.length, place())} <button id="rest">${T.clear}</button>` : `${T.page(here.length)} <button id="rest">${T.rest(list.length, place())}</button>`}</div>` : "")
+    + `<div id="rows">${here.map(m => `<div class="mail${m.unread ? " new" : ""}${picked.has(m.id) ? " picked" : ""}" data-id="${m.id}"><span class="box">${picked.has(m.id) ? "✓" : ""}</span><span>☆</span><b>${safe(m.from)}</b><div>${safe(m.subject)} <i>- ${m.body} ${m.files.map(f => `📎 ${f}`).join(" ")}</i></div><i>${new Date(m.at).toLocaleDateString(navigator.language, { day: "numeric", month: "short" })}</i></div>`).join("") || `<p style="text-align:center;padding:40px">${view.kind === "find" ? T.empty : T.none}</p>`}</div>`;
+  $("pick").onclick = () => { whole = false; if (some) picked.clear(); else here.forEach(m => picked.add(m.id)); draw(); };
+  $("prev").onclick = () => { if (page) { page--; picked.clear(); draw(); } };
+  $("next").onclick = () => { if ((page + 1) * 50 < list.length) { page++; picked.clear(); draw(); } };
+  $("more").onclick = () => {
+    if (some || $("menu")) return;
+    $("more").insertAdjacentHTML("afterend", `<button id="menu" style="box-shadow:0 2px 6px #0004;padding:0 18px">${T.readall}</button>`);
+    $("menu").onclick = () => act(listed(), m => { m.unread = false; }, T.marked);
+  };
+  document.querySelectorAll(".tabs button").forEach((b, i) => { b.onclick = () => show({ kind: "inbox", tab: i }); });
+  if ($("rest")) $("rest").onclick = () => { if (whole) picked.clear(); whole = !whole; draw(); };
+  const chosen = () => whole ? listed() : mails.filter(m => picked.has(m.id));
+  const bind = (id, change, told) => { if ($(id)) $(id).onclick = () => act(chosen(), change, told); };
+  bind("remove", m => { m.where = "trash"; }, T.moved);
+  bind("archive", m => { m.where = "archive"; }, n => `${n} ✓`);
+  bind("spam", m => { m.where = "spam"; }, n => `${n} ✓`);
+  bind("read", m => { m.unread = false; }, T.marked);
+  for (const r of document.querySelectorAll(".mail")) r.onclick = e => {
+    const m = mails.find(m => m.id === +r.dataset.id);
+    if (e.target.className === "box") { whole = false; if (!picked.delete(m.id)) picked.add(m.id); draw(); }
+    else { letter = m; m.unread = false; draw(); }
+  };
+}
+// Above a page, it asks first, as the real one does.
+function act(chosen, change, told) {
+  const done = () => { chosen.forEach(change); picked.clear(); whole = false; page = 0; draw(); toast(told(chosen.length)); };
+  if (chosen.length <= 50) return done();
+  document.body.insertAdjacentHTML("beforeend", `<div id="sure"><div><h3>${T.title}</h3><p>${T.sure(chosen.length)}</p><p><button id="no">${T.cancel}</button><button id="yes">${T.ok}</button></p></div></div>`);
+  $("no").onclick = () => $("sure").remove();
+  $("yes").onclick = () => { $("sure").remove(); done(); };
+  $("yes").focus();
+}
+function read() {
+  const m = letter;
+  $("main").innerHTML = `<div id="tools"><button id="back" title="${T.back}">←</button><button>🗄</button><button>⚠</button><button id="bin" title="${T.remove}">🗑</button></div><div id="letter"><h2>${safe(m.subject)}</h2><b>${safe(m.from)}</b> &lt;${m.address}&gt;<p>${m.body}</p>${m.files.map(f => `<p>📎 ${f}</p>`).join("")}<button id="answer">↩ ${T.reply}</button><button>↪ ${T.forward}</button></div>`;
+  $("back").onclick = () => { letter = null; draw(); };
+  $("bin").onclick = () => { m.where = "trash"; letter = null; draw(); };
+  $("answer").onclick = () => write(m.address, `Re: ${m.subject}`);
+}
+function write(to = "", subject = "") {
+  $("new")?.remove();
+  document.body.insertAdjacentHTML("beforeend", `<div id="new"><header>${T.fresh}<button id="shut">✕</button></header><label>${T.to}<input id="to" autocomplete="off"></label><label><input id="subject" placeholder="${T.subject}" autocomplete="off"></label><textarea id="body"></textarea><footer><button id="send">${T.send}</button> 𝐀 📎 🔗 ☺ 🖼 🔒 ⋮</footer></div>`);
+  $("to").value = to; $("subject").value = subject;
+  const send = () => {
+    if (!$("to").value.trim()) return;
+    lab.sent.push({ to: $("to").value.trim(), subject: $("subject").value.trim(), body: $("body").value.trim() });
+    $("new").remove(); toast(T.sent);
+  };
+  // Enter after an address closes it, and stays in the field.
+  $("to").onkeydown = e => { if (e.key === "Enter" && !e.ctrlKey && !e.metaKey) e.preventDefault(); };
+  $("new").addEventListener("keydown", e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); send(); } });
+  $("send").onclick = send;
+  $("shut").onclick = () => $("new").remove();
+  (to ? $("body") : $("to")).focus();
+}
+let hide;
+function toast(text) { $("toast")?.remove(); document.body.insertAdjacentHTML("beforeend", `<div id="toast">${text}</div>`); clearTimeout(hide); hide = setTimeout(() => $("toast")?.remove(), 6000); }
+$("find").onsubmit = e => { e.preventDefault(); const text = $("q").value.trim(); $("q").blur(); show(text ? { kind: "find", text } : { kind: "inbox", tab: 0 }); location.hash = text ? `search/${encodeURIComponent(text)}` : "inbox"; };
+// The addresses it uses for itself: #inbox, #search/… and #category/promotions.
+function follow() {
+  const [, name, value] = decodeURIComponent(location.hash).match(/^#([\w]+)\/?(.*)$/) ?? [];
+  if (name === "search" && value) { if (view.text !== value) show({ kind: "find", text: value.replaceAll("+", " ") }); }
+  else if (name === "category") show({ kind: "inbox", tab: Math.max(0, ["primary", "promotions", "social"].indexOf(value)) });
+  else if (name === "trash" || name === "all") show({ kind: name, more: true });
+  else draw();
+}
+addEventListener("hashchange", follow);
+follow();
+</script>

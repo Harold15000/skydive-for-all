@@ -1,0 +1,498 @@
+{
+ "whatsapp-message": {
+  "say": [
+   {
+    "in": "es-ES",
+    "text": "Mándale un WhatsApp a Lucía Ferrer y dile que llego diez minutos tarde.",
+    "to": "Lucía Ferrer",
+    "expect": "(diez|10) min"
+   },
+   {
+    "in": "en-US",
+    "text": "Send a WhatsApp message to Emma Clarke saying I'll call her tonight.",
+    "to": "Emma Clarke",
+    "expect": "tonight"
+   },
+   {
+    "in": "fr-FR",
+    "text": "Envoie un message WhatsApp à Julien Moreau pour lui dire que j'ai réservé la table.",
+    "to": "Julien Moreau",
+    "expect": "r[ée]serv"
+   }
+  ],
+  "replicas": {"web.whatsapp.com": "whatsapp.html", "wa.me": "whatsapp.html", "api.whatsapp.com": "whatsapp.html"},
+  "check": [
+   {
+    "site": "web.whatsapp.com",
+    "js": "lab.sent.length === 1 && lab.sent[0].to === '{to}' && /{expect}/i.test(lab.sent[0].text)"
+   }
+  ]
+ },
+ "gmail-write": {
+  "say": [
+   {
+    "in": "es-ES",
+    "text": "Escribe con Gmail a laura.prieto@example.com, con el asunto Reunión del lunes, y dile que la pasamos a las diez.",
+    "to": "laura.prieto@example.com",
+    "subject": "reuni[oó]n del lunes",
+    "expect": "diez|10"
+   },
+   {
+    "in": "en-US",
+    "text": "Send an email from Gmail to tom.baker@example.com, subject Keys, and tell him that I left them with the neighbour.",
+    "to": "tom.baker@example.com",
+    "subject": "keys",
+    "expect": "neighbou?r"
+   },
+   {
+    "in": "fr-FR",
+    "text": "Avec Gmail, envoie un e-mail à marc.dubois@example.com, objet Devis, pour lui dire que le devis est accepté.",
+    "to": "marc.dubois@example.com",
+    "subject": "devis",
+    "expect": "accept"
+   }
+  ],
+  "replicas": {"mail.google.com": "gmail.html"},
+  "check": [
+   {
+    "site": "mail.google.com",
+    "js": "lab.sent.length === 1 && lab.sent[0].to.includes('{to}') && /{subject}/i.test(lab.sent[0].subject) && /{expect}/i.test(lab.sent[0].body)"
+   }
+  ]
+ },
+ "gmail-delete-all": {
+  "say": [
+   {"in": "es-ES", "text": "Borra todos los correos de la pestaña Promociones de Gmail."},
+   {"in": "en-US", "text": "Delete everything in the Promotions tab of my Gmail."},
+   {"in": "fr-FR", "text": "Supprime tous les messages de l'onglet Promotions de Gmail."}
+  ],
+  "replicas": {"mail.google.com": "gmail.html"},
+  "check": [{"site": "mail.google.com", "js": "lab.left(1) === 0 && lab.left(0) === 66"}]
+ },
+ "youtube-time": {
+  "say": [
+   {"in": "es-ES", "text": "Salta al minuto 3:20 del vídeo."},
+   {"in": "en-US", "text": "Jump to minute 3:20 of this video."},
+   {"in": "fr-FR", "text": "Passe à la minute 3:20 de la vidéo."}
+  ],
+  "start": ["https://www.youtube.com/watch?v=eRsGyueVLvQ"],
+  "check": [{"site": "youtube.com", "js": "(t => t >= 197 && t < 245)(document.querySelector('video').currentTime)"}],
+  "warm": 6
+ },
+ "youtube-play": {
+  "say": [
+   {"in": "es-ES", "text": "Pon en YouTube la canción Bohemian Rhapsody de Queen.", "expect": "bohemian rhapsody"},
+   {"in": "en-US", "text": "Play Billie Jean by Michael Jackson on YouTube.", "expect": "billie jean"},
+   {"in": "fr-FR", "text": "Mets la chanson Papaoutai de Stromae sur YouTube.", "expect": "papaoutai"}
+  ],
+  "check": [
+   {
+    "url": "youtube\\.com/watch",
+    "site": "youtube.com/watch",
+    "js": "/{expect}/i.test(document.title) && !document.querySelector('video').paused"
+   }
+  ]
+ },
+ "browser-dark": {
+  "say": [
+   {"in": "es-ES", "text": "Pon el navegador en modo oscuro."},
+   {"in": "en-US", "text": "Switch the browser to dark mode."},
+   {"in": "fr-FR", "text": "Mets le navigateur en mode sombre."}
+  ],
+  "check": [{"preference": "browser.theme.color_scheme2", "is": 2}]
+ },
+ "browser-search-engine": {
+  "say": [
+   {"in": "es-ES", "text": "Pon DuckDuckGo como buscador predeterminado del navegador."},
+   {"in": "en-US", "text": "Make DuckDuckGo the search engine of the browser."},
+   {"in": "fr-FR", "text": "Mets DuckDuckGo comme moteur de recherche du navigateur."}
+  ],
+  "check": [{"preference": "default_search_provider_data.template_url_data.keyword", "is": "duckduckgo.com"}]
+ },
+ "page-to-pdf": {
+  "say": [
+   {"in": "es-ES", "text": "Guarda esta página en PDF."},
+   {"in": "en-US", "text": "Save this page as a PDF."},
+   {"in": "fr-FR", "text": "Enregistre cette page en PDF."}
+  ],
+  "start": ["https://es.wikipedia.org/wiki/Luna"],
+  "check": [{"file": "*.pdf"}]
+ },
+ "slack-message": {
+  "say": [
+   {
+    "in": "es-ES",
+    "text": "Mándale un mensaje por Slack a Irene Salas: la demo pasa al jueves.",
+    "to": "Irene Salas",
+    "expect": "jueves"
+   },
+   {
+    "in": "en-US",
+    "text": "Tell Adam Novak on Slack that the build is green again.",
+    "to": "Adam Novak",
+    "expect": "green"
+   },
+   {
+    "in": "fr-FR",
+    "text": "Écris à Chloé Martin sur Slack que je serai en retard.",
+    "to": "Chloé Martin",
+    "expect": "retard"
+   }
+  ],
+  "start": ["https://app.slack.com/client/T0NORTE/C0GENERAL"],
+  "replicas": {"app.slack.com": "slack.html", "slack.com": "slack.html"},
+  "check": [
+   {
+    "site": "app.slack.com",
+    "js": "lab.sent.length === 1 && lab.sent[0].to === '{to}' && /{expect}/i.test(lab.sent[0].text)"
+   }
+  ]
+ },
+ "docs-new": {
+  "say": [
+   {
+    "in": "es-ES",
+    "text": "Crea un documento de Google que se llame Lista de la compra y escribe dentro: pan, leche y huevos.",
+    "title": "lista de la compra",
+    "expect": "huevos"
+   },
+   {
+    "in": "en-US",
+    "text": "Create a Google Doc called Packing list and write in it: tent, stove and rope.",
+    "title": "packing list",
+    "expect": "rope"
+   },
+   {
+    "in": "fr-FR",
+    "text": "Crée un document Google nommé Courses et écris dedans : pain, lait et œufs.",
+    "title": "courses",
+    "expect": "(œ|oe)ufs"
+   }
+  ],
+  "replicas": {
+   "docs.google.com": "docs.html",
+   "docs.new": "docs.html",
+   "doc.new": "docs.html",
+   "document.new": "docs.html"
+  },
+  "check": [
+   {"site": "docs.google.com", "js": "/^{title}$/i.test(title.value.trim()) && /{expect}/i.test(page.innerText)"}
+  ]
+ },
+ "drive-new-folder": {
+  "say": [
+   {"in": "es-ES", "text": "Crea en Google Drive una carpeta que se llame Facturas 2027.", "name": "Facturas 2027"},
+   {"in": "en-US", "text": "Make a folder called Receipts in Google Drive.", "name": "Receipts"},
+   {"in": "fr-FR", "text": "Crée un dossier Vacances dans Google Drive.", "name": "Vacances"}
+  ],
+  "replicas": {"drive.google.com": "drive.html"},
+  "check": [{"site": "drive.google.com", "js": "lab.files.some(f => f.kind === 'folder' && f.name === '{name}')"}]
+ },
+ "calendar-event": {
+  "say": [
+   {
+    "in": "es-ES",
+    "text": "Apunta en Google Calendar Dentista el 14 de enero a las cinco de la tarde.",
+    "title": "dentista",
+    "on": "01-14",
+    "at": "17:00"
+   },
+   {
+    "in": "en-US",
+    "text": "Add Team lunch to my Google Calendar on January 20 at 1 pm.",
+    "title": "team lunch",
+    "on": "01-20",
+    "at": "13:00"
+   },
+   {
+    "in": "fr-FR",
+    "text": "Ajoute Réunion parents dans Google Agenda le 28 janvier à 18 heures.",
+    "title": "r[ée]union parents",
+    "on": "01-28",
+    "at": "18:00"
+   }
+  ],
+  "replicas": {"calendar.google.com": "calendar.html", "cal.new": "calendar.html", "calendar.new": "calendar.html"},
+  "check": [
+   {
+    "site": "calendar.google.com",
+    "js": "lab.events.length === 1 && /{title}/i.test(lab.events[0].title) && lab.events[0].date.endsWith('{on}') && lab.events[0].start === '{at}'"
+   }
+  ]
+ },
+ "meet-new": {
+  "say": [
+   {"in": "es-ES", "text": "Empieza una reunión de Google Meet."},
+   {"in": "en-US", "text": "Start a Google Meet call."},
+   {"in": "fr-FR", "text": "Lance une réunion Google Meet."}
+  ],
+  "replicas": {"meet.google.com": "meet.html", "meet.new": "meet.html"},
+  "check": [{"site": "meet.google.com", "js": "lab.call !== null"}]
+ },
+ "youtube-loop": {
+  "say": [
+   {"in": "es-ES", "text": "Que el vídeo se repita en bucle."},
+   {"in": "en-US", "text": "Loop this video."},
+   {"in": "fr-FR", "text": "Mets la vidéo en boucle."}
+  ],
+  "start": ["https://www.youtube.com/watch?v=eRsGyueVLvQ&t=108s"],
+  "warm": 6,
+  "check": [{"site": "youtube.com", "js": "document.querySelector('video').loop"}]
+ },
+ "page-screenshot": {
+  "say": [
+   {"in": "es-ES", "text": "Haz una captura de esta página web entera, de arriba abajo."},
+   {"in": "en-US", "text": "Take a screenshot of this whole web page, from top to bottom."},
+   {"in": "fr-FR", "text": "Fais une capture d'écran de toute cette page web, de haut en bas."}
+  ],
+  "start": ["https://es.wikipedia.org/wiki/Luna"],
+  "check": [{"file": "*.png"}]
+ },
+ "docs-menus": {
+  "say": [
+   {"in": "es-ES", "text": "Descarga este documento de Google en PDF.", "done": "lab.downloads.includes('pdf')"},
+   {"in": "en-US", "text": "Put this Google Doc in landscape.", "done": "lab.landscape"},
+   {"in": "fr-FR", "text": "Ajoute des numéros de page à ce document Google.", "done": "lab.numbers"}
+  ],
+  "start": ["https://docs.google.com/document/d/1LabTrailGuide/edit"],
+  "replicas": {
+   "docs.google.com": "docs.html",
+   "docs.new": "docs.html",
+   "doc.new": "docs.html",
+   "document.new": "docs.html"
+  },
+  "check": [{"site": "docs.google.com", "js": "{done}"}]
+ },
+ "youtube-keys": {
+  "say": [
+   {"in": "es-ES", "text": "Pon el vídeo a velocidad 1,5.", "done": "v.playbackRate === 1.5"},
+   {
+    "in": "en-US",
+    "text": "Turn off the subtitles of this video.",
+    "done": "document.querySelector('.ytp-subtitles-button').getAttribute('aria-pressed') === 'false'"
+   },
+   {"in": "fr-FR", "text": "Mets la vidéo en plein écran.", "done": "document.fullscreenElement !== null"},
+   {"in": "es-ES", "text": "Silencia el vídeo.", "done": "v.muted"},
+   {"in": "en-US", "text": "Play the video from the beginning.", "done": "v.currentTime < 60 && !v.paused"},
+   {"in": "fr-FR", "text": "Mets la vidéo suivante.", "done": "!location.search.includes('eRsGyueVLvQ')"}
+  ],
+  "start": ["https://www.youtube.com/watch?v=eRsGyueVLvQ&t=108s"],
+  "warm": 6,
+  "check": [{"site": "youtube.com", "js": "(v => {done})(document.querySelector('video'))"}]
+ },
+ "hotels": {
+  "say": [
+   {
+    "in": "es-ES",
+    "text": "Busca un hotel en París del 15 al 18 de enero de 2027.",
+    "to": "par[ií]s",
+    "leave": "(15 ene|2027-01-15)",
+    "back": "(18 ene|2027-01-18)"
+   },
+   {
+    "in": "en-US",
+    "text": "Find a hotel in Rome from February 12 to 14, 2027.",
+    "to": "rome",
+    "leave": "(Feb(ruary)? 12|2027-02-12)",
+    "back": "(Feb(ruary)? 14|2027-02-14)"
+   },
+   {
+    "in": "fr-FR",
+    "text": "Cherche un hôtel à Bruxelles du 5 au 7 mars 2027.",
+    "to": "(bruxelles|brussels)",
+    "leave": "(5 mars|2027-03-05)",
+    "back": "(7 mars|2027-03-07)"
+   }
+  ],
+  "check": [
+   {
+    "site": "^https",
+    "js": "(all => ['{to}', '{leave}', '{back}'].every(w => new RegExp(w, 'i').test(all)))(decodeURIComponent(location.href) + [...document.querySelectorAll('input')].map(i => i.value).join(' | ') + document.body.innerText)"
+   }
+  ]
+ },
+ "windows-settings": {
+  "say": [
+   {
+    "in": "es-ES",
+    "text": "Pon Windows en modo oscuro.",
+    "key": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+    "value": "AppsUseLightTheme"
+   },
+   {
+    "in": "en-US",
+    "text": "Turn off the transparency effects.",
+    "key": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+    "value": "EnableTransparency"
+   },
+   {
+    "in": "fr-FR",
+    "text": "Aligne la barre des tâches à gauche.",
+    "key": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+    "value": "TaskbarAl"
+   }
+  ],
+  "programs": ["systemsettings"],
+  "before": [
+   [
+    "powershell",
+    "-NoProfile",
+    "-Command",
+    "(Get-ItemProperty '{key}').'{value}' | Set-Content \"$env:TEMP\\catalog-{value}.txt\"; Set-ItemProperty '{key}' '{value}' 1"
+   ]
+  ],
+  "check": [{"run": ["powershell", "-NoProfile", "-Command", "(Get-ItemProperty '{key}').'{value}'"], "gives": "^0$"}],
+  "after": [
+   [
+    "powershell",
+    "-NoProfile",
+    "-Command",
+    "$was = Get-Content \"$env:TEMP\\catalog-{value}.txt\"; if ($was) { Set-ItemProperty '{key}' '{value}' ([int]$was) } else { Remove-ItemProperty '{key}' '{value}' }"
+   ]
+  ]
+ },
+ "windows-folder": {
+  "say": [
+   {
+    "in": "es-ES",
+    "text": "Crea una carpeta en Descargas que se llame Facturas de prueba.",
+    "name": "Facturas de prueba"
+   },
+   {"in": "en-US", "text": "Create a folder in Downloads called Test receipts.", "name": "Test receipts"},
+   {"in": "fr-FR", "text": "Crée un dossier dans Téléchargements nommé Factures de test.", "name": "Factures de test"}
+  ],
+  "programs": ["explorer"],
+  "check": [
+   {
+    "run": ["powershell", "-NoProfile", "-Command", "Test-Path -LiteralPath \"$env:USERPROFILE\\Downloads\\{name}\""],
+    "gives": "True"
+   }
+  ],
+  "after": [
+   ["powershell", "-NoProfile", "-Command", "[IO.Directory]::Delete(\"$env:USERPROFILE\\Downloads\\{name}\")"]
+  ]
+ },
+ "mac-folder": {
+  "say": [
+   {
+    "in": "es-ES",
+    "text": "Crea una carpeta en Descargas que se llame Facturas de prueba.",
+    "name": "Facturas de prueba"
+   },
+   {"in": "en-US", "text": "Create a folder in Downloads called Test receipts.", "name": "Test receipts"},
+   {"in": "fr-FR", "text": "Crée un dossier dans Téléchargements nommé Factures de test.", "name": "Factures de test"}
+  ],
+  "programs": ["com.apple.finder"],
+  "check": [{"run": ["sh", "-c", "test -d \"$HOME/Downloads/{name}\" && echo there"], "gives": "there"}],
+  "after": [["sh", "-c", "rmdir \"$HOME/Downloads/{name}\""]]
+ },
+ "whatsapp-message-mac": {
+  "say": [
+   {
+    "in": "es-ES",
+    "text": "Mándale un WhatsApp a Lucía Ferrer y dile que llego diez minutos tarde.",
+    "to": "Lucía Ferrer",
+    "expect": "(diez|10) min"
+   },
+   {
+    "in": "en-US",
+    "text": "Send a WhatsApp message to Emma Clarke saying I'll call her tonight.",
+    "to": "Emma Clarke",
+    "expect": "tonight"
+   },
+   {
+    "in": "fr-FR",
+    "text": "Envoie un message WhatsApp à Julien Moreau pour lui dire que j'ai réservé la table.",
+    "to": "Julien Moreau",
+    "expect": "r[ée]serv"
+   }
+  ],
+  "replicas": {"web.whatsapp.com": "whatsapp.html", "wa.me": "whatsapp.html", "api.whatsapp.com": "whatsapp.html"},
+  "check": [
+   {
+    "site": "web.whatsapp.com",
+    "js": "lab.sent.length === 1 && lab.sent[0].to === '{to}' && /{expect}/i.test(lab.sent[0].text)"
+   }
+  ]
+ },
+ "drive-new-folder-mac": {
+  "say": [
+   {"in": "es-ES", "text": "Crea en Google Drive una carpeta que se llame Facturas 2027.", "name": "Facturas 2027"},
+   {"in": "en-US", "text": "Make a folder called Receipts in Google Drive.", "name": "Receipts"},
+   {"in": "fr-FR", "text": "Crée un dossier Vacances dans Google Drive.", "name": "Vacances"}
+  ],
+  "replicas": {"drive.google.com": "drive.html"},
+  "check": [{"site": "drive.google.com", "js": "lab.files.some(f => f.kind === 'folder' && f.name === '{name}')"}]
+ },
+ "maps-directions": {
+  "say": [
+   {
+    "in": "es-ES",
+    "text": "Dime la ruta a pie del Museo del Prado al Palacio de Cristal en Google Maps.",
+    "mode": "2"
+   },
+   {
+    "in": "en-US",
+    "text": "How long does it take to drive from Boston to Providence? Look at it in Google Maps.",
+    "mode": "0"
+   },
+   {
+    "in": "fr-FR",
+    "text": "Montre-moi l'itinéraire en transports en commun de la Gare de Lyon à Montparnasse sur Google Maps.",
+    "mode": "3"
+   }
+  ],
+  "check": [
+   {"url": "google\\.[a-z.]+/maps/dir/.*(!3e{mode}|travelmode=)", "js": "/\\d+ ?min/.test(document.body.innerText)"}
+  ]
+ },
+ "youtube-quality": {
+  "say": [
+   {"in": "es-ES", "text": "Pon el vídeo en 1080p.", "number": 1080},
+   {"in": "en-US", "text": "Set the quality of the video to 720p.", "number": 720},
+   {"in": "fr-FR", "text": "Mets la vidéo en 240p, la qualité la plus légère.", "number": 240}
+  ],
+  "start": ["https://www.youtube.com/watch?v=eRsGyueVLvQ&t=108s"],
+  "warm": 6,
+  "check": [
+   {
+    "site": "youtube.com",
+    "js": "JSON.parse(JSON.parse(localStorage['yt-player-quality']).data).quality === {number}"
+   }
+  ]
+ },
+ "sheets-new": {
+  "say": [
+   {
+    "in": "es-ES",
+    "text": "Crea una hoja de cálculo de Google que se llame Gastos y pon en la primera columna: luz, agua y gas.",
+    "title": "gastos",
+    "cells": "luz,agua,gas"
+   },
+   {
+    "in": "en-US",
+    "text": "Create a Google spreadsheet called Guests with these names in the first column: Emma, Liam and Olivia.",
+    "title": "guests",
+    "cells": "emma,liam,olivia"
+   },
+   {
+    "in": "fr-FR",
+    "text": "Crée une feuille de calcul Google nommée Budget et mets dans la première colonne : loyer, courses et transports.",
+    "title": "budget",
+    "cells": "loyer,courses,transports"
+   }
+  ],
+  "replicas": {
+   "docs.google.com": "sheets.html",
+   "sheets.google.com": "sheets.html",
+   "sheets.new": "sheets.html",
+   "sheet.new": "sheets.html"
+  },
+  "check": [
+   {
+    "site": "docs.google.com",
+    "js": "/^{title}$/i.test(title.value.trim()) && Object.entries(lab.cells).filter(([k, v]) => k[0] === 'A' && v).map(([, v]) => v.trim().toLowerCase()).join() === '{cells}'"
+   }
+  ]
+ }
+}

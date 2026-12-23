@@ -1,0 +1,100 @@
+<!doctype html>
+<!-- A local stand-in for Google Sheets, to test recipes without an account: where things are, the addresses that start a new
+     file (https://support.google.com/a/users/answer/13004165) and how a cell is filled in: a click, the text and Enter
+     (https://support.google.com/docs/answer/46973). Enter goes to the cell below and Tab to the next one, as in any
+     spreadsheet. Nothing else is of the real one. What was done is in window.lab. -->
+<meta charset="utf-8">
+<title>Google Sheets</title>
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  body { height: 100vh; overflow: hidden; display: flex; flex-direction: column; font: 14px "Noto Sans", Roboto, system-ui, sans-serif; color: #1f1f1f; background: #f9fbfd; }
+  button { border: 0; background: none; font: inherit; color: inherit; cursor: pointer; }
+  input { font: inherit; border: 0; outline: 0; background: none; }
+  #head { display: flex; padding: 10px 16px 0; gap: 10px; }
+  #head .logo { width: 34px; height: 44px; background: #34a853; border-radius: 4px; color: #fff; display: grid; place-items: center; }
+  #title { font-size: 18px; padding: 2px 8px; border-radius: 4px; width: 460px; }
+  #title:focus { outline: 2px solid #0b57d0; }
+  #menus { padding: 4px 0; color: #444; white-space: pre; }
+  #share { margin-left: auto; background: #c2e7ff; border-radius: 20px; padding: 0 24px; height: 40px; font-weight: 500; }
+  #bar { margin: 8px 16px; background: #edf2fa; border-radius: 24px; padding: 9px 20px; color: #444; white-space: pre; }
+  #line { display: flex; background: #fff; border: 1px solid #dadce0; border-width: 1px 0; padding: 4px 10px; gap: 14px; height: 30px; }
+  #line b { width: 60px; font-weight: 400; border-right: 1px solid #dadce0; }
+  #desk { flex: 1; overflow: auto; background: #fff; }
+  table { border-collapse: collapse; table-layout: fixed; width: 1346px; }
+  th, td { border: 1px solid #e1e3e6; height: 22px; font: 13px Arial, sans-serif; overflow: hidden; white-space: nowrap; }
+  th { background: #f8f9fa; color: #5f6368; font-weight: 400; width: 46px; }
+  td { width: 100px; padding: 0 3px; text-align: left; cursor: cell; }
+  th.on { background: #d3e3fd; }
+  td.on { outline: 2px solid #0b57d0; outline-offset: -1px; }
+  td.edit { box-shadow: 0 2px 8px #0006; }
+</style>
+<div id="head"><div class="logo">▦</div><div><input id="title" autocomplete="off"><span> ☆ 🗀 ☁</span><div id="menus"></div></div><button id="share"></button></div>
+<div id="bar">🔍   ↶   ↷   🖨   🖌   |   100% ▾   |   €   %   .0   .00   123   |   Arial ▾   |   −  10  +   |   <b>B</b>   <i>I</i>   S̶   A   |   ⊞   ⬚   |   ≡   ⇕   |   🔗   💬   📊   ▽   Σ</div>
+<div id="line"><b id="place"></b><span>ƒx</span><span id="shown"></span></div>
+<div id="desk"><table id="grid"></table></div>
+<script>
+const T = {
+  en: ["Untitled spreadsheet", "Share", "File   Edit   View   Insert   Format   Data   Tools   Extensions   Help"],
+  es: ["Hoja de cálculo sin título", "Compartir", "Archivo   Editar   Ver   Insertar   Formato   Datos   Herramientas   Extensiones   Ayuda"],
+  fr: ["Feuille de calcul sans titre", "Partager", "Fichier   Édition   Affichage   Insertion   Format   Données   Outils   Extensions   Aide"],
+};
+const [untitled, share, menus] = T[navigator.language.slice(0, 2)] ?? T.en;
+const lab = window.lab = { cells: {} };
+const $ = id => document.getElementById(id);
+const COLUMNS = "ABCDEFGHIJKLM", ROWS = 40;
+const name = (c, r) => COLUMNS[c] + r;
+let at = [0, 1], from = 0, typed = null;
+
+function draw() {
+  document.querySelectorAll("#grid .on, #grid .edit").forEach(e => e.classList.remove("on", "edit"));
+  const cell = $(name(...at)), text = typed ?? lab.cells[name(...at)] ?? "";
+  cell.textContent = text; cell.classList.add("on"); cell.classList.toggle("edit", typed !== null);
+  $("grid").rows[0].cells[at[0] + 1].classList.add("on"); $("grid").rows[at[1]].cells[0].classList.add("on");
+  $("place").textContent = name(...at); $("shown").textContent = text;
+  cell.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+function keep() {
+  if (typed !== null) lab.cells[name(...at)] = typed;
+  typed = null;
+}
+function go(c, r) {
+  keep(); draw();
+  at = [Math.max(0, Math.min(COLUMNS.length - 1, c)), Math.max(1, Math.min(ROWS, r))];
+  draw();
+}
+document.addEventListener("keydown", e => {
+  if (e.target === $("title") || e.ctrlKey || e.metaKey || e.altKey) return;
+  const [c, r] = at;
+  if (e.key === "Enter") { go(from, r + (e.shiftKey ? -1 : 1)); }
+  else if (e.key === "Tab") { const was = from; go(c + (e.shiftKey ? -1 : 1), r); from = was; }
+  else if (e.key === "Escape") { typed = null; draw(); }
+  else if (typed === null && e.key.startsWith("Arrow")) { go(c + ({ ArrowLeft: -1, ArrowRight: 1 }[e.key] ?? 0), r + ({ ArrowUp: -1, ArrowDown: 1 }[e.key] ?? 0)); from = at[0]; }
+  else if (e.key === "Backspace" || e.key === "Delete") { typed = typed === null ? "" : typed.slice(0, -1); if (e.key === "Delete") keep(); draw(); }
+  else if (e.key.length === 1) { typed = (typed ?? "") + e.key; draw(); }
+  else return;
+  e.preventDefault();
+});
+document.addEventListener("mousedown", e => {
+  const cell = e.target.closest("td");
+  if (!cell) return;
+  if ($("title") === document.activeElement) $("title").blur();
+  e.preventDefault();
+  go(cell.cellIndex - 1, cell.parentElement.rowIndex);
+  from = at[0];
+});
+
+if (location.hostname !== "docs.google.com") location.replace("https://docs.google.com/spreadsheets/create");
+else {
+  if (/create/.test(location.pathname)) history.replaceState(null, "", "/spreadsheets/d/1LabNewSheet/edit");
+  $("title").value = untitled;
+  const rename = () => { document.title = `${$("title").value} - Google Sheets`; };
+  $("title").oninput = rename; rename();
+  $("title").onfocus = () => $("title").value === untitled && $("title").select();
+  $("title").onkeydown = e => { if (e.key === "Enter") { e.stopPropagation(); e.preventDefault(); $("title").blur(); } };
+  $("share").textContent = share;
+  $("menus").textContent = menus;
+  $("grid").innerHTML = `<tr><th></th>${[...COLUMNS].map(c => `<th style="width:100px">${c}</th>`).join("")}</tr>` + Array.from({ length: ROWS }, (_, i) =>
+    `<tr><th>${i + 1}</th>${[...COLUMNS].map(c => `<td id="${c}${i + 1}"></td>`).join("")}</tr>`).join("");
+  draw();
+}
+</script>

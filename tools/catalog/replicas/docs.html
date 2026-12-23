@@ -1,0 +1,150 @@
+<!doctype html>
+<!-- A local stand-in for Google Docs, to test recipes without an account: where things are, the addresses that start a new
+     file (https://support.google.com/a/users/answer/13004165), what is under File (https://support.google.com/drive/answer/2423534)
+     and the documented keyboard shortcuts (https://support.google.com/docs/answer/179738). Nothing else is of the real one.
+     What was done is in window.lab. -->
+<meta charset="utf-8">
+<title>Google Docs</title>
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  body { height: 100vh; overflow: hidden; display: flex; flex-direction: column; font: 14px "Noto Sans", Roboto, system-ui, sans-serif; color: #1f1f1f; background: #f9fbfd; }
+  button { border: 0; background: none; font: inherit; color: inherit; cursor: pointer; }
+  input { font: inherit; border: 0; outline: 0; background: none; }
+  #head { display: flex; padding: 10px 16px 0; gap: 10px; }
+  #head .logo { width: 34px; height: 44px; background: #4285f4; border-radius: 4px; color: #fff; display: grid; place-items: center; }
+  #title { font-size: 18px; padding: 2px 8px; border-radius: 4px; width: 460px; }
+  #title:focus { outline: 2px solid #0b57d0; }
+  #menus button { padding: 4px 8px; border-radius: 4px; }
+  #menus button:hover, #menus button.on { background: #e8eaed; }
+  #share { margin-left: auto; background: #c2e7ff; border-radius: 20px; padding: 0 24px; height: 40px; font-weight: 500; }
+  #bar { margin: 8px 16px; background: #edf2fa; border-radius: 24px; padding: 9px 20px; display: flex; gap: 18px; color: #444; white-space: pre; }
+  #desk { flex: 1; overflow: auto; }
+  #page { width: 816px; min-height: 900px; margin: 14px auto; background: #fff; border: 1px solid #dadce0; padding: 96px; font: 15px/1.5 Arial, sans-serif; outline: 0; white-space: pre-wrap; }
+  .menu { position: fixed; background: #fff; box-shadow: 0 2px 8px #0005; border-radius: 6px; padding: 6px 0; width: 330px; }
+  .menu button { display: flex; width: 100%; padding: 7px 18px; text-align: left; }
+  .menu button:hover, #tools .menu button:first-child { background: #f1f3f4; }
+  .menu span { margin-left: auto; color: #5f6368; }
+  .ask { position: fixed; left: 50%; top: 26%; width: 520px; margin-left: -260px; background: #fff; border-radius: 10px; box-shadow: 0 8px 40px #0006; padding: 24px; line-height: 2.2; }
+  .ask h3 { font-weight: 400; font-size: 20px; margin-bottom: 10px; }
+  .ask p:last-child { text-align: right; margin-top: 16px; }
+  .ask p:last-child button { color: #0b57d0; font-weight: 600; padding: 0 20px; }
+  #tools { position: fixed; left: 16px; top: 74px; width: 420px; background: #fff; box-shadow: 0 2px 10px #0006; border-radius: 8px; padding: 10px 16px; z-index: 2; }
+  #tools input { width: 370px; }
+  #tools .menu { width: 420px; left: 16px; top: 118px; }
+</style>
+<div id="head"><div class="logo">≣</div><div><input id="title" autocomplete="off"><span> ☆ 🗀 ☁</span><div id="menus"></div></div><button id="share"></button></div>
+<div id="bar">🔍   ↶   ↷   🖨   A✓   🖌   |   100% ▾   |   Arial ▾   |   −  11  +   |   <b>B</b>   <i>I</i>   <u>U</u>   A   🖍   |   🔗   💬   🖼   |   ≡   ⇕   ☑   •≡   1≡</div>
+<div id="desk"><div id="page" contenteditable="true" spellcheck="false"></div></div>
+<script>
+// Each menu: its name, and what is in it. The third of an item is what it opens or does.
+const MENUS = {
+  en: { untitled: "Untitled document", share: "Share", find: "Search the menus (Alt+/)", none: "No results", ok: "OK", cancel: "Cancel", menus: [
+    ["File", [["New", "▸"], ["Open", "Ctrl+O"], ["Make a copy", ""], ["Share", "▸"], ["Email", "▸"], ["Download", "▸", [["Microsoft Word (.docx)", "", "docx"], ["OpenDocument Format (.odt)", "", "odt"], ["PDF Document (.pdf)", "", "pdf"], ["Plain Text (.txt)", "", "txt"], ["EPUB Publication (.epub)", "", "epub"]]], ["Rename", "", "rename"], ["Move", ""], ["Version history", "▸"], ["Details", ""], ["Page setup", "", "setup"], ["Print", "Ctrl+P"]]],
+    ["Edit", [["Undo", "Ctrl+Z"], ["Redo", "Ctrl+Y"], ["Cut", "Ctrl+X"], ["Copy", "Ctrl+C"], ["Paste", "Ctrl+V"], ["Select all", "Ctrl+A"], ["Find and replace", "Ctrl+H"]]],
+    ["View", [["Mode", "▸"], ["Show print layout", ""], ["Show ruler", ""], ["Full screen", ""]]],
+    ["Insert", [["Image", "▸"], ["Table", "▸"], ["Drawing", "▸"], ["Chart", "▸"], ["Horizontal line", ""], ["Emoji", ""], ["Link", "Ctrl+K"], ["Page elements", "▸", [["Table of contents", "", "contents"], ["Header", ""], ["Footer", ""], ["Page numbers", "", "numbers"], ["Watermark", ""]]], ["Comment", "Ctrl+Alt+M"]]],
+    ["Format", [["Text", "▸"], ["Paragraph styles", "▸"], ["Align & indent", "▸"], ["Line & paragraph spacing", "▸"], ["Columns", "▸"], ["Clear formatting", "Ctrl+\\"]]],
+    ["Tools", [["Spelling and grammar", "▸"], ["Word count", "Ctrl+Shift+C", "count"], ["Review suggested edits", ""], ["Compare documents", ""], ["Dictionary", ""], ["Voice typing", "Ctrl+Shift+S"], ["Preferences", ""]]],
+    ["Extensions", [["Add-ons", "▸"], ["Apps Script", ""]]], ["Help", [["Search the menus", "Alt+/", "tools"], ["Help", ""], ["Keyboard shortcuts", "Ctrl+/"]]]],
+    setup: ["Page setup", "Orientation", "Portrait", "Landscape"], count: ["Word count", "Pages", "Words", "Characters"], done: "Page numbers added" },
+  es: { untitled: "Documento sin título", share: "Compartir", find: "Buscar en los menús (Alt+/)", none: "Sin resultados", ok: "Aceptar", cancel: "Cancelar", menus: [
+    ["Archivo", [["Nuevo", "▸"], ["Abrir", "Ctrl+O"], ["Hacer una copia", ""], ["Compartir", "▸"], ["Enviar por correo electrónico", "▸"], ["Descargar", "▸", [["Microsoft Word (.docx)", "", "docx"], ["Formato OpenDocument (.odt)", "", "odt"], ["Documento PDF (.pdf)", "", "pdf"], ["Texto sin formato (.txt)", "", "txt"], ["Publicación EPUB (.epub)", "", "epub"]]], ["Cambiar nombre", "", "rename"], ["Mover", ""], ["Historial de versiones", "▸"], ["Detalles", ""], ["Configuración de página", "", "setup"], ["Imprimir", "Ctrl+P"]]],
+    ["Editar", [["Deshacer", "Ctrl+Z"], ["Rehacer", "Ctrl+Y"], ["Cortar", "Ctrl+X"], ["Copiar", "Ctrl+C"], ["Pegar", "Ctrl+V"], ["Seleccionar todo", "Ctrl+A"], ["Buscar y reemplazar", "Ctrl+H"]]],
+    ["Ver", [["Modo", "▸"], ["Mostrar diseño de impresión", ""], ["Mostrar regla", ""], ["Pantalla completa", ""]]],
+    ["Insertar", [["Imagen", "▸"], ["Tabla", "▸"], ["Dibujo", "▸"], ["Gráfico", "▸"], ["Línea horizontal", ""], ["Emoji", ""], ["Enlace", "Ctrl+K"], ["Elementos de página", "▸", [["Índice", "", "contents"], ["Encabezado", ""], ["Pie de página", ""], ["Números de página", "", "numbers"], ["Marca de agua", ""]]], ["Comentario", "Ctrl+Alt+M"]]],
+    ["Formato", [["Texto", "▸"], ["Estilos de párrafo", "▸"], ["Alinear y aplicar sangría", "▸"], ["Interlineado y espaciado entre párrafos", "▸"], ["Columnas", "▸"], ["Borrar formato", "Ctrl+\\"]]],
+    ["Herramientas", [["Ortografía y gramática", "▸"], ["Recuento de palabras", "Ctrl+Mayús+C", "count"], ["Revisar ediciones sugeridas", ""], ["Comparar documentos", ""], ["Diccionario", ""], ["Dictado por voz", "Ctrl+Mayús+S"], ["Preferencias", ""]]],
+    ["Extensiones", [["Complementos", "▸"], ["Apps Script", ""]]], ["Ayuda", [["Buscar en los menús", "Alt+/", "tools"], ["Ayuda", ""], ["Combinaciones de teclas", "Ctrl+/"]]]],
+    setup: ["Configuración de página", "Orientación", "Vertical", "Horizontal"], count: ["Recuento de palabras", "Páginas", "Palabras", "Caracteres"], done: "Números de página añadidos" },
+  fr: { untitled: "Document sans titre", share: "Partager", find: "Rechercher dans les menus (Alt+/)", none: "Aucun résultat", ok: "OK", cancel: "Annuler", menus: [
+    ["Fichier", [["Nouveau", "▸"], ["Ouvrir", "Ctrl+O"], ["Créer une copie", ""], ["Partager", "▸"], ["Envoyer par e-mail", "▸"], ["Télécharger", "▸", [["Microsoft Word (.docx)", "", "docx"], ["Format OpenDocument (.odt)", "", "odt"], ["Document PDF (.pdf)", "", "pdf"], ["Texte brut (.txt)", "", "txt"], ["Publication EPUB (.epub)", "", "epub"]]], ["Renommer", "", "rename"], ["Déplacer", ""], ["Historique des versions", "▸"], ["Informations", ""], ["Configuration de la page", "", "setup"], ["Imprimer", "Ctrl+P"]]],
+    ["Édition", [["Annuler", "Ctrl+Z"], ["Rétablir", "Ctrl+Y"], ["Couper", "Ctrl+X"], ["Copier", "Ctrl+C"], ["Coller", "Ctrl+V"], ["Tout sélectionner", "Ctrl+A"], ["Rechercher et remplacer", "Ctrl+H"]]],
+    ["Affichage", [["Mode", "▸"], ["Afficher la mise en page", ""], ["Afficher la règle", ""], ["Plein écran", ""]]],
+    ["Insertion", [["Image", "▸"], ["Tableau", "▸"], ["Dessin", "▸"], ["Graphique", "▸"], ["Ligne horizontale", ""], ["Emoji", ""], ["Lien", "Ctrl+K"], ["Éléments de la page", "▸", [["Table des matières", "", "contents"], ["En-tête", ""], ["Pied de page", ""], ["Numéros de page", "", "numbers"], ["Filigrane", ""]]], ["Commentaire", "Ctrl+Alt+M"]]],
+    ["Format", [["Texte", "▸"], ["Styles de paragraphe", "▸"], ["Aligner et mettre en retrait", "▸"], ["Interligne et espacement des paragraphes", "▸"], ["Colonnes", "▸"], ["Supprimer la mise en forme", "Ctrl+\\"]]],
+    ["Outils", [["Orthographe et grammaire", "▸"], ["Statistiques", "Ctrl+Maj+C", "count"], ["Examiner les suggestions", ""], ["Comparer des documents", ""], ["Dictionnaire", ""], ["Saisie vocale", "Ctrl+Maj+S"], ["Préférences", ""]]],
+    ["Extensions", [["Modules complémentaires", "▸"], ["Apps Script", ""]]], ["Aide", [["Rechercher dans les menus", "Alt+/", "tools"], ["Aide", ""], ["Raccourcis clavier", "Ctrl+/"]]]],
+    setup: ["Configuration de la page", "Orientation", "Portrait", "Paysage"], count: ["Statistiques", "Pages", "Mots", "Caractères"], done: "Numéros de page ajoutés" },
+};
+const T = MENUS[navigator.language.slice(0, 2)] ?? MENUS.en;
+const lab = window.lab = { downloads: [], landscape: false, numbers: false };
+const $ = id => document.getElementById(id);
+const plain = s => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+const words = () => $("page").innerText.trim().split(/\s+/).filter(Boolean).length;
+const shut = () => { document.querySelectorAll(".menu, .ask, #tools").forEach(m => m.remove()); document.querySelectorAll("#menus .on").forEach(b => b.classList.remove("on")); };
+const all = T.menus.flatMap(([, items]) => items.flatMap(([name, keys, does]) => Array.isArray(does) ? does : [[name, keys, does]]));
+
+function act(does) {
+  shut();
+  if (["docx", "odt", "pdf", "txt", "epub"].includes(does)) {
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([does === "pdf" ? "%PDF-1.4\n%%EOF\n" : $("page").innerText]));
+    link.download = `${$("title").value}.${does}`;
+    link.click();
+    lab.downloads.push(does);
+  } else if (does === "rename") $("title").select();
+  else if (does === "tools") tools();
+  else if (does === "numbers") { lab.numbers = true; $("page").insertAdjacentHTML("afterbegin", `<div style="text-align:right">1</div>`); }
+  else if (does === "count") {
+    const [name, pages, w, c] = T.count;
+    ask(`<h3>${name}</h3><p>${pages} &nbsp; <b>2</b></p><p>${w} &nbsp; <b>${words()}</b></p><p>${c} &nbsp; <b>${$("page").innerText.trim().length}</b></p><p><button>${T.ok}</button></p>`, shut);
+  } else if (does === "setup") {
+    const [name, way, tall, wide] = T.setup;
+    ask(`<h3>${name}</h3><p>${way}</p><p><label><input type="radio" name="o" ${lab.landscape ? "" : "checked"}> ${tall}</label> &nbsp; <label><input type="radio" name="o" id="wide" ${lab.landscape ? "checked" : ""}> ${wide}</label></p><p><button>${T.cancel}</button><button id="ok">${T.ok}</button></p>`, e => {
+      if (e.target.id === "ok") { lab.landscape = $("wide").checked; $("page").style.width = lab.landscape ? "1056px" : "816px"; }
+      shut();
+    });
+  }
+}
+function ask(what, answered) {
+  document.body.insertAdjacentHTML("beforeend", `<div class="ask">${what}</div>`);
+  document.querySelectorAll(".ask p:last-child button").forEach(b => { b.onclick = answered; });
+}
+function menu(items, x, y, inside) {
+  document.body.insertAdjacentHTML("beforeend", `<div class="menu${inside ? " inside" : ""}" style="left:${x}px;top:${y}px">${items.map(([n, k]) => `<button>${n}<span>${k}</span></button>`).join("")}</div>`);
+  const place = document.body.lastElementChild;
+  [...place.children].forEach((b, i) => {
+    const does = items[i][2];
+    const further = () => { document.querySelector(".menu.inside")?.remove(); const r = b.getBoundingClientRect(); menu(does, r.right, r.top, true); };
+    if (Array.isArray(does)) { b.onmouseenter = further; b.onclick = e => { e.stopPropagation(); if (!document.querySelector(".menu.inside")) further(); }; }
+    else { if (!inside) b.onmouseenter = () => document.querySelector(".menu.inside")?.remove(); b.onclick = () => act(does); }
+  });
+}
+function tools() {
+  shut();
+  document.body.insertAdjacentHTML("beforeend", `<div id="tools">🔍 <input id="tool" autocomplete="off" placeholder="${T.find}"><div class="menu"></div></div>`);
+  const list = document.querySelector("#tools .menu");
+  $("tool").oninput = () => {
+    const asked = plain($("tool").value.trim()).split(/\s+/);
+    const hits = $("tool").value.trim() ? all.filter(([name]) => asked.every(w => plain(name).includes(w))).slice(0, 7) : [];
+    list.innerHTML = hits.map(([n, k]) => `<button>${n}<span>${k}</span></button>`).join("") || `<button disabled>${T.none}</button>`;
+    [...list.children].forEach((b, i) => { b.onclick = () => hits[i] && act(hits[i][2]); });
+  };
+  $("tool").onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); list.querySelector("button:not([disabled])")?.click(); } };
+  $("tool").focus();
+}
+// Documented: Alt+/ (Option+/) finds a tool in the menus, Ctrl+Shift+C (Cmd+Shift+C) counts the words.
+document.addEventListener("keydown", e => {
+  const one = e.ctrlKey || e.metaKey;
+  if (e.altKey && !one && (e.key === "/" || e.code === "Slash" || e.key === "÷")) { e.preventDefault(); tools(); }
+  else if (one && e.shiftKey && e.key.toLowerCase() === "c") { e.preventDefault(); act("count"); }
+  else if (e.key === "Escape") { shut(); $("page").focus(); }
+});
+document.addEventListener("click", e => { if (!e.target.closest(".menu, .ask, #tools, #menus")) shut(); });
+
+if (location.hostname !== "docs.google.com") location.replace("https://docs.google.com/document/create");
+else {
+  if (/create/.test(location.pathname)) history.replaceState(null, "", "/document/d/1LabNewDocument/edit");
+  const fresh = /New/.test(location.pathname);
+  $("title").value = fresh ? T.untitled : "Trail guide";
+  const rename = () => { document.title = `${$("title").value} - Google Docs`; };
+  $("title").oninput = rename; rename();
+  $("title").onfocus = () => $("title").value === T.untitled && $("title").select();
+  $("title").onkeydown = e => { if (e.key === "Enter") $("page").focus(); };
+  $("share").textContent = T.share;
+  $("menus").innerHTML = T.menus.map(([name]) => `<button>${name}</button>`).join("");
+  [...$("menus").children].forEach((b, i) => { b.onclick = e => { e.stopPropagation(); const on = b.classList.contains("on"); shut(); if (!on) { b.classList.add("on"); const r = b.getBoundingClientRect(); menu(T.menus[i][1], r.left, r.bottom + 2); } }; });
+  if (!fresh) $("page").textContent = Array.from({ length: 9 }, (_, i) => `The path ${["goes up", "turns left", "follows the river", "crosses the wood"][i % 4]} for about ${i + 2} km, and there is water at the ${["old mill", "bridge", "chapel"][i % 3]}. `.repeat(1 + i % 3)).join("\n\n");
+  $("page").focus();
+}
+</script>
