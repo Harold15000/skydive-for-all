@@ -26,6 +26,8 @@ const FIELD_ROLES: [&str; 11] = [
 ];
 /// A document takes text too, but a web page is another one, and has everything that can be clicked in it.
 const DOCUMENT_ROLES: [&str; 2] = ["Document", "document text"];
+/// What lists, trees and tables are made of, as Windows and macOS call it. For them, the name of a file in a list is a field.
+const ITEM_ROLES: [&str; 6] = ["ListItem", "TreeItem", "DataItem", "AXRow", "AXCell", "AXList"];
 
 /// What the accessibility of the site where a command would act says. `element == None`: could not be determined, and
 /// the command runs anyway (the log records it).
@@ -55,10 +57,25 @@ impl Target {
         self.lineage.iter().any(takes)
     }
 
-    /// It is a field, or in one. Being in a page is not enough.
+    /// It is a field, or in one. Being in a page is not enough, nor is being the name of a file.
     pub fn is_field(&self) -> bool {
-        self.lineage.iter().any(|e| FIELD_ROLES.contains(&e.role.as_str()))
-            || self.element.as_ref().is_some_and(|e| DOCUMENT_ROLES.contains(&e.role.as_str()))
+        let is_document = self.element.as_ref().is_some_and(|e| DOCUMENT_ROLES.contains(&e.role.as_str()));
+        !self.is_item() && (is_document || self.outer(&FIELD_ROLES).is_some())
+    }
+
+    /// A double click on it opens something, unless it is on a text: there, it selects a word.
+    pub fn opens(&self) -> bool {
+        self.is_item() || !self.is_text_input()
+    }
+
+    /// It is in a list, a tree or a table, and that one is not inside an editor.
+    fn is_item(&self) -> bool {
+        self.outer(&ITEM_ROLES).is_some_and(|item| self.outer(&FIELD_ROLES).is_none_or(|field| field < item))
+    }
+
+    /// How far out the last one with one of these roles is.
+    fn outer(&self, roles: &[&str]) -> Option<usize> {
+        self.lineage.iter().rposition(|e| roles.contains(&e.role.as_str()))
     }
 
     /// One is the other or one of its close ancestors.

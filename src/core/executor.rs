@@ -97,24 +97,11 @@ struct Click {
     focus_before: Option<ElementRef>,
     /// The keyboard already had its time to follow this click. The next key does not wait again.
     waited: bool,
-    /// A double click outside a text field opens something (a folder, a file): the image before it and when it
+    /// A double click outside a text opens something (a folder, a file): the image before it and when it
     /// appeared, until a key has waited for what it opens.
     opens: Option<(Arc<Frame>, f64)>,
-}
-
-impl Click {
-    /// What was clicked, if it was a field.
-    fn field(&self) -> Option<ElementRef> {
-        self.target.element.clone().filter(|_| self.target.is_field())
-    }
-}
-
-/// What the model was told: that the keyboard was not where its click should have put it.
-struct Told {
-    turn: usize,
-    focus: Option<ElementRef>,
-    /// What was clicked, if it was a field.
-    field: Option<ElementRef>,
+    /// When the model was told that this click had not put the keyboard where it should, and what had it.
+    told: Option<(usize, Option<ElementRef>)>,
 }
 
 /// The most a key waits to see what a double click from the same response opened.
@@ -179,7 +166,6 @@ pub struct Executor {
     pub patch_split: Option<(f64, f64)>,
     early_wakes: usize,
     last_click: Option<Click>,
-    told: Option<Told>,
     keyboard: Option<Keyboard>,
     /// With several monitors, the turn of the last command and the window it wrote in. No window if it did something else, like
     /// a click: the keyboard is then wherever that took it.
@@ -312,7 +298,6 @@ impl Executor {
             patch_split: None,
             early_wakes: 0,
             last_click: None,
-            told: None,
             keyboard: None,
             wrote_in: None,
             windows_then: Vec::new(),
@@ -498,7 +483,7 @@ impl Executor {
             self.before_click = self.latest(&on);
         }
         let opens = match command {
-            Command::Click { kind: ClickKind::Double, .. } if !target.is_text_input() => {
+            Command::Click { kind: ClickKind::Double, .. } if target.opens() => {
                 self.latest(&on).map(|f| (f, now_ms()))
             }
             _ => None,
@@ -530,7 +515,7 @@ impl Executor {
         self.note_keyboard(command, ctx, target.element.clone(), started, latest, windows, front);
         match command {
             Command::Click { kind, .. } => {
-                if *kind == ClickKind::Left && target.is_text_input() {
+                if *kind == ClickKind::Left && target.is_field() {
                     self.evidence = Evidence::Focusing;
                 }
                 self.last_click = Some(Click {
@@ -540,6 +525,7 @@ impl Executor {
                     focus_before: before,
                     waited: false,
                     opens,
+                    told: None,
                 });
             }
             Command::Wait { .. } | Command::Scroll { .. } | Command::Move { .. } => {}
@@ -566,7 +552,6 @@ impl Executor {
     /// A new task starts from what the user focused in the meantime.
     pub fn forget_click(&mut self) {
         self.last_click = None;
-        self.told = None;
         self.early_wakes = 0;
         self.keyboard = None;
         self.wrote_in = None;
@@ -889,17 +874,19 @@ impl Executor {
         if !last.target.is_known() || !focus.is_known() || focus.is_related(&last.target) {
             return None;
         }
-        // Some fields take the keyboard for what is clicked around them: a cell of a spreadsheet, the box of a chat, the line of an
-        // editor. The model was told, has looked again, and it is the same: the second time it goes.
-        let is_same = |told: &Told| told.turn != turn && told.focus == focus.element && told.field == last.field();
-        if focus.is_text_input() && self.told.as_ref().is_some_and(is_same) {
-            return None;
-        }
         let types = matches!(step.command, Command::Type(_));
         let edits = edits(&step.command);
         if last.target.is_field() {
-            return (last.turn == turn || edits)
-                .then_some("keyboard focus is not on the field that was clicked; look at the new image and click the field again");
+            // Some fields open another one to write in. The model was told that the keyboard is there, has looked at what its click
+            // did, and writes.
+            let knows = |(told, had): &(usize, Option<ElementRef>)| *told != turn && *had == focus.element;
+            if focus.is_text_input() && last.told.as_ref().is_some_and(knows) {
+                return None;
+            }
+            return (last.turn == turn || edits).then_some(
+                "keyboard focus is not on the field that was clicked; look at the new image and click the field again, or write \
+without clicking if the keyboard is where it should be",
+            );
         }
         // A button or icon can open a field. In the same turn, it only counts if the click moved the keyboard to a
         // field.
@@ -909,7 +896,10 @@ impl Executor {
         if (focus.is_text_input() || !types) && focus.element != last.focus_before {
             return None;
         }
-        Some("the click did not put the keyboard in a text field; look at the new image before typing")
+        Some(
+            "the click did not put the keyboard in a text field; look at the new image, and write without clicking if the keyboard is \
+where it should be",
+        )
     }
 
     /// A double click opens something, and the key that follows in the same response is for what opened («enter the
@@ -1278,8 +1268,9 @@ impl Executor {
                     ));
                 }
                 if let Some(message) = self.focus_doubt(step, &focus, turn) {
-                    let field = self.last_click.as_ref().and_then(Click::field);
-                    self.told = Some(Told { turn, focus: focus.element.clone(), field });
+                    if let Some(click) = self.last_click.as_mut() {
+                        click.told = Some((turn, focus.element.clone()));
+                    }
                     return Err(refuse("focus_changed", message, Rejection::FocusChanged));
                 }
                 // Enter, or a name and a line break, open files in the file explorer.
@@ -1891,6 +1882,33 @@ mod tests {
         assert_eq!(exec.open_wait, None);
     }
 
+    /// The wait was not for the name of the folder, where the double click usually goes: in Explorer it is a field.
+    #[test]
+    fn a_double_click_on_the_name_of_a_folder_opens_it() {
+        for (roles, opens) in [
+            // Explorer with its details, its list and its icons; and with its tiles, or on the icon.
+            (&["Edit", "ListItem", "List", "Pane"][..], true),
+            (&["ListItem", "List", "Pane"], true),
+            // A site with files.
+            (&["Text", "DataItem", "Table", "Document"], true),
+            // Finder with its list, its columns and its icons.
+            (&["AXTextField", "AXCell", "AXRow", "AXOutline"], true),
+            (&["AXTextField", "AXGroup", "AXList", "AXScrollArea"], true),
+            (&["AXImage", "AXGroup", "AXList", "AXList"], true),
+            // A word: in a field, in a page, in a document, and in a list of an editor.
+            (&["Edit", "Window"], false),
+            (&["Text", "Group", "Document"], false),
+            (&["Document", "Pane"], false),
+            (&["AXTextArea", "AXScrollArea"], false),
+            (&["Text", "ListItem", "List", "Edit"], false),
+        ] {
+            let (mut exec, _, _, ctx, desktop) = setup_with(7, &[]);
+            *desktop.under.lock().unwrap() = thing("name", roles);
+            assert!(exec.perform(&Step::parse("click 100 50 double").unwrap(), &ctx).ran());
+            assert_eq!(exec.last_click.unwrap().opens.is_some(), opens, "{roles:?}");
+        }
+    }
+
     #[test]
     fn clicks_when_the_target_is_unchanged() {
         let (mut exec, rec, _, ctx) = setup(7);
@@ -2161,39 +2179,75 @@ mod tests {
         }
     }
 
-    /// The hidden field had the keyboard already: nothing says that the click arrived. The model looks once, and not at each cell.
+    /// What takes the letters had the keyboard already: nothing says that the click arrived. If it was on a chat of the list, the
+    /// text would go to the one before, however many times it is clicked. The model looks at what its click did, and writes.
     #[test]
-    fn a_field_that_takes_what_is_clicked_around_it_goes_the_second_time() {
+    fn what_did_not_move_the_keyboard_is_looked_at_before_writing() {
         let (mut exec, rec, _, mut ctx, desktop) = setup_with(7, &[]);
-        *desktop.under.lock().unwrap() = thing("A1", &["Group", "Document"]);
-        *desktop.focus.lock().unwrap() = thing("hidden", &["Edit", "Document"]);
-        let mut fill = |ctx: &StepContext| {
-            assert!(exec.perform(&Step::parse("click 100 50").unwrap(), ctx).ran());
-            exec.perform(&Step::parse("type hola").unwrap(), ctx)
-        };
-        assert_eq!(fill(&ctx).code(), Some("focus_changed"));
-        assert_eq!(fill(&ctx).code(), Some("focus_changed"), "in the same response it has not looked");
-        ctx.turn += 1;
-        assert!(fill(&ctx).ran());
-        *desktop.under.lock().unwrap() = thing("B1", &["Group", "Document"]);
-        assert!(fill(&ctx).ran());
-        // The keyboard is in another field: that is new, and it is told.
-        *desktop.focus.lock().unwrap() = thing("search", &["Edit", "Document"]);
-        assert_eq!(fill(&ctx).code(), Some("focus_changed"));
-        assert_eq!(rec.0.lock().unwrap().iter().filter(|a| matches!(a, InputAction::Text(_))).count(), 2);
-    }
-
-    /// Between two fields, only for the same one: the text for the subject does not go to the address because the body was missed.
-    #[test]
-    fn with_two_fields_it_only_insists_on_the_same_one() {
-        let (mut exec, _, _, mut ctx, desktop) = setup_with(7, &[]);
-        *desktop.focus.lock().unwrap() = thing("to", &["Edit", "Document"]);
-        for (field, code) in [("subject", Some("focus_changed")), ("body", Some("focus_changed")), ("body", None), ("subject", Some("focus_changed"))] {
-            *desktop.under.lock().unwrap() = thing(field, &["Edit", "Document"]);
+        *desktop.focus.lock().unwrap() = thing("message", &["Edit", "Document"]);
+        for name in ["Ana", "Ana", "Eva"] {
+            *desktop.under.lock().unwrap() = thing(name, &["ListItem", "Document"]);
             assert!(exec.perform(&Step::parse("click 100 50").unwrap(), &ctx).ran());
-            assert_eq!(exec.perform(&Step::parse("type hola").unwrap(), &ctx).code(), code, "{field}");
+            assert_eq!(exec.evidence, Evidence::None, "a click on a chat is not one in a field: it needs its own proof");
+            for _ in 0..2 {
+                assert_eq!(exec.perform(&Step::parse("type hola").unwrap(), &ctx).code(), Some("focus_changed"), "{name}");
+            }
             ctx.turn += 1;
         }
+        assert!(exec.perform(&Step::parse("type hola").unwrap(), &ctx).ran());
+        assert_eq!(rec.0.lock().unwrap().iter().filter(|a| matches!(a, InputAction::Text(_))).count(), 1);
+    }
+
+    /// The model is told that the keyboard is in another field. It writes there if it does so after having looked, without another
+    /// click; to click the field again is not to say that it is right.
+    #[test]
+    fn it_writes_in_another_field_only_when_the_model_knows() {
+        let (mut exec, _, _, mut ctx, desktop) = setup_with(7, &[]);
+        let no = Some("focus_changed");
+        let turns = [
+            ("body", true, "to", no),
+            ("body", true, "to", no),
+            ("body", false, "to", None),
+            // The keyboard is in another one: that is new.
+            ("body", false, "search", no),
+            ("body", false, "search", None),
+            // And what it knew of a click is not for the next one.
+            ("subject", true, "search", no),
+        ];
+        for (n, (field, clicks, focus, code)) in turns.into_iter().enumerate() {
+            *desktop.focus.lock().unwrap() = thing(focus, &["Edit", "Document"]);
+            *desktop.under.lock().unwrap() = thing(field, &["Edit", "Document"]);
+            if clicks {
+                assert!(exec.perform(&Step::parse("click 100 50").unwrap(), &ctx).ran());
+            }
+            assert_eq!(exec.perform(&Step::parse("type hola").unwrap(), &ctx).code(), code, "{n}");
+            if code.is_some() {
+                assert_eq!(exec.perform(&Step::parse("type hola").unwrap(), &ctx).code(), code, "{n}: in the same response it has not looked");
+            }
+            ctx.turn += 1;
+        }
+    }
+
+    /// A button opens a field a moment after the click, and the model had been told of another click before: it still waits for it.
+    #[test]
+    fn what_was_told_of_a_click_is_not_for_the_next_one() {
+        let (mut exec, rec, _, mut ctx, desktop) = setup_with(7, &[]);
+        *desktop.focus.lock().unwrap() = thing("search", &["Edit", "Document"]);
+        *desktop.under.lock().unwrap() = thing("a message", &["Group", "Document"]);
+        assert!(exec.perform(&Step::parse("click 100 50").unwrap(), &ctx).ran());
+        assert_eq!(exec.perform(&Step::parse("type hola").unwrap(), &ctx).code(), Some("focus_changed"));
+        ctx.turn += 5;
+        *desktop.under.lock().unwrap() = thing("compose", &["Button", "Document"]);
+        assert!(exec.perform(&Step::parse("click 200 50").unwrap(), &ctx).ran());
+        let opens = desktop.clone();
+        let opening = std::thread::spawn(move || {
+            sleep_ms(100.0);
+            *opens.focus.lock().unwrap() = thing("to", &["Edit", "Document"]);
+        });
+        assert!(exec.perform(&Step::parse("type ana").unwrap(), &ctx).ran());
+        assert_eq!(desktop.focus.lock().unwrap().label, "to", "it did not wait");
+        opening.join().unwrap();
+        assert_eq!(rec.0.lock().unwrap().last(), Some(&InputAction::Text("ana".into())));
     }
 
     #[test]
