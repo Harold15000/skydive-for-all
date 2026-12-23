@@ -2836,8 +2836,10 @@ have changed things since, so only the new image counts. Never repeat what was s
                 || !self.gate.is_current(run)
         };
         // The rest of a discarded response is usually a few words away. Once it arrives, the next request can
-        // continue from there and the model keeps all the images it saw.
-        if (refused || woke_up) && !held_up && uses_socket && lost.is_none() && ending.is_none() && !is_void(&s) {
+        // continue from there and the model keeps all the images it saw. With several monitors also after looking closer:
+        // without them, it would have to look at the other ones again.
+        let waits_for_rest = refused || woke_up || stage.is_some();
+        if waits_for_rest && !held_up && uses_socket && lost.is_none() && ending.is_none() && !is_void(&s) {
             let end = now_ms() + REPLY_TAIL;
             while s.streaming && reply.chain().is_none() && !reply.fell_back() && now_ms() < end && !is_void(&s) {
                 drop(s);
@@ -2897,8 +2899,8 @@ have changed things since, so only the new image counts. Never repeat what was s
         let read = commands + chosen;
         if read > 0 && read == line_count && lost.is_none() && !held_up && !is_void(&s) {
             if let Some(mut next) = reply.chain() {
-                if next.lines == line_count || (next.lines > line_count && (refused || woke_up)) {
-                    if refused && next.lines > line_count {
+                if next.lines == line_count || (next.lines > line_count && waits_for_rest) {
+                    if next.lines > line_count && (refused || !woke_up) {
                         results.push("The lines after that one did not run.".into());
                     }
                     next.from = s.history.len();

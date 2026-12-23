@@ -147,7 +147,7 @@ fn session(data: &Path) -> Result<(), String> {
     let picker = compositor.clone();
     let frames = LinFrames::start(Box::new(move || picker.focused_output()))?;
     frames.obey(config.read_rules());
-    let desktop =Arc::new(LinDesktop::new(frames.clone(), compositor.clone(), config.launch_prefix.clone()));
+    let desktop = Arc::new(LinDesktop::new(frames.clone(), compositor.clone(), config.launch_prefix.clone()));
     apps::warm(apps::Languages { system: system_language(), spoken: languages.clone() });
 
     let capsule_slot: Arc<OnceLock<Arc<LinCapsule>>> = Arc::new(OnceLock::new());

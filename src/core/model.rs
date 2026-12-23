@@ -342,6 +342,8 @@ pub struct ScriptedModel {
     /// How long it takes to give the first output and between lines.
     pub first_ms: f64,
     pub line_ms: f64,
+    /// How long the end of a reply takes to arrive after its last line.
+    pub tail_ms: f64,
     pub requests: Mutex<Vec<Value>>,
     /// The instructions for each requested warm-up.
     pub primed: Mutex<Vec<Arc<String>>>,
@@ -361,6 +363,7 @@ impl ScriptedModel {
             script: Box::new(script),
             first_ms: 0.0,
             line_ms: 0.0,
+            tail_ms: 0.0,
             requests: Mutex::new(vec![]),
             primed: Mutex::new(vec![]),
             reflect_script: None,
@@ -407,6 +410,7 @@ impl Model for ScriptedModel {
             super::clock::sleep_ms(self.line_ms);
             sink.line(line.clone(), super::clock::now_ms());
         }
+        super::clock::sleep_ms(self.tail_ms);
         let id = {
             let mut n = self.next_id.lock().unwrap();
             *n += 1;

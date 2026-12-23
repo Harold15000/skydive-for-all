@@ -179,6 +179,33 @@ fn if_the_chain_is_lost_on_the_way_it_does_not_act_on_another_screen_from_memory
     s.brain.shutdown();
 }
 
+/// The end of a response arrives a little after the line that ends it.
+#[test]
+fn after_looking_closer_it_still_has_the_other_screens() {
+    let several = Several::three();
+    let mut model = turns(&[&["inspect 100 50 200 100"], &["screen 1", "click 400 240"]]);
+    model.tail_ms = 40.0;
+    let s = over(&several, model);
+    s.brain.submit("dale a me gusta al vídeo");
+    assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
+    assert_eq!(s.requests()[1]["previous_response_id"], "resp_1");
+    assert_eq!(s.sent(), [InputAction::Click(Point::new(-200.0, 80.0), 1)]);
+    s.brain.shutdown();
+}
+
+#[test]
+fn the_lines_after_looking_closer_do_not_take_the_other_screens_away() {
+    let several = Several::three();
+    let s = over(&several, turns(&[&["inspect 100 50 200 100", "click 150 75"], &["screen 1", "click 400 240"]]));
+    s.brain.submit("dale a me gusta al vídeo");
+    assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
+    let requests = s.requests();
+    assert_eq!(requests[1]["previous_response_id"], "resp_1");
+    assert_eq!(requests[1]["input"][0]["content"], "Results:\ninspect: see the new image\nThe lines after that one did not run.");
+    assert_eq!(s.sent(), [InputAction::Click(Point::new(-200.0, 80.0), 1)]);
+    s.brain.shutdown();
+}
+
 #[test]
 fn a_screen_that_does_not_exist_is_said() {
     let several = Several::three();
