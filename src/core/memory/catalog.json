@@ -320,7 +320,7 @@
     "if it is not open: open_app WhatsApp, or on Linux key mod+t, type https://web.whatsapp.com\\n; then wait 5000",
     "key ctrl+alt+n, type {name}, wait 1500",
     "when the list shows {name} first: key return, wait 1000",
-    "the cursor is in the box of the message: type {text}\\n"
+    "the cursor is in the message box: type {text}; key return sends it"
    ],
    "avoid": ["clicking the chat or the box: the keyboard is already there"],
    "tested": "replica",
@@ -335,9 +335,9 @@
      "tier": "standard",
      "app": "0.2.1",
      "date": "2026-12-23",
-     "recipe": "5f64d6bcda30",
+     "recipe": "f555d27f3583",
      "task": "d1fc4065b475",
-     "with": {"runs": 3, "wins": 3, "requests": 6, "seconds": 19.01},
+     "with": {"runs": 3, "wins": 3, "requests": 6, "seconds": 10.86},
      "without": {"runs": 3, "wins": 3, "requests": 7, "seconds": 41.01}
     }
    ]
@@ -597,9 +597,10 @@
    "steps": [
     "if Gmail is not open: key mod+t, type https://mail.google.com\\n, wait 5000",
     "click Compose, wait 1500",
-    "the cursor is in the first box: type {address}, key tab, type {subject}, key tab, type {text}, key mod+return"
+    "the cursor is in the first box: type {address}, key tab, type {subject}, key tab, type {text}; key mod+return sends it",
+    "with only a name: type it, wait 1500, key return if the list shows it first"
    ],
-   "avoid": ["clicking the boxes or the Send button"],
+   "avoid": ["clicking the boxes or Send"],
    "tested": "replica",
    "sources": ["https://support.google.com/mail/answer/6594", "https://support.google.com/mail/answer/90559"],
    "proof": [
@@ -609,10 +610,10 @@
      "tier": "standard",
      "app": "0.2.1",
      "date": "2026-12-23",
-     "recipe": "de109ed0a022",
-     "task": "e3436cd1136f",
-     "with": {"runs": 3, "wins": 3, "requests": 4, "seconds": 18.8},
-     "without": {"runs": 3, "wins": 3, "requests": 5, "seconds": 34.83}
+     "recipe": "e5c65d778867",
+     "task": "2f3079c9f766",
+     "with": {"runs": 3, "wins": 3, "requests": 4, "seconds": 8.33},
+     "without": {"runs": 3, "wins": 3, "requests": 6, "seconds": 9.34}
     }
    ]
   },

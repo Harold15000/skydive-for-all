@@ -1,7 +1,8 @@
 <!doctype html>
 <!-- A local stand-in for Gmail, to test recipes without an account: where things are, how a whole category is selected
-     (https://support.google.com/mail/answer/7401), the search operators (https://support.google.com/mail/answer/7190) and
-     the keyboard shortcuts that work without turning them on (https://support.google.com/mail/answer/6594).
+     (https://support.google.com/mail/answer/7401), the search operators (https://support.google.com/mail/answer/7190), the
+     keyboard shortcuts that work without turning them on (https://support.google.com/mail/answer/6594) and the list of
+     people as a part of a name is typed, where Enter takes one (https://support.google.com/mail/answer/90559).
      What was sent and what is left is in window.lab. -->
 <meta charset="utf-8">
 <title>Gmail</title>
@@ -43,6 +44,10 @@
   #new { position: fixed; right: 76px; bottom: 0; width: 566px; height: 560px; background: #fff; border-radius: 10px 10px 0 0; box-shadow: 0 8px 24px #0005; display: flex; flex-direction: column; }
   #new header { background: #f2f6fc; padding: 11px 16px; font-weight: 600; display: flex; border-radius: 10px 10px 0 0; }
   #new header button { margin-left: auto; }
+  #who { position: absolute; left: 44px; top: 78px; width: 440px; background: #fff; border-radius: 4px; box-shadow: 0 4px 12px #0005; }
+  #who p { padding: 9px 16px; cursor: pointer; }
+  #who p.on { background: #e8eaed; }
+  #who i { font-style: normal; color: #5f6368; }
   #new label { display: flex; gap: 8px; padding: 9px 16px; border-bottom: 1px solid #eee; color: #5f6368; }
   #new textarea { flex: 1; padding: 14px 16px; }
   #new footer { padding: 12px 16px; display: flex; gap: 20px; align-items: center; color: #5f6368; }
@@ -62,23 +67,25 @@ const T = {
         page: n => `All <b>${n}</b> conversations on this page are selected.`, rest: (n, w) => `Select all ${n} conversations in ${w}`, whole: (n, w) => `All <b>${n}</b> conversations in ${w} are selected.`, clear: "Clear selection",
         sure: n => `This action will affect all ${n} conversations. Are you sure you want to continue?`, ok: "OK", cancel: "Cancel", title: "Confirm bulk action",
         select: "Select", refresh: "Refresh", more: "More", readall: "Mark all as read", archive: "Archive", spam: "Report spam", remove: "Delete", read: "Mark as read", back: "Back",
-        fresh: "New Message", to: "To", subject: "Subject", send: "Send", sent: "Message sent", moved: n => `${n} conversations moved to Trash.`, marked: n => `${n} conversations marked as read.`, empty: "No messages matched your search.", none: "Nothing here.", reply: "Reply", forward: "Forward", of: "of", results: "search results" },
+        fresh: "New Message", to: "To", subject: "Subject", send: "Send", sent: "Message sent", bad: a => `The address "${a}" in the "To" field was not recognized. Please make sure that all addresses are properly formed.`, moved: n => `${n} conversations moved to Trash.`, marked: n => `${n} conversations marked as read.`, empty: "No messages matched your search.", none: "Nothing here.", reply: "Reply", forward: "Forward", of: "of", results: "search results" },
   es: { compose: "Redactar", search: "Buscar en el correo", folders: ["Recibidos", "Destacados", "Pospuestos", "Enviados", "Borradores", "Más"], tabs: ["Principal", "Promociones", "Social"], all: "Todos", trash: "Papelera",
         page: n => `Se han seleccionado las <b>${n}</b> conversaciones de esta página.`, rest: (n, w) => `Seleccionar las ${n} conversaciones de ${w}`, whole: (n, w) => `Se han seleccionado las <b>${n}</b> conversaciones de ${w}.`, clear: "Borrar selección",
         sure: n => `Esta acción afectará a las ${n} conversaciones. ¿Seguro que quieres continuar?`, ok: "Aceptar", cancel: "Cancelar", title: "Confirmar acción en bloque",
         select: "Seleccionar", refresh: "Actualizar", more: "Más", readall: "Marcar todo como leído", archive: "Archivar", spam: "Marcar como spam", remove: "Eliminar", read: "Marcar como leído", back: "Volver",
-        fresh: "Mensaje nuevo", to: "Para", subject: "Asunto", send: "Enviar", sent: "Mensaje enviado", moved: n => `${n} conversaciones movidas a la papelera.`, marked: n => `${n} conversaciones marcadas como leídas.`, empty: "Ningún mensaje coincide con tu búsqueda.", none: "Aquí no hay nada.", reply: "Responder", forward: "Reenviar", of: "de", results: "resultados de búsqueda" },
+        fresh: "Mensaje nuevo", to: "Para", subject: "Asunto", send: "Enviar", sent: "Mensaje enviado", bad: a => `No se reconoce la dirección «${a}» del campo «Para». Comprueba que todas las direcciones estén bien escritas.`, moved: n => `${n} conversaciones movidas a la papelera.`, marked: n => `${n} conversaciones marcadas como leídas.`, empty: "Ningún mensaje coincide con tu búsqueda.", none: "Aquí no hay nada.", reply: "Responder", forward: "Reenviar", of: "de", results: "resultados de búsqueda" },
   fr: { compose: "Nouveau message", search: "Rechercher dans les messages", folders: ["Boîte de réception", "Messages suivis", "En attente", "Messages envoyés", "Brouillons", "Plus"], tabs: ["Principale", "Promotions", "Réseaux sociaux"], all: "Tous les messages", trash: "Corbeille",
         page: n => `Les <b>${n}</b> conversations de cette page sont sélectionnées.`, rest: (n, w) => `Sélectionner toutes les conversations (${n}) dans ${w}`, whole: (n, w) => `Les <b>${n}</b> conversations dans ${w} sont sélectionnées.`, clear: "Annuler la sélection",
         sure: n => `Cette action concernera les ${n} conversations. Voulez-vous continuer ?`, ok: "OK", cancel: "Annuler", title: "Confirmer l'action groupée",
         select: "Sélectionner", refresh: "Actualiser", more: "Plus", readall: "Tout marquer comme lu", archive: "Archiver", spam: "Signaler comme spam", remove: "Supprimer", read: "Marquer comme lu", back: "Retour",
-        fresh: "Nouveau message", to: "À", subject: "Objet", send: "Envoyer", sent: "Message envoyé", moved: n => `${n} conversations placées dans la corbeille.`, marked: n => `${n} conversations marquées comme lues.`, empty: "Aucun message ne correspond à votre recherche.", none: "Il n'y a rien ici.", reply: "Répondre", forward: "Transférer", of: "sur", results: "résultats de recherche" },
+        fresh: "Nouveau message", to: "À", subject: "Objet", send: "Envoyer", sent: "Message envoyé", bad: a => `L'adresse « ${a} » du champ « À » n'a pas été reconnue. Vérifiez que toutes les adresses sont correctes.`, moved: n => `${n} conversations placées dans la corbeille.`, marked: n => `${n} conversations marquées comme lues.`, empty: "Aucun message ne correspond à votre recherche.", none: "Il n'y a rien ici.", reply: "Répondre", forward: "Transférer", of: "sur", results: "résultats de recherche" },
 }[navigator.language.slice(0, 2)] ?? {};
 const $ = id => document.getElementById(id);
 const safe = s => String(s).replace(/[&<>"]/g, c => `&#${c.charCodeAt()};`);
 const DAY = 864e5, now = Date.now();
 const SHOPS = ["Decathlon", "Booking.com", "Zalando", "Lidl", "IKEA", "Fnac", "Ryanair", "Udemy", "Nike", "Steam", "Glovo"], NETS = ["LinkedIn", "Instagram", "Facebook", "Pinterest"];
 const PEOPLE = [["Laura Prieto", "laura.prieto@example.com"], ["Marc Dubois", "marc.dubois@example.com"], ["Oliver Stone", "oliver.stone@example.com"], ["Gestoría Alba", "info@example.org"], ["Nadia Haddad", "nadia@example.net"], ["Tom Baker", "tom.baker@example.com"]];
+// The first one with a name is not always the one: this one has written nothing.
+const KNOWN = [["Marc Duval", "marc.duval@example.net"], ...PEOPLE];
 const mails = [];
 const add = (tab, from, address, subject, body, days, more = {}) => mails.push({ id: mails.length, tab, from, address, subject, body, at: now - days * DAY, unread: days < 9 && mails.length % 3 === 0, files: [], size: 40e3, where: "inbox", ...more });
 for (let i = 0; i < 62; i++) {
@@ -180,11 +187,32 @@ function write(to = "", subject = "") {
   $("to").value = to; $("subject").value = subject;
   const send = () => {
     if (!$("to").value.trim()) return;
+    // A name is nobody until one of the list is taken.
+    if (!$("to").value.includes("@")) return toast(T.bad(safe($("to").value.trim())));
     lab.sent.push({ to: $("to").value.trim(), subject: $("subject").value.trim(), body: $("body").value.trim() });
     $("new").remove(); toast(T.sent);
   };
-  // Enter after an address closes it, and stays in the field.
-  $("to").onkeydown = e => { if (e.key === "Enter" && !e.ctrlKey && !e.metaKey) e.preventDefault(); };
+  // As a part of a name or of an address is typed, who it may be: the arrows go along the list, and Enter or a click take one.
+  // Enter after an address closes it. The cursor stays in the field.
+  let at = 0;
+  const list = () => {
+    const typed = $("to").value.trim().toLowerCase();
+    return typed && !typed.includes(">") ? KNOWN.filter(who => who.join(" ").toLowerCase().includes(typed)) : [];
+  };
+  const suggest = () => {
+    $("who")?.remove();
+    if (!list().length || document.activeElement !== $("to")) return;
+    $("new").insertAdjacentHTML("beforeend", `<div id="who">${list().map(([name, address], i) => `<p class="${i === at ? "on" : ""}">${name}<br><i>${address}</i></p>`).join("")}</div>`);
+    [...$("who").children].forEach((p, i) => { p.onmousedown = e => { e.preventDefault(); take(i); }; });
+  };
+  const take = i => { const [name, address] = list()[i]; $("to").value = `${name} <${address}>`; suggest(); };
+  $("to").oninput = () => { at = 0; suggest(); };
+  $("to").onblur = () => $("who")?.remove();
+  $("to").onkeydown = e => {
+    const many = $("who") ? list().length : 0;
+    if (many && (e.key === "ArrowDown" || e.key === "ArrowUp")) { e.preventDefault(); at = (at + (e.key === "ArrowDown" ? 1 : many - 1)) % many; suggest(); }
+    else if (e.key === "Enter" && !e.ctrlKey && !e.metaKey) { e.preventDefault(); if (many) take(at); }
+  };
   $("new").addEventListener("keydown", e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); send(); } });
   $("send").onclick = send;
   $("shut").onclick = () => $("new").remove();

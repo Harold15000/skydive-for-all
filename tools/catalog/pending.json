@@ -383,7 +383,7 @@
    "steps": [
     "key mod+k, type {name}, wait 1200",
     "when the list shows {name} first: key return, wait 1000",
-    "the cursor is in the box of the message: type {text}\\n"
+    "the cursor is in the message box: type {text}; key return sends it"
    ],
    "avoid": ["clicking the person or the box: the keyboard is already there"],
    "tested": "replica",
@@ -769,7 +769,7 @@
     "if it is not open: open_app WhatsApp, or without the app key cmd+t, type https://web.whatsapp.com\\n; then wait 5000",
     "key cmd+n (cmd+ctrl+n on the web), type {name}, wait 1500",
     "when the list shows {name} first: key return, wait 1000",
-    "the cursor is in the box of the message: type {text}\\n"
+    "the cursor is in the message box: type {text}; key return sends it"
    ],
    "avoid": ["clicking the chat or the box: the keyboard is already there"],
    "tested": "replica",

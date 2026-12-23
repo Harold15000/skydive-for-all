@@ -47,7 +47,7 @@
    },
    {
     "in": "fr-FR",
-    "text": "Avec Gmail, envoie un e-mail à marc.dubois@example.com, objet Devis, pour lui dire que le devis est accepté.",
+    "text": "Avec Gmail, envoie un e-mail à Marc Dubois, objet Devis, pour lui dire que le devis est accepté.",
     "to": "marc.dubois@example.com",
     "subject": "devis",
     "expect": "accept"
