@@ -131,12 +131,17 @@ struct Learned<'a> {
     recipe: &'a Recipe,
     when: HashSet<String>,
     said: HashSet<String>,
+    /// All of them, as many times as they count: «when» and «said», double.
+    all: Vec<String>,
 }
 
 impl Learned<'_> {
     fn new(recipe: &Recipe) -> Learned<'_> {
-        let words = |text: &str| terms(text).into_iter().collect();
-        Learned { recipe, when: words(&recipe.when), said: words(&recipe.said) }
+        let (when, said) = (terms(&recipe.when), terms(&recipe.said));
+        let mut all = [&when[..], &when, &said, &said].concat();
+        all.extend(terms(&recipe.app));
+        all.extend(recipe.steps.iter().flat_map(|s| terms(s)));
+        Learned { recipe, when: when.into_iter().collect(), said: said.into_iter().collect(), all }
     }
 }
 
@@ -354,14 +359,13 @@ impl Memory {
         if spoken.is_empty() || learned.is_empty() {
             return found;
         }
-        let docs: Vec<Vec<String>> = learned.iter().map(|l| document(l.recipe)).collect();
         let when_context = context_terms(learned.iter().map(|l| &l.when));
         let said_context = context_terms(learned.iter().map(|l| &l.said));
-        let n = docs.len() as f64;
-        let mean = docs.iter().map(Vec::len).sum::<usize>() as f64 / n;
+        let n = learned.len() as f64;
+        let mean = learned.iter().map(|l| l.all.len()).sum::<usize>() as f64 / n;
         let mut df: HashMap<&str, usize> = HashMap::new();
-        for d in &docs {
-            let unique: HashSet<&str> = d.iter().map(String::as_str).collect();
+        for l in learned {
+            let unique: HashSet<&str> = l.all.iter().map(String::as_str).collect();
             for t in unique {
                 *df.entry(t).or_default() += 1;
             }
@@ -370,18 +374,16 @@ impl Memory {
         // what distinguishes its «when» or «said».
         let needed = spoken.len().min(2);
         let mut scored: Vec<(f64, usize)> = vec![];
-        for (i, d) in docs.iter().enumerate() {
+        for (i, l) in learned.iter().enumerate() {
             let mut tf: HashMap<&str, usize> = HashMap::new();
-            for t in d {
+            for t in &l.all {
                 *tf.entry(t.as_str()).or_default() += 1;
             }
             let matched = spoken.iter().filter(|q| tf.contains_key(q.as_str())).count();
-            if matched < needed
-                || !(covers(&learned[i].when, &when_context, &spoken) || covers(&learned[i].said, &said_context, &spoken))
-            {
+            if matched < needed || !(covers(&l.when, &when_context, &spoken) || covers(&l.said, &said_context, &spoken)) {
                 continue;
             }
-            let length = d.len() as f64;
+            let length = l.all.len() as f64;
             let score: f64 = query
                 .iter()
                 .filter_map(|q| {
@@ -760,19 +762,6 @@ pub fn terms(text: &str) -> Vec<String> {
         .filter(|w| w.chars().count() >= 3 && !STOP.contains(w))
         .map(|w| w.chars().take(5).collect())
         .collect()
-}
-
-/// What is looked for in a recipe: «when» and «said» count double.
-fn document(r: &Recipe) -> Vec<String> {
-    let mut doc = vec![];
-    for text in [&r.when, &r.said] {
-        let t = terms(text);
-        doc.extend(t.iter().cloned());
-        doc.extend(t);
-    }
-    doc.extend(terms(&r.app));
-    doc.extend(r.steps.iter().flat_map(|s| terms(s)));
-    doc
 }
 
 /// What appears in more than half of these lists (counting non-empty ones with 3 or more items) is context, like the
