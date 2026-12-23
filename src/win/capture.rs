@@ -249,15 +249,21 @@ pub fn pointer_display() -> Option<Rect> {
 
 fn run(shared: &Shared, monitors: &Monitors) {
     ensure_com();
-    let d3d = match D3d::new() {
-        Ok(d) => d,
-        Err(e) => return shared.set_error(Some(e)),
-    };
+    let device = || D3d::new().inspect_err(|e| shared.set_error(Some(e.clone())));
+    let mut d3d = device();
     // While no one is using it, it is closed (and the yellow border goes away).
     while shared.rest() {
         let mut stream: Option<Stream> = None;
         let mut layout_checked = 0.0;
         while shared.is_wanted() {
+            // The graphics driver can fail for a moment, or start again: the device from before is lost.
+            let Ok(ready) = &d3d else {
+                d3d = device();
+                if d3d.is_err() {
+                    sleep_ms(500.0);
+                }
+                continue;
+            };
             let now = now_ms();
             if stream.is_none() || now - layout_checked > LAYOUT_CHECK_MS {
                 layout_checked = now;
@@ -265,7 +271,7 @@ fn run(shared: &Shared, monitors: &Monitors) {
                 let handle = monitors.handle(&shared.monitor);
                 if stream.as_ref().is_none_or(|s| Some(s.monitor) != handle) {
                     stream = None;
-                    match handle.ok_or_else(|| "capture: the monitor is gone".to_string()).and_then(|h| Stream::open(&d3d, h)) {
+                    match handle.ok_or_else(|| "capture: the monitor is gone".to_string()).and_then(|h| Stream::open(ready, h)) {
                         Ok(s) => {
                             shared.set_error(None);
                             shared.motion.awake(now_ms());
@@ -274,6 +280,7 @@ fn run(shared: &Shared, monitors: &Monitors) {
                         Err(e) => {
                             shared.set_error(Some(e));
                             sleep_ms(500.0);
+                            d3d = device();
                             continue;
                         }
                     }
@@ -281,7 +288,7 @@ fn run(shared: &Shared, monitors: &Monitors) {
             }
             let Some(s) = stream.as_mut() else { continue };
             let looked = now_ms();
-            match s.next(&d3d) {
+            match s.next(ready) {
                 Ok(Some((image, composed))) => shared.show(image, composed, composed.max(looked - LAG_MS)),
                 // No changes: only counts if this capture already sent its image.
                 Ok(None) => {
@@ -293,6 +300,7 @@ fn run(shared: &Shared, monitors: &Monitors) {
                     shared.set_error(Some(e));
                     stream = None;
                     sleep_ms(200.0);
+                    d3d = device();
                     continue;
                 }
             }
