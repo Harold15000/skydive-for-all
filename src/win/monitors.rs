@@ -84,7 +84,7 @@ impl Monitors {
 
     /// The handle that this one has now. None if it has gone or it is not as it was.
     pub fn handle(&self, monitor: &Monitor) -> Option<HMONITOR> {
-        self.now().into_iter().find(|(_, m)| m == monitor).map(|(handle, _)| handle)
+        self.now().into_iter().find(|(_, m)| m.is_as(monitor)).map(|(handle, _)| handle)
     }
 }
 

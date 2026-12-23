@@ -19,6 +19,14 @@ pub struct Monitor {
     pub scale: f64,
 }
 
+impl Monitor {
+    /// The same one, as it was: a capture of it is still good. What people call it does not matter, and it can come later.
+    pub fn is_as(&self, other: &Monitor) -> bool {
+        let look = |m: &Monitor| (m.rect, m.width, m.height, m.scale);
+        self.id == other.id && look(self) == look(other)
+    }
+}
+
 /// A monitor as the user sees it in a list.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Listed {

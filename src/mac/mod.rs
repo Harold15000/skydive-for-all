@@ -9,6 +9,7 @@ pub mod capture;
 pub mod desktop;
 pub mod hooks;
 pub mod input;
+pub mod monitors;
 pub mod overlay;
 pub mod permissions;
 /// The key, as on Linux: `OPENAI_API_KEY`, or a private `key.txt` in the data folder. The one in the keychain belongs

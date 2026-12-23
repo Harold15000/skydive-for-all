@@ -1,0 +1,212 @@
+//! The displays of a Mac: where each one is on the desktop, in points, how many pixels a point has, and a name that is the same
+//! after restarting.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use dispatch2::DispatchQueue;
+use objc2::MainThreadMarker;
+use objc2::rc::Retained;
+use objc2_app_kit::NSScreen;
+use objc2_core_graphics::{
+    CGDirectDisplayID, CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayIsBuiltin, CGDisplayMode, CGDisplayModelNumber,
+    CGDisplaySerialNumber, CGDisplayVendorNumber, CGError, CGEvent, CGGetActiveDisplayList, CGMainDisplayID,
+};
+use objc2_foundation::{NSPoint, NSRect, NSSize};
+
+use crate::core::clock::now_ms;
+use crate::core::geometry::{Point, Rect};
+use crate::core::screens::{Monitor, Room, containing, ids};
+use crate::locale::ui;
+
+/// More than a Mac can have.
+const MAX_DISPLAYS: usize = 32;
+/// How often to look again at what can change without any of them moving: the pixels of a point, and what they are called.
+const LOOK_AGAIN_MS: f64 = 1_000.0;
+/// What the menu bar takes at the top of each display. Where it is taller, the system takes the windows down by itself.
+const MENU_BAR: f64 = 25.0;
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A display as it is now.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Display {
+    /// In points, from the top left corner of the main one.
+    pub rect: Rect,
+    /// The pixels of a point.
+    pub scale: f64,
+}
+
+/// The ones that are on, from left to right.
+pub fn displays() -> Vec<Display> {
+    active().into_iter().map(|(id, rect)| Display { rect, scale: scale(id) }).collect()
+}
+
+/// The place of each one that is on, from left to right: two equal ones always come in the same order. The main one is always
+/// there, also while they sleep.
+fn active() -> Vec<(CGDirectDisplayID, Rect)> {
+    let mut found = [0; MAX_DISPLAYS];
+    let mut count = 0u32;
+    // SAFETY: a list with room for as many as it may write, and an output of our own.
+    let result = unsafe { CGGetActiveDisplayList(MAX_DISPLAYS as u32, found.as_mut_ptr(), &mut count) };
+    if result != CGError::Success || count == 0 {
+        (found[0], count) = (CGMainDisplayID(), 1);
+    }
+    let mut list: Vec<(CGDirectDisplayID, Rect)> = found.iter().take(count as usize).map(|id| (*id, bounds(*id))).collect();
+    list.sort_by(|(_, a), (_, b)| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+    list
+}
+
+fn bounds(id: CGDirectDisplayID) -> Rect {
+    let b = CGDisplayBounds(id);
+    Rect::new(b.origin.x, b.origin.y, b.size.width, b.size.height)
+}
+
+pub fn main_display() -> Rect {
+    bounds(CGMainDisplayID())
+}
+
+fn scale(id: CGDirectDisplayID) -> f64 {
+    let mode = CGDisplayCopyDisplayMode(id);
+    let (points, pixels) = (CGDisplayMode::width(mode.as_deref()), CGDisplayMode::pixel_width(mode.as_deref()));
+    if points > 0 && pixels > 0 { pixels as f64 / points as f64 } else { 1.0 }
+}
+
+/// What a display has for the windows. Their places are in points: a window is as big on all of them.
+pub fn room(display: Rect) -> Room {
+    let free = Rect::new(display.x, display.y + MENU_BAR, display.w, (display.h - MENU_BAR).max(0.0));
+    Room { monitor: display, free, scale: 1.0 }
+}
+
+/// A place on the desktop, as AppKit counts it: upwards from the bottom left corner of the main display.
+pub fn frame_of(rect: Rect) -> NSRect {
+    upwards(rect, main_display().h)
+}
+
+fn upwards(rect: Rect, main_height: f64) -> NSRect {
+    NSRect::new(NSPoint::new(rect.x, main_height - rect.max_y()), NSSize::new(rect.w, rect.h))
+}
+
+/// The screen of AppKit that is this display or, if it has just gone, the main one.
+pub fn screen_at(display: Rect, mtm: MainThreadMarker) -> Option<Retained<NSScreen>> {
+    let (screens, frame) = (NSScreen::screens(mtm), frame_of(display));
+    screens.iter().find(|s| s.frame() == frame).or_else(|| screens.firstObject())
+}
+
+#[derive(Default)]
+struct Known {
+    found: Vec<(CGDirectDisplayID, Rect)>,
+    monitors: Vec<Monitor>,
+    looked_at: f64,
+}
+
+/// The displays there are, without asking for what has not changed.
+#[derive(Default)]
+pub struct Monitors {
+    known: Mutex<Known>,
+    /// What people call each one.
+    names: Arc<Mutex<HashMap<CGDirectDisplayID, String>>>,
+}
+
+impl Monitors {
+    /// The ones that are on now, each with the number it has for the system.
+    pub fn now(&self) -> Vec<(CGDirectDisplayID, Monitor)> {
+        let (found, now) = (active(), now_ms());
+        let mut known = lock(&self.known);
+        let is_new = known.found != found;
+        if is_new {
+            self.ask_for_names(&found);
+        }
+        if is_new || now - known.looked_at > LOOK_AGAIN_MS {
+            *known = Known { monitors: self.named(&found), found, looked_at: now };
+        }
+        known.found.iter().map(|(id, _)| *id).zip(known.monitors.iter().cloned()).collect()
+    }
+
+    /// The number that this one has now. None if it has gone or it is not as it was.
+    pub fn number(&self, monitor: &Monitor) -> Option<CGDirectDisplayID> {
+        self.now().into_iter().find(|(_, m)| m.is_as(monitor)).map(|(id, _)| id)
+    }
+
+    /// The one with the pointer, or the main one.
+    pub fn under_pointer(&self) -> Option<Monitor> {
+        let at = CGEvent::location(CGEvent::new(None).as_deref());
+        let mut monitors = self.now();
+        let rects: Vec<Rect> = monitors.iter().map(|(_, m)| m.rect).collect();
+        let main = || monitors.iter().position(|(id, _)| *id == CGMainDisplayID());
+        let here = containing(&rects, Point::new(at.x, at.y)).or_else(main)?;
+        Some(monitors.swap_remove(here).1)
+    }
+
+    fn named(&self, found: &[(CGDirectDisplayID, Rect)]) -> Vec<Monitor> {
+        let names = lock(&self.names);
+        // The vendor, the model and the serial number, that is 0 in some.
+        let raw = |id: CGDirectDisplayID| {
+            format!("{:x}-{:x}-{:x}", CGDisplayVendorNumber(id), CGDisplayModelNumber(id), CGDisplaySerialNumber(id))
+        };
+        let raw: Vec<String> = found.iter().map(|(id, _)| raw(*id)).collect();
+        found
+            .iter()
+            .zip(ids(&raw))
+            .map(|((number, rect), id)| {
+                let name = match names.get(number) {
+                    Some(name) if !name.is_empty() => name.clone(),
+                    _ if CGDisplayIsBuiltin(*number) => ui().text("Built-in screen", "Pantalla integrada").to_string(),
+                    _ => id.clone(),
+                };
+                let scale = scale(*number);
+                let [width, height] = [rect.w, rect.h].map(|side| (side * scale).round() as u32);
+                Monitor { id, name, rect: *rect, width, height, scale }
+            })
+            .collect()
+    }
+
+    /// Only the main thread may ask for them, and nobody waits for it: until then they go by their number.
+    fn ask_for_names(&self, found: &[(CGDirectDisplayID, Rect)]) {
+        let (names, found) = (self.names.clone(), found.to_vec());
+        DispatchQueue::main().exec_async(move || {
+            let Some(mtm) = MainThreadMarker::new() else { return };
+            let screens = NSScreen::screens(mtm);
+            let name = |rect: Rect| {
+                let frame = frame_of(rect);
+                screens.iter().find(|s| s.frame() == frame).map(|s| s.localizedName().to_string())
+            };
+            let told: Vec<_> = found.into_iter().filter_map(|(id, rect)| Some((id, name(rect)?))).collect();
+            lock(&names).extend(told);
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn appkit_counts_from_the_bottom_of_the_main_display() {
+        let main = Rect::new(0.0, 0.0, 1512.0, 982.0);
+        let frame = |r: Rect| {
+            let f = upwards(r, main.h);
+            [f.origin.x, f.origin.y, f.size.width, f.size.height]
+        };
+        assert_eq!(frame(main), [0.0, 0.0, 1512.0, 982.0]);
+        // One above it, and one on its left that goes lower.
+        assert_eq!(frame(Rect::new(200.0, -1440.0, 2560.0, 1440.0)), [200.0, 982.0, 2560.0, 1440.0]);
+        assert_eq!(frame(Rect::new(-1080.0, 0.0, 1080.0, 1920.0)), [-1080.0, -938.0, 1080.0, 1920.0]);
+    }
+
+    /// With whatever this Mac has.
+    #[test]
+    fn each_display_has_a_name_and_a_number() {
+        let monitors = Monitors::default();
+        let first = monitors.now();
+        assert!(!first.is_empty());
+        for (number, monitor) in &first {
+            assert!(!monitor.id.contains([',', '#']) && !monitor.name.is_empty(), "{monitor:?}");
+            assert_eq!(monitors.number(monitor), Some(*number));
+        }
+        assert!(monitors.under_pointer().is_some());
+        assert!(displays().iter().any(|d| d.rect == main_display()));
+    }
+}

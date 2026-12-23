@@ -130,10 +130,11 @@ fn session(data: &Path) -> Result<(), String> {
     };
 
     let frames = MacFrames::start()?;
+    frames.obey(config.read_rules());
     // macOS asks whether the app may look at the screen when it first does, and again every month. Better now than over
     // the first task.
     frames.wake();
-    let desktop = Arc::new(MacDesktop::new());
+    let desktop = Arc::new(MacDesktop::new(frames.clone()));
 
     let capsule_slot: Arc<OnceLock<Arc<Capsule>>> = Arc::new(OnceLock::new());
     let render = {
@@ -193,6 +194,7 @@ fn session(data: &Path) -> Result<(), String> {
     options.model.effort = config.effort.clone();
     options.model.tier = config.tier.clone();
     options.max_turns = config.turn_limit();
+    options.rules = config.read_rules();
     // The allow list: on macOS it is not yet known how to inspect it, so no screen is sent with it.
     options.only_new_windows = config.new_windows_gate(data);
     if let Some(gate) = &options.only_new_windows {

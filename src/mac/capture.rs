@@ -1,12 +1,12 @@
 //! The screen on Mac, using ScreenCaptureKit. Port of `LiveScreen` from OVC (MIT, commit f343f64):
-//! - the main display, at most 30 frames per second, at its own drawing resolution;
+//! - each display, at most 30 frames per second, at its own drawing resolution;
 //! - without the pointer (otherwise every movement would be a changed screen) and without the app's windows;
 //! - an «idle» frame means nothing changed: no new frame is produced, only the time until the next check is noted.
 //!
 //! Like the Windows capture, it runs only while someone uses it: requesting the screen starts it, and it stops on its
 //! own after a while (on Mac, the recording indicator is visible while it runs).
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -17,7 +17,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{AllocAnyThread, DefinedClass, define_class, msg_send};
 use objc2_core_foundation::CFArray;
-use objc2_core_graphics::{CGDisplayBounds, CGMainDisplayID};
+use objc2_core_graphics::CGDirectDisplayID;
 use objc2_core_media::{CMSampleBuffer, CMTime};
 use objc2_core_video::{
     CVPixelBuffer, CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow, CVPixelBufferGetHeight,
@@ -31,10 +31,12 @@ use objc2_screen_capture_kit::{
 };
 
 use super::Sendable;
+use super::monitors::Monitors;
+use crate::core::capture::{Capture, Shared, Trouble};
+use crate::core::captures::{Captures, Displays};
 use crate::core::clock::{now_ms, sleep_ms};
-use crate::core::geometry::Rect;
-use crate::core::motion::Motion;
-use crate::core::screen::{Bgra, Frame, FrameSource};
+use crate::core::screen::{Bgra, FrameSource};
+use crate::core::screens::Monitor;
 
 /// As in OVC.
 const FPS: i32 = 30;
@@ -42,51 +44,21 @@ const FPS: i32 = 30;
 const IDLE_STOP_MS: f64 = 20_000.0;
 /// How long the first frame may take to arrive (OVC: 3 s).
 const FIRST_FRAME_MS: f64 = 3000.0;
+/// After a start that failed, the next one.
+const RETRY_MS: f64 = 2000.0;
 
-#[derive(Default)]
-struct Shared {
-    latest: Mutex<Option<Arc<Frame>>>,
-    /// What moves only in the capture (a video): the guards do not count it as a change.
-    motion: Arc<Motion>,
-    checked_at: AtomicU64,
-    /// The main display, in points (event coordinates).
-    display: Mutex<Rect>,
-    error: Mutex<Option<String>>,
-    /// How long someone wants the screen (ms).
-    wanted_until: AtomicU64,
-    /// The running capture failed: a new one must be started.
-    failed: AtomicBool,
-}
-
-impl Shared {
-    fn keep(&self, now: f64) {
-        let until = now + IDLE_STOP_MS;
-        let old = f64::from_bits(self.wanted_until.load(Ordering::SeqCst));
-        if until > old {
-            self.wanted_until.store(until.to_bits(), Ordering::SeqCst);
-        }
-    }
-
-    fn wanted(&self, now: f64) -> bool {
-        now <= f64::from_bits(self.wanted_until.load(Ordering::SeqCst))
-    }
-
-    fn confirm(&self) {
-        if self.latest.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
-            self.checked_at.store(now_ms().to_bits(), Ordering::SeqCst);
-        }
-    }
-
-    fn set_error(&self, e: String) {
-        *self.error.lock().unwrap_or_else(|e| e.into_inner()) = Some(e);
-    }
+/// Where the frames of a stream go.
+struct Sink {
+    shared: Arc<Shared>,
+    /// It has stopped, by itself or because nobody needs it any more: what still arrives does not count.
+    is_over: AtomicBool,
 }
 
 define_class!(
     // SAFETY: NSObject requires nothing on inheritance; no custom Drop.
     #[unsafe(super(NSObject))]
     #[name = "SkydiveForAllScreenOutput"]
-    #[ivars = Arc<Shared>]
+    #[ivars = Sink]
     struct Output;
 
     unsafe impl NSObjectProtocol for Output {}
@@ -94,8 +66,9 @@ define_class!(
     unsafe impl SCStreamOutput for Output {
         #[unsafe(method(stream:didOutputSampleBuffer:ofType:))]
         fn did_output(&self, _stream: &SCStream, sample: &CMSampleBuffer, kind: SCStreamOutputType) {
-            if kind == SCStreamOutputType::Screen {
-                take(self.ivars(), sample);
+            let sink = self.ivars();
+            if kind == SCStreamOutputType::Screen && !sink.is_over.load(Ordering::SeqCst) {
+                take(&sink.shared, sample);
             }
         }
     }
@@ -103,16 +76,17 @@ define_class!(
     unsafe impl SCStreamDelegate for Output {
         #[unsafe(method(stream:didStopWithError:))]
         fn did_stop(&self, _stream: &SCStream, error: &NSError) {
-            let shared = self.ivars();
-            shared.set_error(error.localizedDescription().to_string());
-            shared.failed.store(true, Ordering::SeqCst);
+            let sink = self.ivars();
+            if !sink.is_over.swap(true, Ordering::SeqCst) {
+                sink.shared.set_error(Some(error.localizedDescription().to_string()));
+            }
         }
     }
 );
 
 impl Output {
     fn new(shared: Arc<Shared>) -> Retained<Self> {
-        let this = Self::alloc().set_ivars(shared);
+        let this = Self::alloc().set_ivars(Sink { shared, is_over: AtomicBool::new(false) });
         // SAFETY: NSObject init, on a freshly allocated object.
         unsafe { msg_send![super(this), init] }
     }
@@ -159,7 +133,9 @@ fn copy_bgra(buffer: &CVPixelBuffer) -> Option<Bgra> {
 fn take(shared: &Shared, sample: &CMSampleBuffer) {
     let Some(status) = frame_status(sample) else { return };
     if status == SCFrameStatus::Idle {
-        shared.confirm();
+        if shared.has_image() {
+            shared.checked(now_ms());
+        }
         return;
     }
     if status != SCFrameStatus::Complete {
@@ -168,18 +144,30 @@ fn take(shared: &Shared, sample: &CMSampleBuffer) {
     // SAFETY: reading the image from a live buffer.
     let Some(image) = (unsafe { sample.image_buffer() }) else { return };
     let captured = now_ms();
-    let Some(bgra) = copy_bgra(&image) else { return };
-    let display = *shared.display.lock().unwrap_or_else(|e| e.into_inner());
-    let frame = Arc::new(Frame::from_capture(bgra, display, captured));
-    shared.motion.observe(&frame);
-    *shared.latest.lock().unwrap_or_else(|e| e.into_inner()) = Some(frame);
-    shared.checked_at.store(captured.to_bits(), Ordering::SeqCst);
+    if let Some(bgra) = copy_bgra(&image) {
+        shared.show(bgra, captured, captured);
+    }
 }
 
 /// The capture in progress and what sustains it.
 struct Running {
     stream: Retained<SCStream>,
-    _output: Retained<Output>,
+    output: Retained<Output>,
+}
+
+impl Running {
+    /// The system stopped it.
+    fn is_over(&self) -> bool {
+        self.output.ivars().is_over.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.output.ivars().is_over.store(true, Ordering::SeqCst);
+        // SAFETY: stopping a live stream; no response block.
+        unsafe { self.stream.stopCaptureWithCompletionHandler(None) };
+    }
 }
 
 fn shareable_content() -> Result<Retained<SCShareableContent>, String> {
@@ -225,18 +213,14 @@ fn content_with_own_app() -> Result<(Retained<SCShareableContent>, Vec<Retained<
     }
 }
 
-fn start_stream(shared: &Arc<Shared>) -> Result<Running, String> {
+fn start_stream(shared: &Arc<Shared>, number: CGDirectDisplayID) -> Result<Running, String> {
     let (content, own) = content_with_own_app()?;
-    let main = CGMainDisplayID();
     // SAFETY: reads from the list of screens and apps provided by the system.
     let displays = unsafe { content.displays() };
     let display = displays
         .iter()
-        .find(|d| unsafe { d.displayID() } == main)
-        .ok_or_else(|| "the main display was not found".to_string())?;
-    let bounds = CGDisplayBounds(main);
-    *shared.display.lock().unwrap_or_else(|e| e.into_inner()) =
-        Rect::new(bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height);
+        .find(|d| unsafe { d.displayID() } == number)
+        .ok_or_else(|| "the display was not found".to_string())?;
     let own = NSArray::from_retained_slice(&own);
     let none: Retained<NSArray<SCWindow>> = NSArray::new();
     // SAFETY: a new filter with live objects.
@@ -253,8 +237,8 @@ fn start_stream(shared: &Arc<Shared>) -> Result<Running, String> {
     let config = unsafe { SCStreamConfiguration::new() };
     // SAFETY: configuration values, before starting.
     unsafe {
-        config.setWidth((bounds.size.width * scale).round() as usize);
-        config.setHeight((bounds.size.height * scale).round() as usize);
+        config.setWidth((shared.monitor.rect.w * scale).round() as usize);
+        config.setHeight((shared.monitor.rect.h * scale).round() as usize);
         config.setCaptureResolution(SCCaptureResolutionType::Best);
         config.setMinimumFrameInterval(CMTime::new(1, FPS));
         config.setPixelFormat(kCVPixelFormatType_32BGRA);
@@ -288,101 +272,81 @@ fn start_stream(shared: &Arc<Shared>) -> Result<Running, String> {
         Ok(Some(e)) => return Err(e),
         Err(_) => return Err("the capture did not start".into()),
     }
+    let running = Running { stream, output };
     // Until the first frame, as in OVC.
     let deadline = now_ms() + FIRST_FRAME_MS;
-    while shared.latest.lock().unwrap_or_else(|e| e.into_inner()).is_none() && now_ms() < deadline {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let running = Running { stream, _output: output };
-    if shared.latest.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
-        stop_stream(running);
-        return Err("the capture gives no image".into());
+    while !shared.has_image() {
+        if now_ms() >= deadline {
+            return Err("the capture gives no image".into());
+        }
+        sleep_ms(10.0);
     }
     Ok(running)
 }
 
-fn stop_stream(running: Running) {
-    // SAFETY: stopping a live stream; no response block.
-    unsafe { running.stream.stopCaptureWithCompletionHandler(None) };
+/// The displays of a Mac, each with its capture. The user is on the one with the pointer.
+struct Desk {
+    monitors: Arc<Monitors>,
+    error: Trouble,
 }
 
-pub struct MacFrames {
-    shared: Arc<Shared>,
-}
-
-impl MacFrames {
-    pub fn start() -> Result<Arc<MacFrames>, String> {
-        let shared = Arc::new(Shared::default());
-        let main = CGMainDisplayID();
-        let b = CGDisplayBounds(main);
-        *shared.display.lock().unwrap_or_else(|e| e.into_inner()) =
-            Rect::new(b.origin.x, b.origin.y, b.size.width, b.size.height);
-        let s = shared.clone();
-        std::thread::Builder::new()
-            .name("screen".into())
-            .spawn(move || run(s))
-            .map_err(|e| e.to_string())?;
-        Ok(Arc::new(MacFrames { shared }))
+impl Displays for Desk {
+    fn monitors(&self) -> Vec<Monitor> {
+        self.monitors.now().into_iter().map(|(_, monitor)| monitor).collect()
     }
 
-    /// The main screen, in points.
-    pub fn display(&self) -> Rect {
-        *self.shared.display.lock().unwrap_or_else(|e| e.into_inner())
+    fn user_on(&self) -> Option<String> {
+        self.monitors.under_pointer().map(|monitor| monitor.id)
     }
 
-    pub fn last_error(&self) -> Option<String> {
-        self.shared.error.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    fn capture(&self, monitor: &Monitor) -> Arc<dyn FrameSource> {
+        let monitors = self.monitors.clone();
+        Arc::new(Capture::start(monitor.clone(), self.error.clone(), IDLE_STOP_MS, move |shared| run(shared, &monitors)))
+    }
+
+    fn last_error(&self) -> Option<String> {
+        self.error.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 }
 
-impl FrameSource for MacFrames {
-    fn latest(&self) -> Option<Arc<Frame>> {
-        self.shared.keep(now_ms());
-        self.shared.latest.lock().unwrap_or_else(|e| e.into_inner()).clone()
-    }
+pub type MacFrames = Captures;
 
-    fn checked_at(&self) -> f64 {
-        self.shared.keep(now_ms());
-        f64::from_bits(self.shared.checked_at.load(Ordering::SeqCst))
-    }
-
-    fn wake(&self) {
-        self.shared.keep(now_ms());
-    }
-
-    fn motion(&self) -> Option<Arc<Motion>> {
-        Some(self.shared.motion.clone())
+impl Captures {
+    /// The displays, with their captures stopped until someone requests them.
+    pub fn start() -> Result<Arc<Captures>, String> {
+        Ok(Arc::new(Captures::new(Box::new(Desk { monitors: Arc::default(), error: Trouble::default() }))))
     }
 }
 
 /// Starts the capture when someone wants it, stops it when they stop wanting it, and starts another if it fails.
-fn run(shared: Arc<Shared>) {
-    let mut running: Option<Running> = None;
+fn run(shared: &Arc<Shared>, monitors: &Monitors) {
     let mut retry_at = 0.0;
-    loop {
-        let now = now_ms();
-        let failed = shared.failed.swap(false, Ordering::SeqCst);
-        if failed || (running.is_some() && !shared.wanted(now)) {
-            if let Some(r) = running.take() {
-                stop_stream(r);
+    while shared.rest() {
+        let mut running: Option<Running> = None;
+        while shared.is_wanted() {
+            let now = now_ms();
+            if running.as_ref().is_some_and(Running::is_over) {
+                running = None;
+                // The previous one is no longer the screen.
+                shared.forget();
             }
-            // The previous one is no longer the screen.
-            *shared.latest.lock().unwrap_or_else(|e| e.into_inner()) = None;
-            shared.checked_at.store(0f64.to_bits(), Ordering::SeqCst);
-        }
-        if running.is_none() && shared.wanted(now) && now >= retry_at {
-            match start_stream(&shared) {
-                Ok(r) => {
-                    *shared.error.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                    shared.motion.awake(now_ms());
-                    running = Some(r);
-                }
-                Err(e) => {
-                    shared.set_error(e);
-                    retry_at = now + 2000.0;
+            if running.is_none() && now >= retry_at {
+                let number = monitors.number(&shared.monitor).ok_or_else(|| "the display is gone".to_string());
+                match number.and_then(|number| start_stream(shared, number)) {
+                    Ok(started) => {
+                        shared.set_error(None);
+                        shared.motion.awake(now_ms());
+                        running = Some(started);
+                    }
+                    Err(e) => {
+                        shared.set_error(Some(e));
+                        retry_at = now + RETRY_MS;
+                    }
                 }
             }
+            sleep_ms(50.0);
         }
-        std::thread::sleep(Duration::from_millis(50));
+        drop(running);
+        shared.forget();
     }
 }

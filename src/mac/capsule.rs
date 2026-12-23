@@ -1,5 +1,5 @@
 //! The Mac capsule: a borderless panel that does not activate the app, like the OVC HUD (status bar level, on all
-//! desktops and above full-screen apps), at the top center of the main screen. It states what the app is doing and
+//! desktops and above full-screen apps), at the top center of the screen the user is on. It states what the app is doing and
 //! shows responses, like the Windows one, using the system font and menu. Click (left or right): write task,
 //! hands-free, companion, own cursor, continue, stop, exit. «Escribir tarea…» opens a system dialog; Enter submits it
 //! and Esc closes it.
@@ -21,7 +21,7 @@ use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSApplication, NSAttributedStringNSExtendedStringDrawing, NSBackingStoreType,
     NSBezierPath, NSColor, NSCompositingOperation, NSControlStateValueOff, NSControlStateValueOn, NSEvent, NSFont,
     NSFontAttributeName, NSForegroundColorAttributeName, NSImage, NSLineBreakMode, NSMenu, NSMenuItem,
-    NSMutableParagraphStyle, NSPanel, NSParagraphStyleAttributeName, NSResponder, NSScreen, NSStatusWindowLevel,
+    NSMutableParagraphStyle, NSPanel, NSParagraphStyleAttributeName, NSResponder, NSStatusWindowLevel,
     NSStringDrawingOptions, NSTextField, NSView, NSWindowCollectionBehavior, NSWindowStyleMask, NSWorkspace,
     NSApplicationActivationOptions,
 };
@@ -470,9 +470,8 @@ struct Ui {
 fn place(ui: &Ui, shared: &Shared, mtm: MainThreadMarker) {
     let view = shared.view();
     let h = height(&view);
-    // The first screen is the main one, the menu bar one: the one that is captured.
-    let screens = NSScreen::screens(mtm);
-    let visible = screens.firstObject().map_or(NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1440.0, 900.0)), |s| s.visibleFrame());
+    let screen = super::monitors::screen_at(view.display, mtm);
+    let visible = screen.map_or(NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1440.0, 900.0)), |s| s.visibleFrame());
     let x = (visible.origin.x + (visible.size.width - WIDTH) / 2.0).round();
     let y = if shared.bottom.load(Ordering::SeqCst) {
         visible.origin.y + MARGIN_BOTTOM

@@ -6,27 +6,30 @@
 //! to read their text later.
 
 use std::collections::{HashSet, VecDeque};
+use std::ffi::c_void;
 use std::ptr::NonNull;
-use std::sync::Mutex;
 use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication, NSWorkspace, NSWorkspaceOpenConfiguration};
-use objc2_application_services::{AXError, AXIsProcessTrusted, AXUIElement};
-use objc2_core_foundation::{CFArray, CFBoolean, CFHash, CFRetained, CFString, CFType};
+use objc2_application_services::{AXError, AXIsProcessTrusted, AXUIElement, AXValue, AXValueType};
+use objc2_core_foundation::{CFArray, CFBoolean, CFHash, CFRetained, CFString, CFType, CGPoint, CGSize};
 use objc2_core_graphics::{
-    CGDisplayBounds, CGEvent, CGMainDisplayID, CGWindowLevelForKey, CGWindowLevelKey, CGWindowListCopyWindowInfo,
-    CGWindowListOption, kCGNullWindowID,
+    CGEvent, CGWindowLevelForKey, CGWindowLevelKey, CGWindowListCopyWindowInfo, CGWindowListOption, kCGNullWindowID,
 };
 use objc2_foundation::{NSArray, NSBundle, NSDictionary, NSError, NSFileManager, NSNumber, NSString, NSURL};
 
 use super::Sendable;
+use super::capture::MacFrames;
+use super::monitors::room;
 use crate::core::desktop::{AppInfo, AppLaunch, Desktop};
 use crate::core::geometry::{Point, Rect};
 use crate::core::safety::{ElementRef, Pid, Target, WindowStamp};
+use crate::core::screens::{holding, moved};
 
 /// What the app expects from an AX query: a hung app cannot stop the loop (OVC).
 const AX_TIMEOUT_S: f32 = 0.25;
@@ -120,6 +123,67 @@ fn set_true(element: &AXUIElement, name: &str) -> AXError {
     unsafe { element.set_attribute_value(&CFString::from_str(name), CFBoolean::new(true)) }
 }
 
+/// The kinds of `AXPosition` and `AXSize`.
+const PLACE: (&str, AXValueType) = ("AXPosition", AXValueType::CGPoint);
+const SIZE: (&str, AXValueType) = ("AXSize", AXValueType::CGSize);
+
+/// Where a window is.
+fn frame(window: &AXUIElement) -> Option<Rect> {
+    let (mut at, mut size) = (CGPoint::ZERO, CGSize::ZERO);
+    let read = |(name, kind): (&str, AXValueType), out: NonNull<c_void>| {
+        let value = value(window, name)?.downcast::<AXValue>().ok()?;
+        // SAFETY: `out` is a structure of that kind; if the value is of another one, it is left as it was.
+        unsafe { value.value(kind, out) }.then_some(())
+    };
+    read(PLACE, NonNull::from(&mut at).cast())?;
+    read(SIZE, NonNull::from(&mut size).cast())?;
+    Some(Rect::new(at.x, at.y, size.width, size.height))
+}
+
+/// Asks a window to be there. Some have a fixed size: only its place is a must.
+fn set_frame(window: &AXUIElement, to: Rect) -> Result<(), String> {
+    let (mut at, mut size) = (CGPoint::new(to.x, to.y), CGSize::new(to.w, to.h));
+    let set = |(name, kind): (&str, AXValueType), from: NonNull<c_void>| {
+        // SAFETY: `from` is a structure of that kind, and the value keeps a copy.
+        let Some(value) = (unsafe { AXValue::new(kind, from) }) else { return AXError::Failure };
+        // SAFETY: an attribute of the window with a value of its kind; if it does not let itself be changed, it says so.
+        unsafe { window.set_attribute_value(&CFString::from_str(name), &value) }
+    };
+    let (at, size) = (NonNull::from(&mut at).cast(), NonNull::from(&mut size).cast());
+    // The size goes first so that it fits, and again because it may not have had room for it until it got there.
+    set(SIZE, size);
+    let placed = set(PLACE, at);
+    set(SIZE, size);
+    if placed == AXError::Success { Ok(()) } else { Err(format!("the window did not move: AXError {}", placed.0)) }
+}
+
+/// The windows of an app.
+fn ax_windows(app: &AXUIElement) -> Vec<CFRetained<AXUIElement>> {
+    let Some(list) = value(app, "AXWindows").and_then(|v| v.downcast::<CFArray>().ok()) else { return Vec::new() };
+    // SAFETY: the system gives a list of elements.
+    unsafe { list.cast_unchecked::<AXUIElement>() }.to_vec()
+}
+
+/// A window of the list of the system, for accessibility, which does not know its number, only where it is. If two are in the
+/// same place, the one that has the focus.
+fn ax_window(window: &WindowInfo) -> Option<CFRetained<AXUIElement>> {
+    let is_it = |w: &CFRetained<AXUIElement>| {
+        frame(w).is_some_and(|f| {
+            let b = &window.bounds;
+            [f.x - b.x, f.y - b.y, f.w - b.w, f.h - b.h].iter().all(|d| d.abs() <= 1.0)
+        })
+    };
+    let app = application(window.pid);
+    child(&app, "AXFocusedWindow").filter(is_it).or_else(|| ax_windows(&app).into_iter().find(is_it))
+}
+
+/// The first of the windows of its app: the one that comes to the front with it.
+fn raise(window: &AXUIElement) {
+    set_true(window, "AXMain");
+    // SAFETY: an action of the window; those that do not have it reject it.
+    unsafe { window.perform_action(&CFString::from_str("AXRaise")) };
+}
+
 fn ns(text: &str) -> Retained<NSString> {
     NSString::from_str(text)
 }
@@ -150,8 +214,14 @@ fn regular_apps() -> Vec<Retained<NSRunningApplication>> {
         .collect()
 }
 
+/// The running app is this one.
+fn is_app(running: &NSRunningApplication, app: &AppLaunch) -> bool {
+    bundle_path(running).is_some_and(|p| p == app.launch) || (app.process.is_some() && bundle_id(running) == app.process)
+}
+
 pub struct MacDesktop {
     own: Pid,
+    frames: Arc<MacFrames>,
     /// The most recently read elements, by their `key`.
     elements: Mutex<VecDeque<(String, Sendable<CFRetained<AXUIElement>>)>>,
     /// Apps that have already been asked for their accessibility tree (OVC, AccessibilityTreeSwitch), with each
@@ -164,9 +234,10 @@ pub struct MacDesktop {
 }
 
 impl MacDesktop {
-    pub fn new() -> MacDesktop {
+    pub fn new(frames: Arc<MacFrames>) -> MacDesktop {
         MacDesktop {
             own: std::process::id(),
+            frames,
             elements: Mutex::new(VecDeque::new()),
             asked_manual: Mutex::new(HashSet::new()),
             asked_voice_over: Mutex::new(HashSet::new()),
@@ -310,12 +381,6 @@ fn window_infos_with(options: CGWindowListOption) -> Vec<WindowInfo> {
         });
     }
     out
-}
-
-impl Default for MacDesktop {
-    fn default() -> Self {
-        MacDesktop::new()
-    }
 }
 
 /// The process of a window, for the allowlist: its app identifier (or its executable, if not an app), when it
@@ -465,8 +530,7 @@ impl Desktop for MacDesktop {
     }
 
     fn display(&self) -> Rect {
-        let b = CGDisplayBounds(CGMainDisplayID());
-        Rect::new(b.origin.x, b.origin.y, b.size.width, b.size.height)
+        self.frames.display()
     }
 
     fn front_app(&self) -> Option<AppInfo> {
@@ -531,7 +595,37 @@ impl Desktop for MacDesktop {
         Some(AppLaunch { name: shown.trim_end_matches(".app").to_string(), launch: path, process, window: None })
     }
 
+    /// An app is open once, and opening it again only brings it to the front: the window it has there or, if it has none, the one
+    /// that is more in front, that is taken there.
+    fn find_app_on(&self, name: &str, display: Rect) -> Option<AppLaunch> {
+        let app = self.find_app(name)?;
+        let displays = self.frames.places();
+        let pids: Vec<Pid> =
+            regular_apps().iter().filter(|a| is_app(a, &app)).map(|a| a.processIdentifier() as Pid).collect();
+        let its: Vec<WindowInfo> = window_infos()
+            .into_iter()
+            .filter(|w| pids.contains(&w.pid) && w.layer == 0 && w.alpha > 0.0 && !w.bounds.is_empty())
+            .collect();
+        let is_there = |w: &&WindowInfo| holding(&displays, &w.bounds).is_some_and(|at| displays[at] == display);
+        let window = its.iter().find(is_there).or(its.first()).map(|w| w.id);
+        Some(AppLaunch { window, ..app })
+    }
+
+    fn move_window(&self, window: u64, display: Rect) -> Result<(), String> {
+        let info = window_infos().into_iter().find(|w| w.id == window).ok_or("the window is gone")?;
+        let element = ax_window(&info).ok_or("accessibility does not know the window")?;
+        let displays = self.frames.places();
+        let from = holding(&displays, &info.bounds).map_or(display, |at| displays[at]);
+        set_frame(&element, moved(&info.bounds, &room(from), &room(display)))?;
+        raise(&element);
+        Ok(())
+    }
+
     fn launch(&self, app: &AppLaunch) -> Result<(), String> {
+        let window = app.window.and_then(|id| window_infos().into_iter().find(|w| w.id == id));
+        if let Some(element) = window.as_ref().and_then(ax_window) {
+            raise(&element);
+        }
         let url = NSURL::fileURLWithPath(&ns(&app.launch));
         let (tx, rx) = mpsc::channel::<bool>();
         let tx = Mutex::new(Some(tx));
@@ -550,9 +644,7 @@ impl Desktop for MacDesktop {
     }
 
     fn is_in_front(&self, app: &AppLaunch) -> bool {
-        let Some(front) = self.front() else { return false };
-        bundle_path(&front).is_some_and(|p| p == app.launch)
-            || (app.process.is_some() && bundle_id(&front) == app.process)
+        self.front().is_some_and(|front| is_app(&front, app))
     }
 
     fn capsule_window(&self) -> Option<u64> {

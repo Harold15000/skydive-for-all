@@ -61,7 +61,7 @@ impl Captures {
         let screens: Vec<Screen> = in_order(self.displays.monitors())
             .into_iter()
             .map(|monitor| {
-                let kept = || state.kept.iter().find(|(m, _)| *m == monitor).map(|(_, frames)| frames.clone());
+                let kept = || state.kept.iter().find(|(m, _)| m.is_as(&monitor)).map(|(_, frames)| frames.clone());
                 let frames = seen.allows(&monitor.id).then(|| kept().unwrap_or_else(|| self.displays.capture(&monitor)));
                 Screen { monitor, frames }
             })
@@ -331,6 +331,19 @@ mod tests {
         let frame = screens[1].frames.as_ref().unwrap().latest().unwrap();
         assert_eq!(frame.geometry.display, screens[1].monitor.rect);
         assert!(Arc::ptr_eq(&before, &desk.capture_of("left").unwrap()));
+    }
+
+    #[test]
+    fn one_that_gets_its_name_later_keeps_its_capture() {
+        let desk = Desk::two();
+        let captures = captures(&desk);
+        captures.wake();
+        let before = desk.capture_of("right").unwrap();
+        desk.plugged.lock().unwrap()[0].name = "The big one".into();
+        assert_eq!(captures.screens()[1].monitor.name, "The big one");
+        assert_eq!(captures.listed()[1].monitor.name, "The big one");
+        assert!(Arc::ptr_eq(&before, &desk.capture_of("right").unwrap()));
+        assert_eq!(desk.ids().len(), 2);
     }
 
     #[test]
