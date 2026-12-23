@@ -52,6 +52,12 @@ impl Shared {
         !self.is_over.load(Ordering::SeqCst) && now_ms() <= f64::from_bits(self.wanted_until.load(Ordering::SeqCst))
     }
 
+    /// Somebody has looked at the screen, and it is only known how it was before.
+    pub fn wants_news(&self) -> bool {
+        let looked = f64::from_bits(self.wanted_until.load(Ordering::SeqCst)) - self.idle_ms;
+        looked > f64::from_bits(self.checked_at.load(Ordering::SeqCst))
+    }
+
     /// A new image, of when it was composed. The screen is known to be like this until `checked`.
     pub fn show(&self, image: Bgra, composed: f64, checked: f64) {
         let frame = Arc::new(Frame::from_capture(image, self.monitor.rect, composed));
@@ -252,6 +258,20 @@ mod tests {
         assert_eq!(next(&told), Some("done"));
         assert!(capture.latest().is_none());
         assert_eq!(capture.checked_at(), 0.0);
+    }
+
+    #[test]
+    fn it_knows_if_somebody_has_looked_after_the_last_news() {
+        let expects = |wanted: bool| -> Box<dyn Fn(&Shared) + Send> { Box::new(move |shared| assert_eq!(shared.wants_news(), wanted)) };
+        let news: Box<dyn Fn(&Shared) + Send> = Box::new(|shared| shared.checked(now_ms()));
+        let (capture, go, told) = steps(Trouble::default(), vec![news, expects(false), expects(true)]);
+        for _ in 0..2 {
+            go.send(()).unwrap();
+            assert_eq!(next(&told), Some("done"), "nobody has looked");
+        }
+        capture.latest();
+        go.send(()).unwrap();
+        assert_eq!(next(&told), Some("done"), "somebody has");
     }
 
     #[test]

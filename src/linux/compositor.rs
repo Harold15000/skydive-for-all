@@ -192,6 +192,12 @@ impl Compositor {
         lua
     }
 
+    /// What changes on a monitor while nobody waits for a copy of it is never told to who asks for the next change: Hyprland, up to
+    /// 0.55. Also one that does not say its number.
+    pub fn misses_changes(&self) -> bool {
+        matches!(self, Compositor::Hyprland(_)) && self.hypr_json("version").is_none_or(|version| hypr_misses_changes(&version))
+    }
+
     /// Runs a shell command from the compositor (so that what it opens stays out of the process tree of this app).
     pub fn exec(&self, command: &str) -> Result<(), String> {
         self.launch(command, None)
@@ -289,6 +295,13 @@ impl Compositor {
             Err(format!("hyprland: {}", reply.trim()))
         }
     }
+}
+
+fn hypr_misses_changes(version: &Value) -> bool {
+    // The old ones only have the tag of their code: «v0.41.2».
+    let text = version["version"].as_str().or(version["tag"].as_str()).unwrap_or_default();
+    let mut parts = text.trim_start_matches('v').split(['.', '-']).map(|part| part.parse::<u32>().unwrap_or(0));
+    (parts.next().unwrap_or(0), parts.next().unwrap_or(0)) < (0, 56)
 }
 
 /// What takes a window to this monitor (of `j/monitors`), with the configuration of Hyprland in Lua or the classic one.
@@ -613,6 +626,25 @@ mod tests {
         // It stays where Hyprland leaves it if its middle can be seen, and a tiled one always.
         assert_eq!(asked(2700, 100, true), None);
         assert_eq!(asked(4360, 900, false), None);
+    }
+
+    #[test]
+    fn the_hyprland_that_misses_changes_is_known_by_its_number() {
+        for (version, misses) in [
+            // 0.41 only tells its tag.
+            (json!({"branch": "", "tag": "v0.41.2"}), true),
+            (json!({"version": "0.53.3", "tag": "v0.53.3"}), true),
+            (json!({"version": "0.55.2", "tag": "v0.55.0-31-g1a2b3c4"}), true),
+            (json!({"version": "0.56.0", "tag": "unknown"}), false),
+            (json!({"version": "0.57.2", "tag": "v0.57.2"}), false),
+            (json!({"version": "1.0.0"}), false),
+            // Without a number, the one that costs least if it is wrong.
+            (json!({"version": "unknown"}), true),
+            (json!({}), true),
+        ] {
+            assert_eq!(hypr_misses_changes(&version), misses, "{version}");
+        }
+        assert!(!Compositor::Other.misses_changes());
     }
 
     #[test]

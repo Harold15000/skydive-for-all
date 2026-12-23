@@ -15,6 +15,7 @@ use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum
 use wayland_protocols::xdg::xdg_output::zv1::client::{zxdg_output_manager_v1, zxdg_output_v1};
 use wayland_protocols_wlr::screencopy::v1::client::{zwlr_screencopy_frame_v1, zwlr_screencopy_manager_v1};
 
+use super::compositor::Compositor;
 use super::outputs::{Listening, Outputs, is_sideways, listen};
 use super::shm::{Shm, dispatch_for};
 use crate::core::capture::{Capture, Shared, Trouble};
@@ -126,10 +127,14 @@ struct Session {
     /// The last capture, to avoid framing an identical screen.
     previous: Option<Vec<u8>>,
     delivered: bool,
+    /// The compositor does not tell what changes between two requests (`Compositor::misses_changes`).
+    misses_changes: bool,
+    /// Nobody knows if the screen is still like the last image: the next request does not wait for a change.
+    is_unsure: bool,
 }
 
 impl Session {
-    fn open() -> Result<Session, String> {
+    fn open(misses_changes: bool) -> Result<Session, String> {
         let conn = super::connect()?;
         let (globals, mut queue): (GlobalList, EventQueue<State>) = registry_queue_init(&conn).map_err(|e| format!("wayland: {e}"))?;
         let qh = queue.handle();
@@ -144,7 +149,20 @@ impl Session {
         if state.outputs.all.is_empty() {
             return Err("the compositor has no monitors".into());
         }
-        Ok(Session { _conn: conn, queue, qh, state, shm, manager, target: None, transform: None, previous: None, delivered: false })
+        Ok(Session {
+            _conn: conn,
+            queue,
+            qh,
+            state,
+            shm,
+            manager,
+            target: None,
+            transform: None,
+            previous: None,
+            delivered: false,
+            misses_changes,
+            is_unsure: false,
+        })
     }
 
     fn wait(&mut self, done: impl Fn(&Pending) -> bool, ms: f64) -> Result<bool, String> {
@@ -160,7 +178,7 @@ impl Session {
     }
 
     /// A frame of the monitor, and when it was copied. None if it is the same as the previous one (or the compositor had nothing
-    /// new).
+    /// new), or if nobody knows (`is_unsure`).
     fn grab(&mut self, shared: &Shared) -> Result<Option<(Bgra, f64)>, String> {
         let monitor = self.state.outputs.named(&shared.monitor.id).ok_or("the monitor is gone")?;
         let (output, transform) = (monitor.output.clone(), monitor.facts.transform);
@@ -210,23 +228,24 @@ impl Session {
         let Some(target) = self.target.as_ref() else { return Err("no buffer".into()) };
         // The first one does not wait for a change: up to 0.53, Hyprland would not send it while nothing moves on the monitor, and
         // nothing does on the ones that the user is not on.
-        if self.delivered && frame.version() >= 2 {
+        let waits = self.delivered && !std::mem::take(&mut self.is_unsure);
+        if waits && frame.version() >= 2 {
             frame.copy_with_damage(&target.buffer);
         } else {
             frame.copy(&target.buffer);
         }
         // With damage, the compositor does not respond until something changes: meanwhile, the screen remains as it
-        // was.
-        loop {
-            if self.wait(|p| p.ready || p.failed, 50.0)? {
-                break;
-            }
-            if self.delivered {
-                shared.checked(now_ms() - LAG_MS);
-            }
-            if !shared.is_wanted() {
-                return Ok(None);
-            }
+        // was. If it misses changes, what the last image does not have may never come. With a single monitor it does: the
+        // capsule of the app moves there, and every image is a whole one.
+        let misses_changes = self.misses_changes && self.state.outputs.all.len() > 1;
+        let silence = match (waits, misses_changes) {
+            (false, _) => Silence::Slow,
+            (true, true) => Silence::Unsure,
+            (true, false) => Silence::Same,
+        };
+        if !is_answered(shared, silence, |ms| self.wait(|p| p.ready || p.failed, ms))? {
+            self.is_unsure = true;
+            return Ok(None);
         }
         if self.state.frame.failed {
             return Err("the compositor could not copy the screen".into());
@@ -239,6 +258,30 @@ impl Session {
         self.previous = Some(image.data.clone());
         Ok(Some(image))
     }
+}
+
+/// What it means that the compositor does not answer yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Silence {
+    /// Nothing has changed since the last image.
+    Same,
+    /// Nothing has changed since it was asked. Before that, it may have: it does not tell.
+    Unsure,
+    /// It has been asked for what there is now, and it takes a while.
+    Slow,
+}
+
+/// Waits for the answer to a request. False: it is not worth waiting any longer. `has_come` waits for it some milliseconds.
+fn is_answered(shared: &Shared, silence: Silence, mut has_come: impl FnMut(f64) -> Result<bool, String>) -> Result<bool, String> {
+    while !has_come(50.0)? {
+        if silence == Silence::Same {
+            shared.checked(now_ms() - LAG_MS);
+        }
+        if silence == Silence::Unsure && shared.wants_news() || !shared.is_wanted() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Converts the compositor copy to top-down, opaque BGRA.
@@ -295,6 +338,7 @@ struct Wayland {
     monitors: Listening,
     /// The name of the one the user is on.
     pick: Box<dyn Fn() -> Option<String> + Send + Sync>,
+    misses_changes: bool,
     error: Trouble,
 }
 
@@ -308,7 +352,8 @@ impl Displays for Wayland {
     }
 
     fn capture(&self, monitor: &Monitor) -> Arc<dyn FrameSource> {
-        Arc::new(Capture::start(monitor.clone(), self.error.clone(), IDLE_CLOSE_MS, |shared| run(shared)))
+        let misses_changes = self.misses_changes;
+        Arc::new(Capture::start(monitor.clone(), self.error.clone(), IDLE_CLOSE_MS, move |shared| run(shared, misses_changes)))
     }
 
     fn last_error(&self) -> Option<String> {
@@ -322,17 +367,18 @@ impl Captures {
     /// The monitors, with their captures closed until someone requests them. `pick` says which one the user is on, by its name.
     /// First checks once that the compositor allows capture, to warn at startup and not on the first task.
     pub fn start(pick: Box<dyn Fn() -> Option<String> + Send + Sync>) -> Result<Arc<Captures>, String> {
-        drop(Session::open()?);
-        Ok(Arc::new(Captures::new(Box::new(Wayland { monitors: listen()?, pick, error: Trouble::default() }))))
+        let misses_changes = Compositor::detect().misses_changes();
+        drop(Session::open(misses_changes)?);
+        Ok(Arc::new(Captures::new(Box::new(Wayland { monitors: listen()?, pick, misses_changes, error: Trouble::default() }))))
     }
 }
 
-fn run(shared: &Shared) {
+fn run(shared: &Shared, misses_changes: bool) {
     while shared.rest() {
         let mut session: Option<Session> = None;
         while shared.is_wanted() {
             if session.is_none() {
-                match Session::open() {
+                match Session::open(misses_changes) {
                     Ok(s) => {
                         session = Some(s);
                         shared.set_error(None);
@@ -354,7 +400,7 @@ fn run(shared: &Shared) {
                     s.delivered = true;
                 }
                 Ok(None) => {
-                    if s.delivered {
+                    if s.delivered && !s.is_unsure {
                         shared.checked(looked);
                     }
                 }
@@ -375,7 +421,62 @@ fn run(shared: &Shared) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc::{Receiver, channel};
+    use std::time::Duration;
+
     use super::*;
+    use crate::core::geometry::Rect;
+
+    /// A capture with an image, which asks for the next one to a compositor that never answers. It tells when it has the image and
+    /// when it stops waiting for the answer.
+    fn in_silence(silence: Silence) -> (Capture, Receiver<&'static str>) {
+        let (tell, told) = channel();
+        let rect = Rect::new(0.0, 0.0, 8.0, 4.0);
+        let monitor = Monitor { id: "DP-1".into(), name: "DP-1".into(), rect, width: 8, height: 4, scale: 1.0 };
+        let capture = Capture::start(monitor, Trouble::default(), 600.0, move |shared| {
+            shared.rest();
+            shared.show(Bgra::filled(8, 4, 0, 0, 0), now_ms(), now_ms());
+            let _ = tell.send("image");
+            let nothing_comes = |ms: f64| {
+                sleep_ms(ms.min(20.0));
+                Ok(false)
+            };
+            assert_eq!(is_answered(shared, silence, nothing_comes), Ok(false));
+            let _ = tell.send("over");
+        });
+        capture.wake();
+        assert_eq!(told.recv_timeout(Duration::from_secs(2)), Ok("image"));
+        (capture, told)
+    }
+
+    #[test]
+    fn a_silent_compositor_says_that_nothing_changes() {
+        let (capture, told) = in_silence(Silence::Same);
+        let asked = now_ms();
+        while capture.checked_at() < asked && now_ms() < asked + 2_000.0 {
+            sleep_ms(5.0);
+        }
+        assert!(capture.checked_at() >= asked);
+        assert!(told.try_recv().is_err(), "it goes on waiting for the change");
+        assert_eq!(told.recv_timeout(Duration::from_secs(2)), Ok("over"), "until nobody looks");
+    }
+
+    #[test]
+    fn the_silence_of_one_that_misses_changes_says_nothing() {
+        let (capture, told) = in_silence(Silence::Unsure);
+        assert!(told.recv_timeout(Duration::from_millis(150)).is_err(), "nobody looks: there is no hurry to know");
+        let known = capture.checked_at();
+        assert_eq!(told.recv_timeout(Duration::from_millis(300)), Ok("over"), "somebody does: it has to ask again");
+        assert_eq!(capture.checked_at(), known);
+    }
+
+    #[test]
+    fn what_there_is_now_is_waited_for() {
+        let (capture, told) = in_silence(Silence::Slow);
+        let known = capture.checked_at();
+        assert!(told.recv_timeout(Duration::from_millis(300)).is_err());
+        assert_eq!(capture.checked_at(), known);
+    }
 
     /// What a sway with its monitor turned each way gives for a background with red, green and blue in the top left, top right
     /// and bottom left corners, against what grim shows. (Sway turns clockwise: its `transform 90` is 270 here.)
