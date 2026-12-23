@@ -274,7 +274,13 @@ fn session(data: &Path, show: bool) -> Result<(), String> {
         spend,
         memory: memory.clone(),
         log: log.clone(),
-        system: maker.system(&shell, Box::new(|talk| super::hooks::set_talk_key(talk.map(|(key, _)| key))), Box::new(|_| {})),
+        system: maker.system(
+            &shell,
+            Box::new(|talk| super::hooks::set_talk_key(talk.map(|(key, _)| key))),
+            // Any talk key is free: the app sees it whatever the rest of the programs do with it.
+            Box::new(|_| true),
+            Box::new(|_| {}),
+        ),
     })?;
 
     // Local control. Without it, the app continues: it only warns.

@@ -40,6 +40,8 @@ pub struct System {
     pub model: Box<dyn Fn(&Config, Option<&Key>) -> Result<Arc<dyn Model>, String> + Send + Sync>,
     pub voice: Box<dyn Fn(&Config, Option<&Key>) -> Result<Option<VoiceParts>, String> + Send + Sync>,
     pub talk_key: Box<dyn Fn(Talk) + Send + Sync>,
+    /// Whether the app would hear that talk key: the desktop may have it for something else.
+    pub is_free: Box<dyn Fn(TalkKey) -> bool + Send + Sync>,
     /// The languages the user speaks are others.
     pub languages: Box<dyn Fn(Vec<String>) + Send + Sync>,
 }
@@ -175,6 +177,10 @@ impl Live {
     pub fn no_voice(&self) -> Option<NoVoice> {
         let s = self.lock();
         parts::no_voice(&self.with_first_model(&s.config), s.key.as_ref())
+    }
+
+    pub fn is_free(&self, key: TalkKey) -> bool {
+        (self.system.is_free)(key)
     }
 
     /// What it has spent on OpenAI, in dollars.

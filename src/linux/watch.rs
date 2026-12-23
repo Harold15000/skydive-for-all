@@ -100,6 +100,9 @@ struct Shared {
     own: Mutex<Own>,
     /// The code of the talk key, or `NO_KEY`. It can change while the app runs.
     talk: AtomicU32,
+    /// What a shortcut of the talk key has down. Its release is told with this same code, also when the talk key is another
+    /// one by then or the shortcut is gone; if not, the watcher would go on counting it as down.
+    pressed: Mutex<Option<u32>>,
     talk_down: AtomicBool,
     /// The talk key is held down and the focused app does not see it as a modifier: what sends input does not wait
     /// for it to be released.
@@ -119,8 +122,47 @@ struct Shared {
 }
 
 impl Shared {
+    fn new(talk: Option<u32>) -> Shared {
+        Shared {
+            own: Mutex::new(Own::default()),
+            talk: AtomicU32::new(talk.unwrap_or(NO_KEY)),
+            pressed: Mutex::new(None),
+            talk_down: AtomicBool::new(false),
+            talk_free: AtomicBool::new(false),
+            last_user: AtomicU64::new(now_ms().to_bits()),
+            acting_until: AtomicU64::new(0f64.to_bits()),
+            acting: Mutex::new(false),
+            acting_signal: Condvar::new(),
+            guiding_until: AtomicU64::new(0f64.to_bits()),
+            listening: AtomicBool::new(false),
+            not_typing_at: AtomicU64::new(0f64.to_bits()),
+            alive: AtomicBool::new(true),
+            quit: AtomicBool::new(false),
+        }
+    }
+
     fn talk(&self) -> Option<u32> {
         Some(self.talk.load(Ordering::SeqCst)).filter(|code| *code != NO_KEY)
+    }
+
+    /// A shortcut of the talk key goes down. It means nothing if there is no longer a talk key.
+    fn press(&self, tx: &Sender<Raw>, free: bool) {
+        let mut pressed = self.pressed.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(code) = self.talk() else { return };
+        *pressed = Some(code);
+        self.talk_free.store(free, Ordering::SeqCst);
+        self.talk_down.store(true, Ordering::SeqCst);
+        let _ = tx.send(Raw::Key { code, down: true, own: false });
+    }
+
+    /// It goes up, or nobody is going to tell that it does.
+    fn let_go(&self, tx: &Sender<Raw>) {
+        let mut pressed = self.pressed.lock().unwrap_or_else(|e| e.into_inner());
+        self.talk_free.store(false, Ordering::SeqCst);
+        self.talk_down.store(false, Ordering::SeqCst);
+        if let Some(code) = pressed.take() {
+            let _ = tx.send(Raw::Key { code, down: false, own: false });
+        }
     }
 
     fn user(&self) {
@@ -165,11 +207,18 @@ pub struct UserWatch {
     installing: Mutex<()>,
     /// How the talk key is heard now.
     plan: Mutex<TalkPlan>,
+    /// There is a talk key, but the user already had a shortcut on it.
+    unheard: AtomicBool,
+    /// Who is told what the system keeps from the app, each time that it can be something else.
+    tells: Mutex<Option<Lacking>>,
     /// With right Ctrl remapped on real keyboards, the XKB options to restore on exit.
     remapped_from: Mutex<Option<String>>,
     /// The process that restores the original state if the app exits without doing so.
     guard: Mutex<Option<std::process::Child>>,
 }
+
+/// It gets a sentence for the user, or None when nothing is missing.
+pub type Lacking = Box<dyn Fn(Option<&'static str>) + Send>;
 
 /// How the app hears the talk key in Hyprland.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -407,6 +456,20 @@ struct Existing {
     description: String,
 }
 
+impl Existing {
+    /// How the app set it, now or in an earlier session. None: it is of the user.
+    fn ours(&self) -> Option<Dialect> {
+        let prefix = shortcut_tag(crate::brand::TECH, "");
+        if self.arg.starts_with(&prefix) {
+            Some(Dialect::Keyword)
+        } else if self.description.starts_with(&prefix) {
+            Some(Dialect::Lua)
+        } else {
+            None
+        }
+    }
+}
+
 /// The shortcuts the app set in Hyprland, to remove them on exit.
 #[derive(Default)]
 struct Binds {
@@ -460,21 +523,7 @@ impl UserWatch {
         talk: Option<(TalkKey, bool)>,
         handlers: Handlers,
     ) -> Result<Arc<UserWatch>, String> {
-        let shared = Arc::new(Shared {
-            own: Mutex::new(Own::default()),
-            talk: AtomicU32::new(talk.map_or(NO_KEY, |(key, _)| key.evdev())),
-            talk_down: AtomicBool::new(false),
-            talk_free: AtomicBool::new(false),
-            last_user: AtomicU64::new(now_ms().to_bits()),
-            acting_until: AtomicU64::new(0f64.to_bits()),
-            acting: Mutex::new(false),
-            acting_signal: Condvar::new(),
-            guiding_until: AtomicU64::new(0f64.to_bits()),
-            listening: AtomicBool::new(false),
-            not_typing_at: AtomicU64::new(0f64.to_bits()),
-            alive: AtomicBool::new(true),
-            quit: AtomicBool::new(false),
-        });
+        let shared = Arc::new(Shared::new(talk.map(|(key, _)| key.evdev())));
         let (tx, rx) = channel::<Raw>();
         let takeovers = Arc::new(AtomicU64::new(0));
         let mut source = Source::Nothing;
@@ -518,6 +567,8 @@ impl UserWatch {
             talk: Mutex::new(talk),
             installing: Mutex::new(()),
             plan: Mutex::new(if talk.is_some() { TalkPlan::Seen } else { TalkPlan::Off }),
+            unheard: AtomicBool::new(false),
+            tells: Mutex::new(None),
             remapped_from: Mutex::new(None),
             guard: Mutex::new(None),
         });
@@ -542,14 +593,44 @@ impl UserWatch {
     pub fn set_talk_key(&self, talk: Option<(TalkKey, bool)>) {
         *self.talk.lock().unwrap_or_else(|e| e.into_inner()) = talk;
         self.shared.talk.store(talk.map_or(NO_KEY, |(key, _)| key.evdev()), Ordering::SeqCst);
-        self.shared.talk_free.store(false, Ordering::SeqCst);
-        self.shared.talk_down.store(false, Ordering::SeqCst);
+        self.shared.let_go(&self.raw);
         if self.source == Source::Hyprland {
             if let Err(e) = self.install_permanent() {
                 eprintln!("{}: {e}", crate::brand::TECH);
             }
+            // The shortcut that is gone could be pressed until a moment ago.
+            self.shared.let_go(&self.raw);
         } else {
             *self.plan.lock().unwrap_or_else(|e| e.into_inner()) = if talk.is_some() { TalkPlan::Seen } else { TalkPlan::Off };
+        }
+    }
+
+    /// Whether the app would hear that talk key. Through the shortcuts of the desktop, not one that the user already has.
+    pub fn is_free(&self, key: TalkKey) -> bool {
+        let bind = Bind::plain("", key.keysym(), "talk");
+        self.source != Source::Hyprland || !self.existing().iter().any(|e| e.ours().is_none() && bind.same_keys(e))
+    }
+
+    /// Tells what of the keyboard the system keeps from the app: now, and each time that it can be something else.
+    pub fn tell_lacks(&self, tell: Lacking) {
+        *self.tells.lock().unwrap_or_else(|e| e.into_inner()) = Some(tell);
+        self.say_lacks();
+    }
+
+    fn say_lacks(&self) {
+        // With the lock held, so that the last one to speak is right.
+        if let Some(tell) = &*self.tells.lock().unwrap_or_else(|e| e.into_inner()) {
+            tell(self.lacks());
+        }
+    }
+
+    fn lacks(&self) -> Option<&'static str> {
+        match self.source {
+            Source::Nothing => Some("No keyboard access: the talk key and Esc will not work. See the README."),
+            Source::Hyprland if self.unheard.load(Ordering::SeqCst) => {
+                Some("Your desktop has a shortcut on the talk key, so the app does not hear it. Choose another key in Settings.")
+            }
+            _ => None,
         }
     }
 
@@ -681,16 +762,6 @@ impl UserWatch {
     /// user already has is left alone. Those of an earlier session of the app are removed and set again.
     fn install(&self, wanted: &[Bind]) -> (Vec<(String, String)>, bool) {
         let existing = self.existing();
-        let prefix = shortcut_tag(crate::brand::TECH, "");
-        let ours = |e: &Existing| {
-            if e.arg.starts_with(&prefix) {
-                Some(Dialect::Keyword)
-            } else if e.description.starts_with(&prefix) {
-                Some(Dialect::Lua)
-            } else {
-                None
-            }
-        };
         let (mut usable, mut blocked) = (Vec::new(), Vec::new());
         for b in wanted {
             let keys = (b.mods.to_string(), b.key.clone());
@@ -698,11 +769,11 @@ impl UserWatch {
                 continue;
             }
             let there: Vec<&Existing> = existing.iter().filter(|e| b.same_keys(e)).collect();
-            if there.iter().any(|e| ours(e).is_none()) {
+            if there.iter().any(|e| e.ours().is_none()) {
                 blocked.push(keys);
                 continue;
             }
-            if let Some(found) = there.iter().find_map(|e| ours(e)) {
+            if let Some(found) = there.iter().find_map(|e| e.ours()) {
                 let dialect = *self.dialect.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(found);
                 if !self.compositor.hypr(&dialect.unbind(b.mods, &b.key)).is_ok_and(|r| r.trim() == "ok") {
                     blocked.push(keys);
@@ -754,6 +825,12 @@ impl UserWatch {
     /// heard. If changing right Ctrl does not yield all its shortcuts, it is left as it was: with the option set and
     /// no shortcuts, right Ctrl would do nothing.
     fn install_permanent(&self) -> Result<(), String> {
+        let done = self.put_permanent();
+        self.say_lacks();
+        done
+    }
+
+    fn put_permanent(&self) -> Result<(), String> {
         let _installing = self.installing.lock().unwrap_or_else(|e| e.into_inner());
         if self.shared.quit.load(Ordering::SeqCst) {
             return Ok(());
@@ -780,6 +857,7 @@ impl UserWatch {
         }
         self.remove_stale_talk(&talk);
         *self.plan.lock().unwrap_or_else(|e| e.into_inner()) = plan;
+        self.unheard.store(key.is_some() && !talk.iter().any(|(mods, _)| mods.is_empty()), Ordering::SeqCst);
         added.extend(talk);
         if added.is_empty() && key.is_some() {
             return Err("could not set the Hyprland shortcuts (talk key and Esc)".into());
@@ -1238,13 +1316,8 @@ impl ShortcutState {
         let raw = match which {
             // Because it is swallowed without being a modifier, the focused app does not see it: it does not wait for
             // release.
-            Shortcut::Talk | Shortcut::TalkFree => {
-                // Its last press, when there is no longer a talk key.
-                let Some(code) = self.shared.talk() else { return };
-                self.shared.talk_free.store(down && which == Shortcut::TalkFree, Ordering::SeqCst);
-                self.shared.talk_down.store(down, Ordering::SeqCst);
-                Raw::Key { code, down, own: false }
-            }
+            Shortcut::Talk | Shortcut::TalkFree if down => return self.shared.press(&self.tx, which == Shortcut::TalkFree),
+            Shortcut::Talk | Shortcut::TalkFree => return self.shared.let_go(&self.tx),
             Shortcut::Escape => Raw::Key { code: KEY_ESC, down, own: self.shared.echo_of_key(KEY_ESC) },
             Shortcut::Click if down => Raw::Button { own: self.shared.echo_of_button() },
             Shortcut::Click => return self.shared.not_typing(),
@@ -1466,6 +1539,47 @@ mod tests {
         assert!(pause.iter().all(|b| b.key == "Pause" && b.action == "talk_free" && b.consuming));
         assert_eq!(Dialect::Keyword.bind(&pause[1], "x:talk_free"), "keyword bind CTRL,Pause,global,x:talk_free");
         assert!(talk_binds(&TalkPlan::Key, Some((TalkKey::F(13), false))).iter().all(|b| b.key == "F13" && !b.consuming));
+    }
+
+    #[test]
+    fn a_press_is_over_when_its_shortcut_goes_away() {
+        let shared = Arc::new(Shared::new(Some(97)));
+        let (tx, rx) = channel();
+        let state = ShortcutState { tx: tx.clone(), shared: shared.clone() };
+        let told = || rx.try_iter().collect::<Vec<Raw>>();
+        let key = |code, down| Raw::Key { code, down, own: false };
+        state.on(Shortcut::TalkFree, true);
+        assert!(shared.talk_down.load(Ordering::SeqCst) && shared.talk_free.load(Ordering::SeqCst));
+        // The app goes on hold while the user holds the key: nobody will tell that it goes up.
+        shared.talk.store(NO_KEY, Ordering::SeqCst);
+        shared.let_go(&tx);
+        assert_eq!(told(), [key(97, true), key(97, false)]);
+        assert!(!shared.talk_down.load(Ordering::SeqCst) && !shared.talk_free.load(Ordering::SeqCst));
+        // And if it is told, or the shortcut still fires once, it means nothing.
+        state.on(Shortcut::TalkFree, false);
+        state.on(Shortcut::TalkFree, true);
+        assert!(told().is_empty());
+        // With another key it is all as always. A release can be told twice, by the shortcut with Ctrl and the one without it.
+        shared.talk.store(183, Ordering::SeqCst);
+        state.on(Shortcut::Talk, true);
+        state.on(Shortcut::Talk, false);
+        state.on(Shortcut::Talk, false);
+        assert_eq!(told(), [key(183, true), key(183, false)]);
+    }
+
+    #[test]
+    fn a_shortcut_of_the_app_is_not_one_of_the_user() {
+        let existing = |arg: &str, description: &str| Existing {
+            modmask: 0,
+            key: "f13".into(),
+            keycode: 0,
+            arg: arg.into(),
+            description: description.into(),
+        };
+        let tag = shortcut_tag(crate::brand::TECH, "talk_free");
+        assert_eq!(existing(&tag, "").ours(), Some(Dialect::Keyword));
+        assert_eq!(existing("7", &tag).ours(), Some(Dialect::Lua));
+        assert_eq!(existing("firefox", "Open the browser").ours(), None);
     }
 
     #[test]

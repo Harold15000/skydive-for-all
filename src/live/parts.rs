@@ -10,6 +10,7 @@ use crate::app::{NoVoice, Shell};
 use crate::config::{Config, scripted_model};
 use crate::core::log::Log;
 use crate::core::model::Model;
+use crate::core::talk::TalkKey;
 use crate::locale::{system_language, voice_languages};
 use crate::openai::client::{NoKey, OpenAi};
 use crate::openai::file_audio::FileAudio;
@@ -50,6 +51,7 @@ impl Maker {
         self: Arc<Self>,
         shell: &Arc<Shell>,
         talk_key: Box<dyn Fn(Talk) + Send + Sync>,
+        is_free: Box<dyn Fn(TalkKey) -> bool + Send + Sync>,
         languages: Box<dyn Fn(Vec<String>) + Send + Sync>,
     ) -> System {
         let (models, voices, shell) = (self.clone(), self, shell.clone());
@@ -57,6 +59,7 @@ impl Maker {
             model: Box::new(move |config, key| models.model(config, key)),
             voice: Box::new(move |config, key| voices.voice(config, key, &shell)),
             talk_key,
+            is_free,
             languages,
         }
     }

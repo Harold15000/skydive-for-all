@@ -53,6 +53,7 @@ const TEXTS: &[(&str, &str, &str)] = &[
         "Solo oye mientras mantienes la tecla, salvo en manos libres.",
     ),
     ("talk_key", "Key to talk", "Tecla para hablar"),
+    ("talk_key_taken", "Your desktop already has a shortcut on that key.", "Tu escritorio ya tiene un atajo en esa tecla."),
     ("hands_free", "Hands-free", "Manos libres"),
     (
         "hands_free_about",

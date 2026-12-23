@@ -116,6 +116,10 @@ const SPANISH: &[(&str, &str)] = &[
         "Sin acceso al teclado: la tecla de hablar y Esc no van. Mira el README.",
     ),
     (
+        "Your desktop has a shortcut on the talk key, so the app does not hear it. Choose another key in Settings.",
+        "Tu escritorio tiene un atajo en la tecla de hablar y la app no la oye. Elige otra en Ajustes.",
+    ),
+    (
         "Everything was sent, but the screen does not show whether it worked.",
         "Todo se envió, pero la pantalla no muestra si funcionó.",
     ),

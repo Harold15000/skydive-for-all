@@ -48,6 +48,7 @@ pub fn app(name: &str, settings: &str, key: Option<&str>) -> App {
             Ok(Some(fake.parts.clone()))
         }),
         talk_key: Box::new(move |talk| tell(&keys, format!("key {:?}", talk.map(|(k, swallow)| (k.label(), swallow))))),
+        is_free: Box::new(|key| Some(key) != TalkKey::choices().last().copied()),
         languages: Box::new(move |l| tell(&tongues, format!("languages {l:?}"))),
     };
     let config = Config::load(&data);

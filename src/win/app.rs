@@ -211,7 +211,8 @@ fn session(show: bool) -> Result<(), String> {
         spend,
         memory: memory.clone(),
         log: log.clone(),
-        system: maker.system(&shell, Box::new(super::hooks::set_talk_key), Box::new(|_| {})),
+        // Any talk key is free: the hook sees it before the rest of the programs.
+        system: maker.system(&shell, Box::new(super::hooks::set_talk_key), Box::new(|_| true), Box::new(|_| {})),
     })?;
 
     // Local control. Without it, the app continues: it only warns.

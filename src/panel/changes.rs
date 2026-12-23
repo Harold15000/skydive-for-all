@@ -98,6 +98,9 @@ impl Panel {
             "talk_key" => {
                 let word = text(value)?;
                 let key = TalkKey::choices().into_iter().find(|k| k.word() == word).ok_or_else(not_understood)?;
+                if key != live.config().talk_key && !live.is_free(key) {
+                    return Err(Wrong::say(409, "taken", "talk_key_taken"));
+                }
                 keep("talk_key", &key.word())?;
             }
             "voice_languages" => {

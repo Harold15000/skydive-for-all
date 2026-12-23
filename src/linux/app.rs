@@ -15,7 +15,7 @@ use super::compositor::Compositor;
 use super::desktop::LinDesktop;
 use super::input::LinInput;
 use super::key;
-use super::watch::{Handlers, Source, UserWatch};
+use super::watch::{Handlers, UserWatch};
 use crate::app::{Choice, Screen, Shell};
 use crate::config::{Config, data_dir};
 use crate::core::brain::BrainOptions;
@@ -258,13 +258,13 @@ fn session(data: &Path, show: bool) -> Result<(), String> {
     shell.attach(run.clone());
     if let Some(e) = frames.last_error() {
         shell.fail(&format!("Screen capture did not start: {e}"));
-    } else if watch.source() == Source::Nothing {
-        // Without a keyboard to watch, there is no talk key or Esc: tasks arrive via the menu or local control.
-        shell.lacks("No keyboard access: the talk key and Esc will not work. See the README.");
     }
+    // Without a keyboard to watch, there is no talk key or Esc: tasks arrive via the menu or local control.
+    let told = shell.clone();
+    watch.tell_lacks(Box::new(move |what| told.lacks(what)));
 
     // From here on the settings can change, and the app go on hold.
-    let hears = watch.clone();
+    let (hears, asks) = (watch.clone(), watch.clone());
     let live = Live::start(Setup {
         data: data.to_path_buf(),
         config: config.clone(),
@@ -278,6 +278,7 @@ fn session(data: &Path, show: bool) -> Result<(), String> {
         system: maker.system(
             &shell,
             Box::new(move |talk| hears.set_talk_key(talk)),
+            Box::new(move |key| asks.is_free(key)),
             Box::new(|spoken| apps::warm(apps::Languages { system: system_language(), spoken })),
         ),
     })?;

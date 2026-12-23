@@ -341,6 +341,10 @@ fn each_setting_counts_at_once() {
     let s = r.changed(&key, "talk_key", json!(OTHER_KEY.0));
     assert_eq!(s["voice"]["key"], OTHER_KEY.0);
     assert_eq!(a.news(), [format!("key {:?}", Some((OTHER_KEY.1, true)))]);
+    // Not one that the app would not hear.
+    let taken = r.change(&key, "talk_key", json!(crate::core::talk::TalkKey::choices().last().unwrap().word()));
+    assert_eq!((taken.status, taken.error().as_str()), (409, "taken"));
+    assert!(a.news().is_empty() && live.config().talk_key.word() == OTHER_KEY.0);
     // The languages and the names, in the transcription.
     r.changed(&key, "voice_languages", json!(["es", "fr"]));
     assert_eq!(a.news(), [r#"languages ["es", "fr"]"#, r#"voice one ["es", "fr"] ["Pixel"]"#]);

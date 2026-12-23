@@ -128,8 +128,8 @@ struct State {
     /// The last time the talk key was used, no words were heard.
     unheard: bool,
     notice: Option<String>,
-    /// What the system does not let the app do, for as long as it is open.
-    lacking: Option<String>,
+    /// What the system does not let the app do now.
+    lacking: Option<&'static str>,
     quit: bool,
     /// The newest task seen.
     last_run: u64,
@@ -577,7 +577,7 @@ impl Shell {
             trouble: match failed {
                 _ if paused => None,
                 true => s.hud.detail().map(str::to_string),
-                false => s.notice.as_ref().or(s.lacking.as_ref()).map(|n| ui().diagnostic(n)),
+                false => s.notice.as_deref().or(s.lacking).map(|n| ui().diagnostic(n)),
             },
             busy: !paused && matches!(s.hud.phase(), Phase::Planning | Phase::Checking | Phase::Blocked),
             paused,
@@ -953,11 +953,18 @@ impl Shell {
         self.show(&mut s);
     }
 
-    /// Something that the system does not let the app do, for as long as it is open. The capsule says it once, as a notice;
-    /// the panel, always.
-    pub fn lacks(&self, text: &str) {
-        self.lock().lacking = Some(text.into());
-        self.notice(text);
+    /// What the system does not let the app do now, if there is something. The capsule says it once, as a notice; the panel,
+    /// for as long as it lasts.
+    pub fn lacks(&self, what: Option<&'static str>) {
+        let mut s = self.lock();
+        if s.lacking == what {
+            return;
+        }
+        if what.is_some() || s.notice.as_deref() == s.lacking {
+            s.notice = what.map(str::to_string);
+        }
+        s.lacking = what;
+        self.show(&mut s);
     }
 
     pub fn fail(&self, text: &str) {
@@ -1065,14 +1072,22 @@ mod tests {
     #[test]
     fn the_panel_keeps_saying_what_the_system_does_not_let_it_do() {
         let (s, seen) = shell(true);
-        s.lacks("no keyboard");
+        s.lacks(Some("no keyboard"));
         assert_eq!((last(&seen).detail.as_deref(), s.summary().trouble.as_deref()), (Some("no keyboard"), Some("no keyboard")));
         s.event(&Event::new(EventKind::Instruction, 1));
         s.event(&Event::new(EventKind::Finished, 1).note("Calculator open"));
         s.mend();
+        // The capsule says it once.
+        s.lacks(Some("no keyboard"));
         assert_eq!((last(&seen).detail.as_deref(), s.summary().trouble.as_deref()), (Some("Calculator open"), Some("no keyboard")));
         s.notice("something else");
         assert_eq!(s.summary().trouble.as_deref(), Some("something else"));
+        s.lacks(None);
+        assert_eq!(s.summary().trouble.as_deref(), Some("something else"), "it is about another thing");
+        s.lacks(Some("the key is taken"));
+        s.lacks(None);
+        assert_eq!(s.summary().trouble, None, "it was no longer so");
+        s.lacks(Some("no keyboard"));
         s.choose(Choice::Pause(true));
         assert_eq!(s.summary().trouble, None, "on hold nothing is missing");
     }
