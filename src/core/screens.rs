@@ -109,7 +109,7 @@ pub fn moved(window: &Rect, from: &Room, to: &Room) -> Rect {
         return to.monitor;
     }
     let sides = |r: &Rect| [r.x, r.y, r.max_x(), r.max_y()];
-    if sides(window).iter().zip(sides(&from.free)).all(|(at, end)| (at - end).abs() <= 10.0) {
+    if sides(window).iter().zip(sides(&from.free)).all(|(at, end)| (at - end).abs() <= 10.0 * from.scale) {
         return to.free;
     }
     let scale = to.scale / from.scale;
@@ -448,6 +448,9 @@ mod tests {
         let fine = room(Rect::new(0.0, 0.0, 3840.0, 2160.0), 1.5);
         assert_eq!(moved(&Rect::new(-1920.0, 0.0, 800.0, 800.0), &small, &fine), Rect::new(0.0, 0.0, 1200.0, 1200.0));
         assert_eq!(moved(&Rect::new(0.0, 0.0, 1200.0, 1200.0), &fine, &small), Rect::new(-1920.0, 0.0, 800.0, 800.0));
+        // On Windows, one that fills the free space sticks out: it has borders that nobody sees, wider at a bigger scale.
+        let laptop = room(Rect::new(0.0, 1440.0, 2880.0, 1800.0), 2.0);
+        assert_eq!(moved(&Rect::new(-14.0, 1440.0, 2908.0, 1766.0), &laptop, &big), big.free);
     }
 
     /// With the taskbar on the left and another bar at the top, on a monitor that is on the left of the main one.
