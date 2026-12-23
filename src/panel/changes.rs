@@ -1,5 +1,6 @@
 //! What the window of the settings can change: this list and nothing else. Each value is looked at here, whoever sends it.
 
+use std::collections::HashSet;
 use std::io::ErrorKind;
 
 use serde_json::{Value, json};
@@ -10,6 +11,7 @@ use crate::app::NoVoice;
 use crate::companion::Companion;
 use crate::core::clock::sleep_ms;
 use crate::core::files::replace;
+use crate::core::memory::Change;
 use crate::core::pen::Pen;
 use crate::core::talk::TalkKey;
 use crate::live::parts;
@@ -163,7 +165,9 @@ impl Panel {
             }
             "forget_fact" => {
                 let id = text(value)?;
+                self.can_write()?;
                 live.learn_no_more();
+                self.forget_the_only_one(id);
                 self.leave_out("app_facts", &|f| fact_id(f) == id)?;
             }
             "forget_lesson" => forgets(self.lessons.forget(text(value)?))?,
@@ -229,46 +233,50 @@ impl Panel {
         forgets(is_written)
     }
 
+    /// The memory forgets by itself all that it knows of a program, with nothing that it learns meanwhile in the way: when it is
+    /// only this. If there is more, of another system or written by hand, it is taken out of the file.
+    fn forget_the_only_one(&self, id: &str) {
+        let known = self.memory.export();
+        let name = |fact: &Value| fact["app"].as_str().unwrap_or("").to_lowercase();
+        let facts = known["app_facts"].as_array().map(Vec::as_slice).unwrap_or_default();
+        if let Some(app) = facts.iter().find(|f| fact_id(f) == id).map(name)
+            && facts.iter().filter(|f| name(f) == app).count() == 1
+        {
+            let _ = self.memory.apply(Change::Fact { app, text: String::new() }, &HashSet::new(), "panel");
+        }
+    }
+
     /// Takes something out of the file of what is learned, if it is there. The app reads it again, as when somebody changes it
     /// by hand.
     fn leave_out(&self, list: &str, is_it: &dyn Fn(&Value) -> bool) -> Result<(), Wrong> {
         let path = self.live()?.data().join(RECIPES);
-        let date = || std::fs::metadata(&path).and_then(|file| file.modified()).ok();
+        let is_known = || self.memory.export()[list].as_array().is_some_and(|items| items.iter().any(is_it));
         let leave_out = || -> std::io::Result<()> {
-            let (was, mut there) = (date(), std::fs::read_to_string(&path)?);
+            let there = std::fs::read_to_string(&path)?;
             let mut all: Value = serde_json::from_str(&there)?;
             let Some(items) = all.get_mut(list).and_then(Value::as_array_mut) else { return Ok(()) };
             let had = items.len();
             items.retain(|item| !is_it(item));
-            if items.len() == had {
+            if items.len() == had && !is_known() {
                 return Ok(());
             }
-            let left = serde_json::to_string_pretty(&all)?;
-            loop {
-                replace(&path, left.as_bytes(), |file| {
-                    file.sync_all()?;
-                    // What the app has learned meanwhile must not be lost.
-                    if std::fs::read_to_string(&path)? == there { Ok(()) } else { Err(ErrorKind::Interrupted.into()) }
-                })?;
-                // The app knows that the file is another by its date, and two writes in a row can have the same one.
-                if date() != was {
-                    return Ok(());
-                }
-                there.clone_from(&left);
-                sleep_ms(20.0);
-            }
+            replace(&path, serde_json::to_string_pretty(&all)?.as_bytes(), |file| {
+                file.sync_all()?;
+                // What the app has learned meanwhile must not be lost.
+                if std::fs::read_to_string(&path)? == there { Ok(()) } else { Err(ErrorKind::Interrupted.into()) }
+            })
         };
-        let is_known = || self.memory.export()[list].as_array().is_some_and(|items| items.iter().any(is_it));
         // What the app learns at this same moment gets in the way, or brings it back.
         for _ in 0..20 {
             match leave_out() {
+                Ok(()) if !is_known() => return Ok(()),
+                // It knows that the file is another by its date, and two writes in a row can have the same one.
+                Ok(()) => sleep_ms(20.0),
                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
-                Err(_) if path.exists() => break,
-                _ if is_known() => {}
-                _ => return Ok(()),
+                Err(_) => break,
             }
         }
-        forgets(false)
+        forgets(!path.exists() && !is_known())
     }
 
     /// The value of `screens` with this one on or off. With all of them on it is `all`, also for the ones that are plugged in
