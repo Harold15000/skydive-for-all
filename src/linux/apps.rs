@@ -317,12 +317,12 @@ pub fn find(compositor: &Compositor, name: &str, own: Pid) -> Option<AppLaunch> 
 }
 
 fn window_launch(name: String, w: &Window) -> AppLaunch {
-    AppLaunch { name, launch: format!("{WINDOW}{}", w.id), process: Some(w.class.clone()) }
+    AppLaunch { name, launch: format!("{WINDOW}{}", w.id), process: Some(w.class.clone()), window: Some(w.id) }
 }
 
 fn entry_launch(e: &Entry) -> AppLaunch {
     let launch = if e.terminal { format!("xdg-terminal-exec {}", e.exec) } else { e.exec.clone() };
-    AppLaunch { name: e.name.clone(), launch, process: Some(e.classes.join(" ")) }
+    AppLaunch { name: e.name.clone(), launch, process: Some(e.classes.join(" ")), window: None }
 }
 
 /// Opens an app, or brings its window to the front. With `prefix` (`launch_prefix`), the command goes after it: in

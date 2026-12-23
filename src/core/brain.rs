@@ -44,6 +44,7 @@ use super::reflect::{self, Reflector, TaskRecord};
 use super::rejection::Rejection;
 use super::safety::is_blocked_app;
 use super::screen::{capture_of, settled, still, Bgra, ClickResult, Frame, FrameSource, Pacing, VIEW_QUALITY};
+use super::screens::{OpenOn, ReadRules, Rules};
 use super::stage::{Acted, Choice, Stage};
 
 /// Consecutive responses with no command before the task stops as unusable.
@@ -83,7 +84,7 @@ const USER_WAIT_MS: f64 = 300_000.0;
 /// From the time the marks of a step are wholly drawn until a capture has them like that.
 const MARKS_SETTLE_MS: f64 = 200.0;
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct BrainOptions {
     pub os: Os,
     pub model: ModelOptions,
@@ -100,6 +101,8 @@ pub struct BrainOptions {
     pub reflect_quiet_ms: f64,
     /// `only_new_windows`: the screen is only sent if everything visible is from the tests.
     pub only_new_windows: Option<NewWindows>,
+    /// With several monitors: which ones it may see, and where apps open.
+    pub rules: ReadRules,
 }
 
 impl BrainOptions {
@@ -116,6 +119,7 @@ impl BrainOptions {
             pushes_back_on_stuck: true,
             reflect_quiet_ms: reflect::QUIET_MS,
             only_new_windows: None,
+            rules: Arc::new(Rules::default),
         }
     }
 }
@@ -254,6 +258,8 @@ struct State {
     wrote_note: bool,
     earlier_screens: EarlierScreens,
     idle_switches: usize,
+    /// `open_on`, for this task.
+    open_on: OpenOn,
     run: u64,
     chain: Option<Chain>,
     socket_failed: bool,
@@ -433,6 +439,7 @@ impl Brain {
                 wrote_note: false,
                 earlier_screens: EarlierScreens::default(),
                 idle_switches: 0,
+                open_on: OpenOn::Usual,
                 run: 0,
                 chain: None,
                 socket_failed: false,
@@ -1424,13 +1431,19 @@ the same one again if it is not finished, or end the task."
         let screens = self.frames.screens();
         if screens.is_empty() {
             if stage.is_some() {
-                self.lock().history.push(Message::user(ONE_SCREEN_LEFT));
+                let mut s = self.lock();
+                s.history.push(Message::user(ONE_SCREEN_LEFT));
+                s.earlier_screens = EarlierScreens::default();
             }
             return Ok(None);
         }
+        if stage.as_ref().is_some_and(|s| s.is_still(&screens)) {
+            return Ok(stage);
+        }
+        // The images from before have the numbers that the monitors had then.
+        self.lock().earlier_screens = EarlierScreens::default();
         let user_on = self.frames.user_on();
         let next = match stage {
-            Some(stage) if stage.is_still(&screens) => return Ok(Some(stage)),
             Some(stage) => stage.moved_to(screens, user_on.as_deref()),
             None => Stage::new(screens, user_on.as_deref()).map(|mut stage| {
                 stage.note_front(self.desktop.front_window().as_ref());
@@ -1496,6 +1509,7 @@ the same one again if it is not finished, or end the task."
             s.verifying = false;
             s.scrolled_from = None;
             s.earlier_screens = EarlierScreens::default();
+            s.open_on = (options.rules)().open_on;
             s.idle_switches = 0;
             s.posted = s.ledger.has_sent();
             s.pushbacks = 0;
@@ -1555,6 +1569,10 @@ the same one again if it is not finished, or end the task."
                     break;
                 }
                 stage = self.set_stage(stage.take(), first)?;
+                // The window of an app that had to open on a given screen can come up at any moment.
+                if let Some(placed) = exec.place_opened() {
+                    self.lock().task_log.write("window_placed", json!({"how": placed.code()}));
+                }
                 let (since, turn_count) = {
                     let s = self.lock();
                     (s.last_input_at, s.turn_count)
@@ -2657,6 +2675,7 @@ have changed things since, so only the new image counts. Never repeat what was s
                     in_front: in_front.clone(),
                     shown: stage.images(),
                     is_chosen: stage.is_chosen(),
+                    open_at: stage.open_at(&s.open_on),
                 }),
             };
             self.command_cancel.store(false, Ordering::SeqCst);
@@ -2666,6 +2685,9 @@ have changed things since, so only the new image counts. Never repeat what was s
             if outcome.ran() || exec.posted.is_some() {
                 if step.command.sends_input() {
                     acted = if is_for_keys { Acted::Keys } else { Acted::Pointer };
+                    if let Some(stage) = stage.as_deref_mut() {
+                        stage.has_acted();
+                    }
                 }
             } else if is_elsewhere && !context.around.is_chosen {
                 // It is for the window in front, which the model has to see first.
@@ -3026,6 +3048,10 @@ fn log_command(
     }
     if matches!(step.command, Command::Wait { .. }) {
         fields["woke_early"] = json!(exec.woke_early);
+    }
+    // An app that had to be on a given screen: whether it already was, or it was moved.
+    if let Some(placed) = exec.placed {
+        fields["placed"] = json!(placed.code());
     }
     if exec.unreadable {
         fields["unreadable"] = json!(true);

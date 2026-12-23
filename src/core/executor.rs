@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use super::clock::{now_ms, sleep_ms};
 use super::commands::{ClickKind, Command, Direction, KeyChord, Step, is_newline};
-use super::desktop::{Desktop, Opening, Outcome, Refusal};
+use super::desktop::{AppLaunch, Desktop, Opening, Outcome, Refusal};
 use super::gate::{Gate, InputAction, InputSink};
 use super::geometry::{Geometry, Point, Rect};
 use super::motion::{ECHO_MS, Moving, WINDOW_MS};
@@ -18,7 +18,11 @@ use super::safety::{
     Verdict, WindowStamp,
 };
 use super::screen::{Frame, FrameSource, MATERIAL_CELLS, PATCH_H, PATCH_W, Screen, capture_of, settled, still};
-use super::screens::holding;
+use super::screens::{OpenAt, holding};
+
+mod placing;
+pub use placing::Placed;
+use placing::Placing;
 
 /// What is told to the model when the command would open a file with a blocked app.
 const OPENS_IN_BLOCKED_APP: &str = "that would open a file in an app that is off limits; check which file or menu entry \
@@ -62,6 +66,8 @@ pub struct Around {
     pub shown: Vec<Arc<Frame>>,
     /// It wrote `screen <n>`: the keys are for that one too.
     pub is_chosen: bool,
+    /// Where an app opened now has to be. None: wherever it opens.
+    pub open_at: Option<OpenAt>,
 }
 
 /// What already proves the last command worked, without looking at the screen again.
@@ -153,6 +159,9 @@ pub struct Executor {
     keyboard: Option<Keyboard>,
     /// With several monitors, what was on each one when the last app was asked to open.
     before_launch: Vec<Arc<Frame>>,
+    /// The last command opened an app that had to be on a given monitor: how that went, for the log.
+    pub placed: Option<Placed>,
+    placing: Option<Placing>,
     held_at: Point,
     /// When we send something: what changes right after in a static zone is because of that, not moving on its own.
     acted: VecDeque<f64>,
@@ -268,6 +277,8 @@ impl Executor {
             last_click: None,
             keyboard: None,
             before_launch: Vec::new(),
+            placed: None,
+            placing: None,
             held_at: Point::default(),
             acted: VecDeque::new(),
             readings: VecDeque::new(),
@@ -301,6 +312,7 @@ impl Executor {
         self.moving_cells = None;
         self.second_look = false;
         self.patch_split = None;
+        self.placed = None;
         match self.run(step, ctx) {
             Ok(outcome) => outcome,
             Err(refusal) => refusal.into(),
@@ -490,6 +502,7 @@ impl Executor {
         self.early_wakes = 0;
         self.keyboard = None;
         self.held_back = 0;
+        self.placing = None;
     }
 
     /// Much of the screen is different: another page, or a dialog covering most of it. What moves on its own (a
@@ -729,7 +742,7 @@ impl Executor {
         next.opening = None;
         next.before = Vec::new();
         let opened = self.front_pid();
-        if matches!(command, Command::OpenApp(_)) && opened.is_some() && opened != front {
+        if matches!(command, Command::OpenApp(_)) && opened.is_some() && (opened != front || self.has_another_window()) {
             // It returns only when the app is in front, and the following keys are for it.
             next.front = Some(opened);
             next.opening = Some(started);
@@ -1162,7 +1175,7 @@ impl Executor {
         match command {
             Command::Wait { ms } => self.wait(*ms, seen, ctx.around.in_front.as_ref()),
             Command::OpenApp(name) => {
-                self.open_app(name, run)?;
+                self.open_app(name, ctx.around.open_at, run)?;
                 if !self.gate.is_current(run) {
                     return Err(Rejection::Superseded.into());
                 }
@@ -1217,12 +1230,17 @@ impl Executor {
         self.post(&InputAction::DragUp(last), run)
     }
 
-    fn open_app(&mut self, name: &str, run: u64) -> Result<(), Refusal> {
+    fn open_app(&mut self, name: &str, at: Option<OpenAt>, run: u64) -> Result<(), Refusal> {
         let short: String = name.chars().take(40).collect();
         if is_blocked_app(self.os, Some(name)) {
             return Err(refuse("blocked_app", "this app is off limits", Rejection::BlockedApp).with_app(Some(short)));
         }
-        let Some(app) = self.desktop.find_app(name) else {
+        let at = at.or_else(|| self.placing.as_ref()?.still_opening(name));
+        let found = match at {
+            Some(OpenAt { display, is_asked: true }) => self.desktop.find_app_on(name, display),
+            _ => self.desktop.find_app(name),
+        };
+        let Some(app) = found else {
             return Err(refuse("no_app", &format!("no app named {short}"), Rejection::UnknownTarget));
         };
         if is_blocked_app(self.os, app.process.as_deref()) || is_blocked_app(self.os, Some(&app.name)) {
@@ -1230,22 +1248,30 @@ impl Executor {
             return Err(refuse("blocked_app", "this app is off limits", Rejection::BlockedApp).with_app(Some(found)));
         }
         self.before_launch = self.frames.screens().iter().filter_map(|s| s.frames.as_ref()?.latest()).collect();
+        // `open_on` is for what opens now: a window that is already open stays where the user has it.
+        let at = at.filter(|at| at.is_asked || app.window.is_none());
+        self.placing = at.map(|at| Placing::new(name, app.clone(), at, &*self.desktop));
         let desktop = self.desktop.clone();
         let launch = app.clone();
-        self.gate.start(run, &*self.sink, || {
-            desktop.launch(&launch).map_err(|_| refuse("open_failed", &format!("could not open {short}"), Rejection::InputFailed))
-        })?;
+        let started = self.gate.start(run, &*self.sink, || {
+            let opened = at.map_or_else(|| desktop.launch(&launch), |at| desktop.launch_on(&launch, at.display));
+            opened.map_err(|_| refuse("open_failed", &format!("could not open {short}"), Rejection::InputFailed))
+        });
+        if started.is_err() {
+            self.placing = None;
+        }
+        started?;
         self.note_post();
         self.note_action();
         // The next command usually writes, and until the change ends another app still has the keyboard.
         for _ in 0..150 {
-            if self.desktop.is_in_front(&app) {
+            if self.has_come_up(&app)? {
                 return Ok(());
             }
             sleep_ms(10.0);
             self.user()?;
         }
-        if self.desktop.is_in_front(&app) {
+        if self.has_come_up(&app)? {
             return Ok(());
         }
         Err(refuse(
@@ -1253,6 +1279,22 @@ impl Executor {
             &format!("{short} did not come to the front yet; look at the new image"),
             Rejection::FocusChanged,
         ))
+    }
+
+    /// The app that was opened is in front and, if it had to be on a given monitor, there.
+    fn has_come_up(&mut self, app: &AppLaunch) -> Result<bool, Refusal> {
+        if self.placing.is_none() {
+            return Ok(self.desktop.is_in_front(app));
+        }
+        self.placed = self.place_opened();
+        if self.placed == Some(Placed::Stuck) {
+            return Err(refuse(
+                "not_moved",
+                "it opened on another screen, and it could not be moved to that one; look at the new image",
+                Rejection::InputFailed,
+            ));
+        }
+        Ok(self.placed.is_some())
     }
 
     /// Apps follow a drag only when the pointer passes through the intermediate points.
@@ -1336,9 +1378,10 @@ impl Executor {
         let mut asked_front = 0.0;
         loop {
             self.user()?;
-            if self.early_wakes < 2 && now_ms() - asked_front >= FRONT_EVERY_MS {
+            if (self.early_wakes < 2 || self.placing.is_some()) && now_ms() - asked_front >= FRONT_EVERY_MS {
                 asked_front = now_ms();
-                if self.came_up_elsewhere(seen, in_front) {
+                self.placed = self.place_opened().or(self.placed);
+                if self.early_wakes < 2 && self.came_up_elsewhere(seen, in_front) {
                     self.early_wakes += 1;
                     self.woke_early = true;
                     return Ok(());

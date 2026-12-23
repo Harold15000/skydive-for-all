@@ -207,7 +207,19 @@ pub struct FakeDesktop {
     pub pointer: Mutex<Option<Point>>,
     /// Where the calculator opens; None: it opens without a window.
     pub opens_at: Mutex<Option<Rect>>,
+    /// It takes its time: opening it shows nothing yet.
+    pub is_slow: AtomicBool,
+    /// It has a single window: opening it again brings that one.
+    pub is_single: AtomicBool,
+    /// Its windows stay where they are.
+    pub is_fixed: AtomicBool,
+    /// The windows that were taken to a monitor, and to which.
+    pub moved: Mutex<Vec<(u64, Rect)>>,
 }
+
+/// The process of the calculator, and the first window it opens.
+pub const CALCULATOR: Pid = 11;
+pub const CALCULATOR_WINDOW: u64 = 20;
 
 impl FakeDesktop {
     /// A notepad (pid 7) in full screen; pid 9 is a password manager.
@@ -220,7 +232,19 @@ impl FakeDesktop {
             screen_checks: Mutex::default(),
             pointer: Mutex::new(None),
             opens_at: Mutex::new(None),
+            is_slow: AtomicBool::new(false),
+            is_single: AtomicBool::new(false),
+            is_fixed: AtomicBool::new(false),
+            moved: Mutex::default(),
         }
+    }
+
+    fn calculator(&self, is_on: impl Fn(&WindowStamp) -> bool) -> Option<WindowStamp> {
+        self.windows.lock().unwrap().iter().find(|w| w.pid == CALCULATOR && is_on(w)).cloned()
+    }
+
+    pub fn bounds_of(&self, id: u64) -> Rect {
+        self.windows.lock().unwrap().iter().find(|w| w.id == id).expect("a window that is there").bounds
     }
 
     /// A window of this app at `bounds` comes to the front.
@@ -283,14 +307,40 @@ impl Desktop for FakeDesktop {
             name: "Calculator".into(),
             launch: "calc.exe".into(),
             process: Some("calculatorapp".into()),
+            window: self.calculator(|_| true).map(|w| w.id),
         })
     }
 
-    fn launch(&self, _app: &AppLaunch) -> Result<(), String> {
-        match *self.opens_at.lock().unwrap() {
-            Some(bounds) => self.bring(20, 11, "calculatorapp", bounds),
-            None => *self.front.lock().unwrap() = Some(AppInfo { pid: 11, name: Some("calculatorapp".into()) }),
+    fn find_app_on(&self, name: &str, display: Rect) -> Option<AppLaunch> {
+        let there = self.calculator(|w| display.contains(Point::new(w.bounds.x, w.bounds.y)));
+        Some(AppLaunch { window: there.map(|w| w.id), ..self.find_app(name)? })
+    }
+
+    fn launch(&self, app: &AppLaunch) -> Result<(), String> {
+        if self.is_slow.load(Ordering::SeqCst) {
+            return Ok(());
         }
+        let is_single = self.is_single.load(Ordering::SeqCst);
+        let known = self.calculator(|w| app.window.map_or(is_single, |id| id == w.id));
+        match (known, *self.opens_at.lock().unwrap()) {
+            (Some(w), _) => self.bring(w.id, CALCULATOR, "calculatorapp", w.bounds),
+            (None, Some(bounds)) => {
+                let open = self.windows.lock().unwrap().iter().filter(|w| w.pid == CALCULATOR).count();
+                self.bring(CALCULATOR_WINDOW + open as u64, CALCULATOR, "calculatorapp", bounds);
+            }
+            (None, None) => *self.front.lock().unwrap() = Some(AppInfo { pid: CALCULATOR, name: Some("calculatorapp".into()) }),
+        }
+        Ok(())
+    }
+
+    fn move_window(&self, window: u64, display: Rect) -> Result<(), String> {
+        self.moved.lock().unwrap().push((window, display));
+        if self.is_fixed.load(Ordering::SeqCst) {
+            return Err("fixed".into());
+        }
+        let mut windows = self.windows.lock().unwrap();
+        let moved = windows.iter_mut().find(|w| w.id == window).ok_or("no such window")?;
+        moved.bounds = Rect { x: display.x, y: display.y, ..moved.bounds };
         Ok(())
     }
 

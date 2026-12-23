@@ -3,7 +3,8 @@
 
 use super::*;
 use crate::core::commands::KeyChord;
-use crate::core::testkit::{OneScreen, Several};
+use crate::core::screens::{OpenOn, Rules, Seen};
+use crate::core::testkit::{CALCULATOR, CALCULATOR_WINDOW, OneScreen, Several};
 
 /// The nth request gets the nth reply; after the last one, «done».
 fn turns(replies: &[&[&str]]) -> ScriptedModel {
@@ -278,6 +279,30 @@ notepad, on screen 1.",
     s.brain.shutdown();
 }
 
+/// Without the chain, a request carries images from before. The numbers they had are now those of other screens.
+#[test]
+fn the_images_from_before_the_monitors_changed_are_left_out() {
+    let several = Several::three();
+    let unplug = several.clone();
+    let step = std::sync::atomic::AtomicUsize::new(0);
+    let model = ScriptedModel::new(move |_| match step.fetch_add(1, Ordering::SeqCst) {
+        0 => vec!["screen 3".into(), "click 30 60".into()],
+        1 => vec!["click 40 60".into(), "Now the other one.".into()],
+        2 => {
+            unplug.unplug("left");
+            vec!["click 50 60".into(), "And the last one.".into()]
+        }
+        _ => vec!["done".into()],
+    });
+    let s = over(&several, model);
+    s.brain.submit("pulsa los tres");
+    s.ending();
+    let requests = s.requests();
+    assert!(requests[2].to_string().contains("Earlier image 1 of 1, oldest first, of screen 2"), "{}", requests[2]);
+    assert!(requests[3].get("previous_response_id").is_none() && !requests[3].to_string().contains("Earlier"), "{}", requests[3]);
+    s.brain.shutdown();
+}
+
 #[test]
 fn a_click_on_a_monitor_that_was_just_unplugged_does_not_go_out() {
     let several = Several::three();
@@ -467,6 +492,105 @@ fn going_from_screen_to_screen_without_doing_anything_is_told() {
     let requests = s.requests();
     let told = "You have switched between apps or screens several times without doing anything in them.";
     assert!(!requests[3].to_string().contains(told) && requests[4].to_string().contains(told), "{}", requests[4]);
+    s.brain.shutdown();
+}
+
+/// «Ábreme la calculadora en la pantalla de la derecha.»
+#[test]
+fn an_app_opens_on_the_screen_that_was_asked_for() {
+    let several = Several::three();
+    let s = over(&several, turns(&[&["screen 3", "open_app Calculator"], &["type 2+2"]]));
+    *s.desktop.opens_at.lock().unwrap() = Some(Rect::new(0.0, 0.0, 200.0, 150.0));
+    s.brain.submit("ábreme la calculadora en la pantalla de la derecha");
+    assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
+    let right = several.one("right").monitor.rect;
+    assert_eq!(*s.desktop.moved.lock().unwrap(), [(CALCULATOR_WINDOW, right)]);
+    // It is where it had to be, so there is nothing to tell.
+    assert_eq!(shown(&s.requests()[1]), ["Current screen 3, 300 x 450 pixels: In front: calculatorapp."]);
+    assert_eq!(s.sent(), [InputAction::Text("2+2".into())]);
+    assert_eq!(s.logged("command_executed")[0]["placed"], "moved");
+    s.brain.shutdown();
+}
+
+#[test]
+fn a_screen_it_had_to_see_first_is_still_the_one_for_the_app() {
+    let several = Several::three();
+    let s = over(&several, turns(&[&["screen 3"], &["open_app Calculator"]]));
+    *s.desktop.opens_at.lock().unwrap() = Some(Rect::new(0.0, 0.0, 200.0, 150.0));
+    s.brain.submit("ábreme la calculadora en la pantalla de la derecha");
+    s.ending();
+    assert_eq!(s.desktop.moved.lock().unwrap().len(), 1);
+    s.brain.shutdown();
+}
+
+#[test]
+fn a_screen_it_chose_to_do_something_is_not_where_apps_open() {
+    let several = Several::three();
+    let s = over(&several, turns(&[&["screen 3", "click 30 60", "open_app Calculator"]]));
+    *s.desktop.opens_at.lock().unwrap() = Some(Rect::new(0.0, 0.0, 200.0, 150.0));
+    s.brain.submit("dale a me gusta al vídeo y abre la calculadora");
+    s.ending();
+    assert!(s.desktop.moved.lock().unwrap().is_empty());
+    assert_eq!(
+        shown(&s.requests()[1]),
+        ["calculatorapp is on screen 2 (middle). Current screen 2, 400 x 200 pixels: In front: calculatorapp."]
+    );
+    s.brain.shutdown();
+}
+
+#[test]
+fn where_apps_open_is_read_at_the_start_of_each_order() {
+    let several = Several::three();
+    let open_on = Arc::new(Mutex::new(OpenOn::Usual));
+    let read = open_on.clone();
+    let model = ScriptedModel::new(|r| {
+        let is_first = last_user(r).starts_with("Instruction");
+        vec![if is_first { "open_app Calculator".into() } else { "done".into() }]
+    });
+    let s = over_tuned(&several, model, |o| {
+        o.rules = Arc::new(move || Rules { seen: Seen::All, open_on: read.lock().unwrap().clone() });
+    });
+    *s.desktop.opens_at.lock().unwrap() = Some(Rect::new(0.0, 0.0, 200.0, 150.0));
+    s.next_task("abre la calculadora");
+    assert!(s.desktop.moved.lock().unwrap().is_empty());
+    // The user closes it, and changes the setting.
+    s.desktop.windows.lock().unwrap().retain(|w| w.pid != CALCULATOR);
+    *open_on.lock().unwrap() = OpenOn::Screen("left".into());
+    s.next_task("abre la calculadora");
+    let left = several.one("left").monitor.rect;
+    assert_eq!(*s.desktop.moved.lock().unwrap(), [(CALCULATOR_WINDOW, left)]);
+    let last = s.requests().pop().unwrap();
+    assert_eq!(
+        shown(&last),
+        ["calculatorapp is on screen 1 (left). Current screen 1, 800 x 480 pixels: In front: calculatorapp."]
+    );
+    s.brain.shutdown();
+}
+
+/// The window that asks which profile to use, a click there, and the browser opens where it always does.
+#[test]
+fn a_window_that_comes_up_between_two_requests_goes_there_too() {
+    let several = Several::three();
+    let desktop: Arc<std::sync::OnceLock<Arc<FakeDesktop>>> = Arc::default();
+    let (opens, next) = (desktop.clone(), std::sync::atomic::AtomicUsize::new(0));
+    let model = ScriptedModel::new(move |_| match next.fetch_add(1, Ordering::SeqCst) {
+        0 => vec!["screen 3".into(), "open_app Calculator".into()],
+        1 => {
+            let main = Rect::new(0.0, 0.0, 200.0, 150.0);
+            opens.get().unwrap().bring(31, CALCULATOR, "calculatorapp", main);
+            vec!["click 30 60".into()]
+        }
+        _ => vec!["done".into()],
+    });
+    let s = over(&several, model);
+    let _ = desktop.set(s.desktop.clone());
+    *s.desktop.opens_at.lock().unwrap() = Some(Rect::new(400.0, 0.0, 200.0, 150.0));
+    s.brain.submit("ábreme la calculadora en la pantalla de la derecha");
+    s.ending();
+    let right = several.one("right").monitor.rect;
+    assert_eq!(*s.desktop.moved.lock().unwrap(), [(31, right)]);
+    assert_eq!(shown(&s.requests()[2]), ["Current screen 3, 300 x 450 pixels: In front: calculatorapp."]);
+    assert_eq!(s.logged("window_placed")[0]["how"], "moved");
     s.brain.shutdown();
 }
 

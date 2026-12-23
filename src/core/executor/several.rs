@@ -1,7 +1,9 @@
 //! The executor with several monitors: every guard looks at the screen where the command lands.
 
 use super::*;
-use crate::core::testkit::{FakeDesktop, Recorder, Several};
+use std::sync::atomic::Ordering;
+
+use crate::core::testkit::{CALCULATOR, CALCULATOR_WINDOW, FakeDesktop, Recorder, Several};
 
 struct Bench {
     exec: Executor,
@@ -26,7 +28,7 @@ impl Bench {
         let windows = Arc::new(desktop.windows());
         // As after the first request, which shows all of them.
         let shown = ["left", "main", "right"].map(|id| screens.one(id).frame()).into();
-        let around = Around { in_front: desktop.front_window(), shown, is_chosen: false };
+        let around = Around { in_front: desktop.front_window(), shown, ..Around::default() };
         let ctx = StepContext { run, turn: 1, frame, windows, front: Some(7), focus: None, around };
         Bench { exec, sent, screens, desktop, ctx }
     }
@@ -37,6 +39,38 @@ impl Bench {
 
     fn sent(&self) -> Vec<InputAction> {
         self.sent.0.lock().unwrap().clone()
+    }
+
+    fn display(&self, id: &str) -> Rect {
+        self.screens.one(id).monitor.rect
+    }
+
+    /// The calculator opens at the top left of this screen.
+    fn opens_on(&self, id: &str) {
+        let display = self.display(id);
+        *self.desktop.opens_at.lock().unwrap() = Some(Rect::new(display.x, display.y, 150.0, 100.0));
+    }
+
+    /// What opens now has to be on this screen, because the user said so or because of `open_on`.
+    fn opening_on(id: &str, is_asked: bool) -> Bench {
+        let mut b = Bench::on("main");
+        b.ctx.around.open_at = Some(OpenAt { display: b.display(id), is_asked });
+        b
+    }
+
+    /// Where the calculator is in the end, by window.
+    fn calculators(&self) -> Vec<(u64, &'static str)> {
+        let windows = self.desktop.windows();
+        let mut all: Vec<_> = windows
+            .iter()
+            .filter(|w| w.pid == CALCULATOR)
+            .map(|w| {
+                let at = Point::new(w.bounds.x, w.bounds.y);
+                (w.id, ["left", "main", "right"].into_iter().find(|id| self.display(id).contains(at)).unwrap_or("nowhere"))
+            })
+            .collect();
+        all.sort();
+        all
     }
 
     /// Another app comes to the front on this screen, and the model knows.
@@ -270,4 +304,182 @@ fn nothing_is_typed_on_a_screen_it_may_not_see() {
     // On the ones it sees, as always.
     b.front_on("left");
     assert!(b.run("type hola").ran());
+}
+
+#[test]
+fn an_app_goes_to_the_screen_the_user_named() {
+    let mut b = Bench::opening_on("right", true);
+    b.opens_on("main");
+    let opened = b.run("open_app calculator");
+    assert!(opened.ran(), "{opened:?}");
+    assert_eq!(b.calculators(), [(CALCULATOR_WINDOW, "right")]);
+    assert_eq!(b.exec.placed, Some(Placed::Moved));
+    // What follows in the same reply is for it, there.
+    let typed = b.run("type 2");
+    assert!(typed.ran(), "{typed:?}");
+}
+
+#[test]
+fn one_that_opens_there_by_itself_is_left_alone() {
+    let mut b = Bench::opening_on("right", true);
+    b.opens_on("right");
+    assert!(b.run("open_app calculator").ran());
+    assert_eq!(b.calculators(), [(CALCULATOR_WINDOW, "right")]);
+    assert!(b.desktop.moved.lock().unwrap().is_empty());
+    assert_eq!(b.exec.placed, Some(Placed::There));
+}
+
+/// The browser is open on the left and something is asked for on the right.
+#[test]
+fn the_window_the_user_has_elsewhere_stays_and_another_one_opens() {
+    for is_in_front in [false, true] {
+        let mut b = Bench::opening_on("right", true);
+        b.desktop.bring(5, CALCULATOR, "calculatorapp", b.display("left"));
+        if is_in_front {
+            b.ctx.front = Some(CALCULATOR);
+        } else {
+            b.desktop.bring(1, 7, "notepad", b.display("main"));
+        }
+        b.ctx.windows = Arc::new(b.desktop.windows());
+        b.opens_on("left");
+        assert!(b.run("open_app calculator").ran());
+        assert_eq!(b.calculators(), [(5, "left"), (CALCULATOR_WINDOW + 1, "right")]);
+        // Also when it was the one in front, the keys that follow are for the new one.
+        let typed = b.run("type 2");
+        assert!(typed.ran(), "in front: {is_in_front}, {typed:?}");
+    }
+}
+
+/// WhatsApp only has one window: if the user wants it on the right, it has to be that one.
+#[test]
+fn an_app_with_a_single_window_brings_that_one() {
+    for is_in_front in [false, true] {
+        let mut b = Bench::opening_on("right", true);
+        b.desktop.is_single.store(true, Ordering::SeqCst);
+        b.desktop.bring(5, CALCULATOR, "calculatorapp", b.display("left"));
+        if !is_in_front {
+            b.desktop.bring(1, 7, "notepad", b.display("main"));
+        }
+        let opened = b.run("open_app calculator");
+        assert!(opened.ran(), "{opened:?}");
+        assert_eq!(b.calculators(), [(5, "right")]);
+    }
+}
+
+#[test]
+fn a_window_it_already_has_on_that_screen_is_the_one() {
+    let mut b = Bench::opening_on("right", true);
+    b.desktop.bring(6, CALCULATOR, "calculatorapp", b.display("right"));
+    b.desktop.bring(5, CALCULATOR, "calculatorapp", b.display("left"));
+    b.opens_on("main");
+    let start = now_ms();
+    assert!(b.run("open_app calculator").ran());
+    assert_eq!(b.calculators(), [(5, "left"), (6, "right")]);
+    assert_eq!(b.desktop.front_window().map(|w| w.id), Some(6));
+    // Nothing else is going to open: it does not wait for it.
+    assert!(now_ms() - start < 250.0, "{} ms", now_ms() - start);
+}
+
+/// `open_on` says where apps open, not where the ones that are open have to go.
+#[test]
+fn by_default_only_a_window_that_opens_now_is_moved() {
+    let mut b = Bench::opening_on("right", false);
+    b.opens_on("main");
+    assert!(b.run("open_app calculator").ran());
+    assert_eq!(b.calculators(), [(CALCULATOR_WINDOW, "right")]);
+    let mut b = Bench::opening_on("right", false);
+    b.desktop.bring(5, CALCULATOR, "calculatorapp", b.display("left"));
+    b.desktop.bring(1, 7, "notepad", b.display("main"));
+    let start = now_ms();
+    assert!(b.run("open_app calculator").ran());
+    assert_eq!(b.calculators(), [(5, "left")]);
+    assert_eq!(b.exec.placed, None);
+    assert!(now_ms() - start < 250.0, "{} ms", now_ms() - start);
+}
+
+/// Nobody had seen that window: the app turns out to have one that it brings instead of opening another.
+#[test]
+fn by_default_a_window_that_was_hidden_from_the_list_of_apps_stays() {
+    let mut b = Bench::opening_on("right", false);
+    b.desktop.is_slow.store(true, Ordering::SeqCst);
+    let display = b.display("left");
+    assert_eq!(b.run("open_app calculator").code(), Some("not_in_front"));
+    b.desktop.bring(1, CALCULATOR, "calculatorapp", display);
+    let placed = std::iter::repeat_with(|| b.exec.place_opened().inspect(|_| ()).or_else(|| { sleep_ms(20.0); None }));
+    assert_eq!(placed.take(100).flatten().next(), Some(Placed::Left));
+    assert!(b.desktop.moved.lock().unwrap().is_empty());
+}
+
+/// A browser that starts from nothing takes several seconds.
+#[test]
+fn a_window_that_comes_up_late_goes_there_too() {
+    let mut b = Bench::opening_on("right", true);
+    b.desktop.is_slow.store(true, Ordering::SeqCst);
+    assert_eq!(b.run("open_app calculator").code(), Some("not_in_front"));
+    let (desktop, main) = (b.desktop.clone(), b.display("main"));
+    let late = std::thread::spawn(move || {
+        sleep_ms(200.0);
+        desktop.bring(CALCULATOR_WINDOW, CALCULATOR, "calculatorapp", main);
+    });
+    assert!(b.run("wait 1000").ran());
+    late.join().unwrap();
+    assert_eq!(b.calculators(), [(CALCULATOR_WINDOW, "right")]);
+}
+
+#[test]
+fn an_app_that_is_asked_for_again_while_it_opens_still_goes_there() {
+    let mut b = Bench::opening_on("right", true);
+    b.desktop.is_slow.store(true, Ordering::SeqCst);
+    assert_eq!(b.run("open_app calculator").code(), Some("not_in_front"));
+    // The model does not see it, and asks for it without naming the screen again.
+    b.ctx.around.open_at = None;
+    b.desktop.is_slow.store(false, Ordering::SeqCst);
+    b.opens_on("main");
+    assert!(b.run("open_app Calculator").ran());
+    assert_eq!(b.calculators(), [(CALCULATOR_WINDOW, "right")]);
+    // Now it is open: another time, it is wherever it is.
+    b.desktop.bring(CALCULATOR_WINDOW, CALCULATOR, "calculatorapp", b.display("left"));
+    assert!(b.run("open_app calculator").ran());
+    assert_eq!(b.calculators(), [(CALCULATOR_WINDOW, "left")]);
+}
+
+/// First a splash, or the window that asks which profile to use, and then the real one.
+#[test]
+fn the_window_after_the_first_one_goes_there_too() {
+    let mut b = Bench::opening_on("right", true);
+    b.opens_on("main");
+    assert!(b.run("open_app calculator").ran());
+    b.desktop.bring(31, CALCULATOR, "calculatorapp", b.display("main"));
+    assert_eq!(b.exec.place_opened(), Some(Placed::Moved));
+    assert_eq!(b.calculators(), [(CALCULATOR_WINDOW, "right"), (31, "right")]);
+    // The user takes it somewhere else: that is where they want it.
+    b.desktop.bring(31, CALCULATOR, "calculatorapp", b.display("left"));
+    b.exec.place_opened();
+    assert_eq!(b.calculators(), [(CALCULATOR_WINDOW, "right"), (31, "left")]);
+    // A new task has nothing to do with it.
+    b.exec.forget_click();
+    b.desktop.bring(32, CALCULATOR, "calculatorapp", b.display("main"));
+    assert_eq!(b.exec.place_opened(), None);
+}
+
+#[test]
+fn if_the_system_does_not_move_it_the_model_knows() {
+    let mut b = Bench::opening_on("right", true);
+    b.desktop.is_fixed.store(true, Ordering::SeqCst);
+    b.opens_on("main");
+    let opened = b.run("open_app calculator");
+    assert_eq!(opened.code(), Some("not_moved"), "{opened:?}");
+    assert_eq!(b.exec.placed, Some(Placed::Stuck));
+    // Trying again for ever changes nothing.
+    b.exec.place_opened();
+    assert_eq!(b.desktop.moved.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn with_nowhere_to_go_an_app_opens_as_always() {
+    let mut b = Bench::on("main");
+    b.opens_on("left");
+    assert!(b.run("open_app calculator").ran());
+    assert_eq!(b.calculators(), [(CALCULATOR_WINDOW, "left")]);
+    assert_eq!((b.exec.placed, b.exec.place_opened()), (None, None));
 }

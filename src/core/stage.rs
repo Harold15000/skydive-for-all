@@ -7,7 +7,7 @@ use super::clock::now_ms;
 use super::geometry::{Geometry, Rect};
 use super::safety::WindowStamp;
 use super::screen::{Frame, FrameSource, Screen, model_size, settled};
-use super::screens::{Monitor, holding, places};
+use super::screens::{Monitor, OpenAt, OpenOn, holding, places};
 
 /// A monitor that the model can see. Its number is its place in `Stage::views`, from 1.
 pub struct View {
@@ -46,6 +46,8 @@ pub struct Stage {
     current: usize,
     /// The model wrote it (`screen <n>`): what it does next is for that one, also the keys.
     is_chosen: bool,
+    /// And it has done nothing since: if it opens an app now, that is where the user wants it.
+    is_just_chosen: bool,
     /// Where the user is when it starts, in `spots`.
     user: Option<usize>,
     /// The window in front the last time it was looked at, and the monitor it was on.
@@ -112,6 +114,7 @@ impl Stage {
             spots,
             current: 0,
             is_chosen: false,
+            is_just_chosen: false,
             user: None,
             front: None,
             notice: String::new(),
@@ -127,6 +130,7 @@ impl Stage {
     /// The user asks for something: the next request shows all of them, with the user on `user_on`.
     pub fn introduce(&mut self, user_on: Option<&str>) {
         self.is_introduced = false;
+        self.is_just_chosen = false;
         self.user = self.spots.iter().position(|s| Some(s.id.as_str()) == user_on);
     }
 
@@ -275,10 +279,32 @@ the image of that screen.",
 
     /// `screen <n>`.
     pub fn choose(&mut self, number: usize) -> Choice {
+        self.is_just_chosen = false;
         let Some(view) = number.checked_sub(1).and_then(|i| self.views.get(i)) else { return Choice::Missing };
         self.current = number - 1;
         self.is_chosen = true;
+        self.is_just_chosen = true;
         view.shown.clone().map_or(Choice::Unseen, |(frame, at)| Choice::Seen(frame, at))
+    }
+
+    /// It did something after choosing the screen: the choice was for that.
+    pub fn has_acted(&mut self) {
+        self.is_just_chosen = false;
+    }
+
+    /// Where an app that is opened now has to be: on the screen written right before it or, without one, where the user has apps
+    /// open. None: where it usually does.
+    pub fn open_at(&self, open_on: &OpenOn) -> Option<OpenAt> {
+        if self.is_just_chosen {
+            return Some(OpenAt { display: self.current().monitor.rect, is_asked: true });
+        }
+        let spot = match open_on {
+            OpenOn::Usual => None,
+            OpenOn::Pointer => self.user.map(|at| &self.spots[at]),
+            OpenOn::Screen(id) => self.spots.iter().find(|s| s.id.eq_ignore_ascii_case(id)),
+        }?;
+        // On one that is off limits it could not go on with it.
+        spot.view.map(|_| OpenAt { display: spot.rect, is_asked: false })
     }
 
     /// The model no longer has the images from before.
@@ -447,6 +473,44 @@ them. The pointer is on the left one."
             assert_eq!(stage.choose(n), Choice::Missing);
         }
         assert_eq!(stage.number(), 1);
+    }
+
+    #[test]
+    fn an_app_opens_on_the_screen_that_was_written_right_before_it() {
+        let several = Several::three();
+        let mut stage = stage(&several);
+        let usual = OpenOn::Usual;
+        assert_eq!(stage.open_at(&usual), None);
+        let right = Some(OpenAt { display: several.one("right").monitor.rect, is_asked: true });
+        stage.choose(3);
+        assert_eq!(stage.open_at(&usual), right);
+        // It says more than the setting does.
+        assert_eq!(stage.open_at(&OpenOn::Screen("left".into())), right);
+        // It chose that screen for a click, and now it opens something: that is not where the user wants it.
+        stage.has_acted();
+        assert!(stage.is_chosen());
+        assert_eq!(stage.open_at(&usual), None);
+        // There is no such screen, and the user asks for something else.
+        stage.choose(7);
+        assert_eq!(stage.open_at(&usual), None);
+        stage.choose(3);
+        stage.introduce(Some("main"));
+        assert_eq!(stage.open_at(&usual), None);
+    }
+
+    #[test]
+    fn by_default_apps_open_where_the_setting_says() {
+        let several = Several::three();
+        let on = |id: &str| Some(OpenAt { display: several.one(id).monitor.rect, is_asked: false });
+        let named = |id: &str| OpenOn::Screen(id.into());
+        assert_eq!(stage(&several).open_at(&named("LEFT")), on("left"));
+        assert_eq!(stage(&several).open_at(&OpenOn::Pointer), on("main"));
+        // One that is not plugged in now, or that it may not see: as always.
+        assert_eq!(stage(&several).open_at(&named("projector")), None);
+        several.hide("left");
+        assert_eq!(stage(&several).open_at(&named("left")), None);
+        *several.here.lock().unwrap() = "left".into();
+        assert_eq!(stage(&several).open_at(&OpenOn::Pointer), None);
     }
 
     #[test]

@@ -528,7 +528,7 @@ impl Desktop for MacDesktop {
         let bundle = NSBundle::bundleWithPath(&ns(&path));
         let process = bundle.as_ref().and_then(|b| b.bundleIdentifier()).map(|b| b.to_string());
         let shown = NSFileManager::defaultManager().displayNameAtPath(&ns(&path)).to_string();
-        Some(AppLaunch { name: shown.trim_end_matches(".app").to_string(), launch: path, process })
+        Some(AppLaunch { name: shown.trim_end_matches(".app").to_string(), launch: path, process, window: None })
     }
 
     fn launch(&self, app: &AppLaunch) -> Result<(), String> {

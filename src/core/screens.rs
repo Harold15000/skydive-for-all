@@ -1,6 +1,8 @@
 //! The monitors of the desktop: how they are numbered, where each one is, which one a window is on, and which of them the
 //! app may see. Only numbers and names: the system gives the list and `FrameSource`, the images.
 
+use std::sync::Arc;
+
 use super::geometry::{Point, Rect};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -155,6 +157,25 @@ pub enum OpenOn {
     Pointer,
     /// By `Monitor::id`.
     Screen(String),
+}
+
+/// What the user says about their monitors.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Rules {
+    pub seen: Seen,
+    pub open_on: OpenOn,
+}
+
+/// Each order asks for the ones there are when it starts.
+pub type ReadRules = Arc<dyn Fn() -> Rules + Send + Sync>;
+
+/// Where the app that is opened now has to end up.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OpenAt {
+    /// The rectangle of the monitor.
+    pub display: Rect,
+    /// The user named that screen: a window that the app already has goes there too, if it does not open another one.
+    pub is_asked: bool,
 }
 
 impl OpenOn {

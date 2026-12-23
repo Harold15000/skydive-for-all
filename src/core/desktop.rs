@@ -18,6 +18,8 @@ pub struct AppLaunch {
     pub name: String,
     pub launch: String,
     pub process: Option<String>,
+    /// The window it already has, which is the one that comes to the front. None if it opens another one, or it is unknown.
+    pub window: Option<u64>,
 }
 
 pub trait Desktop: Send + Sync {
@@ -55,6 +57,19 @@ pub trait Desktop: Send + Sync {
     fn apps(&self) -> Vec<String>;
     fn find_app(&self, name: &str) -> Option<AppLaunch>;
     fn launch(&self, app: &AppLaunch) -> Result<(), String>;
+    /// With several monitors, the app with that name to have it on the one at `display`: the window it has there or, if it has
+    /// none, another one. An app that can only have one window gives that one, wherever it is.
+    fn find_app_on(&self, name: &str, _display: Rect) -> Option<AppLaunch> {
+        self.find_app(name)
+    }
+    /// `launch`, asking for the monitor at `display` where the system allows it. The window can still come up elsewhere.
+    fn launch_on(&self, app: &AppLaunch, _display: Rect) -> Result<(), String> {
+        self.launch(app)
+    }
+    /// Takes a window to the monitor at `display`, and the keyboard with it.
+    fn move_window(&self, _window: u64, _display: Rect) -> Result<(), String> {
+        Err("this system cannot move windows".into())
+    }
     fn is_in_front(&self, app: &AppLaunch) -> bool;
     /// The capsule window while on screen.
     fn capsule_window(&self) -> Option<u64> {

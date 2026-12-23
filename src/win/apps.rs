@@ -231,7 +231,8 @@ fn owns(app: &AppLaunch, pid: Pid) -> bool {
 }
 
 fn window_launch(name: String, h: windows::Win32::Foundation::HWND, pid: Pid) -> AppLaunch {
-    AppLaunch { name, launch: format!("{WINDOW}{}", winlist::raw(h)), process: winlist::process_name(pid) }
+    let window = winlist::raw(h);
+    AppLaunch { name, launch: format!("{WINDOW}{window}"), process: winlist::process_name(pid), window: Some(window) }
 }
 
 /// The app with that name. If it already has an open window, that window (it is brought to the front, like macOS
@@ -251,7 +252,7 @@ pub fn find(name: &str, own: Pid) -> Option<AppLaunch> {
                 Some((best, std::cmp::Reverse(shown.chars().count()), shown.clone(), parsing.clone()))
             })
             .max()
-            .map(|(best, _, shown, parsing)| (best, AppLaunch { process: exe_of(&parsing), name: shown, launch: parsing }))
+            .map(|(best, _, shown, parsing)| (best, AppLaunch { process: exe_of(&parsing), name: shown, launch: parsing, window: None }))
     };
     let installed = pick(&catalog(false)).or_else(|| pick(&catalog(true)));
     let windows = winlist::app_windows(own);
