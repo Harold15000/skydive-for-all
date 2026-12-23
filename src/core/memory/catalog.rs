@@ -259,10 +259,11 @@ impl Local {
         self.recipes.entry(e.number.clone()).or_default().corrected_by = id.to_string();
     }
 
-    /// The one that this one of the user corrected is as it came again. Whether there was one.
+    /// The one that this one of the user corrected is as it came again, under all the numbers that it has had. Whether there
+    /// was one.
     pub fn free(&mut self, id: &str) -> bool {
-        let number = self.corrects(id);
-        number.and_then(|n| self.recipes.get_mut(&n)).map(|here| here.corrected_by.clear()).is_some()
+        let its = self.recipes.values_mut().filter(|here| !id.is_empty() && here.corrected_by == id);
+        its.map(|here| here.corrected_by.clear()).count() > 0
     }
 
     /// The recipe with its figures on this computer. They are of its steps: with others, they start again.
@@ -783,6 +784,77 @@ mod tests {
         assert_eq!(m.export()["recipes"].as_array().unwrap().len(), 4);
     }
 
+    /// And, later, write another one with the id of the correction.
+    #[test]
+    fn a_correction_rewritten_for_another_task_gives_the_first_one_back() {
+        let dir = Folder::new("rewritten");
+        let words = "manda un WhatsApp a Ana";
+        let m = dir.open(Os::Linux, RECIPES);
+        let correct = || m.apply(fixed("f1", "send a WhatsApp message to {name}", "key ctrl+k"), &none(), "reflection").unwrap();
+        let rewrite = |own: &str, when: &str, its: &str| {
+            let mut change = fixed(own, when, "key ctrl+j");
+            if let Change::Recipe { said, .. } = &mut change {
+                *said = its.into();
+            }
+            assert_eq!(m.apply(change, &none(), "reflection").as_deref(), Ok(own));
+        };
+        let own = correct();
+        // With other steps, or said in another way, it still corrects it.
+        rewrite(&own, "send a WhatsApp message to {name}", "");
+        rewrite(&own, "write to {name} on WhatsApp", "escribe a {nombre} por WhatsApp");
+        assert_eq!(ids(&m, words), std::slice::from_ref(&own));
+        rewrite(&own, "send a message to {name} on Telegram", "manda un Telegram a {nombre}");
+        assert_eq!(ids(&m, words), ["f1"]);
+        assert_eq!(ids(&dir.open(Os::Linux, RECIPES), words), ["f1"]);
+        // They have nothing to do with each other now.
+        assert!(m.remove(&own));
+        assert_eq!(ids(&m, words), ["f1"]);
+        // For only one case of it, neither.
+        let own = correct();
+        rewrite(&own, "send a WhatsApp to Luis with the rent", "manda un WhatsApp a Luis con el alquiler");
+        assert!(ids(&m, words).contains(&"f1".to_string()), "{:?}", ids(&m, words));
+    }
+
+    #[test]
+    fn a_failed_correction_leaves_after_a_change_of_number_too() {
+        let dir = Folder::new("renumbered");
+        let words = "manda un WhatsApp a Ana diciendo que ya voy";
+        let m = dir.open(Os::Linux, RECIPES);
+        let own = m.apply(fixed("f1", "send a WhatsApp message to {name}", "key ctrl+k"), &none(), "reflection").unwrap();
+        for _ in 0..2 {
+            m.record_use(std::slice::from_ref(&own), false, 4);
+        }
+        let m = dir.open(Os::Linux, &RECIPES.replace(r#""id": "f1","#, r#""id": "f8", "replaces": ["f1"],"#));
+        assert_eq!(ids(&m, words), ["f8"]);
+        m.record_use(&["f8".to_string()], true, 2);
+        assert!(m.remove(&own));
+        assert_eq!(ids(&m, words), ["f8"]);
+    }
+
+    /// The task typed «a message from me», and these words are the ones of the recipe.
+    #[test]
+    fn what_a_correction_leaves_as_it_was_is_not_what_the_task_typed() {
+        let dir = Folder::new("typed");
+        let m = dir.open(Os::Linux, &RECIPES.replace(r#""name": "whatsapp-message","#, r#""name": "whatsapp-message", "app": "WhatsApp","#));
+        let typed = private_words(&["a message from me, WhatsApp".to_string()], "");
+        let fix = |id: &str, when: &str, app: &str, step: &str| {
+            let mut change = fixed(id, when, step);
+            if let Change::Recipe { app: its, .. } = &mut change {
+                *its = app.into();
+            }
+            m.apply(change, &typed, "reflection")
+        };
+        let when = "send a WhatsApp message to {name}";
+        assert_eq!(fix("f1", "write a WhatsApp message to {name}", "whatsapp", "key ctrl+k"), Err("typed_text"));
+        assert_eq!(fix("f1", when, "message", "key ctrl+k"), Err("typed_text"));
+        assert_eq!(fix("f1", when, "whatsapp", "type a message"), Err("typed_text"));
+        assert_eq!(fix("f1", when, "whatsapp", "key ctrl+k").as_deref(), Ok("r1"));
+        // The same with the one of the user.
+        assert_eq!(fix("r1", when, "whatsapp", "key ctrl+j").as_deref(), Ok("r1"));
+        // Without the id of any, they could be.
+        assert_eq!(m.apply(learned(when, ""), &typed, "reflection"), Err("typed_text"));
+    }
+
     #[test]
     fn a_correction_without_the_words_of_the_user_has_the_ones_of_the_catalog() {
         let dir = Folder::new("words");
@@ -1235,6 +1307,20 @@ mod tests {
             before = before.min(took(&without, 0));
         }
         assert!(best < before * 3 / 2, "{best} µs with the catalog, {before} without it");
+    }
+
+    /// Each `…` of a phrase can be any number of words: with some of them, the time grows with the cube of the length.
+    #[test]
+    fn it_does_not_take_long_to_look_at_a_long_dictation() {
+        let catalog = Catalog::of_the_app(Os::Linux);
+        let words = "send the message to Ana with Gmail and write another document on YouTube, open the page as a PDF ";
+        let long = format!("Write an email in Gmail to ana@example.com saying {}", words.repeat(250));
+        let started = Instant::now();
+        let found = catalog.search(&long, None);
+        assert!(started.elapsed().as_millis() < 2000, "{} ms", started.elapsed().as_millis());
+        assert_eq!(found.iter().map(|(_, e)| e.recipe.when.contains("Gmail")).collect::<Vec<_>>(), [true]);
+        // What is said at the end still counts.
+        assert!(catalog.search(&format!("{long}, but don't send it yet"), None).is_empty());
     }
 
     #[test]

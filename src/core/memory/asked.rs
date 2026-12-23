@@ -107,6 +107,10 @@ const WITH_IT: &[&str] = &[
     "me", "te", "se", "le", "la", "lo", "les", "las", "los", "nos", "os", "mi", "ti", "si", "ci", "vi", "li", "gli", "glie",
 ];
 
+/// How many of the words that count are looked at to find an order. A `…` can be any number of them, and with two in the same
+/// phrase the time would grow with the cube of what somebody dictates.
+const LOOKED_AT: usize = 200;
+
 /// What joins two orders.
 const AND: &[&str] = &["and", "then", "y", "luego", "despues", "et", "puis", "ensuite", "und", "dann", "danach", "e", "ed", "poi", "depois"];
 
@@ -182,10 +186,19 @@ impl Said {
         self.counted.iter().map(|&place| self.all[place].as_str())
     }
 
+    /// The last of them in which an order is looked for.
+    fn end(&self) -> usize {
+        self.counted.len().min(LOOKED_AT)
+    }
+
+    /// Whether nothing else begins after the word that is in one place, up to the one in another, or in the first one.
+    fn is_together(&self, places: std::ops::RangeInclusive<usize>) -> bool {
+        self.ends.get(self.ends.partition_point(|end| end < places.start())).is_none_or(|end| !places.contains(end))
+    }
+
     /// Whether, in any place of it, they ask not to do one of these things, or not yet.
     fn refuses(&self, verbs: &HashSet<String>) -> bool {
         let is_verb = |place: usize| verbs.iter().any(|v| same_verb(v, &self.all[place]));
-        let together = |from: usize, to: usize| !self.ends.iter().any(|end| (from + 1..=to).contains(end));
         (0..self.all.len()).any(|at| {
             let words = &self.all[at..];
             let is_on = words[0] == "no" && words.get(1).is_some_and(|w| PLACES.contains(&w.as_str()));
@@ -193,17 +206,20 @@ impl Said {
             if !is_no && !NOT_YET.iter().any(|n| words.iter().zip(*n).filter(|(w, n)| w == n).count() == n.len()) {
                 return false;
             }
-            let next = self.counted.iter().copied().find(|&place| place > at);
+            let next = self.counted.partition_point(|&place| place <= at);
             // «Schick sie nicht ab».
-            let before = self.counted.iter().copied().rfind(|&place| place < at && words[0] == "nicht");
-            next.is_some_and(|next| together(at, next) && is_verb(next)) || before.is_some_and(|it| together(it, at) && is_verb(it))
+            let before = self.counted[..next].iter().rfind(|&&place| place < at && words[0] == "nicht");
+            self.counted.get(next).is_some_and(|&next| self.is_together(at + 1..=next) && is_verb(next))
+                || before.is_some_and(|&it| self.is_together(it + 1..=at) && is_verb(it))
         })
     }
 
     /// The words of the order that goes from one place to another, up to what is dictated.
     fn order(&self, first: usize, last: usize, dictated: bool) -> &[String] {
-        let from = self.ends.iter().rev().find(|&&end| end <= first).map_or(0, |&end| end);
-        let is_end = |place: &usize| self.ends.contains(place) || (dictated && SAYING.contains(&self.all[*place].as_str()));
+        let from = self.ends[..self.ends.partition_point(|&end| end <= first)].last().map_or(0, |&end| end);
+        let is_end = |place: &usize| {
+            self.ends.binary_search(place).is_ok() || (dictated && SAYING.contains(&self.all[*place].as_str()))
+        };
         &self.all[from..(last + 1..self.all.len()).find(is_end).unwrap_or(self.all.len())]
     }
 }
@@ -366,8 +382,8 @@ impl Phrase {
             (!is_other && !said.against.iter().any(|place| (first..last).contains(place))).then_some(taken)
         };
         match before {
-            Some(before) => (before..said.counted.len()).find_map(try_from),
-            None => said.orders.iter().find_map(|o| try_from(o.1)),
+            Some(before) => (before..said.end()).find_map(try_from),
+            None => said.orders.iter().take_while(|o| o.1 < said.end()).find_map(|o| try_from(o.1)),
         }
     }
 }
@@ -378,14 +394,14 @@ fn follow(parts: &[Part], said: &Said, at: usize) -> Option<Vec<usize>> {
     // Whether there is something else in the same order.
     let goes_on = || {
         let before = at.checked_sub(1).map_or(0, |before| said.counted[before] + 1);
-        place.is_some_and(|place| !said.ends.iter().any(|end| (before..=place).contains(end)))
+        place.is_some_and(|place| said.is_together(before..=place))
     };
     match parts.split_first() {
         None | Some((Part::Gap { needed: false }, [])) => Some(vec![]),
         Some((Part::Gap { .. }, [])) => goes_on().then(Vec::new),
         Some((Part::End, _)) => (!goes_on()).then(Vec::new),
         Some((Part::Gap { needed }, rest)) => {
-            (at + usize::from(*needed)..said.counted.len()).find_map(|next| follow(rest, said, next))
+            (at + usize::from(*needed)..said.end()).find_map(|next| follow(rest, said, next))
         }
         Some((Part::Word { options, is_verb, needed }, rest)) => {
             let is_it = |place: &usize| {

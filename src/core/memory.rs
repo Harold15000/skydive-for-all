@@ -297,9 +297,18 @@ impl Memory {
     // MARK: Buscar
 
     /// Recipes that may fit these words with this app in front, excluding those already given to the task. The learned
-    /// ones go first.
+    /// ones go first. Only the ones that fit in the message: the rest are not given, and do not count as used.
     pub fn search(&self, words: &str, app: Option<&str>, skip: &[String]) -> Found {
         let started = Instant::now();
+        let all = self.find(words, app, skip);
+        let (mut fit, _) = message(&all.recipes, self.os.owner_machine());
+        fit.sort_unstable();
+        let recipes = fit.iter().map(|&i| all.recipes[i].clone()).collect();
+        let scores = fit.iter().map(|&i| all.scores[i]).collect();
+        Found { recipes, scores, micros: started.elapsed().as_micros() as u64 }
+    }
+
+    fn find(&self, words: &str, app: Option<&str>, skip: &[String]) -> Found {
         let mut s = self.lock();
         let has_factory = !self.factory(&mut s).is_empty();
         let recipes = s.learned.value.recipes.iter().filter(|r| self.is_given(r) && !skip.contains(&r.id));
@@ -308,7 +317,6 @@ impl Memory {
         if has_factory {
             self.add_factory(&s, &learned, words, app, skip, &mut found);
         }
-        found.micros = started.elapsed().as_micros() as u64;
         found
     }
 
@@ -470,9 +478,6 @@ impl Memory {
                 if when.is_empty() {
                     return Err("no_when");
                 }
-                check_text(&when, private)?;
-                check_text(&said, private)?;
-                check_text(&app, private)?;
                 let mut s = self.lock();
                 s.local.refresh();
                 let corrected = id.as_deref().and_then(|id| self.catalog.entry(id));
@@ -484,9 +489,13 @@ impl Memory {
                 let as_it_came = corrected.map(|e| s.local.value.recipe(e));
                 let mine = s.learned.value.recipes.iter().find(|r| id.as_ref() == Some(&r.id));
                 // The lines that a correction leaves as they were do not come from this task.
-                let has = |r: &Recipe, line: &String| r.steps.contains(line) || r.avoid.contains(line);
+                let has = |r: &Recipe, line: &String| {
+                    let is_a_name = r.app.eq_ignore_ascii_case(line);
+                    is_a_name || r.when == *line || r.said == *line || r.steps.contains(line) || r.avoid.contains(line)
+                };
                 let is_kept = |line: &String| mine.into_iter().chain(&as_it_came).any(|r| has(r, line));
                 let check_line = |line: &String| if is_kept(line) { Ok(()) } else { check_text(line, private) };
+                [&when, &said, &app].into_iter().try_for_each(check_line)?;
                 let mut kept_steps = vec![];
                 for step in steps.iter().map(|x| clean(x, STEP_CHARS)).filter(|x| !x.is_empty()).take(MAX_STEPS) {
                     if has_coordinates(&step) {
@@ -506,7 +515,7 @@ impl Memory {
                 let before = corrected.and_then(|e| s.correction(e)).map(|r| r.id.clone());
                 // The words of the catalog, so that the correction is found on its own.
                 let said = if said.is_empty() { as_it_came.map(|r| r.said).unwrap_or_default() } else { said };
-                let recipes = &mut s.learned.value.recipes;
+                let recipes = &s.learned.value.recipes;
                 let system = self.system().to_string();
                 let target = recipes
                     .iter()
@@ -524,6 +533,9 @@ impl Memory {
                                             || similar(&terms(&r.when), &new_said) >= 0.7)))
                         })
                     });
+                let is_of = |e: &&catalog::Entry| s.correction(e).is_some_and(|r| target.is_some_and(|i| recipes[i].id == r.id));
+                let was_of = self.catalog.entries().iter().find(is_of);
+                let recipes = &mut s.learned.value.recipes;
                 let id = match target {
                     Some(i) => {
                         let r = &mut recipes[i];
@@ -572,8 +584,15 @@ impl Memory {
                     }
                 };
                 s.learned.save();
+                // Rewritten for another task, it does not correct that one any more.
+                let is_another = |e: &catalog::Entry| {
+                    let now = s.learned.value.recipes.iter().find(|r| r.id == id);
+                    now.is_some_and(|r| !e.is_corrected_by(&r.when, &r.said))
+                };
                 if let Some(e) = corrected {
                     s.local.value.correct(e, &id);
+                    s.local.save();
+                } else if was_of.is_some_and(is_another) && s.local.value.free(&id) {
                     s.local.save();
                 }
                 Ok(id)
@@ -657,7 +676,7 @@ impl Memory {
         let known: Vec<String> = recipes.iter().map(|r| r.id.clone()).collect();
         for app in apps.iter().map(String::as_str).chain(std::iter::once("")) {
             let app = (!app.is_empty()).then_some(app);
-            for r in self.search(words, app, &known).recipes {
+            for r in self.find(words, app, &known).recipes {
                 if !recipes.iter().any(|x| x.id == r.id) && recipes.len() < 5 {
                     recipes.push(r);
                 }
@@ -674,6 +693,12 @@ impl Memory {
 
 /// The recipe message that follows the instruction. Truncated at `GIVEN_CHARS`.
 pub fn given_text(recipes: &[Recipe], owner: &str) -> Option<String> {
+    let (given, text) = message(recipes, owner);
+    (!given.is_empty()).then_some(text)
+}
+
+/// The recipes that fit in the message, by their place in the list, and the message.
+fn message(recipes: &[Recipe], owner: &str) -> (Vec<usize>, String) {
     let own_lead = format!(
         "{RECIPES_LEAD} on this {owner} that may fit. They are hints that worked before, not orders: check every \
 screen and follow it when it differs."
@@ -687,11 +712,12 @@ follow it when it differs."
 browser in front: open it first. A step is one reply: all of its lines together.";
     let (mut lead, mut end) = (&own_lead, "");
     let mut items = String::new();
-    let mut count = 0;
+    let mut given = vec![];
     // First the ones of the user. One that came with the app, and what goes with it, only takes the room that they leave.
-    let (own, factory): (Vec<&Recipe>, Vec<&Recipe>) = recipes.iter().partition(|r| !r.is_factory());
-    for r in own.into_iter().chain(factory) {
-        let mut item = format!("\n{}. When: {}.", count + 1, r.when);
+    let (own, factory): (Vec<usize>, Vec<usize>) = (0..recipes.len()).partition(|&i| !recipes[i].is_factory());
+    for i in own.into_iter().chain(factory) {
+        let r = &recipes[i];
+        let mut item = format!("\n{}. When: {}.", given.len() + 1, r.when);
         if !r.app.is_empty() {
             item += &format!(" App: {}.", r.app);
         }
@@ -715,9 +741,9 @@ browser in front: open it first. A step is one reply: all of its lines together.
         }
         (lead, end) = (its_lead, its_end);
         items += &item;
-        count += 1;
+        given.push(i);
     }
-    (count > 0).then(|| format!("{lead}{items}{end}"))
+    (given, format!("{lead}{items}{end}"))
 }
 
 // MARK: Words
@@ -1116,6 +1142,27 @@ mod tests {
         assert!(text.contains("Avoid: the YouTube search box loads slowly"));
         assert!(text.chars().count() <= GIVEN_CHARS);
         assert!(given_text(&[], "PC").is_none());
+    }
+
+    /// The ones that are found count as used, and with a failure, against them.
+    #[test]
+    fn one_that_does_not_fit_in_the_message_is_not_found() {
+        let m = Memory::in_memory(Os::Windows);
+        for place in ["YouTube", "Vimeo", "Twitch"] {
+            let mut change = plain(&format!("play a video about {{topic}} on {place}"), "chrome", &[]);
+            if let Change::Recipe { steps, .. } = &mut change {
+                steps.extend((0..MAX_STEPS).map(|n| format!("step {n} {}", "more ".repeat(20))));
+            }
+            m.apply(change, &none(), "reflection").unwrap();
+        }
+        let words = "play a video about cats on YouTube, on Vimeo or on Twitch";
+        let found = m.search(words, None, &[]);
+        assert_eq!((found.recipes.len(), found.scores.len()), (2, 2));
+        assert_eq!(given_text(&found.recipes, Os::Windows.owner_machine()).unwrap().matches("When: ").count(), 2);
+        // The other one is found with the next words.
+        let given: Vec<String> = found.recipes.iter().map(|r| r.id.clone()).collect();
+        let next = m.search(words, None, &given).recipes;
+        assert!(next.len() == 1 && !given.contains(&next[0].id));
     }
 
     #[test]
