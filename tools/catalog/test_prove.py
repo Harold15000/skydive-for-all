@@ -239,12 +239,12 @@ class Written(unittest.TestCase):
     SHIPPED = {"id": "f1", **{k: v for k, v in RECIPE.items() if k != "why"}, "proof": [{**Settled.PROOF, **HERE}]}
     WAITING = dict(RECIPE, name="wait-files", steps=["key f5"], why="needs a Mac")
 
-    def ended(self, runs, *more, app=b"this one", catalog=(SHIPPED,), pending=(WAITING,)):
+    def ended(self, runs, *more, app=b"this one", catalog=(SHIPPED,), pending=(WAITING,), tasks=("open-files", "wait-files")):
         """What `main` leaves in the catalog and in the ones that wait, and how it ends, when these runs are written down."""
         with tempfile.TemporaryDirectory() as folder:
             work = pathlib.Path(folder)
             files = {"CATALOG": {"next": 2, "recipes": [*catalog]}, "PENDING": {"recipes": [*pending]},
-                     "TASKS": {"open-files": TASK, "wait-files": TASK}}
+                     "TASKS": {name: TASK for name in tasks}}
             for name, value in files.items():
                 (work / name).write_text(json.dumps(value), encoding="utf-8")
             (work / "app.exe").write_bytes(app)
@@ -252,7 +252,8 @@ class Written(unittest.TestCase):
             # A note can have any character in it, and the last line can be cut.
             lines = [json.dumps({**r, "note": "one\u2028two"}, ensure_ascii=False) for r in runs]
             (work / "runs.jsonl").write_text("\n".join([*lines, '{"recipe": "open-f']), encoding="utf-8")
-            called = ["prove.py", "--app", str(work / "app.exe"), "--browser", "b", "--runs", "0", "--write", "--work", folder, *more]
+            called = ["prove.py", "--app", str(work / "app.exe"), "--browser", str(work / "app.exe"), "--runs", "0", "--write",
+                      "--work", folder, *more]
             places = {name: work / name for name in files}
             with (mock.patch.multiple(prove, **places), mock.patch.object(sys, "argv", called),
                   contextlib.redirect_stdout(io.StringIO()) as said, self.assertRaises(SystemExit) as end):
@@ -284,6 +285,34 @@ class Written(unittest.TestCase):
             catalog, _, code = self.ended(runs)
             self.assertEqual((catalog, code), ([self.SHIPPED], 1))
             self.assertRegex(self.said, r"\? +open-files +tested")
+
+    def jobs(self, *more, **files):
+        """Which ones it would run, and which recipes the tool would have for it."""
+        asked = []
+
+        def play(args, recipes, tasks, jobs, record):
+            asked.append((sorted({name for name, _, _ in jobs}), [(r["name"], r["id"]) for r in recipes]))
+
+        with mock.patch.object(prove, "play", play):
+            self.ended([], "--runs", "1", *more, **files)
+        return asked[0]
+
+    def test_one_that_failed_is_tested_again_in_the_next_version(self):
+        # It waits now, with the number that it had. The ones that never went out wait for somebody to ask for them.
+        failed = {**self.WAITING, "name": "wait-files", "id": "f5"}
+        never = {**self.WAITING, "name": "never-files", "when": "never"}
+        both = {"pending": [never, failed], "tasks": ["open-files", "wait-files", "never-files"]}
+        self.assertEqual(self.jobs(**both), (["open-files", "wait-files"], [("open-files", "f1"), ("wait-files", "f5")]))
+        self.assertEqual(self.jobs("--only", "wait-files", **both)[0], ["wait-files"])
+        # What does not go out does not stop anybody from making a version.
+        self.assertEqual(self.ended(self.now(True), **both)[2], 0)
+        self.assertRegex(self.said, r"\? +wait-files +tested 0")
+
+    def test_the_ones_that_wait_are_run_with_a_number_of_their_own(self):
+        never = {**self.WAITING, "name": "never-files", "when": "never"}
+        names, numbers = self.jobs("--pending", pending=[self.WAITING, never], tasks=["open-files", "wait-files", "never-files"])
+        self.assertEqual(names, ["never-files", "wait-files"])
+        self.assertEqual(len({number for _, number in numbers}), 3)
 
     def test_what_somebody_else_wrote_meanwhile_stays(self):
         proof = dict(Settled.PROOF, system=prove.SYSTEM)
@@ -803,6 +832,12 @@ class ARun(unittest.TestCase):
         bench = self.bench()
         bench.recipes[0]["systems"] = [s for s in prove.SYSTEMS if s != prove.SYSTEM]
         self.assertEqual(bench.run("open-files", True, 0)["given"], ["open-files"])
+
+    def test_the_ones_that_wait_are_only_given_in_their_own_test(self):
+        bench = self.bench({**self.WENT_WELL, "finds": "other"})
+        self.assertEqual(bench.run("open-files", True, 0)["given"], [])
+        bench.recipes[1]["proof"] = [Settled.PROOF]
+        self.assertEqual(bench.run("open-files", True, 1)["given"], ["other"])
 
     def test_an_app_with_another_model_is_not_taken_for_this_one(self):
         with mock.patch.object(prove, "MODEL", "gpt-5"):

@@ -632,8 +632,8 @@ class Bench:
                 shutil.rmtree(folder)
             folder.mkdir(parents=True)
             data = data_of(folder)
-            # The ones that the app has here and the one that is tested, which may be one that is not given here any more.
-            given = [r for r in self.recipes if r is recipe or SYSTEM in r.get("systems", SYSTEMS)]
+            # The ones that the app gives here and the one that is tested: it may wait, or not be given here any more.
+            given = [r for r in self.recipes if r is recipe or ("proof" in r and SYSTEM in r.get("systems", SYSTEMS))]
             save(folder / "recipes.json", {"next": 9999, "recipes": [{**r, "systems": [SYSTEM]} for r in given]})
             settings = self._settings(port, with_it, say, folder / "profile", model)
             done = self._do(task, say, its, given, folder, settings, debug_port, names)
@@ -871,9 +871,11 @@ def play(args, recipes, tasks, jobs, record):
 def main():
     args = options()
     catalog, pending, tasks = load(CATALOG)["recipes"], load(PENDING)["recipes"], tasks_of(SYSTEM)
-    # While they wait, a number that no recipe will ever have.
-    pending = [{**r, "id": f"f{9000 + i}"} for i, r in enumerate(pending)]
-    chosen = choose(args, pending if args.pending else catalog, tasks)
+    # One with a number went out and failed: with another version of the app it may work again.
+    failed = [r for r in pending if "id" in r]
+    # The others have, while they wait, one that no recipe will ever have.
+    pending = [{"id": f"f{9000 + i}", **r} for i, r in enumerate(pending)]
+    chosen = choose(args, pending if args.pending else catalog + failed, tasks)
     jobs = plan(args, chosen, tasks)
     record = args.work / "runs.jsonl"
     for program in (str(args.app), args.browser)[:None if jobs else 1]:
@@ -886,18 +888,18 @@ def main():
         usually = 0 if args.simulated else len(jobs) * USUALLY * SHARE[args.tier] / SHARE["standard"]
         print(f"{len(jobs)} runs: about {usually:.2f} USD, of --budget {args.budget}", flush=True)
         args.work.mkdir(parents=True, exist_ok=True)
-        play(args, catalog + (pending if args.pending else []), tasks, jobs, record)
+        play(args, catalog + [r for r in chosen if r not in catalog], tasks, jobs, record)
     # The ones of the version before are still there, and they say nothing about this one.
     runs, came_out, out = [r for r in lines_of(record) if r.get("build") == build_of(args.app)], [], 0
     for recipe in chosen:
         proof, why, enough = verdict(recipe, tasks[recipe["name"]], runs, args.where)
-        out += proof is None
+        out += proof is None and recipe in catalog
         came_out += [(recipe, proof, why)] if enough else []
         print(f"{'proven' if proof else 'OUT   ' if enough else '?     '} {recipe['name']:<26} {why}")
     if args.write and came_out:
         write(came_out, tasks)
     # So that whoever makes a version notices: one of the ones that go out does not work any more, or it is not known.
-    sys.exit(1 if out and not args.pending else 0)
+    sys.exit(1 if out else 0)
 
 
 if __name__ == "__main__":
