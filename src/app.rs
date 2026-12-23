@@ -43,7 +43,7 @@ pub struct Screen {
 
 /// How the app is, for the panel. Never what the user says.
 pub struct Summary {
-    /// What the capsule says.
+    /// What it is doing, in the words of the capsule. Not how the last task ended, unless it failed.
     pub title: String,
     /// Why it does not work, if it does not.
     pub trouble: Option<String>,
@@ -128,6 +128,8 @@ struct State {
     /// The last time the talk key was used, no words were heard.
     unheard: bool,
     notice: Option<String>,
+    /// What the system does not let the app do, for as long as it is open.
+    lacking: Option<String>,
     quit: bool,
     /// The newest task seen.
     last_run: u64,
@@ -249,6 +251,7 @@ impl Shell {
                 hands_request: 0,
                 unheard: false,
                 notice: None,
+                lacking: None,
                 quit: false,
                 last_run: 0,
                 results: VecDeque::new(),
@@ -574,7 +577,7 @@ impl Shell {
             trouble: match failed {
                 _ if paused => None,
                 true => s.hud.detail().map(str::to_string),
-                false => s.notice.as_deref().map(|n| ui().diagnostic(n)),
+                false => s.notice.as_ref().or(s.lacking.as_ref()).map(|n| ui().diagnostic(n)),
             },
             busy: !paused && matches!(s.hud.phase(), Phase::Planning | Phase::Checking | Phase::Blocked),
             paused,
@@ -950,6 +953,13 @@ impl Shell {
         self.show(&mut s);
     }
 
+    /// Something that the system does not let the app do, for as long as it is open. The capsule says it once, as a notice;
+    /// the panel, always.
+    pub fn lacks(&self, text: &str) {
+        self.lock().lacking = Some(text.into());
+        self.notice(text);
+    }
+
     pub fn fail(&self, text: &str) {
         let mut s = self.lock();
         s.hud.fail(&ui().diagnostic(text));
@@ -1050,6 +1060,21 @@ mod tests {
         // It can still be continued, now with a higher limit.
         s.refresh();
         assert!(last(&seen).resumable && last(&seen).detail.as_deref() == Some(why));
+    }
+
+    #[test]
+    fn the_panel_keeps_saying_what_the_system_does_not_let_it_do() {
+        let (s, seen) = shell(true);
+        s.lacks("no keyboard");
+        assert_eq!((last(&seen).detail.as_deref(), s.summary().trouble.as_deref()), (Some("no keyboard"), Some("no keyboard")));
+        s.event(&Event::new(EventKind::Instruction, 1));
+        s.event(&Event::new(EventKind::Finished, 1).note("Calculator open"));
+        s.mend();
+        assert_eq!((last(&seen).detail.as_deref(), s.summary().trouble.as_deref()), (Some("Calculator open"), Some("no keyboard")));
+        s.notice("something else");
+        assert_eq!(s.summary().trouble.as_deref(), Some("something else"));
+        s.choose(Choice::Pause(true));
+        assert_eq!(s.summary().trouble, None, "on hold nothing is missing");
     }
 
     #[test]

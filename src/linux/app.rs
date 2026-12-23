@@ -260,7 +260,7 @@ fn session(data: &Path, show: bool) -> Result<(), String> {
         shell.fail(&format!("Screen capture did not start: {e}"));
     } else if watch.source() == Source::Nothing {
         // Without a keyboard to watch, there is no talk key or Esc: tasks arrive via the menu or local control.
-        shell.notice("No keyboard access: the talk key and Esc will not work. See the README.");
+        shell.lacks("No keyboard access: the talk key and Esc will not work. See the README.");
     }
 
     // From here on the settings can change, and the app go on hold.
