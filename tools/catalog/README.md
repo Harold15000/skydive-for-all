@@ -46,7 +46,8 @@ look when one goes wrong. `--simulated` uses no model and no money: it is to tes
 same time with another `--port`: each lane uses two.
 
 The requests are the figure to look at. The seconds of the same task go from 3 to 30 with how busy the model is, so they say
-something only when both ways were measured at the same time.
+something only when both ways were measured at the same time. When the requests are the same and the ones without the recipe
+are of another day, the tool asks for `--arms with,without`.
 
 It needs Python 3.10 or later and nothing else and, on Linux, `sway` and `grim`.
 
@@ -86,8 +87,7 @@ whoever has it can be on the screen, and which may keep its settings elsewhere: 
 
 A recipe that was proven on one system is given on the others too when it is only for the web, with Cmd in the place of
 Ctrl on a Mac. When it does not work there, the run with `--write` takes it out of that system only. The first time there, it
-is compared with what it takes without it where it was proven, if the task is the same: the pages and the model are. Only the
-requests, as the seconds are of another computer.
+is compared with what it takes without it where it was proven, if the task is the same: the pages and the model are.
 
 ## A new recipe
 

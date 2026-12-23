@@ -199,9 +199,8 @@ def verdict(recipe, task, runs, where):
         return [r for r in runs if r["mark"] == marked and r["end"] != "not run" and same(r, where)]
 
     with_it = of(mark(recipe, task))
-    ours, without = summary(with_it), summary(of(mark(None, task)))
-    if without["runs"] < ENOUGH:
-        without = known(recipe, task, where) or without
+    ours, now = summary(with_it), summary(of(mark(None, task)))
+    without = now if now["runs"] >= ENOUGH else known(recipe, task, where) or now
     enough = ours["runs"] >= ENOUGH
     missed = [r["text"] for r in with_it if recipe["name"] not in r["given"]]
     turns = {r["turn"] % len(task["say"]) for r in with_it}
@@ -218,8 +217,10 @@ def verdict(recipe, task, runs, where):
         return None, f"not tested yet with «{not_asked[0]}»", False
     if without["runs"] < ENOUGH:
         return None, f"tested {without['runs']} times without it, and it takes {ENOUGH}", False
-    # The seconds of another computer cannot be compared.
-    if not better(ours, {**without, "seconds": 0} if "system" in without else without):
+    # The seconds of another day, or of another computer, cannot be compared.
+    if not better(ours, without if without is now else {**without, "seconds": 0}):
+        if without is not now and ours["requests"] <= without["requests"]:
+            return None, f"to know whether it is quicker, --arms with,without: {figures}", False
         return None, f"no better than having none: {figures}", True
     last = with_it[-1]
     proof = {**where, "app": last["app"], "date": last["date"], "task": mark(None, task), "with": ours, "without": without}

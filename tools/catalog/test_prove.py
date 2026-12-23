@@ -137,6 +137,20 @@ class Verdict(unittest.TestCase):
         other = dict(WHERE, model="another")
         self.assertIsNone(prove.verdict(shipped, TASK, three(True, model="another"), other)[0])
 
+    def test_with_the_same_requests_the_seconds_of_another_day_say_nothing(self):
+        shipped = dict(RECIPE, proof=[Settled.PROOF])
+        for seconds in (1.0, 20.0):
+            proof, why, enough = prove.verdict(shipped, TASK, three(True, requests=4, seconds=seconds), WHERE)
+            self.assertEqual((proof, enough), (None, False))
+            self.assertIn("--arms with,without", why)
+        # With the ones of the same day, they do.
+        runs = three(True, requests=4, seconds=5.0) + three(False)
+        self.assertIsNotNone(prove.verdict(shipped, TASK, runs, WHERE)[0])
+        # And without looking at them if one without it fails, or if it takes more requests.
+        fails = dict(RECIPE, proof=[{**Settled.PROOF, "without": {"runs": 3, "wins": 2, "requests": 4, "seconds": 9.0}}])
+        self.assertIsNotNone(prove.verdict(fails, TASK, three(True, requests=4, seconds=20.0), WHERE)[0])
+        self.assertIn("no better", prove.verdict(shipped, TASK, three(True, requests=5, seconds=1.0), WHERE)[1])
+
     def test_the_first_time_on_another_system_they_are_the_ones_of_where_it_was_proven(self):
         there = dict(WHERE, system="windows")
         shipped = dict(RECIPE, proof=[prove.verdict(RECIPE, TASK, three(True) + three(False), WHERE)[0]])
@@ -144,9 +158,9 @@ class Verdict(unittest.TestCase):
         self.assertEqual((proof["system"], proof["with"]["runs"]), ("windows", 3))
         self.assertEqual(proof["without"], {**shipped["proof"][0]["without"], "system": "linux"})
         # The seconds of another computer do not say that it is quicker, neither now nor in the next version.
-        slow = three(True, system="windows", requests=4, seconds=1.0)
+        same = three(True, system="windows", requests=4, seconds=1.0)
         for proofs in (shipped["proof"], [*shipped["proof"], proof]):
-            self.assertIn("no better", prove.verdict(dict(RECIPE, proof=proofs), TASK, slow, there)[1])
+            self.assertIn("--arms with,without", prove.verdict(dict(RECIPE, proof=proofs), TASK, same, there)[1])
 
     def test_what_was_measured_without_it_stands_when_its_steps_change(self):
         fixed = dict(RECIPE, steps=["key mod+t", "type {place}\\n"])
