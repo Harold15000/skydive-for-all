@@ -771,14 +771,45 @@ fn the_user_can_stop_it_while_it_insists() {
     let mut b = Bench::opening_on("right", true);
     b.desktop.is_fixed.store(true, Ordering::SeqCst);
     b.opens_on("main");
-    let desktop = b.desktop.clone();
-    b.exec.check_user = Box::new(move || match desktop.moved.lock().unwrap().len() {
-        0 | 1 => Ok(()),
-        _ => Err(Rejection::TakeoverMove.into()),
+    let (gate, run) = (b.exec.gate.clone(), b.ctx.run);
+    b.exec.check_user = Box::new(move || match gate.was_stopped_since(run) {
+        true => Err(Rejection::TakeoverMove.into()),
+        false => Ok(()),
+    });
+    let (desktop, gate) = (b.desktop.clone(), b.exec.gate.clone());
+    let user = std::thread::spawn(move || {
+        while desktop.moved.lock().unwrap().len() < 2 {
+            sleep_ms(5.0);
+        }
+        gate.advance(false, true);
     });
     let start = now_ms();
     assert_eq!(b.run("open_app calculator").code(), Some("takeoverMove"));
     assert!(now_ms() - start < 500.0, "{} ms", now_ms() - start);
+    user.join().unwrap();
+}
+
+/// «Ábreme la calculadora a la derecha» and, with the window on its way, «y suma dos y dos»: the order goes on, and it has to get
+/// there. The same with a window that opens now and with the only one that the app had.
+#[test]
+fn new_words_do_not_leave_a_window_halfway() {
+    for has_one in [false, true] {
+        let mut b = Bench::opening_on("right", true);
+        b.opens_on("main");
+        if has_one {
+            b.desktop.bring(CALCULATOR_WINDOW, CALCULATOR, "calculatorapp", b.display("left"));
+            b.desktop.bring(1, 7, "notepad", b.display("main"));
+            b.desktop.is_slow.store(true, Ordering::SeqCst);
+        }
+        b.desktop.deaf_for.store(3, Ordering::SeqCst);
+        let desktop = b.desktop.clone();
+        b.exec.check_user = Box::new(move || match desktop.moved.lock().unwrap().len() {
+            0 | 1 => Ok(()),
+            _ => Err(Rejection::Superseded.into()),
+        });
+        b.run("open_app calculator");
+        assert_eq!(b.calculators(), [(CALCULATOR_WINDOW, "right")], "{has_one}");
+    }
 }
 
 #[test]

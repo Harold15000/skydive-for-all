@@ -44,6 +44,8 @@ pub(super) struct Placing {
     /// As the model called it.
     name: String,
     app: AppLaunch,
+    /// The turn it was asked for in.
+    run: u64,
     /// None: wherever it opens.
     at: Option<OpenAt>,
     /// The windows there were before, and the ones that have already been taken care of.
@@ -58,7 +60,7 @@ pub(super) struct Placing {
 }
 
 impl Placing {
-    pub(super) fn new(name: &str, app: AppLaunch, at: Option<OpenAt>, desktop: &dyn Desktop) -> Placing {
+    pub(super) fn new(name: &str, app: AppLaunch, run: u64, at: Option<OpenAt>, desktop: &dyn Desktop) -> Placing {
         let mut known: HashSet<u64> = desktop.windows().iter().map(|w| w.id).collect();
         // If nobody asked to move the ones it has, it has to be known which ones those are.
         if at.is_some_and(|at| !at.is_asked) {
@@ -67,6 +69,7 @@ impl Placing {
         Placing {
             name: name.to_string(),
             app,
+            run,
             at,
             known,
             front: desktop.front_window().map(|w| w.id),
@@ -165,7 +168,13 @@ impl Executor {
         holding(&rects, &window.bounds).is_some_and(|at| rects[at] == display)
     }
 
-    /// False if the system does not move it, or if the user takes over while it is asked to.
+    /// The user stopped the order, or took over, since the app was asked for. New words do neither.
+    fn is_called_off(&self) -> bool {
+        self.placing.as_ref().is_some_and(|placing| self.gate.was_stopped_since(placing.run))
+    }
+
+    /// False if the system does not move it, or if the user calls it off while it is asked to. New words do not leave it halfway:
+    /// the order goes on with them, and the next image is of where it is.
     fn take_to(&self, window: u64, display: Rect) -> bool {
         let until = now_ms() + MOVE_MS;
         let mut has_listened = false;
@@ -174,7 +183,7 @@ impl Executor {
             if self.desktop.windows().iter().any(|w| w.id == window && self.is_on(w, display)) {
                 return true;
             }
-            if now_ms() >= until || self.user().is_err() {
+            if now_ms() >= until || self.is_called_off() {
                 return false;
             }
             sleep_ms(if has_listened { 10.0 } else { ASK_AGAIN_MS });

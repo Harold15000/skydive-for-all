@@ -917,6 +917,23 @@ fn a_window_that_comes_up_between_two_requests_goes_there_too() {
     s.brain.shutdown();
 }
 
+/// The app takes a moment to listen, and the user goes on talking: «…y suma dos y dos».
+#[test]
+fn an_app_gets_to_its_screen_even_if_there_are_new_words_on_the_way() {
+    let several = Several::three();
+    let s = over(&several, turns(&[&["screen 3", "open_app Calculator"], &["wait 100"]]));
+    *s.desktop.opens_at.lock().unwrap() = Some(Rect::new(0.0, 0.0, 200.0, 150.0));
+    s.desktop.deaf_for.store(6, Ordering::SeqCst);
+    s.brain.submit("ábreme la calculadora en la pantalla de la derecha");
+    until("it is asked to move", || !s.desktop.moved.lock().unwrap().is_empty());
+    s.brain.submit("y suma dos y dos");
+    s.ending();
+    let (window, right) = (s.desktop.bounds_of(CALCULATOR_WINDOW), several.one("right").monitor.rect);
+    assert!(right.contains(Point::new(window.x, window.y)), "{window:?}");
+    assert!(shown(&s.requests()[1])[0].ends_with(" In front: calculatorapp, on screen 3."), "{:?}", shown(&s.requests()[1]));
+    s.brain.shutdown();
+}
+
 #[test]
 fn every_screen_that_goes_out_is_checked_first() {
     let several = Several::three();

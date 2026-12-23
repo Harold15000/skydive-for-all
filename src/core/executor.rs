@@ -1348,7 +1348,7 @@ impl Executor {
         self.before_launch = self.frames.screens().iter().filter_map(|s| s.frames.as_ref()?.latest()).collect();
         // `open_on` is for what opens now: a window that is already open stays where the user has it.
         let at = at.filter(|at| at.is_asked || app.window.is_none());
-        self.placing = (!self.frames.screens().is_empty()).then(|| Placing::new(name, app.clone(), at, &*self.desktop));
+        self.placing = (!self.frames.screens().is_empty()).then(|| Placing::new(name, app.clone(), run, at, &*self.desktop));
         // Apps can open where the user is, and it may not see that monitor.
         let is_user_hidden = || self.frames.listed().iter().any(|m| m.has_user && !m.is_seen);
         let place = at.map(|at| at.display).or_else(|| (app.window.is_none() && is_user_hidden()).then_some(here));
