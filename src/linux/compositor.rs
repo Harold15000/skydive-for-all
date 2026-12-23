@@ -265,7 +265,14 @@ impl Compositor {
     pub fn move_to_output(&self, id: u64, name: &str) -> Result<(), String> {
         match self {
             Compositor::Hyprland(_) => {
-                self.hypr_batch(&hypr_to_output(self.hypr_lua(), id, name))?;
+                let monitors = self.hypr_json("monitors").ok_or("hyprland did not answer")?;
+                let monitor = monitors.as_array().into_iter().flatten().find(|m| m["name"] == name).ok_or("that monitor is gone")?;
+                let lua = self.hypr_lua();
+                expect_ok(self.hypr(&hypr_to_output(lua, id, monitor))?)?;
+                let clients = if lua { None } else { self.hypr_json("clients") };
+                if let Some(request) = clients.and_then(|clients| hypr_back_in_sight(&clients, id, monitor)) {
+                    self.hypr(&request)?;
+                }
                 self.focus_window(id)
             }
             Compositor::Sway(_) => sway_ok(self.sway(0, &format!("[con_id={id}] move container to output \"{name}\"; [con_id={id}] focus"))),
@@ -284,14 +291,33 @@ impl Compositor {
     }
 }
 
-/// What takes a window to another monitor in Hyprland, with its configuration in Lua or the classic one.
-fn hypr_to_output(lua: bool, id: u64, name: &str) -> Vec<String> {
+/// What takes a window to this monitor (of `j/monitors`), with the configuration of Hyprland in Lua or the classic one.
+fn hypr_to_output(lua: bool, id: u64, monitor: &Value) -> String {
     if lua {
-        let name = lua_string(name);
-        return vec![format!("dispatch hl.dsp.window.move({{ window = \"address:0x{id:x}\", monitor = {name}, follow = true }})")];
+        let name = lua_string(monitor["name"].as_str().unwrap_or_default());
+        return format!("dispatch hl.dsp.window.move({{ window = \"address:0x{id:x}\", monitor = {name}, follow = true }})");
     }
-    // This one only moves the active window.
-    vec![format!("dispatch focuswindow address:0x{id:x}"), format!("dispatch movewindow mon:{name}")]
+    // `movewindow mon:` moves the active window, and this one is not if a launcher keeps the keyboard.
+    let showing = &monitor["activeWorkspace"];
+    let workspace = match showing["id"].as_i64() {
+        Some(number) if number > 0 => number.to_string(),
+        _ => format!("name:{}", showing["name"].as_str().unwrap_or_default()),
+    };
+    format!("dispatch movetoworkspace {workspace},address:0x{id:x}")
+}
+
+/// What brings back a floating window that is on this monitor but cannot be seen: up to 0.53, the classic Hyprland leaves it as far
+/// from the corner as it was, also if the monitor is smaller. The next ones center it, like this.
+fn hypr_back_in_sight(clients: &Value, id: u64, monitor: &Value) -> Option<String> {
+    let floating = clients.as_array()?.iter().filter(|c| c["floating"].as_bool() == Some(true));
+    let window = floating.filter_map(|c| hypr_client(c, 0)).find(|w| w.id == id)?.rect;
+    let place = hypr_place(monitor);
+    let middle = |r: &Rect| Point::new(r.x + r.w / 2.0, r.y + r.h / 2.0);
+    if place.contains(middle(&window)) {
+        return None;
+    }
+    let at = middle(&place);
+    Some(format!("dispatch movewindowpixel exact {:.0} {:.0},address:0x{id:x}", at.x - window.w / 2.0, at.y - window.h / 2.0))
 }
 
 /// Any text as a quoted Lua string: backslashes, quotes and control characters, escaped.
@@ -381,13 +407,14 @@ fn monitors_locked(monitors: &Value) -> bool {
 }
 
 fn hypr_places(monitors: &Value) -> Vec<Rect> {
-    let place = |m: &Value| {
-        let (w, h) = (number(&m["width"]), number(&m["height"]));
-        let (w, h) = if m["transform"].as_i64().unwrap_or(0) % 2 == 0 { (w, h) } else { (h, w) };
-        let scale = m["scale"].as_f64().filter(|s| *s > 0.0).unwrap_or(1.0);
-        Rect::new(number(&m["x"]), number(&m["y"]), w / scale, h / scale)
-    };
-    monitors.as_array().into_iter().flatten().map(place).collect()
+    monitors.as_array().into_iter().flatten().map(hypr_place).collect()
+}
+
+fn hypr_place(monitor: &Value) -> Rect {
+    let (w, h) = (number(&monitor["width"]), number(&monitor["height"]));
+    let (w, h) = if monitor["transform"].as_i64().unwrap_or(0) % 2 == 0 { (w, h) } else { (h, w) };
+    let scale = monitor["scale"].as_f64().filter(|s| *s > 0.0).unwrap_or(1.0);
+    Rect::new(number(&monitor["x"]), number(&monitor["y"]), w / scale, h / scale)
 }
 
 /// Hyprland layers: the ones on top (2 and 3) and the ones below (0 and 1).
@@ -560,15 +587,32 @@ mod tests {
 
     #[test]
     fn a_window_goes_to_another_monitor_as_each_hyprland_says_it() {
+        let monitor = json!({"name": "DP-1", "activeWorkspace": {"id": 4, "name": "web"}});
         assert_eq!(
-            hypr_to_output(true, 0x5a, "DP-1"),
-            ["dispatch hl.dsp.window.move({ window = \"address:0x5a\", monitor = \"DP-1\", follow = true })"]
+            hypr_to_output(true, 0x5a, &monitor),
+            "dispatch hl.dsp.window.move({ window = \"address:0x5a\", monitor = \"DP-1\", follow = true })"
         );
-        // The classic one only moves the active window.
-        assert_eq!(
-            hypr_to_output(false, 0x5a, "DP-1"),
-            ["dispatch focuswindow address:0x5a", "dispatch movewindow mon:DP-1"]
-        );
+        // The classic one takes it to the workspace that is showing there. One that only has a name has no number to say.
+        assert_eq!(hypr_to_output(false, 0x5a, &monitor), "dispatch movetoworkspace 4,address:0x5a");
+        let named = json!({"name": "DP-2", "activeWorkspace": {"id": -1337, "name": "mail"}});
+        assert_eq!(hypr_to_output(false, 0x5a, &named), "dispatch movetoworkspace name:mail,address:0x5a");
+    }
+
+    #[test]
+    fn a_floating_window_does_not_end_out_of_a_smaller_monitor() {
+        // From one of 2560x1440 to this one, on its right.
+        let monitor = json!({"name": "DP-1", "x": 2560, "y": 0, "width": 1920, "height": 1536, "scale": 1.5, "transform": 0});
+        let asked = |x: i64, y: i64, is_floating: bool| {
+            let clients = json!([
+                {"address": "0x10", "at": [0, 0], "size": [600, 400], "floating": true},
+                {"address": "0x5a", "at": [x, y], "size": [600, 400], "floating": is_floating}
+            ]);
+            hypr_back_in_sight(&clients, 0x5a, &monitor)
+        };
+        assert_eq!(asked(4360, 900, true).as_deref(), Some("dispatch movewindowpixel exact 2900 312,address:0x5a"));
+        // It stays where Hyprland leaves it if its middle can be seen, and a tiled one always.
+        assert_eq!(asked(2700, 100, true), None);
+        assert_eq!(asked(4360, 900, false), None);
     }
 
     #[test]
