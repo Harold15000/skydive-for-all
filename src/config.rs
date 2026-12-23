@@ -586,7 +586,7 @@ pub fn script_blocks(text: &str) -> Vec<Vec<String>> {
 /// The simulated model of the app (`model = simulated`): each new task starts the script from the beginning. A task is
 /// told apart by the last words of the user (the history keeps messages of the previous ones; after a takeover, what is
 /// said comes in as «New words from the user»): two tasks in a row need different texts.
-pub fn scripted_model(data: &Path, config: &Config) -> std::sync::Arc<dyn crate::core::model::Model> {
+pub fn scripted_model(data: &Path, config: &Config) -> std::sync::Arc<crate::core::model::ScriptedModel> {
     let path = data.join(&config.script);
     let state: std::sync::Mutex<(String, usize)> = std::sync::Mutex::new((String::new(), 0));
     std::sync::Arc::new(crate::core::model::ScriptedModel::new(move |request| {

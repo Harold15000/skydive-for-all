@@ -18,7 +18,6 @@ use crate::config::{self, Config};
 use crate::core::clock::now_ms;
 use crate::core::log::Log;
 use crate::core::memory::Memory;
-use crate::core::model::Model;
 use crate::core::talk::TalkKey;
 #[cfg(target_os = "linux")]
 use crate::linux::key as store;
@@ -30,14 +29,14 @@ use crate::openai::spend::Spend;
 use crate::run::{Run, VoiceParts};
 #[cfg(windows)]
 use crate::win::key as store;
-use switch::Switch;
+use switch::{Behind, Switch};
 
 /// The talk key, if there is one, and whether the focused app does not see it.
 pub type Talk = Option<(TalkKey, bool)>;
 
 /// How the parts that a system puts in are made or changed.
 pub struct System {
-    pub model: Box<dyn Fn(&Config, Option<&Key>) -> Result<Arc<dyn Model>, String> + Send + Sync>,
+    pub model: Box<dyn Fn(&Config, Option<&Key>) -> Result<Arc<dyn Behind>, String> + Send + Sync>,
     pub voice: Box<dyn Fn(&Config, Option<&Key>) -> Result<Option<VoiceParts>, String> + Send + Sync>,
     pub talk_key: Box<dyn Fn(Talk) + Send + Sync>,
     /// Whether the app would hear that talk key: the desktop may have it for something else.

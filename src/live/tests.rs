@@ -7,7 +7,7 @@ use serde_json::Value;
 use super::*;
 use crate::core::clock::sleep_ms;
 use crate::core::event::EventKind;
-use crate::core::model::ScriptedModel;
+use crate::core::model::{Model, ScriptedModel};
 use crate::core::os::Os;
 use crate::core::rejection::Rejection;
 use crate::core::talk::TalkGesture;

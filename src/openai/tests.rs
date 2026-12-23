@@ -31,9 +31,9 @@ impl ReplySink for LeaveAtLine {
 }
 
 #[derive(Default)]
-struct Collect {
+pub(crate) struct Collect {
     first: Option<f64>,
-    lines: Vec<String>,
+    pub lines: Vec<String>,
 }
 
 impl ReplySink for Collect {
@@ -46,7 +46,7 @@ impl ReplySink for Collect {
     }
 }
 
-fn request(history: Vec<Message>, chain: Option<Chain>) -> Request {
+pub(crate) fn request(history: Vec<Message>, chain: Option<Chain>) -> Request {
     Request {
         options: ModelOptions::default(),
         instructions: Arc::new("instrucciones".into()),
@@ -62,7 +62,7 @@ fn request(history: Vec<Message>, chain: Option<Chain>) -> Request {
     }
 }
 
-fn client(fake: &Fake, spend: Arc<Spend>) -> Arc<OpenAi> {
+pub(crate) fn client(fake: &Fake, spend: Arc<Spend>) -> Arc<OpenAi> {
     OpenAi::new(Key::new("not-a-real-key").unwrap(), &fake.base, "gpt-6.1-terra", spend, Log::none()).unwrap()
 }
 

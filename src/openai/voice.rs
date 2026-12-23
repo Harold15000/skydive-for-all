@@ -895,16 +895,21 @@ impl Engine {
             // What was sent was already heard (the live model transcribes as it arrives) even if the phrase is not
             // requested: it is logged, estimated in seconds because the server does not report its usage. This way,
             // the hands-free live ear also counts.
-            if let Some(spend) = &self.spend {
-                let model = if self.continuous { &self.options.hands_free_model } else { &self.options.model };
-                spend.add_audio(model, s.utterances[i].audio_bytes as f64 / BYTES_PER_SECOND, None);
-            }
+            self.count(&s.utterances[i], None);
         }
         if let Some(id) = s.utterances[i].item_id.take() {
             s.settled_items.insert(id);
         }
         let u = &mut s.utterances[i];
         (u.committed, u.dropped, u.result) = (true, true, Some(Outcome::Empty));
+    }
+
+    /// Writes down what a phrase costs: what the server says or, if it says nothing, its seconds.
+    fn count(&self, u: &Utterance, usage: Option<&Value>) {
+        if let Some(spend) = &self.spend {
+            let model = if self.continuous { &self.options.hands_free_model } else { &self.options.model };
+            spend.add_audio(model, u.audio_bytes as f64 / BYTES_PER_SECOND, usage);
+        }
     }
 
     /// The device has been sleeping since it opened, or it is about to expire.
@@ -1008,6 +1013,10 @@ impl Engine {
         self.close_microphone(s);
         (s.backlog, s.backlog_bytes, s.recent, s.recent_bytes) = (vec![], 0, vec![], 0);
         (s.withheld, s.released_at) = (None, None);
+        // What is cut half way was sent all the same. Until the service is ready, nothing goes out.
+        for u in s.utterances.iter().filter(|u| s.ready && u.result.is_none() && u.audio_bytes > 0) {
+            self.count(u, None);
+        }
         s.utterances.clear();
         // Also, so that whoever receives it can call this engine.
         if let Some(me) = self.me.upgrade() {
@@ -1258,10 +1267,7 @@ impl Engine {
         let Some(i) = index.filter(|i| s.utterances[*i].result.is_none()) else {
             return self.event(VoiceEvent::DroppedLate);
         };
-        if let Some(spend) = &self.spend {
-            let model = if self.continuous { &self.options.hands_free_model } else { &self.options.model };
-            spend.add_audio(model, s.utterances[i].audio_bytes as f64 / BYTES_PER_SECOND, usage);
-        }
+        self.count(&s.utterances[i], usage);
         s.utterances[i].result = Some(outcome);
         self.drain(s);
     }

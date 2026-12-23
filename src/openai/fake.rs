@@ -5,10 +5,11 @@
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
-use tungstenite::Message;
+use tungstenite::{Message, WebSocket};
 
 use crate::core::clock::sleep_ms;
 
@@ -20,6 +21,8 @@ pub struct Seen {
     pub http: Arc<Mutex<Vec<Value>>>,
     pub authorizations: Arc<Mutex<Vec<String>>>,
     pub paths: Arc<Mutex<Vec<String>>>,
+    /// WebSockets that are open now.
+    pub open: Arc<AtomicUsize>,
 }
 
 pub struct Fake {
@@ -73,6 +76,35 @@ fn head(stream: &TcpStream) -> String {
     String::new()
 }
 
+/// A WebSocket until it closes.
+fn talk(mut ws: WebSocket<TcpStream>, seen: &Seen, script: &Script) {
+    loop {
+        match ws.read() {
+            Ok(Message::Text(text)) => {
+                let Ok(body) = serde_json::from_str::<Value>(text.as_str()) else { continue };
+                seen.socket.lock().unwrap().push(body.clone());
+                let lane = body["stream_id"].clone();
+                for mut event in script(&body) {
+                    match event["type"].as_str() {
+                        Some("_wait") => sleep_ms(event["ms"].as_f64().unwrap_or(0.0)),
+                        Some("_close") => return,
+                        _ => {
+                            if event.get("stream_id").is_none() && lane.is_string() {
+                                event["stream_id"] = lane.clone();
+                            }
+                            if ws.send(Message::Text(event.to_string().into())).is_err() {
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(Message::Close(_)) | Err(_) => return,
+            Ok(_) => {}
+        }
+    }
+}
+
 fn handle(mut stream: TcpStream, sockets: bool, seen: &Seen, script: &Script) {
     let head = head(&stream);
     let Some(end) = head.find("\r\n\r\n") else { return };
@@ -92,32 +124,11 @@ fn handle(mut stream: TcpStream, sockets: bool, seen: &Seen, script: &Script) {
             let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
             return;
         }
-        let Ok(mut ws) = tungstenite::accept(stream) else { return };
-        loop {
-            match ws.read() {
-                Ok(Message::Text(text)) => {
-                    let Ok(body) = serde_json::from_str::<Value>(text.as_str()) else { continue };
-                    seen.socket.lock().unwrap().push(body.clone());
-                    let lane = body["stream_id"].clone();
-                    for mut event in script(&body) {
-                        match event["type"].as_str() {
-                            Some("_wait") => sleep_ms(event["ms"].as_f64().unwrap_or(0.0)),
-                            Some("_close") => return,
-                            _ => {
-                                if event.get("stream_id").is_none() && lane.is_string() {
-                                    event["stream_id"] = lane.clone();
-                                }
-                                if ws.send(Message::Text(event.to_string().into())).is_err() {
-                                    return;
-                                }
-                            }
-                        }
-                    }
-                }
-                Ok(Message::Close(_)) | Err(_) => return,
-                Ok(_) => {}
-            }
-        }
+        let Ok(ws) = tungstenite::accept(stream) else { return };
+        seen.open.fetch_add(1, Ordering::SeqCst);
+        talk(ws, seen, script);
+        seen.open.fetch_sub(1, Ordering::SeqCst);
+        return;
     }
     // HTTP: the header followed by `Content-Length` bytes of body.
     let mut skip = vec![0u8; end + 4];

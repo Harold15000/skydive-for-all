@@ -18,4 +18,4 @@ pub mod fake;
 #[cfg(test)]
 pub mod fake_voice;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

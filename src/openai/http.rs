@@ -44,6 +44,18 @@ fn bad(what: &str) -> io::Error {
 
 /// Sends the request and reads the response header, waiting at most `head_ms` for it.
 pub fn post(url: &Url, headers: &[(&str, &str)], body: &[u8], connect_ms: u64, head_ms: u64) -> io::Result<Response> {
+    post_unless(&AtomicBool::new(false), url, headers, body, connect_ms, head_ms)
+}
+
+/// The same, unless it is cancelled before it goes out: connecting takes its time.
+pub fn post_unless(
+    cancel: &AtomicBool,
+    url: &Url,
+    headers: &[(&str, &str)],
+    body: &[u8],
+    connect_ms: u64,
+    head_ms: u64,
+) -> io::Result<Response> {
     let mut conn = net::connect(url, connect_ms)?;
     let mut head = format!(
         "POST {} HTTP/1.1\r\nHost: {}\r\nContent-Length: {}\r\nConnection: close\r\nUser-Agent: skydive-for-all\r\n",
@@ -55,6 +67,9 @@ pub fn post(url: &Url, headers: &[(&str, &str)], body: &[u8], connect_ms: u64, h
         head.push_str(&format!("{name}: {value}\r\n"));
     }
     head.push_str("\r\n");
+    if cancel.load(Ordering::SeqCst) {
+        return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+    }
     conn.tcp().set_write_timeout(Some(Duration::from_millis(head_ms.max(1))))?;
     conn.write_all(head.as_bytes())?;
     conn.write_all(body)?;

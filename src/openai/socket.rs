@@ -197,24 +197,38 @@ impl ResponsesSocket {
             }
             me.log.write("socket_opened", json!({"connect_ms": now_ms() - made_at}));
             loop {
-                match ws.receive(-1) {
+                match ws.receive(1000) {
                     Ok(Some(text)) => me.route(&text, number),
                     Ok(None) => {}
                     Err(_) => return me.lose(number, "connection_lost"),
                 }
+                me.close_if_done(number);
             }
         });
     }
 
-    /// Ends the connection for good. In-flight responses end with it.
-    pub fn close(&self) {
+    /// Nothing more is asked here. The connection ends at once or, if a request has gone out, when its response has said
+    /// what it costs: an abandoned one costs the same, and only this connection can tell.
+    pub fn retire(&self) {
         let current = {
             let mut s = self.lock();
             s.closed = true;
             s.current
         };
         if let Some(n) = current {
-            self.lose(n, "session_ended");
+            self.close_if_done(n);
+        }
+    }
+
+    /// Closes a connection where nothing more is asked and nothing is expected.
+    fn close_if_done(&self, number: u64) {
+        let done = {
+            let s = self.lock();
+            let link = s.links.get(&number).filter(|_| s.closed);
+            link.is_some_and(|l| (l.inboxes.is_empty() && l.late.is_empty()) || now_ms() - l.used_at > self.timeouts.gap)
+        };
+        if done {
+            self.lose(number, "session_ended");
         }
     }
 
@@ -346,10 +360,10 @@ impl ResponsesSocket {
             let s = self.lock();
             (s.current, s.closed, s.unusable.clone(), s.handshake_failed)
         };
+        if closed {
+            return Err(SocketError::Cancelled);
+        }
         let Some(number) = current else {
-            if closed {
-                return Err(SocketError::Cancelled);
-            }
             return Err(SocketError::Unavailable(reason.unwrap_or_else(|| "handshake".into())));
         };
         let wait = if hurry { self.timeouts.handshake.min(300.0) } else { self.timeouts.handshake };
@@ -360,8 +374,8 @@ impl ResponsesSocket {
                 (s.links.get(&number).map(|l| l.state), s.closed)
             };
             match state {
+                _ if closed => return Err(SocketError::Cancelled),
                 Some(LinkState::Open) => return Ok(number),
-                None if closed => return Err(SocketError::Cancelled),
                 None => return Err(SocketError::Unavailable("handshake".into())),
                 Some(LinkState::Opening) => {
                     if now_ms() >= deadline {
@@ -409,10 +423,12 @@ impl ResponsesSocket {
         let message = body(chain, lane).to_string();
         let encoded = now_ms();
         let (tx, rx) = mpsc::channel();
+        let is_over = |closed: bool| closed || cancel.load(Ordering::SeqCst);
         let link = {
             let mut s = self.lock();
+            let over = is_over(s.closed);
             match s.links.get_mut(&number) {
-                Some(link) if link.state == LinkState::Open && !cancel.load(Ordering::SeqCst) => {
+                Some(link) if link.state == LinkState::Open && !over => {
                     link.inboxes.insert(lane.to_string(), tx);
                     link.late.remove(lane);
                     link.requests += 1;
@@ -427,7 +443,7 @@ impl ResponsesSocket {
             }
         };
         let Some((ws, reused)) = link else {
-            if cancel.load(Ordering::SeqCst) {
+            if is_over(self.lock().closed) {
                 return Exchange::Done(Err(SocketError::Cancelled));
             }
             return Exchange::Retry("connection_lost", true);
@@ -483,7 +499,7 @@ impl ResponsesSocket {
                     }
                 }
                 Ok(Inbound::Lost) | Err(RecvTimeoutError::Disconnected) => {
-                    if cancel.load(Ordering::SeqCst) || self.lock().closed {
+                    if is_over(self.lock().closed) {
                         return Exchange::Done(Err(SocketError::Cancelled));
                     }
                     if reply.has_output {

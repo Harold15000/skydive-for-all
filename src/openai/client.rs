@@ -44,6 +44,8 @@ pub struct OpenAi {
     tier_refused: Arc<AtomicBool>,
     /// When the last request was sent, whether for warmup or a task.
     last_request: Mutex<Option<f64>>,
+    /// Nobody asks it for anything else.
+    retired: AtomicBool,
     /// Itself, so that the warmup requested by the brain can continue on another thread.
     me: Weak<OpenAi>,
 }
@@ -73,8 +75,16 @@ impl OpenAi {
             spend,
             tier_refused: Arc::new(AtomicBool::new(false)),
             last_request: Mutex::new(None),
+            retired: AtomicBool::new(false),
             me: me.clone(),
         }))
+    }
+
+    /// Nobody asks it for anything else: a warmup that has not gone out stays here, and the connection closes as soon as it
+    /// has said what the last request cost.
+    pub fn retire(&self) {
+        self.retired.store(true, Ordering::SeqCst);
+        self.socket.retire();
     }
 
     pub fn spend(&self) -> &Spend {
@@ -101,7 +111,7 @@ impl OpenAi {
         log.write("request_sent", json!({"transport": "http", "chained": false, "body_bytes": bytes.len(), "host": self.base.host}));
         let auth = self.key.bearer();
         let headers = [("Authorization", auth.as_str()), ("Content-Type", "application/json"), ("Accept", "text/event-stream")];
-        let mut response = match http::post(&self.responses_url(), &headers, bytes.as_bytes(), 10_000, 60_000) {
+        let mut response = match http::post_unless(cancel, &self.responses_url(), &headers, bytes.as_bytes(), 10_000, 60_000) {
             Ok(r) => r,
             Err(_) if cancel.load(Ordering::SeqCst) => return Ok(()),
             Err(e) => return Err(reply::error(if net::is_later(&e) { "timeout" } else { "network" })),
@@ -208,9 +218,8 @@ impl OpenAi {
             let started = now_ms();
             let mut first = First(None);
             let quiet = Log::none();
-            let never = AtomicBool::new(false);
-            let result = me.read_http(&request, &quiet, &never, &mut first);
-            let mut fields = json!({"ok": result.is_ok()});
+            let result = me.read_http(&request, &quiet, &me.retired, &mut first);
+            let mut fields = json!({"ok": result.is_ok() && !me.retired.load(Ordering::SeqCst)});
             if let Some(at) = first.0 {
                 fields["first_output_ms"] = json!(((at - started) * 10.0).round() / 10.0);
             }
@@ -284,7 +293,7 @@ impl Model for OpenAi {
         let auth = self.key.bearer();
         let headers = [("Authorization", auth.as_str()), ("Content-Type", "application/json"), ("Accept", "text/event-stream")];
         let cancelled = || ModelError::new("cancelled", "");
-        let mut response = match http::post(&self.responses_url(), &headers, bytes.as_bytes(), 10_000, 60_000) {
+        let mut response = match http::post_unless(cancel, &self.responses_url(), &headers, bytes.as_bytes(), 10_000, 60_000) {
             Ok(r) => r,
             Err(_) if cancel.load(Ordering::SeqCst) => return Err(cancelled()),
             Err(e) => return Err(reply::error(if net::is_later(&e) { "timeout" } else { "network" })),
@@ -332,6 +341,6 @@ impl Model for OpenAi {
 
 impl Drop for OpenAi {
     fn drop(&mut self) {
-        self.socket.close();
+        self.socket.retire();
     }
 }

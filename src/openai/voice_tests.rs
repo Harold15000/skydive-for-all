@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use super::*;
 use crate::openai::fake::Fake;
 use crate::openai::fake_voice::{self, Mic, transcriber};
+use crate::run::tests::until;
 
 #[derive(Default)]
 struct Recorder {
@@ -286,6 +287,26 @@ fn a_tap_sends_nothing() {
     assert_eq!(s.target.lines(), ["hold 1", "nothing Some(1)"]);
     assert_eq!(s.kinds(), ["session.update"]);
     s.input.abort();
+    assert_eq!(s.spend.total(), 0.0);
+}
+
+/// Putting the app on hold cuts what the user is saying, or waiting for.
+#[test]
+fn what_is_cut_half_way_is_counted() {
+    for (released, last) in [(false, "input_audio_buffer.append"), (true, "input_audio_buffer.commit")] {
+        let s = Setup::new(&["perdida"], false, VoiceOptions::default());
+        s.input.keep_ready(|| true);
+        s.wait_event(|e| *e == VoiceEvent::Connected);
+        s.input.start(false).unwrap();
+        s.mic.speak(0.4, true);
+        if released {
+            s.input.finish();
+        }
+        assert!(until(|| s.kinds().iter().any(|k| k == last)));
+        assert_eq!(s.spend.total(), 0.0);
+        s.input.abort();
+        assert!(s.spend.total() > 0.0, "released: {released}");
+    }
 }
 
 #[test]

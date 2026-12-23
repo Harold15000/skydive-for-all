@@ -9,7 +9,6 @@ use serde_json::json;
 use crate::app::{NoVoice, Shell};
 use crate::config::{Config, scripted_model};
 use crate::core::log::Log;
-use crate::core::model::Model;
 use crate::core::talk::TalkKey;
 use crate::locale::{system_language, voice_languages};
 use crate::openai::client::{NoKey, OpenAi};
@@ -19,6 +18,7 @@ use crate::openai::spend::Spend;
 use crate::openai::voice::{AudioSource, VoiceOptions, connector};
 use crate::run::VoiceParts;
 
+use super::switch::Behind;
 use super::{System, Talk};
 
 /// Opens the microphone of the system.
@@ -64,7 +64,7 @@ impl Maker {
         }
     }
 
-    pub fn model(&self, config: &Config, key: Option<&Key>) -> Result<Arc<dyn Model>, String> {
+    pub fn model(&self, config: &Config, key: Option<&Key>) -> Result<Arc<dyn Behind>, String> {
         Ok(match key {
             _ if config.is_simulated() => scripted_model(&self.data, config),
             None => Arc::new(NoKey),
