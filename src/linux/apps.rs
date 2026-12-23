@@ -330,10 +330,12 @@ fn choose(
     if let Some((_, entry)) = &installed {
         let is_own = |w: &&Window| owns(&entry.classes, w);
         let own: Vec<&Window> = windows.iter().filter(is_own).collect();
-        if let Some(w) = own.iter().find(|w| is_there(w)).or(own.first().filter(|_| entry.is_single)) {
+        // The one with the keyboard can have others floating over it.
+        let main = own.iter().find(|w| w.focused).or(own.first()).copied();
+        if let Some(w) = own.iter().copied().find(|w| is_there(w)).or(main.filter(|_| entry.is_single)) {
             return Some(window_launch(entry.name.clone(), w));
         }
-        if let Some(other) = own.first().copied().or_else(|| every.iter().find(is_own)) {
+        if let Some(other) = main.or_else(|| every.iter().find(is_own)) {
             let exec = entry.new_window.as_ref().unwrap_or(&entry.exec);
             // Many that only have one window do not say so: Spotify, Discord or Slack.
             let elsewhere = entry.new_window.is_none().then_some(other.id);
@@ -511,8 +513,11 @@ mod tests {
         assert_eq!(app(&[], there).launch, "web");
         // One that does not say how to open another window: opening it again is what opens another one, if it can.
         let plain = Entry { new_window: None, ..browser() };
-        let again = choose(&["web"], Some((100, plain.clone())), &both[..1], &both[..1], there).unwrap();
-        assert_eq!((again.launch.as_str(), again.window, again.elsewhere), ("web", None, Some(1)));
+        let again = |windows: &[Window]| choose(&["web"], Some((100, plain.clone())), windows, windows, there).unwrap();
+        let only = again(&both[..1]);
+        assert_eq!((only.launch.as_str(), only.window, only.elsewhere), ("web", None, Some(1)));
+        // Of two, the one with the keyboard, also with the other one floating over it.
+        assert_eq!(again(&[window(4, "web", "Find", 0.0), first.clone()]).elsewhere, Some(1));
         // It can only have one window: that one, wherever it is.
         let single = Entry { is_single: true, ..plain };
         assert_eq!(choose(&["web"], Some((100, single)), &both[..1], &both[..1], there).unwrap().window, Some(1));
