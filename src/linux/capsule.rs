@@ -34,7 +34,7 @@ use crate::app::{Choice, Screen, next_turns};
 use crate::companion::{self, Companion, GateState, Pose};
 use crate::core::clock::now_ms;
 use crate::core::geometry::Rect;
-use crate::core::screens::{Monitor, holding};
+use crate::core::screens::{Monitor, holding, in_order};
 use crate::locale::ui;
 use crate::run::hud::Tone;
 
@@ -551,11 +551,12 @@ impl Drawn {
 }
 
 /// The monitor where it goes: the one at `display`, where the user is; if it is not known, where it already was.
-fn home<'a>(monitors: &'a [Monitor], now: Option<&str>, display: Rect) -> Option<&'a str> {
+fn home(monitors: &[Monitor], now: Option<&str>, display: Rect) -> Option<String> {
+    let monitors = in_order(monitors.to_vec());
     let places: Vec<Rect> = monitors.iter().map(|m| m.rect).collect();
     let user = holding(&places, &display).map(|i| &monitors[i]);
     let same = monitors.iter().find(|m| Some(m.id.as_str()) == now);
-    user.or(same).or(monitors.first()).map(|m| m.id.as_str())
+    user.or(same).or(monitors.first()).map(|m| m.id.clone())
 }
 
 /// The capsule drawn without the face: the canvas, its bytes, and the height; and the canvas of the last frame.
@@ -886,7 +887,7 @@ fn open(shared: Arc<Shared>, view: View, pick: Option<String>) -> Result<Ui, Str
     let mut ui = Ui { conn, queue, state, compositor, shm, layer_shell, fractional, viewporter, layer: None };
     let monitors = ui.monitors();
     if let Some(id) = home(&monitors, pick.as_deref(), ui.state.view.display) {
-        ui.go_to(id);
+        ui.go_to(&id);
         ui.queue.roundtrip(&mut ui.state).map_err(|e| format!("capsule: {e}"))?;
     }
     Ok(ui)
@@ -930,7 +931,7 @@ impl Ui {
     fn follow(&mut self) {
         let monitors = self.monitors();
         let now = self.layer.as_ref().filter(|l| monitors.contains(&l.monitor)).map(|l| l.monitor.id.clone());
-        let home = home(&monitors, now.as_deref(), self.state.view.display).map(str::to_string);
+        let home = home(&monitors, now.as_deref(), self.state.view.display);
         if home.is_none() {
             // There is none left: it waits for one.
             if let Some(old) = self.layer.take() {
@@ -1389,15 +1390,18 @@ mod tests {
             Monitor { id: id.into(), name: id.into(), rect, width: 1920, height: 1080, scale: 1.0 }
         };
         let both = [monitor("A", 0.0), monitor("B", 1920.0)];
-        assert_eq!(home(&both, Some("A"), both[1].rect), Some("B"));
-        assert_eq!(home(&both, None, both[1].rect), Some("B"));
+        assert_eq!(home(&both, Some("A"), both[1].rect).unwrap(), "B");
+        assert_eq!(home(&both, None, both[1].rect).unwrap(), "B");
         // It is not known where: it stays, or it starts on the first one.
         let nowhere = Rect::default();
-        assert_eq!(home(&both, Some("B"), nowhere), Some("B"));
-        assert_eq!(home(&both, None, nowhere), Some("A"));
+        assert_eq!(home(&both, Some("B"), nowhere).unwrap(), "B");
+        assert_eq!(home(&both, None, nowhere).unwrap(), "A");
         // Its monitor was unplugged.
-        assert_eq!(home(&both[..1], Some("B"), both[1].rect), Some("A"));
+        assert_eq!(home(&both[..1], Some("B"), both[1].rect).unwrap(), "A");
         assert_eq!(home(&[], Some("A"), both[0].rect), None);
+        // Another one shows what that one shows.
+        let copied = [monitor("A", 0.0), monitor("B", 1920.0), monitor("projector", 1920.0)];
+        assert_eq!(home(&copied, Some("A"), both[1].rect).unwrap(), "B");
     }
 
     #[test]

@@ -300,7 +300,8 @@ fn layout(sh: &Shared) {
         return;
     }
     let view = sh.view.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    let s = scale(h);
+    // It may be going to a monitor with another scale.
+    let s = super::monitors::room_at(view.display).map_or_else(|| scale(h), |room| room.scale);
     let width = (WIDTH * s).round() as i32;
     let pad = (12.0 * s).round() as i32;
     let text_left = (view.text_left() * s).round() as i32;

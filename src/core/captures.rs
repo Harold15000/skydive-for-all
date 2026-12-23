@@ -4,7 +4,7 @@
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use super::geometry::Rect;
+use super::geometry::{Point, Rect};
 use super::motion::Motion;
 use super::screen::{Frame, FrameSource, Screen};
 use super::screens::{Listed, Monitor, ReadRules, in_order, places};
@@ -84,7 +84,7 @@ impl Captures {
     }
 
     fn look_for_user(&self) -> Option<String> {
-        let here = self.displays.user_on();
+        let here = self.user_on();
         self.lock().here = here.clone();
         here
     }
@@ -133,13 +133,17 @@ impl FrameSource for Captures {
         if matches!(&screens[..], [Screen { frames: Some(_), .. }]) { Vec::new() } else { screens }
     }
 
+    /// If that one shows what another one shows, the other one, which is the one that counts.
     fn user_on(&self) -> Option<String> {
-        self.displays.user_on()
+        let id = self.displays.user_on()?;
+        let all = self.displays.monitors();
+        let Some(at) = all.iter().find(|m| m.id == id).map(|m| Point::new(m.rect.x, m.rect.y)) else { return Some(id) };
+        in_order(all).into_iter().find(|m| m.rect.contains(at)).map(|m| m.id)
     }
 
     fn listed(&self) -> Vec<Listed> {
         let screens = self.now();
-        let user = if screens.len() > 1 { self.displays.user_on() } else { screens.first().map(|s| s.monitor.id.clone()) };
+        let user = if screens.len() > 1 { self.user_on() } else { screens.first().map(|s| s.monitor.id.clone()) };
         let places = places(&screens.iter().map(|s| s.monitor.rect).collect::<Vec<_>>());
         screens
             .into_iter()
@@ -363,6 +367,18 @@ mod tests {
         assert_eq!(captures.listed().iter().map(told).collect::<Vec<_>>(), [("right".to_string(), String::new(), true, true)]);
         assert_eq!(desk.asked.load(Ordering::SeqCst), asked);
         assert!(desk.ids().iter().all(|id| !desk.is_awake(id)), "looking at the list opens nothing");
+    }
+
+    #[test]
+    fn one_that_shows_what_another_one_shows_counts_as_that_one() {
+        let copy = Monitor { id: "projector".into(), ..monitor("right", 1920.0) };
+        let desk = Desk::with(vec![monitor("right", 1920.0), monitor("left", 0.0), copy], "projector");
+        let captures = captures(&desk);
+        captures.wake();
+        assert_eq!(seen(&captures.screens()), [("left", true), ("right", true)]);
+        assert_eq!(captures.user_on().as_deref(), Some("right"));
+        assert_eq!(captures.display(), monitor("right", 1920.0).rect);
+        assert!(captures.listed()[1].has_user);
     }
 
     #[test]
