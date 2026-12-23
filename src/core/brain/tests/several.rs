@@ -348,6 +348,34 @@ fn what_is_typed_in_the_window_in_front_is_checked_and_shown_where_it_is() {
     s.brain.shutdown();
 }
 
+/// «Guarda esto», with the pointer on one screen and the document on another, which changes while the model thinks: the image that
+/// it has to see before trying again is of that one.
+#[test]
+fn if_the_screen_where_the_keys_go_changed_that_is_the_one_it_sees_next() {
+    let several = Several::three();
+    let (late, next) = (several.clone(), std::sync::atomic::AtomicUsize::new(0));
+    let model = ScriptedModel::new(move |_| match next.fetch_add(1, Ordering::SeqCst) {
+        0 => {
+            late.one("right").paint(0.0, 1.0, 90);
+            vec!["key ctrl+s".into()]
+        }
+        1 => vec!["key ctrl+s".into()],
+        _ => vec!["done".into()],
+    });
+    let s = over(&several, model);
+    s.desktop.bring(1, 7, "notepad", Rect::new(420.0, 20.0, 150.0, 200.0));
+    s.brain.submit("guarda esto");
+    assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
+    let requests = s.requests();
+    assert_eq!(
+        shown(&requests[1]),
+        ["notepad is on screen 3 (right). Current screen 3, 300 x 450 pixels: In front: notepad."]
+    );
+    assert_eq!(images(&requests[1]), [image_of(&several, "right")]);
+    assert_eq!(s.sent(), [InputAction::Key(KeyChord::parse("ctrl+s").unwrap())]);
+    s.brain.shutdown();
+}
+
 #[test]
 fn the_final_check_looks_at_the_screen_where_it_acted() {
     let several = Several::three();

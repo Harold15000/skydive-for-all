@@ -276,7 +276,8 @@ fn after_opening_an_app_it_looks_where_it_opened() {
     let more = b.run("type 3");
     assert!(more.ran(), "{more:?}");
     right.paint(0.0, 1.0, 0);
-    assert_eq!(b.run("type 4").code(), Some("stale"));
+    let held = b.run("type 4");
+    assert!(matches!(&held, Outcome::Refused { reason: Rejection::StaleTarget, .. }), "{held:?}");
 }
 
 /// The model looks at one screen and the keyboard is on another one, whose image it also has.
@@ -288,7 +289,11 @@ fn keys_are_checked_on_the_screen_where_they_land() {
     let key = b.run("key k");
     assert!(key.ran(), "{key:?}");
     b.screens.one("right").paint(0.0, 1.0, 0);
-    assert_eq!(b.run("key k").code(), Some("stale"));
+    let held = b.run("key k");
+    // The code says that it is about another screen, and the reason is the one of always.
+    assert_eq!(held.code(), Some("keyboard_elsewhere"));
+    assert!(matches!(&held, Outcome::Refused { reason: Rejection::StaleTarget, .. }), "{held:?}");
+    assert_eq!((b.sent().len(), b.exec.held_back), (1, 1));
 }
 
 #[test]

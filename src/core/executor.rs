@@ -422,7 +422,7 @@ impl Executor {
             return Err(Rejection::StreamStalled.into());
         }
         if command.uses_keyboard() {
-            self.check_keyboard(ctx, target.element.as_ref())?;
+            self.check_keyboard(ctx, target.element.as_ref()).map_err(|refusal| self.said_of_its_screen(refusal, ctx))?;
         }
         // Something may have opened over the target since the last query: a menu, a notice, a dropdown.
         if !points.is_empty() && !holding {
@@ -758,6 +758,16 @@ impl Executor {
             return Err(refuse("stale", "much of the screen changed; look at the new image", Rejection::StaleTarget));
         }
         Ok(())
+    }
+
+    /// A key that was for another screen than the one the model works on: with this code, what it sees next is that other one. With
+    /// the image of the one it works on, it would be held back again for the same reason.
+    fn said_of_its_screen(&self, mut refusal: Refusal, ctx: &StepContext) -> Refusal {
+        let there = self.image_in_front(&ctx.around.shown);
+        if there.is_some_and(|f| f.geometry.display != ctx.frame.geometry.display) {
+            refusal.code = "keyboard_elsewhere".into();
+        }
+        refusal
     }
 
     /// What the next key in the response can wait for after `command`.
