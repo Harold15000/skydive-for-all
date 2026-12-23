@@ -288,6 +288,11 @@ fn wait_s(value: Option<f64>) -> f64 {
     value.filter(|v| v.is_finite() && *v > 0.0).unwrap_or(DEFAULT_WAIT_S).min(MOST_WAIT_S)
 }
 
+fn on_hold(ctx: &Ctx, path: &str) -> Option<(u16, Value)> {
+    let no = || (409, error("paused", "The app is on hold: it does not listen, look or act. POST /resume first."));
+    (ctx.shell.is_paused() && NOT_ON_HOLD.contains(&path)).then(no)
+}
+
 fn route(request: &mut Request, ctx: &Ctx) -> Reply {
     if header(request, "Origin").is_some() {
         return (403, error("origin", "Local control does not answer web pages.")).into();
@@ -303,8 +308,8 @@ fn route(request: &mut Request, ctx: &Ctx) -> Reply {
     }
     let url = request.url().to_string();
     let (path, query) = url.split_once('?').unwrap_or((url.as_str(), ""));
-    if ctx.shell.is_paused() && NOT_ON_HOLD.contains(&path) {
-        return (409, error("paused", "The app is on hold: it does not listen, look or act. POST /resume first.")).into();
+    if let Some(no) = on_hold(ctx, path) {
+        return no.into();
     }
     match (request.method(), path, &ctx.looks) {
         (Method::Get, "/screen", Some(looks)) => {
@@ -355,6 +360,10 @@ fn commands(request: &mut Request, ctx: &Ctx) -> (u16, Value) {
             }
             let after = ctx.shell.last_run();
             ctx.shell.submit(&text);
+            // The pause can come while the text is on its way: then this has not started, or it has ended there.
+            if let Some(no) = on_hold(ctx, path) {
+                return no;
+            }
             if !body.get("wait").and_then(Value::as_bool).unwrap_or(false) {
                 return (202, json!({"ok": true, "after": after}));
             }
@@ -593,6 +602,17 @@ mod tests {
         assert_eq!(call(port, &token, "POST", "/task", r#"{"text": "x"}"#, "").0, 202);
         // Without a window to show, it says so.
         assert_eq!(call(port, &token, "POST", "/show-panel", "", "").0, 503);
+
+        // The app goes on hold while the text of an order is on its way.
+        let (mut s, text) = (TcpStream::connect(("127.0.0.1", port)).unwrap(), r#"{"text": "x"}"#);
+        let head = format!("Host: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\nConnection: close", text.len());
+        s.write_all(format!("POST /task HTTP/1.1\r\n{head}\r\n\r\n").as_bytes()).unwrap();
+        crate::core::clock::sleep_ms(150.0);
+        shell.set_paused(true);
+        s.write_all(text.as_bytes()).unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        assert!(out.starts_with("HTTP/1.1 409") && out.contains("paused"), "{out}");
     }
 
     #[test]
