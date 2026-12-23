@@ -8,7 +8,9 @@
 //!   somebody dictates, or another task. Only one that begins with `…` can be anywhere, and with `{name}`, after something:
 //!   `{event} and add … Google Calendar` is «I see the dentist on Monday, add it to Google Calendar».
 //! - Its first word is a verb, in any of its forms, unless there is an article before it: `the page as a PDF`.
-//! - In that order there is none of the words that the recipe has in `not`: they say that it is another task.
+//! - In that order there is none of the words that the recipe has in `not`: they say that it is another task. With a `…`
+//!   before them, there are none in the whole request.
+//! - Nowhere in it do they ask not to do it, or not yet: «write to Ana with Gmail, but don't send it».
 
 use std::collections::HashSet;
 use std::sync::LazyLock;
@@ -39,7 +41,7 @@ const SMALL: &[&str] = &[
     "auf", "aus", "bei", "mit", "nach", "von", "vom", "zu", "zum", "zur", "fur", "uber", "um", "dass", "mal", "bitte", "kannst", "konntest",
     "konnen", "konnten", "wurdest", "wurde", "mochte", "gern", "gerne", "hatte", "brauche", "geh", "hilf", "sofort", "dafur", "dazu", "jetzt", "auch",
     "zuerst", "doch", "hallo", "danke", "kurz", "schnell", "nicht", "ahm", "ah", "tja", "na", "nen", "ner", "hatt", "brauch", "brauchte",
-    "grad", "gerade", "einfach",
+    "grad", "gerade", "einfach", "noch",
     // Portuguese
     "ao", "aos", "da", "das", "dos", "na", "nas", "num", "numa", "em", "um", "uma", "uns", "umas", "com", "pra", "nao",
     "pro", "pelo", "pela", "pelos", "pelas", "eu", "voce", "meu", "minha", "meus", "minhas", "seu", "sua", "isso", "isto", "essa", "esse",
@@ -75,6 +77,22 @@ const NO: &[&str] = &["not", "don", "dont", "no", "ne", "n", "nicht", "nao", "no
 /// «Stop», in Spanish and in Portuguese, where an order begins. Anywhere else it is «for».
 const STOP: &str = "para";
 
+/// What says that something is not to be done yet, or that something else is done without it.
+const NOT_YET: &[&[&str]] = &[
+    &["without"], &["before"], &["sin"], &["antes", "de"], &["antes", "que"], &["sans"], &["avant", "de"], &["avant", "que"],
+    &["ohne"], &["bevor"], &["sem"], &["senza"], &["prima", "di"], &["prima", "che"],
+];
+
+/// Where something is written down, or how somebody asks to be told later: what they say with it is not for now.
+const NOTED: &[&str] = &[
+    "on my to do list", "on the to do list", "to my to do list", "on my list", "in my notes", "in the notes", "remind me",
+    "en las notas", "en mis notas", "en el bloc de notas", "a mi lista", "en mi lista", "recuérdame",
+    "dans mes notes", "dans les notes", "à ma liste", "sur ma liste", "dans ma liste", "rappelle moi",
+    "in meine Notizen", "in die Notizen", "auf meine Liste", "auf die Liste", "auf meine To do Liste", "erinnere mich",
+    "nas notas", "nas minhas notas", "no bloco de notas", "à minha lista", "na minha lista", "lembra me", "me lembra", "me lembre",
+    "nelle note", "nelle mie note", "alla mia lista", "nella mia lista", "ricordami",
+];
+
 /// Before one of these, «no» is Portuguese: on YouTube, and not without it.
 const PLACES: &[&str] = &["whatsapp", "youtube", "gmail", "google", "drive", "meet", "netflix", "chrome", "edge", "browser", "navegador"];
 
@@ -107,6 +125,8 @@ pub struct Said {
     counted: Vec<usize>,
     /// Where each order begins: its first word, small or not, and which of the counted ones is its verb.
     orders: Vec<(usize, usize)>,
+    /// Where each one that asks not to do something begins.
+    against: Vec<usize>,
     /// Where something else begins.
     ends: Vec<usize>,
 }
@@ -119,7 +139,7 @@ impl Said {
         // A word with its accents apart is the same one.
         let plain = text.chars().filter(|c| !('\u{300}'..='\u{36f}').contains(c)).map(fold);
         let text: Vec<char> = named(&plain.collect::<String>()).chars().collect();
-        let mut said = Said { all: vec![], counted: vec![], orders: vec![], ends: vec![] };
+        let mut said = Said { all: vec![], counted: vec![], orders: vec![], against: vec![], ends: vec![] };
         // Where the order that has no verb yet begins.
         let mut fresh = Some(0);
         let mut next = 0;
@@ -132,12 +152,15 @@ impl Said {
                     said.ends.push(place);
                     fresh = Some(place + 1);
                 } else if !IS_SMALL.contains(word.as_str()) || (word == STOP && fresh == Some(place)) {
-                    let is_order = |first: &usize| {
-                        let before = &said.all[*first..];
+                    if let Some(first) = fresh.take() {
+                        let before = &said.all[first..];
                         let is_on = PLACES.contains(&word.as_str()) && before.last().is_some_and(|w| w == "no");
-                        !before[..before.len() - usize::from(is_on)].iter().any(|w| NO.contains(&w.as_str()))
-                    };
-                    said.orders.extend(fresh.take().filter(is_order).map(|first| (first, said.counted.len())));
+                        if before[..before.len() - usize::from(is_on)].iter().any(|w| NO.contains(&w.as_str())) {
+                            said.against.push(first);
+                        } else {
+                            said.orders.push((first, said.counted.len()));
+                        }
+                    }
                     said.counted.push(place);
                 }
                 said.all.push(word);
@@ -159,6 +182,24 @@ impl Said {
         self.counted.iter().map(|&place| self.all[place].as_str())
     }
 
+    /// Whether, in any place of it, they ask not to do one of these things, or not yet.
+    fn refuses(&self, verbs: &HashSet<String>) -> bool {
+        let is_verb = |place: usize| verbs.iter().any(|v| same_verb(v, &self.all[place]));
+        let together = |from: usize, to: usize| !self.ends.iter().any(|end| (from + 1..=to).contains(end));
+        (0..self.all.len()).any(|at| {
+            let words = &self.all[at..];
+            let is_on = words[0] == "no" && words.get(1).is_some_and(|w| PLACES.contains(&w.as_str()));
+            let is_no = NO.contains(&words[0].as_str()) && !is_on;
+            if !is_no && !NOT_YET.iter().any(|n| words.iter().zip(*n).filter(|(w, n)| w == n).count() == n.len()) {
+                return false;
+            }
+            let next = self.counted.iter().copied().find(|&place| place > at);
+            // «Schick sie nicht ab».
+            let before = self.counted.iter().copied().rfind(|&place| place < at && words[0] == "nicht");
+            next.is_some_and(|next| together(at, next) && is_verb(next)) || before.is_some_and(|it| together(it, at) && is_verb(it))
+        })
+    }
+
     /// The words of the order that goes from one place to another, up to what is dictated.
     fn order(&self, first: usize, last: usize, dictated: bool) -> &[String] {
         let from = self.ends.iter().rev().find(|&&end| end <= first).map_or(0, |&end| end);
@@ -169,7 +210,8 @@ impl Said {
 
 /// With the names as they are written.
 fn named(text: &str) -> String {
-    let text = format!(" {text}").replace("e-mail", "email");
+    // In French, to feel like something has the letters of «send» in it.
+    let text = format!(" {text}").replace("e-mail", "email").replace("ai envie d", "ai d");
     HEARD.iter().fold(text, |text, (heard, name)| if text.contains(heard) { text.replace(heard, name) } else { text })
 }
 
@@ -195,8 +237,8 @@ fn same_verb(word: &str, said: &str) -> bool {
     let root = word.strip_suffix(['a', 'e', 'i', 'o']).filter(|root| root.len() > 2).unwrap_or(word);
     let length = root.chars().count();
     if length > 4 {
-        // Its last letters can change: «envoie» and «envoyer».
-        return root.chars().zip(said.chars()).take_while(|(a, b)| a == b).count() >= 4.max(length - 2);
+        // Its last letter can change: «envoie» and «envoyer».
+        return root.chars().zip(said.chars()).take_while(|(a, b)| a == b).count() >= length - 1;
     }
     // A short one is also the beginning of other words: «pare», «parle», «parece».
     fn is_ending(end: &str, whole: bool, more: usize) -> bool {
@@ -213,6 +255,49 @@ enum Part {
     Gap { needed: bool },
     /// The end of the order.
     End,
+}
+
+/// The ways to ask for a recipe, and what says that it is another task.
+pub struct Ways {
+    phrases: Vec<Phrase>,
+    not: Vec<Not>,
+    /// What its phrases begin with.
+    verbs: HashSet<String>,
+}
+
+impl Ways {
+    pub fn new<'a>(phrases: impl Iterator<Item = &'a String>, not: &[String]) -> Ways {
+        // One word is not a way to ask for anything.
+        let phrases: Vec<Phrase> = phrases.map(|p| Phrase::new(p)).filter(|p| p.length() > 1).collect();
+        let verbs = phrases.iter().flat_map(Phrase::verbs).cloned().collect();
+        Ways { phrases, not: not.iter().map(|n| Not::new(n)).collect(), verbs }
+    }
+
+    /// Where the words that ask for it are in what was said; none, if it does not. What is dictated, if the recipe writes it,
+    /// can have the words of other tasks.
+    pub fn asked(&self, said: &Said, dictated: bool) -> HashSet<usize> {
+        let asked: HashSet<usize> = self.phrases.iter().filter_map(|p| p.asked(said, &self.not, dictated)).flatten().collect();
+        static NOTES: LazyLock<Vec<Not>> = LazyLock::new(|| NOTED.iter().map(|n| Not::new(n)).collect());
+        let is_for_now = || !said.refuses(&self.verbs) && !NOTES.iter().any(|n| n.is_in(&said.all));
+        if !asked.is_empty() && is_for_now() { asked } else { HashSet::new() }
+    }
+}
+
+/// Words that say that it is another task.
+pub struct Not {
+    words: Vec<String>,
+    /// In the whole request, and not only in the order that asks for it.
+    anywhere: bool,
+}
+
+impl Not {
+    pub fn new(text: &str) -> Not {
+        Not { words: Said::new(text).all, anywhere: text.starts_with('…') }
+    }
+
+    fn is_in(&self, words: &[String]) -> bool {
+        words.windows(self.words.len()).any(|some| some.iter().zip(&self.words).all(|(said, word)| same(word, said)))
+    }
 }
 
 /// A way to ask for a recipe.
@@ -262,18 +347,23 @@ impl Phrase {
         self.0.iter().filter(|p| matches!(p, Part::Word { needed: true, .. } | Part::Gap { needed: true })).count()
     }
 
-    /// The places of its words in what was said, if that asks for it this way. `not` are the words of other tasks; what is
-    /// dictated, if the recipe writes it, can have them.
-    pub fn asked(&self, said: &Said, not: &[Said], dictated: bool) -> Option<Vec<usize>> {
+    /// What it begins with, and what follows an «and», if it is a verb.
+    fn verbs(&self) -> impl Iterator<Item = &String> {
+        self.0.iter().flat_map(|p| if let Part::Word { options, is_verb: true, .. } = p { &options[..] } else { &[] })
+    }
+
+    /// The places of its words in what was said, if that asks for it this way.
+    pub fn asked(&self, said: &Said, not: &[Not], dictated: bool) -> Option<Vec<usize>> {
         let (before, parts) = match self.0.split_first() {
             Some((Part::Gap { needed }, rest)) => (Some(usize::from(*needed)), rest),
             _ => (None, &self.0[..]),
         };
         let try_from = |start: usize| {
             let taken = follow(parts, said, start)?;
-            let order = said.order(*taken.first()?, *taken.last()?, dictated);
-            let is_said = |n: &Said| order.windows(n.all.len()).any(|w| w.iter().zip(&n.all).all(|(said, word)| same(word, said)));
-            (!not.iter().any(is_said)).then_some(taken)
+            let (first, last) = (*taken.first()?, *taken.last()?);
+            let order = said.order(first, last, dictated);
+            let is_other = not.iter().any(|n| n.is_in(if n.anywhere { &said.all } else { order }));
+            (!is_other && !said.against.iter().any(|place| (first..last).contains(place))).then_some(taken)
         };
         match before {
             Some(before) => (before..said.counted.len()).find_map(try_from),
@@ -318,8 +408,8 @@ mod tests {
 
     /// Whether this request asks for a recipe with these phrases.
     fn asks(phrases: &[&str], not: &[&str], request: &str) -> bool {
-        let not: Vec<Said> = not.iter().map(|n| Said::new(n)).collect();
-        phrases.iter().any(|p| Phrase::new(p).asked(&Said::new(request), &not, false).is_some())
+        let owned = |list: &[&str]| list.iter().map(|text| text.to_string()).collect::<Vec<_>>();
+        !Ways::new(owned(phrases).iter(), &owned(not)).asked(&Said::new(request), false).is_empty()
     }
 
     #[test]
@@ -466,9 +556,98 @@ mod tests {
     }
 
     #[test]
+    fn what_is_not_to_be_done_or_not_yet_is_not_asked_for() {
+        let send = [
+            "write|send … WhatsApp", "escribe|envía|manda … WhatsApp", "écris|envoie … WhatsApp", "schreib|schick|sende … WhatsApp",
+            "escreve|envia|manda … WhatsApp", "scrivi|invia|manda … WhatsApp", "um WhatsApp manda",
+        ];
+        for request in [
+            "Write a WhatsApp to Ana but don't send it",
+            "Write a WhatsApp to Ana saying that I am late, but do not send it yet",
+            "Write a WhatsApp to Ana without sending it",
+            "Write a WhatsApp to Ana and let me read it before you send it",
+            "Escribe un WhatsApp a Ana que llego tarde pero no lo envíes",
+            "Escribe un WhatsApp a Ana sin enviarlo",
+            "Escribe un WhatsApp a Ana y enséñamelo antes de mandarlo",
+            "Écris un WhatsApp à Ana mais ne l'envoie pas",
+            "Écris un WhatsApp à Ana sans l'envoyer",
+            "Schreib eine WhatsApp an Ana, aber schick sie noch nicht",
+            "Schreib eine WhatsApp an Ana, aber schick sie nicht ab",
+            "Schreib eine WhatsApp an Ana, ohne sie zu senden",
+            "Escreve um WhatsApp à Ana mas não o envies",
+            "Scrivi un WhatsApp ad Ana ma non inviarlo",
+            "Scrivi un WhatsApp ad Ana senza mandarlo",
+        ] {
+            assert!(!asks(&send, &[], request), "{request}");
+        }
+        for request in [
+            "No, manda un WhatsApp a Ana",
+            "Manda un WhatsApp a Ana diciendo que no voy",
+            "Manda un WhatsApp a Ana antes de comer",
+            "Send a WhatsApp to Ana saying that I am not coming",
+            "Schick eine WhatsApp an Ana, dass ich nicht komme",
+            "No WhatsApp manda uma mensagem à Ana",
+        ] {
+            assert!(asks(&send, &[], request), "{request}");
+        }
+    }
+
+    #[test]
+    fn a_way_to_ask_does_not_go_over_what_they_do_not_want() {
+        let dark = ["leave|deja|pon … Chrome … dark|oscuro"];
+        for request in ["Deja Chrome como está, no me lo pongas en oscuro", "Leave Chrome as it is and don't make it dark"] {
+            assert!(!asks(&dark, &[], request), "{request}");
+        }
+        for request in ["Pon Chrome, si no lo está ya, en oscuro", "No me gusta tanta luz, pon Chrome en oscuro"] {
+            assert!(asks(&dark, &[], request), "{request}");
+        }
+    }
+
+    #[test]
+    fn what_is_to_be_written_down_is_not_asked_for() {
+        let folder = ["create|crea|hacer|créer|erstellen|criar|creare a folder|carpeta|dossier|Ordner|pasta|cartella"];
+        for request in [
+            "Put this on my to-do list, create a folder", "Apunta en las notas, hacer una carpeta", "Ajoute à ma liste de choses à faire, créer un dossier",
+            "Schreib auf meine Liste, erstellen einen Ordner", "Anota no bloco de notas, criar uma pasta", "Scrivi nelle note, creare una cartella",
+            "Remind me tomorrow, create a folder", "Recuérdame mañana, crea una carpeta",
+        ] {
+            assert!(!asks(&folder, &[], request), "{request}");
+        }
+        for request in ["Create a folder for my notes", "Crea una carpeta con la lista de la compra"] {
+            assert!(asks(&folder, &[], request), "{request}");
+        }
+    }
+
+    #[test]
+    fn a_word_that_only_begins_as_a_long_verb_is_another_one() {
+        for (verb, forms, others) in [
+            ("demande", "demande demander demandez demandes", "demain demi"),
+            ("envoie", "envoie envoyer envoyez envoies", "envie environ"),
+            ("envia", "envia enviar envie envía enviarle", "envidia"),
+        ] {
+            for word in forms.split(' ') {
+                assert!(asks(&[&format!("{verb} YouTube")], &[], &format!("{word} YouTube")), "{word}");
+            }
+            for word in others.split(' ') {
+                assert!(!asks(&[&format!("{verb} YouTube")], &[], &format!("{word} YouTube")), "{word}");
+            }
+        }
+        assert!(!asks(&["envia … WhatsApp"], &[], "J'ai envie de lire mes messages WhatsApp"));
+        assert!(asks(&["envoie … WhatsApp"], &[], "J'ai envie d'envoyer un WhatsApp à Ana"));
+    }
+
+    #[test]
+    fn with_the_dots_before_it_a_word_counts_in_the_whole_request() {
+        let (write, not) = (["write … email … Gmail"], ["… draft", "photo"]);
+        assert!(!asks(&write, &not, "Write an email to Ana with Gmail and leave it as a draft"));
+        assert!(!asks(&write, &not, "Open the drafts, then write an email to Ana with Gmail"));
+        assert!(asks(&write, &not, "Write an email to Ana with Gmail and open the photos"));
+    }
+
+    #[test]
     fn what_is_dictated_can_say_anything() {
-        let not = [Said::new("photo"), Said::new("foto")];
-        let asked = |request: &str, dictated: bool| Phrase::new("send|manda … WhatsApp").asked(&Said::new(request), &not, dictated).is_some();
+        let send = Ways::new(["send|manda … WhatsApp".to_string()].iter(), &["photo".to_string(), "foto".to_string()]);
+        let asked = |request: &str, dictated: bool| !send.asked(&Said::new(request), dictated).is_empty();
         for request in [
             "Send a WhatsApp to Ana saying that I have the photos",
             "Send a WhatsApp to Ana: I have the photos",
@@ -573,7 +752,7 @@ mod tests {
 
     #[test]
     fn a_number_or_an_address_does_not_begin_an_order() {
-        assert!(!asks(&["com pausa"], &[], "write to tom@example.com pausa"));
+        assert!(!asks(&["pausa el vídeo"], &[], "write to tom@example.com pausa el vídeo"));
         assert!(asks(&["pon … velocidad {número}"], &[], "Pon el vídeo a velocidad 1,5"));
         assert_eq!(Said::new("a la velocidad 1,5. Pausa").orders, [(0, 0), (5, 3)]);
     }

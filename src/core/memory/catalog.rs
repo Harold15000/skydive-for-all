@@ -12,7 +12,7 @@ use std::hash::{BuildHasher, RandomState};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::asked::{Phrase, Said};
+use super::asked::{Said, Ways};
 use super::{Learned, Recipe, terms};
 use crate::core::os::Os;
 
@@ -54,9 +54,7 @@ pub struct Entry {
     /// The words of its «when», and of all the ways to ask for it.
     when: HashSet<String>,
     words: HashSet<String>,
-    /// The ways to ask for it, and what says that it is another task.
-    phrases: Vec<Phrase>,
-    not: Vec<Said>,
+    ways: Ways,
     /// Another when its steps change.
     version: String,
 }
@@ -130,9 +128,7 @@ impl Entry {
         let version = fingerprint(r.steps.iter().chain(&r.avoid));
         let key = if os == Os::Mac { "cmd+" } else { "ctrl+" };
         let here = |lines: Vec<String>| lines.into_iter().map(|l| l.replace("mod+", key)).collect();
-        // One word is not a way to ask for anything.
-        let phrases = r.said.values().flatten().chain([&r.when]).map(|p| Phrase::new(p)).filter(|p| p.length() > 1).collect();
-        let not = r.not.iter().map(|n| Said::new(n)).collect();
+        let ways = Ways::new(r.said.values().flatten().chain([&r.when]), &r.not);
         let when = set(&r.when);
         let words = r.said.values().flatten().flat_map(|p| terms(p)).chain(when.iter().cloned()).collect();
         let recipe = Recipe {
@@ -144,7 +140,7 @@ impl Entry {
             origin: "factory".into(),
             ..Recipe::default()
         };
-        Entry { recipe, number: r.id, replaces: r.replaces, many: r.many, said: r.said, when, words, phrases, not, version }
+        Entry { recipe, number: r.id, replaces: r.replaces, many: r.many, said: r.said, when, words, ways, version }
     }
 
     /// The one it has in the catalog.
@@ -164,8 +160,7 @@ impl Entry {
 
     /// Where the words that ask for it are in what was said; none, if it does not.
     fn asked_by(&self, said: &Said) -> HashSet<usize> {
-        let writes = self.recipe.steps.iter().any(|s| s.contains("{text}"));
-        self.phrases.iter().filter_map(|p| p.asked(said, &self.not, writes)).flatten().collect()
+        self.ways.asked(said, self.recipe.steps.iter().any(|s| s.contains("{text}")))
     }
 
     /// Whether a recipe of the user, with this «when» and this «said», is for the same task, or for a case of it.
@@ -337,6 +332,7 @@ impl Wanted {
 
 #[cfg(test)]
 mod tests {
+    use super::super::asked::{Not, Phrase};
     use super::super::*;
     use super::*;
     use crate::core::commands::parse_chord;
@@ -1021,7 +1017,7 @@ mod tests {
                 if ways.first().is_some_and(|w| w.len() > SAID_CHARS || w.contains(['|', '…'])) {
                     say(&format!("the first way to ask for it in {language} is not one that somebody says"));
                 }
-                let not: Vec<Said> = r.not.iter().map(|n| Said::new(n)).collect();
+                let not: Vec<Not> = r.not.iter().map(|n| Not::new(n)).collect();
                 for (way, request) in ways.iter().flat_map(|w| in_words(w).into_iter().map(move |request| (w, request))) {
                     if Phrase::new(way).asked(&Said::new(&request), &not, false).is_none() {
                         say(&format!("nobody finds it with «{request}», from «{way}»"));
