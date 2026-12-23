@@ -57,6 +57,19 @@ pub fn post_unless(
     head_ms: u64,
 ) -> io::Result<Response> {
     let mut conn = net::connect(url, connect_ms)?;
+    send(cancel, &mut conn, url, headers, body, head_ms)?;
+    answer(conn, head_ms)
+}
+
+/// The request alone, on a connection that is open.
+pub fn send(
+    cancel: &AtomicBool,
+    conn: &mut Conn,
+    url: &Url,
+    headers: &[(&str, &str)],
+    body: &[u8],
+    head_ms: u64,
+) -> io::Result<()> {
     let mut head = format!(
         "POST {} HTTP/1.1\r\nHost: {}\r\nContent-Length: {}\r\nConnection: close\r\nUser-Agent: skydive-for-all\r\n",
         url.path,
@@ -73,8 +86,12 @@ pub fn post_unless(
     conn.tcp().set_write_timeout(Some(Duration::from_millis(head_ms.max(1))))?;
     conn.write_all(head.as_bytes())?;
     conn.write_all(body)?;
-    conn.flush()?;
-    conn.tcp().set_read_timeout(Some(Duration::from_millis(head_ms.max(1))))?;
+    conn.flush()
+}
+
+/// The header of what comes back, waiting at most `head_ms` for it.
+pub fn answer(mut conn: Conn, head_ms: u64) -> io::Result<Response> {
+    let until = now_ms() + head_ms as f64;
     let mut raw = Vec::new();
     let mut piece = [0u8; 16 * 1024];
     let end = loop {
@@ -84,6 +101,12 @@ pub fn post_unless(
         if raw.len() > 64 * 1024 {
             return Err(bad("the header is too long"));
         }
+        // In all: one that comes little by little does not get the whole time again with each piece.
+        let left = until - now_ms();
+        if left <= 0.0 {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "no answer"));
+        }
+        conn.tcp().set_read_timeout(Some(Duration::from_millis(left.max(1.0) as u64)))?;
         let n = conn.read(&mut piece)?;
         if n == 0 {
             return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "no answer"));
@@ -231,5 +254,17 @@ impl Response {
         }
         self.body.truncate(most);
         String::from_utf8_lossy(&self.body).into_owned()
+    }
+
+    /// The entire body, or None if it is over `most` bytes or not there after `ms` in all.
+    pub fn whole(&mut self, most: usize, ms: f64) -> Option<String> {
+        let (never, until) = (AtomicBool::new(false), now_ms() + ms);
+        while !self.finished {
+            let left = until - now_ms();
+            if left <= 0.0 || self.body.len() > most || self.fill(&never, left).is_err() {
+                return None;
+            }
+        }
+        Some(String::from_utf8_lossy(&self.body).into_owned())
     }
 }

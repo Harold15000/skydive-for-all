@@ -131,6 +131,7 @@ fn picture(frames: &dyn FrameSource, region: Option<Rect>) -> Result<(Vec<u8>, V
         .map_err(|e| (400, error("region", &format!("That region is not valid: {e}."))))?;
     let d = detail.region;
     meta["region"] = json!([g.display.x + d.x * sx, g.display.y + d.y * sy, d.w * sx, d.h * sy]);
+    meta["image"] = json!([detail.width, detail.height]);
     Ok((detail.jpeg, meta))
 }
 
@@ -442,6 +443,11 @@ fn commands(request: &mut Request, ctx: &Ctx) -> (u16, Value) {
                 (400, error("length", "The lessons are over the limit."))
             }
         }
+        // Draws without an order and without the model, with the same lines that it writes.
+        (Method::Post, "/marks") if ctx.looks.is_some() => {
+            let frames = &*ctx.looks.as_ref().expect("just seen").frames;
+            crate::core::brain::context::draw(ctx.lessons.context.board().as_deref(), frames, &body)
+        }
         // What is learned: a companion reads it, adds recipes («teach it to do X») and removes what is not useful.
         // Its own goes through the same check as the reflection's.
         (Method::Get, "/recipes") => (200, json!({"ok": true, "memory": ctx.memory.export()})),
@@ -485,11 +491,14 @@ fn commands(request: &mut Request, ctx: &Ctx) -> (u16, Value) {
         }
         // What was asked before and how it ended, which every task starts with.
         (Method::Get, "/conversation") => (200, json!({"ok": true, "conversation": ctx.memory.conversation.export()})),
-        (Method::Post, "/forget") => match ctx.shell.live().map(|live| live.forget_asked()) {
-            Some(true) => (200, json!({"ok": true})),
-            Some(false) => (500, error("failed", "It could not be deleted from the disk.")),
-            None => (503, error("closing", "The app is closing.")),
-        },
+        (Method::Post, "/forget") => {
+            ctx.lessons.context.forget();
+            match ctx.shell.live().map(|live| live.forget_asked()) {
+                Some(true) => (200, json!({"ok": true})),
+                Some(false) => (500, error("failed", "It could not be deleted from the disk.")),
+                None => (503, error("closing", "The app is closing.")),
+            }
+        }
         (Method::Post, "/memory") => match body.get("enabled").and_then(Value::as_bool) {
             Some(on) => {
                 ctx.memory.set_enabled(on);

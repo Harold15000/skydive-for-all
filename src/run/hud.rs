@@ -55,7 +55,8 @@ pub struct Hud {
     detail: Option<String>,
     /// The newest task seen. Events from an older one arrive late and do not count.
     run: u64,
-    /// A Failed or Stopped state that covers Listening while the microphone hears something.
+    /// A Failed or Stopped state that covers Listening while the microphone hears something. Or the task that was left
+    /// half way when the answer of an older job came over it.
     covered: Option<Card>,
     /// The talk key is pressed.
     pub holding: bool,
@@ -178,7 +179,8 @@ impl Hud {
 
     /// Continue is only requested by the user, and only when the agent released. A stopped task is finished.
     pub fn is_resumable(&self) -> bool {
-        CONTINUED.contains(&self.phase)
+        let is_under_answer = self.phase == Phase::Answered && self.covered.is_some();
+        is_under_answer || CONTINUED.contains(&self.phase)
     }
 
     /// Something does not work, and nobody has done anything about it yet.
@@ -235,7 +237,11 @@ impl Hud {
             }
             EventKind::FinishedUnverified => self.set(Phase::Unverified, event.note.as_deref().map(|n| ui().note(n))),
             EventKind::Asked => self.set(Phase::Asking, event.note.clone()),
-            EventKind::Answered => self.set(Phase::Answered, event.note.clone()),
+            EventKind::Answered => {
+                let card = self.is_resumable().then(|| Card { phase: self.phase, detail: self.detail.clone() });
+                self.set(Phase::Answered, event.note.clone());
+                self.covered = card;
+            }
             EventKind::Waiting => self.set(Phase::Waiting, Some(ui().text("Do what is marked and I will go on", "Haz lo marcado y sigo").into())),
             EventKind::Failed => {
                 // The note on a failed request says what type it was; it is fixed text, never from the server.

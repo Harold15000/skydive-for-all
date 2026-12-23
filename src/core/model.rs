@@ -68,11 +68,13 @@ pub struct ModelOptions {
     pub effort: String,
     /// None if the server does not accept the service level for this model.
     pub tier: Option<String>,
+    /// The user's own context, for the message after the instructions. None: that message does not exist.
+    pub context: Option<Arc<String>>,
 }
 
 impl Default for ModelOptions {
     fn default() -> Self {
-        ModelOptions { model: "gpt-6.1-terra".into(), effort: "low".into(), tier: Some("fast".into()) }
+        ModelOptions { model: "gpt-6.1-terra".into(), effort: "low".into(), tier: Some("fast".into()), context: None }
     }
 }
 
@@ -136,6 +138,12 @@ impl Request {
                 "text": self.instructions.as_str(),
                 "prompt_cache_breakpoint": {"mode": "explicit"},
             }]}));
+            // On its own, so that when it changes the instructions stay in the cache.
+            input.extend(self.options.context.iter().map(|text| json!({"role": "developer", "content": [{
+                "type": "input_text",
+                "text": text.as_str(),
+                "prompt_cache_breakpoint": {"mode": "explicit"},
+            }]})));
         }
         // Then, what only grows, so almost everything stays in the prompt cache.
         if chain.is_none() {

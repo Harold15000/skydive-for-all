@@ -177,7 +177,7 @@ struct Draft {
     /// All the apps that were in front, and the one that is now.
     apps: Vec<String>,
     front: String,
-    /// It goes on from a task that ended with the memory off: its words do not go to the disk.
+    /// It began with the memory off, or goes on from a task that ended like that: its words do not go to the disk.
     unsaved: bool,
     steps: u32,
     corrected: bool,
@@ -466,6 +466,7 @@ impl Brain {
         let inner = self.inner.clone();
         inner.log.write("session_started", json!({"build": env!("CARGO_PKG_VERSION"), "os": inner.options.os.system()}));
         inner.model.open();
+        inner.lessons.context.attach(&inner.marks, &inner.log, &inner.memory);
         inner.prime();
         let mut executor =
             Executor::new(inner.sink.clone(), inner.gate.clone(), inner.desktop.clone(), inner.frames.clone(), inner.options.os);
@@ -552,6 +553,7 @@ impl Inner {
     fn forget_if_asked(&self, s: &mut State) -> bool {
         let wiped = self.memory.conversation.take_wiped() || s.forgotten;
         if wiped {
+            self.lessons.context.forget();
             // While a task ends, its last reply can still come: it goes when the next one opens.
             s.forgotten = s.task_open;
             s.history.clear();
@@ -594,7 +596,8 @@ impl Inner {
     /// does not repeat if it did so recently.
     fn prime(&self) {
         let instructions = Arc::new(prompt::with_lessons(self.options.os, &self.lessons.text()));
-        self.model.prime(&self.options.model, instructions, &self.log);
+        let (model, options, log) = (self.model.clone(), self.options.model.clone(), self.log.clone());
+        self.lessons.context.refresh(move |context| model.prime(&ModelOptions { context, ..options }, instructions, &log));
     }
 
     // MARK: Input
@@ -643,6 +646,7 @@ impl Inner {
         }
         s.task_log.write_at("words_more", words.at, json!({"utterance": ticket}));
         s.pending.push(words);
+        self.search_own(&s);
     }
 
     /// The phrase that was already acting ended, with its final transcription. With nothing new, what is running
@@ -675,6 +679,7 @@ impl Inner {
             self.open_task(&mut s);
             self.signal(&mut s);
         }
+        self.search_own(&s);
     }
 
     fn take_in(&self, words: Words) {
@@ -697,6 +702,7 @@ impl Inner {
             self.open_task(&mut s);
             self.signal(&mut s);
         }
+        self.search_own(&s);
     }
 
     /// The end of a phrase that a newer one has already interrupted. It is part of the request, but nothing runs
@@ -1123,6 +1129,7 @@ the same one again if it is not finished, or end the task."
         self.gate.close();
         self.stop_task(Rejection::Cancelled, true, None);
         self.shut.store(true, Ordering::SeqCst);
+        self.lessons.context.close();
         let mut s = self.lock();
         if let Some(c) = &s.reader_cancel {
             c.store(true, Ordering::SeqCst);
@@ -1148,6 +1155,7 @@ the same one again if it is not finished, or end the task."
         self.reflector.busy();
         // What is drawn is no longer from the previous guide, and its pending steps no longer apply.
         self.marks.new_task(now_ms());
+        self.lessons.context.open();
         s.task_open = false;
         self.forget_if_asked(s);
         s.task_open = true;
@@ -1156,13 +1164,15 @@ the same one again if it is not finished, or end the task."
         let last = s.interrupted.as_ref().and_then(|_| self.memory.conversation.take_last());
         s.task_count += 1;
         s.task_ended = false;
-        s.draft = Draft { started: now_ms(), unsaved: last.is_some_and(|e| e.unsaved), ..Draft::default() };
+        let unsaved = !self.memory.is_enabled() || last.is_some_and(|e| e.unsaved);
+        s.draft = Draft { started: now_ms(), unsaved, ..Draft::default() };
         s.task_log = self.log.scoped(json!({"task": s.task_count}));
         let start = s.pending.first().map_or(now_ms(), |w| w.sent.map_or(w.at, |x| x.at));
         s.task_log.write("task_started", json!({"sent_ms": start, "wall_ms": wall_ms(start), "dry_run": false}));
         s.asked_question = None;
         s.task_start_utterance = s.pending.first().map(|w| w.utterance);
         self.frames.wake();
+        self.search_own(s);
     }
 
     /// `end`: how it ended, for the model, in the tasks that come later.
@@ -1184,6 +1194,7 @@ the same one again if it is not finished, or end the task."
                 notes: s.ledger.notes.clone(),
                 ..Default::default()
             };
+            self.tell_own(s, &entry, outcome);
             self.memory.conversation.add(entry, self.memory.is_enabled() && !s.draft.unsaved);
         }
         s.task_log.write(
@@ -1204,7 +1215,7 @@ the same one again if it is not finished, or end the task."
     /// repeated, and the log for reflection, which will arrive when there is calm.
     fn learn_from(&self, s: &mut State, outcome: &str, reason: Option<Rejection>) {
         let draft = std::mem::take(&mut s.draft);
-        if !self.memory.is_enabled() || draft.said.is_empty() {
+        if !self.memory.is_enabled() || draft.unsaved || draft.said.is_empty() {
             return;
         }
         let now = now_ms();
@@ -1239,13 +1250,14 @@ the same one again if it is not finished, or end the task."
         let from = draft.from.min(s.history.len());
         let mut lines = vec![];
         // Also what was typed before the history was summed up, because the summary has it.
+        let written = |line: &str| line.strip_prefix("type ").or_else(|| context::written(line)).map(str::to_string);
         let mut typed: Vec<String> =
-            s.ledger.actions.iter().filter_map(|a| a.what.strip_prefix("type ")).map(|t| t.trim_end_matches('…').to_string()).collect();
+            s.ledger.actions.iter().filter_map(|a| written(&a.what)).map(|t| t.trim_end_matches('…').to_string()).collect();
         for m in &s.history[from..] {
             if m.role == "assistant" {
-                typed.extend(m.content.lines().filter_map(|l| l.strip_prefix("type ")).map(str::to_string));
+                typed.extend(m.content.lines().filter_map(written));
                 lines.push(format!("Assistant:\n{}", m.content));
-            } else if !m.content.starts_with(RECIPES_LEAD) {
+            } else if !m.content.starts_with(RECIPES_LEAD) && !m.content.starts_with(context::FOUND_LEAD) {
                 lines.push(m.content.clone());
             }
         }
@@ -1394,6 +1406,7 @@ the same one again if it is not finished, or end the task."
 
     fn task(self: &Arc<Self>, exec: &mut Executor) -> Result<(), TaskError> {
         let options = &self.options;
+        self.lessons.context.begin();
         let mut look_at = {
             let mut s = self.lock();
             s.empty_replies = 0;
@@ -1420,6 +1433,7 @@ the same one again if it is not finished, or end the task."
             s.history.drain(..from);
             // The recipes were for the previous task; the ones for this one are searched with its words.
             s.history.retain(|m| !(m.role == "user" && (m.content.starts_with(RECIPES_LEAD) || m.content.starts_with(conversation::LEAD))));
+            s.history.retain(|m| !m.content.starts_with(context::FOUND_LEAD));
             s.before = self.memory.conversation.text(wall_ms(now_ms()), self.memory.is_enabled()).map(Message::told);
             if let Some(told) = s.before.clone() {
                 let tasks = told.content.matches("\n- ").count();
@@ -1762,10 +1776,12 @@ different way is left."
             return;
         }
         let tail: Vec<Message> = s.history[s.history.len() - LAST_MESSAGES..].to_vec();
+        let found = context::found_in(&s.history[..s.history.len() - LAST_MESSAGES]);
         let mut history: Vec<Message> = s.before.iter().cloned().collect();
         s.draft.from = history.len();
         s.last_from = s.draft.from;
         history.push(Message::user(format!("The task so far.\n{}", s.ledger.summary(os.owner_machine()))));
+        history.extend(found);
         history.extend(tail);
         s.history = history;
         s.chain = None;
@@ -1913,10 +1929,12 @@ have changed things since, so only the new image counts. Never repeat what was s
         let windows = Arc::new(self.desktop.windows());
         let app = front.as_ref().and_then(|f| f.name.clone());
         let blocked = is_blocked_app(options.os, app.as_deref());
+        self.lessons.context.wait_found();
 
         let mut s = self.lock();
         let mut model = options.model.clone();
         model.effort = s.effort.clone();
+        model.context = self.lessons.context.carried();
         let chain = s.chain.take();
         s.draft.steps += 1;
         s.draft.front = app.clone().unwrap_or_default();
@@ -1936,6 +1954,7 @@ have changed things since, so only the new image counts. Never repeat what was s
                 s.history.push(Message::user(text));
             }
         }
+        s.history.extend(self.lessons.context.found().map(Message::user));
         // Without the chain, the model does not see the previous screens: The app data is given to it again.
         if chain.is_none() {
             s.facts_seen.clear();
@@ -1977,6 +1996,11 @@ have changed things since, so only the new image counts. Never repeat what was s
         // The marks that exist, which the image does not show.
         if let Some(marks) = self.marks.describe(&frame.geometry, now_ms()) {
             focus_text += &marks;
+        }
+        focus_text += &context::drawn_outside(&self.marks);
+        // With the chain, the model still has it from the first request.
+        if chain.is_none() {
+            focus_text += &self.lessons.context.under_way();
         }
         s.wrote_note = false;
         let utterance = s.utterance;
@@ -2123,7 +2147,7 @@ have changed things since, so only the new image counts. Never repeat what was s
             said.push(line.clone());
             line_count += 1;
             // A note can quote the screen, so a page could execute its own lines.
-            if noted && reads_as_text(&line) {
+            if noted && reads_as_text(&line) && !self.is_own(&line) {
                 log.write(
                     "line_rejected",
                     json!({"name": known_name(&line).unwrap_or("other"), "reason": NOT_A_COMMAND, "line": line_count, "utterance": utterance}),
@@ -2133,6 +2157,16 @@ have changed things since, so only the new image counts. Never repeat what was s
                         .into(),
                 );
                 break;
+            }
+            // The two commands that the user's own service can add.
+            if let Some(did) = self.own_command(&line, run, &cancel, &log) {
+                commands += 1;
+                results.push(did.result);
+                if did.ends {
+                    (held_up, refused) = (did.was_cut, true);
+                    break;
+                }
+                continue;
             }
             let step = match Step::parse(&line) {
                 Ok(step) => step,
@@ -2880,5 +2914,6 @@ fn cue_numbers(trigger: &Trigger, action: &Action, now: f64) -> serde_json::Valu
     json!({"when": when, "mark": mark})
 }
 
+pub mod context;
 #[cfg(test)]
 mod tests;

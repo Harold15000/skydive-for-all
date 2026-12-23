@@ -86,6 +86,14 @@ impl Conn {
             Conn::Tls(s) => &s.sock,
         }
     }
+
+    /// Does now what TLS needs before the first byte goes. Without it, writing that byte does it.
+    pub fn shake_hands(&mut self) -> io::Result<()> {
+        match self {
+            Conn::Plain(_) => Ok(()),
+            Conn::Tls(s) => s.conn.complete_io(&mut s.sock).map(|_| ()),
+        }
+    }
 }
 
 impl Read for Conn {
@@ -137,7 +145,10 @@ fn tls_config() -> Arc<ClientConfig> {
 pub fn connect(url: &Url, timeout_ms: u64) -> io::Result<Conn> {
     let timeout = Duration::from_millis(timeout_ms.max(1));
     let mut last = io::Error::new(io::ErrorKind::NotFound, "no address");
-    for addr in (url.host.as_str(), url.port).to_socket_addrs()? {
+    let mut addresses: Vec<_> = (url.host.as_str(), url.port).to_socket_addrs()?.collect();
+    // `localhost` has two, and most programs listen on this one. Windows takes a second to say that nobody is on the other.
+    addresses.sort_by_key(|a| is_loopback(&url.host) && a.is_ipv6());
+    for addr in addresses {
         match TcpStream::connect_timeout(&addr, timeout) {
             Ok(tcp) => {
                 tcp.set_nodelay(true)?;

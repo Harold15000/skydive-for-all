@@ -13,6 +13,7 @@
 //! - With `memory = no`, nothing is written, and the file is deleted when the app starts. It then only lasts while the app is
 //!   open.
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::SystemTime;
@@ -20,7 +21,7 @@ use std::time::SystemTime;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::clock::{now_ms, wall_ms};
+use super::clock::{now_ms, sleep_ms, wall_ms};
 use super::files::write_private;
 use super::ledger::{cut, newest, one_line};
 
@@ -73,6 +74,9 @@ pub struct Entry {
     /// It ended with the memory off: it never goes to the file.
     #[serde(skip)]
     pub(super) unsaved: bool,
+    /// It is not how a task ended but what came of one after its end: the answer of a long job.
+    #[serde(skip)]
+    pub(super) later: bool,
 }
 
 struct State {
@@ -98,6 +102,19 @@ pub struct Conversation {
 
 fn modified(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+/// Not there, which is not the same as one that cannot be looked at now.
+fn is_deleted(path: &Path) -> bool {
+    std::fs::metadata(path).is_err_and(|e| e.kind() == ErrorKind::NotFound)
+}
+
+/// Not there, and still not after a moment: another program can take it away to put a new one in its place.
+fn stays_deleted(path: &Path) -> bool {
+    is_deleted(path) && {
+        sleep_ms(200.0);
+        is_deleted(path)
+    }
 }
 
 fn read(path: &Path) -> Vec<Entry> {
@@ -166,7 +183,7 @@ impl Conversation {
     fn lock(&self) -> MutexGuard<'_, State> {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(path) = self.path.as_ref().filter(|_| s.seen.is_some())
-            && modified(path).is_none()
+            && stays_deleted(path)
         {
             *s = State { wiped: true, ..State::default() };
         }
@@ -198,7 +215,9 @@ impl Conversation {
 
     /// The last task goes on: what it adds will come with its new end.
     pub fn take_last(&self) -> Option<Entry> {
-        self.lock().entries.pop()
+        let mut s = self.lock();
+        let last = s.entries.iter().rposition(|e| !e.later)?;
+        Some(s.entries.remove(last))
     }
 
     /// Forgets all of it. What the brain still has of the last task goes when it asks `take_wiped`.
@@ -213,6 +232,13 @@ impl Conversation {
     /// Whether the user made it forget since the last time this was asked.
     pub fn take_wiped(&self) -> bool {
         std::mem::take(&mut self.lock().wiped)
+    }
+
+    /// The same, without telling that it was asked. Nothing is forgotten for looking at it: the file can come back, if
+    /// another program took it away for an instant.
+    pub fn is_wiped(&self) -> bool {
+        let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        s.wiped || (s.seen.is_some() && self.path.as_ref().is_some_and(|p| is_deleted(p)))
     }
 
     pub fn export(&self) -> Value {
