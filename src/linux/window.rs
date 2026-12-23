@@ -58,10 +58,10 @@ mod tests {
 
     #[test]
     fn the_address_and_the_folder_reach_the_browser_whole() {
-        let args = alone("http://127.0.0.1:1/panel#ab", Some(Path::new("/home/ana/it's mine/window")));
+        let args = alone("http://127.0.0.1:1/panel#ab", Some(Path::new("/opt/it's mine/window")));
         let line = line("chromium", &args);
         assert!(line.starts_with("chromium '--app=http://127.0.0.1:1/panel#ab' '--window-size=980,700' "), "{line}");
-        assert!(line.contains(r"'--user-data-dir=/home/ana/it'\''s mine/window'"), "{line}");
+        assert!(line.contains(r"'--user-data-dir=/opt/it'\''s mine/window'"), "{line}");
         // With the browser of the user, nothing that changes it.
         assert_eq!(alone("a", None), ["--app=a", "--window-size=980,700"]);
     }

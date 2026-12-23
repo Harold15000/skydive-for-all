@@ -542,7 +542,7 @@ fn the_openai_key_goes_in_and_never_comes_out() {
     let nobody = hangs_up.local_addr().unwrap();
     std::thread::spawn(move || hangs_up.incoming().for_each(drop));
     let settings = |address: &str| format!("voice_languages = es\napi_url = {address}\n");
-    let secret = "sk-a-secret-of-nobody-0123456789";
+    let secret = "sk-a.secret.of.nobody";
     let r = Room::new("key", &settings(&openai.base), None);
     let key = r.enter();
     let s = r.state(&key);

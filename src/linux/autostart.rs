@@ -128,10 +128,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("skydive-autostart-{}", std::process::id())).join("autostart");
         assert!(!is_on_in(&dir));
         assert_eq!(set_in(&dir, false, "/x"), Ok(()), "with nothing there, there is nothing to do");
-        set_in(&dir, true, "/home/ana/my apps/skydive").unwrap();
+        set_in(&dir, true, "/opt/my apps/skydive").unwrap();
         assert!(is_on_in(&dir));
         let text = std::fs::read_to_string(dir.join(FILE)).unwrap();
-        assert!(text.contains("\nExec=\"/home/ana/my apps/skydive\" --background\n"), "{text}");
+        assert!(text.contains("\nExec=\"/opt/my apps/skydive\" --background\n"), "{text}");
         // The desktop turns it off in its own way; turning it on here puts it back.
         std::fs::write(dir.join(FILE), format!("{text}Hidden=true\n")).unwrap();
         assert!(!is_on_in(&dir));
@@ -162,12 +162,12 @@ mod tests {
 
     #[test]
     fn a_line_with_an_odd_path_starts_the_same_program() {
-        let exe = "/home/ana/my apps/it's \"#1\"";
+        let exe = "/opt/my apps/it's \"#1\"";
         let plain = |desktop| line(desktop, exe, || false);
-        assert_eq!(plain("sway"), r###"exec '/home/ana/my apps/it'\''s "#1"' --background"###);
-        assert_eq!(plain("Hyprland"), r###"exec-once = '/home/ana/my apps/it'\''s "##1"' --background"###);
-        assert_eq!(plain("niri"), r###"spawn-at-startup "/home/ana/my apps/it's \"#1\"" "--background""###);
-        let lua = r###"hl.on("hyprland.start", function() hl.exec_cmd("'/home/ana/my apps/it'\\''s \"#1\"' --background") end)"###;
+        assert_eq!(plain("sway"), r###"exec '/opt/my apps/it'\''s "#1"' --background"###);
+        assert_eq!(plain("Hyprland"), r###"exec-once = '/opt/my apps/it'\''s "##1"' --background"###);
+        assert_eq!(plain("niri"), r###"spawn-at-startup "/opt/my apps/it's \"#1\"" "--background""###);
+        let lua = r###"hl.on("hyprland.start", function() hl.exec_cmd("'/opt/my apps/it'\\''s \"#1\"' --background") end)"###;
         assert_eq!(line("Hyprland", exe, || true), lua);
     }
 }
