@@ -181,16 +181,14 @@ def known(recipe, task, where):
 
 def verdict(recipe, task, runs, where):
     """The proof of a recipe and its figures, or None and why there is none; and whether there are enough runs to say so. Every
-    run of these steps with the last app counts, also the ones that failed. `where`: the system, the model and the rest that
-    has to be the same."""
+    run of these steps counts, also the ones that failed. `where`: the system, the model and the rest that has to be the
+    same."""
 
     def of(marked):
         return [r for r in runs if r["mark"] == marked and r["end"] != "not run" and same(r, where)]
 
-    with_it, others = of(mark(recipe, task)), of(mark(None, task))
-    build = (with_it or others or [{}])[-1].get("build")
-    with_it = [r for r in with_it if r.get("build") == build]
-    ours, without = summary(with_it), summary([r for r in others if r.get("build") == build])
+    with_it = of(mark(recipe, task))
+    ours, without = summary(with_it), summary(of(mark(None, task)))
     if without["runs"] < ENOUGH:
         without = known(recipe, task, where) or without
     enough = ours["runs"] >= ENOUGH
@@ -390,6 +388,11 @@ def not_permitted():
     return [name for name, question in asked.items() if not question()]
 
 
+def build_of(app):
+    """Which app it is: two with the same version can be different."""
+    return hashlib.sha256(app.read_bytes()).hexdigest()[:12]
+
+
 def data_of(folder):
     """Where the app has its data when a test opens it in that folder. On Windows, they are next to the program."""
     return folder / "app" / "data" if SYSTEM == "windows" else folder / "data" / NAME
@@ -544,8 +547,7 @@ class Bench:
 
     @functools.cached_property
     def build(self):
-        """Which app it is: two with the same version can be different."""
-        return hashlib.sha256(self.args.app.read_bytes()).hexdigest()[:12]
+        return build_of(self.args.app)
 
     @functools.cached_property
     def installed(self):
@@ -859,10 +861,10 @@ def main():
     chosen = choose(args, pending if args.pending else catalog, tasks)
     jobs = plan(args, chosen, tasks)
     record = args.work / "runs.jsonl"
+    for program in (str(args.app), args.browser)[:None if jobs else 1]:
+        if not shutil.which(program):
+            sys.exit(f"there is no program {program}")
     if jobs:
-        for program in (str(args.app), args.browser):
-            if not shutil.which(program):
-                sys.exit(f"there is no program {program}")
         for name in ("SIGINT", "SIGTERM", "SIGHUP"):
             if hasattr(signal, name):
                 signal.signal(getattr(signal, name), signal.default_int_handler)
@@ -870,7 +872,8 @@ def main():
         print(f"{len(jobs)} runs: about {usually:.2f} USD, of --budget {args.budget}", flush=True)
         args.work.mkdir(parents=True, exist_ok=True)
         play(args, catalog + (pending if args.pending else []), tasks, jobs, record)
-    runs, came_out, out = lines_of(record), [], 0
+    # The ones of the version before are still there, and they say nothing about this one.
+    runs, came_out, out = [r for r in lines_of(record) if r.get("build") == build_of(args.app)], [], 0
     for recipe in chosen:
         proof, why, enough = verdict(recipe, tasks[recipe["name"]], runs, args.where)
         out += proof is None

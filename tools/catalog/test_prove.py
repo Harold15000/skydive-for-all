@@ -6,6 +6,7 @@
 import argparse
 import contextlib
 import copy
+import hashlib
 import http.server
 import io
 import json
@@ -97,16 +98,9 @@ class Verdict(unittest.TestCase):
         runs[0]["text"] = "Abre mis archivos."
         self.assertIsNotNone(prove.verdict(RECIPE, task, runs, WHERE)[0])
 
-    def test_each_app_is_judged_by_its_own_runs(self):
-        # The one of before failed, or went well: it says nothing about the one of now.
-        for before, now in ((False, True), (True, False)):
-            runs = three(True, build="a", ok=before) + three(False, build="a") + three(True, build="b", ok=now)
-            shipped = dict(RECIPE, proof=[Settled.PROOF])
-            proof, _, enough = prove.verdict(shipped, TASK, runs, WHERE)
-            self.assertEqual((proof is not None, enough), (now, True))
-        # Without the recipe, what was measured now goes before what was known.
-        runs = three(True, build="b") + three(False, build="b", requests=2, seconds=5.0)
-        self.assertIn("no better", prove.verdict(shipped, TASK, runs, WHERE)[1])
+    def test_what_is_measured_now_without_it_goes_before_what_was_known(self):
+        runs = three(True) + three(False, requests=2, seconds=5.0)
+        self.assertIn("no better", prove.verdict(dict(RECIPE, proof=[Settled.PROOF]), TASK, runs, WHERE)[1])
 
     def test_what_is_known_without_it_is_of_the_same_task(self):
         other = dict(TASK, start=["https://a.example/"])
@@ -238,35 +232,55 @@ class Settled(unittest.TestCase):
 
 
 class Written(unittest.TestCase):
+    HERE = {"system": prove.SYSTEM, "model": prove.MODEL}
+    SHIPPED = {"id": "f1", **{k: v for k, v in RECIPE.items() if k != "why"}, "proof": [{**Settled.PROOF, **HERE}]}
+    WAITING = dict(RECIPE, name="wait-files", steps=["key f5"], why="needs a Mac")
+
+    def ended(self, runs, *more, app=b"this one", catalog=(SHIPPED,), pending=(WAITING,)):
+        """What `main` leaves in the catalog and in the ones that wait, and how it ends, when these runs are written down."""
+        with tempfile.TemporaryDirectory() as folder:
+            work = pathlib.Path(folder)
+            files = {"CATALOG": {"next": 2, "recipes": [*catalog]}, "PENDING": {"recipes": [*pending]},
+                     "TASKS": {"open-files": TASK, "wait-files": TASK}}
+            for name, value in files.items():
+                (work / name).write_text(json.dumps(value), encoding="utf-8")
+            (work / "app.exe").write_bytes(app)
+            (work / "app.exe").chmod(0o755)
+            # A note can have any character in it, and the last line can be cut.
+            lines = [json.dumps({**r, "note": "one\u2028two"}, ensure_ascii=False) for r in runs]
+            (work / "runs.jsonl").write_text("\n".join([*lines, '{"recipe": "open-f']), encoding="utf-8")
+            called = ["prove.py", "--app", str(work / "app.exe"), "--browser", "b", "--runs", "0", "--write", "--work", folder, *more]
+            places = {name: work / name for name in files}
+            with (mock.patch.multiple(prove, **places), mock.patch.object(sys, "argv", called),
+                  contextlib.redirect_stdout(io.StringIO()) as said, self.assertRaises(SystemExit) as end):
+                prove.main()
+            self.said = said.getvalue()
+            return prove.load(work / "CATALOG")["recipes"], prove.load(work / "PENDING")["recipes"], end.exception.code
+
+    def now(self, with_it, build=hashlib.sha256(b"this one").hexdigest()[:12], **more):
+        return three(with_it, **{**self.HERE, "build": build, **more})
+
     def test_nothing_is_written_until_there_are_enough_runs(self):
-        proof = dict(Settled.PROOF, system=prove.SYSTEM, model=prove.MODEL)
-        shipped = {"id": "f1", **{k: v for k, v in RECIPE.items() if k != "why"}, "proof": [proof]}
-        waiting = dict(RECIPE, name="wait-files", steps=["key f5"], why="needs a Mac")
-        here = {"system": prove.SYSTEM, "model": prove.MODEL}
-        fails = {"why": mock.ANY, "not_on": {prove.SYSTEM: mock.ANY}}
+        fails = {"why": mock.ANY, "not_on": {prove.SYSTEM: mock.ANY}, "systems": mock.ANY}
+        gone = {k: v for k, v in {**self.SHIPPED, **fails}.items() if k != "proof"}
         for runs, catalog, pending in (
-            ([run(True, **here)], [shipped], [waiting]),
-            ([run(True, ok=False, **here)], [shipped], [waiting]),
-            (three(True, ok=False, **here), [], [waiting, {**shipped, **fails, "systems": mock.ANY}]),
+            (self.now(True)[:1], [self.SHIPPED], [self.WAITING]),
+            (self.now(True, ok=False)[:1], [self.SHIPPED], [self.WAITING]),
+            (self.now(True, ok=False), [], [self.WAITING, gone]),
         ):
-            with tempfile.TemporaryDirectory() as folder:
-                work = pathlib.Path(folder)
-                files = {"CATALOG": {"next": 2, "recipes": [shipped]}, "PENDING": {"recipes": [waiting]},
-                         "TASKS": {"open-files": TASK, "wait-files": TASK}}
-                for name, value in files.items():
-                    (work / name).write_text(json.dumps(value), encoding="utf-8")
-                # A note can have any character in it, and the last line can be cut.
-                lines = [json.dumps({**r, "note": "one\u2028two"}, ensure_ascii=False) for r in runs]
-                (work / "runs.jsonl").write_text("\n".join([*lines, '{"recipe": "open-f']), encoding="utf-8")
-                called = ["prove.py", "--app", "a", "--browser", "b", "--runs", "0", "--write", "--work", folder]
-                places = {name: work / name for name in files}
-                for more in ([], ["--pending"]):
-                    with (mock.patch.multiple(prove, **places), mock.patch.object(sys, "argv", called + more),
-                          contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit)):
-                        prove.main()
-                self.assertEqual(prove.load(work / "CATALOG")["recipes"], catalog)
-                left = prove.load(work / "PENDING")["recipes"]
-                self.assertEqual(left, [{k: v for k, v in r.items() if k != "proof"} for r in pending])
+            self.assertEqual(self.ended(runs)[:2], (catalog, pending))
+            self.assertEqual(self.ended(runs, "--pending")[:2], ([self.SHIPPED], [self.WAITING]))
+
+    def test_each_app_is_judged_by_its_own_runs(self):
+        for before, now, end in ((False, True, 0), (True, False, 1)):
+            runs = self.now(True, build="another", ok=before) + self.now(True, ok=now)
+            catalog, _, code = self.ended(runs)
+            self.assertEqual((len(catalog), code), (int(now), end))
+        # The ones of the app of before do not say that this one works, however many they are and in whatever order.
+        for runs in (self.now(True, build="another"), self.now(True)[:2] + self.now(True, build="another")):
+            catalog, _, code = self.ended(runs)
+            self.assertEqual((catalog, code), ([self.SHIPPED], 1))
+            self.assertRegex(self.said, r"\? +open-files +tested")
 
     def test_what_somebody_else_wrote_meanwhile_stays(self):
         proof = dict(Settled.PROOF, system=prove.SYSTEM)

@@ -11,7 +11,7 @@ the reason.
 data folder, a new browser profile and, on Linux, a screen of its own. A recipe goes in when:
 
 - it works three times out of three with it, and once with each sentence if its task has more. Every run of those steps with
-  the last app counts, also the ones that failed;
+  that app counts, also the ones that failed;
 - it is better than having none: more tasks done, at least one request less, or the same requests in 15 % less time;
 - the app finds it by the words of the task, in the three languages of its test.
 
@@ -40,10 +40,10 @@ something else on the screen. That one is `not run`: it is tried once more, and 
 happens twice in a row, when there is no money for another one, at the first 429 or key that is refused, when somebody
 presses Esc and with Ctrl+C. What had begun ends, and the same line with `--first` goes on from there.
 
-`--runs 0` only looks at what is written in the work folder (`prove/`, or the one of `--work`), without running anything.
-There, `runs.jsonl` has every run, and `runs/` what the app wrote in each one and the last screen, which is where to look when
-one goes wrong. `--simulated` uses no model and no money: it is to test the tool itself. Two of these can run at the same time
-with another `--port`: each lane uses two.
+`--runs 0` only looks at what is written of that app in the work folder (`prove/`, or the one of `--work`), without running
+anything. There, `runs.jsonl` has every run, and `runs/` what the app wrote in each one and the last screen, which is where to
+look when one goes wrong. `--simulated` uses no model and no money: it is to test the tool itself. Two of these can run at the
+same time with another `--port`: each lane uses two.
 
 The requests are the figure to look at. The seconds of the same task go from 3 to 30 with how busy the model is, so they say
 something only when both ways were measured at the same time.
