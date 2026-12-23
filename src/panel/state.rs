@@ -93,7 +93,7 @@ impl Panel {
             })
             .collect();
         let facts: Vec<Value> = list("app_facts").iter().map(|f| json!({"app": f["app"], "text": f["text"]})).collect();
-        let lessons: Vec<String> = self.lessons.text().lines().map(|l| l.trim_start_matches("- ").to_string()).collect();
+        let lessons: Vec<String> = self.lessons.text().lines().map(|l| l.strip_prefix("- ").unwrap_or(l).to_string()).collect();
         json!({
             "recipes": recipes,
             "facts": facts,

@@ -12,12 +12,11 @@ use crate::core::memory::Change;
 use crate::core::pen::Pen;
 use crate::core::talk::TalkKey;
 use crate::live::parts;
+use crate::locale::ui;
 use crate::openai::key::Key;
 use crate::openai::voice::connector;
 use crate::openai::ws::WsError;
 
-/// How long the answer waits for a change to be in place.
-const SETTLE_MS: f64 = 3000.0;
 const MOST_WORDS: usize = 100;
 const WORD_CHARS: usize = 60;
 const MOST_LANGUAGES: usize = 12;
@@ -43,25 +42,38 @@ fn yes(on: bool) -> &'static str {
 /// The file could not be written, or the system did not let it.
 fn failed(text: &str, why: &str) -> Wrong {
     let mut wrong = Wrong::say(500, "failed", text);
-    wrong.message = wrong.message.replace("{why}", why);
+    wrong.message = wrong.message.replace("{why}", &ui().diagnostic(why));
     wrong
 }
 
-/// An amount as people write it: `7.50`, `7,50` or `7,50 $`.
+/// An amount as people write it: `7.50`, `7,50` or `7,50 $`. In some places `1.000` is a thousand and in others it is one:
+/// with money there is no guessing, so it is not understood. Neither is what would end up as 0, which is no limit at all.
 fn dollars(value: &Value) -> Option<f64> {
-    let written = value.as_str().map(|t| t.replace([' ', '\u{a0}', '$'], "").replace(',', "."));
-    let amount = value.as_f64().or_else(|| written?.parse::<f64>().ok())?;
-    (0.0..=MOST_USD).contains(&amount).then(|| (amount * 100.0).round() / 100.0)
+    let amount = match value.as_str() {
+        Some(written) => {
+            let written = written.replace([' ', '\u{a0}', '\u{202f}', '$'], "").replace(',', ".");
+            written.split_once('.').is_none_or(|(_, cents)| cents.len() <= 2).then(|| written.parse::<f64>().ok())??
+        }
+        None => value.as_f64()?,
+    };
+    let kept = (amount * 100.0).round().abs() / 100.0;
+    ((0.0..=MOST_USD).contains(&amount) && (kept > 0.0 || amount == 0.0)).then_some(kept)
+}
+
+/// A list with one more, or one less, than the one there is. That one can be longer, and have things that are not taken
+/// here, if somebody wrote it by hand: it can always get shorter.
+fn list(value: &Value, had: usize, most: usize) -> Result<Vec<&str>, Wrong> {
+    let list = value.as_array().filter(|l| l.len() <= most.max(had)).ok_or_else(not_understood)?;
+    list.iter().map(text).collect()
 }
 
 /// The names, each one once, as they go in the file. A comma would be two of them and a `#` a comment; the transcription
 /// does not take the others.
-fn names(value: &Value) -> Result<String, Wrong> {
-    let list = value.as_array().filter(|l| l.len() <= MOST_WORDS).ok_or_else(not_understood)?;
+fn names(value: &Value, had: &[String]) -> Result<String, Wrong> {
     let mut kept: Vec<&str> = Vec::new();
-    for name in list {
-        let name = text(name)?;
-        if name.chars().count() > WORD_CHARS || name.contains([',', '#', '<', '>']) || name.chars().any(char::is_control) {
+    for name in list(value, had.len(), MOST_WORDS)? {
+        let is_new = !had.iter().any(|h| h == name);
+        if is_new && (name.chars().count() > WORD_CHARS || name.contains([',', '#', '<', '>']) || name.chars().any(char::is_control)) {
             return Err(Wrong::say(400, "value", "word_wrong"));
         }
         if !kept.iter().any(|k| k.to_lowercase() == name.to_lowercase()) {
@@ -107,14 +119,13 @@ impl Panel {
             "voice_languages" => {
                 let config = live.config();
                 let had = parts::spoken(&config);
-                let list = value.as_array().filter(|l| l.len() <= MOST_LANGUAGES).ok_or_else(not_understood)?;
-                let codes: Vec<&str> = list.iter().map(text).collect::<Result<_, _>>()?;
+                let codes = list(value, had.len(), MOST_LANGUAGES)?;
                 if codes.iter().any(|c| !LANGUAGES.contains(c) && !had.iter().any(|h| h == c)) {
                     return Err(not_understood());
                 }
                 keep("voice_languages", &if codes.is_empty() { "auto".to_string() } else { codes.join(", ") })?;
             }
-            "words" => keep("words", &names(value)?)?,
+            "words" => keep("words", &names(value, &live.config().words)?)?,
             "mark_color" => {
                 let color = Pen::parse_color(text(value)?).ok_or_else(not_understood)?;
                 keep("mark_color", &Pen { color, ..Pen::default() }.color_word())?;
@@ -144,10 +155,9 @@ impl Panel {
                 self.memory.apply(change, &HashSet::new(), "panel").map_err(|_| not_understood())?;
             }
             "forget_lesson" => {
-                let lesson = text(value)?;
-                let all = self.lessons.text();
-                let left: Vec<&str> = all.lines().filter(|l| l.trim_start_matches("- ") != lesson).collect();
-                self.lessons.rewrite(&left.join("\n"));
+                if !self.lessons.forget(text(value)?) {
+                    return Err(Wrong::say(500, "failed", "failed"));
+                }
             }
             "forget_asked" => self.memory.conversation.clear(),
             "limit" => {
@@ -193,7 +203,9 @@ impl Panel {
         }
         self.log.write("panel_change", json!({"what": what}));
         self.shell.mend();
-        live.wait(SETTLE_MS);
+        if !live.is_in_place() {
+            return Err(Wrong::say(504, "timeout", "not_yet"));
+        }
         Ok(said)
     }
 
@@ -241,22 +253,36 @@ mod tests {
 
     #[test]
     fn amounts_are_understood_as_people_write_them() {
-        for (written, amount) in [(json!("10"), 10.0), (json!("7,50"), 7.5), (json!("$7.506"), 7.51), (json!(" 0 "), 0.0), (json!(3), 3.0)] {
-            assert_eq!(dollars(&written), Some(amount), "{written}");
+        for (written, amount) in [("10", 10.0), ("7,50", 7.5), ("$7.5", 7.5), (" 0 ", 0.0), ("0,00", 0.0), ("1 000 $", 1000.0), (".25", 0.25)] {
+            assert_eq!(dollars(&json!(written)), Some(amount), "{written}");
         }
-        for wrong in [json!(""), json!("-1"), json!("ten"), json!("1e9"), json!("inf"), json!("NaN"), json!(null), json!(true), json!("1.000,50")] {
+        assert_eq!((dollars(&json!(3)), dollars(&json!(7.506))), (Some(3.0), Some(7.51)));
+        for wrong in ["", "-1", "ten", "1e9", "inf", "NaN", "1.000", "1,000", "1.000,50", "0.004"] {
+            assert_eq!(dollars(&json!(wrong)), None, "{wrong}");
+        }
+        for wrong in [json!(null), json!(true), json!(0.004)] {
             assert_eq!(dollars(&wrong), None, "{wrong}");
         }
     }
 
     #[test]
     fn a_name_cannot_break_the_file_nor_the_transcription() {
-        assert_eq!(names(&json!([" Ágora ", "Pixel", "ágora", "Café del Sur"])).unwrap(), "Ágora, Pixel, Café del Sur");
-        assert_eq!(names(&json!([])).unwrap(), "");
+        assert_eq!(names(&json!([" Ágora ", "Pixel", "ágora", "Café del Sur"]), &[]).unwrap(), "Ágora, Pixel, Café del Sur");
+        assert_eq!(names(&json!([]), &[]).unwrap(), "");
         let long = "x".repeat(WORD_CHARS + 1);
         for wrong in ["a,b", "a#b", "<b>", "a\nb", "", long.as_str()] {
-            assert!(names(&json!([wrong])).is_err(), "{wrong:?}");
+            assert!(names(&json!([wrong]), &[]).is_err(), "{wrong:?}");
         }
-        assert!(names(&json!(vec!["x"; MOST_WORDS + 1])).is_err() && names(&json!("x")).is_err());
+        assert!(names(&json!(vec!["x"; MOST_WORDS + 1]), &[]).is_err() && names(&json!("x"), &[]).is_err());
+    }
+
+    /// What somebody wrote by hand stays as it is while the rest changes.
+    #[test]
+    fn a_list_written_by_hand_can_still_change() {
+        let had: Vec<String> = std::iter::once("C<T>".to_string()).chain((1..MOST_WORDS + 5).map(|n| format!("name {n}"))).collect();
+        assert!(names(&json!(had[..had.len() - 1]), &had).unwrap().starts_with("C<T>, name 1, "));
+        let more: Vec<&str> = had.iter().map(String::as_str).chain(["Pixel"]).collect();
+        assert!(names(&json!(more), &had).is_err());
+        assert!(names(&json!(["C<T>", "D<T>"]), &had).is_err());
     }
 }

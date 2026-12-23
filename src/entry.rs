@@ -35,8 +35,6 @@ const MOST_BODY: usize = 64 * 1024;
 const MOST_TALK_MS: f64 = 30_000.0;
 /// What acts, listens or looks: with the app on hold, nobody does, whoever asks.
 const NOT_ON_HOLD: [&str; 5] = ["/task", "/talk", "/hands-free", "/screen", "/windows"];
-/// How long an answer waits for a change to be in place.
-const SETTLE_MS: f64 = 3000.0;
 
 /// The input token: reads it from the data folder, or creates it (random, 48 hex digits).
 pub fn token(data: &Path) -> Result<String, String> {
@@ -273,10 +271,12 @@ fn query_value<'a>(query: &'a str, key: &str) -> Option<&'a str> {
     query.split('&').filter_map(|pair| pair.split_once('=')).find(|(k, _)| *k == key).map(|(_, v)| v)
 }
 
-/// Waits until what was asked for is in place.
-fn settle(ctx: &Ctx) {
-    if let Some(live) = ctx.shell.live() {
-        live.wait(SETTLE_MS);
+/// Answers when what was asked for is in place, or says that it still is not.
+fn in_place(ctx: &Ctx) -> (u16, Value) {
+    if ctx.shell.live().is_none_or(|live| live.is_in_place()) {
+        (200, json!({"ok": true}))
+    } else {
+        (504, error("timeout", "It takes longer than usual: some part of the app has not changed yet."))
     }
 }
 
@@ -395,13 +395,11 @@ fn commands(request: &mut Request, ctx: &Ctx) -> (u16, Value) {
         // The whole app on hold. The answer comes when nothing listens any more.
         (Method::Post, "/pause") => {
             ctx.shell.set_paused(true);
-            settle(ctx);
-            (200, json!({"ok": true}))
+            in_place(ctx)
         }
         (Method::Post, "/resume") => {
             ctx.shell.resume();
-            settle(ctx);
-            (200, json!({"ok": true}))
+            in_place(ctx)
         }
         (Method::Post, "/show-panel") => {
             if ctx.shell.open_panel() {

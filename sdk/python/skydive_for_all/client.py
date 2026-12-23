@@ -211,7 +211,7 @@ class Skydive:
         return self._request("POST", "/stop")
 
     def pause(self) -> dict[str, Any]:
-        """Put the app on hold: it does not listen, look or spend until resume()."""
+        """Put the app on hold: it does not listen, look or spend until resume(). Returns when nothing listens any more."""
         return self._request("POST", "/pause")
 
     def resume(self) -> dict[str, Any]:

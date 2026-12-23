@@ -393,6 +393,29 @@ fn each_setting_counts_at_once() {
     }
 }
 
+/// It does not say that something is done when it still is not.
+#[test]
+fn what_is_not_in_place_says_so() {
+    let r = Room::new("stuck", "", Some("one"));
+    let key = r.enter();
+    let control = |path: &str| {
+        let (host, token) = (r.host(), format!("Bearer {TOKEN}"));
+        r.ask("POST", path, &[("Host", &host), ("Authorization", &token), JSON_BODY], "")
+    };
+    let stuck = r.a.stuck();
+    let (change, pause) = std::thread::scope(|s| {
+        let pause = s.spawn(|| control("/pause"));
+        (r.change(&key, "talk_key", json!(OTHER_KEY.0)), pause.join().unwrap())
+    });
+    for answer in [&change, &pause] {
+        assert_eq!((answer.status, answer.error().as_str()), (504, "timeout"), "{}", answer.body);
+    }
+    assert_eq!(change.json()["message"], ui().panel("not_yet"));
+    drop(stuck);
+    assert!(r.a.live.wait(5000.0) && r.a.shell.is_paused());
+    assert_eq!((control("/resume").status, r.change(&key, "talk_key", json!(OTHER_KEY.0)).status), (200, 200));
+}
+
 #[test]
 fn nonsense_changes_nothing() {
     let r = Room::new("nonsense", "voice_languages = es\nbudget_usd = 2\n", Some("one"));

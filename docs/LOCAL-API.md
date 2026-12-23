@@ -33,8 +33,8 @@ curl -s -H "Authorization: Bearer $token" http://127.0.0.1:47613/task \
 | `POST /task` | `text`, `wait` (false), `max_s` (120, at most 600) | Without `wait`, 202 and `after`. With it, `result`, or 504 if the task goes on |
 | `GET /result` | `?after=N&max_s=S` | `result` of the first task newer than run N, or 504 |
 | `POST /stop` | | Stops the task |
-| `POST /pause` | | Puts the whole app on hold: it does not listen, look or spend, and the talk key is a normal key. A running task stops |
-| `POST /resume` | | Ends the hold. Without one, goes on with the task that was interrupted |
+| `POST /pause` | | Puts the whole app on hold: it does not listen, look or spend, and the talk key is a normal key. A running task stops. The answer comes when nothing listens any more, or 504 if something still does after 8 seconds |
+| `POST /resume` | | Ends the hold, and answers in the same way. Without one, goes on with the task that was interrupted |
 | `POST /show-panel` | | 202. Opens the settings on the screen of the user |
 | `POST /quit` | | Closes the app |
 | `GET /windows` | | `windows`: title, program, rectangle and focus of the app windows |

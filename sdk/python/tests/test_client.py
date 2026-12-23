@@ -205,6 +205,11 @@ class LocalServerTests(unittest.TestCase):
         with self.assertRaises(SkydiveError) as caught:
             self.client.task("read")
         self.assertEqual(caught.exception.status, 409)
+        # It still listens: that is not a pause.
+        self.reply = (504, {"ok": False, "error": "timeout", "message": "It takes longer than usual"})
+        with self.assertRaises(SkydiveError) as caught:
+            self.client.pause()
+        self.assertEqual((type(caught.exception), caught.exception.status), (SkydiveError, 504))
 
     def test_api_error_does_not_expose_credentials_or_server_details(self):
         for status in (200, 401, 403, 500):

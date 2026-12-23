@@ -89,6 +89,11 @@ impl App {
         std::mem::take(&mut *self.asked.lock().unwrap())
     }
 
+    /// While this is kept, no part of the system finishes what it was asked for.
+    pub fn stuck(&self) -> MutexGuard<'_, Vec<String>> {
+        self.asked.lock().unwrap()
+    }
+
     /// The settings file.
     pub fn text(&self) -> String {
         std::fs::read_to_string(self.data.join(config::FILE)).unwrap()

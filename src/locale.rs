@@ -130,6 +130,7 @@ const SPANISH: &[(&str, &str)] = &[
         "La pantalla no paraba de cambiar, así que no se pulsó ninguna tecla.",
     ),
     ("HOME is not set", "no hay HOME"),
+    ("the path of the app has odd letters", "la ruta de la app tiene letras raras"),
     ("capsule: no font found", "cápsula: no hay ningún tipo de letra"),
     ("the compositor does not allow screen capture (no wlr-screencopy)", "el compositor no deja capturar la pantalla (falta wlr-screencopy)"),
     ("capsule: the compositor has no layers (wlr-layer-shell)", "cápsula: el compositor no tiene capas (wlr-layer-shell)"),

@@ -32,8 +32,8 @@ Successful calls return the JSON object of the app as a dictionary. [`docs/LOCAL
 | `client.task(text, wait=True, max_s=120)` | Submits once and waits for a newer `result`. |
 | `client.result(after, max_s=120)` | Reads the first available `result` newer than `after`, without submitting anything. |
 | `client.stop()` | Requests a stop for the current task. `{"ok": true}` acknowledges the request; check status for the effect. |
-| `client.pause()` | Puts the app on hold: it does not listen, look or spend. Tasks sent meanwhile fail with HTTP 409. |
-| `client.resume()` | Ends the pause. Without one, goes on with the task that was interrupted. |
+| `client.pause()` | Puts the app on hold: it does not listen, look or spend. Returns when nothing listens any more; if something still does after 8 seconds, it fails with HTTP 504. Tasks sent meanwhile fail with HTTP 409. |
+| `client.resume()` | Ends the pause, and returns in the same way. Without one, goes on with the task that was interrupted. |
 | `client.open_panel()` | Opens the settings on the screen of the user. |
 
 **Submitting a task can operate the desktop, send screen content to a model and incur charges.** Only pass trusted instructions. Status and result dictionaries can contain private text; avoid logging them.
@@ -62,7 +62,7 @@ Inspect `result["end"]` before assuming success. For example, `failed`, `stopped
 
 Invalid arguments raise `ValueError`. File, connection, protocol and API failures raise `SkydiveError`; its `status` is the HTTP status when available. For HTTP 401, check that the token file belongs to the running app. Exceptions do not include response bodies.
 
-`SkydiveTimeout` is a subclass of `SkydiveError`. If the app's wait expires (HTTP 504), `error.after` is the cursor: call `client.result(error.after)` to keep waiting. For a socket timeout, `error.after` is `None`. **A lost response does not imply a failed submission.** Check `client.status()` before deciding what to do. Do not automatically resubmit.
+`SkydiveTimeout` is a subclass of `SkydiveError`. If the app's wait for a result expires (HTTP 504), `error.after` is the cursor: call `client.result(error.after)` to keep waiting. For a socket timeout, `error.after` is `None`. **A lost response does not imply a failed submission.** Check `client.status()` before deciding what to do. Do not automatically resubmit.
 
 ## Local verification
 

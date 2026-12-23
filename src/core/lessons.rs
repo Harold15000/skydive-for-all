@@ -115,8 +115,20 @@ impl Lessons {
         true
     }
 
-    fn save(&self, s: &mut State) {
-        let Some(path) = &self.path else { return };
+    /// Takes one out, also when the ones written by hand are over the limit. False if the file still has it.
+    pub fn forget(&self, lesson: &str) -> bool {
+        let mut s = self.lock();
+        s.items.retain(|l| l != lesson);
+        let saved = self.save(&mut s);
+        if !saved {
+            // What the file says is what counts: it is read again.
+            s.seen = None;
+        }
+        saved
+    }
+
+    fn save(&self, s: &mut State) -> bool {
+        let Some(path) = &self.path else { return true };
         let mut text = String::from(concat!(
             "# Lessons of ",
             app_name!(),
@@ -128,9 +140,11 @@ impl Lessons {
             text.push('\n');
         }
         let tmp = path.with_extension("md.tmp");
-        if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, path).is_ok() {
+        let saved = std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, path).is_ok();
+        if saved {
             s.seen = modified(path);
         }
+        saved
     }
 }
 
@@ -171,5 +185,23 @@ mod tests {
         assert_eq!(lessons.learn("Second"), Learned::Kept);
         assert_eq!(Lessons::load(path.clone()).text(), "- First, corrected\n- Second");
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn it_forgets_one_or_says_that_it_could_not() {
+        let dir = std::env::temp_dir().join(format!("skydive-lessons-forgotten-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("lessons.md");
+        // By hand there can be more than the limit.
+        let long = "x".repeat(LESSONS_LIMIT);
+        std::fs::write(&path, format!("- One\n- Two\n- {long}\n- Three\n")).unwrap();
+        let lessons = Lessons::load(path.clone());
+        assert!(lessons.forget("Two"));
+        assert_eq!(Lessons::load(path.clone()).text(), format!("- One\n- {long}\n- Three"));
+        // Something in the way: the file stays as it was, and so do they.
+        std::fs::create_dir(dir.join("lessons.md.tmp")).unwrap();
+        assert!(!lessons.forget("One"));
+        assert_eq!(lessons.text().lines().count(), 3);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

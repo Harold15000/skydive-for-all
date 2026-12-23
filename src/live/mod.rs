@@ -31,6 +31,10 @@ use crate::run::{Run, VoiceParts};
 use crate::win::key as store;
 use switch::{Behind, Switch};
 
+/// How long an answer waits for a change to be in place: less than whoever asks waits for the answer. The tests make it wait
+/// the whole time.
+const SETTLE_MS: f64 = if cfg!(test) { 3000.0 } else { 8000.0 };
+
 /// The talk key, if there is one, and whether the focused app does not see it.
 pub type Talk = Option<(TalkKey, bool)>;
 
@@ -209,7 +213,12 @@ impl Live {
         self.asked.notify_all();
     }
 
-    /// Waits until all that has been asked for is in place, `ms` at most.
+    /// Waits until all that has been asked for is in place, before answering whoever asked. False if something still is not.
+    pub fn is_in_place(&self) -> bool {
+        self.wait(SETTLE_MS)
+    }
+
+    /// The same, `ms` at most.
     pub fn wait(&self, ms: f64) -> bool {
         let until = now_ms() + ms;
         let mut s = self.lock();
