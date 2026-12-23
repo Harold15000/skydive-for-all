@@ -462,7 +462,8 @@ class App:
         if key:
             env["OPENAI_API_KEY"] = key
         with open(folder / "app.log", "w") as log:
-            self.process = subprocess.Popen([str(program)], env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, **APART)
+            # Without its settings in front, as when it starts with the computer.
+            self.process = subprocess.Popen([str(program), "--background"], env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, **APART)
         try:
             if once_open(self.process, self._answers):
                 return
