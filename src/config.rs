@@ -220,6 +220,16 @@ const TEMPLATE: &[(&str, &str, &str)] = &[
         "no: without the recipes that come with the app, only with what it learned",
         "no: sin las recetas que vienen con la app, solo con lo que ha aprendido",
     ),
+    (
+        "context_files =",
+        "files of yours that it reads with every order, so that it knows what you mean",
+        "ficheros tuyos que lee con cada orden, para saber de qué hablas",
+    ),
+    (
+        "context_service =",
+        "the address of a service of yours that knows more, and searches while you speak",
+        "la dirección de un servicio tuyo que sabe más, y busca mientras hablas",
+    ),
     ("only_esc_stops = no", "yes: your mouse and keyboard do not pause a task", "yes: tu ratón y tu teclado no paran una tarea"),
     (
         "screens = all",
@@ -552,23 +562,27 @@ fn with_value(text: &str, key: &str, value: &str) -> String {
     lines.concat()
 }
 
-/// The text of the settings file, in whatever encoding an editor saved it. None if there is no file yet; an error if
-/// there is one that cannot be read, which is not the same.
+/// The text of the settings file. None if there is no file yet; an error if there is one that cannot be read, which is
+/// not the same.
 pub fn read_text(data: &Path) -> Result<Option<String>, String> {
-    let bytes = match std::fs::read(data.join(FILE)) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("{FILE}: {e}")),
-    };
+    match std::fs::read(data.join(FILE)) {
+        Ok(bytes) => Ok(Some(decoded(bytes))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{FILE}: {e}")),
+    }
+}
+
+/// What a text file says, in whatever encoding an editor saved it.
+pub fn decoded(bytes: Vec<u8>) -> String {
     let wide = |pair: fn([u8; 2]) -> u16| {
         let units: Vec<u16> = bytes[2..].chunks_exact(2).map(|c| pair([c[0], c[1]])).collect();
         String::from_utf16_lossy(&units)
     };
-    Ok(Some(match bytes.as_slice() {
+    match bytes.as_slice() {
         [0xff, 0xfe, ..] => wide(u16::from_le_bytes),
         [0xfe, 0xff, ..] => wide(u16::from_be_bytes),
         _ => String::from_utf8(bytes).unwrap_or_else(|e| western(e.as_bytes())),
-    }))
+    }
 }
 
 /// A text that is not UTF-8. The old editors of Windows save one byte per letter, in Windows-1252; and a script of theirs

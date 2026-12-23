@@ -41,6 +41,15 @@ Yes/no settings accept `yes`, `no`, `on`, `off`, `true` and `false`. Lists are s
 | `memory` | `yes` | Learn from finished tasks and use what was learned, and remember what you asked after the app is closed. `no` turns all of it off: what you ask is then only remembered while the app is open. |
 | `catalog` | `yes` | Use the recipes that come with the app for the usual tasks (messages, mail, videos, documents, meetings), besides what it learned. What it learned comes first, one that fails twice in a row is not used any more, and one that you delete does not come back. With `memory = no` they are not used either. |
 
+## Your own context
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `context_files` | | Files of yours, separated by commas, that the model reads with every order as they are at that moment, so that it knows what you mean. |
+| `context_service` | | The address of a service of yours that knows more, searches while you speak and takes long jobs. |
+
+[Your own context](OWN-CONTEXT.md) explains both, with an example that runs as it is.
+
 ## Several monitors
 
 | Setting | Default | What it does |
@@ -99,6 +108,8 @@ things open, without sending any of that to the model.
 | `token` | The secret of the local API. It is a new one each time the app starts. |
 | `port` | The port of the local API, while the app is open: the one of the settings, or another if something else has it. |
 | `window/` (Windows, Linux) | What the browser keeps to show the window of the settings, apart from your own. You can delete it. |
+| `context-key.txt` | The key that your own service asks for, if you wrote one. |
+| `context-forget.json` | Your own service has not been told yet to forget what you made the app forget. It goes away once it knows. |
 | `lessons.md` | Short lessons the model wrote for itself. You can edit it while the app is running. |
 | `recipes.json` | Learned recipes and facts about apps. You can edit it too. |
 | `catalog.json` | How the recipes that come with the app did on this computer: uses, successes, the ones you deleted and the ones that a recipe of yours corrects. Delete it with the app closed, and they are all as they came. The recipes themselves go inside the executable. |

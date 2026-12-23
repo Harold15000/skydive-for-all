@@ -35,7 +35,7 @@ const MOST_BODY: usize = 64 * 1024;
 /// `ctl talk`: the maximum hold time for the talk key, like `touch talk`.
 const MOST_TALK_MS: f64 = 30_000.0;
 /// What acts, listens or looks: with the app on hold, nobody does, whoever asks.
-const NOT_ON_HOLD: [&str; 5] = ["/task", "/talk", "/hands-free", "/screen", "/windows"];
+const NOT_ON_HOLD: [&str; 6] = ["/task", "/talk", "/hands-free", "/screen", "/windows", "/marks"];
 
 /// The input token: random, 48 hex digits. It is another one each time the app starts: while it is closed, any user of the
 /// computer can take its port, and `ctl` or the SDK would send them the one of before.
@@ -641,7 +641,9 @@ mod tests {
         assert_eq!(call(port, &token, "POST", "/pause", "", "").0, 200);
         assert!(shell.is_paused());
         assert_eq!(call(port, &token, "GET", "/status", "", "").1["state"]["paused"], true);
-        for (method, path) in [("POST", "/task"), ("POST", "/talk"), ("POST", "/hands-free"), ("GET", "/screen"), ("GET", "/windows")] {
+        for (method, path) in
+            [("POST", "/task"), ("POST", "/talk"), ("POST", "/hands-free"), ("GET", "/screen"), ("GET", "/windows"), ("POST", "/marks")]
+        {
             let (status, body) = call(port, &token, method, path, r#"{"text": "x", "ms": 5, "on": true}"#, "");
             assert_eq!((status, body["error"].as_str()), (409, Some("paused")), "{path}");
         }

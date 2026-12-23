@@ -404,11 +404,15 @@ fn a_service_gives_its_texts_and_what_it_can_do() {
 }
 
 #[test]
-fn a_key_that_was_written_with_a_mark_at_its_start_is_the_same_key() {
+fn a_key_is_the_same_whatever_program_wrote_it() {
     let folder = folder("key-mark");
-    std::fs::write(folder.join(KEY_FILE), "\u{feff}a-long-key\r\n").unwrap();
     std::fs::write(folder.join(crate::brand::CONFIG_FILE), "context_service = http://127.0.0.1:1").unwrap();
-    assert_eq!(Settings::read(&folder).unwrap().service.unwrap().key.as_deref(), Some("a-long-key"));
+    let text = "\u{feff}a-long-key\r\n";
+    // As the Notepad and as PowerShell write it.
+    for bytes in [text.as_bytes().to_vec(), text.encode_utf16().flat_map(u16::to_le_bytes).collect()] {
+        std::fs::write(folder.join(KEY_FILE), bytes).unwrap();
+        assert_eq!(Settings::read(&folder).unwrap().service.unwrap().key.as_deref(), Some("a-long-key"));
+    }
     let _ = std::fs::remove_dir_all(&folder);
 }
 

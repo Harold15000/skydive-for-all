@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::core::marks::{GUIDE_IDLE_MS, HOLD_MS, MAX_MARKS, Mark, Shape};
-use crate::core::screen::FrameSource;
+use crate::core::screen::{Frame, FrameSource};
+use crate::core::screens::{Listed, Monitor};
 
 /// An order that marks a step and waits until the user takes it.
 fn guide(name: &str) -> Session {
@@ -102,6 +103,44 @@ fn a_program_that_draws_all_the_time_does_not_hold_a_guide() {
     // On Linux, a guide looks for the user's step in an image from after this time.
     board.add_named(Some("/clock"), circle, 5_000.0);
     assert_eq!(board.drawn_by(), drawn);
+}
+
+/// The screen of the user and, on its right, one that the app may not see.
+struct Two(Frames);
+
+impl FrameSource for Two {
+    fn latest(&self) -> Option<Arc<Frame>> {
+        self.0.latest()
+    }
+
+    fn checked_at(&self) -> f64 {
+        self.0.checked_at()
+    }
+
+    fn listed(&self) -> Vec<Listed> {
+        let one = |id: &str, rect: Rect, is_seen: bool| Listed {
+            monitor: Monitor { id: id.into(), name: id.into(), rect, width: rect.w as u32, height: rect.h as u32, scale: 1.0 },
+            place: String::new(),
+            has_user: is_seen,
+            is_seen,
+        };
+        vec![one("main", DISPLAY, true), one("other", Rect::new(DISPLAY.max_x(), 0.0, 200.0, 200.0), false)]
+    }
+}
+
+#[test]
+fn what_falls_on_no_screen_is_not_drawn() {
+    let board = Board::new();
+    board.set_view(Arc::new(View));
+    let draw_at = |x: f64, y: f64| {
+        let body = json!({"lines": ["circle 50 50 20"], "image": [100, 100], "region": [x, y, 100, 100]});
+        let (status, reply) = draw(Some(&board), &Two(Frames::grey()), &body);
+        (status, reply["drawn"].clone(), reply["not_drawn"][0]["why"].clone())
+    };
+    assert_eq!(draw_at(20.0, 20.0), (200, json!(1), Value::Null));
+    let nowhere = (200, json!(0), json!("it is on no screen that the app may see"));
+    assert_eq!([draw_at(90_000.0, 0.0), draw_at(DISPLAY.max_x() + 20.0, 20.0)], [nowhere.clone(), nowhere]);
+    assert_eq!(board.visible(now_ms()).len(), 1);
 }
 
 #[test]

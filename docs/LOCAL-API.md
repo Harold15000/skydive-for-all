@@ -39,7 +39,8 @@ curl -s -H "Authorization: Bearer $token" http://127.0.0.1:47613/task \
 | `POST /quit` | | Closes the app |
 | `GET /windows` | | `windows`: title, program, rectangle and focus of the app windows |
 | `GET /screens` | | [`screens`](#screens): the monitors, where they are and which ones the app may see |
-| `GET /screen` | `?x=&y=&w=&h=` (optional) | A JPEG of the screen where the user is, or of that region at full resolution. Its geometry goes in the header `X-skydive-for-all-meta`. 403 if the user is on a screen that the app may not see, and 400 if the region is on one |
+| `GET /screen` | `?x=&y=&w=&h=` (optional) | A JPEG of the screen where the user is, or of that region at full resolution. Its geometry goes in the header `X-skydive-for-all-meta`: `image` is the size of what comes, also of a region. 403 if the user is on a screen that the app may not see, and 400 if the region is on one |
+| `POST /marks` | `lines`; optional `image`, `region` | [Draws on the screen](#marks), without a task or the model. `drawn`: how many. `not_drawn`: each `line` that was not, and `why` |
 | `GET /lessons` | | `lessons` (text) and `length` |
 | `POST /lessons` | `text` | Adds a lesson. `outcome`: `kept`, `kept_cut`, `known` or `full` |
 | `PUT /lessons` | `text` | Replaces all the lessons, one per line |
@@ -54,8 +55,8 @@ curl -s -H "Authorization: Bearer $token" http://127.0.0.1:47613/task \
 `POST /talk` and `POST /hands-free` press the talk key for a test. They work only with the `test_voice` setting, so nobody
 can use them to listen to the real microphone.
 
-While the app is on hold, `/task`, `/talk`, `/hands-free`, `/screen` and `/windows` answer 409 with the error `paused`. A task
-that the hold stopped does not go on by itself afterwards: `POST /resume` once more to continue it.
+While the app is on hold, `/task`, `/talk`, `/hands-free`, `/screen`, `/windows` and `/marks` answer 409 with the error
+`paused`. A task that the hold stopped does not go on by itself afterwards: `POST /resume` once more to continue it.
 
 The window of the settings is not here. It has a port of its own, another one each time the app starts, and a door of its own:
 the token does not open it, and what opens it is not valid here.
@@ -93,6 +94,26 @@ From left to right and from top to bottom, which is how the app numbers them.
 | `width`, `height` | In physical pixels. On macOS and Linux, divide them by `scale` to have its size on the desktop |
 | `pointer` | The user is on it: it has the pointer or, on Linux, the focus |
 | `seen` | The app may see it and act on it |
+
+## Marks
+
+`POST /marks` draws over the screen with the same lines that the model writes to show something. It touches nothing and costs
+nothing.
+
+```json
+{"lines": ["box 420 300 180 40", "arrow 700 500 610 340", "card@steps 40 40 Steps\\n1. Open the menu"]}
+```
+
+| Field | |
+| --- | --- |
+| `lines` | From 1 to 60, with a command in each: `point X Y [TEXT]`, `circle X Y RADIUS`, `box X Y WIDTH HEIGHT`, `arrow X1 Y1 X2 Y2`, `highlight X Y WIDTH HEIGHT`, `callout X Y TEXT`, `card X Y TITLE\nTEXT`, `pill X Y TEXT`, `step X Y NUMBER [TEXT]`, `check X Y`, `cross X Y`, `keep_marks` and `clear_marks`. With a name (`card@steps`), the same name again changes it, and `erase steps` or `strike steps` ends it |
+| `image`, `region` | The image that the points are of: its size, `[width, height]`, and the part of the desktop that it shows, `[x, y, width, height]`. That part is `region` in the header of `GET /screen`, or `display` if it was a whole screen. Without them, the points are those of the screen where the user is |
+
+What it drew is apart from what a task draws: here `keep_marks`, `clear_marks`, `erase` and `strike` only change what came this
+way. But when the user asks to keep what is on the screen, or to take it away, that counts for these marks too. Each one goes
+away after 8 seconds, and a card, a pill or a step after 10 minutes, unless `keep_marks` leaves it there. The newest 40 stay.
+All of them go with Esc, and when a task uses the mouse or the keyboard, because the screen changes. What would fall on no
+screen, or on one that the app may not see, is not drawn.
 
 ## Result
 

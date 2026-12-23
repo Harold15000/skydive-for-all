@@ -173,7 +173,10 @@ impl Panel {
                 self.leave_out("app_facts", &|f| fact_id(f) == id)?;
             }
             "forget_lesson" => forgets(self.lessons.forget(text(value)?))?,
-            "forget_asked" => forgets(live.forget_asked())?,
+            "forget_asked" => {
+                self.lessons.context.forget();
+                forgets(live.forget_asked())?;
+            }
             "limit" => {
                 let amount = dollars(value).ok_or_else(|| Wrong::say(400, "value", "limit_wrong"))?;
                 keep("budget_usd", &amount.to_string())?;

@@ -3,7 +3,7 @@
 //! inside a private network.
 
 use std::fs::File;
-use std::io::{ErrorKind, Read};
+use std::io::Read;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -85,15 +85,11 @@ impl Settings {
 
     /// Those of the data folder. None: there is a file and it cannot be read now.
     pub fn read(folder: &Path) -> Option<Settings> {
-        let text = match std::fs::read_to_string(folder.join(crate::brand::CONFIG_FILE)) {
-            Ok(text) => text,
-            Err(e) if e.kind() == ErrorKind::NotFound => String::new(),
-            Err(_) => return None,
-        };
+        let text = crate::config::read_text(folder).ok()?.unwrap_or_default();
         let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from);
         let mut settings = Settings::parse(&text, folder, home);
         if let Some(service) = &mut settings.service {
-            let key = std::fs::read_to_string(folder.join(KEY_FILE)).unwrap_or_default();
+            let key = std::fs::read(folder.join(KEY_FILE)).map(crate::config::decoded).unwrap_or_default();
             let key = key.trim_start_matches('\u{feff}').trim();
             // It goes in a header: nothing that ends one.
             service.key = Some(key.to_string()).filter(|k| !k.is_empty() && !k.chars().any(char::is_control));

@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::{Board, now_ms};
 use crate::core::commands::{Command, Step};
-use crate::core::geometry::{Geometry, Rect};
+use crate::core::geometry::{Geometry, Point, Rect};
 use crate::core::ledger::cut;
 use crate::core::marks::OUTSIDE;
 use crate::core::screen::{FrameSource, settled};
@@ -41,10 +41,12 @@ pub fn draw(board: Option<&Board>, frames: &dyn FrameSource, body: &Value) -> (u
             size.map_or(now, |(width, height)| Geometry { width, height, ..now })
         }
     };
+    let screens = frames.listed();
+    let is_shown = |at: Point| screens.is_empty() || screens.iter().any(|s| s.is_seen && s.monitor.rect.contains(at));
     let mut drawn = 0;
     let mut not_drawn = vec![];
     for line in lines {
-        match put(board, line, &geometry) {
+        match put(board, line, &geometry, &is_shown) {
             Ok(()) => drawn += 1,
             Err(why) => not_drawn.push(json!({"line": cut(line, 200), "why": why})),
         }
@@ -72,7 +74,7 @@ fn described(body: &Value) -> Option<(Option<(u32, u32)>, Option<Rect>)> {
     }
 }
 
-fn put(board: &Board, line: &str, geometry: &Geometry) -> Result<(), String> {
+fn put(board: &Board, line: &str, geometry: &Geometry, is_shown: &dyn Fn(Point) -> bool) -> Result<(), String> {
     /// Those without a name have one that nobody can write, with a space.
     static NAMELESS: AtomicU64 = AtomicU64::new(0);
     let step = Step::parse(line).map_err(|e| e.message)?;
@@ -81,6 +83,9 @@ fn put(board: &Board, line: &str, geometry: &Geometry) -> Result<(), String> {
     match &step.command {
         Command::Mark(shape) => {
             let shape = shape.to_desktop(geometry).ok_or("it is outside the image")?;
+            if !is_shown(shape.anchor()) {
+                return Err("it is on no screen that the app may see".into());
+            }
             let id = step.id.unwrap_or_else(|| format!(" {}", NAMELESS.fetch_add(1, Ordering::Relaxed)));
             board.add_named(Some(&named(&id)), shape, now_ms());
             Ok(())
