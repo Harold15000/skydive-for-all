@@ -13,6 +13,7 @@ pub mod hooks;
 pub mod input;
 pub mod overlay;
 pub mod permissions;
+pub mod window;
 /// The key, as on Linux: `OPENAI_API_KEY`, or a private `key.txt` in the data folder. The one in the keychain belongs
 /// to OVC: reading it from another app would ask the user for permission, and OVC stays untouched.
 #[path = "../linux/key.rs"]

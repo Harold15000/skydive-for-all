@@ -17,6 +17,7 @@ pub mod key;
 pub mod opening;
 pub mod overlay;
 pub mod uia;
+pub mod window;
 pub mod winlist;
 
 use std::cell::Cell;

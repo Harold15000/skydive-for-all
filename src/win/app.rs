@@ -25,12 +25,13 @@ use crate::core::lessons::Lessons;
 use crate::core::log::Log;
 use crate::core::memory::Memory;
 use crate::core::os::Os;
-use crate::entry::{Entry, Looks, token};
+use crate::entry::{Entry, Looks};
 use crate::live::parts::{self, Maker};
 use crate::live::switch::Switch;
 use crate::live::{Live, Setup};
 use crate::locale::ui;
 use crate::openai::spend::Spend;
+use crate::panel::window::Window;
 use crate::run::hud::Tone;
 use crate::run::{Parts, Run};
 
@@ -44,16 +45,19 @@ pub fn alert(text: &str) {
     }
 }
 
-pub fn main() -> Result<(), String> {
+/// `show`: with the window of the settings.
+pub fn main(show: bool) -> Result<(), String> {
     init();
     // One at a time: two watchers and two capsules would collide. SAFETY: a named mutex that closes on exit.
     let name = wide(&format!("Local\\{}", crate::brand::TECH));
     let single = unsafe { CreateMutexW(None, true, PCWSTR(name.as_ptr())) }.map_err(|e| e.to_string())?;
     // SAFETY: reading the last error of this thread.
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-        return Err(concat!(app_name!(), " is already running.").into());
+        // The one that is open may bring its window to the front, now that the user has opened this one.
+        super::window::allow_front();
+        return crate::ctl::open_again(show);
     }
-    let result = session();
+    let result = session(show);
     // SAFETY: the mutex handle, once.
     unsafe {
         let _ = CloseHandle(single);
@@ -61,7 +65,7 @@ pub fn main() -> Result<(), String> {
     result
 }
 
-fn session() -> Result<(), String> {
+fn session(show: bool) -> Result<(), String> {
     let data = data_dir()?;
     let config = Config::load(&data);
     crate::core::safety::block_also(&config.blocked_apps);
@@ -239,7 +243,7 @@ fn session() -> Result<(), String> {
             })
         }),
     };
-    let entry = token(&data).and_then(|t| Entry::start(config.port, t, shell.clone(), lessons.clone(), memory.clone(), log.clone(), Some(looks)));
+    let entry = Entry::open(&data, config.port, shell.clone(), lessons.clone(), memory.clone(), log.clone(), Some(looks));
     let mut entry = match entry {
         Ok(e) => Some(e),
         Err(e) => {
@@ -248,6 +252,15 @@ fn session() -> Result<(), String> {
             None
         }
     };
+    // The window of the settings.
+    if let Some(e) = &entry {
+        let folder = data.join("window");
+        let window = Window::new(e.panel(), Box::new(move || super::window::ways(&folder)));
+        live.set_panel(Box::new(move || window.open()));
+    }
+    if show {
+        live.open_panel();
+    }
 
     shell.wait_quit();
     if let Some(e) = entry.as_mut() {

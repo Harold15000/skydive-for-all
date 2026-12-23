@@ -39,11 +39,13 @@ pub const BACKGROUND: &str = "--background";
 /// With `{app}` and `{bin}`, which `brand::fill` puts in.
 const USAGE: &str = "{app}: talk, and the model uses your desktop.
 
-  {bin}              starts the app (a capsule at the top of the screen; hold Right Ctrl to talk)
-  {bin} ctl …        sends tasks to the running app and reads how they ended (for scripts and assistants)
-  {bin} --version    the version
+  {bin}                 opens the app (a capsule at the top of the screen; hold Right Ctrl to talk) and its settings;
+                                  if it is already open, only the settings
+  {bin} --background    opens the app without the window of the settings
+  {bin} ctl …           sends tasks to the running app and reads how they ended (for scripts and assistants)
+  {bin} --version       the version
 
-The settings are in {bin}.conf, in the data folder: data\\ next to the executable on Windows,
+The settings are also in {bin}.conf, in the data folder: data\\ next to the executable on Windows,
 ~/.local/share/{bin} on macOS and Linux.";
 
 fn console() {
@@ -79,15 +81,24 @@ fn main() {
         Some("keyboard-guard") => std::process::exit(linux::watch::keyboard_guard(args.get(1).map(String::as_str))),
         #[cfg(target_os = "macos")]
         Some(mac::permissions::CHECK) => std::process::exit(mac::permissions::check()),
+        // The app starts it to show the settings in a window of the system.
+        #[cfg(target_os = "macos")]
+        Some(mac::window::COMMAND) => {
+            locale::choose(&config::language());
+            if let Err(e) = mac::window::main() {
+                eprintln!("{}: {e}", brand::TECH);
+                std::process::exit(1);
+            }
+        }
         Some("write") => std::process::exit(write_task()),
+        None | Some(BACKGROUND) => {
+            locale::choose(&config::language());
+            start(args.is_empty());
+        }
         Some(other) => {
             console();
             eprintln!("{}: unknown command: {other}\n\n{}", brand::TECH, brand::fill(USAGE));
             std::process::exit(2);
-        }
-        None => {
-            locale::choose(&config::language());
-            start();
         }
     }
 }
@@ -360,17 +371,18 @@ fn microphone(_args: &[String]) -> i32 {
     2
 }
 
+/// `show`: with the window of the settings.
 #[cfg(windows)]
-fn start() {
-    if let Err(e) = win::app::main() {
+fn start(show: bool) {
+    if let Err(e) = win::app::main(show) {
         win::app::alert(&locale::ui().diagnostic(&e));
         std::process::exit(1);
     }
 }
 
 #[cfg(target_os = "linux")]
-fn start() {
-    if let Err(e) = linux::app::main() {
+fn start(show: bool) {
+    if let Err(e) = linux::app::main(show) {
         eprintln!("{}: {e}", brand::TECH);
         // Started from the app menu there is no terminal: the notice also goes to the notifications, if there are any.
         let lang = locale::ui();
@@ -385,15 +397,15 @@ fn start() {
 }
 
 #[cfg(target_os = "macos")]
-fn start() {
-    if let Err(e) = mac::app::main() {
+fn start(show: bool) {
+    if let Err(e) = mac::app::main(show) {
         mac::app::alert(&locale::ui().diagnostic(&e));
         std::process::exit(1);
     }
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-fn start() {
+fn start(_show: bool) {
     eprintln!("{}: this system is not supported.", brand::TECH);
     std::process::exit(1);
 }

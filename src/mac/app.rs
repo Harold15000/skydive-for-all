@@ -3,17 +3,19 @@
 //! Quit, the session closes its resources, then the app. Saved data goes to `~/.local/share/skydive-for-all/`, like
 //! on Linux.
 //!
-//! No Dock icon or own menus, like OVC: the capsule is the app.
+//! No Dock icon or own menus, like OVC: the capsule is the app. The window of the settings has them, in its own process.
 
 use std::os::fd::OwnedFd;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use dispatch2::DispatchQueue;
-use objc2::MainThreadMarker;
-use objc2_app_kit::{NSAlert, NSApplication, NSApplicationActivationPolicy};
+use objc2::rc::Retained;
+use objc2::runtime::{NSObjectProtocol, ProtocolObject};
+use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2_app_kit::{NSAlert, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate};
 use objc2_core_graphics::{CGEventSource, CGEventSourceStateID, CGEventType};
-use objc2_foundation::NSString;
+use objc2_foundation::{NSObject, NSString};
 use serde_json::json;
 
 use super::audio::MacMic;
@@ -23,6 +25,7 @@ use super::desktop::{MacDesktop, window_infos};
 use super::hooks::{Handlers, Hooks};
 use super::input::MacInput;
 use super::key;
+use super::window::Helper;
 use crate::app::{Screen, Shell};
 use crate::config::{Config, data_base, data_dir};
 use crate::core::brain::BrainOptions;
@@ -32,12 +35,13 @@ use crate::core::log::Log;
 use crate::core::memory::Memory;
 use crate::core::os::Os;
 use crate::core::screen::FrameSource;
-use crate::entry::{Entry, Looks, token};
+use crate::entry::{Entry, Looks};
 use crate::live::parts::{self, Maker};
 use crate::live::switch::Switch;
 use crate::live::{Live, Setup};
 use crate::locale::ui;
 use crate::openai::spend::Spend;
+use crate::panel::window::Window;
 use crate::run::hud::Tone;
 use crate::run::{Parts, Run};
 
@@ -54,8 +58,9 @@ pub fn alert(text: &str) {
     alert.runModal();
 }
 
-/// Only one at a time: two watchers and two capsules would conflict. The lock is released when the file is closed.
-fn single_instance() -> Result<OwnedFd, String> {
+/// Only one at a time: two watchers and two capsules would conflict. The lock is released when the file is closed. None if
+/// there is already another.
+fn single_instance() -> Result<Option<OwnedFd>, String> {
     let dir = data_base().ok_or("HOME is not set")?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let path = dir.join(format!("{}.lock", crate::brand::TECH));
@@ -65,9 +70,40 @@ fn single_instance() -> Result<OwnedFd, String> {
         rustix::fs::Mode::from_raw_mode(0o600),
     )
     .map_err(|e| format!("{}: {e}", path.display()))?;
-    rustix::fs::flock(&fd, rustix::fs::FlockOperation::NonBlockingLockExclusive)
-        .map_err(|_| concat!(app_name!(), " is already running.").to_string())?;
-    Ok(fd)
+    let free = rustix::fs::flock(&fd, rustix::fs::FlockOperation::NonBlockingLockExclusive).is_ok();
+    Ok(free.then_some(fd))
+}
+
+/// Opens the settings, once there are any.
+static SETTINGS: OnceLock<Arc<Live>> = OnceLock::new();
+
+define_class!(
+    // SAFETY: NSObject requires nothing on inheritance; no custom Drop.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "SkydiveForAllDelegate"]
+    struct Delegate;
+
+    unsafe impl NSObjectProtocol for Delegate {}
+
+    unsafe impl NSApplicationDelegate for Delegate {
+        /// Opening in the Finder the app that is already open: macOS does not start another one, it tells this one.
+        #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
+        fn reopened(&self, _app: &NSApplication, _visible: bool) -> bool {
+            if let Some(live) = SETTINGS.get() {
+                live.open_panel();
+            }
+            false
+        }
+    }
+);
+
+impl Delegate {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(());
+        // SAFETY: NSObject init, on a freshly allocated object.
+        unsafe { msg_send![super(this), init] }
+    }
 }
 
 /// How long the Mac has been without mouse or keyboard input, from any source (including injected input), in ms.
@@ -77,17 +113,21 @@ fn idle_ms() -> f64 {
     (CGEventSource::seconds_since_last_event_type(CGEventSourceStateID::CombinedSessionState, any) * 1000.0).round()
 }
 
-pub fn main() -> Result<(), String> {
+/// `show`: with the window of the settings.
+pub fn main(show: bool) -> Result<(), String> {
     let mtm = MainThreadMarker::new().ok_or("the app has to start on the main thread")?;
-    let _single = single_instance()?;
+    let Some(_single) = single_instance()? else { return crate::ctl::open_again(show) };
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    // The app does not keep it: it lives until the end of this function.
+    let delegate = Delegate::new(mtm);
+    app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
     let data = data_dir()?;
     std::thread::Builder::new()
         .name("session".into())
         .spawn(move || {
             super::permissions::wait();
-            let result = session(&data);
+            let result = session(&data, show);
             DispatchQueue::main().exec_async(move || {
                 let Some(mtm) = MainThreadMarker::new() else { return };
                 if let Err(e) = &result {
@@ -102,7 +142,7 @@ pub fn main() -> Result<(), String> {
     Ok(())
 }
 
-fn session(data: &Path) -> Result<(), String> {
+fn session(data: &Path, show: bool) -> Result<(), String> {
     let config = Config::load(data);
     crate::core::safety::block_also(&config.blocked_apps);
     // The ones that are not understood already go in config_unknown.
@@ -270,7 +310,7 @@ fn session(data: &Path) -> Result<(), String> {
             })
         }),
     };
-    let entry = token(data).and_then(|t| Entry::start(config.port, t, shell.clone(), lessons.clone(), memory.clone(), log.clone(), Some(looks)));
+    let entry = Entry::open(data, config.port, shell.clone(), lessons.clone(), memory.clone(), log.clone(), Some(looks));
     let mut entry = match entry {
         Ok(e) => Some(e),
         Err(e) => {
@@ -279,6 +319,16 @@ fn session(data: &Path) -> Result<(), String> {
             None
         }
     };
+    // The window of the settings.
+    if let Some(e) = &entry {
+        let helper = Arc::new(Helper::default());
+        let window = Window::new(e.panel(), Box::new(move || super::window::ways(&helper)));
+        live.set_panel(Box::new(move || window.open()));
+    }
+    let _ = SETTINGS.set(live.clone());
+    if show {
+        live.open_panel();
+    }
 
     shell.wait_quit();
     if let Some(e) = entry.as_mut() {

@@ -2,7 +2,7 @@
 //! chooses Quit. Everything it keeps goes to `~/.local/share/skydive-for-all/` (or `$XDG_DATA_HOME/skydive-for-all/`).
 
 use std::os::fd::OwnedFd;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use serde_json::json;
@@ -24,21 +24,22 @@ use crate::core::lessons::Lessons;
 use crate::core::log::Log;
 use crate::core::memory::Memory;
 use crate::core::os::Os;
-use crate::entry::{Entry, Looks, token};
+use crate::entry::{Entry, Looks};
 use crate::live::parts::{self, Maker};
 use crate::live::switch::Switch;
 use crate::live::{Live, Setup};
 use crate::locale::{system_language, ui};
 use crate::openai::spend::Spend;
+use crate::panel::window::Window;
 use crate::run::hud::Tone;
 use crate::run::{Parts, Run};
 
 /// Only one at a time: two watchers and two capsules would get in each other's way. The lock is released when the file is
-/// closed.
-fn single_instance() -> Result<OwnedFd, String> {
+/// closed. None if the app is already open.
+fn single_instance() -> Result<Option<OwnedFd>, String> {
     // Without XDG_RUNTIME_DIR there is no Wayland; even so, the folder of the data folders will do.
     let dir = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(std::path::PathBuf::from)
+        .map(PathBuf::from)
         .or_else(crate::config::data_base)
         .ok_or("HOME is not set")?;
     let path = dir.join(concat!(tech_name!(), ".lock"));
@@ -48,18 +49,21 @@ fn single_instance() -> Result<OwnedFd, String> {
         rustix::fs::Mode::from_raw_mode(0o600),
     )
     .map_err(|e| format!("{}: {e}", path.display()))?;
-    rustix::fs::flock(&fd, rustix::fs::FlockOperation::NonBlockingLockExclusive)
-        .map_err(|_| concat!(app_name!(), " is already running.").to_string())?;
-    Ok(fd)
+    let free = rustix::fs::flock(&fd, rustix::fs::FlockOperation::NonBlockingLockExclusive).is_ok();
+    Ok(free.then_some(fd))
 }
 
-/// A program is in the PATH.
+/// Where a program of the PATH is.
+pub fn find(program: &str) -> Option<PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(program)).find(|p| p.is_file())
+}
+
 fn on_path(program: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|paths| std::env::split_paths(&paths).any(|d| d.join(program).is_file()))
+    find(program).is_some()
 }
 
 /// Single-quoted for `sh`.
-fn quoted(text: &str) -> String {
+pub fn quoted(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
@@ -109,13 +113,14 @@ fn open_prompt(compositor: &Compositor, log: &Log) {
     }
 }
 
-pub fn main() -> Result<(), String> {
-    let _single = single_instance()?;
+/// `show`: with the window of the settings.
+pub fn main(show: bool) -> Result<(), String> {
+    let Some(_single) = single_instance()? else { return crate::ctl::open_again(show) };
     let data = data_dir()?;
-    session(&data)
+    session(&data, show)
 }
 
-fn session(data: &Path) -> Result<(), String> {
+fn session(data: &Path, show: bool) -> Result<(), String> {
     let config = Config::load(data);
     crate::core::safety::block_also(&config.blocked_apps);
     // The ones that are not understood already go in config_unknown.
@@ -306,7 +311,7 @@ fn session(data: &Path) -> Result<(), String> {
             })
         }),
     };
-    let entry = token(data).and_then(|t| Entry::start(config.port, t, shell.clone(), lessons.clone(), memory.clone(), log.clone(), Some(looks)));
+    let entry = Entry::open(data, config.port, shell.clone(), lessons.clone(), memory.clone(), log.clone(), Some(looks));
     let mut entry = match entry {
         Ok(e) => Some(e),
         Err(e) => {
@@ -315,6 +320,15 @@ fn session(data: &Path) -> Result<(), String> {
             None
         }
     };
+    // The window of the settings.
+    if let Some(e) = &entry {
+        let (folder, compositor) = (data.join("window"), compositor.clone());
+        let window = Window::new(e.panel(), Box::new(move || super::window::ways(&folder, &compositor)));
+        live.set_panel(Box::new(move || window.open()));
+    }
+    if show {
+        live.open_panel();
+    }
 
     shell.wait_quit();
     if let Some(e) = entry.as_mut() {

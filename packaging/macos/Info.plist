@@ -25,6 +25,12 @@
   <string>14.0</string>
   <key>LSUIElement</key>
   <true/>
+  <!-- The window of the settings is a page of the app itself, at 127.0.0.1. -->
+  <key>NSAppTransportSecurity</key>
+  <dict>
+    <key>NSAllowsLocalNetworking</key>
+    <true/>
+  </dict>
   <key>NSHighResolutionCapable</key>
   <true/>
   <key>NSHumanReadableCopyright</key>

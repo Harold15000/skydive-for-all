@@ -21,6 +21,7 @@ pub mod protocols;
 pub mod shm;
 pub mod uinput;
 pub mod watch;
+pub mod window;
 
 use std::path::{Path, PathBuf};
 
