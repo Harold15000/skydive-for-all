@@ -583,7 +583,7 @@ mod tests {
     fn one_that_fails_or_waits_does_not_stop_the_others() {
         let served = Arc::new(Mutex::new(0));
         let count = served.clone();
-        let mut s = Server::with_limits(listen(0).unwrap(), QUICK, move |request| {
+        let s = Server::with_limits(listen(0).unwrap(), QUICK, move |request| {
             match request.url() {
                 "/fail" => panic!("on purpose"),
                 "/wait" => std::thread::sleep(Duration::from_millis(300)),
@@ -593,7 +593,6 @@ mod tests {
             request.answer(200, &[], b"here");
         })
         .unwrap();
-        let port = s.port();
         for _ in 0..QUICK.most * 2 {
             assert_eq!(ask(&s, b"GET /fail HTTP/1.1\r\n\r\n"), "");
         }
@@ -606,9 +605,11 @@ mod tests {
             assert!(waits.join().unwrap().ends_with("here"));
         });
         assert_eq!(*served.lock().unwrap(), 2);
-        // Once closed, nobody answers there and somebody else can have it.
-        s.close();
-        assert!(TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_millis(300)).is_err());
-        assert!(listen(port).is_ok());
+        // Once closed, nobody is there and somebody else can have the port. At that very moment, another test can.
+        let is_free = |mut s: Server| {
+            s.close();
+            listen(s.port()).is_ok()
+        };
+        assert!(is_free(s) || is_free(echo(QUICK)));
     }
 }

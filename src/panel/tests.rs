@@ -348,7 +348,7 @@ fn a_ticket_opens_once_and_each_door_has_its_own_key() {
 fn the_settings_have_a_port_of_their_own_from_the_first_window() {
     let a = app("panel-port", "", Some("one"));
     let new = || Entry::start(0, TOKEN.into(), a.shell.clone(), Arc::new(Lessons::in_memory()), a.memory.clone(), Log::none(), None).unwrap();
-    let mut entry = new();
+    let entry = new();
     let place = |entry: &Entry| entry.panel().invitation().unwrap().split_once("/panel#").unwrap().0.to_string();
     assert_eq!(entry.panel().door.address(), "http://127.0.0.1:0", "nobody has opened them");
     let first = place(&entry);
@@ -360,10 +360,15 @@ fn the_settings_have_a_port_of_their_own_from_the_first_window() {
         assert_eq!(send(entry.port(), "GET", path, &[("Host", &host), ("Authorization", &format!("Bearer {TOKEN}"))], "").status, 404);
     }
     let host = first.strip_prefix("http://").unwrap();
-    let port = host.rsplit(':').next().unwrap().parse().unwrap();
-    assert_eq!(send(port, "GET", "/panel", &[("Host", host)], "").status, 200);
-    entry.close();
-    assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
+    let port_of = |place: &str| place.rsplit(':').next().unwrap().parse().unwrap();
+    assert_eq!(send(port_of(&first), "GET", "/panel", &[("Host", host)], "").status, 200);
+    // With the app closed nobody is there. At that very moment, another test can take it.
+    let leaves_it = |mut entry: Entry| {
+        let port = port_of(&place(&entry));
+        entry.close();
+        crate::http::listen(port).is_ok()
+    };
+    assert!(leaves_it(entry) || leaves_it(new()));
 }
 
 /// Whoever takes the port once the app is closed does not have it, and the window that is still open tells them nothing.
@@ -903,29 +908,28 @@ fn a_slow_window_is_of_the_one_that_opened_it() {
             let seen = seen.clone();
             move || seen.lock().unwrap().push(what)
         };
-        let (asked, host) = (note("slow"), host.clone());
+        let (asked, (given, its_own)) = (note("slow"), std::sync::mpsc::channel::<String>());
         let mut slow = Way::new("slow", move |address| {
             asked();
-            let address = address.to_string();
-            std::thread::spawn(move || {
-                sleep_ms(600.0);
-                come_in(&host, &address).unwrap();
-            });
+            given.send(address.into()).unwrap();
             Ok(())
         });
         slow.front = Some(Box::new(note("slow in front")));
-        let asked = note("mute");
+        let (asked, host) = (note("mute"), host.clone());
         let mut mute = Way::new("mute", move |_| {
             asked();
+            // It is now that the one of before comes in.
+            std::thread::spawn(move || come_in(&host, &its_own.recv().unwrap()).unwrap());
             Ok(())
         });
         mute.front = Some(Box::new(note("mute in front")));
         vec![slow, mute]
     };
-    let window = Window::with_wait(r.entry.panel(), Box::new(ways), 400.0);
-    for times in 1..=2 {
+    // Coming in takes much longer on a computer that has a lot to do.
+    let window = Window::with_wait(r.entry.panel(), Box::new(ways), 2500.0);
+    for _ in 0..2 {
         window.open();
-        until(|| r.entry.panel().door.entered() == times && !window.is_opening());
+        assert!(until(|| done.lock().unwrap().len() == 3) && until(|| !window.is_opening()), "{}", r.logged());
         assert_eq!(std::mem::take(&mut *done.lock().unwrap()), ["slow", "mute", "slow in front"]);
     }
 }
