@@ -26,6 +26,10 @@ mod mac;
 #[cfg(all(test, not(target_os = "macos")))]
 #[path = "mac/allow.rs"]
 mod mac_allow;
+#[cfg(all(test, not(target_os = "macos")))]
+#[path = "mac/agent.rs"]
+mod mac_agent;
+mod panel;
 #[cfg(windows)]
 mod win;
 

@@ -5,7 +5,7 @@
 pub mod parts;
 pub mod switch;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -169,6 +169,27 @@ impl Live {
 
     pub fn has_key(&self) -> bool {
         self.lock().key.is_some()
+    }
+
+    /// Why there is no voice; None if there is.
+    pub fn no_voice(&self) -> Option<NoVoice> {
+        let s = self.lock();
+        parts::no_voice(&self.with_first_model(&s.config), s.key.as_ref())
+    }
+
+    /// What it has spent on OpenAI, in dollars.
+    pub fn spent(&self) -> f64 {
+        self.spend.total()
+    }
+
+    /// The data folder.
+    pub fn data(&self) -> &Path {
+        &self.data
+    }
+
+    /// Where the OpenAI that is in use answers.
+    pub fn api(&self) -> &str {
+        &self.first.base_url
     }
 
     /// Something of what decides how the app has to be has changed.
@@ -398,10 +419,12 @@ impl Live {
             }
             self.lock().done = asked;
             self.done.notify_all();
+            // Not all of it shows in the capsule, but it does in the panel.
+            self.shell.touch();
         }
     }
 }
 
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

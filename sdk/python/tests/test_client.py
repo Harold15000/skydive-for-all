@@ -101,6 +101,17 @@ class LocalServerTests(unittest.TestCase):
             self.assertEqual(Skydive().status(), self.reply[1])
         self.assertTrue(self.authenticated)
 
+    def test_the_port_in_use_wins_over_the_configured_one(self):
+        settings, in_use = self.data / "skydive-for-all.conf", self.data / "port"
+        settings.write_text(f"port = {self.port}\n", encoding="utf-8")
+        for text in ("", "bad", "0", "8765", "70000"):
+            in_use.write_text(text, encoding="utf-8")
+            with self.subTest(text=text):
+                self.assertEqual(Skydive(data_dir=self.data).status(), self.reply[1])
+        settings.write_text("port = 1\n", encoding="utf-8")
+        in_use.write_text(f"{self.port}\n", encoding="utf-8")
+        self.assertEqual(Skydive(data_dir=self.data).status(), self.reply[1])
+
     def test_default_windows_installation(self):
         data = self.data / "Programs" / "Skydive for All" / "data"
         data.mkdir(parents=True)

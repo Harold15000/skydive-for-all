@@ -80,6 +80,14 @@ def _token(data_dir: Path) -> str:
 
 
 def _configured_port(data_dir: Path) -> int:
+    # The app writes this file while something else has the port of its settings.
+    try:
+        other = int(_read_file(data_dir / "port", _MAX_TOKEN).decode("ascii"))
+        if _valid_port(other):
+            return other
+    except (OSError, ValueError):
+        pass
+
     try:
         text = _read_file(data_dir / "skydive-for-all.conf", _MAX_CONFIG).decode("utf-8")
     except FileNotFoundError:

@@ -9,7 +9,9 @@ instructions you trust.
 
 ## Rules
 
-- It listens on 127.0.0.1 only. The port is `port` in the [settings](CONFIGURATION.md).
+- It listens on 127.0.0.1 only. The port is `port` in the [settings](CONFIGURATION.md). If another program has it, or another
+  user of the computer with the app open, it takes any other one and writes it in the file `port` of the data folder until it
+  closes, with a new token.
 - Every request needs `Authorization: Bearer TOKEN`, where TOKEN is the text of the file `token` in the data folder. Any
   program that can read that file can use your desktop through the app: keep it private.
 - It refuses requests with an `Origin` header (web pages) or with a `Host` other than `127.0.0.1:PORT` or `localhost:PORT`.

@@ -1,0 +1,675 @@
+//! The window of the settings through its real port, with the whole session running over fake parts: who must get nothing
+//! gets nothing, and each thing that is changed counts at once, in the app and in the file.
+
+use std::io::Write;
+use std::net::TcpStream;
+use std::sync::Mutex;
+
+use super::*;
+use crate::companion::Companion;
+use crate::core::clock::{now_ms, sleep_ms};
+use crate::core::event::EventKind;
+use crate::core::lessons::Lessons;
+use crate::core::memory::Change;
+use crate::entry::Entry;
+use crate::live::tests::{App, app};
+use crate::openai::fake::Fake;
+use crate::panel::window::{Way, Window};
+use crate::run::tests::until;
+
+/// Opening with the computer, in memory.
+pub mod autostart {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static ON: AtomicBool = AtomicBool::new(false);
+
+    pub fn is_on() -> bool {
+        ON.load(Ordering::SeqCst)
+    }
+
+    pub fn set(on: bool) -> Result<(), String> {
+        ON.store(on, Ordering::SeqCst);
+        Ok(())
+    }
+
+    pub fn by_hand() -> Option<String> {
+        None
+    }
+}
+
+const TOKEN: &str = "the-token-of-local-control-which-is-not-a-key";
+const JSON_BODY: (&str, &str) = ("Content-Type", "application/json");
+/// The same key with another name on the Mac.
+const OTHER_KEY: (&str, &str) = if cfg!(target_os = "macos") { ("right_option", "Right Option") } else { ("f13", "F13") };
+
+struct Answer {
+    status: u16,
+    /// In lowercase.
+    head: String,
+    body: String,
+}
+
+impl Answer {
+    fn json(&self) -> Value {
+        serde_json::from_str(&self.body).unwrap_or(Value::Null)
+    }
+
+    fn error(&self) -> String {
+        self.json()["error"].as_str().unwrap_or("").to_string()
+    }
+}
+
+/// A request as it is written, whatever it says.
+fn raw(port: u16, request: &str) -> Answer {
+    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    s.write_all(request.as_bytes()).unwrap();
+    let mut out = Vec::new();
+    let _ = s.read_to_end(&mut out);
+    let text = String::from_utf8_lossy(&out).into_owned();
+    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+    let status = head.get(9..12).and_then(|s| s.parse().ok()).unwrap_or(0);
+    // Long answers come in pieces.
+    let body = if head.to_lowercase().contains("transfer-encoding: chunked") {
+        let mut lines = body.split("\r\n");
+        let mut whole = String::new();
+        while let (Some(_), Some(piece)) = (lines.next(), lines.next()) {
+            whole.push_str(piece);
+        }
+        whole
+    } else {
+        body.to_string()
+    };
+    Answer { status, head: head.to_lowercase(), body }
+}
+
+struct Room {
+    a: App,
+    entry: Entry,
+    lessons: Arc<Lessons>,
+    port: u16,
+}
+
+impl Room {
+    fn new(name: &str, settings: &str, key: Option<&str>) -> Room {
+        let a = app(&format!("panel-{name}"), settings, key);
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let lessons = Arc::new(Lessons::in_memory());
+        let entry = Entry::start(port, TOKEN.into(), a.shell.clone(), lessons.clone(), a.memory.clone(), a.log.clone(), None).unwrap();
+        Room { a, entry, lessons, port }
+    }
+
+    fn ticket(&self) -> String {
+        let address = self.entry.panel().door.invitation().unwrap();
+        let (page, ticket) = address.split_once('#').unwrap();
+        assert_eq!(page, format!("http://127.0.0.1:{}/panel", self.port));
+        ticket.to_string()
+    }
+
+    /// With exactly these headers, besides the ones that say how long it is.
+    fn ask(&self, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> Answer {
+        let headers: String = headers.iter().map(|(n, v)| format!("{n}: {v}\r\n")).collect();
+        let request = format!("{method} {path} HTTP/1.1\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        raw(self.port, &request)
+    }
+
+    fn host(&self) -> String {
+        format!("127.0.0.1:{}", self.port)
+    }
+
+    fn origin(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+
+    /// As the page of the panel asks for it in a browser.
+    fn page(&self, key: &str, method: &str, path: &str, body: &str) -> Answer {
+        let (host, origin) = (self.host(), self.origin());
+        let mut headers = vec![("Host", host.as_str()), (door::KEY, key), ("Sec-Fetch-Site", "same-origin"), ("Sec-Fetch-Mode", "cors")];
+        if method == "POST" {
+            headers.extend([("Origin", origin.as_str()), JSON_BODY]);
+        }
+        self.ask(method, path, &headers, body)
+    }
+
+    fn enter(&self) -> String {
+        let answer = self.page("", "POST", "/panel/enter", &json!({"ticket": self.ticket()}).to_string());
+        assert_eq!(answer.status, 200, "{}", answer.body);
+        answer.json()["key"].as_str().unwrap().to_string()
+    }
+
+    fn change(&self, key: &str, what: &str, value: Value) -> Answer {
+        self.page(key, "POST", "/panel/change", &json!({"what": what, "value": value}).to_string())
+    }
+
+    /// Changes something that has to be fine, and gives the state that comes back.
+    fn changed(&self, key: &str, what: &str, value: Value) -> Value {
+        let answer = self.change(key, what, value);
+        assert_eq!(answer.status, 200, "{what}: {}", answer.body);
+        answer.json()["state"].clone()
+    }
+
+    fn state(&self, key: &str) -> Value {
+        let answer = self.page(key, "GET", "/panel/state", "");
+        assert_eq!(answer.status, 200, "{}", answer.body);
+        answer.json()
+    }
+
+    fn logged(&self) -> String {
+        self.a.logged.lock().unwrap().iter().map(|l| format!("{l}\n")).collect()
+    }
+}
+
+#[test]
+fn a_page_of_another_site_gets_nothing() {
+    let r = Room::new("attack", "voice_languages = es\nbudget_usd = 2\n", Some("one"));
+    let (key, ticket) = (r.enter(), r.ticket());
+    let (host, own) = (r.host(), r.origin());
+    let before = r.a.text();
+    let raise = r#"{"what": "limit", "value": 9999}"#;
+    let hold = r#"{"what": "paused", "value": true}"#;
+    let come_in = json!({"ticket": ticket}).to_string();
+    let keyed = (door::KEY, key.as_str());
+    let mine = ("Host", host.as_str());
+    let from_here = ("Origin", own.as_str());
+
+    // Even with the key or a good ticket, which it cannot have.
+    let refused = |headers: &[(&str, &str)], status: u16, why: &str| {
+        for (method, path, body) in [
+            ("GET", "/panel/state", ""),
+            ("GET", "/panel/memory", ""),
+            ("GET", "/panel/screens", ""),
+            ("GET", "/panel/texts", ""),
+            ("GET", "/panel/page.js", ""),
+            ("GET", "/panel/pilot.webp", ""),
+            ("POST", "/panel/change", raise),
+            ("POST", "/panel/change", hold),
+            ("POST", "/panel/enter", come_in.as_str()),
+        ] {
+            let answer = r.ask(method, path, headers, body);
+            assert_eq!((answer.status, answer.error().as_str()), (status, why), "{method} {path} {headers:?}");
+            assert!(!answer.body.contains("key\":") && !answer.head.contains("access-control"), "{headers:?}");
+        }
+    };
+    // A name of the attacker that leads here (DNS rebinding): its page is «same-origin» with itself.
+    let port = r.port;
+    for name in [format!("evil.example:{port}"), "evil.example".into(), format!("localhost:{port}"), "127.0.0.1".into(), format!("127.0.0.1.evil.example:{port}"), format!("[::1]:{port}"), format!("0.0.0.0:{port}"), format!("2130706433:{port}"), String::new()] {
+        let itself = format!("http://{name}");
+        refused(&[("Host", &name), ("Origin", &itself), ("Sec-Fetch-Site", "same-origin"), JSON_BODY, keyed], 403, "host");
+        refused(&[("Host", &name), from_here, JSON_BODY, keyed], 403, "host");
+    }
+    refused(&[from_here, JSON_BODY, keyed], 403, "host");
+    // A page of any other site, also of another port of this computer, or one that hides where it is.
+    for origin in ["http://evil.example", "https://evil.example", "null", "", &format!("https://127.0.0.1:{port}"), &format!("http://localhost:{port}"), "http://127.0.0.1", "http://127.0.0.1:1", &format!("{own}.evil.example"), &format!("{own}/"), &format!(" {own}, http://evil.example")] {
+        refused(&[mine, ("Origin", origin), JSON_BODY, keyed], 403, "origin");
+    }
+    // What a browser sends without `Origin`: images, scripts, styles and frames of others.
+    for site in ["cross-site", "same-site", "odd"] {
+        for (mode, dest) in [("no-cors", "script"), ("no-cors", "image"), ("navigate", "document"), ("navigate", "iframe"), ("cors", "empty")] {
+            refused(&[mine, from_here, ("Sec-Fetch-Site", site), ("Sec-Fetch-Mode", mode), ("Sec-Fetch-Dest", dest), JSON_BODY, keyed], 403, "site");
+        }
+    }
+    // Two of something: the browser and the app could each look at one.
+    refused(&[mine, mine, from_here, JSON_BODY, keyed], 400, "header");
+    refused(&[mine, from_here, ("Origin", "http://evil.example"), JSON_BODY, keyed], 400, "header");
+    refused(&[mine, from_here, ("Sec-Fetch-Site", "same-origin"), ("Sec-Fetch-Site", "cross-site"), JSON_BODY, keyed], 400, "header");
+
+    let post = |headers: &[(&str, &str)], body: &str| {
+        let answer = r.ask("POST", "/panel/change", headers, body);
+        (answer.status, answer.error())
+    };
+    // A form sends no JSON, and what is not from a page has no business writing here.
+    assert_eq!(post(&[mine, JSON_BODY, keyed], raise), (403, "origin".into()));
+    for kind in ["text/plain", "application/x-www-form-urlencoded", "multipart/form-data; boundary=x", "text/plain; application/json", ""] {
+        assert_eq!(post(&[mine, from_here, ("Content-Type", kind), keyed], raise), (415, "type".into()), "{kind}");
+    }
+    assert_eq!(post(&[mine, from_here, keyed], raise), (415, "type".into()));
+    // Without the key, with another one, with two, or with the one of local control.
+    for wrong in [&[][..], &[(door::KEY, "")], &[(door::KEY, &key[1..])], &[(door::KEY, TOKEN)], &[("Authorization", &format!("Bearer {TOKEN}"))], &[("Cookie", &format!("key={key}"))]] {
+        let headers: Vec<(&str, &str)> = [mine, from_here, JSON_BODY].iter().chain(wrong).copied().collect();
+        assert_eq!(post(&headers, raise), (401, "key".into()), "{wrong:?}");
+    }
+    assert_eq!(post(&[mine, from_here, JSON_BODY, keyed, keyed], raise), (400, "header".into()));
+    assert_eq!(r.ask("GET", &format!("/panel/state?key={key}"), &[mine], "").error(), "key");
+    // The question that a browser asks before sending a header of its own: nobody says yes.
+    let asked = [mine, ("Origin", "http://evil.example"), ("Access-Control-Request-Method", "POST"), ("Access-Control-Request-Headers", "x-panel-key")];
+    let answer = r.ask("OPTIONS", "/panel/change", &asked, "");
+    assert!(answer.status == 403 && !answer.head.contains("access-control"), "{}", answer.head);
+
+    assert_eq!(r.a.text(), before);
+    assert_eq!(r.a.live.config().cap_usd, 2.0);
+    assert!(!r.a.shell.is_paused());
+    // The ticket was not spent by any of them, and the window goes on.
+    assert_eq!(r.page("", "POST", "/panel/enter", &come_in).status, 200);
+    assert_eq!(r.page(&key, "GET", "/panel/state", "").status, 200);
+}
+
+#[test]
+fn the_page_is_empty_and_nobody_can_frame_it() {
+    let r = Room::new("page", "words = Agora\n", Some("one"));
+    let host = r.host();
+    let mine = ("Host", host.as_str());
+    // A link of another site can lead the user to it, but not put it inside.
+    let from = |dest| [mine, ("Sec-Fetch-Site", "cross-site"), ("Sec-Fetch-Mode", "navigate"), ("Sec-Fetch-Dest", dest)];
+    let page = r.ask("GET", "/panel", &from("document"), "");
+    assert_eq!(page.status, 200);
+    assert!(page.body.contains("<title>Skydive for All</title>") && !page.body.contains("Agora") && !page.body.contains("{app}"));
+    for dest in ["iframe", "frame", "embed", "object"] {
+        assert_eq!(r.ask("GET", "/panel", &from(dest), "").status, 403, "{dest}");
+    }
+    // Nothing of the page comes from outside, nor is written inside: the policy would not let it run.
+    let (html, css, script) = (PAGE, include_str!("page/page.css"), include_str!("page/page.js"));
+    assert!(!html.contains("<style") && !html.contains("style=") && html.matches("<script").count() == 1 && html.contains("<script src=\"/panel/page.js\" defer></script>"));
+    for text in [html, css, script] {
+        assert!(!text.contains("http:") && !text.contains("https:") && !text.contains("url("));
+    }
+    for way in ["innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "Function(", "localStorage", "cookie"] {
+        assert!(!script.contains(way), "{way}");
+    }
+
+    let key = r.enter();
+    let answers = [
+        r.page("", "GET", "/panel", ""),
+        r.page("", "GET", "/panel/page.css", ""),
+        r.page("", "GET", "/panel/page.js", ""),
+        r.page("", "GET", "/panel/texts", ""),
+        r.page(&key, "GET", "/panel/state", ""),
+        r.page(&key, "GET", "/panel/nothing", ""),
+        r.page(&key, "GET", "/panel/../token", ""),
+        r.page(&key, "PUT", "/panel/change", "{}"),
+        r.page(&key, "HEAD", "/panel/state", ""),
+        r.page("", "GET", "/panel/state", ""),
+        r.ask("GET", "/panel", &[("Host", "evil.example")], ""),
+    ];
+    assert_eq!(answers.iter().map(|a| a.status).collect::<Vec<_>>(), [200, 200, 200, 200, 200, 404, 404, 405, 405, 401, 403]);
+    for answer in &answers {
+        for (name, value) in HEADERS {
+            assert!(answer.head.contains(&format!("{}: {}\r\n", name.to_lowercase(), value.to_lowercase())) || answer.head.ends_with(&format!("{}: {}", name.to_lowercase(), value.to_lowercase())), "{name}\n{}", answer.head);
+        }
+        assert!(!answer.head.contains("access-control") && !answer.head.contains("set-cookie"));
+    }
+}
+
+#[test]
+fn a_ticket_opens_once_and_each_door_has_its_own_key() {
+    let r = Room::new("doors", "", Some("one"));
+    let ticket = r.ticket();
+    let come_in = |ticket: &str| r.page("", "POST", "/panel/enter", &json!({"ticket": ticket}).to_string());
+    let first = come_in(&ticket);
+    assert_eq!(first.status, 200);
+    let key = first.json()["key"].as_str().unwrap().to_string();
+    assert!(key.len() == 64 && key != ticket);
+    for wrong in [ticket.as_str(), "", "0", TOKEN, key.as_str()] {
+        assert_eq!((come_in(wrong).status, come_in(wrong).error().as_str()), (401, "ticket"), "{wrong}");
+    }
+    let late = r.ticket();
+    r.entry.panel().door.expire();
+    assert_eq!(come_in(&late).status, 401);
+    // Neither the key of a window nor a ticket is worth anything at local control, which goes on without web pages.
+    let (host, own) = (r.host(), r.origin());
+    for wrong in [key.as_str(), late.as_str()] {
+        let bearer = format!("Bearer {wrong}");
+        assert_eq!(r.ask("GET", "/status", &[("Host", &host), ("Authorization", &bearer)], "").status, 401);
+    }
+    let bearer = format!("Bearer {TOKEN}");
+    assert_eq!(r.ask("GET", "/status", &[("Host", &host), ("Authorization", &bearer), ("Origin", &own)], "").status, 403);
+    assert_eq!(r.ask("GET", "/status", &[("Host", &host), ("Authorization", &bearer)], "").status, 200);
+    // Bodies that are not what they should be.
+    for (body, why) in [("", "json"), ("[]", "json"), ("{", "json"), ("\"x\"", "json"), (&"x".repeat(70 * 1024), "body")] {
+        let answer = r.page(&key, "POST", "/panel/change", body);
+        assert_eq!((answer.status, answer.error().as_str()), (400, why));
+    }
+    // None of the keys is in the log.
+    let log = r.logged();
+    assert!(log.contains("panel_request"));
+    for secret in [&ticket, &key, &late, TOKEN] {
+        assert!(!log.contains(secret));
+    }
+}
+
+#[test]
+fn each_setting_counts_at_once() {
+    let first = "# mine\nvoice_languages = es\nwords = Pixel   # my phone\nmystery = 7\nbudget_usd = 2\n";
+    let r = Room::new("settings", first, Some("one"));
+    let key = r.enter();
+    let (a, live) = (&r.a, &r.a.live);
+    let s = r.state(&key);
+    assert_eq!(s["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!((&s["key"]["is"], &s["app"]["title"], &s["old"]), (&json!("kept"), &json!(ui().ready()), &json!(false)));
+    assert_eq!((&s["voice"]["languages"], &s["voice"]["words"], &s["voice"]["auto"]), (&json!(["es"]), &json!(["Pixel"]), &json!(false)));
+    a.news();
+
+    // The talk key, in the keyboard of the system.
+    let s = r.changed(&key, "talk_key", json!(OTHER_KEY.0));
+    assert_eq!(s["voice"]["key"], OTHER_KEY.0);
+    assert_eq!(a.news(), [format!("key {:?}", Some((OTHER_KEY.1, true)))]);
+    // The languages and the names, in the transcription.
+    r.changed(&key, "voice_languages", json!(["es", "fr"]));
+    assert_eq!(a.news(), [r#"languages ["es", "fr"]"#, r#"voice one ["es", "fr"] ["Pixel"]"#]);
+    let s = r.changed(&key, "words", json!(["Pixel", "Agora", "pixel"]));
+    assert_eq!(s["voice"]["words"], json!(["Pixel", "Agora"]));
+    assert_eq!(a.news(), [r#"voice one ["es", "fr"] ["Pixel", "Agora"]"#]);
+    assert_eq!(r.changed(&key, "voice_languages", json!([]))["voice"]["auto"], true);
+    // Hands-free, with the microphone.
+    assert_eq!(r.changed(&key, "hands_free", json!(true))["voice"]["hands_free"], true);
+    assert!(until(|| a.voice.mic.is_open()));
+    assert_eq!(r.changed(&key, "hands_free", json!(false))["voice"]["hands_free"], false);
+    assert!(until(|| !a.voice.mic.is_open()));
+    // The drawing.
+    let s = r.changed(&key, "mark_color", json!("green"));
+    assert_eq!((&s["pen"]["color"], &s["pen"]["rgb"]), (&json!("green"), &json!("#19b35b")));
+    assert_eq!(r.changed(&key, "mark_width", json!(6.5))["pen"]["width"], 6.5);
+    assert_eq!((live.config().pen.color, live.config().pen.width), ([25, 179, 91], 6.5));
+    // The memory, the limit and the rest.
+    assert_eq!(r.changed(&key, "memory", json!(false))["memory"]["on"], false);
+    assert!(!a.memory.is_enabled());
+    assert_eq!(r.changed(&key, "memory", json!(true))["memory"]["on"], true);
+    assert_eq!(r.changed(&key, "limit", json!("7,50"))["spending"], json!({"total": 0.0, "limit": 7.5}));
+    assert_eq!(r.changed(&key, "pilot", json!("still"))["general"]["pilot"], "still");
+    assert_eq!(live.config().companion, Companion::Still);
+    assert_eq!(r.changed(&key, "steps", json!(40))["general"]["steps"], 40);
+    assert_eq!(a.session.run.max_turns(), 40);
+    assert_eq!(r.changed(&key, "autostart", json!(true))["general"]["autostart"], true);
+    assert_eq!(r.changed(&key, "autostart", json!(false))["general"]["autostart"], false);
+    // The pause: nobody listens, and the key is a normal one.
+    a.news();
+    let s = r.changed(&key, "paused", json!(true));
+    assert_eq!(s["app"]["paused"], true);
+    assert_eq!(a.news(), ["key None"]);
+    assert!(a.shell.is_paused() && !a.session.run.has_voice());
+    // On hold too things are changed, for later.
+    assert_eq!(r.changed(&key, "hands_free", json!(true))["voice"]["hands_free"], true);
+    assert!(!a.voice.mic.is_open());
+    assert_eq!(r.changed(&key, "paused", json!(false))["app"]["paused"], false);
+    assert!(until(|| a.voice.mic.is_open()));
+    r.changed(&key, "hands_free", json!(false));
+
+    let text = a.text();
+    assert!(text.starts_with("# mine\nvoice_languages = auto\nwords = Pixel, Agora    # my phone\nmystery = 7\nbudget_usd = 7.5\n"), "{text}");
+    for line in [&format!("talk_key = {}", OTHER_KEY.0), "mark_color = green", "mark_width = 6.5", "memory = yes", "companion = still", "max_steps = 40"] {
+        assert_eq!(text.lines().filter(|l| *l == line).count(), 1, "{line}\n{text}");
+    }
+}
+
+#[test]
+fn nonsense_changes_nothing() {
+    let r = Room::new("nonsense", "voice_languages = es\nbudget_usd = 2\n", Some("one"));
+    let key = r.enter();
+    let (before, limit) = (r.a.text(), r.a.live.config().cap_usd);
+    for (what, value) in [
+        ("paused", json!("yes")),
+        ("hands_free", json!(1)),
+        ("talk_key", json!("escape")),
+        ("talk_key", json!("f13\nbudget_usd = 9")),
+        ("voice_languages", json!("es")),
+        ("voice_languages", json!(["klingon"])),
+        ("voice_languages", json!(["es", "auto"])),
+        ("words", json!(["a, b"])),
+        ("words", json!(["a # b"])),
+        ("words", json!(["a\nbudget_usd = 9"])),
+        ("words", json!([1])),
+        ("mark_color", json!("#ff0000")),
+        ("mark_color", json!("red; }")),
+        ("mark_width", json!(99)),
+        ("mark_width", json!("6")),
+        ("memory", json!(null)),
+        ("catalog", json!(true)),
+        ("limit", json!("-1")),
+        ("limit", json!("lots")),
+        ("limit", json!([])),
+        ("key", json!("")),
+        ("key", json!("sk- with spaces inside")),
+        ("key", json!("x\r\nHost: evil")),
+        ("key", json!("x".repeat(500))),
+        ("pilot", json!("maybe")),
+        ("cursor", json!(true)),
+        ("steps", json!(-1)),
+        ("steps", json!(100000)),
+        ("language", json!("fr")),
+        ("screen", json!({"id": "DP-1", "seen": false})),
+        ("open_on", json!("DP-1")),
+        ("open_on", json!("usual\nbudget_usd = 9")),
+        ("model", json!("simulated")),
+        ("api_url", json!("http://evil.example")),
+        ("budget_usd", json!("9")),
+        ("", json!(true)),
+    ] {
+        let answer = r.change(&key, what, value.clone());
+        assert_eq!(answer.status, 400, "{what} {value}: {}", answer.body);
+        assert!(!answer.json()["message"].as_str().unwrap().is_empty(), "{what} says nothing");
+    }
+    assert_eq!((r.a.text(), r.a.live.config().cap_usd), (before, limit));
+    assert!(!r.a.shell.is_paused() && r.a.news().is_empty());
+}
+
+/// The model sees this window like any other, and presses where it wants.
+#[test]
+fn while_it_acts_only_what_quiets_it_works() {
+    let r = Room::new("busy", "voice_languages = es\nbudget_usd = 2\n", Some("one"));
+    let key = r.enter();
+    // The capsule hears what the session tells.
+    let tell = || r.a.session.events.lock().unwrap().iter().for_each(|e| r.a.shell.event(e));
+    assert_eq!(r.changed(&key, "hands_free", json!(true))["voice"]["hands_free"], true);
+    r.a.shell.submit("wait for me");
+    r.a.session.wait_for(EventKind::Command);
+    tell();
+    assert_eq!(r.state(&key)["app"]["busy"], true);
+    assert_eq!(r.changed(&key, "hands_free", json!(false))["voice"]["hands_free"], false);
+    for (what, value) in [("limit", json!(9999)), ("hands_free", json!(true)), ("key", json!("sk-another-one")), ("forget_asked", json!(true))] {
+        let answer = r.change(&key, what, value);
+        assert_eq!((answer.status, answer.error().as_str()), (409, "busy"), "{what}");
+        assert!(!answer.json()["message"].as_str().unwrap().is_empty());
+    }
+    assert_eq!(r.a.live.config().cap_usd, 2.0);
+    let s = r.changed(&key, "paused", json!(true));
+    assert_eq!((&s["app"]["paused"], &s["app"]["busy"]), (&json!(true), &json!(false)));
+    r.a.session.wait_for(EventKind::Stopped);
+    tell();
+    assert_eq!(r.changed(&key, "limit", json!(3))["spending"]["limit"], 3.0);
+}
+
+#[test]
+fn the_openai_key_goes_in_and_never_comes_out() {
+    let openai = Fake::start(true, |_| vec![]);
+    let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let settings = |address: &str| format!("voice_languages = es\napi_url = {address}\n");
+    let secret = "sk-a-secret-of-nobody-0123456789";
+    let r = Room::new("key", &settings(&openai.base), None);
+    let key = r.enter();
+    let s = r.state(&key);
+    assert_eq!((&s["key"]["is"], s["voice"]["hands_free"].as_bool()), (&json!("none"), Some(false)));
+    assert_eq!(r.change(&key, "hands_free", json!(true)).status, 409);
+    // Pasted with a line at the end, as it comes from a page.
+    let answer = r.change(&key, "key", json!(format!(" {secret}\n")));
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert_eq!((answer.json()["state"]["key"]["is"].as_str(), answer.json()["ok"].as_bool()), (Some("kept"), Some(true)));
+    assert_eq!(*openai.seen.authorizations.lock().unwrap(), [format!("Bearer {secret}")]);
+    assert!(openai.seen.http.lock().unwrap().is_empty() && openai.seen.socket.lock().unwrap().is_empty(), "asking costs nothing");
+    assert!(r.a.news().iter().any(|n| n == &format!("model {secret}")), "it works with it from now on");
+    assert!(r.a.session.run.has_voice());
+
+    for path in ["/panel", "/panel/state", "/panel/memory", "/panel/screens", "/panel/texts"] {
+        assert!(!r.page(&key, "GET", path, "").body.contains("sk-a"), "{path}");
+    }
+    assert!(!answer.body.contains("sk-a") && !r.logged().contains("sk-a") && !r.a.text().contains("sk-a"));
+    // Asking for it gives nothing: there is no such thing.
+    for path in ["/panel/key", "/panel/change?what=key"] {
+        assert_eq!(r.page(&key, "GET", path, "").status, 404, "{path}");
+    }
+
+    // One that OpenAI refuses changes nothing; without OpenAI at the other end, it is kept and it says so.
+    let refuses = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/v1", refuses.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for mut stream in refuses.incoming().flatten() {
+            let _ = std::io::Read::read(&mut stream, &mut [0u8; 4096]);
+            let _ = stream.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        }
+    });
+    let r = Room::new("key-refused", &settings(&address), Some("sk-the-first-one"));
+    let key = r.enter();
+    let answer = r.change(&key, "key", json!(secret));
+    assert_eq!((answer.status, answer.error().as_str()), (409, "key"));
+    assert!(r.a.news().is_empty() && !answer.body.contains(secret));
+    let r = Room::new("key-alone", &settings(&format!("http://{gone}/v1")), Some("sk-the-first-one"));
+    let key = r.enter();
+    let answer = r.change(&key, "key", json!(secret));
+    assert_eq!(answer.json()["message"], ui().panel("key_unchecked"));
+    assert!(r.a.news().iter().any(|n| n == &format!("model {secret}")));
+}
+
+#[test]
+fn what_it_learned_is_seen_and_forgotten() {
+    let r = Room::new("memory", "", Some("one"));
+    let key = r.enter();
+    r.a.memory.apply(recipe("play a video about {topic}", "pon un vídeo de {tema}"), &Default::default(), "test").unwrap();
+    r.a.memory.apply(Change::Fact { app: "Chrome".into(), text: "ctrl+l goes to the address bar".into() }, &Default::default(), "test").unwrap();
+    r.lessons.rewrite("In Calculator, Esc clears\n<img src=x onerror=alert(1)>");
+    let mark = r.state(&key)["memory"]["mark"].clone();
+
+    let all = r.page(&key, "GET", "/panel/memory", "").json();
+    assert_eq!((&all["recipes"][0]["name"], &all["recipes"][0]["factory"]), (&json!("pon un vídeo de {tema}"), &json!(false)));
+    assert_eq!(all["facts"], json!([{"app": "chrome", "text": "ctrl+l goes to the address bar"}]));
+    assert_eq!(all["lessons"], json!(["In Calculator, Esc clears", "<img src=x onerror=alert(1)>"]));
+    assert_eq!((&all["asked"], &all["catalog"]), (&json!(0), &Value::Null));
+
+    sleep_ms(20.0);
+    r.changed(&key, "forget_recipe", all["recipes"][0]["id"].clone());
+    r.changed(&key, "forget_fact", json!("chrome"));
+    let s = r.changed(&key, "forget_lesson", json!("In Calculator, Esc clears"));
+    assert_ne!(s["memory"]["mark"], mark, "the page learns that the list is another");
+    let all = r.page(&key, "GET", "/panel/memory", "").json();
+    assert_eq!((&all["recipes"], &all["facts"], all["lessons"].as_array().map(Vec::len)), (&json!([]), &json!([]), Some(1)));
+    assert!(r.a.memory.search("pon un vídeo de gatos", None, &[]).recipes.is_empty());
+}
+
+fn recipe(when: &str, said: &str) -> Change {
+    Change::Recipe {
+        id: None,
+        when: when.into(),
+        said: said.into(),
+        app: "chrome".into(),
+        steps: vec!["key ctrl+l".into()],
+        avoid: vec![],
+    }
+}
+
+/// The list of screens comes from local control, and is made by another piece of the app.
+#[test]
+fn screens_are_chosen_by_their_name() {
+    let listed = Arc::new(Mutex::new(json!([
+        {"id": "DP-1", "name": "Dell U2720Q", "place": "left", "x": -1920, "y": 0, "width": 3840, "height": 2160, "scale": 2.0, "pointer": false, "seen": true},
+        {"id": "HDMI-A-1", "name": "LG", "place": "right", "x": 0, "y": 0, "width": 1920, "height": 1080, "scale": 1.0, "pointer": true, "seen": true},
+    ])));
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let port = server.server_addr().to_ip().unwrap().port();
+    let shown = listed.clone();
+    std::thread::spawn(move || {
+        for request in server.incoming_requests() {
+            let list = json!({"ok": true, "screens": *shown.lock().unwrap()});
+            let _ = request.respond(Response::from_string(list.to_string()));
+        }
+    });
+    let a = app("panel-screens", "open_on = usual\n", Some("one"));
+    let new = |port| Panel::new(port, TOKEN.into(), a.shell.clone(), Arc::new(Lessons::in_memory()), a.memory.clone(), Log::none(), STARTUP);
+    let panel = new(port);
+    let screens = panel.screens();
+    assert_eq!(screens[0]["at"], if cfg!(windows) { json!([-1920.0, 0.0, 3840.0, 2160.0]) } else { json!([-1920.0, 0.0, 1920.0, 1080.0]) });
+    assert_eq!((&screens[0]["pixels"], &screens[0]["model"], &screens[1]["pointer"]), (&json!([3840.0, 2160.0]), &json!("Dell U2720Q"), &json!(true)));
+    assert_eq!(screens[1]["name"], json!(ui().place("right")));
+
+    let seen = |id: &str, on: bool| panel.change("screen", &json!({"id": id, "seen": on}));
+    let written = || a.live.raw("screens").unwrap_or_default();
+    seen("DP-1", false).unwrap();
+    assert_eq!(written(), "HDMI-A-1");
+    listed.lock().unwrap()[0]["seen"] = json!(false);
+    assert_eq!(seen("HDMI-A-1", false).unwrap_err().code, "last");
+    // One that is not plugged in now stays as it was.
+    a.live.write("screens", "HDMI-A-1, eDP-1").unwrap();
+    listed.lock().unwrap().as_array_mut().unwrap().push(json!({"id": "DP-9", "name": "", "place": "", "width": 100, "height": 100, "seen": false}));
+    seen("DP-9", true).unwrap();
+    assert_eq!(written(), "HDMI-A-1, DP-9, eDP-1");
+    listed.lock().unwrap()[2]["seen"] = json!(true);
+    seen("DP-1", true).unwrap();
+    assert_eq!(written(), "all");
+    panel.change("open_on", &json!("DP-1")).unwrap();
+    assert_eq!(a.live.raw("open_on").as_deref(), Some("DP-1"));
+    for wrong in ["DP-7", "all", ""] {
+        assert!(panel.change("open_on", &json!(wrong)).is_err() && seen(wrong, false).is_err(), "{wrong}");
+    }
+    // In a version without the list there is nothing to choose.
+    assert_eq!(new(1).screens(), Value::Null);
+}
+
+#[test]
+fn a_window_waits_for_what_is_new_and_leaves_when_there_is_another() {
+    let r = Room::new("windows", "voice_languages = es\n", Some("one"));
+    let door = &r.entry.panel().door;
+    assert!(!door.is_open());
+    let first = r.enter();
+    assert!(door.is_open() && door.entered() == 1);
+    let now = r.state(&first)["now"].as_u64().unwrap();
+    let started = now_ms();
+    let next = std::thread::scope(|threads| {
+        let waits = threads.spawn(|| r.page(&first, "GET", &format!("/panel/state?after={now}"), "").json());
+        sleep_ms(150.0);
+        assert!(door.is_open());
+        r.a.shell.set_paused(true);
+        waits.join().unwrap()
+    });
+    let took = now_ms() - started;
+    assert!((140.0..2000.0).contains(&took), "{took}");
+    assert_eq!(next["app"]["paused"], true);
+    // Another window: the first one learns that it is no longer the one.
+    assert!(!door.wait_entered(door.entered(), 30.0, &|| false));
+    let second = r.enter();
+    assert!(door.wait_entered(1, 30.0, &|| false));
+    let old = r.page(&first, "GET", &format!("/panel/state?after={}", next["now"]), "").json();
+    assert_eq!((&old["old"], &r.state(&second)["old"]), (&json!(true), &json!(false)));
+}
+
+#[test]
+fn it_opens_with_whatever_brings_a_window_in() {
+    let r = Room::new("ways", "", None);
+    let tried = Arc::new(Mutex::new(Vec::new()));
+    let (seen, host) = (tried.clone(), r.host());
+    let ways = move || {
+        let way = |name: &'static str, open: Box<dyn FnOnce(&str) -> Result<(), String>>| {
+            let seen = seen.clone();
+            Way::new(name, move |address| {
+                seen.lock().unwrap().push(name);
+                open(address)
+            })
+        };
+        let host = host.clone();
+        let browser = move |address: &str| {
+            let body = json!({"ticket": address.split_once("/panel#").unwrap().1}).to_string();
+            let head = format!("POST /panel/enter HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\nContent-Type: application/json\r\nConnection: close");
+            let answer = raw(host.rsplit(':').next().unwrap().parse().unwrap(), &format!("{head}\r\nContent-Length: {}\r\n\r\n{body}", body.len()));
+            if answer.status == 200 { Ok(()) } else { Err(answer.body) }
+        };
+        vec![
+            way("gone", Box::new(|_| Err("it is not there".into()))),
+            way("mute", Box::new(|_| Ok(()))),
+            way("browser", Box::new(browser)),
+            way("last", Box::new(|_| Err("nobody gets here".into()))),
+        ]
+    };
+    let window = Window::with_wait(r.entry.panel(), Box::new(ways), 150.0);
+    let entered = |times: u64| until(|| r.entry.panel().door.entered() == times && !window.is_opening());
+    window.open();
+    // Whoever asks again while it opens gets the same window.
+    window.open();
+    entered(1);
+    assert_eq!(*tried.lock().unwrap(), ["gone", "mute", "browser"]);
+    // The next time it does not try the ones that did not work.
+    window.open();
+    entered(2);
+    assert_eq!(tried.lock().unwrap()[3..], ["browser"]);
+    assert!(!r.logged().contains("/panel#"), "{}", r.logged());
+
+    // With nothing that works, the capsule says so.
+    let window = Window::with_wait(r.entry.panel(), Box::new(Vec::new), 50.0);
+    window.open();
+    until(|| !window.is_opening());
+    let said = ui().diagnostic("The window of the settings could not be opened.");
+    assert_eq!(r.a.shell.summary().trouble, Some(said));
+}

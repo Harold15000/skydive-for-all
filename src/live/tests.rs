@@ -1,6 +1,8 @@
-//! The settings changing with the whole session running, over fake parts.
+//! The settings changing with the whole session running, over fake parts. The window of the settings is tested over the same.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
+
+use serde_json::Value;
 
 use super::*;
 use crate::core::clock::sleep_ms;
@@ -11,18 +13,21 @@ use crate::core::rejection::Rejection;
 use crate::core::talk::TalkGesture;
 use crate::run::tests::{FakeVoice, Session, fake_voice, until};
 
-struct App {
-    live: Arc<Live>,
-    shell: Arc<Shell>,
-    session: Session,
-    switch: Arc<Switch>,
-    data: PathBuf,
+pub struct App {
+    pub live: Arc<Live>,
+    pub shell: Arc<Shell>,
+    pub session: Session,
+    pub switch: Arc<Switch>,
+    pub memory: Arc<Memory>,
+    pub data: PathBuf,
     /// What the parts of the system were asked for, in order.
     asked: Arc<Mutex<Vec<String>>>,
-    voice: Arc<FakeVoice>,
+    pub voice: Arc<FakeVoice>,
+    pub log: Log,
+    pub logged: Arc<Mutex<Vec<Value>>>,
 }
 
-fn app(name: &str, settings: &str, key: Option<&str>) -> App {
+pub fn app(name: &str, settings: &str, key: Option<&str>) -> App {
     let data = std::env::temp_dir().join(format!("skydive-live-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&data);
     std::fs::create_dir_all(&data).unwrap();
@@ -52,6 +57,8 @@ fn app(name: &str, settings: &str, key: Option<&str>) -> App {
     let shell = Shell::new(Box::new(|_| {}), Box::new(|| {}), parts::no_voice(&config, key.as_ref()), config.talk_key.label());
     shell.set_companion(config.companion, Some(data.clone()));
     shell.attach(session.run.clone());
+    let memory = Arc::new(Memory::load(data.join("recipes.json"), Os::Linux));
+    let (log, logged) = Log::memory();
     let live = Live::start(Setup {
         data: data.clone(),
         config,
@@ -60,22 +67,23 @@ fn app(name: &str, settings: &str, key: Option<&str>) -> App {
         run: session.run.clone(),
         switch: switch.clone(),
         spend: Arc::new(Spend::in_memory(5.0)),
-        memory: Arc::new(Memory::in_memory(Os::Linux)),
-        log: Log::none(),
+        memory: memory.clone(),
+        log: log.clone(),
         system,
     })
     .unwrap();
-    App { live, shell, session, switch, data, asked, voice }
+    App { live, shell, session, switch, memory, data, asked, voice, log, logged }
 }
 
 impl App {
     /// What was asked of the system since the last time.
-    fn news(&self) -> Vec<String> {
+    pub fn news(&self) -> Vec<String> {
         assert!(self.live.wait(5000.0));
         std::mem::take(&mut *self.asked.lock().unwrap())
     }
 
-    fn text(&self) -> String {
+    /// The settings file.
+    pub fn text(&self) -> String {
         std::fs::read_to_string(self.data.join(config::FILE)).unwrap()
     }
 }

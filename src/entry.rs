@@ -1,11 +1,12 @@
 //! Local control: HTTP on 127.0.0.1 with a token, so that an assistant (or another program of the same user) can send
 //! tasks, read how they ended and look after the lessons. The token is in the file `token` of the data folder; the app
 //! creates it when it starts and `skydive-for-all ctl` reads it from there. It does not answer web pages: with an `Origin`
-//! header, or another `Host`, nothing. The calls are in `docs/LOCAL-API.md`.
+//! header, or another `Host`, nothing. The calls are in `docs/LOCAL-API.md`. What starts with `/panel` is not of this: it
+//! is the window of the settings (`src/panel/`), which does not take the token.
 
 use std::collections::HashSet;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
@@ -22,8 +23,12 @@ use crate::core::lessons::{Learned, Lessons};
 use crate::core::log::Log;
 use crate::core::memory::{Change, Memory};
 use crate::core::screen::{FrameSource, settled};
+use crate::panel::Panel;
+use crate::panel::door::same;
 
 pub const TOKEN_FILE: &str = "token";
+/// The port, only while it is not the one of the settings because somebody else has that one.
+const PORT_FILE: &str = "port";
 /// The maximum wait time for a request at the end of a task.
 pub const MOST_WAIT_S: f64 = 600.0;
 pub const DEFAULT_WAIT_S: f64 = 120.0;
@@ -51,9 +56,9 @@ pub fn token(data: &Path) -> Result<String, String> {
     Ok(token)
 }
 
-/// Compares without stopping at the first difference.
-fn same(a: &str, b: &str) -> bool {
-    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+/// Where the app of this data folder answers, with this port in its settings.
+pub fn port(data: &Path, port: u16) -> u16 {
+    std::fs::read_to_string(data.join(PORT_FILE)).ok().and_then(|text| text.trim().parse().ok()).unwrap_or(port)
 }
 
 /// What the input can inspect about the system, for diagnostics and for a companion.
@@ -73,6 +78,8 @@ struct Ctx {
     memory: Arc<Memory>,
     log: Log,
     looks: Option<Looks>,
+    /// The window of the settings, at the same port and behind a door of its own.
+    panel: Arc<Panel>,
 }
 
 enum Reply {
@@ -114,9 +121,48 @@ pub struct Entry {
     server: Arc<Server>,
     closed: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
+    panel: Arc<Panel>,
+    /// The file with the port, if it is not the one of the settings.
+    port_file: Option<PathBuf>,
+}
+
+fn listen(port: u16) -> Result<Server, String> {
+    Server::http(("127.0.0.1", port)).map_err(|e| format!("could not open 127.0.0.1:{port}: {e}"))
 }
 
 impl Entry {
+    /// At the port of the settings or, if somebody else has it (another user of the computer with the app open), at any
+    /// other one, which is written down for `ctl` and the SDK.
+    pub fn open(
+        data: &Path,
+        port: u16,
+        shell: Arc<Shell>,
+        lessons: Arc<Lessons>,
+        memory: Arc<Memory>,
+        log: Log,
+        looks: Option<Looks>,
+    ) -> Result<Entry, String> {
+        let file = data.join(PORT_FILE);
+        let was_elsewhere = std::fs::remove_file(&file).is_ok();
+        let server = listen(port);
+        if server.is_err() || was_elsewhere {
+            // Whoever has that port can have been sent the token: that one is over.
+            let _ = std::fs::remove_file(data.join(TOKEN_FILE));
+        }
+        let token = token(data)?;
+        let error = match server {
+            Ok(server) => return Entry::over(server, port, token, shell, lessons, memory, log, looks),
+            Err(e) => e,
+        };
+        let server = listen(0)?;
+        let other = server.server_addr().to_ip().ok_or("no port")?.port();
+        write_private(&file, &other.to_string()).map_err(|e| format!("could not save the port: {e}"))?;
+        log.write("entry_port", json!({"port": other, "error": error}));
+        let mut entry = Entry::over(server, other, token, shell, lessons, memory, log, looks)?;
+        entry.port_file = Some(file);
+        Ok(entry)
+    }
+
     pub fn start(
         port: u16,
         token: String,
@@ -126,9 +172,24 @@ impl Entry {
         log: Log,
         looks: Option<Looks>,
     ) -> Result<Entry, String> {
-        let server = Arc::new(Server::http(("127.0.0.1", port)).map_err(|e| format!("could not open 127.0.0.1:{port}: {e}"))?);
+        Entry::over(listen(port)?, port, token, shell, lessons, memory, log, looks)
+    }
+
+    fn over(
+        server: Server,
+        port: u16,
+        token: String,
+        shell: Arc<Shell>,
+        lessons: Arc<Lessons>,
+        memory: Arc<Memory>,
+        log: Log,
+        looks: Option<Looks>,
+    ) -> Result<Entry, String> {
+        let server = Arc::new(server);
         let closed = Arc::new(AtomicBool::new(false));
-        let ctx = Arc::new(Ctx { port, token, shell, lessons, memory, log, looks });
+        let panel = Panel::new(port, token.clone(), shell.clone(), lessons.clone(), memory.clone(), log.clone(), crate::panel::STARTUP);
+        let panel = Arc::new(panel);
+        let ctx = Arc::new(Ctx { port, token, shell, lessons, memory, log, looks, panel: panel.clone() });
         let (srv, done) = (server.clone(), closed.clone());
         let thread = std::thread::Builder::new()
             .name("control".into())
@@ -146,7 +207,11 @@ impl Entry {
                 }
             })
             .map_err(|e| e.to_string())?;
-        Ok(Entry { server, closed, thread: Some(thread) })
+        Ok(Entry { server, closed, thread: Some(thread), panel, port_file: None })
+    }
+
+    pub fn panel(&self) -> Arc<Panel> {
+        self.panel.clone()
     }
 
     pub fn close(&mut self) {
@@ -154,6 +219,9 @@ impl Entry {
         self.server.unblock();
         if let Some(t) = self.thread.take() {
             let _ = t.join();
+        }
+        if let Some(file) = self.port_file.take() {
+            let _ = std::fs::remove_file(file);
         }
     }
 }
@@ -178,8 +246,11 @@ fn timed_out(text: &str, after: u64) -> Value {
 }
 
 fn handle(mut request: Request, ctx: &Ctx) {
-    let reply = route(&mut request, ctx);
     let path = request.url().split('?').next().unwrap_or("").to_string();
+    if crate::panel::is_here(&path) {
+        return ctx.panel.serve(request);
+    }
+    let reply = route(&mut request, ctx);
     let status = match &reply {
         Reply::Json(status, _) => *status,
         Reply::Jpeg(..) => 200,
@@ -576,6 +647,36 @@ mod tests {
         assert_eq!(call(port, &token, "POST", "/recipe/delete", &format!("{{\"id\": \"{id}\"}}"), "").0, 200);
         assert_eq!(call(port, &token, "POST", "/recipe/delete", &format!("{{\"id\": \"{id}\"}}"), "").0, 404);
         assert_eq!(memory.recipe_count(), 0);
+    }
+
+    /// Another user of the computer can have the app open, and so the port of the settings.
+    #[test]
+    fn with_the_port_taken_it_answers_at_another_one() {
+        let data = std::env::temp_dir().join(format!("skydive-port-{}", std::process::id()));
+        std::fs::create_dir_all(&data).unwrap();
+        let open = |port_in_settings: u16| {
+            let shell = Shell::new(Box::new(|_| {}), Box::new(|| {}), None, "Right Ctrl");
+            Entry::open(&data, port_in_settings, shell, Arc::new(Lessons::in_memory()), mem(), Log::none(), None).unwrap()
+        };
+        let works = |port: u16, token: &str| call(port, token, "GET", "/status", "", "").0 == 200;
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let usual = taken.local_addr().unwrap().port();
+        let before = token(&data).unwrap();
+        {
+            let entry = open(usual);
+            let (own, now) = (port(&data, usual), token(&data).unwrap());
+            assert!(own != usual && works(own, &now));
+            assert_eq!(entry.panel().door.address(), format!("http://127.0.0.1:{own}"));
+            // The one that has the port can have been sent the old one.
+            assert!(now != before && !works(own, &before));
+        }
+        // Once closed, nobody is sent there; and with the port free, everything is as always.
+        assert_eq!(port(&data, usual), usual);
+        drop(taken);
+        let kept = token(&data).unwrap();
+        let _entry = open(usual);
+        assert!(port(&data, usual) == usual && works(usual, &kept));
+        std::fs::remove_dir_all(&data).unwrap();
     }
 
     #[test]

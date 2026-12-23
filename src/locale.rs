@@ -1,8 +1,10 @@
 //! The language of the app itself: the capsule, its menu and its notices. What people say or type, what the model
 //! answers and the names of the settings are never translated.
 //!
-//! The source text is English. To add a language: add it to `Locale`, give it a text in each `match`, and a table of
-//! fixed notices like `SPANISH`.
+//! The source text is English. To add a language: add it to `Locale`, give it a text in each `match`, a table of fixed
+//! notices like `SPANISH`, and its column in the texts of the panel (`locale/panel.rs`).
+
+mod panel;
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -103,6 +105,7 @@ const SPANISH: &[(&str, &str)] = &[
     ("OpenAI answered with a redirect, which is not followed.", "OpenAI contestó con una redirección, que no se sigue."),
     ("Spending limit reached. Raise it in Settings.", "Se llegó al tope de gasto. Súbelo en Ajustes."),
     ("The app is paused.", "La app está en pausa."),
+    ("The window of the settings could not be opened.", "No se pudo abrir la ventana de los ajustes."),
     ("Could not read the model's answer.", "La respuesta del modelo no se pudo leer."),
     ("Could not open the microphone.", "No se pudo abrir el micrófono."),
     ("The microphone stopped.", "El micrófono se paró."),
@@ -282,7 +285,7 @@ impl Locale {
 
     /// What it means that the whole app is on hold.
     pub fn on_hold(self) -> &'static str {
-        self.text("It does not listen, look or spend", "No escucha, no mira y no gasta")
+        self.panel("on_hold")
     }
 
     pub fn turn_option(self, turns: usize) -> String {

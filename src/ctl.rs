@@ -3,7 +3,8 @@
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::time::Duration;
+use std::path::Path;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -227,19 +228,50 @@ fn send(port: u16, token: &str, call: &Call) -> Result<Answer, String> {
     Ok(Answer { status, head, body: if chunked { unchunk(body) } else { body.to_vec() } })
 }
 
-/// Sends a task to the running session, without waiting for it to finish (for the «Escribir tarea…» box on Linux).
-pub fn send_task(text: &str) -> Result<(), String> {
-    let data = data_dir()?;
-    let config = Config::load(&data);
+/// What local control answers to a question, for another piece of the app: the settings ask it which screens there are.
+pub fn ask(port: u16, token: &str, path: &str) -> Result<Value, String> {
+    let answer = send(port, token, &call("GET", path, None, 5.0))?;
+    if !(200..300).contains(&answer.status) {
+        return Err(format!("{path}: {}", answer.status));
+    }
+    serde_json::from_slice(&answer.body).map_err(|e| format!("{path}: {e}"))
+}
+
+/// The port and the token of the app of this data folder.
+fn address(data: &Path) -> Result<(u16, String), String> {
     let token = std::fs::read_to_string(data.join(crate::entry::TOKEN_FILE))
         .map_err(|_| concat!("there is no token: start ", app_name!(), " once.").to_string())?;
-    let answer = send(config.port, token.trim(), &call("POST", "/task", Some(json!({"text": text})), 10.0))?;
+    Ok((crate::entry::port(data, Config::load(data).port), token.trim().to_string()))
+}
+
+fn order(path: &str, body: Option<Value>) -> Result<(), String> {
+    let (port, token) = address(&data_dir()?)?;
+    let answer = send(port, &token, &call("POST", path, body, 10.0))?;
     if (200..300).contains(&answer.status) {
         Ok(())
     } else {
         let body: Value = serde_json::from_slice(&answer.body).unwrap_or(Value::Null);
-        Err(body["message"].as_str().or(body["error"].as_str()).unwrap_or("the app refused the task").to_string())
+        Err(body["message"].as_str().or(body["error"].as_str()).unwrap_or("the app refused it").to_string())
     }
+}
+
+/// Sends a task to the running session, without waiting for it to finish (for the «Escribir tarea…» box on Linux).
+pub fn send_task(text: &str) -> Result<(), String> {
+    order("/task", Some(json!({"text": text})))
+}
+
+/// The app is already open. Opening it again shows its settings; if it opens with the session (`show` false), there is
+/// nothing to do.
+pub fn open_again(show: bool) -> Result<(), String> {
+    // One that is still starting does not answer yet.
+    let until = Instant::now() + Duration::from_secs(3);
+    while show && order("/show-panel", None).is_err() {
+        if Instant::now() > until {
+            return Err(concat!(app_name!(), " is already running.").into());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    Ok(())
 }
 
 /// Returns the exit code: 0 ok, 1 input said no, 2 usage, 3 no connection.
@@ -262,12 +294,14 @@ pub fn main(args: &[String]) -> i32 {
             return 3;
         }
     };
-    let config = Config::load(&data);
-    let Ok(token) = std::fs::read_to_string(data.join(crate::entry::TOKEN_FILE)) else {
-        eprintln!(concat!(tech_name!(), " ctl: there is no token: start ", app_name!(), " once."));
-        return 3;
+    let (port, token) = match address(&data) {
+        Ok(found) => found,
+        Err(e) => {
+            eprintln!("{} ctl: {e}", crate::brand::TECH);
+            return 3;
+        }
     };
-    match send(config.port, token.trim(), &call) {
+    match send(port, &token, &call) {
         Ok(answer) if answer.header("content-type") == Some("image/jpeg") => {
             let Some(file) = &call.save_to else { return 1 };
             if let Err(e) = std::fs::write(file, &answer.body) {

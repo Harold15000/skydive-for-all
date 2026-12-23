@@ -1,0 +1,50 @@
+<!doctype html>
+<!-- The browser does not offer to translate it: that would send what the app has learned to somebody else. -->
+<html lang="en" translate="no">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="google" content="notranslate">
+<title>{app}</title>
+<link rel="icon" href="/panel/icon.png">
+<link rel="stylesheet" href="/panel/page.css">
+<script src="/panel/page.js" defer></script>
+</head>
+<body>
+<div class="app" id="app" hidden>
+  <aside class="sky" id="side">
+    <h1 class="brand" id="brand">{app}</h1>
+    <svg class="pilot" viewBox="0 30 768 700" aria-hidden="true">
+      <g>
+        <image href="/panel/pilot.webp" width="768" height="768"/>
+        <path d="M262 470h244v154H262z" fill="#07193d"/>
+        <g class="awake" fill="#5affcb"><rect x="278" y="488" width="54" height="119" rx="27"/><rect x="435" y="488" width="54" height="119" rx="27"/></g>
+        <g class="asleep" fill="#5affcb"><rect x="262" y="534" width="86" height="28" rx="14"/><rect x="419" y="534" width="86" height="28" rx="14"/></g>
+      </g>
+    </svg>
+    <p class="state" id="state" role="status"></p>
+    <p class="how" id="how"></p>
+    <button class="main" id="main" type="button"></button>
+    <p class="esc" id="esc"></p>
+    <i class="cloud c1"></i><i class="cloud c2"></i><i class="cloud c3"></i>
+  </aside>
+  <main class="set" id="set"></main>
+</div>
+<div class="alone" id="alone" hidden>
+  <svg class="pilot" viewBox="0 30 768 700" aria-hidden="true"><image href="/panel/pilot.webp" width="768" height="768"/></svg>
+  <h1 id="alone-title"></h1>
+  <p id="alone-about"></p>
+</div>
+<template id="sample">
+  <svg viewBox="0 0 640 230" aria-hidden="true">
+    <rect class="paper" x="40" y="26" width="560" height="178" rx="10"/>
+    <g class="lines"><rect x="66" y="52" width="150" height="14" rx="7"/><rect x="66" y="84" width="150" height="10" rx="5"/><rect x="66" y="106" width="210" height="10" rx="5"/><rect x="66" y="128" width="236" height="10" rx="5"/></g>
+    <rect class="ink" x="452" y="132" width="112" height="38" rx="8"/>
+    <text class="on-ink" x="508" y="157" text-anchor="middle"></text>
+    <g class="mark"><path d="M440 154c-4-28 34-42 72-42s68 14 66 40-36 38-72 38-70-10-66-40"/><path d="M340 74c34-10 66 4 88 34M428 86v23h-23"/></g>
+    <text class="word" x="332" y="80" text-anchor="end"></text>
+  </svg>
+</template>
+</body>
+</html>

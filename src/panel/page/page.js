@@ -1,0 +1,625 @@
+// The window of the settings. The app says how everything is, what can be chosen and with which words; this page shows it,
+// asks for the changes and writes no HTML from a text.
+'use strict';
+
+const KEPT = 'panel-key';
+const FEW = 8;
+const TABS = {
+  screens: ['tab_screens', screens],
+  voice: ['tab_voice', voice],
+  drawing: ['tab_drawing', drawing],
+  memory: ['tab_memory', memory],
+  spending: ['tab_spending', spending],
+  general: ['tab_general', general],
+};
+const ENDS = {
+  shut: ['shut_title', 'shut_about'],
+  gone: ['gone_title', 'gone_about'],
+  moved: ['moved_title', 'moved_about'],
+};
+
+let texts = {}, lang = '', key = '';
+/** The last state the app gave, and the changes that are on their way: until they are back, nothing else is shown. */
+let last = null, asking = 0, over = false;
+/** The last change of each setting that was asked for. */
+const turns = {};
+let tab = '', updates = [], rows = 0;
+/** The lists that are asked for apart: what it has learned, and the screens. */
+let learned = null, monitors = null;
+
+const $ = id => document.getElementById(id);
+const pause = ms => new Promise(done => setTimeout(done, ms));
+const t = (name, holes = {}) => (texts[name] ?? '').replace(/\{(\w+)\}/g, (all, hole) => holes[hole] ?? all);
+const capital = text => text.charAt(0).toLocaleUpperCase(lang) + text.slice(1);
+const plain = text => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+/** An element with its properties, its listeners (`onclick`) and its children. */
+function el(tag, props = {}, ...children) {
+  const e = document.createElement(tag);
+  for (const [name, value] of Object.entries(props)) {
+    if (value == null) continue;
+    if (typeof value === 'function') e.addEventListener(name.slice(2), value);
+    else if (name in e) e[name] = value;
+    else e.setAttribute(name, value);
+  }
+  e.append(...children.filter(child => child != null));
+  return e;
+}
+
+// What is asked of the app.
+
+async function ask(path, body) {
+  const options = {headers: {'X-Panel-Key': key}, cache: 'no-store'};
+  if (body) {
+    options.method = 'POST';
+    options.headers['Content-Type'] = 'application/json';
+    options.body = JSON.stringify(body);
+  }
+  try {
+    const answer = await fetch(path, options);
+    return {status: answer.status, ...await answer.json()};
+  } catch {
+    return {status: 0};
+  }
+}
+
+/** Asks for a change and says in its row how it went. What the page shows afterwards is what the app answers. A `value` that
+ * starts from the one there is, like one more name for a list, comes as a function. */
+async function change(what, value, row, words = {}) {
+  asking++;
+  say(row, words.meanwhile ?? '');
+  const turn = async before => {
+    // Of the same setting, one at a time: whoever writes two names in a hurry gets both.
+    await before;
+    const answer = await ask('/panel/change', {what, value: typeof value === 'function' ? value() : value});
+    if (answer.state) await take(answer.state);
+    return answer;
+  };
+  const answer = await (turns[what] = turn(turns[what]));
+  asking--;
+  if (last) show(last);
+  say(row, answer.message || (answer.ok ? words.done ?? '' : t('failed')), !answer.ok);
+  return answer.ok === true;
+}
+
+async function take(state) {
+  if (state.lang !== lang) await speak();
+  if (last && state.now < last.now) return;
+  const first = !last;
+  last = state;
+  if (!$('tabs')) build();
+  if (!asking) show(state);
+  if (first) begin(state);
+}
+
+/** Follows the app: it answers when something changes. */
+async function follow() {
+  let lost = 0;
+  while (!over) {
+    const state = await ask('/panel/state' + (last ? `?after=${last.now}` : ''));
+    if (state.status === 200) {
+      lost = 0;
+      if (state.old) return end('moved');
+      await take(state);
+    } else if (state.status === 401) {
+      return end('shut');
+    } else if (++lost > 3) {
+      return end('gone');
+    }
+    await pause(lost ? 500 : 150);
+  }
+}
+
+async function speak() {
+  const answer = await ask('/panel/texts');
+  if (answer.status !== 200) return;
+  ({texts, lang} = answer);
+  document.documentElement.lang = lang;
+  document.title = `${$('brand').textContent} · ${t('settings')}`;
+  if ($('tabs')) build();
+}
+
+async function start() {
+  const ticket = location.hash.slice(1);
+  // It is good only once, and there is no reason to leave it in sight.
+  history.replaceState(null, '', location.pathname);
+  await speak();
+  key = sessionStorage.getItem(KEPT) ?? '';
+  if (ticket) {
+    const answer = await ask('/panel/enter', {ticket});
+    if (answer.key) sessionStorage.setItem(KEPT, key = answer.key);
+  }
+  if (!key) return end('shut');
+  monitors = (await ask('/panel/screens')).screens ?? null;
+  follow();
+}
+
+/** There is nothing to do here any more. A window that the app opened closes; a tab of the browser says why. */
+function end(why) {
+  over = true;
+  if (why !== 'shut') window.close();
+  const [title, about] = ENDS[why];
+  $('alone-title').textContent = t(title);
+  $('alone-about').textContent = t(about);
+  $('app').hidden = true;
+  $('alone').hidden = false;
+}
+
+// The page.
+
+function build() {
+  const focused = document.activeElement?.id;
+  updates = [];
+  const tabs = el('div', {id: 'tabs', className: 'tabs', role: 'tablist', 'aria-label': t('settings'), onkeydown: move});
+  const sections = Object.entries(TABS).map(([name, [text, make]]) => {
+    tabs.append(el('button', {
+      id: 'tab-' + name, type: 'button', role: 'tab', 'aria-controls': 'panel-' + name, textContent: t(text), onclick: () => open(name),
+    }));
+    return el('section', {id: 'panel-' + name, role: 'tabpanel', 'aria-labelledby': 'tab-' + name}, ...make());
+  });
+  const busy = el('p', {className: 'busy', textContent: t('busy')});
+  updates.push(state => { busy.hidden = !state.app.busy; });
+  $('set').replaceChildren(tabs, busy, ...sections);
+  $('side').setAttribute('aria-label', t('state'));
+  updates.push(side, state => {
+    // What the model writes while it uses the computer is not kept.
+    for (const field of document.querySelectorAll('.txt:not([type=search])')) field.readOnly = state.app.busy;
+  });
+  if (tab) open(tab);
+  if (focused) $(focused)?.focus();
+}
+
+function show(state) {
+  for (const update of updates) update(state);
+}
+
+/** The first time: where to start. */
+function begin(state) {
+  $('app').hidden = false;
+  open(state.key.is === 'none' ? 'spending' : hasScreens() ? 'screens' : 'voice');
+  if (state.key.is === 'none') $('c-key').click();
+}
+
+function open(name) {
+  tab = name;
+  for (const other of Object.keys(TABS)) {
+    const [button, chosen] = [$('tab-' + other), other === name];
+    button.setAttribute('aria-selected', chosen);
+    button.tabIndex = chosen ? 0 : -1;
+    $('panel-' + other).hidden = !chosen;
+  }
+  $('tab-' + name).scrollIntoView({block: 'nearest', inline: 'nearest'});
+  look();
+}
+
+/** The arrows go from one tab to the next. */
+function move(event) {
+  const shown = Object.keys(TABS).filter(name => !$('tab-' + name).hidden);
+  const at = shown.indexOf(tab);
+  const to = {ArrowRight: at + 1, ArrowLeft: at - 1, Home: 0, End: shown.length - 1}[event.key];
+  if (to === undefined) return;
+  event.preventDefault();
+  const name = shown[(to + shown.length) % shown.length];
+  open(name);
+  $('tab-' + name).focus();
+}
+
+/** Brings the list of the tab in view, if it is one of those with a list. */
+async function look() {
+  if (tab === 'memory') {
+    const answer = await ask('/panel/memory');
+    if (answer.status === 200) learned = answer;
+  } else {
+    monitors = (await ask('/panel/screens')).screens ?? null;
+  }
+  if (last && !asking) show(last);
+}
+
+function side(state) {
+  const {app, voice} = state;
+  const missing = state.key.is === 'none' && !app.paused;
+  const [title, how, name] = [$('state'), $('how'), voice.key_name];
+  const said = missing ? t('no_key_title') : app.title;
+  // The same words again would be read out loud again.
+  if (title.textContent !== said) title.textContent = said;
+  title.classList.toggle('long', said.length > 12);
+  how.textContent = app.paused ? t('on_hold')
+    : missing ? t('no_key_about')
+    : app.trouble ? app.trouble
+    : state.key.is === 'test' ? t('simulated_about')
+    : voice.hands_free ? t('just_talk')
+    : t('hold_and_talk', {key: name});
+  $('app').classList.toggle('off', app.paused);
+  $('main').textContent = app.paused ? t('resume') : missing ? t('key_add') : t('pause');
+  $('main').onclick = () => missing ? askForKey() : change('paused', !app.paused, {said: $('esc')});
+  $('esc').textContent = app.paused ? t('key_is_free', {key: name}) : t('esc_stops');
+  // What fails can be the keyboard, and then Esc stops nothing.
+  $('esc').className = !app.paused && app.trouble ? 'esc mute' : 'esc';
+}
+
+function askForKey() {
+  open('spending');
+  $('c-key').click();
+}
+
+// The pieces of a tab.
+
+/** A row: what it is, what it means, its control and what happened with the last change. */
+function row(name, about, control, {wrap, below, target = control} = {}) {
+  const id = 'row-' + ++rows;
+  const info = el('p', {id: id + '-about', className: 'about', textContent: about ?? '', hidden: !about});
+  const said = el('p', {className: 'said', role: 'status'});
+  target?.setAttribute('aria-labelledby', id);
+  if (about) target?.setAttribute('aria-describedby', info.id);
+  const whole = el('div', {className: wrap ? 'row wrap' : 'row'}, el('div', {}, el('b', {id, textContent: name}), info, ...below ?? [], said), control);
+  return Object.assign(whole, {info, said});
+}
+
+function say(row, text, wrong) {
+  const said = row.said;
+  clearTimeout(said.timer);
+  if (said.id === 'esc') {
+    // The left side has no line of its own for this: only what goes wrong is worth it.
+    if (wrong) Object.assign(said, {textContent: text, className: 'esc bad'});
+    return;
+  }
+  said.className = wrong ? 'said bad' : 'said';
+  said.setAttribute('role', wrong ? 'alert' : 'status');
+  said.textContent = text;
+  if (text && !wrong) said.timer = setTimeout(() => { said.textContent = ''; }, 6000);
+}
+
+function toggle(what, name, about, read) {
+  const button = el('button', {
+    id: 'c-' + what, className: 'sw', type: 'button', role: 'switch',
+    onclick: () => {
+      const on = button.getAttribute('aria-checked') !== 'true';
+      button.setAttribute('aria-checked', on);
+      change(what, on, line);
+    },
+  });
+  const line = row(name, about, button);
+  updates.push(state => button.setAttribute('aria-checked', read(state)));
+  return line;
+}
+
+/** A list to choose from; `choices` gives the value and the name of each one. */
+function choice(what, name, about, choices, read) {
+  let shown = null;
+  const list = el('select', {id: 'c-' + what, onchange: () => change(what, shown[list.selectedIndex][0], line)});
+  const line = row(name, about, list, {wrap: true});
+  updates.push(state => {
+    const now = choices(state);
+    if (!same(now, shown)) list.replaceChildren(...now.map(([value, text]) => el('option', {value, textContent: text})));
+    shown = now;
+    const at = now.findIndex(([value]) => value === read(state));
+    // It can be open.
+    if (list.selectedIndex !== at) list.selectedIndex = at;
+  });
+  return line;
+}
+
+const head = (title, about) => [el('h2', {textContent: title}), el('p', {className: 'lead', textContent: about})];
+
+/** Small pieces that can be taken away one by one: the list, and how to fill it. After the last one goes `next`. */
+function chips(take, next) {
+  const list = el('ul', {className: 'chips'});
+  let shown = null;
+  return [list, names => {
+    if (same(names, shown)) return;
+    const at = [...list.children].findIndex(one => one.contains(document.activeElement));
+    shown = names;
+    list.replaceChildren(...names.map(([value, name]) => el('li', {}, name, el('button', {
+      type: 'button', textContent: '×', 'aria-label': t('remove', {name}), onclick: () => take(value),
+    }))));
+    // Whoever goes with the keyboard stays where they were.
+    if (at >= 0) (list.children[Math.min(at, names.length - 1)]?.querySelector('button') ?? next).focus();
+  }];
+}
+
+// The tabs.
+
+const hasScreens = () => monitors !== null && (monitors.length > 1 || monitors.some(m => !m.seen));
+
+function screens() {
+  const map = el('div', {className: 'map'});
+  const said = el('p', {className: 'said', role: 'status'});
+  let shown = null;
+  updates.push(() => {
+    $('tab-screens').hidden = !hasScreens();
+    if (tab === 'screens' && !hasScreens()) open('voice');
+    if (!hasScreens() || same(monitors, shown)) return;
+    const focused = document.activeElement?.id;
+    shown = monitors;
+    const edge = (pick, at) => pick(...shown.map(at));
+    const [left, top] = [edge(Math.min, m => m.at[0]), edge(Math.min, m => m.at[1])];
+    const width = edge(Math.max, m => m.at[0] + m.at[2]) - left, height = edge(Math.max, m => m.at[1] + m.at[3]) - top;
+    map.style.aspectRatio = `${width} / ${height}`;
+    map.style.width = `${Math.round(230 * width / height)}px`;
+    map.replaceChildren(...shown.map((m, i) => {
+      const size = `${m.pixels[0]} × ${m.pixels[1]}`;
+      const parts = [m.name, size, m.seen ? '' : t('screen_unseen'), m.pointer ? t('screen_pointer') : ''];
+      const screen = el('button', {
+        id: 'screen-' + i, className: 'mon', type: 'button', 'aria-pressed': m.seen, 'aria-label': parts.filter(Boolean).join('. '), title: m.model,
+        onclick: async () => {
+          await change('screen', {id: m.id, seen: !m.seen}, {said});
+          look();
+        },
+      }, el('b', {textContent: m.name}), el('small', {textContent: m.seen ? size : t('screen_unseen')}));
+      const [x, y, w, h] = [(m.at[0] - left) / width, (m.at[1] - top) / height, m.at[2] / width, m.at[3] / height];
+      Object.assign(screen.style, {
+        left: `calc(${x * 100}% + 3px)`, top: `calc(${y * 100}% + 3px)`, width: `calc(${w * 100}% - 6px)`, height: `calc(${h * 100}% - 6px)`,
+      });
+      if (m.pointer && m.seen) screen.append(face());
+      return screen;
+    }));
+    if (focused?.startsWith('screen-')) $(focused)?.focus();
+  });
+  const places = state => {
+    const list = [['usual', t('open_usual')], ['pointer', t('open_pointer')], ...(monitors ?? []).map(m => [m.id, m.name])];
+    if (!list.some(([id]) => id === state.open_on)) list.push([state.open_on, t('open_gone', {name: state.open_on})]);
+    return list;
+  };
+  return [...head(t('screens_title'), t('screens_about')), map, said, choice('open_on', t('open_on'), t('open_on_about'), places, s => s.open_on)];
+}
+
+/** Pilot, looking from the corner of the screen where the pointer is. */
+function face() {
+  const small = $('side').querySelector('.pilot').cloneNode(true);
+  small.setAttribute('viewBox', '0 330 768 420');
+  small.classList.remove('pilot');
+  small.querySelector('.asleep').remove();
+  return small;
+}
+
+function voice() {
+  const names = new Intl.DisplayNames([lang], {type: 'language'});
+  const nameOf = code => capital(names.of(code) ?? code);
+
+  const others = el('select', {id: 'c-voice_languages', onchange: () => {
+    const chosen = others.value;
+    others.selectedIndex = 0;
+    if (chosen) speaks(now => [...now, chosen]);
+  }});
+  const [spoken, speak] = chips(code => speaks(now => now.filter(l => l !== code)), others);
+  const languages = row(t('languages'), t('languages_auto'), others, {wrap: true, below: [spoken]});
+  const speaks = next => change('voice_languages', () => next(last.voice.languages), languages);
+  let left = null;
+  updates.push(({voice: v}) => {
+    languages.info.hidden = !v.auto;
+    languages.info.textContent = v.languages.length ? t('languages_auto') : t('languages_any');
+    speak(v.languages.map(code => [code, nameOf(code)]));
+    const now = v.all_languages.filter(code => !v.languages.includes(code)).map(code => [code, nameOf(code)]);
+    now.sort((a, b) => a[1].localeCompare(b[1], lang));
+    if (!same(now, left)) others.replaceChildren(...[['', t('add_language')], ...now].map(([value, text]) => el('option', {value, textContent: text})));
+    left = now;
+  });
+
+  const word = el('input', {id: 'c-words', className: 'txt', maxLength: 60, autocomplete: 'off', placeholder: t('new_word'), 'aria-label': t('new_word')});
+  const [known, know] = chips(gone => change('words', () => last.voice.words.filter(w => w !== gone), words), word);
+  const add = el('form', {className: 'add', onsubmit: async event => {
+    event.preventDefault();
+    const name = word.value.trim();
+    word.focus();
+    if (!name) return;
+    // The next one can be written at once. One that is not kept comes back, if nothing has been written since.
+    word.value = '';
+    if (!await change('words', () => [...last.voice.words, name], words) && !word.value) word.value = name;
+  }}, word, el('button', {className: 'btn', textContent: t('add')}));
+  const words = row(t('words'), t('words_about'), null, {below: [known, add]});
+  updates.push(({voice: v}) => know(v.words.map(w => [w, w])));
+
+  const free = toggle('hands_free', t('hands_free'), t('hands_free_about'), s => s.voice.hands_free);
+  updates.push(({app, voice: v}) => {
+    free.info.textContent = app.paused && v.hands_free ? t('hands_free_later') : t('hands_free_about');
+  });
+  return [
+    ...head(t('voice_title'), t('voice_about')),
+    choice('talk_key', t('talk_key'), null, s => s.voice.keys, s => s.voice.key),
+    free, languages, words,
+  ];
+}
+
+function drawing() {
+  const sample = el('div', {className: 'draw'}, $('sample').content.cloneNode(true));
+  sample.querySelector('.on-ink').textContent = t('sample_button');
+  sample.querySelector('.word').textContent = t('sample_mark');
+
+  const colors = el('div', {className: 'colors', role: 'radiogroup'});
+  const color = row(t('color'), null, colors, {wrap: true});
+  const width = el('input', {
+    id: 'c-mark_width', type: 'range', min: 2, max: 11, step: 0.5,
+    oninput: () => sample.style.setProperty('--width', width.value),
+    onchange: () => change('mark_width', width.valueAsNumber, thick),
+  });
+  const thick = row(t('width'), null, width, {wrap: true});
+  let shown = null;
+  updates.push(({pen}) => {
+    sample.style.setProperty('--pen', pen.rgb);
+    sample.style.setProperty('--width', pen.width);
+    if (document.activeElement !== width) width.value = pen.width;
+    // One written by hand in the file is one more.
+    const all = pen.colors.some(([name]) => name === pen.color) ? pen.colors : [...pen.colors, [pen.color, pen.rgb]];
+    if (!same(all, shown)) {
+      shown = all;
+      colors.replaceChildren(...all.map(([name, rgb]) => {
+        // The title is also its name for a screen reader.
+        const one = el('input', {type: 'radio', name: 'color', value: name, title: t(name) || rgb, onchange: () => change('mark_color', name, color)});
+        one.style.setProperty('--color', rgb);
+        return one;
+      }));
+    }
+    for (const one of colors.children) one.checked = one.value === pen.color;
+  });
+  return [...head(t('drawing_title'), t('drawing_about')), sample, color, thick];
+}
+
+function memory() {
+  const title = el('h2', {textContent: t('memory_title'), tabIndex: -1});
+  const said = el('p', {className: 'said', role: 'status'});
+  const find = el('input', {className: 'txt find', type: 'search', placeholder: t('find'), 'aria-label': t('find'), oninput: () => list()});
+  const [recipes, facts, lessons] = [el('ul', {className: 'know'}), el('ul', {className: 'know'}), el('ul', {className: 'know'})];
+  const none = el('p', {className: 'none'});
+  const more = el('button', {className: 'btn more', type: 'button', onclick: () => { all = true; list(); }});
+  const [programs, advice] = [[t('programs'), facts], [t('advice'), lessons]].map(([text, items]) => el('details', {}, el('summary', {textContent: text}), items));
+  let all = false, shown = null;
+
+  /** One of the things it knows, and the button that makes it forget it. */
+  const item = (name, tag, what, value, own) => {
+    const button = el('button', {className: 'btn', type: 'button', textContent: t('forget'), 'aria-label': t('forget_one', {name}), onclick: async () => {
+      const line = button.closest('li');
+      // Whoever goes with the keyboard stays where they were.
+      const next = (line.nextElementSibling ?? line.previousElementSibling)?.querySelector('button');
+      if (!await change(what, value, {said}, {done: t('forgotten')})) return;
+      line.remove();
+      (next ?? title).focus();
+      look();
+    }});
+    return el('li', {className: 'row'}, el('div', {}, el('b', {textContent: name}), tag && el('p', {className: own ? 'tag own' : 'tag', textContent: tag})), button);
+  };
+  const list = () => {
+    const words = plain(find.value).split(/\s+/).filter(Boolean);
+    const named = shown.recipes.map(r => ({...r, name: capital(r.name.replace(/\{[^}]*\}/g, '…'))}));
+    const found = named.filter(r => words.every(w => plain(r.name + ' ' + r.app).includes(w)));
+    // What it learned with the user, first.
+    found.sort((a, b) => a.factory - b.factory);
+    const few = all || words.length || found.length <= FEW + 2 ? found : found.slice(0, FEW);
+    recipes.replaceChildren(...few.map(r => {
+      const from = r.factory ? t('built_in') : t('learned_here');
+      return item(r.name, r.app ? `${from} · ${capital(r.app)}` : from, 'forget_recipe', r.id, !r.factory);
+    }));
+    find.hidden = named.length <= FEW;
+    more.hidden = few.length === found.length;
+    more.textContent = t('show_more', {count: found.length - few.length});
+    none.hidden = found.length > 0;
+    none.textContent = named.length ? t('find_nothing') : t('memory_empty');
+  };
+  updates.push(() => {
+    if (!learned || same(learned, shown)) return;
+    shown = learned;
+    list();
+    facts.replaceChildren(...shown.facts.map(f => item(capital(f.app), f.text, 'forget_fact', f.app)));
+    lessons.replaceChildren(...shown.lessons.map(l => item(l, null, 'forget_lesson', l)));
+    programs.hidden = !shown.facts.length;
+    advice.hidden = !shown.lessons.length;
+  });
+
+  const forget = el('button', {id: 'c-forget_asked', className: 'btn', type: 'button', textContent: t('forget_all'), onclick: async () => {
+    await change('forget_asked', true, asked, {done: t('forgotten')});
+    look();
+  }});
+  const asked = row(t('asked'), t('asked_about'), forget, {wrap: true});
+  // The name of the button says what it forgets.
+  forget.setAttribute('aria-label', `${t('forget_all')}: ${t('asked')}`);
+  forget.removeAttribute('aria-labelledby');
+  const catalog = toggle('catalog', t('catalog'), null, () => learned?.catalog === true);
+  let mark = null;
+  updates.push(state => {
+    catalog.hidden = typeof learned?.catalog !== 'boolean';
+    const empty = learned?.asked === 0;
+    forget.disabled = empty;
+    asked.info.textContent = empty ? t('asked_nothing') : t('asked_about');
+    if (tab === 'memory' && mark !== null && mark !== state.memory.mark) look();
+    mark = state.memory.mark;
+  });
+  return [
+    title, el('p', {className: 'lead', textContent: t('memory_about')}), find, said, recipes, none, more, programs, advice,
+    toggle('memory', t('learn'), t('learn_about'), s => s.memory.on), catalog, asked,
+  ];
+}
+
+function spending() {
+  const money = new Intl.NumberFormat(lang, {style: 'currency', currency: 'USD', currencyDisplay: 'narrowSymbol'});
+  const amount = new Intl.NumberFormat(lang, {maximumFractionDigits: 2, useGrouping: false});
+  const [spent, of] = [el('p', {className: 'big'}), el('p', {className: 'of'})];
+  const part = el('i');
+  const bar = el('div', {className: 'bar', 'aria-hidden': true}, part);
+  const field = el('input', {
+    id: 'c-limit', className: 'txt money', inputMode: 'decimal', autocomplete: 'off',
+    onchange: () => change('limit', field.value, limit, {done: t('saved')}),
+  });
+  const sides = lang === 'en' ? ['$', field] : [field, '$'];
+  const limit = row(t('limit'), t('limit_about'), el('div', {className: 'pair'}, ...sides), {target: field});
+  updates.push(({spending: s}) => {
+    spent.textContent = money.format(s.total);
+    of.textContent = s.limit > 0 ? t('spent_of', {limit: money.format(s.limit)}) : t('spent_free');
+    bar.hidden = !(s.limit > 0);
+    const share = s.limit > 0 ? Math.min(1, s.total / s.limit) : 0;
+    part.style.width = `${share * 100}%`;
+    bar.classList.toggle('full', share === 1);
+    if (document.activeElement !== field) field.value = amount.format(s.limit);
+  });
+
+  // It is hidden like a password, but it is not one: the browser would offer to keep it.
+  const hides = CSS.supports('-webkit-text-security', 'disc');
+  const written = el('input', {
+    id: 'c-new-key', className: 'txt secret', type: hides ? 'text' : 'password', maxLength: 400, autocomplete: 'off', spellcheck: false,
+    autocapitalize: 'off', placeholder: 'sk-…', 'aria-label': t('key_new'),
+  });
+  const save = el('button', {className: 'btn strong', textContent: t('save')});
+  const edit = on => {
+    form.hidden = !on;
+    written.value = '';
+    (on ? written : button).focus();
+    say(whole, '');
+  };
+  const form = el('form', {
+    className: 'form', hidden: true,
+    onkeydown: event => { if (event.key === 'Escape') edit(false); },
+    onsubmit: async event => {
+      event.preventDefault();
+      const value = written.value;
+      if (!value.trim()) return written.focus();
+      written.value = '';
+      save.disabled = true;
+      const kept = await change('key', value, whole, {meanwhile: t('checking')});
+      save.disabled = false;
+      if (kept) form.hidden = true;
+      (kept ? button : written).focus();
+    },
+  }, el('p', {className: 'about', textContent: t('key_about')}), written, save, el('button', {className: 'btn', type: 'button', textContent: t('cancel'), onclick: () => edit(false)}));
+  const button = el('button', {id: 'c-key', className: 'btn', type: 'button', onclick: () => edit(true)});
+  const whole = row(t('key'), ' ', button, {wrap: true, below: [form]});
+  button.removeAttribute('aria-labelledby');
+  updates.push(({key: k}) => {
+    whole.info.textContent = {none: t('key_none'), kept: k.sealed ? t('key_sealed') : t('key_private'), env: t('key_env'), test: t('key_test')}[k.is];
+    button.textContent = k.is === 'none' ? t('key_add') : t('key_change');
+    button.hidden = k.is === 'env' || k.is === 'test';
+  });
+  return [...head(t('spending_title'), t('spending_about')), spent, of, bar, limit, whole];
+}
+
+function general() {
+  const about = el('p', {className: 'lead'});
+  const autostart = toggle('autostart', t('autostart'), t('autostart_about'), s => s.general.autostart);
+  updates.push(({version, general: g}) => {
+    about.textContent = t('version', {version});
+    // Where the desktop opens nothing by itself, the switch would do nothing.
+    $('c-autostart').hidden = !!g.by_hand;
+    // Only once: whoever is copying it keeps it selected.
+    if (g.by_hand && !autostart.info.querySelector('code')) {
+      const [before, after] = t('autostart_alone').split('{command}');
+      autostart.info.replaceChildren(before, el('code', {textContent: g.by_hand}), after);
+    }
+  });
+  const pilots = () => [['yes', t('pilot_moving')], ['still', t('pilot_still')], ['no', t('pilot_hidden')]];
+  const cursor = toggle('cursor', t('cursor'), t('cursor_about'), s => s.general.cursor === true);
+  updates.push(({general: g}) => { cursor.hidden = g.cursor === null; });
+  // Each language with its own name, for whoever does not understand this one.
+  const tongues = () => [['auto', t('language_auto')], ['es', 'Español'], ['en', 'English']];
+  return [
+    el('h2', {textContent: t('general_title')}), about, autostart,
+    choice('pilot', t('pilot'), t('pilot_about'), pilots, s => s.general.pilot),
+    cursor,
+    choice('steps', t('steps'), t('steps_about'), s => s.general.steps_choices, s => s.general.steps),
+    choice('language', t('language'), null, tongues, s => s.general.language),
+  ];
+}
+
+// Another ticket for this same window, and what may have changed while nobody looked.
+addEventListener('hashchange', () => { if (location.hash.length > 1) location.reload(); });
+addEventListener('focus', () => { if (last && !over) look(); });
+// A screen that is plugged in, or the pointer that goes to another one, tells nobody.
+setInterval(() => { if (!over && tab === 'screens' && document.hasFocus()) look(); }, 4000);
+start();
