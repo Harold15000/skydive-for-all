@@ -133,8 +133,29 @@ fn tls_config() -> Arc<ClientConfig> {
         .clone()
 }
 
+/// Why a connection was not opened. It is the same error, known apart: of a request that failed so, nothing went out.
+#[derive(Debug)]
+struct NotOpened(io::Error);
+
+impl std::fmt::Display for NotOpened {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for NotOpened {}
+
+/// Whether it failed before there was a connection. If not, what was sent may have arrived.
+pub fn is_not_opened(e: &io::Error) -> bool {
+    e.get_ref().is_some_and(|why| why.is::<NotOpened>())
+}
+
 /// Opens the connection with a connect cap. Reads and writes keep that cap until the caller changes it.
 pub fn connect(url: &Url, timeout_ms: u64) -> io::Result<Conn> {
+    open(url, timeout_ms).map_err(|e| io::Error::new(e.kind(), NotOpened(e)))
+}
+
+fn open(url: &Url, timeout_ms: u64) -> io::Result<Conn> {
     let timeout = Duration::from_millis(timeout_ms.max(1));
     let mut last = io::Error::new(io::ErrorKind::NotFound, "no address");
     for addr in (url.host.as_str(), url.port).to_socket_addrs()? {

@@ -160,8 +160,8 @@ impl Service {
         if let Some(key) = &key {
             headers.push(("Authorization", key));
         }
-        let conn = net::connect(&url, CONNECT_MS).map_err(|_| NOT_THERE)?;
-        let answer = http::post_on(conn, &url, &headers, body.to_string().as_bytes(), ms).map_err(|_| "no_answer")?;
+        let failed = |e| if net::is_not_opened(&e) { NOT_THERE } else { "no_answer" };
+        let answer = http::post(&url, &headers, body.to_string().as_bytes(), CONNECT_MS, ms).map_err(failed)?;
         match answer.status {
             200..=299 => Ok(answer),
             401 | 403 => Err(KEY_REFUSED),
