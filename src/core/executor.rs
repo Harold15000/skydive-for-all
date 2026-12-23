@@ -205,6 +205,8 @@ const READINGS: usize = 16;
 const READING_MS: f64 = 60_000.0;
 /// How long a modifier can be held down after the user stopped talking.
 const KEYS_HELD_MS: f64 = 10_000.0;
+/// What the keyboard can take to come back to the field that was checked, before writing in it.
+const FIELD_BACK_MS: f64 = 200.0;
 const ACTED_MS: f64 = WINDOW_MS + ECHO_MS + 2_000.0;
 
 fn refuse(code: &str, message: &str, reason: Rejection) -> Refusal {
@@ -1320,7 +1322,14 @@ impl Executor {
                 self.post(&InputAction::Scroll(points[0], lines), run)
             }
             Command::Key(chord) => self.post(&InputAction::Key(chord.clone()), run),
-            Command::Type(text) => self.type_text(text, target, run),
+            Command::Type(text) => {
+                if self.wait_for_field(target)? {
+                    // What was checked before the wait: a dialog that opened meanwhile has the keyboard, whatever the field says.
+                    self.check_screen(ctx)?;
+                    self.check_keyboard(ctx, target.element.as_ref())?;
+                }
+                self.type_text(text, target, run)
+            }
             _ => Ok(()), // The brain's
         }
     }
@@ -1553,6 +1562,21 @@ impl Executor {
         }
     }
 
+    /// A click that is still arriving can take the keyboard out of its field for an instant, above all in a window that has just
+    /// come to the front. Nothing is written until it is back. If it does not come back, the check of the first piece says so.
+    /// True if it had to wait.
+    fn wait_for_field(&self, target: &Target) -> Result<bool, Refusal> {
+        let Some(field) = &target.element else { return Ok(false) };
+        let start = now_ms();
+        let mut waited = false;
+        while self.desktop.focused_element().as_ref() != Some(field) && now_ms() - start < FIELD_BACK_MS {
+            waited = true;
+            sleep_ms(10.0);
+            self.user()?;
+        }
+        Ok(waited)
+    }
+
     fn type_pieces(&mut self, text: &str, target: &Target, run: u64, typed: &mut usize) -> Result<(), Refusal> {
         let app = self.front_pid();
         let pieces = pieces(text);
@@ -1685,6 +1709,8 @@ mod tests {
     struct FakeDesktop {
         windows: Mutex<Vec<WindowStamp>>,
         focus: Mutex<Target>,
+        /// Where the keyboard is for an instant, before it is in `focus`: one for each time it is asked.
+        passing: Mutex<Vec<ElementRef>>,
         /// What accessibility says at any point.
         under: Mutex<Target>,
         /// The apps that would open a file, and how it was asked.
@@ -1702,7 +1728,7 @@ mod tests {
             self.focus.lock().unwrap().clone()
         }
         fn focused_element(&self) -> Option<ElementRef> {
-            self.focus.lock().unwrap().element.clone()
+            self.passing.lock().unwrap().pop().or_else(|| self.focus.lock().unwrap().element.clone())
         }
         fn display(&self) -> Rect {
             DISPLAY
@@ -1756,6 +1782,7 @@ mod tests {
         let desktop = Arc::new(FakeDesktop {
             windows: Mutex::new(vec![window.clone()]),
             focus: Mutex::new(Target::default()),
+            passing: Mutex::default(),
             under: Mutex::new(Target::default()),
             opens: opens.iter().map(|s| s.to_string()).collect(),
             asked: Mutex::new(Vec::new()),
@@ -2029,6 +2056,59 @@ mod tests {
         let outcome = exec.perform(&Step::parse("type hola mundo cruel").unwrap(), &ctx);
         assert_eq!(outcome.code(), Some("takeoverKey"));
         assert!(outcome.for_model().starts_with("not done: only the first 8 of 16 characters were typed"), "{}", outcome.for_model());
+    }
+
+    /// Seen on a Mac, with a click on a window of the other monitor and a text in the same response: for an instant the keyboard
+    /// was on the page, and not in its field.
+    #[test]
+    fn a_text_waits_for_the_keyboard_to_come_back_to_its_field() {
+        let (mut exec, rec, _, ctx, desktop) = setup_with(7, &[]);
+        let element = |role: &str| ElementRef { pid: 7, role: role.into(), key: role.into() };
+        *desktop.focus.lock().unwrap() = Target::with(element("text area"), vec![], false, "Notes".into());
+        *desktop.passing.lock().unwrap() = vec![element("page"); 3];
+        assert!(exec.perform(&Step::parse("type hola").unwrap(), &ctx).ran());
+        // It does not come back: not a letter goes to another place.
+        *desktop.passing.lock().unwrap() = vec![element("page"); 1_000];
+        assert_eq!(exec.perform(&Step::parse("type adios").unwrap(), &ctx).code(), Some("focus_changed"));
+        assert_eq!(*rec.0.lock().unwrap(), [InputAction::Text("hola".into())]);
+    }
+
+    /// The user stops the app while it waits for the field.
+    #[test]
+    fn nothing_is_typed_after_a_stop_during_the_wait() {
+        let (mut exec, rec, _, ctx, desktop) = setup_with(7, &[]);
+        let element = |role: &str| ElementRef { pid: 7, role: role.into(), key: role.into() };
+        *desktop.focus.lock().unwrap() = Target::with(element("text area"), vec![], false, "Notes".into());
+        *desktop.passing.lock().unwrap() = vec![element("page"); 5];
+        let (gate, seen) = (exec.gate.clone(), desktop.clone());
+        exec.check_user = Box::new(move || {
+            if seen.passing.lock().unwrap().len() < 4 {
+                gate.advance(false, true);
+                return Err(Rejection::TakeoverKey.into());
+            }
+            Ok(())
+        });
+        assert_eq!(exec.perform(&Step::parse("type hola").unwrap(), &ctx).code(), Some("takeoverKey"));
+        assert!(rec.0.lock().unwrap().is_empty());
+    }
+
+    /// A dialog of the same app opens during the wait.
+    #[test]
+    fn a_dialog_that_opens_during_the_wait_is_seen() {
+        let (mut exec, rec, _, ctx, desktop) = setup_with(7, &[]);
+        let element = |role: &str| ElementRef { pid: 7, role: role.into(), key: role.into() };
+        *desktop.focus.lock().unwrap() = Target::with(element("text area"), vec![], false, "Notes".into());
+        *desktop.passing.lock().unwrap() = vec![element("page"); 5];
+        let seen = desktop.clone();
+        exec.check_user = Box::new(move || {
+            let mut windows = seen.windows.lock().unwrap();
+            if seen.passing.lock().unwrap().len() < 4 && windows.len() == 1 {
+                windows.insert(0, WindowStamp { id: 2, pid: 7, bounds: Rect::new(50.0, 50.0, 100.0, 50.0), is_own: false, layer: 0 });
+            }
+            Ok(())
+        });
+        let outcome = exec.perform(&Step::parse("type hola\\n").unwrap(), &ctx);
+        assert_eq!(outcome.code(), Some("window_changed"), "sent: {:?}", rec.0.lock().unwrap());
     }
 
     #[test]
