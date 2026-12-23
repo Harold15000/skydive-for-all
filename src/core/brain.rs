@@ -83,6 +83,8 @@ are no other screens to act on.";
 const USER_WAIT_MS: f64 = 300_000.0;
 /// From the time the marks of a step are wholly drawn until a capture has them like that.
 const MARKS_SETTLE_MS: f64 = 200.0;
+/// With several monitors, how often a step looks whether its own is still plugged in.
+const STILL_THERE_MS: f64 = 500.0;
 
 #[derive(Clone)]
 pub struct BrainOptions {
@@ -974,6 +976,7 @@ impl Inner {
                 || self.is_speaking_now()
                 || !self.gate.is_current(run)
         };
+        self.marks.ask_from(seen.0.geometry.display);
         self.marks.await_user(step, seen.1, now_ms());
         self.start_guide();
         {
@@ -984,9 +987,18 @@ impl Inner {
         wait["keys"] = json!(step == UserStep::Keys);
         log.write("user_wait", wait);
         let started = now_ms();
+        let display = seen.0.geometry.display;
+        let is_one_of_several = !self.frames.screens().is_empty();
+        let mut found = started;
         let outcome = loop {
             sleep_ms(15.0);
             let now = now_ms();
+            if is_one_of_several && now - found >= STILL_THERE_MS {
+                if !self.frames.listed().iter().any(|l| l.monitor.rect == display) {
+                    break "unplugged";
+                }
+                found = now;
+            }
             // With Ctrl or Shift down, there is more to come.
             if self.marks.is_typing() && self.sink.keys_held() {
                 self.marks.user_worked(true, now);
@@ -1056,6 +1068,11 @@ the same one again if it is not finished, or end the task."
             "timeout" => {
                 over(Cleared::Ended);
                 "the user did not do it in five minutes, and your marks were removed. End the task with answer or done."
+            }
+            "unplugged" => {
+                over(Cleared::Ended);
+                "the screen of this step was unplugged, and your marks were removed. Look at the new image: show the step again \
+if it is still to be done, or end the task."
             }
             "removed" => "the user removed the marks.",
             _ => "the user spoke or stopped before doing it.",

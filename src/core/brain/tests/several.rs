@@ -627,6 +627,55 @@ fn a_step_of_the_user_that_opens_something_on_another_screen_goes_on_there() {
     s.brain.shutdown();
 }
 
+/// Where the system does not say where a click was (sway), what changes on the screen of the step tells that they took it.
+#[test]
+fn a_step_with_no_place_is_looked_for_on_the_screen_it_was_asked_from() {
+    let several = Several::three();
+    let s = over(&several, turns(&[&["screen 1", "pill 400 100 Elige una foto", "wait_user"]]));
+    s.brain.submit("enséñame a elegir una foto");
+    waiting(&s, 1);
+    sleep_ms(100.0);
+    assert!(s.brain.inner.user_input(Rejection::TakeoverClick, true));
+    sleep_ms(50.0);
+    several.one("left").paint(0.2, 0.8, 90);
+    s.ending();
+    assert_eq!(s.logged("user_waited")[0]["outcome"], "done");
+    s.brain.shutdown();
+}
+
+/// Nobody can do it there any more: without looking, the order would wait for five minutes.
+#[test]
+fn a_step_on_a_monitor_that_is_unplugged_is_not_waited_for() {
+    let steps: [&[&str]; 2] = [&["screen 1", "step 400 240 1 Abre", "wait_user 380 220 40 40"], &["step 30 60 1 Abre"]];
+    for left in [2, 1] {
+        let several = Several::three();
+        if left == 1 {
+            several.unplug("right");
+        }
+        let s = over(&several, turns(&steps));
+        s.brain.submit("enséñame a guardarlo");
+        waiting(&s, 1);
+        several.unplug("left");
+        s.ending();
+        let next = &s.requests()[1];
+        assert!(next.to_string().contains("wait_user: the screen of this step was unplugged"), "{next}");
+        assert_eq!(images(next).len(), left);
+        assert_eq!(s.logged("user_waited")[0]["outcome"], "unplugged");
+        s.brain.shutdown();
+    }
+    // Another one that goes takes nothing away, also if only the one of the step is left.
+    let several = Several::three();
+    let s = over(&several, turns(&steps));
+    s.brain.submit("enséñame a guardarlo");
+    waiting(&s, 1);
+    several.unplug("right");
+    sleep_ms(700.0);
+    several.unplug("main");
+    sleep_ms(700.0);
+    assert!(s.logged("user_waited").is_empty(), "{:?}", s.logged("user_waited"));
+    s.brain.shutdown();
+}
+
 #[test]
 fn a_part_asked_of_one_screen_is_not_cut_from_another() {
     // Only a big one can be shown closer than in its image.

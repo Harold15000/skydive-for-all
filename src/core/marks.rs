@@ -499,6 +499,8 @@ struct State {
     cues: Vec<Cue>,
     generation: u64,
     waiting: Option<UserWait>,
+    /// The monitor that the last awaited step was asked from.
+    asked_from: Option<Rect>,
     /// The task in progress is a walk: the user's mouse and keys are part of it until it ends.
     walking: bool,
     /// The time of a click whose location the system did not report: the zone changing confirms it.
@@ -878,6 +880,15 @@ impl Board {
             }
         }
         self.changed(now);
+    }
+
+    /// The model asks for the next step from an image of this monitor. If it says no zone, what the user does is looked for on it.
+    pub fn ask_from(&self, display: Rect) {
+        self.lock().asked_from = Some(display);
+    }
+
+    pub fn asked_from(&self) -> Option<Rect> {
+        self.lock().asked_from
     }
 
     /// How the awaited step goes, or None if it is no longer awaited. A click that did it is spent: it does not do the next

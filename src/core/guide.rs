@@ -319,7 +319,7 @@ impl Clicks {
             return;
         }
         // Among several monitors, the one where the click is expected.
-        let place = areas.iter().flatten().next().copied();
+        let place = areas.iter().flatten().next().copied().or_else(|| board.asked_from());
         let Some(frame) = watched(frames, place).and_then(|f| f.latest()) else { return };
         areas.retain(|area| area.is_none_or(|a| a.intersection(&frame.geometry.display).is_some()));
         let Some(t) = board.unseen_click() else {

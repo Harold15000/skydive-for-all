@@ -12,7 +12,7 @@ use super::motion::Motion;
 use super::rejection::Rejection;
 use super::safety::{ElementRef, Pid, Target, WindowStamp};
 use super::screen::{Bgra, Frame, FrameSource, Screen};
-use super::screens::Monitor;
+use super::screens::{Listed, Monitor, places};
 
 pub const DISPLAY: Rect = Rect::new(0.0, 0.0, 400.0, 200.0);
 
@@ -197,6 +197,20 @@ impl FrameSource for Several {
 
     fn user_on(&self) -> Option<String> {
         Some(self.here.lock().unwrap().clone())
+    }
+
+    fn listed(&self) -> Vec<Listed> {
+        let (all, hidden, here) = (self.all.lock().unwrap(), self.hidden.lock().unwrap(), self.here.lock().unwrap());
+        let places = places(&all.iter().map(|s| s.monitor.rect).collect::<Vec<_>>());
+        all.iter()
+            .zip(places)
+            .map(|(s, place)| Listed {
+                has_user: s.monitor.id == *here,
+                is_seen: !hidden.contains(&s.monitor.id),
+                monitor: s.monitor.clone(),
+                place,
+            })
+            .collect()
     }
 }
 
