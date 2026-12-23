@@ -159,8 +159,9 @@ impl Session {
         Ok(true)
     }
 
-    /// A frame of the monitor. None if it is the same as the previous one (or the compositor had nothing new).
-    fn grab(&mut self, shared: &Shared) -> Result<Option<Bgra>, String> {
+    /// A frame of the monitor, and when it was copied. None if it is the same as the previous one (or the compositor had nothing
+    /// new).
+    fn grab(&mut self, shared: &Shared) -> Result<Option<(Bgra, f64)>, String> {
         let monitor = self.state.outputs.named(&shared.monitor.id).ok_or("the monitor is gone")?;
         let (output, transform) = (monitor.output.clone(), monitor.facts.transform);
         // Half way round it is as big as it was, and what is known of it is upside down.
@@ -172,8 +173,10 @@ impl Session {
         let v3 = self.manager.version() >= 3;
         let described = self.wait(|p| p.failed || if v3 { p.buffer_done } else { p.buffer.is_some() }, BUFFER_WAIT_MS)?;
         let result = self.copy(&frame, described, shared);
+        // To turn a big one takes tens of milliseconds, and it is not newer for that.
+        let copied = now_ms();
         frame.destroy();
-        Ok(result?.map(|image| upright(image, transform)))
+        Ok(result?.map(|image| (upright(image, transform), copied)))
     }
 
     fn copy(
@@ -345,8 +348,8 @@ fn run(shared: &Shared) {
             let Some(s) = session.as_mut() else { continue };
             let looked = now_ms();
             match s.grab(shared) {
-                Ok(Some(image)) => {
-                    let composed = now_ms() - 4.0;
+                Ok(Some((image, copied))) => {
+                    let composed = copied - 4.0;
                     shared.show(image, composed, looked.max(composed - LAG_MS));
                     s.delivered = true;
                 }
