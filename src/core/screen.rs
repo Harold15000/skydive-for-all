@@ -9,7 +9,7 @@ use base64::Engine;
 
 use super::clock::{now_ms, sleep_ms};
 use super::geometry::{Geometry, Point, Rect};
-use super::screens::Monitor;
+use super::screens::{Monitor, holding};
 
 /// Long side of the image seen by the model.
 pub const LONG_EDGE: u32 = 1280;
@@ -209,6 +209,13 @@ pub struct Frame {
     jpeg: OnceLock<Arc<Vec<u8>>>,
 }
 
+/// The same capture.
+impl PartialEq for Frame {
+    fn eq(&self, other: &Frame) -> bool {
+        self.id == other.id
+    }
+}
+
 impl std::fmt::Debug for Frame {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "Frame#{} {}x{} @{:.0}", self.id, self.image.width, self.image.height, self.captured_at)
@@ -387,6 +394,17 @@ pub fn capture_of(frames: &Arc<dyn FrameSource>, display: Rect) -> Option<Arc<dy
         return Some(frames.clone());
     }
     screens.into_iter().find(|s| s.monitor.rect == display)?.frames
+}
+
+/// The capture of the monitor that has most of `area`, among several: None if the app may not see that one. With only one,
+/// `frames` itself.
+pub fn capture_at(frames: &Arc<dyn FrameSource>, area: Rect) -> Option<Arc<dyn FrameSource>> {
+    let mut screens = frames.screens();
+    if screens.is_empty() {
+        return Some(frames.clone());
+    }
+    let rects: Vec<Rect> = screens.iter().map(|s| s.monitor.rect).collect();
+    screens.swap_remove(holding(&rects, &area)?).frames
 }
 
 /// The newest frame once the screen is known up to `time`. A click whose result is already visible does not wait.

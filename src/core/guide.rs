@@ -9,7 +9,7 @@ use std::sync::Arc;
 use super::clock::{now_ms, sleep_ms};
 use super::geometry::{Point, Rect};
 use super::marks::Board;
-use super::screen::{Frame, FrameSource, still};
+use super::screen::{Frame, FrameSource, capture_at, still};
 
 /// A pixel changed if any channel moved more than this.
 const CHANGED: u8 = 28;
@@ -254,6 +254,10 @@ impl BeforeClick {
 
     /// Another capture, still without a click.
     pub fn keep(&mut self, frame: Arc<Frame>) {
+        // The step is on another monitor now: those of the one before say nothing about it.
+        if self.0.back().is_some_and(|b| b.geometry.display != frame.geometry.display) {
+            self.0.clear();
+        }
         if self.0.back().is_none_or(|b| b.id != frame.id) {
             self.0.push_back(frame);
         }
@@ -308,13 +312,16 @@ pub fn calm(frames: &dyn FrameSource, stop: &dyn Fn() -> bool) {
 struct Clicks(BeforeClick);
 
 impl Clicks {
-    fn look(&mut self, board: &Board, frames: &dyn FrameSource, now: f64) {
-        let areas = board.click_areas();
+    fn look(&mut self, board: &Board, frames: &Arc<dyn FrameSource>, now: f64) {
+        let mut areas = board.click_areas();
         if areas.is_empty() {
             self.0 = BeforeClick::default();
             return;
         }
-        let Some(frame) = frames.latest() else { return };
+        // Among several monitors, the one where the click is expected.
+        let place = areas.iter().flatten().next().copied();
+        let Some(frame) = watched(frames, place).and_then(|f| f.latest()) else { return };
+        areas.retain(|area| area.is_none_or(|a| a.intersection(&frame.geometry.display).is_some()));
         let Some(t) = board.unseen_click() else {
             self.0.keep(frame);
             return;
@@ -330,6 +337,11 @@ impl Clicks {
             }
         }
     }
+}
+
+/// The capture where `area` is, among several monitors. With no area, the usual one.
+fn watched(frames: &Arc<dyn FrameSource>, area: Option<Rect>) -> Option<Arc<dyn FrameSource>> {
+    area.map_or_else(|| Some(frames.clone()), |a| capture_at(frames, a))
 }
 
 /// The part of the screen that changed since `before`, excluding what was already moving (between `older` and
@@ -371,7 +383,7 @@ pub fn watch(board: Arc<Board>, frames: Arc<dyn FrameSource>, probe: bool, keep:
         return;
     }
     let spawned = std::thread::Builder::new().name("guia".into()).spawn(move || loop {
-        run(&board, &*frames, probe, &*keep, &*reached);
+        run(&board, &frames, probe, &*keep, &*reached);
         board.release_watch();
         // Something arrived just as it was leaving: it is followed, if no one else took it.
         if board.guide_state(now_ms()).is_none() || !board.claim_watch() {
@@ -383,7 +395,7 @@ pub fn watch(board: Arc<Board>, frames: Arc<dyn FrameSource>, probe: bool, keep:
     }
 }
 
-fn run(board: &Board, frames: &dyn FrameSource, probe: bool, keep: &dyn Fn(), reached: &dyn Fn(&[f64])) {
+fn run(board: &Board, frames: &Arc<dyn FrameSource>, probe: bool, keep: &dyn Fn(), reached: &dyn Fn(&[f64])) {
     let mut clicks = Clicks::default();
     let mut kept = f64::NEG_INFINITY;
     let mut tracker = LineTracker::default();
@@ -412,7 +424,9 @@ fn run(board: &Board, frames: &dyn FrameSource, probe: bool, keep: &dyn Fn(), re
                 wait = wait.min(20.0);
             }
         }
-        if let Some(area) = state.follow {
+        if let Some(area) = state.follow
+            && let Some(frames) = watched(frames, Some(area))
+        {
             wait = wait.min(LOOK_MS);
             if let Some(frame) = frames.latest().filter(|f| f.id != last_frame) {
                 last_frame = frame.id;
@@ -441,7 +455,7 @@ fn run(board: &Board, frames: &dyn FrameSource, probe: bool, keep: &dyn Fn(), re
                         }
                     }
                 }
-            } else if let (Some(x), Some(from), Some((k, x0))) = (tracker.position(now + LEAD_MS), reach, scale_of(frames, area)) {
+            } else if let (Some(x), Some(from), Some((k, x0))) = (tracker.position(now + LEAD_MS), reach, scale_of(&*frames, area)) {
                 // Between captures, with the speed.
                 let x = x0 + x / k;
                 if x > from {
@@ -492,7 +506,8 @@ mod tests {
 
     use super::*;
     use crate::core::marks::{Lit, MarksView, Progress, Shape, Shown, UserStep};
-    use crate::core::screen::Bgra;
+    use crate::core::screen::{Bgra, Screen};
+    use crate::core::screens::Monitor;
 
     const W: usize = 400;
     const H: usize = 40;
@@ -570,8 +585,41 @@ mod tests {
         assert_eq!(tracker.feed(&Band { width: W, height: H, data: &word }, &own, 48.0), Seen::Nothing);
     }
 
+    /// The monitor of these tests.
+    fn monitor() -> Rect {
+        Rect::new(0.0, 0.0, W as f64, H as f64)
+    }
+
+    /// Another one, to its right.
+    fn beside() -> Rect {
+        Rect::new(W as f64, 0.0, W as f64, H as f64)
+    }
+
+    /// Two monitors, with the user on the first one.
+    struct Two(Arc<dyn FrameSource>, Arc<dyn FrameSource>);
+
+    impl FrameSource for Two {
+        fn latest(&self) -> Option<Arc<Frame>> {
+            self.0.latest()
+        }
+
+        fn checked_at(&self) -> f64 {
+            self.0.checked_at()
+        }
+
+        fn screens(&self) -> Vec<Screen> {
+            let one = |frames: &Arc<dyn FrameSource>, rect: Rect| {
+                let (width, height) = (rect.w as u32, rect.h as u32);
+                let monitor = Monitor { id: format!("{}", rect.x), name: String::new(), rect, width, height, scale: 1.0 };
+                Screen { monitor, frames: Some(frames.clone()) }
+            };
+            vec![one(&self.0, monitor()), one(&self.1, beside())]
+        }
+    }
+
     /// A screen with the line where it touches at each hour, like a real capture.
     struct Playing {
+        display: Rect,
         x0: f64,
         speed: f64,
         start: f64,
@@ -587,8 +635,7 @@ mod tests {
                 let at = self.start + tick as f64 * 16.0;
                 let x = test_line(self.x0, self.speed, self.start, at);
                 let data = test_band(W, H, x);
-                let display = Rect::new(0.0, 0.0, W as f64, H as f64);
-                let frame = Frame::from_image(Bgra::new(W as u32, H as u32, data), display, at);
+                let frame = Frame::from_image(Bgra::new(W as u32, H as u32, data), self.display, at);
                 *last = Some((tick, Arc::new(frame)));
             }
             last.as_ref().map(|l| l.1.clone())
@@ -616,12 +663,13 @@ mod tests {
 
     /// A gray screen whose box changes color starting from `at`.
     struct Button {
+        display: Rect,
         at: std::sync::Mutex<f64>,
     }
 
     impl Button {
         fn at(at: f64) -> Button {
-            Button { at: at.into() }
+            Button { display: monitor(), at: at.into() }
         }
     }
 
@@ -636,8 +684,7 @@ mod tests {
                     }
                 }
             }
-            let display = Rect::new(0.0, 0.0, W as f64, H as f64);
-            Some(Arc::new(Frame::from_image(Bgra::new(W as u32, H as u32, data), display, now)))
+            Some(Arc::new(Frame::from_image(Bgra::new(W as u32, H as u32, data), self.display, now)))
         }
 
         fn checked_at(&self) -> f64 {
@@ -664,6 +711,37 @@ mod tests {
             sleep_ms(5.0);
         }
         board.end_walk();
+    }
+
+    #[test]
+    fn without_the_pointer_a_click_is_looked_for_on_the_monitor_of_its_area() {
+        let board = Board::new();
+        let area = Rect::new(W as f64 + 100.0, 10.0, 80.0, 20.0);
+        board.await_user(UserStep::Click(Some(area)), now_ms(), now_ms());
+        let (here, there) = (Arc::new(Button::at(f64::INFINITY)), Arc::new(Button { display: beside(), at: f64::INFINITY.into() }));
+        watch(board.clone(), Arc::new(Two(here.clone(), there.clone())), true, Box::new(|| {}), Box::new(|_| {}));
+        sleep_ms(80.0);
+        assert!(board.user_clicked(None, now_ms()));
+        // What changes on the other one is not that click.
+        *here.at.lock().unwrap() = now_ms();
+        sleep_ms(80.0);
+        assert_eq!(board.user_done(now_ms()), Some(Progress::Pending));
+        let changed = now_ms();
+        *there.at.lock().unwrap() = changed;
+        while board.user_done(now_ms()) != Some(Progress::Clicked) {
+            assert!(now_ms() < changed + CLICK_WAIT_MS, "the click was not seen");
+            sleep_ms(5.0);
+        }
+        board.end_walk();
+    }
+
+    #[test]
+    fn the_images_from_before_a_click_are_all_of_one_monitor() {
+        let mut before = BeforeClick::default();
+        before.keep(Button::at(f64::INFINITY).latest().unwrap());
+        // The step is on the other one now.
+        before.keep(Button { display: beside(), at: f64::INFINITY.into() }.latest().unwrap());
+        assert_eq!(before.0.iter().map(|f| f.geometry.display).collect::<Vec<_>>(), [beside()]);
     }
 
     #[test]
@@ -733,20 +811,20 @@ mod tests {
         assert!(replaced(&page(&[face]), &page(&[]), button));
     }
 
-    #[test]
-    fn words_light_on_time_while_the_line_plays() {
+    /// Each word lights when the line reaches it. The line plays on `display`.
+    fn light_words_on(display: Rect, frames: impl FnOnce(Arc<Playing>) -> Arc<dyn FrameSource>) {
         let board = Board::new();
         let lights = Arc::new(Lights(Mutex::new(Vec::new())));
         board.set_view(lights.clone());
         let start = now_ms() + 100.0;
         let speed = 0.2;
         let targets = [60.0, 130.0, 200.0, 270.0];
-        board.follow(Rect::new(0.0, 0.0, W as f64, H as f64), now_ms());
+        board.follow(display, now_ms());
         for x in targets {
-            board.add(Shape::Word { at: Point::new(x, 20.0), text: "la".into() }, now_ms());
+            board.add(Shape::Word { at: Point::new(display.x + x, 20.0), text: "la".into() }, now_ms());
         }
-        let frames = Arc::new(Playing { x0: 20.0, speed, start, last: Mutex::new(None) });
-        watch(board.clone(), frames, false, Box::new(|| {}), Box::new(|_| {}));
+        let playing = Arc::new(Playing { display, x0: 20.0, speed, start, last: Mutex::new(None) });
+        watch(board.clone(), frames(playing), false, Box::new(|| {}), Box::new(|_| {}));
         sleep_ms(100.0 + (270.0 - 20.0) / speed + 200.0);
         let seen = lights.0.lock().unwrap().clone();
         assert_eq!(seen.len(), 4, "{seen:?}");
@@ -756,5 +834,15 @@ mod tests {
         sleep_ms(120.0);
         assert!(board.claim_watch(), "with the marks gone, the watcher stops");
         board.release_watch();
+    }
+
+    #[test]
+    fn words_light_on_time_while_the_line_plays() {
+        light_words_on(monitor(), |playing| playing);
+    }
+
+    #[test]
+    fn the_line_is_followed_on_the_monitor_where_it_plays() {
+        light_words_on(beside(), |playing| Arc::new(Two(Arc::new(Button::at(f64::INFINITY)), playing)));
     }
 }
