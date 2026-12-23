@@ -52,12 +52,6 @@ impl Shared {
         !self.is_over.load(Ordering::SeqCst) && now_ms() <= f64::from_bits(self.wanted_until.load(Ordering::SeqCst))
     }
 
-    /// Somebody has looked at the screen, and it is only known how it was before.
-    pub fn wants_news(&self) -> bool {
-        let looked = f64::from_bits(self.wanted_until.load(Ordering::SeqCst)) - self.idle_ms;
-        looked > f64::from_bits(self.checked_at.load(Ordering::SeqCst))
-    }
-
     /// A new image, of when it was composed. The screen is known to be like this until `checked`.
     pub fn show(&self, image: Bgra, composed: f64, checked: f64) {
         let frame = Arc::new(Frame::from_capture(image, self.monitor.rect, composed));
@@ -71,6 +65,12 @@ impl Shared {
         if at > f64::from_bits(self.checked_at.load(Ordering::SeqCst)) {
             self.checked_at.store(at.to_bits(), Ordering::SeqCst);
         }
+    }
+
+    /// Somebody has looked at the screen, and it is only known how it was before.
+    pub fn wants_news(&self) -> bool {
+        let looked = f64::from_bits(self.wanted_until.load(Ordering::SeqCst)) - self.idle_ms;
+        looked > f64::from_bits(self.checked_at.load(Ordering::SeqCst))
     }
 
     pub fn has_image(&self) -> bool {
