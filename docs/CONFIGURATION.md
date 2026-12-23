@@ -36,6 +36,13 @@ Yes/no settings accept `yes`, `no`, `on`, `off`, `true` and `false`. Lists are s
 | `max_steps` | `0` | Requests to the model per task; `0` is no limit. |
 | `memory` | `yes` | Learn from finished tasks and use what was learned, and remember what you asked after the app is closed. `no` turns all of it off: what you ask is then only remembered while the app is open. |
 
+## Several monitors
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `screens` | `all` | The monitors it may see and use: `all`, or their names separated by commas. `skydive-for-all ctl screens` lists them. The ones you leave out are never captured, and it does nothing on them. |
+| `open_on` | `usual` | Where the apps it opens go when you do not say. `usual` leaves each one where it opens by itself, `pointer` takes them to the monitor where the pointer is, and the name of a monitor, to that one. If you name a monitor when you ask for the app, it goes there. |
+
 ## Safety
 
 | Setting | Default | What it does |

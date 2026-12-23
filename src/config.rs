@@ -3,6 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::core::geometry::{Geometry, Point};
+use crate::core::screens::{OpenOn, ReadRules, Rules, Seen};
 use crate::locale::{Locale, ui};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -47,6 +49,11 @@ pub struct Config {
     /// `live_ear`: in hands-free mode, a second live ear to act while the user is still speaking. With `no`, a sentence
     /// arrives whole at its end and is transcribed once.
     pub ear: bool,
+    /// `screens`: the monitors it may see and use: `all`, or their names separated by commas. `ctl screens` lists them.
+    pub screens: Seen,
+    /// `open_on`: where the apps it opens go when the user does not say: `usual` (where each one opens by itself), `pointer`
+    /// (the monitor where the pointer is) or the name of one.
+    pub open_on: OpenOn,
     /// `blocked_apps`: apps where it never acts, besides the built-in ones (password managers, sign-in screens), by
     /// process or app name and separated by commas.
     pub blocked_apps: Vec<String>,
@@ -105,6 +112,8 @@ impl Default for Config {
             companion: crate::companion::Companion::Moving,
             cursor: false,
             ear: true,
+            screens: Seen::All,
+            open_on: OpenOn::Usual,
             blocked_apps: Vec::new(),
             blocked_keys: Vec::new(),
             only_new_windows: false,
@@ -200,6 +209,16 @@ const TEMPLATE: &[(&str, &str, &str)] = &[
         "no: no aprende, y al cerrar la app olvida lo que le has pedido",
     ),
     ("only_esc_stops = no", "yes: your mouse and keyboard do not pause a task", "yes: tu ratón y tu teclado no paran una tarea"),
+    (
+        "screens = all",
+        "with several monitors, the ones it may see and use: their names, with commas (ctl screens lists them)",
+        "con varios monitores, los que puede ver y usar: sus nombres, con comas (los dice ctl screens)",
+    ),
+    (
+        "open_on = usual",
+        "where it opens apps if you do not say: usual, pointer (the monitor where the mouse is) or the name of a monitor",
+        "dónde abre las apps si no lo dices: usual, pointer (el monitor donde está el ratón) o el nombre de un monitor",
+    ),
     (
         "blocked_apps =",
         "apps where it never acts, e.g. whatsapp, chrome (besides the built-in ones)",
@@ -350,6 +369,14 @@ impl Config {
             "companion" => crate::companion::Companion::parse(value).map(|v| self.companion = v).is_some(),
             "cursor" => flag(&mut self.cursor),
             "live_ear" => flag(&mut self.ear),
+            "screens" => {
+                self.screens = Seen::parse(value);
+                true
+            }
+            "open_on" => {
+                self.open_on = OpenOn::parse(value);
+                true
+            }
             "blocked_apps" => {
                 self.blocked_apps = list(value);
                 true
@@ -412,6 +439,17 @@ impl Config {
 
     pub fn is_simulated(&self) -> bool {
         self.model == "simulated"
+    }
+
+    /// `screens` and `open_on`.
+    pub fn rules(&self) -> Rules {
+        Rules { seen: self.screens.clone(), open_on: self.open_on.clone() }
+    }
+
+    /// The same, for the ones who read them at the start of each order.
+    pub fn read_rules(&self) -> ReadRules {
+        let rules = self.rules();
+        std::sync::Arc::new(move || rules.clone())
     }
 
     /// Keeps a value chosen in the capsule (hiding the companion, for instance) for the next time: it changes the line of
@@ -498,32 +536,35 @@ pub fn scripted_model(data: &Path, config: &Config) -> std::sync::Arc<dyn crate:
         }
         let block = blocks.get(s.1).cloned().unwrap_or_else(|| vec!["done".to_string()]);
         s.1 += 1;
-        let g = request.frame.geometry;
-        block.iter().map(|line| to_image(line, g.display, g.width, g.height)).collect()
+        let others = request.scene.iter().flat_map(|s| s.all.iter().map(|(_, frame)| frame));
+        let seen: Vec<Geometry> = std::iter::once(&request.frame).chain(others).map(|f| f.geometry).collect();
+        block.iter().map(|line| to_image(line, &seen)).collect()
     }))
 }
 
 /// In the script, `click@ X Y …`, `move@ X Y` and `scroll@ X Y …` take screen pixels; the model speaks in pixels of its
-/// image. This turns them into the image of the request (`display` is the monitor in view, `width`×`height` the image).
-/// The other lines stay as they are.
-pub fn to_image(line: &str, display: crate::core::geometry::Rect, width: u32, height: u32) -> String {
+/// image. This turns them into the image of the request where they fall; `seen` are its images, and the first one is of the
+/// screen it works on. The other lines stay as they are, `screen <n>` too.
+fn to_image(line: &str, seen: &[Geometry]) -> String {
     let Some((verb, rest)) = line.split_once(' ') else { return line.to_string() };
     let Some(verb) = verb.strip_suffix('@').filter(|v| ["click", "move", "scroll"].contains(v)) else { return line.to_string() };
     let mut parts = rest.split_whitespace();
     let (Some(x), Some(y)) = (parts.next().and_then(|v| v.parse::<f64>().ok()), parts.next().and_then(|v| v.parse::<f64>().ok())) else {
         return line.to_string();
     };
-    let ix = ((x - display.x) * width as f64 / display.w).round();
-    let iy = ((y - display.y) * height as f64 / display.h).round();
+    let p = Point::new(x, y);
+    let Some(image) = seen.iter().find(|g| g.display.contains(p)).or(seen.first()) else { return line.to_string() };
+    let at = image.to_image(p);
     let tail: Vec<&str> = parts.collect();
     let tail = if tail.is_empty() { String::new() } else { format!(" {}", tail.join(" ")) };
-    format!("{verb} {ix} {iy}{tail}")
+    format!("{verb} {} {}{tail}", at.x.round(), at.y.round())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::companion::Companion;
+    use crate::core::geometry::Rect;
     use crate::core::talk::TalkKey;
 
     #[test]
@@ -558,6 +599,29 @@ mod tests {
         let mut listed = explained.clone();
         listed.sort_unstable();
         assert_eq!(listed, all);
+    }
+
+    #[test]
+    fn it_says_which_screens_may_be_seen_and_where_apps_open() {
+        assert_eq!(Config::default().rules(), Rules { seen: Seen::All, open_on: OpenOn::Usual });
+        let c = Config::parse("screens = DP-1, HDMI-A-1\nopen_on = pointer\n");
+        assert_eq!(c.rules(), Rules { seen: Seen::Only(vec!["DP-1".into(), "HDMI-A-1".into()]), open_on: OpenOn::Pointer });
+        assert!(c.unknown.is_empty());
+        let c = Config::parse("screens = all\nopen_on = DP-1\n");
+        assert_eq!(c.rules(), Rules { seen: Seen::All, open_on: OpenOn::Screen("DP-1".into()) });
+        assert_eq!(Config::parse("screens =\nopen_on =\n"), Config::default());
+    }
+
+    #[test]
+    fn a_point_of_the_script_falls_on_the_image_of_its_screen() {
+        let middle = Geometry { display: Rect::new(0.0, 0.0, 2048.0, 1152.0), width: 1280, height: 720 };
+        let left = Geometry { display: Rect::new(-1280.0, 180.0, 1280.0, 720.0), width: 1280, height: 720 };
+        let seen = [middle, left];
+        assert_eq!(to_image("click@ 1024 576", &seen), "click 640 360");
+        assert_eq!(to_image("click@ -1270 190 2", &seen), "click 10 10 2");
+        assert_eq!(to_image("scroll@ -640 540 down 3", &seen), "scroll 640 360 down 3");
+        assert_eq!(to_image("move@ 4096 576", &seen), "move 2560 360", "outside all of them, it is a point of the one it works on");
+        assert_eq!(to_image("click 5 5", &seen), "click 5 5");
     }
 
     #[test]
