@@ -233,6 +233,8 @@ pub struct Shell {
     wake: Wake,
     /// The whole app is on hold. Outside the state, because the watcher of the keys asks and waits for nothing.
     paused: AtomicBool,
+    /// Only one pause or resume at a time: what a pause cuts must not be what the resume after it has started.
+    pausing: Mutex<()>,
     run: OnceLock<Arc<Run>>,
     /// The settings and the parts they change. Without it (tests), what is chosen only counts here.
     live: OnceLock<Weak<Live>>,
@@ -276,6 +278,7 @@ impl Shell {
             render,
             wake,
             paused: AtomicBool::new(false),
+            pausing: Mutex::new(()),
             run: OnceLock::new(),
             live: OnceLock::new(),
             test_voice: std::sync::atomic::AtomicBool::new(false),
@@ -449,6 +452,7 @@ impl Shell {
     /// The whole app on hold: it does not listen, look or spend, and the talk key is a normal key. What was running can
     /// go on afterwards. The parts themselves are stopped and started by `Live`, in its thread.
     pub fn set_paused(&self, on: bool) {
+        let _pausing = self.pausing.lock().unwrap_or_else(|e| e.into_inner());
         let live = {
             let mut s = self.lock();
             if self.paused.swap(on, Ordering::SeqCst) == on {
