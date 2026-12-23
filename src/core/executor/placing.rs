@@ -100,7 +100,7 @@ impl Placing {
     /// The window in front is of the app. If somebody wants it on a monitor, the one that was already in front only counts if it is
     /// known to be its own: by the title, a page about WordPress can be Word.
     fn is_in_front(&self, desktop: &dyn Desktop) -> bool {
-        let is_known = |window: Option<u64>| window == self.app.window || window == self.app.elsewhere;
+        let is_known = |window: Option<u64>| window == self.app.window || window == self.app.only;
         let may_be_another = self.at.is_some_and(|at| at.is_asked) && self.front.is_some() && !is_known(self.front);
         desktop.is_in_front(&self.app) && !(may_be_another && desktop.front_window().map(|w| w.id) == self.front)
     }
@@ -126,7 +126,7 @@ impl Placing {
     /// Somebody wants the app on this monitor and it does not open another window: the one it has elsewhere is the only one.
     fn only_window(&self) -> Option<(u64, Rect)> {
         let at = self.at.filter(|at| at.is_asked && !self.is_settled && now_ms() >= self.nothing_until)?;
-        Some((self.app.elsewhere?, at.display))
+        Some((self.app.only?, at.display))
     }
 }
 

@@ -617,7 +617,7 @@ impl Desktop for MacDesktop {
         let process = bundle.as_ref().and_then(|b| b.bundleIdentifier()).map(|b| b.to_string());
         let shown = NSFileManager::defaultManager().displayNameAtPath(&ns(&path)).to_string();
         let name = shown.trim_end_matches(".app").to_string();
-        Some(AppLaunch { name, launch: path, process, window: None, elsewhere: None })
+        Some(AppLaunch { name, launch: path, process, window: None, only: None })
     }
 
     /// An app is open once, and opening it again only brings it to the front: the window it has there or, if it has none, the one

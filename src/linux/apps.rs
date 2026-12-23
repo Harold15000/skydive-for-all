@@ -339,8 +339,8 @@ fn choose(
         if let Some(other) = main.or_else(|| every.iter().find(is_own)) {
             let exec = entry.new_window.as_ref().unwrap_or(&entry.exec);
             // Many that only have one window do not say so: Spotify, Discord or Slack.
-            let elsewhere = entry.new_window.is_none().then_some(other.id);
-            return Some(AppLaunch { elsewhere, ..entry_launch(entry, exec) });
+            let only = entry.new_window.is_none().then_some(other.id);
+            return Some(AppLaunch { only, ..entry_launch(entry, exec) });
         }
     }
     let best = |only_there: bool| {
@@ -362,13 +362,13 @@ fn choose(
 }
 
 fn window_launch(name: String, w: &Window) -> AppLaunch {
-    AppLaunch { name, launch: format!("{WINDOW}{}", w.id), process: Some(w.class.clone()), window: Some(w.id), elsewhere: None }
+    AppLaunch { name, launch: format!("{WINDOW}{}", w.id), process: Some(w.class.clone()), window: Some(w.id), only: None }
 }
 
 /// `exec` is one of its commands.
 fn entry_launch(e: &Entry, exec: &str) -> AppLaunch {
     let launch = if e.terminal { format!("xdg-terminal-exec {exec}") } else { exec.to_string() };
-    AppLaunch { name: e.name.clone(), launch, process: Some(e.classes.join(" ")), window: None, elsewhere: None }
+    AppLaunch { name: e.name.clone(), launch, process: Some(e.classes.join(" ")), window: None, only: None }
 }
 
 /// Opens an app, or brings its window to the front. With `prefix` (`launch_prefix`), the command goes after it: in
@@ -508,17 +508,17 @@ mod tests {
         assert_eq!(app(&both, None).window, Some(1), "nobody says where: as always");
         // It only has one on the other monitor: that one stays there, and another one opens.
         let other = app(&both[..1], there);
-        assert_eq!((other.launch.as_str(), other.window, other.elsewhere), ("web --new-window", None, None));
+        assert_eq!((other.launch.as_str(), other.window, other.only), ("web --new-window", None, None));
         assert_eq!(app(&both[..1], None).window, Some(1));
         // It is not open yet.
         assert_eq!(app(&[], there).launch, "web");
         // One that does not say how to open another window: opening it again is what opens another one, if it can.
         let plain = Entry { new_window: None, ..browser() };
         let again = |windows: &[Window]| choose(&["web"], Some((100, plain.clone())), windows, windows, there).unwrap();
-        let only = again(&both[..1]);
-        assert_eq!((only.launch.as_str(), only.window, only.elsewhere), ("web", None, Some(1)));
+        let one = again(&both[..1]);
+        assert_eq!((one.launch.as_str(), one.window, one.only), ("web", None, Some(1)));
         // Of two, the one with the keyboard, also with the other one floating over it.
-        assert_eq!(again(&[window(4, "web", "Find", 0.0), first.clone()]).elsewhere, Some(1));
+        assert_eq!(again(&[window(4, "web", "Find", 0.0), first.clone()]).only, Some(1));
         // It can only have one window: that one, wherever it is.
         let single = Entry { is_single: true, ..plain };
         assert_eq!(choose(&["web"], Some((100, single)), &both[..1], &both[..1], there).unwrap().window, Some(1));
@@ -531,15 +531,15 @@ mod tests {
         let every = [window(3, "editor", "Letter", 0.0), window(1, "web", "News", 0.0)];
         let app = |entry: Entry, windows: &[Window]| choose(&["web"], Some((100, entry)), windows, &every, there).unwrap();
         let plain = Entry { new_window: None, ..browser() };
-        let only = app(plain.clone(), &[]);
-        assert_eq!((only.launch.as_str(), only.window, only.elsewhere), ("web", None, Some(1)));
+        let one = app(plain.clone(), &[]);
+        assert_eq!((one.launch.as_str(), one.window, one.only), ("web", None, Some(1)));
         // Showing it there would change what the user sees on the other monitor.
         assert_eq!(app(Entry { is_single: true, ..plain.clone() }, &[]).window, None);
         // The one that shows is the one to take.
-        assert_eq!(app(plain, &[window(2, "web", "Mail", 0.0)]).elsewhere, Some(2));
+        assert_eq!(app(plain, &[window(2, "web", "Mail", 0.0)]).only, Some(2));
         // One that can open another window opens it.
         let other = app(browser(), &[]);
-        assert_eq!((other.launch.as_str(), other.window, other.elsewhere), ("web --new-window", None, None));
+        assert_eq!((other.launch.as_str(), other.window, other.only), ("web --new-window", None, None));
     }
 
     #[test]

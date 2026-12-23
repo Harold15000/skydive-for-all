@@ -256,7 +256,7 @@ fn owns(app: &AppLaunch, pid: Pid) -> bool {
 fn window_launch(name: String, h: HWND, pid: Pid) -> AppLaunch {
     let window = winlist::raw(h);
     let process = winlist::process_name(pid);
-    AppLaunch { name, launch: format!("{WINDOW}{window}"), process, window: Some(window), elsewhere: None }
+    AppLaunch { name, launch: format!("{WINDOW}{window}"), process, window: Some(window), only: None }
 }
 
 /// The app with that name. If it already has an open window, that window (it is brought to the front, like macOS
@@ -278,7 +278,7 @@ pub fn find(name: &str, own: Pid, on: Option<&dyn Fn(HWND) -> bool>) -> Option<A
             })
             .max()
             .map(|(best, _, shown, parsing)| {
-                (best, AppLaunch { process: exe_of(&parsing), name: shown, launch: parsing, window: None, elsewhere: None })
+                (best, AppLaunch { process: exe_of(&parsing), name: shown, launch: parsing, window: None, only: None })
             })
     };
     let installed = pick(&catalog(false)).or_else(|| pick(&catalog(true)));
@@ -291,7 +291,7 @@ pub fn find(name: &str, own: Pid, on: Option<&dyn Fn(HWND) -> bool>) -> Option<A
             return Some(window_launch(app.name.clone(), *h, *pid));
         }
         if let Some((h, ..)) = first {
-            return Some(AppLaunch { elsewhere: Some(winlist::raw(*h)), ..app.clone() });
+            return Some(AppLaunch { only: Some(winlist::raw(*h)), ..app.clone() });
         }
     }
     let best = |only_there: bool| {
@@ -315,7 +315,7 @@ pub fn find(name: &str, own: Pid, on: Option<&dyn Fn(HWND) -> bool>) -> Option<A
             Some(match what_to_open(by_name, by_window, is_here, !is_here && is_of(&app, h, pid)) {
                 Pick::Window => window_launch(title, h, pid),
                 Pick::App => app,
-                Pick::AppOrWindow => AppLaunch { elsewhere: Some(winlist::raw(h)), ..app },
+                Pick::AppOrWindow => AppLaunch { only: Some(winlist::raw(h)), ..app },
             })
         }
         (Some((_, app)), None) => Some(app),

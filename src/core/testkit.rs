@@ -356,15 +356,15 @@ impl Desktop for FakeDesktop {
             launch: "calc.exe".into(),
             process: Some("calculatorapp".into()),
             window: self.calculator(|_| !self.is_secretive.load(Ordering::SeqCst)).map(|w| w.id),
-            elsewhere: None,
+            only: None,
         })
     }
 
     fn find_app_on(&self, name: &str, display: Rect) -> Option<AppLaunch> {
         let there = self.calculator(|w| display.contains(Point::new(w.bounds.x, w.bounds.y)));
         let app = self.find_app(name)?;
-        let only = app.window.filter(|_| self.says_single.load(Ordering::SeqCst));
-        Some(AppLaunch { window: there.map(|w| w.id).or(only), elsewhere: app.window, ..app })
+        let single = app.window.filter(|_| self.says_single.load(Ordering::SeqCst));
+        Some(AppLaunch { window: there.map(|w| w.id).or(single), only: app.window, ..app })
     }
 
     fn launch_on(&self, app: &AppLaunch, display: Rect) -> Result<(), String> {

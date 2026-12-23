@@ -24,7 +24,7 @@ pub struct AppLaunch {
     pub window: Option<u64>,
     /// For one that is wanted on a monitor and has no window there: the one it has on another or out of view, if it may be the
     /// only one it can have.
-    pub elsewhere: Option<u64>,
+    pub only: Option<u64>,
 }
 
 /// From here, a window looks like an app by its whole title, by its program or by how its title ends. Less than that can be a page

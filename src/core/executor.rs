@@ -1392,7 +1392,7 @@ impl Executor {
         if self.desktop.is_in_front(&app) && self.is_front_hidden() {
             return Err(out_of_sight(&short));
         }
-        let elsewhere = if self.is_hidden(app.elsewhere) { ", and the window it has open is on a screen you may not see" } else { "" };
+        let elsewhere = if self.is_hidden(app.only) { ", and the window it has open is on a screen you may not see" } else { "" };
         Err(refuse(
             "not_in_front",
             &format!("{short} did not come to the front yet{elsewhere}; look at the new image"),
