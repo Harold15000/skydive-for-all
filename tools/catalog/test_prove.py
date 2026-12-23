@@ -480,6 +480,15 @@ class TheBrowser(unittest.TestCase):
         # And one that could not be opened is not left open.
         self.assertIsNotNone(process.poll())
 
+    @unittest.skipIf(sys.platform == "win32", "the browser of this test is a script")
+    def test_why_it_did_not_open_is_said(self):
+        with tempfile.TemporaryDirectory() as folder:
+            program = pathlib.Path(folder) / "chrome"
+            program.write_text("#!/bin/sh\necho No usable sandbox >&2\nexit 1\n", encoding="utf-8")
+            program.chmod(0o755)
+            with self.assertRaisesRegex(ConnectionError, "the browser did not open: No usable sandbox"):
+                browser.Browser(str(program), pathlib.Path(folder) / "lane/profile", free_port(), [])
+
     def test_a_site_with_a_local_copy_is_never_asked_for(self):
         with tempfile.TemporaryDirectory() as folder:
             copied = pathlib.Path(folder) / "mail.html"
@@ -661,6 +670,7 @@ class Page:
     """In the place of the browser."""
 
     urls_are, opens, open_now, most_open = ["https://a.example/files"], True, 0, 0
+    version = "Chrome/1.2.3"
     #: What it says each time that it is asked whether a site takes it for a robot. The last one, from then on.
     robot = [None]
 
@@ -676,6 +686,7 @@ class Page:
             said, *later = Page.robot
             Page.robot = later or [said]
             return said
+        return "1920x1080" if script == prove.SIZE else None
 
     def urls(self):
         if Page.urls_are is None:
@@ -737,6 +748,7 @@ class ARun(unittest.TestCase):
                                 "usd": 0.005, "model": prove.MODEL, "app": "0.2.1", "system": prove.SYSTEM})
         self.assertEqual((bench.spent, bench.stop), (0.005, None))
         self.assertTrue(run["build"])
+        self.assertEqual((run["browser"], run["screen"]), ("Chrome/1.2.3", "1920x1080"))
         # Without the recipe, none is given.
         self.assertEqual(bench.run("open-files", False, 0)["given"], [])
 
@@ -976,6 +988,14 @@ class ARun(unittest.TestCase):
         prove.ended(process, 0.1)
         self.assertIsNotNone(process.poll())
 
+    def test_why_the_app_does_not_listen_is_said(self):
+        # On Windows there are ports that nobody has and that nobody can open. The app goes on, and writes it down.
+        self.app.write_text("#!/bin/sh\nmkdir \"$XDG_DATA_HOME/skydive-for-all/logs\"\necho '{\"event\": \"entry_failed\", \"error\": \"access denied\"}' "
+                            "> \"$XDG_DATA_HOME/skydive-for-all/logs/a.jsonl\"\nexec sleep 40\n", encoding="utf-8")
+        with mock.patch.object(prove, "TO_OPEN", 1):
+            run = self.bench().run("open-files", True, 0)
+        self.assertEqual((run["end"], run["note"]), ("not run", "the app did not start in 1 s: access denied"))
+
     def test_an_app_that_closes_is_not_waited_for(self):
         self.app.write_text("#!/bin/sh\necho It is already running.\n", encoding="utf-8")
         run = self.bench().run("open-files", True, 0)
@@ -1203,7 +1223,7 @@ class Options(unittest.TestCase):
         self.assertEqual((self.given().arms, self.given("--arms", "without, with").arms), (None, ["without", "with"]))
         with contextlib.redirect_stderr(io.StringIO()):
             for wrong in (["--arms", "both"], ["--write", "--set", "effort = none"], ["--write", "--simulated"], ["--set", "x"],
-                          ["--work", "a#b"]):
+                          ["--work", "a#b"], ["--write", "--size", "1280x720"]):
                 with self.assertRaises(SystemExit, msg=wrong):
                     self.given(*wrong)
         for name in ("ignored_overlays", "blocked_keys", "blocked_apps"):
@@ -1225,8 +1245,11 @@ class Options(unittest.TestCase):
     def test_only_what_changes_what_is_tested_is_part_of_the_proof(self):
         self.assertEqual(self.given("--set", "ignored_overlays = A", "--set", "blocked_keys = alt+1").where,
                          {"system": prove.SYSTEM, "model": prove.MODEL, "tier": "standard"})
-        self.assertEqual(self.given("--set", "effort = none", "--set", "model = other").where,
-                         {"system": prove.SYSTEM, "model": "other", "tier": "standard", "set": {"effort": "none"}})
+        self.assertEqual(self.given("--set", "effort = none").where,
+                         {"system": prove.SYSTEM, "model": prove.MODEL, "tier": "standard", "set": {"effort": "none"}})
+        self.assertEqual(self.given("--simulated").where, {"system": prove.SYSTEM, "model": "simulated", "tier": "standard"})
+        # The model does not see the same on another screen.
+        self.assertEqual(self.given("--size", "1280x720").where["set"], {"size": "1280x720"})
 
 
 class WhatToRun(unittest.TestCase):

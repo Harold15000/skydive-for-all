@@ -148,6 +148,8 @@ class Browser:
         self.lock = threading.Lock()
         self.wire = None
         self.gone = False
+        #: Which one it is: «Chrome/141.0.7390.37».
+        self.version = None
         if taken(port):
             raise ConnectionError(f"another browser is open on port {port}")
         profile = pathlib.Path(profile)
@@ -163,11 +165,13 @@ class Browser:
         (profile / "Default" / "Preferences").write_text(json.dumps(settings), encoding="utf-8")
         # On Windows and macOS the language of the interface is the one of the system.
         env = dict(env or os.environ, LANGUAGE=language.replace("-", "_"))
-        self.process = subprocess.Popen(
-            [program, f"--user-data-dir={profile}", f"--remote-debugging-port={port}", f"--lang={language}",
-             f"--window-size={size[0]},{size[1]}", "--window-position=0,0", *FLAGS, *flags, "about:blank"],
-            env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **APART,
-        )
+        self.log = profile.parent / "browser.log"
+        with open(self.log, "wb") as log:
+            self.process = subprocess.Popen(
+                [program, f"--user-data-dir={profile}", f"--remote-debugging-port={port}", f"--lang={language}",
+                 f"--window-size={size[0]},{size[1]}", "--window-position=0,0", *FLAGS, *flags, "about:blank"],
+                env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, **APART,
+            )
         try:
             self.wire = Socket(self._address(port))
             threading.Thread(target=self._listen, daemon=True).start()
@@ -185,10 +189,13 @@ class Browser:
         while True:
             try:
                 with LOCAL.open(f"http://127.0.0.1:{port}/json/version", timeout=5) as answer:
-                    return json.load(answer)["webSocketDebuggerUrl"]
-            except OSError:
+                    said = json.load(answer)
+                self.version = said.get("Browser")
+                return said["webSocketDebuggerUrl"]
+            except OSError as e:
                 if time.monotonic() > deadline or self.process.poll() is not None:
-                    raise
+                    said = self.log.read_text(encoding="utf-8", errors="replace").strip()
+                    raise ConnectionError(f"the browser did not open: {said[-300:] or e}") from e
                 time.sleep(0.1)
 
     def _until(self, ready, seconds, otherwise):

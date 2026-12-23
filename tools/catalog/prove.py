@@ -44,6 +44,8 @@ SYSTEM = {"win32": "windows", "darwin": "mac"}.get(sys.platform, "linux")
 MODEL = "gpt-6.1-terra"
 #: How many times it has to work, and how many are needed without it to compare.
 ENOUGH = 3
+#: The size of the screen in which they are tested on Linux.
+SCREEN = (1920, 1080)
 #: More requests than any of these tasks needs: a run that gets lost does not go on forever.
 MOST_REQUESTS = 14
 #: In USD, what a run usually costs, and the most that it may: more than any of them has.
@@ -76,6 +78,8 @@ MONTHS = {
     "en": "January February March April May June July August September October November December",
     "fr": "janvier février mars avril mai juin juillet août septembre octobre novembre décembre",
 }
+#: How a page says how large the screen is.
+SIZE = "[screen.width, screen.height].map(n => Math.round(n * devicePixelRatio)).join('x')"
 #: What OpenAI answers when it is no use to go on.
 NO_MORE = {"rate_limited", "quota_exceeded", "unauthorized"}
 #: The shortcuts that would bring something of whoever has the computer to the front: other windows, and the ones to open, to
@@ -460,6 +464,8 @@ class App:
                 return
             late = f" in {TO_OPEN} s" if self.process.poll() is None else ""
             said = (folder / "app.log").read_text(errors="replace").strip()
+            # It goes on without its port, and only writes it down.
+            said = said or next((e["error"] for e in log_of(self.data) if e.get("event") == "entry_failed"), "")
             raise NotRun(f"the app did not start{late}: {said or 'is it already open?'}")
         except BaseException:
             # Not asked to quit: one that did not open does not listen. Also with Ctrl+C: nobody else can close it.
@@ -741,6 +747,7 @@ class Bench:
                 # The number of each one is another every time that the app opens.
                 ours = {r["when"]: r["name"] for r in given}
                 names.update({r["id"]: ours[r["when"]] for r in app.call("GET", "/recipes")["memory"]["recipes"]})
+                used = {"browser": browser.version, "screen": browser.evaluate(SIZE)}
                 time.sleep(task.get("warm", WARM))
                 let_in(browser)
                 answer = self._ask(app, say["text"])
@@ -776,7 +783,7 @@ class Bench:
                 with contextlib.suppress(NotRun):
                     command(line)
         return {"check": good, "ok": good and end in ("finished", "answered"), "end": end, "note": note[:300], "urls": urls,
-                **({"looked": trouble} if trouble else {})}
+                **used, **({"looked": trouble} if trouble else {})}
 
     def _no_more(self, events, settings):
         """Why nothing else can be run after that one, which does not count either."""
@@ -868,7 +875,8 @@ def options():
     parser.add_argument("--write", action="store_true", help="write what comes out in catalog.json and pending.json")
     parser.add_argument("--tier", choices=tuple(SHARE), default="standard", help="fast costs double")
     parser.add_argument("--lanes", type=int, default=1, help="Linux: how many at the same time, each one on a screen of its own")
-    parser.add_argument("--size", default="1920x1080", type=lambda s: tuple(int(n) for n in s.split("x")))
+    parser.add_argument("--size", default=SCREEN, type=lambda s: tuple(int(n) for n in s.split("x")),
+                        help="Linux: the one of the screens, if it is not 1920x1080")
     parser.add_argument("--port", type=int, default=47830, help="the first of the ports: two for each lane")
     parser.add_argument("--budget", type=float, default=1, help="the most to spend, in USD")
     parser.add_argument("--work", type=lambda s: pathlib.Path(s).expanduser().resolve(), default=pathlib.Path("prove").resolve())
@@ -889,11 +897,13 @@ def options():
     args.set = {k.strip(): v.strip() for k, v in (line.split("=", 1) for line in args.set)}
     if its_own := sorted(ITS_OWN & set(args.set)):
         parser.error(f"--set cannot change {', '.join(its_own)}: each run has its own")
-    if args.write and (args.simulated or set(args.set) - OF_THE_PLACE):
-        parser.error("what goes out is tested with the model and the settings that the app comes with")
+    if args.write and (args.simulated or args.size != SCREEN or set(args.set) - OF_THE_PLACE):
+        parser.error("what goes out is tested with the model and the settings that the app comes with, and on the usual screen")
     if args.simulated:
         args.set["model"] = "simulated"
     others = {k: v for k, v in args.set.items() if k not in OF_THE_PLACE | {"model"}}
+    if args.size != SCREEN:
+        others["size"] = "x".join(map(str, args.size))
     args.where = {"system": SYSTEM, "model": args.set.get("model", MODEL), "tier": args.tier, **({"set": others} if others else {})}
     return args
 
