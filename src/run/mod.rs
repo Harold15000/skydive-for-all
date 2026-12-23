@@ -198,6 +198,11 @@ impl Run {
         self.brain.can_continue()
     }
 
+    /// How many tasks wait to be learned from, and whether it is learning from some now.
+    pub fn learning(&self) -> (usize, bool) {
+        self.brain.reflection_state()
+    }
+
     /// Typed words. What was said before is voided by its ticket, even if its end arrives later; what was running for
     /// this, and a stop or a takeover from now on, also drops these words.
     pub fn submit(self: &Arc<Self>, text: &str) {

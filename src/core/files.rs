@@ -42,7 +42,8 @@ pub fn replace_for_now(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     replace(path, bytes, |_| Ok(()))
 }
 
-fn replace(path: &Path, bytes: &[u8], settle: impl FnOnce(&std::fs::File) -> std::io::Result<()>) -> std::io::Result<()> {
+/// The same, and `settle` looks at the new one before it takes the place of the old: it can still say no.
+pub fn replace(path: &Path, bytes: &[u8], settle: impl FnOnce(&std::fs::File) -> std::io::Result<()>) -> std::io::Result<()> {
     use std::io::Write;
     let aside = path.with_extension("new");
     let _ = std::fs::remove_file(&aside);

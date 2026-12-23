@@ -1,13 +1,14 @@
 //! The model behind a switch. The brain and what learns keep this one for as long as the app runs; what is behind it can
 //! be another (a new key) or nobody, while the app is on hold: then no request goes out and no connection stays open.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use crate::core::clock::now_ms;
 use crate::core::log::Log;
 use crate::core::model::{Model, ModelError, ModelOptions, ReplyBox, ReplySink, Request, ScriptedModel, TextRequest};
+use crate::core::reflect::BATCH;
 use crate::openai::client::{NoKey, OpenAi};
 use crate::openai::reply;
 
@@ -43,8 +44,10 @@ pub struct Switch {
     changed: Condvar,
     /// Without it (tests), always.
     learns: OnceLock<Learns>,
-    /// The user has made it forget what they had asked, and has asked for nothing since.
+    /// The user has made it forget something, and has asked for nothing since.
     forgotten: AtomicBool,
+    /// How many tasks of before that are still to come: they go together with the ones that they ask for next.
+    waiting: AtomicUsize,
 }
 
 impl Switch {
@@ -54,6 +57,7 @@ impl Switch {
             changed: Condvar::new(),
             learns: OnceLock::new(),
             forgotten: AtomicBool::new(false),
+            waiting: AtomicUsize::new(0),
         })
     }
 
@@ -61,10 +65,11 @@ impl Switch {
         let _ = self.learns.set(wanted);
     }
 
-    /// Nothing is learned any more from what was asked until now.
-    pub fn forget(&self) {
+    /// Nothing is learned any more from what was asked until now, nor from the tasks that wait for their turn.
+    pub fn forget(&self, waiting: usize) {
         let _model = self.lock();
         self.forgotten.store(true, Ordering::SeqCst);
+        self.waiting.fetch_max(waiting, Ordering::SeqCst);
         self.changed.notify_all();
     }
 
@@ -115,7 +120,10 @@ impl Model for Switch {
         reply: &ReplyBox,
         sink: &mut dyn ReplySink,
     ) -> Result<(), ModelError> {
-        self.forgotten.store(false, Ordering::SeqCst);
+        {
+            let _model = self.lock();
+            self.forgotten.store(self.waiting.load(Ordering::SeqCst) > 0, Ordering::SeqCst);
+        }
         match self.coming(&|| cancel.load(Ordering::SeqCst), COMING_MS) {
             Some(model) => model.respond(request, log, cancel, reply, sink),
             None if cancel.load(Ordering::SeqCst) => Ok(()),
@@ -139,7 +147,15 @@ impl Model for Switch {
     /// tries again what was «cancelled», but not what the user does not want to be learned from: that ends here.
     fn reflect(&self, request: &TextRequest, log: &Log, cancel: &AtomicBool) -> Result<String, ModelError> {
         let is_over = || cancel.load(Ordering::SeqCst) || !self.may_learn();
-        let why = || ModelError::new(if self.may_learn() { "cancelled" } else { "forgotten" }, "");
+        let why = || {
+            if self.may_learn() {
+                return ModelError::new("cancelled", "");
+            }
+            // The tasks of this request do not come back.
+            let _model = self.lock();
+            self.waiting.store(self.waiting.load(Ordering::SeqCst).saturating_sub(BATCH), Ordering::SeqCst);
+            ModelError::new("forgotten", "")
+        };
         let model = self.coming(&is_over, f64::INFINITY).ok_or_else(why)?;
         let (cut, done) = (AtomicBool::new(false), AtomicBool::new(false));
         std::thread::scope(|threads| {
@@ -234,7 +250,7 @@ mod tests {
             let thread = std::thread::spawn(move || learning.reflect(&learn("a"), &Log::none(), &AtomicBool::new(false)));
             sleep_ms(60.0);
             if by_forgetting {
-                switch.forget();
+                switch.forget(0);
             } else {
                 wanted.store(false, Ordering::SeqCst);
             }
@@ -249,10 +265,22 @@ mod tests {
     #[test]
     fn what_is_asked_after_forgetting_is_learned_from() {
         let switch = Switch::new(Arc::new(learner(0.0)));
-        switch.forget();
-        assert!(switch.reflect(&learn("a"), &Log::none(), &AtomicBool::new(false)).is_err());
-        switch.respond(&order(), &Log::none(), &AtomicBool::new(false), &ReplyBox::default(), &mut Collect::default()).unwrap();
-        assert_eq!(switch.reflect(&learn("b"), &Log::none(), &AtomicBool::new(false)).unwrap(), "learned");
+        let learns = |text| switch.reflect(&learn(text), &Log::none(), &AtomicBool::new(false)).is_ok();
+        let ask = || {
+            switch.respond(&order(), &Log::none(), &AtomicBool::new(false), &ReplyBox::default(), &mut Collect::default()).unwrap();
+        };
+        switch.forget(0);
+        assert!(!learns("before"));
+        ask();
+        assert!(learns("after"));
+        // The tasks of before that were still waiting go in the first requests, and the last one with the next task.
+        switch.forget(BATCH + 1);
+        for request in ["before", "before and after"] {
+            ask();
+            assert!(!learns(request));
+        }
+        ask();
+        assert!(learns("after"));
     }
 
     fn order() -> Request {

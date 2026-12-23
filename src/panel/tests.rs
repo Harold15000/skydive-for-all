@@ -705,19 +705,77 @@ fn it_forgets_exactly_what_is_shown_or_says_that_it_could_not() {
     }
     assert!(std::fs::read_to_string(&file).unwrap().contains("of the user"));
 
-    // Nothing can be written there now.
-    let taken = ["recipes.new", "recipes.json.tmp"].map(|name| r.a.data.join(name));
+    // Nothing can be written there now, nor taken away: it all stays, and it is shown.
+    let asked = json!({"at": crate::core::clock::wall_ms(now_ms()), "app": "chrome", "asked": ["x"], "end": "Done"});
+    r.a.memory.conversation.add(serde_json::from_value(asked).unwrap(), true);
+    std::fs::remove_file(r.a.data.join("conversation.json")).unwrap();
+    let taken = ["recipes.new", "recipes.json.tmp", "conversation.json"].map(|name| r.a.data.join(name));
     taken.iter().for_each(|path| std::fs::create_dir(path).unwrap());
-    std::fs::create_dir(r.a.data.join("conversation.json")).unwrap();
-    let fact = shown()[0]["id"].clone();
+    let all = || r.page(&key, "GET", "/panel/memory", "").json();
+    let (before, fact) = (all(), shown()[0]["id"].clone());
+    assert_eq!((before["recipes"][0]["id"].as_str(), before["asked"].as_u64()), (Some("r1"), Some(1)), "{before}");
     for (what, value) in [("forget_fact", fact.clone()), ("forget_recipe", json!("r1")), ("forget_asked", json!(true))] {
         assert_eq!(r.change(&key, what, value).status, 500, "{what}");
+        assert_eq!(all(), before, "{what}");
     }
-    assert_eq!(shown().len(), 1);
     taken.iter().for_each(|path| std::fs::remove_dir(path).unwrap());
     r.changed(&key, "forget_fact", fact);
     r.changed(&key, "forget_recipe", json!("r1"));
     assert!(!std::fs::read_to_string(&file).unwrap().contains("r1") && shown().is_empty());
+}
+
+/// What it was learning from a task of before would bring back what the user makes it forget.
+#[test]
+fn what_is_forgotten_does_not_come_back_with_what_it_was_learning() {
+    use crate::core::model::{Model, ModelOptions, ScriptedModel, TextRequest};
+    for what in ["recipe", "fact"] {
+        let r = Room::new(&format!("learning-{what}"), "", Some("one"));
+        let key = r.enter();
+        r.a.memory.apply(recipe("play a video about {topic}", "pon un vídeo de {tema}"), &Default::default(), "test").unwrap();
+        r.a.memory.apply(Change::Fact { app: "Chrome".into(), text: "ctrl+l goes to the address bar".into() }, &Default::default(), "test").unwrap();
+        let mut model = ScriptedModel::new(|_| vec![]);
+        model.reflect_script = Some(Box::new(|_| Ok("learned".into())));
+        model.reflect_ms = 20_000.0;
+        let model = Arc::new(model);
+        r.a.switch.set(Some(model.clone()));
+        let learning = r.a.switch.clone();
+        let thread = std::thread::spawn(move || {
+            let request = TextRequest { options: ModelOptions::default(), instructions: String::new(), input: "a".into(), images: vec![], max_output: 100 };
+            learning.reflect(&request, &Log::none(), &std::sync::atomic::AtomicBool::new(false))
+        });
+        assert!(until(|| model.reflections.lock().unwrap().len() == 1));
+        let id = r.page(&key, "GET", "/panel/memory", "").json()[format!("{what}s")][0]["id"].clone();
+        r.changed(&key, &format!("forget_{what}"), id);
+        assert_eq!(thread.join().unwrap().unwrap_err().code, "forgotten", "{what}");
+    }
+}
+
+/// The file is written by the window and by the memory, each on its own.
+#[test]
+fn what_is_learned_while_something_is_forgotten_stays() {
+    let r = Room::new("both-write", "", Some("one"));
+    let key = r.enter();
+    let mut lost = vec![];
+    for n in 0..300 {
+        let fact = Change::Fact { app: format!("app{n}"), text: "ctrl+l goes to the address bar".into() };
+        r.a.memory.apply(fact, &Default::default(), "test").unwrap();
+        let id = r.page(&key, "GET", "/panel/memory", "").json()["facts"][0]["id"].clone();
+        // Each one takes the place of the one before, which is like it.
+        let name = format!("open the window number {} of the house", n % 90);
+        let (memory, learned) = (r.a.memory.clone(), recipe(&name, &name));
+        let learns = std::thread::spawn(move || {
+            sleep_ms((n % 40) as f64 / 10.0);
+            memory.apply(learned, &Default::default(), "test").unwrap()
+        });
+        r.changed(&key, "forget_fact", id);
+        learns.join().unwrap();
+        let known = r.a.memory.export();
+        assert_eq!(known["app_facts"], json!([]));
+        if !known["recipes"].as_array().unwrap().iter().any(|r| r["when"] == name) {
+            lost.push(n);
+        }
+    }
+    assert!(lost.is_empty(), "{lost:?}");
 }
 
 fn recipe(when: &str, said: &str) -> Change {

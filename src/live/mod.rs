@@ -15,7 +15,7 @@ use serde_json::json;
 use crate::app::{NoVoice, Shell};
 use crate::companion::Companion;
 use crate::config::{self, Config};
-use crate::core::clock::now_ms;
+use crate::core::clock::{now_ms, sleep_ms};
 use crate::core::log::Log;
 use crate::core::memory::Memory;
 use crate::core::talk::TalkKey;
@@ -295,12 +295,27 @@ impl Live {
     }
 
     /// Forgets what the user has asked: a task left half way does not go on, and nothing is learned from any. False if it is
-    /// still on the disk.
+    /// still on the disk, and then it stays here too: it would be back the next time.
     pub fn forget_asked(&self) -> bool {
+        let file = self.data.join(ASKED);
+        if std::fs::remove_file(&file).is_err() && file.exists() {
+            return false;
+        }
         self.memory.conversation.clear();
-        self.switch.forget();
+        self.learn_no_more();
         self.shell.forgotten();
-        !self.data.join(ASKED).exists()
+        !file.exists()
+    }
+
+    /// Nothing is learned any more from what was asked until now: what the user makes it forget would come back with it.
+    pub fn learn_no_more(&self) {
+        self.switch.forget(0);
+        // An answer that was already here is being kept right now.
+        let until = now_ms() + 1000.0;
+        while self.run.learning().1 && now_ms() < until {
+            sleep_ms(5.0);
+        }
+        self.switch.forget(self.run.learning().0);
     }
 
     /// What opens the panel, once there is one.
