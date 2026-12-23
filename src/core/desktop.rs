@@ -22,8 +22,8 @@ pub struct AppLaunch {
     pub process: Option<String>,
     /// The window it already has, which is the one that comes to the front. None if it opens another one, or it is unknown.
     pub window: Option<u64>,
-    /// For one that is wanted on a monitor and has no window there: the one it has on another, if it may be the only one it can
-    /// have.
+    /// For one that is wanted on a monitor and has no window there: the one it has on another or out of view, if it may be the
+    /// only one it can have.
     pub elsewhere: Option<u64>,
 }
 

@@ -313,23 +313,27 @@ pub fn find(compositor: &Compositor, name: &str, own: Pid, is_there: Option<&dyn
             .map(|(best, _, e)| (best, e))
     };
     let installed = pick(&catalog(false)).or_else(|| pick(&catalog(true)));
-    let windows: Vec<Window> = compositor.windows().into_iter().filter(|w| w.layer == 0 && w.pid != own).collect();
-    choose(&queries, installed, &windows, is_there)
+    let of_apps = |windows: Vec<Window>| windows.into_iter().filter(|w| w.layer == 0 && w.pid != own).collect::<Vec<_>>();
+    let every = if is_there.is_some() { of_apps(compositor.every_window()) } else { Vec::new() };
+    choose(&queries, installed, &of_apps(compositor.windows()), &every, is_there)
 }
 
+/// `windows` are the ones in view and `every`, also the rest, if it is wanted on a monitor.
 fn choose(
     queries: &[&str],
     installed: Option<(u32, Entry)>,
     windows: &[Window],
+    every: &[Window],
     is_there: Option<&dyn Fn(&Window) -> bool>,
 ) -> Option<AppLaunch> {
     let is_there = |w: &Window| is_there.is_none_or(|there| there(w));
     if let Some((_, entry)) = &installed {
-        let own: Vec<&Window> = windows.iter().filter(|w| owns(&entry.classes, w)).collect();
+        let is_own = |w: &&Window| owns(&entry.classes, w);
+        let own: Vec<&Window> = windows.iter().filter(is_own).collect();
         if let Some(w) = own.iter().find(|w| is_there(w)).or(own.first().filter(|_| entry.is_single)) {
             return Some(window_launch(entry.name.clone(), w));
         }
-        if let Some(other) = own.first() {
+        if let Some(other) = own.first().copied().or_else(|| every.iter().find(is_own)) {
             let exec = entry.new_window.as_ref().unwrap_or(&entry.exec);
             // Many that only have one window do not say so: Spotify, Discord or Slack.
             let elsewhere = entry.new_window.is_none().then_some(other.id);
@@ -494,7 +498,7 @@ mod tests {
         let there: Option<&dyn Fn(&Window) -> bool> = Some(&on_the_second);
         let installed = Some((100, browser()));
         let (first, second) = (window(1, "web", "News", 0.0), window(2, "web", "Mail", 1000.0));
-        let app = |windows: &[Window], there| choose(&["web"], installed.clone(), windows, there).unwrap();
+        let app = |windows: &[Window], there| choose(&["web"], installed.clone(), windows, windows, there).unwrap();
         // Its window there, also with another one in front on the other monitor.
         let both = [first.clone(), second.clone()];
         assert_eq!(app(&both, there).window, Some(2));
@@ -507,11 +511,29 @@ mod tests {
         assert_eq!(app(&[], there).launch, "web");
         // One that does not say how to open another window: opening it again is what opens another one, if it can.
         let plain = Entry { new_window: None, ..browser() };
-        let again = choose(&["web"], Some((100, plain.clone())), &both[..1], there).unwrap();
+        let again = choose(&["web"], Some((100, plain.clone())), &both[..1], &both[..1], there).unwrap();
         assert_eq!((again.launch.as_str(), again.window, again.elsewhere), ("web", None, Some(1)));
         // It can only have one window: that one, wherever it is.
         let single = Entry { is_single: true, ..plain };
-        assert_eq!(choose(&["web"], Some((100, single)), &both[..1], there).unwrap().window, Some(1));
+        assert_eq!(choose(&["web"], Some((100, single)), &both[..1], &both[..1], there).unwrap().window, Some(1));
+    }
+
+    /// Spotify on a workspace that is not showing: opened again, it only asks for attention there.
+    #[test]
+    fn the_only_window_of_an_app_can_be_out_of_view() {
+        let there: Option<&dyn Fn(&Window) -> bool> = Some(&on_the_second);
+        let every = [window(3, "editor", "Letter", 0.0), window(1, "web", "News", 0.0)];
+        let app = |entry: Entry, windows: &[Window]| choose(&["web"], Some((100, entry)), windows, &every, there).unwrap();
+        let plain = Entry { new_window: None, ..browser() };
+        let only = app(plain.clone(), &[]);
+        assert_eq!((only.launch.as_str(), only.window, only.elsewhere), ("web", None, Some(1)));
+        // Showing it there would change what the user sees on the other monitor.
+        assert_eq!(app(Entry { is_single: true, ..plain.clone() }, &[]).window, None);
+        // The one that shows is the one to take.
+        assert_eq!(app(plain, &[window(2, "web", "Mail", 0.0)]).elsewhere, Some(2));
+        // One that can open another window opens it.
+        let other = app(browser(), &[]);
+        assert_eq!((other.launch.as_str(), other.window, other.elsewhere), ("web --new-window", None, None));
     }
 
     #[test]
@@ -519,11 +541,11 @@ mod tests {
         let there: Option<&dyn Fn(&Window) -> bool> = Some(&on_the_second);
         let (first, second) = (window(1, "web", "Mail - Web", 0.0), window(2, "web", "Mail - Web", 1000.0));
         let both = [first, second];
-        assert_eq!(choose(&["mail"], None, &both, there).unwrap().window, Some(2));
-        assert_eq!(choose(&["mail"], None, &both, None).unwrap().window, Some(1));
+        assert_eq!(choose(&["mail"], None, &both, &both, there).unwrap().window, Some(2));
+        assert_eq!(choose(&["mail"], None, &both, &[], None).unwrap().window, Some(1));
         // The only one there is, on the other monitor.
-        assert_eq!(choose(&["mail"], None, &both[..1], there).unwrap().window, Some(1));
-        assert_eq!(choose(&["photos"], None, &both, there), None);
+        assert_eq!(choose(&["mail"], None, &both[..1], &both[..1], there).unwrap().window, Some(1));
+        assert_eq!(choose(&["photos"], None, &both, &both, there), None);
     }
 
     #[test]
