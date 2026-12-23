@@ -714,6 +714,8 @@ fn a_step_on_a_monitor_that_is_unplugged_is_not_waited_for() {
         let s = over(&several, turns(&steps));
         s.brain.submit("enséñame a guardarlo");
         waiting(&s, 1);
+        // It says that it waits a moment before it looks at how many monitors there are.
+        sleep_ms(100.0);
         several.unplug("left");
         s.ending();
         let next = &s.requests()[1];
