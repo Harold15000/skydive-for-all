@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use crate::app::Shell;
 use crate::core::clock::now_ms;
-use crate::core::files::{replace_private, write_private};
+use crate::core::files::{replace_for_now, write_private};
 use crate::core::geometry::Rect;
 use crate::core::lessons::{Learned, Lessons};
 use crate::core::log::Log;
@@ -47,7 +47,7 @@ fn new_token() -> Result<String, String> {
 fn save_token(data: &Path, token: &str) -> std::io::Result<()> {
     let path = data.join(TOKEN_FILE);
     // On Windows, it cannot be replaced while somebody reads it.
-    replace_private(&path, token.as_bytes()).or_else(|_| write_private(&path, token))
+    replace_for_now(&path, token.as_bytes()).or_else(|_| write_private(&path, token))
 }
 
 /// Where the app of this data folder answers, with this port in its settings.

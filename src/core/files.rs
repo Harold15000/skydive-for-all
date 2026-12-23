@@ -31,8 +31,18 @@ pub fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     std::fs::write(path, text)
 }
 
-/// Replaces a private file at once: whoever reads it finds the old one or the new one, never half.
+/// Replaces a private file at once: whoever reads it finds the old one or the new one, never half, also after a power cut. A
+/// busy disk can take seconds for that.
 pub fn replace_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    replace(path, bytes, std::fs::File::sync_all)
+}
+
+/// The same for what counts only while the app is open: it does not wait for the disk.
+pub fn replace_for_now(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    replace(path, bytes, |_| Ok(()))
+}
+
+fn replace(path: &Path, bytes: &[u8], settle: impl FnOnce(&std::fs::File) -> std::io::Result<()>) -> std::io::Result<()> {
     use std::io::Write;
     let aside = path.with_extension("new");
     let _ = std::fs::remove_file(&aside);
@@ -40,7 +50,7 @@ pub fn replace_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let written = options.open(&aside).and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()));
+    let written = options.open(&aside).and_then(|mut f| f.write_all(bytes).and_then(|()| settle(&f)));
     written.and_then(|()| std::fs::rename(&aside, path)).inspect_err(|_| {
         let _ = std::fs::remove_file(&aside);
     })
