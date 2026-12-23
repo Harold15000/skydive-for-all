@@ -332,6 +332,83 @@ fn nothing_is_typed_on_a_screen_it_may_not_see() {
     assert!(b.run("type hola").ran());
 }
 
+/// The browser is open on the screen it may not see, and nobody asked for that window.
+#[test]
+fn an_app_that_is_on_a_screen_it_may_not_see_opens_another_window() {
+    let mut b = Bench::on("main");
+    b.screens.hide("right");
+    b.desktop.show(CALCULATOR_WINDOW, CALCULATOR, b.display("right"));
+    b.opens_on("main");
+    let opened = b.run("open_app calculator");
+    assert!(opened.ran(), "{opened:?}");
+    assert_eq!(b.calculators(), [(CALCULATOR_WINDOW, "right"), (CALCULATOR_WINDOW + 1, "main")]);
+    assert_eq!(b.desktop.front_window().map(|w| w.id), Some(CALCULATOR_WINDOW + 1));
+}
+
+#[test]
+fn the_only_window_of_an_app_there_is_left_alone() {
+    let mut b = Bench::on("main");
+    b.screens.hide("right");
+    b.desktop.show(CALCULATOR_WINDOW, CALCULATOR, b.display("right"));
+    b.desktop.says_single.store(true, Ordering::SeqCst);
+    let (start, front) = (now_ms(), b.desktop.front_window());
+    assert_eq!(b.run("open_app calculator").code(), Some("hidden_screen"));
+    assert!(now_ms() - start < 250.0, "{} ms", now_ms() - start);
+    assert_eq!(b.desktop.front_window(), front);
+    // Unless the user names one that it does see.
+    b.ctx.around.open_at = Some(OpenAt { display: b.display("main"), is_asked: true });
+    assert!(b.run("open_app calculator").ran());
+    assert_eq!(b.calculators(), [(CALCULATOR_WINDOW, "main")]);
+}
+
+/// Opening it is all it can do there, also when it has a single window and does not say so.
+#[test]
+fn an_app_that_comes_up_on_a_screen_it_may_not_see_stays_there() {
+    for is_open in [false, true] {
+        let mut b = Bench::on("main");
+        b.screens.hide("right");
+        b.opens_on("right");
+        if is_open {
+            b.desktop.show(CALCULATOR_WINDOW, CALCULATOR, b.display("right"));
+            b.desktop.is_single.store(true, Ordering::SeqCst);
+        }
+        assert_eq!(b.run("open_app calculator").code(), Some("hidden_screen"), "it was open: {is_open}");
+        assert_eq!(b.calculators(), [(CALCULATOR_WINDOW, "right")]);
+    }
+}
+
+/// Discord, that asks for attention where it is: it can also be that another window is on its way.
+#[test]
+fn if_nothing_comes_up_the_model_knows_where_the_app_is_open() {
+    for (id, is_told) in [("right", true), ("left", false)] {
+        let mut b = Bench::on("main");
+        b.screens.hide("right");
+        b.desktop.show(CALCULATOR_WINDOW, CALCULATOR, b.display(id));
+        b.desktop.is_slow.store(true, Ordering::SeqCst);
+        let opened = b.run("open_app calculator");
+        assert_eq!(opened.code(), Some("not_in_front"));
+        assert_eq!(opened.for_model().contains("it has open is on a screen you may not see"), is_told, "{opened:?}");
+    }
+}
+
+#[test]
+fn with_the_user_on_a_screen_it_may_not_see_apps_open_where_it_works() {
+    for (here, asked) in [("right", vec!["main"]), ("left", vec![])] {
+        let mut b = Bench::on("main");
+        b.screens.hide("right");
+        *b.screens.here.lock().unwrap() = here.into();
+        b.opens_on("main");
+        assert!(b.run("open_app calculator").ran());
+        let asked: Vec<Rect> = asked.into_iter().map(|id| b.display(id)).collect();
+        assert_eq!(*b.desktop.launched_on.lock().unwrap(), asked, "the user is on {here}");
+        // A rule of the user can still send it to another one.
+        b.desktop.windows.lock().unwrap().retain(|w| w.pid != CALCULATOR);
+        b.opens_on("left");
+        assert!(b.run("open_app calculator").ran());
+        assert_eq!(b.calculators(), [(CALCULATOR_WINDOW, "left")]);
+    }
+}
+
 #[test]
 fn an_app_goes_to_the_screen_the_user_named() {
     let mut b = Bench::opening_on("right", true);

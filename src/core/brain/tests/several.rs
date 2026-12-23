@@ -520,8 +520,10 @@ fn a_screen_that_is_off_limits_is_never_sent_nor_typed_on() {
     s.brain.submit("abre la calculadora y suma dos y dos");
     s.ending();
     assert!(s.sent().is_empty(), "{:?}", s.sent());
-    assert_eq!(s.logged("command_refused")[0]["reason"], "hidden_screen");
+    let refused: Vec<_> = s.logged("command_refused").iter().map(|r| (r["name"].clone(), r["reason"].clone())).collect();
+    assert_eq!(refused[0], ("open_app".into(), "hidden_screen".into()), "{refused:?}");
     let requests = s.requests();
+    assert!(requests[1].to_string().contains("Calculator is on a screen you may not see, so you cannot work in it; tell the user"));
     let hidden = image_of(&several, "right");
     assert!(requests.iter().all(|r| !r.to_string().contains(&hidden)), "it was not sent");
     assert!(shown(&requests[0])[0].contains("The right one is off limits"), "{:?}", shown(&requests[0]));

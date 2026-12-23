@@ -198,6 +198,12 @@ fn refuse(code: &str, message: &str, reason: Rejection) -> Refusal {
     Refusal::new(code, message, reason)
 }
 
+/// An app whose window is on a monitor that the user does not let it see.
+fn out_of_sight(app: &str) -> Refusal {
+    let message = format!("{app} is on a screen you may not see, so you cannot work in it; tell the user");
+    refuse("hidden_screen", &message, Rejection::HiddenScreen)
+}
+
 fn has_break(text: &str) -> bool {
     text.chars().any(|c| is_newline(c) || c == '\t')
 }
@@ -623,13 +629,29 @@ impl Executor {
 
     /// With several monitors, the one that has the window in front.
     fn screen_in_front(&self) -> Option<Screen> {
+        self.screen_of(|| self.desktop.front_window())
+    }
+
+    /// With several monitors, the one that has this window. With one, nobody looks for the window.
+    fn screen_of(&self, window: impl FnOnce() -> Option<WindowStamp>) -> Option<Screen> {
         let mut screens = self.frames.screens();
         if screens.is_empty() {
             return None;
         }
         let rects: Vec<Rect> = screens.iter().map(|s| s.monitor.rect).collect();
-        let at = holding(&rects, &self.desktop.front_window()?.bounds)?;
+        let at = holding(&rects, &window()?.bounds)?;
         Some(screens.swap_remove(at))
+    }
+
+    /// The window in front is on a monitor that the user does not let it see.
+    fn is_front_hidden(&self) -> bool {
+        self.screen_in_front().is_some_and(|s| s.frames.is_none())
+    }
+
+    /// The same, for a window of an app.
+    fn is_hidden(&self, window: Option<u64>) -> bool {
+        let Some(id) = window else { return false };
+        self.screen_of(|| self.desktop.windows().into_iter().find(|w| w.id == id)).is_some_and(|s| s.frames.is_none())
     }
 
     /// Among these images, the one of the screen that has the window in front.
@@ -1123,7 +1145,7 @@ impl Executor {
                 if is_blocked_app(self.os, front_name.as_deref()) {
                     return Err(blocked(front_name));
                 }
-                if self.screen_in_front().is_some_and(|s| s.frames.is_none()) {
+                if self.is_front_hidden() {
                     return Err(refuse("hidden_screen", KEYBOARD_HIDDEN, Rejection::HiddenScreen));
                 }
                 let mut focus = self.desktop.focus();
@@ -1183,7 +1205,7 @@ impl Executor {
         match command {
             Command::Wait { ms } => self.wait(*ms, seen, ctx.around.in_front.as_ref()),
             Command::OpenApp(name) => {
-                self.open_app(name, ctx.around.open_at, run)?;
+                self.open_app(name, ctx.around.open_at, seen.geometry.display, run)?;
                 if !self.gate.is_current(run) {
                     return Err(Rejection::Superseded.into());
                 }
@@ -1238,16 +1260,20 @@ impl Executor {
         self.post(&InputAction::DragUp(last), run)
     }
 
-    fn open_app(&mut self, name: &str, at: Option<OpenAt>, run: u64) -> Result<(), Refusal> {
+    /// `here` is the monitor it works on.
+    fn open_app(&mut self, name: &str, at: Option<OpenAt>, here: Rect, run: u64) -> Result<(), Refusal> {
         let short: String = name.chars().take(40).collect();
         if is_blocked_app(self.os, Some(name)) {
             return Err(refuse("blocked_app", "this app is off limits", Rejection::BlockedApp).with_app(Some(short)));
         }
         let at = at.or_else(|| self.placing.as_ref()?.still_opening(name));
-        let found = match at {
-            Some(OpenAt { display, is_asked: true }) => self.desktop.find_app_on(name, display),
-            _ => self.desktop.find_app(name),
-        };
+        let is_asked = at.is_some_and(|at| at.is_asked);
+        let place = at.map_or(here, |at| at.display);
+        let mut found = if is_asked { self.desktop.find_app_on(name, place) } else { self.desktop.find_app(name) };
+        // It could do nothing in a window that it may not see, and only the user takes one out of there.
+        if !is_asked && self.is_hidden(found.as_ref().and_then(|app| app.window)) {
+            found = self.desktop.find_app_on(name, place);
+        }
         let Some(app) = found else {
             return Err(refuse("no_app", &format!("no app named {short}"), Rejection::UnknownTarget));
         };
@@ -1255,14 +1281,20 @@ impl Executor {
             let found = app.process.clone().unwrap_or_else(|| app.name.clone());
             return Err(refuse("blocked_app", "this app is off limits", Rejection::BlockedApp).with_app(Some(found)));
         }
+        if !is_asked && self.is_hidden(app.window) {
+            return Err(out_of_sight(&short));
+        }
         self.before_launch = self.frames.screens().iter().filter_map(|s| s.frames.as_ref()?.latest()).collect();
         // `open_on` is for what opens now: a window that is already open stays where the user has it.
         let at = at.filter(|at| at.is_asked || app.window.is_none());
         self.placing = (!self.frames.screens().is_empty()).then(|| Placing::new(name, app.clone(), at, &*self.desktop));
+        // Apps can open where the user is, and it may not see that monitor.
+        let is_user_hidden = || self.frames.listed().iter().any(|m| m.has_user && !m.is_seen);
+        let place = at.map(|at| at.display).or_else(|| (app.window.is_none() && is_user_hidden()).then_some(here));
         let desktop = self.desktop.clone();
         let launch = app.clone();
         let started = self.gate.start(run, &*self.sink, || {
-            let opened = at.map_or_else(|| desktop.launch(&launch), |at| desktop.launch_on(&launch, at.display));
+            let opened = place.map_or_else(|| desktop.launch(&launch), |display| desktop.launch_on(&launch, display));
             opened.map_err(|_| refuse("open_failed", &format!("could not open {short}"), Rejection::InputFailed))
         });
         if started.is_err() {
@@ -1282,18 +1314,22 @@ impl Executor {
         if self.has_come_up(&app)? {
             return Ok(());
         }
+        if self.desktop.is_in_front(&app) && self.is_front_hidden() {
+            return Err(out_of_sight(&short));
+        }
+        let elsewhere = if self.is_hidden(app.elsewhere) { ", and the window it has open is on a screen you may not see" } else { "" };
         Err(refuse(
             "not_in_front",
-            &format!("{short} did not come to the front yet; look at the new image"),
+            &format!("{short} did not come to the front yet{elsewhere}; look at the new image"),
             Rejection::FocusChanged,
         ))
     }
 
-    /// The app that was opened is in front and, if it had to be on a given monitor, there.
+    /// The app that was opened is in front, on a monitor that it may see and, if it had to be on a given one, there.
     fn has_come_up(&mut self, app: &AppLaunch) -> Result<bool, Refusal> {
         self.placed = self.place_opened();
         if !self.placing.as_ref().is_some_and(Placing::has_place) {
-            return Ok(self.desktop.is_in_front(app));
+            return Ok(self.desktop.is_in_front(app) && !self.is_front_hidden());
         }
         if self.placed == Some(Placed::Stuck) {
             self.user()?;
@@ -1303,7 +1339,7 @@ impl Executor {
                 Rejection::InputFailed,
             ));
         }
-        Ok(self.placed.is_some())
+        Ok(self.placed.is_some() && !self.is_front_hidden())
     }
 
     /// Apps follow a drag only when the pointer passes through the intermediate points.
