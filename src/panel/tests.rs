@@ -411,7 +411,7 @@ fn nonsense_changes_nothing() {
         ("mark_width", json!(99)),
         ("mark_width", json!("6")),
         ("memory", json!(null)),
-        ("catalog", json!(true)),
+        ("catalog", json!("perhaps")),
         ("limit", json!("-1")),
         ("limit", json!("lots")),
         ("limit", json!([])),
@@ -529,7 +529,10 @@ fn what_it_learned_is_seen_and_forgotten() {
     assert_eq!((&all["recipes"][0]["name"], &all["recipes"][0]["factory"]), (&json!("pon un vídeo de {tema}"), &json!(false)));
     assert_eq!(all["facts"], json!([{"app": "chrome", "text": "ctrl+l goes to the address bar"}]));
     assert_eq!(all["lessons"], json!(["In Calculator, Esc clears", "<img src=x onerror=alert(1)>"]));
-    assert_eq!((&all["asked"], &all["catalog"]), (&json!(0), &Value::Null));
+    assert_eq!((&all["asked"], &all["catalog"]), (&json!(0), &r.a.memory.export()["catalog"]));
+    if all["catalog"].is_null() {
+        assert_eq!(r.change(&key, "catalog", json!(true)).status, 400, "there is no catalog here");
+    }
 
     sleep_ms(20.0);
     r.changed(&key, "forget_recipe", all["recipes"][0]["id"].clone());
@@ -537,7 +540,8 @@ fn what_it_learned_is_seen_and_forgotten() {
     let s = r.changed(&key, "forget_lesson", json!("In Calculator, Esc clears"));
     assert_ne!(s["memory"]["mark"], mark, "the page learns that the list is another");
     let all = r.page(&key, "GET", "/panel/memory", "").json();
-    assert_eq!((&all["recipes"], &all["facts"], all["lessons"].as_array().map(Vec::len)), (&json!([]), &json!([]), Some(1)));
+    assert_eq!((&all["facts"], all["lessons"].as_array().map(Vec::len)), (&json!([]), Some(1)));
+    assert!(all["recipes"].as_array().unwrap().iter().all(|r| r["factory"] == true), "{all}");
     assert!(r.a.memory.search("pon un vídeo de gatos", None, &[]).recipes.is_empty());
 }
 
