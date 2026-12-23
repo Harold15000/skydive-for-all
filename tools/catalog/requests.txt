@@ -523,7 +523,7 @@ whatsapp-message|senti, manda un whatsapp al signor Ferri e digli che l'armadio 
 gmail-write|okay so the heating's been off since Monday and nobody picks up the phone, write to the landlord from my Gmail and ask when somebody's coming to fix it
 gmail-write|new g mail to jobs at example dot com subject warehouse position and say I'm still interested and I can start any time
 gmail-write|redáctame un correo en Gmail para la gestoría, asunto facturas de marzo, y diles que se las llevo en mano el lunes
-gmail-write|mándale un mail a contabilidad arroba torres y lópez punto com desde mi gmail y diles que ya quedó pagada la factura trescientos dieciocho
+gmail-write|mándale un mail a contabilidad arroba example punto com desde mi gmail y diles que ya quedó pagada la factura trescientos dieciocho
 gmail-write|Eh… necesito escribirle un correo a la profe de mi hijo por Gmail, que mañana no va a clase porque tiene fiebre
 gmail-write|avec Gmail envoie un mail à la mairie pour demander si la piscine est ouverte pendant les vacances de Noël
 gmail-write|J'aurais besoin d'envoyer un courriel à mon proprio avec Gmail pour lui dire que le frigo a lâché hier soir
@@ -1085,6 +1085,382 @@ sheets-new|Crea un foglio Google chiamato Spese
 docs-menus|Scarica questo Google Doc in PDF
 youtube-keys|Velocizza il video di YouTube
 netflix-keys|Salta l'intro su Netflix
+whatsapp-message|ugh the bus just broke down, drop Priya a WhatsApp saying I'll be there nearer half past
+whatsapp-message|can you whatsapp my landlord that the boiler's leaking again and ask when he can send someone round
+whatsapp-message|oye, ponle un wasap a mi cuñada y dile que ya tenemos hotel para Semana Santa
+whatsapp-message|ya quedó el pedido de don Ernesto, avísale por WhatsApp que puede pasar por él cuando guste
+whatsapp-message|dis à Karim sur WhatsApp que j'ai laissé les clés chez la gardienne
+whatsapp-message|j'ai plus de batterie sur mon portable, tu peux écrire à maman sur WhatsApp que je rentre vers 20 heures
+whatsapp-message|frag den Jonas mal über WhatsApp, ob er heute Abend zum Training kommt
+whatsapp-message|Ich schaff's heute leider nicht mehr, schick Frau Krüger bitte eine WhatsApp, dass ich die Unterlagen morgen früh vorbeibringe
+whatsapp-message|manda um zap pro thiago falando que o churrasco mudou pra sábado às duas
+whatsapp-message|envia uma mensagem à minha filha no WhatsApp a dizer que já cheguei a casa e que correu tudo bem
+whatsapp-message|scrivi a Giulia su WhatsApp che i biglietti li ho già presi io, quindi non li deve comprare
+whatsapp-message|senti, manda un whatsapp al signor Ferri, digli che la macchina è pronta e che può passare dalle quattro in poi
+gmail-write|send an email from my Gmail to claims at example dot com, subject cracked windscreen, and say I'd like to open a claim
+gmail-write|I'm not gonna make it in today, so email my manager Dana with Gmail and say I've got a fever and I'm staying in bed
+gmail-write|mañana mi hijo tiene médico y no va a clase, escríbele un correo a su tutora con el Gmail para avisarla y mándaselo
+gmail-write|mándale un correo desde mi Gmail a ventas arroba example punto com pidiendo una cotización de veinte bultos de cemento
+gmail-write|envoie un mail à mon propriétaire avec Gmail, dis-lui que le virement du loyer part demain matin
+gmail-write|pourriez-vous envoyer un mail depuis mon Gmail à secrétariat arobase example point fr, objet certificat médical, et leur demander s'ils peuvent me le poster
+gmail-write|schick über Gmail eine Mail an die Hausverwaltung, im dritten Stock geht seit gestern das Licht nicht
+gmail-write|Kannst du Professor Albers von meinem Gmail aus eine E-Mail schicken, Betreff Hausarbeit, und fragen, ob ich eine Woche mehr Zeit bekomme
+gmail-write|abre o Gmail e manda um e-mail pro RH da construtora dizendo que eu aceito a proposta
+gmail-write|preciso que mandes um mail à contabilista pelo Gmail a pedir a declaração de IRS em PDF
+gmail-write|manda una mail con Gmail all'amministratore, l'ascensore è fermo da due giorni e vogliamo sapere quando lo aggiustano
+gmail-write|allora, scrivi un'email dal mio Gmail all'agriturismo Le Querce, oggetto pranzo di domenica, di' che siamo in dodici e non più in dieci, e inviala
+youtube-play|go on you tube and play bohemian rhapsody
+youtube-play|the kids are going nuts in here, get Baby Shark playing on YouTube please
+youtube-play|ponme en YouTube la de Mediterráneo, la de Serrat
+youtube-play|quiero oír la llorona con chavela vargas búscamela en youtube y dale play
+youtube-play|mets-moi La Bohème d'Aznavour sur YouTube
+youtube-play|vas-y lance le clip de papaoutai sur youtube
+youtube-play|Könnten Sie mir auf YouTube bitte den Donauwalzer abspielen, am liebsten den mit den Wiener Philharmonikern
+youtube-play|toca Evidências no YouTube aí pra gente cantar
+youtube-play|queria ouvir a Amália, Uma Casa Portuguesa, põe-me isso a tocar no YouTube
+youtube-play|metti albachiara di vasco su youtube
+youtube-play|domani ho la verifica, fammi partire su YouTube un video che spiega le frazioni
+page-to-pdf|save this web page as a PDF
+page-to-pdf|this recipe's gonna go behind a paywall any day now, turn the page I've got open into a pdf for me
+page-to-pdf|guárdame esta página en PDF, que me la quiero leer luego en el tren
+page-to-pdf|la página esta que tengo abierta, la del comprobante, pásamela a pdf por favor
+page-to-pdf|enregistre cette page web en PDF, c'est la confirmation de ma commande
+page-to-pdf|tu peux me faire un pdf de la page internet qui est ouverte là
+page-to-pdf|speicher mir die Webseite hier mal als PDF ab
+page-to-pdf|Den Artikel, den ich grad im Browser offen hab, den hätt ich gern als PDF, sonst find ich den nie wieder
+page-to-pdf|salva essa página do site em PDF pra mim, é a minha inscrição do concurso
+page-to-pdf|esta página que tenho aqui aberta na internet, guarda-ma em PDF, se faz favor
+page-to-pdf|mi può salvare questa pagina web in PDF, per cortesia
+page-to-pdf|ho qui la pagina con gli orari dei pullman, me la salvi in pdf così ce l'ho anche senza internet
+docs-new|start a new Google Doc and call it Nan's recipes
+docs-new|I've got an essay on the French Revolution due Friday and I haven't even started, open me a blank document in Google Docs
+docs-new|créame un documento de Google que se llame acta de la reunión de vecinos
+docs-new|ahora sí voy a empezar la tesis, ábreme un documento nuevo en google docs porfa
+docs-new|ouvre un nouveau Google Docs, faut que je fasse ma lettre de motivation
+docs-new|crée un document dans Google Docs et appelle-le compte rendu du conseil de classe
+docs-new|äh, kannst du mir ein neues Google-Dokument anlegen, Titel Packliste Norwegen
+docs-new|Ich muss gleich was mitschreiben, mach mir schnell ein leeres Google Doc auf
+docs-new|você consegue criar um documento no Google Docs pra mim, com o nome roteiro do vídeo
+docs-new|abre-me um documento novo no Google Docs, é para o trabalho de História da minha neta
+docs-new|mi apri un documento nuovo su Google Docs e lo chiami diario di viaggio
+docs-new|devo buttare giù il discorso per il matrimonio di mio fratello, fammi un Google Doc vuoto
+drive-new-folder|make a folder in my Google Drive called gig videos
+drive-new-folder|there's stuff all over my Google Drive, so set up a new folder in there for the kitchen photos
+drive-new-folder|hazme una carpeta en Google Drive que se llame facturas del taller
+drive-new-folder|necesito una carpeta nueva en el Drive para las fotos del bautizo, ¿me la creas?
+drive-new-folder|crée un dossier Vacances Bretagne dans mon Google Drive
+drive-new-folder|pour les plannings des infirmières, fais-moi un nouveau dossier dans Google Drive
+drive-new-folder|erstell in Google Drive einen Ordner namens Steuer 2026
+drive-new-folder|Für die Klassenfahrt brauch ich im Google Drive nen neuen Ordner, nenn ihn einfach Prag
+drive-new-folder|faz uma pasta nova no Google Drive chamada contratos assinados
+drive-new-folder|olha, cria-me uma pasta no Google Drive para as receitas da avó
+drive-new-folder|ehm, crea una cartella su Google Drive e chiamala bollette
+drive-new-folder|su Drive mi fai una cartella nuova per le tesine di quest'anno
+calendar-event|vet for Biscuit, Thursday at quarter past four, stick it in my Google Calendar
+calendar-event|add my shift to google calendar saturday seven a m to three p m
+calendar-event|apúntame en el Google Calendar que el martes a las nueve y media tengo la ITV del coche
+calendar-event|junta con los proveedores el viernes a las 4 de la tarde, agrégala a mi Google Calendar
+calendar-event|note dans mon Google Agenda que j'ai rendez-vous chez l'ophtalmo le 14 janvier à 10 h 30
+calendar-event|mes beaux-parents débarquent samedi midi, ajoute ça dans Google Agenda sinon je vais zapper
+calendar-event|trag mir Elternabend am Mittwoch um 19 Uhr in den Google Kalender ein
+calendar-event|Der Klempner kommt am Montag um acht, pack das bitte in meinen Google Kalender
+calendar-event|dia 20 às três da tarde eu tenho entrevista, coloca no meu Google Agenda
+calendar-event|marca-me no Google Calendar a consulta de cardiologia, dia 5 de fevereiro às 11
+calendar-event|segnami sul Google Calendar la cena da Paola, venerdì alle otto e mezza
+calendar-event|il compleanno della nonna è il 3 marzo, mettilo nel Google Calendar che l'anno scorso me lo sono scordato
+meet-new|start a Google Meet for me right now
+meet-new|I'm tutoring in five minutes, can you get me a new Google Meet link to give to the student
+meet-new|ábreme una reunión nueva en Google Meet, corre, que llego tarde
+meet-new|genérame un link de Google Meet para la clase de hoy
+meet-new|pour l'entretien de tout à l'heure il me faut un lien Google Meet, tu m'en crées un ?
+meet-new|mach mal ein neues google meet auf
+meet-new|Ich bräuchte bitte einen Link für eine Besprechung in Google Meet, den geb ich dann den Kollegen
+meet-new|cria uma sala no Google Meet aí que eu vou chamar o pessoal
+meet-new|arranja-me um link novo do Google Meet para a explicação de Matemática
+meet-new|avvia una riunione su Google Meet
+meet-new|stasera ci vogliamo vedere tutti in famiglia, creami un link di Meet da girare ai miei
+youtube-keys|turn the subtitles on for this YouTube video
+youtube-keys|páusame tantito el video de youtube que están tocando la puerta
+youtube-keys|coupe le son de la vidéo YouTube
+youtube-keys|j'ai rien compris, reviens dix secondes en arrière sur la vidéo youtube
+youtube-keys|mach bei dem YouTube-Video die Untertitel weg
+youtube-keys|Das YouTube-Video ist mir zu schnell, stell das bitte wieder auf normale Geschwindigkeit
+youtube-keys|pula uns trinta segundos desse vídeo do YouTube, essa parte é chata demais
+youtube-keys|mete o vídeo do YouTube em ecrã inteiro, que assim não vejo nada
+hotels|find me a hotel in Edinburgh from the 3rd to the 6th of April
+hotels|there's four of us going to Lisbon the second weekend of June, have a look at hotels near the centre would you
+hotels|búscame hotel en Granada para el puente de mayo, del 1 al 4
+hotels|vamos a Cartagena del 10 al 15 de enero, fíjese qué hoteles hay que no salgan tan caros
+hotels|trouve-moi un hôtel à Strasbourg pour les nuits du 12 et du 13 décembre
+hotels|avec ma femme on part à Rome du 8 au 11 mars, regarde un peu ce qu'il y a comme hôtels, avec petit déjeuner si possible
+hotels|such mir ein Hotel in Hamburg vom 5. bis zum 7. Februar
+hotels|Wir wollen über Ostern drei Nächte nach Wien, guck mal, was es da für Hotels gibt, am besten mit Parkplatz
+hotels|procura hotel em Gramado de 10 a 14 de julho, casal com uma criança
+hotels|tenho uma formação no Porto de dia 3 a dia 5, vê-me lá um hotel que não seja caro
+hotels|cercami un albergo a Napoli dal 28 al 30 dicembre
+hotels|Torino, due notti, venerdì e sabato prossimi, mi trovi un hotel vicino alla stazione
+sheets-new|okay so um create a new google sheet for the football club fees
+sheets-new|I wanna keep track of what I'm spending, open up a blank spreadsheet in Google Sheets
+sheets-new|a ver, hazme una hoja de cálculo nueva en Google Sheets para las cuentas del piso
+sheets-new|créame un Google Sheets que se llame inventario de la tienda
+sheets-new|euh crée un tableur Google Sheets et appelle-le budget mariage
+sheets-new|ouvre-moi une feuille de calcul Google vierge, c'est pour noter les heures du personnel
+sheets-new|leg mir eine neue Google-Tabelle an, Kassenbuch soll die heißen
+sheets-new|Ich will aufschreiben, wie viel ich jeden Tag laufe, mach mir dafür eine leere Tabelle in Google Sheets
+sheets-new|abre uma planilha nova no Google Sheets pra eu controlar as encomendas de bolo
+sheets-new|cria-me no Google Sheets uma folha de cálculo com o nome quotas do clube
+sheets-new|apri un foglio di calcolo nuovo su Google Fogli per le spese di casa
+sheets-new|mi fai un google sheets per i turni del bar chiamalo proprio turni bar
+docs-menus|the table won't fit, flip this Google Doc to landscape
+docs-menus|ponle números de página a este documento de Google Docs
+docs-menus|bájame este Google Docs en PDF que lo tengo que entregar hoy
+docs-menus|mets ce Google Docs en format paysage
+docs-menus|mon prof veut des marges de deux centimètres, change-les dans ce Google Docs
+docs-menus|lad das Google Doc hier als PDF runter
+docs-menus|In diesem Google-Dokument fehlen noch die Seitenzahlen, füg die mal ein
+docs-menus|diminui as margens desse documento do Google Docs, tá sobrando muito espaço em branco
+docs-menus|descarrega este documento do Google Docs em Word, que o meu chefe não usa outra coisa
+docs-menus|rimetti in verticale le pagine di questo Google Doc
+docs-menus|in questo documento Google mi servono i numeri di pagina, me li metti in basso
+browser-dark|switch Chrome to dark mode
+browser-dark|it's two in the morning and this screen is blinding me, make the browser dark
+browser-dark|pon el Chrome en modo oscuro
+browser-dark|ay no, regrésame el navegador al modo claro, que así en negro no veo nada
+browser-dark|j'aime pas Edge tout noir comme ça, remets-le en thème clair
+browser-dark|stell Edge mal auf Dark Mode um
+browser-dark|Kannst du bitte Chrome dunkel machen, hier schläft schon jemand
+browser-dark|deixa o navegador no modo escuro pra mim
+browser-dark|o Chrome ficou todo escuro, não sei como, põe-no outra vez em modo claro
+browser-dark|metti Edge in modalità scura
+browser-dark|Chrome così nero non mi piace, rimettimi il tema chiaro
+netflix-keys|hang on, the phone's ringing, pause Netflix
+netflix-keys|sáltate la intro en Netflix, que ya me la sé
+netflix-keys|súbele el volumen a Netflix que no se oye nada
+netflix-keys|mets Netflix en plein écran
+netflix-keys|attends j'ai raté un truc, recule un peu sur Netflix
+netflix-keys|Netflix kurz anhalten bitte, der Pizzabote ist da
+netflix-keys|spul bei Netflix mal eine halbe Minute vor
+netflix-keys|volta uns dez segundos na Netflix, não entendi o que ele falou
+netflix-keys|baixa o som da Netflix, que o bebé está a dormir
+netflix-keys|metti Netflix a schermo intero che da qui non si vede niente
+gmail-write|manda un correo a la gestora con Gmail pidiéndole el informe en PDF
+gmail-write|escribe un correo con Gmail a Luis para pedir las fotos de la boda
+gmail-write|send Bob an email with Gmail to ask for the invoice as a PDF
+gmail-write|envoie un mail à la mairie avec Gmail pour demander le document
+gmail-write|envia um e-mail pelo Gmail à Rita a pedir o ficheiro
+gmail-write|manda una mail con Gmail al commercialista per chiedere il PDF
+gmail-write|schreib der Hausverwaltung mit Gmail und bitte sie um das Dokument
+youtube-play|stick the new Dua Lipa song on YouTube
+youtube-play|chuck on some white noise on YouTube
+youtube-play|fammi partire una ninna nanna su YouTube
+youtube-play|fai partire su YouTube la sigla di Peppa Pig
+youtube-play|mete no YouTube a música nova da Bárbara Bandeira
+youtube-play|mete os desenhos do Panda no YouTube
+drive-new-folder|my Drive is a mess, make a new folder for the invoices
+drive-new-folder|tengo el Drive hecho un desastre, crea una carpeta nueva para las facturas
+drive-new-folder|en Google Drive necesito una carpeta nueva para las fotos de la obra
+drive-new-folder|dans mon Drive il me faut un nouveau dossier pour les factures
+drive-new-folder|ich brauch in Drive einen neuen Ordner für die Rechnungen
+drive-new-folder|no Drive preciso de uma pasta nova para as faturas
+drive-new-folder|nel mio Drive mi serve una cartella nuova per le fatture
+drive-new-folder|I need a new folder in Drive, call it Taxes
+meet-new|I need a Google Meet link for the interview, can you make me one?
+meet-new|necesito un enlace de Google Meet para la entrevista, ¿me creas uno?
+meet-new|ich brauch für das Gespräch einen Meet-Link, kannst du mir einen erstellen?
+meet-new|preciso de um link do Meet para a entrevista, crias-me um?
+meet-new|per il colloquio mi serve un link di Google Meet, me ne crei uno?
+meet-new|arranja-me uma sala do Google Meet para logo
+youtube-keys|put this YouTube video with subtitles
+youtube-keys|the YouTube video is too fast for me, put it back to normal speed
+youtube-keys|el vídeo de YouTube va demasiado rápido, ponlo a velocidad normal
+youtube-keys|ponle al vídeo de YouTube los subtítulos
+youtube-keys|quítale al vídeo de YouTube los subtítulos
+youtube-keys|la vidéo YouTube va trop vite, remets-la à la vitesse normale
+youtube-keys|mets à la vidéo YouTube les sous-titres
+youtube-keys|schalt bei dem YouTube-Video die Untertitel ein
+youtube-keys|o vídeo do YouTube está rápido demais, põe na velocidade normal
+youtube-keys|avança trinta segundos no vídeo do YouTube
+youtube-keys|mete legendas no vídeo do YouTube
+youtube-keys|il video di YouTube va troppo veloce, rimettilo a velocità normale
+youtube-keys|vai avanti di trenta secondi nel video di YouTube
+youtube-keys|togli al video di YouTube i sottotitoli
+hotels|we're off to Porto from 3 to 6 May, see what hotels there are
+hotels|vamos a Roma del 8 al 11 de marzo, mira qué hoteles hay con desayuno
+hotels|del 3 al 6 estamos en Lugo, fíjate qué hoteles hay
+hotels|on va à Lisbonne du 3 au 6 mai, regarde les hôtels pas trop chers
+hotels|wir fahren vom 3. bis 6. Mai nach Prag, schau mal, welche Hotels es gibt
+hotels|vamos a Évora de 3 a 6 de maio, vê lá que hotéis há
+hotels|andiamo a Torino dal 3 al 6 maggio, guarda che hotel ci sono
+sheets-new|abre una hoja de cálculo de Google en blanco para los gastos
+sheets-new|ábreme una hoja de cálculo de Google nueva
+sheets-new|ouvre un tableur Google vide pour les comptes
+sheets-new|abre uma planilha do Google em branco
+sheets-new|abre-me uma folha de cálculo do Google nova
+sheets-new|apri un foglio di calcolo Google vuoto
+docs-new|abre un documento de Google en blanco
+docs-new|ouvre-moi un document Google vierge pour le compte rendu
+docs-new|abre um documento do Google em branco para a ata
+docs-new|apri un documento Google vuoto per il verbale
+docs-new|öffne ein leeres Google-Dokument für das Protokoll
+docs-menus|flip the Google Doc to portrait
+docs-menus|my teacher wants two-centimetre margins, set them in this Google Doc
+docs-menus|this Google Doc has no page numbers, add them at the bottom
+docs-menus|a este documento de Google le faltan los números de página, pónselos
+docs-menus|el profe quiere márgenes de dos centímetros, cámbialos en este documento de Google
+docs-menus|vuelve a poner en vertical este documento de Google
+docs-menus|il manque les numéros de page dans ce document Google, ajoute-les en bas
+docs-menus|remets ce document Google en portrait
+docs-menus|mein Lehrer will Ränder von zwei Zentimetern, stell die in diesem Google-Dokument ein
+docs-menus|neste documento do Google faltam os números de página, põe-nos em baixo
+docs-menus|o professor quer margens de dois centímetros, muda-as neste documento do Google
+docs-menus|il prof vuole margini di due centimetri, cambiali in questo documento Google
+docs-menus|rimetti questo documento Google in verticale
+browser-dark|Chrome went all dark, I don't know how, put it back in light mode
+browser-dark|vuelve a poner el navegador en modo claro
+browser-dark|Chrome se me ha puesto todo negro, no sé cómo, ponlo otra vez en modo claro
+browser-dark|devuelve Chrome al modo claro
+browser-dark|Chrome est devenu tout noir, je sais pas comment, remets-le en mode clair
+browser-dark|Chrome ist auf einmal ganz dunkel, stell es wieder auf den hellen Modus
+browser-dark|Chrome è diventato tutto nero, non so come, rimettilo in modalità chiara
+whatsapp-message|Text Ana on WhatsApp that I'm not coming
+whatsapp-message|Send a WhatsApp to Ana saying I don't have time today
+whatsapp-message|Tell Ana on WhatsApp that I'm not at home
+whatsapp-message|Dile a Ana por WhatsApp que no voy
+whatsapp-message|Mándale un WhatsApp a Ana diciendo que no me espere
+whatsapp-message|Manda un WhatsApp a Ana que no puedo ir
+whatsapp-message|Écris à Ana sur WhatsApp que je viens pas
+whatsapp-message|Envoie un WhatsApp à Ana pour lui dire que c'est pas grave
+whatsapp-message|Dis à Ana sur WhatsApp que je peux pas venir
+whatsapp-message|Schreib Ana auf WhatsApp, dass ich nicht komme
+whatsapp-message|Schreib Ana auf WhatsApp dass ich keine Zeit habe
+whatsapp-message|Schick Ana eine WhatsApp, dass ich heute nicht kann
+whatsapp-message|Schick Ana eine WhatsApp und sag ihr, dass ich nicht komme
+whatsapp-message|Manda um WhatsApp para a Ana a dizer que não vou
+whatsapp-message|Manda un WhatsApp ad Ana dicendo che non vengo
+whatsapp-message|Scrivi ad Ana su WhatsApp che non posso venire
+whatsapp-message|Write to Ana on WhatsApp: I'm not coming
+whatsapp-message|Write to Ana on WhatsApp, not sure if I can come
+gmail-write|Write an email with Gmail to Ana saying that I'm not coming
+gmail-write|Écris un mail avec Gmail à Ana pour dire que je viens pas
+gmail-write|Schreib Ana eine Mail mit Gmail, dass ich nicht komme
+gmail-write|Escribe un correo con Gmail a Ana diciendo que no voy
+youtube-play|Play Don't Stop Me Now on YouTube
+youtube-play|Play Don't Look Back in Anger on YouTube
+youtube-play|Play Don't Worry Be Happy on YouTube
+youtube-play|Play I'm Not the Only One on YouTube
+youtube-play|Play To Be or Not to Be on YouTube
+youtube-play|Play Never Gonna Give You Up on YouTube
+youtube-play|Pon No me quites la ilusión en YouTube
+youtube-play|Pon Nada es para siempre en YouTube
+youtube-play|Mets Ne me quitte pas sur YouTube
+youtube-play|Mets J't'emmène au vent sur YouTube
+youtube-play|Metti Non ti scordar di me su YouTube
+youtube-play|Metti Nessun dorma su YouTube
+youtube-play|Põe Não me deixe só no YouTube
+docs-new|Create a Google Doc called Things not to forget
+docs-new|Crea un documento de Google que se llame Cosas que no olvidar
+docs-new|Crée un Google Doc qui s'appelle À ne pas oublier
+docs-new|Erstell ein Google Doc mit dem Namen Nicht vergessen
+drive-new-folder|Create a folder in Google Drive called Do not touch
+drive-new-folder|Crée un dossier dans Google Drive nommé Ne pas toucher
+drive-new-folder|Leg in Google Drive einen Ordner an, der Nicht löschen heißt
+calendar-event|Add no school to Google Calendar on Friday
+hotels|Find a hotel in Rome, not too expensive
+hotels|Find a hotel in Rome that is not far from the station
+hotels|Busca un hotel en Roma que no sea caro
+hotels|Cherche un hôtel à Rome pas trop cher
+hotels|Cherche un hôtel à Rome pas loin de la gare
+hotels|Such ein Hotel in Rom, nicht zu teuer
+hotels|Such ein Hotel in Rom, das nicht weit vom Bahnhof ist
+hotels|Such ein Hotel in Rom ohne Frühstück
+whatsapp-message|Send a WhatsApp to Ana saying see you tomorrow
+whatsapp-message|Mándale un WhatsApp a Ana que mañana llego tarde
+whatsapp-message|Dile a Ana por WhatsApp que mañana no voy
+whatsapp-message|Écris à Ana sur WhatsApp que je viens demain
+whatsapp-message|Schreib Ana auf WhatsApp, dass ich morgen komme
+whatsapp-message|Escreve à Ana no WhatsApp que amanhã não vou
+whatsapp-message|Scrivi ad Ana su WhatsApp che domani non vengo
+whatsapp-message|Write to Ana on WhatsApp: see you tomorrow
+whatsapp-message|Ask Ana on WhatsApp if she's coming tomorrow
+whatsapp-message|Pregúntale a Ana por WhatsApp si viene mañana
+whatsapp-message|Mándale un WhatsApp a Ana para quedar mañana
+whatsapp-message|Send a WhatsApp to Ana about tomorrow
+gmail-write|Send an email with Gmail to Ana about tomorrow's meeting
+gmail-write|Escribe un correo con Gmail a Ana sobre la reunión de mañana
+gmail-write|Écris un mail avec Gmail à Ana pour la réunion de demain
+calendar-event|Add the dentist to Google Calendar tomorrow at 10
+calendar-event|Apunta el dentista mañana a las diez en Google Calendar
+calendar-event|Trag morgen um zehn den Zahnarzt in den Google Kalender ein
+whatsapp-message|Envoie un WhatsApp à André
+whatsapp-message|Manda un WhatsApp a José diciendo que llego tarde
+whatsapp-message|Manda um WhatsApp ao André a dizer que vou chegar tarde
+youtube-play|Pon Beyoncé en YouTube
+youtube-play|Mets la chanson Santé de Stromae sur YouTube
+hotels|Busca un hotel en San José
+calendar-event|Pon un café con Ana en Google Calendar
+hotels|Find a hotel in Rome
+hotels|Busca un hotel en Roma
+meet-new|Crea un Google Meet
+whatsapp-message|Manda un WhatsApp a Ana para quedar mañana a las ocho
+whatsapp-message|Escríbele a Luis por WhatsApp que mañana a las diez no puedo
+whatsapp-message|Mándale un WhatsApp a mi madre: mañana por la tarde paso por tu casa
+whatsapp-message|Manda un WhatsApp a Ana, mañana a las ocho te recojo
+whatsapp-message|Send a WhatsApp to Tom saying I'll be there tomorrow morning
+whatsapp-message|WhatsApp Mum and tell her I land tomorrow at nine
+whatsapp-message|Send Ana a WhatsApp, see you tomorrow at eight
+whatsapp-message|Message Tom on WhatsApp asking if tomorrow afternoon works
+whatsapp-message|Envoie un WhatsApp à Paul pour lui dire que demain matin je suis pris
+whatsapp-message|Schreib Ana per WhatsApp, dass ich morgen früh später komme
+whatsapp-message|Schick Tom eine WhatsApp, wir sehen uns morgen um acht
+whatsapp-message|Manda um WhatsApp para o João dizendo que amanhã de manhã não dá
+whatsapp-message|Manda un WhatsApp a Marco per dirgli che domani mattina non ci sono
+whatsapp-message|Dile a Ana por WhatsApp que cuando acabe la llamo
+whatsapp-message|Escribe un WhatsApp a Ana preguntando a qué hora abre la ventana del plazo
+whatsapp-message|Send a WhatsApp to Ana telling her the kitchen window is broken
+whatsapp-message|Mándale un WhatsApp al fontanero de que el grifo está roto
+gmail-write|Escribe un correo a ana@example.com con Gmail para reunirnos mañana por la mañana
+gmail-write|Send an email with Gmail to tom@example.com about the meeting tomorrow at ten
+gmail-write|Écris un mail à paul@example.com avec Gmail pour annuler demain matin
+gmail-write|Compose an email in Gmail to bob@example.com saying the window arrived
+youtube-play|Pon Ventana de Los Rodríguez en YouTube
+youtube-play|Play Window in the Skies on YouTube
+youtube-play|Pon un vídeo de cómo hacer pan en YouTube
+youtube-play|Play how to tie a tie on YouTube
+youtube-play|Pon canciones en inglés en YouTube
+youtube-play|Play a video about learning to cook in Spanish on YouTube
+youtube-play|Play kids songs on YouTube
+youtube-play|Pon canciones de Premium Beat en YouTube
+hotels|Busca un hotel en Roma para el viaje de trabajo
+hotels|Find a hotel in Paris for my work trip
+hotels|Busca un hotel en Lisboa con buenas fotos
+hotels|Find me a hotel in Rome near the Colosseum for next week
+meet-new|Crea una reunión de Meet
+meet-new|Empieza una videollamada de Meet para la clase de las diez
+page-to-pdf|Download the page I'm looking at as a PDF
+page-to-pdf|Descárgame esta página en PDF
+page-to-pdf|Bájame la página web en PDF
+page-to-pdf|Descarga la web que tengo abierta en PDF
+page-to-pdf|Download this web page as a PDF, please
+page-to-pdf|Get me a PDF of this article
+page-to-pdf|Sácame un PDF de esta página
+page-to-pdf|Sácame esta página en PDF
+page-to-pdf|Télécharge cette page en PDF
+page-to-pdf|Lade diese Seite als PDF herunter
+page-to-pdf|Baixa esta página em PDF
+page-to-pdf|Scarica questa pagina in PDF
+drive-new-folder|I need a new folder in Google Drive called Taxes
+drive-new-folder|Necesito una carpeta nueva en Drive que se llame Impuestos
+docs-new|I want a blank Google Doc
+docs-new|Quiero un documento de Google en blanco
+sheets-new|Create a new sheet in Google Sheets
+sheets-new|Hazme una tabla nueva en Google Sheets para los gastos
+calendar-event|Pon en Google Calendar la cita del dentista el lunes a las diez
+calendar-event|Ponme en el Google Calendar dentista el martes a las cinco
+calendar-event|Mets dans Google Agenda le dentiste mardi à dix heures
+calendar-event|Metti su Google Calendar dentista martedì alle dieci
+calendar-event|Põe no Google Agenda dentista na terça às dez
+calendar-event|Stell in den Google Kalender Zahnarzt am Dienstag um zehn
+calendar-event|Put the dentist on Tuesday at ten in my Google Calendar
 
 # Close to them, but of another task
 -|¿Qué me ha mandado Ana por WhatsApp?
@@ -2561,6 +2937,1050 @@ windows-settings|Põe o Windows no modo claro
 -|Manda un WhatsApp a Ana y adjunta la foto
 -|Add a meeting with Ana to Google Calendar and invite her
 -|Pon una reunión con Ana en Google Calendar e invítala
+-|Nana's been asking after the kids all week, give her a video call on WhatsApp
+-|right, the pitch is booked for eight, let the five a side group on WhatsApp know
+-|reply to Kevin's email in Gmail and say yes, Tuesday works
+-|where's that email from the airline, the one with the booking code, have a look in my Gmail
+-|bookmark this page for me
+-|share this Google Doc with Helen so she can leave comments
+-|open the wedding folder in my Google Drive
+-|the dentist just rang, move my appointment in Google Calendar from Monday to Wednesday, same time
+-|join the Google Meet, the code is qzk rvmw tdh
+-|okay the electricity bill came, so in my budget in Google Sheets put 340 in the electricity row
+-|I'm bored, see if there's anything decent on Netflix, maybe a thriller
+-|I need a flight to Dublin on the 12th, back on the 15th, see what's cheap
+-|they've missed the bins again, send an email to the council about it, but from Outlook, not from Gmail
+-|make a new page in Notion for the book club
+-|this client can't use Google Meet, so set up a Zoom call and give me the link
+-|turn the captions on in this Vimeo video
+-|put page numbers on this Word document
+-|has ben seen the whatsapp i sent him this morning
+-|what was that song i had on you tube last night
+-|did I already put the school play in my Google Calendar or am I dreaming
+-|hold on, don't send that WhatsApp to my boss
+-|write an email to the letting agent in Gmail about the damp but leave it in drafts, I wanna read it over tonight
+-|don't pause the YouTube video, I'm still listening, I'm only putting the kettle on
+-|put on my to do list, send Carla a WhatsApp about the keys
+-|remind me tonight to put mom's flight in my Google Calendar
+-|jot this down in my notes, ask Tom to make a folder in the Drive for the invoices
+-|close all my Chrome tabs and put the computer to sleep
+-|open Netflix and dim the lights in the living room
+-|llama por WhatsApp a mi hermano, el que vive en Chile
+-|madre mía la que he liado, bórrame el último mensaje que le mandé a Nuria por WhatsApp
+-|contéstale al del seguro en Gmail, que vale, que estoy de acuerdo con el presupuesto
+-|tengo como tres mil correos sin leer en el Gmail, márcamelos todos como leídos
+-|dale like a este video de YouTube y suscríbeme al canal
+-|traduce esta página al español
+-|abre el documento de Google donde tengo apuntadas las recetas, el que empecé en verano
+-|dale permiso a mi socia para que vea la carpeta de contratos de Google Drive
+-|me cancelaron la cita con el dentista, quítala de mi Google Calendar
+-|métete en la reunión de Meet con este código, hfz pqrs wnb
+-|a ver cuánto llevo gastado, súmame la columna de gastos en mi hoja de Google Sheets
+-|consígame un vuelo barato a Bogotá para la segunda semana de marzo
+-|mándale un Telegram a Rubén que ya salí para allá
+-|agéndame en el calendario de Outlook la junta del jueves a las once
+-|ponme lo nuevo de Karol G en Spotify
+-|crea una carpeta en Dropbox para las fotos de la moto
+-|hazme un Excel nuevo para las rifas de la escuela
+-|pon el WhatsApp en modo oscuro
+-|pon en horizontal este documento de Word
+-|¿llegué a mandar el correo de la beca por Gmail o se me quedó a medias?
+-|cuánto dura este vídeo de youtube
+-|¿cómo se llamaba el hotel donde nos quedamos en Sevilla?
+-|no le mandes todavía el WhatsApp a Lucía, que me lo quiero pensar
+-|déjame escrito en Gmail un correo para el casero, pero no lo mandes, ¿eh?
+-|no me pares Netflix, que lo estoy oyendo desde la cocina
+-|apunta en la lista de pendientes mandarle un WhatsApp a Toño con la dirección
+-|recuérdame el lunes que tengo que crear la carpeta del Drive para la boda
+-|¿cómo se dice en inglés te mando el enlace de Meet en cinco minutos?
+-|cierra Netflix y apaga la luz del salón
+-|abre el Chrome y súbele el brillo a la pantalla
+-|appelle Sofiane en vidéo sur WhatsApp
+-|finalement on part à 7 heures, préviens le groupe de la rando sur WhatsApp
+-|réponds au mail de madame Lefort dans Gmail, dis-lui que c'est bon pour jeudi
+-|retrouve-moi la facture d'EDF de novembre dans Gmail
+-|abonne-moi à la chaîne de Squeezie sur YouTube
+-|renomme ce Google Docs, appelle-le version finale
+-|annule ma réunion de demain matin dans Google Agenda
+-|rejoins la réunion Google Meet, le code c'est bnt xwvo ezr
+-|dans mon tableau Google Sheets, remets les clients par ordre alphabétique s'il te plaît
+-|vide l'historique de Chrome
+-|pourriez-vous réserver une table pour deux ce soir chez l'italien en bas de la rue
+-|envoie un message à Chloé sur Telegram pour lui dire que je suis en bas
+-|mets du Goldman sur Deezer
+-|crée un nouveau document Word pour mon rapport de stage
+-|lance une réunion Teams avec Bertrand
+-|avance de cinq minutes dans VLC, il est interminable ce générique
+-|passe Windows en mode sombre, pas le navigateur hein, tout l'ordinateur
+-|j'ai un fichier Word sur le bureau qui s'appelle bail, convertis-le en PDF
+-|est-ce que Nadia m'a répondu sur WhatsApp ?
+-|j'ai bien mis le garage dans mon google agenda ou pas
+-|qui a modifié ce Google Docs en dernier ?
+-|non non, n'envoie pas le mail au syndic tout de suite, laisse-le dans les brouillons de Gmail
+-|surtout ne passe pas l'intro sur Netflix, j'adore la musique
+-|laisse tomber le nouveau dossier dans Drive, j'en ai plus besoin
+-|rappelle-moi ce soir d'envoyer un WhatsApp à Luc pour son anniversaire
+-|ajoute à ma liste de choses à faire numéroter les pages du mémoire dans Google Docs
+-|écris dans mes notes qu'il faut que j'envoie un mail à la mairie pour la crèche
+-|ferme YouTube et ouvre-moi la calculatrice
+-|ouvre Gmail et baisse la luminosité de l'écran
+-|ruf Oma über WhatsApp an
+-|lies mir mal vor, was Sabine auf WhatsApp geschrieben hat
+-|schreib in die WhatsApp-Gruppe vom Kegelclub, dass ich heute nicht kann
+-|antworte der Lehrerin auf ihre Mail in Gmail, dass Mia am Freitag wieder kommt
+-|such in Gmail mal die Rechnung von der Telekom
+-|mach einen Screenshot von dieser Seite
+-|übersetz dieses Google Doc ins Englische
+-|lad die drei Fotos vom Desktop in mein Google Drive hoch
+-|Ich kann am Donnerstag doch nicht, lösch mal das Mittagessen mit Uwe aus meinem Google Kalender
+-|ich soll in so ein Google Meet rein, der Code ist dkv hqzt mfp
+-|in meiner Google-Tabelle mit den Mitgliedern fehlt noch Petra Schulz, trag die unten ein
+-|gibt's auf Netflix grad irgendeine gute Doku
+-|Könnten Sie bitte das Hotel in Dresden stornieren, wir fahren doch nicht
+-|mach in Chrome ein Inkognito-Fenster auf
+-|schreib Timo über Signal, dass ich gleich da bin
+-|leg in Outlook einen Termin für die Teamsitzung an, Montag um neun
+-|mach Rammstein an, aber auf Spotify, nicht auf YouTube
+-|erstell eine neue Excel-Tabelle für die Vereinskasse
+-|stell in Word die Seitenränder auf zwei Zentimeter
+-|stell Discord auf hell um, das Dunkle mag ich nicht
+-|hast du die Webseite vorhin eigentlich als PDF gespeichert
+-|hab ich lena heute schon auf whatsapp gratuliert
+-|wer hat den neuen Ordner in Google Drive angelegt
+-|Stopp, die WhatsApp an den Vermieter noch nicht abschicken
+-|setz in Gmail schon mal eine Mail ans Finanzamt auf, aber abschicken tu ich die selber
+-|das YouTube-Video bitte nicht vorspulen, ich will das ganz sehen
+-|erinner mich morgen früh dran, dass ich dem Steuerberater über Gmail schreibe
+-|schreib auf meine To-do-Liste, neue Google-Tabelle für die Urlaubsplanung anlegen
+-|mach den Browser zu und fahr den Rechner runter
+-|mach YouTube zu und stell einen Timer auf zehn Minuten
+-|liga pro beto no whatsapp
+-|apaga aquela mensagem que eu mandei pra Renata no zap
+-|o almoço é à uma, avisa o grupo da família no WhatsApp
+-|responde o e-mail da imobiliária no Gmail, fala que pode ser quinta
+-|procura no Gmail o mail da Segurança Social
+-|lê essa página pra mim em voz alta
+-|cria um formulário no Google Forms pra galera escolher o sabor do bolo
+-|partilha este Google Docs com a minha orientadora
+-|abre a pasta das faturas que tenho no Google Drive
+-|a Fernanda não pode na quarta, então passa a reunião pra quinta no meu Google Agenda
+-|entra no Google Meet com o código wsx nkjy fda
+-|coloca mais uma coluna de telefone na planilha de clientes do Google Sheets
+-|podias ver se há alguma série de jeito na Netflix
+-|marca mesa para três naquele restaurante ao pé do rio, amanhã ao almoço
+-|envia um mail pelo Outlook ao engenheiro Sousa a pedir o orçamento
+-|toca Marisa Monte no Spotify
+-|cria uma pasta na área de trabalho chamada trabalhos da faculdade
+-|marca uma reunião no Teams com a Cláudia para as quatro
+-|mano, pula a abertura aí no Prime Video
+-|faz uma planilha no Excel com os preços do salão
+-|o Marcelo já viu o WhatsApp que eu mandei pra ele?
+-|eu cheguei a pôr a consulta do João no Google Calendar?
+-|esse Google Docs, fui eu que criei ou foi a Bia?
+-|não manda esse e-mail ainda não, deixa salvo nos rascunhos do Gmail
+-|não ponhas nada no YouTube agora, que estou ao telefone
+-|não mudes o Chrome para escuro, gosto dele assim
+-|me lembra amanhã cedo de mandar um zap pro contador
+-|aponta aí nas notas que tenho de guardar a página das Finanças em PDF
+-|fecha a Netflix e aumenta o brilho da tela
+-|fecha o WhatsApp e bloqueia o computador
+-|chiama Davide su WhatsApp
+-|scrivi sul gruppo WhatsApp del calcetto che ne manca ancora uno
+-|inoltra a mio marito la mail dell'asilo che mi è arrivata su Gmail
+-|trovami su Gmail la mail con il codice del pacco
+-|carica su YouTube il video del saggio di danza
+-|cerca in questa pagina dove parla dei rimborsi
+-|correggi gli errori di ortografia in questo Google Doc
+-|sposta questo file nella cartella Lavoro di Google Drive
+-|venerdì a cena viene anche Stefano, aggiungilo agli invitati dell'evento su Google Calendar
+-|entra nella riunione di Meet, il codice è pfo ubsz kla
+-|nel foglio Google delle spese aggiungi 45 euro di benzina
+-|mi può prenotare un tavolo da Gino per stasera alle nove, siamo in quattro
+-|cercami un volo per Palermo il 22 con ritorno il 27
+-|scrivi a Marco su Telegram, non su WhatsApp che non lo guarda mai, digli che arrivo tra poco
+-|manda una mail con Outlook al commercialista per l'F24
+-|fammi sentire De André su Spotify
+-|metti i numeri di pagina alla tesi, è un file di LibreOffice
+-|metti Instagram in modalità scura
+-|salta la sigla su Disney Plus
+-|ma alla fine Chiara mi ha risposto su WhatsApp?
+-|la cartella che ho creato ieri su Drive dov'è finita?
+-|quante visualizzazioni ha questo video di youtube
+-|a che ora ho la visita domani, guarda sul Google Calendar
+-|aspetta, non mandare il WhatsApp a mia suocera
+-|preparami la mail per il preside su Gmail ma non inviarla, prima la rileggo io
+-|lascia perdere il link di Meet, ci sentiamo al telefono
+-|segnami nelle note che devo fare un Google Doc per il verbale
+-|ricordami domani mattina di cercare un hotel a Bari per il concerto
+-|chiudi Chrome e abbassa le tapparelle
+-|chiudi YouTube e collega le cuffie bluetooth
+-|mach das YouTube-Video nicht auf Vollbild
+-|dreh das Google-Dokument nicht ins Querformat
+-|schick Ana keine WhatsApp, ich ruf sie an
+-|leg keinen neuen Ordner in Drive an
+-|starte kein Google Meet
+-|das Google-Dokument nicht als PDF speichern
+-|die Untertitel im YouTube-Video nicht ausschalten
+-|stell Chrome nicht auf Dunkelmodus
+-|bitte kein neues Google-Dokument erstellen
+-|spiel auf YouTube nichts ab
+-|trag das nicht in Google Kalender ein
+-|speicher die Seite nicht als PDF
+-|such kein Hotel in Rom
+-|das Video auf YouTube nicht anhalten, ich will es zu Ende sehen
+-|don't put the YouTube video in full screen
+-|never send a WhatsApp to Ana without asking me
+-|no need to create a Google Doc
+-|there's no need to send Ana a WhatsApp
+-|stop sending WhatsApp messages to Ana
+-|no hace falta que mandes un WhatsApp a Ana
+-|nunca mandes un WhatsApp a Ana sin preguntarme
+-|ni se te ocurra mandar un WhatsApp a Ana
+-|tampoco crees un documento de Google
+-|evita mandar un WhatsApp a Ana
+-|ne crée aucun document Google
+-|n'envoie pas de WhatsApp à Ana
+-|envoie pas de WhatsApp à Ana
+-|pas besoin de créer un document Google
+-|surtout pas de WhatsApp à Ana
+-|mets pas la vidéo YouTube en plein écran
+-|inutile de créer un document Google
+-|nunca mandes um WhatsApp à Ana sem me perguntar
+-|nem penses em mandar um WhatsApp à Ana
+-|não é preciso criar um documento do Google
+-|cria nenhum documento do Google
+-|non serve creare un documento Google
+-|mai mandare un WhatsApp ad Ana senza chiedermelo
+-|evita di mandare un WhatsApp ad Ana
+-|niente WhatsApp ad Ana, la chiamo io
+-|put my holiday video on YouTube
+-|put the wedding video on YouTube
+-|put the clip I edited on YouTube
+-|pon el vídeo de la boda en YouTube
+-|pon mi vídeo en YouTube
+-|mets la vidéo du mariage sur YouTube
+-|mets ma vidéo sur YouTube
+-|stell mein Video auf YouTube
+-|stell das Hochzeitsvideo auf YouTube
+-|põe o meu vídeo no YouTube
+-|põe o vídeo do casamento no YouTube
+-|metti il mio video su YouTube
+-|metti il video del matrimonio su YouTube
+-|get my channel going on YouTube
+-|I'd like to get a career going on YouTube
+-|get the live stream started on YouTube
+-|throw my holiday video on YouTube
+-|stick the wedding video up on YouTube for the family
+-|pop a comment on YouTube
+-|chuck the clip I edited on YouTube
+-|mete o meu vídeo no YouTube
+-|mete um comentário no YouTube
+-|mete o vídeo do casamento no YouTube
+-|vorrei partire su YouTube con un canale di cucina
+-|dobbiamo partire domani, il video è su YouTube
+-|close Drive and make a new folder on the desktop
+-|cierra Drive y crea una carpeta en Dropbox
+-|sal de Drive y haz una carpeta en Documentos
+-|descarga el contrato de Drive y crea una carpeta en el ordenador
+-|télécharge le fichier de Drive et crée un dossier dans Documents
+-|lad die Datei aus Drive runter und erstell einen Ordner in Dokumente
+-|baixa o ficheiro do Drive e cria uma pasta nos Documentos
+-|scarica il file da Drive e crea una cartella in Documenti
+-|download the invoice from Drive and create a folder in Documents
+-|el enlace de Meet que crea Google no funciona
+-|why does the Meet link make my camera go off
+-|le lien Meet que tu crées ne marche jamais
+-|il link di Meet che crea il calendario non va
+-|o link do Meet que o calendário cria não funciona
+-|warum macht der Meet-Link immer Chrome auf
+-|send Ana the Meet link and make sure she got it
+-|manda el enlace de Meet a Ana y haz una captura
+-|watch a YouTube video about how to add subtitles
+-|show me a YouTube tutorial on captions
+-|play the YouTube video that explains subtitles
+-|pon un vídeo de YouTube que explique cómo hacer subtítulos
+-|muestra un tutorial de YouTube sobre subtítulos
+-|affiche une vidéo YouTube qui explique les sous-titres
+-|zeig mir ein YouTube-Video über Untertitel
+-|mostra-me um vídeo do YouTube sobre legendas
+-|mostrami un video di YouTube sui sottotitoli
+-|the video is on YouTube, make the call faster
+-|open the video and play music at a slower speed on Spotify
+-|cierra el vídeo de YouTube y sube la velocidad del ventilador
+-|I'm at the station, check my hotel booking
+-|open Booking and show me my hotels
+-|we land in Rome at nine, check whether the hotel does breakfast
+-|open the photos from Rome and show me the hotel ones
+-|estoy en casa, mira si el hotel tiene piscina
+-|abre Booking y enséñame los hoteles que guardé
+-|abre las fotos de Roma y enséñame las del hotel
+-|llegamos a Lugo a las nueve, mira a qué hora cierra el hotel
+-|ouvre les photos de Rome et montre-moi celles de l'hôtel
+-|on arrive à Lyon à neuf heures, regarde si l'hôtel a un parking
+-|öffne die Fotos von Rom und zeig mir die vom Hotel
+-|wir kommen um neun in Köln an, schau mal ob das Hotel einen Parkplatz hat
+-|abre as fotos de Roma e mostra-me as do hotel
+-|chegamos a Faro às nove, vê se o hotel tem piscina
+-|apri le foto di Roma e mostrami quelle dell'hotel
+-|arriviamo a Torino alle nove, guarda se l'hotel ha il parcheggio
+-|open my mail and check the hotel confirmation
+-|abre el correo y mira la reserva del hotel
+-|olha, o hotel ligou a confirmar
+-|the margins of the photo are wrong, put it in the Google Doc
+-|los márgenes de beneficio son bajos, ponlo en el documento de Google
+-|les marges sont faibles ce mois-ci, mets-le dans le document Google
+-|i margini di guadagno sono bassi, mettilo nel documento Google
+-|as margens de lucro são baixas, põe isso no documento do Google
+-|die Ränder vom Foto sind schief, stell es ins Google-Dokument
+-|the Google Doc has the page numbers of the book, add them to the list
+-|vuelve al documento de Google y lee lo que pone en horizontal
+-|close Chrome and make the room dark
+-|ferme Chrome et mets la lampe en mode nuit
+-|fecha o Chrome e põe o telemóvel em modo escuro
+-|chiudi Chrome e metti il telefono in modalità scura
+-|mach Chrome zu und stell die Lampe auf Nachtmodus
+-|el vídeo de YouTube va demasiado lento, mira la velocidad de internet
+-|the YouTube video is slow, check my internet speed
+-|no sé cómo se manda un WhatsApp
+-|no sé si mandar un WhatsApp a Ana
+-|I don't know how to send a WhatsApp
+-|I don't know whether to send Ana a WhatsApp
+-|je ne sais pas envoyer un WhatsApp
+-|je sais pas si j'envoie un WhatsApp à Ana
+-|ich weiß nicht, wie man eine WhatsApp schickt
+-|não sei se mando um WhatsApp à Ana
+-|non so se mandare un WhatsApp ad Ana
+-|non so come creare un documento Google
+-|no sé crear un documento de Google
+-|I don't know, send Ana a mail or a WhatsApp, whatever
+-|From now on never send a WhatsApp to Ana
+-|Nunca mandes un WhatsApp a Ana
+-|Jamás mandes un WhatsApp a Ana
+-|Tampoco mandes el WhatsApp a Ana
+-|Deja de mandar WhatsApps a Ana
+-|Stop sending WhatsApps to Ana
+-|Avoid sending a WhatsApp to Ana
+-|Forget the WhatsApp to Ana
+-|Never mind the WhatsApp to Ana
+-|Cancel the WhatsApp to Ana
+-|Cancela el WhatsApp a Ana
+-|Olvida el WhatsApp a Ana
+-|Olvídate de mandar un WhatsApp a Ana
+-|Ya no quiero mandar un WhatsApp a Ana
+-|Mejor no le mandes el WhatsApp a Ana
+-|N'envoie jamais de WhatsApp à Ana
+-|Envoie jamais de WhatsApp à Ana
+-|Arrête d'envoyer des WhatsApp à Ana
+-|Laisse tomber le WhatsApp à Ana
+-|C'est pas la peine d'envoyer un WhatsApp à Ana
+-|Pas besoin d'envoyer un WhatsApp à Ana
+-|Plus besoin d'envoyer un WhatsApp à Ana
+-|J'ai pas envie d'envoyer un WhatsApp à Ana
+-|Je veux pas que tu envoies un WhatsApp à Ana
+-|Faut pas envoyer de WhatsApp à Ana
+-|Schick Ana nie eine WhatsApp
+-|Schick Ana niemals eine WhatsApp
+-|Hör auf, Ana WhatsApps zu schicken
+-|Du brauchst Ana keine WhatsApp zu schicken
+-|Ich will Ana keine WhatsApp schicken
+-|Ich möchte keine WhatsApp an Ana schicken
+-|Bitte keine WhatsApp an Ana schicken
+-|Ana soll keine WhatsApp bekommen
+-|Vergiss die WhatsApp an Ana
+-|Lass die WhatsApp an Ana weg
+-|Nunca mandes um WhatsApp para a Ana
+-|Nunca manda WhatsApp pra Ana sem me perguntar
+-|Deixa de mandar WhatsApp para a Ana
+-|Esquece o WhatsApp para a Ana
+-|Non mandare mai un WhatsApp ad Ana
+-|Smetti di mandare WhatsApp ad Ana
+-|Lascia stare il WhatsApp ad Ana
+-|Never write emails with Gmail without asking me
+-|Nunca escribas correos con Gmail sin preguntarme
+-|N'écris jamais un mail avec Gmail sans me demander
+-|Schreib nie eine Mail mit Gmail ohne zu fragen
+-|Undo the last WhatsApp to Ana
+-|Unsend the WhatsApp to Ana
+-|Delete the WhatsApp I sent to Ana
+-|Borra el WhatsApp que he mandado a Ana
+-|Stop writing the email in Gmail
+-|Deja de escribir el correo en Gmail
+-|Discard the email in Gmail
+-|Descarta el correo de Gmail
+-|No, el WhatsApp a Ana no
+-|No, not a WhatsApp to Ana
+-|I said no WhatsApp to Ana
+-|He dicho que nada de WhatsApp a Ana
+-|Nada de mandar WhatsApps a Ana
+-|Nothing on YouTube, turn it off
+-|I didn't ask you to send a WhatsApp to Ana
+-|No te he pedido que mandes un WhatsApp a Ana
+-|Je t'ai pas demandé d'envoyer un WhatsApp à Ana
+-|Ich habe dich nicht gebeten, Ana eine WhatsApp zu schicken
+-|Why did you send a WhatsApp to Ana
+-|Por qué has mandado un WhatsApp a Ana
+-|Who sent a WhatsApp to Ana
+-|Did you send the WhatsApp to Ana
+-|How do I send a WhatsApp to Ana
+-|Cómo se manda un WhatsApp a Ana
+-|Explain to me how to send a WhatsApp to Ana
+-|Explícame cómo mandar un WhatsApp a Ana
+-|Teach me to send a WhatsApp to Ana
+-|Enséñame a mandar un WhatsApp a Ana
+-|Show me how to write an email in Gmail
+-|Comment envoyer un WhatsApp à Ana
+-|Wie schicke ich Ana eine WhatsApp
+-|Is it possible to send a WhatsApp to Ana from the computer
+-|Se puede mandar un WhatsApp a Ana desde el ordenador
+-|Can I create a Google Doc without an account
+-|Puedo crear un documento de Google sin cuenta
+-|What happens if I send a WhatsApp to Ana
+-|Should I send a WhatsApp to Ana
+-|Debería mandar un WhatsApp a Ana
+-|I was going to send a WhatsApp to Ana but it's late
+-|Iba a mandar un WhatsApp a Ana pero es tarde
+-|I already sent the WhatsApp to Ana
+-|Ya le he mandado el WhatsApp a Ana
+-|Ya he creado el documento de Google
+-|Escribe un correo a Ana, pero no con Gmail, con Outlook
+-|Escribe un correo a Ana, no en Gmail, en Outlook
+-|Write an email to Ana, not with Gmail, with Outlook
+-|Write an email to Ana, but not in Gmail, use Outlook
+-|Write an email to Ana with Outlook, not Gmail
+-|Écris un mail à Ana, pas avec Gmail, avec Outlook
+-|Schreib Ana eine Mail, nicht mit Gmail, sondern mit Outlook
+-|Escreve um email para a Ana, não no Gmail, no Outlook
+-|Scrivi una mail ad Ana, non con Gmail, con Outlook
+-|Manda un mensaje a Ana, no por WhatsApp, por Telegram
+-|Manda un mensaje a Ana por Telegram, no por WhatsApp
+-|Send a message to Ana, not on WhatsApp, on Telegram
+-|Send a message to Ana on Telegram, not on WhatsApp
+-|Send Ana a message on Signal, not WhatsApp
+-|Envoie un message à Ana, pas sur WhatsApp, sur Telegram
+-|Envoie un message à Ana sur Telegram, pas sur WhatsApp
+-|Schick Ana eine Nachricht, nicht auf WhatsApp, sondern auf Telegram
+-|Schick Ana eine Nachricht über Telegram, nicht über WhatsApp
+-|Manda uma mensagem à Ana, não no WhatsApp, no Telegram
+-|Manda un messaggio ad Ana, non su WhatsApp, su Telegram
+-|Manda un messaggio ad Ana su Telegram, non su WhatsApp
+-|Pon Bohemian Rhapsody, no en YouTube, en Spotify
+-|Pon Bohemian Rhapsody en Spotify, no en YouTube
+-|Play Bohemian Rhapsody, not on YouTube, on Spotify
+-|Play Bohemian Rhapsody on Spotify, not on YouTube
+-|Play Bohemian Rhapsody on Spotify instead of YouTube
+-|Pon Bohemian Rhapsody en Spotify en vez de en YouTube
+-|Mets Bohemian Rhapsody sur Spotify, pas sur YouTube
+-|Spiel Bohemian Rhapsody auf Spotify, nicht auf YouTube
+-|Spiel Bohemian Rhapsody nicht auf YouTube, sondern auf Spotify
+-|Crea una carpeta, no en Drive, en el escritorio
+-|Crea una carpeta en el escritorio, no en Drive
+-|Create a folder on the desktop, not in Drive
+-|Create a folder on the desktop, not in Google Drive
+-|Crée un dossier sur le bureau, pas dans Drive
+-|Erstell einen Ordner auf dem Desktop, nicht in Drive
+-|Create a document in Word, not in Google Docs
+-|Crea un documento en Word, no en Google Docs
+-|Put the dentist in Outlook, not in Google Calendar
+-|Pon el dentista en el calendario de Outlook, no en Google Calendar
+-|Schick Ana die WhatsApp nicht
+-|Schick die WhatsApp an Ana nicht
+-|Schick die WhatsApp an Ana noch nicht ab
+-|Schreib die Mail an Ana in Gmail nicht
+-|Schick Ana heute nicht die WhatsApp
+-|Schick Ana heute noch keine WhatsApp
+-|Schreib Ana auf WhatsApp nicht
+-|Schreib Ana auf WhatsApp nichts
+-|Schreib Ana nichts auf WhatsApp
+-|Pausier das YouTube Video nicht
+-|Erstell das Google Dokument nicht
+-|Leg den Ordner in Drive nicht an
+-|Trag den Zahnarzt nicht in den Google Kalender ein
+-|Trag den Zahnarzt in den Google Kalender nicht ein
+-|Such das Hotel in Rom nicht
+-|Such nicht nach einem Hotel in Rom
+-|I texted Ana on WhatsApp, did she answer?
+-|I messaged Ana on WhatsApp this morning, check if she replied
+-|I asked Ana on WhatsApp if she's coming, see what she said
+-|I created a Google Doc called Budget yesterday, open it
+-|I started a Google Doc yesterday, find it
+-|I saved this page as a PDF, where is it?
+-|I added the dentist to Google Calendar, move it to Friday
+-|I added the dentist to Google Calendar, did I get the time right?
+-|I created a folder in Drive called Trip, open it
+-|I created a Google spreadsheet for the trip, open it
+-|I downloaded the Google Doc as a PDF, open it
+-|I composed an email in Gmail, find it
+-|I started a Google Meet, copy the link
+-|I created a Google Meet for the team, send them the link
+-|I played this song on YouTube last night, what was it called?
+-|Le mandé un WhatsApp a Ana, mira si me ha contestado
+-|Le mandé un WhatsApp a Ana, fijate si me contestó
+-|Ya le mandé el WhatsApp a Ana
+-|Ya mandé el WhatsApp a Ana, cierra la ventana
+-|Le escribí a Ana por WhatsApp, mira si contestó
+-|Le avisé a Ana por WhatsApp, mira si lo leyó
+-|Le pregunté a Ana por WhatsApp si viene, mira qué dice
+-|¿Ya mandaste el WhatsApp a Ana?
+-|¿Le mandaste el WhatsApp a Ana?
+-|¿Enviaste el correo de Gmail?
+-|¿Creaste la carpeta en Drive?
+-|Ya creé la carpeta en Drive, ahora sube el archivo
+-|Creé un documento de Google ayer, ábrelo
+-|Ya envié el correo por Gmail, ciérralo
+-|Le envié un correo a Ana por Gmail, mira si contestó
+-|Ya apunté el dentista en Google Calendar, cámbialo al jueves
+-|Apunté el dentista en Google Calendar, ¿a qué hora era?
+-|Ya descargué el Google Doc en PDF, ábrelo
+-|Ya guardé la página en PDF, mándasela a Ana
+-|¿Guardaste la página en PDF?
+-|Creé una hoja de cálculo de Google para los gastos, ábrela
+-|Inicié una reunión de Meet, copia el enlace
+-|J'ai envoyé un WhatsApp à Ana, regarde si elle a répondu
+-|Tu as envoyé le WhatsApp à Ana ?
+-|As-tu envoyé le WhatsApp à Ana ?
+-|J'ai créé un document Google hier, ouvre-le
+-|J'ai créé un dossier dans Drive, ouvre-le
+-|J'ai ajouté le dentiste dans Google Agenda, déplace-le à vendredi
+-|J'ai enregistré cette page en PDF, ouvre-la
+-|J'ai envoyé un mail avec Gmail à Ana, regarde si elle a répondu
+-|J'ai demandé à Ana sur WhatsApp si elle vient, regarde sa réponse
+-|J'ai lancé une réunion Meet, copie le lien
+-|J'ai téléchargé le document Google en PDF, ouvre-le
+-|Ho aggiunto il dentista a Google Calendar, spostalo a venerdì
+-|Ho iniziato un documento Google ieri, aprilo
+-|Ho chiesto ad Ana su WhatsApp se viene, guarda cosa ha risposto
+-|Ho avvisato Ana su WhatsApp, guarda se ha risposto
+-|Ho convertito la pagina in PDF, aprila
+-|Ho avviato una riunione su Meet, copia il link
+-|Mandei um WhatsApp à Ana, vê se ela respondeu
+-|Enviei um e-mail no Gmail para a Ana, vê se ela respondeu
+-|Avisei a Ana no WhatsApp, vê se ela leu
+-|Perguntei à Ana no WhatsApp se ela vem, vê o que ela disse
+-|Criei um documento do Google ontem, abre-o
+-|Criei uma pasta no Drive, abre
+-|Adicionei o dentista ao Google Agenda, muda para sexta
+-|Salvei esta página em PDF, abre o arquivo
+-|Você mandou o WhatsApp pra Ana?
+-|Escrevi à Ana no WhatsApp, vê se respondeu
+-|Send a WhatsApp to Ana when I finish the call
+-|Schedule a WhatsApp to Ana for tomorrow
+-|Schedule an email in Gmail for Monday morning
+-|Write an email in Gmail to Ana and schedule it for tomorrow at 9
+-|Manda un WhatsApp a Ana cuando acabe la reunión
+-|Escribe un correo en Gmail a Ana y prográmalo para mañana a las nueve
+-|Programa un correo en Gmail para el lunes
+-|Set a reminder to send a WhatsApp to Ana
+-|Remember to send a WhatsApp to Ana
+-|Remember that I have to send a WhatsApp to Ana
+-|Don't let me forget to send a WhatsApp to Ana
+-|Add a task: send a WhatsApp to Ana
+-|Add to my to-do list send a WhatsApp to Ana
+-|Put a reminder at five to send Ana a WhatsApp
+-|I have to send a WhatsApp to Ana later, note it down
+-|Ponme un recordatorio para mandar un WhatsApp a Ana
+-|Pon un recordatorio para mandarle un WhatsApp a Ana
+-|Acuérdate de que tengo que mandar un WhatsApp a Ana
+-|Que no se me olvide mandar un WhatsApp a Ana
+-|Apunta que tengo que mandar un WhatsApp a Ana
+-|Añade a la lista de tareas mandar un WhatsApp a Ana
+-|Avísame a las cinco para mandar un WhatsApp a Ana
+-|Fais-moi penser à envoyer un WhatsApp à Ana
+-|N'oublie pas d'envoyer un WhatsApp à Ana
+-|Mets un rappel pour envoyer un WhatsApp à Ana
+-|Rappelle-moi d'envoyer un WhatsApp à Ana
+-|Denk dran, Ana eine WhatsApp zu schicken
+-|Erinnere mich daran, Ana eine WhatsApp zu schicken
+-|Notier, dass ich Ana eine WhatsApp schicken muss
+-|Me lembra de mandar um WhatsApp para a Ana
+-|Lembra-me de mandar um WhatsApp à Ana
+-|Põe um lembrete para mandar um WhatsApp para a Ana
+-|Ricordami di mandare un WhatsApp ad Ana
+-|Segna tra le cose da fare mandare un WhatsApp ad Ana
+-|Metti un promemoria per mandare un WhatsApp ad Ana
+-|If Ana sends me a WhatsApp, tell me
+-|If I get a WhatsApp message from Ana, read it
+-|When Ana writes me a WhatsApp, let me know
+-|Si Ana me manda un WhatsApp, avísame
+-|Si me escriben un WhatsApp, avísame
+-|Cuando me llegue un WhatsApp de Ana, avísame
+-|Si Ana m'envoie un WhatsApp, préviens-moi
+-|Wenn Ana mir eine WhatsApp schickt, sag Bescheid
+-|Se a Ana me mandar um WhatsApp, avisa-me
+-|Se Ana mi manda un WhatsApp, avvisami
+-|WhatsApp message from Ana, read it to me
+-|Read me the WhatsApp message that Ana sent
+-|Léeme el mensaje de WhatsApp de Ana
+-|Qué dice el WhatsApp de Ana
+-|Forward the WhatsApp message of Ana to Tom
+-|Reenvía el WhatsApp de Ana a Tom
+-|Send the photo of the beach to Ana on WhatsApp
+-|Manda la foto de la playa a Ana por WhatsApp
+-|Manda este archivo a Ana por WhatsApp
+-|Send my location to Ana on WhatsApp
+-|Manda mi ubicación a Ana por WhatsApp
+-|Manda un audio a Ana por WhatsApp
+-|Manda un sticker a Ana por WhatsApp
+-|Manda una nota de voz por WhatsApp a Ana
+-|Write in this document: hi team, create a Google Doc for the minutes and send a WhatsApp to Ana
+-|Reply to Tom's email: sure, send me a WhatsApp when you get there
+-|Reply to Tom in Outlook, send me a WhatsApp when you land
+-|Tell Tom on Telegram, send me a WhatsApp when you land
+-|Type here: first, open YouTube and play the video
+-|Write a note in Notepad: buy milk, pause Netflix, send a WhatsApp to Ana
+-|Escribe en el Word: primero, crea una carpeta en Drive, y luego sube los archivos
+-|Contesta a Ana en Telegram: vale, mándame un WhatsApp cuando llegues
+-|Contesta a este correo: perfecto, envíame un WhatsApp cuando salgas
+-|Escribe un correo en Outlook a Luis: por favor, crea un documento de Google con el acta y compártelo
+-|Responde aquí: gracias, apunta la cena en Google Calendar
+-|Écris dans Word : d'abord, crée un dossier dans Drive, puis envoie un WhatsApp à Paul
+-|Réponds à ce mail : d'accord, envoie-moi un WhatsApp quand tu arrives
+-|Antworte auf die Mail: alles klar, schick mir eine WhatsApp, wenn du da bist
+-|Schreib in Word: zuerst, erstell ein Google-Dokument, dann schick mir den Link
+-|Rispondi alla mail: perfetto, mandami un WhatsApp quando arrivi
+-|Scrivi su Word: prima, crea una cartella in Drive, poi carica i file
+-|Responde ao e-mail: combinado, manda um WhatsApp quando chegar
+-|Traduce al inglés: mándame un WhatsApp cuando llegues
+-|Translate to Spanish: send me a WhatsApp when you arrive
+-|How do you say in French, send me a WhatsApp when you arrive
+-|Cómo se dice en inglés, mándame un WhatsApp cuando llegues
+-|Search Google for: how to pause the video on YouTube, please
+-|Send a WhatsApp to Ana, no wait, do it on Telegram
+-|Manda un WhatsApp a Ana, no, mejor por Telegram
+-|Manda un WhatsApp a Ana, bueno no, mejor un SMS
+-|Play the song from that YouTube video on Spotify
+-|Pon en Spotify la canción de este vídeo de YouTube
+-|Pon la canción de YouTube en Spotify
+-|Create a Google Doc, no, better in Word
+-|Crea un documento de Google, no, mejor en Word
+-|Create a folder on the network drive
+-|Create a folder on the shared drive
+-|Create a folder on the pen drive
+-|Create a folder on the E drive
+-|Create a folder in One Drive
+-|Crea una carpeta en el pen drive
+-|Crea una carpeta en One Drive
+-|Crea una carpeta en la unidad de red
+-|Cria uma pasta no pen drive
+-|Faz uma pasta nova no pen drive chamada Fotos
+-|Cria uma pasta no One Drive
+-|Crea una cartella nella pen drive
+-|Crea una cartella sulla pen drive e chiamala Foto
+-|Crea una cartella su One Drive
+-|Crée un dossier sur le One Drive
+-|Crée un dossier sur le pen drive
+-|Erstell einen Ordner in One Drive
+-|Erstell einen Ordner auf dem Pen Drive
+-|Mach einen Ordner auf dem Netzwerk Drive
+-|Send WhatsApp to the other monitor
+-|Send the WhatsApp window to the second monitor
+-|Manda la ventana de WhatsApp al otro monitor
+-|Manda WhatsApp a la otra pantalla
+-|Envoie la fenêtre WhatsApp sur l'autre écran
+-|Schick das WhatsApp-Fenster auf den zweiten Bildschirm
+-|Manda la finestra di WhatsApp sull'altro monitor
+-|Manda a janela do WhatsApp para o outro monitor
+-|Send Gmail to the other monitor
+-|Manda la ventana de Gmail al otro monitor
+-|Pon Google Calendar a la izquierda
+-|Pon Google Calendar en el monitor grande
+-|Pon Google Calendar en español
+-|Pon mi Google Calendar en inglés
+-|Ponme el Google Calendar de la semana que viene
+-|Pon el Google Calendar de Ana
+-|Mets Google Agenda à gauche
+-|Mets Google Agenda en français
+-|Metti Google Calendar a sinistra
+-|Metti Google Calendar in italiano
+-|Põe o Google Agenda à esquerda
+-|Stell Google Kalender auf Deutsch
+-|Set my Google Calendar to public
+-|Set the color of my Google Calendar to blue
+-|Set the time zone of my Google Calendar to London
+-|Create a new Google Calendar for the football team
+-|Create a second Google Calendar for work
+-|Crea un nuevo calendario de Google para el trabajo
+-|Crea un calendario compartido en Google Calendar
+-|Crée un nouveau calendrier Google pour le boulot
+-|Erstell einen neuen Google Kalender für die Arbeit
+-|Crea un nuovo calendario Google per il lavoro
+-|Cria um novo calendário do Google para o trabalho
+-|Make Google Calendar my start page
+-|Save my Google Calendar as an image
+-|Write down what Ana told me on WhatsApp
+-|Write what Ana said on WhatsApp in a note
+-|Escribe en una nota lo que me dijo Ana por WhatsApp
+-|Escribe en Word lo que me ha dicho Ana por WhatsApp
+-|Escribe WhatsApp en el buscador
+-|Escribe la palabra WhatsApp en el título
+-|Write WhatsApp in the search box
+-|Write the word WhatsApp in the title
+-|Write a poem about WhatsApp
+-|Escribe un texto sobre WhatsApp
+-|Escribe una reseña de WhatsApp
+-|Write my Gmail password
+-|Escribe mi contraseña de Gmail
+-|Write my Gmail address here
+-|Escribe mi dirección de Gmail aquí
+-|Write my Gmail address in the form
+-|Écris mon adresse Gmail dans le formulaire
+-|Schreib meine Gmail-Adresse in das Formular
+-|Scrivi il mio indirizzo Gmail nel modulo
+-|Escreve o meu endereço do Gmail no formulário
+-|Send the email that I have open in Gmail
+-|Send the email I already wrote in Gmail
+-|Manda el correo que tengo abierto en Gmail
+-|Envía el correo que ya está escrito en Gmail
+-|Envoie le mail qui est ouvert dans Gmail
+-|Schick die Mail ab, die in Gmail offen ist
+-|Send the message that is already written on WhatsApp
+-|Manda el mensaje que ya está escrito en WhatsApp
+-|Envía el WhatsApp que ya está escrito
+-|Send it on WhatsApp
+-|Mándalo por WhatsApp
+-|Ask Ana on WhatsApp for the photos and save them
+-|Print the chat with Ana on WhatsApp
+-|Manda a imprimir el chat de WhatsApp con Ana
+-|Manda a la papelera el chat de WhatsApp de Ana
+-|Envía a la papelera los correos de Gmail
+-|Play the YouTube video that is open
+-|Play it again on YouTube
+-|Pon el vídeo de YouTube que tengo abierto
+-|Pon otra vez el vídeo de YouTube
+-|Watch the video Ana sent me on YouTube
+-|Put YouTube on the other monitor
+-|Put the YouTube window on the left
+-|Pon YouTube en el otro monitor
+-|Pon la ventana de YouTube a la izquierda
+-|Pon YouTube en español
+-|Pon YouTube en inglés
+-|Mets YouTube en français
+-|Metti YouTube in italiano
+-|Põe o YouTube em português
+-|Pon YouTube en segundo plano
+-|Pon YouTube en pequeño
+-|Pon YouTube más alto
+-|Mets YouTube moins fort
+-|Mach YouTube leiser
+-|See who is live on YouTube
+-|See how long this YouTube video is
+-|See if Ibai has uploaded something new on YouTube
+-|Look up how to tie a tie on YouTube and tell me the steps
+-|Put a like on this YouTube video
+-|Pon un me gusta en el vídeo de YouTube
+-|Mets un pouce bleu sur la vidéo YouTube
+-|Metti mi piace al video di YouTube
+-|Put the title of the video on YouTube in capitals
+-|Pon el título del vídeo de YouTube en mayúsculas
+-|Pon YouTube en modo restringido
+-|Pon YouTube Kids
+-|Pon YouTube Premium en mi cuenta
+-|Pon el enlace de YouTube en el chat
+-|Put the YouTube link in the chat
+-|Mets le lien YouTube dans le message
+-|Metti il link di YouTube nel messaggio
+-|Put my YouTube channel in my Instagram bio
+-|Pon la publicidad de YouTube en silencio
+-|Pon YouTube en la tele
+-|Watch YouTube with subtitles in Spanish
+-|Listen to YouTube in the background
+-|Mach den YouTube Tab zu
+-|Mach YouTube zu
+-|Mach YouTube auf
+-|Mach YouTube aus
+-|Lass YouTube laufen
+-|Schau, ob es auf YouTube etwas Neues von Rezo gibt
+-|Schau auf YouTube nach, wie lang das Video ist
+-|Regarde sur YouTube combien de temps dure la vidéo
+-|Regarde si Squeezie a sorti une vidéo sur YouTube
+-|Guarda se c'è un nuovo video dei Me contro Te su YouTube
+-|Passe YouTube en anglais
+-|Lance la pub sur YouTube
+-|Mira si hay un directo de Ibai en YouTube
+-|Ver quién ha comentado en YouTube
+-|Ver cuánto dura el vídeo de YouTube
+-|Dar like no vídeo do YouTube
+-|Ver os meus vídeos no YouTube
+-|Ver quem comentou no YouTube
+-|Fai vedere YouTube sulla TV
+-|Turn to page 5 of my PDF
+-|Get the next page of my PDF
+-|Go to page 5 of my PDF
+-|Pasa a la página 5 de mi PDF
+-|Saca la página 3 de mi PDF
+-|Convert page 2 of my PDF to an image
+-|Turn this page of the magazine PDF
+-|Print page 2 of a PDF
+-|Imprime la página 2 de mi PDF
+-|Print this article, it's a PDF
+-|Print the web page, not the PDF
+-|Print the page on paper, not as a PDF
+-|Imprime esta página en papel, no en PDF
+-|Imprime la página en la impresora, no en PDF
+-|Imprime cette page sur papier, pas en PDF
+-|Druck die Seite auf Papier, nicht als PDF
+-|Stampa la pagina su carta, non in PDF
+-|Imprime a página em papel, não em PDF
+-|Save this page as a bookmark, not as a PDF
+-|Save this page as HTML instead of PDF
+-|Guarda esta página como imagen, no como PDF
+-|Save this page as a Word file, not PDF
+-|Download from this website the instruction manual in PDF
+-|Descarga de esta web el manual en PDF
+-|Descarga el manual en PDF de esta página
+-|Download the manual in PDF from this website
+-|Télécharge la notice en PDF sur ce site
+-|Lade das Handbuch als PDF von dieser Webseite herunter
+-|Scarica il manuale in PDF da questo sito
+-|Baixa o manual em PDF deste site
+-|Baja el PDF de esta página
+-|Descarga la factura en PDF de la web de la luz
+-|Entra en la web de la luz y descarga la factura en PDF
+-|Go to the bank's website and download the statement as a PDF
+-|Va sur le site d'EDF et télécharge la facture en PDF
+-|Geh auf die Webseite der Bank und lade den Kontoauszug als PDF
+-|Vai sul sito dell'Enel e scarica la bolletta in PDF
+-|Entra no site da operadora e baixa a fatura em PDF
+-|Download the article in PDF that Ana sent me
+-|Send this page as a PDF to Ana
+-|Get me a PDF of the menu from the restaurant's website
+-|Make a web page from this PDF
+-|Haz una página web con este PDF
+-|Crea una web a partir de mi PDF
+-|Delete the empty Google Doc I made by mistake
+-|Close the blank Google Doc
+-|Delete that new Google Doc
+-|Rename that new Google Doc
+-|Share that new Google Doc with Ana
+-|Borra ese nuevo documento de Google
+-|Cierra ese nuevo documento de Google
+-|Open the last new Google Doc
+-|Move that new folder in Drive to the trash
+-|Delete that new folder in Drive
+-|Borra esa nueva carpeta de Drive
+-|Share a new folder in Drive with Ana
+-|Create a new sheet in the budget Google Sheets
+-|Add a new sheet to the budget in Google Sheets
+-|Crea una hoja nueva en el Google Sheets del presupuesto
+-|Save this Word file to Google Docs
+-|Guarda este Word en Google Docs
+-|Convierte este Word en un documento de Google
+-|Convert this Word file into a Google Doc
+-|Convertis ce Word en document Google
+-|Converti questo Word in un documento Google
+-|Open this Word document in Google Docs
+-|Abre un documento de Google
+-|Write in Google Docs what I dictate
+-|Write a title in Google Docs
+-|Empieza un párrafo nuevo en Google Docs
+-|Start a new paragraph in Google Docs
+-|Start a new page in Google Docs
+-|Start a new line in Google Docs
+-|Set Google Docs as my default for documents
+-|Tengo un hotel en Roma la semana que viene, qué tiempo va a hacer
+-|I have a hotel in Paris next week, what's the weather there
+-|Una habitación para alquilar en Madrid
+-|Busca una habitación de alquiler en Madrid
+-|Busca un trabajo en un hotel de Madrid
+-|Find a job in a hotel in Paris
+-|Find the hotel booking in my email
+-|Busca la reserva del hotel de Roma en mi correo
+-|Busca el correo del hotel de Roma
+-|Cancel my hotel in Rome
+-|Cancela el hotel de Roma
+-|Cancela la reserva del hotel en Roma
+-|Call the hotel in Rome
+-|Llama al hotel de Roma
+-|Book the hotel in Rome that we saw yesterday
+-|Reserva el hotel de Roma que vimos ayer
+-|Search for hotels in Rome on Booking
+-|Busca hoteles en Roma en Booking
+-|Busca un hotel en Roma en Airbnb
+-|Find a hotel in Rome on Trivago
+-|How do I get to the hotel in Rome
+-|Cómo llego al hotel en Roma
+-|Directions to a hotel in Rome
+-|Find reviews of the Hotel Ritz in Madrid
+-|Busca opiniones del Hotel Ritz de Madrid
+-|Where is the Hotel Ritz in Madrid
+-|Dónde está el hotel Ritz en Madrid
+-|Find a photo of a hotel in Rome
+-|Busca fotos de hoteles en Roma
+-|Write a review of the hotel in Rome
+-|Escribe una reseña del hotel en Roma
+-|Find me the phone number of a hotel in Rome
+-|Busca el teléfono de un hotel en Roma
+-|Open my hotel booking in Rome
+-|Abre la reserva de hotel en Roma
+-|Pay for the hotel in Rome
+-|Paga el hotel en Roma
+-|Write to the hotel in Rome that we arrive late
+-|Escribe al hotel de Roma que llegamos tarde
+-|Find a restaurant near the hotel in Rome
+-|Busca un restaurante cerca del hotel en Roma
+-|Trova un ristorante vicino all'hotel a Roma
+-|Cerca la prenotazione dell'hotel a Roma
+-|Cherche ma réservation d'hôtel à Rome
+-|Trouve un restaurant près de l'hôtel à Rome
+-|Annule l'hôtel à Rome
+-|Storniere das Hotel in Rom
+-|Such meine Hotelbuchung in Rom
+-|Such ein Restaurant in der Nähe vom Hotel in Rom
+-|Wie heißt das Hotel in Rom, in dem wir waren
+-|Procura a reserva do hotel em Roma
+-|Cancela o hotel em Roma
+-|Play the Hotel California video
+-|Pon Hotel California
+-|Put the hotel in Rome in my calendar
+-|Pon el hotel de Roma en el calendario
+-|What does a hotel in Rome cost
+-|Cuánto cuesta un hotel en Roma
+-|Set Google Meet to use my headset
+-|Make Google Meet full screen
+-|Mute me in Google Meet
+-|Silencia el micro en Google Meet
+-|Join the Google Meet of the team
+-|Entra en la reunión de Google Meet
+-|Únete al Google Meet de las diez
+-|Sal del Google Meet
+-|Cierra el Google Meet
+-|End the Google Meet for everyone
+-|Comparte la pantalla en Google Meet
+-|Record this Google Meet
+-|Graba este Google Meet
+-|Invite Ana to the Google Meet
+-|Invita a Ana al Google Meet
+-|Send Ana the link of the Google Meet
+-|Manda a Ana el enlace del Google Meet
+-|Copy the link of the Google Meet
+-|Copia el enlace de Google Meet
+-|Schedule a Google Meet for tomorrow at 10
+-|Programa un Google Meet para mañana a las diez
+-|Crea una reunión de Google Meet para mañana a las diez
+-|Create a Google Meet for tomorrow at 10
+-|Create a Google Meet with Ana tomorrow at 10
+-|Start the Google Meet of the calendar
+-|Open the Google Meet in the calendar
+-|Abre el Google Meet del calendario
+-|Open the Google Meet that Ana sent me
+-|Abre el Google Meet que me ha mandado Ana
+-|Start recording the Google Meet
+-|Start the camera in Google Meet
+-|Start sharing my screen in Google Meet
+-|Empieza a grabar el Google Meet
+-|Empieza el Google Meet de las diez
+-|Démarre l'enregistrement du Google Meet
+-|Lance la caméra dans Google Meet
+-|Rejoins le Google Meet de l'équipe
+-|Starte die Aufnahme in Google Meet
+-|Starte die Kamera in Google Meet
+-|Tritt dem Google Meet bei
+-|Avvia la registrazione di Google Meet
+-|Avvia la condivisione dello schermo su Google Meet
+-|Inicia a gravação do Google Meet
+-|Partilha o ecrã no Google Meet
+-|Download my bill as a PDF from the website
+-|Download the bank statement in PDF from the bank's website
+-|Get the form in PDF from the town hall website
+-|Download the user guide in PDF from the manufacturer's site
+-|Get me the timetable in PDF from the bus company's website
+-|Download the invoice in PDF from this page
+-|Descárgame la factura en PDF de la página de la compañía
+-|Baja el menú en PDF de la página del colegio
+-|Bájame el formulario en PDF de la web del ayuntamiento
+-|Descarga el extracto en PDF de la web del banco
+-|Descarga el horario en PDF de esta página
+-|Télécharge le formulaire en PDF sur le site de la mairie
+-|Télécharge ma facture en PDF sur le site de l'opérateur
+-|Télécharge le relevé en PDF sur le site de la banque
+-|Télécharge le menu en PDF sur cette page
+-|Lade die Rechnung als PDF von der Webseite herunter
+-|Lade das Formular als PDF von der Webseite der Stadt
+-|Lade mir den Kontoauszug als PDF von der Webseite der Bank runter
+-|Lade den Fahrplan als PDF von dieser Seite herunter
+-|Scarica il modulo in PDF dal sito del comune
+-|Scarica la bolletta in PDF dal sito della luce
+-|Scarica l'estratto conto in PDF dal sito della banca
+-|Scarica l'orario in PDF da questa pagina
+-|Baixa o boleto em PDF do site do banco
+-|Baixa o formulário em PDF do site da prefeitura
+-|Descarrega a fatura em PDF do site da luz
+-|Baixa o cardápio em PDF desta página
+-|Print the ticket in PDF from the airline's website
+-|Imprime la entrada en PDF de la web del cine
+-|Imprime el billete en PDF de la página de la aerolínea
+-|Envoie pas le WhatsApp à Julien
+-|Écris un WhatsApp à Ana mais l'envoie pas
+-|Écris un WhatsApp à Ana mais envoie-le pas
+-|Écris un WhatsApp à Ana mais envoie pas
+-|Écris un WhatsApp à Julien mais tu l'envoies pas
+-|Écris un mail avec Gmail à Ana mais l'envoie pas
+-|Écris un mail à Ana dans Gmail mais envoie-le pas tout de suite
+-|Écris un mail à Ana dans Gmail, tu l'envoies pas, je veux le relire
+-|Prépare un mail dans Gmail pour Ana mais l'envoie pas encore
+-|Mets pas la vidéo en pause
+-|Crée pas de nouveau Google Doc
+-|Crée pas de dossier dans Drive
+-|Ajoute pas le dentiste dans Google Agenda
+-|Coupe pas le son de la vidéo
+-|Schick Ana keine WhatsApp
+-|Schick keine WhatsApp an Ana
+-|Schreib Ana keine WhatsApp
+-|Du sollst Ana keine WhatsApp schreiben
+-|Schreib keine Mail mit Gmail an Ana
+-|Erstell kein neues Google-Dokument
+-|Ich brauche kein neues Google-Dokument
+-|Mach keinen neuen Ordner in Drive
+-|Leg keinen Ordner in Drive an
+-|Starte kein neues Google Meet
+-|Trag keinen Termin in den Google Kalender ein
+-|Mach keine Untertitel an
+-|Ich brauche kein Hotel in Rom
+-|Spiel kein Lied auf YouTube
+-|I don't need a new Google Doc
+-|I don't want a new Google Doc
+-|There is no need for a new Google Doc
+-|No necesito un nuevo documento de Google
+-|No hace falta un nuevo documento de Google
+-|No me hace falta una nueva carpeta en Drive
+-|I don't need a new folder in Drive
+-|Je n'ai pas besoin d'un nouveau document Google
+-|J'ai pas besoin d'un nouveau document Google
+-|Non mi serve un nuovo documento Google
+-|Não preciso de um novo documento do Google
+-|Ich will kein neues Dokument in Google Docs
+-|Never send WhatsApps to Ana
+-|Don't you dare send Ana a WhatsApp
+-|Instead of creating a new Google Doc, write it here
+-|Instead of a new Google Doc, use the one that is open
+-|En vez de crear un nuevo documento de Google, escribe aquí
+-|En lugar de un nuevo documento de Google, usa el que está abierto
+-|Au lieu d'un nouveau document Google, utilise celui qui est ouvert
+-|Statt Ana eine WhatsApp zu schicken, ruf sie an
+-|Anstatt eine WhatsApp zu schicken, ruf Ana an
+-|Statt ein neues Google-Dokument zu erstellen, schreib es hier rein
+-|Invece di un nuovo documento Google, usa quello aperto
+-|Em vez de um novo documento do Google, usa o que está aberto
+-|Rather than a new folder in Drive, put it in the one for invoices
+-|En vez de una nueva carpeta en Drive, ponlo en la de facturas
+-|Write an email to Ana in Gmail and never send it
+-|Just write the email to Ana in Gmail, no sending
+-|Prepare a WhatsApp for Ana and let me check it
+-|Get a WhatsApp ready for Ana, saying that I'm on my way
+-|Type a WhatsApp to Ana but leave it there
+-|Escribe un WhatsApp a Ana y no le des a enviar
+-|Escribe un WhatsApp a Ana sin que se envíe
+-|Escribe un correo a Ana en Gmail y no le des a enviar
+-|Déjame preparado un WhatsApp para Ana
+-|Écris un WhatsApp à Ana et n'appuie pas sur envoyer
+-|Schreib eine Mail an Ana in Gmail aber drück nicht auf Senden
+-|Schreib Ana eine WhatsApp, aber schick sie noch nicht ab
+-|Écris un WhatsApp à Ana mais l'envoie pas encore
+-|Don't send a WhatsApp to Ana
+-|No mandes un WhatsApp a Ana
+-|Non mandare un WhatsApp ad Ana
+-|Não mandes um WhatsApp à Ana
+-|Escribe un WhatsApp a Ana pero no lo mandes
+-|Schick nicht die WhatsApp an Ana
 
 # The usual ones that no recipe is for
 -|abre WhatsApp

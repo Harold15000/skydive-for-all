@@ -10,8 +10,10 @@
 //! - Its first word is a verb, in any of its forms, unless there is an article before it: `the page as a PDF`.
 //! - In that order there is none of the words that the recipe has in `not`: they say that it is another task. With a `…`
 //!   before them, there are none in the whole request.
-//! - Nowhere in it do they ask not to do it, or not yet: «write to Ana with Gmail, but don't send it». Nor to write it down
-//!   for later: «put on my to-do list to write to Ana with Gmail».
+//! - Nowhere in it do they ask not to do it, or not yet: «write to Ana with Gmail, but don't send it». Nor something in its
+//!   place: «instead of a WhatsApp, …». Nor to write it down for later: «put on my to-do list to write to Ana with Gmail».
+//! - It is not done yet: «I created a Google Doc, open it». Nor do they take it back: «send a WhatsApp to Ana, no wait, …».
+//! - It is not in what they dictate, which is all that follows a colon: «write to Ana with Gmail: play this on YouTube».
 
 use std::collections::HashSet;
 use std::sync::LazyLock;
@@ -53,7 +55,7 @@ const SMALL: &[&str] = &[
     "gli", "di", "dello", "della", "dei", "degli", "delle", "allo", "alla", "agli", "alle", "dal", "dallo", "dalla",
     "nel", "nello", "nella", "nei", "nelle", "sul", "sullo", "sulla", "sui", "per", "che", "mio", "mia", "miei", "mie", "ci", "ti", "non",
     "questo", "questa", "questi", "queste", "ho", "subito", "puoi", "puo", "potresti", "vorrei", "voglio", "devo", "bisogno", "serve", "fammi", "aiuti",
-    "aiutami", "adesso", "ora", "anche", "prima", "favore", "ciao", "grazie", "allora", "dunque", "beh", "servirebbe", "avrei", "momentino",
+    "aiutami", "li", "adesso", "ora", "anche", "prima", "favore", "ciao", "grazie", "allora", "dunque", "beh", "servirebbe", "avrei", "momentino",
 ];
 
 /// Names as some hear them or say them, with the space before them. Whose they are says nothing.
@@ -70,10 +72,41 @@ const HEARD: &[(&str, &str)] = &[
     (" google meat", " meet"),
     (" google meet", " meet"),
     (" google drive", " drive"),
+    (" one drive", " onedrive"),
+    (" pen drive", " pendrive"),
+];
+
+/// Who does not know something does not say what not to do: «it went dark, I don't know how». Nor what to do.
+const UNKNOWN: &[&str] = &[
+    " i don't know", " i don’t know", " i dont know", " i do not know", " je ne sais pas", " je sais pas", " ich weiß nicht", " ich weiss nicht", " nao sei",
 ];
 
 /// The ones that turn an order around.
-const NO: &[&str] = &["not", "don", "dont", "no", "ne", "n", "nicht", "nao", "non"];
+const NO: &[&str] = &[
+    "not", "don", "dont", "no", "ne", "n", "nicht", "nao", "non", "pas", "never", "nunca", "jamas", "jamais", "nie", "niemals",
+];
+
+/// The ones that go after what they turn around, or at the end with the verb: «stell Chrome nicht auf Dunkelmodus».
+const NICHT: &[&str] = &["nicht", "nichts", "kein", "keine", "keinen", "keinem", "keiner", "nie", "niemals"];
+
+/// The end of a German verb, after its «nicht»: «schick sie nicht ab».
+const APART: &[&str] = &["ab", "an", "auf", "aus", "ein", "los", "raus", "rein", "weg"];
+
+/// What goes before the thing that they do not want.
+const INSTEAD: &[&[&str]] = &[
+    &["instead", "of"], &["rather", "than"], &["en", "vez", "de"], &["en", "lugar", "de"], &["em", "vez", "de"], &["ao", "inves", "de"],
+    &["au", "lieu"], &["plutot", "que"], &["statt"], &["anstatt"], &["invece", "di"], &["al", "posto", "di"],
+];
+
+/// How somebody takes back what they have just asked for: «send a WhatsApp to Ana, no wait, do it on Telegram».
+const TAKEN_BACK: &[&[&str]] = &[
+    &["no", "wait"], &["no", "better"], &["no", "actually"], &["actually", "no"], &["scratch", "that"], &["on", "second", "thought"],
+    &["no", "espera"], &["no", "mejor"], &["bueno", "no"], &["nao", "espera"], &["nao", "melhor"], &["no", "aspetta"], &["no", "meglio"],
+    &["non", "attends"], &["non", "plutot"], &["nein", "warte"], &["nein", "lieber"],
+];
+
+/// Before one of these, «nicht» only says how much: «nicht zu teuer», «nicht so laut».
+const HOW_MUCH: &[&str] = &["zu", "so", "nur", "allzu"];
 
 /// «Stop», in Spanish and in Portuguese, where an order begins. Anywhere else it is «for».
 const STOP: &str = "para";
@@ -115,14 +148,35 @@ const LOOKED_AT: usize = 200;
 /// What joins two orders.
 const AND: &[&str] = &["and", "then", "y", "luego", "despues", "et", "puis", "ensuite", "und", "dann", "danach", "e", "ed", "poi", "depois"];
 
+/// An order also begins after one of these. The last two are «more» too, in Portuguese and in Spanish, if they are not the first word.
+const BUT: &[&str] = &["but", "pero", "aber", "mais", "mas"];
+
+/// Before a colon, one of these says that an order follows: «a ver: …», «do two things: …». With none, what follows is dictated.
+const LISTEN: &[&str] = &[
+    "look", "listen", "thing", "things", "following", "next", // English
+    "ver", "mira", "escucha", "cosa", "cosas", "siguiente", // Spanish
+    "regarde", "ecoute", "chose", "choses", "suivant", // French
+    "pass", "hor", "sache", "sachen", "dinge", "folgendes", // German
+    "olha", "escuta", "coisa", "coisas", "seguinte", "ascolta", "senti", "cose", "seguente", // Portuguese and Italian
+];
+
+/// How a verb ends when it is already done, or when somebody says that it will be: «mandaste», «created», «enviado», «aggiunto».
+const DONE: &[&str] = &["ed", "aste", "iste", "ado", "ido", "to", "ron", "ei", "ou", "it"];
+
+/// After a word that ends in one of these there is a mark, since without its accent «mandé» is «mande», and «créé» is «crée».
+const ACCENTED: &[char] = &['é', 'ó', 'ò'];
+const MARK: char = 'ʼ';
+
 /// What somebody dictates goes after one of these.
 const SAYING: &[&str] = &[
-    "that", "saying", "says", "say", "telling", "asking", "text", "about", // English
-    "que", "diciendo", "diciendole", "dice", "diga", "preguntando", "texto", "sobre", "disant", "dit", "texte", // Spanish and French
-    "dass", "ob", "dizendo", "diz", "perguntando", "che", "dicendo", "chiedendo", "testo", // German, Portuguese and Italian
+    "that", "saying", "says", "say", "telling", "asking", "ask", "text", "about", // English
+    "que", "diciendo", "diciendole", "dice", "diga", "preguntando", "pidiendo", "pidiendole", "pedir", "texto", "sobre", // Spanish
+    "disant", "dit", "demandant", "demander", "texte", "dass", "ob", // French and German
+    "dizendo", "diz", "perguntando", "pedindo", "che", "dicendo", "chiedendo", "chiedere", "testo", // Portuguese and Italian
 ];
 
 /// What was said, word by word.
+#[derive(Default)]
 pub struct Said {
     /// All the words: whole, in lowercase and without accents.
     all: Vec<String>,
@@ -132,35 +186,52 @@ pub struct Said {
     orders: Vec<(usize, usize)>,
     /// Where each one that asks not to do something begins.
     against: Vec<usize>,
+    /// Where the words with an accent at the end are, as in «mandé».
+    accented: Vec<usize>,
+    /// Where they take back what they said before.
+    back: Vec<usize>,
+    /// Where each German «not» is, if it is not in what is dictated.
+    nicht: Vec<usize>,
     /// Where something else begins.
     ends: Vec<usize>,
+    /// Where what they want written begins, after a colon: there are no orders in it.
+    dictated: Option<usize>,
 }
 
 impl Said {
     pub fn new(text: &str) -> Said {
         static IS_SMALL: LazyLock<HashSet<&str>> = LazyLock::new(|| SMALL.iter().copied().collect());
-        // The Portuguese verb is a small word without its accent.
-        let text = text.to_lowercase().replace("pôr", "põe");
+        // Without their accents, the Portuguese verb is a small word, «it is» joins two orders and «no sé» is «no se».
+        let text = format!(" {}", text.to_lowercase()).replace("pôr", "põe").replace(" é ", " est ").replace(" è ", " est ");
+        let text = text.replace(" no sé ", " know ").replace(" non so ", " know ");
         // A word with its accents apart is the same one.
-        let plain = text.chars().filter(|c| !('\u{300}'..='\u{36f}').contains(c)).map(fold);
-        let text: Vec<char> = named(&plain.collect::<String>()).chars().collect();
-        let mut said = Said { all: vec![], counted: vec![], orders: vec![], against: vec![], ends: vec![] };
+        let plain = marked(&text).chars().filter(|c| !('\u{300}'..='\u{36f}').contains(c)).map(fold).collect::<String>();
+        let text: Vec<char> = named(&plain).chars().collect();
+        let mut said = Said::default();
         // Where the order that has no verb yet begins.
         let mut fresh = Some(0);
         let mut next = 0;
         for piece in text.split_inclusive(|c| !c.is_alphanumeric()) {
             next += piece.len();
-            let word: String = piece.iter().filter(|c| c.is_alphanumeric()).collect();
+            let mut word: String = piece.iter().filter(|c| c.is_alphanumeric()).collect();
+            let place = said.all.len();
+            if word.ends_with(MARK) {
+                word.pop();
+                said.accented.push(place);
+            }
             if !word.is_empty() {
-                let place = said.all.len();
+                let is_but = BUT.contains(&word.as_str()) && (fresh == Some(place) || !["mais", "mas"].contains(&word.as_str()));
                 if AND.contains(&word.as_str()) {
                     said.ends.push(place);
-                    fresh = Some(place + 1);
+                    fresh = said.dictated.is_none().then_some(place + 1);
                 } else if !IS_SMALL.contains(word.as_str()) || (word == STOP && fresh == Some(place)) {
-                    if let Some(first) = fresh.take() {
+                    if is_but {
+                        fresh = said.dictated.is_none().then_some(place + 1);
+                    } else if let Some(first) = fresh.take() {
+                        let is_no = |word: &String| NO.contains(&word.as_str());
                         let before = &said.all[first..];
                         let is_on = PLACES.contains(&word.as_str()) && before.last().is_some_and(|w| w == "no");
-                        if before[..before.len() - usize::from(is_on)].iter().any(|w| NO.contains(&w.as_str())) {
+                        if is_no(&word) || before[..before.len() - usize::from(is_on)].iter().any(is_no) {
                             said.against.push(first);
                         } else {
                             said.orders.push((first, said.counted.len()));
@@ -172,13 +243,28 @@ impl Said {
             }
             // Not the comma of «1,5» nor the point of «example.com».
             let last = piece.last().filter(|_| text.get(next).is_none_or(|c| c.is_whitespace()));
+            let place = said.all.len();
             if last.is_some_and(|c| ".,;!?…\n".contains(*c)) || piece.last().is_some_and(|c| "¿¡".contains(*c)) {
-                said.ends.push(said.all.len());
-                fresh = Some(said.all.len());
+                said.ends.push(place);
+                fresh = said.dictated.is_none().then_some(place);
             } else if last == Some(&':') {
-                said.ends.push(said.all.len());
+                let is_order = said.all[said.begins(place)..].iter().any(|w| LISTEN.contains(&w.as_str()));
+                said.ends.push(place);
+                if is_order {
+                    fresh = said.dictated.is_none().then_some(place);
+                } else if !said.counted.is_empty() {
+                    said.dictated.get_or_insert(place);
+                }
             }
         }
+        said.against.extend((0..said.all.len()).filter(|&at| INSTEAD.iter().any(|n| starts(&said.all[at..], n))));
+        let turns = |&at: &usize| {
+            let is_how_much = said.all.get(at + 1).is_some_and(|w| HOW_MUCH.contains(&w.as_str()));
+            NICHT.contains(&said.all[at].as_str()) && !is_how_much && !said.all[said.begins(at)..at].iter().any(|w| SAYING.contains(&w.as_str()))
+        };
+        said.nicht = (0..said.all.len()).filter(turns).collect();
+        let is_back = |&at: &usize| said.begins(at) == at && TAKEN_BACK.iter().any(|n| starts(&said.all[at..], n));
+        said.back = (0..said.all.len()).filter(is_back).collect();
         said
     }
 
@@ -197,6 +283,49 @@ impl Said {
         self.ends.get(self.ends.partition_point(|end| end < places.start())).is_none_or(|end| !places.contains(end))
     }
 
+    /// Where the order that has the word in this place begins.
+    fn begins(&self, place: usize) -> usize {
+        self.ends[..self.ends.partition_point(|&end| end <= place)].last().map_or(0, |&end| end)
+    }
+
+    /// Whether a German «not» turns around what is said from one place to another: it is between them or, in the same order,
+    /// anywhere before the first one, right after the last one or at the end.
+    fn is_turned(&self, first: usize, last: usize) -> bool {
+        let next = self.counted.get(self.counted.partition_point(|&place| place <= last)).copied().unwrap_or(self.all.len());
+        // «Schick die WhatsApp an Ana nicht ab», but not «schick Ana eine WhatsApp ich komme heute nicht».
+        let is_last = |at: usize| {
+            let end = self.ends.iter().copied().find(|&end| end > at).unwrap_or(self.all.len());
+            let is_rest = matches!(&self.all[at + 1..end], [] | [_]) && self.all[at + 1..end].iter().all(|w| APART.contains(&w.as_str()));
+            is_rest && !self.all[last..at].iter().any(|w| ["ich", "er", "wir"].contains(&w.as_str()))
+        };
+        self.nicht.iter().any(|&at| {
+            if at < first {
+                self.is_together(at + 1..=first)
+            } else {
+                at < last || (self.is_together(last + 1..=at) && (at <= next || is_last(at)))
+            }
+        })
+    }
+
+    /// Whether they take back what they asked for up to this place. What they dictate can say anything.
+    fn is_taken_back(&self, last: usize) -> bool {
+        self.back.iter().any(|&at| {
+            let is_dictated = self.dictated.is_some_and(|place| place <= at) || (last..at).any(|w| SAYING.contains(&self.all[w].as_str()));
+            at > last && !is_dictated
+        })
+    }
+
+    /// Whether the verb in this place says that it is done, or that somebody does it, and asks for nothing: «mandé», «I put».
+    fn is_told(&self, place: usize, word: &str) -> bool {
+        let said = &self.all[place];
+        let before = place.checked_sub(1).map_or("", |before| &self.all[before]);
+        let is_accented = self.accented.contains(&place) && (word.ends_with(['a', 'e']) || said.ends_with('o'));
+        // «Escribí» is also «write», in Argentina; «le escribí» is not, nor the Portuguese «escrevi».
+        let is_first = said.ends_with('i') && word.ends_with('e') && (["le", "les", "te", "lo", "la", "ya"].contains(&before) || said.ends_with("crevi"));
+        let is_done = said != word && said != "poned" && DONE.iter().any(|end| said.ends_with(end));
+        is_accented || is_first || is_done || (before == "i" && self.begins(place) + 1 == place)
+    }
+
     /// Whether, in any place of it, they ask not to do one of these things, or not yet.
     fn refuses(&self, verbs: &HashSet<String>) -> bool {
         let is_verb = |place: usize| verbs.iter().any(|v| same_verb(v, &self.all[place]));
@@ -204,32 +333,56 @@ impl Said {
             let words = &self.all[at..];
             let is_on = words[0] == "no" && words.get(1).is_some_and(|w| PLACES.contains(&w.as_str()));
             let is_no = NO.contains(&words[0].as_str()) && !is_on;
-            if !is_no && !NOT_YET.iter().any(|n| words.iter().zip(*n).filter(|(w, n)| w == n).count() == n.len()) {
+            if !is_no && !NOT_YET.iter().any(|n| starts(words, n)) {
+                return false;
+            }
+            // «Schick sie nicht ab», «envoie pas».
+            let goes_after = ["pas", "jamais"].contains(&words[0].as_str()) || self.nicht.contains(&at);
+            // «Play Don't Look Back in Anger».
+            if is_no && !goes_after && at > 0 && self.is_together(at..=at) && is_verb(at - 1) {
                 return false;
             }
             let next = self.counted.partition_point(|&place| place <= at);
-            // «Schick sie nicht ab».
-            let before = self.counted[..next].iter().rfind(|&&place| place < at && words[0] == "nicht");
+            let before = self.counted[..next].iter().rfind(|&&place| place < at && goes_after);
+            let is_dictated = |it: usize| self.all[it..at].iter().any(|w| SAYING.contains(&w.as_str()));
             self.counted.get(next).is_some_and(|&next| self.is_together(at + 1..=next) && is_verb(next))
-                || before.is_some_and(|&it| self.is_together(it + 1..=at) && is_verb(it))
+                || before.is_some_and(|&it| self.is_together(it + 1..=at) && is_verb(it) && !is_dictated(it))
         })
     }
 
     /// The words of the order that goes from one place to another, up to what is dictated.
     fn order(&self, first: usize, last: usize, dictated: bool) -> &[String] {
-        let from = self.ends[..self.ends.partition_point(|&end| end <= first)].last().map_or(0, |&end| end);
         let is_end = |place: &usize| {
             self.ends.binary_search(place).is_ok() || (dictated && SAYING.contains(&self.all[*place].as_str()))
         };
-        &self.all[from..(last + 1..self.all.len()).find(is_end).unwrap_or(self.all.len())]
+        &self.all[self.begins(first)..(last + 1..self.all.len()).find(is_end).unwrap_or(self.all.len())]
     }
+}
+
+fn starts(words: &[String], with: &[&str]) -> bool {
+    words.len() >= with.len() && words.iter().zip(with).all(|(word, with)| word == with)
+}
+
+/// With the mark of the words that have an accent at the end.
+fn marked(text: &str) -> String {
+    let text = text.replace("e\u{301}", "é").replace("o\u{301}", "ó");
+    let mut marked = String::with_capacity(text.len() + 8);
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        marked.push(c);
+        if ACCENTED.contains(&c) && chars.peek().is_none_or(|next| !next.is_alphanumeric()) {
+            marked.push(MARK);
+        }
+    }
+    marked
 }
 
 /// With the names as they are written.
 fn named(text: &str) -> String {
-    // In French, to feel like something has the letters of «send» in it.
-    let text = format!(" {text}").replace("e-mail", "email").replace("ai envie d", "ai d");
-    HEARD.iter().fold(text, |text, (heard, name)| if text.contains(heard) { text.replace(heard, name) } else { text })
+    // In French, to feel like something has the letters of «send» in it; in Italian, «of them» is the French «not».
+    let text = format!(" {text}").replace("e-mail", "email").replace("ai envie d", "ai d").replace(" me ne ", " me ");
+    let others = HEARD.iter().copied().chain(UNKNOWN.iter().map(|unknown| (*unknown, " know")));
+    others.fold(text, |text, (heard, name)| if text.contains(heard) { text.replace(heard, name) } else { text })
 }
 
 fn fold(c: char) -> char {
@@ -380,7 +533,9 @@ impl Phrase {
             let (first, last) = (*taken.first()?, *taken.last()?);
             let order = said.order(first, last, dictated);
             let is_other = not.iter().any(|n| n.is_in(if n.anywhere { &said.all } else { order }));
-            (!is_other && !said.against.iter().any(|place| (first..last).contains(place))).then_some(taken)
+            let is_against = said.is_turned(first, last) || said.against.iter().any(|place| (said.begins(first)..last).contains(place));
+            let is_dictated = said.dictated.is_some_and(|place| (first + 1..=last).contains(&place));
+            (!is_other && !is_against && !is_dictated && !said.is_taken_back(last)).then_some(taken)
         };
         match before {
             Some(before) => (before..said.end()).find_map(try_from),
@@ -406,8 +561,11 @@ fn follow(parts: &[Part], said: &Said, at: usize) -> Option<Vec<usize>> {
         }
         Some((Part::Word { options, is_verb, needed }, rest)) => {
             let is_it = |place: &usize| {
-                let fits = if *is_verb { same_verb } else { same };
-                options.iter().any(|o| fits(o, &said.all[*place])) && (!is_verb || said.orders.iter().any(|o| o.1 == at))
+                let fits = |o: &String| match is_verb {
+                    true => same_verb(o, &said.all[*place]) && !said.is_told(*place, o),
+                    false => same(o, &said.all[*place]),
+                };
+                options.iter().any(fits) && (!is_verb || said.orders.iter().any(|o| o.1 == at))
             };
             let with_it = place.filter(is_it).and_then(|place| {
                 let mut taken = follow(rest, said, at + 1)?;
@@ -610,6 +768,214 @@ mod tests {
     }
 
     #[test]
+    fn in_german_and_in_spoken_french_the_no_goes_after_the_verb() {
+        let ways = [
+            "stell … Chrome … Dunkelmodus", "schick … WhatsApp", "leg neuen| Ordner … Drive", "such … Hotel {Stadt}", "mach … Video … Vollbild",
+            "… Google-Dokument … PDF", "… neues| Google-Dokument erstellen", "spiel auf YouTube {Lied}", "… YouTube … sehen", "mach … Video … schneller|leiser",
+            "envoie|écris … WhatsApp", "mets … vidéo … plein écran", "cherche … hôtel {ville}",
+        ];
+        for request in [
+            "Stell Chrome nicht auf Dunkelmodus",
+            "Schick Ana keine WhatsApp, ich ruf sie an",
+            "Leg keinen neuen Ordner in Drive an",
+            "Such kein Hotel in Rom",
+            "Mach das Video nicht auf Vollbild",
+            "Das Google-Dokument nicht als PDF speichern",
+            "Bitte kein neues Google-Dokument erstellen",
+            "Spiel auf YouTube nichts ab",
+            "Das YouTube-Video bitte nicht vorspulen, ich will das ganz sehen",
+            "Envoie pas de WhatsApp à Ana",
+            "Mets pas la vidéo en plein écran",
+        ] {
+            assert!(!asks(&ways, &[], request), "{request}");
+        }
+        for request in [
+            "Stell Chrome auf Dunkelmodus, ich kann sonst nicht schlafen",
+            "Ich kann nicht schlafen, stell Chrome auf Dunkelmodus",
+            "Schick Ana eine WhatsApp, dass ich nicht komme",
+            "Schick Ana eine WhatsApp dass ich keine Zeit habe",
+            "Schick Ana eine WhatsApp ich komme heute nicht",
+            "Stell Chrome auf Dunkelmodus, nicht auf hell",
+            "Mach das Video nicht so laut, viel leiser",
+            "Such ein nicht zu teures Hotel in Rom",
+            "Such ein Hotel in Rom, aber kein Hostel",
+            "Cherche un hôtel pas cher à Rome",
+            "Envoie un WhatsApp à Ana pour dire que je viens pas",
+            "Écris que pas de problème à Ana sur WhatsApp",
+        ] {
+            assert!(asks(&ways, &[], request), "{request}");
+        }
+    }
+
+    #[test]
+    fn what_is_already_done_is_not_asked_for() {
+        let ways = [
+            "create|crea|crée|cria a|un|um Google Doc|documento|document", "a new|nuevo|nouveau|novo|nuovo Google Doc|documento|document", "send|manda|envía|envoie|escribe|écris|escreve … WhatsApp",
+            "message|chiedi|pergunta … WhatsApp", "open|abre|apri YouTube … and play|pon|poné|metti", "inicia … Meet", "play|pon Aquarela",
+        ];
+        for request in [
+            "I created a Google Doc called Budget yesterday, open it",
+            "Yesterday I created a Google Doc, find it",
+            "I play Aquarela every day",
+            "I made a new Google Doc, open it",
+            "I messaged Ana on WhatsApp this morning, check if she replied",
+            "Le mandé un WhatsApp a Ana, mira si me ha contestado",
+            "Ya le mandé el WhatsApp a Ana",
+            "¿Le mandaste el WhatsApp a Ana?",
+            "Ana mandó un WhatsApp",
+            "Le escribí a Ana por WhatsApp, mira si contestó",
+            "Ayer creé un documento de Google, ábrelo",
+            "He creado un nuevo documento de Google, ábrelo",
+            "J'ai envoyé un WhatsApp à Ana, regarde si elle a répondu",
+            "J'ai écrit à Ana sur WhatsApp, regarde si elle a répondu",
+            "Ho chiesto ad Ana su WhatsApp se viene, guarda cosa ha risposto",
+            "Escrevi à Ana no WhatsApp, vê se respondeu",
+            "Perguntei à Ana no WhatsApp se ela vem, vê o que ela disse",
+            "Iniciei uma reunião do Meet, copia o link",
+        ] {
+            assert!(!asks(&ways, &[], request), "{request}");
+        }
+        for request in [
+            "I need a new Google Doc",
+            "Escribí un WhatsApp a Ana",
+            "Abrí YouTube y poné Aquarela",
+            "He abierto YouTube, pon Aquarela",
+            "I opened YouTube, now play Aquarela",
+            "Can I play Aquarela?",
+            "He creado la carpeta, manda un WhatsApp a Ana",
+            "José, manda un WhatsApp a Ana",
+        ] {
+            assert!(asks(&ways, &[], request), "{request}");
+        }
+    }
+
+    #[test]
+    fn a_no_before_one_of_its_words_is_for_that_word() {
+        let ways = [
+            "write|escribe|écris|schreib|scrivi … Gmail", "play|watch|pon|mets|spiel {song} on YouTube", "… new|nuevo|nouveau|neues|nuovo|novo folder|documento|document|Dokument",
+            "manda|schick|envoie … WhatsApp", "põe … modo escuro",
+        ];
+        for request in [
+            "Write an email to Ana, but not in Gmail, use Outlook",
+            "Escribe un correo a Ana, pero no con Gmail, con Outlook",
+            "Écris un mail à Ana, pas avec Gmail, avec Outlook",
+            "Schreib Ana eine Mail, aber nicht mit Gmail",
+            "Mets Bohemian Rhapsody sur Spotify, pas sur YouTube",
+            "Play Bohemian Rhapsody on Spotify instead of YouTube",
+            "Pon Bohemian Rhapsody en Spotify en vez de en YouTube",
+            "Instead of a new folder, use the one for invoices",
+            "En lugar de un nuevo documento, usa el que está abierto",
+            "Statt Ana eine WhatsApp zu schicken, ruf sie an",
+            "I don't need a new folder",
+            "No necesito un nuevo documento",
+            "Je n'ai pas besoin d'un nouveau document",
+            "Schick Ana nie eine WhatsApp",
+            "Schick die WhatsApp an Ana noch nicht ab",
+            "Envoie jamais de WhatsApp à Ana",
+        ] {
+            assert!(!asks(&ways, &[], request), "{request}");
+        }
+        for request in [
+            "Play Don't Look Back in Anger on YouTube",
+            "Play Don't Watch Me Cry on YouTube",
+            "Pon No me doy por vencido en YouTube",
+            "Mets Ne me quitte pas sur YouTube",
+            "Write to Ana with Gmail instead of calling her",
+            "Envoie un WhatsApp à Ana pour lui dire que c'est pas grave",
+            "Põe no modo escuro",
+        ] {
+            assert!(asks(&ways, &[], request), "{request}");
+        }
+    }
+
+    #[test]
+    fn after_a_colon_there_are_no_orders() {
+        let send = ["send|manda|envoie|schick … WhatsApp", "WhatsApp a {nombre}"];
+        for request in [
+            "Contesta a Ana en Telegram: vale, mándame un WhatsApp cuando llegues",
+            "Reply to Tom's email: sure, send me a WhatsApp when you get there",
+            "Antworte auf die Mail: alles klar, schick mir eine WhatsApp, wenn du da bist",
+        ] {
+            assert!(!asks(&send, &[], request), "{request}");
+        }
+        for request in ["Manda un WhatsApp a Ana: llego tarde, y compra pan", "A ver: manda un WhatsApp a Ana"] {
+            assert!(asks(&send, &[], request), "{request}");
+        }
+        // Nor the end of one that began before it.
+        let write = ["write … WhatsApp", "{event} add … calendar"];
+        assert!(asks(&write, &[], "Write to Ana on WhatsApp: buy milk"));
+        assert!(!asks(&write, &[], "Write a note in Notepad: buy milk, send a WhatsApp to Ana"));
+        assert!(asks(&write, &[], "Dentist: on Monday at five, add it to my calendar"));
+    }
+
+    #[test]
+    fn what_is_taken_back_is_not_asked_for() {
+        let send = ["send|manda|envoie|schick … WhatsApp"];
+        for request in [
+            "Send a WhatsApp to Ana, no wait, do it on Telegram",
+            "Manda un WhatsApp a Ana, no, mejor por Telegram",
+            "Manda un WhatsApp a Ana, bueno no, mejor un SMS",
+            "Envoie un WhatsApp à Ana, non, plutôt un mail",
+            "Schick Ana eine WhatsApp, nein, lieber eine Mail",
+            "Manda um WhatsApp para a Ana, não, melhor um e-mail",
+            "Manda un WhatsApp ad Ana, no, meglio una mail",
+        ] {
+            assert!(!asks(&send, &[], request), "{request}");
+        }
+        for request in [
+            "Manda un correo a Ana, no, mejor un WhatsApp",
+            "Manda un WhatsApp a Ana diciendo que no, mejor mañana",
+            "Send a WhatsApp to Ana: no, wait for me",
+            "Send a WhatsApp to Ana and tell her that there is no better place",
+            "Send Ana a WhatsApp there is no better place than this one",
+        ] {
+            assert!(asks(&send, &[], request), "{request}");
+        }
+    }
+
+    #[test]
+    fn a_disk_is_not_the_drive_of_google() {
+        let folder = ["crea|create|cria a folder|carpeta|pasta … Drive"];
+        for request in ["Crea una carpeta en el pen drive", "Create a folder in One Drive", "Cria uma pasta no pen drive"] {
+            assert!(!asks(&folder, &[], request), "{request}");
+        }
+        assert!(asks(&folder, &[], "Crea una carpeta en Google Drive"));
+    }
+
+    #[test]
+    fn what_something_is_does_not_join_two_orders() {
+        let new = ["cria|crea um|un documento Google"];
+        assert!(!asks(&new, &[], "Não é preciso criar um documento Google"));
+        assert!(asks(&new, &[], "É para o trabalho, cria um documento Google"));
+        assert!(asks(&new, &[], "Apri Chrome e crea un documento Google"));
+    }
+
+    #[test]
+    fn who_does_not_know_something_does_not_say_what_not_to_do() {
+        let light = ["… Chrome … and put|pon|metti|põe|mets|stell … light|claro|chiaro|clair|hell"];
+        for request in [
+            "Chrome went dark, I don't know how, put it in light mode",
+            "Chrome se ha puesto oscuro, no sé cómo, ponlo en modo claro",
+            "Chrome è diventato scuro, non so perché, mettilo in chiaro",
+            "O Chrome ficou escuro, não sei porquê, põe em modo claro",
+            "Chrome est devenu sombre, je ne sais pas pourquoi, mets-le en clair",
+            "Chrome ist dunkel, ich weiß nicht wieso, stell es auf hell",
+        ] {
+            assert!(asks(&light, &[], request), "{request}");
+        }
+        assert!(!asks(&["… Chrome … y claro"], &[], "Abre Chrome, no se lo pongas en claro"));
+        // Nor does it ask for it.
+        let send = ["send|manda|mandare|envoie … WhatsApp"];
+        for request in ["I don't know how to send a WhatsApp", "No sé si mandar un WhatsApp a Ana", "Je sais pas si j'envoie un WhatsApp", "Non so se mandare un WhatsApp ad Ana"] {
+            assert!(!asks(&send, &[], request), "{request}");
+        }
+        // «One of them», in Italian.
+        let link = ["… link … crea|crei"];
+        assert!(asks(&link, &[], "Mi serve un link, me ne crei uno?"));
+        assert!(!asks(&link, &[], "Ho già un link, non me ne creare un altro"));
+    }
+
+    #[test]
     fn a_way_to_ask_does_not_go_over_what_they_do_not_want() {
         let dark = ["leave|deja|pon … Chrome … dark|oscuro"];
         for request in ["Deja Chrome como está, no me lo pongas en oscuro", "Leave Chrome as it is and don't make it dark"] {
@@ -651,6 +1017,19 @@ mod tests {
         }
         assert!(!asks(&["envia … WhatsApp"], &[], "J'ai envie de lire mes messages WhatsApp"));
         assert!(asks(&["envoie … WhatsApp"], &[], "J'ai envie d'envoyer un WhatsApp à Ana"));
+        // Of a very short one, what is left without its last letter is the beginning of too many.
+        let read = ["lee {algo} en YouTube"];
+        assert!(asks(&read, &[], "Lee los comentarios en YouTube"));
+        assert!(!asks(&read, &[], "Led Zeppelin en YouTube"));
+        assert!(!asks(&["fai … YouTube"], &[], "Fast forward the song on YouTube"));
+    }
+
+    #[test]
+    fn an_order_can_come_after_a_long_talk() {
+        let send = ["send … WhatsApp"];
+        let talk = |times: usize| format!("{}send a WhatsApp to Ana", "Yesterday we talked about the garden, ".repeat(times));
+        assert!(asks(&send, &[], &talk(40)));
+        assert!(!asks(&send, &[], &talk(60)));
     }
 
     #[test]
@@ -713,6 +1092,14 @@ mod tests {
         // Inside a phrase it is «for», which can be said or not.
         assert!(asks(&["manda un WhatsApp para {nombre}"], &[], "Manda un WhatsApp a Ana"));
         assert!(asks(&["abre YouTube y para vídeo"], &[], "Abre YouTube y para el vídeo"));
+    }
+
+    #[test]
+    fn more_is_also_a_but_only_where_something_begins() {
+        let send = ["manda … WhatsApp"];
+        assert!(asks(&send, &[], "Estou ocupado, mas manda um WhatsApp à Ana"));
+        assert!(!asks(&send, &[], "¿Qué más manda Ana por WhatsApp?"));
+        assert!(!asks(&send, &[], "O que mais manda a Ana no WhatsApp?"));
     }
 
     #[test]
