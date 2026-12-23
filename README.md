@@ -5,7 +5,7 @@
 <p align="center">
   <a href="https://github.com/Harold15000/skydive-for-all/releases/latest"><b>Download</b></a> ·
   <a href="#install">Install</a> ·
-  <a href="docs/CONFIGURATION.md">Settings</a> ·
+  <a href="#settings">Settings</a> ·
   <a href="sdk/python/README.md">Python SDK</a> ·
   <a href="docs/BUILDING.md">Build it</a>
 </p>
@@ -45,7 +45,7 @@ It installs for your user only, without administrator rights. The files are not 
    curl -LO \
      https://github.com/Harold15000/skydive-for-all/releases/latest/download/skydive-for-all-macos-arm64.tar.gz
    tar -xzf skydive-for-all-macos-arm64.tar.gz
-   ./skydive-for-all-0.2.1/install.sh
+   ./skydive-for-all-0.3.0/install.sh
    ```
 
 2. Open **Skydive for All** from Applications. macOS asks for two permissions: *Accessibility*, to use the mouse and the
@@ -61,7 +61,7 @@ installer signs the app with a certificate that it makes on your Mac, so that th
 curl -LO \
   https://github.com/Harold15000/skydive-for-all/releases/latest/download/skydive-for-all-linux-x64.tar.gz
 tar -xzf skydive-for-all-linux-x64.tar.gz
-./skydive-for-all-0.2.1/install.sh
+./skydive-for-all-0.3.0/install.sh
 ```
 
 Then open **Skydive for All** from your launcher. Voice needs `pw-record` (PipeWire) or `parecord` (PulseAudio).
@@ -81,6 +81,7 @@ A small capsule at the top of the screen tells you what it is doing.
 | Stop it and take over | Press **Esc**, or just use the mouse or the keyboard |
 | Let it continue | Click the capsule and choose *Resume*, or say something new |
 | Type instead of talking | Click the capsule and choose *Type a task…* |
+| Put it on hold | Choose *Pause* in the same menu, or in the [settings](#settings). It does not listen, look or spend |
 
 Good first tasks: “add 125 and 375 in the calculator and tell me the result”, “search Wikipedia for the Apollo program and
 tell me when it ended”, “create a folder called Holidays in Documents”.
@@ -108,8 +109,7 @@ The face in the capsule is Pilot. Its eyes tell you what is going on, so you do 
 
 <p align="center"><img src="docs/images/pilot.png" alt="Pilot when it is ready, listening, thinking, checking, done, failed and paused." width="860"></p>
 
-If you do not want it moving, or do not want it at all, choose *Companion* in the menu, or set `companion` to `still` or `no`
-in the [settings](docs/CONFIGURATION.md).
+If you do not want it moving, or do not want it at all, choose it in the settings or in the menu of the capsule.
 
 ## What it can do
 
@@ -117,11 +117,16 @@ in the [settings](docs/CONFIGURATION.md).
   before you finish. What cannot be undone waits for the whole sentence.
 - **Check before it acts.** Each click is compared with the newest image of the screen. If the target moved or another window
   came up, it looks again instead of clicking blindly. A video playing behind does not confuse it.
+- **Work with several monitors.** “Open YouTube on the right screen” opens it there. It sees all your monitors when you ask, and
+  goes after a window that opens on another one. You choose which ones it may see.
 - **Keep the thread.** “Now the next one”, “do the same on this page”, “put the price we found before”: a new order goes on
   from the ones of the last two days and how they ended, also after you close the app.
-- **Learn.** After a long task it writes down the short way to do it, and uses that next time. You can read, edit or turn
-  off [what it learned](docs/CONFIGURATION.md#the-other-files-of-the-data-folder).
-- **Stay in your budget.** It stops for good at 5 USD in total, by its own estimate, until you raise `budget_usd` in the settings.
+- **Learn.** It comes knowing the short way to do common tasks, such as sending a WhatsApp or a mail, playing a video or
+  creating a document. After a long task of yours it writes down the short way too, and uses it next time. You can see what it
+  learned, and make it forget, in the settings.
+- **Know what you know,** if you want: give it [files or a service of your own](docs/OWN-CONTEXT.md), and “open the shop's panel”
+  opens yours.
+- **Stay in your budget.** It stops for good at 5 USD in total, by its own estimate, until you raise the limit in the settings.
 - **Take orders from your programs**, with a [command line](#use-it-from-your-programs), a [local API](docs/LOCAL-API.md) and a
   [Python SDK](sdk/python/README.md).
 
@@ -144,11 +149,14 @@ Hyprland. Your tasks, your network and your account will give other numbers.
 
 ## Privacy and safety
 
-**What leaves your computer.** While a task runs, OpenAI receives images of the monitor where the pointer is, your words,
-where the pointer was while you said them, and what the app has learned that applies. So that it can go on from there, it also
-receives your orders of the last two days with how they ended: what the app answered and, of the newest, what it typed and noted. While you hold the talk key it also receives
-your voice; in hands-free mode, the microphone stays open until you turn it off. The requests to the model ask OpenAI not to store
-them. There is no other server, no telemetry and no automatic update.
+**What leaves your computer.** While a task runs, OpenAI receives images of your monitors, your words, where the pointer was
+while you said them, and what the app has learned that applies. Each order starts with one image of every monitor and goes
+on with the one it works on. In the settings you choose which ones it may see: it never captures the others. So that it can
+go on from there, it also receives your orders of the last two days with how they ended: what the app answered and, of the
+newest, what it typed and noted. While you hold the talk key it also receives your voice; in hands-free mode, the microphone
+stays open until you turn it off. The requests to the model ask OpenAI not to store them. On hold, nothing leaves. If you
+give it files or a service of your own, OpenAI also receives what they say. There is no other server, no telemetry and no
+automatic update.
 
 **What stays.** Your API key, your settings, what it learned and those orders of the last two days are in one folder.
 `skydive-for-all ctl forget` deletes the orders, and with `memory = no` they are never on the disk. Logs have times, sizes, fixed names and
@@ -165,18 +173,16 @@ not show to somebody else, and do not leave it alone with accounts that matter.
 
 ## Settings
 
-They are in one commented text file, `skydive-for-all.conf`, in the data folder. The ones people change most:
+Open the app, and its settings are in front of you. Every change works at once.
 
-```ini
-language = es           # the capsule in Spanish; auto follows the system
-words = Ágora, Pixel    # names the voice should recognize
-talk_key = f13          # instead of Right Ctrl; on a Mac, right_option instead of the right ⌘
-budget_usd = 20         # the most it spends in total, over all tasks
-max_steps = 40          # stop long tasks; 0 is no limit
-blocked_apps = whatsapp # apps it must never touch
-```
+<p align="center">
+  <img src="docs/images/settings.png" alt="The settings: the state of the app with a button to pause it, and a tab for the screens, the voice, the drawing, the memory, the spending and the rest. It shows two monitors, and a click on one leaves it out." width="860">
+</p>
 
-[All the settings](docs/CONFIGURATION.md)
+Close the window and the app goes on. It comes back with *Settings…* in the menu of the capsule, or when you open the app again.
+
+Everything is kept in one commented text file, `skydive-for-all.conf`, in the data folder, with some settings more, such as the
+apps it must never touch: [all the settings](docs/CONFIGURATION.md).
 
 ## Use it from your programs
 
@@ -186,6 +192,7 @@ While the app is open, its command line gives it tasks and reads how they ended:
 skydive-for-all ctl task "add 125 and 375 in the calculator and tell me the result" --wait
 skydive-for-all ctl status
 skydive-for-all ctl stop
+skydive-for-all ctl pause     # and ctl resume
 ```
 
 On Windows the program is `skydive-for-all.exe`, in `%LOCALAPPDATA%\Programs\Skydive for All`. On a Mac it is
@@ -211,23 +218,22 @@ print(answer["result"]["note"])  # prints 500
 | --- | --- |
 | Windows 11 x64 | Works. Windows 10 is not tested |
 | macOS 14 or later, on Apple silicon | Works. It is the newest of the three, and it is only tested on macOS 26. There is no version for Intel |
-| Linux x64 with Hyprland | Works. Tested on Omarchy. The download needs glibc 2.39 or newer (Arch, Fedora 40, Ubuntu 24.04…) |
+| Linux x64 with Hyprland | Works. Tested on Omarchy. With several monitors it needs Hyprland 0.42 or newer. The download needs glibc 2.39 or newer (Arch, Fedora 40, Ubuntu 24.04…) |
 | Linux compositors based on wlroots, such as Sway | Screen, mouse and typing work. The talk key and Esc only work if your user can read `/dev/input` (group `input`), which also lets any other program of yours read the keyboard |
 | GNOME and KDE on Linux | Do not work: they lack the protocols it needs |
 
 ## If something does not work
 
-- **“Add your OpenAI API key”:** run the installer again. It asks for the key when there is none.
+- **“Add your OpenAI API key”:** paste it in the settings, under *Spending*.
 - **It keeps asking for a permission that is on**, on a Mac: quit the app and open it again. It starts that permission over, so turn
   it on once more.
 - **macOS asks again whether it may see the screen:** it does so from time to time with every app that looks at it. Choose *Allow*.
-- **“OpenAI rejected the API key”:** delete the file `key.dpapi` (Windows) or `key.txt` (macOS and Linux) from the
-  [data folder](docs/CONFIGURATION.md), and run the installer again to enter another one.
+- **“OpenAI rejected the API key”:** put another one in the settings, under *Spending*.
 - **“Your OpenAI account is out of credit”:** buy API credit on the
   [billing page](https://platform.openai.com/settings/organization/billing/overview). It is separate from ChatGPT.
 - **It does not hear you:** check that the system lets desktop apps use the microphone, and that the right one is the default.
 - **“No keyboard access”**, on Linux: the talk key needs Hyprland. The table above says what works elsewhere.
-- **It gets names wrong:** add them to the `words` setting.
+- **It gets names wrong:** add them in the settings, under *Voice*.
 
 For anything else, [open an issue](https://github.com/Harold15000/skydive-for-all/issues). Look at your logs before you share
 them, and never share your API key or the file `token`.

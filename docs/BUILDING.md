@@ -79,7 +79,7 @@ python3 tools/release.py OUT skydive-for-all-macos-arm64.tar.gz
 It builds the programs, adds the licenses of every crate, makes the packages, writes `SHA256SUMS` and checks the result. It
 downloads nothing. With the same commit, the same Rust and the same MinGW-w64, the files come out identical.
 
-Release 0.2.1 was built with Rust 1.99.1, and the one for macOS with Rust 1.100.1.
+Release 0.3.0 was built with Rust 1.99.1, and the one for macOS with Rust 1.100.1.
 
 ## Where things are
 
