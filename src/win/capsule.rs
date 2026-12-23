@@ -218,6 +218,8 @@ struct Shared {
     capsule: AtomicIsize,
     task_box: AtomicIsize,
     edit: AtomicIsize,
+    /// The font of the box, and the scale that it is for.
+    box_font: Mutex<(f64, isize)>,
     /// The window that had keyboard focus before opening the box, to restore it.
     before_box: AtomicIsize,
     thread: AtomicU32,
@@ -356,6 +358,14 @@ fn layout(sh: &Shared) {
             let _ = SetWindowPos(boxed, Some(HWND_TOPMOST), x, box_y, width, box_h, SWP_NOACTIVATE);
             let edit = hwnd(sh.edit.load(Ordering::SeqCst));
             let _ = SetWindowPos(edit, None, pad / 2, pad / 2, width - pad, box_h - pad, SWP_NOACTIVATE);
+            // What is written has the size of its box, also when it goes to a monitor with another scale.
+            let mut old = sh.box_font.lock().unwrap_or_else(|e| e.into_inner());
+            if old.0 != s {
+                let f = font(16.0 * s, 400);
+                SendMessageW(edit, WM_SETFONT, Some(WPARAM(f.0 as usize)), Some(LPARAM(1)));
+                let _ = DeleteObject(HGDIOBJ(old.1 as *mut _));
+                *old = (s, f.0 as isize);
+            }
         }
     }
 }
@@ -663,6 +673,7 @@ impl Capsule {
             capsule: AtomicIsize::new(0),
             task_box: AtomicIsize::new(0),
             edit: AtomicIsize::new(0),
+            box_font: Mutex::new((0.0, 0)),
             before_box: AtomicIsize::new(0),
             thread: AtomicU32::new(0),
             on_choice,
@@ -824,8 +835,6 @@ fn ui(ready: std::sync::mpsc::Sender<Result<(), String>>) {
                 None,
             )
             .map_err(|e| format!("task box: {e}"))?;
-            let f = font(16.0 * scale(capsule), 400);
-            let _ = PostMessageW(Some(edit), WM_SETFONT, WPARAM(f.0 as usize), LPARAM(1));
             sh.capsule.store(capsule.0 as isize, Ordering::SeqCst);
             sh.task_box.store(task_box.0 as isize, Ordering::SeqCst);
             sh.edit.store(edit.0 as isize, Ordering::SeqCst);
