@@ -553,9 +553,9 @@ impl Executor {
 
     /// With several monitors, the keys go to the window in front, wherever it is. If the model chose a screen, or clicked on
     /// one in this response, they are for there: a click takes the keyboard there a moment later. On any other one, it has to
-    /// know what is there. After `open_app` they are for that app, wherever it opened.
+    /// know what is there. After `open_app` they are for that app, wherever it opened, until it chooses a screen again.
     fn check_screen(&self, ctx: &StepContext) -> Result<(), Refusal> {
-        if self.frames.screens().is_empty() || self.has_switched_app(ctx.turn) {
+        if self.frames.screens().is_empty() || (self.has_switched_app(ctx.turn) && !ctx.around.is_chosen) {
             return Ok(());
         }
         let here = ctx.frame.geometry.display;

@@ -207,11 +207,14 @@ fn keys_for_a_screen_it_chose_do_not_go_to_another() {
 #[test]
 fn keys_after_opening_an_app_are_for_it_wherever_it_is() {
     let mut b = Bench::on("main");
-    b.ctx.around.is_chosen = true;
     *b.desktop.opens_at.lock().unwrap() = Some(b.screens.one("right").monitor.rect);
     assert!(b.run("open_app calculator").ran());
     let typed = b.run("type 2");
     assert!(typed.ran(), "{typed:?}");
+    // Unless it chose another one after that.
+    b.ctx.around.is_chosen = true;
+    let typed = b.run("type 3");
+    assert_eq!(typed.code(), Some("keyboard_elsewhere"), "{typed:?}");
 }
 
 #[test]

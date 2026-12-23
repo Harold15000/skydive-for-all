@@ -293,6 +293,12 @@ the app or the browser opens there, even if it is already open on another screen
         self.is_just_chosen = false;
     }
 
+    /// It opened an app: what it does next is for that one, wherever it is, until it chooses again.
+    pub fn has_opened(&mut self) {
+        self.is_just_chosen = false;
+        self.is_chosen = false;
+    }
+
     /// Where an app that is opened now has to be: on the screen written right before it or, without one, where the user has apps
     /// open. None: where it usually does.
     pub fn open_at(&self, open_on: &OpenOn) -> Option<OpenAt> {
@@ -367,6 +373,7 @@ the app or the browser opens there, even if it is already open on another screen
         }
         self.current = view;
         self.is_chosen = false;
+        self.is_just_chosen = false;
         self.notice = format!("{name} is on screen {number} ({place}). ");
         true
     }
@@ -499,6 +506,10 @@ them. The pointer is on the left one."
         assert_eq!(stage.open_at(&usual), None);
         stage.choose(3);
         stage.introduce(Some("main"));
+        assert_eq!(stage.open_at(&usual), None);
+        // The work went to another one before it opened anything.
+        stage.choose(3);
+        assert!(stage.follow(Some(&window(2, -390.0, 10.0)), Some("mail"), Acted::No));
         assert_eq!(stage.open_at(&usual), None);
     }
 

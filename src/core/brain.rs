@@ -2387,6 +2387,12 @@ have changed things since, so only the new image counts. Never repeat what was s
             if step.command.draws() || matches!(step.command, Command::WaitUser(_) | Command::WaitKeys) {
                 acted = Acted::No;
             }
+            // The screen it chose is the one for an app only if opening it is the first thing it does there.
+            if let Some(stage) = stage.as_deref_mut()
+                && !matches!(step.command, Command::OpenApp(_) | Command::ListApps | Command::Wait { .. })
+            {
+                stage.has_acted();
+            }
             let mut s = self.lock();
             match &step.command {
                 Command::CancelCurrentTask => {
@@ -2685,8 +2691,8 @@ have changed things since, so only the new image counts. Never repeat what was s
             if outcome.ran() || exec.posted.is_some() {
                 if step.command.sends_input() {
                     acted = if is_for_keys { Acted::Keys } else { Acted::Pointer };
-                    if let Some(stage) = stage.as_deref_mut() {
-                        stage.has_acted();
+                    if let Some(stage) = stage.as_deref_mut().filter(|_| matches!(step.command, Command::OpenApp(_))) {
+                        stage.has_opened();
                     }
                 }
             } else if is_elsewhere && !context.around.is_chosen {

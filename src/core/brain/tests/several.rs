@@ -236,6 +236,23 @@ fn keys_go_to_the_screen_it_chose_or_they_do_not_go() {
 }
 
 #[test]
+fn keys_after_an_app_are_for_it_unless_another_screen_is_chosen_after_it() {
+    let typed = |reply: &[&str]| {
+        let several = Several::three();
+        let s = over(&several, turns(&[reply]));
+        *s.desktop.opens_at.lock().unwrap() = Some(Rect::new(400.0, 0.0, 200.0, 150.0));
+        s.brain.submit("abre la calculadora y escribe el total");
+        s.ending();
+        s.brain.shutdown();
+        let refused: Vec<Value> = s.logged("command_refused").iter().map(|e| e["reason"].clone()).collect();
+        (s.sent().contains(&InputAction::Text("total".into())), refused)
+    };
+    assert_eq!(typed(&["screen 1", "move 400 240", "open_app Calculator", "type total"]), (true, vec![]));
+    assert_eq!(typed(&["open_app Calculator", "screen 1", "type total"]), (false, vec![json!("keyboard_elsewhere")]));
+    assert_eq!(typed(&["open_app Calculator", "screen 3", "type total"]), (true, vec![]));
+}
+
+#[test]
 fn what_is_typed_in_the_window_in_front_is_checked_and_shown_where_it_is() {
     let several = Several::three();
     let s = over(&several, turns(&[&["key ctrl+a"]]));
@@ -566,6 +583,33 @@ fn a_screen_it_chose_to_do_something_is_not_where_apps_open() {
         ["calculatorapp is on screen 2 (middle). Current screen 2, 400 x 200 pixels: In front: calculatorapp."]
     );
     s.brain.shutdown();
+}
+
+/// «Mira el total de la derecha y súmalo en la calculadora.» Only `open_app` right after `screen <n>` says where the app goes.
+#[test]
+fn a_screen_it_chose_to_look_at_is_not_where_apps_open() {
+    let is_taken_there = |replies: &[&[&str]]| {
+        let several = Several::three();
+        let s = over(&several, turns(replies));
+        *s.desktop.opens_at.lock().unwrap() = Some(Rect::new(0.0, 0.0, 200.0, 150.0));
+        // Nothing may be pressed there: it is a password manager.
+        s.desktop.show(5, 9, Rect::new(400.0, 0.0, 200.0, 300.0));
+        s.brain.submit("mira el total de la derecha y súmalo en la calculadora");
+        s.ending();
+        assert!(s.desktop.windows.lock().unwrap().iter().any(|w| w.id == CALCULATOR_WINDOW), "{replies:?}");
+        s.brain.shutdown();
+        let moved = s.desktop.moved.lock().unwrap().clone();
+        !moved.is_empty()
+    };
+    let open: &[&str] = &["open_app Calculator"];
+    assert!(!is_taken_there(&[&["screen 3", "inspect 0 0 100 100"], open]));
+    assert!(!is_taken_there(&[&["screen 3", "note 40", "open_app Calculator"]]));
+    assert!(!is_taken_there(&[&["screen 3", "box 10 10 50 50", "open_app Calculator"]]));
+    assert!(!is_taken_there(&[&["screen 3", "click 30 60"], open]), "a click that was refused is not an app that opens");
+    // What is part of opening it.
+    assert!(is_taken_there(&[&["screen 3", "wait 20", "open_app Calculator"]]));
+    assert!(is_taken_there(&[&["screen 3", "list_apps"], open]));
+    assert!(is_taken_there(&[&["screen 3", "open_app Something Else"], open]));
 }
 
 #[test]
