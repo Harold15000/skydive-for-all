@@ -21,7 +21,7 @@ use std::time::SystemTime;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::clock::{now_ms, wall_ms};
+use super::clock::{now_ms, sleep_ms, wall_ms};
 use super::files::write_private;
 use super::ledger::{cut, newest, one_line};
 
@@ -109,6 +109,14 @@ fn is_deleted(path: &Path) -> bool {
     std::fs::metadata(path).is_err_and(|e| e.kind() == ErrorKind::NotFound)
 }
 
+/// Not there, and still not after a moment: another program can take it away to put a new one in its place.
+fn stays_deleted(path: &Path) -> bool {
+    is_deleted(path) && {
+        sleep_ms(200.0);
+        is_deleted(path)
+    }
+}
+
 fn read(path: &Path) -> Vec<Entry> {
     let text = std::fs::read_to_string(path).unwrap_or_default();
     let mut entries: Vec<Entry> = serde_json::from_str(&text).unwrap_or_default();
@@ -175,7 +183,7 @@ impl Conversation {
     fn lock(&self) -> MutexGuard<'_, State> {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(path) = self.path.as_ref().filter(|_| s.seen.is_some())
-            && is_deleted(path)
+            && stays_deleted(path)
         {
             *s = State { wiped: true, ..State::default() };
         }

@@ -232,3 +232,46 @@ fn a_file_that_another_program_takes_away_for_a_moment_is_not_a_deleted_one() {
     s.order("open the door");
     s.until("that it forgets", || fake.asked("/forget").len() == 1);
 }
+
+#[test]
+fn a_file_that_is_not_there_when_an_order_starts_but_comes_back_was_not_deleted() {
+    let fake = Fake::start(|path, _| full(path, json!([])));
+    let folder = folder("way-instant");
+    let memory = Memory::load(folder.join("recipes.json"), Os::Linux);
+    memory.start(true);
+    let s = session_with(folder.clone(), &format!("context_service = {}", fake.url), ScriptedModel::new(done), memory);
+    s.order("open the shop");
+    let (file, aside) = (folder.join("conversation.json"), folder.join("aside"));
+    s.until("the file", || file.exists());
+    std::fs::rename(&file, &aside).unwrap();
+    let back = std::thread::spawn({
+        let file = file.clone();
+        move || {
+            sleep_ms(20.0);
+            std::fs::rename(&aside, &file).unwrap();
+        }
+    });
+    s.order("open the door");
+    back.join().unwrap();
+    s.until("the line", || fake.asked("/done").len() == 2);
+    assert!(fake.asked("/forget").is_empty());
+    assert!(std::fs::read_to_string(&file).unwrap().contains("open the shop"));
+}
+
+#[test]
+fn a_job_that_is_given_up_on_is_not_under_way_for_ever() {
+    let ready = Arc::new(AtomicBool::new(false));
+    let fake = waits(&ready);
+    let folder = folder("way-given-up");
+    let memory = Memory::load(folder.join("recipes.json"), Os::Linux);
+    memory.start(true);
+    let s = session_with(folder.clone(), &format!("context_service = {}", fake.url), ScriptedModel::new(prepares), memory);
+    s.order("prepare the report");
+    s.until("the line", || !fake.asked("/done").is_empty());
+    let (file, aside) = (folder.join("conversation.json"), folder.join("aside"));
+    std::fs::rename(&file, &aside).unwrap();
+    s.until("that it gives it up", || s.brain.lessons.context.lock().under_way.is_empty());
+    std::fs::rename(&aside, &file).unwrap();
+    let next = s.order("open the door")[0].to_string();
+    assert!(!next.contains("Already handed over") && next.contains("prepare the report"), "{next}");
+}

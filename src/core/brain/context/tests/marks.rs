@@ -1,7 +1,8 @@
 //! What another program draws, beside what an order draws: each one has its own marks, and none touches those of the other.
 
 use super::*;
-use crate::core::marks::{GUIDE_IDLE_MS, HOLD_MS, MAX_MARKS, Mark};
+use crate::core::marks::{GUIDE_IDLE_MS, HOLD_MS, MAX_MARKS, Mark, Shape};
+use crate::core::screen::FrameSource;
 
 /// An order that marks a step and waits until the user takes it.
 fn guide(name: &str) -> Session {
@@ -117,4 +118,45 @@ fn the_model_knows_that_others_drew_but_not_what_it_says() {
     s.brain.marks.add_named(Some("a"), Shape::Circle { center: Point::new(50.0, 50.0), r: 10.0 }, now_ms());
     let last = read();
     assert!(last.contains("Your marks on the screen") && last.contains("circle") && !last.contains("Eve"), "{last}");
+}
+
+/// A capture that was at rest: until a moment after it is asked for, it has what it had, or nothing.
+struct Resting {
+    before: Option<Arc<Frame>>,
+    now: Arc<Frame>,
+    since: Mutex<Option<f64>>,
+}
+
+impl Resting {
+    fn is_ready(&self) -> bool {
+        self.since.lock().unwrap().is_some_and(|since| now_ms() - since > 150.0)
+    }
+}
+
+impl FrameSource for Resting {
+    fn latest(&self) -> Option<Arc<Frame>> {
+        if self.is_ready() { Some(self.now.clone()) } else { self.before.clone() }
+    }
+
+    fn checked_at(&self) -> f64 {
+        if self.is_ready() { now_ms() + 1_000_000.0 } else { 0.0 }
+    }
+
+    fn wake(&self) {
+        self.since.lock().unwrap().get_or_insert_with(now_ms);
+    }
+}
+
+#[test]
+fn a_program_that_draws_when_the_capture_was_at_rest_draws_where_the_user_is_now() {
+    let frame = |x: f64| Arc::new(Frame::from_image(Bgra::filled(400, 200, 200, 200, 200), Rect::new(x, 0.0, 400.0, 200.0), now_ms()));
+    for before in [None, Some(frame(0.0))] {
+        let board = Board::new();
+        board.set_view(Arc::new(View));
+        let frames = Resting { before, now: frame(400.0), since: Mutex::default() };
+        let (status, reply) = draw(Some(&board), &frames, &json!({"lines": ["circle@a 100 50 20"]}));
+        assert_eq!((status, &reply["drawn"]), (200, &json!(1)), "{reply}");
+        let drawn = board.visible(now_ms());
+        assert!(matches!(drawn[0].shape, Shape::Circle { center, .. } if center.x == 500.0), "{:?}", drawn[0].shape);
+    }
 }

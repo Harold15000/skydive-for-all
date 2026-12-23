@@ -233,6 +233,12 @@ impl Inner {
                     || i.lessons.context.lock().forgets != since
                     || missing_since.get().is_some_and(|at| now_ms() - at > DELETED_MS)
             };
+            // Also one that is given up on: if the file comes back, it is not under way for ever.
+            let ends = || {
+                if let Some(i) = me.upgrade() {
+                    i.lessons.context.settle(id, None);
+                }
+            };
             let taken = if let Handed::Taken(job) = &handed { Some(job.clone()) } else { None };
             let (what, text) = match (tx.send(handed), taken) {
                 (_, Some(taken)) => match taken.answer(&is_over) {
@@ -245,7 +251,7 @@ impl Inner {
                         let how = ui().text("no answer has come", "no ha llegado ninguna respuesta");
                         ("no answer came to what you had handed over", format!("{job}: {how}"))
                     }
-                    None => return,
+                    None => return ends(),
                 },
                 (Err(mpsc::SendError(Handed::Refused(why))), None) => {
                     let why = why.unwrap_or_else(|| ui().text("nobody took it", "nadie lo ha cogido").into());
@@ -261,6 +267,7 @@ impl Inner {
             while !is_over() && !me.upgrade().is_none_or(|i| i.show_news(&news)) {
                 sleep_ms(50.0);
             }
+            ends();
         });
         loop {
             match rx.recv_timeout(Duration::from_millis(10)) {

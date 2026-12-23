@@ -12,7 +12,7 @@ use crate::core::commands::{Command, Step};
 use crate::core::geometry::{Geometry, Rect};
 use crate::core::ledger::cut;
 use crate::core::marks::OUTSIDE;
-use crate::core::screen::FrameSource;
+use crate::core::screen::{FrameSource, settled};
 
 const MOST_LINES: usize = 60;
 
@@ -34,7 +34,8 @@ pub fn draw(board: Option<&Board>, frames: &dyn FrameSource, body: &Value) -> (u
         Some((Some((width, height)), Some(display))) => Geometry { display, width, height },
         Some((size, _)) => {
             frames.wake();
-            let Some(now) = frames.latest().map(|frame| frame.geometry) else {
+            // As `/screen`: a capture that was at rest has no image, or that of the monitor where the user was.
+            let Some(now) = settled(frames, now_ms(), None, 3000.0, &|| false).map(|frame| frame.geometry) else {
                 return error(503, "screen", "There is no image of the screen yet.");
             };
             size.map_or(now, |(width, height)| Geometry { width, height, ..now })

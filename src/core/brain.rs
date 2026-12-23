@@ -1776,10 +1776,12 @@ different way is left."
             return;
         }
         let tail: Vec<Message> = s.history[s.history.len() - LAST_MESSAGES..].to_vec();
+        let found = context::found_in(&s.history[..s.history.len() - LAST_MESSAGES]);
         let mut history: Vec<Message> = s.before.iter().cloned().collect();
         s.draft.from = history.len();
         s.last_from = s.draft.from;
         history.push(Message::user(format!("The task so far.\n{}", s.ledger.summary(os.owner_machine()))));
+        history.extend(found);
         history.extend(tail);
         s.history = history;
         s.chain = None;

@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 
 use super::{Board, Log, Memory, now_ms, sleep_ms, wall_ms};
 use crate::core::ledger::{cut, one_line};
+use crate::core::model::Message;
 use crate::openai::net::Url;
 
 mod draw;
@@ -203,6 +204,11 @@ struct Attached {
     memory: Arc<Memory>,
 }
 
+/// What was found for an order, among its messages. It is told only once, so it stays when a long one is shortened.
+pub fn found_in(messages: &[Message]) -> Vec<Message> {
+    messages.iter().filter(|m| m.content.starts_with(FOUND_LEAD)).cloned().collect()
+}
+
 /// A text of others, to go between the marks of a file: none of it can end that file and go on as if it were from outside.
 fn inside(text: &str) -> String {
     // Whatever there is between its letters, seen or not, it would still read as the end.
@@ -243,7 +249,8 @@ fn block(files: &[(String, String)], given: &Given) -> (Option<Arc<String>>, usi
     }
     if !out.is_empty() {
         let more = if out.len() > 10 { format!(" and {} more", out.len() - 10) } else { String::new() };
-        text += &format!("There was no room here for: {}{more}.\n", out[..out.len().min(10)].join(", "));
+        let names: Vec<String> = out.iter().take(10).map(|name| format!("“{}”", quoted(name, 80))).collect();
+        text += &format!("There was no room here for: {}{more}.\n", names.join(", "));
     }
     if !text.is_empty() {
         text.insert_str(

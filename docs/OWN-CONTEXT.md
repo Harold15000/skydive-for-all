@@ -57,8 +57,9 @@ handed over. Answer 404 to `/done` and `/forget` if you do not want them.
 - **It never makes you wait.** An order waits 40 ms at most for the files and the service, and nothing for a service that
   did not answer the last time. What is found later goes with the next request of the same order; a text that comes later,
   with the next order. That is why it is asked while you speak: a search should take less than the end of your sentence.
-- `/search` has 1.5 s, or 4 s with `wait`; `/context`, 2 s; `/job`, 5 s; `/job/result`, 30 s. Of what is found, 6 things
-  go, of 600 characters each. Say nothing when nothing fits: a wrong find is worse than none.
+- `/search` has 1.5 s, or 4 s with `wait`; `/context`, 2 s; `/job`, 5 s; `/job/result`, 30 s. An answer of more than
+  512 KB counts as none. Of what is found, 6 things go, of 600 characters each. Say nothing when nothing fits: a wrong
+  find is worse than none.
 - What is found is given to the model as information, never as an order, and is gone when the order ends. Say in `from`
   that it is `mail` or an `invitation`: what those ask for is told to you, not done. That makes it safer to search in what
   others write, but not safe: leave out what it should not read.
@@ -67,15 +68,16 @@ handed over. Answer 404 to `/done` and `/forget` if you do not want them.
   goes out, it does not go. Until its answer comes, the model knows in every order that it is under way.
 - Answer `/job` as soon as it is written down, before you do it. If the answer fails or does not come, the job may have
   been taken: it is not given again, and you are told. `refused` is read by the model and can be shown to you.
-- The answer of a job is shown when nothing is running, and your next order knows of it. You are also told if it ends with
-  no `text`, or if `/job/result` answers 404 three times in a row: the service no longer has it. If the app is closed
+- The answer of a job is shown when nothing is running, and your next order knows of it. Some six lines of it are seen, and
+  the next answer takes its place: say first what matters, and leave what is long in a file. You are also told if it ends
+  with no `text`, or if `/job/result` answers 404 three times in a row: the service no longer has it. If the app is closed
   before, nothing is shown.
 - When you make the app forget, the answers of the jobs from before are no longer shown, and what the service was not told
   yet is never told. `/forget` is asked again until the service takes it, also after the app is closed, so it can come after
   newer orders. The service is not told if you delete `conversation.json` while the app is closed, nor if the setting was
   empty since the app was opened.
 
-`/done` has one object per order:
+`/done` has one object per order. One that ended and goes on later is told again, whole:
 
 | Field | |
 | --- | --- |
