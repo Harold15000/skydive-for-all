@@ -164,25 +164,22 @@ impl Session {
         let monitor = self.state.outputs.named(&shared.monitor.id).ok_or("the monitor is gone")?;
         let (output, transform) = (monitor.output.clone(), monitor.facts.transform);
         // Half way round it is as big as it was, and what is known of it is upside down.
-        let is_turned = self.transform.replace(transform).is_some_and(|t| t != transform);
-        if is_turned {
+        if self.transform.replace(transform).is_some_and(|t| t != transform) {
             (self.previous, self.delivered) = (None, false);
         }
         self.state.frame = Pending::default();
         let frame = self.manager.capture_output(0, &output, &self.qh, ());
         let v3 = self.manager.version() >= 3;
         let described = self.wait(|p| p.failed || if v3 { p.buffer_done } else { p.buffer.is_some() }, BUFFER_WAIT_MS)?;
-        let result = self.copy(&frame, described, !is_turned, shared);
+        let result = self.copy(&frame, described, shared);
         frame.destroy();
         Ok(result?.map(|image| upright(image, transform)))
     }
 
-    /// `can_wait`: until something changes, there is nothing to copy.
     fn copy(
         &mut self,
         frame: &zwlr_screencopy_frame_v1::ZwlrScreencopyFrameV1,
         described: bool,
-        can_wait: bool,
         shared: &Shared,
     ) -> Result<Option<Bgra>, String> {
         if !described || self.state.frame.failed {
@@ -208,7 +205,9 @@ impl Session {
             self.previous = None;
         }
         let Some(target) = self.target.as_ref() else { return Err("no buffer".into()) };
-        if can_wait && frame.version() >= 2 {
+        // The first one does not wait for a change: up to 0.53, Hyprland would not send it while nothing moves on the monitor, and
+        // nothing does on the ones that the user is not on.
+        if self.delivered && frame.version() >= 2 {
             frame.copy_with_damage(&target.buffer);
         } else {
             frame.copy(&target.buffer);
