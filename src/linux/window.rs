@@ -1,6 +1,7 @@
 //! Which programs can show the window of the settings on Linux: a browser of the Chromium family, which makes a window with
 //! only the page, or the one that the user has for everything.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use super::app::{find, quoted};
@@ -30,8 +31,7 @@ pub fn ways(folder: &Path, compositor: &Compositor) -> Vec<Way> {
         if known.contains(&real) {
             continue;
         }
-        // The ones of snap cannot write in a hidden folder.
-        let folder = (!real.starts_with("/snap") && !real.ends_with("snap")).then(|| folder.to_path_buf());
+        let folder = (!is_snap(&real)).then(|| folder.to_path_buf());
         known.push(real);
         let compositor = compositor.clone();
         ways.push(Way::new(name, move |address| {
@@ -44,6 +44,14 @@ pub fn ways(folder: &Path, compositor: &Compositor) -> Vec<Way> {
         ways.push(Way::new(name, move |address| compositor.exec(&line(name, &[address.to_string()]))));
     }
     ways
+}
+
+/// Whether it is one of snap, which cannot write in a hidden folder. On Ubuntu, `chromium-browser` is a script that runs it.
+fn is_snap(program: &Path) -> bool {
+    let mut start = Vec::new();
+    let _ = std::fs::File::open(program).and_then(|file| file.take(4096).read_to_end(&mut start));
+    let runs_it = start.starts_with(b"#!") && String::from_utf8_lossy(&start).contains("/snap/bin/");
+    runs_it || program.starts_with("/snap") || program.ends_with("snap")
 }
 
 /// For the shell of the compositor: every argument between quotes, because Sway splits by commas outside them.
@@ -64,5 +72,20 @@ mod tests {
         assert!(line.contains(r"'--user-data-dir=/opt/it'\''s mine/window'"), "{line}");
         // With the browser of the user, nothing that changes it.
         assert_eq!(alone("a", None), ["--app=a", "--window-size=980,700"]);
+    }
+
+    #[test]
+    fn the_browser_of_a_snap_is_known_also_behind_a_script() {
+        let script = |name: &str, text: &str| {
+            let path = std::env::temp_dir().join(format!("skydive-browser-{}-{name}", std::process::id()));
+            std::fs::write(&path, text).unwrap();
+            let is_snap = is_snap(&path);
+            std::fs::remove_file(&path).unwrap();
+            is_snap
+        };
+        assert!(script("ubuntu", "#!/bin/sh\n\nif ! [ -x /snap/bin/chromium ]; then\n    exit 1\nfi\nexec /snap/bin/chromium \"$@\"\n"));
+        assert!(!script("google", "#!/bin/bash\nHERE=\"`dirname \"$0\"`\"\nexec \"$HERE/chrome\" \"$@\"\n"));
+        assert!(!script("program", "\u{7f}ELF /snap/bin/"));
+        assert!(is_snap(Path::new("/usr/bin/snap")) && is_snap(Path::new("/snap/chromium/1/chrome")) && !is_snap(Path::new("/nowhere/chromium")));
     }
 }
