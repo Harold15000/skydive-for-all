@@ -270,7 +270,8 @@ impl Stage {
         if usable.len() > 1 {
             text += &format!(
                 " Commands act on screen {}. To act on another one, write first the line: screen <n>. Coordinates are pixels of \
-the image of that screen.",
+the image of that screen. If the user names a screen to open an app or a web page on, write screen <n> right before open_app: \
+the app or the browser opens there, even if it is already open on another screen.",
                 self.number()
             );
         }
@@ -407,7 +408,9 @@ mod tests {
         assert_eq!(
             stage(&Several::three()).intro(),
             "The user has 3 screens. From left to right: 1, 2 and 3. The pointer is on screen 2. Commands act on screen 2. \
-To act on another one, write first the line: screen <n>. Coordinates are pixels of the image of that screen."
+To act on another one, write first the line: screen <n>. Coordinates are pixels of the image of that screen. If the user names \
+a screen to open an app or a web page on, write screen <n> right before open_app: the app or the browser opens there, even if \
+it is already open on another screen."
         );
         let two = Several::with(
             vec![
@@ -437,7 +440,8 @@ To act on another one, write first the line: screen <n>. Coordinates are pixels 
             some.intro(),
             "The user has 3 screens, and you may use 2: 1 middle and 2 right. The left one is off limits: you cannot see it. The \
 pointer is on screen 1. Commands act on screen 1. To act on another one, write first the line: screen <n>. Coordinates are \
-pixels of the image of that screen."
+pixels of the image of that screen. If the user names a screen to open an app or a web page on, write screen <n> right before \
+open_app: the app or the browser opens there, even if it is already open on another screen."
         );
         assert_eq!(some.numbers(), "1 and 2");
         assert_eq!(some.current().monitor.id, "main");

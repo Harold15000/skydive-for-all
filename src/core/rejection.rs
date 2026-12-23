@@ -225,8 +225,8 @@ impl Rejection {
                 "Paré: el ordenador está bloqueado, y no escribo en la pantalla de bloqueo.",
             ),
             Rejection::HiddenScreen => (
-                "None of the screens I may see is connected (screens in the settings).",
-                "No está conectada ninguna de las pantallas que puedo ver (screens en la configuración).",
+                "None of the screens I may see is connected. The settings say which ones.",
+                "No está conectada ninguna de las pantallas que puedo ver. Se eligen en los ajustes.",
             ),
         };
         lang.text(en, es)

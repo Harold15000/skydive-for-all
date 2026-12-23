@@ -46,7 +46,9 @@ fn image_of(several: &Several, id: &str) -> String {
 }
 
 const INTRO: &str = "The user has 3 screens. From left to right: 1, 2 and 3. The pointer is on screen 2. Commands act on \
-screen 2. To act on another one, write first the line: screen <n>. Coordinates are pixels of the image of that screen.";
+screen 2. To act on another one, write first the line: screen <n>. Coordinates are pixels of the image of that screen. If the \
+user names a screen to open an app or a web page on, write screen <n> right before open_app: the app or the browser opens \
+there, even if it is already open on another screen.";
 
 #[test]
 fn the_first_request_shows_every_screen_and_the_next_ones_only_the_one_it_works_on() {
@@ -292,8 +294,9 @@ fn a_monitor_unplugged_halfway_is_told_and_the_rest_are_shown_again() {
         shown(&requests[2]),
         [
             "The screens changed. The user has 2 screens. From left to right: 1 and 2. The pointer is on screen 1. Commands act on \
-screen 2. To act on another one, write first the line: screen <n>. Coordinates are pixels of the image of that screen. In front: \
-notepad, on screen 1.",
+screen 2. To act on another one, write first the line: screen <n>. Coordinates are pixels of the image of that screen. If the \
+user names a screen to open an app or a web page on, write screen <n> right before open_app: the app or the browser opens \
+there, even if it is already open on another screen. In front: notepad, on screen 1.",
             "Screen 1 (left), 400 x 200 pixels:",
             "Screen 2 (right), 300 x 450 pixels:",
         ]
