@@ -8,7 +8,7 @@ use std::sync::Mutex;
 
 use super::compositor::{Compositor, Window};
 use crate::core::clock::now_ms;
-use crate::core::desktop::AppLaunch;
+use crate::core::desktop::{AppLaunch, likeliest};
 use crate::core::safety::Pid;
 
 /// The list is re-read at most this often (unless the requested app is missing).
@@ -326,6 +326,7 @@ fn choose(
     every: &[Window],
     is_there: Option<&dyn Fn(&Window) -> bool>,
 ) -> Option<AppLaunch> {
+    let is_for_a_monitor = is_there.is_some();
     let is_there = |w: &Window| is_there.is_none_or(|there| there(w));
     if let Some((_, entry)) = &installed {
         let is_own = |w: &&Window| owns(&entry.classes, w);
@@ -352,7 +353,7 @@ fn choose(
                 _ => Some(w),
             })
     };
-    match (installed, best(true).or_else(|| best(false))) {
+    match (installed, likeliest(best(true), is_for_a_monitor.then(|| best(false)).flatten())) {
         (Some((by_name, _)), Some((by_window, w))) if by_window > by_name => Some(window_launch(w.title.clone(), w)),
         (Some((_, e)), _) => Some(entry_launch(&e, &e.exec)),
         (None, Some((_, w))) => Some(window_launch(w.title.clone(), w)),
@@ -550,6 +551,9 @@ mod tests {
         assert_eq!(choose(&["mail"], None, &both, &[], None).unwrap().window, Some(1));
         // The only one there is, on the other monitor.
         assert_eq!(choose(&["mail"], None, &both[..1], &both[..1], there).unwrap().window, Some(1));
+        // A page that starts like that is not the program with that name.
+        let program = [window(3, "web", "Mail server settings - Web", 1000.0), window(1, "mail", "Inbox", 0.0)];
+        assert_eq!(choose(&["mail"], None, &program, &program, there).unwrap().window, Some(1));
         assert_eq!(choose(&["photos"], None, &both, &both, there), None);
     }
 

@@ -27,6 +27,17 @@ pub struct AppLaunch {
     pub elsewhere: Option<u64>,
 }
 
+/// From here, a window looks like an app by its whole title, by its program or by how its title ends. Less than that can be a page
+/// that talks about something else.
+pub const SURE: u32 = 80;
+
+/// For an app that is wanted on a monitor, the window that looks most like it, each with how much, from 0 to 100: the best one there
+/// or, if that one is not sure, a better one anywhere.
+pub fn likeliest<W>(there: Option<(u32, W)>, anywhere: Option<(u32, W)>) -> Option<(u32, W)> {
+    let enough = there.as_ref().map_or(0, |(score, _)| if *score >= SURE { 100 } else { *score });
+    anywhere.filter(|(score, _)| *score > enough).or(there)
+}
+
 pub trait Desktop: Send + Sync {
     /// A guide waits for what the user does, or may be about to: where that is not always heard (Linux), listen to it for
     /// some seconds more.
@@ -228,6 +239,18 @@ pub fn menu_entry(label: &str) -> (Option<&'static str>, Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_word_in_a_title_there_is_worth_less_than_the_app_itself_elsewhere() {
+        // «code», with «Code review - Chrome» there and code.exe on another monitor.
+        assert_eq!(likeliest(Some((70, "page")), Some((90, "app"))), Some((90, "app")));
+        // With nothing better anywhere, that one.
+        assert_eq!(likeliest(Some((70, "page")), Some((70, "other"))), Some((70, "page")));
+        // By the end of its title it is of the app too, and it is there.
+        assert_eq!(likeliest(Some((80, "there")), Some((90, "elsewhere"))), Some((80, "there")));
+        assert_eq!(likeliest(None, Some((50, "elsewhere"))), Some((50, "elsewhere")));
+        assert_eq!(likeliest(Some((50, "there")), None), Some((50, "there")));
+    }
 
     #[test]
     fn a_menu_entry_gives_its_verb_and_the_apps_it_may_name() {

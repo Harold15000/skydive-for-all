@@ -16,7 +16,7 @@ use windows::core::{PCWSTR, w};
 
 use super::{ensure_com, wide, winlist};
 use crate::core::clock::now_ms;
-use crate::core::desktop::AppLaunch;
+use crate::core::desktop::{AppLaunch, SURE, likeliest};
 use crate::core::safety::Pid;
 
 /// The list is re-read at most this often (unless the requested app is missing).
@@ -223,8 +223,7 @@ enum Pick {
 fn what_to_open(by_name: u32, by_window: u32, is_here: bool, is_its: bool) -> Pick {
     if by_window > by_name && (is_here || !is_its) {
         Pick::Window
-    } else if !is_here && by_window >= 80 {
-        // By its whole title, its program or the end of its title: less than that can be of anything.
+    } else if !is_here && by_window >= SURE {
         Pick::AppOrWindow
     } else {
         Pick::App
@@ -302,16 +301,16 @@ pub fn find(name: &str, own: Pid, on: Option<&dyn Fn(HWND) -> bool>) -> Option<A
             .filter_map(|(h, pid, title)| {
                 let exe = winlist::process_name(*pid).unwrap_or_default();
                 let best = queries.iter().filter_map(|q| window_score(q, title, &exe)).max()?;
-                Some((best, *h, *pid, title.clone()))
+                Some((best, (*h, *pid, title.clone())))
             })
             // From front to back: with the same note, the one that was more in front wins.
-            .fold(None::<(u32, HWND, Pid, String)>, |best, w| match &best {
+            .fold(None::<(u32, (HWND, Pid, String))>, |best, w| match &best {
                 Some(b) if b.0 >= w.0 => best,
                 _ => Some(w),
             })
     };
-    match (installed, best(true).or_else(|| on.and_then(|_| best(false)))) {
-        (Some((by_name, app)), Some((by_window, h, pid, title))) => {
+    match (installed, likeliest(best(true), on.and_then(|_| best(false)))) {
+        (Some((by_name, app)), Some((by_window, (h, pid, title)))) => {
             let is_here = is_there(h);
             Some(match what_to_open(by_name, by_window, is_here, !is_here && is_of(&app, h, pid)) {
                 Pick::Window => window_launch(title, h, pid),
@@ -321,7 +320,7 @@ pub fn find(name: &str, own: Pid, on: Option<&dyn Fn(HWND) -> bool>) -> Option<A
         }
         (Some((_, app)), None) => Some(app),
         // One that is only on another monitor is taken to this one.
-        (None, Some((_, h, pid, title))) => Some(window_launch(title, h, pid)),
+        (None, Some((_, (h, pid, title)))) => Some(window_launch(title, h, pid)),
         (None, None) => None,
     }
 }
