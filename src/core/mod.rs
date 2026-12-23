@@ -2,6 +2,8 @@
 
 pub mod allow;
 pub mod brain;
+pub mod capture;
+pub mod captures;
 pub mod clock;
 pub mod commands;
 pub mod conversation;
@@ -26,6 +28,8 @@ pub mod reflect;
 pub mod rejection;
 pub mod safety;
 pub mod screen;
+pub mod screens;
+pub mod stage;
 pub mod talk;
 #[cfg(test)]
 pub mod testkit;

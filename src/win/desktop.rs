@@ -1,10 +1,13 @@
 //! The Windows desktop for the core: windows, UI Automation, apps, the captured monitor and the capsule.
 
+use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
+
+use windows::Win32::Foundation::HWND;
 
 use super::capsule::Capsule;
 use super::capture::WinFrames;
-use super::{apps, uia, winlist};
+use super::{apps, monitors, uia, winlist};
 use crate::core::desktop::{AppInfo, AppLaunch, Desktop};
 use crate::core::geometry::{Point, Rect};
 use crate::core::safety::{ElementRef, Pid, Target, WindowStamp};
@@ -56,8 +59,13 @@ impl Desktop for WinDesktop {
         winlist::stamps(self.own)
     }
 
-    fn screen_is_new(&self, gate: &crate::core::allow::NewWindows) -> Result<(), String> {
-        super::allow::check(self.own, self.display(), gate)
+    /// Windows says which one it is: an app can have a window on each monitor.
+    fn front_window(&self) -> Option<WindowStamp> {
+        winlist::front(self.own)
+    }
+
+    fn screen_is_new(&self, gate: &crate::core::allow::NewWindows, display: Rect) -> Result<(), String> {
+        super::allow::check(self.own, display, gate)
     }
 
     fn opened_with(&self, how: &crate::core::desktop::Opening) -> Vec<String> {
@@ -77,11 +85,32 @@ impl Desktop for WinDesktop {
     }
 
     fn find_app(&self, name: &str) -> Option<AppLaunch> {
-        apps::find(name, self.own)
+        apps::find(name, self.own, None)
     }
 
     fn launch(&self, app: &AppLaunch) -> Result<(), String> {
         apps::launch(app)
+    }
+
+    fn find_app_on(&self, name: &str, display: Rect) -> Option<AppLaunch> {
+        let is_there = |h: HWND| monitors::bounds(monitors::of_window(h)) == Some(display);
+        apps::find(name, self.own, Some(&is_there))
+    }
+
+    fn out_of_view(&self, app: &AppLaunch) -> Vec<u64> {
+        apps::minimized(app, self.own)
+    }
+
+    /// Windows does not always give the keyboard to what another program opens: its button only blinks on the taskbar. One that is
+    /// still loading gets it when it answers.
+    fn bring_new(&self, app: &AppLaunch, known: &HashSet<u64>) {
+        if let Some(h) = apps::newcomer(app, self.own, known) {
+            winlist::activate_if_it_answers(h);
+        }
+    }
+
+    fn move_window(&self, window: u64, display: Rect) -> Result<(), String> {
+        winlist::move_to(winlist::hwnd(window), display)
     }
 
     fn is_in_front(&self, app: &AppLaunch) -> bool {

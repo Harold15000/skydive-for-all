@@ -1,7 +1,8 @@
 //! `probe …`: each piece of Linux on its own, to test it without starting the app.
 //!
 //!   probe screen FILE              saves the capture of the monitor as JPEG (at full size)
-//!   probe windows                  the windows and layers the compositor lists, from front to back
+//!   probe screens FOLDER           the monitors, as the app numbers them, and the capture of each one in that folder
+//!   probe windows                 the windows and layers the compositor lists, from front to back
 //!   probe click X Y [TIMES]        a click at logical coordinates
 //!   probe key SHORTCUT             a key or shortcut, as in the commands (ctrl+a, return…)
 //!   probe text TEXT                types the text
@@ -24,13 +25,14 @@ use crate::core::gate::{InputAction, InputSink};
 use crate::core::geometry::Point;
 use crate::core::log::Log;
 use crate::core::rejection::Rejection;
-use crate::core::screen::FrameSource;
+use crate::core::screen::{FrameSource, capture_of, settled};
 
 pub fn main(args: &[String]) -> i32 {
     let arg = |i: usize| args.get(i).cloned();
     let number = |i: usize| args.get(i).and_then(|v| v.parse::<f64>().ok());
     let result = match args.first().map(String::as_str) {
         Some("screen") => screen(arg(1)),
+        Some("screens") => screens(arg(1)),
         Some("windows") => windows(),
         Some("click") => match (number(1), number(2)) {
             (Some(x), Some(y)) => act(InputAction::Click(Point::new(x, y), number(3).unwrap_or(1.0) as u32)),
@@ -57,7 +59,7 @@ pub fn main(args: &[String]) -> i32 {
             (Some(ms), Some(t)) => act_after(ms, InputAction::Text(t)),
             _ => Err("usage: probe text_after MS TEXT".into()),
         },
-        _ => Err(concat!("usage: ", tech_name!(), " probe screen|windows|click|key|text|text_after|keymap|watch|idle|activity|partials …").to_string()),
+        _ => Err(concat!("usage: ", tech_name!(), " probe screen|screens|windows|click|key|text|text_after|keymap|watch|idle|activity|partials …").to_string()),
     };
     match result {
         Ok(line) => {
@@ -104,6 +106,43 @@ fn screen(file: Option<String>) -> Result<String, String> {
         opened - started,
         first - opened
     ))
+}
+
+fn screens(folder: Option<String>) -> Result<String, String> {
+    let folder = std::path::PathBuf::from(folder.ok_or("the folder is missing")?);
+    let compositor = Compositor::detect();
+    let frames: Arc<dyn FrameSource> = LinFrames::start(Box::new(move || compositor.focused_output()))?;
+    frames.wake();
+    let opened = now_ms();
+    let mut lines = Vec::new();
+    for (i, s) in frames.listed().iter().enumerate() {
+        let (m, r) = (&s.monitor, s.monitor.rect);
+        let capture = capture_of(&frames, r).ok_or("the monitor is gone")?;
+        let frame = settled(&*capture, opened, None, 5_000.0, &|| false).ok_or(format!("no frame of {} came in 5 s", m.id))?;
+        let first = now_ms() - opened;
+        let original = frame.original.as_ref().ok_or("no original capture")?;
+        let file = folder.join(format!("{}.jpg", i + 1));
+        std::fs::write(&file, original.jpeg(85)).map_err(|e| format!("{}: {e}", file.display()))?;
+        lines.push(format!(
+            "{} {} place={:?} pointer={} rect=({},{} {}x{}) pixels={}x{} scale={} image={}x{} model={}x{} ready_ms={first:.0}",
+            i + 1,
+            m.id,
+            s.place,
+            s.has_user,
+            r.x,
+            r.y,
+            r.w,
+            r.h,
+            m.width,
+            m.height,
+            m.scale,
+            original.width,
+            original.height,
+            frame.image.width,
+            frame.image.height,
+        ));
+    }
+    Ok(lines.join("\n"))
 }
 
 fn windows() -> Result<String, String> {

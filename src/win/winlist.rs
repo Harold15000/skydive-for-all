@@ -4,7 +4,7 @@
 
 use std::ffi::c_void;
 
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, RECT};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::System::Threading::{
     AttachThreadInput, GetCurrentThreadId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -12,13 +12,17 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, EnumChildWindows, EnumWindows, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetWindow,
-    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsGUIThread, IsIconic, IsWindowVisible,
-    SW_RESTORE, SetForegroundWindow, ShowWindow, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsGUIThread, IsIconic,
+    IsWindowVisible, IsZoomed, SMTO_ABORTIFHUNG, SW_MAXIMIZE, SW_RESTORE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOOWNERZORDER,
+    SWP_NOZORDER, SendMessageTimeoutW, SetForegroundWindow, SetWindowPos, ShowWindow, ShowWindowAsync, WINDOWPLACEMENT, WM_NULL,
+    WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 use windows::core::{BOOL, PWSTR};
 
+use super::monitors;
 use crate::core::geometry::Rect;
 use crate::core::safety::{Pid, WindowStamp};
+use crate::core::screens::moved;
 
 /// The frame in which every Store app is drawn; it belongs to ApplicationFrameHost.exe.
 pub const FRAME_HOST_CLASS: &str = "ApplicationFrameWindow";
@@ -27,6 +31,8 @@ pub const CORE_WINDOW_CLASS: &str = "Windows.UI.Core.CoreWindow";
 const FRAME_HOST_IMAGE: &str = "applicationframehost.exe";
 /// Pop-up menus, notifications, and shadows: on top of everything, but not the window that receives a click.
 const POPUP_CLASSES: [&str; 5] = ["#32768", "tooltips_class32", "Xaml_WindowedPopupClass", "SysShadow", "DropDown"];
+/// How long a window has to answer.
+const ANSWER_MS: u32 = 20;
 
 pub fn hwnd(raw: u64) -> HWND {
     HWND(raw as usize as *mut c_void)
@@ -151,6 +157,11 @@ fn on_screen(h: HWND) -> Option<RECT> {
     (r.right > r.left && r.bottom > r.top).then_some(r)
 }
 
+pub fn is_minimized(h: HWND) -> bool {
+    // SAFETY: a read on a window handle.
+    unsafe { IsIconic(h) }.as_bool()
+}
+
 /// Passes clicks through: does not count as the window under a point.
 fn clicks_through(h: HWND) -> bool {
     // SAFETY: reads the style of a window.
@@ -166,25 +177,27 @@ pub fn on_screen_all() -> Vec<(HWND, RECT)> {
 
 /// On-screen windows, front to back, with their app process. The app's windows are marked.
 pub fn stamps(own: Pid) -> Vec<WindowStamp> {
-    all()
-        .into_iter()
-        .filter_map(|h| {
-            let r = on_screen(h)?;
-            if clicks_through(h) {
-                return None;
-            }
-            let class = class_name(h);
-            let (pid, _) = owner_of(h);
-            let layer = if POPUP_CLASSES.contains(&class.as_str()) { 3 } else { 0 };
-            Some(WindowStamp {
-                id: raw(h),
-                pid,
-                bounds: Rect::new(r.left as f64, r.top as f64, (r.right - r.left) as f64, (r.bottom - r.top) as f64),
-                is_own: pid == own,
-                layer,
-            })
-        })
-        .collect()
+    all().into_iter().filter_map(|h| stamp(h, own)).collect()
+}
+
+fn stamp(h: HWND, own: Pid) -> Option<WindowStamp> {
+    let r = on_screen(h)?;
+    if clicks_through(h) {
+        return None;
+    }
+    let class = class_name(h);
+    let (pid, _) = owner_of(h);
+    let layer = if POPUP_CLASSES.contains(&class.as_str()) { 3 } else { 0 };
+    Some(WindowStamp { id: raw(h), pid, bounds: rect(r), is_own: pid == own, layer })
+}
+
+fn rect(r: RECT) -> Rect {
+    Rect::new(r.left as f64, r.top as f64, (r.right - r.left) as f64, (r.bottom - r.top) as f64)
+}
+
+/// The window with the keyboard, if it is of another app.
+pub fn front(own: Pid) -> Option<WindowStamp> {
+    stamp(foreground()?.1, own).filter(|w| !w.is_own && w.layer == 0)
 }
 
 /// App windows, like Alt+Tab, front to back: visible (including minimized), not hidden by DWM, ownerless (or marked
@@ -247,6 +260,70 @@ pub fn activate(h: HWND) -> bool {
     }
 }
 
+/// It looks at its messages. One that is loading, or that has hung, does not, and `activate` would wait until it does.
+fn answers(h: HWND) -> bool {
+    // SAFETY: a message that means nothing and has no pointers; if the window does not look at it in time, it is dropped.
+    unsafe { SendMessageTimeoutW(h, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, ANSWER_MS, None) }.0 != 0
+}
+
+/// Like `activate`, but it waits neither for this window nor for the one that has the keyboard: with one that does not answer, it
+/// does nothing.
+pub fn activate_if_it_answers(h: HWND) {
+    let front = foreground().map(|(_, front)| front);
+    if front != Some(h) && [Some(h), front].into_iter().flatten().all(answers) {
+        activate(h);
+    }
+}
+
+/// Takes a window to the monitor at `display`, and gives it the keyboard. It is told what to do without waiting for it: one that
+/// does not answer does not stop the app, and it goes there when it can.
+pub fn move_to(h: HWND, display: Rect) -> Result<(), String> {
+    let rooms = monitors::room(monitors::of_window(h)).zip(monitors::room_at(display));
+    let (from, to) = rooms.ok_or("that monitor is gone")?;
+    let failed = |e: windows::core::Error| format!("the window did not move: {e}");
+    // SAFETY: calls on a window handle; with one that is gone, they fail.
+    unsafe {
+        if IsIconic(h).as_bool() {
+            // It is nowhere until it is back. Two of these in a row would take it out of being maximized.
+            if answers(h) {
+                let _ = ShowWindowAsync(h, SW_RESTORE);
+            }
+            return Err("the window was minimized".into());
+        }
+    }
+    activate_if_it_answers(h);
+    if from == to {
+        // It is asked again because it did not get the keyboard. A maximized one would blink if it moved.
+        return Ok(());
+    }
+    // SAFETY: as above, with outputs of our own.
+    unsafe {
+        let is_maximized = IsZoomed(h).as_bool();
+        let now = if is_maximized {
+            // A maximized window does not leave its monitor: it goes back to its size, moves and is maximized there.
+            let mut placement = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+            GetWindowPlacement(h, &mut placement).map_err(failed)?;
+            let _ = ShowWindowAsync(h, SW_RESTORE);
+            from.on_desktop(&rect(placement.rcNormalPosition))
+        } else {
+            let mut now = RECT::default();
+            GetWindowRect(h, &mut now).map_err(failed)?;
+            rect(now)
+        };
+        let there = moved(&now, &from, &to);
+        let [x, y, width, height] = [there.x, there.y, there.w, there.h].map(|v| v.round() as i32);
+        let quietly = SWP_ASYNCWINDOWPOS | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE;
+        // Twice: on a monitor with another scale, the window changes its size by itself when it arrives.
+        for _ in 0..2 {
+            SetWindowPos(h, None, x, y, width, height, quietly).map_err(failed)?;
+        }
+        if is_maximized {
+            let _ = ShowWindowAsync(h, SW_MAXIMIZE);
+        }
+    }
+    Ok(())
+}
+
 /// The front window and its app process.
 pub fn foreground() -> Option<(Pid, HWND)> {
     // SAFETY: side-effect-free read.
@@ -273,4 +350,52 @@ pub fn app_names(own: Pid) -> Vec<String> {
         }
     }
     names
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::{TryRecvError, channel};
+    use std::time::Duration;
+
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, MSG, PM_REMOVE, PeekMessageW, WINDOW_EX_STYLE, WS_POPUP,
+    };
+    use windows::core::w;
+
+    use super::*;
+    use crate::core::clock::now_ms;
+
+    #[test]
+    fn a_window_answers_when_its_thread_looks_at_its_messages() {
+        let (tell, told) = channel();
+        let (free, is_free) = channel::<()>();
+        let owner = std::thread::spawn(move || {
+            // SAFETY: a window of this thread, that nobody sees and that is destroyed here.
+            unsafe {
+                let (class, name) = (w!("STATIC"), w!("busy"));
+                let h = CreateWindowExW(WINDOW_EX_STYLE(0), class, name, WS_POPUP, 0, 0, 10, 10, None, None, None, None).unwrap();
+                tell.send(raw(h)).unwrap();
+                // It does something else, as a program that is loading.
+                is_free.recv().unwrap();
+                let mut message = MSG::default();
+                while is_free.try_recv() == Err(TryRecvError::Empty) {
+                    let _ = PeekMessageW(&mut message, None, 0, 0, PM_REMOVE);
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                DestroyWindow(h).unwrap();
+            }
+        });
+        let h = hwnd(told.recv().unwrap());
+        assert!(!answers(h));
+        free.send(()).unwrap();
+        let until = now_ms() + 5_000.0;
+        let mut has_answered = false;
+        while !has_answered && now_ms() < until {
+            has_answered = answers(h);
+        }
+        assert!(has_answered);
+        drop(free);
+        owner.join().unwrap();
+        assert!(!answers(h), "it is gone");
+    }
 }

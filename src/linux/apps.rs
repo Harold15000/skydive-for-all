@@ -2,12 +2,13 @@
 //! their Spanish name if they have one. They are launched via their `Exec` line from the compositor. An app that
 //! already has a window is brought to the front instead of opening another, like on Windows.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use super::compositor::{Compositor, Window};
 use crate::core::clock::now_ms;
-use crate::core::desktop::AppLaunch;
+use crate::core::desktop::{AppLaunch, SURE, likeliest};
 use crate::core::safety::Pid;
 
 /// The list is re-read at most this often (unless the requested app is missing).
@@ -40,6 +41,10 @@ pub struct Entry {
     pub terminal: bool,
     /// The window classes it may have: StartupWMClass, the file ID, and the program, in lowercase.
     pub classes: Vec<String>,
+    /// The command that opens one more window of it, if it says which one.
+    pub new_window: Option<String>,
+    /// It can only have one window.
+    pub is_single: bool,
 }
 
 struct Catalog {
@@ -131,23 +136,34 @@ pub struct Languages {
 
 static LANGUAGES: Mutex<Languages> = Mutex::new(Languages { system: None, spoken: Vec::new() });
 
+/// The header of the action that opens one more window: each app writes it its own way.
+fn is_new_window(header: &str) -> bool {
+    let id = header.strip_prefix("[Desktop Action ").and_then(|h| h.strip_suffix(']')).unwrap_or_default();
+    let id: String = id.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
+    matches!(id.as_str(), "newwindow" | "newemptywindow")
+}
+
 /// Reads a `.desktop` entry. None if it is not an app that is shown.
 pub fn parse(id: &str, text: &str, languages: &Languages) -> Option<Entry> {
-    let mut in_entry = false;
+    let (mut in_entry, mut in_new_window) = (false, false);
     let (mut name, mut name_here) = (None, None);
     let (mut exec, mut terminal, mut class, mut others) = (None, false, None, Vec::new());
-    let mut is_app = false;
+    let (mut is_app, mut new_window, mut is_single) = (false, None, false);
     for line in text.lines() {
         let line = line.trim();
         if line.starts_with('[') {
             in_entry = line == "[Desktop Entry]";
-            continue;
-        }
-        if !in_entry {
+            in_new_window = is_new_window(line);
             continue;
         }
         let Some((key, value)) = line.split_once('=') else { continue };
         let value = value.trim();
+        if in_new_window && key.trim() == "Exec" {
+            new_window = Some(clean_exec(value));
+        }
+        if !in_entry {
+            continue;
+        }
         // `Name[es]`, `Name[es_ES]`: only in the languages that matter.
         let (key, tag) = match key.trim().trim_end_matches(']').split_once('[') {
             Some((key, tag)) => (key, tag.split(['_', '@', '.']).next()),
@@ -165,6 +181,7 @@ pub fn parse(id: &str, text: &str, languages: &Languages) -> Option<Entry> {
             "Name" | "GenericName" => others.push(value.to_string()),
             "Exec" => exec = Some(clean_exec(value)),
             "Terminal" => terminal = value == "true",
+            "SingleMainWindow" | "X-GNOME-SingleWindow" => is_single = value == "true",
             "StartupWMClass" => class = Some(value.to_lowercase()),
             "Keywords" => others.extend(value.split(';').filter(|k| !k.is_empty()).map(str::to_string)),
             _ => {}
@@ -183,7 +200,7 @@ pub fn parse(id: &str, text: &str, languages: &Languages) -> Option<Entry> {
             classes.push(c);
         }
     }
-    Some(Entry { name: shown, other_names, exec, terminal, classes })
+    Some(Entry { name: shown, other_names, exec, terminal, classes, new_window, is_single })
 }
 
 fn read() -> Vec<Entry> {
@@ -276,8 +293,9 @@ fn owns(entry_classes: &[String], w: &Window) -> bool {
     entry_classes.iter().any(|c| c == class || class.rsplit('.').next() == Some(c.as_str()))
 }
 
-/// The app with that name: its window if already open, otherwise the `.desktop` entry.
-pub fn find(compositor: &Compositor, name: &str, own: Pid) -> Option<AppLaunch> {
+/// The app with that name: its window if already open, otherwise the `.desktop` entry. With `is_there`, to have it on a monitor:
+/// the window it has there or, if it has none, another one.
+pub fn find(compositor: &Compositor, name: &str, own: Pid, is_there: Option<&dyn Fn(&Window) -> bool>) -> Option<AppLaunch> {
     let query = plain(name);
     if query.is_empty() {
         return None;
@@ -295,34 +313,67 @@ pub fn find(compositor: &Compositor, name: &str, own: Pid) -> Option<AppLaunch> 
             .map(|(best, _, e)| (best, e))
     };
     let installed = pick(&catalog(false)).or_else(|| pick(&catalog(true)));
-    let windows: Vec<Window> = compositor.windows().into_iter().filter(|w| w.layer == 0 && w.pid != own).collect();
+    let of_apps = |windows: Vec<Window>| windows.into_iter().filter(|w| w.layer == 0 && w.pid != own).collect::<Vec<_>>();
+    let every = if is_there.is_some() { of_apps(compositor.every_window()) } else { Vec::new() };
+    choose(&queries, installed, &of_apps(compositor.windows()), &every, is_there)
+}
+
+/// `windows` are the ones in view and `every`, also the rest, if it is wanted on a monitor.
+fn choose(
+    queries: &[&str],
+    installed: Option<(u32, Entry)>,
+    windows: &[Window],
+    every: &[Window],
+    is_there: Option<&dyn Fn(&Window) -> bool>,
+) -> Option<AppLaunch> {
+    let is_for_a_monitor = is_there.is_some();
+    let is_there = |w: &Window| is_there.is_none_or(|there| there(w));
     if let Some((_, entry)) = &installed {
-        if let Some(w) = windows.iter().find(|w| owns(&entry.classes, w)) {
+        let is_own = |w: &&Window| owns(&entry.classes, w);
+        let own: Vec<&Window> = windows.iter().filter(is_own).collect();
+        // The one with the keyboard can have others floating over it.
+        let main = own.iter().find(|w| w.focused).or(own.first()).copied();
+        if let Some(w) = own.iter().copied().find(|w| is_there(w)).or(main.filter(|_| entry.is_single)) {
             return Some(window_launch(entry.name.clone(), w));
         }
+        if let Some(other) = main.or_else(|| every.iter().find(is_own)) {
+            let exec = entry.new_window.as_ref().unwrap_or(&entry.exec);
+            // Many that only have one window do not say so: Spotify, Discord or Slack.
+            let only = entry.new_window.is_none().then_some(other.id);
+            return Some(AppLaunch { only, ..entry_launch(entry, exec) });
+        }
     }
-    let open = windows.iter().filter_map(|w| Some((queries.iter().filter_map(|q| window_score(q, w)).max()?, w))).fold(
-        None::<(u32, &Window)>,
-        |best, w| match best {
-            Some(b) if b.0 >= w.0 => Some(b),
-            _ => Some(w),
-        },
-    );
-    match (installed, open) {
+    let best = |only_there: bool| {
+        windows
+            .iter()
+            .filter(|w| !only_there || is_there(w))
+            .filter_map(|w| Some((queries.iter().filter_map(|q| window_score(q, w)).max()?, w)))
+            .fold(None::<(u32, &Window)>, |best, w| match best {
+                Some(b) if b.0 >= w.0 => Some(b),
+                _ => Some(w),
+            })
+    };
+    match (installed, likeliest(best(true), is_for_a_monitor.then(|| best(false)).flatten())) {
         (Some((by_name, _)), Some((by_window, w))) if by_window > by_name => Some(window_launch(w.title.clone(), w)),
-        (Some((_, e)), _) => Some(entry_launch(&e)),
+        (Some((_, e)), likely) => {
+            // Its class did not say so.
+            let is_its = |score: u32| is_for_a_monitor && score >= SURE && e.new_window.is_none();
+            let only = likely.filter(|(score, _)| is_its(*score)).map(|(_, w)| w.id);
+            Some(AppLaunch { only, ..entry_launch(&e, &e.exec) })
+        }
         (None, Some((_, w))) => Some(window_launch(w.title.clone(), w)),
         (None, None) => None,
     }
 }
 
 fn window_launch(name: String, w: &Window) -> AppLaunch {
-    AppLaunch { name, launch: format!("{WINDOW}{}", w.id), process: Some(w.class.clone()) }
+    AppLaunch { name, launch: format!("{WINDOW}{}", w.id), process: Some(w.class.clone()), window: Some(w.id), only: None }
 }
 
-fn entry_launch(e: &Entry) -> AppLaunch {
-    let launch = if e.terminal { format!("xdg-terminal-exec {}", e.exec) } else { e.exec.clone() };
-    AppLaunch { name: e.name.clone(), launch, process: Some(e.classes.join(" ")) }
+/// `exec` is one of its commands.
+fn entry_launch(e: &Entry, exec: &str) -> AppLaunch {
+    let launch = if e.terminal { format!("xdg-terminal-exec {exec}") } else { exec.to_string() };
+    AppLaunch { name: e.name.clone(), launch, process: Some(e.classes.join(" ")), window: None, only: None }
 }
 
 /// Opens an app, or brings its window to the front. With `prefix` (`launch_prefix`), the command goes after it: in
@@ -338,18 +389,35 @@ pub fn launch(compositor: &Compositor, app: &AppLaunch, prefix: Option<&str>) ->
     }
 }
 
-/// The front app is this one: the requested window, or by its class, or by its name in the title.
+/// The windows of this app on any workspace.
+pub fn every_window(compositor: &Compositor, app: &AppLaunch) -> Vec<u64> {
+    compositor.every_window().iter().filter(|w| is_of(app, w)).map(|w| w.id).collect()
+}
+
+/// The window that this app has just opened, one that is not among the `known`, if the keyboard is not in one of those: the one that
+/// has it may be asking something before the other.
+pub fn newcomer(app: &AppLaunch, windows: &[Window], known: &HashSet<u64>) -> Option<u64> {
+    let mut new = windows.iter().filter(|w| w.layer == 0 && !known.contains(&w.id) && is_of(app, w));
+    let first = new.next()?;
+    (!first.focused && !new.any(|w| w.focused)).then_some(first.id)
+}
+
+/// The front app is this one.
 pub fn is_in_front(compositor: &Compositor, app: &AppLaunch) -> bool {
-    let Some(front) = compositor.focused() else { return false };
-    if app.launch.strip_prefix(WINDOW).and_then(|r| r.parse::<u64>().ok()) == Some(front.id) {
+    compositor.focused().is_some_and(|front| is_of(app, &front))
+}
+
+/// The window is of this app: the requested one, or by its class, or by its name in the title.
+fn is_of(app: &AppLaunch, w: &Window) -> bool {
+    if app.launch.strip_prefix(WINDOW).and_then(|r| r.parse::<u64>().ok()) == Some(w.id) {
         return true;
     }
     let classes: Vec<String> = app.process.as_deref().unwrap_or_default().split(' ').map(str::to_string).collect();
-    if owns(&classes, &front) {
+    if owns(&classes, w) {
         return true;
     }
     let name = plain(&app.name);
-    !name.is_empty() && plain(&front.title).contains(&name)
+    !name.is_empty() && plain(&w.title).contains(&name)
 }
 
 #[cfg(test)]
@@ -379,6 +447,136 @@ mod tests {
         assert_eq!(parse("x", "[Desktop Entry]\nName=X\nType=Link\nURL=y\n", &english), None);
         assert_eq!(clean_exec("env FOO=1 app --x %f %%"), "env FOO=1 app --x %");
         assert_eq!(program("env FOO=1 /usr/bin/App --x").as_deref(), Some("app"));
+    }
+
+    #[test]
+    fn how_an_entry_opens_another_window() {
+        let read = |text: &str| parse("web", &format!("[Desktop Entry]\nType=Application\nName=Web\nExec=web %U\n{text}"), &Languages::default()).unwrap();
+        let web = read("Actions=new-window;private\n\n[Desktop Action private]\nName=Private\nExec=web --private %U\n\n[Desktop Action new-window]\nName=New\nExec=web --new-window %U\n");
+        assert_eq!((web.exec.as_str(), web.new_window.as_deref()), ("web", Some("web --new-window")));
+        assert_eq!(web.name, "Web");
+        assert!(!web.is_single);
+        assert_eq!(read("\n[Desktop Action new-empty-window]\nExec=web -n\n").new_window.as_deref(), Some("web -n"));
+        assert_eq!(read("\n[Desktop Action NewWindow]\nExec=web -w\n").new_window.as_deref(), Some("web -w"));
+        assert_eq!(read("\n[Desktop Action NewDocument]\nExec=web -d\n").new_window, None);
+        assert!(read("SingleMainWindow=true\n").is_single);
+        assert!(read("X-GNOME-SingleWindow=true\n").is_single);
+    }
+
+    /// Two monitors side by side, 1000 wide: the windows of the first one are at x = 0, and those of the second, at x = 1000.
+    fn on_the_second(w: &Window) -> bool {
+        w.rect.x >= 1000.0
+    }
+
+    fn window(id: u64, class: &str, title: &str, x: f64) -> Window {
+        let rect = Rect::new(x, 0.0, 800.0, 600.0);
+        Window { id, pid: 2, class: class.into(), title: title.into(), rect, focused: id == 1, layer: 0 }
+    }
+
+    fn browser() -> Entry {
+        parse(
+            "web",
+            "[Desktop Entry]\nType=Application\nName=Web\nExec=web %U\n[Desktop Action new-window]\nExec=web --new-window\n",
+            &Languages::default(),
+        )
+        .unwrap()
+    }
+
+    /// Sway opens without the keyboard a window that a rule sends to another monitor.
+    #[test]
+    fn a_new_window_without_the_keyboard_is_found() {
+        let app = entry_launch(&browser(), "web");
+        let editor = window(1, "editor", "Letter", 0.0);
+        let new = window(3, "web", "News", 1000.0);
+        let known = HashSet::from([1, 2]);
+        assert_eq!(newcomer(&app, &[editor.clone(), new.clone()], &known), Some(3));
+        assert_eq!(newcomer(&app, &[editor.clone(), window(2, "web", "Mail", 0.0)], &known), None, "it was already there");
+        let focused = Window { focused: true, ..new.clone() };
+        assert_eq!(newcomer(&app, std::slice::from_ref(&focused), &known), None, "it has the keyboard");
+        let main = window(5, "web", "Mail", 1000.0);
+        assert_eq!(newcomer(&app, &[main.clone(), focused], &known), None, "its dialog has the keyboard");
+        let old = Window { focused: true, ..window(2, "web", "Mail", 0.0) };
+        assert_eq!(newcomer(&app, &[old, main], &known), Some(5), "the one with the keyboard was already there");
+        assert_eq!(newcomer(&app, &[editor, window(4, "chat", "Marta", 0.0)], &known), None, "it is of another app");
+        assert_eq!(newcomer(&app, &[Window { layer: 1, ..new }], &known), None, "a notification");
+    }
+
+    #[test]
+    fn an_app_is_taken_from_the_monitor_where_it_is_wanted() {
+        let there: Option<&dyn Fn(&Window) -> bool> = Some(&on_the_second);
+        let installed = Some((100, browser()));
+        let (first, second) = (window(1, "web", "News", 0.0), window(2, "web", "Mail", 1000.0));
+        let app = |windows: &[Window], there| choose(&["web"], installed.clone(), windows, windows, there).unwrap();
+        // Its window there, also with another one in front on the other monitor.
+        let both = [first.clone(), second.clone()];
+        assert_eq!(app(&both, there).window, Some(2));
+        assert_eq!(app(&both, None).window, Some(1), "nobody says where: as always");
+        // It only has one on the other monitor: that one stays there, and another one opens.
+        let other = app(&both[..1], there);
+        assert_eq!((other.launch.as_str(), other.window, other.only), ("web --new-window", None, None));
+        assert_eq!(app(&both[..1], None).window, Some(1));
+        // It is not open yet.
+        assert_eq!(app(&[], there).launch, "web");
+        // One that does not say how to open another window: opening it again is what opens another one, if it can.
+        let plain = Entry { new_window: None, ..browser() };
+        let again = |windows: &[Window]| choose(&["web"], Some((100, plain.clone())), windows, windows, there).unwrap();
+        let one = again(&both[..1]);
+        assert_eq!((one.launch.as_str(), one.window, one.only), ("web", None, Some(1)));
+        // Of two, the one with the keyboard, also with the other one floating over it.
+        assert_eq!(again(&[window(4, "web", "Find", 0.0), first.clone()]).only, Some(1));
+        // It can only have one window: that one, wherever it is.
+        let single = Entry { is_single: true, ..plain };
+        assert_eq!(choose(&["web"], Some((100, single)), &both[..1], &both[..1], there).unwrap().window, Some(1));
+    }
+
+    /// Spotify on a workspace that is not showing: opened again, it only asks for attention there.
+    #[test]
+    fn the_only_window_of_an_app_can_be_out_of_view() {
+        let there: Option<&dyn Fn(&Window) -> bool> = Some(&on_the_second);
+        let every = [window(3, "editor", "Letter", 0.0), window(1, "web", "News", 0.0)];
+        let app = |entry: Entry, windows: &[Window]| choose(&["web"], Some((100, entry)), windows, &every, there).unwrap();
+        let plain = Entry { new_window: None, ..browser() };
+        let one = app(plain.clone(), &[]);
+        assert_eq!((one.launch.as_str(), one.window, one.only), ("web", None, Some(1)));
+        // Showing it there would change what the user sees on the other monitor.
+        assert_eq!(app(Entry { is_single: true, ..plain.clone() }, &[]).window, None);
+        // The one that shows is the one to take.
+        assert_eq!(app(plain, &[window(2, "web", "Mail", 0.0)]).only, Some(2));
+        // One that can open another window opens it.
+        let other = app(browser(), &[]);
+        assert_eq!((other.launch.as_str(), other.window, other.only), ("web --new-window", None, None));
+    }
+
+    /// Started by a script, its entry does not say of which class its windows are.
+    #[test]
+    fn a_window_known_by_its_title_can_be_the_only_one_of_its_app() {
+        let there: Option<&dyn Fn(&Window) -> bool> = Some(&on_the_second);
+        let chat = parse("run-it", "[Desktop Entry]\nType=Application\nName=Chat\nExec=run-it\n", &Languages::default()).unwrap();
+        let only = |title: &str, x: f64, there| {
+            let windows = [window(1, "electron", title, x)];
+            let app = choose(&["chat"], Some((100, chat.clone())), &windows, &windows, there).unwrap();
+            assert_eq!((app.launch.as_str(), app.window), ("run-it", None));
+            app.only
+        };
+        assert_eq!(only("General - Chat", 1000.0, there), Some(1), "it is already where it is wanted");
+        assert_eq!(only("General - Chat", 0.0, there), Some(1));
+        assert_eq!(only("General - Chat", 1000.0, None), None, "nobody says where: as always");
+        assert_eq!(only("Chat rooms of the world - Web", 1000.0, there), None, "it can be a page");
+    }
+
+    #[test]
+    fn a_window_asked_by_its_title_is_the_one_of_that_monitor_if_there_is_one() {
+        let there: Option<&dyn Fn(&Window) -> bool> = Some(&on_the_second);
+        let (first, second) = (window(1, "web", "Mail - Web", 0.0), window(2, "web", "Mail - Web", 1000.0));
+        let both = [first, second];
+        assert_eq!(choose(&["mail"], None, &both, &both, there).unwrap().window, Some(2));
+        assert_eq!(choose(&["mail"], None, &both, &[], None).unwrap().window, Some(1));
+        // The only one there is, on the other monitor.
+        assert_eq!(choose(&["mail"], None, &both[..1], &both[..1], there).unwrap().window, Some(1));
+        // A page that starts like that is not the program with that name.
+        let program = [window(3, "web", "Mail server settings - Web", 1000.0), window(1, "mail", "Inbox", 0.0)];
+        assert_eq!(choose(&["mail"], None, &program, &program, there).unwrap().window, Some(1));
+        assert_eq!(choose(&["photos"], None, &both, &both, there), None);
     }
 
     #[test]

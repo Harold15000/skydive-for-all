@@ -2,8 +2,10 @@
 //! and the Store ones with their name in the language of the system. They are opened with `shell:AppsFolder\<parsing
 //! name>`, as from the Start menu.
 
+use std::collections::HashSet;
 use std::sync::Mutex;
 
+use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::{
     BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, KF_FLAG_DEFAULT, SHGetKnownFolderItem,
@@ -14,7 +16,7 @@ use windows::core::{PCWSTR, w};
 
 use super::{ensure_com, wide, winlist};
 use crate::core::clock::now_ms;
-use crate::core::desktop::AppLaunch;
+use crate::core::desktop::{AppLaunch, SURE, likeliest};
 use crate::core::safety::Pid;
 
 /// The list is re-read at most this often (unless the requested app is missing).
@@ -62,11 +64,12 @@ pub fn warm() {
     });
 }
 
-/// Lowercase and without accents, for comparison.
+/// Lowercase and without accents or characters of no width (Edge has one in its name), for comparison.
 fn plain(text: &str) -> String {
     text.trim()
         .to_lowercase()
         .chars()
+        .filter(|c| !matches!(c, '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{feff}'))
         .map(|c| match c {
             'á' | 'à' | 'ä' | 'â' => 'a',
             'é' | 'è' | 'ë' | 'ê' => 'e',
@@ -207,6 +210,26 @@ fn window_score(query: &str, title: &str, exe: &str) -> Option<u32> {
     None
 }
 
+/// What to open, with an app in the Start menu and an open window that looks like what was asked for.
+#[derive(Debug, PartialEq, Eq)]
+enum Pick {
+    Window,
+    App,
+    /// The app opens another window. If it can only have one, it is that one.
+    AppOrWindow,
+}
+
+/// `is_here`: the window is on the monitor where it is wanted. `is_its`: it has the name of the app.
+fn what_to_open(by_name: u32, by_window: u32, is_here: bool, is_its: bool) -> Pick {
+    if by_window > by_name && (is_here || !is_its) {
+        Pick::Window
+    } else if by_window >= SURE {
+        Pick::AppOrWindow
+    } else {
+        Pick::App
+    }
+}
+
 /// The prefix of `AppLaunch::launch` for an already open window: it is brought to the front instead of opening
 /// another.
 const WINDOW: &str = "window:";
@@ -230,14 +253,17 @@ fn owns(app: &AppLaunch, pid: Pid) -> bool {
     false
 }
 
-fn window_launch(name: String, h: windows::Win32::Foundation::HWND, pid: Pid) -> AppLaunch {
-    AppLaunch { name, launch: format!("{WINDOW}{}", winlist::raw(h)), process: winlist::process_name(pid) }
+fn window_launch(name: String, h: HWND, pid: Pid) -> AppLaunch {
+    let window = winlist::raw(h);
+    let process = winlist::process_name(pid);
+    AppLaunch { name, launch: format!("{WINDOW}{window}"), process, window: Some(window), only: None }
 }
 
 /// The app with that name. If it already has an open window, that window (it is brought to the front, like macOS
 /// activating a running app); otherwise, the Start menu one. An open window not in the Start menu (a portable
-/// program) also counts, by its title or its program.
-pub fn find(name: &str, own: Pid) -> Option<AppLaunch> {
+/// program) also counts, by its title or its program. With `on`, which says if a window is on the monitor where it is wanted: the
+/// one it has there or, if it has none, the Start menu one, that opens another or finds out that it can only have one.
+pub fn find(name: &str, own: Pid, on: Option<&dyn Fn(HWND) -> bool>) -> Option<AppLaunch> {
     let query = plain(name);
     if query.is_empty() {
         return None;
@@ -251,31 +277,50 @@ pub fn find(name: &str, own: Pid) -> Option<AppLaunch> {
                 Some((best, std::cmp::Reverse(shown.chars().count()), shown.clone(), parsing.clone()))
             })
             .max()
-            .map(|(best, _, shown, parsing)| (best, AppLaunch { process: exe_of(&parsing), name: shown, launch: parsing }))
+            .map(|(best, _, shown, parsing)| {
+                (best, AppLaunch { process: exe_of(&parsing), name: shown, launch: parsing, window: None, only: None })
+            })
     };
     let installed = pick(&catalog(false)).or_else(|| pick(&catalog(true)));
     let windows = winlist::app_windows(own);
+    let is_there = |h: HWND| on.is_none_or(|on| on(h));
     if let Some((_, app)) = &installed {
-        if let Some((h, pid, _)) = windows.iter().find(|(_, pid, _)| owns(app, *pid)) {
+        let mut its = windows.iter().filter(|(_, pid, _)| owns(app, *pid));
+        let first = its.next();
+        if let Some((h, pid, _)) = first.into_iter().chain(its).find(|(h, ..)| is_there(*h)) {
             return Some(window_launch(app.name.clone(), *h, *pid));
         }
+        if let Some((h, ..)) = first {
+            return Some(AppLaunch { only: Some(winlist::raw(*h)), ..app.clone() });
+        }
     }
-    let open = windows
-        .iter()
-        .filter_map(|(h, pid, title)| {
-            let exe = winlist::process_name(*pid).unwrap_or_default();
-            let best = queries.iter().filter_map(|q| window_score(q, title, &exe)).max()?;
-            Some((best, *h, *pid, title.clone()))
-        })
-        // From front to back: with the same note, the one that was more in front wins.
-        .fold(None::<(u32, windows::Win32::Foundation::HWND, Pid, String)>, |best, w| match &best {
-            Some(b) if b.0 >= w.0 => best,
-            _ => Some(w),
-        });
-    match (installed, open) {
-        (Some((by_name, _)), Some((by_window, h, pid, title))) if by_window > by_name => Some(window_launch(title, h, pid)),
-        (Some((_, app)), _) => Some(app),
-        (None, Some((_, h, pid, title))) => Some(window_launch(title, h, pid)),
+    let best = |only_there: bool| {
+        windows
+            .iter()
+            .filter(|(h, ..)| !only_there || is_there(*h))
+            .filter_map(|(h, pid, title)| {
+                let exe = winlist::process_name(*pid).unwrap_or_default();
+                let best = queries.iter().filter_map(|q| window_score(q, title, &exe)).max()?;
+                Some((best, (*h, *pid, title.clone())))
+            })
+            // From front to back: with the same note, the one that was more in front wins.
+            .fold(None::<(u32, (HWND, Pid, String))>, |best, w| match &best {
+                Some(b) if b.0 >= w.0 => best,
+                _ => Some(w),
+            })
+    };
+    match (installed, likeliest(best(true), on.and_then(|_| best(false)))) {
+        (Some((by_name, app)), Some((by_window, (h, pid, title)))) => {
+            let is_here = is_there(h);
+            Some(match what_to_open(by_name, by_window, is_here, !is_here && is_of(&app, h, pid)) {
+                Pick::Window => window_launch(title, h, pid),
+                Pick::App => app,
+                Pick::AppOrWindow => AppLaunch { only: on.map(|_| winlist::raw(h)), ..app },
+            })
+        }
+        (Some((_, app)), None) => Some(app),
+        // One that is only on another monitor is taken to this one.
+        (None, Some((_, (h, pid, title)))) => Some(window_launch(title, h, pid)),
         (None, None) => None,
     }
 }
@@ -295,17 +340,36 @@ pub fn launch(app: &AppLaunch) -> Result<(), String> {
     if result.0 as isize > 32 { Ok(()) } else { Err(format!("ShellExecute: {}", result.0 as isize)) }
 }
 
-/// The front app is this one: the requested window, or by its executable, its Store package, or its name in the
-/// title.
+/// The windows of this app that are minimized.
+pub fn minimized(app: &AppLaunch, own: Pid) -> Vec<u64> {
+    let mut windows = winlist::app_windows(own);
+    windows.retain(|(h, pid, _)| winlist::is_minimized(*h) && is_of(app, *h, *pid));
+    windows.into_iter().map(|(h, ..)| winlist::raw(h)).collect()
+}
+
+/// The front app is this one.
 pub fn is_in_front(app: &AppLaunch) -> bool {
-    let Some((pid, front)) = winlist::foreground() else { return false };
-    if app.launch.strip_prefix(WINDOW).and_then(|r| r.parse::<u64>().ok()) == Some(winlist::raw(front)) {
+    winlist::foreground().is_some_and(|(pid, front)| is_of(app, front, pid))
+}
+
+/// The window that this app has just opened, one that is not among the `known`, if the keyboard is not in one of those.
+pub fn newcomer(app: &AppLaunch, own: Pid, known: &HashSet<u64>) -> Option<HWND> {
+    let is_new = |h: HWND, pid: Pid| !known.contains(&winlist::raw(h)) && is_of(app, h, pid);
+    if winlist::foreground().is_some_and(|(pid, front)| is_new(front, pid)) {
+        return None;
+    }
+    winlist::app_windows(own).into_iter().find(|(h, pid, _)| !winlist::is_minimized(*h) && is_new(*h, *pid)).map(|(h, ..)| h)
+}
+
+/// The window is of this app: the requested one, or by its executable, its Store package, or its name in the title.
+fn is_of(app: &AppLaunch, h: HWND, pid: Pid) -> bool {
+    if app.launch.strip_prefix(WINDOW).and_then(|r| r.parse::<u64>().ok()) == Some(winlist::raw(h)) {
         return true;
     }
     if owns(app, pid) {
         return true;
     }
-    let title = plain(&winlist::title(front));
+    let title = plain(&winlist::title(h));
     let name = plain(&app.name);
     !name.is_empty() && title.contains(&name)
 }
@@ -327,6 +391,26 @@ mod tests {
         assert_eq!(other_language("calculator"), Some("calculadora"));
         assert_eq!(other_language("explorador de archivos"), Some("file explorer"));
         assert_eq!(other_language("chrome"), None);
+    }
+
+    #[test]
+    fn names_are_compared_without_what_nobody_sees() {
+        // Edge writes its own like this.
+        assert_eq!(plain("Nueva pestaña - Personal - Microsoft\u{200b} Edge"), "nueva pestaña - personal - microsoft edge");
+    }
+
+    #[test]
+    fn a_window_on_another_monitor_stays_there_if_the_app_can_open_one() {
+        // «chrome», with «YouTube - Google Chrome» open: it is chrome.exe, and the name in the Start menu only has that word.
+        assert_eq!(what_to_open(50, 90, true, true), Pick::Window);
+        assert_eq!(what_to_open(50, 90, false, true), Pick::AppOrWindow);
+        // «discord»: it can be the only one it has, wherever it is.
+        assert_eq!(what_to_open(100, 90, true, true), Pick::AppOrWindow);
+        assert_eq!(what_to_open(100, 90, false, true), Pick::AppOrWindow);
+        // «notes», with a notes.exe that is not in the Start menu and Sticky Notes, that is.
+        assert_eq!(what_to_open(50, 90, false, false), Pick::Window);
+        // «word», with «Word of the day - Google Chrome» open.
+        assert_eq!(what_to_open(100, 70, false, true), Pick::App);
     }
 
     #[test]

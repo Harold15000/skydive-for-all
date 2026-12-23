@@ -46,6 +46,10 @@ pub enum Rejection {
     ForeignScreen,
     /// The session is blocked: what was typed would go to the lock screen (on Linux).
     SessionLocked,
+    /// It is on a screen that the user does not let the app see (`screens`).
+    HiddenScreen,
+    /// None of the screens that the app may see is connected.
+    NoScreen,
 }
 
 impl Rejection {
@@ -88,6 +92,8 @@ impl Rejection {
             Rejection::BudgetSpent => "budgetSpent",
             Rejection::ForeignScreen => "foreignScreen",
             Rejection::SessionLocked => "sessionLocked",
+            Rejection::HiddenScreen => "hiddenScreen",
+            Rejection::NoScreen => "noScreen",
         }
     }
 
@@ -155,6 +161,8 @@ impl Rejection {
             Rejection::BudgetSpent => "The spending limit was reached.",
             Rejection::ForeignScreen => "Something this test did not open is on screen, so the screen was not sent.",
             Rejection::SessionLocked => "The computer is locked, so nothing was clicked or typed.",
+            Rejection::HiddenScreen => "The user does not let you see that screen.",
+            Rejection::NoScreen => "None of the screens you may see is connected.",
         }
     }
 
@@ -227,6 +235,14 @@ impl Rejection {
             Rejection::SessionLocked => (
                 "Stopped: the computer is locked, and nothing is typed on the lock screen.",
                 "Paré: el ordenador está bloqueado, y no escribo en la pantalla de bloqueo.",
+            ),
+            Rejection::HiddenScreen => (
+                "That is on a screen I may not see. The settings say which ones I may.",
+                "Eso está en una pantalla que no puedo ver. Se eligen en los ajustes.",
+            ),
+            Rejection::NoScreen => (
+                "None of the screens I may see is connected. The settings say which ones.",
+                "No está conectada ninguna de las pantallas que puedo ver. Se eligen en los ajustes.",
             ),
         };
         lang.text(en, es)

@@ -9,6 +9,8 @@ use crate::core::gate::InputAction;
 use crate::core::model::ScriptedModel;
 use crate::core::testkit::{DISPLAY, FakeDesktop, Frames, Recorder};
 
+mod several;
+
 struct Session {
     brain: Brain,
     events: Arc<Mutex<Vec<Event>>>,
@@ -47,6 +49,17 @@ fn session_with(model: ScriptedModel, lessons: Arc<Lessons>, memory: Arc<Memory>
 }
 
 fn session_tuned(model: ScriptedModel, lessons: Arc<Lessons>, memory: Arc<Memory>, tune: impl FnOnce(&mut BrainOptions)) -> Session {
+    session_over(model, lessons, memory, tune, None)
+}
+
+/// With the captures of `source` instead of a single grey monitor.
+fn session_over(
+    model: ScriptedModel,
+    lessons: Arc<Lessons>,
+    memory: Arc<Memory>,
+    tune: impl FnOnce(&mut BrainOptions),
+    source: Option<Arc<dyn FrameSource>>,
+) -> Session {
     let model = Arc::new(model);
     let recorder = Arc::new(Recorder::default());
     let events = Arc::new(Mutex::new(Vec::new()));
@@ -64,7 +77,7 @@ fn session_tuned(model: ScriptedModel, lessons: Arc<Lessons>, memory: Arc<Memory
     let brain = Brain::new(
         options,
         model.clone(),
-        frames.clone(),
+        source.unwrap_or_else(|| frames.clone()),
         desktop.clone(),
         recorder.clone(),
         Arc::new(Gate::new()),
@@ -322,14 +335,14 @@ fn the_gate_looks_before_every_request_and_lets_the_battery_through() {
     assert_ne!(end.kind, EventKind::Failed, "{:?}", s.kinds());
     let sent = s.model.requests.lock().unwrap().len();
     assert!(sent >= 2);
-    assert_eq!(*s.desktop.screen_checks.lock().unwrap(), sent, "one look per request");
+    assert_eq!(*s.desktop.screen_checks.lock().unwrap(), vec![DISPLAY; sent], "one look per request");
     assert!(s.logged("screen_withheld").is_empty());
     s.brain.shutdown();
     // Without the option, it is not checked.
     let plain = session(|_| vec!["done".into()], Arc::new(Lessons::in_memory()));
     plain.brain.submit("hola");
     plain.ending();
-    assert_eq!(*plain.desktop.screen_checks.lock().unwrap(), 0);
+    assert!(plain.desktop.screen_checks.lock().unwrap().is_empty());
     plain.brain.shutdown();
 }
 

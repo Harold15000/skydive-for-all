@@ -37,8 +37,9 @@ use super::keymap::KEY_ESC;
 use super::protocols::global_shortcuts::{hyprland_global_shortcut_v1 as shortcut, hyprland_global_shortcuts_manager_v1 as manager};
 use super::shm::dispatch_for;
 use crate::core::clock::{now_ms, sleep_ms};
-use crate::core::geometry::Point;
+use crate::core::geometry::{Point, Rect};
 use crate::core::rejection::Rejection;
+use crate::core::screens::containing;
 use crate::core::talk::{TalkGesture, TalkKey};
 use crate::run::watch::{Raw, Reaction, Watch};
 
@@ -91,6 +92,25 @@ struct Own {
     button_at: f64,
     /// Where the app last moved the pointer.
     pointer: Option<Point>,
+    /// The compositor is taking the pointer somewhere because the app asked for a window or a monitor.
+    is_warping: bool,
+}
+
+impl Own {
+    /// The pointer is there because of the app.
+    fn moved_pointer(&self, to: Point) -> bool {
+        self.is_warping || self.pointer.is_some_and(|own| is_close(own, to))
+    }
+}
+
+fn is_close(a: Point, b: Point) -> bool {
+    (a.x - b.x).abs() <= 1.5 && (a.y - b.y).abs() <= 1.5
+}
+
+/// It is on another monitor from one look to the next: a window has come up there and the compositor has taken the pointer
+/// with it. A hand that takes it there moves it on both sides.
+fn is_taken_along(monitors: &[Rect], from: Point, to: Point) -> bool {
+    containing(monitors, from) != containing(monitors, to)
 }
 
 /// There is no talk key.
@@ -784,6 +804,17 @@ impl UserWatch {
 
     pub fn own_pointer(&self, at: Point) {
         self.shared.own.lock().unwrap_or_else(|e| e.into_inner()).pointer = Some(at);
+    }
+
+    /// Asks the compositor for a window or a monitor. It can take the pointer there, and that is not the user moving it.
+    pub fn warping<T>(&self, ask: impl FnOnce() -> T) -> T {
+        self.shared.own.lock().unwrap_or_else(|e| e.into_inner()).is_warping = true;
+        let reply = ask();
+        let at = self.compositor.cursor();
+        let mut own = self.shared.own.lock().unwrap_or_else(|e| e.into_inner());
+        own.pointer = at.or(own.pointer);
+        own.is_warping = false;
+        reply
     }
 
     /// The session is blocked: no input is sent.
@@ -1503,7 +1534,6 @@ fn shortcuts_loop(conn: Connection, tx: Sender<Raw>, shared: Arc<Shared>, talk_l
 /// While the companion acts, where the pointer is: if it moved without the companion moving it, it is the user.
 fn cursor_loop(compositor: Compositor, tx: Sender<Raw>, shared: Arc<Shared>) {
     let mut last: Option<Point> = None;
-    let close = |a: Point, b: Point| (a.x - b.x).abs() <= 1.5 && (a.y - b.y).abs() <= 1.5;
     while !shared.quit.load(Ordering::SeqCst) {
         if !shared.acting() {
             last = None;
@@ -1515,8 +1545,9 @@ fn cursor_loop(compositor: Compositor, tx: Sender<Raw>, shared: Arc<Shared>) {
             continue;
         }
         if let Some(p) = compositor.cursor() {
-            if !last.is_some_and(|l| close(l, p)) {
-                let own = shared.own.lock().unwrap_or_else(|e| e.into_inner()).pointer.is_some_and(|o| close(o, p));
+            if !last.is_some_and(|l| is_close(l, p)) {
+                let own = shared.own.lock().unwrap_or_else(|e| e.into_inner()).moved_pointer(p)
+                    || last.is_some_and(|l| is_taken_along(&compositor.places(), l, p));
                 // From the previous location to the new one: the watcher measures the distance between the two.
                 if let (Some(l), false) = (last, own) {
                     let _ = tx.send(Raw::Move { at: l, own: false });
@@ -1596,6 +1627,28 @@ mod tests {
 
     fn device() -> Device {
         Device { path: PathBuf::from("/dev/null"), file: File::open("/dev/null").unwrap(), abs: (None, None) }
+    }
+
+    #[test]
+    fn the_pointer_that_goes_with_a_window_is_not_the_user() {
+        let mut own = Own::default();
+        assert!(!own.moved_pointer(Point::new(10.0, 10.0)));
+        own.pointer = Some(Point::new(10.0, 10.0));
+        assert!(own.moved_pointer(Point::new(11.0, 9.0)));
+        assert!(!own.moved_pointer(Point::new(40.0, 10.0)));
+        own.is_warping = true;
+        assert!(own.moved_pointer(Point::new(2_000.0, 500.0)));
+    }
+
+    /// An app that a rule opens on another monitor, some time after it was launched.
+    #[test]
+    fn the_pointer_that_jumps_to_another_monitor_is_not_the_user() {
+        let monitors = [Rect::new(0.0, 0.0, 1920.0, 1080.0), Rect::new(1920.0, 0.0, 2560.0, 1440.0)];
+        let at = |x: f64| Point::new(x, 540.0);
+        assert!(is_taken_along(&monitors, at(960.0), at(3_200.0)));
+        assert!(is_taken_along(&monitors, at(3_200.0), at(960.0)));
+        assert!(!is_taken_along(&monitors, at(200.0), at(1_900.0)));
+        assert!(!is_taken_along(&monitors[..1], at(200.0), at(1_900.0)));
     }
 
     #[test]

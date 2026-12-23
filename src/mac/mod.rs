@@ -11,6 +11,7 @@ pub mod capture;
 pub mod desktop;
 pub mod hooks;
 pub mod input;
+pub mod monitors;
 pub mod overlay;
 pub mod permissions;
 pub mod window;

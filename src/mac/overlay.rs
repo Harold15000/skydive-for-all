@@ -1,11 +1,12 @@
-//! The marks on the screen on macOS: a borderless panel over the main display, above menus and full-screen apps, that lets
-//! the clicks through and never takes the focus. The capture of the app leaves out its own windows, so the model does not
-//! see them; other recorders do, and that makes it possible to record a guide.
+//! The marks on the screen on macOS: a borderless panel over each display, above menus and full-screen apps, that lets the
+//! clicks through and never takes the focus. One for all of them would not do: a window is only seen on one display when each
+//! has its own spaces. The capture of the app leaves out its own windows, so the model does not see them; other recorders do,
+//! and that makes it possible to record a guide.
 //!
 //! A thread of its own lays the marks out and paints them, only when they change or while they appear or fade. The main
-//! thread, the one of AppKit, puts the finished picture in the panel.
+//! thread, the one of AppKit, puts the finished pictures in the panels.
 
-use std::cell::Cell;
+use std::cell::RefCell;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{TryRecvError, channel};
 use std::sync::{Arc, Condvar, Mutex};
@@ -17,24 +18,33 @@ use objc2::runtime::NSObjectProtocol;
 use objc2::{AllocAnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSColor, NSCompositingOperation, NSImage, NSPanel,
-    NSResponder, NSScreen, NSScreenSaverWindowLevel, NSView, NSWindowCollectionBehavior, NSWindowStyleMask,
+    NSResponder, NSScreenSaverWindowLevel, NSView, NSWindowCollectionBehavior, NSWindowStyleMask,
 };
 use objc2_core_foundation::{CFRunLoop, kCFRunLoopDefaultMode};
-use objc2_core_graphics::{CGDisplayBounds, CGMainDisplayID};
 use objc2_foundation::{NSObject, NSPoint, NSRect, NSSize};
 
+use super::monitors::{Display, displays, frame_of};
 use crate::core::clock::now_ms;
 use crate::core::geometry::{Point, Rect};
-use crate::core::marks::{MarksView, Shown, out_of_date};
+use crate::core::marks::{MarksView, Shown, on_monitor, out_of_date};
 use crate::overlay::{Canvas, Fonts, Where, plan};
 
 /// While something appears or fades, one picture every so often.
 const FRAME_MS: f64 = 16.0;
+/// While there are marks, how often to see if a display was plugged in, moved or taken away.
+const LOOK_AGAIN_MS: f64 = 1_000.0;
 
-/// A finished picture and where it goes, in points from the top left corner of the main display.
+/// A finished picture and where it goes, in points from the top left corner of its display.
 struct Picture {
     canvas: Canvas,
     at: Rect,
+}
+
+/// What has to be seen on a display.
+#[derive(Clone)]
+struct Sheet {
+    display: Display,
+    picture: Option<Arc<Picture>>,
 }
 
 #[derive(Default)]
@@ -48,11 +58,10 @@ struct State {
 struct Shared {
     state: Mutex<State>,
     changed: Condvar,
-    picture: Mutex<Option<Arc<Picture>>>,
-    /// Pixels per point of the main display.
-    scale: AtomicU64,
+    /// The last picture of each display.
+    sheets: Mutex<Vec<Sheet>>,
     frames: AtomicU64,
-    /// How long the last picture took to paint, in µs.
+    /// How long the last pictures took to paint, in µs.
     last_us: AtomicU64,
 }
 
@@ -61,12 +70,8 @@ impl Shared {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn picture(&self) -> Option<Arc<Picture>> {
-        self.picture.lock().unwrap_or_else(|e| e.into_inner()).clone()
-    }
-
-    fn scale(&self) -> f64 {
-        f64::from_bits(self.scale.load(Ordering::SeqCst))
+    fn sheets(&self) -> std::sync::MutexGuard<'_, Vec<Sheet>> {
+        self.sheets.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -75,7 +80,7 @@ define_class!(
     #[unsafe(super(NSView, NSResponder, NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "SkydiveForAllMarksView"]
-    #[ivars = Arc<Shared>]
+    #[ivars = RefCell<Option<Arc<Picture>>>]
     struct MarksPicture;
 
     unsafe impl NSObjectProtocol for MarksPicture {}
@@ -89,7 +94,7 @@ define_class!(
 
         #[unsafe(method(drawRect:))]
         fn draw_rect(&self, _dirty: NSRect) {
-            let Some(picture) = self.ivars().picture() else { return };
+            let Some(picture) = self.ivars().borrow().clone() else { return };
             let Some(image) = super::bgra_image(&picture.canvas.px, picture.canvas.w, picture.canvas.h) else { return };
             let rect = ns_rect(picture.at);
             let image = NSImage::initWithCGImage_size(NSImage::alloc(), &image, rect.size);
@@ -109,8 +114,8 @@ define_class!(
 );
 
 impl MarksPicture {
-    fn new(shared: Arc<Shared>, frame: NSRect, mtm: MainThreadMarker) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(shared);
+    fn new(frame: NSRect, mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(RefCell::new(None));
         // SAFETY: NSView init, on a freshly allocated object.
         unsafe { msg_send![super(this), initWithFrame: frame] }
     }
@@ -125,73 +130,98 @@ fn union(a: Rect, b: Rect) -> Rect {
     Rect::new(x, y, a.max_x().max(b.max_x()) - x, a.max_y().max(b.max_y()) - y)
 }
 
-/// What lives on the main thread.
-struct Ui {
+/// What a display is drawn on. It lives on the main thread.
+struct Pane {
+    display: Display,
     panel: Retained<NSPanel>,
     view: Retained<MarksPicture>,
-    /// What the picture in the panel takes up: the next one has to clean it.
-    painted: Cell<Option<Rect>>,
 }
 
-fn open(shared: Arc<Shared>, mtm: MainThreadMarker) -> Ui {
-    let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1.0, 1.0));
-    let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
-        NSPanel::alloc(mtm),
-        frame,
-        NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel,
-        NSBackingStoreType::Buffered,
-        false,
-    );
-    panel.setOpaque(false);
-    panel.setBackgroundColor(Some(&NSColor::clearColor()));
-    panel.setHasShadow(false);
-    // The user keeps using what is below.
-    panel.setIgnoresMouseEvents(true);
-    // Above the open menus: a guide points at their items.
-    panel.setLevel(NSScreenSaverWindowLevel);
-    panel.setHidesOnDeactivate(false);
-    // SAFETY: the panel is stored while the marks live; closing it does not release it.
-    unsafe { panel.setReleasedWhenClosed(false) };
-    panel.setCollectionBehavior(
-        NSWindowCollectionBehavior::CanJoinAllSpaces
-            | NSWindowCollectionBehavior::FullScreenAuxiliary
-            | NSWindowCollectionBehavior::Stationary
-            | NSWindowCollectionBehavior::IgnoresCycle,
-    );
-    let view = MarksPicture::new(shared.clone(), frame, mtm);
-    panel.setContentView(Some(&view));
-    let ui = Ui { panel, view, painted: Cell::new(None) };
-    fit(&ui, &shared, mtm);
-    ui
-}
-
-/// The panel over the whole main display, the one that is captured, and its scale.
-fn fit(ui: &Ui, shared: &Shared, mtm: MainThreadMarker) {
-    let Some(screen) = NSScreen::screens(mtm).firstObject() else { return };
-    let frame = screen.frame();
-    ui.panel.setFrame_display(frame, false);
-    ui.view.setFrame(NSRect::new(NSPoint::new(0.0, 0.0), frame.size));
-    shared.scale.store(screen.backingScaleFactor().max(1.0).to_bits(), Ordering::SeqCst);
-}
-
-/// Puts the last picture in the panel, or hides it if there is none.
-fn put(ui: &Ui, shared: &Shared, mtm: MainThreadMarker) {
-    let now = shared.picture().map(|p| p.at);
-    let before = ui.painted.replace(now);
-    let Some(now) = now else {
-        ui.panel.orderOut(None);
-        return;
-    };
-    if ui.panel.isVisible() {
-        ui.view.setNeedsDisplayInRect(ns_rect(before.map_or(now, |b| union(b, now))));
-    } else {
-        // The displays may have changed since the last time; and nothing of the last picture may flash.
-        fit(ui, shared, mtm);
-        ui.view.setNeedsDisplay(true);
-        ui.panel.displayIfNeeded();
-        ui.panel.orderFrontRegardless();
+impl Pane {
+    fn open(display: Display, mtm: MainThreadMarker) -> Pane {
+        let frame = frame_of(display.rect);
+        let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
+            NSPanel::alloc(mtm),
+            frame,
+            NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel,
+            NSBackingStoreType::Buffered,
+            false,
+        );
+        panel.setOpaque(false);
+        panel.setBackgroundColor(Some(&NSColor::clearColor()));
+        panel.setHasShadow(false);
+        // The user keeps using what is below.
+        panel.setIgnoresMouseEvents(true);
+        // Above the open menus: a guide points at their items.
+        panel.setLevel(NSScreenSaverWindowLevel);
+        panel.setHidesOnDeactivate(false);
+        // SAFETY: the panel is stored while the marks live; closing it does not release it.
+        unsafe { panel.setReleasedWhenClosed(false) };
+        panel.setCollectionBehavior(
+            NSWindowCollectionBehavior::CanJoinAllSpaces
+                | NSWindowCollectionBehavior::FullScreenAuxiliary
+                | NSWindowCollectionBehavior::Stationary
+                | NSWindowCollectionBehavior::IgnoresCycle,
+        );
+        let view = MarksPicture::new(NSRect::new(NSPoint::new(0.0, 0.0), frame.size), mtm);
+        panel.setContentView(Some(&view));
+        Pane { display, panel, view }
     }
-    shared.frames.fetch_add(1, Ordering::Relaxed);
+
+    /// Puts a picture in the panel, or hides it if there is none.
+    fn put(&self, picture: Option<Arc<Picture>>) {
+        let now = picture.as_ref().map(|p| p.at);
+        // The new one has to clean what the last one takes up.
+        let before = self.view.ivars().replace(picture).map(|p| p.at);
+        let Some(now) = now else {
+            self.panel.orderOut(None);
+            return;
+        };
+        if self.panel.isVisible() {
+            self.view.setNeedsDisplayInRect(ns_rect(before.map_or(now, |b| union(b, now))));
+        } else {
+            // Nothing of the last picture may flash.
+            self.panel.setFrame_display(frame_of(self.display.rect), false);
+            self.view.setNeedsDisplay(true);
+            self.panel.displayIfNeeded();
+            self.panel.orderFrontRegardless();
+        }
+    }
+}
+
+/// The pane of each display.
+struct Ui {
+    panes: RefCell<Vec<Pane>>,
+}
+
+impl Ui {
+    fn open(mtm: MainThreadMarker) -> Ui {
+        Ui { panes: RefCell::new(displays().into_iter().map(|display| Pane::open(display, mtm)).collect()) }
+    }
+
+    /// Puts the last picture of each display in its pane.
+    fn put(&self, shared: &Shared, mtm: MainThreadMarker) {
+        let sheets = shared.sheets().clone();
+        let mut panes = self.panes.borrow_mut();
+        // Its display has gone, or is somewhere else now.
+        panes.retain(|p| {
+            let stays = sheets.iter().any(|s| s.display == p.display);
+            if !stays {
+                p.panel.orderOut(None);
+            }
+            stays
+        });
+        for sheet in sheets {
+            shared.frames.fetch_add(u64::from(sheet.picture.is_some()), Ordering::Relaxed);
+            if let Some(pane) = panes.iter().find(|p| p.display == sheet.display) {
+                pane.put(sheet.picture);
+            } else if sheet.picture.is_some() {
+                let pane = Pane::open(sheet.display, mtm);
+                pane.put(sheet.picture);
+                panes.push(pane);
+            }
+        }
+    }
 }
 
 pub struct Overlay {
@@ -199,19 +229,17 @@ pub struct Overlay {
 }
 
 impl Overlay {
-    /// Opens the panel on the main thread, which must be running its loop (or be this one).
+    /// Opens the panels on the main thread, which must be running its loop (or be this one).
     pub fn start() -> Result<Arc<Overlay>, String> {
         let fonts = Fonts::load()?;
         let shared = Arc::new(Shared {
             state: Mutex::new(State::default()),
             changed: Condvar::new(),
-            picture: Mutex::new(None),
-            scale: AtomicU64::new(2.0f64.to_bits()),
+            sheets: Mutex::default(),
             frames: AtomicU64::new(0),
             last_us: AtomicU64::new(0),
         });
-        let opened = shared.clone();
-        let ui = Arc::new(dispatch2::run_on_main(move |mtm| MainThreadBound::new(open(opened, mtm), mtm)));
+        let ui = Arc::new(dispatch2::run_on_main(|mtm| MainThreadBound::new(Ui::open(mtm), mtm)));
         let painter = shared.clone();
         std::thread::Builder::new()
             .name("marks".into())
@@ -245,11 +273,6 @@ impl MarksView for Overlay {
     }
 }
 
-fn main_display() -> Rect {
-    let b = CGDisplayBounds(CGMainDisplayID());
-    Rect::new(b.origin.x, b.origin.y, b.size.width, b.size.height)
-}
-
 /// The marks at `now` as a picture, cut to the display and to whole pixels.
 fn picture(marks: &[Shown], fonts: &Fonts, now: f64, display: Rect, scale: f64) -> Option<Picture> {
     // The unit of the desktop is already the point.
@@ -266,14 +289,22 @@ fn picture(marks: &[Shown], fonts: &Fonts, now: f64, display: Rect, scale: f64) 
     Some(Picture { canvas, at: Rect::new(x0 / scale, y0 / scale, w as f64 / scale, h as f64 / scale) })
 }
 
-/// The thread of the marks: a picture with each change, and one after another while they move. Still marks cost nothing.
+/// The marks at `now`, each on its display.
+fn sheets(marks: &[Shown], fonts: &Fonts, now: f64, displays: Vec<Display>) -> Vec<Sheet> {
+    let own = |d: &Display| picture(&on_monitor(marks, d.rect), fonts, now, d.rect, d.scale).map(Arc::new);
+    displays.into_iter().map(|display| Sheet { picture: own(&display), display }).collect()
+}
+
+/// The thread of the marks: a picture with each change, and one after another while they move. Still marks are not painted again
+/// unless the displays change.
 fn paint(shared: &Arc<Shared>, fonts: &Fonts, ui: &Arc<MainThreadBound<Ui>>) {
-    let mut next = f64::INFINITY;
+    let (mut next, mut look_at) = (f64::INFINITY, f64::INFINITY);
+    let mut painted_on = Vec::new();
     loop {
-        let (marks, closed) = {
+        let (marks, closed, is_new) = {
             let mut state = shared.state();
             loop {
-                let left = next - now_ms();
+                let left = next.min(look_at) - now_ms();
                 if state.fresh || state.closed || left <= 0.0 {
                     break;
                 }
@@ -284,17 +315,22 @@ fn paint(shared: &Arc<Shared>, fonts: &Fonts, ui: &Arc<MainThreadBound<Ui>>) {
                     shared.changed.wait(state).unwrap_or_else(|e| e.into_inner())
                 };
             }
-            state.fresh = false;
-            (if state.closed { Vec::new() } else { state.marks.clone() }, state.closed)
+            let is_new = std::mem::take(&mut state.fresh) || state.closed;
+            (if state.closed { Vec::new() } else { state.marks.clone() }, state.closed, is_new)
         };
-        let (started, now) = (Instant::now(), now_ms());
-        let made = picture(&marks, fonts, now, main_display(), shared.scale()).map(Arc::new);
+        let (started, now, on) = (Instant::now(), now_ms(), displays());
+        look_at = if marks.iter().all(|m| m.gone(now)) { f64::INFINITY } else { now + LOOK_AGAIN_MS };
+        if !is_new && now < next && on == painted_on {
+            continue;
+        }
+        painted_on = on.clone();
+        let made = sheets(&marks, fonts, now, on);
         shared.last_us.store(started.elapsed().as_micros() as u64, Ordering::Relaxed);
-        *shared.picture.lock().unwrap_or_else(|e| e.into_inner()) = made;
+        *shared.sheets() = made;
         let (shared_, ui_) = (shared.clone(), ui.clone());
         DispatchQueue::main().exec_async(move || {
             if let Some(mtm) = MainThreadMarker::new() {
-                put(ui_.get(mtm), &shared_, mtm);
+                ui_.get(mtm).put(&shared_, mtm);
             }
         });
         if closed {
@@ -305,8 +341,8 @@ fn paint(shared: &Arc<Shared>, fonts: &Fonts, ui: &Arc<MainThreadBound<Ui>>) {
     }
 }
 
-/// `marks TIMES`: a red circle on the main display, looked at with the capture of the app, which has to leave it out.
-/// Returns the line of the measurement; it only counts pixels.
+/// `marks TIMES`: a red circle on each display, looked at with the captures of the app, which have to leave it out. Returns a
+/// line of the measurement for each one; it only counts pixels.
 pub fn probe(times: u32) -> Result<String, String> {
     let mtm = MainThreadMarker::new().ok_or("marks: not on the main thread")?;
     NSApplication::sharedApplication(mtm).setActivationPolicy(NSApplicationActivationPolicy::Accessory);
@@ -329,30 +365,48 @@ pub fn probe(times: u32) -> Result<String, String> {
 
 fn measure(times: u32) -> Result<String, String> {
     use crate::core::clock::sleep_ms;
-    use crate::core::screen::settled;
+    use crate::core::screen::{Frame, FrameSource, settled};
     use crate::overlay::{probe_mark, red_pixels};
+    struct Look {
+        frames: Arc<dyn FrameSource>,
+        first: Arc<Frame>,
+        excluded: Vec<usize>,
+    }
     let overlay = Overlay::start()?;
-    let frames = super::capture::MacFrames::start()?;
+    let captures = super::capture::MacFrames::start()?;
+    let mut all: Vec<Arc<dyn FrameSource>> = captures.screens().into_iter().filter_map(|s| s.frames).collect();
+    if all.is_empty() {
+        all.push(captures.clone());
+    }
     let stop = || false;
-    let first = settled(&*frames, now_ms() + 200.0, None, 5000.0, &stop).ok_or("the capture gave no images")?;
-    let (mark, _) = probe_mark(frames.display());
-    let (mut excluded, mut paint_us) = (Vec::new(), 0);
+    let (mut marks, mut looks, mut paint_us) = (Vec::new(), Vec::new(), 0);
+    for frames in all {
+        let first = settled(&*frames, now_ms() + 200.0, None, 5000.0, &stop).ok_or("the capture gave no images")?;
+        marks.extend(probe_mark(first.geometry.display).0);
+        looks.push(Look { frames, first, excluded: Vec::new() });
+    }
     for _ in 0..times {
-        overlay.show(mark.clone());
+        overlay.show(marks.clone());
         sleep_ms(400.0);
-        let with = settled(&*frames, now_ms(), None, 2000.0, &stop).ok_or("the capture stopped")?;
-        excluded.push(red_pixels(&with.image, &first.image));
+        for look in &mut looks {
+            let with = settled(&*look.frames, now_ms(), None, 2000.0, &stop).ok_or("the capture stopped")?;
+            look.excluded.push(red_pixels(&with.image, &look.first.image));
+        }
         paint_us = paint_us.max(overlay.last_frame_us());
         overlay.show(Vec::new());
         sleep_ms(200.0);
     }
     overlay.close();
-    Ok(format!(
-        "marks times={times} red_excluded={excluded:?} paint_us_max={paint_us} frames={} image={}x{}\n",
-        overlay.frames(),
-        first.image.width,
-        first.image.height
-    ))
+    let line = |look: &Look| {
+        format!(
+            "marks times={times} red_excluded={:?} paint_us_max={paint_us} frames={} image={}x{}\n",
+            look.excluded,
+            overlay.frames(),
+            look.first.image.width,
+            look.first.image.height
+        )
+    };
+    Ok(looks.iter().map(line).collect())
 }
 
 #[cfg(test)]
@@ -360,18 +414,34 @@ mod tests {
     use super::*;
     use crate::core::marks::{Lit, Mark, Shape};
 
+    fn circle(x: f64, y: f64) -> Shown {
+        let shape = Shape::Circle { center: Point::new(x, y), r: 40.0 };
+        let mark = Mark { id: 1, shape, drawn_at: -10_000.0, name: None, lit: Lit::Off, struck_at: None, kept: false };
+        Shown { mark, fade_at: None }
+    }
+
     #[test]
     fn a_picture_is_cut_to_whole_pixels_of_the_display() {
         let fonts = Fonts::load().unwrap();
         let display = Rect::new(0.0, 0.0, 400.0, 300.0);
-        let shape = Shape::Circle { center: Point::new(390.0, 150.0), r: 40.0 };
-        let mark = Mark { id: 1, shape, drawn_at: -10_000.0, name: None, lit: Lit::Off, struck_at: None, kept: false };
-        let shown = [Shown { mark, fade_at: None }];
+        let shown = [circle(390.0, 150.0)];
         let p = picture(&shown, &fonts, 0.0, display, 2.0).unwrap();
         // It ends at the edge of the display, and its size in points is its size in pixels by the scale.
         assert_eq!(p.at.max_x(), 400.0);
         assert_eq!((p.canvas.w as f64, p.canvas.h as f64), (p.at.w * 2.0, p.at.h * 2.0));
         assert!(p.canvas.px.chunks_exact(4).any(|px| px[2] > 200 && px[3] == 255), "the red of the ring");
         assert!(picture(&[], &fonts, 0.0, display, 2.0).is_none());
+    }
+
+    #[test]
+    fn each_mark_goes_on_its_display() {
+        let fonts = Fonts::load().unwrap();
+        let main = Display { rect: Rect::new(0.0, 0.0, 400.0, 300.0), scale: 2.0 };
+        let left = Display { rect: Rect::new(-500.0, -100.0, 500.0, 400.0), scale: 1.0 };
+        let made = sheets(&[circle(-250.0, 100.0)], &fonts, 0.0, vec![left, main]);
+        assert_eq!(made.iter().map(|s| (s.display, s.picture.is_some())).collect::<Vec<_>>(), [(left, true), (main, false)]);
+        // Its place counts from the corner of its display.
+        let at = made[0].picture.as_ref().unwrap().at;
+        assert!((at.x + at.w / 2.0 - 250.0).abs() <= 1.0 && (at.y + at.h / 2.0 - 200.0).abs() <= 1.0, "{at:?}");
     }
 }

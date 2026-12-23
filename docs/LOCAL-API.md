@@ -38,7 +38,8 @@ curl -s -H "Authorization: Bearer $token" http://127.0.0.1:47613/task \
 | `POST /show-panel` | | 202. Opens the settings on the screen of the user |
 | `POST /quit` | | Closes the app |
 | `GET /windows` | | `windows`: title, program, rectangle and focus of the app windows |
-| `GET /screen` | `?x=&y=&w=&h=` (optional) | A JPEG of the screen, or of that region at full resolution. Its geometry goes in the header `X-skydive-for-all-meta` |
+| `GET /screens` | | [`screens`](#screens): the monitors, where they are and which ones the app may see |
+| `GET /screen` | `?x=&y=&w=&h=` (optional) | A JPEG of the screen where the user is, or of that region at full resolution. Its geometry goes in the header `X-skydive-for-all-meta`. 403 if the user is on a screen that the app may not see, and 400 if the region is on one |
 | `GET /lessons` | | `lessons` (text) and `length` |
 | `POST /lessons` | `text` | Adds a lesson. `outcome`: `kept`, `kept_cut`, `known` or `full` |
 | `PUT /lessons` | `text` | Replaces all the lessons, one per line |
@@ -74,6 +75,24 @@ the token does not open it, and what opens it is not valid here.
 `no_action`, `unverified`, `stopped` and `failed`. In `waiting`, a guide has marked a step and waits for the user to do it. The
 phase `paused` is a task that the user interrupted; the field `paused` is the whole app on hold. `title` and `detail` are the
 words of the capsule, in the language of the app: they can contain what the user said. The fields of `system` depend on the operating system.
+
+## Screens
+
+From left to right and from top to bottom, which is how the app numbers them.
+
+```json
+{"id": "DP-1", "name": "Dell U2720Q", "place": "left", "x": -1920, "y": 0, "width": 3840, "height": 2160, "scale": 2.0, "pointer": false, "seen": true}
+```
+
+| Field | |
+| --- | --- |
+| `id` | What to write in the [settings](CONFIGURATION.md#several-monitors) `screens` and `open_on`. It is the same after restarting |
+| `name` | The one people know it by |
+| `place` | `left`, `right`, `middle`, `top`, `bottom right`, `second from the left`… Empty if there is only one |
+| `x`, `y` | Its corner on the desktop, in the same coordinates as the rectangles of the windows |
+| `width`, `height` | In physical pixels. On macOS and Linux, divide them by `scale` to have its size on the desktop |
+| `pointer` | The user is on it: it has the pointer or, on Linux, the focus |
+| `seen` | The app may see it and act on it |
 
 ## Result
 

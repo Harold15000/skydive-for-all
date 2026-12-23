@@ -1,6 +1,8 @@
 //! What the core needs from each system. `LiveDesktop` from OVC (MIT, commit f343f64), with app opening split into
 //! find, launch, and verify, so the logic (blocks, gate, wait) stays in the core.
 
+use std::collections::HashSet;
+
 use super::geometry::{Point, Rect};
 use super::rejection::Rejection;
 use super::safety::{ElementRef, Pid, Target, WindowStamp};
@@ -18,6 +20,22 @@ pub struct AppLaunch {
     pub name: String,
     pub launch: String,
     pub process: Option<String>,
+    /// The window it already has, which is the one that comes to the front. None if it opens another one, or it is unknown.
+    pub window: Option<u64>,
+    /// For one that is wanted on a monitor, and opens again: the window that it surely has, if it may be the only one it can have.
+    /// It can be there, on another monitor or out of view.
+    pub only: Option<u64>,
+}
+
+/// From here, a window looks like an app by its whole title, by its program or by how its title ends. Less than that can be a page
+/// that talks about something else.
+pub const SURE: u32 = 80;
+
+/// For an app that is wanted on a monitor, the window that looks most like it, each with how much, from 0 to 100: the best one there
+/// or, if that one is not sure, a better one anywhere.
+pub fn likeliest<W>(there: Option<(u32, W)>, anywhere: Option<(u32, W)>) -> Option<(u32, W)> {
+    let enough = there.as_ref().map_or(0, |(score, _)| if *score >= SURE { 100 } else { *score });
+    anywhere.filter(|(score, _)| *score > enough).or(there)
 }
 
 pub trait Desktop: Send + Sync {
@@ -38,6 +56,11 @@ pub trait Desktop: Send + Sync {
     fn app_name(&self, pid: Pid) -> Option<String>;
     /// All windows from front to back. Those that let clicks pass do not count.
     fn windows(&self) -> Vec<WindowStamp>;
+    /// The window with the keyboard: the first one of the app in front.
+    fn front_window(&self) -> Option<WindowStamp> {
+        let front = self.front_app()?.pid;
+        self.windows().into_iter().find(|w| w.pid == front && w.layer == 0 && !w.is_own && !w.bounds.is_empty())
+    }
     /// Secure input active system-wide (no equivalent on Windows and Linux: false).
     fn secure_input(&self) -> bool {
         false
@@ -50,15 +73,36 @@ pub trait Desktop: Send + Sync {
     fn apps(&self) -> Vec<String>;
     fn find_app(&self, name: &str) -> Option<AppLaunch>;
     fn launch(&self, app: &AppLaunch) -> Result<(), String>;
+    /// With several monitors, the app with that name to have it on the one at `display`: the window it has there or, if it has
+    /// none, another one. An app that can only have one window gives that one, wherever it is.
+    fn find_app_on(&self, name: &str, _display: Rect) -> Option<AppLaunch> {
+        self.find_app(name)
+    }
+    /// `launch`, asking for the monitor at `display` where the system allows it. The window can still come up elsewhere.
+    fn launch_on(&self, app: &AppLaunch, _display: Rect) -> Result<(), String> {
+        self.launch(app)
+    }
+    /// The windows that this app already has and may not be in `windows`: minimized, hidden, or on a workspace that is not
+    /// showing.
+    fn out_of_view(&self, _app: &AppLaunch) -> Vec<u64> {
+        Vec::new()
+    }
+    /// If this app, which has just been opened, has a window that is not one of `known` and it does not have the keyboard, gives
+    /// it. For the systems where a new window can come up without it.
+    fn bring_new(&self, _app: &AppLaunch, _known: &HashSet<u64>) {}
+    /// Takes a window to the monitor at `display`, and the keyboard with it.
+    fn move_window(&self, _window: u64, _display: Rect) -> Result<(), String> {
+        Err("this system cannot move windows".into())
+    }
     fn is_in_front(&self, app: &AppLaunch) -> bool;
     /// The capsule window while on screen.
     fn capsule_window(&self) -> Option<u64> {
         None
     }
-    /// For `only_new_windows` (the tests on a PC with someone's stuff): Ok if everything visible on the captured
-    /// screen belongs to the tests (`core::allow`). Err says what does not, without titles. A system that cannot
-    /// check says no: without the check, nothing is sent.
-    fn screen_is_new(&self, _gate: &super::allow::NewWindows) -> Result<(), String> {
+    /// For `only_new_windows` (the tests on a PC with someone's stuff): Ok if everything visible on the monitor at
+    /// `display`, whose image is going to be sent, belongs to the tests (`core::allow`). Err says what does not,
+    /// without titles. A system that cannot check says no: without the check, nothing is sent.
+    fn screen_is_new(&self, _gate: &super::allow::NewWindows, _display: Rect) -> Result<(), String> {
         Err("this system cannot check it".into())
     }
     /// Apps that would open what this command opens in the file explorer, by program name and by what the system
@@ -195,6 +239,18 @@ pub fn menu_entry(label: &str) -> (Option<&'static str>, Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_word_in_a_title_there_is_worth_less_than_the_app_itself_elsewhere() {
+        // «code», with «Code review - Chrome» there and code.exe on another monitor.
+        assert_eq!(likeliest(Some((70, "page")), Some((90, "app"))), Some((90, "app")));
+        // With nothing better anywhere, that one.
+        assert_eq!(likeliest(Some((70, "page")), Some((70, "other"))), Some((70, "page")));
+        // By the end of its title it is of the app too, and it is there.
+        assert_eq!(likeliest(Some((80, "there")), Some((90, "elsewhere"))), Some((80, "there")));
+        assert_eq!(likeliest(None, Some((50, "elsewhere"))), Some((50, "elsewhere")));
+        assert_eq!(likeliest(Some((50, "there")), None), Some((50, "there")));
+    }
 
     #[test]
     fn a_menu_entry_gives_its_verb_and_the_apps_it_may_name() {

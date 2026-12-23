@@ -236,11 +236,13 @@ pub struct EarlierScreen {
     pub signature: Vec<u8>,
     /// The app that was in front.
     pub app: Option<String>,
+    /// With several monitors, the number of the one it was on.
+    pub monitor: Option<usize>,
 }
 
 impl EarlierScreen {
-    pub fn new(frame: &Frame, app: Option<String>) -> EarlierScreen {
-        EarlierScreen { id: frame.id, jpeg: frame.jpeg(), signature: frame.signature.clone(), app }
+    pub fn new(frame: &Frame, app: Option<String>, monitor: Option<usize>) -> EarlierScreen {
+        EarlierScreen { id: frame.id, jpeg: frame.jpeg(), signature: frame.signature.clone(), app, monitor }
     }
 
     pub fn data_url(&self) -> String {
@@ -267,10 +269,12 @@ fn is_another(a: &[u8], b: &[u8]) -> bool {
 impl EarlierScreens {
     /// Takes the image from the next request and returns the previous ones worth showing with it, oldest to newest. A
     /// blocked app's screen is never stored.
-    pub fn see(&mut self, frame: &Frame, app: Option<String>, blocked: bool) -> Vec<EarlierScreen> {
+    pub fn see(&mut self, frame: &Frame, app: Option<String>, monitor: Option<usize>, blocked: bool) -> Vec<EarlierScreen> {
+        let is_here = |s: &EarlierScreen| s.app == app && s.monitor == monitor;
         if let Some(last) = self.last.take() {
-            if last.app != app || is_another(&frame.signature, &last.signature) {
-                self.left.retain(|s| !(s.app == last.app && !is_another(&s.signature, &last.signature)));
+            if !is_here(&last) || is_another(&frame.signature, &last.signature) {
+                let is_same = |s: &EarlierScreen| s.app == last.app && s.monitor == last.monitor;
+                self.left.retain(|s| !(is_same(s) && !is_another(&s.signature, &last.signature)));
                 self.left.push(last);
                 if self.left.len() > EARLIER_LIMIT {
                     let extra = self.left.len() - EARLIER_LIMIT;
@@ -278,13 +282,13 @@ impl EarlierScreens {
                 }
             }
         }
-        self.last = if blocked { None } else { Some(EarlierScreen::new(frame, app.clone())) };
-        let others: Vec<usize> = self.left.iter().enumerate().filter(|(_, s)| s.app != app).map(|(i, _)| i).collect();
+        self.last = if blocked { None } else { Some(EarlierScreen::new(frame, app.clone(), monitor)) };
+        let others: Vec<usize> = self.left.iter().enumerate().filter(|(_, s)| !is_here(s)).map(|(i, _)| i).collect();
         let own: Vec<usize> = self
             .left
             .iter()
             .enumerate()
-            .filter(|(_, s)| s.app == app && is_another(&frame.signature, &s.signature))
+            .filter(|(_, s)| is_here(s) && is_another(&frame.signature, &s.signature))
             .map(|(i, _)| i)
             .collect();
         let mut picked: Vec<usize> = others[others.len().saturating_sub(FROM_OTHER_APPS)..]
@@ -360,14 +364,27 @@ mod tests {
         let white = Frame::from_image(Bgra::filled(320, 200, 255, 255, 255), display, 1.0);
         let black = Frame::from_image(Bgra::filled(320, 200, 0, 0, 0), display, 2.0);
         let mut e = EarlierScreens::default();
-        assert!(e.see(&white, Some("a".into()), false).is_empty());
+        assert!(e.see(&white, Some("a".into()), None, false).is_empty());
         // Another app: the previous screen is shown.
-        let shown = e.see(&black, Some("b".into()), false);
+        let shown = e.see(&black, Some("b".into()), None, false);
         assert_eq!(shown.len(), 1);
         assert_eq!(shown[0].id, white.id);
         // A blocked app is not stored.
         let mut e = EarlierScreens::default();
-        e.see(&white, Some("vault".into()), true);
-        assert!(e.see(&black, Some("b".into()), false).is_empty());
+        e.see(&white, Some("vault".into()), None, true);
+        assert!(e.see(&black, Some("b".into()), None, false).is_empty());
+    }
+
+    #[test]
+    fn the_same_app_on_two_monitors_is_two_earlier_screens() {
+        let display = Rect::new(0.0, 0.0, 320.0, 200.0);
+        let white = || Frame::from_image(Bgra::filled(320, 200, 255, 255, 255), display, 1.0);
+        let mut e = EarlierScreens::default();
+        assert!(e.see(&white(), Some("a".into()), Some(1), false).is_empty());
+        // They look alike, but it is another monitor.
+        let shown = e.see(&white(), Some("a".into()), Some(2), false);
+        assert_eq!(shown.iter().map(|s| s.monitor).collect::<Vec<_>>(), [Some(1)]);
+        // Still on it, the other one is still worth showing.
+        assert_eq!(e.see(&white(), Some("a".into()), Some(2), false).len(), 1);
     }
 }

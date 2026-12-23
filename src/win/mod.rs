@@ -14,6 +14,7 @@ pub mod desktop;
 pub mod hooks;
 pub mod input;
 pub mod key;
+pub mod monitors;
 pub mod opening;
 pub mod overlay;
 pub mod uia;

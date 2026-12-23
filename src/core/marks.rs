@@ -343,6 +343,11 @@ pub fn out_of_date(marks: &[Shown], painted: f64) -> f64 {
     marks.iter().filter_map(|m| m.next_change(painted)).fold(f64::INFINITY, f64::min)
 }
 
+/// The marks of a monitor, for the systems that draw each one apart: the place a mark refers to says which one it is on.
+pub fn on_monitor(marks: &[Shown], monitor: Rect) -> Vec<Shown> {
+    marks.iter().filter(|m| monitor.contains(m.mark.shape.anchor())).cloned().collect()
+}
+
 /// How marks are drawn in a system.
 pub trait MarksView: Send + Sync {
     /// Current marks. Arrive with every change; must not wait for anything.
@@ -503,6 +508,8 @@ struct State {
     cues: Vec<Cue>,
     generation: u64,
     waiting: Option<UserWait>,
+    /// The monitor that the last awaited step was asked from.
+    asked_from: Option<Rect>,
     /// The task in progress is a walk: the user's mouse and keys are part of it until it ends.
     walking: bool,
     /// The time of a click whose location the system did not report: the zone changing confirms it.
@@ -682,10 +689,8 @@ impl Board {
 
     /// What the current marks occupy in the `monitor` captures.
     pub fn occupied(&self, now: f64, monitor: Rect) -> Vec<Rect> {
-        match self.view().filter(|v| v.in_captures()) {
-            Some(view) => view.occupied(&self.snapshot(now), monitor),
-            None => Vec::new(),
-        }
+        let Some(view) = self.view().filter(|v| v.in_captures()) else { return Vec::new() };
+        view.occupied(&on_monitor(&self.snapshot(now), monitor), monitor)
     }
 
     /// Sends the current state to the system, without the lock taken.
@@ -895,6 +900,15 @@ impl Board {
             }
         }
         self.changed(now);
+    }
+
+    /// The model asks for the next step from an image of this monitor. If it says no zone, what the user does is looked for on it.
+    pub fn ask_from(&self, display: Rect) {
+        self.lock().asked_from = Some(display);
+    }
+
+    pub fn asked_from(&self) -> Option<Rect> {
+        self.lock().asked_from
     }
 
     /// How the awaited step goes, or None if it is no longer awaited. A click that did it is spent: it does not do the next
@@ -1228,22 +1242,22 @@ impl Board {
 
     /// What is told to the model with each image, which does not show them: its own. None if there are no marks in it.
     pub fn describe(&self, g: &Geometry, now: f64) -> Option<String> {
+        self.told(&[(None, *g)], now)
+    }
+
+    /// The same with several monitors, each with its number: also the marks of those that this request does not show.
+    pub fn describe_on(&self, screens: &[(usize, Geometry)], now: f64) -> Option<String> {
+        let screens: Vec<(Option<usize>, Geometry)> = screens.iter().map(|(number, g)| (Some(*number), *g)).collect();
+        self.told(&screens, now)
+    }
+
+    fn told(&self, screens: &[(Option<usize>, Geometry)], now: f64) -> Option<String> {
         let (marks, follow, cues) = {
             let mut s = self.lock();
             s.prune(now);
             (s.marks.iter().filter(|m| !m.is_outside()).cloned().collect::<Vec<_>>(), s.follow, s.cues.len())
         };
         let kept = marks.iter().all(|m| m.kept);
-        let listed: Vec<String> = marks
-            .iter()
-            .filter_map(|m| {
-                let text = m.shape.to_image(g)?.describe_named(m.name.as_deref());
-                Some(if m.kept && !kept { format!("{text} (kept until the user removes it)") } else { text })
-            })
-            .collect();
-        if listed.is_empty() && follow.is_none() {
-            return None;
-        }
         let guide = marks.iter().any(|m| m.shape.is_guide()) || follow.is_some();
         let how = if kept {
             "kept until the user removes them"
@@ -1253,20 +1267,35 @@ impl Board {
             "they fade by themselves"
         };
         let mut out = String::new();
-        if !listed.is_empty() {
-            out = format!(" Your marks on the screen, which the image does not show ({how}): {}.", listed.join("; "));
+        for (number, g) in screens {
+            let listed: Vec<String> = marks
+                .iter()
+                .filter_map(|m| {
+                    let text = m.shape.to_image(g)?.describe_named(m.name.as_deref());
+                    Some(if m.kept && !kept { format!("{text} (kept until the user removes it)") } else { text })
+                })
+                .collect();
+            if !listed.is_empty() {
+                let screen = number.map_or_else(|| "the screen".to_string(), |k| format!("screen {k}"));
+                out += &format!(" Your marks on {screen}, which the image does not show ({how}): {}.", listed.join("; "));
+            }
         }
-        if let Some(area) = follow {
+        // Among several, the line is on only one of them.
+        let holds = |g: &Geometry, area: &Rect| screens.len() == 1 || g.display.contains(Point::new(area.x, area.y));
+        if let Some(area) = follow
+            && let Some((number, g)) = screens.iter().find(|(_, g)| holds(g, &area))
+        {
             let a = area_to_image(&area, g);
+            let screen = number.map(|k| format!(" on screen {k}")).unwrap_or_default();
             out += &format!(
-                " You are following the moving line in {} {} {} {}, with {cues} cues waiting.",
+                " You are following the moving line in {} {} {} {}{screen}, with {cues} cues waiting.",
                 n(a.x),
                 n(a.y),
                 n(a.w),
                 n(a.h)
             );
         }
-        Some(out)
+        (!out.is_empty()).then_some(out)
     }
 
     /// A capture for the model without the marks, where they appear in captures (Linux). `take` receives since when
@@ -1339,27 +1368,42 @@ impl Trail {
     /// What goes with the spoken words: the last location and up to three previous ones, in the image. None without
     /// samples.
     pub fn describe(points: &[Point], g: &Geometry) -> Option<String> {
+        Trail::told(points, &[(None, *g)])
+    }
+
+    /// The same with several monitors, each with its number: every location says which one it is on.
+    pub fn describe_on(points: &[Point], screens: &[(usize, Geometry)]) -> Option<String> {
+        let screens: Vec<(Option<usize>, Geometry)> = screens.iter().map(|(number, g)| (Some(*number), *g)).collect();
+        Trail::told(points, &screens)
+    }
+
+    fn told(points: &[Point], screens: &[(Option<usize>, Geometry)]) -> Option<String> {
         let last = *points.last()?;
         let inside = |p: Point| {
-            let i = g.to_image(p);
-            (i.x >= 0.0 && i.y >= 0.0 && i.x < g.width as f64 && i.y < g.height as f64).then_some(i)
+            screens.iter().find_map(|(number, g)| {
+                let i = g.to_image(p);
+                (i.x >= 0.0 && i.y >= 0.0 && i.x < g.width as f64 && i.y < g.height as f64).then_some((*number, i))
+            })
         };
         let Some(now) = inside(last) else {
             return Some("(The user's pointer was on another screen while saying it.)".into());
         };
-        let mut earlier: Vec<Point> = Vec::new();
+        let mut earlier: Vec<(Option<usize>, Point)> = Vec::new();
         let mut from = now;
         for p in points.iter().rev().skip(1).filter_map(|p| inside(*p)) {
             if earlier.len() == TRAIL_EARLIER {
                 break;
             }
-            if (p.x - from.x).hypot(p.y - from.y) >= TRAIL_GAP {
+            if p.0 != from.0 || (p.1.x - from.1.x).hypot(p.1.y - from.1.y) >= TRAIL_GAP {
                 earlier.push(p);
                 from = p;
             }
         }
         earlier.reverse();
-        let at = |p: &Point| format!("{} {}", n(p.x), n(p.y));
+        let at = |(number, p): &(Option<usize>, Point)| {
+            let screen = number.map(|k| format!(" on screen {k}")).unwrap_or_default();
+            format!("{} {}{screen}", n(p.x), n(p.y))
+        };
         Some(if earlier.is_empty() {
             format!("(The user's pointer while saying it: {}.)", at(&now))
         } else {
@@ -1519,6 +1563,49 @@ callout 40 50 «Llamar a Juan»."
         assert!(board.describe(&g, 20.0).unwrap().contains("(kept until the user removes them)"));
     }
 
+    #[test]
+    fn each_monitor_draws_only_its_marks() {
+        let at = |x: f64| Shown {
+            mark: Mark {
+                id: 1,
+                shape: Shape::Check { at: Point::new(x, 300.0) },
+                drawn_at: 0.0,
+                name: None,
+                lit: Lit::Off,
+                struck_at: None,
+                kept: false,
+            },
+            fade_at: None,
+        };
+        let (left, right) = (Rect::new(-1280.0, 0.0, 1280.0, 720.0), Rect::new(0.0, 0.0, 1920.0, 1080.0));
+        let marks = [at(-10.0), at(0.0), at(500.0), at(5_000.0)];
+        assert_eq!(on_monitor(&marks, left), [at(-10.0)]);
+        assert_eq!(on_monitor(&marks, right), [at(0.0), at(500.0)]);
+    }
+
+    #[test]
+    fn with_several_monitors_each_mark_is_told_with_its_screen() {
+        let (board, _) = board();
+        let left = Geometry { display: Rect::new(0.0, 0.0, 1920.0, 1080.0), width: 1280, height: 720 };
+        let both = [(1, left), (2, geometry())];
+        assert_eq!(board.describe_on(&both, 0.0), None);
+        board.add(Shape::Circle { center: Point::new(3200.0, 720.0), r: 60.0 }, 0.0);
+        board.add(Shape::Point { at: Point::new(15.0, 30.0), label: None }, 0.0);
+        assert_eq!(
+            board.describe_on(&both, 10.0).unwrap(),
+            " Your marks on screen 1, which the image does not show (they fade by themselves): point 10 20. Your marks on screen 2, \
+which the image does not show (they fade by themselves): circle 640 360 30."
+        );
+        // The line that it follows is on one of them.
+        board.clear(20.0);
+        board.follow(Rect::new(1920.0, 1000.0, 2560.0, 80.0), 30.0);
+        assert_eq!(
+            board.describe_on(&both, 40.0).unwrap(),
+            " You are following the moving line in 0 500 1280 40 on screen 2, with 0 cues waiting."
+        );
+        assert_eq!(board.describe(&geometry(), 40.0).unwrap(), " You are following the moving line in 0 500 1280 40, with 0 cues waiting.");
+    }
+
     struct InCaptures {
         hid: Mutex<u32>,
     }
@@ -1532,6 +1619,29 @@ callout 40 50 «Llamar a Juan»."
             *self.hid.lock().unwrap() += 1;
             take(42.0);
         }
+    }
+
+    /// It says that each mark fills its whole monitor.
+    struct Filling;
+
+    impl MarksView for Filling {
+        fn show(&self, _: Vec<Shown>) {}
+        fn in_captures(&self) -> bool {
+            true
+        }
+        fn occupied(&self, marks: &[Shown], monitor: Rect) -> Vec<Rect> {
+            marks.iter().map(|_| monitor).collect()
+        }
+    }
+
+    #[test]
+    fn a_mark_takes_no_place_in_the_captures_of_another_monitor() {
+        let board = Board::new();
+        board.set_view(Arc::new(Filling));
+        let (here, beside) = (Rect::new(1920.0, 0.0, 2560.0, 1440.0), Rect::new(0.0, 0.0, 1920.0, 1080.0));
+        board.add(circle(), 0.0);
+        assert_eq!(board.occupied(10.0, here), [here]);
+        assert!(board.occupied(10.0, beside).is_empty());
     }
 
     #[test]
@@ -1571,6 +1681,24 @@ callout 40 50 «Llamar a Juan»."
         );
         // On another monitor.
         assert_eq!(Trail::describe(&trail.of(9), &g).unwrap(), "(The user's pointer was on another screen while saying it.)");
+        // When the model sees both, it says which one.
+        let both = [(1, Geometry { display: Rect::new(0.0, 0.0, 1920.0, 1080.0), width: 1280, height: 720 }), (2, g)];
+        assert_eq!(Trail::describe_on(&trail.of(9), &both).unwrap(), "(The user's pointer while saying it: 67 67 on screen 1.)");
+        trail.push(9, 2150.0, Point::new(3200.0, 720.0));
+        assert_eq!(
+            Trail::describe_on(&trail.of(9), &both).unwrap(),
+            "(The user's pointer while saying it: 640 360 on screen 2; before that: 67 67 on screen 1.)"
+        );
+    }
+
+    #[test]
+    fn two_places_far_apart_on_the_same_spot_of_two_screens_are_two() {
+        let left = Geometry { display: Rect::new(0.0, 0.0, 1920.0, 1080.0), width: 1280, height: 720 };
+        let points = [Point::new(960.0, 540.0), Point::new(1920.0 + 1280.0, 720.0)];
+        assert_eq!(
+            Trail::describe_on(&points, &[(1, left), (2, geometry())]).unwrap(),
+            "(The user's pointer while saying it: 640 360 on screen 2; before that: 640 360 on screen 1.)"
+        );
     }
 
     // MARK: Live guides

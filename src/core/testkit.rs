@@ -1,14 +1,18 @@
 //! Fake desktop, capture, and input for core tests.
 
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::clock::now_ms;
 use super::desktop::{AppInfo, AppLaunch, Desktop};
 use super::gate::{InputAction, InputSink};
 use super::geometry::{Point, Rect};
+use super::motion::Motion;
 use super::rejection::Rejection;
 use super::safety::{ElementRef, Pid, Target, WindowStamp};
-use super::screen::{Bgra, Frame, FrameSource};
+use super::screen::{Bgra, Frame, FrameSource, Screen};
+use super::screens::{Listed, Monitor, places};
 
 pub const DISPLAY: Rect = Rect::new(0.0, 0.0, 400.0, 200.0);
 
@@ -56,17 +60,203 @@ impl FrameSource for Frames {
     }
 }
 
+/// One of `Several`: what is on it and what moves there on its own.
+pub struct OneScreen {
+    pub monitor: Monitor,
+    pub image: Mutex<Option<Arc<Frame>>>,
+    pub motion: Arc<Motion>,
+    /// Its capture stopped: this is the last image it took, and when.
+    asleep: Mutex<Option<(Option<Arc<Frame>>, f64)>>,
+    /// Its capture does not start again.
+    pub is_stuck: AtomicBool,
+    /// It looks as time goes by, so waiting for it takes what it takes. Otherwise it is always up to date.
+    pub is_timed: AtomicBool,
+}
+
+impl OneScreen {
+    /// A grey monitor with `density` image pixels for each desktop pixel.
+    pub fn new(id: &str, rect: Rect, density: f64) -> Arc<OneScreen> {
+        let (width, height) = ((rect.w * density) as u32, (rect.h * density) as u32);
+        let monitor = Monitor { id: id.into(), name: format!("Monitor {id}"), rect, width, height, scale: density };
+        let image = Frame::from_image(Bgra::filled(width, height, 200, 200, 200), rect, now_ms());
+        Arc::new(OneScreen {
+            monitor,
+            image: Mutex::new(Some(Arc::new(image))),
+            motion: Arc::default(),
+            asleep: Mutex::default(),
+            is_stuck: AtomicBool::new(false),
+            is_timed: AtomicBool::new(false),
+        })
+    }
+
+    /// Nobody looks at it for a while, so its capture stops. What changes from now on is not in its last image.
+    pub fn sleep(&self) {
+        *self.asleep.lock().unwrap() = Some((self.latest(), now_ms() - 20_000.0));
+    }
+
+    pub fn frame(&self) -> Arc<Frame> {
+        self.image.lock().unwrap().clone().unwrap()
+    }
+
+    /// From now on this is drawn over the grey: the part that goes from `from` to `to` of its width, in this shade.
+    pub fn paint(&self, from: f64, to: f64, shade: u8) {
+        let (w, h) = (self.monitor.width as f64, self.monitor.height as f64);
+        let mut image = Bgra::filled(self.monitor.width, self.monitor.height, 200, 200, 200);
+        image.fill_rect(Rect::new(w * from, 0.0, w * (to - from), h), shade, shade, shade);
+        *self.image.lock().unwrap() = Some(Arc::new(Frame::from_image(image, self.monitor.rect, now_ms())));
+    }
+}
+
+impl FrameSource for OneScreen {
+    fn latest(&self) -> Option<Arc<Frame>> {
+        let asleep = self.asleep.lock().unwrap().clone();
+        asleep.map_or_else(|| self.image.lock().unwrap().clone(), |(last, _)| last)
+    }
+
+    fn checked_at(&self) -> f64 {
+        let ahead = if self.is_timed.load(Ordering::SeqCst) { 0.0 } else { 1_000_000.0 };
+        self.asleep.lock().unwrap().as_ref().map_or(now_ms() + ahead, |(_, at)| *at)
+    }
+
+    fn wake(&self) {
+        if !self.is_stuck.load(Ordering::SeqCst) {
+            *self.asleep.lock().unwrap() = None;
+        }
+    }
+
+    fn motion(&self) -> Option<Arc<Motion>> {
+        Some(self.motion.clone())
+    }
+}
+
+/// Several monitors, each with its own capture.
+pub struct Several {
+    pub all: Mutex<Vec<Arc<OneScreen>>>,
+    /// Those the user does not let the app see.
+    pub hidden: Mutex<Vec<String>>,
+    /// The one with the pointer.
+    pub here: Mutex<String>,
+}
+
+impl Several {
+    /// `left`, with its own scale and a negative origin; `main`, at `DISPLAY` and with the pointer; and `right`, on its side.
+    pub fn three() -> Arc<Several> {
+        let all = vec![
+            OneScreen::new("left", Rect::new(-400.0, -40.0, 400.0, 240.0), 2.0),
+            OneScreen::new("main", DISPLAY, 1.0),
+            OneScreen::new("right", Rect::new(400.0, 0.0, 200.0, 300.0), 1.5),
+        ];
+        Several::with(all, "main")
+    }
+
+    /// These ones, in the order they are numbered, with the pointer on `here`.
+    pub fn with(all: Vec<Arc<OneScreen>>, here: &str) -> Arc<Several> {
+        Arc::new(Several { all: Mutex::new(all), hidden: Mutex::default(), here: Mutex::new(here.into()) })
+    }
+
+    pub fn one(&self, id: &str) -> Arc<OneScreen> {
+        self.all.lock().unwrap().iter().find(|s| s.monitor.id == id).cloned().expect("a monitor that is there")
+    }
+
+    pub fn unplug(&self, id: &str) {
+        self.all.lock().unwrap().retain(|s| s.monitor.id != id);
+    }
+
+    pub fn hide(&self, id: &str) {
+        self.hidden.lock().unwrap().push(id.into());
+    }
+
+    fn current(&self) -> Option<Arc<OneScreen>> {
+        let (all, hidden, here) = (self.all.lock().unwrap(), self.hidden.lock().unwrap(), self.here.lock().unwrap());
+        let mut seen = all.iter().filter(|s| !hidden.contains(&s.monitor.id));
+        seen.clone().find(|s| s.monitor.id == *here).or(seen.next()).cloned()
+    }
+}
+
+impl FrameSource for Several {
+    fn latest(&self) -> Option<Arc<Frame>> {
+        self.current()?.latest()
+    }
+
+    fn checked_at(&self) -> f64 {
+        now_ms() + 1_000_000.0
+    }
+
+    fn screens(&self) -> Vec<Screen> {
+        let (all, hidden) = (self.all.lock().unwrap(), self.hidden.lock().unwrap());
+        if all.len() < 2 {
+            return Vec::new();
+        }
+        all.iter()
+            .map(|s| Screen {
+                monitor: s.monitor.clone(),
+                frames: (!hidden.contains(&s.monitor.id)).then(|| s.clone() as Arc<dyn FrameSource>),
+            })
+            .collect()
+    }
+
+    fn user_on(&self) -> Option<String> {
+        Some(self.here.lock().unwrap().clone())
+    }
+
+    fn listed(&self) -> Vec<Listed> {
+        let (all, hidden, here) = (self.all.lock().unwrap(), self.hidden.lock().unwrap(), self.here.lock().unwrap());
+        let places = places(&all.iter().map(|s| s.monitor.rect).collect::<Vec<_>>());
+        all.iter()
+            .zip(places)
+            .map(|(s, place)| Listed {
+                has_user: s.monitor.id == *here,
+                is_seen: !hidden.contains(&s.monitor.id),
+                monitor: s.monitor.clone(),
+                place,
+            })
+            .collect()
+    }
+}
+
 pub struct FakeDesktop {
     pub windows: Mutex<Vec<WindowStamp>>,
     pub focus: Mutex<Target>,
     pub front: Mutex<Option<AppInfo>>,
     /// What is not from the tests and is on screen, for `only_new_windows`; None: everything is.
     pub foreign: Mutex<Option<String>>,
-    /// How many times it was checked.
-    pub screen_checks: Mutex<usize>,
+    /// Which monitor was looked at, each time.
+    pub screen_checks: Mutex<Vec<Rect>>,
     /// Where the user's pointer is.
     pub pointer: Mutex<Option<Point>>,
+    /// Where the calculator opens; None: it opens without a window.
+    pub opens_at: Mutex<Option<Rect>>,
+    /// The windows it already has and nobody sees.
+    pub out_of_view: Mutex<Vec<u64>>,
+    /// It takes its time: opening it shows nothing yet.
+    pub is_slow: AtomicBool,
+    /// Its new windows open without the keyboard.
+    pub is_shy: AtomicBool,
+    /// It does not say which windows are its own.
+    pub is_secretive: AtomicBool,
+    /// It has a single window: opening it again brings that one.
+    pub is_single: AtomicBool,
+    /// It has a single window and it says so.
+    pub says_single: AtomicBool,
+    /// The monitors where it was asked to open.
+    pub launched_on: Mutex<Vec<Rect>>,
+    /// A web page with its name in the title, the last one used on that monitor: going there to open it brings the page to the front.
+    pub page_there: Mutex<Option<WindowStamp>>,
+    /// Its windows stay where they are.
+    pub is_fixed: AtomicBool,
+    /// How many times its windows are asked to move before they do: it is still starting.
+    pub deaf_for: AtomicUsize,
+    /// How many times its windows are taken to a monitor before they get the keyboard: the one that has it does not answer.
+    pub behind_for: AtomicUsize,
+    /// The milliseconds that each look at its new windows takes: they are busy.
+    pub busy_ms: AtomicUsize,
+    /// The windows that were taken to a monitor, and to which.
+    pub moved: Mutex<Vec<(u64, Rect)>>,
 }
+
+/// The process of the calculator, and the first window it opens.
+pub const CALCULATOR: Pid = 11;
+pub const CALCULATOR_WINDOW: u64 = 20;
 
 impl FakeDesktop {
     /// A notepad (pid 7) in full screen; pid 9 is a password manager.
@@ -76,9 +266,44 @@ impl FakeDesktop {
             focus: Mutex::new(Target::default()),
             front: Mutex::new(Some(AppInfo { pid: 7, name: Some("notepad".into()) })),
             foreign: Mutex::new(None),
-            screen_checks: Mutex::new(0),
+            screen_checks: Mutex::default(),
             pointer: Mutex::new(None),
+            opens_at: Mutex::new(None),
+            out_of_view: Mutex::default(),
+            is_slow: AtomicBool::new(false),
+            is_shy: AtomicBool::new(false),
+            is_secretive: AtomicBool::new(false),
+            is_single: AtomicBool::new(false),
+            says_single: AtomicBool::new(false),
+            launched_on: Mutex::default(),
+            page_there: Mutex::new(None),
+            is_fixed: AtomicBool::new(false),
+            deaf_for: AtomicUsize::new(0),
+            behind_for: AtomicUsize::new(0),
+            busy_ms: AtomicUsize::new(0),
+            moved: Mutex::default(),
         }
+    }
+
+    fn calculator(&self, is_on: impl Fn(&WindowStamp) -> bool) -> Option<WindowStamp> {
+        self.windows.lock().unwrap().iter().find(|w| w.pid == CALCULATOR && is_on(w)).cloned()
+    }
+
+    pub fn bounds_of(&self, id: u64) -> Rect {
+        self.windows.lock().unwrap().iter().find(|w| w.id == id).expect("a window that is there").bounds
+    }
+
+    /// A window of this app at `bounds` comes to the front.
+    pub fn bring(&self, id: u64, pid: Pid, name: &str, bounds: Rect) {
+        let mut windows = self.windows.lock().unwrap();
+        windows.retain(|w| w.id != id);
+        windows.insert(0, WindowStamp { id, pid, bounds, is_own: false, layer: 0 });
+        *self.front.lock().unwrap() = Some(AppInfo { pid, name: Some(name.into()) });
+    }
+
+    /// A window that opens without the keyboard.
+    pub fn show(&self, id: u64, pid: Pid, bounds: Rect) {
+        self.windows.lock().unwrap().push(WindowStamp { id, pid, bounds, is_own: false, layer: 0 });
     }
 }
 
@@ -111,8 +336,8 @@ impl Desktop for FakeDesktop {
         self.windows.lock().unwrap().clone()
     }
 
-    fn screen_is_new(&self, _gate: &super::allow::NewWindows) -> Result<(), String> {
-        *self.screen_checks.lock().unwrap() += 1;
+    fn screen_is_new(&self, _gate: &super::allow::NewWindows, display: Rect) -> Result<(), String> {
+        self.screen_checks.lock().unwrap().push(display);
         self.foreign.lock().unwrap().clone().map_or(Ok(()), Err)
     }
 
@@ -133,11 +358,76 @@ impl Desktop for FakeDesktop {
             name: "Calculator".into(),
             launch: "calc.exe".into(),
             process: Some("calculatorapp".into()),
+            window: self.calculator(|_| !self.is_secretive.load(Ordering::SeqCst)).map(|w| w.id),
+            only: None,
         })
     }
 
-    fn launch(&self, _app: &AppLaunch) -> Result<(), String> {
-        *self.front.lock().unwrap() = Some(AppInfo { pid: 11, name: Some("calculatorapp".into()) });
+    fn find_app_on(&self, name: &str, display: Rect) -> Option<AppLaunch> {
+        let there = self.calculator(|w| display.contains(Point::new(w.bounds.x, w.bounds.y)));
+        let app = self.find_app(name)?;
+        let single = app.window.filter(|_| self.says_single.load(Ordering::SeqCst));
+        Some(AppLaunch { window: there.map(|w| w.id).or(single), only: app.window, ..app })
+    }
+
+    fn launch_on(&self, app: &AppLaunch, display: Rect) -> Result<(), String> {
+        self.launched_on.lock().unwrap().push(display);
+        if let Some(page) = self.page_there.lock().unwrap().clone().filter(|_| app.window.is_none()) {
+            self.bring(page.id, page.pid, "calculatorapp", page.bounds);
+        }
+        self.launch(app)
+    }
+
+    fn launch(&self, app: &AppLaunch) -> Result<(), String> {
+        if self.is_slow.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let is_single = self.is_single.load(Ordering::SeqCst);
+        let known = self.calculator(|w| app.window.map_or(is_single, |id| id == w.id));
+        match (known, *self.opens_at.lock().unwrap()) {
+            (Some(w), _) => self.bring(w.id, CALCULATOR, "calculatorapp", w.bounds),
+            (None, Some(bounds)) => {
+                let open = self.windows.lock().unwrap().iter().filter(|w| w.pid == CALCULATOR).count();
+                let id = CALCULATOR_WINDOW + open as u64;
+                if self.is_shy.load(Ordering::SeqCst) {
+                    self.show(id, CALCULATOR, bounds);
+                } else {
+                    self.bring(id, CALCULATOR, "calculatorapp", bounds);
+                }
+            }
+            (None, None) => *self.front.lock().unwrap() = Some(AppInfo { pid: CALCULATOR, name: Some("calculatorapp".into()) }),
+        }
+        Ok(())
+    }
+
+    fn out_of_view(&self, _app: &AppLaunch) -> Vec<u64> {
+        self.out_of_view.lock().unwrap().clone()
+    }
+
+    fn bring_new(&self, _app: &AppLaunch, known: &HashSet<u64>) {
+        super::clock::sleep_ms(self.busy_ms.load(Ordering::SeqCst) as f64);
+        let front = self.front_window().map(|w| w.id);
+        if let Some(new) = self.calculator(|w| !known.contains(&w.id) && Some(w.id) != front) {
+            self.bring(new.id, CALCULATOR, "calculatorapp", new.bounds);
+        }
+    }
+
+    fn move_window(&self, window: u64, display: Rect) -> Result<(), String> {
+        self.moved.lock().unwrap().push((window, display));
+        let deaf_for = self.deaf_for.load(Ordering::SeqCst);
+        self.deaf_for.store(deaf_for.saturating_sub(1), Ordering::SeqCst);
+        if deaf_for > 0 || self.is_fixed.load(Ordering::SeqCst) {
+            return Err("fixed".into());
+        }
+        let was = self.windows.lock().unwrap().iter().find(|w| w.id == window).cloned().ok_or("no such window")?;
+        let there = Rect { x: display.x, y: display.y, ..was.bounds };
+        let behind_for = self.behind_for.load(Ordering::SeqCst);
+        self.behind_for.store(behind_for.saturating_sub(1), Ordering::SeqCst);
+        if behind_for > 0 {
+            self.windows.lock().unwrap().iter_mut().filter(|w| w.id == window).for_each(|w| w.bounds = there);
+        } else {
+            self.bring(window, was.pid, "calculatorapp", there);
+        }
         Ok(())
     }
 

@@ -121,6 +121,7 @@ fn session(show: bool) -> Result<(), String> {
     let switch = Switch::new(maker.model(&config, key.as_ref())?);
 
     let frames = WinFrames::start()?;
+    frames.obey(config.read_rules());
     let desktop = Arc::new(WinDesktop::new(frames.clone()));
     super::apps::warm();
 
@@ -195,6 +196,7 @@ fn session(show: bool) -> Result<(), String> {
     options.model.effort = config.effort.clone();
     options.model.tier = config.tier.clone();
     options.max_turns = config.turn_limit();
+    options.rules = config.read_rules();
     options.only_new_windows = config.new_windows_gate(&data);
     if let Some(gate) = &options.only_new_windows {
         log.write("only_new_windows", json!({"folder": gate.folder.is_some()}));

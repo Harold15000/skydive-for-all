@@ -28,6 +28,7 @@ Successful calls return the JSON object of the app as a dictionary. [`docs/LOCAL
 | Call | Behavior |
 | --- | --- |
 | `client.status()` | Reads `state`, including `active`, `last_run` and `last_result`. |
+| `client.screens()` | Lists `screens`, the monitors: their `id`, where they are and whether the app may see them. |
 | `client.task(text)` | Submits once. HTTP 202 means accepted, **not completed**. `after` is the previous run number. |
 | `client.task(text, wait=True, max_s=120)` | Submits once and waits for a newer `result`. |
 | `client.result(after, max_s=120)` | Reads the first available `result` newer than `after`, without submitting anything. |

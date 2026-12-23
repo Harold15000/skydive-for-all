@@ -21,17 +21,20 @@ use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::{
     wl_buffer, wl_compositor, wl_output, wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_surface,
 };
-use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop};
+use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_dispatch, delegate_noop};
 use wayland_protocols::wp::cursor_shape::v1::client::{wp_cursor_shape_device_v1, wp_cursor_shape_manager_v1};
 use wayland_protocols::wp::fractional_scale::v1::client::{wp_fractional_scale_manager_v1, wp_fractional_scale_v1};
 use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
+use wayland_protocols::xdg::xdg_output::zv1::client::{zxdg_output_manager_v1, zxdg_output_v1};
 use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
 
+use super::outputs::{Output, Outputs};
 use super::shm::Shm;
 use crate::app::{Choice, Screen, next_turns};
 use crate::companion::{self, Companion, GateState, Pose};
 use crate::core::clock::now_ms;
 use crate::core::geometry::Rect;
+use crate::core::screens::{Monitor, holding, in_order};
 use crate::locale::ui;
 use crate::run::hud::Tone;
 
@@ -41,6 +44,8 @@ pub const NAMESPACE: &str = tech_name!();
 const DONE_MS: f64 = 5_000.0;
 /// The menu closes after this delay once the pointer leaves the capsule.
 const MENU_LEAVE_MS: f64 = 1_500.0;
+/// If the compositor closes it, it opens again when at least this long has gone by since the last time.
+const REOPEN_MS: f64 = 1_000.0;
 const WIDTH: f64 = 460.0;
 const PAD: f64 = 12.0;
 const TEXT_LEFT: f64 = 32.0;
@@ -535,9 +540,9 @@ struct Shared {
     wanted: Mutex<Wanted>,
     wake: OwnedFd,
     visible: AtomicBool,
-    /// Logical height and whether it is at the bottom, based on the last thing sent to the compositor, for `rect`:
-    /// the core waits for the capsule to have actually moved away before clicking where it was.
-    shown: Mutex<(f64, bool)>,
+    /// The last thing sent to the compositor, for `rect`: the core waits for the capsule to have actually moved away
+    /// before clicking where it was.
+    shown: Mutex<Drawn>,
     on_choice: OnChoice,
     /// How many times it was drawn, to measure the companion cost.
     frames: std::sync::atomic::AtomicU64,
@@ -549,10 +554,31 @@ impl Shared {
     }
 }
 
-struct Output {
-    output: wl_output::WlOutput,
-    name: Option<String>,
-    scale: i32,
+/// What it is like on the screen.
+#[derive(Clone, Copy)]
+struct Drawn {
+    height: f64,
+    is_bottom: bool,
+    /// The monitor it is on.
+    display: Rect,
+}
+
+impl Drawn {
+    /// Where it is, in logical coordinates, if the compositor placed it where requested (no bars reserving space).
+    fn rect(&self) -> Rect {
+        let (d, h) = (self.display, self.height);
+        let y = if self.is_bottom { d.max_y() - h - f64::from(MARGIN_BOTTOM) } else { d.y + f64::from(MARGIN_TOP) };
+        Rect::new(d.x + (d.w - WIDTH) / 2.0, y, WIDTH, h)
+    }
+}
+
+/// The monitor where it goes: the one at `display`, where the user is; if it is not known, where it already was.
+fn home(monitors: &[Monitor], now: Option<&str>, display: Rect) -> Option<String> {
+    let monitors = in_order(monitors.to_vec());
+    let places: Vec<Rect> = monitors.iter().map(|m| m.rect).collect();
+    let user = holding(&places, &display).map(|i| &monitors[i]);
+    let same = monitors.iter().find(|m| Some(m.id.as_str()) == now);
+    user.or(same).or(monitors.first()).map(|m| m.id.clone())
 }
 
 /// The capsule drawn without the face: the canvas, its bytes, and the height; and the canvas of the last frame.
@@ -561,12 +587,15 @@ struct Base {
     bytes: Vec<u8>,
     height: f64,
     frame: Canvas,
+    scale: f64,
 }
 
 struct State {
     shared: Arc<Shared>,
     fonts: Fonts,
-    outputs: Vec<Output>,
+    outputs: Outputs,
+    /// The number of the layer that is open: what still arrives for the previous ones does not count.
+    layer: u32,
     /// Integer scale of the monitors where the capsule is (no fractional scale).
     entered: Vec<wl_output::WlOutput>,
     fractional: Option<f64>,
@@ -583,8 +612,8 @@ struct State {
     menu_close_at: Option<f64>,
     done_at: Option<f64>,
     items: Vec<(Item, f64)>,
-    /// What was just drawn (height, bottom), until sent.
-    drawn: Option<(f64, bool)>,
+    /// What was just drawn, until sent.
+    drawn: Option<Drawn>,
     /// The capsule without the face, to paint only the face in each frame.
     base: Option<Base>,
     /// The companion: its clock, the last thing drawn, when the next frame is due, and whether it needs to be drawn.
@@ -602,7 +631,7 @@ impl State {
         if let Some(s) = self.fractional {
             return s;
         }
-        let entered = self.outputs.iter().filter(|o| self.entered.contains(&o.output)).map(|o| o.scale).max();
+        let entered = self.outputs.all.iter().filter(|o| self.entered.contains(&o.output)).map(|o| o.facts.scale).max();
         f64::from(entered.unwrap_or(1).max(1))
     }
 
@@ -648,10 +677,21 @@ impl State {
     }
 }
 
-impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
-    fn event(_: &mut Self, _: &wl_registry::WlRegistry, _: wl_registry::Event, _: &GlobalListContents, _: &Connection, _: &QueueHandle<Self>) {}
+impl AsMut<Outputs> for State {
+    fn as_mut(&mut self) -> &mut Outputs {
+        &mut self.outputs
+    }
 }
 
+impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
+    fn event(state: &mut Self, registry: &wl_registry::WlRegistry, event: wl_registry::Event, _: &GlobalListContents, _: &Connection, qh: &QueueHandle<Self>) {
+        state.outputs.registry_event(registry, &event, qh);
+    }
+}
+
+delegate_dispatch!(State: [wl_output::WlOutput: u32] => Outputs);
+delegate_dispatch!(State: [zxdg_output_v1::ZxdgOutputV1: u32] => Outputs);
+delegate_noop!(State: zxdg_output_manager_v1::ZxdgOutputManagerV1);
 delegate_noop!(State: wl_compositor::WlCompositor);
 delegate_noop!(State: ignore wl_shm::WlShm);
 delegate_noop!(State: wl_shm_pool::WlShmPool);
@@ -670,22 +710,11 @@ impl Dispatch<wl_buffer::WlBuffer, Arc<AtomicBool>> for State {
     }
 }
 
-impl Dispatch<wl_output::WlOutput, ()> for State {
-    fn event(state: &mut Self, output: &wl_output::WlOutput, event: wl_output::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
-        let Some(o) = state.outputs.iter_mut().find(|o| o.output == *output) else { return };
-        match event {
-            wl_output::Event::Name { name } => o.name = Some(name),
-            wl_output::Event::Scale { factor } => {
-                o.scale = factor;
-                state.dirty = true;
-            }
-            _ => {}
+impl Dispatch<wl_surface::WlSurface, u32> for State {
+    fn event(state: &mut Self, _: &wl_surface::WlSurface, event: wl_surface::Event, layer: &u32, _: &Connection, _: &QueueHandle<Self>) {
+        if *layer != state.layer {
+            return;
         }
-    }
-}
-
-impl Dispatch<wl_surface::WlSurface, ()> for State {
-    fn event(state: &mut Self, _: &wl_surface::WlSurface, event: wl_surface::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         match event {
             wl_surface::Event::Enter { output } => {
                 state.entered.push(output);
@@ -700,31 +729,36 @@ impl Dispatch<wl_surface::WlSurface, ()> for State {
     }
 }
 
-impl Dispatch<wp_fractional_scale_v1::WpFractionalScaleV1, ()> for State {
+impl Dispatch<wp_fractional_scale_v1::WpFractionalScaleV1, u32> for State {
     fn event(
         state: &mut Self,
         _: &wp_fractional_scale_v1::WpFractionalScaleV1,
         event: wp_fractional_scale_v1::Event,
-        _: &(),
+        layer: &u32,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
+        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event
+            && *layer == state.layer
+        {
             state.fractional = Some(f64::from(scale) / 120.0);
             state.dirty = true;
         }
     }
 }
 
-impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, ()> for State {
+impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, u32> for State {
     fn event(
         state: &mut Self,
         surface: &zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
         event: zwlr_layer_surface_v1::Event,
-        _: &(),
+        layer: &u32,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        if *layer != state.layer {
+            return;
+        }
         match event {
             zwlr_layer_surface_v1::Event::Configure { serial, .. } => {
                 surface.ack_configure(serial);
@@ -786,17 +820,42 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
     }
 }
 
+/// Its layer, on a monitor.
+struct Layer {
+    monitor: Monitor,
+    opened_at: f64,
+    surface: wl_surface::WlSurface,
+    layer: zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
+    fractional: Option<wp_fractional_scale_v1::WpFractionalScaleV1>,
+    viewport: Option<wp_viewport::WpViewport>,
+    /// The last request to the compositor: logical size and whether it is at the bottom.
+    asked: Option<(u32, u32, bool)>,
+}
+
+impl Layer {
+    fn close(self) {
+        if let Some(v) = &self.viewport {
+            v.destroy();
+        }
+        if let Some(f) = &self.fractional {
+            f.destroy();
+        }
+        self.layer.destroy();
+        self.surface.destroy();
+    }
+}
+
 struct Ui {
     conn: Connection,
     queue: EventQueue<State>,
     state: State,
     compositor: wl_compositor::WlCompositor,
     shm: wl_shm::WlShm,
-    surface: wl_surface::WlSurface,
-    layer: zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
-    viewport: Option<wp_viewport::WpViewport>,
-    /// The last request to the compositor: logical size and whether it is at the bottom.
-    asked: Option<(u32, u32, bool)>,
+    layer_shell: zwlr_layer_shell_v1::ZwlrLayerShellV1,
+    fractional: Option<wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1>,
+    viewporter: Option<wp_viewporter::WpViewporter>,
+    /// None while there is no monitor to be on.
+    layer: Option<Layer>,
 }
 
 fn open(shared: Arc<Shared>, view: View, pick: Option<String>) -> Result<Ui, String> {
@@ -816,7 +875,8 @@ fn open(shared: Arc<Shared>, view: View, pick: Option<String>) -> Result<Ui, Str
     let mut state = State {
         shared: shared.clone(),
         fonts,
-        outputs: Vec::new(),
+        outputs: Outputs::bind(&globals, &qh),
+        layer: 0,
         entered: Vec::new(),
         fractional: None,
         configured: None,
@@ -841,56 +901,102 @@ fn open(shared: Arc<Shared>, view: View, pick: Option<String>) -> Result<Ui, Str
         cursor_shapes,
         pointer: None,
     };
-    let names: Vec<(u32, u32)> = globals.contents().with_list(|list| {
-        list.iter().filter(|g| g.interface == wl_output::WlOutput::interface().name).map(|g| (g.name, g.version)).collect()
-    });
-    for (name, version) in names {
-        let output = globals.registry().bind::<wl_output::WlOutput, _, _>(name, version.min(4), &qh, ());
-        state.outputs.push(Output { output, name: None, scale: 1 });
-    }
     // Without a seat there is no pointer: the capsule is visible, but its menu does not open.
     let _seat: Option<wl_seat::WlSeat> = globals.bind(&qh, 1..=7, ()).ok();
+    // Two round trips: the monitors and, after them, their xdg-output data.
     queue.roundtrip(&mut state).map_err(|e| format!("capsule: {e}"))?;
-    let output = pick.and_then(|want| state.outputs.iter().find(|o| o.name.as_deref() == Some(want.as_str())).map(|o| o.output.clone()));
-    let surface = compositor.create_surface(&qh, ());
-    let layer = layer_shell.get_layer_surface(&surface, output.as_ref(), zwlr_layer_shell_v1::Layer::Overlay, NAMESPACE.into(), &qh, ());
-    layer.set_keyboard_interactivity(zwlr_layer_surface_v1::KeyboardInteractivity::None);
-    layer.set_exclusive_zone(0);
-    if let Some(f) = &fractional {
-        f.get_fractional_scale(&surface, &qh, ());
+    queue.roundtrip(&mut state).map_err(|e| format!("capsule: {e}"))?;
+    let mut ui = Ui { conn, queue, state, compositor, shm, layer_shell, fractional, viewporter, layer: None };
+    let monitors = ui.monitors();
+    if let Some(id) = home(&monitors, pick.as_deref(), ui.state.view.display) {
+        ui.go_to(&id);
+        ui.queue.roundtrip(&mut ui.state).map_err(|e| format!("capsule: {e}"))?;
     }
-    let viewport = viewporter.as_ref().filter(|_| fractional.is_some()).map(|v| v.get_viewport(&surface, &qh, ()));
-    let mut ui = Ui { conn, queue, state, compositor, shm, surface, layer, viewport, asked: None };
-    ui.ask_size();
-    ui.surface.commit();
-    ui.queue.roundtrip(&mut ui.state).map_err(|e| format!("capsule: {e}"))?;
     Ok(ui)
 }
 
 impl Ui {
+    fn monitors(&self) -> Vec<Monitor> {
+        self.state.outputs.all.iter().filter_map(Output::monitor).collect()
+    }
+
+    /// Opens its layer on another monitor.
+    fn go_to(&mut self, id: &str) {
+        if let Some(old) = self.layer.take() {
+            old.close();
+        }
+        let Some(output) = self.state.outputs.named(id) else { return };
+        let Some(monitor) = output.monitor() else { return };
+        let qh = self.queue.handle();
+        let number = self.state.layer + 1;
+        let surface = self.compositor.create_surface(&qh, number);
+        let kind = zwlr_layer_shell_v1::Layer::Overlay;
+        let layer = self.layer_shell.get_layer_surface(&surface, Some(&output.output), kind, NAMESPACE.into(), &qh, number);
+        layer.set_keyboard_interactivity(zwlr_layer_surface_v1::KeyboardInteractivity::None);
+        layer.set_exclusive_zone(0);
+        let fractional = self.fractional.as_ref().map(|f| f.get_fractional_scale(&surface, &qh, number));
+        let viewport = self.viewporter.as_ref().filter(|_| fractional.is_some()).map(|v| v.get_viewport(&surface, &qh, ()));
+        let s = &mut self.state;
+        (s.layer, s.fractional, s.configured, s.closed, s.dirty) = (number, None, None, false, true);
+        s.drawn = None;
+        s.entered.clear();
+        (s.menu, s.hover, s.pointer_at, s.pointer_inside) = (false, None, None, false);
+        s.shared.visible.store(false, Ordering::SeqCst);
+        self.layer = Some(Layer { monitor, opened_at: now_ms(), surface, layer, fractional, viewport, asked: None });
+        self.ask_size();
+        if let Some(l) = &self.layer {
+            l.surface.commit();
+        }
+    }
+
+    /// Stays on the monitor where the user is, and goes to another one if that one is unplugged.
+    fn follow(&mut self) {
+        let monitors = self.monitors();
+        let now = self.layer.as_ref().filter(|l| monitors.contains(&l.monitor)).map(|l| l.monitor.id.clone());
+        let home = home(&monitors, now.as_deref(), self.state.view.display);
+        if home.is_none() {
+            // There is none left: it waits for one.
+            if let Some(old) = self.layer.take() {
+                old.close();
+            }
+            self.state.shared.visible.store(false, Ordering::SeqCst);
+        }
+        // While the user has the pointer on it, it does not move.
+        let is_held = now.is_some() && !self.state.closed && (self.state.menu || self.state.pointer_inside);
+        let is_there = now.is_some() && now == home && !self.state.closed;
+        let is_too_soon = self.state.closed && self.reopen_at().is_some_and(|at| now_ms() < at);
+        if let Some(id) = home.filter(|_| !is_held && !is_there && !is_too_soon) {
+            self.go_to(&id);
+        }
+    }
+
+    /// When it can be opened again, if the compositor closed it: it could close it once and again.
+    fn reopen_at(&self) -> Option<f64> {
+        self.layer.as_ref().filter(|_| self.state.closed).map(|l| l.opened_at + REOPEN_MS)
+    }
+
     /// Asks the compositor for the current size and position, if they changed.
     fn ask_size(&mut self) -> bool {
         let l = layout(&self.state.fonts, &self.state.view, self.state.menu);
         self.state.items = l.items.clone();
         let want = (WIDTH.round() as u32, l.height.round() as u32, self.state.bottom);
-        if self.asked == Some(want) {
-            return false;
-        }
-        self.layer.set_size(want.0, want.1);
+        let Some(open) = self.layer.as_mut().filter(|open| open.asked != Some(want)) else { return false };
+        open.layer.set_size(want.0, want.1);
         if want.2 {
-            self.layer.set_anchor(zwlr_layer_surface_v1::Anchor::Bottom);
-            self.layer.set_margin(0, 0, MARGIN_BOTTOM, 0);
+            open.layer.set_anchor(zwlr_layer_surface_v1::Anchor::Bottom);
+            open.layer.set_margin(0, 0, MARGIN_BOTTOM, 0);
         } else {
-            self.layer.set_anchor(zwlr_layer_surface_v1::Anchor::Top);
-            self.layer.set_margin(MARGIN_TOP, 0, 0, 0);
+            open.layer.set_anchor(zwlr_layer_surface_v1::Anchor::Top);
+            open.layer.set_margin(MARGIN_TOP, 0, 0, 0);
         }
-        self.asked = Some(want);
+        open.asked = Some(want);
         true
     }
 
     /// Draws and sends the capsule. With `gate_only`, only the companion face changes: the rest comes from what is
     /// already drawn, and the compositor is told that only its square changed.
     fn render(&mut self, gate_only: bool) -> Result<(), String> {
+        let Some(open) = &self.layer else { return Ok(()) };
         let qh = self.queue.handle();
         let s = self.state.scale();
         if !gate_only || self.state.base.is_none() {
@@ -898,7 +1004,7 @@ impl Ui {
             self.state.items = l.items;
             let mut bytes = vec![0u8; canvas.w * canvas.h * 4];
             canvas.write_to(&mut bytes);
-            self.state.base = Some(Base { frame: canvas.clone(), canvas, bytes, height: l.height });
+            self.state.base = Some(Base { frame: canvas.clone(), canvas, bytes, height: l.height, scale: s });
         }
         let base = self.state.base.as_mut().expect("just drawn");
         let (w, h, height) = (base.canvas.w, base.canvas.h, base.height);
@@ -923,24 +1029,24 @@ impl Ui {
         let buffer =
             pool.create_buffer(0, w as i32, h as i32, stride as i32, wl_shm::Format::Argb8888, &qh, released.clone());
         pool.destroy();
-        self.surface.attach(Some(&buffer), 0, 0);
-        match &self.viewport {
+        open.surface.attach(Some(&buffer), 0, 0);
+        match &open.viewport {
             Some(v) => {
-                self.surface.set_buffer_scale(1);
+                open.surface.set_buffer_scale(1);
                 v.set_destination(WIDTH.round() as i32, height.round() as i32);
             }
-            None => self.surface.set_buffer_scale(s.round().max(1.0) as i32),
+            None => open.surface.set_buffer_scale(s.round().max(1.0) as i32),
         }
         match gate_rect {
-            Some((x, y, rw, rh)) if gate_only && self.surface.version() >= 4 => {
-                self.surface.damage_buffer(x as i32, y as i32, rw as i32, rh as i32)
+            Some((x, y, rw, rh)) if gate_only && open.surface.version() >= 4 => {
+                open.surface.damage_buffer(x as i32, y as i32, rw as i32, rh as i32)
             }
-            _ if self.surface.version() >= 4 => self.surface.damage_buffer(0, 0, i32::MAX, i32::MAX),
-            _ => self.surface.damage(0, 0, i32::MAX, i32::MAX),
+            _ if open.surface.version() >= 4 => open.surface.damage_buffer(0, 0, i32::MAX, i32::MAX),
+            _ => open.surface.damage(0, 0, i32::MAX, i32::MAX),
         }
-        self.surface.commit();
+        open.surface.commit();
         self.state.buffers.push((buffer, shm, released));
-        self.state.drawn = Some((height, self.state.bottom));
+        self.state.drawn = Some(Drawn { height, is_bottom: self.state.bottom, display: open.monitor.rect });
         self.state.gate_dirty = false;
         self.state.shared.frames.fetch_add(1, Ordering::Relaxed);
         Ok(())
@@ -1001,7 +1107,7 @@ impl Ui {
     }
 
     fn next_timeout_ms(&self) -> Option<i32> {
-        let timers = [self.state.done_at, self.state.menu_close_at, self.state.next_frame];
+        let timers = [self.state.done_at, self.state.menu_close_at, self.state.next_frame, self.reopen_at()];
         let next = timers.into_iter().flatten().fold(None, |a: Option<f64>, t| Some(a.map_or(t, |a| a.min(t))))?;
         Some(((next - now_ms()).max(0.0).ceil() as i32).min(60_000))
     }
@@ -1013,9 +1119,7 @@ impl Ui {
             if !self.take_wanted() {
                 return Ok(());
             }
-            if self.state.closed {
-                return Err("capsule: the compositor closed it".into());
-            }
+            self.follow();
             // The buffers the compositor has released.
             self.state.buffers.retain(|(b, _, released)| {
                 let gone = released.load(Ordering::SeqCst);
@@ -1025,12 +1129,14 @@ impl Ui {
                 !gone
             });
             self.gate_frame();
+            let scale = self.state.scale();
+            self.state.dirty |= self.state.base.as_ref().is_some_and(|b| b.scale != scale);
             if self.state.dirty {
                 let resized = self.ask_size();
-                if resized {
+                if let Some(open) = self.layer.as_ref().filter(|_| resized) {
                     // With a different size, wait for the compositor's configure before drawing.
                     self.state.configured = None;
-                    self.surface.commit();
+                    open.surface.commit();
                 } else if self.state.configured.is_some() {
                     self.state.dirty = false;
                     self.render(false)?;
@@ -1085,7 +1191,7 @@ impl LinCapsule {
             wanted: Mutex::new(Wanted { view: view.clone(), bottom: false, quit: false }),
             wake,
             visible: AtomicBool::new(false),
-            shown: Mutex::new((PAD * 2.0 + TITLE_H, false)),
+            shown: Mutex::new(Drawn { height: PAD * 2.0 + TITLE_H, is_bottom: false, display: view.display }),
             on_choice,
             frames: std::sync::atomic::AtomicU64::new(0),
         });
@@ -1108,8 +1214,9 @@ impl LinCapsule {
                     eprintln!("{}: {e}", crate::brand::TECH);
                 }
                 sh.visible.store(false, Ordering::SeqCst);
-                ui.layer.destroy();
-                ui.surface.destroy();
+                if let Some(layer) = ui.layer.take() {
+                    layer.close();
+                }
                 let _ = ui.conn.flush();
             })
             .map_err(|e| format!("capsule: {e}"))?;
@@ -1139,12 +1246,9 @@ impl LinCapsule {
         self.shared.frames.load(Ordering::Relaxed)
     }
 
-    /// Where it is, in logical coordinates, if the compositor placed it where requested (no bars reserving space).
-    pub fn rect(&self, display: Rect) -> Rect {
-        let (h, bottom) = *self.shared.shown.lock().unwrap_or_else(|e| e.into_inner());
-        let x = display.x + (display.w - WIDTH) / 2.0;
-        let y = if bottom { display.max_y() - h - f64::from(MARGIN_BOTTOM) } else { display.y + f64::from(MARGIN_TOP) };
-        Rect::new(x, y, WIDTH, h)
+    /// Where it is, in logical coordinates.
+    pub fn rect(&self) -> Rect {
+        self.shared.shown.lock().unwrap_or_else(|e| e.into_inner()).rect()
     }
 
     /// Top ↔ bottom, to avoid covering where the model wants to click.
@@ -1300,6 +1404,35 @@ mod tests {
         hold(400.0, "Checking", Tone::Accent, Working, &|_| ui().checking("type"));
         hold(900.0, "Thinking", Tone::Accent, Thinking, &|_| ui().posted("type"));
         hold(2200.0, "Answer", Tone::Accent, Happy, &|_| "500".into());
+    }
+
+    #[test]
+    fn it_goes_to_the_monitor_where_the_user_is() {
+        let monitor = |id: &str, x: f64| {
+            let rect = Rect::new(x, 0.0, 1920.0, 1080.0);
+            Monitor { id: id.into(), name: id.into(), rect, width: 1920, height: 1080, scale: 1.0 }
+        };
+        let both = [monitor("A", 0.0), monitor("B", 1920.0)];
+        assert_eq!(home(&both, Some("A"), both[1].rect).unwrap(), "B");
+        assert_eq!(home(&both, None, both[1].rect).unwrap(), "B");
+        // It is not known where: it stays, or it starts on the first one.
+        let nowhere = Rect::default();
+        assert_eq!(home(&both, Some("B"), nowhere).unwrap(), "B");
+        assert_eq!(home(&both, None, nowhere).unwrap(), "A");
+        // Its monitor was unplugged.
+        assert_eq!(home(&both[..1], Some("B"), both[1].rect).unwrap(), "A");
+        assert_eq!(home(&[], Some("A"), both[0].rect), None);
+        // Another one shows what that one shows.
+        let copied = [monitor("A", 0.0), monitor("B", 1920.0), monitor("projector", 1920.0)];
+        assert_eq!(home(&copied, Some("A"), both[1].rect).unwrap(), "B");
+    }
+
+    #[test]
+    fn it_is_in_the_middle_of_its_monitor_at_the_top_or_at_the_bottom() {
+        let display = Rect::new(-1280.0, 180.0, 1280.0, 720.0);
+        let top = Drawn { height: 100.0, is_bottom: false, display };
+        assert_eq!(top.rect(), Rect::new(-1280.0 + 410.0, 190.0, WIDTH, 100.0));
+        assert_eq!(Drawn { is_bottom: true, ..top }.rect(), Rect::new(-1280.0 + 410.0, 900.0 - 100.0 - 24.0, WIDTH, 100.0));
     }
 
     #[test]

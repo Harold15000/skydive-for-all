@@ -159,6 +159,7 @@ fn session(data: &Path, show: bool) -> Result<(), String> {
     // The capture follows the focus monitor.
     let picker = compositor.clone();
     let frames = LinFrames::start(Box::new(move || picker.focused_output()))?;
+    frames.obey(config.read_rules());
     let desktop = Arc::new(LinDesktop::new(frames.clone(), compositor.clone(), config.launch_prefix.clone()));
     apps::warm(apps::Languages { system: system_language(), spoken: languages });
 
@@ -233,6 +234,7 @@ fn session(data: &Path, show: bool) -> Result<(), String> {
     options.model.effort = config.effort.clone();
     options.model.tier = config.tier.clone();
     options.max_turns = config.turn_limit();
+    options.rules = config.read_rules();
     // The allowlist, with the compositor windows and layers (`linux::allow`).
     options.only_new_windows = config.new_windows_gate(data);
     if let Some(gate) = &options.only_new_windows {

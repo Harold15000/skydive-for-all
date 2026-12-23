@@ -168,6 +168,18 @@ class LocalServerTests(unittest.TestCase):
                 self.client.status()
         self.assertEqual(self.requests, [])
 
+    def test_the_monitors_are_listed(self):
+        one = {"id": "DP-1", "name": "Dell", "place": "left", "x": -1920, "y": 0, "width": 1920, "height": 1080,
+               "scale": 1.0, "pointer": True, "seen": True}
+        self.reply = (200, {"ok": True, "screens": [one]})
+        self.assertEqual(self.client.screens(), self.reply[1])
+        self.assertEqual(self.requests, [("GET", "/screens", b"")])
+        self.assertTrue(self.authenticated)
+        for bad in (None, {}, "DP-1"):
+            self.reply = (200, {"ok": True, "screens": bad})
+            with self.subTest(bad=bad), self.assertRaises(SkydiveError):
+                self.client.screens()
+
     def test_submit_returns_the_previous_run_without_waiting(self):
         self.reply = (202, {"ok": True, "after": 7})
         text = 'Read "café".\n☕'

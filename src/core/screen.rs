@@ -9,6 +9,7 @@ use base64::Engine;
 
 use super::clock::{now_ms, sleep_ms};
 use super::geometry::{Geometry, Point, Rect};
+use super::screens::{Listed, Monitor, holding};
 
 /// Long side of the image seen by the model.
 pub const LONG_EDGE: u32 = 1280;
@@ -205,7 +206,14 @@ pub struct Frame {
     pub signature: Vec<u8>,
     pub image: Bgra,
     pub original: Option<Arc<Bgra>>,
-    jpeg: OnceLock<Arc<Vec<u8>>>,
+    pub(super) jpeg: OnceLock<Arc<Vec<u8>>>,
+}
+
+/// The same capture.
+impl PartialEq for Frame {
+    fn eq(&self, other: &Frame) -> bool {
+        self.id == other.id
+    }
 }
 
 impl std::fmt::Debug for Frame {
@@ -358,9 +366,49 @@ pub trait FrameSource: Send + Sync {
     /// Someone will need the screen soon (starts talking or typing): ensure the capture is running.
     fn wake(&self) {}
     /// What moves on its own in the captured area, if the capture tracks it.
-    fn motion(&self) -> Option<&super::motion::Motion> {
+    fn motion(&self) -> Option<Arc<super::motion::Motion>> {
         None
     }
+    /// All the monitors, in the order they are numbered, when there are several. None with only one: this is its capture.
+    fn screens(&self) -> Vec<Screen> {
+        Vec::new()
+    }
+    /// `Monitor::id` of the one the user is on: where the pointer is or, if the system does not say, the keyboard.
+    fn user_on(&self) -> Option<String> {
+        None
+    }
+    /// The monitors there are, also when there is only one, to show them to the user. It opens no capture.
+    fn listed(&self) -> Vec<Listed> {
+        Vec::new()
+    }
+}
+
+/// One of several monitors.
+#[derive(Clone)]
+pub struct Screen {
+    pub monitor: Monitor,
+    /// Its capture. None if the user does not let the app see it (`screens`).
+    pub frames: Option<Arc<dyn FrameSource>>,
+}
+
+/// The capture of the monitor at `display`, among several: None if it is gone. With only one, `frames` itself.
+pub fn capture_of(frames: &Arc<dyn FrameSource>, display: Rect) -> Option<Arc<dyn FrameSource>> {
+    let screens = frames.screens();
+    if screens.is_empty() {
+        return Some(frames.clone());
+    }
+    screens.into_iter().find(|s| s.monitor.rect == display)?.frames
+}
+
+/// The capture of the monitor that has most of `area`, among several: None if the app may not see that one. With only one,
+/// `frames` itself.
+pub fn capture_at(frames: &Arc<dyn FrameSource>, area: Rect) -> Option<Arc<dyn FrameSource>> {
+    let mut screens = frames.screens();
+    if screens.is_empty() {
+        return Some(frames.clone());
+    }
+    let rects: Vec<Rect> = screens.iter().map(|s| s.monitor.rect).collect();
+    screens.swap_remove(holding(&rects, &area)?).frames
 }
 
 /// The newest frame once the screen is known up to `time`. A click whose result is already visible does not wait.
