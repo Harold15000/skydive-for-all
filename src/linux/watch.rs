@@ -209,6 +209,8 @@ pub struct UserWatch {
     plan: Mutex<TalkPlan>,
     /// There is a talk key, but the user already had a shortcut on it.
     unheard: AtomicBool,
+    /// This Hyprland takes no shortcuts in any way that the app knows.
+    takes_none: AtomicBool,
     /// Who is told what the system keeps from the app, each time that it can be something else.
     tells: Mutex<Option<Lacking>>,
     /// With right Ctrl remapped on real keyboards, the XKB options to restore on exit.
@@ -455,12 +457,19 @@ fn shortcut_tag(app: &str, action: &str) -> String {
     format!("{app}:{action}")
 }
 
-/// What Hyprland returns for a `keyword` when the configuration is Lua.
+/// What Hyprland returns for a `keyword` when the configuration is Lua. Since 0.57 it always is, and there is no `keyword`.
 fn wants_lua(reply: &str) -> bool {
-    reply.contains("non-legacy") || reply.contains("Use eval")
+    ["non-legacy", "Use eval", "unknown request"].iter().any(|said| reply.contains(said))
+}
+
+/// Since Hyprland 0.57 a modifier by its name carries its own mask, written or not: «Control_R» is told, and goes off, as «CTRL +
+/// Control_R». Its text list also has the flags apart; until then they were in the first line («bindnd»).
+fn names_carry_their_mask(list: &str) -> bool {
+    list.lines().nth(1).is_some_and(|line| line.starts_with("\tflags:"))
 }
 
 /// A shortcut already present in Hyprland.
+#[derive(Clone)]
 struct Existing {
     modmask: i64,
     /// In lowercase.
@@ -578,12 +587,16 @@ impl UserWatch {
             installing: Mutex::new(()),
             plan: Mutex::new(if talk.is_some() { TalkPlan::Seen } else { TalkPlan::Off }),
             unheard: AtomicBool::new(false),
+            takes_none: AtomicBool::new(false),
             tells: Mutex::new(None),
             remapped_from: Mutex::new(None),
             guard: Mutex::new(None),
         });
         if source == Source::Hyprland {
-            me.install_permanent()?;
+            // Without them the app opens too, as where there is nothing to watch with, and says so (`lacks`).
+            if let Err(e) = me.install_permanent() {
+                eprintln!("{}: {e}", crate::brand::TECH);
+            }
             let again = Arc::downgrade(&me);
             if let Some(socket2) = me.socket2() {
                 std::thread::Builder::new()
@@ -635,8 +648,9 @@ impl UserWatch {
     }
 
     fn lacks(&self) -> Option<&'static str> {
+        let is_blind = self.source == Source::Nothing || self.takes_none.load(Ordering::SeqCst);
         match self.source {
-            Source::Nothing => Some("No keyboard access: the talk key and Esc will not work. See the README."),
+            _ if is_blind => Some("No keyboard access: the talk key and Esc will not work. See the README."),
             Source::Hyprland if self.unheard.load(Ordering::SeqCst) => {
                 Some("Your desktop has a shortcut on the talk key, so the app does not hear it. Choose another key in Settings.")
             }
@@ -751,7 +765,8 @@ impl UserWatch {
             .filter(|shown| {
                 shown.len() == list.len() && list.iter().zip(shown).all(|(b, s)| key(b).is_empty() || key(b) == *s)
             });
-        list.iter()
+        let mut found: Vec<Existing> = list
+            .iter()
             .enumerate()
             .filter(|(_, b)| b["submap"].as_str().unwrap_or_default().is_empty())
             .map(|(i, b)| Existing {
@@ -765,7 +780,15 @@ impl UserWatch {
                 arg: b["arg"].as_str().unwrap_or_default().to_string(),
                 description: b["description"].as_str().unwrap_or_default().to_string(),
             })
-            .collect()
+            .collect();
+        // Right Ctrl by its name, where it is the same with CTRL and without it, counts as both.
+        let of_right_ctrl = |e: &&Existing| e.key.eq_ignore_ascii_case(RCTRL_NAME) && e.modmask == modmask("CTRL");
+        let mut alone: Vec<Existing> = found.iter().filter(of_right_ctrl).cloned().collect();
+        if !alone.is_empty() && self.compositor.hypr("binds").is_ok_and(|text| names_carry_their_mask(&text)) {
+            alone.iter_mut().for_each(|e| e.modmask = 0);
+            found.append(&mut alone);
+        }
+        found
     }
 
     /// Sets the shortcuts and returns the combinations that stay set, and whether all of them were. A combination that the
@@ -821,12 +844,14 @@ impl UserWatch {
             match self.compositor.hypr(&dialect.bind(b, &tag)) {
                 Ok(reply) if reply.trim() == "ok" => {
                     *self.dialect.lock().unwrap_or_else(|e| e.into_inner()) = Some(dialect);
+                    self.takes_none.store(false, Ordering::SeqCst);
                     return true;
                 }
                 Ok(reply) if dialect == Dialect::Keyword && wants_lua(&reply) => continue,
-                _ => return false,
+                _ => break,
             }
         }
+        self.takes_none.store(known.is_none(), Ordering::SeqCst);
         false
     }
 
@@ -1481,6 +1506,8 @@ fn reload_loop(socket2: PathBuf, watch: std::sync::Weak<UserWatch>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod hyprland;
 
     fn device() -> Device {
         Device { path: PathBuf::from("/dev/null"), file: File::open("/dev/null").unwrap(), abs: (None, None) }
