@@ -259,6 +259,12 @@ function row(name, about, control, {wrap, below, target = control} = {}) {
   return Object.assign(whole, {info, said});
 }
 
+/** What it means, only when that counts. A screen reader also reads what is hidden. */
+function note(row, text, counts) {
+  row.info.hidden = !counts;
+  row.info.textContent = counts ? text : '';
+}
+
 function say(row, text, wrong) {
   const said = row.said;
   clearTimeout(said.timer);
@@ -419,14 +425,14 @@ function voice() {
   const words = row(t('words'), t('words_about'), null, {below: [known, add]});
   updates.push(({voice: v}) => know(v.words.map(w => [w, w])));
 
+  const hold = choice('talk_key', t('talk_key'), t('talk_key_pause'), s => s.voice.keys, s => s.voice.key);
+  updates.push(({voice: v}) => note(hold, t('talk_key_pause'), v.key === 'pause'));
   const free = toggle('hands_free', t('hands_free'), t('hands_free_about'), s => s.voice.hands_free);
   updates.push(({app, voice: v}) => {
     free.info.textContent = app.paused && v.hands_free ? t('hands_free_later') : t('hands_free_about');
   });
   return [
-    ...head(t('voice_title'), t('voice_about')),
-    choice('talk_key', t('talk_key'), null, s => s.voice.keys, s => s.voice.key),
-    free, languages, words,
+    ...head(t('voice_title'), t('voice_about')), hold, free, languages, words,
   ];
 }
 

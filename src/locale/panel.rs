@@ -54,6 +54,11 @@ const TEXTS: &[(&str, &str, &str)] = &[
     ),
     ("talk_key", "Key to talk", "Tecla para hablar"),
     ("talk_key_taken", "Your desktop already has a shortcut on that key.", "Tu escritorio ya tiene un atajo en esa tecla."),
+    (
+        "talk_key_pause",
+        "Many keyboards let go of this one at once, even if you hold it. If yours does, tap it twice and use hands-free.",
+        "Muchos teclados la sueltan al momento, aunque la mantengas. Si el tuyo lo hace, dale dos toques y usa manos libres.",
+    ),
     ("hands_free", "Hands-free", "Manos libres"),
     (
         "hands_free_about",
