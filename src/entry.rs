@@ -337,6 +337,11 @@ fn commands(request: &mut Request, ctx: &Ctx) -> (u16, Value) {
                 (400, error("length", "The lessons are over the limit."))
             }
         }
+        // Draws without an order and without the model, with the same lines that it writes.
+        (Method::Post, "/marks") if ctx.looks.is_some() => {
+            let frames = &*ctx.looks.as_ref().expect("just seen").frames;
+            crate::core::brain::context::draw(ctx.lessons.context.board().as_deref(), frames, &body)
+        }
         // What is learned: a companion reads it, adds recipes («teach it to do X») and removes what is not useful.
         // Its own goes through the same check as the reflection's.
         (Method::Get, "/recipes") => (200, json!({"ok": true, "memory": ctx.memory.export()})),

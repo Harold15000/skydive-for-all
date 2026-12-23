@@ -466,7 +466,7 @@ impl Brain {
         let inner = self.inner.clone();
         inner.log.write("session_started", json!({"build": env!("CARGO_PKG_VERSION"), "os": inner.options.os.system()}));
         inner.model.open();
-        inner.lessons.context.attach(&inner.log);
+        inner.lessons.context.attach(&inner.marks, &inner.log);
         inner.prime();
         let mut executor =
             Executor::new(inner.sink.clone(), inner.gate.clone(), inner.desktop.clone(), inner.frames.clone(), inner.options.os);

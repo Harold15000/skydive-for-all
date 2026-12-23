@@ -18,14 +18,16 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::{Log, now_ms, sleep_ms};
+use super::{Board, Log, now_ms, sleep_ms};
 use crate::core::ledger::{cut, one_line};
 
+mod draw;
 mod hooks;
 mod service;
 #[cfg(test)]
 mod tests;
 
+pub use draw::draw;
 pub use service::{Service, Settings};
 
 /// This is how what was found starts for the model; with this, it is removed from the history when the next task starts.
@@ -114,7 +116,8 @@ pub struct Context {
     folder: Option<PathBuf>,
     state: Mutex<State>,
     changed: Condvar,
-    log: Mutex<Option<Log>>,
+    /// The marks of the brain, to draw without an order, and its log.
+    brain: Mutex<Option<(Arc<Board>, Log)>>,
 }
 
 /// The message that goes after the fixed instructions. None if there is nothing to say.
@@ -207,17 +210,21 @@ impl Context {
                 ended_at: f64::NEG_INFINITY,
             }),
             changed: Condvar::new(),
-            log: Mutex::new(None),
+            brain: Mutex::new(None),
         })
     }
 
-    /// The brain starts: from now on, this is its log.
-    pub fn attach(&self, log: &Log) {
-        *self.log.lock().unwrap_or_else(|e| e.into_inner()) = Some(log.clone());
+    /// The brain starts: from now on, these are its marks and its log.
+    pub fn attach(&self, board: &Arc<Board>, log: &Log) {
+        *self.brain.lock().unwrap_or_else(|e| e.into_inner()) = Some((board.clone(), log.clone()));
+    }
+
+    pub fn board(&self) -> Option<Arc<Board>> {
+        self.brain.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(board, _)| board.clone())
     }
 
     fn write(&self, event: &str, fields: Value) {
-        let log = self.log.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let log = self.brain.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(_, log)| log.clone());
         if let Some(log) = log {
             log.write(event, fields);
         }

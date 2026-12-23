@@ -626,3 +626,57 @@ fn the_files_can_be_anywhere() {
     let s = Settings::parse("# context_files = no\nContext_Files = notes/me.md, ~/a b.md , /etc/x.md # three", data, Some(PathBuf::from("/home/u")));
     assert_eq!(s.files, [data.join("notes/me.md"), PathBuf::from("/home/u/a b.md"), PathBuf::from("/etc/x.md")]);
 }
+
+/// A system that can draw.
+struct View;
+
+impl crate::core::marks::MarksView for View {
+    fn show(&self, _: Vec<crate::core::marks::Shown>) {}
+}
+
+#[test]
+fn marks_are_drawn_without_an_order() {
+    let board = Board::new();
+    let frames = Frames::grey();
+    let draw = |body: Value| draw(Some(&board), &frames, &body);
+    assert_eq!(draw(json!({"lines": ["circle 100 50 20"]})).0, 503, "this system cannot draw");
+    board.set_view(Arc::new(View));
+    let (status, reply) = draw(json!({"lines": ["circle@a 100 50 20", "card 10 10 Hello", "click 1 1", "type x", "circle 9000 50 20"]}));
+    assert_eq!((status, &reply["drawn"]), (200, &json!(2)));
+    let refused: Vec<&str> = reply["not_drawn"].as_array().unwrap().iter().map(|l| l["line"].as_str().unwrap()).collect();
+    assert_eq!(refused, ["click 1 1", "type x", "circle 9000 50 20"], "only what draws, and inside the image");
+    assert_eq!(board.visible(now_ms()).len(), 2);
+    // The points are those of the image that `/screen` gives, also if it was made smaller.
+    let (_, reply) = draw(json!({"lines": ["erase a", "circle@b 100 50 20"], "image": [200, 100]}));
+    assert_eq!(reply["drawn"], 2);
+    let Shape::Circle { center, .. } = board.visible(now_ms()).last().unwrap().shape.clone() else { panic!() };
+    assert_eq!((center.x, center.y), (200.0, 100.0));
+    assert_eq!(draw(json!({"lines": ["clear_marks"]})).1["drawn"], 1);
+    assert!(board.visible(now_ms()).is_empty());
+    assert_eq!(draw(json!({"lines": []})).0, 400);
+    assert_eq!(draw(json!({"lines": "circle 1 1 1"})).0, 400);
+}
+
+#[test]
+fn the_local_control_draws_on_the_board_of_the_brain() {
+    use std::io::{Read, Write};
+    let s = session(folder("route"), "", done);
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let shell = crate::app::Shell::new(Box::new(|_| {}), Box::new(|| {}), None, "Right Ctrl");
+    let looks = crate::entry::Looks { frames: Arc::new(Frames::grey()), windows: Box::new(|| json!([])), system: Box::new(|| json!({})) };
+    let token = "k".repeat(48);
+    let _entry = crate::entry::Entry::start(port, token.clone(), shell, s.brain.lessons.clone(), s.memory.clone(), Log::none(), Some(looks)).unwrap();
+    let draw = |line: &str| {
+        let body = json!({"lines": [line]}).to_string();
+        let mut to = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let head = format!("POST /marks HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        to.write_all(head.as_bytes()).unwrap();
+        let mut out = String::new();
+        to.read_to_string(&mut out).unwrap();
+        out[9..12].to_string()
+    };
+    assert_eq!(draw("circle 100 50 20"), "503");
+    s.brain.marks.set_view(Arc::new(View));
+    assert_eq!(draw("circle 100 50 20"), "200");
+    assert_eq!(s.brain.marks.visible(now_ms()).len(), 1);
+}
