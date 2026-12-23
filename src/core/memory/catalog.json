@@ -1,5 +1,5 @@
 {
- "next": 11,
+ "next": 15,
  "recipes": [
   {
    "id": "f1",
@@ -67,7 +67,7 @@
    ],
    "avoid": ["clicking the boxes or the Send button"],
    "tested": "replica",
-   "sources": ["https://support.google.com/mail/answer/6594"],
+   "sources": ["https://support.google.com/mail/answer/6594", "https://support.google.com/mail/answer/90559"],
    "proof": [
     {
      "system": "linux",
@@ -139,8 +139,8 @@
      "tier": "standard",
      "app": "0.2.1",
      "date": "2026-12-23",
-     "with": {"runs": 3, "wins": 3, "requests": 4, "seconds": 13.57},
-     "without": {"runs": 3, "wins": 0, "requests": 5, "seconds": 34.21}
+     "with": {"runs": 4, "wins": 4, "requests": 4.0, "seconds": 17.7},
+     "without": {"runs": 3, "wins": 1, "requests": 5, "seconds": 31.55}
     }
    ]
   },
@@ -406,10 +406,10 @@
    "steps": [
     "key shift+. is 0.25 faster, key shift+, slower: from normal, 1.5 is key shift+. twice",
     "key c subtitles, key f full screen, key k pause, key m sound",
-    "key j and key l 10 seconds back and forward, key 0 the start, key shift+n the next one",
-    "then wait 1000"
+    "key j and key l 10 seconds back and on, key 0 the start, key shift+n the next one",
+    "then wait 1000, done: the change shows for one second only"
    ],
-   "avoid": ["the buttons of the player: they hide, and clicks on a moving picture are refused"],
+   "avoid": ["its buttons: they hide, and clicks on a moving picture are refused"],
    "tested": "site",
    "sources": ["https://support.google.com/youtube/answer/7631406"],
    "proof": [
@@ -419,8 +419,8 @@
      "tier": "standard",
      "app": "0.2.1",
      "date": "2026-12-23",
-     "with": {"runs": 3, "wins": 3, "requests": 3, "seconds": 2.9},
-     "without": {"runs": 3, "wins": 2, "requests": 5.0, "seconds": 41.49}
+     "with": {"runs": 3, "wins": 3, "requests": 2, "seconds": 8.59},
+     "without": {"runs": 3, "wins": 2, "requests": 5.0, "seconds": 26.35}
     }
    ]
   },
@@ -466,6 +466,213 @@
      "date": "2026-12-23",
      "with": {"runs": 3, "wins": 3, "requests": 3, "seconds": 19.27},
      "without": {"runs": 3, "wins": 3, "requests": 5, "seconds": 39.64}
+    }
+   ]
+  },
+  {
+   "id": "f11",
+   "name": "sheets-new",
+   "when": "create a Google Sheets spreadsheet, with its name and its data",
+   "said": {
+    "en": [
+     "create a Google spreadsheet",
+     "a new Google spreadsheet",
+     "make a Google spreadsheet",
+     "create a Google Sheet",
+     "a new Google Sheet",
+     "make a Google Sheet"
+    ],
+    "es": ["crea una hoja de cálculo de Google", "una hoja de cálculo nueva de Google"],
+    "fr": ["crée une feuille de calcul Google", "une nouvelle feuille de calcul Google"],
+    "de": ["erstell eine Google-Tabelle", "eine neue Google-Tabelle"],
+    "pt": ["cria uma planilha do Google", "uma nova planilha do Google", "cria uma folha de cálculo do Google"],
+    "it": ["crea un foglio di calcolo Google", "un nuovo foglio di calcolo Google"]
+   },
+   "steps": [
+    "key mod+t, type https://sheets.new\\n, wait 5000",
+    "click the name at the top left, key mod+a, type {name}\\n, click the first cell, type its data: \\n goes to the cell below"
+   ],
+   "tested": "replica",
+   "sources": ["https://support.google.com/a/users/answer/13004165", "https://support.google.com/docs/answer/46973"],
+   "proof": [
+    {
+     "system": "linux",
+     "model": "gpt-6.1-terra",
+     "tier": "standard",
+     "app": "0.2.1",
+     "date": "2026-12-23",
+     "with": {"runs": 3, "wins": 3, "requests": 3, "seconds": 8.22},
+     "without": {"runs": 3, "wins": 3, "requests": 4, "seconds": 14.8}
+    }
+   ]
+  },
+  {
+   "id": "f12",
+   "name": "docs-menus",
+   "when": "download as PDF, number the pages, turn the page or do anything else of the menus of a Google Doc",
+   "said": {
+    "en": ["download the Google Doc as a PDF", "the Google Doc in landscape", "page numbers in the Google Doc"],
+    "es": [
+     "descarga el documento de Google en PDF",
+     "el documento de Google en horizontal",
+     "números de página en el documento de Google"
+    ],
+    "fr": [
+     "télécharge le document Google en PDF",
+     "le document Google en paysage",
+     "les numéros de page du document Google"
+    ],
+    "de": ["das Google-Dokument als PDF", "das Google-Dokument im Querformat", "Seitenzahlen im Google-Dokument"],
+    "pt": [
+     "o documento do Google em PDF",
+     "o documento do Google na horizontal",
+     "números de página no documento do Google"
+    ],
+    "it": [
+     "il documento Google in PDF",
+     "il documento Google in orizzontale",
+     "i numeri di pagina nel documento Google"
+    ]
+   },
+   "steps": [
+    "key alt+/ (option+/ on a Mac), type {one word of the command, as those menus call it: landscape is in Page setup}, wait 1500",
+    "when the first one is it: key return, wait 1500"
+   ],
+   "avoid": ["opening the menus one by one"],
+   "tested": "replica",
+   "sources": ["https://support.google.com/docs/answer/179738"],
+   "proof": [
+    {
+     "system": "linux",
+     "model": "gpt-6.1-terra",
+     "tier": "standard",
+     "app": "0.2.1",
+     "date": "2026-12-23",
+     "with": {"runs": 3, "wins": 3, "requests": 3, "seconds": 4.72},
+     "without": {"runs": 6, "wins": 6, "requests": 4.0, "seconds": 6.67}
+    }
+   ]
+  },
+  {
+   "id": "f13",
+   "name": "browser-dark",
+   "when": "put the browser (Chrome or Edge) in dark or light mode",
+   "said": {
+    "en": ["the browser in dark mode", "Chrome in dark mode", "Edge in dark mode", "the browser in light mode"],
+    "es": [
+     "el navegador en modo oscuro",
+     "Chrome en modo oscuro",
+     "Edge en modo oscuro",
+     "el navegador en modo claro"
+    ],
+    "fr": [
+     "le navigateur en mode sombre",
+     "Chrome en mode sombre",
+     "Edge en mode sombre",
+     "le navigateur en mode clair"
+    ],
+    "de": ["den Browser im Dunkelmodus", "Chrome im Dunkelmodus", "Edge im Dunkelmodus"],
+    "pt": ["o navegador no modo escuro", "Chrome no modo escuro", "Edge no modo escuro", "o navegador no modo claro"],
+    "it": [
+     "il browser in modalità scura",
+     "Chrome in modalità scura",
+     "Edge in modalità scura",
+     "il browser in modalità chiara"
+    ]
+   },
+   "steps": [
+    "key mod+t, type chrome://settings/appearance\\n (edge:// in Edge), wait 5000",
+    "in Chrome, click the list next to Mode, type {first letter of Dark in the language of that page}, key return, wait 800; in Edge, click Dark"
+   ],
+   "tested": "site",
+   "sources": [
+    "https://support.google.com/chrome/answer/9275525",
+    "https://support.microsoft.com/en-us/edge/use-the-dark-theme-in-microsoft-edge"
+   ],
+   "proof": [
+    {
+     "system": "linux",
+     "model": "gpt-6.1-terra",
+     "tier": "standard",
+     "app": "0.2.1",
+     "date": "2026-12-23",
+     "with": {"runs": 3, "wins": 3, "requests": 4, "seconds": 5.75},
+     "without": {"runs": 3, "wins": 3, "requests": 5, "seconds": 17.36}
+    }
+   ]
+  },
+  {
+   "id": "f14",
+   "name": "netflix-keys",
+   "when": "control what is playing on Netflix",
+   "said": {
+    "en": [
+     "pause Netflix",
+     "mute Netflix",
+     "skip the Netflix intro",
+     "Netflix in full screen",
+     "turn up the volume of Netflix",
+     "turn down the volume of Netflix"
+    ],
+    "es": [
+     "pausa Netflix",
+     "silencia Netflix",
+     "la intro de Netflix",
+     "Netflix en pantalla completa",
+     "sube el volumen de Netflix",
+     "baja el volumen de Netflix"
+    ],
+    "fr": [
+     "mets Netflix en pause",
+     "coupe le son de Netflix",
+     "passe l'intro de Netflix",
+     "Netflix en plein écran",
+     "monte le volume de Netflix",
+     "baisse le volume de Netflix"
+    ],
+    "de": [
+     "pausiere Netflix",
+     "schalte Netflix stumm",
+     "das Netflix-Intro überspringen",
+     "Netflix im Vollbild",
+     "mach Netflix lauter",
+     "mach Netflix leiser"
+    ],
+    "pt": [
+     "pausa a Netflix",
+     "silencia a Netflix",
+     "a abertura da Netflix",
+     "Netflix em tela cheia",
+     "Netflix em ecrã inteiro",
+     "aumenta o volume da Netflix",
+     "baixa o volume da Netflix"
+    ],
+    "it": [
+     "metti in pausa Netflix",
+     "silenzia Netflix",
+     "salta l'intro di Netflix",
+     "Netflix a schermo intero",
+     "alza il volume di Netflix",
+     "abbassa il volume di Netflix"
+    ]
+   },
+   "steps": [
+    "key s skips the intro, key space pause and play, key f full screen, key escape out of it",
+    "key m sound off and on, key up and key down the volume, key left and key right 10 seconds back and forward",
+    "then wait 1000, done: the change shows for one second only"
+   ],
+   "avoid": ["its buttons: they hide, and clicks on a moving picture are refused"],
+   "tested": "replica",
+   "sources": ["https://help.netflix.com/en/node/24855"],
+   "proof": [
+    {
+     "system": "linux",
+     "model": "gpt-6.1-terra",
+     "tier": "standard",
+     "app": "0.2.1",
+     "date": "2026-12-23",
+     "with": {"runs": 3, "wins": 3, "requests": 3, "seconds": 12.51},
+     "without": {"runs": 3, "wins": 1, "requests": 3, "seconds": 4.65}
     }
    ]
   }

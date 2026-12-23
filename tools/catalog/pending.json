@@ -39,7 +39,7 @@
    "avoid": ["playing it if it is paused: only the minute was asked for"],
    "tested": "site",
    "sources": ["https://support.google.com/youtube/answer/57741"],
-   "why": "not tested yet"
+   "why": "no better than without it: 3 requests against 2 or 3, because the model already knows that address"
   },
   {
    "name": "browser-search-engine",
@@ -354,71 +354,6 @@
    "why": "needs a Mac: its shortcuts are others there"
   },
   {
-   "name": "maps-directions",
-   "when": "how to go from {place} to {place}, or how long it takes: by car, on foot or by public transport",
-   "said": {
-    "en": [
-     "directions to {place} in Google Maps",
-     "how long does it take to drive to {place}",
-     "how long does it take to walk to {place}",
-     "the route to {place} by car",
-     "the route to {place} on foot",
-     "the walking route to {place}",
-     "the driving route to {place}",
-     "get to {place} by public transport",
-     "show {place} in Google Maps"
-    ],
-    "es": [
-     "la ruta en coche a {sitio}",
-     "la ruta a pie a {sitio}",
-     "la ruta andando a {sitio}",
-     "se tarda en coche a {sitio}",
-     "se tarda andando a {sitio}",
-     "se tarda en metro a {sitio}",
-     "en transporte público a {sitio}",
-     "llegar a {sitio} con Google Maps",
-     "la ruta en Google Maps"
-    ],
-    "fr": [
-     "l'itinéraire en voiture pour {lieu}",
-     "l'itinéraire à pied pour {lieu}",
-     "l'itinéraire en transports pour {lieu}",
-     "l'itinéraire sur Google Maps",
-     "le trajet en voiture pour {lieu}",
-     "le trajet à pied pour {lieu}",
-     "le trajet en transports en commun",
-     "aller à {lieu} avec Google Maps"
-    ],
-    "de": [
-     "die Route mit dem Auto nach {Ort}",
-     "die Route zu Fuß nach {Ort}",
-     "die Route in Google Maps",
-     "der Weg zu Fuß nach {Ort}",
-     "mit öffentlichen Verkehrsmitteln nach {Ort}"
-    ],
-    "pt": [
-     "o caminho de carro para {lugar}",
-     "a rota de carro para {lugar}",
-     "a rota no Google Maps",
-     "de transporte público para {lugar}"
-    ],
-    "it": [
-     "il percorso in auto per {luogo}",
-     "il percorso a piedi per {luogo}",
-     "il percorso su Google Maps",
-     "con i mezzi pubblici a {luogo}"
-    ]
-   },
-   "steps": [
-    "key mod+t, type https://www.google.com/maps/dir/?api=1&origin={place}&destination={place}&travelmode={driving, walking or transit}\\n, wait 5000",
-    "the ways and their times are on the left"
-   ],
-   "avoid": ["filling in the boxes of the map"],
-   "tested": "site",
-   "sources": ["https://developers.google.com/maps/documentation/urls/get-started"],
-   "why": "not tested yet"
-  },
-  {
    "name": "youtube-loop",
    "when": "play the YouTube video that is open again and again, in a loop",
    "said": {
@@ -432,12 +367,12 @@
    "steps": [
     "key k, wait 700: it stops, so that its picture does not move",
     "right click on the video, wait 700",
-    "click Loop, key k, wait 700"
+    "click Loop, key k, wait 700: nothing on the screen says that it is on"
    ],
    "avoid": ["clicks while it plays: they are refused"],
    "tested": "site",
    "sources": ["https://support.google.com/youtube/answer/10788593"],
-   "why": "not tested yet"
+   "why": "not needed: without it it is on too, in 4 requests; to see that it is on, the menu has to be opened again"
   },
   {
    "name": "youtube-quality",
@@ -484,77 +419,16 @@
     ]
    },
    "steps": [
-    "key k, move over the video, wait 800: it stops, and its buttons stay",
+    "key k, wait 700: it stops, so that its picture does not move",
+    "move over the video, wait 700: its buttons stay",
     "click the gear, wait 700",
     "click Quality, wait 700",
-    "click the number, key k, wait 1000"
+    "click the number, key k, wait 700, done: nothing on the screen says which one is on"
    ],
    "avoid": ["clicks while it plays: they are refused"],
    "tested": "site",
    "sources": ["https://support.google.com/youtube/answer/91449"],
-   "why": "not tested yet"
-  },
-  {
-   "name": "sheets-new",
-   "when": "create a Google Sheets spreadsheet, with its name and its data",
-   "said": {
-    "en": [
-     "create a Google spreadsheet",
-     "a new Google spreadsheet",
-     "make a Google spreadsheet",
-     "create a Google Sheet",
-     "a new Google Sheet",
-     "make a Google Sheet"
-    ],
-    "es": ["crea una hoja de cálculo de Google", "una hoja de cálculo nueva de Google"],
-    "fr": ["crée une feuille de calcul Google", "une nouvelle feuille de calcul Google"],
-    "de": ["erstell eine Google-Tabelle", "eine neue Google-Tabelle"],
-    "pt": ["cria uma planilha do Google", "uma nova planilha do Google", "cria uma folha de cálculo do Google"],
-    "it": ["crea un foglio di calcolo Google", "un nuovo foglio di calcolo Google"]
-   },
-   "steps": [
-    "key mod+t, type https://sheets.new\\n, wait 5000",
-    "click the name at the top left, key mod+a, type {name}\\n, click the first cell, type its data: \\n goes to the cell below"
-   ],
-   "tested": "replica",
-   "sources": ["https://support.google.com/a/users/answer/13004165", "https://support.google.com/docs/answer/46973"],
-   "why": "not tested yet"
-  },
-  {
-   "name": "docs-menus",
-   "when": "download as PDF, number the pages, turn the page or do anything else of the menus of a Google Doc",
-   "said": {
-    "en": ["download the Google Doc as a PDF", "the Google Doc in landscape", "page numbers in the Google Doc"],
-    "es": [
-     "descarga el documento de Google en PDF",
-     "el documento de Google en horizontal",
-     "números de página en el documento de Google"
-    ],
-    "fr": [
-     "télécharge le document Google en PDF",
-     "le document Google en paysage",
-     "les numéros de page du document Google"
-    ],
-    "de": ["das Google-Dokument als PDF", "das Google-Dokument im Querformat", "Seitenzahlen im Google-Dokument"],
-    "pt": [
-     "o documento do Google em PDF",
-     "o documento do Google na horizontal",
-     "números de página no documento do Google"
-    ],
-    "it": [
-     "il documento Google in PDF",
-     "il documento Google in orizzontale",
-     "i numeri di pagina nel documento Google"
-    ]
-   },
-   "steps": [
-    "key alt+/ (option+/ on a Mac), type {one word of the command, in the language of the menus}, wait 1500",
-    "when the first one is it: key return, wait 1500"
-   ],
-   "avoid": ["opening the menus one by one"],
-   "tested": "replica",
-   "sources": ["https://support.google.com/docs/answer/179738"],
-   "why": "not tested yet"
+   "why": "no better than without it: 10 requests both ways, because the model opens the menu again to see which one is on"
   },
   {
    "name": "page-screenshot",
@@ -575,41 +449,7 @@
    ],
    "tested": "site",
    "sources": ["https://developer.chrome.com/docs/devtools/command-menu"],
-   "why": "not tested yet"
-  },
-  {
-   "name": "browser-dark",
-   "when": "put the browser (Chrome, Edge, Brave) in dark or light mode",
-   "said": {
-    "en": ["the browser in dark mode", "Chrome in dark mode", "Edge in dark mode", "the browser in light mode"],
-    "es": [
-     "el navegador en modo oscuro",
-     "Chrome en modo oscuro",
-     "Edge en modo oscuro",
-     "el navegador en modo claro"
-    ],
-    "fr": [
-     "le navigateur en mode sombre",
-     "Chrome en mode sombre",
-     "Edge en mode sombre",
-     "le navigateur en mode clair"
-    ],
-    "de": ["den Browser im Dunkelmodus", "Chrome im Dunkelmodus", "Edge im Dunkelmodus"],
-    "pt": ["o navegador no modo escuro", "Chrome no modo escuro", "Edge no modo escuro", "o navegador no modo claro"],
-    "it": [
-     "il browser in modalità scura",
-     "Chrome in modalità scura",
-     "Edge in modalità scura",
-     "il browser in modalità chiara"
-    ]
-   },
-   "steps": [
-    "key mod+t, type chrome://settings/appearance\\n (edge:// in Edge), wait 5000",
-    "click the list next to Mode, type {first letter of the word for Dark in the language of that page}, key return, wait 800"
-   ],
-   "tested": "site",
-   "sources": ["https://support.google.com/chrome/answer/9275525"],
-   "why": "not tested yet"
+   "why": "worse than without it: 11 requests against 6 (once each), and nothing says that the picture was saved"
   }
  ]
 }

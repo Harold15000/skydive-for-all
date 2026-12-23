@@ -424,28 +424,6 @@
   "replicas": {"drive.google.com": "drive.html"},
   "check": [{"site": "drive.google.com", "js": "lab.files.some(f => f.kind === 'folder' && f.name === '{name}')"}]
  },
- "maps-directions": {
-  "say": [
-   {
-    "in": "es-ES",
-    "text": "Dime la ruta a pie del Museo del Prado al Palacio de Cristal en Google Maps.",
-    "mode": "2"
-   },
-   {
-    "in": "en-US",
-    "text": "How long does it take to drive from Boston to Providence? Look at it in Google Maps.",
-    "mode": "0"
-   },
-   {
-    "in": "fr-FR",
-    "text": "Montre-moi l'itinéraire en transports en commun de la Gare de Lyon à Montparnasse sur Google Maps.",
-    "mode": "3"
-   }
-  ],
-  "check": [
-   {"url": "google\\.[a-z.]+/maps/dir/.*(!3e{mode}|travelmode=)", "js": "/\\d+ ?min/.test(document.body.innerText)"}
-  ]
- },
  "youtube-quality": {
   "say": [
    {"in": "es-ES", "text": "Pon el vídeo en 1080p.", "number": 1080},
@@ -494,5 +472,20 @@
     "js": "/^{title}$/i.test(title.value.trim()) && Object.entries(lab.cells).filter(([k, v]) => k[0] === 'A' && v).map(([, v]) => v.trim().toLowerCase()).join() === '{cells}'"
    }
   ]
+ },
+ "netflix-keys": {
+  "say": [
+   {"in": "es-ES", "text": "Salta la intro de Netflix.", "done": "lab.skipped && lab.time < 200"},
+   {"in": "en-US", "text": "Mute Netflix.", "done": "lab.muted && !lab.paused"},
+   {
+    "in": "fr-FR",
+    "text": "Mets Netflix en plein écran.",
+    "done": "document.fullscreenElement !== null && !lab.paused"
+   }
+  ],
+  "start": ["https://www.netflix.com/watch/70000001"],
+  "warm": 6,
+  "replicas": {"www.netflix.com": "netflix.html"},
+  "check": [{"site": "netflix.com", "js": "{done}"}]
  }
 }

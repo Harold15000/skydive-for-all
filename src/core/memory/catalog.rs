@@ -736,7 +736,11 @@ mod tests {
                     say(&format!("a line that is too long or has coordinates: {line}"));
                 }
                 let key = line.strip_prefix("key ").map(|k| k.split([' ', ',']).next().unwrap_or_default());
-                if key.is_some_and(|k| parse_chord(&k.replace("mod+", "ctrl+")).is_err() || parse_chord(&k.replace("mod+", "cmd+")).is_err()) {
+                let is_for = |system: &str| r.systems.is_empty() || r.systems.iter().any(|s| s == system);
+                // «win» is the name that the Cmd of a Mac has in all of them: this may be running on another.
+                let on_mac = |k: &str| parse_chord(&k.replace("mod+", "cmd+").replace("cmd+", "win+")).is_ok();
+                let elsewhere = |k: &str| parse_chord(&k.replace("mod+", "ctrl+")).is_ok();
+                if key.is_some_and(|k| (is_for("mac") && !on_mac(k)) || ((is_for("windows") || is_for("linux")) && !elsewhere(k))) {
                     say(&format!("a key that is not one: {line}"));
                 }
             }
@@ -803,7 +807,20 @@ mod tests {
         assert_eq!(problems(OF_THE_APP), Vec::<String>::new());
     }
 
-    /// While the user speaks: it cannot be noticed.
+    /// All that they can lack is their proof, and that is seen before paying for it.
+    #[test]
+    fn the_ones_that_wait_could_go_in() {
+        let mut waiting: Value = serde_json::from_str(include_str!("../../../tools/catalog/pending.json")).unwrap();
+        let recipes = waiting["recipes"].as_array_mut().unwrap();
+        for (n, r) in recipes.iter_mut().enumerate() {
+            r["id"] = json!(format!("f{}", n + 1));
+            r["proof"] = json!([]);
+        }
+        waiting["next"] = json!(recipes.len() + 1);
+        let wrong: Vec<String> = problems(&waiting.to_string()).into_iter().filter(|w| !w.contains("not proven")).collect();
+        assert_eq!(wrong, Vec::<String>::new());
+    }
+
     /// Usual requests that no recipe is for.
     const OTHER_TASKS: &[&str] = &[
         "abre WhatsApp", "léeme el último WhatsApp de Ana", "llama a Juan por WhatsApp", "abre YouTube", "pon música",
@@ -855,8 +872,9 @@ mod tests {
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
+    /// While the user speaks: next to what takes looking for it in all that was learned, it cannot be noticed.
     #[test]
-    fn it_is_searched_at_once_next_to_many_learned_ones() {
+    fn looking_in_the_catalog_takes_no_time_next_to_many_learned_ones() {
         let dir = Folder::new("speed");
         let recipe = |n: usize| {
             let when = format!("do thing number{n} with the tool{} of the place{}", n % 37, n % 11);
@@ -864,10 +882,20 @@ mod tests {
         };
         let many: Vec<Value> = (1..=MAX_RECIPES).map(recipe).collect();
         std::fs::write(dir.0.join("recipes.json"), json!({"recipes": many}).to_string()).unwrap();
-        let m = Memory::load(dir.0.join("recipes.json"), Os::Linux);
-        let words = "send a WhatsApp message to Ana with the tool5 and then look for directions to Bilbao on Google Maps";
-        let best = (0..5).map(|_| m.search(words, Some("chrome"), &[]).micros).min().unwrap();
-        assert!(best < 20_000, "{best} µs");
+        let with_it = Memory::load(dir.0.join("recipes.json"), Os::Linux);
+        let without = Memory::load_with(dir.0.join("recipes.json"), Os::Linux, Catalog::default());
+        let took = |m: &Memory, finds: usize| {
+            let found = m.search("send a WhatsApp message to Ana to tell her that I will be late", Some("chrome"), &[]);
+            assert_eq!(found.recipes.len(), finds);
+            found.micros
+        };
+        // One after the other and the best of each, so that what else the computer is doing does not count.
+        let (mut best, mut before) = (u64::MAX, u64::MAX);
+        for _ in 0..15 {
+            best = best.min(took(&with_it, 1));
+            before = before.min(took(&without, 0));
+        }
+        assert!(best < before * 3 / 2, "{best} µs with the catalog, {before} without it");
     }
 
     #[test]

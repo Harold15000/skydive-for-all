@@ -1,0 +1,120 @@
+<!doctype html>
+<!-- A local stand-in for the player of Netflix, to test recipes without an account: a picture that moves, buttons that hide
+     when the pointer is still, and the keys that its help documents (https://help.netflix.com/en/node/24855). Nothing else
+     is of the real one. What happens is in window.lab. -->
+<meta charset="utf-8">
+<title>Netflix</title>
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  body { height: 100vh; overflow: hidden; background: #000; color: #fff; font: 18px "Noto Sans", Roboto, system-ui, sans-serif; user-select: none; }
+  button { border: 0; background: none; font: inherit; color: inherit; cursor: pointer; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #skip { position: absolute; right: 60px; bottom: 170px; border: 1px solid #fffa; background: #262626d9; padding: 12px 26px; font-weight: 600; }
+  #bar { position: absolute; left: 0; right: 0; bottom: 0; padding: 60px 40px 26px; background: linear-gradient(transparent, #000c); }
+  #bar.away, #back.away { opacity: 0; pointer-events: none; }
+  #line { height: 5px; background: #fff5; margin-bottom: 24px; }
+  #line div { height: 100%; background: #e50914; }
+  #row { display: flex; align-items: center; gap: 34px; }
+  #row button { font-size: 30px; }
+  #row b { flex: 1; text-align: center; font-weight: 500; }
+  #back { position: absolute; left: 36px; top: 28px; font-size: 32px; }
+  #seen { position: absolute; left: 50%; top: 45%; transform: translate(-50%, -50%); font-size: 64px; background: #0008; border-radius: 80px; padding: 20px 34px; }
+</style>
+<body>
+<canvas width="960" height="540"></canvas>
+<button id="back">←</button>
+<button id="skip"></button>
+<div id="bar">
+  <div id="line"><div></div></div>
+  <div id="row">
+    <button id="play"></button><button id="less">↺</button><button id="more">↻</button><button id="sound"></button>
+    <b></b><button id="next">⏭</button><button id="text">💬</button><button id="full">⛶</button>
+  </div>
+</div>
+<div id="seen" hidden></div>
+<script>
+const T = {
+  en: { skip: "Skip Intro", show: "The Long Way Up  E1  Base Camp" },
+  es: { skip: "Omitir intro", show: "La subida larga  E1  Campo base" },
+  fr: { skip: "Passer l'intro", show: "La longue montée  É1  Camp de base" },
+}[navigator.language.slice(0, 2)] ?? {};
+const LONG = 2520, INTRO = 95;
+const lab = window.lab = { time: 14, paused: false, muted: false, volume: 0.7, skipped: false };
+const $ = id => document.getElementById(id);
+const pen = document.querySelector("canvas").getContext("2d");
+let still = 0, hide = 0;
+
+$("skip").textContent = T.skip;
+document.querySelector("#row b").textContent = T.show;
+
+function draw() {
+  $("play").textContent = lab.paused ? "▶" : "⏸";
+  $("sound").textContent = lab.muted ? "🔇" : "🔊";
+  $("skip").hidden = lab.time >= INTRO;
+  document.querySelector("#line div").style.width = `${100 * lab.time / LONG}%`;
+  const away = !lab.paused && performance.now() - still > 3000;
+  for (const id of ["bar", "back"]) $(id).className = away ? "away" : "";
+}
+// What it does shows in the middle for a moment.
+function said(what) {
+  $("seen").textContent = what;
+  $("seen").hidden = false;
+  clearTimeout(hide);
+  hide = setTimeout(() => $("seen").hidden = true, 900);
+  draw();
+}
+const act = {
+  play() { lab.paused = !lab.paused; said(lab.paused ? "⏸" : "▶"); },
+  move(by) { lab.time = Math.min(LONG, Math.max(0, lab.time + by)); said(by < 0 ? "↺ 10" : "↻ 10"); },
+  loud(by) { lab.volume = Math.round(10 * Math.min(1, Math.max(0, lab.volume + by))) / 10; lab.muted = false; said(`🔊 ${Math.round(100 * lab.volume)}`); },
+  mute() { lab.muted = !lab.muted; said(lab.muted ? "🔇" : "🔊"); },
+  skip() { if (lab.time < INTRO) { lab.time = INTRO; lab.skipped = true; draw(); } },
+  full() { document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen(); },
+};
+$("play").onclick = act.play;
+$("less").onclick = () => act.move(-10);
+$("more").onclick = () => act.move(10);
+$("sound").onclick = act.mute;
+$("skip").onclick = act.skip;
+$("full").onclick = act.full;
+document.querySelector("canvas").onclick = act.play;
+// The documented ones.
+document.addEventListener("keydown", e => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const what = {
+    Enter: act.play, " ": act.play, f: act.full, m: act.mute, s: act.skip,
+    ArrowLeft: () => act.move(-10), ArrowRight: () => act.move(10), ArrowUp: () => act.loud(0.1), ArrowDown: () => act.loud(-0.1),
+  }[e.key.length === 1 ? e.key.toLowerCase() : e.key];
+  if (what) { e.preventDefault(); what(); }
+});
+document.addEventListener("mousemove", () => { still = performance.now(); draw(); });
+
+let before = performance.now(), told = 0;
+function film(now) {
+  const passed = (now - before) / 1000;
+  before = now;
+  if (!lab.paused) {
+    lab.time += passed;
+    // A sky, mountains that go by and snow: something changes everywhere.
+    const t = lab.time;
+    pen.fillStyle = `hsl(${215 + 20 * Math.sin(t / 5)} 45% ${26 + 8 * Math.sin(t / 3)}%)`;
+    pen.fillRect(0, 0, 960, 540);
+    for (let layer = 0; layer < 3; layer++) {
+      pen.fillStyle = `hsl(220 ${24 - 6 * layer}% ${40 - 11 * layer}%)`;
+      pen.beginPath();
+      pen.moveTo(0, 540);
+      for (let x = 0; x <= 960; x += 12) {
+        const at = (x + t * (30 + 40 * layer)) / (150 - 25 * layer);
+        pen.lineTo(x, 200 + 95 * layer + 55 * Math.sin(at) + 24 * Math.sin(2.7 * at));
+      }
+      pen.lineTo(960, 540);
+      pen.fill();
+    }
+    pen.fillStyle = "#fffc";
+    for (let i = 0; i < 160; i++) pen.fillRect((i * 97 + t * (20 + i % 40)) % 960, (i * 53 + t * (60 + i % 70)) % 540, 3, 3);
+  }
+  if (now - told > 250) { told = now; draw(); }
+  requestAnimationFrame(film);
+}
+requestAnimationFrame(film);
+</script>
