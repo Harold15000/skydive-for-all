@@ -117,7 +117,11 @@
    {"in": "fr-FR", "text": "Enregistre cette page en PDF."}
   ],
   "start": ["https://es.wikipedia.org/wiki/Luna"],
-  "check": [{"file": "*.pdf"}]
+  "check": [{"file": "*.pdf"}],
+  "on": {
+   "windows": {"programs": ["the windows to print and to save"]},
+   "mac": {"programs": ["the windows to print and to save"]}
+  }
  },
  "slack-message": {
   "say": [

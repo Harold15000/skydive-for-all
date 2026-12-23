@@ -67,10 +67,11 @@ OF_THE_PLACE = {"ignored_overlays", "blocked_keys", "blocked_apps"}
 NOT_ITS_FAULT = {"modelFailed", "budgetSpent", "foreignScreen", "sessionLocked", "cancelledByUser"}
 #: What OpenAI answers when it is no use to go on.
 NO_MORE = {"rate_limited", "quota_exceeded", "unauthorized"}
-#: The shortcuts that would bring something of whoever has the computer to the front.
+#: The shortcuts that would bring something of whoever has the computer to the front: other windows, and the ones to open, to
+#: save and to print, which show the folders and the printers.
 OTHER_WINDOWS = {
-    "windows": "win, alt+tab, alt+shift+tab, ctrl+alt+tab, alt+esc, ctrl+esc, ctrl+shift+esc",
-    "mac": "cmd+tab, cmd+shift+tab, cmd+space, cmd+h, ctrl+up, ctrl+down",
+    "windows": "win, alt+tab, alt+shift+tab, ctrl+alt+tab, alt+esc, ctrl+esc, ctrl+shift+esc, ctrl+o, ctrl+s, ctrl+p",
+    "mac": "cmd+tab, cmd+shift+tab, cmd+space, cmd+h, ctrl+up, ctrl+down, cmd+o, cmd+s, cmd+p",
 }
 #: Where macOS has the programs; the same ones as in `src/mac/desktop.rs`.
 MAC_FOLDERS = ["/Applications", "/System/Applications", "/System/Applications/Utilities", "/System/Library/CoreServices",

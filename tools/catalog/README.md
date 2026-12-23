@@ -61,9 +61,10 @@ is tested and nothing has to be prepared.
 
 Anywhere else, the tool writes in the settings of the app what it may see and do. The screen goes to the model only while
 everything on it was opened by the test (`only_new_windows`), no program that is installed can be opened (`blocked_apps`) and
-there is no way to change to another window (`blocked_keys`). So nothing of anybody can be there:
+there is no way to change to another window, nor to open the ones that show the folders and the printers (`blocked_keys`). So
+nothing of anybody can be there:
 
-- the windows, closed or minimized, and the app that is installed, closed;
+- the windows, closed or minimized; the ones of the browser of the test and the app that is installed, closed;
 - on Windows, the taskbar hidden (its settings, «Automatically hide the taskbar») and the desktop without icons (right
   click, View);
 - on a Mac, the desktop without icons: `defaults write com.apple.finder CreateDesktop false; killall Finder`, and `true` to
@@ -76,11 +77,12 @@ computer has of its own is added to those lists: a layer that shows nothing of a
 `--set 'ignored_overlays = …'`, and the shortcuts of a window manager that change to another window, with
 `--set 'blocked_keys = …'`.
 
-The tasks that open another program (`programs`) are left out there: the settings of Windows show the account, and Explorer
-and Finder the files. They need `--nobodys-computer`. WhatsApp is tested with its web copy already open, as the program
-cannot be opened.
+The tasks that open something else (`programs`) are left out there: the settings of Windows show the account, Explorer and
+Finder the files, and to save a page as a PDF, the folders and the printers. They need `--nobodys-computer`. WhatsApp is
+tested with its web copy already open, as the program cannot be opened.
 
-Chrome or Chromium are better than Edge, which may keep its settings elsewhere: `browser-dark` reads them.
+Chrome or Chromium are better than Edge, which signs a new profile in with the account of Windows, so that the name of
+whoever has it can be on the screen, and which may keep its settings elsewhere: `browser-dark` reads them.
 
 A recipe that was proven on one system is given on the others too when it is only for the web, with Cmd in the place of
 Ctrl on a Mac. When it does not work there, the run with `--write` takes it out of that system only. The first time there, it
@@ -117,7 +119,7 @@ requests, as the seconds are of another computer.
    | `start`, `warm` | the pages that are open at the beginning, and for how many seconds: a video that has just been opened still shows its buttons |
    | `replicas` | which file answers for which site |
    | `check` | what has to be so at the end. In each one, every part: `url`, `js` (with `site`), `file` (in the downloads), `answer`, `preference` (of the browser) with `is`, `not_visited`, `run` (a command) with `gives` |
-   | `programs` | what it opens besides the browser: it is only run with `--nobodys-computer` |
+   | `programs` | what it opens besides the page, on Windows and macOS: there it is only run with `--nobodys-computer` |
    | `before`, `after` | commands that leave the computer as it has to be before the task, and as it was after it. If one of `before` fails, nothing is run and `after` neither: that is how to say that there is something of somebody |
    | `on` | what is different on a system: `{"windows": {"start": […]}}` |
 

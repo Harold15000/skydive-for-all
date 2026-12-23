@@ -425,7 +425,11 @@ class OnSomebodysComputer(unittest.TestCase):
         # No program can be opened, not even the browser as the menu opens it: it has the accounts of whoever is there. The
         # one of the test is called as its executable.
         self.assertEqual(guard["blocked_apps"], "explorer, gmail, microsoft edge, outlook")
-        self.assertIn("alt+tab", guard["blocked_keys"])
+        # Nor what shows the windows, the folders or the printers that somebody has.
+        for system, keys in (("windows", ("alt+tab", "ctrl+o", "ctrl+s", "ctrl+p")), ("mac", ("cmd+tab", "cmd+o", "cmd+s", "cmd+p"))):
+            blocked = prove.OTHER_WINDOWS[system].split(", ")
+            self.assertEqual([k for k in keys if k not in blocked], [])
+        self.assertEqual(guard["blocked_keys"], prove.OTHER_WINDOWS["windows"])
 
     def test_on_a_mac_a_program_has_a_name_and_an_identifier(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -992,6 +996,11 @@ class OwnFiles(unittest.TestCase):
             self.assertEqual(path.read_text(encoding="utf-8"), prove.written(prove.load(path)), path.name)
             for recipe in prove.load(path)["recipes"]:
                 self.assertEqual(list(recipe), sorted(recipe, key=prove.OF_A_RECIPE.index), recipe["name"])
+
+    def test_saving_a_page_waits_for_a_computer_without_the_folders_and_the_printers_of_anybody(self):
+        for system in ("windows", "mac"):
+            self.assertTrue(prove.tasks_of(system)["page-to-pdf"].get("programs"), system)
+        self.assertNotIn("programs", prove.tasks_of("linux")["page-to-pdf"])
 
     def test_each_proof_is_of_the_task_as_it_is(self):
         for recipe in prove.load(prove.CATALOG)["recipes"]:
