@@ -206,7 +206,7 @@ pub struct Frame {
     pub signature: Vec<u8>,
     pub image: Bgra,
     pub original: Option<Arc<Bgra>>,
-    jpeg: OnceLock<Arc<Vec<u8>>>,
+    pub(super) jpeg: OnceLock<Arc<Vec<u8>>>,
 }
 
 /// The same capture.

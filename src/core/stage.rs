@@ -144,8 +144,8 @@ impl Stage {
         !self.is_introduced && self.views.len() > 1
     }
 
-    /// Takes an image of each of the others for the next request, that shows them at `since` or later. Those that do not have it
-    /// within `timeout` ms are left out: the model can ask for them.
+    /// Takes an image of each of the others for the next request, that shows them at `since` or later, and starts compressing it.
+    /// Those that do not have it within `timeout` ms are left out: the model can ask for them.
     pub fn look_around(&mut self, since: f64, timeout: f64, stop: &dyn Fn() -> bool) {
         let (current, until) = (self.current, now_ms() + timeout);
         let mut others: Vec<&mut View> = self.views.iter_mut().enumerate().filter(|(i, _)| *i != current).map(|(_, v)| v).collect();
@@ -155,6 +155,10 @@ impl Stage {
         for view in &mut others {
             let taken = settled(&*view.frames, since, None, until - since, stop);
             view.next = taken.filter(|_| view.frames.checked_at() >= since);
+            if let Some(frame) = view.next.clone() {
+                // Whoever needs it before this ends waits for it. If the thread does not start, they make it.
+                let _ = std::thread::Builder::new().name("image".into()).spawn(move || frame.jpeg());
+            }
         }
     }
 
@@ -164,6 +168,7 @@ impl Stage {
         let views = self.views.iter().enumerate().filter(|(i, v)| *i == self.current || (shows_all && v.next.is_some()));
         views.map(|(i, v)| if i == self.current { here.geometry.display } else { v.monitor.rect }).collect()
     }
+
     /// Takes again the images of the others for the next request.
     pub fn look_again(&mut self) {
         for view in self.views.iter_mut().filter(|v| v.next.is_some()) {
@@ -401,6 +406,7 @@ the app or the browser opens there, even if it is already open on another screen
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::clock::sleep_ms;
     use crate::core::geometry::Rect;
     use crate::core::safety::WindowStamp;
     use crate::core::screen::FrameSource;
@@ -686,6 +692,20 @@ them. The pointer is on the left one."
         stage.introduce(Some("left"));
         assert!(stage.shows_all());
         assert!(stage.intro().contains(" The pointer is on screen 1. Commands act on screen 3. "), "{}", stage.intro());
+    }
+
+    #[test]
+    fn the_images_of_the_others_are_compressed_while_the_request_is_prepared() {
+        let several = Several::three();
+        let mut stage = stage(&several);
+        stage.look_around(now_ms(), 300.0, &|| false);
+        let is_ready = |id: &str| several.one(id).frame().jpeg.get().is_some();
+        let until = now_ms() + 2_000.0;
+        while !(is_ready("left") && is_ready("right")) {
+            assert!(now_ms() < until, "nobody has started with them");
+            sleep_ms(5.0);
+        }
+        assert!(!is_ready("main"), "the current one is made with the request");
     }
 
     #[test]
