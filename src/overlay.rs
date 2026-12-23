@@ -8,6 +8,7 @@ use ab_glyph::{Font, FontVec, PxScale, ScaleFont, point};
 
 use crate::core::geometry::{Point, Rect};
 use crate::core::marks::{LIT_MS, Lit, Mark, STRIKE_MS, Shape, Shown};
+use crate::core::pen::Pen;
 
 pub struct Fonts {
     regular: FontVec,
@@ -139,7 +140,8 @@ fn wrap(font: &FontVec, em: f64, text: &str, width: f64, max: usize) -> Vec<Stri
 
 type Rgb = [u8; 3];
 
-/// Vivid red, with a thin dark border: visible on light and dark backgrounds.
+/// Vivid red, with a thin dark border: visible on light and dark backgrounds. A cross is always of this colour; the rest, of
+/// the one of the pen, which is this one until the user chooses another.
 const ACCENT: Rgb = [255, 59, 48];
 const HALO: Rgb = [0, 0, 0];
 const HALO_ALPHA: f64 = 0.45;
@@ -351,38 +353,74 @@ fn outline(r: Rect, radius: f64) -> Vec<Point> {
     pts
 }
 
+/// What a mark is drawn with on its monitor, in desktop units: the colour and the thickness that the user chose, and the sizes
+/// that go with them. With the usual thickness they are the ones of above; with a thick one, an arrow still has its head.
+struct Ink {
+    color: Rgb,
+    /// What is written on top of the colour.
+    text: Rgb,
+    w: f64,
+    /// How much further out a thick line goes, so that it does not cover what it surrounds.
+    out: f64,
+    ring: f64,
+    dot: f64,
+    pointer: f64,
+    head_len: f64,
+    head_w: f64,
+    pt: f64,
+}
+
+impl Ink {
+    fn new(pen: Pen, pt: f64) -> Ink {
+        let w = pen.width;
+        let head_len = HEAD_LEN.max(3.2 * w);
+        Ink {
+            color: pen.color,
+            text: if pen.is_light() { INK } else { TEXT },
+            w: w * pt,
+            out: (w - STROKE).max(0.0) / 2.0 * pt,
+            ring: RING.max(2.5 * w) * pt,
+            dot: DOT.max(w) * pt,
+            pointer: POINTER_LEN.max(head_len + 3.0 * w) * pt,
+            head_len: head_len * pt,
+            head_w: HEAD_W.max(3.0 * w) * pt,
+            pt,
+        }
+    }
+}
+
 /// A ring that closes in.
-fn ring(out: &mut Vec<Prim>, c: Point, r: f64, p: f64, color: Rgb, pt: f64) {
+fn ring(out: &mut Vec<Prim>, c: Point, r: f64, p: f64, ink: &Ink) {
     if p >= 1.0 {
-        stroked(out, Prim::Ring { c, r, w: STROKE * pt, color, alpha: 1.0 }, pt);
+        stroked(out, Prim::Ring { c, r, w: ink.w, color: ink.color, alpha: 1.0 }, ink.pt);
     } else {
         let pts = arc(c, r, std::f64::consts::TAU * p);
-        stroked(out, Prim::Path { pts, w: STROKE * pt, color, alpha: 1.0 }, pt);
+        stroked(out, Prim::Path { pts, w: ink.w, color: ink.color, alpha: 1.0 }, ink.pt);
     }
 }
 
 /// An arrow from `from` to `to`: the shaft and the head, drawn up to fraction `p`.
-fn arrow(out: &mut Vec<Prim>, from: Point, to: Point, p: f64, pt: f64) {
+fn arrow(out: &mut Vec<Prim>, from: Point, to: Point, p: f64, ink: &Ink) {
     let (dx, dy) = (to.x - from.x, to.y - from.y);
     let len = dx.hypot(dy);
     if len < 1.0 {
         return;
     }
     let (ux, uy) = (dx / len, dy / len);
-    let head = (HEAD_LEN * pt).min(len);
+    let head = ink.head_len.min(len);
     let base = Point::new(to.x - ux * head, to.y - uy * head);
-    let half = HEAD_W * pt / 2.0;
+    let half = ink.head_w / 2.0;
     if len > head + 1.0 {
         // The shaft ends inside the head to avoid a gap.
         let end = Point::new(base.x + ux * head * 0.3, base.y + uy * head * 0.3);
         let k = (p / 0.75).min(1.0);
         let end = Point::new(from.x + (end.x - from.x) * k, from.y + (end.y - from.y) * k);
-        stroked(out, Prim::Line { a: from, b: end, w: STROKE * pt, color: ACCENT, alpha: 1.0 }, pt);
+        stroked(out, Prim::Line { a: from, b: end, w: ink.w, color: ink.color, alpha: 1.0 }, ink.pt);
     }
     if p >= 0.75 {
         let left = Point::new(base.x - uy * half, base.y + ux * half);
         let right = Point::new(base.x + uy * half, base.y - ux * half);
-        stroked(out, Prim::Poly { pts: vec![to, left, right], color: ACCENT, alpha: 1.0 }, pt);
+        stroked(out, Prim::Poly { pts: vec![to, left, right], color: ink.color, alpha: 1.0 }, ink.pt);
     }
 }
 
@@ -399,11 +437,12 @@ fn text(out: &mut Vec<Prim>, at: Point, em: f64, line: &str, bold: bool, color: 
     out.push(Prim::Text { at, em, text: line.to_string(), bold, width, color, alpha: 1.0 });
 }
 
-/// A dark text box with a red border: its rectangle, background, border, and lines.
-fn panel(out: &mut Vec<Prim>, r: Rect, lines: &[String], em: f64, bold: bool, fonts: &Fonts, pt: f64) {
+/// A dark text box with a border of the colour of the pen: its rectangle, background, border, and lines.
+fn panel(out: &mut Vec<Prim>, r: Rect, lines: &[String], em: f64, bold: bool, fonts: &Fonts, ink: &Ink) {
+    let pt = ink.pt;
     let radius = (RADIUS * pt).min(r.h / 2.0);
     out.push(Prim::Panel { r, radius, color: PANEL, alpha: PANEL_ALPHA });
-    out.push(Prim::Frame { r, radius, w: BORDER * pt, color: ACCENT, alpha: 1.0 });
+    out.push(Prim::Frame { r, radius, w: BORDER * pt, color: ink.color, alpha: 1.0 });
     let line_h = em * LINE_H;
     let first = baseline(fonts.font(bold), em, r.y + PAD_Y * pt, line_h);
     for (i, line) in lines.iter().enumerate() {
@@ -530,8 +569,9 @@ pub struct Where {
 }
 
 /// What gets painted for a mark at `now`.
-fn layout(mark: &Mark, fonts: &Fonts, w: &Where, now: f64) -> Vec<Prim> {
+fn layout(pen: Pen, mark: &Mark, fonts: &Fonts, w: &Where, now: f64) -> Vec<Prim> {
     let pt = w.pt;
+    let ink = &Ink::new(pen, pt);
     let m = w.monitor;
     let p = mark.progress(now);
     let typed = mark.typed(now);
@@ -539,36 +579,39 @@ fn layout(mark: &Mark, fonts: &Fonts, w: &Where, now: f64) -> Vec<Prim> {
     match &mark.shape {
         Shape::Point { at, label } => {
             let at = *at;
-            ring(&mut out, at, RING * pt, p, ACCENT, pt);
-            stroked(&mut out, Prim::Disc { c: at, r: DOT * pt, color: ACCENT, alpha: 1.0 }, pt);
+            ring(&mut out, at, ink.ring, p, ink);
+            stroked(&mut out, Prim::Disc { c: at, r: ink.dot, color: ink.color, alpha: 1.0 }, pt);
             // The arrow comes from the top left, or from wherever there is room.
-            let room = (RING + POINTER_LEN + 20.0) * pt;
+            let room = ink.ring + ink.pointer + 20.0 * pt;
             let sx = if at.x - m.x >= room { -1.0 } else { 1.0 };
             let sy = if at.y - m.y >= room { -1.0 } else { 1.0 };
             let d = std::f64::consts::FRAC_1_SQRT_2;
-            let tip = Point::new(at.x + sx * d * (RING + 5.0) * pt, at.y + sy * d * (RING + 5.0) * pt);
-            let tail = Point::new(tip.x + sx * d * POINTER_LEN * pt, tip.y + sy * d * POINTER_LEN * pt);
-            arrow(&mut out, tail, tip, p, pt);
+            let away = ink.ring + ink.out + 5.0 * pt;
+            let tip = Point::new(at.x + sx * d * away, at.y + sy * d * away);
+            let tail = Point::new(tip.x + sx * d * ink.pointer, tip.y + sy * d * ink.pointer);
+            arrow(&mut out, tail, tip, p, ink);
             if let Some(label) = label.as_deref().filter(|l| !l.trim().is_empty()) {
                 let em = LABEL_EM * pt;
                 let text = ellipsize(&fonts.bold, em, &label.split_whitespace().collect::<Vec<_>>().join(" "), LABEL_MAX_W * pt);
                 let tw = measure(&fonts.bold, em, &text);
                 let (bw, bh) = (tw + 2.0 * PAD_X * pt, em * LINE_H + 2.0 * PAD_Y * pt);
                 // To the right of the ring, on the side opposite the arrow; if it does not fit, the other side.
-                let right = at.x + (RING + GAP) * pt;
-                let x = if right + bw <= m.max_x() { right } else { at.x - (RING + GAP) * pt - bw };
+                let aside = ink.ring + ink.out + GAP * pt;
+                let right = at.x + aside;
+                let x = if right + bw <= m.max_x() { right } else { at.x - aside - bw };
                 let y = (at.y - bh / 2.0).clamp(m.y, (m.max_y() - bh).max(m.y));
-                panel(&mut out, Rect::new(x, y, bw, bh), &[text], em, true, fonts, pt);
+                panel(&mut out, Rect::new(x, y, bw, bh), &[text], em, true, fonts, ink);
             }
         }
-        Shape::Circle { center, r } => ring(&mut out, *center, *r, p, ACCENT, pt),
+        Shape::Circle { center, r } => ring(&mut out, *center, r + ink.out, p, ink),
         Shape::Box(r) => {
-            let radius = (6.0 * pt).min(r.w / 2.0).min(r.h / 2.0);
+            let r = r.inset(-ink.out);
+            let radius = (6.0 * pt + ink.out).min(r.w / 2.0).min(r.h / 2.0);
             if p >= 1.0 {
-                stroked(&mut out, Prim::Frame { r: *r, radius, w: STROKE * pt, color: ACCENT, alpha: 1.0 }, pt);
+                stroked(&mut out, Prim::Frame { r, radius, w: ink.w, color: ink.color, alpha: 1.0 }, pt);
             } else {
-                let pts = partial(&outline(*r, radius), p);
-                stroked(&mut out, Prim::Path { pts, w: STROKE * pt, color: ACCENT, alpha: 1.0 }, pt);
+                let pts = partial(&outline(r, radius), p);
+                stroked(&mut out, Prim::Path { pts, w: ink.w, color: ink.color, alpha: 1.0 }, pt);
             }
         }
         Shape::Highlight(r) => {
@@ -576,7 +619,7 @@ fn layout(mark: &Mark, fonts: &Fonts, w: &Where, now: f64) -> Vec<Prim> {
             let grown = Rect::new(r.x, r.y, (r.w * p).max(2.0 * radius), r.h);
             out.push(Prim::Panel { r: grown, radius, color: MARKER, alpha: MARKER_ALPHA });
         }
-        Shape::Arrow { from, to } => arrow(&mut out, *from, *to, p, pt),
+        Shape::Arrow { from, to } => arrow(&mut out, *from, *to, p, ink),
         Shape::Callout { at, text: content } => {
             let at = *at;
             let em = CALLOUT_EM * pt;
@@ -591,8 +634,8 @@ fn layout(mark: &Mark, fonts: &Fonts, w: &Where, now: f64) -> Vec<Prim> {
             // A line from the spot to the nearest corner of the box.
             let cx = if (at.x - r.x).abs() < (at.x - r.max_x()).abs() { r.x + RADIUS * pt * 0.6 } else { r.max_x() - RADIUS * pt * 0.6 };
             let cy = if (at.y - r.y).abs() < (at.y - r.max_y()).abs() { r.y + RADIUS * pt * 0.6 } else { r.max_y() - RADIUS * pt * 0.6 };
-            stroked(&mut out, Prim::Line { a: at, b: Point::new(cx, cy), w: 2.0 * pt, color: ACCENT, alpha: 1.0 }, pt);
-            stroked(&mut out, Prim::Disc { c: at, r: (DOT + 0.5) * pt, color: ACCENT, alpha: 1.0 }, pt);
+            stroked(&mut out, Prim::Line { a: at, b: Point::new(cx, cy), w: (2.0 * pt).max(ink.w / 2.0), color: ink.color, alpha: 1.0 }, pt);
+            stroked(&mut out, Prim::Disc { c: at, r: ink.dot + 0.5 * pt, color: ink.color, alpha: 1.0 }, pt);
             let total: usize = lines.iter().map(|l| l.chars().count()).sum();
             let mut left = (typed * total as f64).round() as usize;
             let written: Vec<String> = lines
@@ -603,7 +646,7 @@ fn layout(mark: &Mark, fonts: &Fonts, w: &Where, now: f64) -> Vec<Prim> {
                     t
                 })
                 .collect();
-            panel(&mut out, r, &written, em, false, fonts, pt);
+            panel(&mut out, r, &written, em, false, fonts, ink);
         }
         Shape::Card { at, text: content } => card(&mut out, *at, content, typed, fonts, w),
         Shape::Pill { at, text: content } => {
@@ -619,12 +662,12 @@ fn layout(mark: &Mark, fonts: &Fonts, w: &Where, now: f64) -> Vec<Prim> {
         }
         Shape::Step { at, n, text: content } => {
             let at = *at;
-            stroked(&mut out, Prim::Disc { c: at, r: STEP_R * pt, color: ACCENT, alpha: 1.0 }, pt);
+            stroked(&mut out, Prim::Disc { c: at, r: STEP_R * pt, color: ink.color, alpha: 1.0 }, pt);
             let em = 16.0 * pt;
             let number = n.to_string();
             let tw = measure(&fonts.bold, em, &number);
             let y = baseline(&fonts.bold, em, at.y - em * LINE_H / 2.0, em * LINE_H);
-            text(&mut out, Point::new(at.x - tw / 2.0, y), em, &number, true, TEXT, fonts);
+            text(&mut out, Point::new(at.x - tw / 2.0, y), em, &number, true, ink.text, fonts);
             if let Some(content) = content.as_deref().filter(|c| !c.trim().is_empty()) {
                 let h = PILL_EM * pt * LINE_H + 2.0 * PILL_PAD_Y * pt;
                 let x = at.x + (STEP_R + GAP) * pt;
@@ -724,12 +767,16 @@ impl Taken {
 
 /// What each whole mark occupies on the desktop: what the guide watcher ignores.
 pub fn mark_bounds(marks: &[Shown], fonts: &Fonts, place: Where) -> Vec<Rect> {
+    bounds_with(crate::config::current().pen, marks, fonts, place)
+}
+
+fn bounds_with(pen: Pen, marks: &[Shown], fonts: &Fonts, place: Where) -> Vec<Rect> {
     let mut taken = Taken::default();
     marks
         .iter()
         .filter_map(|shown| {
             let done = shown.mark.drawn_at + shown.mark.shape.anim_ms() + 1.0;
-            let prims = taken.place(&shown.mark.shape, layout(&shown.mark, fonts, &place, done), &place);
+            let prims = taken.place(&shown.mark.shape, layout(pen, &shown.mark, fonts, &place, done), &place);
             prims.iter().map(Prim::bounds).reduce(union)
         })
         .collect()
@@ -741,8 +788,13 @@ pub struct Drawing {
     pub bounds: Option<Rect>,
 }
 
-/// Places the marks visible in `now`. `place` gives, for each one's position, its monitor and scale.
+/// Places the marks visible in `now`, with the pen of the settings of this moment. `place` gives, for each one's position, its
+/// monitor and scale.
 pub fn plan(marks: &[Shown], fonts: &Fonts, now: f64, place: impl Fn(Point) -> Where) -> Drawing {
+    plan_with(crate::config::current().pen, marks, fonts, now, place)
+}
+
+fn plan_with(pen: Pen, marks: &[Shown], fonts: &Fonts, now: f64, place: impl Fn(Point) -> Where) -> Drawing {
     let mut out = Vec::new();
     let mut bounds: Option<Rect> = None;
     let mut taken = Taken::default();
@@ -752,7 +804,7 @@ pub fn plan(marks: &[Shown], fonts: &Fonts, now: f64, place: impl Fn(Point) -> W
             continue;
         }
         let w = place(shown.mark.shape.anchor());
-        let prims = taken.place(&shown.mark.shape, layout(&shown.mark, fonts, &w, now), &w);
+        let prims = taken.place(&shown.mark.shape, layout(pen, &shown.mark, fonts, &w, now), &w);
         for p in &prims {
             let b = p.bounds();
             bounds = Some(bounds.map_or(b, |a| union(a, b)));
@@ -1056,12 +1108,73 @@ mod tests {
         Shown { mark: Mark { id: 1, shape, drawn_at: 0.0, name: None, lit: Lit::Off, struck_at: None, kept: false }, fade_at: None }
     }
 
+    /// With the usual pen: the settings of this moment are the ones of whatever other test runs meanwhile.
+    fn plan(marks: &[Shown], fonts: &Fonts, now: f64, place: impl Fn(Point) -> Where) -> Drawing {
+        plan_with(Pen::default(), marks, fonts, now, place)
+    }
+
+    fn mark_bounds(marks: &[Shown], fonts: &Fonts, place: Where) -> Vec<Rect> {
+        bounds_with(Pen::default(), marks, fonts, place)
+    }
+
     /// The mark painted in `now` on a 1280×720 canvas with the whole monitor.
     fn painted(mark: Shown, now: f64, fonts: &Fonts) -> Canvas {
-        let d = plan(&[mark], fonts, now, |_| monitor());
+        with_pen(Pen::default(), mark, now, fonts)
+    }
+
+    fn with_pen(pen: Pen, mark: Shown, now: f64, fonts: &Fonts) -> Canvas {
+        let d = plan_with(pen, &[mark], fonts, now, |_| monitor());
         let mut c = Canvas::new(1280, 720);
         d.paint(&mut c, fonts, Point::new(0.0, 0.0), 1.0);
         c
+    }
+
+    #[test]
+    fn the_pen_of_the_settings_draws_and_never_covers_what_it_surrounds() {
+        let Some(fonts) = fonts() else { return };
+        let blue = Pen { color: [23, 135, 255], width: 9.0 };
+        let circle = shown(Shape::Circle { center: Point::new(200.0, 200.0), r: 40.0 });
+        let frame = shown(Shape::Box(Rect::new(100.0, 100.0, 80.0, 40.0)));
+        for (mark, inside, on, beyond) in [(circle, 237, 243, 250), (frame, 177, 183, 190)] {
+            let y = if inside == 237 { 200 } else { 120 };
+            let (usual, thick) = (painted(mark.clone(), 1000.0, &fonts), with_pen(blue, mark.clone(), 1000.0, &fonts));
+            assert_eq!((thick.at(on, y), usual.at(on, y).0), ((blue.color, 255), HALO), "{:?}", mark.mark.shape);
+            assert!((inside - 20..=inside).all(|x| usual.at(x, y) == thick.at(x, y)), "what is inside is seen the same");
+            assert_eq!((usual.at(beyond, y).1, thick.at(beyond, y).1), (0, 0));
+            // Also while it is being drawn.
+            let half = with_pen(blue, mark, 200.0, &fonts);
+            assert!(count(&half, |rgb, a| rgb == blue.color && a == 255) > 100);
+        }
+    }
+
+    #[test]
+    fn a_thick_arrow_still_has_its_head_and_a_thick_point_its_dot() {
+        let Some(fonts) = fonts() else { return };
+        for width in [2.0, 3.5, 6.0, 11.0] {
+            let pen = Pen { width, ..Pen::default() };
+            let arrow = with_pen(pen, shown(Shape::Arrow { from: Point::new(100.0, 300.0), to: Point::new(400.0, 300.0) }), 1000.0, &fonts);
+            let tall = |x: usize| (0..720).filter(|y| arrow.at(x, *y) == (ACCENT, 255)).count();
+            let head = (300..400).map(tall).max().unwrap();
+            assert!(head as f64 > 2.2 * tall(200) as f64, "{width}: head {head}, shaft {}", tall(200));
+            let point = with_pen(pen, shown(Shape::Point { at: Point::new(400.0, 300.0), label: None }), 1000.0, &fonts);
+            assert_eq!(point.at(400, 300), (ACCENT, 255));
+            // Between the dot and the ring there is something of what is below.
+            assert!((400..440).any(|x| point.at(x, 300).1 == 0 && (x..440).any(|x| point.at(x, 300) == (ACCENT, 255))), "{width}");
+        }
+    }
+
+    #[test]
+    fn a_cross_is_always_red_a_check_green_and_a_number_can_be_read() {
+        let Some(fonts) = fonts() else { return };
+        let yellow = Pen { color: [255, 196, 0], width: 6.0 };
+        let at = Point::new(300.0, 100.0);
+        assert_eq!(with_pen(yellow, shown(Shape::Cross { at }), 10_000.0, &fonts).at(300, 100).0, ACCENT);
+        let check = with_pen(yellow, shown(Shape::Check { at }), 10_000.0, &fonts);
+        assert!(count(&check, |rgb, a| rgb == GREEN && a == 255) > 30 && count(&check, |rgb, _| rgb == yellow.color) == 0);
+        let step = shown(Shape::Step { at, n: 1, text: None });
+        let number = |pen: Pen, color: Rgb| count(&with_pen(pen, step.clone(), 10_000.0, &fonts), |rgb, a| rgb == color && a == 255);
+        assert!(number(yellow, INK) > 10 && number(yellow, TEXT) == 0);
+        assert!(number(Pen::default(), TEXT) > 10 && number(Pen::default(), INK) == 0);
     }
 
     fn count(c: &Canvas, pick: impl Fn(Rgb, u8) -> bool) -> usize {
