@@ -141,7 +141,7 @@ impl LinDesktop {
             .iter()
             .find(|w| w.pid == self.own && w.layer == 1 && w.class == super::capsule::NAMESPACE)
             .map(|w| w.rect)
-            .unwrap_or_else(|| capsule.rect(self.frames.display()));
+            .unwrap_or_else(|| capsule.rect());
         Some(WindowStamp { id: CAPSULE_ID, pid: self.own, bounds, is_own: true, layer: 1 })
     }
 }
