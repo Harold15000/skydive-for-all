@@ -1,0 +1,1539 @@
+//! The recipes that come with the app, so that it does the usual tasks well before it has learned anything.
+//!
+//! - `catalog.json`, in the folder of this file, goes inside the executable and is updated with the app. What happened on
+//!   this computer with each of its recipes goes to another `catalog.json`, in the data folder.
+//! - They are hints, like the learned ones, and they only take the places that what the user learned leaves.
+//! - One is in the catalog only if it was seen to work with the real model, and better than without it:
+//!   `tools/catalog/README.md` says how that is tested.
+
+use std::collections::{BTreeMap, HashSet};
+use std::hash::{BuildHasher, RandomState};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::asked::{Said, Ways};
+use super::{Learned, Recipe, terms};
+use crate::core::os::Os;
+
+/// A recipe as the file has it.
+#[derive(Deserialize)]
+struct Written {
+    id: String,
+    /// The numbers it had before: whoever forgot one of them forgot this one.
+    #[serde(default)]
+    replaces: Vec<String>,
+    /// `windows`, `mac`, `linux`; empty, all of them.
+    #[serde(default)]
+    systems: Vec<String>,
+    /// It is for many tasks: the keys of a player, the menus of a page.
+    #[serde(default)]
+    many: bool,
+    when: String,
+    /// The ways to ask for it, by language; `asked.rs` says how they are written.
+    #[serde(default)]
+    said: BTreeMap<String, Vec<String>>,
+    /// What says that it is another task.
+    #[serde(default)]
+    not: Vec<String>,
+    #[serde(default)]
+    app: String,
+    /// `mod+` is the key of the shortcuts: Cmd on a Mac, Ctrl elsewhere.
+    steps: Vec<String>,
+    #[serde(default)]
+    avoid: Vec<String>,
+}
+
+pub struct Entry {
+    /// With the id that it has until the app closes. What each number is for is public, and the ids go to the log.
+    recipe: Recipe,
+    number: String,
+    replaces: Vec<String>,
+    many: bool,
+    said: BTreeMap<String, Vec<String>>,
+    /// The words of its «when», and all the ones that are used to ask for it.
+    when: HashSet<String>,
+    words: HashSet<String>,
+    ways: Ways,
+    /// Another when its steps change.
+    version: String,
+}
+
+/// The catalog, as it is on one system.
+#[derive(Default)]
+pub struct Catalog {
+    entries: Vec<Entry>,
+}
+
+/// The catalog that goes with this version.
+const OF_THE_APP: &str = include_str!("catalog.json");
+
+impl Catalog {
+    /// The one of the app. `SKYDIVE_CATALOG` puts another file in its place: that is how new recipes are tested.
+    pub fn of_the_app(os: Os) -> Catalog {
+        let other = std::env::var_os("SKYDIVE_CATALOG").and_then(|path| std::fs::read_to_string(path).ok());
+        Catalog::parse(other.as_deref().unwrap_or(OF_THE_APP), os).unwrap_or_default()
+    }
+
+    /// None if it is not a catalog. A recipe that cannot be read is left out.
+    pub fn parse(text: &str, os: Os) -> Option<Catalog> {
+        let all: Value = serde_json::from_str(text).ok()?;
+        let system = match os {
+            Os::Windows => "windows",
+            Os::Linux => "linux",
+            Os::Mac => "mac",
+        };
+        let ids = RandomState::new();
+        let entries = all
+            .get("recipes")?
+            .as_array()?
+            .iter()
+            .filter_map(|r| Written::deserialize(r).ok())
+            .filter(|r| r.systems.is_empty() || r.systems.iter().any(|s| s == system))
+            .map(|r| Entry::new(r, os, &ids))
+            .collect();
+        Some(Catalog { entries })
+    }
+
+    pub fn entries(&self) -> &[Entry] {
+        &self.entries
+    }
+
+    pub fn entry(&self, id: &str) -> Option<&Entry> {
+        self.entries.iter().find(|e| e.is_called(id))
+    }
+
+    /// The recipes that these words ask for. First, the ones that account for more of them and the ones of the app in front.
+    pub fn search(&self, words: &str, front: Option<&str>) -> Vec<(f64, &Entry)> {
+        let said = Said::new(words);
+        let front = terms(front.unwrap_or_default());
+        let asked: Vec<(HashSet<usize>, &Entry)> =
+            self.entries.iter().map(|e| (e.asked_by(&said), e)).filter(|(words, _)| !words.is_empty()).collect();
+        let mut found: Vec<(f64, &Entry)> = asked
+            .iter()
+            // «Send a file on WhatsApp» leaves out the recipe for «send a WhatsApp».
+            .filter(|(mine, _)| !asked.iter().any(|(other, _)| mine.len() < other.len() && mine.is_subset(other)))
+            .map(|(mine, e)| {
+                let in_front = terms(&e.recipe.app).iter().any(|t| front.contains(t));
+                (mine.len() as f64 + if in_front { 0.5 } else { 0.0 }, *e)
+            })
+            .collect();
+        found.sort_by(|a, b| b.0.total_cmp(&a.0));
+        found
+    }
+}
+
+/// What goes with a name or with a text, whatever the task.
+const NAMING: &str = "named called titled with its name saying telling llamado llamada llame nombre diciendo diga nommé appelé nom disant \
+    namens genannt chamado chamada chame nome dizendo chiamato chiamata dicendo";
+
+impl Entry {
+    fn new(r: Written, os: Os, ids: &RandomState) -> Entry {
+        let version = fingerprint(r.steps.iter().chain(&r.avoid));
+        let key = if os == Os::Mac { "cmd+" } else { "ctrl+" };
+        let here = |lines: Vec<String>| lines.into_iter().map(|l| l.replace("mod+", key)).collect();
+        let when = set(&r.when);
+        let ways = || r.said.values().flatten().chain([&r.when]);
+        let names = ways().chain(&r.steps).flat_map(|text| text.split(['{', '}']).skip(1).step_by(2));
+        let words = ways().flat_map(|way| terms(way)).chain(names.flat_map(terms)).chain(terms(NAMING)).collect();
+        let ways = Ways::new(ways(), &r.not);
+        let recipe = Recipe {
+            id: format!("f{:08x}", ids.hash_one(&r.id) as u32),
+            when: r.when,
+            app: r.app,
+            steps: here(r.steps),
+            avoid: here(r.avoid),
+            origin: "factory".into(),
+            ..Recipe::default()
+        };
+        Entry { recipe, number: r.id, replaces: r.replaces, many: r.many, said: r.said, when, words, ways, version }
+    }
+
+    /// The one it has in the catalog.
+    pub fn number(&self) -> &str {
+        &self.number
+    }
+
+    /// By its id, or by a number that it has or had.
+    pub fn is_called(&self, id: &str) -> bool {
+        self.recipe.id == id || self.is(id)
+    }
+
+    /// Whether it has this number, or had it in an earlier version.
+    pub fn is(&self, number: &str) -> bool {
+        self.number == number || self.replaces.iter().any(|r| r == number)
+    }
+
+    /// Where the words that ask for it are in what was said; none, if it does not.
+    fn asked_by(&self, said: &Said) -> HashSet<usize> {
+        self.ways.asked(said, self.recipe.steps.iter().any(|s| s.contains("{text}")))
+    }
+
+    /// Whether a recipe of the user, with this «when» and this «said», is for the same task, or for a case of it.
+    pub fn same_task(&self, when: &str, said: &str) -> bool {
+        set(when) == self.when || [when, said].iter().any(|text| !self.asked_by(&Said::new(text)).is_empty())
+    }
+
+    /// Whether one of the user that was written to correct this one does so. For one case of it, «a hotel in Bilbao» or «in
+    /// {city} with a pool», it is a recipe of its own.
+    pub fn is_corrected_by(&self, when: &str, said: &str) -> bool {
+        let is_whole = |text: &&str| is_in(&set(text), &self.words);
+        set(when) == self.when || (!self.many && self.same_task(when, said) && [when, said].iter().any(is_whole))
+    }
+
+    /// Whether one of the user goes in its place for these words: it is for all that this one does, or for what they ask.
+    pub fn leaves_its_place_to(&self, own: &Learned, spoken: &HashSet<String>) -> bool {
+        let is_whole = |text| !self.many && is_in(text, &self.words);
+        own.when == self.when
+            || ([&own.when, &own.said].iter().any(|text| is_whole(text) || is_in(text, spoken))
+                && self.same_task(&own.recipe.when, &own.recipe.said))
+    }
+}
+
+fn set(text: &str) -> HashSet<String> {
+    terms(text).into_iter().collect()
+}
+
+/// Whether all of these words are among those.
+fn is_in(some: &HashSet<String>, all: &HashSet<String>) -> bool {
+    !some.is_empty() && some.is_subset(all)
+}
+
+/// FNV-1a: the same on every computer and with every compiler.
+fn fingerprint<'a>(lines: impl Iterator<Item = &'a String>) -> String {
+    let bytes = lines.flat_map(|l| l.bytes().chain(*b"\n"));
+    format!("{:016x}", bytes.fold(0xcbf2_9ce4_8422_2325_u64, |hash, b| (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)))
+}
+
+/// What happened on this computer with a recipe of the catalog.
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+struct Here {
+    /// The user does not want it: never again.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    forgotten: bool,
+    /// The one of the user that corrects it, and goes in its place. It is not said in `recipes.json`, which an older version
+    /// would write without it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    corrected_by: String,
+    /// The one of the recipe when this was written.
+    version: String,
+    uses: u32,
+    wins: u32,
+    fails: u32,
+    fails_in_row: u32,
+    mean_steps: f64,
+    best_steps: u32,
+    last_used: String,
+}
+
+/// `catalog.json` of the data folder.
+#[derive(Default, Deserialize, Serialize)]
+pub struct Local {
+    #[serde(default)]
+    recipes: BTreeMap<String, Here>,
+}
+
+impl Local {
+    pub fn is_forgotten(&self, e: &Entry) -> bool {
+        self.recipes.iter().any(|(number, here)| here.forgotten && e.is(number))
+    }
+
+    pub fn forget(&mut self, number: &str) {
+        self.recipes.insert(number.to_string(), Here { forgotten: true, ..Here::default() });
+    }
+
+    /// The id of the one of the user that corrects it.
+    pub fn corrected_by(&self, e: &Entry) -> Option<&str> {
+        let mut here = self.recipes.iter().filter(|(number, _)| e.is(number)).map(|(_, here)| here.corrected_by.as_str());
+        here.find(|id| !id.is_empty())
+    }
+
+    /// The ids of the ones of the user that correct one, also of those that are not there any more.
+    pub fn corrections(&self) -> impl Iterator<Item = &str> {
+        self.recipes.values().map(|here| here.corrected_by.as_str())
+    }
+
+    /// The number of the one that this one of the user corrects.
+    pub fn corrects(&self, id: &str) -> Option<String> {
+        self.recipes.iter().find(|(_, here)| !id.is_empty() && here.corrected_by == id).map(|(number, _)| number.clone())
+    }
+
+    pub fn correct(&mut self, e: &Entry, id: &str) {
+        self.free(id);
+        self.recipes.entry(e.number.clone()).or_default().corrected_by = id.to_string();
+    }
+
+    /// The one that this one of the user corrected is as it came again, under all the numbers that it has had. Whether there
+    /// was one.
+    pub fn free(&mut self, id: &str) -> bool {
+        let its = self.recipes.values_mut().filter(|here| !id.is_empty() && here.corrected_by == id);
+        its.map(|here| here.corrected_by.clear()).count() > 0
+    }
+
+    /// The recipe with its figures on this computer. They are of its steps: with others, they start again.
+    pub fn recipe(&self, e: &Entry) -> Recipe {
+        let ui = match crate::locale::ui() {
+            crate::locale::Locale::En => "en",
+            crate::locale::Locale::Es => "es",
+        };
+        let said = e.said.get(ui).or(e.said.values().next()).and_then(|s| s.first()).cloned().unwrap_or_default();
+        let here = self.recipes.get(e.number()).filter(|h| h.version == e.version).cloned().unwrap_or_default();
+        Recipe {
+            said,
+            uses: here.uses,
+            wins: here.wins,
+            fails: here.fails,
+            fails_in_row: here.fails_in_row,
+            mean_steps: here.mean_steps,
+            best_steps: here.best_steps,
+            last_used: here.last_used,
+            ..e.recipe.clone()
+        }
+    }
+
+    pub fn keep(&mut self, e: &Entry, r: Recipe) {
+        let here = Here {
+            forgotten: false,
+            corrected_by: self.corrected_by(e).unwrap_or_default().to_string(),
+            version: e.version.clone(),
+            uses: r.uses,
+            wins: r.wins,
+            fails: r.fails,
+            fails_in_row: r.fails_in_row,
+            mean_steps: r.mean_steps,
+            best_steps: r.best_steps,
+            last_used: r.last_used,
+        };
+        self.recipes.insert(e.number.clone(), here);
+    }
+}
+
+/// `catalog` in the settings: whether these recipes are used. The brain searches at the start of each task, so a change
+/// counts from the next one.
+pub struct Wanted(pub bool);
+
+impl Default for Wanted {
+    fn default() -> Wanted {
+        Wanted(true)
+    }
+}
+
+impl Wanted {
+    pub fn parse(settings: &str) -> Option<Wanted> {
+        let mut on = Wanted::default();
+        for line in settings.lines() {
+            let Some((key, value)) = line.split('#').next().and_then(|l| l.split_once('=')) else { continue };
+            if key.trim().eq_ignore_ascii_case("catalog") {
+                match value.trim().to_lowercase().as_str() {
+                    "yes" | "true" | "on" | "1" | "sí" | "si" => on.0 = true,
+                    "no" | "false" | "off" | "0" => on.0 = false,
+                    _ => {}
+                }
+            }
+        }
+        Some(on)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::asked::{Not, Phrase};
+    use super::super::*;
+    use super::*;
+    use crate::core::commands::parse_chord;
+    use crate::core::reflect::{self, TaskRecord};
+
+    const RECIPES: &str = r#"{"next": 9, "recipes": [
+        {"id": "f1", "name": "whatsapp-message", "when": "send a WhatsApp message to {name}",
+         "said": {"en": ["send a WhatsApp to {name}", "text {name} on WhatsApp"],
+                  "es": ["manda un WhatsApp a {nombre}", "escribe a {nombre} por WhatsApp"],
+                  "de": ["schick {Name} eine WhatsApp"]},
+         "not": ["sticker"],
+         "steps": ["key mod+f", "type {name}\\n", "type {text}\\n"], "avoid": ["a second mod+f closes the search"]},
+        {"id": "f2", "name": "whatsapp-file", "when": "send a file on WhatsApp",
+         "said": {"es": ["manda un archivo por WhatsApp a {nombre}"]}, "steps": ["click the plus next to the message box"]},
+        {"id": "f3", "name": "maps-route", "when": "get directions to {place} on Google Maps",
+         "said": {"en": ["directions to {place} on Google Maps"], "es": ["cómo llegar a {lugar} con Google Maps", "dime cómo llegar a {lugar} con Google Maps"]},
+         "steps": ["key mod+l", "type https://www.google.com/maps/dir/?api=1&destination={place}\\n"]},
+        {"id": "f4", "name": "windows-dark", "systems": ["windows"], "when": "turn on the dark mode of Windows",
+         "said": {"es": ["pon Windows en modo oscuro"]}, "steps": ["open_app Settings"]}
+    ]}"#;
+
+    /// A data folder of its own, empty at first.
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(name: &str) -> Folder {
+            let dir = std::env::temp_dir().join(format!("{}-catalog-{name}-{}", crate::brand::TECH, std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Folder(dir)
+        }
+
+        /// Opens the app: with this catalog, and what the folder has from before.
+        fn open(&self, os: Os, catalog: &str) -> Memory {
+            Memory::load_with(self.0.join("recipes.json"), os, Catalog::parse(catalog, os).unwrap())
+        }
+
+        /// Writes a file with a later date, as somebody who edits it with the app open.
+        fn write(&self, name: &str, text: &str, seconds: u64) {
+            std::fs::write(self.0.join(name), text).unwrap();
+            let later = SystemTime::now() + std::time::Duration::from_secs(seconds);
+            std::fs::File::options().write(true).open(self.0.join(name)).unwrap().set_modified(later).unwrap();
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// What is found: the ones of the catalog by the number they have there.
+    fn ids(m: &Memory, words: &str) -> Vec<String> {
+        let number = |r: Recipe| m.catalog.entry(&r.id).map_or(r.id.clone(), |e| e.number().to_string());
+        m.search(words, None, &[]).recipes.into_iter().map(number).collect()
+    }
+
+    fn learned(when: &str, said: &str) -> Change {
+        Change::Recipe {
+            id: None,
+            when: when.into(),
+            said: said.into(),
+            app: "chrome".into(),
+            steps: vec!["click the chat of {name}".into(), "type {text}\\n".into()],
+            avoid: vec![],
+        }
+    }
+
+    /// A correction of the recipe with this id.
+    fn fixed(id: &str, when: &str, step: &str) -> Change {
+        Change::Recipe {
+            id: Some(id.into()),
+            when: when.into(),
+            said: String::new(),
+            app: String::new(),
+            steps: vec![step.into()],
+            avoid: vec![],
+        }
+    }
+
+    fn none() -> HashSet<String> {
+        HashSet::new()
+    }
+
+    #[test]
+    fn a_new_install_already_has_recipes_in_several_languages() {
+        let dir = Folder::new("new");
+        let m = dir.open(Os::Linux, RECIPES);
+        assert_eq!(ids(&m, "Manda un WhatsApp a Ana diciendo que ya voy."), ["f1"]);
+        assert_eq!(ids(&m, "Send a WhatsApp to Ana: I am on my way"), ["f1"]);
+        assert_eq!(ids(&m, "Schick Ana eine WhatsApp, dass ich komme"), ["f1"]);
+        let found = m.search("Manda un WhatsApp a Ana diciendo que ya voy.", None, &[]).recipes;
+        assert_eq!(found[0].origin, "factory");
+        assert_eq!(found[0].steps, ["key ctrl+f", "type {name}\\n", "type {text}\\n"]);
+        assert_eq!(found[0].avoid, ["a second ctrl+f closes the search"]);
+        // They are not among what the user learned.
+        assert_eq!(m.recipe_count(), 0);
+        assert!(!dir.0.join("recipes.json").exists());
+    }
+
+    /// The log of a task has the ids of what it was given, and what each number of the catalog is for is public.
+    #[test]
+    fn the_id_of_one_does_not_say_which_one_it_is() {
+        let dir = Folder::new("log");
+        let words = "directions to Bilbao on Google Maps";
+        let id = |m: &Memory| m.search(words, None, &[]).recipes[0].id.clone();
+        let m = dir.open(Os::Linux, RECIPES);
+        let one = id(&m);
+        assert!(one.len() == 9 && one.starts_with('f') && one[1..].chars().all(|c| c.is_ascii_hexdigit()), "{one}");
+        assert_ne!(id(&dir.open(Os::Linux, RECIPES)), one, "another each time that the app opens");
+        // It is the one to use for everything else.
+        assert_eq!(id(&m), one);
+        assert!(m.search(words, None, std::slice::from_ref(&one)).recipes.is_empty());
+        m.record_use(std::slice::from_ref(&one), true, 2);
+        let listed = m.export()["recipes"].as_array().unwrap().iter().find(|r| r["id"] == one.as_str()).cloned().unwrap();
+        assert_eq!((&listed["when"], &listed["wins"]), (&json!("get directions to {place} on Google Maps"), &json!(1)));
+        assert_eq!(m.related(std::slice::from_ref(&one), "", &[]).0[0].wins, 1);
+        // What is kept is the number, that is the same after an update.
+        let kept: Value = serde_json::from_str(&std::fs::read_to_string(dir.0.join("catalog.json")).unwrap()).unwrap();
+        assert_eq!(kept["recipes"]["f3"]["wins"], 1);
+        assert!(m.remove(&one) && ids(&m, words).is_empty());
+        assert!(ids(&dir.open(Os::Linux, RECIPES), words).is_empty());
+    }
+
+    #[test]
+    fn each_system_gets_its_keys_and_its_recipes() {
+        let dir = Folder::new("systems");
+        let steps = |os: Os| dir.open(os, RECIPES).search("directions to Bilbao on Google Maps", None, &[]).recipes[0].steps[0].clone();
+        assert_eq!(steps(Os::Windows), "key ctrl+l");
+        assert_eq!(steps(Os::Linux), "key ctrl+l");
+        assert_eq!(steps(Os::Mac), "key cmd+l");
+        assert_eq!(ids(&dir.open(Os::Windows, RECIPES), "pon Windows en modo oscuro"), ["f4"]);
+        assert!(ids(&dir.open(Os::Linux, RECIPES), "pon Windows en modo oscuro").is_empty());
+    }
+
+    #[test]
+    fn a_word_or_two_in_common_are_not_enough() {
+        let dir = Folder::new("strict");
+        let m = dir.open(Os::Linux, RECIPES);
+        for words in [
+            "abre WhatsApp",
+            "qué me ha dicho Ana por WhatsApp",
+            "manda un correo a Ana",
+            "busca hoteles en Google",
+            "WhatsApp",
+            "",
+            // All the words of a phrase are there, but it is not what is asked.
+            "léeme el WhatsApp que me manda Ana",
+            "abre la foto que Ana manda por WhatsApp",
+            // Nor when it is, with something that the recipe does not do.
+            "manda un WhatsApp a Ana con un sticker",
+        ] {
+            assert!(ids(&m, words).is_empty(), "{words}");
+        }
+        // What is dictated can say anything.
+        assert_eq!(ids(&m, "manda un WhatsApp a Ana diciendo que le paso un sticker"), ["f1"]);
+    }
+
+    #[test]
+    fn the_recipe_that_fits_better_leaves_out_the_general_one() {
+        let dir = Folder::new("specific");
+        let m = dir.open(Os::Linux, RECIPES);
+        assert_eq!(ids(&m, "manda un archivo por WhatsApp a Ana"), ["f2"]);
+        // Two things asked at once: a recipe for each.
+        let mut both = ids(&m, "dime cómo llegar a Bilbao con Google Maps y manda un WhatsApp a Ana diciendo la hora");
+        both.sort();
+        assert_eq!(both, ["f1", "f3"]);
+    }
+
+    /// «Send … on WhatsApp» is also in «send a file on WhatsApp»: without this rule, both would be given.
+    #[test]
+    fn of_two_that_are_asked_for_the_one_with_more_of_the_words_is_given() {
+        let dir = Folder::new("more-words");
+        let general = RECIPES.replace("\"manda un WhatsApp a {nombre}\"", "\"manda … WhatsApp\"");
+        let m = dir.open(Os::Linux, &general);
+        assert_eq!(ids(&m, "manda un audio por WhatsApp a Ana"), ["f1"]);
+        assert_eq!(ids(&m, "manda un archivo por WhatsApp a Ana"), ["f2"]);
+    }
+
+    #[test]
+    fn of_two_that_fit_the_same_the_one_of_the_app_in_front_goes_first() {
+        let two = r#"{"recipes": [
+            {"id": "f1", "when": "full screen in the player", "app": "vlc", "said": {"en": ["make it full screen"]}, "steps": ["key f"]},
+            {"id": "f2", "when": "full screen in the browser", "app": "chrome", "said": {"en": ["make it full screen"]}, "steps": ["key f11"]}
+        ]}"#;
+        let m = Folder::new("front").open(Os::Linux, two);
+        let first = |front: &str| m.search("make it full screen", Some(front), &[]).recipes[0].app.clone();
+        assert_eq!((first("vlc"), first("chrome")), ("vlc".to_string(), "chrome".to_string()));
+    }
+
+    #[test]
+    fn what_the_user_learned_wins() {
+        let dir = Folder::new("wins");
+        let m = dir.open(Os::Linux, RECIPES);
+        let own = m.apply(learned("send a WhatsApp message to {name}", "manda un WhatsApp a {nombre}"), &none(), "reflection").unwrap();
+        assert_eq!(ids(&m, "manda un WhatsApp a Ana diciendo que ya voy"), std::slice::from_ref(&own));
+        // Also when it was given with the first words, and more words come.
+        let given = [own.clone()];
+        assert!(m.search("manda un WhatsApp a Ana diciendo que ya voy", None, &given).recipes.is_empty());
+        // For another task, the one of the catalog still comes.
+        assert_eq!(ids(&m, "cómo llegar a Bilbao con Google Maps"), ["f3"]);
+        // It is the same task too when the user asked for it in words that the catalog does not have.
+        let route = m.apply(learned("get directions to {place} in Google Maps", "ruta a {sitio} en Google Maps"), &none(), "entry").unwrap();
+        assert_eq!(ids(&m, "ruta para ver cómo llegar a Bilbao en Google Maps"), [route]);
+        // One of the user that failed twice in a row is not given: the one of the catalog is.
+        m.record_use(std::slice::from_ref(&own), false, 4);
+        m.record_use(std::slice::from_ref(&own), false, 4);
+        assert_eq!(ids(&m, "manda un WhatsApp a Ana diciendo que ya voy"), ["f1"]);
+    }
+
+    /// `recipes.json` copied from another computer.
+    #[test]
+    fn what_was_learned_on_another_system_is_not_given() {
+        let dir = Folder::new("another-system");
+        let words = "manda un WhatsApp a Ana diciendo que ya voy";
+        let own = learned("send a WhatsApp message to {name}", "manda un WhatsApp a {nombre}");
+        let own = dir.open(Os::Windows, RECIPES).apply(own, &none(), "reflection").unwrap();
+        assert_eq!(ids(&dir.open(Os::Windows, RECIPES), words), [own]);
+        assert_eq!(ids(&dir.open(Os::Linux, RECIPES), words), ["f1"]);
+    }
+
+    #[test]
+    fn what_the_user_learned_wins_however_they_ask_for_it() {
+        let dir = Folder::new("however");
+        let m = dir.open(Os::Linux, RECIPES);
+        // It is for another task of that app: it takes no place of the general one.
+        let file = m.apply(learned("send a file on WhatsApp", "pasa un archivo por WhatsApp"), &none(), "entry").unwrap();
+        for words in ["manda un WhatsApp a Ana", "escribe a Ana por WhatsApp"] {
+            assert_eq!(ids(&m, words), ["f1"], "{words}");
+        }
+        assert_eq!(ids(&m, "pasa un archivo por WhatsApp a Ana"), std::slice::from_ref(&file));
+        assert_eq!(m.search("manda un WhatsApp a Ana", None, std::slice::from_ref(&file)).recipes.len(), 1, "after giving it");
+        // Learned with some words, and asked for with others or in another language.
+        let own = m.apply(learned("send a WhatsApp message to {name}", "manda un WhatsApp a {nombre}"), &none(), "reflection").unwrap();
+        for words in ["manda un WhatsApp a Ana", "escribe a Ana por WhatsApp", "text Ana on WhatsApp", "Schick Ana eine WhatsApp"] {
+            assert_eq!(ids(&m, words), std::slice::from_ref(&own), "{words}");
+        }
+        // Of two for the same, the one that did better.
+        let short = m.apply(learned("text {name} on WhatsApp", "escribe a {nombre} por WhatsApp"), &none(), "entry").unwrap();
+        m.record_use(std::slice::from_ref(&short), true, 2);
+        assert_eq!(ids(&m, "Schick Ana eine WhatsApp"), std::slice::from_ref(&short));
+        for _ in 0..2 {
+            m.record_use(std::slice::from_ref(&own), true, 2);
+        }
+        assert_eq!(ids(&m, "Schick Ana eine WhatsApp"), std::slice::from_ref(&own));
+        // But the one that corrects it goes before.
+        let fix = m.apply(fixed("f1", "send a WhatsApp message to {name}", "key ctrl+k"), &none(), "reflection").unwrap();
+        assert_ne!(fix, short);
+        assert_eq!(ids(&m, "Schick Ana eine WhatsApp"), [fix]);
+    }
+
+    /// What it is for is not always clear in its English words.
+    #[test]
+    fn what_the_user_learned_wins_by_the_words_of_the_user_too() {
+        let dir = Folder::new("by-said");
+        let m = dir.open(Os::Linux, RECIPES);
+        let own = m.apply(learned("contact {name}", "manda un WhatsApp a {nombre}"), &none(), "reflection").unwrap();
+        assert_eq!(ids(&m, "Schick Ana eine WhatsApp"), [own]);
+    }
+
+    /// One that is for many tasks, and one that is for a single one, whatever the city.
+    const MANY: &str = r#"{"next": 3, "recipes": [
+        {"id": "f1", "name": "netflix-keys", "many": true, "when": "control what is playing on Netflix",
+         "said": {"en": ["pause|play Netflix", "skip the intro on Netflix"], "es": ["pausa|pon Netflix", "salta la intro en Netflix"]},
+         "steps": ["key space pauses, key s skips the intro"]},
+        {"id": "f2", "name": "hotels", "when": "look for a hotel in {city} for some dates",
+         "said": {"en": ["look|find a hotel in {city}"], "es": ["busca un hotel en {ciudad}"]}, "steps": ["key mod+t"]}
+    ]}"#;
+
+    #[test]
+    fn one_learned_for_a_single_case_does_not_go_in_its_place() {
+        let dir = Folder::new("case");
+        let m = dir.open(Os::Linux, MANY);
+        let intro = m.apply(learned("skip the intro on Netflix", "salta la intro en Netflix"), &none(), "reflection").unwrap();
+        let bilbao = m.apply(learned("look for a hotel in Bilbao", "busca un hotel en Bilbao"), &none(), "reflection").unwrap();
+        // When that is what is asked, it wins.
+        for words in ["Salta la intro en Netflix, por favor", "Skip the intro on Netflix"] {
+            assert_eq!(ids(&m, words), std::slice::from_ref(&intro), "{words}");
+        }
+        assert_eq!(ids(&m, "Busca un hotel en Bilbao para el viernes"), std::slice::from_ref(&bilbao));
+        // For everything else there is the one of the catalog.
+        assert_eq!(ids(&m, "Pausa Netflix"), ["f1"]);
+        assert_eq!(ids(&m, "Find a hotel in Paris").last().unwrap(), "f2");
+        assert_eq!(ids(&m, "Busca un hotel en París").last().unwrap(), "f2");
+        // Also after giving it with the first words.
+        assert_eq!(m.search("Busca un hotel en París", None, std::slice::from_ref(&bilbao)).recipes.len(), 1);
+        // One that is for any city goes in its place, however they ask for it.
+        let any = m.apply(learned("find a hotel in {city}", "encuentra un hotel en {ciudad}"), &none(), "reflection").unwrap();
+        let found = ids(&m, "Busca un hotel en París");
+        assert!(found.contains(&any) && !found.contains(&"f2".to_string()), "{found:?}");
+    }
+
+    #[test]
+    fn to_correct_one_of_its_tasks_is_not_to_correct_it() {
+        let dir = Folder::new("one-of-many");
+        let m = dir.open(Os::Linux, MANY);
+        let intro = m.apply(fixed("f1", "skip the intro on Netflix", "key s"), &none(), "reflection").unwrap();
+        assert_eq!((ids(&m, "Skip the intro on Netflix"), ids(&m, "Pausa Netflix")), (vec![intro.clone()], vec!["f1".to_string()]));
+        let bilbao = m.apply(fixed("f2", "look for a hotel in Bilbao", "key ctrl+l"), &none(), "reflection").unwrap();
+        assert_eq!(ids(&m, "Find a hotel in Paris").last().unwrap(), "f2");
+        // They are apart: to forget one of them is not to forget the other.
+        assert_eq!(m.export()["recipes"].as_array().unwrap().len(), 4);
+        assert!(m.remove(&intro) && m.remove(&bilbao));
+        assert_eq!((ids(&m, "Skip the intro on Netflix"), ids(&m, "Find a hotel in Bilbao")), (vec!["f1".to_string()], vec!["f2".to_string()]));
+        // With the whole of it corrected, it goes in its place for all of them.
+        let whole = m.apply(fixed("f1", "control what is playing on Netflix", "key k pauses"), &none(), "reflection").unwrap();
+        assert_eq!(ids(&m, "Pausa Netflix"), std::slice::from_ref(&whole));
+        assert!(m.remove(&whole) && ids(&m, "Pausa Netflix").is_empty());
+    }
+
+    #[test]
+    fn a_corrected_one_becomes_the_users_and_replaces_it() {
+        let dir = Folder::new("corrected");
+        let m = dir.open(Os::Linux, RECIPES);
+        let fix = |step: &str| fixed("f1", "send a WhatsApp message to {name}", step);
+        let own = m.apply(fix("click the chat of {name}"), &none(), "reflection").unwrap();
+        assert_eq!(own, "r1");
+        assert_eq!(m.recipe_count(), 1);
+        // It is found by every phrase of the one it replaces, in any language.
+        let found = m.search("Schick Ana eine WhatsApp, dass ich komme", None, &[]).recipes;
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].id.as_str(), found[0].origin.as_str()), ("r1", "reflection"));
+        // Corrected again: the same one.
+        assert_eq!(m.apply(fix("key ctrl+k"), &none(), "reflection").unwrap(), own);
+        assert_eq!(m.recipe_count(), 1);
+        // After an update too.
+        let m = dir.open(Os::Linux, RECIPES);
+        assert_eq!(ids(&m, "Schick Ana eine WhatsApp, dass ich komme"), std::slice::from_ref(&own));
+        // And if the update gives it another number.
+        let renamed = RECIPES.replace(r#""id": "f1","#, r#""id": "f8", "replaces": ["f1"],"#);
+        assert_eq!(ids(&dir.open(Os::Linux, &renamed), "Schick Ana eine WhatsApp, dass ich komme"), std::slice::from_ref(&own));
+        // Forgetting it does not bring back the one that came with the app, even if this version has none for that.
+        let m = dir.open(Os::Linux, r#"{"next": 9, "recipes": []}"#);
+        assert!(m.remove(&own));
+        assert!(ids(&dir.open(Os::Linux, RECIPES), "manda un WhatsApp a Ana diciendo que ya voy").is_empty());
+        assert!(ids(&dir.open(Os::Linux, &renamed), "manda un WhatsApp a Ana diciendo que ya voy").is_empty());
+    }
+
+    /// It writes `recipes.json` with what it knows, and does not know that there is a catalog.
+    #[test]
+    fn an_older_version_in_between_does_not_bring_back_a_corrected_one() {
+        let dir = Folder::new("older");
+        let words = "Schick Ana eine WhatsApp, dass ich komme";
+        let m = dir.open(Os::Linux, RECIPES);
+        let own = m.apply(fixed("f1", "send a WhatsApp message to {name}", "key ctrl+k"), &none(), "reflection").unwrap();
+        // There is nothing in that file that an older one loses.
+        let text = std::fs::read_to_string(dir.0.join("recipes.json")).unwrap();
+        for new in ["replaces", "f1"] {
+            assert!(!text.contains(new), "{text}");
+        }
+        assert_eq!(ids(&dir.open(Os::Linux, RECIPES), words), std::slice::from_ref(&own));
+        // The user forgets it there.
+        dir.write("recipes.json", r#"{"recipes": []}"#, 5);
+        let m = dir.open(Os::Linux, RECIPES);
+        assert!(ids(&m, words).is_empty());
+        assert_eq!(m.export()["recipes"].as_array().unwrap().len(), 2);
+        // And it learns something else, that takes its number.
+        let other = r#"{"recipes": [{"id": "r1", "when": "open the calendar", "said": "abre el calendario", "steps": ["key ctrl+t"]}]}"#;
+        dir.write("recipes.json", other, 9);
+        let m = dir.open(Os::Linux, RECIPES);
+        assert!(ids(&m, words).is_empty());
+        assert_eq!(ids(&m, "abre el calendario"), ["r1"]);
+        assert!(m.remove("r1"));
+        assert_eq!(ids(&m, "directions to Bilbao on Google Maps"), ["f3"]);
+    }
+
+    /// The addresses of the catalog have fixed values, which in what is learned could be something the user typed.
+    #[test]
+    fn a_correction_can_keep_the_steps_it_does_not_change() {
+        let dir = Folder::new("kept-steps");
+        let text = RECIPES.replace("api=1&", "api=1&mode=TRANSIT&");
+        let m = dir.open(Os::Linux, &text);
+        let change = |id: Option<&str>, last: &str| Change::Recipe {
+            id: id.map(str::to_string),
+            when: "get directions to {place} on Google Maps".into(),
+            said: String::new(),
+            app: String::new(),
+            steps: vec!["type https://www.google.com/maps/dir/?api=1&mode=TRANSIT&destination={place}\\n".into(), last.into()],
+            avoid: vec![],
+        };
+        assert_eq!(m.apply(change(None, "wait 2000"), &none(), "reflection"), Err("value_in_url"));
+        assert_eq!(m.apply(change(Some("f3"), "type https://example.org/?q=somebody"), &none(), "reflection"), Err("value_in_url"));
+        assert_eq!(m.apply(change(Some("f3"), "wait 2000"), &none(), "reflection").as_deref(), Ok("r1"));
+        // It can be corrected again, by any of its ids.
+        assert_eq!(m.apply(change(Some("r1"), "wait 1000"), &none(), "entry").as_deref(), Ok("r1"));
+        assert_eq!(m.apply(change(Some("f3"), "wait 500"), &none(), "entry").as_deref(), Ok("r1"));
+        assert_eq!(m.apply(change(Some("r1"), "type https://example.org/?q=somebody"), &none(), "entry"), Err("value_in_url"));
+    }
+
+    #[test]
+    fn two_failures_in_a_row_stop_one_until_an_update_changes_its_steps() {
+        let dir = Folder::new("failures");
+        let words = "manda un WhatsApp a Ana diciendo que ya voy";
+        let one = ["f1".to_string()];
+        let m = dir.open(Os::Linux, RECIPES);
+        m.record_use(&one, false, 5);
+        m.record_use(&one, true, 3);
+        m.record_use(&one, false, 5);
+        assert_eq!(ids(&m, words), ["f1"], "not in a row");
+        // A repeat right after says that the success was not one.
+        m.record_use(&one, true, 2);
+        m.record_repeat(&one);
+        let r = &m.search(words, None, &[]).recipes[0];
+        assert_eq!((r.uses, r.wins, r.fails, r.fails_in_row, r.best_steps), (4, 1, 3, 1, 2));
+        m.record_use(&one, false, 5);
+        assert!(ids(&m, words).is_empty());
+        // Still so after closing the app, and after an update that leaves it as it was.
+        assert!(ids(&dir.open(Os::Linux, RECIPES), words).is_empty());
+        // The failures were of the old steps, and of what it had to avoid.
+        assert_eq!(ids(&dir.open(Os::Linux, &RECIPES.replace("a second mod+f", "another mod+f")), words), ["f1"]);
+        let better = RECIPES.replace("key mod+f\"", "key mod+k\"");
+        let m = dir.open(Os::Linux, &better);
+        assert_eq!(m.search(words, None, &[]).recipes[0].uses, 0);
+        m.record_use(&one, false, 5);
+        assert_eq!(ids(&m, words), ["f1"], "one failure of the new steps");
+        m.record_use(&one, false, 5);
+        assert!(ids(&m, words).is_empty());
+    }
+
+    #[test]
+    fn a_forgotten_one_never_comes_back() {
+        let dir = Folder::new("forgotten");
+        let words = "manda un WhatsApp a Ana diciendo que ya voy";
+        let m = dir.open(Os::Linux, RECIPES);
+        assert!(m.remove("f1"));
+        assert!(ids(&m, words).is_empty());
+        assert!(!m.remove("f1"), "already forgotten");
+        assert!(!m.remove("f77"), "there is none");
+        // A task that was using it ends afterwards.
+        m.record_use(&["f1".to_string()], true, 2);
+        m.record_repeat(&["f1".to_string()]);
+        assert!(ids(&m, words).is_empty());
+        assert!(ids(&dir.open(Os::Linux, RECIPES), words).is_empty());
+        // Neither with other steps, nor under another number.
+        assert!(ids(&dir.open(Os::Linux, &RECIPES.replace("key mod+f\"", "key mod+k\"")), words).is_empty());
+        let renamed = RECIPES.replace(r#""id": "f1","#, r#""id": "f8", "replaces": ["f1"],"#);
+        assert!(ids(&dir.open(Os::Linux, &renamed), words).is_empty());
+        // The rest stay.
+        assert_eq!(ids(&dir.open(Os::Linux, &renamed), "directions to Bilbao on Google Maps"), ["f3"]);
+    }
+
+    /// Forgotten while the reflection about a task that had it waits.
+    #[test]
+    fn a_forgotten_one_does_not_come_back_as_a_correction() {
+        let dir = Folder::new("late");
+        let words = "manda un WhatsApp a Ana diciendo que ya voy";
+        let m = dir.open(Os::Linux, RECIPES);
+        let given = m.search(words, None, &[]).recipes[0].id.clone();
+        assert!(m.remove(&given));
+        assert!(m.related(std::slice::from_ref(&given), words, &[]).0.is_empty());
+        let late = fixed(&given, "send a WhatsApp message to {name}", "key ctrl+k");
+        assert_eq!(m.apply(late, &none(), "reflection"), Err("forgotten"));
+        assert!(ids(&m, words).is_empty());
+        // The user can still teach it one.
+        m.apply(learned("send a WhatsApp message to {name}", "manda un WhatsApp a {nombre}"), &none(), "entry").unwrap();
+        assert_eq!(ids(&m, words), ["r1"]);
+    }
+
+    #[test]
+    fn when_the_correction_fails_the_first_one_is_back() {
+        let dir = Folder::new("back");
+        let words = "manda un WhatsApp a Ana diciendo que ya voy";
+        let m = dir.open(Os::Linux, RECIPES);
+        let own = m.apply(fixed("f1", "send a WhatsApp message to {name}", "key ctrl+k"), &none(), "reflection").unwrap();
+        for _ in 0..2 {
+            m.record_use(std::slice::from_ref(&own), false, 4);
+        }
+        assert_eq!(ids(&m, words), ["f1"]);
+        // What is given can be seen and forgotten.
+        let listed = || m.export()["recipes"].as_array().unwrap().iter().filter(|r| r["when"] == "send a WhatsApp message to {name}").count();
+        assert_eq!(listed(), 2);
+        // Its uses do not separate them: corrected again, there is only one.
+        let given = m.search(words, None, &[]).recipes[0].id.clone();
+        m.record_use(std::slice::from_ref(&given), true, 2);
+        let again = |step: &str| m.apply(fixed(&given, "send a WhatsApp message to {name}", step), &none(), "reflection").unwrap();
+        assert_eq!(again("key ctrl+j"), own);
+        assert_eq!((ids(&m, words), listed()), (vec![own.clone()], 1));
+        // To forget the one that failed is not to forget the first one.
+        for _ in 0..2 {
+            m.record_use(std::slice::from_ref(&own), false, 4);
+        }
+        assert!(m.remove(&own));
+        assert_eq!((ids(&m, words), listed()), (vec!["f1".to_string()], 1));
+        // Corrected once more, both go together.
+        let own = again("key ctrl+k");
+        assert_eq!(ids(&m, words), std::slice::from_ref(&own));
+        assert!(m.remove(&own) && ids(&m, words).is_empty());
+    }
+
+    /// The reflection can give the id of one and write down another task.
+    #[test]
+    fn a_correction_for_another_task_is_a_recipe_of_its_own() {
+        let dir = Folder::new("another");
+        let m = dir.open(Os::Linux, RECIPES);
+        let own = m.apply(fixed("f1", "open the calendar", "key ctrl+t"), &none(), "reflection").unwrap();
+        assert_eq!(ids(&m, "manda un WhatsApp a Ana"), ["f1"]);
+        assert_eq!(ids(&m, "open the calendar"), [own]);
+        assert_eq!(m.export()["recipes"].as_array().unwrap().len(), 4);
+    }
+
+    /// And, later, write another one with the id of the correction.
+    #[test]
+    fn a_correction_rewritten_for_another_task_gives_the_first_one_back() {
+        let dir = Folder::new("rewritten");
+        let words = "manda un WhatsApp a Ana";
+        let m = dir.open(Os::Linux, RECIPES);
+        let correct = || m.apply(fixed("f1", "send a WhatsApp message to {name}", "key ctrl+k"), &none(), "reflection").unwrap();
+        let rewrite = |own: &str, when: &str, its: &str| {
+            let mut change = fixed(own, when, "key ctrl+j");
+            if let Change::Recipe { said, .. } = &mut change {
+                *said = its.into();
+            }
+            assert_eq!(m.apply(change, &none(), "reflection").as_deref(), Ok(own));
+        };
+        let own = correct();
+        // With other steps, or said in another way, it still corrects it.
+        rewrite(&own, "send a WhatsApp message to {name}", "");
+        rewrite(&own, "write to {name} on WhatsApp", "escribe a {nombre} por WhatsApp");
+        assert_eq!(ids(&m, words), std::slice::from_ref(&own));
+        rewrite(&own, "send a message to {name} on Telegram", "manda un Telegram a {nombre}");
+        assert_eq!(ids(&m, words), ["f1"]);
+        assert_eq!(ids(&dir.open(Os::Linux, RECIPES), words), ["f1"]);
+        // They have nothing to do with each other now.
+        assert!(m.remove(&own));
+        assert_eq!(ids(&m, words), ["f1"]);
+        // For only one case of it, neither.
+        let own = correct();
+        rewrite(&own, "send a WhatsApp to Luis with the rent", "manda un WhatsApp a Luis con el alquiler");
+        assert!(ids(&m, words).contains(&"f1".to_string()), "{:?}", ids(&m, words));
+    }
+
+    #[test]
+    fn a_failed_correction_that_is_rewritten_is_the_correction_again() {
+        let dir = Folder::new("again");
+        let words = "manda un WhatsApp a Ana diciendo que ya voy";
+        let m = dir.open(Os::Linux, RECIPES);
+        let own = m.apply(fixed("f1", "send a WhatsApp message to {name}", "key ctrl+k"), &none(), "reflection").unwrap();
+        for _ in 0..2 {
+            m.record_use(std::slice::from_ref(&own), false, 4);
+        }
+        // Meanwhile, the first one is used.
+        m.record_use(&["f1".to_string()], true, 2);
+        m.apply(fixed(&own, "send a WhatsApp message to {name}", "key ctrl+j"), &none(), "reflection").unwrap();
+        assert_eq!(ids(&m, words), std::slice::from_ref(&own));
+        assert!(m.remove(&own) && ids(&m, words).is_empty());
+    }
+
+    /// The least useful one leaves when there are too many.
+    #[test]
+    fn when_the_correction_leaves_for_lack_of_room_the_first_one_is_back() {
+        let dir = Folder::new("room");
+        let words = "manda un WhatsApp a Ana diciendo que ya voy";
+        let recipe = |n: usize| json!({"id": format!("r{n}"), "when": format!("do thing number{n}"), "steps": ["key ctrl+l"], "uses": 1, "wins": 1});
+        let many: Vec<Value> = (1..MAX_RECIPES).map(recipe).collect();
+        std::fs::write(dir.0.join("recipes.json"), json!({"recipes": many}).to_string()).unwrap();
+        let m = dir.open(Os::Linux, RECIPES);
+        let own = m.apply(fixed("f1", "send a WhatsApp message to {name}", "key ctrl+k"), &none(), "reflection").unwrap();
+        assert_eq!((ids(&m, words), m.recipe_count()), (vec![own], MAX_RECIPES));
+        m.apply(learned("open the calendar", "abre el calendario"), &none(), "reflection").unwrap();
+        assert_eq!((ids(&m, words), m.recipe_count()), (vec!["f1".to_string()], MAX_RECIPES));
+        assert_eq!(ids(&dir.open(Os::Linux, RECIPES), words), ["f1"]);
+    }
+
+    /// `catalog.json` of the data folder, by hand and with the app open.
+    #[test]
+    fn what_is_edited_in_its_file_counts_from_the_next_thing_it_does() {
+        let words = "manda un WhatsApp a Ana diciendo que ya voy";
+        let forgotten = r#"{"recipes": {"f1": {"forgotten": true}}}"#;
+        let used = |m: &Memory| m.related(&["f3".to_string()], "", &[]).0[0].wins;
+        let open = |name: &str, text: &str| {
+            let dir = Folder::new(&format!("edited-{name}"));
+            let m = dir.open(Os::Linux, RECIPES);
+            m.record_use(&["f3".to_string()], true, 2);
+            dir.write("catalog.json", text, 5);
+            (dir, m)
+        };
+        // To look for one.
+        let (_dir, m) = open("search", forgotten);
+        assert!(ids(&m, words).is_empty());
+        // To correct it.
+        let (_dir, m) = open("apply", forgotten);
+        assert_eq!(m.apply(fixed("f1", "send a WhatsApp message to {name}", "key ctrl+k"), &none(), "reflection"), Err("forgotten"));
+        // To count how it did.
+        let (dir, m) = open("count", forgotten);
+        m.record_use(&["f3".to_string()], true, 2);
+        assert_eq!((ids(&dir.open(Os::Linux, RECIPES), words).len(), used(&m)), (0, 1));
+        // To forget another one.
+        let (dir, m) = open("remove", forgotten);
+        assert!(m.remove("f2"));
+        assert!(ids(&dir.open(Os::Linux, RECIPES), words).is_empty());
+    }
+
+    /// Another one with its number would be the correction, and with it the one of the catalog would be back.
+    #[test]
+    fn the_number_of_a_correction_deleted_by_hand_is_not_used_again() {
+        let dir = Folder::new("by-hand");
+        let words = "escribe a Ana por WhatsApp";
+        let m = dir.open(Os::Linux, RECIPES);
+        let own = m.apply(fixed("f1", "send a WhatsApp message to {name}", "key ctrl+k"), &none(), "reflection").unwrap();
+        dir.write("recipes.json", r#"{"recipes": []}"#, 5);
+        assert!(ids(&m, words).is_empty());
+        let other = learned("send a WhatsApp to Luis with the rent", "manda un WhatsApp a Luis con el alquiler");
+        let other = m.apply(other, &none(), "reflection").unwrap();
+        assert_ne!(own, other);
+        for _ in 0..2 {
+            m.record_use(std::slice::from_ref(&other), false, 4);
+        }
+        assert!(ids(&m, words).is_empty());
+    }
+
+    #[test]
+    fn a_failed_correction_leaves_after_a_change_of_number_too() {
+        let dir = Folder::new("renumbered");
+        let words = "manda un WhatsApp a Ana diciendo que ya voy";
+        let m = dir.open(Os::Linux, RECIPES);
+        let own = m.apply(fixed("f1", "send a WhatsApp message to {name}", "key ctrl+k"), &none(), "reflection").unwrap();
+        for _ in 0..2 {
+            m.record_use(std::slice::from_ref(&own), false, 4);
+        }
+        let m = dir.open(Os::Linux, &RECIPES.replace(r#""id": "f1","#, r#""id": "f8", "replaces": ["f1"],"#));
+        assert_eq!(ids(&m, words), ["f8"]);
+        m.record_use(&["f8".to_string()], true, 2);
+        assert!(m.remove(&own));
+        assert_eq!(ids(&m, words), ["f8"]);
+    }
+
+    /// The task typed «a message from me», and these words are the ones of the recipe.
+    #[test]
+    fn what_a_correction_leaves_as_it_was_is_not_what_the_task_typed() {
+        let dir = Folder::new("typed");
+        let m = dir.open(Os::Linux, &RECIPES.replace(r#""name": "whatsapp-message","#, r#""name": "whatsapp-message", "app": "WhatsApp","#));
+        let typed = private_words(&["a message from me, WhatsApp".to_string()], "");
+        let fix = |id: &str, when: &str, app: &str, step: &str| {
+            let mut change = fixed(id, when, step);
+            if let Change::Recipe { app: its, .. } = &mut change {
+                *its = app.into();
+            }
+            m.apply(change, &typed, "reflection")
+        };
+        let when = "send a WhatsApp message to {name}";
+        assert_eq!(fix("f1", "write a WhatsApp message to {name}", "whatsapp", "key ctrl+k"), Err("typed_text"));
+        assert_eq!(fix("f1", when, "message", "key ctrl+k"), Err("typed_text"));
+        assert_eq!(fix("f1", when, "whatsapp", "type a message"), Err("typed_text"));
+        assert_eq!(fix("f1", when, "whatsapp", "key ctrl+k").as_deref(), Ok("r1"));
+        // The same with the one of the user.
+        assert_eq!(fix("r1", when, "whatsapp", "key ctrl+j").as_deref(), Ok("r1"));
+        // Without the id of any, they could be.
+        assert_eq!(m.apply(learned(when, ""), &typed, "reflection"), Err("typed_text"));
+    }
+
+    #[test]
+    fn a_correction_without_the_words_of_the_user_has_the_ones_of_the_catalog() {
+        let dir = Folder::new("words");
+        let m = dir.open(Os::Linux, RECIPES);
+        let own = m.apply(fixed("f1", "send a WhatsApp message to {name}", "key ctrl+k"), &none(), "reflection").unwrap();
+        let said = |m: &Memory| m.export()["recipes"][0]["said"].as_str().unwrap().to_string();
+        assert!(["send a WhatsApp to {name}", "manda un WhatsApp a {nombre}"].contains(&said(&m).as_str()), "{}", said(&m));
+        // It is the user's: also without the catalog.
+        dir.write(crate::brand::CONFIG_FILE, "catalog = no\n", 5);
+        assert_eq!(ids(&m, &said(&m)), [own]);
+    }
+
+    #[test]
+    fn a_task_gets_three_at_most() {
+        let dir = Folder::new("three");
+        let recipe = |n: usize| {
+            format!(r#"{{"id": "f{n}", "name": "n{n}", "when": "play {{song}} on player{n}", "said": {{"en": ["play music on player"]}}, "steps": ["key f{n}"]}}"#)
+        };
+        let many = format!(r#"{{"next": 9, "recipes": [{}]}}"#, (1..=5).map(recipe).collect::<Vec<_>>().join(","));
+        let m = dir.open(Os::Linux, &many);
+        let words = "play music on the player";
+        assert_eq!(ids(&m, words), ["f1", "f2", "f3"]);
+        // More words come: the task already has its three.
+        let given: Vec<String> = ids(&m, words);
+        assert!(m.search(words, None, &given).recipes.is_empty());
+        assert_eq!(m.search(words, None, &given[..2]).recipes.len(), 1);
+    }
+
+    #[test]
+    fn it_can_be_turned_off_and_on_with_the_app_open() {
+        let dir = Folder::new("switch");
+        let words = "directions to Bilbao on Google Maps";
+        let m = dir.open(Os::Linux, RECIPES);
+        let own = m.apply(learned("send a WhatsApp message to {name}", "manda un WhatsApp a {nombre}"), &none(), "entry").unwrap();
+        let listed = |m: &Memory| m.export()["recipes"].as_array().unwrap().len();
+        assert_eq!((ids(&m, words).len(), listed(&m), m.export()["catalog"].clone()), (1, 4, json!(true)));
+        dir.write(crate::brand::CONFIG_FILE, "language = es\nCatalog = No   # for now\n", 5);
+        assert_eq!((ids(&m, words).len(), listed(&m), m.export()["catalog"].clone()), (0, 1, json!(false)));
+        // What the user learned stays.
+        assert_eq!(ids(&m, "manda un WhatsApp a Ana"), [own]);
+        dir.write(crate::brand::CONFIG_FILE, "catalog = yes\n", 9);
+        assert_eq!(ids(&m, words), ["f3"]);
+        // The setting of the file the app writes, commented out, is the default one: on.
+        dir.write(crate::brand::CONFIG_FILE, "# catalog = no\n", 13);
+        assert_eq!(ids(&m, words), ["f3"]);
+        let is_on = |value: &str| Wanted::parse(&format!("catalog = {value}")).unwrap().0;
+        assert!(["yes", "true", "On", "1", "sí", "perhaps", ""].into_iter().all(is_on));
+        assert!(!["no", "false", "Off", "0"].into_iter().any(is_on));
+    }
+
+    #[test]
+    fn using_and_updating_them_does_not_touch_what_was_learned() {
+        let dir = Folder::new("apart");
+        let m = dir.open(Os::Linux, RECIPES);
+        let own = m.apply(learned("send a WhatsApp message to {name}", "manda un WhatsApp a {nombre}"), &none(), "reflection").unwrap();
+        let before = std::fs::read(dir.0.join("recipes.json")).unwrap();
+        m.record_use(&["f3".to_string()], true, 2);
+        m.remove("f2");
+        let m = dir.open(Os::Linux, &RECIPES.replace("key mod+f\"", "key mod+k\""));
+        assert_eq!(m.search("directions to Bilbao on Google Maps", None, &[]).recipes[0].wins, 1);
+        assert_eq!(std::fs::read(dir.0.join("recipes.json")).unwrap(), before);
+        // A use of both goes to each one.
+        m.record_use(&["f3".to_string(), own.clone()], true, 4);
+        let wins = |when: &str| m.export()["recipes"].as_array().unwrap().iter().find(|r| r["when"] == when).unwrap()["wins"].clone();
+        assert_eq!((wins("get directions to {place} on Google Maps"), wins("send a WhatsApp message to {name}")), (json!(2), json!(1)));
+    }
+
+    #[test]
+    fn local_control_lists_them_as_factory() {
+        let dir = Folder::new("list");
+        let m = dir.open(Os::Linux, RECIPES);
+        m.record_use(&["f3".to_string()], true, 2);
+        m.remove("f2");
+        let all = m.export();
+        let number = |r: &Value| m.catalog.entry(r["id"].as_str().unwrap()).map_or(r["id"].to_string(), |e| e.number().to_string());
+        let seen: Vec<(String, &str)> =
+            all["recipes"].as_array().unwrap().iter().map(|r| (number(r), r["origin"].as_str().unwrap())).collect();
+        // Only the ones of this system that are not forgotten.
+        assert_eq!(seen, [("f1".to_string(), "factory"), ("f3".to_string(), "factory")]);
+        let maps = &all["recipes"][1];
+        assert_eq!((maps["wins"].clone(), maps["best_steps"].clone()), (json!(1), json!(2)));
+        assert_eq!(maps["when"], "get directions to {place} on Google Maps");
+        assert_eq!(maps["said"], "directions to {place} on Google Maps");
+        assert_eq!(maps["steps"][0], "key ctrl+l");
+        // The one that replaces it is listed in its place.
+        m.apply(fixed("f3", "get directions to {place} on Google Maps", "key ctrl+l"), &none(), "entry").unwrap();
+        let all = m.export();
+        let seen: Vec<String> = all["recipes"].as_array().unwrap().iter().map(number).collect();
+        assert_eq!(seen, ["\"r1\"", "f1"]);
+    }
+
+    #[test]
+    fn the_reflection_knows_which_ones_came_with_the_app() {
+        let dir = Folder::new("reflection");
+        let m = dir.open(Os::Linux, RECIPES);
+        let own = m.apply(learned("open the calendar", "abre el calendario"), &none(), "entry").unwrap();
+        // The same recipe was given to two tasks of the batch.
+        let task = |given: &str| TaskRecord { said: "abre el calendario".into(), given: vec![given.into()], ..TaskRecord::default() };
+        let maps = m.search("directions to Bilbao on Google Maps", None, &[]).recipes[0].id.clone();
+        let text = reflect::input(&[task(&maps), task(&maps), task(&own)], &m);
+        let line = format!("\n{maps}, which came with the app: when get directions to {{place}} on Google Maps;");
+        assert_eq!(text.matches(&line).count(), 1, "{text}");
+        assert_eq!(text.matches("\nr1: when open the calendar;").count(), 1, "{text}");
+        assert!(reflect::instructions(Os::Linux).contains("came with the app"));
+    }
+
+    #[test]
+    fn the_model_is_not_told_that_this_computer_did_them() {
+        let dir = Folder::new("told");
+        let m = dir.open(Os::Mac, RECIPES);
+        let text = given_text(&m.search("directions to Bilbao on Google Maps", None, &[]).recipes, "Mac").unwrap();
+        // The brain takes them out of the history by this start.
+        assert!(text.starts_with(RECIPES_LEAD), "{text}");
+        assert!(text.contains("on this Mac or tested on others"), "{text}");
+        assert!(text.contains("1. When: get directions to {place} on Google Maps. Tested.\n   Steps: key cmd+l | type https://"), "{text}");
+        // Seen as one more hint, it goes for the buttons first. And it looks after each line if nobody says how far to go.
+        assert!(text.ends_with("A step is one reply: all of its lines together."), "{text}");
+        // The first step of many is an address, and in front there may be anything.
+        assert!(text.contains("One that opens an address needs a browser in front: open it first."), "{text}");
+        // With one of the user only, nothing of this is said.
+        let mine = m.apply(learned("open the calendar", "abre el calendario"), &none(), "entry").unwrap();
+        let text = given_text(&m.search("abre el calendario", None, &[]).recipes, "Mac").unwrap();
+        assert!(!text.contains("ested") && !text.contains("one reply"), "{mine}: {text}");
+    }
+
+    /// What has to be said with one of the catalog takes room too.
+    #[test]
+    fn one_of_the_catalog_takes_no_place_of_the_ones_of_the_user() {
+        let long = |id: &str, chars: usize| Recipe { id: id.into(), when: id.into(), steps: vec!["x".repeat(chars)], ..Recipe::default() };
+        let room = GIVEN_CHARS - given_text(&[long("r1", 0), long("r2", 0)], "PC").unwrap().chars().count();
+        let own = [long("r1", room / 2), long("r2", room - room / 2)];
+        let text = given_text(&own, "PC").unwrap();
+        assert_eq!(text.chars().count(), GIVEN_CHARS);
+        let factory = Recipe { origin: "factory".into(), ..long("f1", 0) };
+        assert_eq!(given_text(&[own[0].clone(), own[1].clone(), factory.clone()], "PC").unwrap(), text);
+        // One that does not fit takes no place of a shorter one.
+        let text = given_text(&[own[0].clone(), long("r3", GIVEN_CHARS), long("r4", 9)], "PC").unwrap();
+        assert!(text.contains("\n1. When: r1.") && text.contains("\n2. When: r4."), "{text}");
+        // With room for all of them, it is told how to use the one that is tested.
+        let text = given_text(&[own[0].clone(), factory], "PC").unwrap();
+        assert!(text.contains("\n1. When: r1.") && text.contains("\n2. When: f1. Tested.") && text.contains("If a tested one fits"), "{text}");
+    }
+
+    /// The shortest requests that a way to ask for something stands for: one with each of its words.
+    fn in_words(way: &str) -> Vec<String> {
+        let mut parts: Vec<Vec<&str>> = vec![];
+        for (i, piece) in way.split(['{', '}']).enumerate() {
+            let words = piece.split_whitespace().filter(|w| *w != "…").map(|w| w.split('|').filter(|o| !o.is_empty()).collect());
+            if i % 2 == 1 { parts.push(vec!["something"]) } else { parts.extend(words) }
+        }
+        let with = |place: usize, word: usize| {
+            let words = parts.iter().enumerate().map(|(i, options)| options[if i == place { word } else { 0 }]);
+            words.collect::<Vec<_>>().join(" ")
+        };
+        parts.iter().enumerate().flat_map(|(place, options)| (0..options.len()).map(move |word| (place, word))).map(|(p, w)| with(p, w)).collect()
+    }
+
+    /// What is wrong in a catalog: nothing, in the one of the app.
+    fn problems(text: &str) -> Vec<String> {
+        #[derive(Deserialize)]
+        struct Whole {
+            next: u64,
+            recipes: Vec<Value>,
+        }
+        #[derive(Deserialize)]
+        struct Origin {
+            name: String,
+            /// `site`: the page itself. `replica`: a local copy of one that asks for an account. `app`: a program.
+            tested: String,
+            sources: Vec<String>,
+            proof: Vec<Proof>,
+        }
+        #[derive(Deserialize)]
+        struct Proof {
+            system: String,
+            app: String,
+            model: String,
+            date: String,
+            with: Runs,
+            without: Runs,
+        }
+        #[derive(Deserialize)]
+        struct Runs {
+            runs: u32,
+            wins: u32,
+            /// Of the runs that went well, in the middle one.
+            requests: f64,
+            seconds: f64,
+        }
+        /// The same rule as in `tools/catalog/prove.py`.
+        fn better(with: &Runs, without: &Runs) -> bool {
+            let rate = |r: &Runs| f64::from(r.wins) / f64::from(r.runs.max(1));
+            with.runs >= 3
+                && with.wins == with.runs
+                && without.runs >= 3
+                && (rate(with) > rate(without)
+                    || with.requests <= without.requests - 1.0
+                    || (with.requests <= without.requests && with.seconds <= without.seconds * 0.85))
+        }
+        let whole: Whole = match serde_json::from_str(text) {
+            Ok(whole) => whole,
+            Err(e) => return vec![e.to_string()],
+        };
+        let number = |id: &str| id.strip_prefix('f').and_then(|n| n.parse::<u64>().ok()).filter(|n| (1..whole.next).contains(n));
+        let mut wrong = vec![];
+        let mut given: Vec<Recipe> = vec![];
+        let (mut ids, mut names) = (HashSet::new(), HashSet::new());
+        for value in &whole.recipes {
+            let id = value["id"].as_str().unwrap_or("?").to_string();
+            let mut say = |what: &str| wrong.push(format!("{id}: {what}"));
+            let (r, origin) = match (Written::deserialize(value), Origin::deserialize(value)) {
+                (Ok(r), Ok(origin)) => (r, origin),
+                (Err(e), _) | (_, Err(e)) => {
+                    say(&e.to_string());
+                    continue;
+                }
+            };
+            for id in r.replaces.iter().chain([&r.id]) {
+                if number(id).is_none() || !ids.insert(id.clone()) {
+                    say("its number is not one of its own, below next");
+                }
+            }
+            if !names.insert(origin.name.clone()) {
+                say("two with the same name");
+            }
+            if r.systems.iter().any(|s| !["windows", "mac", "linux"].contains(&s.as_str())) {
+                say("a system that is not one");
+            }
+            if r.when.is_empty() || r.when.len() > WHEN_CHARS || r.app.len() > APP_CHARS {
+                say("when or app too long, or empty");
+            }
+            for language in ["en", "es", "fr", "de", "pt", "it"] {
+                let ways = r.said.get(language).map_or(&[][..], |w| w);
+                if ways.is_empty() || ways.iter().any(|w| Phrase::new(w).length() < 2) {
+                    say(&format!("no way to ask for it in {language}, or one with a single word"));
+                }
+                // The first one is shown to people.
+                if ways.first().is_some_and(|w| w.len() > SAID_CHARS || w.contains(['|', '…'])) {
+                    say(&format!("the first way to ask for it in {language} is not one that somebody says"));
+                }
+                let not: Vec<Not> = r.not.iter().map(|n| Not::new(n)).collect();
+                for (way, request) in ways.iter().flat_map(|w| in_words(w).into_iter().map(move |request| (w, request))) {
+                    if Phrase::new(way).asked(&Said::new(&request), &not, false).is_none() {
+                        say(&format!("nobody finds it with «{request}», from «{way}»"));
+                    }
+                }
+            }
+            if r.steps.is_empty() || r.steps.len() > MAX_STEPS || r.avoid.len() > MAX_AVOID {
+                say("too many lines, or none");
+            }
+            for line in r.steps.iter().chain(&r.avoid) {
+                if line.is_empty() || line.chars().count() > STEP_CHARS || has_coordinates(line) || line.contains('\n') {
+                    say(&format!("a line that is too long or has coordinates: {line}"));
+                }
+                let is_for = |system: &str| r.systems.is_empty() || r.systems.iter().any(|s| s == system);
+                // «win» is the name that the Cmd of a Mac has in all of them: this may be running on another.
+                let on_mac = |k: &str| parse_chord(&k.replace("mod+", "cmd+").replace("cmd+", "win+")).is_ok();
+                let elsewhere = |k: &str| parse_chord(&k.replace("mod+", "ctrl+")).is_ok();
+                let is_one = |k: &str| (!is_for("mac") || on_mac(k)) && (!(is_for("windows") || is_for("linux")) || elsewhere(k));
+                // The one of each `key`, wherever it is. The comma of «mod+t,» is of the text, and the one of «shift+,», of the key.
+                let words: Vec<&str> = line.split_whitespace().collect();
+                let mut keys = words.windows(2).filter(|two| two[0].trim_start_matches('(') == "key").map(|two| two[1]);
+                if !keys.all(|k| is_one(k) || is_one(k.trim_end_matches([',', ';', ':', '.', ')']))) {
+                    say(&format!("a key that is not one: {line}"));
+                }
+            }
+            if !["site", "replica", "app"].contains(&origin.tested.as_str()) {
+                say("it does not say where it was tested");
+            }
+            if origin.sources.is_empty() || origin.sources.iter().any(|s| !s.starts_with("https://")) {
+                say("no source");
+            }
+            let dated = |p: &Proof| !p.app.is_empty() && !p.model.is_empty() && p.date.len() == 10;
+            if origin.proof.is_empty() || !origin.proof.iter().all(|p| dated(p) && better(&p.with, &p.without)) {
+                say("not proven: three clean runs out of three, and better than without it");
+            }
+            if origin.proof.iter().any(|p| !["windows", "mac", "linux"].contains(&p.system.as_str())) {
+                say("proven on a system that is not one");
+            }
+            given.push(Entry::new(r, Os::Windows, &RandomState::new()).recipe);
+        }
+        // Whichever three a task finds, it is given.
+        let size = |some: &[Recipe]| given_text(some, "Linux computer").map_or(usize::MAX, |text| text.chars().count());
+        given.sort_by_key(|r| std::cmp::Reverse(size(std::slice::from_ref(r))));
+        given.truncate(MAX_GIVEN);
+        let text = given_text(&given, "Linux computer").unwrap_or_default();
+        if !given.is_empty() && !text.contains(&format!("\n{}. When: ", given.len())) {
+            wrong.push("the longest ones do not fit together in what a task is given".into());
+        }
+        wrong
+    }
+
+    /// A recipe that has everything.
+    const GOOD: &str = r#"{"next": 2, "recipes": [{"id": "f1", "name": "open-files", "when": "open the {place} files",
+        "said": {"en": ["open my files"], "es": ["abre mis archivos"], "fr": ["ouvre mes fichiers"], "de": ["öffne meine Dateien"],
+                 "pt": ["abre meus arquivos"], "it": ["apri i miei file"]},
+        "steps": ["key mod+l", "type {place}\\n"], "tested": "site", "sources": ["https://example.org/keys"],
+        "proof": [{"system": "linux", "app": "0.2.1", "model": "m", "date": "2026-12-23",
+                   "with": {"runs": 3, "wins": 3, "requests": 2, "seconds": 5.0},
+                   "without": {"runs": 3, "wins": 3, "requests": 3, "seconds": 5.0}}]}]}"#;
+
+    #[test]
+    fn what_is_wrong_in_a_catalog_is_seen() {
+        assert_eq!(problems(GOOD), Vec::<String>::new());
+        for (from, to, what) in [
+            (r#""next": 2"#, r#""next": 1"#, "below next"),
+            (r#""id": "f1","#, r#""id": "f1", "replaces": ["f1"],"#, "below next"),
+            (r#""id": "f1","#, r#""id": "f1", "systems": ["bsd"],"#, "a system"),
+            (r#""abre mis archivos""#, r#""archivos""#, "in es"),
+            (r#""it": ["apri i miei file"]"#, r#""it": []"#, "in it"),
+            ("key mod+l", "key mod+nothing", "a key"),
+            ("key mod+l", "if it is not open: key mod+t, then key mod+nothing", "a key"),
+            (r"type {place}\\n", "type {place}, key retrun", "a key"),
+            ("key mod+l", "click 100 200", "coordinates"),
+            (r#""steps": ["#, r#""steps": ["wait 1", "wait 2", "wait 3", "wait 4", "wait 5", "#, "too many"),
+            ("https://example.org/keys", "somebody said so", "no source"),
+            (r#""wins": 3, "requests": 2"#, r#""wins": 2, "requests": 2"#, "not proven"),
+            (r#""requests": 3"#, r#""requests": 2"#, "not proven"),
+            (r#""steps": ["#, r#""stairs": ["#, "missing field"),
+        ] {
+            assert!(GOOD.contains(from), "{from}");
+            let found = problems(&GOOD.replacen(from, to, 1));
+            assert!(found.len() == 1 && found[0].contains(what), "{to}: {found:?}");
+        }
+    }
+
+    #[test]
+    fn three_that_do_not_fit_together_are_seen() {
+        let with_steps = |steps: usize| {
+            let mut all: Value = serde_json::from_str(GOOD).unwrap();
+            let one = |n: usize| {
+                let mut r = all["recipes"][0].clone();
+                (r["id"], r["name"], r["steps"]) = (json!(format!("f{n}")), json!(format!("open-{n}")), json!(vec!["x".repeat(140); steps]));
+                r
+            };
+            let recipes: Vec<Value> = (1..=4).map(one).collect();
+            (all["next"], all["recipes"]) = (json!(5), json!(recipes));
+            problems(&all.to_string())
+        };
+        assert_eq!(with_steps(2), Vec::<String>::new());
+        assert_eq!(with_steps(3), ["the longest ones do not fit together in what a task is given"]);
+    }
+
+    #[test]
+    fn the_catalog_of_the_app_is_right() {
+        assert_eq!(problems(OF_THE_APP), Vec::<String>::new());
+    }
+
+    /// All that they can lack is their proof, and that is seen before paying for it.
+    #[test]
+    fn the_ones_that_wait_could_go_in() {
+        let mut waiting: Value = serde_json::from_str(include_str!("../../../tools/catalog/pending.json")).unwrap();
+        let recipes = waiting["recipes"].as_array_mut().unwrap();
+        for (n, r) in recipes.iter_mut().enumerate() {
+            r["id"] = json!(format!("f{}", n + 1));
+            r["proof"] = json!([]);
+        }
+        waiting["next"] = json!(recipes.len() + 1);
+        let wrong: Vec<String> = problems(&waiting.to_string()).into_iter().filter(|w| !w.contains("not proven")).collect();
+        assert_eq!(wrong, Vec::<String>::new());
+    }
+
+    /// What the catalog finds with each request, and what it should: the names of the recipes. On a Mac, where the shortcuts
+    /// are others, the one for the same task has the name with `-mac`.
+    fn finds(os: Os, requests: &[(&str, &str)]) -> Vec<(Vec<String>, Vec<String>, String)> {
+        let whole: Value = serde_json::from_str(OF_THE_APP).unwrap();
+        let catalog = Catalog::parse(OF_THE_APP, os).unwrap();
+        let task = |name: &str| name.trim_end_matches("-mac").to_string();
+        let names: HashMap<&str, String> =
+            whole["recipes"].as_array().unwrap().iter().map(|r| (r["id"].as_str().unwrap(), task(r["name"].as_str().unwrap()))).collect();
+        let here: HashSet<&String> = catalog.entries().iter().map(|e| &names[e.number()]).collect();
+        let one = |(name, words): &(&str, &str)| {
+            let found = catalog.search(words, None).iter().map(|(_, e)| names[e.number()].clone()).collect();
+            (found, Some(task(name)).filter(|n| here.contains(n)).into_iter().collect(), format!("{os:?}: «{words}»"))
+        };
+        requests.iter().map(one).collect()
+    }
+
+    #[test]
+    fn the_sentences_that_a_recipe_is_tested_with_find_it() {
+        let tasks: Value = serde_json::from_str(include_str!("../../../tools/catalog/tasks.json")).unwrap();
+        let mut all = vec![];
+        for (name, task) in tasks.as_object().unwrap() {
+            all.extend(task["say"].as_array().unwrap().iter().map(|s| (name.as_str(), s["text"].as_str().unwrap())));
+        }
+        for os in [Os::Windows, Os::Mac, Os::Linux] {
+            for (found, its_own, what) in finds(os, &all) {
+                assert_eq!(found, its_own, "{what}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_anybody_asks_finds_its_recipe_and_no_other() {
+        let lines = include_str!("../../../tools/catalog/requests.txt").lines().filter(|l| !l.starts_with('#'));
+        let all: Vec<(&str, &str)> = lines.filter_map(|l| l.split_once('|')).collect();
+        assert!(all.len() > 1000);
+        for os in [Os::Windows, Os::Mac, Os::Linux] {
+            let (mut asked, mut missed) = (0, vec![]);
+            for (found, its_own, what) in finds(os, &all) {
+                // Out of place it is worse than none.
+                assert!(found.is_empty() || found == its_own, "{what} finds {found:?}, not {its_own:?}");
+                asked += its_own.len();
+                if found != its_own {
+                    missed.push(what);
+                }
+            }
+            // Nobody can write all the ways to ask for something.
+            assert!(missed.len() * 20 < asked, "{} of {asked}:\n{}", missed.len(), missed.join("\n"));
+        }
+    }
+
+    /// The keys of a player are many recipes in one: whoever learned one of them still needs the others.
+    #[test]
+    fn what_was_learned_for_one_case_hides_none_of_the_app() {
+        for (when, said, words, same, other) in [
+            ("skip the intro on Netflix", "salta la intro en Netflix", "Salta la intro en Netflix", "Skip the intro on Netflix", "Pausa Netflix"),
+            ("turn on the subtitles of the YouTube video", "pon los subtítulos en YouTube", "Pon los subtítulos en YouTube",
+             "Turn on the subtitles of the YouTube video", "Pon YouTube a pantalla completa"),
+            ("number the pages of a Google Doc", "numera las páginas de mi Google Doc", "Numera las páginas de mi Google Doc",
+             "Number the pages of my Google Doc", "Descarga mi Google Doc en PDF"),
+            ("put Chrome in dark mode", "pon Chrome en modo oscuro", "Pon Chrome en modo oscuro", "Put Chrome in dark mode", "Pon Chrome en modo claro"),
+            ("send the monthly report to the accountant with Gmail", "manda el informe mensual a la gestoría con Gmail",
+             "Manda el informe mensual a la gestoría con Gmail", "Send the monthly report to the accountant with Gmail",
+             "Manda un correo con Gmail a Ana diciendo que ya voy"),
+        ] {
+            let dir = Folder::new("one-case");
+            let m = dir.open(Os::Linux, OF_THE_APP);
+            let its_own = ids(&m, other);
+            assert_eq!(its_own.len(), 1, "{other}");
+            let own = m.apply(learned(when, said), &none(), "reflection").unwrap();
+            for words in [words, same] {
+                assert_eq!(ids(&m, words), std::slice::from_ref(&own), "{words}");
+            }
+            assert_eq!(ids(&m, other).last(), its_own.last(), "{other}, having learned to {when}");
+        }
+    }
+
+    /// One word more is another task: a voice message is not sent with the steps of a message.
+    #[test]
+    fn what_was_learned_for_a_nearby_task_hides_none_of_the_app() {
+        for (when, said, words) in [
+            ("send a WhatsApp voice message to {name}", "manda un audio de WhatsApp a {nombre}", "Manda un WhatsApp a Ana diciendo que llego tarde"),
+            ("send a WhatsApp message with a photo to {name}", "manda la foto a {nombre} por WhatsApp", "Manda un WhatsApp a Ana diciendo que llego tarde"),
+            ("send a WhatsApp message to the group {group}", "escribe en el grupo {grupo} de WhatsApp", "Send a WhatsApp to Ana saying that I am late"),
+            ("forward a WhatsApp message to {name}", "reenvía el mensaje de WhatsApp a {nombre}", "Manda un WhatsApp a Ana diciendo que llego tarde"),
+            ("write and send an email with an attachment with Gmail", "manda un correo con el archivo adjunto con Gmail", "Escribe un correo con Gmail a Ana diciendo que llego tarde"),
+            ("write an email draft in Gmail", "deja un borrador en Gmail para {nombre}", "Escribe un correo con Gmail a Ana diciendo que llego tarde"),
+            ("create a shared folder in Google Drive", "crea una carpeta compartida en Google Drive", "Crea una carpeta en Google Drive que se llame Facturas"),
+            ("delete a folder in Google Drive", "borra la carpeta {nombre} de Google Drive", "Crea una carpeta en Google Drive que se llame Facturas"),
+            ("add a weekly {event} to Google Calendar", "pon {evento} todas las semanas en Google Calendar", "Pon cena con Ana el viernes en Google Calendar"),
+            ("save the web page that is open as a PDF in landscape", "guarda la página en PDF en horizontal", "Guarda esta página en PDF"),
+            ("look for a hotel with a pool in {city} for some dates", "busca un hotel con piscina en {ciudad}", "Busca un hotel en Roma"),
+            ("play {song} on YouTube Music", "pon {canción} en YouTube Music", "Pon Bohemian Rhapsody en YouTube"),
+            ("create a Google Doc, with its name, its text and an image", "crea un documento de Google con una imagen", "Crea un documento de Google que se llame Notas"),
+        ] {
+            let dir = Folder::new("nearby");
+            let m = dir.open(Os::Linux, OF_THE_APP);
+            let its_own = m.search(words, None, &[]).recipes.remove(0);
+            let own = m.apply(learned(when, said), &none(), "reflection").unwrap();
+            assert!(m.search(words, None, &[]).recipes.iter().any(|r| r.id == its_own.id), "{words}, having learned to {when}");
+            // Nor is it hidden when it was written with its id, to correct it.
+            assert!(m.remove(&own));
+            m.apply(fixed(&its_own.id, when, "key ctrl+k"), &none(), "reflection").unwrap();
+            assert!(m.search(words, None, &[]).recipes.iter().any(|r| r.id == its_own.id), "{words}, having corrected it to {when}");
+        }
+    }
+
+    /// To say who it is for, or how it is called, is not to say that it is another task.
+    #[test]
+    fn a_correction_in_other_words_is_still_the_correction() {
+        for (when, words) in [
+            ("send a message to {name} on WhatsApp", "Manda un WhatsApp a Ana diciendo que llego tarde"),
+            ("send a WhatsApp message to {name} saying {text}", "Manda un WhatsApp a Ana diciendo que llego tarde"),
+            ("send an email from Gmail to {address}", "Escribe un correo con Gmail a Ana diciendo que llego tarde"),
+            ("write an email in Gmail with its subject and its text", "Escribe un correo con Gmail a Ana diciendo que llego tarde"),
+            ("create a folder in Google Drive named {name}", "Crea una carpeta en Google Drive que se llame Facturas"),
+            ("create a new Google Doc with a title", "Crea un documento de Google que se llame Notas"),
+            ("add an event to Google Calendar", "Pon cena con Ana el viernes en Google Calendar"),
+            ("save this web page as a PDF", "Guarda esta página en PDF"),
+            ("find a hotel in {city}", "Busca un hotel en Roma"),
+            ("play a song on YouTube", "Pon Bohemian Rhapsody en YouTube"),
+            ("play {video} on YouTube", "Pon Bohemian Rhapsody en YouTube"),
+            ("start a Google Meet", "Crea un Google Meet"),
+            ("make a new Google Sheet with data", "Crea una hoja de cálculo de Google"),
+        ] {
+            let dir = Folder::new("in-other-words");
+            let m = dir.open(Os::Linux, OF_THE_APP);
+            let its_own = m.search(words, None, &[]).recipes.remove(0);
+            let own = m.apply(fixed(&its_own.id, when, "key ctrl+k"), &none(), "reflection").unwrap();
+            assert_eq!(ids(&m, words), [own], "{words}, having corrected it to {when}");
+        }
+    }
+
+    /// While the user speaks: next to what takes looking for it in all that was learned, it cannot be noticed. Not even when
+    /// all of it is about the same app.
+    #[test]
+    fn looking_in_the_catalog_takes_no_time_next_to_many_learned_ones() {
+        let dir = Folder::new("speed");
+        let recipe = |n: usize| {
+            let (when, said) = (format!("do thing number{n} with the tool{} of WhatsApp", n % 37), format!("haz la cosa número{n} de WhatsApp"));
+            json!({"id": format!("r{n}"), "when": when, "said": said, "app": "chrome", "steps": ["key ctrl+l", "type {what}", "click the first one"]})
+        };
+        let many: Vec<Value> = (1..=MAX_RECIPES).map(recipe).collect();
+        std::fs::write(dir.0.join("recipes.json"), json!({"recipes": many}).to_string()).unwrap();
+        let with_it = Memory::load(dir.0.join("recipes.json"), Os::Linux);
+        let without = Memory::load_with(dir.0.join("recipes.json"), Os::Linux, Catalog::default());
+        let took = |m: &Memory, finds: usize| {
+            let found = m.search("send a WhatsApp message to Ana to tell her that I will be late", Some("chrome"), &[]);
+            assert_eq!(found.recipes.len(), finds);
+            found.micros
+        };
+        // One after the other and the best of each, so that what else the computer is doing does not count. When it does a lot, a
+        // few of each say nothing: only what goes on being slower is.
+        let (mut best, mut before) = (u64::MAX, u64::MAX);
+        for round in 0..300 {
+            best = best.min(took(&with_it, 1));
+            before = before.min(took(&without, 0));
+            if round >= 15 && best < before * 3 / 2 {
+                return;
+            }
+        }
+        panic!("{best} µs with the catalog, {before} without it");
+    }
+
+    /// Each `…` of a phrase can be any number of words: with some of them, the time grows with the cube of the length.
+    #[test]
+    fn it_does_not_take_long_to_look_at_a_long_dictation() {
+        let catalog = Catalog::of_the_app(Os::Linux);
+        let words = "send the message to Ana with Gmail and write another document on YouTube, open the page as a PDF ";
+        let long = format!("Write an email in Gmail to ana@example.com saying {}", words.repeat(250));
+        let started = Instant::now();
+        let found = catalog.search(&long, None);
+        assert!(started.elapsed().as_millis() < 2000, "{} ms", started.elapsed().as_millis());
+        assert_eq!(found.iter().map(|(_, e)| e.recipe.when.contains("Gmail")).collect::<Vec<_>>(), [true]);
+        // What is said at the end still counts.
+        assert!(catalog.search(&format!("{long}, but don't send it yet"), None).is_empty());
+    }
+
+    #[test]
+    fn a_catalog_that_cannot_be_read_is_not_one() {
+        assert!(Catalog::parse("{", Os::Linux).is_none());
+        // One wrong recipe does not take the others with it.
+        let text = RECIPES.replace(r#""steps": ["click the plus next to the message box"]"#, r#""steps": "click""#);
+        let dir = Folder::new("wrong");
+        assert_eq!(ids(&dir.open(Os::Linux, &text), "directions to Bilbao on Google Maps"), ["f3"]);
+    }
+}

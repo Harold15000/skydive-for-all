@@ -93,6 +93,7 @@ things open, without sending any of that to the model.
 | `window/` (Windows, Linux) | What the browser keeps to show the window of the settings, apart from your own. You can delete it. |
 | `lessons.md` | Short lessons the model wrote for itself. You can edit it while the app is running. |
 | `recipes.json` | Learned recipes and facts about apps. You can edit it too. |
+| `catalog.json` | How the recipes that come with the app did on this computer: uses, successes, the ones you deleted and the ones that a recipe of yours corrects. Delete it with the app closed, and they are all as they came. The recipes themselves go inside the executable. |
 | `conversation.json` | What you asked in the last two days, what the app sent, how each task ended and its notes, so that a new order can go on from there. Only your user can read it. Delete it, or use `skydive-for-all ctl forget`, and it is forgotten, also while the app is open. |
 | `spend.jsonl` | What each request cost, by the estimate of the app. Delete it to start the budget again. |
 | `logs/` | Technical logs: times, sizes, fixed names and positions on the screen. They never contain what you say, type or see. |

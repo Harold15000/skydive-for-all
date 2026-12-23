@@ -1,0 +1,98 @@
+<!doctype html>
+<!-- A local stand-in for Slack in the browser, to test recipes without an account: where things are, and the keyboard
+     shortcuts that its help documents (https://slack.com/help/articles/201374536). Nothing else is of the real one.
+     What was sent is in window.lab.sent. -->
+<meta charset="utf-8">
+<title>Slack</title>
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  body { height: 100vh; overflow: hidden; display: grid; grid-template: 44px 1fr / 70px 280px 1fr; font: 15px "Noto Sans", system-ui, sans-serif; color: #1d1c1d; background: #4a154b; }
+  button { border: 0; background: none; font: inherit; color: inherit; cursor: pointer; text-align: left; }
+  input { font: inherit; border: 0; outline: 0; background: none; width: 100%; }
+  #top { grid-column: 1 / 4; display: grid; place-items: center; }
+  #top button { width: 620px; background: #6d3f6e; color: #e8dfe8; border-radius: 6px; padding: 5px 14px; font-size: 13px; }
+  #rail { color: #fff; display: flex; flex-direction: column; align-items: center; gap: 20px; padding-top: 12px; font-size: 11px; text-align: center; }
+  #rail span { font-size: 20px; display: block; }
+  #side { background: #5d2c5d; color: #e8dfe8; border-radius: 8px 0 0 0; padding: 14px 10px; overflow: hidden; }
+  #side h1 { font-size: 18px; color: #fff; padding: 0 8px 16px; display: flex; }
+  #side h1 button { margin-left: auto; }
+  #side h2 { font-size: 14px; font-weight: 400; padding: 16px 8px 6px; }
+  #side .go { display: block; width: 100%; padding: 5px 14px; border-radius: 6px; }
+  #side .go:hover { background: #7a4b7a; }
+  #side .go.on { background: #f9edff; color: #39063a; }
+  #main { background: #fff; display: flex; flex-direction: column; }
+  #main header { padding: 13px 20px; font-weight: 800; font-size: 18px; border-bottom: 1px solid #ddd; display: flex; gap: 10px; align-items: center; }
+  #talk { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; padding: 16px 20px; gap: 14px; }
+  #talk b { margin-right: 8px; }
+  #write { margin: 0 20px 22px; border: 1px solid #8d8d8e; border-radius: 8px; }
+  #write div { padding: 7px 12px; color: #616061; background: #f8f8f8; border-radius: 8px 8px 0 0; }
+  #write p { display: flex; padding: 12px; }
+  #send { color: #bbb; font-size: 18px; }
+  #send.ready { background: #007a5a; color: #fff; border-radius: 4px; padding: 2px 9px; }
+  #switch { position: fixed; top: 8px; left: 50%; width: 700px; margin-left: -350px; background: #fff; border-radius: 10px; box-shadow: 0 8px 40px #0008; padding: 14px 0 10px; }
+  #switch label { display: flex; gap: 10px; padding: 0 18px 12px; border-bottom: 1px solid #ddd; }
+  #switch button { display: block; width: 100%; padding: 9px 22px; }
+  #switch button:first-child, #switch button:hover { background: #1264a3; color: #fff; }
+</style>
+<script>
+const T = {
+  en: { rail: ["Home", "DMs", "Activity", "Later", "More"], search: "Search Norte", fresh: "New message", channels: "Channels", people: "Direct messages", more: ["Threads", "Huddles", "Drafts & sent", "Directories"],
+        find: "Search across people, channels, files, workflows and more", to: "To:", write: n => `Message ${n}`, none: "No results", join: "joined" },
+  es: { rail: ["Inicio", "MD", "Actividad", "Más tarde", "Más"], search: "Buscar en Norte", fresh: "Mensaje nuevo", channels: "Canales", people: "Mensajes directos", more: ["Hilos", "Juntas", "Borradores y enviados", "Directorios"],
+        find: "Busca personas, canales, archivos, flujos de trabajo y más", to: "Para:", write: n => `Enviar mensaje a ${n}`, none: "Sin resultados", join: "se ha unido" },
+  fr: { rail: ["Accueil", "Messages", "Activité", "Plus tard", "Plus"], search: "Rechercher dans Norte", fresh: "Nouveau message", channels: "Canaux", people: "Messages directs", more: ["Fils de discussion", "Appels d'équipe", "Brouillons et envoyés", "Annuaires"],
+        find: "Rechercher des personnes, canaux, fichiers, workflows et plus", to: "À :", write: n => `Envoyer un message à ${n}`, none: "Aucun résultat", join: "a rejoint" },
+}[navigator.language.slice(0, 2)] ?? {};
+const CHANNELS = ["#general", "#random", "#support", "#design"], OTHERS = ["#sales", "#office", "#deliveries"];
+const NEAR = ["Iris Vela", "Kenji Mori", "Paula Reis"], FAR = ["Adam Novak", "Bruno Costa", "Chloé Martin", "Hannah Weiss", "Irene Salas", "Nil Ferrer", "Olivia Grant", "Sergio Mena", "Théo Lambert"];
+const lab = window.lab = { sent: [] };
+let open = "#general";
+const $ = id => document.getElementById(id);
+const plain = s => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+const safe = s => s.replace(/[&<>"]/g, c => `&#${c.charCodeAt()};`);
+const matching = asked => [...NEAR, ...FAR, ...CHANNELS, ...OTHERS].filter(n => plain(n).split(/[ #]/).some((_, i, w) => w.slice(i).join(" ").startsWith(plain(asked).replace(/^[@#]/, ""))) && asked);
+
+function draw(fresh) {
+  document.title = `${fresh ? T.fresh : open} - Norte - Slack`;
+  const go = n => `<button class="go${!fresh && n === open ? " on" : ""}" data-to="${n}">${n[0] === "#" ? `# &nbsp;${n.slice(1)}` : `● &nbsp;${n}`}</button>`;
+  document.body.innerHTML = `<div id="top"><button id="search">🔍 ${T.search}</button></div>
+    <div id="rail">${T.rail.map((r, i) => `<div><span>${["⌂", "💬", "🔔", "🔖", "⋯"][i]}</span>${r}</div>`).join("")}</div>
+    <div id="side"><h1>Norte ▾<button id="fresh" title="${T.fresh}">✎</button></h1>${T.more.map(m => `<button class="go">${m}</button>`).join("")}<h2>▾ ${T.channels}</h2>${CHANNELS.map(go).join("")}<h2>▾ ${T.people}</h2>${NEAR.map(go).join("")}</div>
+    <div id="main"><header>${fresh ? `${T.fresh}</header><header>${T.to} <input id="to" autocomplete="off">` : open.replace("#", "# ")}</header><div id="found"></div><div id="talk"></div>
+    <div id="write"><div><b>B</b> &nbsp; <i>I</i> &nbsp; <u>U</u> &nbsp; 🔗 &nbsp; ≣ &nbsp; ❝ &nbsp; &lt;/&gt;</div><p><input id="x" autocomplete="off" placeholder="${T.write(fresh ? "…" : open)}"><button id="send">➤</button></p></div></div>`;
+  const told = () => { $("talk").innerHTML = (open[0] === "#" ? [["Iris Vela", T.join], ["Kenji Mori", "👋"]] : []).concat(lab.sent.filter(s => s.to === open).map(s => ["Lab", s.text])).map(([who, text]) => `<p><b>${who}</b>${safe(text)}</p>`).join(""); };
+  const send = () => { const text = $("x").value.trim(); if (text && !fresh) { lab.sent.push({ to: open, text }); $("x").value = ""; $("send").className = ""; told(); } };
+  if (!fresh) told();
+  $("x").oninput = () => { $("send").className = $("x").value ? "ready" : ""; };
+  $("x").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey) send(); };
+  $("send").onclick = send;
+  $("search").onclick = jump;
+  $("fresh").onclick = () => draw(true);
+  for (const b of document.querySelectorAll(".go[data-to]")) b.onclick = () => visit(b.dataset.to);
+  if (!fresh) return $("x").focus();
+  $("to").oninput = () => list($("found"), $("to").value);
+  $("to").onkeydown = e => { if (e.key === "Enter") $("found").querySelector("button")?.click(); };
+  $("to").focus();
+}
+function visit(name) { open = name; $("switch")?.remove(); draw(); }
+function list(place, asked) {
+  place.innerHTML = matching(asked).slice(0, 8).map(n => `<button class="row" data-to="${n}" style="display:block;width:100%;padding:9px 22px">${n}</button>`).join("") || (asked ? `<p style="padding:14px 22px">${T.none}</p>` : "");
+  for (const b of place.querySelectorAll("button")) b.onclick = () => visit(b.dataset.to);
+}
+function jump() {
+  if ($("switch")) return $("where").focus();
+  document.body.insertAdjacentHTML("beforeend", `<div id="switch"><label>🔍 <input id="where" autocomplete="off" placeholder="${T.find}"></label><div id="hits"></div></div>`);
+  $("where").oninput = () => list($("hits"), $("where").value);
+  $("where").onkeydown = e => { if (e.key === "Enter") $("hits").querySelector("button")?.click(); };
+  $("where").focus();
+}
+// Documented: Ctrl+K (Cmd+K) jumps to a conversation, Ctrl+N (Cmd+N) starts a message, Escape closes.
+document.addEventListener("keydown", e => {
+  const one = e.ctrlKey || e.metaKey, key = e.key.toLowerCase();
+  if (one && !e.shiftKey && (key === "k" || key === "t")) { e.preventDefault(); jump(); }
+  else if (one && key === "n") { e.preventDefault(); draw(true); }
+  else if (key === "escape") $("switch")?.remove();
+});
+if (location.hostname === "app.slack.com") addEventListener("DOMContentLoaded", () => setTimeout(draw, 900));
+else location.replace("https://app.slack.com/client/T0NORTE/C0GENERAL");
+</script>

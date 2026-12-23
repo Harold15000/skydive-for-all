@@ -1,0 +1,136 @@
+<!doctype html>
+<!-- A local stand-in for WhatsApp Web, to test recipes without an account: where things are, and the keyboard shortcuts that
+     its help documents (https://faq.whatsapp.com/6204576529560565). Nothing else is of the real one. It also stands in for
+     wa.me, the documented links that start a chat (https://faq.whatsapp.com/5913398998672934).
+     What was sent is in window.lab.sent. -->
+<meta charset="utf-8">
+<title>WhatsApp</title>
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  body { height: 100vh; display: flex; overflow: hidden; font: 16px "Noto Sans", system-ui, sans-serif; color: #111b21; background: #f0f2f5; }
+  button { border: 0; background: none; font: inherit; color: inherit; cursor: pointer; }
+  input { font: inherit; border: 0; outline: 0; background: none; width: 100%; }
+  #rail { width: 64px; background: #f0f2f5; border-right: 1px solid #d1d7db; padding: 14px 0; display: flex; flex-direction: column; align-items: center; gap: 22px; font-size: 21px; }
+  #side { width: 30%; min-width: 420px; background: #fff; border-right: 1px solid #d1d7db; display: flex; flex-direction: column; }
+  .top { height: 64px; padding: 0 20px; display: flex; align-items: center; gap: 14px; font-size: 21px; font-weight: 700; }
+  .top button { font-size: 20px; width: 40px; height: 40px; border-radius: 50%; }
+  .top button:hover { background: #f0f2f5; }
+  .search { margin: 4px 16px 10px; padding: 9px 16px; background: #f0f2f5; border-radius: 20px; display: flex; gap: 14px; color: #54656f; }
+  .chips { display: flex; gap: 8px; padding: 0 16px 10px; }
+  .chips span { padding: 6px 14px; border-radius: 16px; background: #f0f2f5; color: #54656f; font-size: 14px; }
+  .chips span:first-child { background: #d9fdd3; color: #008069; }
+  .list { flex: 1; overflow-y: auto; }
+  .row { display: flex; gap: 14px; padding: 11px 16px; align-items: center; width: 100%; text-align: left; border-radius: 10px; }
+  .row:hover, .row.on { background: #f0f2f5; }
+  .face { width: 48px; height: 48px; flex: none; border-radius: 50%; background: #dfe5e7; color: #fff; display: grid; place-items: center; font-weight: 700; font-size: 19px; }
+  .row small { display: block; color: #667781; font-size: 14px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; max-width: 330px; }
+  .row time { margin-left: auto; color: #667781; font-size: 12px; align-self: flex-start; }
+  .head { padding: 12px 24px 6px; color: #008069; font-size: 15px; }
+  #main { flex: 1; display: flex; flex-direction: column; background: #efeae2; }
+  .empty { margin: auto; text-align: center; color: #667781; line-height: 1.9; }
+  .bar { height: 64px; background: #f0f2f5; display: flex; align-items: center; gap: 14px; padding: 0 20px; font-weight: 600; }
+  .bar span:last-child { margin-left: auto; font-weight: 400; letter-spacing: 16px; }
+  .talk { flex: 1; padding: 26px 9%; display: flex; flex-direction: column; justify-content: flex-end; gap: 8px; }
+  .talk p { max-width: 60%; padding: 7px 12px; border-radius: 8px; background: #fff; align-self: flex-start; }
+  .talk p.mine { background: #d9fdd3; align-self: flex-end; }
+  .foot { background: #f0f2f5; padding: 10px 18px; display: flex; gap: 18px; align-items: center; font-size: 21px; }
+  .foot input { background: #fff; border-radius: 8px; padding: 11px 16px; font-size: 16px; }
+  #link { margin: 120px auto; width: 560px; background: #fff; border-radius: 16px; padding: 44px; text-align: center; line-height: 1.8; box-shadow: 0 1px 6px #0002; }
+  #link .go { display: inline-block; margin: 24px 0; padding: 12px 34px; border-radius: 24px; background: #25d366; color: #fff; font-weight: 700; }
+  #link a { color: #008069; }
+</style>
+<body>
+<script>
+const T = {
+  en: { search: "Search or start a new chat", chats: ["All", "Unread", "Favorites", "Groups"], fresh: "New chat", who: "Search name or number", people: "Contacts on WhatsApp", unknown: "Not in your contacts",
+        write: "Type a message", pick: "Select a chat to start messaging", none: "No chats, contacts or messages found", with: "Chat on WhatsApp with", go: "Continue to Chat",
+        without: "Looks like you don't have WhatsApp installed!", web: "use WhatsApp Web", get: "Download", or: "or", menu: "Menu" },
+  es: { search: "Buscar un chat o iniciar uno nuevo", chats: ["Todos", "No leídos", "Favoritos", "Grupos"], fresh: "Nuevo chat", who: "Buscar un nombre o número", people: "Contactos en WhatsApp", unknown: "No está en tus contactos",
+        write: "Escribe un mensaje", pick: "Selecciona un chat para empezar", none: "No se encontraron chats, contactos ni mensajes", with: "Chatea en WhatsApp con", go: "Continuar al chat",
+        without: "Parece que no tienes WhatsApp instalado.", web: "usa WhatsApp Web", get: "Descargar", or: "o", menu: "Menú" },
+  fr: { search: "Rechercher ou démarrer une discussion", chats: ["Toutes", "Non lues", "Favoris", "Groupes"], fresh: "Nouvelle discussion", who: "Rechercher un nom ou un numéro", people: "Contacts sur WhatsApp", unknown: "Pas dans vos contacts",
+        write: "Entrez un message", pick: "Sélectionnez une discussion", none: "Aucune discussion, aucun contact ni message trouvé", with: "Discuter sur WhatsApp avec", go: "Continuer vers la discussion",
+        without: "WhatsApp ne semble pas installé.", web: "utiliser WhatsApp Web", get: "Télécharger", or: "ou", menu: "Menu" },
+}[navigator.language.slice(0, 2)] ?? {};
+const RECENT = [["Pedro Gil", "👍", "10:51"], ["Family", "Rosa: ❤️", "10:20"], ["Marta Sanz", "OK!", "9:48"], ["Louis Vernet", "📷", "9:02"], ["Volleyball", "Tom: 19:30", "8:40"], ["Aina Roca", "😂", "Mon"],
+  ["Oscar Lind", "✔✔ Thanks", "Mon"], ["Carmen Vidal", "🎤 0:14", "Sun"], ["Building 12", "Ana: …", "Sat"], ["Hugo Prats", "✔✔ 👌", "Fri"]].map(([name, last, when]) => ({ name, last, when, talk: [last] }));
+const OTHERS = ["Adrián Costa", "Beatriz Soler", "Clara Benet", "Emma Clarke", "Emilio Rey", "Julien Moreau", "Julia Marín", "Lucía Ferrer", "Lucas Hahn", "Nora Vives", "Sofia Rossi", "Víctor Lara"].map(name => ({ name, talk: [] }));
+const people = [...RECENT, ...OTHERS];
+const lab = window.lab = { sent: [] };
+let open = null, fresh = false;
+const $ = id => document.getElementById(id);
+const plain = s => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+const safe = s => s.replace(/[&<>"]/g, c => `&#${c.charCodeAt()};`);
+const face = p => `<span class="face" style="background:hsl(${p.name.length * 47 % 360} 30% 65%)">${p.name[0]}</span>`;
+const row = p => `<button class="row${p === open ? " on" : ""}" data-name="${safe(p.name)}">${face(p)}<span>${safe(p.name)}<small>${safe(p.talk.at(-1) ?? "")}</small></span><time>${p.when ?? ""}</time></button>`;
+
+function link() {
+  const at = new URL(location), phone = at.searchParams.get("phone") ?? at.pathname.replace(/\D/g, ""), text = at.searchParams.get("text") ?? "";
+  if (location.hostname === "wa.me") return location.replace(`https://api.whatsapp.com/send/?phone=${phone}&text=${encodeURIComponent(text)}&type=phone_number&app_absent=0`);
+  document.body.innerHTML = `<div id="link"><h2>${T.with} +${phone}</h2><p>${safe(text)}</p><button class="go">${T.go}</button><p id="then">&nbsp;</p></div>`;
+  document.querySelector(".go").onclick = () => {
+    $("then").innerHTML = `${T.without}<br><a href="#">${T.get}</a> ${T.or} <a href="https://web.whatsapp.com/send/?phone=${phone}&text=${encodeURIComponent(text)}">${T.web}</a>`;
+  };
+}
+
+function side() {
+  const box = `<div class="search">🔍<input id="q" autocomplete="off" placeholder="${fresh ? T.who : T.search}"></div>`;
+  $("side").innerHTML = fresh
+    ? `<div class="top"><button id="back">←</button>${T.fresh}</div>${box}<div class="list" id="list"></div>`
+    : `<div class="top">WhatsApp<button id="new" title="${T.fresh}" style="margin-left:auto">⊞</button><button title="${T.menu}">⋮</button></div>${box}<div class="chips">${T.chats.map(c => `<span>${c}</span>`).join("")}</div><div class="list" id="list"></div>`;
+  $("q").oninput = found;
+  $("q").onkeydown = e => { if (e.key === "Enter") document.querySelector("#list .row")?.click(); };
+  if (fresh) $("back").onclick = () => { fresh = false; side(); };
+  else $("new").onclick = begin;
+  found();
+}
+function begin() { fresh = true; side(); $("q").focus(); }
+function found() {
+  const asked = plain($("q").value.trim());
+  const with_it = p => plain(p.name).split(" ").some((_, i, w) => w.slice(i).join(" ").startsWith(asked));
+  const shown = asked ? people.filter(with_it) : fresh ? [...people].sort((a, b) => a.name.localeCompare(b.name)) : people.filter(p => p.talk.length);
+  const number = /^\+?[\d\s().-]{7,}$/.test(asked) && fresh ? { name: `+${asked.replace(/\D/g, "")}`, talk: [] } : null;
+  if (number) shown.push(number);
+  $("list").innerHTML = (fresh && shown.length ? `<div class="head">${number ? T.unknown : T.people}</div>` : "") + (shown.map(row).join("") || `<p class="empty" style="margin-top:60px">${T.none}</p>`);
+  for (const b of document.querySelectorAll("#list .row")) b.onclick = () => chat(people.find(p => p.name === b.dataset.name) ?? number);
+}
+function chat(p, text = "") {
+  open = p; fresh = false; side();
+  $("main").innerHTML = `<div class="bar">${face(p)}<span>${safe(p.name)}</span><span>📹📞🔍⋮</span></div><div class="talk" id="talk"></div><div class="foot">＋ ☺ <input id="x" autocomplete="off" placeholder="${T.write}"><button id="send">🎤</button></div>`;
+  const told = () => { $("talk").innerHTML = p.talk.map((t, i) => `<p class="${p.mine?.has(i) ? "mine" : ""}">${safe(t)}</p>`).join(""); };
+  const send = () => {
+    const said = $("x").value.trim();
+    if (!said) return;
+    lab.sent.push({ to: p.name, text: said });
+    (p.mine ??= new Set()).add(p.talk.push(said) - 1);
+    p.when = "11:02"; $("x").value = ""; $("send").textContent = "🎤"; told(); found();
+  };
+  told();
+  $("x").value = text;
+  $("x").oninput = () => { $("send").textContent = $("x").value ? "➤" : "🎤"; };
+  $("x").oninput();
+  $("x").onkeydown = e => { if (e.key === "Enter") send(); };
+  $("send").onclick = send;
+  $("x").focus();
+}
+
+// The documented shortcuts: Ctrl+Alt+N (Cmd+Ctrl+N on a Mac) is a new chat, Alt+K (Cmd+K) the search, Escape closes.
+document.addEventListener("keydown", e => {
+  const key = e.key.toLowerCase(), one = (e.ctrlKey && e.altKey) || (e.ctrlKey && e.metaKey);
+  if (one && !e.shiftKey && e.code === "KeyN") { e.preventDefault(); begin(); }
+  else if ((e.altKey !== e.metaKey) && !e.ctrlKey && key === "k") { e.preventDefault(); fresh = false; side(); $("q").focus(); }
+  else if (key === "escape" && fresh) { fresh = false; side(); }
+  else if (key === "escape" && open) { open = null; side(); $("main").innerHTML = `<div class="empty">${T.pick}</div>`; }
+});
+
+if (location.hostname !== "web.whatsapp.com") link();
+else {
+  document.body.innerHTML = `<div class="empty">WhatsApp<br>▁▁▁▁▁▁▁▁▁▁</div>`;
+  setTimeout(() => {
+    document.body.innerHTML = `<div id="rail"><span>💬</span><span>◌</span><span>📢</span><span>👥</span></div><div id="side"></div><div id="main"><div class="empty">${T.pick}</div></div>`;
+    side();
+    const at = new URL(location).searchParams, phone = at.get("phone")?.replace(/\D/g, "");
+    if (phone) chat({ name: `+${phone}`, talk: [] }, at.get("text") ?? "");
+  }, 1200);
+}
+</script>

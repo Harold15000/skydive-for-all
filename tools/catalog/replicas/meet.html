@@ -1,0 +1,78 @@
+<!doctype html>
+<!-- A local stand-in for Google Meet, to test recipes without an account: where things are, meet.new, which starts a
+     meeting (https://whats.new/shortcuts/), and the keyboard shortcuts of a call that its help documents
+     (https://support.google.com/a/users/answer/9896256). Nothing else is of the real one, and nobody is heard or seen.
+     What happens is in window.lab. -->
+<meta charset="utf-8">
+<title>Google Meet</title>
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  body { height: 100vh; overflow: hidden; font: 15px "Noto Sans", Roboto, system-ui, sans-serif; color: #1f1f1f; background: #fff; }
+  button { border: 0; background: none; font: inherit; color: inherit; cursor: pointer; }
+  input { font: inherit; }
+  #top { height: 64px; padding: 16px 24px; font-size: 22px; color: #5f6368; }
+  #home { width: 560px; margin: 170px auto 0 12%; line-height: 1.5; }
+  #home h1 { font-size: 42px; font-weight: 400; line-height: 1.2; margin-bottom: 18px; }
+  #home p { font-size: 20px; color: #444746; margin-bottom: 38px; }
+  #new { background: #0b57d0; color: #fff; border-radius: 26px; padding: 14px 24px; }
+  #code { border: 1px solid #747775; border-radius: 26px; padding: 13px 20px; width: 230px; margin: 0 14px; }
+  .menu { position: absolute; background: #fff; box-shadow: 0 2px 10px #0005; border-radius: 6px; padding: 8px 0; margin-top: 8px; }
+  .menu button { display: block; width: 100%; padding: 12px 22px; text-align: left; }
+  .menu button:hover { background: #f1f3f4; }
+  .call { background: #131314; color: #e3e3e3; }
+  #tile { position: absolute; inset: 20px 20px 90px; background: #28292c; border-radius: 16px; display: grid; place-items: center; }
+  #tile div { width: 150px; height: 150px; border-radius: 50%; background: #7b1fa2; display: grid; place-items: center; font-size: 64px; }
+  #ready { position: absolute; left: 36px; bottom: 106px; width: 360px; background: #fff; color: #1f1f1f; border-radius: 12px; padding: 20px 24px; line-height: 1.6; }
+  #ready h2 { font-size: 20px; font-weight: 400; }
+  #ready code { display: block; background: #f1f3f4; border-radius: 6px; padding: 10px; margin-top: 12px; }
+  #bar { position: absolute; bottom: 18px; left: 0; right: 0; text-align: center; }
+  #bar button { width: 54px; height: 54px; border-radius: 27px; background: #333537; margin: 0 5px; font-size: 20px; }
+  #bar button.off { background: #f9dedc; color: #601410; border-radius: 14px; }
+  #bar #leave { background: #dc362e; width: 74px; }
+  #name { position: absolute; left: 24px; bottom: 34px; }
+</style>
+<body>
+<script>
+const T = {
+  en: { hello: "Video calls and meetings for everyone", say: "Connect, collaborate and celebrate from anywhere with Google Meet", fresh: "New meeting", code: "Enter a code or link", join: "Join", kinds: ["Create a meeting for later", "Start an instant meeting", "Schedule in Google Calendar"], ready: "Your meeting's ready", share: "Share this meeting link with others that you want in the meeting", link: "Here's your joining information" },
+  es: { hello: "Videollamadas y reuniones para todos", say: "Conecta, colabora y celebra desde cualquier lugar con Google Meet", fresh: "Nueva reunión", code: "Introduce un código o enlace", join: "Unirse", kinds: ["Crear una reunión para más tarde", "Iniciar una reunión al instante", "Programar en Google Calendar"], ready: "La reunión está lista", share: "Comparte el enlace de la reunión con las personas que quieras que participen", link: "Aquí tienes la información para unirte" },
+  fr: { hello: "Appels vidéo et réunions pour tous", say: "Connectez-vous, collaborez et faites la fête où que vous soyez avec Google Meet", fresh: "Nouvelle réunion", code: "Saisir un code ou un lien", join: "Participer", kinds: ["Créer une réunion pour plus tard", "Démarrer une réunion instantanée", "Planifier dans Google Agenda"], ready: "Votre réunion est prête", share: "Partagez ce lien avec les personnes que vous souhaitez inviter à la réunion", link: "Voici les informations de connexion" },
+}[navigator.language.slice(0, 2)] ?? {};
+const lab = window.lab = { call: null, later: null, mic: true, camera: true };
+const $ = id => document.getElementById(id);
+const some = () => ["wqe", "nrtz", "hko"].join("-");
+
+function home() {
+  document.title = "Google Meet";
+  document.body.className = "";
+  document.body.innerHTML = `<div id="top">▣ Google Meet</div><div id="home"><h1>${T.hello}</h1><p>${T.say}</p><button id="new">＋ &nbsp;${T.fresh}</button><input id="code" autocomplete="off" placeholder="${T.code}"><button id="join">${T.join}</button><div id="under"></div></div>`;
+  $("new").onclick = () => {
+    $("under").innerHTML = `<div class="menu">${T.kinds.map(k => `<button>${k}</button>`).join("")}</div>`;
+    const [later, now] = document.querySelectorAll(".menu button");
+    later.onclick = () => { lab.later = some(); $("under").innerHTML = `<div class="menu" style="padding:24px">${T.link}<br><b>meet.google.com/${lab.later}</b></div>`; };
+    now.onclick = () => call(some());
+  };
+  const join = () => { const code = $("code").value.match(/[a-z]{3}-?[a-z]{4}-?[a-z]{3}/)?.[0]; if (code) call(code); };
+  $("join").onclick = join;
+  $("code").onkeydown = e => { if (e.key === "Enter") join(); };
+}
+function call(code) {
+  history.replaceState(null, "", `/${code}`);
+  lab.call = code;
+  document.title = `Meet - ${code}`;
+  document.body.className = "call";
+  document.body.innerHTML = `<div id="tile"><div>L</div></div><div id="ready"><h2>${T.ready}</h2><p>${T.share}</p><code>meet.google.com/${code}</code></div><div id="name">${code}</div><div id="bar"><button id="mic">🎤</button><button id="camera">📷</button><button>⬆</button><button>☺</button><button>✋</button><button>⋮</button><button id="leave">☎</button></div>`;
+  for (const name of ["mic", "camera"]) $(name).onclick = () => turn(name);
+  $("leave").onclick = home;
+}
+function turn(name) { lab[name] = !lab[name]; $(name).className = lab[name] ? "" : "off"; }
+// Documented: Ctrl+D (Cmd+D) turns the microphone off or on, Ctrl+E (Cmd+E) the camera.
+document.addEventListener("keydown", e => {
+  const name = (e.ctrlKey || e.metaKey) && { d: "mic", e: "camera" }[e.key.toLowerCase()];
+  if (name && document.body.className === "call") { e.preventDefault(); turn(name); }
+});
+if (location.hostname !== "meet.google.com") location.replace("https://meet.google.com/new");
+else if (location.pathname === "/new") call(some());
+else if (/^\/[a-z]{3}-/.test(location.pathname)) call(location.pathname.slice(1));
+else home();
+</script>

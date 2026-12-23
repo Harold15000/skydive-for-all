@@ -42,9 +42,9 @@ curl -s -H "Authorization: Bearer $token" http://127.0.0.1:47613/task \
 | `GET /lessons` | | `lessons` (text) and `length` |
 | `POST /lessons` | `text` | Adds a lesson. `outcome`: `kept`, `kept_cut`, `known` or `full` |
 | `PUT /lessons` | `text` | Replaces all the lessons, one per line |
-| `GET /recipes` | | `memory`: `recipes`, `app_facts` and `enabled` |
-| `POST /recipe` | `when`, `steps`; optional `id`, `said`, `app`, `avoid` | Adds a recipe, or improves the one with that `id` |
-| `POST /recipe/delete` | `id` | |
+| `GET /recipes` | | `memory`: `recipes`, `app_facts`, `enabled` and `catalog` (whether the ones that come with the app are used). Those have `origin: "factory"`, the figures of this computer, and an `id` that is another each time the app opens: the ids go to the log, which must not tell what was asked |
+| `POST /recipe` | `when`, `steps`; optional `id`, `said`, `app`, `avoid` | Adds a recipe, or improves the one with that `id`. With the `id` of a factory one, the recipe is yours from then on and takes its place |
+| `POST /recipe/delete` | `id` | A factory one never comes back, not even with a new version of the app |
 | `POST /app-fact` | `app`, `text` | Sets the fact about an app; an empty text deletes it |
 | `POST /memory` | `enabled` | Turns learning on or off until the app closes |
 | `GET /conversation` | | `conversation`: what was asked in the last two days, what was sent, how each task ended and its notes |

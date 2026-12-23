@@ -1,0 +1,86 @@
+<!doctype html>
+<!-- A local stand-in for Google Drive, to test recipes without an account: where things are, and the keyboard shortcuts that
+     its help documents (https://support.google.com/drive/answer/2563044). Nothing else is of the real one.
+     What is in the drive is in window.lab.files. -->
+<meta charset="utf-8">
+<title>My Drive - Google Drive</title>
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  body { height: 100vh; overflow: hidden; display: grid; grid-template: 64px 1fr / 256px 1fr; font: 14px "Noto Sans", Roboto, system-ui, sans-serif; color: #1f1f1f; background: #f8fafd; }
+  button { border: 0; background: none; font: inherit; color: inherit; cursor: pointer; text-align: left; }
+  input { font: inherit; border: 0; outline: 0; background: none; width: 100%; }
+  #top { grid-column: 1 / 3; display: flex; align-items: center; padding: 0 20px; font-size: 22px; color: #5f6368; gap: 130px; }
+  #top form { width: 720px; height: 48px; background: #e9eef6; border-radius: 24px; display: flex; align-items: center; gap: 14px; padding: 0 18px; font-size: 16px; }
+  #side { padding: 8px 14px; }
+  #new { height: 56px; padding: 0 24px 0 18px; border-radius: 16px; background: #fff; box-shadow: 0 1px 3px #0005; margin-bottom: 16px; font-weight: 500; }
+  #side p { padding: 7px 14px; border-radius: 16px; }
+  #side p:nth-of-type(2) { background: #c2e7ff; }
+  #main { background: #fff; border-radius: 16px 0 0 0; padding: 16px 20px; }
+  #main h1 { font-weight: 400; font-size: 23px; margin-bottom: 16px; }
+  .row { display: grid; grid-template-columns: 1fr 200px 160px 120px; padding: 12px 10px; border-bottom: 1px solid #e3e3e3; width: 100%; }
+  .row:hover { background: #f1f3f4; }
+  .row.on { background: #c2e7ff; }
+  .row span { color: #5f6368; }
+  .menu { position: fixed; background: #fff; box-shadow: 0 2px 8px #0005; border-radius: 6px; padding: 8px 0; width: 320px; z-index: 1; }
+  .menu button { display: flex; width: 100%; padding: 8px 20px; }
+  .menu button:hover { background: #f1f3f4; }
+  .menu span { margin-left: auto; color: #5f6368; }
+  #ask { position: fixed; inset: 0; background: #0006; display: grid; place-items: center; z-index: 2; }
+  #ask form { background: #fff; width: 380px; padding: 24px; border-radius: 24px; }
+  #ask h3 { font-weight: 400; font-size: 22px; margin-bottom: 18px; }
+  #ask input { border: 2px solid #0b57d0; border-radius: 4px; padding: 12px; }
+  #ask p { text-align: right; margin-top: 24px; }
+  #ask p button { color: #0b57d0; font-weight: 600; padding: 6px 16px; }
+</style>
+<div id="top">▲ Drive<form onsubmit="return false">🔍<input id="q" autocomplete="off"></form></div>
+<div id="side"></div>
+<div id="main"></div>
+<script>
+const T = {
+  en: { fresh: "New", places: ["Home", "My Drive", "Computers", "Shared with me", "Recent", "Starred", "Spam", "Trash", "Storage"], search: "Search in Drive", folder: "New folder", name: "Untitled folder", create: "Create", cancel: "Cancel", rename: "Rename", remove: "Move to trash", open: "Open", ok: "OK", cols: ["Name", "Owner", "Last modified", "File size"], me: "me", items: ["File upload", "Folder upload", "Google Docs", "Google Sheets", "Google Slides", "Google Forms", "More"] },
+  es: { fresh: "Nuevo", places: ["Página principal", "Mi unidad", "Ordenadores", "Compartido conmigo", "Reciente", "Destacados", "Spam", "Papelera", "Almacenamiento"], search: "Buscar en Drive", folder: "Nueva carpeta", name: "Carpeta sin título", create: "Crear", cancel: "Cancelar", rename: "Cambiar nombre", remove: "Mover a la papelera", open: "Abrir", ok: "Aceptar", cols: ["Nombre", "Propietario", "Última modificación", "Tamaño"], me: "yo", items: ["Subir archivo", "Subir carpeta", "Documentos de Google", "Hojas de cálculo de Google", "Presentaciones de Google", "Formularios de Google", "Más"] },
+  fr: { fresh: "Nouveau", places: ["Accueil", "Mon Drive", "Ordinateurs", "Partagés avec moi", "Récents", "Suivis", "Spam", "Corbeille", "Espace de stockage"], search: "Rechercher dans Drive", folder: "Nouveau dossier", name: "Dossier sans titre", create: "Créer", cancel: "Annuler", rename: "Renommer", remove: "Déplacer vers la corbeille", open: "Ouvrir", ok: "OK", cols: ["Nom", "Propriétaire", "Dernière modification", "Taille"], me: "moi", items: ["Importer un fichier", "Importer un dossier", "Google Docs", "Google Sheets", "Google Slides", "Google Forms", "Plus"] },
+}[navigator.language.slice(0, 2)] ?? {};
+const lab = window.lab = { files: [["Recipes", "folder"], ["Work", "folder"], ["Budget 2027", "sheet"], ["Logo.png", "image"], ["Trail guide", "doc"], ["Manual.pdf", "pdf"]].map(([name, kind]) => ({ name, kind })) };
+const SIGNS = { folder: "🗀", sheet: "▦", image: "🖼", doc: "🗎", pdf: "🗎" };
+const $ = id => document.getElementById(id);
+const safe = s => s.replace(/[&<>"]/g, c => `&#${c.charCodeAt()};`);
+let picked = null, first = null;
+
+function draw() {
+  document.title = `${T.places[1]} - Google Drive`;
+  $("q").placeholder = T.search;
+  $("side").innerHTML = `<button id="new">＋ &nbsp; ${T.fresh}</button>${T.places.map(p => `<p>${p}</p>`).join("")}`;
+  const kinds = [...lab.files].sort((a, b) => (b.kind === "folder") - (a.kind === "folder"));
+  $("main").innerHTML = `<h1>${T.places[1]} ▾</h1><div class="row">${T.cols.map(c => `<b>${c}</b>`).join("")}</div>${kinds.map(f => `<button class="row${f === picked ? " on" : ""}">${SIGNS[f.kind]} &nbsp; ${safe(f.name)}<span>${T.me}</span><span>${f.kind === "folder" ? "" : "12 / 2026"}</span><span>${f.kind === "folder" ? "—" : "1,2 MB"}</span></button>`).join("")}`;
+  document.querySelectorAll("#main button.row").forEach((r, i) => {
+    r.onclick = () => { picked = kinds[i]; draw(); };
+    r.oncontextmenu = e => { e.preventDefault(); picked = kinds[i]; draw(); menu([[T.open, ""], [T.rename, "F2"], [T.remove, ""]], e.clientX, e.clientY, [null, rename, remove]); };
+  });
+  $("new").onclick = () => menu([[T.folder, "Alt+C F"], ...T.items.map((n, i) => [n, ["Alt+C U", "Alt+C I", "▸", "▸", "▸", "▸", "▸"][i]])], 14, 72, [folder]);
+}
+function menu(items, x, y, does) {
+  document.querySelector(".menu")?.remove();
+  document.body.insertAdjacentHTML("beforeend", `<div class="menu" style="left:${x}px;top:${y}px">${items.map(([n, k]) => `<button>${n}<span>${k}</span></button>`).join("")}</div>`);
+  document.querySelectorAll(".menu button").forEach((b, i) => { b.onclick = () => { document.querySelector(".menu").remove(); does[i]?.(); }; });
+}
+function ask(title, value, yes, done) {
+  document.body.insertAdjacentHTML("beforeend", `<div id="ask"><form><h3>${title}</h3><input id="name" autocomplete="off"><p><button type="button" id="no">${T.cancel}</button><button>${yes}</button></p></form></div>`);
+  $("name").value = value; $("name").focus(); $("name").select();
+  $("no").onclick = () => $("ask").remove();
+  document.querySelector("#ask form").onsubmit = e => { e.preventDefault(); const name = $("name").value.trim(); $("ask").remove(); if (name) done(name); draw(); };
+}
+const folder = () => ask(T.folder, T.name, T.create, name => { picked = { name, kind: "folder" }; lab.files.push(picked); });
+const rename = () => picked && ask(T.rename, picked.name, T.ok, name => { picked.name = name; });
+const remove = () => { lab.files = lab.files.filter(f => f !== picked); picked = null; draw(); };
+// Documented: Alt+C (Ctrl+C on a Mac) and then F is a new folder; F2 changes the name of what is chosen.
+document.addEventListener("keydown", e => {
+  if ($("ask")) { if (e.key === "Escape") $("ask").remove(); return; }
+  if (e.key.toLowerCase() === "c" && (e.altKey !== (e.ctrlKey && /Mac/.test(navigator.platform)))) { first = "c"; e.preventDefault(); setTimeout(() => { first = null; }, 2000); }
+  else if (first === "c" && e.key.toLowerCase() === "f") { first = null; e.preventDefault(); folder(); }
+  else if (e.key === "F2") rename();
+  else if (e.key === "Escape") document.querySelector(".menu")?.remove();
+});
+document.addEventListener("click", e => { if (!e.target.closest(".menu, #new")) document.querySelector(".menu")?.remove(); });
+draw();
+</script>
