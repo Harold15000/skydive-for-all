@@ -651,6 +651,16 @@ fn marks_are_drawn_without_an_order() {
     assert_eq!(reply["drawn"], 2);
     let Shape::Circle { center, .. } = board.visible(now_ms()).last().unwrap().shape.clone() else { panic!() };
     assert_eq!((center.x, center.y), (200.0, 100.0));
+    // Or those of a crop of it, or of another screen: what part of the desktop it shows is the geometry that `/screen` gave.
+    let (_, reply) = draw(json!({"lines": ["circle@c 50 50 10"], "image": [100, 100], "region": [-400, 20, 50, 50]}));
+    assert_eq!(reply["drawn"], 1);
+    let Shape::Circle { center, r } = board.visible(now_ms()).last().unwrap().shape.clone() else { panic!() };
+    assert_eq!((center.x, center.y, r), (-375.0, 45.0, 5.0));
+    for wrong in [json!({"region": [0, 0, 50, 50]}), json!({"image": [100]}), json!({"image": [100, 100], "region": [0, 0, 0, 50]}), json!({"image": "x"})] {
+        let mut body = wrong;
+        body["lines"] = json!(["circle 50 50 10"]);
+        assert_eq!(draw(body).0, 400, "it does not guess where");
+    }
     assert_eq!(draw(json!({"lines": ["clear_marks"]})).1["drawn"], 1);
     assert!(board.visible(now_ms()).is_empty());
     assert_eq!(draw(json!({"lines": []})).0, 400);

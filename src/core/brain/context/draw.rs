@@ -5,14 +5,14 @@ use serde_json::{Value, json};
 
 use super::{Board, now_ms};
 use crate::core::commands::{Command, Step};
-use crate::core::geometry::Geometry;
+use crate::core::geometry::{Geometry, Rect};
 use crate::core::ledger::cut;
 use crate::core::screen::FrameSource;
 
 const MOST_LINES: usize = 60;
 
-/// `POST /marks`: `lines`, with the commands that draw, and `image`, the size of the image that their points are from, if it
-/// is not that of `/screen`.
+/// `POST /marks`: `lines`, with the commands that draw. Their points are those of `/screen` as it is now or, if it was a crop
+/// or another screen, of the image that `image` (its size) and `region` (the part of the desktop that it shows) describe.
 pub fn draw(board: Option<&Board>, frames: &dyn FrameSource, body: &Value) -> (u16, Value) {
     let error = |status: u16, code: &str, text: &str| (status, json!({"ok": false, "error": code, "message": text}));
     let lines: Vec<&str> = body["lines"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
@@ -24,10 +24,8 @@ pub fn draw(board: Option<&Board>, frames: &dyn FrameSource, body: &Value) -> (u
     };
     frames.wake();
     let Some(frame) = frames.latest() else { return error(503, "screen", "There is no image of the screen yet.") };
-    let side = |i: usize| body["image"][i].as_u64().and_then(|v| u32::try_from(v).ok()).filter(|v| *v > 0);
-    let geometry = match (side(0), side(1)) {
-        (Some(width), Some(height)) => Geometry { width, height, ..frame.geometry },
-        _ => frame.geometry,
+    let Some(geometry) = described(body, frame.geometry) else {
+        return error(400, "image", "image is [width, height] and region, which needs it, [x, y, width, height].");
     };
     let mut drawn = 0;
     let mut not_drawn = vec![];
@@ -38,6 +36,25 @@ pub fn draw(board: Option<&Board>, frames: &dyn FrameSource, body: &Value) -> (u
         }
     }
     (200, json!({"ok": true, "drawn": drawn, "not_drawn": not_drawn}))
+}
+
+/// The image that the points are of. None if what is said of it is wrong: drawing somewhere else is worse than not drawing.
+fn described(body: &Value, now: Geometry) -> Option<Geometry> {
+    let sizes = |key: &str| -> Option<Vec<f64>> {
+        match &body[key] {
+            Value::Null => Some(vec![]),
+            list => list.as_array()?.iter().map(Value::as_f64).collect(),
+        }
+    };
+    let (image, region) = (sizes("image")?, sizes("region")?);
+    match (&image[..], &region[..]) {
+        ([], []) => Some(now),
+        (&[w, h], []) if w >= 1.0 && h >= 1.0 => Some(Geometry { width: w as u32, height: h as u32, ..now }),
+        (&[w, h], &[x, y, rw, rh]) if w >= 1.0 && h >= 1.0 && rw > 0.0 && rh > 0.0 => {
+            Some(Geometry { display: Rect::new(x, y, rw, rh), width: w as u32, height: h as u32 })
+        }
+        _ => None,
+    }
 }
 
 fn put(board: &Board, line: &str, geometry: &Geometry) -> Result<(), String> {
