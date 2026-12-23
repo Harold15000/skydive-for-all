@@ -365,6 +365,8 @@ pub trait FrameSource: Send + Sync {
     fn checked_at(&self) -> f64;
     /// Someone will need the screen soon (starts talking or typing): ensure the capture is running.
     fn wake(&self) {}
+    /// The app is on hold, or goes on. On hold, what is open closes at once, and nobody opens it.
+    fn hold(&self, _on: bool) {}
     /// What moves on its own in the captured area, if the capture tracks it.
     fn motion(&self) -> Option<Arc<super::motion::Motion>> {
         None

@@ -108,6 +108,7 @@ pub struct Run {
     me: Weak<Run>,
     brain: Brain,
     pub bridge: Arc<Bridge>,
+    frames: Arc<dyn FrameSource>,
     log: Log,
     /// It can change, or go away, while the app runs.
     voice: Mutex<Option<Voice>>,
@@ -121,6 +122,7 @@ impl Run {
     /// Starts the brain and, with voice, the talk key. The system input watcher calls `bridge`.
     pub fn start(parts: Parts) -> Arc<Run> {
         let on_event = parts.on_event.clone();
+        let frames = parts.frames.clone();
         let brain = Brain::new(
             parts.options,
             parts.model,
@@ -141,6 +143,7 @@ impl Run {
             me: me.clone(),
             brain,
             bridge,
+            frames,
             log: parts.log,
             voice: Mutex::new(voice),
             hands: Mutex::new(Hands::default()),
@@ -188,6 +191,11 @@ impl Run {
             let new = Voice::start(parts, &self.bridge, &self.log);
             *self.voice() = Some(new);
         }
+    }
+
+    /// On hold the screen is not captured, not even for the seconds that a capture stays open by itself.
+    pub fn hold_capture(&self, on: bool) {
+        self.frames.hold(on);
     }
 
     pub fn is_task_open(&self) -> bool {

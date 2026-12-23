@@ -22,6 +22,8 @@ pub struct Shared {
     latest: Mutex<Option<Arc<Frame>>>,
     checked_at: AtomicU64,
     wanted_until: AtomicU64,
+    /// The app is on hold: nobody looks.
+    is_held: AtomicBool,
     /// How long it stays open after the last time somebody looked.
     idle_ms: f64,
     resting: Mutex<()>,
@@ -49,7 +51,9 @@ impl Shared {
 
     /// Somebody has looked at the screen a short while ago.
     pub fn is_wanted(&self) -> bool {
-        !self.is_over.load(Ordering::SeqCst) && now_ms() <= f64::from_bits(self.wanted_until.load(Ordering::SeqCst))
+        !self.is_over.load(Ordering::SeqCst)
+            && !self.is_held.load(Ordering::SeqCst)
+            && now_ms() <= f64::from_bits(self.wanted_until.load(Ordering::SeqCst))
     }
 
     /// A new image, of when it was composed. The screen is known to be like this until `checked`.
@@ -108,6 +112,7 @@ impl Capture {
             latest: Mutex::new(None),
             checked_at: AtomicU64::new(0f64.to_bits()),
             wanted_until: AtomicU64::new(0f64.to_bits()),
+            is_held: AtomicBool::new(false),
             idle_ms,
             resting: Mutex::new(()),
             signal: Condvar::new(),
@@ -151,6 +156,12 @@ impl FrameSource for Capture {
 
     fn wake(&self) {
         self.keep(true);
+    }
+
+    fn hold(&self, on: bool) {
+        self.shared.is_held.store(on, Ordering::SeqCst);
+        // Afterwards it opens when somebody looks, and not because of who looked before.
+        self.shared.wanted_until.store(0f64.to_bits(), Ordering::SeqCst);
     }
 
     fn motion(&self) -> Option<Arc<Motion>> {
@@ -232,6 +243,40 @@ mod tests {
         // And it opens again, also for someone who only looks.
         capture.checked_at();
         assert_eq!(next(&told), Some("open"));
+    }
+
+    #[test]
+    fn on_hold_it_closes_at_once_and_nobody_opens_it() {
+        let (told_long, capture) = {
+            let (tell, told) = channel();
+            let capture = Capture::start(monitor(), Trouble::default(), 60_000.0, move |shared| {
+                while shared.rest() {
+                    let _ = tell.send("open");
+                    while shared.is_wanted() {
+                        sleep_ms(5.0);
+                    }
+                    let _ = tell.send("closed");
+                }
+            });
+            (told, capture)
+        };
+        capture.wake();
+        assert_eq!(next(&told_long), Some("open"));
+        let asked = now_ms();
+        capture.hold(true);
+        assert_eq!(next(&told_long), Some("closed"));
+        assert!(now_ms() - asked < 100.0);
+        // Whoever was half way still asks.
+        capture.latest();
+        capture.wake();
+        sleep_ms(60.0);
+        assert!(told_long.try_recv().is_err());
+        // Going on does not open it either: the next one that looks does.
+        capture.hold(false);
+        sleep_ms(60.0);
+        assert!(told_long.try_recv().is_err());
+        capture.latest();
+        assert_eq!(next(&told_long), Some("open"));
     }
 
     #[test]

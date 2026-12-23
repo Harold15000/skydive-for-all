@@ -469,6 +469,9 @@ impl Live {
                 let hold = self.shell.is_paused();
                 (self.wanted(&s, hold), self.with_first_model(&s.config), s.key.clone(), s.asked, hold)
             };
+            if hold != held {
+                self.run.hold_capture(hold);
+            }
             self.apply(&was, &now, &config, key.as_ref());
             was = now;
             if hold != held {

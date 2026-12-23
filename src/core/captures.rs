@@ -123,6 +123,12 @@ impl FrameSource for Captures {
         }
     }
 
+    fn hold(&self, on: bool) {
+        for (_, frames) in &self.lock().kept {
+            frames.hold(on);
+        }
+    }
+
     fn motion(&self) -> Option<Arc<Motion>> {
         self.here()?.frames?.motion()
     }
