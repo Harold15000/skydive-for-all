@@ -289,30 +289,30 @@
   "say": [
    {
     "in": "es-ES",
-    "text": "Busca un hotel en París del 15 al 18 de enero de 2027.",
+    "text": "Busca un hotel en París del 9 al 12 de {month} de {year}.",
     "to": "par[ií]s",
-    "leave": "15\\sene",
-    "back": "18\\sene"
+    "leave": "\\b9\\s{mon}",
+    "back": "\\b12\\s{mon}"
    },
    {
     "in": "en-US",
-    "text": "Find a hotel in Rome from February 12 to 14, 2027.",
+    "text": "Find a hotel in Rome from {month} 12 to 14, {year}.",
     "to": "rome",
-    "leave": "Feb(ruary)?\\s12",
-    "back": "Feb(ruary)?\\s14"
+    "leave": "{mon}[a-z]*\\s12",
+    "back": "{mon}[a-z]*\\s14"
    },
    {
     "in": "fr-FR",
-    "text": "Cherche un hôtel à Bruxelles du 5 au 7 mars 2027.",
+    "text": "Cherche un hôtel à Bruxelles du 5 au 7 {month} {year}.",
     "to": "(bruxelles|brussels)",
-    "leave": "5\\smars",
-    "back": "7\\smars"
+    "leave": "\\b5\\s{mon}",
+    "back": "\\b7\\s{mon}"
    }
   ],
   "check": [
    {
     "site": "^https",
-    "js": "((city, shown, boxes) => city.test(shown) && [/{leave}/i, /{back}/i].every(day => day.test(shown) || boxes.some(box => day.test(box) && !city.test(box))) && (shown.match(/[€$£]\\s?\\d|\\d\\s?€/g) || []).length > 4)(/{to}/i, document.body.innerText, [...document.querySelectorAll('input')].map(box => box.value))"
+    "js": "((city, shown, boxes, price) => city.test(shown) && [/{leave}/i, /{back}/i].every(day => day.test(shown) || boxes.some(box => day.test(box) && !city.test(box))) && (shown.match(price) || []).length > 4)(/{to}/i, document.body.innerText, [...document.querySelectorAll('input')].map(box => box.value), RegExp(['\\\\p{Sc}', ...Intl.supportedValuesOf('currency')].map(money => money + '\\\\s?\\\\d|\\\\d\\\\s?' + money).join('|'), 'gu'))"
    }
   ]
  },

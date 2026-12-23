@@ -2717,7 +2717,7 @@
     "foto dell"
    ],
    "steps": [
-    "key mod+t, type https://www.google.com/travel/search?q=hotels+in+{city}+from+{2027-01-15}+to+{2027-01-18}\\n, wait 5000"
+    "key mod+t, type https://www.google.com/travel/search?q=hotels+in+{city}+from+{2027-09-15}+to+{2027-09-18}\\n, wait 5000"
    ],
    "avoid": ["choosing the days in the calendar"],
    "tested": "site",
@@ -2729,10 +2729,10 @@
      "tier": "standard",
      "app": "0.2.1",
      "date": "2026-12-23",
-     "recipe": "5666d7b338b6",
-     "task": "56b67cd81205",
-     "with": {"runs": 3, "wins": 3, "requests": 3, "seconds": 31.22},
-     "without": {"runs": 3, "wins": 2, "requests": 7.5, "seconds": 24.29}
+     "recipe": "51092a9f8804",
+     "task": "6a7117738f2b",
+     "with": {"runs": 3, "wins": 3, "requests": 4, "seconds": 12.73},
+     "without": {"runs": 3, "wins": 3, "requests": 9, "seconds": 21.34}
     }
    ]
   },

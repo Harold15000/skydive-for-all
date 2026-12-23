@@ -1401,6 +1401,9 @@ class OwnFiles(unittest.TestCase):
                 for file in task.get("replicas", {}).values():
                     self.assertTrue((prove.REPLICAS / file).is_file(), file)
 
+    def test_no_date_of_a_task_will_be_in_the_past(self):
+        self.assertTrue(all("{month}" in say["text"] and "{year}" in say["text"] for say in prove.load(prove.TASKS)["hotels"]["say"]))
+
     def test_nothing_is_typed_after_a_shortcut_that_other_keyboards_do_not_have(self):
         """«/» is Shift and 7 on a Spanish keyboard: a shortcut with a sign may do nothing, and what comes next in the same
         step would be written in whatever is in front. A letter is always that letter."""
