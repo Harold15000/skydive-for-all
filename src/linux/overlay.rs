@@ -36,6 +36,8 @@ pub const NAMESPACE: &str = concat!(tech_name!(), "-marks");
 const FRAME_MS: f64 = 16.0;
 /// No marks on a monitor for a while, its layer closes.
 const CLOSE_AFTER_MS: f64 = 1_000.0;
+/// If it is the compositor that closes it, it opens again after this long: it could close it once and again.
+const REOPEN_MS: f64 = 1_000.0;
 /// The maximum time to wait for the compositor to compose the screen without the marks.
 const HIDE_WAIT_MS: f64 = 250.0;
 /// Content buffers at most: the one shown, the one released, and one more.
@@ -677,6 +679,8 @@ struct Ui {
     fresh: bool,
     /// The monitors they were shared out among.
     monitors: Vec<Monitor>,
+    /// When a layer that the compositor closed can open again.
+    reopen_at: Option<f64>,
     /// Moved aside for a capture: when it was requested, and whether the compositor already composed without them.
     hiding: Option<f64>,
     hidden: bool,
@@ -713,6 +717,7 @@ impl Ui {
             marks: Vec::new(),
             fresh: false,
             monitors: Vec::new(),
+            reopen_at: None,
             hiding: None,
             hidden: false,
         })
@@ -801,8 +806,12 @@ impl Ui {
     /// the last one.
     fn arrange(&mut self, now: f64) {
         let monitors: Vec<Monitor> = self.state.outputs.all.iter().filter_map(Output::monitor).collect();
-        // Its monitor is gone or is no longer the same, or the compositor closed it: another one opens with the next change.
+        // Its monitor is gone or is no longer the same, or the compositor closed it: then another one opens a bit later.
+        if self.state.layers.values().any(|said| said.closed) {
+            self.reopen_at = Some(now + REOPEN_MS);
+        }
         self.close_layers(|l, said| said.closed || !monitors.contains(&l.monitor));
+        self.fresh |= self.reopen_at.take_if(|at| now >= *at).is_some();
         if std::mem::take(&mut self.fresh) || monitors != self.monitors {
             for output in &self.state.outputs.all {
                 let Some(monitor) = output.monitor() else { continue };
@@ -841,7 +850,7 @@ impl Ui {
 
     fn next_timeout_ms(&self) -> Option<i32> {
         let now = now_ms();
-        let mut next = self.hiding.map_or(f64::INFINITY, |asked| asked + HIDE_WAIT_MS);
+        let mut next = self.hiding.map_or(f64::INFINITY, |asked| asked + HIDE_WAIT_MS).min(self.reopen_at.unwrap_or(f64::INFINITY));
         for layer in self.layers.iter().filter(|_| !self.is_aside()) {
             let change = if layer.dirty { now } else { out_of_date(&layer.marks, layer.painted_at) };
             next = next.min(change.max(now + FRAME_MS)).min(layer.empty_since.map_or(f64::INFINITY, |since| since + CLOSE_AFTER_MS));
