@@ -37,8 +37,9 @@ use super::keymap::KEY_ESC;
 use super::protocols::global_shortcuts::{hyprland_global_shortcut_v1 as shortcut, hyprland_global_shortcuts_manager_v1 as manager};
 use super::shm::dispatch_for;
 use crate::core::clock::{now_ms, sleep_ms};
-use crate::core::geometry::Point;
+use crate::core::geometry::{Point, Rect};
 use crate::core::rejection::Rejection;
+use crate::core::screens::containing;
 use crate::core::talk::{TalkGesture, TalkKey};
 use crate::run::watch::{Raw, Reaction, Watch};
 
@@ -104,6 +105,12 @@ impl Own {
 
 fn is_close(a: Point, b: Point) -> bool {
     (a.x - b.x).abs() <= 1.5 && (a.y - b.y).abs() <= 1.5
+}
+
+/// It is on another monitor from one look to the next: a window has come up there and the compositor has taken the pointer
+/// with it. A hand that takes it there moves it on both sides.
+fn is_taken_along(monitors: &[Rect], from: Point, to: Point) -> bool {
+    containing(monitors, from) != containing(monitors, to)
 }
 
 struct Shared {
@@ -1295,7 +1302,8 @@ fn cursor_loop(compositor: Compositor, tx: Sender<Raw>, shared: Arc<Shared>) {
         }
         if let Some(p) = compositor.cursor() {
             if !last.is_some_and(|l| is_close(l, p)) {
-                let own = shared.own.lock().unwrap_or_else(|e| e.into_inner()).moved_pointer(p);
+                let own = shared.own.lock().unwrap_or_else(|e| e.into_inner()).moved_pointer(p)
+                    || last.is_some_and(|l| is_taken_along(&compositor.places(), l, p));
                 // From the previous location to the new one: the watcher measures the distance between the two.
                 if let (Some(l), false) = (last, own) {
                     let _ = tx.send(Raw::Move { at: l, own: false });
@@ -1384,6 +1392,17 @@ mod tests {
         assert!(!own.moved_pointer(Point::new(40.0, 10.0)));
         own.is_warping = true;
         assert!(own.moved_pointer(Point::new(2_000.0, 500.0)));
+    }
+
+    /// An app that a rule opens on another monitor, some time after it was launched.
+    #[test]
+    fn the_pointer_that_jumps_to_another_monitor_is_not_the_user() {
+        let monitors = [Rect::new(0.0, 0.0, 1920.0, 1080.0), Rect::new(1920.0, 0.0, 2560.0, 1440.0)];
+        let at = |x: f64| Point::new(x, 540.0);
+        assert!(is_taken_along(&monitors, at(960.0), at(3_200.0)));
+        assert!(is_taken_along(&monitors, at(3_200.0), at(960.0)));
+        assert!(!is_taken_along(&monitors, at(200.0), at(1_900.0)));
+        assert!(!is_taken_along(&monitors[..1], at(200.0), at(1_900.0)));
     }
 
     #[test]

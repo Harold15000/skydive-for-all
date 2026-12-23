@@ -164,6 +164,11 @@ impl Compositor {
         list.as_array()?.iter().find(|m| m["focused"].as_bool() == Some(true)).and_then(|m| m["name"].as_str()).map(str::to_string)
     }
 
+    /// Where each monitor is, in logical coordinates (Hyprland only).
+    pub fn places(&self) -> Vec<Rect> {
+        self.hypr_json("monitors").map(|monitors| hypr_places(&monitors)).unwrap_or_default()
+    }
+
     /// Pointer position, in logical coordinates (Hyprland only).
     pub fn cursor(&self) -> Option<Point> {
         let pos = self.hypr_json("cursorpos")?;
@@ -375,6 +380,16 @@ fn monitors_locked(monitors: &Value) -> bool {
     })
 }
 
+fn hypr_places(monitors: &Value) -> Vec<Rect> {
+    let place = |m: &Value| {
+        let (w, h) = (number(&m["width"]), number(&m["height"]));
+        let (w, h) = if m["transform"].as_i64().unwrap_or(0) % 2 == 0 { (w, h) } else { (h, w) };
+        let scale = m["scale"].as_f64().filter(|s| *s > 0.0).unwrap_or(1.0);
+        Rect::new(number(&m["x"]), number(&m["y"]), w / scale, h / scale)
+    };
+    monitors.as_array().into_iter().flatten().map(place).collect()
+}
+
 /// Hyprland layers: the ones on top (2 and 3) and the ones below (0 and 1).
 fn hypr_layers(layers: &Value) -> (Vec<Window>, Vec<Window>) {
     let (mut front, mut back) = (Vec::new(), Vec::new());
@@ -467,6 +482,16 @@ mod tests {
         // A Hyprland without that field, or a weird response: unknown, so it does not count as locked.
         assert!(!monitors_locked(&json!([{"name": "DP-1"}])));
         assert!(!monitors_locked(&json!({"error": "x"})));
+    }
+
+    #[test]
+    fn hyprland_gives_the_pixels_of_each_monitor_before_turning_it() {
+        let monitors = json!([
+            {"name": "eDP-1", "width": 2880, "height": 1800, "x": -1920, "y": 0, "scale": 1.5, "transform": 0},
+            {"name": "DP-1", "width": 2560, "height": 1440, "x": 0, "y": -500, "scale": 1.0, "transform": 1}
+        ]);
+        assert_eq!(hypr_places(&monitors), [Rect::new(-1920.0, 0.0, 1920.0, 1200.0), Rect::new(0.0, -500.0, 1440.0, 2560.0)]);
+        assert!(hypr_places(&json!({"error": "x"})).is_empty());
     }
 
     #[test]
