@@ -261,13 +261,7 @@ impl Hud {
             if self.phase == Phase::Listening {
                 return;
             }
-            let card = KEPT.contains(&self.phase).then(|| Card {
-                phase: self.phase,
-                detail: self.detail.clone(),
-                left_half_way: self.left_half_way,
-                mended: self.mended,
-                of_the_app: self.of_the_app,
-            });
+            let card = KEPT.contains(&self.phase).then(|| self.card());
             self.set(Phase::Listening, None);
             self.covered = card;
         } else if self.phase == Phase::Listening {
@@ -325,6 +319,17 @@ impl Hud {
 
     fn set(&mut self, phase: Phase, detail: Option<String>) {
         self.put(Card { phase, detail, left_half_way: false, mended: false, of_the_app: false });
+    }
+
+    /// What it shows now, to put it back later.
+    fn card(&self) -> Card {
+        Card {
+            phase: self.phase,
+            detail: self.detail.clone(),
+            left_half_way: self.left_half_way,
+            mended: self.mended,
+            of_the_app: self.of_the_app,
+        }
     }
 
     fn put(&mut self, card: Card) {
