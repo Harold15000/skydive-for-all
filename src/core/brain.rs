@@ -384,9 +384,9 @@ struct Unseen {
 }
 
 /// With several monitors, an image of the one at `here` would not show everything it did. The last thing that a reply did shows
-/// where the work went after it, unless it chose a screen then.
+/// where the work went after it, unless it chose a screen then, or its keys were held back.
 fn acted_elsewhere(unseen: &[Unseen], here: Rect, acted: Option<Acted>) -> bool {
-    let followed = unseen.last().filter(|_| acted != Some(Acted::Chose)).and_then(|u| u.on);
+    let followed = unseen.last().filter(|_| !matches!(acted, Some(Acted::Chose | Acted::HeldBack))).and_then(|u| u.on);
     let is_elsewhere = |on: Rect| on != here && Some(on) != followed;
     unseen.iter().any(|u| u.evidence != Evidence::Confirmed && u.on.is_some_and(is_elsewhere))
 }
@@ -959,9 +959,17 @@ impl Inner {
     }
 
     /// `wait_user` and `wait_keys`: until the user takes a step, speaks, or stops, or `USER_WAIT_MS` elapses. `seen`: the
-    /// image that the model asked for it from, and until when that one shows what the user did. Returns since when the
-    /// screen shows what came of the step, to look at it from that point.
-    fn await_user(&self, step: UserStep, seen: (&Arc<Frame>, f64), run: u64, turn: usize, log: &Log) -> Option<f64> {
+    /// image that the model asked for it from, and until when that one shows what the user did. `is_one_of_several`: when it
+    /// asked, there were more screens. Returns since when the screen shows what came of the step, to look at it from that point.
+    fn await_user(
+        &self,
+        step: UserStep,
+        seen: (&Arc<Frame>, f64),
+        is_one_of_several: bool,
+        run: u64,
+        turn: usize,
+        log: &Log,
+    ) -> Option<f64> {
         // Where the system does not say where a click was, the change it made has already told it was a step.
         let located = self.desktop.pointer().is_some();
         let mut before = guide::BeforeClick::default();
@@ -994,7 +1002,6 @@ impl Inner {
         log.write("user_wait", wait);
         let started = now_ms();
         let display = seen.0.geometry.display;
-        let is_one_of_several = !self.frames.screens().is_empty();
         let mut found = started;
         let outcome = loop {
             sleep_ms(15.0);
@@ -2228,6 +2235,7 @@ have changed things since, so only the new image counts. Never repeat what was s
         let scene = stage.as_deref_mut().map(|stage| {
             let (intro, number, notice) = (stage.intro(), stage.number(), stage.take_notice());
             let all = stage.pictures(&frame, started);
+            exec.note_windows(&stage.images(), &windows);
             log.write("screens_sent", json!({"screen": number, "images": all.len().max(1)}));
             Scene { intro, notice, number, all }
         });
@@ -2289,8 +2297,10 @@ have changed things since, so only the new image counts. Never repeat what was s
         let mut pacing = Pacing::default();
         let mut line_count = 0usize;
         let mut skipped = 0usize;
-        // With several monitors: how many lines chose one, and what the last thing it did was.
+        // With several monitors: how many lines chose one, whether the last one named none that exists, and what the last thing it did
+        // was.
         let mut chosen = 0usize;
+        let mut is_missing = false;
         let mut acted = Acted::No;
         let mut refused = false;
         // How many of the commands only draw, and the step that the user has to take.
@@ -2386,6 +2396,7 @@ have changed things since, so only the new image counts. Never repeat what was s
                         json!({"screen": number, "seen": matches!(choice, Choice::Seen(..)), "line": line_count, "utterance": utterance}),
                     );
                     chosen += 1;
+                    is_missing = choice == Choice::Missing;
                     results.push(match choice {
                         Choice::Seen(image, sent) => {
                             acted = Acted::Chose;
@@ -2782,7 +2793,7 @@ have changed things since, so only the new image counts. Never repeat what was s
                 }
             } else if is_elsewhere && !context.around.is_chosen {
                 // It is for the window in front, which the model has to see first.
-                acted = Acted::Keys;
+                acted = Acted::HeldBack;
             }
             let mut s = self.lock();
             // What was under the pointer, taken from the screen the model saw, so the reflection knows what was
@@ -2980,7 +2991,8 @@ have changed things since, so only the new image counts. Never repeat what was s
                 concat!("Your reply had no command ", app_name!(), " can run. Reply only with commands from the list, one per line.").into(),
             );
         } else if commands + chosen > 0 {
-            s.empty_replies = 0;
+            // Insisting on a screen that does not exist leads nowhere either.
+            s.empty_replies = if is_missing && commands == 0 { s.empty_replies + 1 } else { 0 };
         }
         if !said.is_empty() {
             s.history.push(Message::assistant(said.join("\n")));
@@ -3032,7 +3044,7 @@ on the current screen, or note what you need from it first."
         let mut held = None;
         if let Some(step) = await_user.filter(|_| goes_on) {
             // The response ended; before the next image, wait for the user to take the step.
-            if let Some(at) = self.await_user(step, (&frame, current_until), run, turn, &log) {
+            if let Some(at) = self.await_user(step, (&frame, current_until), stage.is_some(), run, turn, &log) {
                 pacing = Pacing { input: Some(at), wait: None, click: None };
             }
         } else if let Some(reason) = self.marks.reply_over().filter(|_| !void) {

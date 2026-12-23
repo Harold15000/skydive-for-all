@@ -81,6 +81,8 @@ pub enum Acted {
     Pointer,
     /// With the keyboard, or opening an app: on the window in front.
     Keys,
+    /// Its keys were held back: the window in front, which they are for, is on another screen.
+    HeldBack,
     /// It ended choosing a screen, to see it.
     Chose,
 }
@@ -385,7 +387,7 @@ the app or the browser opens there, even if it is already open on another screen
             }
             return false;
         };
-        if view == self.current || !(is_new || acted == Acted::Keys) {
+        if view == self.current || !(is_new || matches!(acted, Acted::Keys | Acted::HeldBack)) {
             return false;
         }
         let number = view + 1;

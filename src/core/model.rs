@@ -155,8 +155,9 @@ impl Request {
         let mut content = self.screen(chain.is_some());
         if let Some(detail) = &self.detail {
             let r = detail.region;
+            let screen = self.scene.as_ref().map_or("that screen".to_string(), |scene| format!("screen {}", scene.number));
             content.push(json!({"type": "input_text", "text": format!(
-                "The part {} {} {} {} of that screen in full resolution, to read only. Coordinates in commands stay those of the whole screen:",
+                "The part {} {} {} {} of {screen} in full resolution, to read only. Coordinates in commands stay those of the whole screen:",
                 r.x as i64, r.y as i64, r.w as i64, r.h as i64)}));
             content.push(json!({"type": "input_image", "image_url": detail.data_url(), "detail": "high"}));
         }
@@ -537,6 +538,23 @@ mod tests {
             parts(&r.body(None, false))[0],
             "The user has 2 screens. WhatsApp is on screen 1 (left). Current screen 1, 320 x 200 pixels: In front: notepad."
         );
+    }
+
+    #[test]
+    fn a_close_up_says_which_screen_it_is_of() {
+        let caption = |scene: Option<Scene>| {
+            let mut r = request(scene);
+            r.detail = Some(Detail { jpeg: vec![], region: Rect::new(10.0, 20.0, 60.0, 40.0), width: 120, height: 80 });
+            let mut parts = parts(&r.body(None, false));
+            parts.swap_remove(parts.len() - 2)
+        };
+        let of = |screen: &str| {
+            format!("The part 10 20 60 40 of {screen} in full resolution, to read only. Coordinates in commands stay those of the whole screen:")
+        };
+        assert_eq!(caption(None), of("that screen"));
+        // It goes after the images of all of them, and the last one may be another.
+        let all = vec![("Screen 1 (left)".to_string(), image(320, 200, 0.0)), ("Screen 2 (right)".to_string(), image(160, 100, 320.0))];
+        assert_eq!(caption(Some(Scene { intro: String::new(), notice: String::new(), number: 1, all })), of("screen 1"));
     }
 
     #[test]

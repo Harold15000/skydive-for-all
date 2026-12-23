@@ -848,12 +848,13 @@ fn is_url(token: &str) -> bool {
         || token.starts_with("www.")
 }
 
-/// A click, movement, or drag with numbers: they are coordinates of a specific screen.
+/// A click, movement, or drag with numbers: they are coordinates of a specific screen. And the number of a screen, which is the one
+/// that it had in that order.
 fn has_coordinates(text: &str) -> bool {
     let mut words = text.split_whitespace();
     let Some(first) = words.next() else { return false };
     let first = first.to_lowercase();
-    ["click", "double_click", "right_click", "move", "drag", "scroll", "hover"].contains(&first.as_str())
+    ["click", "double_click", "right_click", "move", "drag", "scroll", "hover", "screen"].contains(&first.as_str())
         && words.next().is_some_and(|w| w.trim_start_matches('-').chars().next().is_some_and(|c| c.is_ascii_digit()))
 }
 
@@ -1268,9 +1269,10 @@ mod tests {
         assert_eq!(m.apply(with("call {person}", "type 600123456"), &none(), "reflection"), Err("long_number"));
         assert_eq!(m.apply(with("call {person}", "type 600 12 34 56"), &none(), "reflection"), Err("long_number"));
         assert!(m.apply(with("calculate {operation}", "type 25*4="), &none(), "reflection").is_ok());
-        // Coordinate clicks are removed; if no step remains, there is no recipe.
+        // Coordinate clicks are removed, and so is the number that a screen had then; if no step remains, there is no recipe.
         assert_eq!(m.apply(with("open the menu", "click 120 40"), &none(), "reflection"), Err("no_steps"));
-        let id = m.apply(plain("open the menu of {app}", "notepad", &["click 120 40", "key alt"]), &none(), "reflection").unwrap();
+        let steps = ["screen 3", "click 120 40", "key alt"];
+        let id = m.apply(plain("open the menu of {app}", "notepad", &steps), &none(), "reflection").unwrap();
         let all = m.export();
         let steps = all["recipes"].as_array().unwrap().iter().find(|r| r["id"] == id.as_str()).unwrap()["steps"].clone();
         assert_eq!(steps, json!(["key alt"]));

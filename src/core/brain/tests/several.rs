@@ -161,6 +161,34 @@ fn going_back_to_a_screen_it_does_not_click_on_a_window_it_never_saw() {
     s.brain.shutdown();
 }
 
+/// Nor does what it writes go to a dialog that opened there while it went to look at another one, without doing anything.
+#[test]
+fn going_back_to_a_screen_it_does_not_answer_a_dialog_it_never_saw() {
+    let several = Several::three();
+    let desktop: Arc<std::sync::OnceLock<Arc<FakeDesktop>>> = Arc::default();
+    let (late, next) = (desktop.clone(), std::sync::atomic::AtomicUsize::new(0));
+    let model = ScriptedModel::new(move |_| {
+        let lines: &[&str] = match next.fetch_add(1, Ordering::SeqCst) {
+            0 => {
+                late.get().unwrap().bring(77, 7, "notepad", Rect::new(-400.0, -40.0, 150.0, 100.0));
+                &["screen 3"]
+            }
+            1 => &["screen 1", "key return"],
+            2 => &["key escape"],
+            _ => &["done"],
+        };
+        lines.iter().map(|l| l.to_string()).collect()
+    });
+    let s = over(&several, model);
+    let _ = desktop.set(s.desktop.clone());
+    s.desktop.bring(1, 7, "notepad", several.one("left").monitor.rect);
+    s.brain.submit("acepta lo de la izquierda");
+    assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
+    assert_eq!(s.sent(), [InputAction::Key(KeyChord::parse("escape").unwrap())]);
+    assert!(shown(&s.requests()[2])[0].contains("Current screen 1,"), "{:?}", shown(&s.requests()[2]));
+    s.brain.shutdown();
+}
+
 #[test]
 fn a_reply_that_only_chooses_a_screen_gets_its_image() {
     let several = Several::three();
@@ -290,6 +318,17 @@ fn a_screen_that_does_not_exist_is_said() {
     assert!(s.sent().is_empty(), "{:?}", s.sent());
     let request = s.requests()[1].to_string();
     assert!(request.contains("screen: not done: there is no screen 4, only 1, 2 and 3"), "{request}");
+    s.brain.shutdown();
+}
+
+/// Like a reply without commands: nobody waits for ever.
+#[test]
+fn insisting_on_a_screen_that_does_not_exist_ends_the_task() {
+    let several = Several::three();
+    let s = over(&several, ScriptedModel::new(|_| vec!["screen 4".into()]));
+    s.brain.submit("pulsa a la derecha del todo");
+    assert_eq!(s.ending().kind, EventKind::Failed, "{:?}", s.kinds());
+    assert_eq!(s.requests().len(), MAX_EMPTY_REPLIES);
     s.brain.shutdown();
 }
 
@@ -479,6 +518,22 @@ fn what_it_did_on_another_screen_is_seen_before_it_ends() {
     assert_eq!(after(&["screen 1", "screen 2", "type hola"]), (of("main"), 2));
     // That an app came to the front is already known.
     assert_eq!(after(&["open_app Calculator", "screen 3"]), (of("right"), 2));
+}
+
+/// The click did not take the keyboard there: the next image has to be of the screen that has it, but nobody has seen yet what the
+/// click did.
+#[test]
+fn what_a_click_did_is_seen_although_the_keys_after_it_are_held_back() {
+    let several = Several::three();
+    let s = over(&several, turns(&[&["click 100 50", "type hola"]]));
+    s.desktop.bring(1, 7, "notepad", several.one("right").monitor.rect);
+    s.brain.submit("escribe hola ahí");
+    assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
+    assert_eq!(s.sent(), [InputAction::Click(Point::new(100.0, 50.0), 1)]);
+    let next = &s.requests()[1];
+    assert_eq!(images(next), ["left", "main", "right"].map(|id| image_of(&several, id)));
+    assert!(shown(next)[0].starts_with("notepad is on screen 3 (right)."), "{:?}", shown(next));
+    s.brain.shutdown();
 }
 
 #[test]
@@ -714,8 +769,6 @@ fn a_step_on_a_monitor_that_is_unplugged_is_not_waited_for() {
         let s = over(&several, turns(&steps));
         s.brain.submit("enséñame a guardarlo");
         waiting(&s, 1);
-        // It says that it waits a moment before it looks at how many monitors there are.
-        sleep_ms(100.0);
         several.unplug("left");
         s.ending();
         let next = &s.requests()[1];
@@ -735,6 +788,26 @@ fn a_step_on_a_monitor_that_is_unplugged_is_not_waited_for() {
     sleep_ms(700.0);
     assert!(s.logged("user_waited").is_empty(), "{:?}", s.logged("user_waited"));
     s.brain.shutdown();
+}
+
+/// The same if it goes while the model is still telling the step, also if only one is left.
+#[test]
+fn a_step_on_a_monitor_that_has_just_gone_is_not_waited_for_either() {
+    for left in [2, 1] {
+        let several = Several::three();
+        if left == 1 {
+            several.unplug("right");
+        }
+        let mut model = turns(&[&["screen 1", "step 400 240 1 Abre", "wait_user 380 220 40 40"], &["step 30 60 1 Abre"]]);
+        model.line_ms = 150.0;
+        let s = over(&several, model);
+        s.brain.submit("enséñame a guardarlo");
+        until("dibujar el paso", || !s.drawn.last().is_empty());
+        several.unplug("left");
+        s.ending();
+        assert_eq!(s.logged("user_waited")[0]["outcome"], "unplugged", "{left}");
+        s.brain.shutdown();
+    }
 }
 
 #[test]

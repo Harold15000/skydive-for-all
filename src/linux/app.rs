@@ -129,6 +129,8 @@ pub fn main(show: bool) -> Result<(), String> {
 
 fn session(data: &Path, show: bool) -> Result<(), String> {
     let config = Config::load(data);
+    // From the first moment: a monitor that is left out is not looked at while the app opens.
+    crate::config::set_current(Arc::new(config.clone()));
     crate::core::safety::block_also(&config.blocked_apps);
     // The ones that are not understood already go in config_unknown.
     let _ = crate::core::safety::block_keys_also(&config.blocked_keys);
