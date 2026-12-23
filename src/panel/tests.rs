@@ -733,8 +733,8 @@ fn it_forgets_exactly_what_is_shown_or_says_that_it_could_not() {
 #[test]
 fn what_is_forgotten_does_not_come_back_with_what_it_was_learning() {
     use crate::core::model::{Model, ModelOptions, ScriptedModel, TextRequest};
-    for what in ["recipe", "fact"] {
-        let r = Room::new(&format!("learning-{what}"), "", Some("one"));
+    for (n, way) in ["forget_recipe", "forget_fact", "/recipe/delete", "/app-fact"].into_iter().enumerate() {
+        let r = Room::new(&format!("learning-{n}"), "", Some("one"));
         let key = r.enter();
         r.a.memory.apply(recipe("play a video about {topic}", "pon un vídeo de {tema}"), &Default::default(), "test").unwrap();
         r.a.memory.apply(Change::Fact { app: "Chrome".into(), text: "ctrl+l goes to the address bar".into() }, &Default::default(), "test").unwrap();
@@ -749,9 +749,21 @@ fn what_is_forgotten_does_not_come_back_with_what_it_was_learning() {
             learning.reflect(&request, &Log::none(), &std::sync::atomic::AtomicBool::new(false))
         });
         assert!(until(|| model.reflections.lock().unwrap().len() == 1));
-        let id = r.page(&key, "GET", "/panel/memory", "").json()[format!("{what}s")][0]["id"].clone();
-        r.changed(&key, &format!("forget_{what}"), id);
-        assert_eq!(thread.join().unwrap().unwrap_err().code, "forgotten", "{what}");
+        let known = r.page(&key, "GET", "/panel/memory", "").json();
+        let (recipe, fact) = (known["recipes"][0]["id"].clone(), known["facts"][0]["id"].clone());
+        let (host, token) = (format!("127.0.0.1:{}", r.entry.port()), format!("Bearer {TOKEN}"));
+        let delete = |body: Value| {
+            let headers = [("Host", host.as_str()), ("Authorization", &token), JSON_BODY];
+            send(r.entry.port(), "POST", way, &headers, &body.to_string())
+        };
+        let answer = match way {
+            "forget_recipe" => r.change(&key, way, recipe),
+            "forget_fact" => r.change(&key, way, fact),
+            "/recipe/delete" => delete(json!({"id": recipe})),
+            _ => delete(json!({"app": "Chrome", "text": ""})),
+        };
+        assert_eq!(answer.status, 200, "{way}: {}", answer.body);
+        assert_eq!(thread.join().unwrap().unwrap_err().code, "forgotten", "{way}");
     }
 }
 

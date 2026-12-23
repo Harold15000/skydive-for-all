@@ -288,6 +288,13 @@ fn wait_s(value: Option<f64>) -> f64 {
     value.filter(|v| v.is_finite() && *v > 0.0).unwrap_or(DEFAULT_WAIT_S).min(MOST_WAIT_S)
 }
 
+/// What it is learning from the tasks of before would bring back what is deleted.
+fn learn_no_more(ctx: &Ctx) {
+    if let Some(live) = ctx.shell.live() {
+        live.learn_no_more();
+    }
+}
+
 fn on_hold(ctx: &Ctx, path: &str) -> Option<(u16, Value)> {
     let no = || (409, error("paused", "The app is on hold: it does not listen, look or act. POST /resume first."));
     (ctx.shell.is_paused() && NOT_ON_HOLD.contains(&path)).then(no)
@@ -463,6 +470,7 @@ fn commands(request: &mut Request, ctx: &Ctx) -> (u16, Value) {
             }
         }
         (Method::Post, "/recipe/delete") => {
+            learn_no_more(ctx);
             if ctx.memory.remove(body.get("id").and_then(Value::as_str).unwrap_or("")) {
                 (200, json!({"ok": true}))
             } else {
@@ -471,6 +479,9 @@ fn commands(request: &mut Request, ctx: &Ctx) -> (u16, Value) {
         }
         (Method::Post, "/app-fact") => {
             let app = body.get("app").and_then(Value::as_str).unwrap_or("").to_string();
+            if text.is_empty() {
+                learn_no_more(ctx);
+            }
             match ctx.memory.apply(Change::Fact { app, text }, &HashSet::new(), "entry") {
                 Ok(app) => (200, json!({"ok": true, "app": app})),
                 Err(reason) => (400, error(reason, "The fact did not pass the check.")),
