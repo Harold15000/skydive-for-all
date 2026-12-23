@@ -6,6 +6,7 @@ use std::fs::File;
 use std::io::{ErrorKind, Read};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
 use serde_json::{Value, json};
 
@@ -173,7 +174,9 @@ impl Service {
         if !goes() {
             return Err(NOT_SENT);
         }
-        let answer = http::send(conn, &url, &headers, body.to_string().as_bytes(), ms).map_err(|_| "no_answer")?;
+        let answer = http::send(&AtomicBool::new(false), &mut conn, &url, &headers, body.to_string().as_bytes(), ms)
+            .and_then(|()| http::answer(conn, ms))
+            .map_err(|_| "no_answer")?;
         match answer.status {
             200..=299 => Ok(answer),
             401 | 403 => Err(KEY_REFUSED),

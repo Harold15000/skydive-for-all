@@ -44,11 +44,32 @@ fn bad(what: &str) -> io::Error {
 
 /// Sends the request and reads the response header, waiting at most `head_ms` for it.
 pub fn post(url: &Url, headers: &[(&str, &str)], body: &[u8], connect_ms: u64, head_ms: u64) -> io::Result<Response> {
-    send(net::connect(url, connect_ms)?, url, headers, body, head_ms)
+    post_unless(&AtomicBool::new(false), url, headers, body, connect_ms, head_ms)
 }
 
-/// The same, on a connection that is open.
-pub fn send(mut conn: Conn, url: &Url, headers: &[(&str, &str)], body: &[u8], head_ms: u64) -> io::Result<Response> {
+/// The same, unless it is cancelled before it goes out: connecting takes its time.
+pub fn post_unless(
+    cancel: &AtomicBool,
+    url: &Url,
+    headers: &[(&str, &str)],
+    body: &[u8],
+    connect_ms: u64,
+    head_ms: u64,
+) -> io::Result<Response> {
+    let mut conn = net::connect(url, connect_ms)?;
+    send(cancel, &mut conn, url, headers, body, head_ms)?;
+    answer(conn, head_ms)
+}
+
+/// The request alone, on a connection that is open.
+pub fn send(
+    cancel: &AtomicBool,
+    conn: &mut Conn,
+    url: &Url,
+    headers: &[(&str, &str)],
+    body: &[u8],
+    head_ms: u64,
+) -> io::Result<()> {
     let mut head = format!(
         "POST {} HTTP/1.1\r\nHost: {}\r\nContent-Length: {}\r\nConnection: close\r\nUser-Agent: skydive-for-all\r\n",
         url.path,
@@ -59,10 +80,17 @@ pub fn send(mut conn: Conn, url: &Url, headers: &[(&str, &str)], body: &[u8], he
         head.push_str(&format!("{name}: {value}\r\n"));
     }
     head.push_str("\r\n");
+    if cancel.load(Ordering::SeqCst) {
+        return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+    }
     conn.tcp().set_write_timeout(Some(Duration::from_millis(head_ms.max(1))))?;
     conn.write_all(head.as_bytes())?;
     conn.write_all(body)?;
-    conn.flush()?;
+    conn.flush()
+}
+
+/// The header of what comes back, waiting at most `head_ms` for it.
+pub fn answer(mut conn: Conn, head_ms: u64) -> io::Result<Response> {
     let until = now_ms() + head_ms as f64;
     let mut raw = Vec::new();
     let mut piece = [0u8; 16 * 1024];
