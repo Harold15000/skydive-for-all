@@ -88,11 +88,18 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for SeatProbe {
 /// The map for typing: characters outside the distribution, in codes without symbols in the compositor's map and in
 /// the levels its shortcuts leave free.
 pub fn typing_keymap() -> Keymap {
+    keymap_in(&free_codes(), &Compositor::detect())
+}
+
+fn free_codes() -> Vec<u32> {
     // The seat provides the map of the last keyboard that typed. If that was one from the app (or fcitx5 with a copy
     // of its own), it is not the compositor's: its free codes say nothing about the shortcuts.
     let free = seat_keymap().filter(|text| !keymap::is_ours(text)).map(|text| keymap::free_codes(&text)).unwrap_or_default();
-    let free = if free.len() >= 4 { free } else { keymap::FALLBACK_FREE.to_vec() };
-    let compositor = Compositor::detect();
+    if free.len() >= 4 { free } else { keymap::FALLBACK_FREE.to_vec() }
+}
+
+/// The map for typing in these codes, with the shortcuts that the compositor has now.
+pub(super) fn keymap_in(free: &[u32], compositor: &Compositor) -> Keymap {
     let room = match compositor {
         // Without the list, only with capitals: shortcuts by code without modifiers are the most common.
         Compositor::Hyprland(_) => compositor
@@ -101,7 +108,7 @@ pub fn typing_keymap() -> Keymap {
             .unwrap_or(keymap::BindRoom { levels: vec![true], codes: Vec::new() }),
         _ => keymap::BindRoom { levels: keymap::BOTH_LEVELS.to_vec(), codes: Vec::new() },
     };
-    let free = free.into_iter().filter(|code| !room.codes.contains(code)).collect();
+    let free = free.iter().copied().filter(|code| !room.codes.contains(code)).collect();
     Keymap::new(free, &room.levels)
 }
 
@@ -140,6 +147,10 @@ struct Devices {
     pointer: zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1,
     keyboard: zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1,
     keymap: Keymap,
+    /// The codes without a symbol, read at the start: later on, the seat can give the map of the app itself.
+    free: Vec<u32>,
+    /// The shortcuts of the app with which the map was made (`UserWatch::shortcuts`).
+    made_with: u64,
     /// The sent map lives until another is sent.
     _keymap_file: Option<Shm>,
 }
@@ -149,7 +160,7 @@ fn time() -> u32 {
 }
 
 impl Devices {
-    fn open() -> Result<Devices, String> {
+    fn open(shortcuts: u64) -> Result<Devices, String> {
         let conn = super::connect()?;
         let (globals, queue) = registry_queue_init::<State>(&conn).map_err(|e| format!("wayland: {e}"))?;
         let qh = queue.handle();
@@ -162,8 +173,9 @@ impl Devices {
             .map_err(|_| "the compositor does not allow a virtual keyboard (no virtual-keyboard)".to_string())?;
         let pointer = pointers.create_virtual_pointer(Some(&seat), &qh, ());
         let keyboard = keyboards.create_virtual_keyboard(&seat, &qh, ());
-        let keymap = typing_keymap();
-        let mut devices = Devices { conn, queue, seat, keyboards, pointer, keyboard, keymap, _keymap_file: None };
+        let free = free_codes();
+        let keymap = keymap_in(&free, &Compositor::detect());
+        let mut devices = Devices { conn, queue, seat, keyboards, pointer, keyboard, keymap, free, made_with: shortcuts, _keymap_file: None };
         devices.send_keymap()?;
         devices.queue.roundtrip(&mut State).map_err(|e| format!("wayland: {e}"))?;
         Ok(devices)
@@ -242,9 +254,21 @@ pub struct LinInput {
 
 impl LinInput {
     pub fn start(frames: Arc<LinFrames>, watch: Arc<UserWatch>, log: Log) -> Result<Arc<LinInput>, String> {
-        let devices = Devices::open()?;
+        let devices = Devices::open(watch.shortcuts())?;
         log.write("keyboard_map", serde_json::json!({"spare_codes": devices.keymap.slots(), "shift_levels": devices.keymap.levels()}));
         Ok(Arc::new(LinInput { devices: Mutex::new(devices), frames, watch, log }))
+    }
+
+    /// Makes the map again if the talk key is another one since it was made: a character on the key of a shortcut would be heard
+    /// as the talk key. True if it did.
+    fn follow_shortcuts(&self, d: &mut Devices) -> bool {
+        let shortcuts = self.watch.shortcuts();
+        if d.made_with == shortcuts {
+            return false;
+        }
+        d.made_with = shortcuts;
+        d.keymap = keymap_in(&d.free, &Compositor::detect());
+        true
     }
 
     fn devices(&self) -> std::sync::MutexGuard<'_, Devices> {
@@ -329,7 +353,8 @@ impl LinInput {
                 }
             }
             let mut d = self.devices();
-            if d.keymap.make_room_for(&chars[i..]) {
+            let is_new = self.follow_shortcuts(&mut d);
+            if d.keymap.make_room_for(&chars[i..]) || is_new {
                 d.renew_keyboard().map_err(|_| Rejection::InputFailed)?;
             }
             // A newline is Enter and a tab is Tab (they are in the distribution).

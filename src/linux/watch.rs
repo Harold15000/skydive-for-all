@@ -205,6 +205,8 @@ pub struct UserWatch {
     talk: Mutex<Option<(TalkKey, bool)>>,
     /// Only one thread at a time sets the shortcuts of Esc and the talk key.
     installing: Mutex<()>,
+    /// How many times it has set them.
+    installed: AtomicU64,
     /// How the talk key is heard now.
     plan: Mutex<TalkPlan>,
     /// There is a talk key, but the user already had a shortcut on it.
@@ -585,6 +587,7 @@ impl UserWatch {
             dialect: Mutex::new(None),
             talk: Mutex::new(talk),
             installing: Mutex::new(()),
+            installed: AtomicU64::new(0),
             plan: Mutex::new(if talk.is_some() { TalkPlan::Seen } else { TalkPlan::Off }),
             unheard: AtomicBool::new(false),
             takes_none: AtomicBool::new(false),
@@ -656,6 +659,11 @@ impl UserWatch {
             }
             _ => None,
         }
+    }
+
+    /// It is another number each time that the shortcuts of the app in Hyprland can be other ones.
+    pub fn shortcuts(&self) -> u64 {
+        self.installed.load(Ordering::SeqCst)
     }
 
     pub fn source(&self) -> Source {
@@ -860,6 +868,7 @@ impl UserWatch {
     /// no shortcuts, right Ctrl would do nothing.
     fn install_permanent(&self) -> Result<(), String> {
         let done = self.put_permanent();
+        self.installed.fetch_add(1, Ordering::SeqCst);
         self.say_lacks();
         done
     }

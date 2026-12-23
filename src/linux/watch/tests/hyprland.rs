@@ -7,6 +7,8 @@ use std::sync::atomic::AtomicUsize;
 use serde_json::json;
 
 use super::*;
+use crate::linux::input::keymap_in;
+use crate::linux::keymap::{FALLBACK_FREE, Keymap};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Version {
@@ -97,12 +99,22 @@ impl Hyprland {
     }
 
     /// What goes off when a key is pressed alone.
-    fn press(&self, (name, code, own): Key) -> Vec<String> {
+    fn press(&self, key: Key) -> Vec<String> {
+        self.press_with(0, key)
+    }
+
+    fn press_with(&self, held: i64, (name, code, own): Key) -> Vec<String> {
         // Until 0.56 the mask of the key itself does not count, and one by its code also goes off with a key without a name.
         let is_old = self.version == Version::Lua56;
-        let mask = if is_old { 0 } else { own };
+        let mask = if is_old { held } else { held | own };
         let is_key = |p: &Put| if p.code > 0 { p.code == code || is_old && name.is_empty() } else { p.name == name };
         self.put.lock().unwrap().iter().filter(|p| p.modmask == mask && is_key(p)).map(|p| p.description.clone()).collect()
+    }
+
+    /// What goes off when the app types this with this map. In the one of Hyprland, those keys have no name.
+    fn typed(&self, map: &Keymap, text: &str) -> Vec<String> {
+        let stroke = |c: char| map.stroke(c).unwrap_or_else(|| panic!("no key for {c}"));
+        text.chars().map(stroke).flat_map(|s| self.press_with(s.shift as i64, ("", s.code as i64 + 8, 0))).collect()
     }
 
     fn all(&self) -> Vec<String> {
@@ -137,6 +149,7 @@ fn watcher(version: Version, talk: Option<(TalkKey, bool)>) -> (Arc<Hyprland>, U
         dialect: Mutex::new(None),
         talk: Mutex::new(talk),
         installing: Mutex::new(()),
+        installed: AtomicU64::new(0),
         plan: Mutex::new(TalkPlan::Seen),
         unheard: AtomicBool::new(false),
         takes_none: AtomicBool::new(false),
@@ -207,6 +220,26 @@ fn a_shortcut_of_the_user_on_right_ctrl_is_told_and_stays() {
     hyprland.bind("CTRL + Control_R", "Mine");
     assert_eq!((watch.install_permanent(), watch.lacks()), (Ok(()), None));
     assert_eq!(hyprland.press(RIGHT_CTRL).len(), 1);
+}
+
+/// The characters that are not on the keyboard go on keys without a name, which until 0.56 set off any shortcut by its code.
+#[test]
+fn what_the_app_types_is_not_heard_as_the_talk_key() {
+    // Codes of evdev without a symbol, and the one of F13, which some keyboards leave without it too.
+    let free = [&FALLBACK_FREE[..], &[183]].concat();
+    let text = "ñúé¿¡Éíóáü";
+    for version in [Version::Lua56, Version::Lua57] {
+        let (hyprland, watch) = watcher(version, TALK);
+        assert_eq!(watch.install_permanent(), Ok(()));
+        let (first, made_with) = (keymap_in(&free, &watch.compositor), watch.shortcuts());
+        assert!(hyprland.typed(&first, text).is_empty(), "{version:?}");
+        watch.set_talk_key(Some((TalkKey::F(13), true)));
+        if version == Version::Lua56 {
+            assert!(!hyprland.typed(&first, text).is_empty(), "with the map of before it is");
+        }
+        assert_ne!(watch.shortcuts(), made_with);
+        assert!(hyprland.typed(&keymap_in(&free, &watch.compositor), text).is_empty(), "{version:?}");
+    }
 }
 
 #[test]
