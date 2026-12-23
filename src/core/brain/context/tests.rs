@@ -11,6 +11,7 @@ use super::service::KEY_FILE;
 use super::*;
 use crate::core::model::ScriptedModel;
 use crate::core::testkit::{DISPLAY, FakeDesktop, Frames, Recorder};
+use crate::http::{Server, listen};
 
 mod jobs;
 mod learned;
@@ -24,41 +25,28 @@ type Answer = dyn Fn(&str, &Value) -> (u16, Value) + Send + Sync;
 struct Fake {
     url: String,
     seen: Arc<Mutex<Vec<(String, Value, String)>>>,
-    server: Arc<tiny_http::Server>,
+    /// It answers while this is here.
+    _server: Server,
 }
 
 impl Fake {
     fn start(answer: impl Fn(&str, &Value) -> (u16, Value) + Send + Sync + 'static) -> Fake {
-        let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
-        let url = format!("http://127.0.0.1:{}/desk", server.server_addr().to_ip().unwrap().port());
         let seen = Arc::new(Mutex::new(vec![]));
-        let (inside, noted, answer): (_, _, Arc<Answer>) = (server.clone(), seen.clone(), Arc::new(answer));
-        std::thread::spawn(move || {
-            while let Ok(mut request) = inside.recv() {
-                let (noted, answer) = (noted.clone(), answer.clone());
-                std::thread::spawn(move || {
-                    let mut text = String::new();
-                    request.as_reader().read_to_string(&mut text).unwrap();
-                    let body: Value = serde_json::from_str(&text).unwrap();
-                    let key = request.headers().iter().find(|h| h.field.equiv("Authorization")).map(|h| h.value.to_string());
-                    let path = request.url().strip_prefix("/desk").unwrap_or("?").to_string();
-                    noted.lock().unwrap().push((path.clone(), body.clone(), key.unwrap_or_default()));
-                    let (status, reply) = answer(&path, &body);
-                    let _ = request.respond(tiny_http::Response::from_string(reply.to_string()).with_status_code(status));
-                });
-            }
+        let noted = seen.clone();
+        let server = Server::start(listen(0).unwrap(), move |mut request| {
+            let body: Value = serde_json::from_str(&request.text(1 << 20).unwrap()).unwrap();
+            let key = request.headers("Authorization").next().unwrap_or_default().to_string();
+            let path = request.url().strip_prefix("/desk").unwrap_or("?").to_string();
+            noted.lock().unwrap().push((path.clone(), body.clone(), key));
+            let (status, reply) = answer(&path, &body);
+            request.answer(status, &[], reply.to_string().as_bytes());
         });
-        Fake { url, seen, server }
+        let server = server.unwrap();
+        Fake { url: format!("http://127.0.0.1:{}/desk", server.port()), seen, _server: server }
     }
 
     fn asked(&self, path: &str) -> Vec<Value> {
         self.seen.lock().unwrap().iter().filter(|(p, ..)| p == path).map(|(_, body, _)| body.clone()).collect()
-    }
-}
-
-impl Drop for Fake {
-    fn drop(&mut self) {
-        self.server.unblock();
     }
 }
 
@@ -227,6 +215,7 @@ fn with_nothing_set_the_request_is_the_one_of_always() {
         earlier: vec![],
         http_only: false,
         cache_tail: true,
+        scene: None,
     };
     let always = json!({
         "model": "gpt-6.1-terra",

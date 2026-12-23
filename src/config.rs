@@ -215,6 +215,11 @@ const TEMPLATE: &[(&str, &str, &str)] = &[
         "no: do not learn, and forget what you asked when the app is closed",
         "no: no aprende, y al cerrar la app olvida lo que le has pedido",
     ),
+    (
+        "catalog = yes",
+        "no: without the recipes that come with the app, only with what it learned",
+        "no: sin las recetas que vienen con la app, solo con lo que ha aprendido",
+    ),
     ("only_esc_stops = no", "yes: your mouse and keyboard do not pause a task", "yes: tu ratón y tu teclado no paran una tarea"),
     (
         "screens = all",
@@ -390,6 +395,8 @@ impl Config {
             // Read by core/brain/context, at the start of each order.
             "context_files" | "context_service" => true,
             "memory" => flag(&mut self.memory),
+            // The memory reads it by itself at the start of each task: here, only whether the value is one.
+            "catalog" => flag(&mut false),
             "max_steps" => value.parse::<usize>().ok().map(|v| self.max_turns = v).is_some(),
             "companion" => crate::companion::Companion::parse(value).map(|v| self.companion = v).is_some(),
             "cursor" => flag(&mut self.cursor),

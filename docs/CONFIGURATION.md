@@ -39,6 +39,7 @@ Yes/no settings accept `yes`, `no`, `on`, `off`, `true` and `false`. Lists are s
 | `budget_usd` | `5` | The most the app spends in total, over all its sessions, by its own estimate. When it gets there it stops sending requests and says so. `0` removes the limit. |
 | `max_steps` | `0` | Requests to the model per task; `0` is no limit. |
 | `memory` | `yes` | Learn from finished tasks and use what was learned, and remember what you asked after the app is closed. `no` turns all of it off: what you ask is then only remembered while the app is open. |
+| `catalog` | `yes` | Use the recipes that come with the app for the usual tasks (messages, mail, videos, documents, meetings), besides what it learned. What it learned comes first, one that fails twice in a row is not used any more, and one that you delete does not come back. With `memory = no` they are not used either. |
 
 ## Several monitors
 

@@ -238,7 +238,7 @@ impl Hud {
             EventKind::FinishedUnverified => self.set(Phase::Unverified, event.note.as_deref().map(|n| ui().note(n))),
             EventKind::Asked => self.set(Phase::Asking, event.note.clone()),
             EventKind::Answered => {
-                let card = self.is_resumable().then(|| Card { phase: self.phase, detail: self.detail.clone() });
+                let card = self.is_resumable().then(|| self.card());
                 self.set(Phase::Answered, event.note.clone());
                 self.covered = card;
             }
