@@ -53,8 +53,7 @@ It needs Python 3.10 or later and nothing else and, on Linux, `sway` and `grim`.
 
 ## On Windows and macOS
 
-    py tools\catalog\prove.py --app skydive-for-all.exe --browser "C:\Program Files\Google\Chrome\Application\chrome.exe" ^
-        --key-file key.txt --write
+    py tools\catalog\prove.py --app skydive-for-all.exe --browser "C:\Program Files\Google\Chrome\Application\chrome.exe" --key-file key.txt --write
 
 There the tests have the screen, the keyboard and the pointer of whoever has the computer, and nobody can touch them
 meanwhile. The best place is a computer, or an account of it, with nothing of anybody: with `--nobodys-computer`, everything
@@ -75,8 +74,8 @@ nothing of anybody can be there:
 
 Before paying for anything, the tool looks at the screen once without a model, and says what is in the way. What this
 computer has of its own is added to those lists: a layer that shows nothing of anybody and is always there, with
-`--set 'ignored_overlays = …'`, and the shortcuts of a window manager that change to another window, with
-`--set 'blocked_keys = …'`.
+`--set "ignored_overlays = …"`, and the shortcuts of a window manager that change to another window, with
+`--set "blocked_keys = …"`.
 
 The tasks that open something else (`programs`) are left out there: the settings of Windows show the account, Explorer and
 Finder the files, and to save a page as a PDF, the folders and the printers. They need `--nobodys-computer`. WhatsApp is

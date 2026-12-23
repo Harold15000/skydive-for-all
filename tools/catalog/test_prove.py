@@ -4,6 +4,7 @@
 """
 
 import argparse
+import base64
 import contextlib
 import copy
 import datetime
@@ -77,6 +78,11 @@ class Verdict(unittest.TestCase):
         self.assertIn("no better than having none", why)
         self.assertTrue(enough)
 
+    def test_better_is_one_request_less_or_15_per_cent_quicker(self):
+        for requests, seconds, enough in ((3, 9.0, True), (3.5, 9.0, False), (4, 7.6, True), (4, 7.7, False), (5, 1.0, False)):
+            with_it = {"runs": 3, "wins": 3, "requests": requests, "seconds": seconds}
+            self.assertIs(prove.better(with_it, {"runs": 3, "wins": 3, "requests": 4, "seconds": 9.0}), enough, with_it)
+
     def test_it_has_to_be_found_by_what_was_said(self):
         proof, why, enough = prove.verdict(RECIPE, TASK, three(True, given=[]) + three(False), WHERE)
         self.assertIsNone(proof)
@@ -122,6 +128,7 @@ class Verdict(unittest.TestCase):
             *three(True, recipe=dict(RECIPE, steps=["key mod+t"]), ok=False),
             *three(True, system="windows", ok=False),
             *three(True, model="another", ok=False),
+            *three(True, tier="fast", ok=False),
             # The browser did not open: it says nothing about the recipe.
             run(True, ok=False, end="not run"),
         ]
@@ -454,17 +461,39 @@ class TheBrowser(unittest.TestCase):
         with self.assertRaisesRegex(ConnectionError, "the browser closed"):
             one.call("Target.getTargets")
 
-    def test_one_that_could_not_be_opened_is_not_left_open(self):
+    def test_it_shares_nothing_with_the_one_of_whoever_is_there(self):
         opened, real = [], subprocess.Popen
 
         def program(line, **more):
-            opened.append(real([sys.executable, "-c", "import time; time.sleep(60)"], **more))
-            return opened[-1]
+            opened.append((line, more, real([sys.executable, "-c", "import time; time.sleep(60)"], **more)))
+            return opened[-1][2]
 
         with (tempfile.TemporaryDirectory() as folder, mock.patch.object(browser.subprocess, "Popen", program),
               mock.patch.object(browser, "TO_OPEN", 0.1), self.assertRaises(OSError)):
-            browser.Browser("a browser", pathlib.Path(folder) / "profile", free_port(), [])
-        self.assertIsNotNone(opened[0].poll())
+            browser.Browser("a browser", pathlib.Path(folder) / "profile", free_port(), [], flags=["--more"])
+        line, more, process = opened[0]
+        for flag in (f"--user-data-dir={pathlib.Path(folder) / 'profile'}", "--mute-audio", "--no-first-run", "--more"):
+            self.assertIn(flag, line)
+        # Ctrl+C is for this program, that closes the others when what had begun ends.
+        self.assertTrue(browser.APART.items() <= more.items() and browser.APART)
+        # And one that could not be opened is not left open.
+        self.assertIsNotNone(process.poll())
+
+    def test_a_site_with_a_local_copy_is_never_asked_for(self):
+        with tempfile.TemporaryDirectory() as folder:
+            copied = pathlib.Path(folder) / "mail.html"
+            copied.write_text("the copy", encoding="utf-8")
+            one, sent = browser.Browser.__new__(browser.Browser), []
+            one.replicas, one.pages, one._send = {"mail.example": copied}, {}, lambda *asked: sent.append(asked)
+            one._event({"method": "Target.attachedToTarget", "params": {"sessionId": "s", "targetInfo": {"type": "page", "targetId": "t"}}})
+            self.assertEqual(sent[0], ("Fetch.enable", {"patterns": [{"urlPattern": "*://mail.example/*"}]}, "s"))
+            for kind, address, code, body in (("Document", "https://mail.example/u/0?a#b", 200, b"the copy"),
+                                              ("Image", "https://mail.example/logo.png", 404, b"")):
+                one._event({"method": "Fetch.requestPaused", "sessionId": "s",
+                            "params": {"requestId": "r", "resourceType": kind, "request": {"url": address}}})
+                method, answer, page = sent[-1]
+                self.assertEqual((method, answer["responseCode"], base64.b64decode(answer["body"]), page),
+                                 ("Fetch.fulfillRequest", code, body, "s"))
 
     def test_the_one_that_was_left_open_is_not_taken_for_the_new_one(self):
         with socket.create_server(("127.0.0.1", 0)) as other, tempfile.TemporaryDirectory() as folder:
@@ -609,7 +638,7 @@ class Door(http.server.BaseHTTPRequestHandler):
         note("logs/app.jsonl", {{"event": "session_started", "model": model, "version": "0.2.1"}},
              {{"event": "task_started", "t_ms": 1000}}, {{"event": "recipes_searched", "found": found}},
              {{"event": "request_sent"}}, *told.get("log", []), {{"event": "task_ended", "t_ms": 42913.6}})
-        self.say({{"ok": True, "result": told["result"]}})
+        self.say(told.get("instead") or {{"ok": True, "result": told["result"]}})
 
 # What is asked before anything else, to be quick after.
 note("spend.jsonl", {{"usd": 0.01}})
@@ -699,6 +728,33 @@ class ARun(unittest.TestCase):
         self.bench({"result": {"end": "failed"}}).run("open-files", True, 0)
         self.assertEqual(prove.lines_of(self.work / "runs/open-files-with-0/memory.jsonl"), [{"enabled": False}])
 
+    def test_one_that_did_not_end_in_time_is_not_done(self):
+        late = {"instead": {"ok": False, "error": "timeout", "message": "It has not finished yet."}}
+        run = self.bench(late).run("open-files", True, 0)
+        self.assertEqual((run["check"], run["ok"], run["end"], run["note"]), (True, False, "timeout", "It has not finished yet."))
+
+    def test_what_the_browser_writes_when_it_closes_is_looked_at_then(self):
+        for scheme, good in ((2, True), (1, False)):
+            with mock.patch.object(prove, "preference", lambda profile, name, said=scheme: said if Page.open_now == 0 else None):
+                task = {"check": [{"url": "files"}, {"preference": "browser.theme.color_scheme", "is": 2}]}
+                self.assertIs(self.bench(task=task).run("open-files", True, 0)["ok"], good)
+
+    def test_the_key_is_only_in_the_environment_of_the_app(self):
+        lines, real = [], subprocess.Popen
+
+        def program(line, **more):
+            lines.append((line, more["env"].get("OPENAI_API_KEY")))
+            return real(line, **more)
+
+        bench = self.bench()
+        bench.key = "sk-secret"
+        with mock.patch.object(prove.subprocess, "Popen", program):
+            self.assertTrue(bench.run("open-files", True, 0)["ok"])
+        self.assertEqual([key for _, key in lines], ["sk-secret"])
+        self.assertNotIn("sk-secret", str([line for line, _ in lines]) + self.said.getvalue())
+        for file in self.work.rglob("*"):
+            self.assertFalse(file.is_file() and b"sk-secret" in file.read_bytes(), file)
+
     def test_what_is_not_the_fault_of_the_recipe_does_not_count(self):
         for reason in ("modelFailed", "budgetSpent", "foreignScreen", "sessionLocked", "cancelledByUser", "takeoverEscape"):
             with self.subTest(reason):
@@ -760,6 +816,15 @@ class ARun(unittest.TestCase):
         # The app has its own limit, in the prices that it knows: the ones of the fast tier.
         settings = (self.work / "runs/open-files-with-0/skydive-for-all.conf").read_text(encoding="utf-8")
         self.assertIn(f"budget_usd = {prove.A_RUN * 2}\n", settings)
+        self.assertIn(f"max_steps = {prove.MOST_REQUESTS}\n", settings)
+        self.assertIn("tier = \n", settings)
+
+    def test_the_fast_tier_is_paid_and_counted_as_such(self):
+        bench = self.bench(tier="fast")
+        self.assertEqual(bench.run("open-files", True, 0)["usd"], 0.01)
+        settings = (self.work / "runs/open-files-with-0/skydive-for-all.conf").read_text(encoding="utf-8")
+        self.assertIn("tier = fast\n", settings)
+        self.assertIn(f"budget_usd = {prove.A_RUN}\n", settings)
 
     def test_several_at_once_do_not_count_on_the_same_money(self):
         bench = self.bench(lanes=2, budget=prove.A_RUN * 1.9)
@@ -824,6 +889,11 @@ class ARun(unittest.TestCase):
         with mock.patch.object(prove, "TO_OPEN", 0.3):
             run = self.bench().run("open-files", True, 0)
         self.assertEqual((run["end"], run["note"]), ("not run", "the app did not start in 0.3 s: is it already open?"))
+
+    def test_a_program_that_does_not_want_to_end_is_ended(self):
+        process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        prove.ended(process, 0.1)
+        self.assertIsNotNone(process.poll())
 
     def test_an_app_that_closes_is_not_waited_for(self):
         self.app.write_text("#!/bin/sh\necho It is already running.\n", encoding="utf-8")
@@ -935,6 +1005,17 @@ class SeveralRuns(unittest.TestCase):
                   mock.patch.object(prove, "Bench") as bench, self.assertRaisesRegex(SystemExit, missing)):
                 prove.play(argparse.Namespace(lanes=1, simulated=True), [RECIPE], {}, [(RECIPE["name"], True, 0)], None)
             bench.assert_not_called()
+
+    def test_the_screen_and_the_credit_are_looked_at_before_paying_for_anything(self):
+        for system, credit, ends in (("linux", True, ["credit", "run", "credit"]), ("windows", True, ["look", "credit", "run", "credit"]),
+                                     ("linux", False, ["credit"])):
+            did = []
+            bench = mock.Mock(spent=0.0, stop=None, look=lambda name: did.append("look"), run=lambda *job: did.append("run"))
+            with (mock.patch.object(prove, "Bench", return_value=bench), mock.patch.object(prove, "SYSTEM", system),
+                  mock.patch.object(prove, "ask_openai", lambda key: did.append("credit") or credit), mock.patch("builtins.print"),
+                  contextlib.nullcontext() if credit else self.assertRaisesRegex(SystemExit, "credit")):
+                prove.play(argparse.Namespace(lanes=1, simulated=False), [RECIPE], {}, [(RECIPE["name"], True, 0)], None)
+            self.assertEqual(did, ends)
 
     def played(self, turns, wait=None):
         """What is run when the first one is halfway and that happens."""

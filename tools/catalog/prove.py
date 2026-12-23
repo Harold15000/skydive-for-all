@@ -818,7 +818,7 @@ def options():
     parser.add_argument("--port", type=int, default=47830, help="the first of the ports: two for each lane")
     parser.add_argument("--budget", type=float, default=1, help="the most to spend, in USD")
     parser.add_argument("--work", type=lambda s: pathlib.Path(s).expanduser().resolve(), default=pathlib.Path("prove").resolve())
-    parser.add_argument("--set", action="append", default=[], help="another setting of the app: --set 'effort = none'")
+    parser.add_argument("--set", action="append", default=[], help='another setting of the app: --set "effort = none"')
     parser.add_argument("--nobodys-computer", action="store_true", dest="clean",
                         help="Windows and macOS: this computer, or this account, has nothing of anybody, and the tests may see and "
                              "open everything in it")
