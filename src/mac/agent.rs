@@ -28,9 +28,22 @@ pub fn agent(app: Option<(&str, &str)>, exe: &str) -> String {
     )
 }
 
+/// Whether the text of an agent opens this app (its path) or this program, and not another copy.
+pub fn opens(text: &str, path: &str) -> bool {
+    text.contains(&format!("<string>{}</string>", escaped(path)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn it_opens_one_app_and_no_other_copy() {
+        let text = agent(Some(("/Applications/Tom & Ana.app", "org.example.app")), "/x");
+        assert!(opens(&text, "/Applications/Tom & Ana.app"));
+        assert!(!opens(&text, "/Volumes/New/Tom & Ana.app") && !opens(&text, "/x"));
+        assert!(opens(&agent(None, "/x"), "/x"));
+    }
 
     #[test]
     fn it_opens_the_app_as_finder_does() {

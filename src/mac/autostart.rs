@@ -16,16 +16,28 @@ fn file() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("HOME")?).join("Library/LaunchAgents").join(format!("{name}.plist")))
 }
 
+/// This program, for when it runs without an app around it.
+fn program() -> Result<String, String> {
+    Ok(std::env::current_exe().map_err(|e| e.to_string())?.to_string_lossy().into_owned())
+}
+
+/// One of another copy, or of a folder that is not there any more, does not open this app.
 pub fn is_on() -> bool {
-    file().is_some_and(|path| path.is_file())
+    let text = file().and_then(|path| std::fs::read_to_string(path).ok());
+    let this = bundle().map(|(app, _)| app).or_else(|| program().ok());
+    text.zip(this).is_some_and(|(text, this)| super::agent::opens(&text, &this))
 }
 
 pub fn set(on: bool) -> Result<(), String> {
     let path = file().ok_or("HOME is not set")?;
     let explain = |e: std::io::Error| format!("{}: {e}", path.display());
     if on {
-        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let text = super::agent::agent(bundle().as_ref().map(|(app, id)| (app.as_str(), id.as_str())), &exe.to_string_lossy());
+        let (bundle, exe) = (bundle(), program()?);
+        // From the folder of the downloads, macOS opens a copy that is in another place each time.
+        if exe.contains("/AppTranslocation/") {
+            return Err("move the app to the Applications folder first, and open it from there".into());
+        }
+        let text = super::agent::agent(bundle.as_ref().map(|(app, id)| (app.as_str(), id.as_str())), &exe);
         std::fs::create_dir_all(path.parent().unwrap_or(Path::new("/"))).map_err(explain)?;
         return crate::core::files::replace_private(&path, text.as_bytes()).map_err(explain);
     }

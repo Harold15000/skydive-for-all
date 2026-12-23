@@ -147,6 +147,10 @@ const SPANISH: &[(&str, &str)] = &[
     ("HOME is not set", "no hay HOME"),
     ("the settings file is read-only", "el fichero de los ajustes es de solo lectura"),
     ("the path of the app has odd letters", "la ruta de la app tiene letras raras"),
+    (
+        "move the app to the Applications folder first, and open it from there",
+        "pon antes la app en la carpeta Aplicaciones y ábrela desde ahí",
+    ),
     ("capsule: no font found", "cápsula: no hay ningún tipo de letra"),
     ("the compositor does not allow screen capture (no wlr-screencopy)", "el compositor no deja capturar la pantalla (falta wlr-screencopy)"),
     ("capsule: the compositor has no layers (wlr-layer-shell)", "cápsula: el compositor no tiene capas (wlr-layer-shell)"),

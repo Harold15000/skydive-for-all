@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
-use super::app::quoted;
+use super::app::{find, quoted};
 use super::compositor::{Compositor, lua_string};
+use crate::core::files::is_same;
 
 /// With it the app opens without the window of the settings.
 const BACKGROUND: &str = crate::BACKGROUND;
@@ -32,7 +33,7 @@ fn program() -> Result<String, String> {
 }
 
 pub fn is_on() -> bool {
-    folder().is_some_and(|dir| is_on_in(&dir))
+    folder().zip(program().ok()).is_some_and(|(dir, exe)| is_on_in(&dir, &exe))
 }
 
 pub fn set(on: bool) -> Result<(), String> {
@@ -83,12 +84,37 @@ fn line(desktop: &str, exe: &str, is_lua: impl FnOnce() -> bool) -> String {
     command
 }
 
-/// The desktops turn an entry off without deleting it.
-fn is_on_in(dir: &Path) -> bool {
+/// The desktops turn an entry off without deleting it. One of another copy, or of a folder that is not there any more, does
+/// not open this app.
+fn is_on_in(dir: &Path, exe: &str) -> bool {
     std::fs::read_to_string(dir.join(FILE)).is_ok_and(|text| {
         let off = |l: &str| matches!(l.replace(' ', "").to_lowercase().as_str(), "hidden=true" | "x-gnome-autostart-enabled=false");
-        !text.lines().any(off)
+        let is_this = |program: String| {
+            let exe = Path::new(exe);
+            is_same(Path::new(&program), exe) || find(&program).is_some_and(|found| is_same(&found, exe))
+        };
+        !text.lines().any(off) && program_in(&text).is_some_and(is_this)
     })
+}
+
+/// The program that an entry opens: the first word of its command, as the format writes it.
+fn program_in(text: &str) -> Option<String> {
+    let command = text.lines().filter_map(|l| l.split_once('=')).find(|(name, _)| name.trim() == "Exec")?.1;
+    // The file writes each backslash double.
+    let command = command.trim().replace("\\\\", "\\");
+    let is_quoted = command.starts_with('"');
+    let mut letters = command.chars().skip(usize::from(is_quoted));
+    let mut program = String::new();
+    while let Some(c) = letters.next() {
+        match c {
+            '"' if is_quoted => break,
+            ' ' if !is_quoted => break,
+            '\\' if is_quoted => program.extend(letters.next()),
+            '%' => program.extend(letters.next()),
+            _ => program.push(c),
+        }
+    }
+    Some(program)
 }
 
 fn set_in(dir: &Path, on: bool, exe: &str) -> Result<(), String> {
@@ -126,25 +152,36 @@ mod tests {
     #[test]
     fn it_opens_with_the_desktop_until_it_is_turned_off() {
         let dir = std::env::temp_dir().join(format!("skydive-autostart-{}", std::process::id())).join("autostart");
-        assert!(!is_on_in(&dir));
+        assert!(!is_on_in(&dir, "/x"));
         assert_eq!(set_in(&dir, false, "/x"), Ok(()), "with nothing there, there is nothing to do");
         set_in(&dir, true, "/opt/my apps/skydive").unwrap();
-        assert!(is_on_in(&dir));
+        assert!(is_on_in(&dir, "/opt/my apps/skydive"));
+        // That entry opens another copy, or one that was there before.
+        assert!(!is_on_in(&dir, "/x"));
         let text = std::fs::read_to_string(dir.join(FILE)).unwrap();
         assert!(text.contains("\nExec=\"/opt/my apps/skydive\" --background\n"), "{text}");
         // The desktop turns it off in its own way; turning it on here puts it back.
         std::fs::write(dir.join(FILE), format!("{text}Hidden=true\n")).unwrap();
-        assert!(!is_on_in(&dir));
+        assert!(!is_on_in(&dir, "/opt/my apps/skydive"));
         set_in(&dir, true, "/x").unwrap();
-        assert!(is_on_in(&dir));
+        assert!(is_on_in(&dir, "/x"));
+        // One written by hand, or by the desktop, finds its program as a terminal does.
+        let shell = find("sh").unwrap();
+        std::fs::write(dir.join(FILE), "[Desktop Entry]\nExec = sh --background\n").unwrap();
+        assert!(is_on_in(&dir, shell.to_str().unwrap()) && !is_on_in(&dir, "/x"));
         set_in(&dir, false, "/x").unwrap();
-        assert!(!is_on_in(&dir) && !dir.join(FILE).exists());
+        assert!(!is_on_in(&dir, "/x") && !dir.join(FILE).exists());
         std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
     }
 
     #[test]
     fn odd_paths_are_written_as_the_format_asks() {
         assert!(entry("/a/100% \"b\" $c").contains("Exec=\"/a/100%% \\\\\"b\\\\\" \\\\$c\" --background"));
+        for path in ["/x", "/a/100% \"b\" $c", "/a\\b `c`/it's %f"] {
+            assert_eq!(program_in(&entry(path)).as_deref(), Some(path));
+        }
+        assert_eq!(program_in("[Desktop Entry]\nExec=/opt/x --background %U\n").as_deref(), Some("/opt/x"));
+        assert_eq!(program_in("[Desktop Entry]\nTryExec=/opt/x\n"), None);
     }
 
     #[test]
