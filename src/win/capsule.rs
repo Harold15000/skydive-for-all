@@ -534,8 +534,12 @@ fn submit(sh: &Shared) {
         let got = GetWindowTextW(edit, &mut buf).max(0) as usize;
         String::from_utf16_lossy(&buf[..got])
     };
-    close_box(sh);
     let text = text.trim().to_string();
+    // On hold nothing starts: what is written stays here, below the capsule, which says it, until the app goes on.
+    if !text.is_empty() && sh.view.lock().unwrap_or_else(|e| e.into_inner()).paused {
+        return;
+    }
+    close_box(sh);
     if !text.is_empty() {
         choose(Choice::Task(text));
     }

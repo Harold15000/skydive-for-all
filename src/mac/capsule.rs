@@ -123,8 +123,9 @@ enum Item {
     /// `max_steps`: each click moves to the next option.
     Steps = 8,
     Settings = 9,
-    /// The whole app on hold, or back to work.
+    /// The whole app on hold, or back to work. They are two: the app can change with the menu open, and each one does what it says.
     Pause = 10,
+    Unpause = 11,
 }
 
 impl Item {
@@ -140,6 +141,7 @@ impl Item {
             Item::Steps,
             Item::Settings,
             Item::Pause,
+            Item::Unpause,
         ]
         .into_iter()
         .find(|i| *i as isize == tag)
@@ -387,7 +389,8 @@ define_class!(
                     shared.choose(Choice::MaxTurns(next));
                 }
                 Some(Item::Settings) => shared.choose(Choice::Panel),
-                Some(Item::Pause) => shared.choose(Choice::Pause(!shared.view().paused)),
+                Some(Item::Pause) => shared.choose(Choice::Pause(true)),
+                Some(Item::Unpause) => shared.choose(Choice::Pause(false)),
                 None => {}
             }
         }
@@ -445,7 +448,8 @@ fn open_menu(view: &CapsuleView) {
     add(Item::Stop, texts.stop, false, v.active);
     menu.addItem(&NSMenuItem::separatorItem(mtm));
     add(Item::Settings, texts.settings, false, true);
-    add(Item::Pause, if v.paused { texts.unpause } else { texts.pause }, false, true);
+    let (hold, label) = if v.paused { (Item::Unpause, texts.unpause) } else { (Item::Pause, texts.pause) };
+    add(hold, label, false, true);
     add(Item::Quit, texts.quit, false, true);
     let below = NSPoint::new(PAD, view.bounds().size.height + 4.0);
     menu.popUpMenuPositioningItem_atLocation_inView(None, below, Some(view));
@@ -470,13 +474,22 @@ fn write_task(shared: &Shared, mtm: MainThreadMarker) {
     alert.setAccessoryView(Some(&field));
     alert.window().setInitialFirstResponder(Some(&field));
     NSApplication::sharedApplication(mtm).activate();
-    let answer = alert.runModal();
-    let text = field.stringValue().to_string();
+    let task = loop {
+        let is_sent = alert.runModal() == NSAlertFirstButtonReturn;
+        let text = field.stringValue().to_string().trim().to_string();
+        if !is_sent || text.is_empty() {
+            break None;
+        }
+        if !shared.view().paused {
+            break Some(text);
+        }
+        // Put on hold meanwhile, nothing starts: what is written stays here until the app goes on.
+        alert.setInformativeText(&NSString::from_str(lang.message("The app is paused.")));
+    };
     if let Some(app) = before.filter(|a| a.processIdentifier() != std::process::id() as i32) {
         app.activateWithOptions(NSApplicationActivationOptions(0));
     }
-    let text = text.trim().to_string();
-    if answer == NSAlertFirstButtonReturn && !text.is_empty() {
+    if let Some(text) = task {
         shared.choose(Choice::Task(text));
     }
 }

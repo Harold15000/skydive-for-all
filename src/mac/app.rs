@@ -7,6 +7,7 @@
 
 use std::os::fd::OwnedFd;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use dispatch2::DispatchQueue;
@@ -26,7 +27,7 @@ use super::hooks::{Handlers, Hooks};
 use super::input::MacInput;
 use super::key;
 use super::window::Helper;
-use crate::app::{Screen, Shell};
+use crate::app::{Choice, Screen, Shell};
 use crate::config::{Config, data_base, data_dir};
 use crate::core::brain::BrainOptions;
 use crate::core::gate::Gate;
@@ -74,8 +75,10 @@ fn single_instance() -> Result<Option<OwnedFd>, String> {
     Ok(free.then_some(fd))
 }
 
-/// Opens the settings, once there are any.
-static SETTINGS: OnceLock<Arc<Live>> = OnceLock::new();
+/// Who opens the settings, once there are any.
+static SETTINGS: OnceLock<Arc<Shell>> = OnceLock::new();
+/// Somebody has opened the app again, and it was still starting.
+static ASKED: AtomicBool = AtomicBool::new(false);
 
 define_class!(
     // SAFETY: NSObject requires nothing on inheritance; no custom Drop.
@@ -90,8 +93,11 @@ define_class!(
         /// Opening in the Finder the app that is already open: macOS does not start another one, it tells this one.
         #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
         fn reopened(&self, _app: &NSApplication, _visible: bool) -> bool {
-            if let Some(live) = SETTINGS.get() {
-                live.open_panel();
+            ASKED.store(true, Ordering::SeqCst);
+            if let Some(shell) = SETTINGS.get()
+                && ASKED.swap(false, Ordering::SeqCst)
+            {
+                shell.choose(Choice::Panel);
             }
             false
         }
@@ -331,8 +337,8 @@ fn session(data: &Path, show: bool) -> Result<(), String> {
         let window = Window::new(e.panel(), Box::new(move || super::window::ways(&helper)));
         live.set_panel(Box::new(move || window.open()));
     }
-    let _ = SETTINGS.set(live.clone());
-    if show {
+    let _ = SETTINGS.set(shell.clone());
+    if ASKED.swap(false, Ordering::SeqCst) || show {
         live.open_panel();
     }
 
