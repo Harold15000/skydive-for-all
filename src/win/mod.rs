@@ -6,6 +6,7 @@ pub mod allow;
 pub mod app;
 pub mod apps;
 pub mod audio;
+pub mod autostart;
 pub mod capsule;
 pub mod capture;
 pub mod cursor;

@@ -29,6 +29,9 @@ mod mac_allow;
 #[cfg(windows)]
 mod win;
 
+/// Opens the app without the window of the settings: with the session of the user, only the capsule.
+pub const BACKGROUND: &str = "--background";
+
 /// With `{app}` and `{bin}`, which `brand::fill` puts in.
 const USAGE: &str = "{app}: talk, and the model uses your desktop.
 

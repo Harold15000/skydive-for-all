@@ -1,9 +1,11 @@
 //! Skydive for All on Mac: the system pieces for the same core as on Windows and Linux. What each one does comes from
 //! OVC (MIT, commit f343f64), which originated here; the code uses objc2.
 
+pub mod agent;
 pub mod allow;
 pub mod app;
 pub mod audio;
+pub mod autostart;
 pub mod capsule;
 pub mod capture;
 pub mod desktop;
