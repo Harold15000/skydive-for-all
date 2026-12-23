@@ -16,6 +16,7 @@ const USAGE: &str = "{bin} ctl status
 {bin} ctl stop | resume | quit
 {bin} ctl windows              the app windows, with their rectangle in screen pixels
 {bin} ctl screen FILE.jpg [--region X Y WIDTH HEIGHT]
+{bin} ctl screens              the monitors: the id for screens and open_on, where they are and whether it may see them
 {bin} ctl lessons
 {bin} ctl learn \"text\"         in English, like everything the model reads
 {bin} ctl rewrite              the new lessons, one per line, from standard input
@@ -104,6 +105,7 @@ fn parse(args: &[String], stdin: impl FnOnce() -> String) -> Result<Call, String
         "resume" => simple("POST", "/resume"),
         "lessons" => simple("GET", "/lessons"),
         "windows" => simple("GET", "/windows"),
+        "screens" => simple("GET", "/screens"),
         "quit" => simple("POST", "/quit"),
         "screen" => {
             let file = rest.first().filter(|f| !f.starts_with("--")).ok_or("the file for the image is missing")?;

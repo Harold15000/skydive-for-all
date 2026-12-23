@@ -140,6 +140,8 @@ def _valid_response(data: dict[str, Any], field: str | None) -> bool:
     value = data.get(field)
     if field == "state":
         return isinstance(value, dict)
+    if field == "screens":
+        return isinstance(value, list) and all(isinstance(screen, dict) for screen in value)
     if field == "after":
         return _is_run(value)
     return (
@@ -166,6 +168,10 @@ class Skydive:
     def status(self) -> dict[str, Any]:
         """Read the app state without submitting a task."""
         return self._request("GET", "/status", field="state")
+
+    def screens(self) -> dict[str, Any]:
+        """List the monitors: their id, where they are and whether the app may see them."""
+        return self._request("GET", "/screens", field="screens")
 
     def task(self, text: str, *, wait: bool = False, max_s: float = 120) -> dict[str, Any]:
         """Submit once. By default, return the acceptance response, not a result."""

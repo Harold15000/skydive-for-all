@@ -21,7 +21,8 @@ use crate::core::geometry::Rect;
 use crate::core::lessons::{Learned, Lessons};
 use crate::core::log::Log;
 use crate::core::memory::{Change, Memory};
-use crate::core::screen::{FrameSource, settled};
+use crate::core::screen::{FrameSource, capture_at, settled};
+use crate::core::screens::Listed;
 
 pub const TOKEN_FILE: &str = "token";
 /// The maximum wait time for a request at the end of a task.
@@ -83,11 +84,14 @@ impl From<(u16, Value)> for Reply {
     }
 }
 
-/// What is visible now, or a crop in screen pixels at full resolution. Wakes the capture and waits for a new image.
-fn picture(frames: &dyn FrameSource, region: Option<Rect>) -> Result<(Vec<u8>, Value), (u16, Value)> {
+/// What is visible now, or a crop in screen pixels at full resolution. Wakes the capture and waits for a new image. With
+/// several screens, the one where the user is, or the one that has the crop.
+fn picture(frames: &Arc<dyn FrameSource>, region: Option<Rect>) -> Result<(Vec<u8>, Value), (u16, Value)> {
+    let off_limits = || (400, error("region", "That region is not on a screen that the app may see."));
+    let frames = &region.map_or(Some(frames.clone()), |r| capture_at(frames, r)).ok_or_else(off_limits)?;
     frames.wake();
     let asked = now_ms();
-    let frame = settled(frames, asked, None, 3000.0, &|| false)
+    let frame = settled(&**frames, asked, None, 3000.0, &|| false)
         .or_else(|| frames.latest())
         .ok_or((503, error("screen", "There is no image of the screen yet.")))?;
     let g = frame.geometry;
@@ -104,6 +108,19 @@ fn picture(frames: &dyn FrameSource, region: Option<Rect>) -> Result<(Vec<u8>, V
     let d = detail.region;
     meta["region"] = json!([g.display.x + d.x * sx, g.display.y + d.y * sy, d.w * sx, d.h * sy]);
     Ok((detail.jpeg, meta))
+}
+
+/// The monitors, in the order the app numbers them. Their corner is in the coordinates of the desktop, like the rectangles of
+/// the windows, and their size in physical pixels.
+fn screens(frames: &dyn FrameSource) -> Vec<Value> {
+    let one = |s: Listed| {
+        let m = s.monitor;
+        json!({
+            "id": m.id, "name": m.name, "place": s.place, "x": m.rect.x, "y": m.rect.y,
+            "width": m.width, "height": m.height, "scale": m.scale, "pointer": s.has_user, "seen": s.is_seen,
+        })
+    };
+    frames.listed().into_iter().map(one).collect()
 }
 
 pub struct Entry {
@@ -226,12 +243,13 @@ fn route(request: &mut Request, ctx: &Ctx) -> Reply {
     let (path, query) = url.split_once('?').unwrap_or((url.as_str(), ""));
     match (request.method(), path, &ctx.looks) {
         (Method::Get, "/screen", Some(looks)) => {
-            return match picture(&*looks.frames, region(query)) {
+            return match picture(&looks.frames, region(query)) {
                 Ok((bytes, meta)) => Reply::Jpeg(bytes, meta),
                 Err(e) => e.into(),
             };
         }
-        (Method::Get, "/windows", Some(looks)) => return (200, json!({"ok": true, "windows": (looks.windows)()})).into(),
+        (Method::Get, "/screens", Some(looks)) => return (200, json!({"ok": true, "screens": screens(&*looks.frames)})).into(),
+        (Method::Get, "/windows", Some(looks)) => return(200, json!({"ok": true, "windows": (looks.windows)()})).into(),
         (Method::Get, "/status", looks) => {
             let mut state = ctx.shell.status();
             if let Some(looks) = looks {
@@ -394,7 +412,11 @@ fn commands(request: &mut Request, ctx: &Ctx) -> (u16, Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::captures::{Captures, Displays};
     use crate::core::event::{Event, EventKind};
+    use crate::core::screen::{Bgra, Frame};
+    use crate::core::screens::{Monitor, Rules, Seen};
+    use crate::core::testkit::Several;
     use std::io::Write;
     use std::net::TcpStream;
 
@@ -447,7 +469,6 @@ mod tests {
 
     #[test]
     fn the_screen_comes_whole_or_in_part() {
-        use crate::core::screen::{Bgra, Frame};
         use crate::core::testkit::Frames;
         let shell = Shell::new(Box::new(|_| {}), Box::new(|| {}), None, "Right Ctrl");
         let port = free_port();
@@ -476,6 +497,61 @@ mod tests {
         let (_, body) = get("/status");
         let state: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(state["state"]["system"]["idle_ms"], 5);
+    }
+
+    /// `left`, `main` (with the pointer) and `right`, which the user keeps for themselves.
+    fn two_of(three: Arc<Several>) -> Arc<dyn FrameSource> {
+        struct Desk(Arc<Several>);
+        impl Displays for Desk {
+            fn monitors(&self) -> Vec<Monitor> {
+                self.0.all.lock().unwrap().iter().map(|s| s.monitor.clone()).collect()
+            }
+            fn user_on(&self) -> Option<String> {
+                self.0.user_on()
+            }
+            fn capture(&self, monitor: &Monitor) -> Arc<dyn FrameSource> {
+                self.0.one(&monitor.id)
+            }
+        }
+        let captures = Captures::new(Box::new(Desk(three)));
+        captures.obey(Arc::new(|| Rules { seen: Seen::parse("left, main"), ..Rules::default() }));
+        Arc::new(captures)
+    }
+
+    #[test]
+    fn the_screens_are_listed() {
+        let shell = Shell::new(Box::new(|_| {}), Box::new(|| {}), None, "Right Ctrl");
+        let port = free_port();
+        let token = "s".repeat(48);
+        let looks = Looks { frames: two_of(Several::three()), windows: Box::new(|| json!([])), system: Box::new(|| json!({})) };
+        let _entry = Entry::start(port, token.clone(), shell, Arc::new(Lessons::in_memory()), mem(), Log::none(), Some(looks)).unwrap();
+        let (status, body) = call(port, &token, "GET", "/screens", "", "");
+        assert_eq!((status, &body["ok"]), (200, &json!(true)));
+        let left = json!({
+            "id": "left", "name": "Monitor left", "place": "left", "x": -400.0, "y": -40.0,
+            "width": 800, "height": 480, "scale": 2.0, "pointer": false, "seen": true,
+        });
+        assert_eq!(body["screens"][0], left);
+        let short = |i: usize| ["id", "pointer", "seen"].map(|key| body["screens"][i][key].clone());
+        assert_eq!(short(1), [json!("main"), json!(true), json!(true)]);
+        assert_eq!(short(2), [json!("right"), json!(false), json!(false)]);
+    }
+
+    #[test]
+    fn a_region_is_of_the_screen_that_holds_it() {
+        let several = Several::three();
+        let left = several.one("left");
+        let whole = Bgra::filled(left.monitor.width, left.monitor.height, 10, 20, 30);
+        *left.image.lock().unwrap() = Some(Arc::new(Frame::from_capture(whole, left.monitor.rect, now_ms())));
+        let frames = two_of(several);
+        let area =|x, y, w, h| Some(Rect::new(x, y, w, h));
+        let shown = |region| picture(&frames, region).map(|(_, meta)| meta["display"].clone());
+        assert_eq!(shown(None).unwrap(), json!([0.0, 0.0, 400.0, 200.0]), "without one, where the user is");
+        assert_eq!(shown(area(-300.0, 0.0, 100.0, 50.0)).unwrap(), json!([-400.0, -40.0, 400.0, 240.0]));
+        for elsewhere in [area(450.0, 10.0, 50.0, 50.0), area(5000.0, 0.0, 10.0, 10.0)] {
+            let (status, body) = shown(elsewhere).unwrap_err();
+            assert_eq!((status, &body["error"]), (400, &json!("region")), "off limits or out of the desktop");
+        }
     }
 
     #[test]
