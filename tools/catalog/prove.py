@@ -677,6 +677,8 @@ class Bench:
                 names.update({r["id"]: ours[r["when"]] for r in app.call("GET", "/recipes")["memory"]["recipes"]})
                 time.sleep(task.get("warm", WARM))
                 answer = app.call("POST", "/task", {"text": say["text"], "wait": True, "max_s": 150}, seconds=170)
+                # To learn from it takes another request, a few seconds later: it would be paid for and not counted.
+                app.call("POST", "/memory", {"enabled": False})
                 result = answer.get("result") or {"end": answer.get("error"), "note": answer.get("message")}
                 end, reason, note = result.get("end"), result.get("reason") or "", result.get("note") or ""
                 if reason == "cancelledByUser" or reason.startswith("takeover"):

@@ -583,6 +583,9 @@ class Door(http.server.BaseHTTPRequestHandler):
             self.say({{"ok": True}})
             os._exit(0)
         asked = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/memory":
+            note("memory.jsonl", asked)
+            return self.say({{"ok": True}})
         if settings.get("model") == "simulated":
             told = {{"result": json.loads(os.environ["SEEN"])}}
         else:
@@ -676,6 +679,11 @@ class ARun(unittest.TestCase):
         self.assertTrue(run["build"])
         # Without the recipe, none is given.
         self.assertEqual(bench.run("open-files", False, 0)["given"], [])
+
+    def test_the_app_does_not_learn_from_it(self):
+        # It would begin a few seconds after a task that went wrong, with a request of its own that nobody counts.
+        self.bench({"result": {"end": "failed"}}).run("open-files", True, 0)
+        self.assertEqual(prove.lines_of(self.work / "runs/open-files-with-0/memory.jsonl"), [{"enabled": False}])
 
     def test_what_is_not_the_fault_of_the_recipe_does_not_count(self):
         for reason in ("modelFailed", "budgetSpent", "foreignScreen", "sessionLocked", "cancelledByUser", "takeoverEscape"):
