@@ -50,6 +50,8 @@ pub(super) struct Placing {
     at: Option<OpenAt>,
     /// The windows there were before, and the ones that have already been taken care of.
     known: HashSet<u64>,
+    /// The ones that were already on that monitor and are of other apps, as far as is known.
+    others: HashSet<u64>,
     /// The one that was in front.
     front: Option<u64>,
     started: f64,
@@ -63,11 +65,16 @@ pub(super) struct Placing {
 
 impl Placing {
     pub(super) fn new(name: &str, app: AppLaunch, run: u64, at: Option<OpenAt>, desktop: &dyn Desktop) -> Placing {
-        let mut known: HashSet<u64> = desktop.windows().iter().map(|w| w.id).collect();
+        let windows = desktop.windows();
+        let mut known: HashSet<u64> = windows.iter().map(|w| w.id).collect();
         // If nobody asked to move the ones it has, it has to be known which ones those are.
         if at.is_some_and(|at| !at.is_asked) {
             known.extend(desktop.out_of_view(&app));
         }
+        let own: Vec<Pid> = windows.iter().filter(|w| [app.window, app.only].contains(&Some(w.id))).map(|w| w.pid).collect();
+        let middle = |r: &Rect| Point::new(r.x + r.w / 2.0, r.y + r.h / 2.0);
+        let is_there = |w: &WindowStamp| at.is_some_and(|at| at.display.contains(middle(&w.bounds)));
+        let others = windows.iter().filter(|w| is_there(w) && !own.contains(&w.pid)).map(|w| w.id).collect();
         let started = now_ms();
         Placing {
             name: name.to_string(),
@@ -75,6 +82,7 @@ impl Placing {
             run,
             at,
             known,
+            others,
             front: desktop.front_window().map(|w| w.id),
             started,
             nothing_until: started + NOTHING_MS,
@@ -98,11 +106,14 @@ impl Placing {
     }
 
     /// The window in front is of the app. If somebody wants it on a monitor, the one that was already in front only counts if it is
-    /// known to be its own: by the title, a page about WordPress can be Word.
+    /// known to be its own: by the title, a page about WordPress can be Word. The same goes for the ones that were already on that
+    /// monitor, because going there to open the app can bring such a page to the front.
     fn is_in_front(&self, desktop: &dyn Desktop) -> bool {
+        let front = desktop.front_window().map(|w| w.id);
         let is_known = |window: Option<u64>| window == self.app.window || window == self.app.only;
         let may_be_another = self.at.is_some_and(|at| at.is_asked) && self.front.is_some() && !is_known(self.front);
-        desktop.is_in_front(&self.app) && !(may_be_another && desktop.front_window().map(|w| w.id) == self.front)
+        let is_another = (may_be_another && front == self.front) || front.is_some_and(|id| self.others.contains(&id));
+        desktop.is_in_front(&self.app) && !is_another
     }
 
     /// This window is what opening the app had to bring.

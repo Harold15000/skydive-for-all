@@ -240,6 +240,8 @@ pub struct FakeDesktop {
     pub says_single: AtomicBool,
     /// The monitors where it was asked to open.
     pub launched_on: Mutex<Vec<Rect>>,
+    /// A web page with its name in the title, the last one used on that monitor: going there to open it brings the page to the front.
+    pub page_there: Mutex<Option<WindowStamp>>,
     /// Its windows stay where they are.
     pub is_fixed: AtomicBool,
     /// How many times its windows are asked to move before they do: it is still starting.
@@ -274,6 +276,7 @@ impl FakeDesktop {
             is_single: AtomicBool::new(false),
             says_single: AtomicBool::new(false),
             launched_on: Mutex::default(),
+            page_there: Mutex::new(None),
             is_fixed: AtomicBool::new(false),
             deaf_for: AtomicUsize::new(0),
             behind_for: AtomicUsize::new(0),
@@ -369,6 +372,9 @@ impl Desktop for FakeDesktop {
 
     fn launch_on(&self, app: &AppLaunch, display: Rect) -> Result<(), String> {
         self.launched_on.lock().unwrap().push(display);
+        if let Some(page) = self.page_there.lock().unwrap().clone().filter(|_| app.window.is_none()) {
+            self.bring(page.id, page.pid, "calculatorapp", page.bounds);
+        }
         self.launch(app)
     }
 

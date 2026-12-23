@@ -638,6 +638,54 @@ fn the_only_window_of_an_app_goes_although_another_one_in_front_has_its_name() {
     assert_eq!(b.desktop.front_window().map(|w| w.id), Some(5));
 }
 
+/// The page about Discord is on the right and nobody was using it: on Linux, going there to open Discord brings the page to the front.
+fn with_a_page_about_the_app_on_the_right(b: &Bench) {
+    let page = WindowStamp { id: 3, pid: 8, bounds: b.display("right"), is_own: false, layer: 0 };
+    b.desktop.show(page.id, page.pid, page.bounds);
+    *b.desktop.page_there.lock().unwrap() = Some(page);
+    b.desktop.is_slow.store(true, Ordering::SeqCst);
+}
+
+#[test]
+fn a_page_with_the_name_of_the_app_does_not_get_what_is_for_the_app() {
+    for is_asked in [true, false] {
+        let mut b = Bench::opening_on("right", is_asked);
+        with_a_page_about_the_app_on_the_right(&b);
+        let opened = b.run("open_app calculator");
+        assert_eq!(opened.code(), Some("not_in_front"), "asked for there: {is_asked}, {opened:?}");
+        // The app counts when it comes up.
+        b.desktop.bring(CALCULATOR_WINDOW, CALCULATOR, "calculatorapp", b.display("right"));
+        assert_eq!(b.exec.place_opened(), Some(Placed::There));
+    }
+}
+
+#[test]
+fn the_only_window_of_an_app_goes_although_there_is_a_page_with_its_name_there() {
+    let mut b = Bench::opening_on("right", true);
+    b.desktop.show(5, CALCULATOR, b.display("left"));
+    with_a_page_about_the_app_on_the_right(&b);
+    let opened = b.run("open_app calculator");
+    assert!(opened.ran(), "{opened:?}");
+    assert_eq!((b.calculators(), b.desktop.front_window().map(|w| w.id)), (vec![(5, "right")], Some(5)));
+}
+
+/// Another window of its process does count: the dialog that its window has open.
+#[test]
+fn a_dialog_of_the_app_that_was_already_there_is_the_app() {
+    let mut b = Bench::opening_on("right", true);
+    b.desktop.show(5, CALCULATOR, b.display("right"));
+    b.desktop.show(6, CALCULATOR, b.display("right"));
+    b.desktop.is_slow.store(true, Ordering::SeqCst);
+    let (desktop, right) = (b.desktop.clone(), b.display("right"));
+    let dialog = std::thread::spawn(move || {
+        sleep_ms(100.0);
+        desktop.bring(6, CALCULATOR, "calculatorapp", right);
+    });
+    let opened = b.run("open_app calculator");
+    dialog.join().unwrap();
+    assert!(opened.ran(), "{opened:?}");
+}
+
 /// Discord only has one window too, and does not say so: opened again, it asks for attention where it is and nothing comes up.
 #[test]
 fn an_app_that_opens_nothing_brings_the_window_it_has() {
