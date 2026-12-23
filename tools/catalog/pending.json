@@ -71,7 +71,8 @@
    "said": {
     "en": [
      "jump to minute {time} of the video",
-     "jump|skip|go|move|forward|rewind … minute|time {time}",
+     "jump|skip|move|forward|rewind … minute|time {time}",
+     "the minute {time}",
      "jump|skip|move|forward|rewind … video|YouTube … minute|time {time}"
     ],
     "es": [
@@ -199,7 +200,7 @@
     ],
     "es": [
      "pon {nombre} como buscador del navegador",
-     "pon|poner|usa|usar|quiero {nombre} … buscador|buscadores",
+     "pon|poner|usa|usar {nombre} … buscador|buscadores",
      "pon|poner|usa|usar {nombre} … motor búsqueda",
      "cambia|cambiar … buscador",
      "cambia|cambiar … motor búsqueda"
@@ -1167,7 +1168,7 @@
    "said": {
     "en": [
      "take a screenshot of the whole page",
-     "take|make|get|do|save … screenshot|capture|picture … whole|entire|full|complete … page|website|site",
+     "take|make|get|save … screenshot|capture|picture … whole|entire|full|complete … page|website|site",
      "take|make|get|save … full|whole|entire page screenshot|capture"
     ],
     "es": [

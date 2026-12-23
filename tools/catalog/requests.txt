@@ -692,6 +692,68 @@ netflix-keys|tira o som à Netflix que estou ao telefone
 netflix-keys|manda avanti netflix di un minuto questa scena mi fa paura
 netflix-keys|Abbassa un po' il volume di Netflix che il bambino dorme
 netflix-keys|togli lo schermo intero da Netflix
+browser-dark|go dark in the browser
+browser-dark|go to dark mode in Chrome
+browser-dark|go back to light mode in the browser
+youtube-keys|go back to the start of the video
+youtube-keys|skip ahead in the video
+youtube-keys|skip the video ahead a bit
+youtube-keys|go to the next video
+netflix-keys|skip ahead on Netflix
+netflix-keys|skip ahead a bit on Netflix
+meet-new|starte ein Google Meet
+hotels|qué hoteles hay en Roma del 3 al 5 de mayo
+hotels|reserva un hotel en Roma para el puente de mayo
+hotels|qué alojamientos hay en Cádiz para agosto
+youtube-keys|ve al siguiente vídeo
+youtube-keys|ve al principio del vídeo
+youtube-keys|para el vídeo
+netflix-keys|para Netflix
+netflix-keys|para la serie de Netflix un momento
+meet-new|dame un enlace de Meet
+meet-new|dame un enlace nuevo de Google Meet
+youtube-keys|vai al prossimo video
+youtube-keys|vai all'inizio del video
+hotels|che hotel ci sono a Roma dal tre al cinque maggio
+youtube-keys|vai pro próximo vídeo
+youtube-keys|vai para o início do vídeo
+hotels|que hotéis há em Lisboa de três a cinco de maio
+hotels|reserva um hotel em Lisboa para o fim de semana
+netflix-keys|dá pausa na Netflix
+netflix-keys|dá play na Netflix
+meet-new|dá-me um link do Meet
+youtube-keys|dá pausa no vídeo
+youtube-keys|va à la vidéo suivante
+youtube-keys|va au début de la vidéo
+youtube-keys|geh zum nächsten Video
+youtube-keys|geh zum Anfang vom Video
+hotels|quels hôtels il y a à Rome du trois au cinq mai
+hotels|welche Hotels gibt es in Rom vom dritten bis zum fünften Mai
+calendar-event|I see the dentist on Monday at five, put it in my Google Calendar
+calendar-event|Tengo dentista el lunes a las cinco, apúntamelo en el Google Calendar
+calendar-event|Dîner chez Marta vendredi à vingt heures, tu peux l'ajouter à mon agenda Google ?
+calendar-event|Am Freitag kommt Oma, trag das in den Google Kalender ein
+calendar-event|Sexta tenho jantar com a Marta, põe na minha agenda do Google
+calendar-event|Lunedì alle cinque ho il dentista, segnalo su Google Calendar
+hotels|We're going to Rome from the third to the sixth, find us a cheap hotel
+hotels|Voy a Roma del tres al seis de mayo, búscame un hotel barato
+hotels|Vou a Roma de três a seis de maio, procura um hotel barato
+browser-dark|Open Chrome and make it dark
+browser-dark|Abre Chrome y ponlo en modo oscuro
+page-to-pdf|I like this article, can you turn it into a PDF
+page-to-pdf|Me gusta esta página, guárdamela en PDF
+youtube-keys|parad el vídeo
+youtube-keys|páralo, el vídeo
+youtube-keys|pare el vídeo un momento
+youtube-keys|pare o vídeo
+youtube-keys|puedes parar el vídeo de YouTube
+youtube-keys|Oye, para el vídeo un momento
+youtube-keys|para YouTube
+youtube-keys|para el vídeo de YouTube, porfa
+youtube-keys|para o vídeo
+youtube-keys|para o YouTube um momentinho
+youtube-keys|¡Para el vídeo!
+netflix-keys|para o filme na Netflix
 
 # Close to them, but of another task
 -|¿Qué me ha mandado Ana por WhatsApp?
@@ -1431,6 +1493,63 @@ windows-settings|Põe o Windows no modo claro
 -|cosa mi consigli di guardare su Netflix stasera
 -|salta la sigla su Prime Video
 -|no non saltare la sigla di Netflix che mi piace
+-|Open Chrome and turn the light off
+-|Open Chrome and turn down the brightness, it's too light
+-|Abre Chrome y pon un vídeo de noche en la playa
+-|Öffne Chrome und mach das Licht im Zimmer dunkel
+-|Abre Chrome y pon Google Calendar en la pantalla grande
+-|I see the dentist on Monday, what does my Google Calendar say
+-|Did I put the dentist in my Google Calendar
+-|I'm hungry, find a restaurant near the hotel
+-|Open my mail and find the hotel confirmation for Rome
+-|Voy a Roma mañana, llama al hotel
+-|Open the school's web page and print the PDF of the menu
+-|Did I get a PDF from the website?
+-|Pon la foto en horizontal en el documento de Google
+-|Open meeting settings in Google Meet
+-|Abre la reunión de las cinco en Meet
+-|Go back to the second video on YouTube
+-|Salta al segundo vídeo de YouTube
+-|Jump to minute three of the video
+-|No YouTube today, please
+-|No WhatsApp, please, call Ana
+-|What's app development like in Spain
+-|¿Qué hay en Netflix esta noche?
+-|Exit Netflix
+-|Cierra Chrome y pon la lámpara en modo claro
+-|parle-moi de la vidéo YouTube
+-|parlami del video di YouTube
+-|parliamo del video
+-|parents guide of the video on YouTube
+-|le journal de la vidéo YouTube
+-|journal Netflix
+-|parte del vídeo no se oye
+-|parece que el vídeo de YouTube no carga
+-|partido de Cristiano en YouTube, resúmemelo
+-|address of the hotel in Rome
+-|popular videos on YouTube today
+-|subtitles of the video in a text file
+-|settings of Google Calendar
+-|notifications of Google Calendar
+-|creative documents of Google
+-|crema solar en un documento de Google
+-|crisis in Google Sheets, it's not loading
+-|credenciales de Netflix
+-|stopwatch of ten minutes
+-|bookmark this video of YouTube
+-|playlist of Netflix
+-|machine learning video on YouTube, who made it
+-|Machine Learning Dokument von Google, wer hat das gemacht
+-|sábado Google Calendar
+-|savings in Google Sheets
+-|Para el vídeo de la boda necesito una canción
+-|Para el vídeo del cole, busca fotos de volcanes
+-|Para YouTube quiero una miniatura
+-|Para la música
+-|Para la reunión del lunes, abre las notas
+-|Para Ana
+-|Necesito un título para el vídeo
+-|Para o vídeo da escola, procura fotos de vulcões
 
 # The usual ones that no recipe is for
 -|abre WhatsApp

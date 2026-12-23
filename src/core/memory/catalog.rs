@@ -836,6 +836,20 @@ mod tests {
         assert!(text.contains("\n1. When: r1.") && text.contains("\n2. When: f1. Tested.") && text.contains("If a tested one fits"), "{text}");
     }
 
+    /// The shortest requests that a way to ask for something stands for: one with each of its words.
+    fn in_words(way: &str) -> Vec<String> {
+        let mut parts: Vec<Vec<&str>> = vec![];
+        for (i, piece) in way.split(['{', '}']).enumerate() {
+            let words = piece.split_whitespace().filter(|w| *w != "…").map(|w| w.split('|').filter(|o| !o.is_empty()).collect());
+            if i % 2 == 1 { parts.push(vec!["something"]) } else { parts.extend(words) }
+        }
+        let with = |place: usize, word: usize| {
+            let words = parts.iter().enumerate().map(|(i, options)| options[if i == place { word } else { 0 }]);
+            words.collect::<Vec<_>>().join(" ")
+        };
+        parts.iter().enumerate().flat_map(|(place, options)| (0..options.len()).map(move |word| (place, word))).map(|(p, w)| with(p, w)).collect()
+    }
+
     /// What is wrong in a catalog: nothing, in the one of the app.
     fn problems(text: &str) -> Vec<String> {
         #[derive(Deserialize)]
@@ -918,6 +932,12 @@ mod tests {
                 // The first one is shown to people.
                 if ways.first().is_some_and(|w| w.len() > SAID_CHARS || w.contains(['|', '…'])) {
                     say(&format!("the first way to ask for it in {language} is not one that somebody says"));
+                }
+                let not: Vec<Said> = r.not.iter().map(|n| Said::new(n)).collect();
+                for (way, request) in ways.iter().flat_map(|w| in_words(w).into_iter().map(move |request| (w, request))) {
+                    if Phrase::new(way).asked(&Said::new(&request), &not, false).is_none() {
+                        say(&format!("nobody finds it with «{request}», from «{way}»"));
+                    }
                 }
             }
             if r.steps.is_empty() || r.steps.len() > MAX_STEPS || r.avoid.len() > MAX_AVOID {

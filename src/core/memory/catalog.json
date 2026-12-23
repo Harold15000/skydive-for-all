@@ -218,7 +218,7 @@
      "scrivi una mail con Gmail",
      "scrivi|manda|invia|componi|prepara … Gmail",
      "un nuova|nuovo email|mail|messaggio … Gmail",
-     "crea|fai|fare nuova| email|mail|messaggio … Gmail",
+     "crea|fai|fare|farmi nuova| email|mail|messaggio … Gmail",
      "apri|aprire Gmail … e scrivi|manda|invia|componi",
      "un Gmail e scrivi|manda|invia|componi",
      "un Gmail scrivi|manda|invia|componi"
@@ -696,11 +696,11 @@
     ],
     "it": [
      "crea un documento Google",
-     "crea|fai|fare|inizia|scrivi nuovo| documento|doc nuovo|vuoto| Google",
+     "crea|fai|fare|farmi|inizia|scrivi nuovo| documento|doc nuovo|vuoto| Google",
      "apri nuovo documento|doc Google",
      "apri documento|doc nuovo|vuoto Google",
      "un nuovo documento|doc Google",
-     "crea|fai|fare|inizia nuovo| Google doc|docs",
+     "crea|fai|fare|farmi|inizia nuovo| Google doc|docs",
      "crea|fai|inizia|apri nuovo| documento|doc nuovo|vuoto| … Google docs|documenti",
      "… Google docs|documenti e crea|fai|inizia|apri nuovo| documento|doc",
      "… nuovo documento|doc Google",
@@ -846,7 +846,7 @@
     ],
     "it": [
      "crea una cartella in Drive",
-     "crea|fai|fare|aggiungi nuova| cartella … Drive",
+     "crea|fai|fare|farmi|aggiungi nuova| cartella … Drive",
      "crea|fai|aggiungi Google| Drive nuova| cartella",
      "un nuova cartella … Drive",
      "… Drive e crea|fai|aggiungi nuova| cartella",
@@ -1033,7 +1033,7 @@
     "en": [
      "start a Google Meet",
      "start|create|make|set|begin|launch|host new|instant|quick| Google| Meet",
-     "start|create|make|set|begin|launch|host|have new|instant|quick| video| call|meeting|conference|link|room … Meet",
+     "start|create|make|set|begin|launch|host new|instant|quick| video| call|meeting|conference|link|room … Meet",
      "generate|get|give new| Google| Meet link|code",
      "open new|instant Google| Meet",
      "a new|instant Google| Meet",
@@ -1041,7 +1041,8 @@
      "… Meet start|create|make|open new|instant| video| call|meeting|link",
      "a new|fresh| Google| Meet link|room|code",
      "a link … new|fresh| Google| Meet",
-     "open video| call|meeting|conference|room … Meet"
+     "open video| call|meeting|conference|room … Meet",
+     "a new|instant|quick video| call|meeting|conference|room … Meet"
     ],
     "es": [
      "empieza una reunión de Meet",
@@ -1055,7 +1056,7 @@
      "… Meet y empieza|inicia|crea|haz|monta|lanza|abre nueva|nuevo| reunión|videollamada|llamada|enlace|sala",
      "… Meet empieza|inicia|crea|créame|haz|hazme|abre nueva|nuevo| reunión|videollamada|llamada|enlace|sala",
      "un nuevo| enlace|link|sala nuevo|nueva| … Google| Meet",
-     "genera|dame|pásame enlace|link … Meet"
+     "genera|pásame enlace|link … Meet"
     ],
     "fr": [
      "lance une réunion Meet",
@@ -1095,12 +1096,12 @@
      "… Meet e inicia|cria|começa|faz|faça|abre nova|novo| reunião|chamada|videochamada|link|sala",
      "… Meet inicia|cria|começa|abre nova|novo| reunião|chamada|videochamada|link|sala",
      "um novo| link|sala novo|nova| … Google| Meet",
-     "dá|gera|manda link … Meet",
+     "gera|manda link … Meet",
      "abre|abrir reunião|videochamada|chamada|sala nova| … Meet"
     ],
     "it": [
      "avvia una riunione su Meet",
-     "avvia|crea|inizia|fai|fare|organizza nuova|nuovo| riunione|videochiamata|chiamata|videoconferenza|link|stanza … Meet",
+     "avvia|crea|inizia|fai|fare|farmi|organizza nuova|nuovo| riunione|videochiamata|chiamata|videoconferenza|link|stanza … Meet",
      "apri nuova riunione|videochiamata|stanza … Meet",
      "un nuova riunione|videochiamata|chiamata|stanza … Meet",
      "avvia|crea|inizia nuovo| Google| Meet",
@@ -1234,13 +1235,14 @@
      "skip video",
      "start|play|begin|watch … video … beginning|start|over|scratch",
      "back … beginning|start … video",
-     "skip|jump|move|back|fast … video|YouTube … seconds|minute|forward|ahead|back",
-     "skip|jump|move|back|fast … seconds|minute|forward|ahead … video|YouTube",
+     "skip|jump|move|back|fast … video|YouTube … seconds|minute|forward|back",
+     "skip|jump|move|back|fast … seconds|minute|forward … video|YouTube",
      "forward video|YouTube {number} seconds|minute",
      "turn|switch|take|cut … sound|audio … video|YouTube",
      "speed|slow|rewind|pause|mute … video|YouTube",
      "the video … faster|slower|fullscreen",
-     "the video … full screen"
+     "the video … full screen",
+     "the beginning video"
     ],
     "es": [
      "pausa el vídeo",
@@ -1252,15 +1254,17 @@
      "pon|poner|sube|baja|cambia|aumenta|reduce … velocidad … vídeo|YouTube|reproducción",
      "pon|poner|quita|activa|desactiva|muestra|enciende|apaga|oculta subtítulos",
      "quita|silencia|apaga|pon|poner|activa … sonido|audio … vídeo|YouTube",
-     "pon|poner|pasa|salta|ve|reproduce … siguiente|próximo vídeo",
+     "pon|poner|pasa|salta|reproduce … siguiente|próximo vídeo",
      "pon|poner|pasa vídeo siguiente",
      "un siguiente|próximo vídeo",
      "pon|poner|ver|reproduce|empieza|empezar|vuelve|reinicia … vídeo … principio|inicio|comienzo|cero",
-     "vuelve|volver|ve|pon|poner … principio|inicio|comienzo … vídeo",
+     "vuelve|volver|pon|poner … principio|inicio|comienzo … vídeo",
      "adelanta|avanza|retrocede|salta … segundos|minuto … vídeo|YouTube",
      "acelera|ralentiza|rebobina|pausa … vídeo|YouTube",
      "pon|poner|ver … vídeo|YouTube … despacio|deprisa|rápido|lento",
-     "dale … pausa|play … vídeo|YouTube"
+     "dale … pausa|play … vídeo|YouTube",
+     "el principio|inicio|comienzo vídeo",
+     "para YouTube| vídeo|YouTube YouTube| ."
     ],
     "fr": [
      "mets la vidéo en pause",
@@ -1281,7 +1285,8 @@
      "reviens|revenir|retourne … début … vidéo",
      "avance|recule|reviens … secondes|minute … vidéo|YouTube",
      "accélère|ralentis|rembobine|arrête|relance … vidéo|YouTube",
-     "la vidéo … vite|rapide|lente|lentement|pause"
+     "la vidéo … vite|rapide|lente|lentement|pause",
+     "le début vidéo"
     ],
     "de": [
      "pausiere das Video",
@@ -1298,7 +1303,8 @@
      "… video … anfang … abspielen|starten",
      "spul|spring … video|YouTube",
      "beschleunig|verlangsam|spul|stopp|pausier … video|YouTube",
-     "das video … schneller|langsamer|vollbild"
+     "das video … schneller|langsamer|vollbild",
+     "der Anfang Video"
     ],
     "pt": [
      "pausa o vídeo",
@@ -1309,12 +1315,14 @@
      "muda|aumenta|diminui|reduz|põe|coloca … velocidade … vídeo|YouTube|reprodução",
      "põe|ponha|coloca|bota|tira|ativa|desativa|liga|desliga|mostra|remove legendas",
      "tira|desliga|corta|liga … som|áudio … vídeo|YouTube",
-     "põe|ponha|passa|coloca|toca|pula|vai … próximo|seguinte vídeo",
+     "põe|ponha|passa|coloca|toca|pula … próximo|seguinte vídeo",
      "um próximo vídeo",
      "põe|ponha|coloca|começa|toca|reproduz|volta|reinicia … vídeo … início|começo|zero",
      "volta|voltar … início|começo … vídeo",
      "acelera|desacelera|rebobina|pausa … vídeo|YouTube",
-     "põe|ponha|coloca … vídeo|YouTube … devagar|depressa|rápido"
+     "põe|ponha|coloca … vídeo|YouTube … devagar|depressa|rápido",
+     "o início|começo vídeo",
+     "para YouTube| vídeo|YouTube YouTube| ."
     ],
     "it": [
      "metti in pausa il video",
@@ -1327,7 +1335,7 @@
      "cambia|aumenta|diminuisci|metti|imposta|riduci … velocità … video|YouTube|riproduzione",
      "metti|mettere|togli|attiva|disattiva|mostra|nascondi|rimuovi sottotitoli",
      "togli|disattiva|leva … audio|suono … video|YouTube",
-     "metti|mettere|passa|riproduci|vai … prossimo video",
+     "metti|mettere|passa|riproduci … prossimo video",
      "metti|passa|riproduci … video successivo|seguente",
      "un prossimo video",
      "un video successivo",
@@ -1335,7 +1343,8 @@
      "torna … inizio … video",
      "rallenta|accelera|velocizza|riavvolgi … video|YouTube",
      "metti|mettere … video|YouTube … piano|veloce|lento",
-     "un YouTube manda avanti|indietro … video"
+     "un YouTube manda avanti|indietro … video",
+     "l inizio video"
     ]
    },
    "not": [
@@ -1477,8 +1486,8 @@
      "un hotel|alojamiento en {ciudad}",
      "enséñame|muestra|muéstrame|reservar|reserva|ver … hotel|alojamiento|hostal|habitación {ciudad}",
      "una habitación hotel| en {ciudad}",
-     "qué hoteles … {ciudad}",
-     "qué|cuáles … hoteles|alojamientos … {ciudad}",
+     "qué hoteles|alojamientos … {ciudad}",
+     "cuáles … hoteles|alojamientos … {ciudad}",
      "compara … hoteles {ciudad}",
      "consigue … hotel|alojamiento|hostal {ciudad}",
      "{ciudad} y busca|busque|encuentra|consigue|mira … hotel|alojamiento|hostal",
@@ -1515,9 +1524,10 @@
      "procura um hotel em {cidade}",
      "procura|busca|busque|encontra|acha|pesquisa … hotel|hotéis|hospedagem|alojamento {cidade}",
      "um hotel|hotéis|hospedagem em {cidade}",
-     "mostra|reserva|reservar|ver|vê … hotel|hotéis|hospedagem|alojamento|quarto {cidade}",
+     "mostra|reserva|reservar|ver … hotel|hotéis|hospedagem|alojamento|quarto {cidade}",
      "um quarto hotel| em {cidade}",
-     "quais|que … hotéis|alojamentos … {cidade}",
+     "quais … hotéis|alojamentos … {cidade}",
+     "que hotéis|alojamentos … {cidade}",
      "marca|marcar hotel|quarto {cidade}",
      "compara … hotéis {cidade}",
      "{cidade} e procura|busca|busque|encontra|acha|pesquisa … hotel|hotéis|hospedagem|alojamento",
@@ -1529,7 +1539,8 @@
      "un hotel|albergo|alberghi a {città}",
      "mostra|mostrami|prenota|prenotare|guarda|vedere … hotel|albergo|alberghi|alloggio|camera {città}",
      "una camera hotel|albergo| a {città}",
-     "quali|che … hotel|alberghi … {città}",
+     "quali … hotel|alberghi … {città}",
+     "che hotel|alberghi … {città}",
      "confronta … hotel {città}",
      "{città} e cerca|trova|prenota … hotel|albergo|alloggio",
      "{città} cercami|cercaci|trovami|trovaci hotel|albergo|alloggio"
@@ -1554,7 +1565,17 @@
     "password",
     "map",
     "correo",
-    "reserva",
+    "la reserva",
+    "mi reserva",
+    "nuestra reserva",
+    "una reserva",
+    "a reserva",
+    "minha reserva",
+    "nossa reserva",
+    "uma reserva",
+    "reserva de hotel",
+    "reserva del hotel",
+    "reserva do hotel",
     "teléfono",
     "número",
     "dirección",
@@ -1737,10 +1758,10 @@
     ],
     "it": [
      "crea un foglio di calcolo Google",
-     "crea|fai|fare|inizia nuovo| foglio calcolo| nuovo|vuoto| Google",
+     "crea|fai|fare|farmi|inizia nuovo| foglio calcolo| nuovo|vuoto| Google",
      "apri nuovo foglio calcolo| Google",
      "un nuovo foglio calcolo| Google",
-     "crea|fai|fare|inizia nuovo| Google sheet|sheets|fogli",
+     "crea|fai|fare|farmi|inizia nuovo| Google sheet|sheets|fogli",
      "crea|fai|inizia|apri nuovo|nuova| foglio|tabella calcolo| … Google sheets|fogli",
      "… Google sheets|fogli e crea|fai|inizia|apri nuovo|nuova| foglio|tabella",
      "… nuovo foglio calcolo| Google",
@@ -2012,7 +2033,7 @@
      "a dark|light|night mode|theme … browser|chrome|edge",
      "the browser|chrome|edge … dark|light mode|theme",
      "the browser … dark|light",
-     "go|switch|back … dark|light … browser|chrome|edge",
+     "switch|back … dark|light … browser|chrome|edge",
      "… browser|chrome|edge … and put|set|switch|turn|change|make dark",
      "… browser|chrome|edge … and put|set|switch|turn|change|make … dark|light mode|theme"
     ],
@@ -2137,13 +2158,14 @@
      "turn|put|raise|lower|increase|reduce … volume … Netflix",
      "turn|make Netflix … louder|quieter|down",
      "rewind|forward|fast … Netflix",
-     "skip|jump|back … seconds|minute|forward|ahead|bit … Netflix",
+     "skip|jump|back … seconds|minute|forward|bit … Netflix",
      "hit|press … play|pause … Netflix",
      "resume|stop|continue Netflix",
      "a Netflix … full screen",
      "a Netflix … fullscreen",
      "exit|leave|quit|take|get|turn … full screen … Netflix",
-     "exit|leave|quit|take|get|turn … fullscreen … Netflix"
+     "exit|leave|quit|take|get|turn … fullscreen … Netflix",
+     "skip|jump … Netflix"
     ],
     "es": [
      "pausa Netflix",
@@ -2156,10 +2178,11 @@
      "sube|baja|quita|pon … volumen|sonido|audio … Netflix",
      "sube|baja Netflix",
      "dale … play|pausa … Netflix",
-     "para|detén|continúa Netflix",
+     "detén|continúa Netflix",
      "un Netflix … pantalla completa",
      "continúa|reanuda … Netflix",
-     "sal|salir|saca … pantalla completa … Netflix"
+     "sal|salir|saca … pantalla completa … Netflix",
+     "para serie|película|peli| Netflix ."
     ],
     "fr": [
      "mets Netflix en pause",
@@ -2203,11 +2226,13 @@
      "põe|ponha|coloca … Netflix … ecrã inteiro",
      "aumenta|baixa|abaixa|diminui|sobe|tira … volume|som … Netflix",
      "retoma|continua … Netflix",
-     "dá|dar … play|pausa … Netflix",
+     "dar … play|pausa … Netflix",
+     "um play|pausa Netflix",
      "um Netflix … tela cheia",
      "um Netflix … ecrã inteiro",
      "tira|sai|sair … tela cheia … Netflix",
-     "tira|sai|sair … ecrã inteiro … Netflix"
+     "tira|sai|sair … ecrã inteiro … Netflix",
+     "para filme|série| Netflix ."
     ],
     "it": [
      "metti in pausa Netflix",
