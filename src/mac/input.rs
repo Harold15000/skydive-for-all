@@ -14,6 +14,7 @@ use objc2_core_graphics::{
 };
 use serde_json::json;
 
+use super::desktop::use_window_at;
 use super::hooks::{Hooks, MARK, modifiers_held};
 use crate::core::clock::{now_ms, sleep_ms};
 use crate::core::commands::{KeyChord, Modifier};
@@ -363,6 +364,7 @@ impl InputSink for MacInput {
         }
         match action {
             InputAction::Click(p, count) => {
+                use_window_at(*p);
                 self.click(*p, CGEventType::LeftMouseDown, CGEventType::LeftMouseUp, CGMouseButton::Left, *count)
             }
             InputAction::RightClick(p) => {
@@ -370,6 +372,7 @@ impl InputSink for MacInput {
             }
             InputAction::Move(p) => move_to(*p),
             InputAction::DragDown(p) => {
+                use_window_at(*p);
                 self.modifiers_up()?;
                 move_to(*p)?;
                 sleep_ms(HOVER_MS);

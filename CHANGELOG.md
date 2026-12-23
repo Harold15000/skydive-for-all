@@ -28,6 +28,8 @@
 - The settings file is understood in the encoding of an old editor too, and what the app does not know in it stays as it was.
 - With learning turned off, what you asked in the last two days leaves the disk at once.
 - It opens on Hyprland 0.57, where 0.2.1 does not, and your own shortcuts inside a submap stay.
+- On a Mac, a click on a window that is not the one in use does its job the first time. Before, it only brought the window to the
+  front, and the model had to look and click again.
 - On Windows, `Edge` opens by its name, a monitor is seen again after its graphics driver restarts, and what you type in the box of
   the capsule has the right size on a monitor with another scale.
 

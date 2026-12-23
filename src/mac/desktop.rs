@@ -28,6 +28,7 @@ use objc2_foundation::{NSArray, NSBundle, NSDictionary, NSError, NSFileManager, 
 use super::Sendable;
 use super::capture::MacFrames;
 use super::monitors::rooms;
+use crate::core::clock::{now_ms, sleep_ms};
 use crate::core::desktop::{AppInfo, AppLaunch, Desktop};
 use crate::core::geometry::{Point, Rect};
 use crate::core::safety::{ElementRef, Pid, Target, WindowStamp};
@@ -203,6 +204,45 @@ fn raise(window: &AXUIElement) {
     set_true(window, "AXMain");
     // SAFETY: an action of the window; those that do not have it reject it.
     unsafe { window.perform_action(&CFString::from_str("AXRaise")) };
+}
+
+/// What is at a point: whoever gets the click.
+fn element_at(at: Point) -> Option<CFRetained<AXUIElement>> {
+    let mut found: *const AXUIElement = std::ptr::null();
+    // SAFETY: valid output pointer.
+    let error = unsafe { system().copy_element_at_position(at.x as f32, at.y as f32, NonNull::from(&mut found)) };
+    let found = (error == AXError::Success).then_some(found)?;
+    // SAFETY: on success, `found` is a retained object for us.
+    NonNull::new(found.cast_mut()).map(|p| unsafe { CFRetained::from_raw(p) })
+}
+
+/// On a Mac the first click on a window that is not the one in use only brings it to the front, and what is under the pointer
+/// never hears of it. With two monitors there is always one like that. So the window comes to the front before the click.
+pub fn use_window_at(at: Point) {
+    /// What an app can take to come to the front. If it does not, the click goes all the same.
+    const COMES_MS: f64 = 300.0;
+    let is = |element: &AXUIElement, name: &str, what: &str| string(element, name).as_deref() == Some(what);
+    let Some(element) = element_at(at) else { return };
+    // The menus and the Dock have no window, and take the first click as it is. So does the capsule.
+    let Some(window) = child(&element, "AXWindow").or(Some(element)).filter(|w| is(w, "AXRole", "AXWindow")) else { return };
+    let Some(pid) = pid_of(&window).filter(|pid| *pid != std::process::id() as Pid) else { return };
+    let app = application(pid);
+    let is_front = || value(&app, "AXFrontmost").and_then(|v| v.downcast::<CFBoolean>().ok()).is_some_and(|v| v.as_bool());
+    // A sheet has the focus instead of the window that it belongs to.
+    let is_in_use = || child(&app, "AXFocusedWindow").is_some_and(|w| w == window || is(&w, "AXRole", "AXSheet"));
+    let was_front = is_front();
+    // In the app that is in front, only another of its windows: a list that opens over one of them would close.
+    if was_front && (is_in_use() || !is(&window, "AXSubrole", "AXStandardWindow")) {
+        return;
+    }
+    raise(&window);
+    if !was_front {
+        set_true(&app, "AXFrontmost");
+    }
+    let until = now_ms() + COMES_MS;
+    while !(is_front() && is_in_use()) && now_ms() < until {
+        sleep_ms(5.0);
+    }
 }
 
 fn ns(text: &str) -> Retained<NSString> {
@@ -492,14 +532,7 @@ impl Desktop for MacDesktop {
         if !trusted() || !at.x.is_finite() || !at.y.is_finite() {
             return Target::default();
         }
-        let mut found: *const AXUIElement = std::ptr::null();
-        // SAFETY: valid output pointer; on success, the returned value is ours.
-        let error = unsafe { system().copy_element_at_position(at.x as f32, at.y as f32, NonNull::from(&mut found)) };
-        let Some(found) = (error == AXError::Success).then_some(found).and_then(|p| NonNull::new(p.cast_mut())) else {
-            return Target::default();
-        };
-        // SAFETY: as above.
-        let element = unsafe { CFRetained::from_raw(found) };
+        let Some(element) = element_at(at) else { return Target::default() };
         let target = self.describe(&element);
         // A click usually precedes typing: the tree starts building before the field is read.
         if let Some(pid) = target.pid {
