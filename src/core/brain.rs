@@ -466,7 +466,7 @@ impl Brain {
         let inner = self.inner.clone();
         inner.log.write("session_started", json!({"build": env!("CARGO_PKG_VERSION"), "os": inner.options.os.system()}));
         inner.model.open();
-        inner.lessons.context.attach(&inner.marks, &inner.log);
+        inner.lessons.context.attach(&inner.marks, &inner.log, &inner.memory);
         inner.prime();
         let mut executor =
             Executor::new(inner.sink.clone(), inner.gate.clone(), inner.desktop.clone(), inner.frames.clone(), inner.options.os);
@@ -1170,6 +1170,7 @@ the same one again if it is not finished, or end the task."
         s.asked_question = None;
         s.task_start_utterance = s.pending.first().map(|w| w.utterance);
         self.frames.wake();
+        self.search_own(s);
     }
 
     /// `end`: how it ended, for the model, in the tasks that come later.
@@ -2136,7 +2137,7 @@ have changed things since, so only the new image counts. Never repeat what was s
             said.push(line.clone());
             line_count += 1;
             // A note can quote the screen, so a page could execute its own lines.
-            if noted && reads_as_text(&line) {
+            if noted && reads_as_text(&line) && !self.is_own(&line) {
                 log.write(
                     "line_rejected",
                     json!({"name": known_name(&line).unwrap_or("other"), "reason": NOT_A_COMMAND, "line": line_count, "utterance": utterance}),

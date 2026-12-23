@@ -73,6 +73,9 @@ pub struct Entry {
     /// It ended with the memory off: it never goes to the file.
     #[serde(skip)]
     pub(super) unsaved: bool,
+    /// It is not how a task ended but what came of one after its end: the answer of a long job.
+    #[serde(skip)]
+    pub(super) later: bool,
 }
 
 struct State {
@@ -198,7 +201,9 @@ impl Conversation {
 
     /// The last task goes on: what it adds will come with its new end.
     pub fn take_last(&self) -> Option<Entry> {
-        self.lock().entries.pop()
+        let mut s = self.lock();
+        let last = s.entries.iter().rposition(|e| !e.later)?;
+        Some(s.entries.remove(last))
     }
 
     /// Forgets all of it. What the brain still has of the last task goes when it asks `take_wiped`.
@@ -213,6 +218,11 @@ impl Conversation {
     /// Whether the user made it forget since the last time this was asked.
     pub fn take_wiped(&self) -> bool {
         std::mem::take(&mut self.lock().wiped)
+    }
+
+    /// The same, without telling that it was asked.
+    pub fn is_wiped(&self) -> bool {
+        self.lock().wiped
     }
 
     pub fn export(&self) -> Value {

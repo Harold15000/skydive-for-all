@@ -2,11 +2,14 @@
 //! their service: a POST with JSON to each path, with the key of `context-key.txt` if there is one. Without TLS, only
 //! inside a private network.
 
+use std::fs::File;
+use std::io::Read;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
+use super::MOST_TEXT;
 use crate::core::clock::now_ms;
 use crate::openai::http;
 use crate::openai::net::{Url, is_loopback};
@@ -96,35 +99,47 @@ impl Settings {
         }
         settings
     }
+}
 
-    /// The files as they are now, each with its name. One that cannot be read is left out.
-    pub fn texts(&self) -> Vec<(String, String)> {
-        let file = |path: &PathBuf| {
-            let bytes = std::fs::read(path).ok()?;
-            let name = path.file_name()?.to_string_lossy().into_owned();
-            Some((name, String::from_utf8_lossy(&bytes).into_owned()))
-        };
-        self.files.iter().filter_map(file).collect()
-    }
+/// The files as they are now, each with its name. One that cannot be read is left out.
+pub fn texts(files: &[PathBuf]) -> Vec<(String, String)> {
+    let file = |path: &PathBuf| {
+        let mut bytes = vec![];
+        // However large it is, no more than what can go of it: a letter has 4 bytes at most.
+        File::open(path).ok()?.take(4 * MOST_TEXT as u64 + 4).read_to_end(&mut bytes).ok()?;
+        let name = path.file_name()?.to_string_lossy().into_owned();
+        Some((name, String::from_utf8_lossy(&bytes).into_owned()))
+    };
+    files.iter().filter_map(file).collect()
 }
 
 impl Service {
     /// What it answers to `body`, whole, within `ms` plus what connecting can take. The error is a fixed name, for the log.
     pub fn ask(&self, path: &str, body: &Value, ms: u64) -> Result<Value, &'static str> {
+        let until = now_ms() + (CONNECT_MS + ms) as f64;
+        let mut answer = self.post(path, body, ms)?;
+        let text = answer.whole(MOST_ANSWER, until - now_ms()).ok_or("not_whole")?;
+        serde_json::from_str(&text).map_err(|_| "not_json")
+    }
+
+    /// Tells it something. That it took it is enough: what it answers does not matter, nor if it answers nothing.
+    pub fn tell(&self, path: &str, body: &Value) -> Result<(), &'static str> {
+        let mut answer = self.post(path, body, 5_000)?;
+        // It is read so that the service does not find the door closed.
+        let _ = answer.whole(4_096, 500.0);
+        Ok(())
+    }
+
+    fn post(&self, path: &str, body: &Value, ms: u64) -> Result<http::Response, &'static str> {
         let url = self.base.with_path(&format!("{}{path}", self.base.path));
         let key = self.key.as_ref().map(|k| format!("Bearer {k}"));
         let mut headers = vec![("Content-Type", "application/json")];
         if let Some(key) = &key {
             headers.push(("Authorization", key));
         }
-        let until = now_ms() + (CONNECT_MS + ms) as f64;
-        let mut answer =
-            http::post(&url, &headers, body.to_string().as_bytes(), CONNECT_MS, ms).map_err(|_| "no_answer")?;
+        let answer = http::post(&url, &headers, body.to_string().as_bytes(), CONNECT_MS, ms).map_err(|_| "no_answer")?;
         match answer.status {
-            200 => {
-                let text = answer.whole(MOST_ANSWER, until - now_ms()).ok_or("not_whole")?;
-                serde_json::from_str(&text).map_err(|_| "not_json")
-            }
+            200..=299 => Ok(answer),
             401 | 403 => Err("key_refused"),
             404 => Err(NO_PATH),
             _ => Err("status"),

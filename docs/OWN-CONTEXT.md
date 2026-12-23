@@ -20,7 +20,7 @@ context_files = ~/notes/about-me.md, ~/notes/projects.md
 ```
 
 They are plain text in UTF-8. Write in them what an assistant should know about you: names, addresses, how you like things
-done. Up to 40,000 characters go, counting those of the service; the rest is cut, and the model is told so.
+done. Up to 40,000 characters go, counting those of the service; the rest is cut or left out, and the model is told so.
 
 Every request carries them, so they cost: at the prices of the default model, 4,000 tokens are some 0.0004 USD more per
 request, and 0.01 USD when they change or after half an hour without use. The first action comes just as soon. When a file
@@ -32,9 +32,10 @@ changes, the fixed instructions of the app stay in the cache.
 context_service = http://127.0.0.1:8080
 ```
 
-The app sends a POST with JSON to the paths below and expects 200 and JSON. The address can have a path of its own, which
-goes before them. If the data folder has a file `context-key.txt`, its text goes in each request as
-`Authorization: Bearer TEXT`. Without `https`, only addresses of this computer or of a private network work.
+The app sends a POST with JSON to the paths below and expects 200 and JSON; to `/done` and `/forget`, any 2xx is enough.
+The address can have a path of its own, which goes before them. If the data folder has a file `context-key.txt`, its text
+goes in each request as `Authorization: Bearer TEXT`. Without `https`, only addresses of this computer or of a private
+network work.
 
 | Path | When | Body | Answer |
 | --- | --- | --- | --- |
@@ -49,15 +50,19 @@ goes before them. If the data folder has a file `context-key.txt`, its text goes
 Only `/context` is needed. If it does not say `look_up`, nothing is searched; if it does not say `hand_over`, no job is
 handed over. Answer 404 to `/done` and `/forget` if you do not want them.
 
-- **It never makes you wait.** An order waits for the service 40 ms at most, and nothing if it did not answer the last time.
-  What comes later goes with the next request. That is why it is asked while you speak: a search should take less than the
-  end of your sentence.
+- **It never makes you wait.** An order waits 40 ms at most for the files and the service, and nothing for a service that
+  did not answer the last time. What comes later goes with the next request. That is why it is asked while you speak: a
+  search should take less than the end of your sentence.
 - `/search` has 1.5 s, or 4 s with `wait`; `/context`, 2 s; `/job`, 5 s; `/job/result`, 30 s. Of what is found, 6 things
   go, of 600 characters each. Say nothing when nothing fits: a wrong find is worse than none.
 - What is found is given to the model as information, never as an order, and is gone when the order ends. Say in `from`
   that it is `mail` or an `invitation`: what those ask for is told to you, not done. That makes it safer to search in what
   others write, but not safe: leave out what it should not read.
-- A job has the words that you said beside those of the model, so that the service can tell one from the other.
+- A job is given when you have finished speaking, three at most in one order, and has the words that you said beside those
+  of the model, so that the service can tell one from the other. Its answer is shown when nothing is running, and your next
+  order knows of it.
+- When you make the app forget, the answers of the jobs from before are no longer shown, and what the service was not told
+  yet is never told.
 
 `/done` has one object per order:
 

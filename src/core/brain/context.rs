@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::{Board, Log, now_ms, sleep_ms};
+use super::{Board, Log, Memory, now_ms, sleep_ms};
 use crate::core::ledger::{cut, one_line};
 
 mod draw;
@@ -34,8 +34,12 @@ pub use service::{Service, Settings};
 pub const FOUND_LEAD: &str = "Found in what the user keeps";
 /// The files and the texts of the service at most, some 10,000 tokens: every order carries them.
 pub const MOST_TEXT: usize = 40_000;
-/// How long an order can wait for the service in all.
+/// A text goes with this much of it or not at all: with less, it would only look as if it were there.
+const LEAST_TEXT: usize = 200;
+/// How long an order can wait in all, for the files and for the service.
 const PATIENCE_MS: f64 = 40.0;
+/// The warm-up can wait more for the files.
+const READING_MS: f64 = 1_000.0;
 /// What the service gave this long ago or less is what it has now: the talk key asked for it.
 const FRESH_MS: f64 = 15_000.0;
 /// While the service does not answer, its last texts are still good for this long.
@@ -46,6 +50,8 @@ const FOUND_CHARS: usize = 600;
 /// How many times the model can search in one order.
 const MOST_LOOK_UPS: usize = 5;
 const LOOK_UP_MS: f64 = 5_000.0;
+/// How many jobs an order can hand over.
+const MOST_JOBS: usize = 3;
 /// The answer of a job is waited for this long.
 const JOB_MS: f64 = 3.0 * 3_600_000.0;
 /// The lines about the orders that the service has not taken yet.
@@ -77,9 +83,16 @@ impl Given {
 pub struct Job {
     service: Service,
     id: String,
+    /// `State::forgets` when it was given.
+    forgets: u64,
 }
 
 struct State {
+    /// The files as they were when they were last read, and which ones they are.
+    texts: Vec<(String, String)>,
+    texts_of: Vec<PathBuf>,
+    /// The ones that are being read, and since when.
+    reading: Option<(Vec<PathBuf>, f64)>,
     service: Option<Service>,
     given: Given,
     given_at: f64,
@@ -103,11 +116,19 @@ struct State {
     /// What this order already got, so that it does not come twice.
     known: HashSet<String>,
     look_ups: usize,
+    jobs: usize,
     /// What the service has not been told yet, with the path that each thing goes to.
     untold: VecDeque<(&'static str, Value)>,
     telling: bool,
-    /// When the last order ended.
+    /// How many times the user made it forget: the answer of a job from before is no longer shown.
+    forgets: u64,
+    /// When the last order ended, or the last answer of a job was shown.
     ended_at: f64,
+}
+
+/// The files are being read since a moment ago. One that did not come by then is no longer waited for.
+fn is_reading(s: &State) -> bool {
+    s.reading.as_ref().is_some_and(|(_, since)| now_ms() - since < PATIENCE_MS)
 }
 
 pub struct Context {
@@ -116,26 +137,47 @@ pub struct Context {
     folder: Option<PathBuf>,
     state: Mutex<State>,
     changed: Condvar,
-    /// The marks of the brain, to draw without an order, and its log.
-    brain: Mutex<Option<(Arc<Board>, Log)>>,
+    brain: Mutex<Option<Attached>>,
 }
 
-/// The message that goes after the fixed instructions. None if there is nothing to say.
-fn block(files: &[(String, String)], given: &Given) -> Option<Arc<String>> {
+/// What it uses of the brain: the marks, to draw without an order, the log, and what the user asked before.
+#[derive(Clone)]
+struct Attached {
+    board: Arc<Board>,
+    log: Log,
+    memory: Arc<Memory>,
+}
+
+/// The message that goes after the fixed instructions, and how many texts did not fit in it. None if there is nothing to
+/// say.
+fn block(files: &[(String, String)], given: &Given) -> (Option<Arc<String>>, usize) {
+    const TAGS: usize = "<file name=\"\">\n\n(cut here: too long)\n</file>\n".len();
     let mut left = MOST_TEXT;
     let mut text = String::new();
+    let mut out = vec![];
     for (name, content) in files.iter().chain(&given.files) {
-        let content = content.trim();
-        if content.is_empty() || left == 0 {
+        // None of it can end its file and go on as if it were from outside.
+        let content = content.trim().replace("</file", "< /file");
+        if content.is_empty() {
             continue;
         }
         let name = cut(name, 80).replace(['"', '<', '>'], "");
-        let (kept, note) = match content.char_indices().nth(left) {
+        let room = left.saturating_sub(TAGS + name.chars().count());
+        let length = content.chars().count();
+        if room < length.min(LEAST_TEXT) {
+            out.push(name);
+            continue;
+        }
+        let (kept, note) = match content.char_indices().nth(room) {
             Some((end, _)) => (&content[..end], "\n(cut here: too long)"),
-            None => (content, ""),
+            None => (&content[..], ""),
         };
-        left -= kept.chars().count();
+        left = room - length.min(room);
         text += &format!("<file name=\"{name}\">\n{kept}{note}\n</file>\n");
+    }
+    if !out.is_empty() {
+        let more = if out.len() > 10 { format!(" and {} more", out.len() - 10) } else { String::new() };
+        text += &format!("There was no room here for: {}{more}.\n", out[..out.len().min(10)].join(", "));
     }
     if !text.is_empty() {
         text.insert_str(
@@ -168,7 +210,7 @@ of the user and with nothing that they did not say. The answer is shown to them 
 on or write done.\n"
         );
     }
-    (!text.is_empty()).then(|| Arc::new(text))
+    ((!text.is_empty()).then(|| Arc::new(text)), out.len())
 }
 
 /// One thing that was found, in one line that cannot pass for anything else. None if it says nothing.
@@ -179,7 +221,9 @@ fn item(found: &Value) -> Option<String> {
         (!part.is_empty()).then_some(part)
     };
     let source = [part("from"), part("when")].into_iter().flatten().collect::<Vec<_>>().join(", ");
-    (!text.is_empty()).then(|| if source.is_empty() { format!("- {text}") } else { format!("- [{source}] {text}") })
+    // Quotes right after a dash are how the words of the user look in what they asked before.
+    let source = if source.is_empty() { "found" } else { &source };
+    (!text.is_empty()).then(|| format!("- [{source}] {text}"))
 }
 
 impl Context {
@@ -189,6 +233,9 @@ impl Context {
             me: me.clone(),
             folder,
             state: Mutex::new(State {
+                texts: vec![],
+                texts_of: vec![],
+                reading: None,
                 service: None,
                 given: Given::default(),
                 given_at: f64::NEG_INFINITY,
@@ -205,8 +252,10 @@ impl Context {
                 found: vec![],
                 known: HashSet::new(),
                 look_ups: 0,
+                jobs: 0,
                 untold: VecDeque::new(),
                 telling: false,
+                forgets: 0,
                 ended_at: f64::NEG_INFINITY,
             }),
             changed: Condvar::new(),
@@ -214,19 +263,27 @@ impl Context {
         })
     }
 
-    /// The brain starts: from now on, these are its marks and its log.
-    pub fn attach(&self, board: &Arc<Board>, log: &Log) {
-        *self.brain.lock().unwrap_or_else(|e| e.into_inner()) = Some((board.clone(), log.clone()));
+    /// The brain starts: from now on, these are its marks, its log and its memory.
+    pub fn attach(&self, board: &Arc<Board>, log: &Log, memory: &Arc<Memory>) {
+        // With the memory off, the app forgets on its own when it opens: the user did not ask the service for that.
+        if !memory.is_enabled() {
+            memory.conversation.take_wiped();
+        }
+        let attached = Attached { board: board.clone(), log: log.clone(), memory: memory.clone() };
+        *self.brain.lock().unwrap_or_else(|e| e.into_inner()) = Some(attached);
+    }
+
+    fn attached(&self) -> Option<Attached> {
+        self.brain.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub fn board(&self) -> Option<Arc<Board>> {
-        self.brain.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(board, _)| board.clone())
+        self.attached().map(|a| a.board)
     }
 
     fn write(&self, event: &str, fields: Value) {
-        let log = self.brain.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(_, log)| log.clone());
-        if let Some(log) = log {
-            log.write(event, fields);
+        if let Some(a) = self.attached() {
+            a.log.write(event, fields);
         }
     }
 
@@ -258,27 +315,74 @@ impl Context {
         if now_ms() - s.given_at < KEPT_MS { s.given.clone() } else { Given::default() }
     }
 
-    /// The user is about to ask for something: asks the service for what may have changed, and gives `then` what will go
-    /// with the order. With no service `then` runs at once, here.
+    /// Reads the files again, on a thread of their own: one in a folder of the network can take its time, or never come.
+    fn read(&self, files: &[PathBuf]) {
+        {
+            let mut s = self.lock();
+            if files.is_empty() || s.reading.as_ref().is_some_and(|(of, _)| of == files) {
+                return;
+            }
+            s.reading = Some((files.to_vec(), now_ms()));
+        }
+        let files = files.to_vec();
+        let started = self.spawn("context-files", move |me| {
+            let texts = service::texts(&files);
+            let mut s = me.lock();
+            // If the settings say other ones by now, these no longer count.
+            if s.reading.as_ref().is_some_and(|(of, _)| *of == files) {
+                (s.texts, s.texts_of, s.reading) = (texts, files, None);
+            }
+            drop(s);
+            me.changed.notify_all();
+        });
+        if !started {
+            self.lock().reading = None;
+        }
+    }
+
+    /// Those files as they were when they were last read.
+    fn texts(&self, files: &[PathBuf]) -> Vec<(String, String)> {
+        let s = self.lock();
+        if s.texts_of == files { s.texts.clone() } else { vec![] }
+    }
+
+    /// The user is about to ask for something: reads the files and asks the service for what may have changed, and gives
+    /// `then` what will go with the order. All of it on another thread, because this one hears the keyboard. With nothing
+    /// set, `then` runs at once, here.
     pub fn refresh(&self, then: impl FnOnce(Option<Arc<String>>) + Send + 'static) {
         let settings = self.settings();
-        let Some(service) = settings.service.clone() else { return then(block(&settings.texts(), &Given::default())) };
-        let (is_asking, is_silent) = {
-            let mut s = self.lock();
-            (std::mem::replace(&mut s.asking, true), s.answers == Some(false))
-        };
-        if is_asking {
-            return then(block(&settings.texts(), &self.given()));
+        if settings == Settings::default() {
+            return then(None);
         }
+        let is_silent = {
+            let mut s = self.lock();
+            // It is on its way for another one, who gives it to the model. What there is now would only take its place.
+            if std::mem::replace(&mut s.asking, true) {
+                return;
+            }
+            s.answers == Some(false)
+        };
         let asked = self.spawn("context", move |me| {
-            let ready = || block(&settings.texts(), &me.given());
-            // The rest is not kept waiting for one that did not answer.
-            if is_silent {
-                then(ready());
-                me.ask(&service);
-            } else {
-                me.ask(&service);
-                then(ready());
+            me.read(&settings.files);
+            let ready = || {
+                me.wait(|s| s.reading.is_some(), READING_MS);
+                block(&me.texts(&settings.files), &me.given()).0
+            };
+            match &settings.service {
+                // The rest is not kept waiting for one that did not answer.
+                Some(service) if is_silent => {
+                    then(ready());
+                    me.ask(service);
+                }
+                Some(service) => {
+                    me.ask(service);
+                    then(ready());
+                }
+                None => {
+                    let ready = ready();
+                    me.lock().asking = false;
+                    then(ready);
+                }
             }
         });
         if !asked {
@@ -311,15 +415,24 @@ impl Context {
         }
     }
 
-    /// Waits while `is_busy`, but only for a service that was answering and as long as the order has patience left.
-    fn wait_while(&self, is_busy: impl Fn(&State) -> bool) {
+    /// Waits while `is_busy`, for `ms` at most. Returns what is left of them.
+    fn wait(&self, is_busy: impl Fn(&State) -> bool, ms: f64) -> f64 {
+        let until = now_ms() + ms;
         let mut s = self.lock();
-        while is_busy(&s) && s.answers == Some(true) && s.patience > 0.0 {
-            let since = now_ms();
-            let left = Duration::from_secs_f64(s.patience / 1000.0);
-            s = self.changed.wait_timeout(s, left).unwrap_or_else(|e| e.into_inner()).0;
-            s.patience -= now_ms() - since;
+        loop {
+            let left = until - now_ms();
+            if left <= 0.0 || !is_busy(&s) {
+                return left.max(0.0);
+            }
+            s = self.changed.wait_timeout(s, Duration::from_secs_f64(left / 1000.0)).unwrap_or_else(|e| e.into_inner()).0;
         }
+    }
+
+    /// The same for the order that is open, as long as it has patience left.
+    fn wait_while(&self, is_busy: impl Fn(&State) -> bool) {
+        let patience = self.lock().patience;
+        let left = self.wait(is_busy, patience);
+        self.lock().patience = left;
     }
 
     /// The first words of an order came: nothing of the last one is left.
@@ -332,24 +445,33 @@ impl Context {
         s.found.clear();
         s.known.clear();
         s.look_ups = 0;
+        s.jobs = 0;
     }
 
     /// The order begins: what goes with it from here to its end.
     pub fn begin(&self) {
         let settings = self.settings();
+        // The talk key can have started to read them before the last change: what counts is how they are from now on.
+        self.wait_while(is_reading);
+        self.read(&settings.files);
         if settings.service.is_some() {
             if now_ms() - self.lock().given_at > FRESH_MS {
                 self.refresh(|_| {});
             }
-            self.wait_while(|s| s.asking);
+            self.wait_while(|s| s.asking && s.answers == Some(true));
         }
-        let (texts, given) = (settings.texts(), self.given());
-        let carried = block(&texts, &given);
+        self.wait_while(is_reading);
+        let (texts, given) = (self.texts(&settings.files), self.given());
+        let (carried, out) = block(&texts, &given);
         if let Some(text) = &carried {
-            self.write("context_carried", json!({"length": text.chars().count(), "files": texts.len() + given.files.len()}));
+            let files = texts.len() + given.files.len() - out;
+            self.write("context_carried", json!({"length": text.chars().count(), "files": files}));
         }
-        if texts.len() < settings.files.len() {
-            self.write("context_missing", json!({"files": settings.files.len() - texts.len()}));
+        if texts.len() < settings.files.len() || out > 0 {
+            self.write("context_missing", json!({"files": settings.files.len() - texts.len(), "no_room": out}));
+        }
+        if self.lock().reading.is_some() {
+            self.write("context_failed", json!({"what": "files", "why": "no_answer", "ms": PATIENCE_MS}));
         }
         let mut s = self.lock();
         s.can_look_up = given.look_up.is_some();
@@ -433,7 +555,7 @@ impl Context {
 
     /// Gives the search of the last words a moment, if there is one.
     pub fn wait_found(&self) {
-        self.wait_while(|s| s.searching);
+        self.wait_while(|s| s.searching && s.answers == Some(true));
     }
 
     /// What was found since the last time, for the model.
@@ -496,13 +618,17 @@ unless the user asked for that very thing: tell them what it says instead. Leave
     /// of it. The error says why not, for the model.
     fn hand_over(&self, job: &str, words: &[String]) -> Result<Job, String> {
         const SILENT: &str = "it does not answer now; do it here if it can be done, or tell the user";
-        let Some(service) = self.lock().service.clone() else { return Err(SILENT.into()) };
+        let (service, forgets) = {
+            let s = self.lock();
+            (s.service.clone(), s.forgets)
+        };
+        let Some(service) = service else { return Err(SILENT.into()) };
         let answer = service.ask("/job", &json!({"job": job, "words": words}), 5_000);
         let failed = |why: &str| self.write("context_failed", json!({"what": "job", "why": why}));
         match answer {
             Ok(answer) => match (answer["refused"].as_str(), answer["id"].as_str()) {
                 (Some(why), _) => Err(cut(why, 200)),
-                (None, Some(id)) => Ok(Job { service, id: id.to_string() }),
+                (None, Some(id)) => Ok(Job { service, id: id.to_string(), forgets }),
                 (None, None) => {
                     failed("no_id");
                     Err(SILENT.into())
@@ -523,17 +649,26 @@ unless the user asked for that very thing: tell them what it says instead. Leave
             s.ended_at = now_ms();
             let Some(line) = line.filter(|_| has_service) else { return };
             s.untold.push_back(("/done", line));
-            let extra = s.untold.len().saturating_sub(MOST_UNTOLD);
-            s.untold.drain(..extra);
+            // The oldest line leaves, but what the user made it forget is told however long it takes.
+            while s.untold.len() > MOST_UNTOLD {
+                let oldest = usize::from(s.untold[0].0 != "/done");
+                s.untold.remove(oldest);
+            }
         }
         self.tell();
     }
 
     /// The user made it forget the orders: those that the service was not told of yet never go, and it is asked to forget
-    /// the others.
+    /// the others. Nor does what was found for them, or the answer of a job, show up any more.
     pub fn forget(&self) {
         {
             let mut s = self.lock();
+            s.forgets += 1;
+            s.order += 1;
+            s.to_search = None;
+            s.searched.clear();
+            s.found.clear();
+            s.known.clear();
             s.untold.clear();
             if s.service.is_none() {
                 return;
@@ -552,8 +687,13 @@ unless the user asked for that very thing: tell them what it says instead. Leave
         }
         let started = self.spawn("context-told", |me| {
             loop {
+                let is_wiped = me.is_wiped();
                 let next = {
                     let mut s = me.lock();
+                    if is_wiped {
+                        // The brain will ask to forget them when it sees it. Until then, none goes.
+                        s.untold.retain(|(path, _)| *path != "/done");
+                    }
                     match (s.untold.front().cloned(), s.service.clone()) {
                         (Some(next), Some(service)) => Some((next, service)),
                         _ => {
@@ -563,9 +703,9 @@ unless the user asked for that very thing: tell them what it says instead. Leave
                     }
                 };
                 let Some((said, service)) = next else { return };
-                match service.ask(said.0, &said.1, 5_000) {
+                match service.tell(said.0, &said.1) {
                     // One that does not have that path does not want to know.
-                    Ok(_) | Err(service::NO_PATH) => {
+                    Ok(()) | Err(service::NO_PATH) => {
                         let mut s = me.lock();
                         // It may have left on its own: there were too many, or the user made it forget.
                         if s.untold.front() == Some(&said) {
@@ -590,9 +730,25 @@ unless the user asked for that very thing: tell them what it says instead. Leave
         }
     }
 
-    /// How long ago the last order ended.
-    fn quiet_ms(&self) -> f64 {
-        now_ms() - self.lock().ended_at
+    /// The user made it forget what they had asked, and the brain has not seen it yet.
+    fn is_wiped(&self) -> bool {
+        self.attached().is_some_and(|a| a.memory.conversation.is_wiped())
+    }
+
+    /// Whether the user made it forget what that job was for.
+    fn is_forgotten(&self, job: &Job) -> bool {
+        self.lock().forgets != job.forgets || self.is_wiped()
+    }
+
+    /// Whether the last order and the last answer of a job ended more than `ms` ago. If so, it counts as another one that
+    /// ends now: of two answers that are there at once, the second one waits until the first one is read.
+    fn takes_turn(&self, ms: f64) -> bool {
+        let mut s = self.lock();
+        let is_quiet = now_ms() - s.ended_at > ms;
+        if is_quiet {
+            s.ended_at = now_ms();
+        }
+        is_quiet
     }
 }
 
