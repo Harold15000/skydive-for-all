@@ -16,6 +16,8 @@ use crate::core::desktop::{AppInfo, AppLaunch, Desktop};
 use crate::core::geometry::{Point, Rect};
 use crate::core::os::Os;
 use crate::core::safety::{ElementRef, Pid, Target, WindowStamp, is_blocked_app};
+use crate::core::screen::FrameSource;
+use crate::core::screens::holding;
 
 /// The capsule's number in the window list. It does not clash with the compositor's: Hyprland gives memory addresses
 /// and sway small numbers.
@@ -116,6 +118,19 @@ impl LinDesktop {
         &self.compositor
     }
 
+    /// Asks the compositor for a window or a monitor, which can take the pointer with it.
+    fn ask<T>(&self, ask: impl FnOnce() -> T) -> T {
+        match self.watch.get() {
+            Some(watch) => watch.warping(ask),
+            None => ask(),
+        }
+    }
+
+    /// The name of the monitor at `display`.
+    fn output_at(&self, display: Rect) -> Option<String> {
+        self.frames.screens().into_iter().find(|s| s.monitor.rect == display).map(|s| s.monitor.id)
+    }
+
     /// The capsule as seen by the compositor (Hyprland lists it among its layers) or where it placed itself.
     fn capsule_stamp(&self, listed: &[Window]) -> Option<WindowStamp> {
         let capsule = self.capsule.get()?;
@@ -192,6 +207,12 @@ impl Desktop for LinDesktop {
         out
     }
 
+    /// The compositor says which one it is: an app can have a window on each monitor.
+    fn front_window(&self) -> Option<WindowStamp> {
+        let w = self.compositor.focused().filter(|w| w.pid != self.own && w.layer == 0 && !w.rect.is_empty())?;
+        Some(WindowStamp { id: w.id, pid: w.pid, bounds: w.rect, is_own: false, layer: w.layer })
+    }
+
     fn owns_keyboard(&self) -> bool {
         self.compositor.focused().is_some_and(|w| w.pid == self.own)
     }
@@ -225,11 +246,30 @@ impl Desktop for LinDesktop {
     }
 
     fn find_app(&self, name: &str) -> Option<AppLaunch> {
-        apps::find(&self.compositor, name, self.own)
+        apps::find(&self.compositor, name, self.own, None)
     }
 
     fn launch(&self, app: &AppLaunch) -> Result<(), String> {
-        apps::launch(&self.compositor, app, self.launch_prefix.as_deref())
+        self.ask(|| apps::launch(&self.compositor, app, self.launch_prefix.as_deref()))
+    }
+
+    fn find_app_on(&self, name: &str, display: Rect) -> Option<AppLaunch> {
+        let monitors = self.frames.places();
+        let is_there = |w: &Window| holding(&monitors, &w.rect).is_some_and(|at| monitors[at] == display);
+        apps::find(&self.compositor, name, self.own, Some(&is_there))
+    }
+
+    /// A new window opens on the monitor that has the keyboard.
+    fn launch_on(&self, app: &AppLaunch, display: Rect) -> Result<(), String> {
+        if let (None, Some(output)) = (app.window, self.output_at(display)) {
+            let _ = self.ask(|| self.compositor.focus_output(&output));
+        }
+        self.launch(app)
+    }
+
+    fn move_window(&self, window: u64, display: Rect) -> Result<(), String> {
+        let output = self.output_at(display).ok_or("that monitor is gone")?;
+        self.ask(|| self.compositor.move_to_output(window, &output))
     }
 
     fn is_in_front(&self, app: &AppLaunch) -> bool {

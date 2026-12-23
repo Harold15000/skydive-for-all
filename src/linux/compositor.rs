@@ -231,6 +231,34 @@ impl Compositor {
         }
     }
 
+    /// The keyboard, to the monitor with this name: the next window opens there.
+    pub fn focus_output(&self, name: &str) -> Result<(), String> {
+        match self {
+            Compositor::Hyprland(_) => {
+                let request = if self.hypr_lua() {
+                    format!("dispatch hl.dsp.focus({{ monitor = {} }})", lua_string(name))
+                } else {
+                    format!("dispatch focusmonitor {name}")
+                };
+                expect_ok(self.hypr(&request)?)
+            }
+            Compositor::Sway(_) => sway_ok(self.sway(0, &format!("focus output \"{name}\""))),
+            Compositor::Other => Err("this compositor does not let a monitor be chosen".into()),
+        }
+    }
+
+    /// Takes a window to the monitor with this name, and leaves it in front.
+    pub fn move_to_output(&self, id: u64, name: &str) -> Result<(), String> {
+        match self {
+            Compositor::Hyprland(_) => {
+                self.hypr_batch(&hypr_to_output(self.hypr_lua(), id, name))?;
+                self.focus_window(id)
+            }
+            Compositor::Sway(_) => sway_ok(self.sway(0, &format!("[con_id={id}] move container to output \"{name}\"; [con_id={id}] focus"))),
+            Compositor::Other => Err("this compositor does not let windows be moved".into()),
+        }
+    }
+
     /// Several Hyprland commands at once («keyword bindn …»). Errors if any did not return «ok».
     pub fn hypr_batch(&self, commands: &[String]) -> Result<(), String> {
         let reply = self.hypr(&format!("[[BATCH]]{}", commands.join(";")))?;
@@ -240,6 +268,16 @@ impl Compositor {
             Err(format!("hyprland: {}", reply.trim()))
         }
     }
+}
+
+/// What takes a window to another monitor in Hyprland, with its configuration in Lua or the classic one.
+fn hypr_to_output(lua: bool, id: u64, name: &str) -> Vec<String> {
+    if lua {
+        let name = lua_string(name);
+        return vec![format!("dispatch hl.dsp.window.move({{ window = \"address:0x{id:x}\", monitor = {name}, follow = true }})")];
+    }
+    // This one only moves the active window.
+    vec![format!("dispatch focuswindow address:0x{id:x}"), format!("dispatch movewindow mon:{name}")]
 }
 
 /// Any text as a quoted Lua string: backslashes, quotes and control characters, escaped.
@@ -456,6 +494,19 @@ mod tests {
         let list = sway_windows(&tree);
         assert_eq!(list.iter().map(|w| w.id).collect::<Vec<_>>(), vec![6, 5, 4]);
         assert_eq!(list[1].class, "xterm");
+    }
+
+    #[test]
+    fn a_window_goes_to_another_monitor_as_each_hyprland_says_it() {
+        assert_eq!(
+            hypr_to_output(true, 0x5a, "DP-1"),
+            ["dispatch hl.dsp.window.move({ window = \"address:0x5a\", monitor = \"DP-1\", follow = true })"]
+        );
+        // The classic one only moves the active window.
+        assert_eq!(
+            hypr_to_output(false, 0x5a, "DP-1"),
+            ["dispatch focuswindow address:0x5a", "dispatch movewindow mon:DP-1"]
+        );
     }
 
     #[test]

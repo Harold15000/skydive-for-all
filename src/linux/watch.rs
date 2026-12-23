@@ -91,6 +91,19 @@ struct Own {
     button_at: f64,
     /// Where the app last moved the pointer.
     pointer: Option<Point>,
+    /// The compositor is taking the pointer somewhere because the app asked for a window or a monitor.
+    is_warping: bool,
+}
+
+impl Own {
+    /// The pointer is there because of the app.
+    fn moved_pointer(&self, to: Point) -> bool {
+        self.is_warping || self.pointer.is_some_and(|own| is_close(own, to))
+    }
+}
+
+fn is_close(a: Point, b: Point) -> bool {
+    (a.x - b.x).abs() <= 1.5 && (a.y - b.y).abs() <= 1.5
 }
 
 struct Shared {
@@ -601,6 +614,17 @@ impl UserWatch {
 
     pub fn own_pointer(&self, at: Point) {
         self.shared.own.lock().unwrap_or_else(|e| e.into_inner()).pointer = Some(at);
+    }
+
+    /// Asks the compositor for a window or a monitor. It can take the pointer there, and that is not the user moving it.
+    pub fn warping<T>(&self, ask: impl FnOnce() -> T) -> T {
+        self.shared.own.lock().unwrap_or_else(|e| e.into_inner()).is_warping = true;
+        let reply = ask();
+        let at = self.compositor.cursor();
+        let mut own = self.shared.own.lock().unwrap_or_else(|e| e.into_inner());
+        own.pointer = at.or(own.pointer);
+        own.is_warping = false;
+        reply
     }
 
     /// The session is blocked: no input is sent.
@@ -1259,7 +1283,6 @@ fn shortcuts_loop(conn: Connection, tx: Sender<Raw>, shared: Arc<Shared>, talk_c
 /// While the companion acts, where the pointer is: if it moved without the companion moving it, it is the user.
 fn cursor_loop(compositor: Compositor, tx: Sender<Raw>, shared: Arc<Shared>) {
     let mut last: Option<Point> = None;
-    let close = |a: Point, b: Point| (a.x - b.x).abs() <= 1.5 && (a.y - b.y).abs() <= 1.5;
     while !shared.quit.load(Ordering::SeqCst) {
         if !shared.acting() {
             last = None;
@@ -1271,8 +1294,8 @@ fn cursor_loop(compositor: Compositor, tx: Sender<Raw>, shared: Arc<Shared>) {
             continue;
         }
         if let Some(p) = compositor.cursor() {
-            if !last.is_some_and(|l| close(l, p)) {
-                let own = shared.own.lock().unwrap_or_else(|e| e.into_inner()).pointer.is_some_and(|o| close(o, p));
+            if !last.is_some_and(|l| is_close(l, p)) {
+                let own = shared.own.lock().unwrap_or_else(|e| e.into_inner()).moved_pointer(p);
                 // From the previous location to the new one: the watcher measures the distance between the two.
                 if let (Some(l), false) = (last, own) {
                     let _ = tx.send(Raw::Move { at: l, own: false });
@@ -1350,6 +1373,17 @@ mod tests {
 
     fn device() -> Device {
         Device { path: PathBuf::from("/dev/null"), file: File::open("/dev/null").unwrap(), abs: (None, None) }
+    }
+
+    #[test]
+    fn the_pointer_that_goes_with_a_window_is_not_the_user() {
+        let mut own = Own::default();
+        assert!(!own.moved_pointer(Point::new(10.0, 10.0)));
+        own.pointer = Some(Point::new(10.0, 10.0));
+        assert!(own.moved_pointer(Point::new(11.0, 9.0)));
+        assert!(!own.moved_pointer(Point::new(40.0, 10.0)));
+        own.is_warping = true;
+        assert!(own.moved_pointer(Point::new(2_000.0, 500.0)));
     }
 
     #[test]
