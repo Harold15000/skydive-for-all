@@ -14,16 +14,20 @@ You need an OpenAI API key with credit: https://platform.openai.com/api-keys
 - **macOS (Apple silicon):** run `./install.sh` in Terminal. Then open the app and turn on the two permissions it asks for.
 - **Linux (Hyprland):** run `./install.sh` in a terminal.
 
-The installer asks for the key. Run it again to add the key later, or to update (quit the app first).
+The installer asks for the key. You can also write it later in the settings of the app. To update, quit the app and run the
+installer again.
 
 ## Use
 
 Open Skydive for All from your apps. Hold **Right Ctrl** (on a Mac, **Right Command**), say what you want and release it.
 Double-tap that key for hands-free. Click the capsule at the top of the screen for the menu.
 
+Its settings open with it: the talk key, your languages, what it has learned, how much it can spend and a button to pause it.
+You can close that window, and the app goes on.
+
 ## Uninstall
 
-Quit the app and delete:
+If you turned on “Open when the computer starts” in its settings, turn it off. Then quit the app and delete:
 
 - **Windows:** the folder `%LOCALAPPDATA%\Programs\Skydive for All` and the shortcut in the Start menu.
 - **macOS:** `Skydive for All` in Applications, and the folder `~/.local/share/skydive-for-all`.

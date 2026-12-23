@@ -7,7 +7,7 @@ Do not open a public issue. Only the latest release gets fixes.
 
 What we want to know about, for example:
 
-- a web page, or a program of another user, that gets to use the local API;
+- a web page, or a program of another user, that gets to use the local API or the settings, or to close the app;
 - the API key, the token or what the user says ending up in a log, an error or another program;
 - the app acting on a password manager, a sign-in window or a locked session;
 - an installer that writes outside its folders or follows a link.
