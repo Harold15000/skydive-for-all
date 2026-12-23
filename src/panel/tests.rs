@@ -508,10 +508,16 @@ fn what_is_not_in_place_says_so() {
     assert_eq!(change.json()["message"], ui().panel("not_yet"));
     // The page takes that away once it is in place.
     let state = |after: &str| r.page(&key, "GET", &format!("/panel/state{after}"), "").json();
-    let late = state("");
-    assert_eq!(late["settled"], false);
+    let mut seen = state("");
+    assert_eq!(seen["settled"], false);
     drop(stuck);
-    assert_eq!(state(&format!("?after={}", late["now"]))["settled"], true);
+    // One change and then the other.
+    for _ in 0..3 {
+        if seen["settled"] == false {
+            seen = state(&format!("?after={}", seen["now"]));
+        }
+    }
+    assert_eq!(seen["settled"], true);
     assert!(r.a.live.wait(5000.0) && r.a.shell.is_paused());
     assert_eq!((control("/resume").status, r.change(&key, "talk_key", json!(OTHER_KEY.0)).status), (200, 200));
 }
