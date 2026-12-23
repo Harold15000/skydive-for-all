@@ -6,6 +6,7 @@ Only the standard library, so that it runs as it is on Windows, macOS and Linux.
 """
 
 import base64
+import contextlib
 import json
 import os
 import pathlib
@@ -15,6 +16,7 @@ import socket
 import sqlite3
 import struct
 import subprocess
+import sys
 import threading
 import time
 import urllib.parse
@@ -34,13 +36,27 @@ FLAGS = [
     # Never heard: the test may run on a computer with somebody next to it.
     "--mute-audio",
 ]
-#: Seconds for the keyboard to be in the page that was opened.
-TO_FOCUS = 5
+#: Seconds for the browser to open, for a page to load and for the keyboard to be in it.
+TO_OPEN, TO_LOAD, TO_FOCUS = 30, 20, 5
+#: How a page is: the one that says that a site has trouble also loads.
+STATE = """(n => n && n.responseStatus >= 400 ? 'error ' + n.responseStatus : document.readyState)(
+    performance.getEntriesByType('navigation')[0])"""
+#: What Popen needs so that Ctrl+C stops these tests in order, and not what they have open.
+APART = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if sys.platform == "win32" else {"start_new_session": True}
+#: For the addresses of this computer, whatever proxy it uses for the others.
+LOCAL = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 #: «Reject all» to the cookies of Google, already answered: a new profile is asked on its first visit, a user is not.
 ANSWERED = [
     {"name": "SOCS", "value": "CAI", "domain": domain, "path": "/", "secure": True}
     for domain in (".google.com", ".youtube.com")
 ]
+
+
+def taken(port):
+    """Whether somebody is already on that port of this computer."""
+    with socket.socket() as door:
+        door.settimeout(1)
+        return door.connect_ex(("127.0.0.1", port)) == 0
 
 
 class Socket:
@@ -128,6 +144,9 @@ class Browser:
         self.next = 0
         self.lock = threading.Lock()
         self.wire = None
+        self.gone = False
+        if taken(port):
+            raise ConnectionError(f"another browser is open on port {port}")
         profile = pathlib.Path(profile)
         self.downloads = profile.parent / "downloads"
         self.downloads.mkdir(parents=True, exist_ok=True)
@@ -144,21 +163,26 @@ class Browser:
         self.process = subprocess.Popen(
             [program, f"--user-data-dir={profile}", f"--remote-debugging-port={port}", f"--lang={language}",
              f"--window-size={size[0]},{size[1]}", "--window-position=0,0", *FLAGS, *flags, "about:blank"],
-            env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **APART,
         )
-        self.wire = self._connect(port)
-        threading.Thread(target=self._listen, daemon=True).start()
-        self.call("Target.setAutoAttach", {"autoAttach": True, "waitForDebuggerOnStart": True, "flatten": True})
-        self._until(lambda: self.tabs(), 10, "no tab opened")
-        self.call("Storage.setCookies", {"cookies": ANSWERED})
-        self.open(pages)
+        try:
+            self.wire = Socket(self._address(port))
+            threading.Thread(target=self._listen, daemon=True).start()
+            self.call("Target.setAutoAttach", {"autoAttach": True, "waitForDebuggerOnStart": True, "flatten": True})
+            self._until(lambda: self.tabs(), 10, "no tab opened")
+            self.call("Storage.setCookies", {"cookies": ANSWERED})
+            self.open(pages)
+        except BaseException:
+            # Nobody else can close it, and the next one would find it there.
+            self.close()
+            raise
 
-    def _connect(self, port):
-        deadline = time.monotonic() + 30
+    def _address(self, port):
+        deadline = time.monotonic() + TO_OPEN
         while True:
             try:
-                with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/version", timeout=5) as answer:
-                    return Socket(json.load(answer)["webSocketDebuggerUrl"])
+                with LOCAL.open(f"http://127.0.0.1:{port}/json/version", timeout=5) as answer:
+                    return json.load(answer)["webSocketDebuggerUrl"]
             except OSError:
                 if time.monotonic() > deadline or self.process.poll() is not None:
                     raise
@@ -176,6 +200,9 @@ class Browser:
             self.next += 1
             number = self.next
             self.answers[number] = [threading.Event(), None]
+        # After that, and not before: if it closes now, whoever reads gives an answer to the ones that are written down.
+        if self.gone:
+            raise ConnectionError("the browser closed")
         message = {"id": number, "method": method, "params": params or {}}
         if session:
             message["sessionId"] = session
@@ -203,7 +230,10 @@ class Browser:
                         waiting[0].set()
                 else:
                     self._event(message)
-        except (OSError, ConnectionError, ValueError):
+        except (OSError, ValueError):
+            pass
+        finally:
+            self.gone = True
             for waiting in list(self.answers.values()):
                 waiting[1] = {"error": {"message": "the browser closed"}}
                 waiting[0].set()
@@ -244,46 +274,49 @@ class Browser:
         none has anything to say."""
         said = None
         for tab in self.tabs():
-            page = self.pages.get(tab["targetId"])
-            if page and (site is None or re.search(site, tab["url"])):
-                try:
-                    asked = {"expression": script, "returnByValue": True, "awaitPromise": True}
-                    given = self.call("Runtime.evaluate", asked, page)
-                except (RuntimeError, TimeoutError):
-                    continue
-                value = given.get("result", {}).get("value")
+            if site is None or re.search(site, tab["url"]):
+                value = self._in(tab["targetId"], script)
                 if value is True:
                     return True
                 said = value if said is None else said
         return said
+
+    def _in(self, tab, script):
+        """What the script gives in that tab. None, while it goes from one page to another."""
+        with contextlib.suppress(KeyError, RuntimeError, TimeoutError):
+            asked = {"expression": script, "returnByValue": True, "awaitPromise": True}
+            return self.call("Runtime.evaluate", asked, self.pages[tab]).get("result", {}).get("value")
 
     def open(self, pages):
         """Each one in a new tab, with the keyboard in the page, as for somebody who was using it."""
         pages = [page for page in pages if page != "about:blank"]
         if not pages:
             return
-        blank = self.tabs()[0]["targetId"]
+        blank, opened = self.tabs()[0]["targetId"], []
         for page in pages:
             # Its address goes later, when the local copies are in place in that tab. And the tab does not begin blank: there
             # the keyboard is in the address bar, and sometimes it stays.
             tab = self.call("Target.createTarget", {"url": "data:,"})["targetId"]
             self._until(lambda tab=tab: tab in self.pages, 10, "a tab did not open")
-            self.call("Page.navigate", {"url": page}, self.pages[tab])
+            if trouble := self.call("Page.navigate", {"url": page}, self.pages[tab]).get("errorText"):
+                raise ConnectionError(f"{page}: {trouble}")
+            opened.append((page, tab))
         self.call("Target.closeTarget", {"targetId": blank})
-        for _ in range(200):
-            sites = [re.escape(re.split("[?#]", page)[0]) for page in pages if page.startswith("http")]
-            states = [self.evaluate("document.readyState", site) for site in sites]
-            if all(s == "complete" for s in states):
-                break
-            time.sleep(0.1)
+        deadline = time.monotonic() + TO_LOAD
+        for page, tab in opened:
+            while (state := self._in(tab, STATE)) != "complete" and time.monotonic() < deadline:
+                time.sleep(0.1)
+            if state not in ("complete", "interactive"):
+                raise TimeoutError(f"{page} did not load: {state}")
         self._until(lambda: self.evaluate("document.hasFocus()") is True, TO_FOCUS,
                     "the keyboard is not in the page: the browser of the test has to be in front")
 
     def close(self):
-        try:
-            self.call("Browser.close", seconds=5)
-        except (OSError, RuntimeError, TimeoutError, ConnectionError):
-            pass
+        if self.wire:
+            with contextlib.suppress(OSError, RuntimeError):
+                self.call("Browser.close", seconds=5)
+        else:
+            self.process.kill()
         try:
             self.process.wait(8)
         except subprocess.TimeoutExpired:

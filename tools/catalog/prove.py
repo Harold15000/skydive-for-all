@@ -1,21 +1,25 @@
 """Tests the recipes that come with the app, with the real model: the same request with the recipe and without it, each time
 from zero. One goes out when it works three times out of three and is better than having none. See README.md.
 
-    python3 tools/catalog/prove.py --app APP --browser CHROME --key-file KEY                        the ones that go out
-    python3 tools/catalog/prove.py … --pending --only slack-message --write                         one that waits
+    python3 tools/catalog/prove.py --app APP --browser CHROME --key-file KEY --write                the ones that go out
+    python3 tools/catalog/prove.py … --pending --only slack-message                                 one that waits
 """
 
 import argparse
 import concurrent.futures
 import contextlib
+import ctypes
 import datetime
+import functools
 import hashlib
+import http.client
 import json
 import os
 import pathlib
 import plistlib
 import queue
 import re
+import shlex
 import shutil
 import signal
 import statistics
@@ -27,7 +31,7 @@ import time
 import urllib.error
 import urllib.request
 
-from browser import Browser, preference, visited
+from browser import APART, LOCAL, Browser, preference, taken, visited
 
 HERE = pathlib.Path(__file__).resolve().parent
 CATALOG = HERE.parent.parent / "src/core/memory/catalog.json"
@@ -42,18 +46,40 @@ MODEL = "gpt-6.1-terra"
 ENOUGH = 3
 #: More requests than any of these tasks needs: a run that gets lost does not go on forever.
 MOST_REQUESTS = 14
+#: In USD, what a run usually costs, and the most that it may: more than any of them has.
+USUALLY, A_RUN = 0.01, 0.05
+#: What each tier costs of what the app counts, which is always at the prices of the fast one.
+SHARE = {"standard": 0.5, "fast": 1}
 #: The seconds between opening the pages and asking, if the task does not say others.
 WARM = 2
 #: How long what the app did may take to be seen in the page.
 TO_SETTLE = 5
-#: What a task can have, and each of its checks: README.md says what they are.
+#: What a recipe can have, in the order in which it is written, what a task can, and each of its checks: README.md says what
+#: they are.
+OF_A_RECIPE = ("id", "replaces", "name", "systems", "not_on", "when", "said", "not", "app", "steps", "avoid", "tested",
+               "sources", "why", "proof")
 OF_A_TASK = {"say", "start", "warm", "replicas", "check", "programs", "before", "after"}
 OF_A_CHECK = {"url", "js", "site", "file", "answer", "preference", "is", "not_visited", "run", "gives"}
+#: The settings that say what there is on the screen of this computer. With any other, it is another test.
+OF_THE_PLACE = {"ignored_overlays"}
+#: Why the app stops when the recipe has nothing to do with it. And, whatever the reason, when somebody took over.
+NOT_ITS_FAULT = {"modelFailed", "budgetSpent", "foreignScreen", "sessionLocked", "cancelledByUser"}
+#: What OpenAI answers when it is no use to go on.
+NO_MORE = {"rate_limited", "quota_exceeded", "unauthorized"}
 #: The shortcuts that would bring something of whoever has the computer to the front.
 OTHER_WINDOWS = {
     "windows": "win, alt+tab, alt+shift+tab, ctrl+alt+tab, alt+esc, ctrl+esc, ctrl+shift+esc",
     "mac": "cmd+tab, cmd+shift+tab, cmd+space, cmd+h, ctrl+up, ctrl+down",
 }
+#: Where macOS has the programs; the same ones as in `src/mac/desktop.rs`.
+MAC_FOLDERS = ["/Applications", "/System/Applications", "/System/Applications/Utilities", "/System/Library/CoreServices",
+               "~/Applications"]
+#: What is always on the screen of a Mac and shows nothing of anybody, as macOS calls it in English and in Spanish.
+MAC_OVERLAYS = "Window Server, Dock, Control Center, Centro de control, Spotlight, TextInputMenuAgent, SystemUIServer"
+
+
+class NotRun(Exception):
+    """What happened says nothing about the recipe."""
 
 
 # The files.
@@ -83,7 +109,22 @@ def written(value):
 
 
 def save(path, value):
-    path.write_text(written(value), encoding="utf-8")
+    path.write_text(written(value), encoding="utf-8", newline="\n")
+
+
+def lines_of(path):
+    """What a file with a JSON in each line says. The last one can be cut."""
+    said = []
+    for line in path.read_text(encoding="utf-8", errors="replace").split("\n") if path.exists() else []:
+        with contextlib.suppress(ValueError):
+            said.append(json.loads(line))
+    return said
+
+
+def tasks_of(system):
+    """The tasks, each one with what is different in it on that system."""
+    return {name: {**{k: v for k, v in task.items() if k != "on"}, **task.get("on", {}).get(system, {})}
+            for name, task in load(TASKS).items()}
 
 
 # Whether a recipe goes out.
@@ -92,7 +133,7 @@ def save(path, value):
 def mark(recipe, task):
     """What was tested: with other steps, another task or another replica, the runs of before say nothing. Without a recipe,
     only the task."""
-    tested = [(recipe or {}).get(k) for k in ("when", "app", "steps", "avoid", "said")] + [task]
+    tested = [(recipe or {}).get(k) for k in ("when", "app", "steps", "avoid")] + [task]
     pages = [(REPLICAS / file).read_text(encoding="utf-8") for file in sorted(set(task.get("replicas", {}).values()))]
     return hashlib.sha256(json.dumps([tested, pages], sort_keys=True).encode()).hexdigest()[:12]
 
@@ -122,88 +163,105 @@ def better(with_it, without):
     )
 
 
+def same(record, where, but=()):
+    """Whether a run or a proof is of there: the system, the model and whatever else makes it another test."""
+    return all(record.get(k) == where.get(k) for k in ("system", "model", "tier", "set") if k not in but)
+
+
+def known(recipe, task, where):
+    """What it takes without the recipe, as it was measured when it was proven: to do it again for each version would cost
+    double. None, if the task was another. First, the one of this system; in another, the pages and the model are the same."""
+    proofs = [p for p in recipe.get("proof", []) if p.get("task") == mark(None, task) and same(p, where, but=("system",))]
+    for proof in sorted(proofs, key=lambda p: same(p, where), reverse=True):
+        return proof["without"] if same(proof, where) else {"system": proof["system"], **proof["without"]}
+    return None
+
+
 def verdict(recipe, task, runs, where):
     """The proof of a recipe and its figures, or None and why there is none; and whether there are enough runs to say so. Every
-    run of these steps counts, also the ones that failed: `where` is the system, the model and the tier."""
+    run of these steps with the last app counts, also the ones that failed. `where`: the system, the model and the rest that
+    has to be the same."""
 
-    def here(record):
-        return all(record.get(k) == v for k, v in where.items())
+    def of(marked):
+        return [r for r in runs if r["mark"] == marked and r["end"] != "not run" and same(r, where)]
 
-    def alike(record):
-        return all(record.get(k) == v for k, v in where.items() if k != "system")
-
-    runs = [r for r in runs if r["mark"] == mark(recipe if r["with"] else None, task) and r["end"] != "not run" and here(r)]
-    with_it = [r for r in runs if r["with"]]
-    without = summary([r for r in runs if not r["with"]])
-    if not without["runs"]:
-        # The ones of another system, if it was not measured in this one: the pages and the model are the same.
-        known = sorted(filter(alike, recipe.get("proof", [])), key=here, reverse=True)
-        if known:
-            without = known[0]["without"] if here(known[0]) else {"system": known[0]["system"], **known[0]["without"]}
-    ours = summary(with_it)
+    with_it, others = of(mark(recipe, task)), of(mark(None, task))
+    build = (with_it or others or [{}])[-1].get("build")
+    with_it = [r for r in with_it if r.get("build") == build]
+    ours, without = summary(with_it), summary([r for r in others if r.get("build") == build])
+    if without["runs"] < ENOUGH:
+        without = known(recipe, task, where) or without
+    enough = ours["runs"] >= ENOUGH
     missed = [r["text"] for r in with_it if recipe["name"] not in r["given"]]
+    not_asked = [say["text"] for say in task["say"] if say["text"] not in {r["text"] for r in with_it}]
     figures = (f"{ours['requests']} requests and {ours['seconds']} s with it, "
                f"{without['requests']} and {without['seconds']} without ({without['wins']} of {without['runs']})")
     if missed:
-        return None, f"it is not found by «{missed[0]}»", True
+        return None, f"it is not found by «{missed[0]}»", enough
     if ours["wins"] < ours["runs"]:
-        return None, f"it works {ours['wins']} of {ours['runs']} times: {figures}", True
-    if ours["runs"] < ENOUGH:
+        return None, f"it works {ours['wins']} of {ours['runs']} times: {figures}", enough
+    if not enough:
         return None, f"tested {ours['runs']} times with it, and it takes {ENOUGH}", False
+    if not_asked:
+        return None, f"not tested yet with «{not_asked[0]}»", False
     if without["runs"] < ENOUGH:
         return None, f"tested {without['runs']} times without it, and it takes {ENOUGH}", False
     # The seconds of another computer cannot be compared.
     if not better(ours, {**without, "seconds": 0} if "system" in without else without):
         return None, f"no better than having none: {figures}", True
-    last = max(with_it, key=lambda r: r["date"])
-    return {**where, "app": last["app"], "date": last["date"], "with": ours, "without": without}, figures, True
+    last = with_it[-1]
+    proof = {**where, "app": last["app"], "date": last["date"], "task": mark(None, task), "with": ours, "without": without}
+    return proof, figures, True
 
 
 def settle(catalog, pending, name, system, proof, why):
-    """Writes down what came out. A recipe that is proven goes into the catalog, with a number that nobody had. One that is
-    not, waits with the reason; and one that went out and fails now is not given on that system any more."""
-    shipped = next((r for r in catalog["recipes"] if r["name"] == name), None)
-    if shipped is None:
-        waiting = next(r for r in pending["recipes"] if r["name"] == name)
-        if proof is None:
-            waiting["why"] = why
-            return
-        pending["recipes"].remove(waiting)
-        number = waiting.pop("id", None)
-        if number is None:
-            number = f"f{catalog['next']}"
-            catalog["next"] += 1
-        waiting.pop("why", None)
-        catalog["recipes"].append({"id": number, **waiting, "proof": [proof]})
-        return
-    others = [p for p in shipped["proof"] if p["system"] != system]
-    if not others and not proof:
-        catalog["recipes"].remove(shipped)
-        del shipped["proof"]
-        pending["recipes"].append({**shipped, "why": why})
-        return
-    not_on = shipped.pop("not_on", {})
-    not_on.pop(system, None)
-    if proof:
-        others.append(proof)
-    else:
+    """Writes down what came out. A recipe that is proven goes into the catalog, with a number that nobody had, and is given
+    where it has not failed. One without any proof waits, with the reason."""
+    shipped = any(r["name"] == name for r in catalog["recipes"])
+    recipes = (catalog if shipped else pending)["recipes"]
+    at = next(i for i, r in enumerate(recipes) if r["name"] == name)
+    recipe = {k: v for k, v in recipes[at].items() if k != "why"}
+    proofs = [p for p in recipe.pop("proof", []) if p["system"] != system] + ([proof] if proof else [])
+    not_on = {k: v for k, v in recipe.pop("not_on", {}).items() if k != system}
+    if not proof:
         not_on[system] = why
-    shipped["proof"] = others
-    if not_on:
-        shipped["not_on"] = not_on
-    if not_on or shipped.get("systems"):
-        given = {s for s in shipped.get("systems") or SYSTEMS} | {system}
-        shipped["systems"] = [s for s in SYSTEMS if s in given and s not in not_on]
+    was = set(recipe.pop("systems", None) or SYSTEMS) | {system}
+    given = {s for s in was if s not in not_on} or was
+    recipe.update({"systems": [s for s in SYSTEMS if s in given]} if given != set(SYSTEMS) else {},
+                  **{"not_on": not_on} if not_on else {}, **{"proof": proofs} if proofs else {"why": why})
+    if proofs and "id" not in recipe:
+        recipe["id"] = f"f{catalog['next']}"
+        catalog["next"] += 1
+    recipe = {k: recipe[k] for k in sorted(recipe, key=OF_A_RECIPE.index)}
+    if bool(proofs) == shipped:
+        recipes[at] = recipe
+    else:
+        recipes.pop(at)
+        (catalog if proofs else pending)["recipes"].append(recipe)
+
+
+def write(came_out, tasks):
+    """Puts what came out in the files as they are now: somebody may have changed them since this program began."""
+    catalog, pending = load(CATALOG), load(PENDING)
+    now = {r["name"]: r for r in catalog["recipes"] + pending["recipes"]}
+    for recipe, proof, why in came_out:
+        name = recipe["name"]
+        if name in now and mark(now[name], tasks[name]) == mark(recipe, tasks[name]):
+            settle(catalog, pending, name, SYSTEM, proof, why)
+        else:
+            print(f"not written: {name} has changed since it was tested")
+    save(CATALOG, catalog)
+    save(PENDING, pending)
 
 
 # What it takes to run one.
 
 
 class Desk:
-    """A screen of its own, on Linux: a sway without a monitor. Nobody sees it, and it does not see anybody."""
+    """A screen for one run, on Linux: a sway without a monitor. Nobody sees it, and it does not see anybody. What the model
+    left open in it ends with it."""
 
     def __init__(self, folder, size):
-        folder.mkdir(parents=True, exist_ok=True)
         # The name of a socket has to fit in 108 bytes, and the one of the work folder can be long.
         self.sockets = tempfile.TemporaryDirectory(prefix="prove-")
         run = pathlib.Path(self.sockets.name)
@@ -215,8 +273,7 @@ class Desk:
         env.update(XDG_RUNTIME_DIR=str(run), PULSE_SERVER="unix:/nonexistent/pulse", XDG_CURRENT_DESKTOP="sway")
         alone = dict(env, WLR_BACKENDS="headless", WLR_RENDERER="pixman", WLR_LIBINPUT_NO_DEVICES="1")
         with open(folder / "sway.log", "w") as log:
-            self.process = subprocess.Popen(["sway", "-c", str(config)], env=alone, stdout=log, stderr=log,
-                                            start_new_session=True)
+            self.process = subprocess.Popen(["sway", "-c", str(config)], env=alone, stdout=log, stderr=log, **APART)
         for _ in range(100):
             screens = [p for p in run.glob("wayland-*") if p.is_socket()]
             doors = list(run.glob("sway-ipc.*.sock"))
@@ -224,6 +281,7 @@ class Desk:
                 break
             time.sleep(0.1)
         else:
+            self.close()
             raise RuntimeError(f"sway did not start: see {folder / 'sway.log'}")
         self.env = dict(env, WAYLAND_DISPLAY=str(screens[0]), SWAYSOCK=str(doors[0]))
         self.flags = ["--ozone-platform=wayland"]
@@ -232,14 +290,14 @@ class Desk:
         """The only program that is installed in this desk is the browser of the test."""
         entry = folder / "data" / "applications" / "google-chrome.desktop"
         entry.parent.mkdir(parents=True)
-        started = " ".join([browser, f"--user-data-dir={profile}", *self.flags])
+        started = shlex.join([browser, f"--user-data-dir={profile}", *self.flags]).replace("%", "%%")
         entry.write_text(f"[Desktop Entry]\nType=Application\nName=Google Chrome\nExec={started} %U\n"
-                         "Categories=Network;WebBrowser;\n")
+                         "Categories=Network;WebBrowser;\n", encoding="utf-8")
         return dict(self.env, XDG_DATA_HOME=str(folder / "data"), XDG_DATA_DIRS=str(folder / "none"))
 
     def close(self):
         self.process.terminate()
-        self.process.wait(10)
+        ended(self.process, 10)
         self.sockets.cleanup()
 
 
@@ -247,7 +305,8 @@ class Here:
     """Windows and macOS: the screen of whoever runs the tests, with the programs that are installed."""
 
     env = None
-    flags = ()
+    # In front of the desktop, with the names of the files that somebody has in it.
+    flags = ("--start-maximized",)
 
     def programs(self, folder, browser, profile):
         return dict(os.environ, XDG_DATA_HOME=str(folder / "data"))
@@ -256,64 +315,111 @@ class Here:
         pass
 
 
-def guard(system, browser, profile, recipes, allowed):
+def ended(process, seconds):
+    """Waits for a program to end, and does not wait forever."""
+    try:
+        process.wait(seconds)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(seconds)
+
+
+def guard(system, browser, profile, installed):
     """The settings for the computer of somebody: the screen goes to the model only while all that is on it was opened by
     the test, and no other program is opened or brought to the front."""
-    program = pathlib.PureWindowsPath(browser).stem if system == "windows" else bundle(browser)
-    # With an account in them: the apps that the local copies stand in for, and the browsers as the menu opens them.
-    theirs = {r["app"].lower() for r in recipes if r.get("app")} | {"microsoft edge", "google chrome", "chromium"}
+    program = pathlib.PureWindowsPath(browser).stem if system == "windows" else bundle(pathlib.Path(browser).parents[2])
+    if not program:
+        raise NotRun(f"{browser} is not the executable of an app")
     return {
         "only_new_windows": "yes",
-        "allowed_apps": ", ".join([program, *allowed]),
+        "allowed_apps": program,
         "browser_profile": str(profile),
-        "blocked_apps": ", ".join(sorted(theirs)),
+        # Also the browser, as the menu opens it: with the accounts of whoever is there. The one of the test is told apart by
+        # the name of its executable.
+        "blocked_apps": ", ".join(sorted({name.lower() for name in installed} - {program.lower()})),
         "blocked_keys": OTHER_WINDOWS[system],
-        **({"ignored_overlays": "Window Server, Dock"} if system == "mac" else {}),
+        **({"ignored_overlays": MAC_OVERLAYS} if system == "mac" else {}),
     }
 
 
-def bundle(program):
-    """How macOS calls the app that this executable is in."""
-    with open(pathlib.Path(program).parent.parent / "Info.plist", "rb") as file:
-        return plistlib.load(file)["CFBundleIdentifier"]
+def bundle(app):
+    """The identifier of an app of macOS, or nothing if it has none."""
+    try:
+        return plistlib.loads((app / "Contents" / "Info.plist").read_bytes()).get("CFBundleIdentifier", "")
+    except (OSError, ValueError, plistlib.InvalidFileException):
+        return ""
 
 
-def not_allowed(task, allowed):
-    """The programs that a task opens, besides the browser, and that nobody said it could."""
-    known = {a.lower() for a in allowed}
-    return [p for p in task.get("programs", []) if p.lower() not in known]
+def installed(system):
+    """The names by which the app would find the programs of this computer, for none of them to be opened."""
+    if system == "windows":
+        ask = ("$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = [Text.Encoding]::UTF8; (Get-StartApps).Name; "
+               "(Get-Process | Where-Object MainWindowTitle).ProcessName")
+        names = command(["powershell", "-NoProfile", "-Command", ask], must=True).split("\n")
+    else:
+        apps = [app for folder in MAC_FOLDERS for app in pathlib.Path(folder).expanduser().glob("*.app")]
+        apps += map(pathlib.Path, re.findall(r"^(/.*?\.app)/Contents/MacOS/", command(["ps", "-axo", "comm="]), re.M))
+        names = [name for app in apps for name in (app.stem, bundle(app))]
+    names = {name.strip() for name in names} - {""}
+    # In a setting, a comma ends a name and a # begins a comment.
+    if odd := {name for name in names if re.search("[,#]", name)}:
+        print(f"because of its name, it could be opened: {'; '.join(sorted(odd))}")
+    if not names - odd:
+        raise NotRun("the programs of this computer could not be listed")
+    return sorted(names - odd)
+
+
+def not_permitted():
+    """What macOS does not let this terminal do, nor what it opens. The app asks for what it misses, and it begins by taking it
+    away from the one that is installed."""
+    system = ctypes.CDLL("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
+    asked = {"Accessibility": system.AXIsProcessTrusted, "Screen Recording": system.CGPreflightScreenCaptureAccess}
+    for question in asked.values():
+        question.restype = ctypes.c_bool
+    return [name for name, question in asked.items() if not question()]
+
+
+def data_of(folder):
+    """Where the app has its data when a test opens it in that folder. On Windows, they are next to the program."""
+    return folder / "app" / "data" if SYSTEM == "windows" else folder / "data" / NAME
+
+
+def log_of(data):
+    return [event for file in sorted((data / "logs").glob("*.jsonl")) for event in lines_of(file)]
+
+
+def spent(data):
+    """In USD, at the prices of the fast tier: the app does not count with others."""
+    return sum(line.get("usd") or 0 for line in lines_of(data / "spend.jsonl"))
 
 
 class App:
     """The app, with a data folder of its own, for one task."""
 
     def __init__(self, program, folder, settings, env, key):
-        if SYSTEM == "windows":
-            # There, the data are next to the program.
-            home = folder / "app"
-            home.mkdir(parents=True)
-            program = shutil.copy2(program, home)
-            self.data = home / "data"
-        else:
-            self.data = folder / "data" / NAME
+        self.data = data_of(folder)
         self.data.mkdir(parents=True, mode=0o700)
+        if SYSTEM == "windows":
+            program = shutil.copy2(program, self.data.parent)
         (self.data / f"{NAME}.conf").write_text("".join(f"{k} = {v}\n" for k, v in settings.items()), encoding="utf-8")
         self.url = f"http://127.0.0.1:{settings['port']}"
+        if taken(settings["port"]):
+            raise NotRun(f"the app did not start: somebody is on its port, {settings['port']}")
         env = dict(env, SKYDIVE_CATALOG=str(folder / "recipes.json"))
         if key:
             env["OPENAI_API_KEY"] = key
         with open(folder / "app.log", "w") as log:
-            self.process = subprocess.Popen([str(program)], env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+            self.process = subprocess.Popen([str(program)], env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, **APART)
         for _ in range(100):
             with contextlib.suppress(OSError, ValueError):
-                self.call("GET", "/status")
-                return
+                if self.call("GET", "/status").get("ok"):
+                    return
             if self.process.poll() is not None:
                 break
             time.sleep(0.1)
         said = (folder / "app.log").read_text(errors="replace").strip()
         self.close()
-        raise RuntimeError(f"the app did not start: {said or 'is it already open?'}")
+        raise NotRun(f"the app did not start: {said or 'is it already open?'}")
 
     def ask(self, method, path, body=None, seconds=10):
         token = (self.data / "token").read_text(encoding="utf-8").strip()
@@ -321,7 +427,7 @@ class App:
             self.url + path, None if body is None else json.dumps(body).encode(),
             {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}, method=method)
         try:
-            with urllib.request.urlopen(request, timeout=seconds) as answer:
+            with LOCAL.open(request, timeout=seconds) as answer:
                 return answer.read()
         except urllib.error.HTTPError as e:
             return e.read()
@@ -329,29 +435,10 @@ class App:
     def call(self, *request, **more):
         return json.loads(self.ask(*request, **more) or b"{}")
 
-    def log(self):
-        lines = []
-        for file in sorted((self.data / "logs").glob("*.jsonl")):
-            for line in file.read_text(encoding="utf-8", errors="replace").splitlines():
-                with contextlib.suppress(ValueError):
-                    lines.append(json.loads(line))
-        return lines
-
-    def spent(self):
-        """In USD, at the prices of the fast tier: the app does not count with others."""
-        file = self.data / "spend.jsonl"
-        if not file.exists():
-            return 0.0
-        return sum(json.loads(line).get("usd") or 0 for line in file.read_text(encoding="utf-8").splitlines() if line.strip())
-
     def close(self):
         with contextlib.suppress(OSError, ValueError):
             self.call("POST", "/quit")
-        try:
-            self.process.wait(8)
-        except subprocess.TimeoutExpired:
-            self.process.kill()
-            self.process.wait(8)
+        ended(self.process, 8)
 
 
 # Whether what was asked for is done.
@@ -382,7 +469,7 @@ def holds(check, browser, note):
         return False
     if "js" in check and browser.evaluate(check["js"], check.get("site")) is not True:
         return False
-    if "answer" in check and not re.search(check["answer"], note or ""):
+    if "answer" in check and not re.search(check["answer"], note):
         return False
     if "file" in check and not list(browser.downloads.glob(check["file"])):
         return False
@@ -396,135 +483,243 @@ def holds_after(check, profile):
     return "not_visited" not in check or not any(check["not_visited"] in url for url in visited(profile))
 
 
-def command(line):
-    """What a program of the system says."""
-    done = subprocess.run(line, capture_output=True, text=True, timeout=20, check=False)
-    return (done.stdout + done.stderr).strip()
+def seen(look, otherwise):
+    """What there is in the browser, and what went wrong with it: the model may have closed it."""
+    try:
+        return look(), None
+    except (OSError, RuntimeError, ValueError) as e:
+        return otherwise, f"{type(e).__name__}: {e}"
+
+
+def command(line, must=False):
+    """What a program of the system says. With `must`, it has to go well."""
+    try:
+        done = subprocess.run(line, capture_output=True, encoding="utf-8", errors="replace", timeout=60, check=False)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise NotRun(f"{line[0]}: {e}") from e
+    said = (done.stdout + done.stderr).strip()
+    if must and done.returncode:
+        raise NotRun(f"{line[0]}: {said or done.returncode}")
+    return said
+
+
+def figures(events, names):
+    """What the log of the app tells about a run. `names`: the ones of the recipes, by the number that the app gave them."""
+    first = {e.get("event"): e for e in reversed(events)}
+    started, ended = first.get("task_started"), first.get("task_ended")
+    found = [number for e in events if e.get("event") == "recipes_searched" for number in e.get("found", [])]
+    return {
+        "app": first.get("session_started", {}).get("version", "?"),
+        "requests": sum(1 for e in events if e.get("event") == "request_sent"),
+        "seconds": round((ended["t_ms"] - started["t_ms"]) / 1000, 2) if started and ended else None,
+        "given": [names.get(number, number) for number in found],
+    }
 
 
 class Bench:
-    def __init__(self, args, recipes, tasks):
-        self.args = args
-        self.recipes = recipes
-        self.tasks = tasks
-        self.key = os.environ.get("OPENAI_API_KEY")
-        if args.key_file:
-            self.key = pathlib.Path(args.key_file).expanduser().read_text(encoding="utf-8").strip()
-        self.spent = 0.0
-        self.stop = None
-        self.lock = threading.Lock()
+    """Runs them, one after another in each lane, while there is money for the next one and nothing stops it."""
+
+    def __init__(self, args, recipes, tasks, record):
+        self.args, self.recipes, self.tasks, self.record = args, recipes, tasks, record
+        self.key = None if args.simulated else own_key(args.key_file)
+        self.spent, self.running, self.spoiled, self.stop = 0.0, 0, 0, None
+        self.turn = threading.Condition()
         self.lanes = queue.Queue()
-        self.desks = []
         for n in range(args.lanes):
             # By its port: two of these programs with other ports can share the work folder.
-            folder = args.work / f"lane{args.port + n}"
-            desk = Desk(folder, args.size) if SYSTEM == "linux" else Here()
-            self.desks.append(desk)
-            self.lanes.put((folder, args.port + n, args.port + args.lanes + n, desk))
+            self.lanes.put((args.work / f"lane{args.port + n}", args.port + n, args.port + args.lanes + n))
 
-    def close(self):
-        for desk in self.desks:
-            desk.close()
+    @functools.cached_property
+    def build(self):
+        """Which app it is: two with the same version can be different."""
+        return hashlib.sha256(self.args.app.read_bytes()).hexdigest()[:12]
+
+    @functools.cached_property
+    def installed(self):
+        return installed(SYSTEM)
+
+    def halt(self, why):
+        """What has begun ends, and nothing else begins."""
+        with self.turn:
+            self.stop = self.stop or why
+            self.turn.notify_all()
+
+    def look(self, name):
+        """On the screen of somebody, before paying for anything: whether what is on it would spoil every run."""
+        lane, self.running = self.lanes.get(), 1
+        run = self._run(name, False, 0, *lane, model="simulated")
+        self.lanes.put(lane)
+        if run["end"] == "not run":
+            sys.exit(f"nothing was run, because it would not count. {run['note']}")
 
     def run(self, name, with_it, turn):
-        """One request, from zero. None, if there was no money left for it."""
-        lane = self.lanes.get()
+        """One request, from zero, and once more if it was spoiled. None, if nothing else can begin."""
+        lane, run = self.lanes.get(), None
         try:
-            trouble = ""
             for _ in range(2):
-                if self.stop or self.spent >= self.args.budget:
-                    return None
-                try:
-                    return self._run(name, with_it, turn, *lane)
-                except (OSError, RuntimeError, TimeoutError) as e:
-                    # The browser or the desk: it says nothing about the recipe.
-                    trouble = f"{type(e).__name__}: {e}"
-            return {**self._about(name, with_it, turn), "ok": False, "end": "not run", "note": trouble, "requests": 0,
-                    "seconds": None, "usd": 0.0, "given": []}
+                if not self._begins():
+                    break
+                run = self._run(name, with_it, turn, *lane)
+                if run["end"] != "not run":
+                    break
+            if run:
+                self._keep(run)
+            return run
+        except BaseException:
+            # Here, and not where it is waited for: this lane would begin the next one before that.
+            self.halt("This program broke.")
+            raise
         finally:
             self.lanes.put(lane)
 
-    def _about(self, name, with_it, turn):
-        task = self.tasks[name]
-        say, _ = asked(task, turn)
-        recipe = next(r for r in self.recipes if r["name"] == name)
-        return {"recipe": name, "with": with_it, "turn": turn, "mark": mark(recipe if with_it else None, task),
-                **self.args.where, "in": say["in"], "text": say["text"], "date": datetime.date.today().isoformat()}
+    def _begins(self):
+        """Whether there is money for another run. The ones that are running may still need all of theirs."""
+        with self.turn:
+            while not self.stop and (short := self.args.budget - self.spent - (self.running + 1) * A_RUN < 0) and self.running:
+                self.turn.wait()
+            if not self.stop and short:
+                self.halt(f"There is not enough left of --budget {self.args.budget}: a run may need {A_RUN} USD.")
+            self.running += not self.stop
+            return not self.stop
 
-    def _run(self, name, with_it, turn, lane, port, debug_port, desk):
-        task = self.tasks[name]
+    def _keep(self, run):
+        """In the record as soon as it ends: whatever happens after that, it was paid for."""
+        with self.turn:
+            with self.record.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(run) + "\n")
+            print(line_of(run), flush=True)
+            self.spoiled = self.spoiled + 1 if run["end"] == "not run" else 0
+            if self.spoiled == 2:
+                self.halt(f"Two in a row could not be run. {run['note']}")
+
+    def _run(self, name, with_it, turn, folder, port, debug_port, model=None):
+        """One try. What it spends counts, however it ends."""
+        recipe, task = next(r for r in self.recipes if r["name"] == name), self.tasks[name]
         say, its = asked(task, turn)
-        folder = lane / "now"
-        if folder.exists():
-            shutil.rmtree(folder)
-        folder.mkdir(parents=True)
-        save(folder / "recipes.json", {"next": 9999, "recipes": self.recipes})
+        data, usd, names = None, 0.0, {}
+        try:
+            if folder.exists():
+                shutil.rmtree(folder)
+            folder.mkdir(parents=True)
+            data = data_of(folder)
+            # The ones that the app has here and the one that is tested, which may be one that is not given here any more.
+            given = [r for r in self.recipes if r is recipe or SYSTEM in r.get("systems", SYSTEMS)]
+            save(folder / "recipes.json", {"next": 9999, "recipes": [{**r, "systems": [SYSTEM]} for r in given]})
+            settings = self._settings(port, with_it, say, folder / "profile", model)
+            done = self._do(task, say, its, given, folder, settings, debug_port, names)
+        except Exception as e:
+            # The browser, the computer or this program: it says nothing about the recipe.
+            done = {"ok": False, "end": "not run", "note": str(e) if isinstance(e, NotRun) else f"{type(e).__name__}: {e}"}
+        finally:
+            if data:
+                usd = spent(data) * SHARE[self.args.tier]
+            with self.turn:
+                self.running -= 1
+                self.spent += usd
+                self.turn.notify_all()
+        events = log_of(data) if data else []
+        if why := self._no_more(events, model or self.args.where["model"]):
+            self.halt(why)
+            done = {**done, "ok": False, "end": "not run", "note": why}
+        if data:
+            self._copy(data, f"{name}-{'with' if with_it else 'without'}-{turn}")
+        return {"recipe": name, "with": with_it, "turn": turn, "mark": mark(recipe if with_it else None, task),
+                **self.args.where, "build": self.build, "in": say["in"], "text": say["text"],
+                "date": datetime.date.today().isoformat(), "usd": round(usd, 5), **figures(events, names), **done}
+
+    def _do(self, task, say, its, given, folder, settings, debug_port, names):
+        """The task, in a folder without anything. What the app answered, and whether it is done."""
         profile = folder / "profile"
         replicas = {site: REPLICAS / file for site, file in task.get("replicas", {}).items()}
         for line in its["before"]:
-            command(line)
+            command(line, must=True)
         try:
-            env = desk.programs(folder, self.args.browser, profile)
-            # The app goes first: with `only_new_windows`, what was open before it is not of the test.
+            # The app goes before the browser: with `only_new_windows`, what was open before it is not of the test.
             with (
-                contextlib.closing(App(self.args.app, folder, self._settings(port, with_it, say, profile), env, self.key)) as app,
+                contextlib.closing(Desk(folder, self.args.size) if SYSTEM == "linux" else Here()) as desk,
+                contextlib.closing(App(self.args.app, folder, settings, desk.programs(folder, self.args.browser, profile),
+                                       self.key)) as app,
                 contextlib.closing(Browser(self.args.browser, profile, debug_port, task.get("start", ["about:blank"]), replicas,
                                            say["in"], self.args.size, desk.env, desk.flags)) as browser,
             ):
+                # The number of each one is another every time that the app opens.
+                ours = {r["when"]: r["name"] for r in given}
+                names.update({r["id"]: ours[r["when"]] for r in app.call("GET", "/recipes")["memory"]["recipes"]})
                 time.sleep(task.get("warm", WARM))
                 answer = app.call("POST", "/task", {"text": say["text"], "wait": True, "max_s": 150}, seconds=170)
-                result = answer.get("result") or {"end": answer.get("error", "?"), "note": answer.get("message", "")}
+                result = answer.get("result") or {"end": answer.get("error"), "note": answer.get("message")}
+                end, reason, note = result.get("end"), result.get("reason") or "", result.get("note") or ""
+                if reason == "cancelledByUser" or reason.startswith("takeover"):
+                    self.halt("Somebody stopped it.")
+                    raise NotRun(f"{reason}: {note}")
+                if reason in NOT_ITS_FAULT:
+                    raise NotRun(f"{reason}: {note}")
                 until = time.monotonic() + TO_SETTLE
-                while not (good := all(holds(c, browser, result.get("note")) for c in its["check"])) and time.monotonic() < until:
+                while True:
+                    good, trouble = seen(lambda: all(holds(c, browser, note) for c in its["check"]), False)
+                    if good or time.monotonic() > until:
+                        break
                     time.sleep(0.25)
-                urls = browser.urls()
+                urls = seen(browser.urls, [])[0]
                 # What was left on the screen, to understand the ones that go wrong.
-                (app.data / "last.jpg").write_bytes(app.ask("GET", "/screen"))
-            good = good and all(holds_after(c, profile) for c in its["check"])
+                with contextlib.suppress(OSError):
+                    (app.data / "last.jpg").write_bytes(app.ask("GET", "/screen"))
+            if good:
+                good, trouble = seen(lambda: all(holds_after(c, profile) for c in its["check"]), False)
         finally:
             for line in its["after"]:
-                command(line)
-        kept = self.args.work / "runs" / f"{name}-{'with' if with_it else 'without'}-{turn}"
-        if kept.exists():
-            shutil.rmtree(kept)
-        shutil.copytree(app.data, kept, ignore=shutil.ignore_patterns("token"))
-        return {**self._about(name, with_it, turn), **self._figures(app.log(), app.spent()), "check": good,
-                "ok": good and result.get("end") in ("finished", "answered"), "end": result.get("end"),
-                "note": (result.get("note") or "")[:300], "urls": urls}
+                with contextlib.suppress(NotRun):
+                    command(line)
+        return {"check": good, "ok": good and end in ("finished", "answered"), "end": end, "note": note[:300], "urls": urls,
+                **({"looked": trouble} if trouble else {})}
 
-    def _figures(self, events, usd):
-        """What the log of the app tells about a run."""
-        usd *= 1 if self.args.tier == "fast" else 0.5
-        with self.lock:
-            self.spent += usd
-        failed = [json.dumps(e) for e in events if e.get("event") == "request_failed"]
-        if any(word in e for e in failed for word in ("429", "quota", "credit")):
-            self.stop = "OpenAI answered 429: there is no credit left, or too many requests."
-        first = {e.get("event"): e for e in reversed(events)}
-        started, ended = first.get("task_started"), first.get("task_ended")
-        names = {r["id"]: r["name"] for r in self.recipes}
-        given = [i for e in events if e.get("event") == "recipes_searched" for i in e.get("found", [])]
-        return {
-            "app": first.get("session_started", {}).get("version", "?"),
-            "requests": sum(1 for e in events if e.get("event") == "request_sent"),
-            "seconds": round((ended["t_ms"] - started["t_ms"]) / 1000, 2) if started and ended else None,
-            "usd": round(usd, 5),
-            "given": [names.get(i, i) for i in given],
-        }
+    def _no_more(self, events, model):
+        """Why nothing else can be run after that one, which does not count either."""
+        if no := sorted({e["failure"] for e in events if e.get("event") == "request_failed" and e.get("failure") in NO_MORE}):
+            return f"OpenAI answered {' and '.join(no)}."
+        used = {e["model"] for e in events if e.get("event") == "session_started" and "model" in e} - {model}
+        return f"The app uses {' and '.join(sorted(used))}, and these tests are of {model}." if used else None
 
-    def _settings(self, port, with_it, say, profile):
+    def _copy(self, data, name):
+        """What the app wrote, to look at it later. The screen of somebody, only if the model could see it."""
+        kept = self.args.work / "runs" / name
+        try:
+            if kept.exists():
+                shutil.rmtree(kept)
+            if data.exists():
+                shutil.copytree(data, kept, ignore=shutil.ignore_patterns("token"))
+        except OSError as e:
+            print(f"what the app wrote is not in {kept}: {e}")
+
+    def _settings(self, port, with_it, say, profile, model):
         return {
             "port": port,
             "language": "es" if say["in"].startswith("es") else "en",
-            "budget_usd": round(max(self.args.budget - self.spent, 0.01), 3),
+            "budget_usd": round(A_RUN / SHARE[self.args.tier], 3),
             "max_steps": MOST_REQUESTS,
             "tier": "fast" if self.args.tier == "fast" else "",
             "companion": "no",
             "only_esc_stops": "yes",
             "catalog": "yes" if with_it else "no",
-            **({} if SYSTEM == "linux" else guard(SYSTEM, self.args.browser, profile, self.recipes, self.args.allow)),
+            **({} if SYSTEM == "linux" or self.args.clean else guard(SYSTEM, self.args.browser, profile, self.installed)),
             **self.args.set,
+            **({"model": model} if model else {}),
         }
+
+
+def own_key(file):
+    """The OpenAI key, from a file of any editor or from the environment. What is there is never shown."""
+    key, where = os.environ.get("OPENAI_API_KEY", ""), "OPENAI_API_KEY"
+    if file:
+        where = pathlib.Path(file).expanduser()
+        try:
+            raw = where.read_bytes()
+        except OSError as e:
+            sys.exit(f"{where}: {e.strerror}")
+        key = raw.decode("utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig", errors="replace")
+    if not re.fullmatch("[!-~]+", key.strip()):
+        sys.exit(f"{where}: it has to have the OpenAI key, in one line and nothing else")
+    return key.strip()
 
 
 def ask_openai(key):
@@ -535,72 +730,109 @@ def ask_openai(key):
     try:
         with urllib.request.urlopen(request, timeout=30) as answer:
             return answer.status == 200
-    except urllib.error.HTTPError as e:
-        print(f"OpenAI answered {e.code}", file=sys.stderr)
+    except (OSError, http.client.HTTPException) as e:
+        print(f"OpenAI: {e}", file=sys.stderr)
         return False
 
 
 def line_of(run):
     arm = "with   " if run["with"] else "without"
     told = f"{'ok ' if run['ok'] else 'BAD'} {run['recipe']:<26} {arm} {run['turn']} {run['in']}"
-    told += f"  {run['requests']} req  {run['seconds']} s  {run['usd']:.4f} USD  {run['end']}  {','.join(run['given'])}"
-    return told if run["ok"] else f"{told}\n      {run['note'][:200]}  {str(run.get('urls'))[:300]}"
+    told += f"  {run['requests']} req  {run['seconds']} s  {run['usd']:.4f} USD  {run['end']}  {','.join(map(str, run['given']))}"
+    more = "  ".join(str(run[k])[:300] for k in ("note", "looked", "urls") if run.get(k))
+    return told if run["ok"] else f"{told}\n      {more}"
 
 
 def options():
+    def words(text):
+        return [word.strip() for word in text.split(",") if word.strip()]
+
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--app", required=True, type=lambda s: pathlib.Path(s).expanduser().resolve(),
                         help="the executable to test")
     parser.add_argument("--browser", required=True, type=os.path.expanduser, help="the executable of Chromium, Chrome or Edge")
     parser.add_argument("--key-file", help="a file with the OpenAI key; without it, OPENAI_API_KEY")
-    parser.add_argument("--only", default="", help="names of recipes, with commas")
+    parser.add_argument("--only", default="", type=words, help="names of recipes, with commas")
     parser.add_argument("--pending", action="store_true", help="the ones of pending.json, not the ones of the catalog")
-    parser.add_argument("--arms", default="with,without", help="with, without, or both")
-    parser.add_argument("--runs", type=int, default=ENOUGH, help="how many of each; with 0, only what came out before")
+    parser.add_argument("--arms", type=words, help="with, without, or with,without. If it is not said, without the recipe only "
+                                                   "the ones that were never measured like that")
+    parser.add_argument("--runs", type=int, help=f"how many of each: if it is not said, {ENOUGH}, or as many as sentences has the "
+                                                 "task. With 0, only what came out before")
     parser.add_argument("--first", type=int, default=0, help="the number of the first run, to go on from others")
     parser.add_argument("--write", action="store_true", help="write what comes out in catalog.json and pending.json")
-    parser.add_argument("--tier", choices=("standard", "fast"), default="standard", help="fast costs double")
+    parser.add_argument("--tier", choices=tuple(SHARE), default="standard", help="fast costs double")
     parser.add_argument("--lanes", type=int, default=1, help="Linux: how many at the same time, each one on a screen of its own")
     parser.add_argument("--size", default="1920x1080", type=lambda s: tuple(int(n) for n in s.split("x")))
     parser.add_argument("--port", type=int, default=47830, help="the first of the ports: two for each lane")
     parser.add_argument("--budget", type=float, default=0.5, help="the most to spend, in USD")
     parser.add_argument("--work", type=lambda s: pathlib.Path(s).expanduser().resolve(), default=pathlib.Path("prove").resolve())
     parser.add_argument("--set", action="append", default=[], help="another setting of the app: --set 'effort = none'")
-    parser.add_argument("--allow", default="", help="Windows and macOS: programs that the tests may open and show, with commas")
+    parser.add_argument("--nobodys-computer", action="store_true", dest="clean",
+                        help="Windows and macOS: this computer, or this account, has nothing of anybody, and the tests may see and "
+                             "open everything in it")
     parser.add_argument("--simulated", action="store_true", help="without a model and for free: only to test this program")
     args = parser.parse_args()
     if args.lanes > 1 and SYSTEM != "linux":
         parser.error("here there is only one screen")
-    if args.simulated and args.write:
-        parser.error("without a model there is nothing to write")
+    if args.arms is not None and not (args.arms and set(args.arms) <= {"with", "without"}):
+        parser.error("--arms is with, without, or with,without")
+    if "#" in str(args.work):
+        parser.error("--work cannot have a #: in the settings of the app, it begins a comment")
+    if any("=" not in line for line in args.set):
+        parser.error("--set is 'name = value'")
     args.set = {k.strip(): v.strip() for k, v in (line.split("=", 1) for line in args.set)}
-    args.allow = [name.strip() for name in args.allow.split(",") if name.strip()]
+    if args.write and (args.simulated or set(args.set) - OF_THE_PLACE):
+        parser.error("what goes out is tested with the model and the settings that the app comes with")
     if args.simulated:
         args.set["model"] = "simulated"
-    args.where = {"system": SYSTEM, "model": args.set.get("model", MODEL), "tier": args.tier}
+    others = {k: v for k, v in args.set.items() if k not in OF_THE_PLACE | {"model"}}
+    args.where = {"system": SYSTEM, "model": args.set.get("model", MODEL), "tier": args.tier, **({"set": others} if others else {})}
     return args
 
 
+def choose(args, recipes, tasks):
+    """The ones to test on this system. Also the ones that failed on it: now they may work."""
+    here = [r for r in recipes if SYSTEM in r.get("systems", SYSTEMS) or SYSTEM in r.get("not_on", {})]
+    if wrong := sorted(set(args.only) - {r["name"] for r in here}):
+        sys.exit(f"not here: {', '.join(wrong)}. There are {', '.join(r['name'] for r in here)}")
+    chosen = [r for r in here if not args.only or r["name"] in args.only]
+    for recipe in list(chosen):
+        others = tasks[recipe["name"]].get("programs")
+        if others and SYSTEM != "linux" and not args.clean:
+            print(f"left out: {recipe['name']} opens {', '.join(others)}, with what this computer has of somebody (--nobodys-computer)")
+            chosen.remove(recipe)
+    return chosen
+
+
+def plan(args, chosen, tasks):
+    """What to run, turn by turn, so that a bad moment does not catch all the runs of one."""
+    jobs = []
+    for recipe in chosen:
+        task = tasks[recipe["name"]]
+        runs = max(ENOUGH, len(task["say"])) if args.runs is None else args.runs
+        arms = args.arms or (["with"] if known(recipe, task, args.where) else ["with", "without"])
+        jobs += [(recipe["name"], arm == "with", turn) for turn in range(args.first, args.first + runs) for arm in arms]
+    return sorted(jobs, key=lambda job: job[2])
+
+
 def play(args, recipes, tasks, jobs, record):
-    """Runs them all, and leaves each one in the record as soon as it ends."""
-    bench = Bench(args, recipes, tasks)
-    try:
-        if not args.simulated and not ask_openai(bench.key):
-            sys.exit("no credit")
-        with concurrent.futures.ThreadPoolExecutor(args.lanes) as lanes:
-            waiting = {lanes.submit(bench.run, *job) for job in jobs}
-            while waiting:
-                try:
-                    done, waiting = concurrent.futures.wait(waiting, return_when=concurrent.futures.FIRST_COMPLETED)
-                except KeyboardInterrupt:
-                    bench.stop = "Interrupted: what had begun ended, and nothing else began."
-                    continue
-                for run in filter(None, (future.result() for future in done)):
-                    with record.open("a", encoding="utf-8") as f:
-                        f.write(json.dumps(run, ensure_ascii=False) + "\n")
-                    print(line_of(run), flush=True)
-    finally:
-        bench.close()
+    """Runs them all, while nothing stops it."""
+    if SYSTEM == "mac" and (missing := not_permitted()):
+        sys.exit(f"give this terminal {' and '.join(missing)}, in the settings of the system, and open it again")
+    bench = Bench(args, recipes, tasks, record)
+    if SYSTEM != "linux":
+        bench.look(jobs[0][0])
+    if not args.simulated and not ask_openai(bench.key):
+        sys.exit("no credit")
+    with concurrent.futures.ThreadPoolExecutor(args.lanes) as lanes:
+        waiting = {lanes.submit(bench.run, *job) for job in jobs}
+        while waiting:
+            try:
+                done, waiting = concurrent.futures.wait(waiting, return_when=concurrent.futures.FIRST_COMPLETED)
+                for future in done:
+                    future.result()
+            except KeyboardInterrupt:
+                bench.halt("Interrupted: what had begun ended, and nothing else began.")
     print(f"spent {bench.spent:.4f} USD. {bench.stop or ''}")
     if not args.simulated and not ask_openai(bench.key):
         sys.exit("the last runs may not count: there is no credit")
@@ -608,38 +840,37 @@ def play(args, recipes, tasks, jobs, record):
 
 def main():
     args = options()
-    catalog, pending, tasks = load(CATALOG), load(PENDING), load(TASKS)
+    catalog, pending, tasks = load(CATALOG)["recipes"], load(PENDING)["recipes"], tasks_of(SYSTEM)
     # While they wait, a number that no recipe will ever have.
-    waiting = [{**r, "id": f"f{9000 + i}"} for i, r in enumerate(pending["recipes"])]
-    recipes = catalog["recipes"] + (waiting if args.pending else [])
-    asked = args.only.split(",") if args.only else [r["name"] for r in (waiting if args.pending else recipes)]
-    chosen = [r for r in recipes if r["name"] in asked and r["name"] in tasks and SYSTEM in (r.get("systems") or SYSTEMS)]
-    for recipe in list(chosen):
-        if others := not_allowed(tasks[recipe["name"]], args.allow):
-            print(f"left out: {recipe['name']} opens {', '.join(others)}, and --allow does not say so")
-            chosen.remove(recipe)
-    args.work.mkdir(parents=True, exist_ok=True)
+    pending = [{**r, "id": f"f{9000 + i}"} for i, r in enumerate(pending)]
+    chosen = choose(args, pending if args.pending else catalog, tasks)
+    jobs = plan(args, chosen, tasks)
     record = args.work / "runs.jsonl"
-    jobs = [(r["name"], arm == "with", turn) for turn in range(args.first, args.first + args.runs) for r in chosen
-            for arm in args.arms.split(",")]
     if jobs:
-        for name in (signal.SIGINT, signal.SIGTERM):
-            signal.signal(name, signal.default_int_handler)
-        play(args, recipes, tasks, jobs, record)
-    runs = [json.loads(line) for line in record.read_text(encoding="utf-8").splitlines()] if record.exists() else []
-    out = 0
+        for program in (str(args.app), args.browser):
+            if not shutil.which(program):
+                sys.exit(f"there is no program {program}")
+        for name in ("SIGINT", "SIGTERM", "SIGHUP"):
+            if hasattr(signal, name):
+                signal.signal(getattr(signal, name), signal.default_int_handler)
+        usually = 0 if args.simulated else len(jobs) * USUALLY * SHARE[args.tier] / SHARE["standard"]
+        print(f"{len(jobs)} runs: about {usually:.2f} USD, of --budget {args.budget}", flush=True)
+        args.work.mkdir(parents=True, exist_ok=True)
+        play(args, catalog + (pending if args.pending else []), tasks, jobs, record)
+    runs, came_out, out = lines_of(record), [], 0
     for recipe in chosen:
         proof, why, enough = verdict(recipe, tasks[recipe["name"]], runs, args.where)
         out += proof is None
+        came_out += [(recipe, proof, why)] if enough else []
         print(f"{'proven' if proof else 'OUT   ' if enough else '?     '} {recipe['name']:<26} {why}")
-        if args.write and enough:
-            settle(catalog, pending, recipe["name"], SYSTEM, proof, why)
-    if args.write:
-        save(CATALOG, catalog)
-        save(PENDING, pending)
+    if args.write and came_out:
+        write(came_out, tasks)
     # So that whoever makes a version notices: one of the ones that go out does not work any more, or it is not known.
     sys.exit(1 if out and not args.pending else 0)
 
 
 if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):
+        # The console of Windows cannot write every character, and that is no reason to stop.
+        stream.reconfigure(errors="replace")
     main()

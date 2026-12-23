@@ -2,6 +2,8 @@
  "recipes": [
   {
    "name": "gmail-delete-all",
+   "systems": ["windows", "mac"],
+   "not_on": {"linux": "no better than without it: 7 requests against 6 (once each)"},
    "when": "delete all the emails of a tab, a sender or a search in Gmail",
    "said": {
     "en": [
@@ -61,6 +63,10 @@
   },
   {
    "name": "youtube-time",
+   "systems": ["windows", "mac"],
+   "not_on": {
+    "linux": "no better than without it: 3 requests against 2 or 3, because the model already knows that address"
+   },
    "when": "go to a minute of the YouTube video that is open",
    "said": {
     "en": [
@@ -180,6 +186,10 @@
   },
   {
    "name": "browser-search-engine",
+   "systems": ["windows", "mac"],
+   "not_on": {
+    "linux": "no better than without it: 8 requests both ways (once each), because the engine has to be added by hand first"
+   },
    "when": "change the search engine of the browser to {name}",
    "said": {
     "en": [
@@ -229,6 +239,8 @@
   },
   {
    "name": "slack-message",
+   "systems": ["windows", "mac"],
+   "not_on": {"linux": "no better than without it: 5 requests against 4 (once each)"},
    "when": "send a message to {name} on Slack",
    "said": {
     "en": [
@@ -753,18 +765,22 @@
    ],
    "app": "WhatsApp",
    "steps": [
-    "if it is not open: key cmd+t, type https://web.whatsapp.com\\n, wait 5000",
-    "key cmd+ctrl+n, type {name}, wait 1500",
+    "if it is not open: open_app WhatsApp, or without the app key cmd+t, type https://web.whatsapp.com\\n; then wait 5000",
+    "key cmd+n (cmd+ctrl+n on the web), type {name}, wait 1500",
     "when the list shows {name} first: key return, wait 1000",
     "the cursor is in the box of the message: type {text}\\n"
    ],
    "avoid": ["clicking the chat or the box: the keyboard is already there"],
    "tested": "replica",
-   "sources": ["https://faq.whatsapp.com/6204576529560565"],
+   "sources": [
+    "https://faq.whatsapp.com/6204576529560565",
+    "https://faq.whatsapp.com/6204576529560565/?cms_platform=mac-desktop"
+   ],
    "why": "needs a Mac: its shortcuts are others there"
   },
   {
    "name": "drive-new-folder-mac",
+   "systems": ["mac"],
    "when": "create a folder in Google Drive",
    "said": {
     "en": [
@@ -857,7 +873,6 @@
     "c drive",
     "d drive"
    ],
-   "systems": ["mac"],
    "steps": [
     "if Drive is not open: key mod+t, type https://drive.google.com\\n, wait 5000",
     "key ctrl+c, key f, wait 1500",
@@ -870,6 +885,10 @@
   },
   {
    "name": "youtube-loop",
+   "systems": ["windows", "mac"],
+   "not_on": {
+    "linux": "not needed: without it it is on too, in 4 requests; to see that it is on, the menu has to be opened again"
+   },
    "when": "play the YouTube video that is open again and again, in a loop",
    "said": {
     "en": ["loop the video", "loop|repeat … video|YouTube", "put|play|keep … video|YouTube … loop|repeat"],
@@ -996,6 +1015,10 @@
   },
   {
    "name": "youtube-quality",
+   "systems": ["windows", "mac"],
+   "not_on": {
+    "linux": "no better than without it: 10 requests both ways, because the model opens the menu again to see which one is on"
+   },
    "when": "change the quality of the YouTube video that is open",
    "said": {
     "en": [
@@ -1136,6 +1159,10 @@
   },
   {
    "name": "page-screenshot",
+   "systems": ["windows", "mac"],
+   "not_on": {
+    "linux": "worse than without it: 11 requests against 6 (once each), and nothing says that the picture was saved"
+   },
    "when": "take a screenshot of a whole web page, also of what is not seen",
    "said": {
     "en": [

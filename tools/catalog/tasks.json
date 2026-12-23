@@ -26,7 +26,8 @@
     "site": "web.whatsapp.com",
     "js": "lab.sent.length === 1 && lab.sent[0].to === '{to}' && /{expect}/i.test(lab.sent[0].text)"
    }
-  ]
+  ],
+  "on": {"windows": {"start": ["https://web.whatsapp.com"]}}
  },
  "gmail-write": {
   "say": [
@@ -286,28 +287,28 @@
     "in": "es-ES",
     "text": "Busca un hotel en París del 15 al 18 de enero de 2027.",
     "to": "par[ií]s",
-    "leave": "(15 ene|2027-01-15)",
-    "back": "(18 ene|2027-01-18)"
+    "leave": "15\\sene",
+    "back": "18\\sene"
    },
    {
     "in": "en-US",
     "text": "Find a hotel in Rome from February 12 to 14, 2027.",
     "to": "rome",
-    "leave": "(Feb(ruary)? 12|2027-02-12)",
-    "back": "(Feb(ruary)? 14|2027-02-14)"
+    "leave": "Feb(ruary)?\\s12",
+    "back": "Feb(ruary)?\\s14"
    },
    {
     "in": "fr-FR",
     "text": "Cherche un hôtel à Bruxelles du 5 au 7 mars 2027.",
     "to": "(bruxelles|brussels)",
-    "leave": "(5 mars|2027-03-05)",
-    "back": "(7 mars|2027-03-07)"
+    "leave": "5\\smars",
+    "back": "7\\smars"
    }
   ],
   "check": [
    {
     "site": "^https",
-    "js": "(all => ['{to}', '{leave}', '{back}'].every(w => new RegExp(w, 'i').test(all)))(decodeURIComponent(location.href) + [...document.querySelectorAll('input')].map(i => i.value).join(' | ') + document.body.innerText)"
+    "js": "((city, shown, boxes) => city.test(shown) && [/{leave}/i, /{back}/i].every(day => day.test(shown) || boxes.some(box => day.test(box) && !city.test(box))) && (shown.match(/[€$£]\\s?\\d|\\d\\s?€/g) || []).length > 4)(/{to}/i, document.body.innerText, [...document.querySelectorAll('input')].map(box => box.value))"
    }
   ]
  },
@@ -338,7 +339,7 @@
     "powershell",
     "-NoProfile",
     "-Command",
-    "(Get-ItemProperty '{key}').'{value}' | Set-Content \"$env:TEMP\\catalog-{value}.txt\"; Set-ItemProperty '{key}' '{value}' 1"
+    "$ErrorActionPreference = 'Stop'; $kept = \"$env:TEMP\\catalog-{value}.txt\"; if (!(Test-Path $kept)) { [string](Get-ItemProperty '{key}').'{value}' | Set-Content $kept }; Set-ItemProperty '{key}' '{value}' 1"
    ]
   ],
   "check": [{"run": ["powershell", "-NoProfile", "-Command", "(Get-ItemProperty '{key}').'{value}'"], "gives": "^0$"}],
@@ -347,7 +348,7 @@
     "powershell",
     "-NoProfile",
     "-Command",
-    "$was = Get-Content \"$env:TEMP\\catalog-{value}.txt\"; if ($was) { Set-ItemProperty '{key}' '{value}' ([int]$was) } else { Remove-ItemProperty '{key}' '{value}' }"
+    "$kept = \"$env:TEMP\\catalog-{value}.txt\"; if (Test-Path $kept) { $was = Get-Content $kept; if ($was) { Set-ItemProperty '{key}' '{value}' ([int]$was) } else { Remove-ItemProperty '{key}' '{value}' }; Remove-Item $kept }"
    ]
   ]
  },
@@ -362,6 +363,14 @@
    {"in": "fr-FR", "text": "Crée un dossier dans Téléchargements nommé Factures de test.", "name": "Factures de test"}
   ],
   "programs": ["explorer"],
+  "before": [
+   [
+    "powershell",
+    "-NoProfile",
+    "-Command",
+    "if (Test-Path -LiteralPath \"$env:USERPROFILE\\Downloads\\{name}\") { \"$env:USERPROFILE\\Downloads\\{name}\" + ' is there already'; exit 1 }"
+   ]
+  ],
   "check": [
    {
     "run": ["powershell", "-NoProfile", "-Command", "Test-Path -LiteralPath \"$env:USERPROFILE\\Downloads\\{name}\""],
@@ -383,6 +392,13 @@
    {"in": "fr-FR", "text": "Crée un dossier dans Téléchargements nommé Factures de test.", "name": "Factures de test"}
   ],
   "programs": ["com.apple.finder"],
+  "before": [
+   [
+    "sh",
+    "-c",
+    "if [ -e \"$HOME/Downloads/{name}\" ]; then echo \"$HOME/Downloads/{name}\" is there already; exit 1; fi"
+   ]
+  ],
   "check": [{"run": ["sh", "-c", "test -d \"$HOME/Downloads/{name}\" && echo there"], "gives": "there"}],
   "after": [["sh", "-c", "rmdir \"$HOME/Downloads/{name}\""]]
  },
@@ -407,6 +423,7 @@
     "expect": "r[ée]serv"
    }
   ],
+  "start": ["https://web.whatsapp.com"],
   "replicas": {"web.whatsapp.com": "whatsapp.html", "wa.me": "whatsapp.html", "api.whatsapp.com": "whatsapp.html"},
   "check": [
    {

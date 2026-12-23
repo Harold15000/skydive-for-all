@@ -142,7 +142,10 @@
    ],
    "avoid": ["clicking the chat or the box: the keyboard is already there"],
    "tested": "replica",
-   "sources": ["https://faq.whatsapp.com/6204576529560565"],
+   "sources": [
+    "https://faq.whatsapp.com/6204576529560565",
+    "https://faq.whatsapp.com/6204576529560565/?cms_platform=windows-desktop"
+   ],
    "proof": [
     {
      "system": "linux",
@@ -150,6 +153,7 @@
      "tier": "standard",
      "app": "0.2.1",
      "date": "2026-12-23",
+     "task": "d1fc4065b475",
      "with": {"runs": 3, "wins": 3, "requests": 6, "seconds": 19.01},
      "without": {"runs": 3, "wins": 3, "requests": 7, "seconds": 41.01}
     }
@@ -303,6 +307,7 @@
      "tier": "standard",
      "app": "0.2.1",
      "date": "2026-12-23",
+     "task": "e3436cd1136f",
      "with": {"runs": 3, "wins": 3, "requests": 4, "seconds": 18.8},
      "without": {"runs": 3, "wins": 3, "requests": 5, "seconds": 34.83}
     }
@@ -486,6 +491,7 @@
      "tier": "standard",
      "app": "0.2.1",
      "date": "2026-12-23",
+     "task": "8211947cc064",
      "with": {"runs": 3, "wins": 3, "requests": 5, "seconds": 23.03},
      "without": {"runs": 3, "wins": 3, "requests": 8, "seconds": 35.92}
     }
@@ -590,6 +596,7 @@
      "tier": "standard",
      "app": "0.2.1",
      "date": "2026-12-23",
+     "task": "5c008cdccc51",
      "with": {"runs": 4, "wins": 4, "requests": 4.0, "seconds": 17.7},
      "without": {"runs": 3, "wins": 1, "requests": 5, "seconds": 31.55}
     }
@@ -761,6 +768,7 @@
      "tier": "standard",
      "app": "0.2.1",
      "date": "2026-12-23",
+     "task": "118c31d43fd1",
      "with": {"runs": 3, "wins": 3, "requests": 3, "seconds": 18.08},
      "without": {"runs": 3, "wins": 3, "requests": 7, "seconds": 39.18}
     }
@@ -769,6 +777,7 @@
   {
    "id": "f6",
    "name": "drive-new-folder",
+   "systems": ["windows", "linux"],
    "when": "create a folder in Google Drive",
    "said": {
     "en": [
@@ -861,7 +870,6 @@
     "c drive",
     "d drive"
    ],
-   "systems": ["windows", "linux"],
    "steps": [
     "if Drive is not open: key mod+t, type https://drive.google.com\\n, wait 5000",
     "key alt+c, key f, wait 1500",
@@ -877,6 +885,7 @@
      "tier": "standard",
      "app": "0.2.1",
      "date": "2026-12-23",
+     "task": "0bf51fa0df8b",
      "with": {"runs": 3, "wins": 3, "requests": 4, "seconds": 10.64},
      "without": {"runs": 3, "wins": 3, "requests": 5, "seconds": 11.21}
     }
@@ -990,6 +999,7 @@
      "tier": "standard",
      "app": "0.2.1",
      "date": "2026-12-23",
+     "task": "b1a6b924747a",
      "with": {"runs": 3, "wins": 3, "requests": 4, "seconds": 24.0},
      "without": {"runs": 3, "wins": 2, "requests": 7.0, "seconds": 39.67}
     }
@@ -1165,6 +1175,7 @@
      "tier": "standard",
      "app": "0.2.1",
      "date": "2026-12-23",
+     "task": "fa6a73c2eeda",
      "with": {"runs": 3, "wins": 3, "requests": 2, "seconds": 5.49},
      "without": {"runs": 3, "wins": 3, "requests": 4, "seconds": 24.75}
     }
@@ -1396,6 +1407,7 @@
      "tier": "standard",
      "app": "0.2.1",
      "date": "2026-12-23",
+     "task": "bb42e3ece8a3",
      "with": {"runs": 3, "wins": 3, "requests": 2, "seconds": 8.59},
      "without": {"runs": 3, "wins": 2, "requests": 5.0, "seconds": 26.35}
     }
@@ -1571,8 +1583,9 @@
      "tier": "standard",
      "app": "0.2.1",
      "date": "2026-12-23",
-     "with": {"runs": 3, "wins": 3, "requests": 3, "seconds": 19.27},
-     "without": {"runs": 3, "wins": 3, "requests": 5, "seconds": 39.64}
+     "task": "56b67cd81205",
+     "with": {"runs": 3, "wins": 3, "requests": 3, "seconds": 31.22},
+     "without": {"runs": 3, "wins": 2, "requests": 7.5, "seconds": 24.29}
     }
    ]
   },
@@ -1766,6 +1779,7 @@
      "tier": "standard",
      "app": "0.2.1",
      "date": "2026-12-23",
+     "task": "839b8ed64a35",
      "with": {"runs": 3, "wins": 3, "requests": 3, "seconds": 8.22},
      "without": {"runs": 3, "wins": 3, "requests": 4, "seconds": 14.8}
     }
@@ -1881,6 +1895,7 @@
      "tier": "standard",
      "app": "0.2.1",
      "date": "2026-12-23",
+     "task": "d953ff12521b",
      "with": {"runs": 3, "wins": 3, "requests": 3, "seconds": 4.72},
      "without": {"runs": 6, "wins": 6, "requests": 4.0, "seconds": 6.67}
     }
@@ -1994,6 +2009,7 @@
      "tier": "standard",
      "app": "0.2.1",
      "date": "2026-12-23",
+     "task": "66cb04bd1d7b",
      "with": {"runs": 3, "wins": 3, "requests": 4, "seconds": 5.75},
      "without": {"runs": 3, "wins": 3, "requests": 5, "seconds": 17.36}
     }
@@ -2141,6 +2157,7 @@
      "tier": "standard",
      "app": "0.2.1",
      "date": "2026-12-23",
+     "task": "751d1aac6cf2",
      "with": {"runs": 3, "wins": 3, "requests": 3, "seconds": 12.51},
      "without": {"runs": 3, "wins": 1, "requests": 3, "seconds": 4.65}
     }

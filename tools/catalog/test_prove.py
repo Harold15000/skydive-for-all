@@ -6,14 +6,21 @@
 import argparse
 import contextlib
 import copy
+import http.server
 import io
 import json
+import os
 import pathlib
+import plistlib
+import shlex
+import socket
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import threading
 import unittest
+import urllib.error
 from unittest import mock
 
 import browser
@@ -50,7 +57,7 @@ class Verdict(unittest.TestCase):
     def test_three_clean_runs_that_are_better_than_none_prove_it(self):
         proof, _, _ = prove.verdict(RECIPE, TASK, three(True) + three(False), WHERE)
         self.assertEqual(proof, {
-            **WHERE, "app": "0.2.1", "date": "2026-12-23",
+            **WHERE, "app": "0.2.1", "date": "2026-12-23", "task": prove.mark(None, TASK),
             "with": {"runs": 3, "wins": 3, "requests": 2, "seconds": 5.0},
             "without": {"runs": 3, "wins": 3, "requests": 4, "seconds": 9.0},
         })
@@ -77,6 +84,41 @@ class Verdict(unittest.TestCase):
     def test_it_takes_three_of_each_to_say_anything(self):
         for runs, why in ((three(True)[:2] + three(False), "2 times with it"), (three(True), "0 times without it")):
             self.assertEqual(prove.verdict(RECIPE, TASK, runs, WHERE), (None, f"tested {why}, and it takes 3", False))
+        # Neither to leave it out: one that fails or is not found could be anything.
+        for more in ({"ok": False}, {"given": []}):
+            proof, _, enough = prove.verdict(RECIPE, TASK, three(True)[:1] + [run(True, 1, **more)] + three(False), WHERE)
+            self.assertEqual((proof, enough), (None, False))
+
+    def test_each_sentence_of_the_task_has_to_be_asked(self):
+        task = dict(TASK, say=[{"in": "en-US", "text": "Open my files."}, {"in": "es-ES", "text": "Abre mis archivos."}])
+        marks = {with_it: prove.mark(RECIPE if with_it else None, task) for with_it in (True, False)}
+        runs = [{**r, "mark": marks[r["with"]]} for r in three(True) + three(False)]
+        self.assertEqual(prove.verdict(RECIPE, task, runs, WHERE), (None, "not tested yet with «Abre mis archivos.»", False))
+        runs[0]["text"] = "Abre mis archivos."
+        self.assertIsNotNone(prove.verdict(RECIPE, task, runs, WHERE)[0])
+
+    def test_each_app_is_judged_by_its_own_runs(self):
+        # The one of before failed, or went well: it says nothing about the one of now.
+        for before, now in ((False, True), (True, False)):
+            runs = three(True, build="a", ok=before) + three(False, build="a") + three(True, build="b", ok=now)
+            shipped = dict(RECIPE, proof=[Settled.PROOF])
+            proof, _, enough = prove.verdict(shipped, TASK, runs, WHERE)
+            self.assertEqual((proof is not None, enough), (now, True))
+        # Without the recipe, what was measured now goes before what was known.
+        runs = three(True, build="b") + three(False, build="b", requests=2, seconds=5.0)
+        self.assertIn("no better", prove.verdict(shipped, TASK, runs, WHERE)[1])
+
+    def test_what_is_known_without_it_is_of_the_same_task(self):
+        other = dict(TASK, start=["https://a.example/"])
+        runs = [{**r, "mark": prove.mark(RECIPE, other)} for r in three(True)]
+        shipped = dict(RECIPE, proof=[Settled.PROOF])
+        self.assertEqual(prove.verdict(shipped, other, runs, WHERE), (None, "tested 0 times without it, and it takes 3", False))
+
+    def test_with_other_settings_it_is_another_test(self):
+        quiet = dict(WHERE, set={"effort": "none"})
+        runs = three(True, set={"effort": "none"}) + three(False, set={"effort": "none"})
+        self.assertIsNone(prove.verdict(RECIPE, TASK, runs, WHERE)[0])
+        self.assertIsNotNone(prove.verdict(RECIPE, TASK, runs, quiet)[0])
 
     def test_only_the_runs_of_these_steps_in_this_place_count(self):
         others = [
@@ -116,7 +158,8 @@ class Verdict(unittest.TestCase):
 
     def test_the_mark_changes_with_what_is_tested_and_not_with_the_rest(self):
         mark = prove.mark(RECIPE, TASK)
-        self.assertEqual(mark, prove.mark(dict(RECIPE, id="f1", why="", sources=[], proof=[]), TASK))
+        # The words that find it are not given to the model, and each run says whether they did.
+        self.assertEqual(mark, prove.mark(dict(RECIPE, id="f1", why="", sources=[], proof=[], said={}, **{"not": ["x"]}), TASK))
         self.assertNotEqual(mark, prove.mark(dict(RECIPE, avoid=["key f5"]), TASK))
         self.assertNotEqual(mark, prove.mark(RECIPE, dict(TASK, check=[{"url": "other"}])))
 
@@ -163,8 +206,24 @@ class Settled(unittest.TestCase):
         self.assertEqual(shipped["not_on"], {"windows": "it works 1 of 3 times"})
         # And there it can come back.
         prove.settle(self.catalog, self.pending, "open-files", "windows", dict(self.PROOF, system="windows"), "")
-        self.assertEqual(sorted(shipped["systems"]), ["linux", "mac", "windows"])
-        self.assertNotIn("not_on", shipped)
+        self.assertEqual({"systems", "not_on"} & set(self.catalog["recipes"][0]), set(), "it is for all of them")
+
+    def test_what_happened_on_a_system_is_known_while_it_waits(self):
+        # It fails where it was proven, and works in another one: it is not given where it fails.
+        prove.settle(self.catalog, self.pending, "open-files", "linux", self.PROOF, "")
+        prove.settle(self.catalog, self.pending, "open-files", "linux", None, "it works 1 of 3 times")
+        self.assertEqual(self.pending["recipes"][0]["not_on"], {"linux": "it works 1 of 3 times"})
+        prove.settle(self.catalog, self.pending, "open-files", "windows", dict(self.PROOF, system="windows"), "")
+        shipped = self.catalog["recipes"][0]
+        self.assertEqual((shipped["systems"], shipped["not_on"]), (["windows", "mac"], {"linux": "it works 1 of 3 times"}))
+        self.assertNotIn("why", shipped)
+
+    def test_one_that_is_only_for_some_systems_is_not_given_on_others(self):
+        self.pending["recipes"][0]["systems"] = ["windows", "linux"]
+        prove.settle(self.catalog, self.pending, "open-files", "linux", self.PROOF, "")
+        self.assertEqual(self.catalog["recipes"][0]["systems"], ["windows", "linux"])
+        prove.settle(self.catalog, self.pending, "open-files", "windows", None, "it works 1 of 3 times")
+        self.assertEqual(self.catalog["recipes"][0]["systems"], ["linux"])
 
     def test_without_a_proof_left_it_waits_again_and_keeps_its_number(self):
         prove.settle(self.catalog, self.pending, "open-files", "linux", self.PROOF, "")
@@ -175,6 +234,7 @@ class Settled(unittest.TestCase):
         self.assertNotIn("proof", waiting)
         prove.settle(self.catalog, self.pending, "open-files", "linux", self.PROOF, "")
         self.assertEqual((self.catalog["next"], self.catalog["recipes"][0]["id"]), (8, "f7"))
+        self.assertNotIn("not_on", self.catalog["recipes"][0])
 
 
 class Written(unittest.TestCase):
@@ -183,9 +243,11 @@ class Written(unittest.TestCase):
         shipped = {"id": "f1", **{k: v for k, v in RECIPE.items() if k != "why"}, "proof": [proof]}
         waiting = dict(RECIPE, name="wait-files", steps=["key f5"], why="needs a Mac")
         here = {"system": prove.SYSTEM, "model": prove.MODEL}
+        fails = {"why": mock.ANY, "not_on": {prove.SYSTEM: mock.ANY}}
         for runs, catalog, pending in (
             ([run(True, **here)], [shipped], [waiting]),
-            (three(True, ok=False, **here), [], [waiting, {**shipped, "why": mock.ANY}]),
+            ([run(True, ok=False, **here)], [shipped], [waiting]),
+            (three(True, ok=False, **here), [], [waiting, {**shipped, **fails, "systems": mock.ANY}]),
         ):
             with tempfile.TemporaryDirectory() as folder:
                 work = pathlib.Path(folder)
@@ -193,7 +255,9 @@ class Written(unittest.TestCase):
                          "TASKS": {"open-files": TASK, "wait-files": TASK}}
                 for name, value in files.items():
                     (work / name).write_text(json.dumps(value), encoding="utf-8")
-                (work / "runs.jsonl").write_text("".join(json.dumps(r) + "\n" for r in runs), encoding="utf-8")
+                # A note can have any character in it, and the last line can be cut.
+                lines = [json.dumps({**r, "note": "one\u2028two"}, ensure_ascii=False) for r in runs]
+                (work / "runs.jsonl").write_text("\n".join([*lines, '{"recipe": "open-f']), encoding="utf-8")
                 called = ["prove.py", "--app", "a", "--browser", "b", "--runs", "0", "--write", "--work", folder]
                 places = {name: work / name for name in files}
                 for more in ([], ["--pending"]):
@@ -203,6 +267,20 @@ class Written(unittest.TestCase):
                 self.assertEqual(prove.load(work / "CATALOG")["recipes"], catalog)
                 left = prove.load(work / "PENDING")["recipes"]
                 self.assertEqual(left, [{k: v for k, v in r.items() if k != "proof"} for r in pending])
+
+    def test_what_somebody_else_wrote_meanwhile_stays(self):
+        proof = dict(Settled.PROOF, system=prove.SYSTEM)
+        one, two, three = (dict(RECIPE, name=name, when=name) for name in ("one", "two", "three"))
+        with tempfile.TemporaryDirectory() as folder:
+            catalog, pending = pathlib.Path(folder) / "catalog", pathlib.Path(folder) / "pending"
+            with mock.patch.multiple(prove, CATALOG=catalog, PENDING=pending), contextlib.redirect_stdout(io.StringIO()) as said:
+                # Since this one began, another proved the second one, and the steps of the third one are others.
+                prove.save(catalog, {"next": 8, "recipes": [dict(two, id="f7", proof=[proof])]})
+                prove.save(pending, {"recipes": [one, dict(three, steps=["key f5"])]})
+                prove.write([(one, proof, ""), (three, proof, "")], {name: TASK for name in ("one", "three")})
+            self.assertEqual([(r["name"], r["id"]) for r in prove.load(catalog)["recipes"]], [("two", "f7"), ("one", "f8")])
+            self.assertEqual([(r["name"], r["steps"]) for r in prove.load(pending)["recipes"]], [("three", ["key f5"])])
+        self.assertIn("three", said.getvalue())
 
     def test_it_reads_the_same_and_no_line_is_long_if_it_can_be_split(self):
         value = {"next": 2, "recipes": [dict(RECIPE, steps=["a" * 90, "b" * 90, "«ñ»"]), {}, []], "none": None}
@@ -266,20 +344,21 @@ class TheBrowser(unittest.TestCase):
         self.assertIs(three.evaluate("done", "old"), False)
         self.assertIsNone(three.evaluate("done", "empty"))
 
-
-    def opened(self, focus):
-        """What it asks the browser for to open two pages, when the first one says that about the keyboard."""
+    def opened(self, focus=True, state="complete", wrong=None):
+        """What it asks the browser for to open two pages, when they say that about the keyboard and about themselves."""
         asked = []
         one = browser.Browser.__new__(browser.Browser)
         one.pages = {"first": "page of first", "second": "page of second"}
-        one.tabs = lambda: [{"targetId": "blank", "url": "about:blank"}]
+        # A site can send to another address.
+        one.tabs = lambda: [{"targetId": tab, "url": "https://sent.example/"} for tab in ("blank", "first", "second")]
 
         def call(method, params, page=None):
+            if method == "Runtime.evaluate":
+                return {"result": {"value": focus if "hasFocus" in params["expression"] else state}}
             asked.append((method, params.get("url") or params["targetId"], page))
-            return {"targetId": "first" if len(asked) == 1 else "second"}
+            return {"targetId": "first" if len(asked) == 1 else "second", "errorText": wrong}
 
         one.call = call
-        one.evaluate = lambda script, site=None: focus if "hasFocus" in script else "complete"
         one.open(["about:blank"])
         self.assertEqual(asked, [])
         one.open(["https://a.example/", "https://b.example/?c#d"])
@@ -288,7 +367,7 @@ class TheBrowser(unittest.TestCase):
     def test_the_pages_of_the_beginning_go_in_new_tabs_where_the_keyboard_is_in_the_page(self):
         # Not with its address from the start: the page would be asked for before the local copies are in place. And not from
         # a blank one, where the keyboard is in the address bar and can stay there.
-        self.assertEqual(self.opened(focus=True), [
+        self.assertEqual(self.opened(), [
             ("Target.createTarget", "data:,", None), ("Page.navigate", "https://a.example/", "page of first"),
             ("Target.createTarget", "data:,", None), ("Page.navigate", "https://b.example/?c#d", "page of second"),
             ("Target.closeTarget", "blank", None),
@@ -298,26 +377,96 @@ class TheBrowser(unittest.TestCase):
         with mock.patch.object(browser, "TO_FOCUS", 0.1), self.assertRaisesRegex(TimeoutError, "in front"):
             self.opened(focus=False)
 
+    def test_nothing_is_measured_on_a_page_that_did_not_load(self):
+        with self.assertRaisesRegex(ConnectionError, "https://a.example/: net::ERR_FAILED"):
+            self.opened(wrong="net::ERR_FAILED")
+        with mock.patch.object(browser, "TO_LOAD", 0.1):
+            for state in (None, "loading", "error 503"):
+                with self.assertRaisesRegex(TimeoutError, "https://a.example/ did not load"):
+                    self.opened(state=state)
+            self.opened(state="interactive")
+
+    def test_one_that_closed_does_not_make_anybody_wait(self):
+        one = browser.Browser.__new__(browser.Browser)
+        one.answers, one.gone, one.next, one.lock = {}, False, 0, threading.Lock()
+        one.wire = mock.Mock(receive=mock.Mock(side_effect=ConnectionError))
+        one._listen()
+        with self.assertRaisesRegex(ConnectionError, "the browser closed"):
+            one.call("Target.getTargets")
+
+    def test_one_that_could_not_be_opened_is_not_left_open(self):
+        opened, real = [], subprocess.Popen
+
+        def program(line, **more):
+            opened.append(real([sys.executable, "-c", "import time; time.sleep(60)"], **more))
+            return opened[-1]
+
+        with (tempfile.TemporaryDirectory() as folder, mock.patch.object(browser.subprocess, "Popen", program),
+              mock.patch.object(browser, "TO_OPEN", 0.1), self.assertRaises(OSError)):
+            browser.Browser("a browser", pathlib.Path(folder) / "profile", free_port(), [])
+        self.assertIsNotNone(opened[0].poll())
+
+    def test_the_one_that_was_left_open_is_not_taken_for_the_new_one(self):
+        with socket.create_server(("127.0.0.1", 0)) as other, tempfile.TemporaryDirectory() as folder:
+            with mock.patch.object(browser.subprocess, "Popen") as program, self.assertRaisesRegex(ConnectionError, "port"):
+                browser.Browser("a browser", pathlib.Path(folder) / "profile", other.getsockname()[1], [])
+            program.assert_not_called()
+
 
 class OnSomebodysComputer(unittest.TestCase):
     """There, the tests share the screen, the keyboard and the programs of whoever has it."""
 
     def test_only_what_the_test_opens_is_shown_or_touched(self):
-        profile = pathlib.PureWindowsPath("C:\\lab\\profile")
-        browser = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe"
-        recipes = [dict(RECIPE, app="WhatsApp"), dict(RECIPE, app="Slack"), RECIPE]
-        guard = prove.guard("windows", browser, profile, recipes, ["SystemSettings"])
+        installed = ["Microsoft Edge", "Gmail", "OUTLOOK", "msedge", "explorer"]
+        guard = prove.guard("windows", "C:\\Program Files\\Edge\\msedge.exe", "C:\\lab\\profile", installed)
         self.assertEqual(guard["only_new_windows"], "yes")
-        self.assertEqual(guard["allowed_apps"], "msedge, SystemSettings")
+        self.assertEqual(guard["allowed_apps"], "msedge")
         self.assertEqual(guard["browser_profile"], "C:\\lab\\profile")
-        # Never what has an account in it: the program that is installed, or the browser as the menu opens it.
-        self.assertEqual(guard["blocked_apps"], "chromium, google chrome, microsoft edge, slack, whatsapp")
+        # No program can be opened, not even the browser as the menu opens it: it has the accounts of whoever is there. The
+        # one of the test is called as its executable.
+        self.assertEqual(guard["blocked_apps"], "explorer, gmail, microsoft edge, outlook")
         self.assertIn("alt+tab", guard["blocked_keys"])
 
-    def test_a_task_that_needs_a_program_waits_until_it_is_allowed(self):
-        self.assertEqual(prove.not_allowed({"programs": ["systemsettings"]}, []), ["systemsettings"])
-        self.assertEqual(prove.not_allowed({"programs": ["systemsettings"]}, ["SystemSettings"]), [])
-        self.assertEqual(prove.not_allowed({}, []), [])
+    def test_on_a_mac_a_program_has_a_name_and_an_identifier(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for name in ("Notes", "Chrome, the one", "Broken"):
+                contents = pathlib.Path(folder) / f"{name}.app" / "Contents"
+                (contents / "MacOS").mkdir(parents=True)
+                if name != "Broken":
+                    (contents / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": f"org.example.{name[0]}"}))
+            browser = contents.parent.parent / "Chrome, the one.app/Contents/MacOS/Chrome"
+            with (mock.patch.object(prove, "MAC_FOLDERS", [folder, "/nonexistent"]), contextlib.redirect_stdout(io.StringIO()) as said,
+                  mock.patch.object(prove, "command", return_value=f"/sbin/launchd\n{browser}\n/x/Mail.app/Contents/MacOS/Mail")):
+                found = prove.installed("mac")
+                self.assertEqual(found, ["Broken", "Mail", "Notes", "org.example.C", "org.example.N"])
+                guard = prove.guard("mac", str(browser), "/lab/profile", found)
+            # A comma would make two of it in the settings.
+            self.assertIn("Chrome, the one", said.getvalue())
+        self.assertEqual((guard["allowed_apps"], guard["blocked_apps"]), ("org.example.C", "broken, mail, notes, org.example.n"))
+        self.assertIn("Control Center", guard["ignored_overlays"])
+
+    def test_on_windows_they_are_the_ones_of_the_menu_and_the_ones_that_are_open(self):
+        with mock.patch.object(prove, "command", return_value="Gmail\nC# docs\n\nexplorer\nGmail") as asked:
+            with contextlib.redirect_stdout(io.StringIO()) as said:
+                self.assertEqual(prove.installed("windows"), ["Gmail", "explorer"])
+        self.assertIn("C# docs", said.getvalue())
+        self.assertIn("Get-StartApps", " ".join(asked.call_args.args[0]))
+        # With nothing to block, anything could be opened.
+        with mock.patch.object(prove, "command", return_value=""), self.assertRaisesRegex(prove.NotRun, "programs"):
+            prove.installed("windows")
+
+
+class OnItsOwnScreen(unittest.TestCase):
+    def test_the_browser_of_the_menu_is_the_one_of_the_test_wherever_it_is(self):
+        words = ["/opt/a b/chrome", "--user-data-dir=/tmp/it's 100% $HOME \"new\"/profile"]
+        with tempfile.TemporaryDirectory() as folder:
+            desk = prove.Desk.__new__(prove.Desk)
+            desk.env, desk.flags = {}, []
+            desk.programs(pathlib.Path(folder), words[0], words[1].split("=", 1)[1])
+            entry = (pathlib.Path(folder) / "data/applications/google-chrome.desktop").read_text(encoding="utf-8")
+        line = next(line for line in entry.splitlines() if line.startswith("Exec="))
+        self.assertTrue(line.endswith(" %U"))
+        self.assertEqual([word.replace("%%", "%") for word in shlex.split(line[5:-3])], words)
 
 
 class ATask(unittest.TestCase):
@@ -328,18 +477,322 @@ class ATask(unittest.TestCase):
         self.assertEqual(said["text"], "Two")
         self.assertEqual(asked, {"before": [["set", "2"]], "check": [{"js": "x === 2"}], "after": []})
 
+    def test_it_can_be_another_one_on_a_system(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(prove, "TASKS", pathlib.Path(folder) / "tasks"):
+            prove.save(prove.TASKS, {"open-files": {**TASK, "warm": 1, "on": {"windows": {"warm": 4, "start": ["https://a.example"]}}}})
+            self.assertEqual(prove.tasks_of("linux"), {"open-files": {**TASK, "warm": 1}})
+            self.assertEqual(prove.tasks_of("windows"), {"open-files": {**TASK, "warm": 4, "start": ["https://a.example"]}})
+
+
+#: In the place of the app: what it is asked says what it has to answer, and what to leave in its files.
+APP = """#!{python}
+import http.server, json, os, pathlib
+home = pathlib.Path(os.environ["XDG_DATA_HOME"]) / "skydive-for-all"
+settings = dict(line.split(" = ", 1) for line in (home / "skydive-for-all.conf").read_text().splitlines())
+recipes = json.loads(pathlib.Path(os.environ["SKYDIVE_CATALOG"]).read_text())["recipes"]
+given = [dict(r, id="f%08x" % n, origin="factory") for n, r in enumerate(recipes)
+         if settings["catalog"] == "yes" and "SYSTEM" in r.get("systems", ["SYSTEM"])]
+(home / "logs").mkdir()
+
+def note(file, *lines):
+    with open(home / file, "a") as f:
+        f.writelines(json.dumps(line) + chr(10) for line in lines)
+
+class Door(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def say(self, value):
+        body = json.dumps(value).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        self.say({{"ok": True, "memory": {{"recipes": given}}}})
+
+    def do_POST(self):
+        if self.path == "/quit":
+            self.say({{"ok": True}})
+            os._exit(0)
+        asked = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if settings.get("model") == "simulated":
+            told = {{"result": json.loads(os.environ["SEEN"])}}
+        else:
+            told = json.loads(asked["text"])
+        found = [r["id"] for r in given if r["name"] == told.get("finds")]
+        model = settings.get("model", "gpt-6.1-terra")
+        note("logs/app.jsonl", {{"event": "session_started", "model": model, "version": "0.2.1"}},
+             {{"event": "task_started", "t_ms": 1000}}, {{"event": "recipes_searched", "found": found}},
+             {{"event": "request_sent"}}, *told.get("log", []), {{"event": "task_ended", "t_ms": 42913.6}})
+        self.say({{"ok": True, "result": told["result"]}})
+
+# What is asked before anything else, to be quick after.
+note("spend.jsonl", {{"usd": 0.01}})
+door = http.server.HTTPServer(("127.0.0.1", int(settings["port"])), Door)
+(home / "token").write_text("t")
+door.serve_forever()
+""".replace("SYSTEM", prove.SYSTEM)
+
+
+class Page:
+    """In the place of the browser."""
+
+    urls_are, opens, open_now, most_open = ["https://a.example/files"], True, 0, 0
+
+    def __init__(self, program, profile, *_):
+        self.downloads = pathlib.Path(profile)
+        if not Page.opens:
+            raise TimeoutError("the page did not load")
+        Page.open_now += 1
+        Page.most_open = max(Page.most_open, Page.open_now)
+
+    def urls(self):
+        if Page.urls_are is None:
+            raise ConnectionError("the browser closed")
+        return Page.urls_are
+
+    def close(self):
+        Page.open_now -= 1
+
+
+def free_port():
+    """One with nobody on it or on the next ones."""
+    while True:
+        with contextlib.suppress(OSError), socket.create_server(("127.0.0.1", 0)) as door:
+            port = door.getsockname()[1]
+            for near in range(port + 1, port + 4):
+                socket.create_server(("127.0.0.1", near)).close()
+            return port
+
+
+@unittest.skipIf(sys.platform == "win32", "the app of these tests is a script")
+class ARun(unittest.TestCase):
+    WENT_WELL = {"result": {"end": "finished", "note": "Done."}, "finds": "open-files"}
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.work = pathlib.Path(folder.name)
+        self.app = self.work / "app"
+        self.app.write_text(APP.format(python=sys.executable), encoding="utf-8")
+        self.app.chmod(0o755)
+        self.said = io.StringIO()
+        for patch in (mock.patch.object(prove, "Desk", lambda *_: prove.Here()), mock.patch.object(prove, "Browser", Page),
+                      mock.patch.object(prove, "TO_SETTLE", 0.1), mock.patch.multiple(Page, urls_are=Page.urls_are, opens=True,
+                      open_now=0, most_open=0), contextlib.redirect_stdout(self.said)):
+            patch.__enter__()
+            self.addCleanup(patch.__exit__, None, None, None)
+
+    def bench(self, *told, lanes=1, budget=1.0, task=None, **more):
+        say = [{"in": "en-US", "text": json.dumps(t)} for t in told or [self.WENT_WELL]]
+        tasks = {"open-files": {"say": say, "check": [{"url": "files"}], "warm": 0, **(task or {})}}
+        called = ["prove.py", "--app", str(self.app), "--browser", "b", "--work", str(self.work), "--lanes", str(lanes),
+                  "--budget", str(budget), "--port", str(free_port())]
+        with mock.patch.object(sys, "argv", called + [f"--{k}={v}" for k, v in more.items()]):
+            args = prove.options()
+        with mock.patch.dict(os.environ, {"OPENAI_API_KEY": "none"}):
+            return prove.Bench(args, [dict(RECIPE, id="f1"), dict(RECIPE, id="f2", name="other", when="another")], tasks,
+                               self.work / "runs.jsonl")
+
+    def written(self):
+        return prove.lines_of(self.work / "runs.jsonl")
+
+    def test_what_happened_is_written_down(self):
+        bench = self.bench()
+        run = bench.run("open-files", True, 0)
+        self.assertEqual(self.written(), [run])
+        kept = {k: run[k] for k in ("ok", "end", "given", "requests", "seconds", "usd", "model", "app", "system")}
+        self.assertEqual(kept, {"ok": True, "end": "finished", "given": ["open-files"], "requests": 1, "seconds": 41.91,
+                                "usd": 0.005, "model": prove.MODEL, "app": "0.2.1", "system": prove.SYSTEM})
+        self.assertEqual((bench.spent, bench.stop), (0.005, None))
+        self.assertTrue(run["build"])
+        # Without the recipe, none is given.
+        self.assertEqual(bench.run("open-files", False, 0)["given"], [])
+
+    def test_what_is_not_the_fault_of_the_recipe_does_not_count(self):
+        for reason in ("modelFailed", "budgetSpent", "foreignScreen", "sessionLocked", "cancelledByUser", "takeoverEscape"):
+            with self.subTest(reason):
+                bench = self.bench({"result": {"end": "failed", "reason": reason, "note": "explorer (Shell_TrayWnd)"}})
+                run = bench.run("open-files", True, 0)
+                self.assertEqual((run["ok"], run["end"]), (False, "not run"))
+                self.assertIn(reason, run["note"])
+                self.assertIn("Shell_TrayWnd", run["note"])
+                # It is paid all the same, and it is tried twice unless somebody stopped it.
+                self.assertAlmostEqual(bench.spent, 0.005 if bench.stop else 0.01)
+        for reason in ("maxTurns", "noProgress", "timeout", None):
+            run = self.bench({"result": {"end": "failed", "reason": reason}}).run("open-files", True, 0)
+            self.assertEqual((run["ok"], run["end"]), (False, "failed"))
+
+    def test_somebody_who_stops_it_stops_it_all(self):
+        bench = self.bench({"result": {"end": "stopped", "reason": "cancelledByUser"}})
+        bench.run("open-files", True, 0)
+        self.assertIn("stopped it", bench.stop)
+        self.assertIsNone(bench.run("open-files", True, 1))
+
+    def test_the_first_429_stops_it(self):
+        for code in ("rate_limited", "quota_exceeded", "unauthorized"):
+            with self.subTest(code):
+                # Also if the app asked again and it went well.
+                bench = self.bench({**self.WENT_WELL, "log": [{"event": "request_failed", "failure": code}]})
+                self.assertEqual(bench.run("open-files", True, 0)["end"], "not run")
+                self.assertIn("OpenAI", bench.stop)
+        # Neither a figure nor another failure says that.
+        bench = self.bench({**self.WENT_WELL, "log": [{"event": "request_failed", "failure": "network", "t_ms": 1429.4}]})
+        self.assertEqual((bench.run("open-files", True, 0)["ok"], bench.stop), (True, None))
+
+    def test_when_two_in_a_row_cannot_be_run_no_more_are_tried(self):
+        bench = self.bench()
+        with mock.patch.object(Page, "opens", False):
+            run = bench.run("open-files", True, 0)
+            self.assertEqual((run["end"], run["note"], bench.stop), ("not run", "TimeoutError: the page did not load", None))
+            bench.run("open-files", True, 1)
+        self.assertIn("the page did not load", bench.stop)
+        # What the app had spent when the browser did not open is spent: twice in each one.
+        self.assertAlmostEqual(bench.spent, 0.02)
+        self.assertEqual([r["end"] for r in self.written()], ["not run", "not run"])
+
+    def test_nothing_begins_without_the_money_for_it(self):
+        bench = self.bench(budget=prove.A_RUN * 1.05)
+        self.assertTrue(bench.run("open-files", True, 0)["ok"])
+        self.assertIsNone(bench.run("open-files", True, 1))
+        self.assertIn("--budget", bench.stop)
+        self.assertEqual(len(self.written()), 1)
+        # The app has its own limit, in the prices that it knows: the ones of the fast tier.
+        settings = (self.work / "runs/open-files-with-0/skydive-for-all.conf").read_text(encoding="utf-8")
+        self.assertIn(f"budget_usd = {prove.A_RUN * 2}\n", settings)
+
+    def test_several_at_once_do_not_count_on_the_same_money(self):
+        bench = self.bench(lanes=2, budget=prove.A_RUN * 1.9)
+        lanes = [threading.Thread(target=bench.run, args=("open-files", True, turn)) for turn in range(4)]
+        for lane in lanes:
+            lane.start()
+        for lane in lanes:
+            lane.join()
+        self.assertEqual((len(self.written()), Page.most_open), (4, 1))
+
+    def test_when_this_program_breaks_nothing_else_is_paid_for(self):
+        bench = self.bench()
+        with mock.patch.object(bench, "record", self.work / "nowhere/runs.jsonl"), self.assertRaises(FileNotFoundError):
+            bench.run("open-files", True, 0)
+        self.assertIn("broke", bench.stop)
+        self.assertIsNone(bench.run("open-files", True, 1))
+
+    def test_every_run_has_a_screen_with_nothing_of_the_one_before(self):
+        screens = []
+
+        class Desk(prove.Here):
+            def __init__(self, *_):
+                screens.append("open")
+                self.number = len(screens) - 1
+
+            def close(self):
+                screens[self.number] = "closed"
+
+        with mock.patch.object(prove, "Desk", Desk), mock.patch.object(prove, "SYSTEM", "linux"):
+            bench = self.bench()
+            self.assertTrue(bench.run("open-files", True, 0)["ok"])
+            self.assertEqual(screens, ["closed"])
+            with mock.patch.object(Page, "opens", False):
+                bench.run("open-files", True, 1)
+            self.assertEqual(screens, ["closed"] * 3)
+
+    def test_a_browser_that_is_not_there_at_the_end_is_a_task_that_is_not_done(self):
+        bench = self.bench()
+        with mock.patch.object(Page, "urls_are", None):
+            run = bench.run("open-files", True, 0)
+        self.assertEqual((run["ok"], run["end"], run["urls"]), (False, "finished", []))
+        self.assertIn("the browser closed", run["looked"])
+
+    def test_another_app_in_the_port_is_not_the_one_that_was_opened(self):
+        class Other(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_error(401)
+
+            def log_message(self, *_):
+                pass
+
+        bench = self.bench()
+        with http.server.HTTPServer(("127.0.0.1", bench.args.port), Other) as other:
+            threading.Thread(target=other.serve_forever, daemon=True).start()
+            run = bench.run("open-files", True, 0)
+            other.shutdown()
+        self.assertEqual(run["end"], "not run")
+        self.assertIn("the app did not start", run["note"])
+
+    def test_if_the_computer_cannot_be_prepared_nothing_is_touched(self):
+        left = self.work / "left"
+        after = [[sys.executable, "-c", f"open({str(left)!r}, 'w')"]]
+        no = [[sys.executable, "-c", "print('it is there already'); raise SystemExit(1)"]]
+        run = self.bench(task={"before": no, "after": after}).run("open-files", True, 0)
+        self.assertEqual((run["end"], left.exists()), ("not run", False))
+        self.assertIn("it is there already", run["note"])
+        self.assertTrue(self.bench(task={"after": after}).run("open-files", True, 0)["ok"])
+        self.assertTrue(left.exists())
+
+    def test_a_check_that_cannot_be_done_is_not_a_task_that_is_not_done(self):
+        run = self.bench(task={"check": [{"run": ["/nonexistent/program"], "gives": "x"}]}).run("open-files", True, 0)
+        self.assertEqual(run["end"], "not run")
+        self.assertIn("/nonexistent/program", run["note"])
+
+    def test_what_is_open_in_an_editor_does_not_spoil_a_run(self):
+        with mock.patch.object(prove.shutil, "copytree", side_effect=PermissionError("in use")):
+            self.assertTrue(self.bench().run("open-files", True, 0)["ok"])
+        self.assertIn("in use", self.said.getvalue())
+
+    def test_one_that_is_not_given_here_any_more_is_given_in_its_test(self):
+        bench = self.bench()
+        bench.recipes[0]["systems"] = [s for s in prove.SYSTEMS if s != prove.SYSTEM]
+        self.assertEqual(bench.run("open-files", True, 0)["given"], ["open-files"])
+
+    def test_an_app_with_another_model_is_not_taken_for_this_one(self):
+        with mock.patch.object(prove, "MODEL", "gpt-5"):
+            bench = self.bench()
+            self.assertEqual(bench.run("open-files", True, 0)["end"], "not run")
+        self.assertIn("gpt-6.1-terra", bench.stop)
+
+    def test_what_is_on_the_screen_is_looked_at_before_paying(self):
+        bench = self.bench()
+        with mock.patch.dict(os.environ, {"SEEN": '{"end": "finished"}'}):
+            bench.look("open-files")
+        self.assertEqual((bench.running, bench.lanes.qsize()), (0, 1))
+        seen = '{"end": "failed", "reason": "foreignScreen", "note": "explorer (Shell_TrayWnd)"}'
+        with mock.patch.dict(os.environ, {"SEEN": seen}), self.assertRaisesRegex(SystemExit, "Shell_TrayWnd"):
+            bench.look("open-files")
+        self.assertEqual(self.written(), [])
+
+    def test_a_picture_of_what_is_not_of_the_test_is_not_kept(self):
+        self.bench().run("open-files", True, 0)
+        kept = self.work / "runs/open-files-with-0"
+        self.assertTrue((kept / "last.jpg").exists())
+        self.assertFalse((kept / "token").exists())
+        self.bench({"result": {"end": "failed", "reason": "foreignScreen", "note": "a window"}}).run("open-files", True, 0)
+        self.assertFalse((kept / "last.jpg").exists())
+
 
 class SeveralRuns(unittest.TestCase):
     def test_two_of_these_programs_with_other_ports_share_no_folder(self):
-        with mock.patch.object(prove, "SYSTEM", "windows"), mock.patch.dict(prove.os.environ, {"OPENAI_API_KEY": "none"}):
-            used = []
-            for port in (47800, 47810):
-                bench = prove.Bench(argparse.Namespace(lanes=2, port=port, work=pathlib.Path("work"), key_file=None), [], {})
-                used += [bench.lanes.get() for _ in range(2)]
+        used = []
+        for port in (47800, 47810):
+            args = argparse.Namespace(lanes=2, port=port, work=pathlib.Path("work"), simulated=True)
+            bench = prove.Bench(args, [], {}, None)
+            used += [bench.lanes.get() for _ in range(2)]
         self.assertEqual(len({folder for folder, *_ in used}), 4)
-        self.assertEqual(len({port for _, one, two, _ in used for port in (one, two)}), 8)
+        self.assertEqual(len({port for _, *ports in used for port in ports}), 8)
 
-    def test_when_it_is_interrupted_what_had_begun_ends_and_nothing_else_begins(self):
+    def test_on_a_mac_nothing_is_opened_without_the_permissions(self):
+        # The app would ask for them, and before that it takes them away from the one that is installed.
+        for keys, screen, missing in ((False, True, "terminal Accessibility,"), (True, False, "terminal Screen Recording,"),
+                                      (False, False, "terminal Accessibility and Screen Recording,")):
+            system = mock.Mock(AXIsProcessTrusted=lambda k=keys: k, CGPreflightScreenCaptureAccess=lambda s=screen: s)
+            with (mock.patch.object(prove.ctypes, "CDLL", return_value=system), mock.patch.object(prove, "SYSTEM", "mac"),
+                  mock.patch.object(prove, "Bench") as bench, self.assertRaisesRegex(SystemExit, missing)):
+                prove.play(argparse.Namespace(lanes=1, simulated=True), [RECIPE], {}, [(RECIPE["name"], True, 0)], None)
+            bench.assert_not_called()
+
+    def played(self, turns, wait=None):
+        """What is run when the first one is halfway and that happens."""
         ran = []
 
         class Slow:
@@ -350,33 +803,137 @@ class SeveralRuns(unittest.TestCase):
 
             def run(self, name, with_it, turn):
                 if self.stop:
-                    return None
+                    return
                 ran.append(turn)
                 started.set()
                 go_on.wait(1)
-                return run(with_it, turn)
+                if turns[turn] is not None:
+                    raise turns[turn]
 
-            def close(self):
-                ran.append("closed")
+            def halt(self, why):
+                self.stop = why
 
         started, go_on = threading.Event(), threading.Event()
-        wait, calls = prove.concurrent.futures.wait, []
+        real, calls = prove.concurrent.futures.wait, []
 
-        def interrupted_once(*args, **more):
+        def waited(*args, **more):
             calls.append(1)
-            if len(calls) == 1:
+            if len(calls) == 1 and wait:
                 started.wait(5)
-                raise KeyboardInterrupt
+                raise wait
             go_on.set()
-            return wait(*args, **more)
+            return real(*args, **more)
 
-        with (tempfile.TemporaryDirectory() as folder, mock.patch.object(prove, "Bench", Slow), mock.patch("builtins.print"),
-              mock.patch.object(prove.concurrent.futures, "wait", interrupted_once)):
-            record = pathlib.Path(folder) / "runs.jsonl"
+        with (mock.patch.object(prove, "Bench", Slow), mock.patch("builtins.print"), mock.patch.object(prove, "SYSTEM", "linux"),
+              mock.patch.object(prove.concurrent.futures, "wait", waited)):
             args = argparse.Namespace(lanes=1, simulated=True)
-            prove.play(args, [RECIPE], {}, [(RECIPE["name"], True, turn) for turn in range(3)], record)
-            self.assertEqual(len(record.read_text(encoding="utf-8").splitlines()), 1)
-        self.assertEqual(ran, [0, "closed"])
+            jobs = [(RECIPE["name"], True, turn) for turn in range(len(turns))]
+            try:
+                prove.play(args, [RECIPE], {}, jobs, None)
+            except ValueError as e:
+                ran.append(str(e))
+        return ran
+
+    def test_when_it_is_interrupted_what_had_begun_ends_and_nothing_else_begins(self):
+        self.assertEqual(self.played([None] * 3, KeyboardInterrupt()), [0])
+
+    def test_when_this_program_breaks_it_is_said(self):
+        self.assertEqual(self.played([None, ValueError("broken")]), [0, 1, "broken"])
+
+
+class TheKey(unittest.TestCase):
+    def read(self, content):
+        with tempfile.TemporaryDirectory() as folder:
+            file = pathlib.Path(folder) / "key.txt"
+            file.write_bytes(content)
+            return prove.own_key(str(file))
+
+    def test_it_is_read_as_any_editor_writes_it(self):
+        for content in (b"sk-one", b"sk-one\r\n", b"\xef\xbb\xbfsk-one\n", "sk-one\r\n".encode("utf-16")):
+            self.assertEqual(self.read(content), "sk-one")
+        with mock.patch.dict(os.environ, {"OPENAI_API_KEY": " sk-two "}):
+            self.assertEqual(prove.own_key(None), "sk-two")
+
+    def test_one_that_is_not_a_key_is_never_shown(self):
+        for content in (b"sk-one\nsk-two", b"key = sk-one", "«sk-one»".encode(), b""):
+            with self.assertRaises(SystemExit) as stopped:
+                self.read(content)
+            self.assertNotIn("sk-", str(stopped.exception))
+
+
+    def test_without_an_answer_there_is_no_credit(self):
+        for trouble in (urllib.error.URLError("no network"), TimeoutError("no answer")):
+            with (mock.patch.object(prove.urllib.request, "urlopen", side_effect=trouble),
+                  contextlib.redirect_stderr(io.StringIO()) as said):
+                self.assertFalse(prove.ask_openai("sk-one"))
+            self.assertIn("no ", said.getvalue())
+            self.assertNotIn("sk-", said.getvalue())
+
+
+class Options(unittest.TestCase):
+    """What is asked for wrong is said before anything begins."""
+
+    def given(self, *more):
+        with mock.patch.object(sys, "argv", ["prove.py", "--app", "a", "--browser", "b", *more]):
+            return prove.options()
+
+    def test_names_and_ways(self):
+        self.assertEqual(self.given("--only", "one, two").only, ["one", "two"])
+        self.assertEqual((self.given().arms, self.given("--arms", "without, with").arms), (None, ["without", "with"]))
+        with contextlib.redirect_stderr(io.StringIO()):
+            for wrong in (["--arms", "both"], ["--write", "--set", "effort = none"], ["--write", "--simulated"], ["--set", "x"],
+                          ["--work", "a#b"]):
+                with self.assertRaises(SystemExit, msg=wrong):
+                    self.given(*wrong)
+        self.assertEqual(self.given("--write", "--set", "ignored_overlays = A").set, {"ignored_overlays": "A"})
+
+    def test_only_what_changes_what_is_tested_is_part_of_the_proof(self):
+        self.assertEqual(self.given("--set", "ignored_overlays = A").where,
+                         {"system": prove.SYSTEM, "model": prove.MODEL, "tier": "standard"})
+        self.assertEqual(self.given("--set", "effort = none", "--set", "model = other").where,
+                         {"system": prove.SYSTEM, "model": "other", "tier": "standard", "set": {"effort": "none"}})
+
+
+class WhatToRun(unittest.TestCase):
+    CATALOG = [dict(RECIPE, name="a", proof=[Settled.PROOF]), dict(RECIPE, name="b", proof=[]),
+               dict(RECIPE, name="c", systems=[s for s in prove.SYSTEMS if s != prove.SYSTEM]),
+               dict(RECIPE, name="d", systems=[s for s in prove.SYSTEMS if s != prove.SYSTEM], not_on={prove.SYSTEM: "it fails"})]
+    WHERE = dict(WHERE, system=prove.SYSTEM)
+
+    def jobs(self, tasks=None, **more):
+        tasks = tasks or {name: TASK for name in "abcd"}
+        args = argparse.Namespace(**{"only": [], "arms": None, "runs": None, "first": 0, "clean": False, "where": self.WHERE, **more})
+        with contextlib.redirect_stdout(io.StringIO()):
+            chosen = prove.choose(args, self.CATALOG, tasks)
+        return [r["name"] for r in chosen], prove.plan(args, chosen, tasks)
+
+    def test_also_the_ones_that_failed_here(self):
+        self.assertEqual(self.jobs()[0], ["a", "b", "d"])
+
+    def test_without_it_only_what_is_not_known(self):
+        jobs = self.jobs()[1]
+        self.assertEqual([name for name, with_it, _ in jobs if with_it], ["a", "b", "d"] * 3)
+        self.assertEqual({name for name, with_it, _ in jobs if not with_it}, {"b", "d"})
+        self.assertEqual({with_it for _, with_it, _ in self.jobs(arms=["with"])[1]}, {True})
+
+    def test_every_sentence_is_asked(self):
+        tasks = {name: dict(TASK, say=TASK["say"] * 5) for name in "abcd"}
+        self.assertEqual([turn for _, _, turn in self.jobs(tasks, only=["a"], arms=["with"])[1]], [0, 1, 2, 3, 4])
+        self.assertEqual([turn for _, _, turn in self.jobs(tasks, only=["a"], arms=["with"], runs=2, first=3)[1]], [3, 4])
+        self.assertEqual(self.jobs(tasks, runs=0)[1], [])
+
+    def test_a_name_that_is_not_one_is_said(self):
+        for name in ("nobody", "c"):
+            with self.assertRaisesRegex(SystemExit, name):
+                self.jobs(only=["a", name])
+
+    def test_what_opens_other_programs_waits_for_a_computer_without_anybodys_data(self):
+        tasks = {name: dict(TASK, programs=["explorer"]) if name == "b" else TASK for name in "abcd"}
+        with mock.patch.object(prove, "SYSTEM", "windows"):
+            self.assertNotIn("b", self.jobs(tasks)[0])
+            self.assertIn("b", self.jobs(tasks, clean=True)[0])
+        with mock.patch.object(prove, "SYSTEM", "linux"):
+            self.assertIn("b", self.jobs(tasks)[0])
 
 
 class OwnFiles(unittest.TestCase):
@@ -390,10 +947,14 @@ class OwnFiles(unittest.TestCase):
         self.assertEqual(sorted(names), sorted(tasks))
         for recipe in pending["recipes"]:
             self.assertTrue(recipe["why"] and recipe["steps"] and recipe["sources"], recipe["name"])
-        for name in names:
-            with self.subTest(name):
-                task = tasks[name]
+        for system in prove.SYSTEMS:
+            when = [r["when"] for r in catalog["recipes"] + pending["recipes"] if system in r.get("systems", prove.SYSTEMS)]
+            self.assertEqual(len(when), len(set(when)), "by it the tool knows which one the app gave")
+        for name, system in ((name, system) for name in names for system in prove.SYSTEMS):
+            with self.subTest(name, system=system):
                 # A key with a mistake would be a check that nobody does.
+                self.assertLessEqual(set(tasks[name]), prove.OF_A_TASK | {"on"})
+                task = prove.tasks_of(system)[name]
                 self.assertLessEqual(set(task), prove.OF_A_TASK)
                 self.assertTrue(task["check"])
                 for check in task["check"]:
@@ -407,6 +968,13 @@ class OwnFiles(unittest.TestCase):
     def test_the_files_are_written_as_the_program_writes_them(self):
         for path in (prove.CATALOG, prove.PENDING):
             self.assertEqual(path.read_text(encoding="utf-8"), prove.written(prove.load(path)), path.name)
+            for recipe in prove.load(path)["recipes"]:
+                self.assertEqual(list(recipe), sorted(recipe, key=prove.OF_A_RECIPE.index), recipe["name"])
+
+    def test_each_proof_is_of_the_task_as_it_is(self):
+        for recipe in prove.load(prove.CATALOG)["recipes"]:
+            for proof in recipe["proof"]:
+                self.assertEqual(proof["task"], prove.mark(None, prove.tasks_of(proof["system"])[recipe["name"]]), recipe["name"])
 
 
 if __name__ == "__main__":

@@ -10,7 +10,8 @@ the reason.
 `prove.py` asks the app for the same task with the recipe and without it, with the real model and each time from zero: a new
 data folder, a new browser profile and, on Linux, a screen of its own. A recipe goes in when:
 
-- it works three times out of three with it. Every run of those steps counts, also the ones that failed;
+- it works three times out of three with it, and once with each sentence if its task has more. Every run of those steps with
+  the last app counts, also the ones that failed;
 - it is better than having none: more tasks done, at least one request less, or the same requests in 15 % less time;
 - the app finds it by the words of the task, in the three languages of its test.
 
@@ -23,22 +24,26 @@ official help and nothing else. The recipe says so: `"tested": "replica"`, and `
 ## For each version
 
     python3 tools/catalog/prove.py --app target/release/skydive-for-all --browser /usr/bin/chromium \
-        --key-file key.txt --arms with --lanes 4 --write
+        --key-file key.txt --lanes 4 --write
 
-It tests again the ones that go out and compares them with the figures without a recipe that the catalog already has, which
-only the first time have to be measured. With `--write`, the figures go to the catalog, and one that fails is not given on
-this system any more, or goes back to `pending.json` if it was the only one where it was proven. Nothing is written about one
-with less than three runs. It ends with 1 if any failed or was left half tested.
+It tests again the ones that go out and compares them with what they take without the recipe, which is measured only the
+first time: the catalog has those figures. With `--write`, the new ones go to the catalog, and one that fails is not given
+on this system any more (`not_on` has the reason), or goes back to `pending.json` if it was not proven on any other. The next
+version tests it again. Nothing is written about one with less than three runs. It ends with 1 if any failed or was left half
+tested.
 
-Each run costs about 0.01 USD, and `--budget` is the most that it can spend. It asks OpenAI for the smallest thing before and
-after, and with a 429 it stops: what was running does not count.
+A run costs about 0.01 USD. `--budget` is the most that all of them can spend, and none begins with less than 0.05 left for
+it, which no run has ever needed. The money of the runs that do not count is counted too.
+
+A run says nothing about a recipe when the browser or the app did not open, when OpenAI did not answer or when there was
+something else on the screen. That one is `not run`: it is tried once more, and it does not count. Everything stops when it
+happens twice in a row, when there is no money for another one, at the first 429 or key that is refused, when somebody
+presses Esc and with Ctrl+C. What had begun ends, and the same line with `--first` goes on from there.
 
 `--runs 0` only looks at what is written in the work folder (`prove/`, or the one of `--work`), without running anything.
 There, `runs.jsonl` has every run, and `runs/` what the app wrote in each one and the last screen, which is where to look when
-one goes wrong. `--simulated` uses no model and no money: it is to test the tool itself.
-
-With Ctrl+C, what has begun ends and counts, and nothing else begins; `--first` goes on from there. Two of these can run at
-the same time with another `--port`: each lane uses two.
+one goes wrong. `--simulated` uses no model and no money: it is to test the tool itself. Two of these can run at the same time
+with another `--port`: each lane uses two.
 
 The requests are the figure to look at. The seconds of the same task go from 3 to 30 with how busy the model is, so they say
 something only when both ways were measured at the same time.
@@ -47,31 +52,39 @@ It needs Python 3.10 or later and nothing else and, on Linux, `sway` and `grim`.
 
 ## On Windows and macOS
 
-There is only one screen, and it is the one of whoever is using the computer: nobody can touch it meanwhile.
+    py tools\catalog\prove.py --app skydive-for-all.exe --browser "C:\Program Files\Google\Chrome\Application\chrome.exe" ^
+        --key-file key.txt --write
 
-    py tools\catalog\prove.py --app skydive-for-all.exe --browser "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" ^
-        --key-file key.txt --arms with --write
+There the tests have the screen, the keyboard and the pointer of whoever has the computer, and nobody can touch them
+meanwhile. The best place is a computer, or an account of it, with nothing of anybody: with `--nobodys-computer`, everything
+is tested and nothing has to be prepared.
 
-What the app may see and do there is limited by its own settings, which the tool writes: the screen goes to the model only
-while everything on it was opened by the test (`only_new_windows`), it does not open the browser from the menu or the
-programs that have an account in them (`blocked_apps`), and it does not change to other windows (`blocked_keys`). So before
-starting, close or minimize what is open, or use an empty desktop: a run that sees something else stops without sending it.
-The browser has a profile of its own and no sound, and it has to be in front: nothing is measured while the keyboard is
-somewhere else.
+Anywhere else, the tool writes in the settings of the app what it may see and do. The screen goes to the model only while
+everything on it was opened by the test (`only_new_windows`), no program that is installed can be opened (`blocked_apps`) and
+there is no way to change to another window (`blocked_keys`). So nothing of anybody can be there:
 
-On a Mac, `--app` is the executable inside the installed app (`Contents/MacOS/`), which already has the permissions for the
-screen and the keyboard.
+- the windows, closed or minimized, and the app that is installed, closed;
+- on Windows, the taskbar hidden (its settings, «Automatically hide the taskbar») and the desktop without icons (right
+  click, View);
+- on a Mac, the desktop without icons: `defaults write com.apple.finder CreateDesktop false; killall Finder`, and `true` to
+  have them back. The Dock and the menu bar can stay. If the icon of another program in the bar shows nothing of anybody,
+  `--set 'ignored_overlays = …'` lets it pass. It takes the place of the list of the tool (`MAC_OVERLAYS`), so it has to have
+  those names too;
+- on a Mac, the terminal needs the permissions of the app, Accessibility and Screen Recording: macOS looks at who opened it.
+  `--app` is the executable, in `Contents/MacOS/`.
 
-A task that opens another program, as the settings of Windows, waits until `--allow` names it: `--allow systemsettings`. That
-program shows the account of whoever is there, so it is for a computer without anybody's data.
+Before paying for anything, the tool looks at the screen once without a model, and says what is in the way.
 
-`--set 'name = value'` adds any other setting of the app: `--set 'ignored_overlays = Some.Window.Class'` for a transparent
-layer of another program that is always on top.
+The tasks that open another program (`programs`) are left out there: the settings of Windows show the account, and Explorer
+and Finder the files. They need `--nobodys-computer`. WhatsApp is tested with its web copy already open, as the program
+cannot be opened.
+
+Chrome or Chromium are better than Edge, which may keep its settings elsewhere: `browser-dark` reads them.
 
 A recipe that was proven on one system is given on the others too when it is only for the web, with Cmd in the place of
 Ctrl on a Mac. When it does not work there, the run with `--write` takes it out of that system only. The first time there, it
-is compared with what it takes without it where it was proven: the pages and the model are the same. Only the requests, as
-the seconds are of another computer.
+is compared with what it takes without it where it was proven, if the task is the same: the pages and the model are. Only the
+requests, as the seconds are of another computer.
 
 ## A new recipe
 
@@ -80,7 +93,7 @@ the seconds are of another computer.
    | | |
    |---|---|
    | `name` | how the tool and the tasks call it |
-   | `systems` | `windows`, `mac`, `linux`; without it, all of them |
+   | `systems` | `windows`, `mac`, `linux`; without it, all of them. The tool takes out the ones where it fails, and `not_on` says why |
    | `when` | what it is for, in English: the model reads it |
    | `said` | how people ask for it, in `en`, `es`, `fr`, `de`, `pt` and `it`. The first one is a sentence, with gaps for what changes: `play {song} on YouTube`. The others can be shorter and have several words for the same: `play\|put\|watch {song} on YouTube`, `write\|send … Gmail` |
    | `not` | the words that say that it is another task, in any language: `full screen`, for the one that plays a song |
@@ -103,8 +116,9 @@ the seconds are of another computer.
    | `start`, `warm` | the pages that are open at the beginning, and for how many seconds: a video that has just been opened still shows its buttons |
    | `replicas` | which file answers for which site |
    | `check` | what has to be so at the end. In each one, every part: `url`, `js` (with `site`), `file` (in the downloads), `answer`, `preference` (of the browser) with `is`, `not_visited`, `run` (a command) with `gives` |
-   | `programs` | what it opens besides the browser, for `--allow` |
-   | `before`, `after` | commands that leave the computer as it has to be before the task, and as it was after it |
+   | `programs` | what it opens besides the browser: it is only run with `--nobodys-computer` |
+   | `before`, `after` | commands that leave the computer as it has to be before the task, and as it was after it. If one of `before` fails, nothing is run and `after` neither: that is how to say that there is something of somebody |
+   | `on` | what is different on a system: `{"windows": {"start": […]}}` |
 
 4. Look at what the app does with it, once, and then prove it:
 
