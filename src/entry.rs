@@ -476,6 +476,10 @@ fn commands(request: &mut Request, ctx: &Ctx) -> (u16, Value) {
         }
         // Draws without an order and without the model, with the same lines that it writes.
         (Method::Post, "/marks") if ctx.looks.is_some() => {
+            // The pause can come while the lines are on their way.
+            if let Some(no) = on_hold(ctx, path) {
+                return no;
+            }
             let frames = &*ctx.looks.as_ref().expect("just seen").frames;
             crate::core::brain::context::draw(ctx.lessons.context.board().as_deref(), frames, &body)
         }

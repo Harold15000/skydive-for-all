@@ -93,7 +93,7 @@ pub fn partials(wav: Option<String>, mode: Option<String>) -> Result<String, Str
     // 24 000 samples of 2 bytes per second.
     let length = wav_samples(&bytes)?.len() as f64 / 48.0;
     let data = data_dir()?;
-    let config = Config::load(&data);
+    let config = Config::load(&data)?;
     let key = super::key::load(&data).ok_or("no key: OPENAI_API_KEY, or key.txt in the data folder")?;
     let spend = Arc::new(Spend::open(data.join("spend.jsonl"), config.cap_usd));
     spend.allow().map_err(|e| e.hint)?;

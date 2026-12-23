@@ -165,7 +165,8 @@ impl Model for Switch {
     }
 
     /// What learns can wait: with the app on hold it goes on afterwards, and one that had already gone out is cut. Whoever asks
-    /// tries again what was «cancelled», but not what the user does not want to be learned from: that ends here.
+    /// tries again what was «cancelled», also after waiting here: meanwhile the user can have put off limits a monitor that is in
+    /// the request. But not what the user does not want to be learned from: that ends here.
     fn reflect(&self, request: &TextRequest, log: &Log, cancel: &AtomicBool) -> Result<String, ModelError> {
         let is_over = || cancel.load(Ordering::SeqCst) || !self.may_learn();
         let why = || {
@@ -177,7 +178,10 @@ impl Model for Switch {
             self.waiting.store(self.waiting.load(Ordering::SeqCst).saturating_sub(BATCH), Ordering::SeqCst);
             ModelError::new("forgotten", "")
         };
-        let model = self.coming(&is_over, f64::INFINITY).ok_or_else(why)?;
+        let Some(model) = self.now().filter(|_| !is_over()) else {
+            self.coming(&is_over, f64::INFINITY);
+            return Err(why());
+        };
         let (cut, done) = (AtomicBool::new(false), AtomicBool::new(false));
         std::thread::scope(|threads| {
             threads.spawn(|| {
@@ -234,13 +238,15 @@ mod tests {
         let cancel = AtomicBool::new(true);
         assert_eq!(switch.reflect(&learn("a"), &Log::none(), &cancel).unwrap_err().code, "cancelled");
 
-        // It goes on by itself when the app does.
+        // It waits until the app goes on, and then it is asked for again: what it carried is of before.
         let waiting = switch.clone();
-        let thread = std::thread::spawn(move || waiting.reflect(&learn("b"), &Log::none(), &AtomicBool::new(false)));
+        let ask = move || waiting.reflect(&learn("b"), &Log::none(), &AtomicBool::new(false));
+        let thread = std::thread::spawn(move || (ask(), ask()));
         sleep_ms(60.0);
-        assert!(!thread.is_finished() && model.reflections.lock().unwrap().is_empty());
+        assert!(!thread.is_finished());
         switch.set(Some(model.clone()));
-        assert_eq!(thread.join().unwrap().unwrap(), "learned");
+        let (first, again) = thread.join().unwrap();
+        assert_eq!((first.unwrap_err().code.as_str(), again.unwrap().as_str()), ("cancelled", "learned"));
         assert_eq!(model.reflections.lock().unwrap().len(), 1);
     }
 

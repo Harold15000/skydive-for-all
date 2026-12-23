@@ -56,7 +56,7 @@ fn starting(name: &str, settings: &str, key: Option<&str>, meanwhile: impl Fn(&S
         is_free: Box::new(|key| Some(key) != TalkKey::choices().last().copied()),
         languages: Box::new(move |l| tell(&tongues, format!("languages {l:?}"))),
     };
-    let config = Config::load(&data);
+    let config = Config::load(&data).unwrap();
     let key = key.and_then(Key::new);
     let switch = Switch::new(Arc::new(ScriptedModel::new(|_| vec!["wait 3000".into()])));
     let memory = Arc::new(Memory::load(data.join("recipes.json"), Os::Linux));
@@ -406,6 +406,40 @@ fn after_forgetting_the_next_task_is_learned_from() {
         a.session.run.submit("cierra el menú");
         assert!(until(|| a.session.run.learning().0 == if forgets { 1 } else { 2 }));
         // It is learned from after 6 s of calm.
+        let end = now_ms() + 20_000.0;
+        while now_ms() < end && a.session.run.learning() != (0, false) {
+            sleep_ms(20.0);
+        }
+        let sent = model.reflections.lock().unwrap();
+        assert!(sent.iter().any(|r| r.input.contains("cierra el menú")), "forgets: {forgets}. The next task was thrown away: {} sent", sent.len());
+    }
+}
+
+/// The same, forgetting while another order is under way.
+#[test]
+fn after_forgetting_halfway_the_next_task_is_learned_from() {
+    for forgets in [false, true] {
+        let a = app(&format!("forget-halfway-{forgets}"), "voice_languages = es\n", Some("one"));
+        let turn = AtomicUsize::new(0);
+        let mut model = ScriptedModel::new(move |_| match turn.fetch_add(1, Ordering::SeqCst) {
+            0 | 5 => vec!["click 100 50".into()],
+            1 | 6 => vec!["click 120 60".into()],
+            3 => vec!["wait 1500".into()],
+            _ => vec!["done".into()],
+        });
+        model.reflect_script = Some(Box::new(|_| Ok("{\"changes\": []}".into())));
+        let model = Arc::new(model);
+        a.switch.set(Some(model.clone()));
+        a.session.run.submit("guarda el documento");
+        assert!(until(|| a.session.run.learning().0 == 1));
+        a.session.run.submit("espera un poco");
+        assert!(until(|| model.requests.lock().unwrap().len() == 4 && a.session.run.is_task_open()));
+        if forgets {
+            assert!(a.live.forget_asked());
+        }
+        assert!(until(|| !a.session.run.is_task_open()));
+        a.session.run.submit("cierra el menú");
+        assert!(until(|| model.requests.lock().unwrap().len() == 8 && !a.session.run.is_task_open()));
         let end = now_ms() + 20_000.0;
         while now_ms() < end && a.session.run.learning() != (0, false) {
             sleep_ms(20.0);

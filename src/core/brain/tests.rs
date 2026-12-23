@@ -232,6 +232,25 @@ fn lessons_last_until_the_next_task() {
     s.brain.shutdown();
 }
 
+/// `memory = no` turns off all of it, also what it was taught before.
+#[test]
+fn with_learning_turned_off_no_lesson_goes_out_or_is_kept() {
+    let lessons = Arc::new(Lessons::in_memory());
+    lessons.learn("The bank opens in Edge");
+    let script = |r: &Request| {
+        let end = if r.instructions.contains("The bank") { "answer it went out" } else { "answer it did not" };
+        vec!["learn The calculator is on the second page".into(), "lessons_rewrite - Short".into(), end.into()]
+    };
+    let s = session(script, lessons);
+    s.memory.set_enabled(false);
+    s.brain.submit("abre la calculadora");
+    assert_eq!(s.ending().note.as_deref(), Some("it did not"));
+    s.brain.open_connection();
+    assert!(s.model.primed.lock().unwrap().last().unwrap().ends_with("none yet."));
+    assert_eq!(s.lessons.text(), "- The bank opens in Edge", "and it is still there if the user turns it on again");
+    s.brain.shutdown();
+}
+
 #[test]
 fn primes_the_model_with_the_next_task_instructions() {
     let s = session(|_| vec!["done".into()], Arc::new(Lessons::in_memory()));

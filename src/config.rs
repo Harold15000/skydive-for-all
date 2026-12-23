@@ -453,25 +453,26 @@ impl Config {
         }
     }
 
-    /// Reads the settings of the data folder; without a file, it leaves the template and uses the default values.
-    pub fn load(data: &Path) -> Config {
-        // An editor or a backup can have it in its hands for a moment. Without it, the app would do what the user told it not to.
+    /// Reads the settings of the data folder; without a file, it leaves the template and uses the default values. With one that
+    /// cannot be read there are no settings: the default ones would let the app do what the user told it not to.
+    pub fn load(data: &Path) -> Result<Config, String> {
+        /// An editor or a backup can have it in its hands for a moment.
+        const TRIES: usize = if cfg!(test) { 3 } else { 100 };
         let mut text = read_text(data);
-        for _ in 0..20 {
+        for _ in 1..TRIES {
             if text.is_ok() {
                 break;
             }
             crate::core::clock::sleep_ms(50.0);
             text = read_text(data);
         }
-        match text {
-            Ok(Some(text)) => Config::parse(&text),
-            Ok(None) => {
+        Ok(match text? {
+            Some(text) => Config::parse(&text),
+            None => {
                 let _ = std::fs::write(data.join(FILE), template(ui()));
                 Config::default()
             }
-            Err(_) => Config::default(),
-        }
+        })
     }
 
     /// The allow list of `only_new_windows`, from now on (when the app starts): what starts later can belong to the test
@@ -899,7 +900,7 @@ mod tests {
         assert_eq!(with_value("model = simulated", "companion", "no"), "model = simulated\ncompanion = no\n");
         let dir = folder("remember");
         Config::remember(&dir, "companion", "still").unwrap();
-        assert_eq!(Config::load(&dir).companion, Companion::Still);
+        assert_eq!(Config::load(&dir).unwrap().companion, Companion::Still);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -978,7 +979,7 @@ mod tests {
         let path = dir.join(FILE);
         // As an old editor of Windows saves it.
         std::fs::write(&path, b"words = \xc1gora\r\nbudget_usd = 2\r\n").unwrap();
-        let c = Config::load(&dir);
+        let c = Config::load(&dir).unwrap();
         assert_eq!((c.words, c.cap_usd), (vec!["Ágora".to_string()], 2.0));
         Config::remember(&dir, "budget_usd", "3").unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "words = Ágora\r\nbudget_usd = 3\r\n");
@@ -991,10 +992,10 @@ mod tests {
         assert_eq!(read_text(&dir).unwrap().unwrap(), template(Locale::Es) + "words = Ágora\r\n");
         let wide: Vec<u8> = [0xff, 0xfe].into_iter().chain("words = Ágora\n".encode_utf16().flat_map(u16::to_le_bytes)).collect();
         std::fs::write(&path, &wide).unwrap();
-        assert_eq!(Config::load(&dir).words, ["Ágora"]);
+        assert_eq!(Config::load(&dir).unwrap().words, ["Ágora"]);
         std::fs::remove_file(&path).unwrap();
         std::fs::create_dir(&path).unwrap();
-        assert_eq!(Config::load(&dir), Config::default());
+        assert!(Config::load(&dir).unwrap_err().starts_with(FILE), "it does not start as if there were none");
         assert!(Config::remember(&dir, "budget_usd", "3").is_err());
         assert!(path.is_dir(), "it stays as it was");
         std::fs::remove_dir_all(&dir).unwrap();
@@ -1040,7 +1041,7 @@ mod tests {
                 s.spawn(move || Config::remember(dir, key, value).unwrap());
             }
         });
-        let c = Config::load(&dir);
+        let c = Config::load(&dir).unwrap();
         assert_eq!((c.companion, c.cap_usd, c.words.len(), c.max_turns, c.memory), (Companion::Hidden, 3.0, 1, 20, false));
         std::fs::remove_dir_all(&dir).unwrap();
     }

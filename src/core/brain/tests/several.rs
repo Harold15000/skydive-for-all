@@ -1073,3 +1073,100 @@ fn what_was_clicked_on_a_screen_now_off_limits_does_not_go_out_to_be_learned() {
         s.brain.shutdown();
     }
 }
+
+/// The request to learn is made on hold and waits there; the user leaves the screen out meanwhile, and goes on.
+#[test]
+fn a_request_that_waits_on_hold_does_not_take_the_screen_left_out() {
+    let several = Several::three();
+    let mut model = turns(&[&["screen 1", "click 400 240"], &["screen 1", "click 300 200"], &["screen 1", "click 200 100"]]);
+    model.reflect_script = Some(Box::new(|_| Ok("{\"changes\": []}".into())));
+    let model = Arc::new(model);
+    let switch = crate::live::switch::Switch::new(model.clone());
+    let seen = Arc::new(Mutex::new(Seen::All));
+    let now = seen.clone();
+    let mut options = BrainOptions::new(Os::Windows);
+    options.reflect_quiet_ms = 300.0;
+    options.rules = Arc::new(move || Rules { seen: now.lock().unwrap().clone(), ..Rules::default() });
+    let events = Arc::new(Mutex::new(Vec::<Event>::new()));
+    let sink = events.clone();
+    let brain = Brain::new(
+        options,
+        switch.clone(),
+        several.clone(),
+        Arc::new(FakeDesktop::notepad(7)),
+        Arc::new(Recorder::default()),
+        Arc::new(Gate::new()),
+        Arc::new(Lessons::in_memory()),
+        Arc::new(Memory::in_memory(Os::Windows)),
+        crate::core::marks::Board::new(),
+        Log::none(),
+        move |e| sink.lock().unwrap().push(e),
+    );
+    brain.start();
+    brain.submit("mira mi banco en la izquierda");
+    until("the end", || events.lock().unwrap().iter().any(|e| e.kind.is_terminal()));
+    switch.hold(true);
+    until("it is being learned from, on hold", || brain.reflection_state().1);
+    sleep_ms(200.0);
+    assert!(model.reflections.lock().unwrap().is_empty());
+    *seen.lock().unwrap() = Seen::All.with("left", false);
+    several.hide("left");
+    switch.hold(false);
+    until("the reflection", || !model.reflections.lock().unwrap().is_empty());
+    let captions: Vec<String> = model.reflections.lock().unwrap()[0].images.iter().map(|(c, _)| c.clone()).collect();
+    brain.shutdown();
+    assert!(captions.is_empty(), "images of the screen left out went out: {captions:?}");
+}
+
+/// The pause comes, and goes, at each of the moments in which the task looks at the screen.
+#[test]
+fn a_task_stopped_while_it_prepares_a_request_does_nothing_else() {
+    use crate::core::screen::{Frame, FrameSource};
+    type Hook = Box<dyn Fn() + Send + Sync>;
+    struct Cut { inner: Frames, calls: std::sync::atomic::AtomicUsize, at: usize, hook: Mutex<Option<Hook>> }
+    impl Cut {
+        fn look(&self) {
+            if self.hook.try_lock().is_ok_and(|h| h.is_some()) && self.calls.fetch_add(1, Ordering::SeqCst) + 1 == self.at {
+                let hook = self.hook.lock().unwrap().take().unwrap();
+                hook();
+            }
+        }
+    }
+    impl FrameSource for Cut {
+        fn latest(&self) -> Option<Arc<Frame>> {
+            self.look();
+            self.inner.latest()
+        }
+        fn checked_at(&self) -> f64 {
+            self.inner.checked_at()
+        }
+    }
+    let mut late = vec![];
+    for at in 1..=10 {
+        let cut = Arc::new(Cut { inner: Frames::grey(), calls: Default::default(), at, hook: Mutex::new(None) });
+        let (lessons, memory) = (Arc::new(Lessons::in_memory()), Arc::new(Memory::in_memory(Os::Windows)));
+        let s = Arc::new(session_over(turns(&[&["click 100 50"], &["click 120 60"], &["click 130 70"]]), lessons, memory, |_| {}, Some(cut.clone())));
+        let before = Arc::new(Mutex::new(None));
+        let (weak, noted) = (Arc::downgrade(&s), before.clone());
+        *cut.hook.lock().unwrap() = Some(Box::new(move || {
+            let Some(s) = weak.upgrade() else { return };
+            // From another thread: whoever looks can have the lock.
+            let (done, wait) = std::sync::mpsc::channel();
+            let noted = noted.clone();
+            std::thread::spawn(move || {
+                s.brain.stop_task(Rejection::AppPaused, true, None);
+                *noted.lock().unwrap() = Some((s.model.requests.lock().unwrap().len(), s.recorder.0.lock().unwrap().len()));
+                let _ = done.send(());
+            });
+            let _ = wait.recv_timeout(std::time::Duration::from_millis(150));
+        }));
+        s.brain.submit("pulsa");
+        s.ending();
+        sleep_ms(300.0);
+        let after = (s.model.requests.lock().unwrap().len(), s.recorder.0.lock().unwrap().len());
+        late.push((at, *before.lock().unwrap(), after));
+        s.brain.shutdown();
+    }
+    assert!(late.iter().all(|(_, b, a)| b.is_none_or(|b| b.1 == a.1)), "input after the stop: {late:?}");
+    assert!(late.iter().all(|(_, b, a)| b.is_none_or(|b| b.0 == a.0)), "requests after the stop: {late:?}");
+}

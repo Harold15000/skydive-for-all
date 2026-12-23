@@ -5,7 +5,7 @@ use std::ffi::c_void;
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use windows::Win32::Foundation::HANDLE;
@@ -19,32 +19,46 @@ use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow
 use windows::core::{PCWSTR, w};
 
 use super::{ensure_com, wide, winlist};
+use crate::core::clock::now_ms;
 use crate::locale::ui;
 use crate::panel::window::{Way, alone};
 
-/// The program, and where it usually is.
-const CHROMIUM: [(&str, &str); 4] = [
-    ("msedge", r"Microsoft\Edge\Application"),
-    ("chrome", r"Google\Chrome\Application"),
-    ("brave", r"BraveSoftware\Brave-Browser\Application"),
-    ("vivaldi", r"Vivaldi\Application"),
+/// The program, where it usually is, and where whoever manages the computer says what it has to do.
+const CHROMIUM: [(&str, &str, &str); 4] = [
+    ("msedge", r"Microsoft\Edge\Application", r"Microsoft\Edge"),
+    ("chrome", r"Google\Chrome\Application", r"Google\Chrome"),
+    ("brave", r"BraveSoftware\Brave-Browser\Application", r"BraveSoftware\Brave"),
+    ("vivaldi", r"Vivaldi\Application", "Vivaldi"),
 ];
 
 /// How often the browser is looked at, and how many times in a row without its window until it is ended.
 const LOOK: Duration = Duration::from_millis(500);
 const LOOKS: u32 = 6;
 
+/// When the last one was opened. It may only have to pass the address to one of before, which then has to be there: whoever
+/// opens one and whoever ends one take turns.
+static OPENED: Mutex<f64> = Mutex::new(f64::NEG_INFINITY);
+/// How long that can take, with a computer that is slow.
+const PASSING_MS: f64 = 15_000.0;
+
 /// `folder` is for the browser: what it keeps for this window stays apart from the one of the user.
 pub fn ways(folder: &Path) -> Vec<Way> {
     let mut ways: Vec<Way> = Vec::new();
-    for (name, usual) in CHROMIUM {
+    for (name, usual, policies) in CHROMIUM {
         let Some(program) = installed(name, usual) else { continue };
         let folder = folder.to_path_buf();
         let mut way = Way::new(name, move |address| {
             allow_front();
-            let browser = Command::new(&program).args(alone(address, Some(&folder))).spawn().map_err(|e| e.to_string())?;
-            end_with_the_app(&browser);
-            let _ = std::thread::Builder::new().name("panel-browser".into()).spawn(move || end_with_its_window(browser));
+            let browser = {
+                let mut opened = OPENED.lock().unwrap_or_else(|e| e.into_inner());
+                let browser = Command::new(&program).args(alone(address, Some(&folder))).spawn().map_err(|e| e.to_string())?;
+                *opened = now_ms();
+                browser
+            };
+            if !is_folder_fixed(policies) {
+                end_with_the_app(&browser);
+                let _ = std::thread::Builder::new().name("panel-browser".into()).spawn(move || end_with_its_window(browser));
+            }
             Ok(())
         });
         way.front = Some(Box::new(move || bring(name)));
@@ -82,7 +96,12 @@ fn end_with_its_window(mut browser: Child) {
             looks = looks.map(|n| n + 1);
         }
         if looks.is_some_and(|n| n >= LOOKS) {
-            let _ = browser.kill();
+            let opened = OPENED.lock().unwrap_or_else(|e| e.into_inner());
+            if now_ms() - *opened > PASSING_MS {
+                let _ = browser.kill();
+                // The next one finds the folder free.
+                let _ = browser.wait();
+            }
         }
     }
 }
@@ -132,24 +151,34 @@ fn bring(program: &str) {
     }
 }
 
+/// Whoever manages the computer can choose the folder of the browser, whatever it is asked for. Then the one that opens here is
+/// the one of the user, with their tabs, and it is not for this app to end it.
+fn is_folder_fixed(policies: &str) -> bool {
+    let key = format!(r"SOFTWARE\Policies\{policies}");
+    [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE].into_iter().any(|root| registry_text(root, &key, Some("UserDataDir")).is_some())
+}
+
 /// Where the installer said that the program is, or where it usually is.
 fn installed(name: &str, usual: &str) -> Option<PathBuf> {
-    let said = [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE].into_iter().filter_map(|root| app_path(root, name));
+    let key = format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{name}.exe");
+    let said = [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE].into_iter().filter_map(|root| registry_text(root, &key, None));
+    let said = said.map(|path| PathBuf::from(path.trim().trim_matches('"')));
     let places = ["ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"].into_iter().filter_map(std::env::var_os);
     let usual = places.map(|base| Path::new(&base).join(usual).join(format!("{name}.exe")));
     said.chain(usual).find(|path| path.is_file())
 }
 
-fn app_path(root: HKEY, name: &str) -> Option<PathBuf> {
-    let key = wide(&format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{name}.exe"));
+/// A text of the registry. Without `value`, the one that the key itself has.
+fn registry_text(root: HKEY, key: &str, value: Option<&str>) -> Option<String> {
+    let (key, value) = (wide(key), value.map(wide));
+    let value = value.as_ref().map_or(PCWSTR::null(), |v| PCWSTR(v.as_ptr()));
     let mut text = [0u16; 1024];
     let mut size = std::mem::size_of_val(&text) as u32;
     // SAFETY: null-terminated strings that live for the duration of the call; the buffer has the size it is given, in bytes.
     let read = unsafe {
-        RegGetValueW(root, PCWSTR(key.as_ptr()), PCWSTR::null(), RRF_RT_REG_SZ, None, Some(text.as_mut_ptr().cast()), Some(&mut size))
+        RegGetValueW(root, PCWSTR(key.as_ptr()), value, RRF_RT_REG_SZ, None, Some(text.as_mut_ptr().cast()), Some(&mut size))
     };
     read.ok().ok()?;
     let long = text.iter().position(|c| *c == 0).unwrap_or(text.len());
-    let path = String::from_utf16_lossy(&text[..long]);
-    Some(PathBuf::from(path.trim().trim_matches('"')))
+    Some(String::from_utf16_lossy(&text[..long]))
 }

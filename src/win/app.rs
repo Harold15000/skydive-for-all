@@ -95,7 +95,7 @@ pub fn main(show: bool) -> Result<(), String> {
 
 fn session(show: bool) -> Result<(), String> {
     let data = data_dir()?;
-    let config = Config::load(&data);
+    let config = Config::load(&data)?;
     // From the first moment: a monitor that is left out is not looked at while the app opens.
     crate::config::set_current(Arc::new(config.clone()));
     crate::core::safety::block_also(&config.blocked_apps);

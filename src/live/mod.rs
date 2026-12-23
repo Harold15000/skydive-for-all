@@ -307,21 +307,27 @@ impl Live {
             return false;
         }
         self.memory.conversation.clear();
-        // First what waits goes away: counted as if it still waited, the next tasks would be thrown away in its place.
         self.shell.forgotten();
-        self.learn_no_more();
+        // The tasks that wait go away with it, now or when the one under way ends: counted here, the next ones would be thrown
+        // away in their place.
+        self.cut_learning();
         !file.exists()
     }
 
     /// Nothing is learned any more from what was asked until now: what the user makes it forget would come back with it.
     pub fn learn_no_more(&self) {
+        self.cut_learning();
+        self.switch.forget(self.run.learning().0);
+    }
+
+    /// What is being learned right now is not kept.
+    fn cut_learning(&self) {
         self.switch.forget(0);
         // An answer that was already here is being kept right now.
         let until = now_ms() + 1000.0;
         while self.run.learning().1 && now_ms() < until {
             sleep_ms(5.0);
         }
-        self.switch.forget(self.run.learning().0);
     }
 
     /// What opens the panel, once there is one.

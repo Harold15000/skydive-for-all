@@ -1246,9 +1246,9 @@ mod tests {
         assert_eq!(last(&seen).max_turns, 0);
         s.choose(Choice::MaxTurns(next_turns(0)));
         assert_eq!(last(&seen).max_turns, 20);
-        assert_eq!(crate::config::Config::load(&dir).max_turns, 20);
+        assert_eq!(crate::config::Config::load(&dir).unwrap().max_turns, 20);
         s.choose(Choice::MaxTurns(0));
-        assert_eq!(crate::config::Config::load(&dir).max_turns, 0);
+        assert_eq!(crate::config::Config::load(&dir).unwrap().max_turns, 0);
         std::fs::remove_file(dir.join(crate::config::FILE)).unwrap();
         std::fs::remove_dir(&dir).unwrap();
     }

@@ -234,9 +234,11 @@ pub enum Seen {
 impl Seen {
     /// `all`, their names, or `all` and the ones to leave out with a - before: `all, -DP-2`.
     pub fn parse(value: &str) -> Seen {
+        /// Some editors put a longer one.
+        const DASHES: [char; 4] = ['-', '–', '—', '−'];
         let words = || value.split(',').map(str::trim).filter(|v| !v.is_empty());
-        let out: Vec<String> = words().filter_map(|v| v.strip_prefix('-')).map(|v| v.trim().to_string()).collect();
-        let names: Vec<String> = words().filter(|v| !v.starts_with('-')).map(str::to_string).collect();
+        let out: Vec<String> = words().filter_map(|v| v.strip_prefix(DASHES)).map(|v| v.trim().to_string()).collect();
+        let names: Vec<String> = words().filter(|v| !v.starts_with(DASHES)).map(str::to_string).collect();
         if !names.is_empty() && !names.iter().any(|id| id.eq_ignore_ascii_case("all")) {
             Seen::Only(names)
         } else if out.is_empty() {
@@ -513,6 +515,28 @@ mod tests {
         // With names, they are the only ones: what is left out besides changes nothing.
         assert_eq!(Seen::parse("DP-1, -DP-2"), Seen::Only(vec!["DP-1".into()]));
         assert_eq!(ids(&["-1".into()]), ["screen-1"]);
+    }
+
+    /// Any list written by hand, of up to three words.
+    #[test]
+    fn a_change_leaves_a_list_written_by_hand_as_it_was() {
+        const WORDS: [&str; 16] = [
+            "all", "ALL", "DP-1", "dp-1", "-DP-1", "- dp-1", "DP-2", "-DP-2", "--DP-2", "-", "", "-all", "all -DP-2", "–DP-2", "GONE", "-GONE",
+        ];
+        let ids = ["DP-1", "DP-2", "GONE", "NEW"];
+        for n in 0..WORDS.len().pow(3) {
+            let value = [n / 256, n / 16 % 16, n % 16].map(|i| WORDS[i]).join(",");
+            let before = Seen::parse(&value);
+            for (id, on) in ids.iter().flat_map(|id| [(*id, true), (*id, false)]) {
+                let text = before.with(id, on).text();
+                // The panel does not let the last one be left out.
+                if !text.is_empty() {
+                    let after = Seen::parse(&text);
+                    assert!(ids.iter().all(|i| after.allows(i) == if *i == id { on } else { before.allows(i) }), "{value:?} {id} {on}: {text:?}");
+                }
+            }
+        }
+        assert!(!Seen::parse("all, –DP-2").allows("DP-2"), "with the dash of an editor");
     }
 
     #[test]

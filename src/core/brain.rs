@@ -391,6 +391,12 @@ fn acted_elsewhere(unseen: &[Unseen], here: Rect, acted: Option<Acted>) -> bool 
     unseen.iter().any(|u| u.evidence != Evidence::Confirmed && u.on.is_some_and(is_elsewhere))
 }
 
+/// What the model reads before anything else. Without what it was taught if the user has turned learning off.
+fn fixed_text(os: Os, lessons: &Lessons, memory: &Memory) -> Arc<String> {
+    let taught = if memory.is_enabled() { lessons.text() } else { String::new() };
+    Arc::new(prompt::with_lessons(os, &taught))
+}
+
 /// Of a task that is over, or that is summed up, the last messages go as they were.
 const LAST_MESSAGES: usize = 12;
 
@@ -418,7 +424,7 @@ impl Brain {
         on_event: impl Fn(Event) + Send + Sync + 'static,
     ) -> Brain {
         let effort = options.model.effort.clone();
-        let instructions = Arc::new(prompt::with_lessons(options.os, &lessons.text()));
+        let instructions = fixed_text(options.os, &lessons, &memory);
         let quiet = options.reflect_quiet_ms;
         let max_turns = AtomicUsize::new(options.max_turns.unwrap_or(0));
         let inner = Arc::new(Inner {
@@ -640,7 +646,7 @@ impl Inner {
     /// Warms up the model with the same instructions the next task will use. The model decides if it is needed: it
     /// does not repeat if it did so recently.
     fn prime(&self) {
-        let instructions = Arc::new(prompt::with_lessons(self.options.os, &self.lessons.text()));
+        let instructions = fixed_text(self.options.os, &self.lessons, &self.memory);
         let (model, options, log) = (self.model.clone(), self.options.model.clone(), self.log.clone());
         self.lessons.context.refresh(move |context| model.prime(&ModelOptions { context, ..options }, instructions, &log));
     }
@@ -1593,7 +1599,7 @@ if it is still to be done, or end the task."
             s.draft.from = s.history.len();
             s.last_from = s.draft.from;
             // Lessons are read at the start of each task: this way a whole task uses the same instructions.
-            s.instructions = Arc::new(prompt::with_lessons(options.os, &self.lessons.text()));
+            s.instructions = fixed_text(options.os, &self.lessons, &self.memory);
             if s.posted { s.last_input_at.map(|t| t + options.settle) } else { None }
         };
         exec.forget_click();
@@ -2145,6 +2151,10 @@ have changed things since, so only the new image counts. Never repeat what was s
         self.lessons.context.wait_found();
 
         let mut s = self.lock();
+        // The stop can come while it looks at the screen: then nothing of it goes out.
+        if self.stopping() {
+            return Err(TaskError::Cancelled);
+        }
         let mut model = options.model.clone();
         model.effort = s.effort.clone();
         model.context = self.lessons.context.carried();
@@ -2539,7 +2549,10 @@ have changed things since, so only the new image counts. Never repeat what was s
                 Command::Learn(text) | Command::RewriteLessons(text) => {
                     commands += 1;
                     noted = true;
-                    let kept = if matches!(step.command, Command::Learn(_)) {
+                    let kept = if !self.memory.is_enabled() {
+                        results.push(format!("{}: not kept, the user has turned learning off", step.name));
+                        false
+                    } else if matches!(step.command, Command::Learn(_)) {
                         let learned = self.lessons.learn(text);
                         let length = self.lessons.length();
                         results.push(match learned {
