@@ -15,6 +15,7 @@ import json
 import os
 import pathlib
 import plistlib
+import re
 import shlex
 import socket
 import sqlite3
@@ -1399,6 +1400,15 @@ class OwnFiles(unittest.TestCase):
                 self.assertGreaterEqual(len({say["in"] for say in task["say"]}), 3)
                 for file in task.get("replicas", {}).values():
                     self.assertTrue((prove.REPLICAS / file).is_file(), file)
+
+    def test_nothing_is_typed_after_a_shortcut_that_other_keyboards_do_not_have(self):
+        """«/» is Shift and 7 on a Spanish keyboard: a shortcut with a sign may do nothing, and what comes next in the same
+        step would be written in whatever is in front. A letter is always that letter."""
+        for recipe in prove.load(prove.CATALOG)["recipes"] + prove.load(prove.PENDING)["recipes"]:
+            for step in recipe["steps"]:
+                before = step.split("type ")[:-1]
+                for keys in re.findall(r"(?:\w+\+)+[^\s,;)]+", " ".join(before)):
+                    self.assertTrue(keys.rsplit("+", 1)[-1].isalnum(), f"{recipe['name']}: {keys}")
 
     def test_the_files_are_written_as_the_program_writes_them(self):
         for path in (prove.CATALOG, prove.PENDING):

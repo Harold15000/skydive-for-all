@@ -144,6 +144,8 @@ What helps is what the model does not know or what lets it write several command
 each reply. So a step of a recipe is one reply:
 
 - everything up to the next time that it has to look goes in the same step: `key ctrl+alt+n, type {name}, wait 1500`;
+- before a `type`, a shortcut with a letter and not with a sign: `alt+/` is Alt, Shift and 7 on a Spanish keyboard, and when it
+  does nothing, the word ends up in the document;
 - a `wait` goes only at the end. It is over as soon as the screen changes, and what comes after it in that reply is not
   sent. For the same reason a long one costs nothing, and two in a row are of no use;
 - a click on something that moves is refused, and what appears with the pointer hides again. In a player, a key, or stop it
