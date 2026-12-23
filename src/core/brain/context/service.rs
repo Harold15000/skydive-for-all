@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
+use crate::core::clock::now_ms;
 use crate::openai::http;
 use crate::openai::net::{Url, is_loopback};
 
@@ -107,7 +108,7 @@ impl Settings {
 }
 
 impl Service {
-    /// What it answers to `body`, waiting at most `ms`. The error is a fixed name, for the log.
+    /// What it answers to `body`, whole, within `ms` plus what connecting can take. The error is a fixed name, for the log.
     pub fn ask(&self, path: &str, body: &Value, ms: u64) -> Result<Value, &'static str> {
         let url = self.base.with_path(&format!("{}{path}", self.base.path));
         let key = self.key.as_ref().map(|k| format!("Bearer {k}"));
@@ -115,10 +116,14 @@ impl Service {
         if let Some(key) = &key {
             headers.push(("Authorization", key));
         }
+        let until = now_ms() + (CONNECT_MS + ms) as f64;
         let mut answer =
             http::post(&url, &headers, body.to_string().as_bytes(), CONNECT_MS, ms).map_err(|_| "no_answer")?;
         match answer.status {
-            200 => serde_json::from_str(&answer.text(MOST_ANSWER, ms as f64)).map_err(|_| "not_json"),
+            200 => {
+                let text = answer.whole(MOST_ANSWER, until - now_ms()).ok_or("not_whole")?;
+                serde_json::from_str(&text).map_err(|_| "not_json")
+            }
             401 | 403 => Err("key_refused"),
             404 => Err(NO_PATH),
             _ => Err("status"),

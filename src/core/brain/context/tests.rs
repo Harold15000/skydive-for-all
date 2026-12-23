@@ -368,6 +368,29 @@ fn a_service_that_does_not_answer_holds_nothing_back() {
 }
 
 #[test]
+fn an_answer_that_comes_little_by_little_has_the_same_time_in_all() {
+    for (name, start) in [("header", "HTTP/1.1 200 OK\r\nX-Slow: "), ("body", "HTTP/1.1 200 OK\r\nContent-Length: 90000\r\n\r\n")] {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("context_service = http://{}", server.local_addr().unwrap());
+        std::thread::spawn(move || {
+            use std::io::Write;
+            let (mut c, _) = server.accept().unwrap();
+            let _ = c.write_all(start.as_bytes());
+            for _ in 0..150 {
+                if c.write_all(b"[").is_err() {
+                    break;
+                }
+                sleep_ms(20.0);
+            }
+        });
+        let service = Settings::parse(&url, std::path::Path::new("/data"), None).service.unwrap();
+        let started = now_ms();
+        assert!(service.ask("/context", &json!({}), 200).is_err(), "{name}");
+        assert!(now_ms() - started < 1_700.0, "{name}: {}", now_ms() - started);
+    }
+}
+
+#[test]
 fn what_is_found_goes_with_the_words_and_cannot_pass_for_them() {
     let fake = Fake::start(|path, _| {
         full(path, json!([
