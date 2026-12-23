@@ -64,11 +64,12 @@ pub fn warm() {
     });
 }
 
-/// Lowercase and without accents, for comparison.
+/// Lowercase and without accents or characters of no width (Edge has one in its name), for comparison.
 fn plain(text: &str) -> String {
     text.trim()
         .to_lowercase()
         .chars()
+        .filter(|c| !matches!(c, '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{feff}'))
         .map(|c| match c {
             'á' | 'à' | 'ä' | 'â' => 'a',
             'é' | 'è' | 'ë' | 'ê' => 'e',
@@ -209,6 +210,27 @@ fn window_score(query: &str, title: &str, exe: &str) -> Option<u32> {
     None
 }
 
+/// What to open, with an app in the Start menu and an open window that looks like what was asked for.
+#[derive(Debug, PartialEq, Eq)]
+enum Pick {
+    Window,
+    App,
+    /// The app opens another window. If it can only have one, it is that one.
+    AppOrWindow,
+}
+
+/// `is_here`: the window is on the monitor where it is wanted. `is_its`: it has the name of the app.
+fn what_to_open(by_name: u32, by_window: u32, is_here: bool, is_its: bool) -> Pick {
+    if by_window > by_name && (is_here || !is_its) {
+        Pick::Window
+    } else if !is_here && by_window >= 80 {
+        // By its whole title, its program or the end of its title: less than that can be of anything.
+        Pick::AppOrWindow
+    } else {
+        Pick::App
+    }
+}
+
 /// The prefix of `AppLaunch::launch` for an already open window: it is brought to the front instead of opening
 /// another.
 const WINDOW: &str = "window:";
@@ -288,10 +310,17 @@ pub fn find(name: &str, own: Pid, on: Option<&dyn Fn(HWND) -> bool>) -> Option<A
                 _ => Some(w),
             })
     };
-    // One that is only on another monitor is taken to this one.
     match (installed, best(true).or_else(|| on.and_then(|_| best(false)))) {
-        (Some((by_name, _)), Some((by_window, h, pid, title))) if by_window > by_name => Some(window_launch(title, h, pid)),
-        (Some((_, app)), _) => Some(app),
+        (Some((by_name, app)), Some((by_window, h, pid, title))) => {
+            let is_here = is_there(h);
+            Some(match what_to_open(by_name, by_window, is_here, !is_here && is_of(&app, h, pid)) {
+                Pick::Window => window_launch(title, h, pid),
+                Pick::App => app,
+                Pick::AppOrWindow => AppLaunch { elsewhere: Some(winlist::raw(h)), ..app },
+            })
+        }
+        (Some((_, app)), None) => Some(app),
+        // One that is only on another monitor is taken to this one.
         (None, Some((_, h, pid, title))) => Some(window_launch(title, h, pid)),
         (None, None) => None,
     }
@@ -356,6 +385,26 @@ mod tests {
         assert_eq!(other_language("calculator"), Some("calculadora"));
         assert_eq!(other_language("explorador de archivos"), Some("file explorer"));
         assert_eq!(other_language("chrome"), None);
+    }
+
+    #[test]
+    fn names_are_compared_without_what_nobody_sees() {
+        // Edge writes its own like this.
+        assert_eq!(plain("Nueva pestaña - Personal - Microsoft\u{200b} Edge"), "nueva pestaña - personal - microsoft edge");
+    }
+
+    #[test]
+    fn a_window_on_another_monitor_stays_there_if_the_app_can_open_one() {
+        // «chrome», with «YouTube - Google Chrome» open: it is chrome.exe, and the name in the Start menu only has that word.
+        assert_eq!(what_to_open(50, 90, true, true), Pick::Window);
+        assert_eq!(what_to_open(50, 90, false, true), Pick::AppOrWindow);
+        // «discord»: it can be the only one it has.
+        assert_eq!(what_to_open(100, 90, true, true), Pick::App);
+        assert_eq!(what_to_open(100, 90, false, true), Pick::AppOrWindow);
+        // «notes», with a notes.exe that is not in the Start menu and Sticky Notes, that is.
+        assert_eq!(what_to_open(50, 90, false, false), Pick::Window);
+        // «word», with «Word of the day - Google Chrome» open.
+        assert_eq!(what_to_open(100, 70, false, true), Pick::App);
     }
 
     #[test]
