@@ -158,10 +158,11 @@ impl Monitors {
         let (found, now) = (active(), now_ms());
         let mut known = lock(&self.known);
         let is_new = known.found != found;
-        if is_new {
-            self.ask_for_names(&found);
-        }
         if is_new || now - known.looked_at > LOOK_AGAIN_MS {
+            // AppKit can take a moment to know one that has just been plugged in.
+            if is_new || !self.has_names(&found) {
+                self.ask_for_names(&found);
+            }
             *known = Known { monitors: self.named(&found), found, looked_at: now };
         }
         known.found.iter().map(|(id, _)| *id).zip(known.monitors.iter().cloned()).collect()
@@ -180,6 +181,11 @@ impl Monitors {
         let main = || monitors.iter().position(|(id, _)| *id == CGMainDisplayID());
         let here = containing(&rects, Point::new(at.x, at.y)).or_else(main)?;
         Some(monitors.swap_remove(here).1)
+    }
+
+    fn has_names(&self, found: &[(CGDirectDisplayID, Rect)]) -> bool {
+        let names = lock(&self.names);
+        found.iter().all(|(id, _)| names.contains_key(id))
     }
 
     fn named(&self, found: &[(CGDirectDisplayID, Rect)]) -> Vec<Monitor> {

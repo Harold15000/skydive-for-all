@@ -121,8 +121,27 @@ fn pid_of(element: &AXUIElement) -> Option<Pid> {
 }
 
 fn set_true(element: &AXUIElement, name: &str) -> AXError {
+    set_flag(element, name, true)
+}
+
+fn set_flag(element: &AXUIElement, name: &str, is_on: bool) -> AXError {
     // SAFETY: a boolean attribute of the app; those that do not know it reject it outright.
-    unsafe { element.set_attribute_value(&CFString::from_str(name), CFBoolean::new(true)) }
+    unsafe { element.set_attribute_value(&CFString::from_str(name), CFBoolean::new(is_on)) }
+}
+
+/// Does something with the windows of an app without this attribute, which it may have been given to show its elements: with it,
+/// they go to where they are told little by little, and they do not always get there.
+fn at_once<T>(app: &AXUIElement, act: impl FnOnce() -> T) -> T {
+    let name = "AXEnhancedUserInterface";
+    let was_on = value(app, name).and_then(|v| v.downcast::<CFBoolean>().ok()).is_some_and(|v| v.as_bool());
+    if was_on {
+        set_flag(app, name, false);
+    }
+    let done = act();
+    if was_on {
+        set_flag(app, name, true);
+    }
+    done
 }
 
 /// The kinds of `AXPosition` and `AXSize`.
@@ -634,7 +653,7 @@ impl Desktop for MacDesktop {
         let displays = self.frames.places();
         let from = holding(&displays, &info.bounds).map_or(display, |at| displays[at]);
         let [from, to] = rooms([from, display]);
-        set_frame(&element, moved(&info.bounds, &from, &to))?;
+        at_once(&application(info.pid), || set_frame(&element, moved(&info.bounds, &from, &to)))?;
         raise(&element);
         Ok(())
     }
