@@ -300,6 +300,20 @@ fn keys_after_opening_an_app_are_for_it_wherever_it_is() {
     assert_eq!(typed.code(), Some("keyboard_elsewhere"), "{typed:?}");
 }
 
+/// The app has not painted anything yet when the first key goes to it: the image of its screen is still the one that the model got.
+#[test]
+fn every_key_after_opening_an_app_is_for_it() {
+    for id in ["main", "right"] {
+        let mut b = Bench::on("main");
+        b.opens_on(id);
+        assert!(b.run("open_app calculator").ran());
+        for line in ["type 2", "key enter", "type 3"] {
+            let key = b.run(line);
+            assert!(key.ran(), "{line} on {id}: {key:?}");
+        }
+    }
+}
+
 #[test]
 fn a_double_click_opens_on_its_own_screen() {
     let mut b = Bench::on("right");

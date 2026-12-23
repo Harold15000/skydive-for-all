@@ -118,8 +118,8 @@ struct Keyboard {
     windows: Arc<Vec<WindowStamp>>,
     /// From an `open_app` that brought another app to the front to the first key after it: when that key can fire.
     opening: Option<f64>,
-    /// The response brought another app to the front: the image points the model saw are no longer valid.
-    has_switched_app: bool,
+    /// The app that the response brought to the front: the image points the model saw are no longer valid.
+    opened: Option<Pid>,
     /// With several monitors, what was on each one before that app opened.
     before: Vec<Arc<Frame>>,
 }
@@ -572,7 +572,7 @@ impl Executor {
             frame: ctx.frame.clone(),
             windows: ctx.windows.clone(),
             opening: None,
-            has_switched_app: false,
+            opened: None,
             before: Vec::new(),
         });
         // With several monitors, the keys land where the window in front is. An app that is opening can show up on one and jump to
@@ -729,7 +729,7 @@ impl Executor {
 
     /// The `turn` response brought another app to the front.
     pub fn has_switched_app(&self, turn: usize) -> bool {
-        self.keyboard.as_ref().is_some_and(|k| k.turn == turn && k.has_switched_app)
+        self.keyboard.as_ref().is_some_and(|k| k.turn == turn && k.opened.is_some())
     }
 
     /// The monitor where the last key landed, right after it.
@@ -780,7 +780,9 @@ impl Executor {
         // A small dialog may keep the key even if the same field still claims to have the keyboard.
         let seen: HashSet<u64> = expected.windows.iter().map(|w| w.id).collect();
         let front = self.front_pid();
-        let is_new = |w: &WindowStamp| !seen.contains(&w.id) || self.has_come_since(&expected.frame, w, ctx);
+        // The model has just asked for the app that the response opened: its window is in no image yet, and it is no news.
+        let is_opened = |w: &WindowStamp| expected.opened == Some(w.pid);
+        let is_new = |w: &WindowStamp| !seen.contains(&w.id) || (!is_opened(w) && self.has_come_since(&expected.frame, w, ctx));
         if self.desktop.windows().iter().any(|w| Some(w.pid) == front && !w.is_own && is_new(w)) {
             return Err(refuse("window_changed", "a new window opened; look at the new image", Rejection::WindowChanged));
         }
@@ -846,7 +848,7 @@ impl Executor {
             // It returns only when the app is in front, and the following keys are for it.
             next.front = Some(opened);
             next.opening = Some(started);
-            next.has_switched_app = true;
+            next.opened = opened;
             next.before = std::mem::take(&mut self.before_launch);
         } else if command.uses_keyboard() && was_opening {
             // From here, a change is no longer the app opening.

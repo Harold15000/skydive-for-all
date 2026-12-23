@@ -355,9 +355,9 @@ fn keys_after_an_app_are_for_it_unless_another_screen_is_chosen_after_it() {
         let refused: Vec<Value> = s.logged("command_refused").iter().map(|e| e["reason"].clone()).collect();
         (s.sent().contains(&InputAction::Text("total".into())), refused)
     };
-    assert_eq!(typed(&["screen 1", "move 400 240", "open_app Calculator", "type total"]), (true, vec![]));
+    assert_eq!(typed(&["screen 1", "move 400 240", "open_app Calculator", "type total", "key enter"]), (true, vec![]));
     assert_eq!(typed(&["open_app Calculator", "screen 1", "type total"]), (false, vec![json!("keyboard_elsewhere")]));
-    assert_eq!(typed(&["open_app Calculator", "screen 3", "type total"]), (true, vec![]));
+    assert_eq!(typed(&["open_app Calculator", "screen 3", "type total", "key enter"]), (true, vec![]));
 }
 
 #[test]
