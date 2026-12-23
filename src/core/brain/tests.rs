@@ -712,6 +712,23 @@ fn a_task_the_model_could_not_answer_does_not_count_for_its_recipes() {
 }
 
 #[test]
+fn a_recipe_does_not_fail_because_the_app_was_put_on_hold() {
+    // Twice in a row, and a good one was not used any more.
+    let s = session_with(ScriptedModel::new(|_| vec!["wait 5000".into()]), Arc::new(Lessons::in_memory()), memory_with_calculator());
+    for (reason, fails) in [(Rejection::AppPaused, 0), (Rejection::AppPaused, 0), (Rejection::CancelledByUser, 1)] {
+        s.events.lock().unwrap().clear();
+        let before = s.model.requests.lock().unwrap().len();
+        s.brain.submit("calcula 25 por 4 en la calculadora");
+        until("it is at work", || s.model.requests.lock().unwrap().len() > before);
+        sleep_ms(100.0);
+        s.brain.stop_task(reason, true, None);
+        assert_eq!(s.ending().reason, Some(reason));
+        assert_eq!(s.recipe("fails"), Value::from(fails), "{reason:?}");
+    }
+    s.brain.shutdown();
+}
+
+#[test]
 fn a_new_task_cuts_the_reflection_and_it_comes_back_later() {
     let mut model = ScriptedModel::new(three_steps);
     model.reflect_ms = 800.0;

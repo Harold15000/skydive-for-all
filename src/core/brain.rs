@@ -1301,8 +1301,9 @@ if it is still to be done, or end the task."
         }
         let won = outcome == "finished" && !draft.corrected;
         let lost = draft.corrected || matches!(outcome, "stopped" | "failed" | "replaced");
-        // If the model did not answer (network, cost cap), the recipes were never tested.
-        let untried = reason == Some(Rejection::ModelFailed);
+        // If the model did not answer (network, cost cap), the recipes were never tested. Nor to the end if the user put the app
+        // on hold, which says nothing of them.
+        let untried = matches!(reason, Some(Rejection::ModelFailed | Rejection::AppPaused));
         if !draft.given.is_empty() && (won || lost) && !untried {
             self.memory.record_use(&draft.given, won, draft.steps);
         }
