@@ -43,11 +43,13 @@ const EDGE_MARGIN: f64 = 2.0;
 fn off_the_edge(p: Point, monitors: &[Rect]) -> Point {
     let within = |r: &Rect| Point { x: p.x.min(r.max_x() - 1.0).max(r.x), y: p.y.min(r.max_y() - 1.0).max(r.y) };
     let gap = |r: &Rect| (p.x - within(r).x).hypot(p.y - within(r).y);
-    let Some(own) = monitors.iter().min_by(|a, b| gap(a).total_cmp(&gap(b))) else { return p };
+    let nearest = || monitors.iter().min_by(|a, b| gap(a).total_cmp(&gap(b)));
+    let Some(own) = monitors.iter().find(|m| m.contains(p)).or_else(nearest) else { return p };
     let (near, is_screen) = (within(own), |x: f64, y: f64| monitors.iter().any(|m| m.contains(Point { x, y })));
     let inside = |v: f64, start: f64, len: f64, is_before: bool, is_after: bool| {
-        let margin = |has_neighbour: bool| if has_neighbour { 0.0 } else { EDGE_MARGIN };
-        let (lo, hi) = (start + margin(is_before), start + len - 1.0 - margin(is_after));
+        // The compositor gets a fraction of the whole desktop: right where two monitors meet, it can fall on the one before.
+        let lo = start + if is_before { 0.5 } else { EDGE_MARGIN };
+        let hi = start + len - 1.0 - if is_after { 0.0 } else { EDGE_MARGIN };
         if hi < lo { start + len / 2.0 } else { v.clamp(lo, hi) }
     };
     Point {
@@ -458,10 +460,12 @@ mod tests {
         assert_eq!(off_the_edge(Point { x: 800.0, y: 899.5 }, &screen), Point { x: 800.0, y: 897.0 });
         // The inside does not move.
         assert_eq!(off_the_edge(Point { x: 3.0, y: 4.0 }, &screen), Point { x: 3.0, y: 4.0 });
-        // Two screens, one to the left of the other: only the outer edge counts.
+        // Two screens, one to the left of the other: only the outer edge counts. Between them each point stays on its own.
         let two = [Rect { x: -1920.0, y: 0.0, w: 1920.0, h: 1080.0 }, screen[0]];
-        assert_eq!(off_the_edge(Point { x: 0.0, y: 500.0 }, &two), Point { x: 0.0, y: 500.0 });
+        assert_eq!(off_the_edge(Point { x: 0.0, y: 500.0 }, &two), Point { x: 0.5, y: 500.0 });
+        assert_eq!(off_the_edge(Point { x: 1.0, y: 500.0 }, &two), Point { x: 1.0, y: 500.0 });
         assert_eq!(off_the_edge(Point { x: -1.0, y: 500.0 }, &two), Point { x: -1.0, y: 500.0 });
+        assert_eq!(off_the_edge(Point { x: -0.4, y: 500.0 }, &two), Point { x: -1.0, y: 500.0 });
         assert_eq!(off_the_edge(Point { x: -1920.0, y: 500.0 }, &two), Point { x: -1918.0, y: 500.0 });
         // The one on the left goes further down: there, its right edge is an outer one. And the other one ends before.
         assert_eq!(off_the_edge(Point { x: -1.0, y: 1000.0 }, &two), Point { x: -3.0, y: 1000.0 });
