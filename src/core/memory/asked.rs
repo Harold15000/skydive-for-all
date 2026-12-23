@@ -5,7 +5,8 @@
 //!   there or not.
 //! - `{name}` is something, whatever it is, and `…` something or nothing.
 //! - It begins where an order begins: with the request, after a comma or after an «and». Further inside it is usually what
-//!   somebody dictates, or another task. Only one that begins with `…` can be anywhere.
+//!   somebody dictates, or another task. Only one that begins with `…` can be anywhere, and with `{name}`, after something:
+//!   `{event} and add … Google Calendar` is «I see the dentist on Monday, add it to Google Calendar».
 //! - Its first word is a verb, in any of its forms, unless there is an article before it: `the page as a PDF`.
 //! - In that order there is none of the words that the recipe has in `not`: they say that it is another task.
 
@@ -19,38 +20,60 @@ const SMALL: &[&str] = &[
     "into", "as", "so", "or", "it", "its", "i", "me", "my", "you", "your", "we", "us", "our", "their", "him", "her", "them", "all",
     "here", "there", "now", "just", "also", "please", "can", "could", "would", "will", "want", "need", "have", "like", "let", "lets",
     "do", "not", "don", "dont", "hey", "hi", "hello", "ok", "okay", "ll", "d", "m", "s", "t", "ve", "re", "first", "help", "try", "go",
-    "ahead", "thanks", "thank", "up",
+    "ahead", "thanks", "thank", "up", "uh", "erm", "hmm", "eh", "ah", "oh", "well", "maybe", "quickly",
     // Spanish
     "el", "la", "lo", "los", "las", "un", "una", "uno", "unos", "unas", "de", "del", "al", "en", "con", "por", "para", "que", "se", "le",
     "les", "te", "mi", "mis", "tu", "tus", "su", "sus", "nos", "os", "ya", "si", "no", "este", "esta", "esto", "ese", "esa", "eso", "estos",
     "estas", "aqui", "ahi", "alli", "ahora", "favor", "porfa", "porfavor", "puedes", "puede", "podrias", "podria", "quiero", "quisiera",
     "querria", "necesito", "gustaria", "hace", "falta", "mismo", "tengo", "hay", "vamos", "ve", "vete", "dame", "oye", "hola", "vale", "venga", "bueno", "ayudame",
-    "ayudas", "tambien", "primero", "gracias", "o", "u",
+    "ayudas", "tambien", "primero", "gracias", "o", "u", "pues", "entonces", "necesitaria",
     // French
     "une", "des", "du", "au", "aux", "ce", "cet", "cette", "ces", "l", "j", "n", "c", "qu", "je", "il", "elle", "vous", "ne",
     "nous", "moi", "toi", "lui", "ma", "mes", "mon", "ta", "ton", "tes", "sa", "ses", "leur", "dans", "sur", "sous", "avec", "pour",
     "par", "chez", "vers", "est", "ai", "ou", "plait", "stp", "svp", "peux", "pourrais", "pouvez", "pourriez", "veux", "voudrais",
     "aimerais", "faut", "besoin", "aide", "aides", "va", "vas", "maintenant", "alors", "aussi", "abord", "salut", "bonjour", "merci",
+    "euh", "bah", "bon", "hein", "aurais", "aurait", "faudrait",
     // German
     "der", "die", "das", "den", "dem", "ein", "eine", "einen", "einem", "einer", "dies", "diese", "dieses", "diesen", "diesem", "dieser",
     "ich", "er", "es", "sie", "wir", "ihr", "uns", "mich", "mir", "dich", "dir", "mein", "meine", "meinen", "meinem", "meiner", "im", "am",
     "auf", "aus", "bei", "mit", "nach", "von", "vom", "zu", "zum", "zur", "fur", "uber", "um", "dass", "mal", "bitte", "kannst", "konntest",
     "konnen", "konnten", "wurdest", "wurde", "mochte", "gern", "gerne", "hatte", "brauche", "geh", "hilf", "sofort", "dafur", "dazu", "jetzt", "auch",
-    "zuerst", "doch", "hallo", "danke", "kurz", "schnell", "nicht",
+    "zuerst", "doch", "hallo", "danke", "kurz", "schnell", "nicht", "ahm", "ah", "tja", "na", "nen", "ner", "hatt", "brauch", "brauchte",
+    "grad", "gerade", "einfach",
     // Portuguese
     "ao", "aos", "da", "das", "dos", "na", "nas", "num", "numa", "em", "um", "uma", "uns", "umas", "com", "pra", "nao",
     "pro", "pelo", "pela", "pelos", "pelas", "eu", "voce", "meu", "minha", "meus", "minhas", "seu", "sua", "isso", "isto", "essa", "esse",
     "desta", "deste", "nesta", "neste", "dessa", "desse", "nessa", "nesse", "pode", "podes", "podia", "podias", "poderia", "consegue",
     "consegues", "quero", "queria", "gostaria", "preciso", "ajuda", "ajudas", "vai", "agora", "oi", "ola", "primeiro", "obrigado", "obrigada",
+    "bom", "entao", "precisava",
     // Italian
     "gli", "di", "dello", "della", "dei", "degli", "delle", "allo", "alla", "agli", "alle", "dal", "dallo", "dalla",
     "nel", "nello", "nella", "nei", "nelle", "sul", "sullo", "sulla", "sui", "per", "che", "mio", "mia", "miei", "mie", "ci", "ti", "non",
     "questo", "questa", "questi", "queste", "ho", "subito", "puoi", "puo", "potresti", "vorrei", "voglio", "devo", "bisogno", "serve", "fammi", "aiuti",
-    "aiutami", "adesso", "ora", "anche", "prima", "favore", "ciao", "grazie",
+    "aiutami", "adesso", "ora", "anche", "prima", "favore", "ciao", "grazie", "allora", "dunque", "beh", "servirebbe", "avrei",
+];
+
+/// Names as some hear them or say them, with the space before them. Whose they are says nothing.
+const HEARD: &[(&str, &str)] = &[
+    (" what's app", " whatsapp"),
+    (" what’s app", " whatsapp"),
+    (" whats app", " whatsapp"),
+    (" you tube", " youtube"),
+    (" yutub", " youtube"),
+    (" g mail", " gmail"),
+    (" g-mail", " gmail"),
+    (" google mail", " gmail"),
+    (" google dock", " google doc"),
+    (" google meat", " meet"),
+    (" google meet", " meet"),
+    (" google drive", " drive"),
 ];
 
 /// The ones that turn an order around.
 const NO: &[&str] = &["not", "don", "dont", "no", "ne", "n", "nicht", "nao", "non"];
+
+/// Before one of these, «no» is Portuguese: on YouTube, and not without it.
+const PLACES: &[&str] = &["whatsapp", "youtube", "gmail", "google", "drive", "meet", "netflix", "chrome", "edge", "browser", "navegador"];
 
 /// What joins two orders.
 const AND: &[&str] = &["and", "then", "y", "luego", "despues", "et", "puis", "ensuite", "und", "dann", "danach", "e", "ed", "poi", "depois"];
@@ -81,7 +104,13 @@ impl Said {
         let text = text.to_lowercase().replace("pôr", "põe");
         // A word with its accents apart is the same one.
         let plain = text.chars().filter(|c| !('\u{300}'..='\u{36f}').contains(c)).map(fold);
-        let text: Vec<char> = plain.collect::<String>().replace("e-mail", "email").chars().collect();
+        let mut text = std::iter::once(' ').chain(plain).collect::<String>().replace("e-mail", "email");
+        for (heard, name) in HEARD {
+            if text.contains(heard) {
+                text = text.replace(heard, name);
+            }
+        }
+        let text: Vec<char> = text.chars().collect();
         let mut said = Said { all: vec![], counted: vec![], orders: vec![], ends: vec![] };
         // Where the order that has no verb yet begins.
         let mut fresh = Some(0);
@@ -95,7 +124,11 @@ impl Said {
                     said.ends.push(place);
                     fresh = Some(place + 1);
                 } else if !IS_SMALL.contains(word.as_str()) {
-                    let is_order = |first: &usize| !said.all[*first..].iter().any(|w| NO.contains(&w.as_str()));
+                    let is_order = |first: &usize| {
+                        let before = &said.all[*first..];
+                        let is_on = PLACES.contains(&word.as_str()) && before.last().is_some_and(|w| w == "no");
+                        !before[..before.len() - usize::from(is_on)].iter().any(|w| NO.contains(&w.as_str()))
+                    };
                     said.orders.extend(fresh.take().filter(is_order).map(|first| (first, said.counted.len())));
                     said.counted.push(place);
                 }
@@ -103,7 +136,7 @@ impl Said {
             }
             // Not the comma of «1,5» nor the point of «example.com».
             let last = piece.last().filter(|_| text.get(next).is_none_or(|c| c.is_whitespace()));
-            if last.is_some_and(|c| ".,;!?\n".contains(*c)) || piece.last().is_some_and(|c| "¿¡".contains(*c)) {
+            if last.is_some_and(|c| ".,;!?…\n".contains(*c)) || piece.last().is_some_and(|c| "¿¡".contains(*c)) {
                 said.ends.push(said.all.len());
                 fresh = Some(said.all.len());
             } else if last == Some(&':') {
@@ -163,12 +196,14 @@ impl Phrase {
         let mut is_verb = true;
         for (i, piece) in text.split(['{', '}']).enumerate() {
             if i % 2 == 1 {
+                is_verb &= !parts.is_empty();
                 parts.push(Part::Gap { needed: true });
                 continue;
             }
             for word in piece.split_whitespace() {
                 let words = |text: &str| Said::new(text).words().map(str::to_string).collect::<Vec<_>>();
                 if word == "…" {
+                    is_verb &= !parts.is_empty();
                     parts.push(Part::Gap { needed: false });
                     continue;
                 }
@@ -186,11 +221,6 @@ impl Phrase {
                 }
             }
         }
-        if matches!(parts.first(), Some(Part::Gap { .. }))
-            && let Some(Part::Word { is_verb, .. }) = parts.get_mut(1)
-        {
-            *is_verb = false;
-        }
         Phrase(parts)
     }
 
@@ -202,9 +232,9 @@ impl Phrase {
     /// The places of its words in what was said, if that asks for it this way. `not` are the words of other tasks; what is
     /// dictated, if the recipe writes it, can have them.
     pub fn asked(&self, said: &Said, not: &[Said], dictated: bool) -> Option<Vec<usize>> {
-        let (anywhere, parts) = match self.0.split_first() {
-            Some((Part::Gap { .. }, rest)) => (true, rest),
-            _ => (false, &self.0[..]),
+        let (before, parts) = match self.0.split_first() {
+            Some((Part::Gap { needed }, rest)) => (Some(usize::from(*needed)), rest),
+            _ => (None, &self.0[..]),
         };
         let try_from = |start: usize| {
             let taken = follow(parts, said, start)?;
@@ -212,7 +242,10 @@ impl Phrase {
             let is_said = |n: &Said| order.windows(n.all.len()).any(|w| w.iter().zip(&n.all).all(|(said, word)| same(word, said)));
             (!not.iter().any(is_said)).then_some(taken)
         };
-        if anywhere { (0..said.counted.len()).find_map(try_from) } else { said.orders.iter().find_map(|o| try_from(o.1)) }
+        match before {
+            Some(before) => (before..said.counted.len()).find_map(try_from),
+            None => said.orders.iter().find_map(|o| try_from(o.1)),
+        }
     }
 }
 
@@ -370,6 +403,15 @@ mod tests {
         assert!(asks(&send, &[], "No, manda un WhatsApp"));
         // «In the», in Portuguese.
         assert!(asks(&["… Drive … cria uma pasta"], &[], "No Drive, cria uma pasta"));
+        for (phrase, request) in [
+            ("um Drive cria uma pasta", "No Google Drive cria-me uma pasta"),
+            ("WhatsApp e manda", "No WhatsApp, manda mensagem pra Ana"),
+            ("um YouTube põe", "No YouTube põe Aquarela"),
+        ] {
+            assert!(asks(&[phrase], &[], request), "{request}");
+        }
+        assert!(!asks(&["un nuevo documento"], &[], "No quiero un nuevo documento"));
+        assert!(!asks(&["un nuevo documento"], &[], "No nuevo documento"));
     }
 
     #[test]
@@ -402,6 +444,54 @@ mod tests {
         assert!(!asked("Send a WhatsApp to Ana with the photos saying that they are mine", true));
         // A recipe that types nothing has nothing dictated.
         assert!(!asked("Send a WhatsApp to Ana that has the photos", false));
+    }
+
+    #[test]
+    fn a_name_can_be_heard_as_other_words() {
+        for (phrase, request) in [
+            ("send … WhatsApp", "Send my mum a what's app saying that we landed"),
+            ("send … WhatsApp", "Send a Whats App to Ana"),
+            ("play {song} on YouTube", "Play Billie Jean on You Tube"),
+            ("write … Gmail", "Write to Ana with G Mail"),
+            ("schreib … Gmail", "Schreib Anna mit Google Mail"),
+            ("start a Google Doc", "Start a Google dock called Notes"),
+            ("start a Meet", "Start a Google meat"),
+            // Whose they are does not say which one.
+            ("en Drive crea una carpeta", "En Google Drive crea una carpeta"),
+            ("un Meet nuevo", "Un Google Meet nuevo"),
+        ] {
+            assert!(asks(&[phrase], &[], request), "{request}");
+        }
+        assert!(asks(&["read mail"], &[], "Reading mail"));
+        assert!(!asks(&["… Gmail"], &[], "I was reading mail"));
+    }
+
+    #[test]
+    fn what_is_said_while_thinking_does_not_begin_an_order() {
+        let send = ["manda un WhatsApp", "envoie un WhatsApp", "schick eine WhatsApp", "the page … PDF"];
+        for request in [
+            "Eh… manda un WhatsApp a Ana",
+            "Pues manda un WhatsApp a Ana",
+            "Euh, j'aurais besoin d'envoyer un WhatsApp à Ana",
+            "Ähm also schick Anna nen kurzen… schick ne WhatsApp an Anna",
+            "Um, well, the page I have open, I'd like a PDF of it",
+        ] {
+            assert!(asks(&send, &[], request), "{request}");
+        }
+    }
+
+    #[test]
+    fn what_a_phrase_needs_can_be_said_before_it() {
+        let add = ["{evento} y apunta|pon … Google Calendar"];
+        for request in [
+            "Tengo dentista el lunes a las cinco, apúntalo en Google Calendar",
+            "El viernes cena Marta. ¿Me lo puedes poner en el Google Calendar?",
+        ] {
+            assert!(asks(&add, &[], request), "{request}");
+        }
+        for request in ["Pon Google Calendar", "Oye, pon Google Calendar", "Tengo dentista el lunes y lo puse en Google Calendar"] {
+            assert!(!asks(&add, &[], request), "{request}");
+        }
     }
 
     #[test]

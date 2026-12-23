@@ -506,6 +506,192 @@ netflix-keys|Abbassa il volume di Netflix, è tardi
 netflix-keys|Mi metti Netflix a schermo intero?
 netflix-keys|Togli l'audio a Netflix un attimo
 netflix-keys|Fai ripartire il film su Netflix, eccomi
+whatsapp-message|stuck on the tube again, can you whatsapp Priya and say order without me, I'll have the pad thai
+whatsapp-message|send my mom a what's app saying we landed and the kids were angels
+whatsapp-message|Please message Ramesh uncle on WhatsApp that we will reach by six thirty
+whatsapp-message|oye mándale un guasap a mi madre y dile que ya he llegado que no se preocupe
+whatsapp-message|che, mandale un WhatsApp a Nico y decile que estoy saliendo, que me espere en la puerta del banco
+whatsapp-message|A ver, que hoy no llego a cenar, ponle un wasap a Lucía y dile que no me espere levantada
+whatsapp-message|bon je suis coincé dans les bouchons, préviens Julie sur WhatsApp que j'arrive vers vingt heures
+whatsapp-message|tu peux écrire à Karim sur whatsapp que c'est ok pour samedi et qu'il ramène sa perceuse
+whatsapp-message|schreib mal der Anna bei whats app das der Schlüssel unter der Fußmatte liegt
+whatsapp-message|Könntest du meinem Vermieter bitte eine WhatsApp schicken? Der Handwerker war heute da und die Heizung läuft wieder.
+whatsapp-message|manda um zap pro Thiago avisando que o churrasco mudou pra domingo
+whatsapp-message|Olha, envia uma mensagem à Inês pelo WhatsApp a dizer que o comboio vem com meia hora de atraso
+whatsapp-message|scrivi a Giulia su WhatsApp che stasera non ce la faccio, facciamo domani
+whatsapp-message|senti, manda un whatsapp al signor Ferri e digli che l'armadio arriva giovedì mattina tra le nove e mezzogiorno
+gmail-write|okay so the heating's been off since Monday and nobody picks up the phone, write to the landlord from my Gmail and ask when somebody's coming to fix it
+gmail-write|new g mail to jobs at example dot com subject warehouse position and say I'm still interested and I can start any time
+gmail-write|redáctame un correo en Gmail para la gestoría, asunto facturas de marzo, y diles que se las llevo en mano el lunes
+gmail-write|mándale un mail a contabilidad arroba torres y lópez punto com desde mi gmail y diles que ya quedó pagada la factura trescientos dieciocho
+gmail-write|Eh… necesito escribirle un correo a la profe de mi hijo por Gmail, que mañana no va a clase porque tiene fiebre
+gmail-write|avec Gmail envoie un mail à la mairie pour demander si la piscine est ouverte pendant les vacances de Noël
+gmail-write|J'aurais besoin d'envoyer un courriel à mon proprio avec Gmail pour lui dire que le frigo a lâché hier soir
+gmail-write|schick über Gmail eine Mail an die Hausverwaltung, Betreff kaputte Klingel, und schreib dass seit gestern gar nichts mehr geht
+gmail-write|kannst du in Gmail eine neue E-Mail an Frau Böhm schreiben und gleich rausschicken, ich nehme die Stelle an und fange am ersten März an
+gmail-write|Mail an den Tierarzt über Google Mail, ob wir die Tabletten auch ohne den Hund abholen können
+gmail-write|escreve um e-mail no Gmail pra Renata do RH perguntando quando cai o décimo terceiro
+gmail-write|preciso que envies um email pelo Gmail ao senhorio, o assunto é a renda de junho, e diz-lhe que já fiz a transferência
+gmail-write|manda una mail con Gmail all'amministratore del condominio, digli che l'ascensore è di nuovo fermo al terzo piano
+gmail-write|apri gmail e scrivi a info chiocciola vivaio rossi punto it, oggetto ulivo, chiedi quanto costa farselo consegnare a casa
+youtube-play|put some Fleetwood Mac on YouTube, the whole Rumours album if it's there
+youtube-play|can you play that video of the guy who builds a log cabin all by himself, it's on you tube
+youtube-play|ponme en yutub Entre dos aguas de Paco de Lucía
+youtube-play|quiero escuchar De Música Ligera, buscala en YouTube y dale play
+youtube-play|Reproduce en YouTube un video de ejercicios para la espalda, de esos de diez minutos
+youtube-play|mets-moi Papaoutai de Stromae sur YouTube
+youtube-play|les enfants s'ennuient, lance un épisode de Petit Ours Brun sur youtube s'il te plaît
+youtube-play|Spiel auf YouTube Major Tom von Peter Schilling
+youtube-play|ich koch jetzt, mach mal auf youtube irgendwas mit Jazz an so zum Nebenbeihören
+youtube-play|bota Evidências pra tocar no YouTube
+youtube-play|põe a dar no YouTube aquele sketch dos Gato Fedorento, o do papel, qual papel
+youtube-play|abre o youtube e coloca a galinha pintadinha pra minha filha
+youtube-play|fammi sentire Azzurro di Celentano su YouTube
+youtube-play|su youtube fai partire il video di Benedetta Rossi per il tiramisù, quello senza uova
+page-to-pdf|I want to read this article on the plane, can you turn the web page I've got open into a pdf
+page-to-pdf|this is my order confirmation so grab a PDF of the page before I close it please
+page-to-pdf|guárdame en PDF la página que tengo abierta
+page-to-pdf|Esta receta que estoy viendo en internet, ¿me la puedes pasar a pdf y dejármela en descargas?
+page-to-pdf|enregistre cette page web en PDF sur le bureau
+page-to-pdf|c'est mon billet qui s'affiche là, tu peux me sauvegarder la page en pdf avant que ça se ferme
+page-to-pdf|Fais-moi un PDF de la page internet que je suis en train de lire.
+page-to-pdf|speicher diese Webseite als PDF
+page-to-pdf|ähm also die Internetseite die ich grad offen hab, davon hätt ich gern ein pdf, leg's einfach in die Downloads
+page-to-pdf|pega essa página que tá aberta no Chrome e salva em PDF pra mim
+page-to-pdf|Guarda em PDF a página que está aberta, se faz favor, que preciso dela para o seguro
+page-to-pdf|salvami questa pagina web in pdf
+page-to-pdf|Mi servirebbe il PDF della pagina che ho aperta adesso nel browser, me lo fai?
+docs-new|start a new google dock called neighborhood watch and write in it that the first meeting is at my place on the ninth
+docs-new|créame un documento de Google que se llame Cosas de la mudanza y escribe dentro cajas, cinta, rotuladores y mantas viejas
+docs-new|abre un google docs nuevo ponle de título carta al ayuntamiento y empieza con estimado señor alcalde
+docs-new|crée un Google Doc qui s'appelle Compte rendu et écris dedans que le chantier reprend le six janvier
+docs-new|leg ein neues Google Doc an, nenn es Packliste, und schreib rein Zelt, Schlafsack, Taschenlampe
+docs-new|cria um documento no Google Docs chamado Receitas da vó e escreve três ovos, duas xícaras de fubá e uma de açúcar
+docs-new|faz-me um documento novo no google docs com o nome ata da reunião e escreve que estiveram presentes doze pessoas
+docs-new|fammi un nuovo documento Google, chiamalo Appunti di storia, e scrivici che la rivoluzione francese comincia nel 1789
+docs-new|devo buttare giù una lettera per il comune, aprimi un google docs vuoto e intitolalo lettera al comune
+drive-new-folder|make a folder in my Google Drive called Receipts 2026
+drive-new-folder|I've got hundreds of wedding pictures and nowhere to put them, create a new folder in Drive and call it Wedding
+drive-new-folder|new folder on google drive name it tax stuff
+drive-new-folder|crea una carpeta en Drive que se llame Facturas
+drive-new-folder|Oye, ¿me haces una carpeta nueva en el Google Drive? Ponle Tareas de Mateo
+drive-new-folder|crée-moi un dossier Vacances 2027 dans Google Drive
+drive-new-folder|dans mon drive j'aimerais un nouveau dossier pour les impôts, appelle-le juste impôts
+drive-new-folder|Mach in Google Drive einen neuen Ordner, der soll Steuer 2026 heißen
+drive-new-folder|leg mal im drive nen ordner an für die bewerbungen
+drive-new-folder|cria uma pasta no drive com o nome Contratos
+drive-new-folder|então, preciso organizar as notas fiscais, faz uma pasta nova no Google Drive pra elas, pode chamar de Notas fiscais
+drive-new-folder|No Google Drive cria-me uma pasta chamada Obras da casa
+drive-new-folder|creami una cartella su Drive, nome Bollette
+drive-new-folder|ho bisogno di una nuova cartella in google drive per i disegni dei bambini chiamala disegni e basta
+calendar-event|chuck the dentist in my google calendar thursday arvo at three
+calendar-event|Could you add an event to Google Calendar for next Monday from ten till eleven, it's Sam's swimming lesson
+calendar-event|apúntame en el calendario de Google que el viernes a las nueve ceno con Carmen
+calendar-event|agéndame en Google Calendar la cita con el doctor Paredes, es el catorce de enero a las diez de la mañana
+calendar-event|euh… ajoute dans Google Agenda le spectacle de Léo samedi à quinze heures
+calendar-event|j'ai pris rendez-vous chez le garagiste mercredi à 8h30, tu peux le mettre dans mon agenda google
+calendar-event|trag mir den Elternabend in den Google Kalender ein, Dienstag, äh nee, Mittwoch um 19 Uhr
+calendar-event|Setz bitte für morgen früh um neun einen Termin mit dem Steuerberater in meinen Google-Kalender.
+calendar-event|am zwanzigsten jänner hat die oma geburtstag, schreib das in den google kalender, ganztägig
+calendar-event|coloca na Agenda do Google a consulta do veterinário, sexta às onze, não, onze e meia
+calendar-event|marca-me no Google Calendar um almoço com o Duarte na quinta-feira à uma
+calendar-event|allora, segna sul calendario di Google la revisione della macchina, lunedì alle otto e mezza
+calendar-event|metti un evento su google calendar il 22 marzo tutto il giorno compleanno di nonna Pina
+calendar-event|Ho appena fissato il parrucchiere per sabato alle quattro, me lo aggiungi a Google Calendar?
+meet-new|start a Google Meet
+meet-new|I need a Meet link to send to a client, can you make me one
+meet-new|um can you open a new google meat call for me and the girls
+meet-new|a ver, el Zoom no me va, ábreme mejor una videollamada de Meet
+meet-new|necesito un link de Google Meet para pasárselo a los del curso, ¿me lo generas?
+meet-new|lance une visio Google Meet
+meet-new|il me faut un lien Meet pour ma sœur, elle attend déjà devant son ordi
+meet-new|starte mal ein neues Google Meet
+meet-new|Ich brauche einen Link für ein Google Meet, den schick ich dann selber rum.
+meet-new|abre uma reunião nova no Meet aí pra mim
+meet-new|cria-me um link do Google Meet para eu dar explicações de matemática
+meet-new|fai partire una videochiamata su google meet
+meet-new|mi serve un link di Meet da girare ai colleghi
+meet-new|Avvia una riunione istantanea su Meet e copiami il link
+youtube-keys|this guy talks so slow, put the YouTube video on 1.5 speed
+youtube-keys|pause youtube a second the phone's ringing
+youtube-keys|adelántale un minuto al video de youtube que esta parte ya la vi
+youtube-keys|Activa los subtítulos en el vídeo de YouTube, que no me entero de nada
+youtube-keys|reviens trente secondes en arrière sur la vidéo youtube j'ai rien compris
+youtube-keys|Coupe le son de la vidéo YouTube, s'il te plaît.
+youtube-keys|mach das YouTube Video auf Vollbild
+youtube-keys|kannst du bei dem youtube video die untertitel ausmachen die nerven
+youtube-keys|Spul das YouTube-Video bitte zehn Sekunden zurück.
+youtube-keys|bota esse vídeo do YouTube na velocidade 2x que eu tô com pressa
+youtube-keys|põe o vídeo do YouTube em pausa que estão a tocar à campainha
+youtube-keys|metti a schermo intero il video di YouTube
+youtube-keys|su youtube manda avanti il video di un minuto, l'introduzione non finisce mai
+youtube-keys|Scusa, puoi rallentare un po' il video di YouTube? Questo parla troppo veloce
+hotels|find me a hotel in Lisbon from the 3rd to the 7th of May
+hotels|we're in Edinburgh the last weekend of October, me and the two kids, see if there's a hotel near the castle that isn't crazy money
+hotels|buscame un hotel en Mendoza del 10 al 14 de marzo, que tenga cochera
+hotels|voy a Bogotá el 12 de febrero y me regreso el 15, consígueme un hotel por Chapinero
+hotels|A ver, somos cuatro y queremos pasar la Nochevieja en Granada, mira hoteles del 30 al 2
+hotels|cherche un hôtel à Lyon pour la nuit du 12 au 13 mars
+hotels|on va à Bruxelles du huit au onze novembre trouve-nous un hôtel pas loin de la gare du Midi
+hotels|Est-ce que tu peux me trouver une chambre d'hôtel à Québec pour la fin de semaine du 16 janvier ?
+hotels|such mir ein Hotel in Luzern vom 14. bis 16. Februar, nicht über zweihundert Franken die Nacht
+hotels|ich muss von Dienstag bis Donnerstag beruflich nach Wien, schau mal nach nem Hotel mit Frühstück
+hotels|procura hotel em Florianópolis do dia 10 ao dia 15 de janeiro, com piscina se der
+hotels|Vê-me hotéis no Funchal para a semana da Páscoa, de segunda a sexta
+hotels|cercami un albergo a Firenze dal 20 al 23 aprile
+hotels|settimana prossima devo andare a Torino per lavoro, arrivo mercoledì e riparto venerdì, mi trovi un hotel vicino a Porta Susa
+sheets-new|create a Google Sheet called Household Budget with columns for month, rent and groceries
+sheets-new|make a new google sheets spreadsheet name it gym log and put date exercise and weight along the top
+sheets-new|I want to keep track of who's paid for the trip. New Google Sheet, call it Ski Trip, Tom 200, Ellie 150, Raj nothing yet
+sheets-new|hazme una hoja de cálculo de Google que se llame Gastos del viaje, con columnas de fecha, concepto e importe
+sheets-new|créame un Google Sheets nuevo con los que ya pagaron, Ana 500, Beto 300, Carolina 450, y le pones Cooperación
+sheets-new|crée une feuille de calcul Google qui s'appelle Budget mariage, avec traiteur 4000, salle 2500 et fleurs 600
+sheets-new|j'aurais besoin d'un nouveau google sheet pour les présences au judo tu mets nom prénom et présent oui ou non
+sheets-new|erstell eine neue Google Tabelle, Name Haushaltsbuch, Spalten Datum, Betrag und Kategorie
+sheets-new|leg mir bei google sheets ne neue tabelle an für meine laufrunden, montag zwölf kilometer, mittwoch acht, samstag zwanzig
+sheets-new|cria uma planilha no Google chamada Vendas de dezembro com produto, quantidade e preço
+sheets-new|Faz uma folha de cálculo nova no Google Sheets com o nome Quotas do clube e mete lá Rui 20, Marta 20, Paulo 15
+sheets-new|quero uma planilha nova no google planilhas pra controlar o estoque, primeira coluna item, segunda quantidade
+sheets-new|crea un foglio di calcolo Google con il nome Turni di agosto
+sheets-new|mi fai un nuovo foglio google lo chiami spese di casa e ci metti affitto 750 luce 60 gas 45
+docs-menus|can you turn the page sideways in this document, landscape I mean
+docs-menus|add page numbers to the doc I've got open in Google Docs, bottom right
+docs-menus|Download this google doc as a PDF please
+docs-menus|ponme en horizontal la hoja del google docs que tengo abierto
+docs-menus|Inserta una tabla de tres columnas y cinco filas en este documento de Google
+docs-menus|le prof veut des numéros de page, tu peux les mettre dans ce Google Doc ?
+docs-menus|télécharge en PDF le document Google que j'ai sous les yeux
+docs-menus|Mets ce Google Doc en paysage, mon tableau est trop large
+docs-menus|stell bei dem Google Doc hier das Papierformat auf A5
+docs-menus|lad mir das Google Dokument was ich hier offen hab als pdf runter
+docs-menus|baixa esse documento do Google Docs em PDF, o cartório só aceita assim
+docs-menus|neste documento do Google insere-me um índice logo no início
+docs-menus|metti i numeri di pagina a questo documento, in basso al centro
+docs-menus|Nel documento Google che ho aperto stringi un po' i margini, due centimetri per lato
+browser-dark|my eyes are killing me, can you make the browser dark
+browser-dark|cámbiame el edge a modo oscuro porfa que ya me arden los ojos
+browser-dark|Quiero el navegador otra vez en claro, así oscuro no veo nada
+browser-dark|remets le navigateur en thème clair s'il te plaît, on voit rien avec le soleil
+browser-dark|Dunkelmodus im Browser an bitte
+browser-dark|kannst du den Edge wieder hell machen, dieser dunkle Modus ist nix für mich
+browser-dark|Chrome blendet mich total so im Dunkeln, stell das mal auf dunkel
+browser-dark|deixa o Chrome no modo escuro
+browser-dark|Mete o browser em modo claro, que com isto tudo preto não consigo ler
+browser-dark|cansei desse branco todo, põe o Edge no tema escuro
+browser-dark|Su Edge preferisco il tema chiaro, me lo cambi?
+netflix-keys|go back thirty seconds on Netflix, I missed what she said
+netflix-keys|dale pausa a Netflix que voy por unas palomitas
+netflix-keys|Súbele el volumen a Netflix, que con la lavadora no oigo nada
+netflix-keys|zappe l'intro sur Netflix
+netflix-keys|met netflix en plein écran
+netflix-keys|Reviens un peu en arrière dans la série sur Netflix, je m'étais endormi
+netflix-keys|Netflix mal kurz anhalten, es hat geklingelt
+netflix-keys|kannst du bei netflix das intro überspringen ich kann's nicht mehr hören
+netflix-keys|pula a abertura aí na Netflix
+netflix-keys|tira o som à Netflix que estou ao telefone
+netflix-keys|manda avanti netflix di un minuto questa scena mi fa paura
+netflix-keys|Abbassa un po' il volume di Netflix che il bambino dorme
+netflix-keys|togli lo schermo intero da Netflix
 
 # Close to them, but of another task
 -|¿Qué me ha mandado Ana por WhatsApp?
@@ -1042,6 +1228,209 @@ windows-settings|Põe o Windows no modo claro
 -|Di che parla questo film su Netflix?
 -|Passa al piano base di Netflix
 -|Salta la pubblicità su RaiPlay
+-|Make me a Google Slides presentation titled Volcanoes, it's for my daughter's homework
+-|hazme un formulario de Google para ver quién va a venir a la carne asada, ponle Carne asada del sábado
+-|Il me faudrait une nouvelle présentation Google Slides, tu l'appelles Projet potager.
+-|kannst du mir ein Google Formular erstellen wo sich die Leute fürs Sommerfest eintragen können
+-|mi crei una presentazione con Google Presentazioni? Il titolo è Piano vendite 2027
+-|give Tom a ring on WhatsApp, video if you can
+-|has Priya got back to me on whatsapp yet
+-|Don't send that WhatsApp to Greg, I've changed my mind
+-|tell everyone in the softball WhatsApp group I'm out Saturday, my knee's shot again
+-|how do you send a WhatsApp from a computer, is that even possible
+-|reply to the last email from the letting agent in Gmail and say yes that's fine
+-|search my gmail for anything from the council about parking
+-|stick some Arctic Monkeys on Spotify
+-|how do I upload a video to you tube
+-|save this Word document as a PDF
+-|print this page, two copies, on the office printer
+-|create a word document called cover letter and put my address at the top
+-|open the Google Doc with grandma's stew recipe
+-|what's the difference between Google Docs and Word
+-|forget the google doc, just tell me the answer
+-|how much space have I got left on google drive
+-|what have I got on my calendar tomorrow
+-|cancel Thursday's dentist in Google Calendar, I can't make it
+-|put lunch with Sam in my Outlook calendar, Friday at one
+-|join the google meet the code is kfd wqzp nmo
+-|start a Zoom call with Rachel
+-|mute my mic in the Meet, the dog's going mad
+-|translate into Spanish, can you send me the Meet link
+-|pause Spotify
+-|book a table for two at that Thai place on Friday at eight
+-|find me a cheap flight from Manchester to Malaga in May
+-|open notepad and write book the hotel in Rome before Friday
+-|add up column see in the Google Sheet I've got open
+-|make an Excel spreadsheet with everybody's birthdays
+-|put this Word doc in landscape
+-|switch Windows to dark mode
+-|don't put Chrome in dark mode, leave it how it is
+-|skip the intro on Disney Plus
+-|how much is Netflix a month these days
+-|léeme los wasaps que me ha mandado mi hermana
+-|che, mandale por Telegram a Sergio que ya salgo para allá
+-|apunta en las notas mandarle un guasap a Paco por lo del coche
+-|escribe en el grupo de WhatsApp de la familia que el domingo comemos a las dos
+-|borra todos los correos de publicidad que tengo en el Gmail
+-|Todavía no envíes el correo a la gestoría, que falta un dato
+-|Marina me ha escrito al Gmail por lo del sábado, contéstale que sí
+-|suscríbeme al canal de Jaime alto sano en YouTube
+-|no pongas nada en youtube que el niño está dormido
+-|convierte este PDF a Word
+-|guarda esta página en favoritos
+-|cómo se dice en inglés guarda esta página en PDF
+-|haz una presentación en PowerPoint sobre el sistema solar
+-|comparte el documento del contrato con Nuria para que lo pueda editar
+-|mueve estas fotos a la carpeta vacaciones del drive
+-|escribe en el bloc de notas crear carpeta en Drive para las facturas
+-|crea una carpeta en el escritorio que se llame Fotos del móvil
+-|¿A qué hora era lo del notario? Míralo en el calendario
+-|quita del calendario de Google la cena del viernes
+-|acepta la invitación de la junta del jueves en Google Calendar
+-|métete en el Meet de las cinco, el código es abc defg hij
+-|hazme un link de Zoom para la clase de mañana
+-|comparte mi pantalla en el Meet
+-|descárgame este vídeo de YouTube
+-|déjalo, no me busques hotel que me quedo en casa de mi primo
+-|reserva mesa para cuatro en un japonés el sábado por la noche
+-|busca vuelos de Ciudad de México a Cancún para Semana Santa
+-|a qué hora es el check in del hotel que reservé en Valencia
+-|añade a la hoja de Google de los gastos una fila con gasolina sesenta euros
+-|ponle número de página al Word que tengo abierto
+-|cámbiame el WhatsApp a modo oscuro
+-|¿cómo se pone el Chrome en modo oscuro?
+-|activa la luz nocturna de Windows
+-|busca en Netflix una peli de miedo
+-|ponme La casa de papel en Netflix
+-|supprime le dernier message que j'ai envoyé à Paul sur WhatsApp
+-|envoi un SMS à maman pour lui dire que je suis bien arrivée
+-|comment on fait pour bloquer quelqu'un sur WhatsApp
+-|note dans Keep envoyer un WhatsApp à Luc pour les clés
+-|dans Gmail transfère le dernier mail de la banque à mon comptable
+-|est-ce que j'ai des mails non lus sur Gmail
+-|Envoie un mail depuis Outlook à monsieur Perrin pour confirmer la livraison
+-|mets ma playlist du matin sur Deezer
+-|il a combien d'abonnés Squeezie sur YouTube
+-|traduis-moi cette page en français
+-|ouvre le Google Doc du compte rendu de mardi dernier
+-|crée un document Word avec comme titre Attestation sur l'honneur
+-|Google Docs c'est gratuit ou il faut payer
+-|ouvre le dossier Impôts dans mon Drive
+-|crée un dossier Projets sur le OneDrive du boulot
+-|pas besoin de dossier dans le Drive, laisse tout sur le bureau
+-|décale ma réunion de jeudi à vendredi dans Google Agenda
+-|partage mon agenda Google avec ma femme
+-|non finalement n'ajoute rien à Google Agenda, c'est pas encore sûr
+-|rejoins la réunion Meet avec le code que Claire m'a envoyé
+-|lance une réunion Teams avec la compta
+-|comment on fait une visio sur Google Meet, tu peux m'expliquer
+-|mets cette vidéo YouTube dans ma liste à regarder plus tard
+-|mets la vidéo Vimeo en plein écran
+-|comment on dit en anglais mets la vidéo en pause
+-|donne-moi le numéro de téléphone de l'hôtel Bellevue à Annecy
+-|je cherche un studio à louer à l'année à Toulouse
+-|trie la feuille Google par date, du plus récent au plus ancien
+-|fais-moi un tableau Excel avec les horaires de la semaine
+-|ajoute des numéros de page dans mon fichier LibreOffice
+-|mets tout l'ordi en mode sombre
+-|qu'est-ce qu'il y a de nouveau sur Netflix cette semaine
+-|mets myCanal en pause
+-|ruf die Sabine mal über WhatsApp an
+-|schick dem Jonas über Signal dass ich später komme
+-|schreib in die WhatsApp-Gruppe vom Kindergarten, dass wir morgen nicht kommen
+-|der Krause hat mir geschrieben wegen dem Termin, antworte ihm in Gmail dass mir das passt
+-|wie kann ich bei Gmail eine Mail zurückholen die ich schon abgeschickt hab
+-|schreib dem Support mit Thunderbird eine Mail, dass der Drucker wieder spinnt
+-|lad mein Urlaubsvideo bei YouTube hoch
+-|spiel das neue Album von Peter Fox auf Apple Music
+-|fass mir diese Webseite kurz zusammen
+-|nee nicht als PDF, mach einfach nen Screenshot von der Seite
+-|mach in Notion eine neue Seite, Titel Geschenkideen
+-|erstell ein Word-Dokument mit dem Namen Kündigung Fitnessstudio
+-|wer hat eigentlich alles Zugriff auf mein Google Doc mit der Gästeliste
+-|teil den Ordner Hochzeit in Google Drive mit meiner Schwester
+-|benenn im Drive den Ordner Steuer in Steuer alt um
+-|verschieb den Zahnarzt im Google Kalender auf nächste Woche
+-|wann hab ich nochmal den Termin beim Friseur
+-|trag den Urlaub in den Outlook-Kalender ein, zweiter bis zwölfter August
+-|mach in dem Google Meet meine Kamera aus
+-|erstell mir einen Teams-Link für die Besprechung
+-|lass das mit dem Google Meet, ich ruf sie einfach an
+-|gib dem YouTube Video nen Daumen hoch
+-|mach in der ARD Mediathek die Untertitel an
+-|storniere mein Hotel in Prag
+-|such mir einen Mietwagen in Palma vom 3. bis 10. August
+-|mach aus der Google Tabelle ein Diagramm
+-|wie kriegt man in Google Docs das Blatt quer, erklär mir das mal
+-|in Word bitte Seitenzahlen einfügen, unten in der Mitte
+-|schalt Windows mal in den Dunkelmodus
+-|lösch den Verlauf in Chrome
+-|kündige mein Netflix-Abo
+-|spul bei Disney Plus eine Minute vor
+-|não manda aquele zap pro Carlos ainda, deixa eu pensar melhor
+-|silencia o grupo do condomínio no WhatsApp
+-|o João já leu a mensagem que lhe mandei no WhatsApp?
+-|anota no bloco de notas mandar zap pra dona Célia sobre o aluguel
+-|procura no Gmail o e-mail da Latam com a passagem
+-|cria uma etiqueta no Gmail para as faturas da luz
+-|manda um e-mail pelo Outlook pro fornecedor cobrando a entrega
+-|toca Marília Mendonça no Spotify
+-|se inscreve no canal do Manual do Mundo no YouTube pra mim
+-|junta esses dois PDFs num arquivo só
+-|faz uma captura de ecrã desta página
+-|abre aquele documento do Google da reunião de ontem
+-|faz uma apresentação em PowerPoint com cinco diapositivos sobre o Eça de Queirós
+-|sobe esse arquivo pro Google Drive
+-|cria uma pasta nova nos Documentos do computador com o nome Faturas
+-|desmarca a reunião de amanhã na agenda do Google
+-|a que horas é a consulta de quinta, vê aí na agenda
+-|entra na reunião do Meet que tá começando agora, o link tá no meu e-mail
+-|quanto tempo dura no máximo uma chamada grátis no Google Meet
+-|copia o link desse vídeo do YouTube
+-|não pausa o vídeo do YouTube não, deixa rolando
+-|acha uma passagem de ônibus de Curitiba pra São Paulo na sexta
+-|como é que deixo uma crítica ao hotel onde fiquei em Évora
+-|põe na lista de tarefas marcar hotel em Madrid
+-|soma a coluna B dessa planilha do Google
+-|partilha a folha de cálculo das quotas com o tesoureiro
+-|vira essa foto na horizontal
+-|coloca o Windows no tema claro
+-|faz do Chrome o navegador predefinido
+-|coloca na minha lista da Netflix aquele filme do Wagner Moura
+-|muda para o perfil dos miúdos na Netflix
+-|leggimi cosa mi ha scritto Paolo su WhatsApp
+-|scrivi a Chiara su Telegram che parto adesso
+-|come faccio a mettere WhatsApp sul computer nuovo
+-|scaricami l'allegato dell'ultima mail di Gmail
+-|metti la risposta automatica su Gmail, sono in ferie fino al 7
+-|aggiungi alla lista delle cose da fare mandare la mail a Rossi
+-|fai partire il video delle vacanze che ho salvato sul desktop
+-|crea una playlist su YouTube con le canzoni di Natale
+-|questo foglio Excel salvalo in PDF
+-|come si fa a firmare un PDF
+-|crea un file di testo sul desktop e chiamalo idee regalo
+-|fammi il riassunto di questo documento Google
+-|crea una cartella su Dropbox che si chiama Fatture
+-|dov'è finita la cartella Contratti in Google Drive
+-|cosa ho in programma venerdì sul calendario
+-|Google Calendar fammelo vedere per settimana, non per mese
+-|no, non segnarlo sul calendario, me lo ricordo da solo
+-|alza la mano su Meet
+-|crea una riunione su Zoom e dammi il link
+-|quanto dura questo video di YouTube
+-|scrivi un commento sotto a questo video di YouTube, bravissimi
+-|prenota un ristorante a Trastevere per sabato sera, siamo in sei
+-|quanto ho speso l'anno scorso in hotel
+-|colora di giallo la prima riga del foglio Google
+-|come si fa un foglio Google nuovo? Spiegamelo che voglio imparare
+-|scrivi nelle note fare il foglio Google dei turni
+-|metti in orizzontale la pagina in Word
+-|gira lo schermo in verticale
+-|imposta la modalità scura su Windows
+-|installa su Chrome l'estensione per bloccare la pubblicità
+-|cosa mi consigli di guardare su Netflix stasera
+-|salta la sigla su Prime Video
+-|no non saltare la sigla di Netflix che mi piace
 
 # The usual ones that no recipe is for
 -|abre WhatsApp
@@ -1260,3 +1649,81 @@ windows-settings|Schalt Bluetooth ein
 -|Manda in stampa il file che ho aperto in Word
 -|Apri Outlook e leggimi la posta
 -|Ordina i file per dimensione
+-|turn the computer's volume down to twenty
+-|what's the weather doing in Leeds this weekend
+-|what's eighteen percent of two hundred and forty
+-|minimise everything, I want to see the desktop
+-|how do you say good luck with your exam in Polish
+-|order another bag of cat litter from Amazon, same one as last time
+-|Is there a Windows update waiting?
+-|launch Steam and start Stardew Valley
+-|set a timer for twelve minutes, the pasta's on
+-|make the text on the screen bigger I can't read a thing
+-|what's eating all the memory on this laptop
+-|I can't find the photo of the boiler I saved last week, have a look for it
+-|abre el Paint
+-|¿va a llover esta tarde en Bilbao?
+-|subí un poco el brillo de la pantalla
+-|cuánto es treinta y siete por catorce
+-|pon las dos ventanas una al lado de la otra
+-|búscame en Mercado Libre una licuadora que no pase de mil pesos
+-|apaga la computadora en media hora
+-|cámbiame el fondo de pantalla por la foto del perro
+-|conéctate al wifi de la oficina
+-|¿cómo quedó el Barça anoche?
+-|cierra el juego que se ha quedado colgado
+-|tradúceme al francés muchas gracias por todo
+-|apaga el bluetooth, que se me conectan los cascos al ordenador
+-|léeme en voz alta lo que pone en la pantalla
+-|ferme toutes les fenêtres
+-|il va faire quel temps demain à Rennes
+-|combien font trois cent douze divisé par huit
+-|Baisse un peu la luminosité, ça m'éblouit
+-|ouvre le bloc-notes
+-|trouve-moi le fichier CV version finale, je sais plus où je l'ai mis
+-|cherche des chaussures de rando taille 42 sur le site de Decathlon
+-|verrouille l'ordi, je pars manger
+-|accueil ça s'écrit avec un ou deux c
+-|lance Minecraft
+-|compresse ces photos dans un zip
+-|raconte-moi une blague
+-|désinstalle ce programme, je m'en sers jamais
+-|fahr den Rechner in einer Stunde runter
+-|wie wird das Wetter morgen in Graz
+-|öffne den Task-Manager
+-|was sind neunzehn Prozent von 340
+-|zieh das Fenster mal auf den zweiten Bildschirm rüber
+-|such bei Kleinanzeigen nach nem gebrauchten Kinderfahrrad
+-|wie heißt Schmetterling auf Italienisch
+-|mach am Rechner die Lautstärke auf dreißig Prozent
+-|benenn die Fotos von gestern um in Wanderung eins, zwei, drei und so weiter
+-|starte Fortnite
+-|welcher Drucker ist gerade als Standard eingestellt
+-|wie spät ist es jetzt in Tokio
+-|wirf den USB-Stick aus
+-|abre o Photoshop
+-|vai chover amanhã em Belo Horizonte
+-|quanto é 25% de 380
+-|fecha essa janela aí
+-|desliga o computador quando acabar o download
+-|procura um aspirador na Worten até cem euros
+-|troca o papel de parede por uma foto de praia
+-|traduz para inglês os meus sentimentos
+-|tá sem som nenhum, vê se a caixinha tá conectada
+-|abre o jogo de paciência
+-|passa as fotos do telemóvel para o computador
+-|quanto tá o dólar hoje
+-|aumenta o tamanho da letra que não vejo nada
+-|apri il pannello di controllo
+-|che tempo fa domani a Bari
+-|quanto fa 128 diviso 4
+-|abbassa il volume del computer
+-|chiudi tutto e spegni
+-|cercami su Amazon un caricatore per il portatile Lenovo
+-|come si dice buon compleanno in giapponese
+-|metti questa finestra a sinistra e l'altra a destra
+-|svuota il cestino
+-|avvia la scansione dell'antivirus
+-|quanti giorni mancano a Pasqua
+-|il computer è lentissimo guarda cosa c'è che lo rallenta
+-|fai partire FIFA

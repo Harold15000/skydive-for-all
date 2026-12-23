@@ -373,7 +373,9 @@
      "cerca … YouTube … e metti|riproduci|falla|fallo|avvia|fai",
      "apri|aprire YouTube … e metti|riproduci|ascolta|guarda|avvia|fai",
      "un YouTube e metti|riproduci|ascolta|guarda|avvia|fai",
-     "un YouTube metti|mettimi|riproduci"
+     "un YouTube metti|mettimi|riproduci",
+     "fai partire|sentire|vedere {canzone} su YouTube",
+     "un YouTube fai partire|sentire|vedere"
     ]
    },
    "not": [
@@ -507,21 +509,25 @@
      "save|print|export|turn|convert|download|keep|get|make … page|web|website|webpage|article|site … PDF",
      "save|print|make|create|get|export PDF … page|web|website|webpage|article|site",
      "a page|web|website|webpage|article|site … PDF",
-     "a PDF of … page|web|website|webpage|article|site"
+     "a PDF of … page|web|website|webpage|article|site",
+     "… grab|make PDF … page|web|website|webpage|article|site",
+     "… page|web|website|webpage|article|site|internet … and save|turn|print|export|convert|grab … PDF"
     ],
     "es": [
      "guarda esta página en PDF",
      "guarda|pasa|convierte|convertir|descarga|exporta|imprime|baja|saca|pon|quédate … página|web|artículo|noticia|entrada … PDF",
      "guarda|pasa|convierte|convertir|descarga|exporta|imprime|baja|saca|haz|hazme|hacer|crea|genera … PDF … página|web|artículo|noticia|entrada",
      "un página|web|artículo|noticia|entrada … PDF",
-     "un PDF de … página|web|artículo|noticia|entrada"
+     "un PDF de … página|web|artículo|noticia|entrada",
+     "… página|web|internet|artículo|noticia … y guarda|pasa|convierte|exporta|imprime|pon … PDF"
     ],
     "fr": [
      "enregistre cette page en PDF",
      "enregistre|sauvegarde|convertis|télécharge|exporte|imprime|transforme|mets|garde … page|site|article … PDF",
      "enregistre|sauvegarde|convertis|télécharge|exporte|fais|faire|crée … PDF … page|site|article",
      "un page|site|article … PDF",
-     "un PDF de … page|site|article"
+     "un PDF de … page|site|article",
+     "… page|site|internet|article … et enregistre|sauvegarde|convertis|exporte|imprime|transforme|mets|mettre … PDF"
     ],
     "de": [
      "speichere die Seite als PDF",
@@ -529,21 +535,24 @@
      "mach|erstell|speicher|lade … PDF … seite|webseite|internetseite|website|artikel",
      "ein seite|webseite|internetseite|website|artikel … PDF",
      "ein PDF von … seite|webseite|internetseite|website|artikel",
-     "… seite|webseite|internetseite|website|artikel … PDF speichern|abspeichern|sichern|exportieren|drucken|umwandeln|herunterladen"
+     "… seite|webseite|internetseite|website|artikel … PDF speichern|abspeichern|sichern|exportieren|drucken|umwandeln|herunterladen",
+     "… seite|webseite|internetseite|website|artikel|internet … und speicher|sicher|exportier|druck|wandle|mach … PDF"
     ],
     "pt": [
      "salva esta página em PDF",
      "salva|guarda|converte|exporta|baixa|imprime|transforma|passa … página|site|artigo|notícia|matéria … PDF",
      "salva|guarda|converte|exporta|baixa|imprime|faz|faça|cria|gera … PDF … página|site|artigo|notícia|matéria",
      "um página|site|artigo|notícia|matéria … PDF",
-     "um PDF de … página|site|artigo|notícia|matéria"
+     "um PDF de … página|site|artigo|notícia|matéria",
+     "… página|site|internet|artigo|notícia|matéria … e salva|guarda|converte|exporta|imprime|transforma|passa … PDF"
     ],
     "it": [
      "salva la pagina in PDF",
      "salva|converti|esporta|scarica|stampa|trasforma … pagina|sito|articolo|notizia … PDF",
      "salva|converti|esporta|scarica|stampa|fai|crea … PDF … pagina|sito|articolo|notizia",
      "un pagina|sito|articolo|notizia … PDF",
-     "un PDF di … pagina|sito|articolo|notizia"
+     "un PDF di … pagina|sito|articolo|notizia",
+     "… pagina|sito|internet|articolo|notizia … e salva|converti|esporta|stampa|trasforma|fai … PDF"
     ]
    },
    "not": [
@@ -898,11 +907,12 @@
    "said": {
     "en": [
      "add {event} to Google Calendar",
-     "add|put|create|schedule|book|note|save|set {event} … Google calendar",
+     "add|put|create|schedule|book|note|save|set|stick|pop|chuck {event} … Google calendar",
      "add|create|schedule|make|set Google calendar event|appointment|meeting|entry",
      "… Google calendar and add|put|create|schedule|book|note",
      "a new event|appointment|meeting|entry … Google calendar",
-     "a Google calendar add|put|create|schedule|book|note"
+     "a Google calendar add|put|create|schedule|book|note",
+     "{event} and add|put|note|save|book|schedule|stick Google calendar"
     ],
     "es": [
      "apunta {evento} en Google Calendar",
@@ -912,7 +922,9 @@
      "apunta|añade|pon|poner|crea|agrega|anota|mete|programa calendario|agenda Google {evento}",
      "… Google calendar y apunta|añade|pon|crea|agenda|agrega|anota|mete|programa",
      "un nuevo|nueva evento|cita … Google calendar|calendario",
-     "un Google calendar|calendario apunta|apúntame|añade|pon|ponme|crea|agenda|anota"
+     "un Google calendar|calendario apunta|apúntame|añade|pon|ponme|crea|agenda|anota",
+     "{evento} y apunta|añade|pon|poner|agrega|anota|mete|agenda|programa Google calendar|calendario",
+     "{evento} y apunta|añade|pon|poner|agrega|anota|mete|programa calendario|agenda Google"
     ],
     "fr": [
      "ajoute {événement} dans Google Agenda",
@@ -921,7 +933,9 @@
      "ajoute|mets|mettre|note|crée|inscris Google agenda|calendar {événement}",
      "… Google agenda|calendar et ajoute|mets|note|crée|inscris|planifie|programme",
      "un nouveau|nouvel événement|rendez … Google agenda|calendar",
-     "un Google agenda|calendar ajoute|mets|note|crée|inscris"
+     "un Google agenda|calendar ajoute|mets|note|crée|inscris",
+     "{événement} et ajoute|mets|mettre|note|inscris|planifie Google agenda|calendar",
+     "{événement} et ajoute|mets|mettre|note|inscris|planifie agenda|calendrier Google"
     ],
     "de": [
      "trag {Termin} in Google Kalender ein",
@@ -929,7 +943,8 @@
      "trag|erstell|mach|setz|schreib|leg|stell Google kalender|calendar {Termin}",
      "… Google kalender|calendar … eintragen|hinzufügen|anlegen|erstellen",
      "ein neuer|neuen termin … Google kalender|calendar",
-     "… Google kalender|calendar und trag|erstell|mach|setz|leg"
+     "… Google kalender|calendar und trag|erstell|mach|setz|leg",
+     "{Termin} und trag|schreib|setz|pack|füg|stell Google kalender|calendar"
     ],
     "pt": [
      "adiciona {evento} ao Google Agenda",
@@ -938,7 +953,9 @@
      "adiciona|marca|anota|cria|coloca|põe|ponha|agenda|acrescenta|bota Google agenda|calendar {evento}",
      "… Google agenda|calendar e adiciona|marca|anota|cria|coloca|põe|agenda",
      "adiciona|marca|anota|cria|coloca|põe|ponha|acrescenta|bota agenda|calendário Google {evento}",
-     "um novo evento|compromisso … Google agenda|calendar"
+     "um novo evento|compromisso … Google agenda|calendar",
+     "{evento} e adiciona|marca|anota|coloca|põe|ponha|agenda|acrescenta|bota Google agenda|calendar|calendário",
+     "{evento} e adiciona|marca|anota|coloca|põe|ponha|acrescenta|bota agenda|calendário Google"
     ],
     "it": [
      "aggiungi {evento} a Google Calendar",
@@ -948,7 +965,10 @@
      "… Google calendar e aggiungi|metti|segna|crea|inserisci|scrivi",
      "un nuovo|nuova evento|appuntamento … Google calendar|calendario",
      "un promemoria … Google calendar|calendario",
-     "un Google calendar aggiungi|metti|mettimi|segna|crea"
+     "un Google calendar aggiungi|metti|mettimi|segna|crea",
+     "aggiungi|metti|segna|inserisci|scrivi calendario|agenda Google {evento}",
+     "{evento} e aggiungi|metti|segna|inserisci|scrivi Google calendar|calendario",
+     "{evento} e aggiungi|metti|segna|inserisci|scrivi calendario|agenda Google"
     ]
    },
    "not": [
@@ -1020,13 +1040,14 @@
      "… Meet and start|create|make|open|launch|begin new|instant| video| call|meeting|link",
      "… Meet start|create|make|open new|instant| video| call|meeting|link",
      "a new|fresh| Google| Meet link|room|code",
-     "a link … new|fresh| Google| Meet"
+     "a link … new|fresh| Google| Meet",
+     "open video| call|meeting|conference|room … Meet"
     ],
     "es": [
      "empieza una reunión de Meet",
      "empieza|empezar|inicia|crea|haz|hazme|hacer|monta|lanza|comienza|genera|organiza nueva|nuevo| reunión|videollamada|llamada|videoconferencia|enlace|sala … Meet",
      "abre|abrir nueva reunión|videollamada|sala|llamada … Meet",
-     "abre|abrir reunión|videollamada|sala nueva … Meet",
+     "abre|abrir mejor| reunión|videollamada|llamada|videoconferencia|sala nueva| … Meet",
      "un nueva reunión|videollamada|llamada|sala … Meet",
      "un reunión|videollamada|sala nueva … Meet",
      "empieza|empezar|inicia|crea|haz|hazme|hacer|monta|lanza|abre nuevo Google| Meet",
@@ -1045,7 +1066,8 @@
      "… Meet et lance|démarre|crée|commence|fais|ouvre nouvelle|nouveau| réunion|visio|appel|lien",
      "… Meet lance|démarre|crée|ouvre nouvelle|nouveau| réunion|visio|appel|lien",
      "un nouveau| lien|salle Google| Meet",
-     "fais|génère|donne nouveau| lien|salle| Google| Meet"
+     "fais|génère|donne nouveau| lien|salle| Google| Meet",
+     "ouvre réunion|visio|visioconférence|appel|salle … Meet"
     ],
     "de": [
      "starte ein Google Meet",
@@ -1061,7 +1083,8 @@
      "fang neue| besprechung|meeting|videokonferenz … Meet",
      "einen link|raum … Google| Meet",
      "ein neues|neuen Google| Meet",
-     "einen neuen| Meet link|raum"
+     "einen neuen| Meet link|raum",
+     "öffne besprechung|meeting|anruf|videoanruf|videokonferenz|konferenz|videocall|raum … Meet"
     ],
     "pt": [
      "inicia uma reunião no Meet",
@@ -1072,7 +1095,8 @@
      "… Meet e inicia|cria|começa|faz|faça|abre nova|novo| reunião|chamada|videochamada|link|sala",
      "… Meet inicia|cria|começa|abre nova|novo| reunião|chamada|videochamada|link|sala",
      "um novo| link|sala novo|nova| … Google| Meet",
-     "dá|gera|manda link … Meet"
+     "dá|gera|manda link … Meet",
+     "abre|abrir reunião|videochamada|chamada|sala nova| … Meet"
     ],
     "it": [
      "avvia una riunione su Meet",
@@ -1085,7 +1109,8 @@
      "… Meet e fai partire nuova| riunione|videochiamata|chiamata",
      "avviare|creare|iniziare|organizzare nuova|nuovo| riunione|videochiamata|chiamata|videoconferenza|link … Meet",
      "un nuovo|nuova| link|stanza nuovo|nuova| … Google| Meet",
-     "genera|dammi nuova|nuovo| link|stanza|riunione … Meet"
+     "genera|dammi nuova|nuovo| link|stanza|riunione … Meet",
+     "apri|aprire riunione|videochiamata|chiamata|stanza nuova| … Meet"
     ]
    },
    "not": [
@@ -1160,7 +1185,14 @@
     "beitreten",
     "entrar",
     "entrare",
-    "partecipare"
+    "partecipare",
+    "settings",
+    "ajustes",
+    "configuración",
+    "paramètres",
+    "einstellungen",
+    "configurações",
+    "impostazioni"
    ],
    "steps": [
     "key mod+t, type https://meet.new\\n, wait 5000",
@@ -1202,9 +1234,9 @@
      "skip video",
      "start|play|begin|watch … video … beginning|start|over|scratch",
      "back … beginning|start … video",
-     "skip|jump|move|back|fast … video|YouTube … seconds|forward|ahead|back",
-     "skip|jump|move|back|fast … seconds|forward|ahead … video|YouTube",
-     "forward video|YouTube {number} seconds|minutes",
+     "skip|jump|move|back|fast … video|YouTube … seconds|minute|forward|ahead|back",
+     "skip|jump|move|back|fast … seconds|minute|forward|ahead … video|YouTube",
+     "forward video|YouTube {number} seconds|minute",
      "turn|switch|take|cut … sound|audio … video|YouTube",
      "speed|slow|rewind|pause|mute … video|YouTube",
      "the video … faster|slower|fullscreen",
@@ -1225,9 +1257,10 @@
      "un siguiente|próximo vídeo",
      "pon|poner|ver|reproduce|empieza|empezar|vuelve|reinicia … vídeo … principio|inicio|comienzo|cero",
      "vuelve|volver|ve|pon|poner … principio|inicio|comienzo … vídeo",
-     "adelanta|avanza|retrocede|salta … segundos|minutos … vídeo|YouTube",
+     "adelanta|avanza|retrocede|salta … segundos|minuto … vídeo|YouTube",
      "acelera|ralentiza|rebobina|pausa … vídeo|YouTube",
-     "pon|poner|ver … vídeo|YouTube … despacio|deprisa|rápido|lento"
+     "pon|poner|ver … vídeo|YouTube … despacio|deprisa|rápido|lento",
+     "dale … pausa|play … vídeo|YouTube"
     ],
     "fr": [
      "mets la vidéo en pause",
@@ -1246,7 +1279,7 @@
      "un prochaine vidéo",
      "mets|mettre|reprends|relance|recommence|remets|lance … vidéo … début|zéro",
      "reviens|revenir|retourne … début … vidéo",
-     "avance|recule|reviens … secondes|minutes … vidéo|YouTube",
+     "avance|recule|reviens … secondes|minute … vidéo|YouTube",
      "accélère|ralentis|rembobine|arrête|relance … vidéo|YouTube",
      "la vidéo … vite|rapide|lente|lentement|pause"
     ],
@@ -1301,7 +1334,8 @@
      "metti|mettere|riproduci|fai|ricomincia|riavvia … video … inizio|capo",
      "torna … inizio … video",
      "rallenta|accelera|velocizza|riavvolgi … video|YouTube",
-     "metti|mettere … video|YouTube … piano|veloce|lento"
+     "metti|mettere … video|YouTube … piano|veloce|lento",
+     "un YouTube manda avanti|indietro … video"
     ]
    },
    "not": [
@@ -1389,7 +1423,15 @@
     "computer",
     "ordinateur",
     "computador",
-    "computadora"
+    "computadora",
+    "to minute",
+    "al minuto",
+    "à la minute",
+    "zu minute",
+    "zur minute",
+    "ao minuto",
+    "no minuto",
+    "o minuto"
    ],
    "steps": [
     "key shift+. is 0.25 faster, key shift+, slower: from normal, 1.5 is key shift+. twice",
@@ -1425,7 +1467,9 @@
      "what|which … hotels {city}",
      "show|book|reserve|see … hotel|hotels|accommodation|room {city}",
      "a hotel|room|accommodation in {city}",
-     "which|what … hotels|accommodation … {city}"
+     "which|what … hotels|accommodation … {city}",
+     "{city} and find|get|look|search|book … hotel|accommodation",
+     "{city} find|get hotel|accommodation"
     ],
     "es": [
      "busca un hotel en {ciudad}",
@@ -1435,7 +1479,10 @@
      "una habitación hotel| en {ciudad}",
      "qué hoteles … {ciudad}",
      "qué|cuáles … hoteles|alojamientos … {ciudad}",
-     "compara … hoteles {ciudad}"
+     "compara … hoteles {ciudad}",
+     "consigue … hotel|alojamiento|hostal {ciudad}",
+     "{ciudad} y busca|busque|encuentra|consigue|mira … hotel|alojamiento|hostal",
+     "{ciudad} búscame|búscanos|consígueme|consíguenos hotel|alojamiento|hostal"
     ],
     "fr": [
      "cherche un hôtel à {ville}",
@@ -1445,7 +1492,9 @@
      "montre|réserve|réserver|voir|regarde … hôtel|hébergement|chambre {ville}",
      "une chambre hôtel| à {ville}",
      "quels|quelles … hôtels|hébergements|chambres … {ville}",
-     "compare … hôtels {ville}"
+     "compare … hôtels {ville}",
+     "{ville} et cherche|trouve|recherche|réserve … hôtel|hébergement",
+     "{ville} trouve|cherche|trouver|chercher hôtel|hébergement"
     ],
     "de": [
      "such ein Hotel in {Stadt}",
@@ -1458,7 +1507,9 @@
      "ein zimmer|hotelzimmer in {Stadt}",
      "welche … hotels|unterkünfte … {Stadt}",
      "… hotel|unterkunft|zimmer {Stadt} schauen|gucken|suchen",
-     "vergleich … hotels {Stadt}"
+     "vergleich … hotels {Stadt}",
+     "{Stadt} und such|find|buch … hotel|unterkunft",
+     "{Stadt} such|suche|finde hotel|unterkunft"
     ],
     "pt": [
      "procura um hotel em {cidade}",
@@ -1468,7 +1519,9 @@
      "um quarto hotel| em {cidade}",
      "quais|que … hotéis|alojamentos … {cidade}",
      "marca|marcar hotel|quarto {cidade}",
-     "compara … hotéis {cidade}"
+     "compara … hotéis {cidade}",
+     "{cidade} e procura|busca|busque|encontra|acha|pesquisa … hotel|hotéis|hospedagem|alojamento",
+     "{cidade} procura|busca|acha|encontra hotel|hospedagem|alojamento"
     ],
     "it": [
      "cerca un hotel a {città}",
@@ -1477,7 +1530,9 @@
      "mostra|mostrami|prenota|prenotare|guarda|vedere … hotel|albergo|alberghi|alloggio|camera {città}",
      "una camera hotel|albergo| a {città}",
      "quali|che … hotel|alberghi … {città}",
-     "confronta … hotel {città}"
+     "confronta … hotel {città}",
+     "{città} e cerca|trova|prenota … hotel|albergo|alloggio",
+     "{città} cercami|cercaci|trovami|trovaci hotel|albergo|alloggio"
     ]
    },
    "not": [
@@ -1802,7 +1857,11 @@
      "add|put|insert|turn … Google doc|docs|document … page numbers",
      "the pages … Google doc|docs|document … numbered",
      "the page numbers … Google doc|docs|document",
-     "download|save|export|get … PDF|Word … Google doc|docs|document"
+     "download|save|export|get … PDF|Word … Google doc|docs|document",
+     "put|set|change|make|widen|narrow … Google doc|docs|document … margin",
+     "put|set|change|make|widen|narrow … margin … Google doc|docs|document",
+     "the Google doc|docs|document … margin",
+     "… page numbers … and put|add|insert … Google doc|docs|document"
     ],
     "es": [
      "descarga el documento de Google en PDF",
@@ -1816,7 +1875,11 @@
      "pon|poner|añade|inserta|mete|agrega … documento|doc|Google Google|doc|docs|documento … números|número|numeración página|páginas",
      "las páginas … documento|doc|Google Google|doc|docs|documento … numeradas",
      "las páginas numeradas … documento|doc|Google Google|doc|docs|documento",
-     "los números|numeración página|páginas … documento|doc|Google Google|doc|docs|documento"
+     "los números|numeración página|páginas … documento|doc|Google Google|doc|docs|documento",
+     "pon|poner|gira|cambia|haz|pasa … horizontal|apaisado|vertical … documento|doc|Google Google|doc|docs|documento",
+     "pon|poner|cambia|reduce|amplía|ajusta|haz … margen|márgenes … documento|doc|Google Google|doc|docs|documento",
+     "el documento|doc|Google Google|doc|docs|documento … margen|márgenes",
+     "… números|numeración página|páginas … y pon|poner|añade|inserta|mete|agrega … documento|doc|Google Google|doc|docs|documento"
     ],
     "fr": [
      "télécharge le document Google en PDF",
@@ -1830,7 +1893,11 @@
      "les pages … document|doc|Google Google|doc|docs|document … numérotées",
      "les pages numérotées … document|doc|Google Google|doc|docs|document",
      "les numéros|numérotation page|pages … document|doc|Google Google|doc|docs|document",
-     "télécharge|enregistre|exporte|convertis … PDF|Word … document|doc|Google Google|doc|docs|document"
+     "télécharge|enregistre|exporte|convertis … PDF|Word … document|doc|Google Google|doc|docs|document",
+     "mets|mettre|passe|tourne|change … paysage|portrait … document|doc|Google Google|doc|docs|document",
+     "mets|mettre|change|réduis|élargis|règle … marge … document|doc|Google Google|doc|docs|document",
+     "le document|doc|Google Google|doc|docs|document … marge",
+     "… numéros|numérotation page|pages … et mets|mettre|ajoute|insère … document|doc|Google Google|doc|docs|document"
     ],
     "de": [
      "lade das Google-Dokument als PDF herunter",
@@ -1849,7 +1916,12 @@
      "lade|speicher|exportier … PDF|Word … Google dokument|doc|docs",
      "… Google dokument|doc|docs … PDF|Word … runterladen|umwandeln",
      "… PDF|Word … Google dokument|doc|docs … runterladen|herunterladen",
-     "mach|füg|setz … Google dokument|doc|docs … seitenzahl"
+     "mach|füg|setz … Google dokument|doc|docs … seitenzahl",
+     "stell|dreh|mach|setz|änder|bring … querformat|hochformat … Google dokument|doc|docs",
+     "stell|mach|setz|änder|verkleiner|vergrößer … ränder|rand|seitenränder|papierformat … Google dokument|doc|docs",
+     "stell|mach|setz|änder|verkleiner|vergrößer … Google dokument|doc|docs … ränder|rand|seitenränder|papierformat",
+     "das Google dokument|doc|docs … ränder|seitenränder",
+     "… seitenzahlen … und füg|setz|mach … Google dokument|doc|docs"
     ],
     "pt": [
      "baixa o documento do Google em PDF",
@@ -1863,7 +1935,11 @@
      "as páginas … documento|doc|Google Google|doc|docs|documento … numeradas",
      "as páginas numeradas … documento|doc|Google Google|doc|docs|documento",
      "os números|numeração página|páginas … documento|doc|Google Google|doc|docs|documento",
-     "baixa|descarrega|salva|guarda|exporta … PDF|Word … documento|doc|Google Google|doc|docs|documento"
+     "baixa|descarrega|salva|guarda|exporta … PDF|Word … documento|doc|Google Google|doc|docs|documento",
+     "põe|ponha|coloca|deixa|muda|vira|passa … horizontal|paisagem|vertical|retrato … documento|doc|Google Google|doc|docs|documento",
+     "põe|ponha|coloca|muda|diminui|aumenta|ajusta … margem|margens … documento|doc|Google Google|doc|docs|documento",
+     "o documento|doc|Google Google|doc|docs|documento … margem|margens",
+     "… números|numeração página|páginas … e põe|ponha|coloca|adiciona|insere … documento|doc|Google Google|doc|docs|documento"
     ],
     "it": [
      "scarica il documento Google in PDF",
@@ -1877,10 +1953,33 @@
      "le pagine … documento|doc|Google Google|doc|docs|documento … numerate",
      "le pagine numerate … documento|doc|Google Google|doc|docs|documento",
      "i numeri|numerazione pagina|pagine … documento|doc|Google Google|doc|docs|documento",
-     "scarica|salva|esporta|converti … PDF|Word … documento|doc|Google Google|doc|docs|documento"
+     "scarica|salva|esporta|converti … PDF|Word … documento|doc|Google Google|doc|docs|documento",
+     "metti|gira|ruota|imposta|cambia|passa … orizzontale|verticale … documento|doc|Google Google|doc|docs|documento",
+     "metti|imposta|cambia|stringi|allarga|riduci … margine|margini … documento|doc|Google Google|doc|docs|documento",
+     "il documento|doc|Google Google|doc|docs|documento … margine|margini",
+     "… numeri|numerazione pagina|pagine … e metti|aggiungi|inserisci … documento|doc|Google Google|doc|docs|documento"
     ]
    },
-   "not": ["email", "mail", "correo", "courriel", "new", "nuevo", "nouveau", "neues", "novo", "nuovo"],
+   "not": [
+    "email",
+    "mail",
+    "correo",
+    "courriel",
+    "new",
+    "nuevo",
+    "nouveau",
+    "neues",
+    "novo",
+    "nuovo",
+    "photo",
+    "picture",
+    "image",
+    "foto",
+    "imagen",
+    "bild",
+    "imagem",
+    "immagine"
+   ],
    "steps": [
     "key alt+/ (option+/ on a Mac), type {one word of the command, as those menus call it: landscape is in Page setup}, wait 1500",
     "when the first one is it: key return, wait 1500"
@@ -1913,7 +2012,9 @@
      "a dark|light|night mode|theme … browser|chrome|edge",
      "the browser|chrome|edge … dark|light mode|theme",
      "the browser … dark|light",
-     "go|switch|back … dark|light … browser|chrome|edge"
+     "go|switch|back … dark|light … browser|chrome|edge",
+     "… browser|chrome|edge … and put|set|switch|turn|change|make dark",
+     "… browser|chrome|edge … and put|set|switch|turn|change|make … dark|light mode|theme"
     ],
     "es": [
      "pon el navegador en modo oscuro",
@@ -1922,8 +2023,9 @@
      "un modo|tema oscuro|claro … navegador|chrome|edge",
      "el navegador|chrome|edge … modo|tema oscuro|claro|noche|nocturno",
      "vuelve … navegador|chrome|edge … oscuro|claro",
-     "el navegador|chrome|edge en oscuro|claro|negro",
-     "deja … navegador|chrome|edge … oscuro|claro"
+     "el navegador|chrome|edge otra| vez| oscuro|claro|negro",
+     "deja … navegador|chrome|edge … oscuro|claro",
+     "… navegador|chrome|edge … y pon|poner|cambia|pasa|deja modo|tema| oscuro|claro|nocturno"
     ],
     "fr": [
      "mets le navigateur en mode sombre",
@@ -1933,7 +2035,8 @@
      "le mode|thème sombre|clair|nuit … navigateur|chrome|edge",
      "remets|remettre|repasse|laisse … navigateur|chrome|edge … sombre|clair|noir",
      "le navigateur|chrome|edge en sombre|clair|noir",
-     "avoir … navigateur|chrome|edge … sombre|clair|noir"
+     "avoir … navigateur|chrome|edge … sombre|clair|noir",
+     "… navigateur|chrome|edge … et mets|mettre|remets|passe|repasse mode|thème| sombre|clair|nuit"
     ],
     "de": [
      "stell den Browser auf Dunkelmodus",
@@ -1944,16 +2047,19 @@
      "den browser|chrome|edge … dunkelmodus|darkmode|dark|nachtmodus|hellmodus",
      "den dunkelmodus|darkmode|dark|nachtmodus … browser|chrome|edge",
      "den browser|chrome|edge … dunklen|dunkles|dunkel|hellen|helles design|modus|theme|thema",
-     "schalt|mach|stell … dunklen|hellen modus|design … browser|chrome|edge"
+     "schalt|mach|stell … dunklen|hellen modus|design … browser|chrome|edge",
+     "… browser|chrome|edge … und stell|schalt|setz|mach|wechsel dunkel|hell|dunkelmodus|dunklen|hellen|darkmode|nachtmodus",
+     "… browser|chrome|edge … dunkel|hell|dunkler|heller machen|stellen|schalten|haben"
     ],
     "pt": [
      "põe o navegador no modo escuro",
-     "põe|ponha|coloca|muda|ativa|bota|passa|usa|deixa … navegador|browser|chrome|edge … escuro|claro|noturno",
-     "põe|ponha|coloca|muda|ativa|desativa|bota|usa|tira … escuro|claro|noturno … navegador|browser|chrome|edge",
+     "põe|ponha|coloca|mete|muda|ativa|bota|passa|usa|deixa … navegador|browser|chrome|edge … escuro|claro|noturno",
+     "põe|ponha|coloca|mete|muda|ativa|desativa|bota|usa|tira … escuro|claro|noturno … navegador|browser|chrome|edge",
      "o navegador|browser|chrome|edge … modo|tema escuro|claro|noturno",
      "o modo|tema escuro|claro|noturno … navegador|browser|chrome|edge",
      "volta|voltar … navegador|browser|chrome|edge … escuro|claro",
-     "o navegador|browser|chrome|edge em escuro|claro|preto"
+     "o navegador|browser|chrome|edge em escuro|claro|preto",
+     "… navegador|browser|chrome|edge … e põe|ponha|coloca|mete|muda|passa|deixa modo|tema| escuro|claro|noturno"
     ],
     "it": [
      "metti il browser in modalità scura",
@@ -1962,7 +2068,8 @@
      "il browser|chrome|edge … modalità|tema scura|scuro|chiara|chiaro|notte|notturna",
      "la modalità|tema scura|scuro|chiara|chiaro|notturna … browser|chrome|edge",
      "riporta|rimetti|lascia … browser|chrome|edge … scura|scuro|chiara|chiaro|nero",
-     "il browser|chrome|edge in scuro|chiaro|nero"
+     "il browser|chrome|edge in scuro|chiaro|nero",
+     "… browser|chrome|edge … e metti|mettere|imposta|passa|riporta|rimetti|lascia modalità|tema| scura|scuro|chiara|chiaro|notturna"
     ]
    },
    "not": [
@@ -2030,11 +2137,13 @@
      "turn|put|raise|lower|increase|reduce … volume … Netflix",
      "turn|make Netflix … louder|quieter|down",
      "rewind|forward|fast … Netflix",
-     "skip|jump|back … seconds|forward|ahead|bit … Netflix",
+     "skip|jump|back … seconds|minute|forward|ahead|bit … Netflix",
      "hit|press … play|pause … Netflix",
      "resume|stop|continue Netflix",
      "a Netflix … full screen",
-     "a Netflix … fullscreen"
+     "a Netflix … fullscreen",
+     "exit|leave|quit|take|get|turn … full screen … Netflix",
+     "exit|leave|quit|take|get|turn … fullscreen … Netflix"
     ],
     "es": [
      "pausa Netflix",
@@ -2046,10 +2155,11 @@
      "pon|poner|quita … pantalla completa … Netflix",
      "sube|baja|quita|pon … volumen|sonido|audio … Netflix",
      "sube|baja Netflix",
-     "dale … play … Netflix",
+     "dale … play|pausa … Netflix",
      "para|detén|continúa Netflix",
      "un Netflix … pantalla completa",
-     "continúa|reanuda … Netflix"
+     "continúa|reanuda … Netflix",
+     "sal|salir|saca … pantalla completa … Netflix"
     ],
     "fr": [
      "mets Netflix en pause",
@@ -2063,7 +2173,8 @@
      "avance|recule|reviens … Netflix",
      "relance|reprends|reprendre … Netflix",
      "un Netflix … plein écran",
-     "arrête Netflix"
+     "arrête Netflix",
+     "enlève|quitte|sors … plein écran … Netflix"
     ],
     "de": [
      "pausiere Netflix",
@@ -2078,7 +2189,9 @@
      "… Netflix … anhalten|pausieren|weiterlaufen|fortsetzen",
      "ein Netflix … vollbild|vollbildmodus",
      "setz … Netflix fort",
-     "spiel … Netflix weiter"
+     "spiel … Netflix weiter",
+     "beende|verlass|mach … vollbild|vollbildmodus … Netflix",
+     "… Netflix … vollbild|vollbildmodus … beenden|verlassen|ausschalten"
     ],
     "pt": [
      "pausa a Netflix",
@@ -2092,7 +2205,9 @@
      "retoma|continua … Netflix",
      "dá|dar … play|pausa … Netflix",
      "um Netflix … tela cheia",
-     "um Netflix … ecrã inteiro"
+     "um Netflix … ecrã inteiro",
+     "tira|sai|sair … tela cheia … Netflix",
+     "tira|sai|sair … ecrã inteiro … Netflix"
     ],
     "it": [
      "metti in pausa Netflix",
@@ -2107,7 +2222,8 @@
      "riprendi|riprendere … Netflix",
      "fai ripartire|partire … Netflix",
      "un Netflix … schermo intero",
-     "ferma Netflix"
+     "ferma Netflix",
+     "togli|esci|uscire|leva … schermo intero … Netflix"
     ]
    },
    "not": [
