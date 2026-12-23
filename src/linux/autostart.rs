@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use super::app::{find, quoted};
 use super::compositor::{Compositor, lua_string};
@@ -47,14 +48,28 @@ pub fn by_hand() -> Option<String> {
     let answer = ANSWER.get_or_init(|| {
         let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
         // The sessions of uwsm and others start those programs through systemd, whatever the compositor.
-        let by_systemd = || {
-            let ask = ["--user", "--quiet", "is-active", "xdg-desktop-autostart.target"];
-            Command::new("systemctl").args(ask).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
-        };
+        let ask = ["--user", "--quiet", "is-active", "xdg-desktop-autostart.target"];
+        let by_systemd = || says_yes(Command::new("systemctl").args(ask), Duration::from_secs(1));
         let is_lua = || Compositor::detect().hypr_lua();
         if looks_there(&desktop) || by_systemd() { None } else { program().ok().map(|exe| line(&desktop, &exe, is_lua)) }
     });
     answer.clone()
+}
+
+/// Whether this command ends well, and in this time: the window of the settings waits for it.
+fn says_yes(command: &mut Command, time: Duration) -> bool {
+    let until = Instant::now() + time;
+    let Ok(mut child) = command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { return false };
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(5)),
+            _ => break,
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    false
 }
 
 fn looks_there(desktop: &str) -> bool {
@@ -182,6 +197,15 @@ mod tests {
         }
         assert_eq!(program_in("[Desktop Entry]\nExec=/opt/x --background %U\n").as_deref(), Some("/opt/x"));
         assert_eq!(program_in("[Desktop Entry]\nTryExec=/opt/x\n"), None);
+    }
+
+    #[test]
+    fn whoever_does_not_answer_says_no() {
+        let says = |does: &str| says_yes(Command::new("sh").args(["-c", does]), Duration::from_millis(400));
+        assert!(says("true") && !says("exit 3"));
+        assert!(!says_yes(&mut Command::new("/nowhere/x"), Duration::from_millis(400)));
+        let began = Instant::now();
+        assert!(!says("exec sleep 20") && began.elapsed() < Duration::from_secs(10));
     }
 
     #[test]
