@@ -30,6 +30,10 @@ pub const DEFAULT_WAIT_S: f64 = 120.0;
 const MOST_BODY: u64 = 64 * 1024;
 /// `ctl talk`: the maximum hold time for the talk key, like `touch talk`.
 const MOST_TALK_MS: f64 = 30_000.0;
+/// What acts, listens or looks: with the app on hold, nobody does, whoever asks.
+const NOT_ON_HOLD: [&str; 5] = ["/task", "/talk", "/hands-free", "/screen", "/windows"];
+/// How long an answer waits for a change to be in place.
+const SETTLE_MS: f64 = 3000.0;
 
 /// The input token: reads it from the data folder, or creates it (random, 48 hex digits).
 pub fn token(data: &Path) -> Result<String, String> {
@@ -206,6 +210,13 @@ fn query_value<'a>(query: &'a str, key: &str) -> Option<&'a str> {
     query.split('&').filter_map(|pair| pair.split_once('=')).find(|(k, _)| *k == key).map(|(_, v)| v)
 }
 
+/// Waits until what was asked for is in place.
+fn settle(ctx: &Ctx) {
+    if let Some(live) = ctx.shell.live() {
+        live.wait(SETTLE_MS);
+    }
+}
+
 fn wait_s(value: Option<f64>) -> f64 {
     value.filter(|v| v.is_finite() && *v > 0.0).unwrap_or(DEFAULT_WAIT_S).min(MOST_WAIT_S)
 }
@@ -224,6 +235,9 @@ fn route(request: &mut Request, ctx: &Ctx) -> Reply {
     }
     let url = request.url().to_string();
     let (path, query) = url.split_once('?').unwrap_or((url.as_str(), ""));
+    if ctx.shell.is_paused() && NOT_ON_HOLD.contains(&path) {
+        return (409, error("paused", "The app is on hold: it does not listen, look or act. POST /resume first.")).into();
+    }
     match (request.method(), path, &ctx.looks) {
         (Method::Get, "/screen", Some(looks)) => {
             return match picture(&*looks.frames, region(query)) {
@@ -316,9 +330,23 @@ fn commands(request: &mut Request, ctx: &Ctx) -> (u16, Value) {
                 (403, error("voice", "Only with test_voice: with the real microphone it would record what people say."))
             }
         }
+        // The whole app on hold. The answer comes when nothing listens any more.
+        (Method::Post, "/pause") => {
+            ctx.shell.set_paused(true);
+            settle(ctx);
+            (200, json!({"ok": true}))
+        }
         (Method::Post, "/resume") => {
             ctx.shell.resume();
+            settle(ctx);
             (200, json!({"ok": true}))
+        }
+        (Method::Post, "/show-panel") => {
+            if ctx.shell.open_panel() {
+                (202, json!({"ok": true}))
+            } else {
+                (503, error("panel", "The window of the settings cannot be opened yet."))
+            }
         }
         (Method::Get, "/lessons") => (200, json!({"ok": true, "lessons": ctx.lessons.text(), "length": ctx.lessons.length()})),
         (Method::Post, "/lessons") => {
@@ -443,6 +471,29 @@ mod tests {
         assert_eq!(call(port, &token, "POST", "/talk", r#"{"ms": 50}"#, "").0, 202);
         assert_eq!(call(port, &token, "POST", "/hands-free", r#"{"on": "yes"}"#, "").0, 400);
         assert_eq!(call(port, &token, "POST", "/hands-free", r#"{"on": false}"#, "").0, 202);
+    }
+
+    #[test]
+    fn on_hold_nobody_acts_or_looks_through_here() {
+        let shell = Shell::new(Box::new(|_| {}), Box::new(|| {}), None, "Right Ctrl");
+        let port = free_port();
+        let token = "q".repeat(48);
+        let _entry = Entry::start(port, token.clone(), shell.clone(), Arc::new(Lessons::in_memory()), mem(), Log::none(), None).unwrap();
+        assert_eq!(call(port, &token, "POST", "/pause", "", "").0, 200);
+        assert!(shell.is_paused());
+        assert_eq!(call(port, &token, "GET", "/status", "", "").1["state"]["paused"], true);
+        for (method, path) in [("POST", "/task"), ("POST", "/talk"), ("POST", "/hands-free"), ("GET", "/screen"), ("GET", "/windows")] {
+            let (status, body) = call(port, &token, method, path, r#"{"text": "x", "ms": 5, "on": true}"#, "");
+            assert_eq!((status, body["error"].as_str()), (409, Some("paused")), "{path}");
+        }
+        // What was learned can still be read, and the pause needs the token like the rest.
+        assert_eq!(call(port, &token, "GET", "/recipes", "", "").0, 200);
+        assert_eq!(call(port, "wrong", "POST", "/resume", "", "").0, 401);
+        assert_eq!(call(port, &token, "POST", "/resume", "", "").0, 200);
+        assert!(!shell.is_paused());
+        assert_eq!(call(port, &token, "POST", "/task", r#"{"text": "x"}"#, "").0, 202);
+        // Without a window to show, it says so.
+        assert_eq!(call(port, &token, "POST", "/show-panel", "", "").0, 503);
     }
 
     #[test]

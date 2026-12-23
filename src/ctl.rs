@@ -13,7 +13,10 @@ use crate::config::{Config, data_dir};
 const USAGE: &str = "{bin} ctl status
 {bin} ctl task \"text\" [--wait] [--max SECONDS]
 {bin} ctl result [--after N] [--max SECONDS]
-{bin} ctl stop | resume | quit
+{bin} ctl stop | quit
+{bin} ctl pause                puts the app on hold: it does not listen, look or spend, and the talk key is a normal key
+{bin} ctl resume               ends the pause; without one, goes on with the task that was interrupted
+{bin} ctl panel                opens the settings
 {bin} ctl windows              the app windows, with their rectangle in screen pixels
 {bin} ctl screen FILE.jpg [--region X Y WIDTH HEIGHT]
 {bin} ctl lessons
@@ -101,7 +104,9 @@ fn parse(args: &[String], stdin: impl FnOnce() -> String) -> Result<Call, String
             let on = switch(rest).ok_or("usage: ctl hands-free yes|no")?;
             Ok(call("POST", "/hands-free", Some(json!({"on": on})), 10.0))
         }
+        "pause" => simple("POST", "/pause"),
         "resume" => simple("POST", "/resume"),
+        "panel" => simple("POST", "/show-panel"),
         "lessons" => simple("GET", "/lessons"),
         "windows" => simple("GET", "/windows"),
         "quit" => simple("POST", "/quit"),

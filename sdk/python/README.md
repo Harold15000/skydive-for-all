@@ -32,6 +32,9 @@ Successful calls return the JSON object of the app as a dictionary. [`docs/LOCAL
 | `client.task(text, wait=True, max_s=120)` | Submits once and waits for a newer `result`. |
 | `client.result(after, max_s=120)` | Reads the first available `result` newer than `after`, without submitting anything. |
 | `client.stop()` | Requests a stop for the current task. `{"ok": true}` acknowledges the request; check status for the effect. |
+| `client.pause()` | Puts the app on hold: it does not listen, look or spend. Tasks sent meanwhile fail with HTTP 409. |
+| `client.resume()` | Ends the pause. Without one, goes on with the task that was interrupted. |
+| `client.open_panel()` | Opens the settings on the screen of the user. |
 
 **Submitting a task can operate the desktop, send screen content to a model and incur charges.** Only pass trusted instructions. Status and result dictionaries can contain private text; avoid logging them.
 

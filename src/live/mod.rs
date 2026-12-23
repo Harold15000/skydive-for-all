@@ -248,10 +248,13 @@ impl Live {
         let _ = self.panel.set(open);
     }
 
-    pub fn open_panel(&self) {
-        if let Some(open) = self.panel.get() {
+    /// False if there is no panel yet.
+    pub fn open_panel(&self) -> bool {
+        let open = self.panel.get();
+        if let Some(open) = open {
             open();
         }
+        open.is_some()
     }
 
     /// Nothing changes from here on.

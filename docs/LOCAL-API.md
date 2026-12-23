@@ -30,7 +30,9 @@ curl -s -H "Authorization: Bearer $token" http://127.0.0.1:47613/task \
 | `POST /task` | `text`, `wait` (false), `max_s` (120, at most 600) | Without `wait`, 202 and `after`. With it, `result`, or 504 if the task goes on |
 | `GET /result` | `?after=N&max_s=S` | `result` of the first task newer than run N, or 504 |
 | `POST /stop` | | Stops the task |
-| `POST /resume` | | Goes on with a paused task |
+| `POST /pause` | | Puts the whole app on hold: it does not listen, look or spend, and the talk key is a normal key. A running task stops |
+| `POST /resume` | | Ends the hold. Without one, goes on with the task that was interrupted |
+| `POST /show-panel` | | 202. Opens the settings on the screen of the user |
 | `POST /quit` | | Closes the app |
 | `GET /windows` | | `windows`: title, program, rectangle and focus of the app windows |
 | `GET /screen` | `?x=&y=&w=&h=` (optional) | A JPEG of the screen, or of that region at full resolution. Its geometry goes in the header `X-skydive-for-all-meta` |
@@ -48,20 +50,27 @@ curl -s -H "Authorization: Bearer $token" http://127.0.0.1:47613/task \
 `POST /talk` and `POST /hands-free` press the talk key for a test. They work only with the `test_voice` setting, so nobody
 can use them to listen to the real microphone.
 
+While the app is on hold, `/task`, `/talk`, `/hands-free`, `/screen` and `/windows` answer 409 with the error `paused`. A task
+that the hold stopped does not go on by itself afterwards: `POST /resume` once more to continue it.
+
+The addresses that start with `/panel` belong to the window of the settings, which has a door of its own. The token does not
+open it, and what opens it is not valid here.
+
 ## State
 
 ```json
 {
   "phase": "ready", "title": "Ready", "detail": null,
-  "active": false, "resumable": false, "hands_free": false,
+  "active": false, "resumable": false, "paused": false, "hands_free": false,
   "last_run": 7, "last_result": {"run": 7, "end": "answered", "note": "500", "posted": true, "reason": null, "reason_text": null},
   "system": {"user_idle_ms": 5300}
 }
 ```
 
 `phase` is one of `ready`, `listening`, `thinking`, `checking`, `waiting`, `blocked`, `paused`, `asking`, `done`, `answered`,
-`no_action`, `unverified`, `stopped` and `failed`. In `waiting`, a guide has marked a step and waits for the user to do it. `title` and `detail` are the words of the capsule, in the language of the
-app: they can contain what the user said. The fields of `system` depend on the operating system.
+`no_action`, `unverified`, `stopped` and `failed`. In `waiting`, a guide has marked a step and waits for the user to do it. The
+phase `paused` is a task that the user interrupted; the field `paused` is the whole app on hold. `title` and `detail` are the
+words of the capsule, in the language of the app: they can contain what the user said. The fields of `system` depend on the operating system.
 
 ## Result
 

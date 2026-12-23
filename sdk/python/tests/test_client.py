@@ -182,6 +182,19 @@ class LocalServerTests(unittest.TestCase):
         self.assertEqual(self.requests, [("POST", "/stop", b"")])
         self.assertTrue(self.authenticated)
 
+    def test_the_app_goes_on_hold_and_comes_back(self):
+        self.reply = (200, {"ok": True})
+        self.assertEqual(self.client.pause(), {"ok": True})
+        self.assertEqual(self.client.resume(), {"ok": True})
+        self.reply = (202, {"ok": True})
+        self.assertEqual(self.client.open_panel(), {"ok": True})
+        self.assertEqual(self.requests, [("POST", "/pause", b""), ("POST", "/resume", b""), ("POST", "/show-panel", b"")])
+        self.assertTrue(self.authenticated)
+        self.reply = (409, {"ok": False, "error": "paused", "message": "On hold"})
+        with self.assertRaises(SkydiveError) as caught:
+            self.client.task("read")
+        self.assertEqual(caught.exception.status, 409)
+
     def test_api_error_does_not_expose_credentials_or_server_details(self):
         for status in (200, 401, 403, 500):
             with self.subTest(status=status):

@@ -202,6 +202,18 @@ class Skydive:
         """Ask the app to stop the current task."""
         return self._request("POST", "/stop")
 
+    def pause(self) -> dict[str, Any]:
+        """Put the app on hold: it does not listen, look or spend until resume()."""
+        return self._request("POST", "/pause")
+
+    def resume(self) -> dict[str, Any]:
+        """End the pause. Without one, go on with the task that was interrupted."""
+        return self._request("POST", "/resume")
+
+    def open_panel(self) -> dict[str, Any]:
+        """Open the settings of the app on the screen of the user."""
+        return self._request("POST", "/show-panel", accepted=True)
+
     def _request(
         self,
         method: str,
@@ -210,6 +222,7 @@ class Skydive:
         *,
         field: str | None = None,
         wait_s: float = 0,
+        accepted: bool = False,
     ) -> dict[str, Any]:
         token = _token(self._data_dir)
         headers = {
@@ -226,7 +239,7 @@ class Skydive:
             connection.request(method, path, body=body, headers=headers)
             with connection.getresponse() as response:
                 status = response.status
-                expected = 202 if field == "after" else 200
+                expected = 202 if accepted or field == "after" else 200
                 if status == 504 and wait_s:
                     error = _read_json(response)
                     after = error.get("after")
