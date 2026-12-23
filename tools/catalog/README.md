@@ -41,6 +41,10 @@ happens twice in a row, when there is no money for another one, at the first 429
 presses Esc and with Ctrl+C. What had begun ends; after a 429, it is stopped at once and it does not count, and OpenAI is not
 asked again. What had ended is judged and written as always, and the same line with `--first` goes on from there.
 
+YouTube and Google may take a browser without an account for a robot, above all after many visits from the same connection.
+Then they show nothing else for hours. That is `not run` too: the rest of the runs of that recipe are left for another day, and
+the ones of other sites go on.
+
 `--runs 0` only looks at what is written of that app in the work folder (`prove/`, or the one of `--work`), without running
 anything. There, `runs.jsonl` has every run, and `runs/` what the app wrote in each one and the last screen, which is where to
 look when one goes wrong. `--simulated` uses no model and no money: it is to test the tool itself. Two of these can run at the

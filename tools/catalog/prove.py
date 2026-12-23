@@ -31,7 +31,7 @@ import time
 import urllib.error
 import urllib.request
 
-from browser import APART, LOCAL, TO_OPEN, Browser, preference, taken, visited
+from browser import APART, LOCAL, ROBOT, TO_OPEN, Browser, preference, taken, visited
 
 HERE = pathlib.Path(__file__).resolve().parent
 CATALOG = HERE.parent.parent / "src/core/memory/catalog.json"
@@ -93,6 +93,10 @@ MAC_OVERLAYS = "Window Server, Dock, Control Center, Centro de control, Spotligh
 
 class NotRun(Exception):
     """What happened says nothing about the recipe."""
+
+
+class Shut(NotRun):
+    """Its site does not let this browser in."""
 
 
 # The files.
@@ -537,6 +541,12 @@ def holds_after(check, profile):
     return "not_visited" not in check or not any(check["not_visited"] in url for url in visited(profile))
 
 
+def let_in(browser):
+    """What a site shows to a robot has nothing to do with the recipe."""
+    if seen(lambda: browser.evaluate(ROBOT), None)[0] is True:
+        raise Shut("the site takes this browser for a robot, and shows nothing else: try it another day")
+
+
 def seen(look, otherwise):
     """What there is in the browser, and what went wrong with it: the model may have closed it."""
     try:
@@ -578,8 +588,8 @@ class Bench:
         self.key = None if args.simulated else own_key(args.key_file)
         self.spent, self.running, self.spoiled, self.stop, self.cut = 0.0, 0, 0, None, False
         self.turn = threading.Condition()
-        #: The apps that are doing their task now.
-        self.busy = set()
+        #: The apps that are doing their task now, and the recipes whose site does not let this browser in.
+        self.busy, self.shut = set(), set()
         self.lanes = queue.Queue()
         for n in range(args.lanes):
             # By its port: two of these programs with other ports can share the work folder.
@@ -643,7 +653,7 @@ class Bench:
         lane, run = self.lanes.get(), None
         try:
             for _ in range(2):
-                if not self._begins():
+                if name in self.shut or not self._begins():
                     break
                 run = self._run(name, with_it, turn, *lane)
                 if run["end"] != "not run":
@@ -674,7 +684,8 @@ class Bench:
             with self.record.open("a", encoding="utf-8") as f:
                 f.write(json.dumps(run) + "\n")
             print(line_of(run), flush=True)
-            self.spoiled = self.spoiled + 1 if run["end"] == "not run" else 0
+            if run["recipe"] not in self.shut:
+                self.spoiled = self.spoiled + 1 if run["end"] == "not run" else 0
             if self.spoiled == 2:
                 self.halt(f"Two in a row could not be run. {run['note']}")
 
@@ -694,6 +705,8 @@ class Bench:
         except Exception as e:
             # The browser, the computer or this program: it says nothing about the recipe.
             done = {"ok": False, "end": "not run", "note": str(e) if isinstance(e, NotRun) else f"{type(e).__name__}: {e}"}
+            if isinstance(e, Shut):
+                self.shut.add(name)
         finally:
             if data:
                 usd = spent(data) * SHARE[self.args.tier]
@@ -729,6 +742,7 @@ class Bench:
                 ours = {r["when"]: r["name"] for r in given}
                 names.update({r["id"]: ours[r["when"]] for r in app.call("GET", "/recipes")["memory"]["recipes"]})
                 time.sleep(task.get("warm", WARM))
+                let_in(browser)
                 answer = self._ask(app, say["text"])
                 # To learn from it takes another request, a few seconds later: it would be paid for and not counted.
                 app.call("POST", "/memory", {"enabled": False})
@@ -749,6 +763,8 @@ class Bench:
                     if good or time.monotonic() > until:
                         break
                     time.sleep(0.25)
+                if not good:
+                    let_in(browser)
                 urls = seen(browser.urls, [])[0]
                 # What was left on the screen, to understand the ones that go wrong.
                 with contextlib.suppress(OSError):

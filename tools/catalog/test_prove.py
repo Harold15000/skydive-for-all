@@ -661,6 +661,8 @@ class Page:
     """In the place of the browser."""
 
     urls_are, opens, open_now, most_open = ["https://a.example/files"], True, 0, 0
+    #: What it says each time that it is asked whether a site takes it for a robot. The last one, from then on.
+    robot = [None]
 
     def __init__(self, program, profile, *_):
         self.downloads = pathlib.Path(profile)
@@ -668,6 +670,12 @@ class Page:
             raise TimeoutError("the page did not load")
         Page.open_now += 1
         Page.most_open = max(Page.most_open, Page.open_now)
+
+    def evaluate(self, script):
+        if script == browser.ROBOT:
+            said, *later = Page.robot
+            Page.robot = later or [said]
+            return said
 
     def urls(self):
         if Page.urls_are is None:
@@ -702,7 +710,7 @@ class ARun(unittest.TestCase):
         self.said = io.StringIO()
         for patch in (mock.patch.object(prove, "Desk", lambda *_: prove.Here()), mock.patch.object(prove, "Browser", Page),
                       mock.patch.object(prove, "TO_SETTLE", 0.1), mock.patch.multiple(Page, urls_are=Page.urls_are, opens=True,
-                      open_now=0, most_open=0), contextlib.redirect_stdout(self.said)):
+                      open_now=0, most_open=0, robot=[None]), contextlib.redirect_stdout(self.said)):
             patch.__enter__()
             self.addCleanup(patch.__exit__, None, None, None)
 
@@ -848,6 +856,26 @@ class ARun(unittest.TestCase):
         with mock.patch.object(prove, "Desk", Desk), mock.patch.object(prove, "Here", Desk):
             run = bench.run("open-files", True, 0)
         self.assertEqual((run["end"], run["note"], bench.spent), ("not run", "OpenAI answered rate_limited.", 0))
+
+    def test_a_site_that_takes_it_for_a_robot_says_nothing_about_the_recipe(self):
+        # Before anything is asked for, and when the page that asks about it came up in the middle of the task.
+        for robot, requests in (([True], 0), ([None, True], 1)):
+            with self.subTest(robot):
+                bench = self.bench(task={"check": [{"url": "nowhere"}]})
+                bench.tasks["other"] = {**bench.tasks["open-files"], "check": []}
+                Page.robot = list(robot)
+                run = bench.run("open-files", True, 0)
+                self.assertEqual((run["ok"], run["end"], run["requests"]), (False, "not run", requests))
+                self.assertIn("robot", run["note"])
+                # It is so for hours: neither that one is tried again nor the others of that recipe.
+                self.assertAlmostEqual(bench.spent, 0.005)
+                self.assertIsNone(bench.run("open-files", False, 1))
+                # And it is not this computer, even with two in a row: the ones of other sites go on.
+                self.assertEqual(bench.run("other", True, 0)["end"], "not run")
+                self.assertIsNone(bench.stop)
+        # What is done is done, whatever another tab asks.
+        Page.robot = [None, True]
+        self.assertTrue(self.bench().run("open-files", True, 0)["ok"])
 
     def test_when_two_in_a_row_cannot_be_run_no_more_are_tried(self):
         bench = self.bench()

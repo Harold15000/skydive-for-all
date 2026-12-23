@@ -41,6 +41,9 @@ TO_OPEN, TO_LOAD, TO_FOCUS = 30, 20, 5
 #: How a page is: the one that says that a site has trouble also loads.
 STATE = """(n => n && n.responseStatus >= 400 ? 'error ' + n.responseStatus : document.readyState)(
     performance.getEntriesByType('navigation')[0])"""
+#: Whether a page of Google or of YouTube takes this browser for a robot. It shows nothing else then, and it can last for hours.
+ROBOT = """location.pathname.startsWith('/sorry/') ||
+    document.querySelector('#movie_player')?.getPlayerResponse?.()?.playabilityStatus?.status === 'LOGIN_REQUIRED'"""
 #: What Popen needs so that Ctrl+C stops these tests in order, and not what they have open.
 APART = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if sys.platform == "win32" else {"start_new_session": True}
 #: For the addresses of this computer, whatever proxy it uses for the others.
