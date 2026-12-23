@@ -836,6 +836,36 @@ class ARun(unittest.TestCase):
             self.assertTrue(self.bench().run("open-files", True, 0)["ok"])
         self.assertIn("in use", self.said.getvalue())
 
+    def test_what_windows_has_not_let_go_yet_is_waited_for(self):
+        bench, real, times = self.bench(), prove.shutil.rmtree, []
+        bench.run("open-files", True, 0)
+
+        def rmtree(folder, *more):
+            times.append(folder)
+            if len(times) < 3:
+                raise PermissionError("in use")
+            real(folder, *more)
+
+        with mock.patch.object(prove.shutil, "rmtree", rmtree):
+            self.assertTrue(bench.run("open-files", True, 1)["ok"])
+        self.assertEqual(times[0], times[2])
+        # But not forever.
+        with mock.patch.object(prove.shutil, "rmtree", side_effect=PermissionError("in use")), mock.patch.object(prove, "TO_LET_GO", 0.1):
+            run = bench.run("open-files", True, 2)
+        self.assertEqual((run["end"], run["note"]), ("not run", "PermissionError: in use"))
+
+    def test_one_that_is_interrupted_while_it_opens_is_not_left_open(self):
+        opened, real = [], subprocess.Popen
+
+        def program(*line, **more):
+            opened.append(real(*line, **more))
+            return opened[-1]
+
+        with (mock.patch.object(prove.subprocess, "Popen", program), mock.patch.object(prove, "once_open", side_effect=KeyboardInterrupt),
+              self.assertRaises(KeyboardInterrupt)):
+            prove.App(self.app, self.work / "lane", {"port": free_port()}, os.environ, None)
+        self.assertIsNotNone(opened[0].poll())
+
     def test_one_that_is_not_given_here_any_more_is_given_in_its_test(self):
         bench = self.bench()
         bench.recipes[0]["systems"] = [s for s in prove.SYSTEMS if s != prove.SYSTEM]
@@ -918,7 +948,7 @@ class SeveralRuns(unittest.TestCase):
         real, calls = prove.concurrent.futures.wait, []
 
         def waited(*args, **more):
-            calls.append(1)
+            calls.append(more["timeout"])
             if len(calls) == 1 and wait:
                 started.wait(5)
                 raise wait
@@ -933,6 +963,8 @@ class SeveralRuns(unittest.TestCase):
                 prove.play(args, [RECIPE], {}, jobs, None)
             except ValueError as e:
                 ran.append(str(e))
+        # On Windows, Ctrl+C is only heard between one of them and the next one.
+        self.assertLessEqual(max(calls), 1)
         return ran
 
     def test_when_it_is_interrupted_what_had_begun_ends_and_nothing_else_begins(self):

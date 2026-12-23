@@ -54,6 +54,8 @@ SHARE = {"standard": 0.5, "fast": 1}
 WARM = 2
 #: How long what the app did may take to be seen in the page.
 TO_SETTLE = 5
+#: How long Windows may take to let go of the files of a program that has just closed.
+TO_LET_GO = 10
 #: What a recipe can have, in the order in which it is written, what a task can, and each of its checks: README.md says what
 #: they are.
 OF_A_RECIPE = ("id", "replaces", "name", "systems", "not_on", "when", "said", "not", "app", "steps", "avoid", "tested",
@@ -343,6 +345,19 @@ def ended(process, seconds):
         process.wait(seconds)
 
 
+def emptied(folder):
+    """That folder, without anything of the run before."""
+    until = time.monotonic() + TO_LET_GO
+    while folder.exists():
+        try:
+            shutil.rmtree(folder)
+        except OSError:
+            if time.monotonic() > until:
+                raise
+            time.sleep(0.2)
+    folder.mkdir(parents=True)
+
+
 def guard(system, browser, profile, installed):
     """The settings for the computer of somebody: the screen goes to the model only while all that is on it was opened by
     the test, and no other program is opened or brought to the front."""
@@ -434,14 +449,17 @@ class App:
             env["OPENAI_API_KEY"] = key
         with open(folder / "app.log", "w") as log:
             self.process = subprocess.Popen([str(program)], env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, **APART)
-        if once_open(self.process, self._answers):
-            return
-        late = f" in {TO_OPEN} s" if self.process.poll() is None else ""
-        said = (folder / "app.log").read_text(errors="replace").strip()
-        # Not asked to quit: one that did not open does not listen.
-        self.process.kill()
-        ended(self.process, 8)
-        raise NotRun(f"the app did not start{late}: {said or 'is it already open?'}")
+        try:
+            if once_open(self.process, self._answers):
+                return
+            late = f" in {TO_OPEN} s" if self.process.poll() is None else ""
+            said = (folder / "app.log").read_text(errors="replace").strip()
+            raise NotRun(f"the app did not start{late}: {said or 'is it already open?'}")
+        except BaseException:
+            # Not asked to quit: one that did not open does not listen. Also with Ctrl+C: nobody else can close it.
+            self.process.kill()
+            ended(self.process, 8)
+            raise
 
     def _answers(self):
         with contextlib.suppress(OSError, ValueError):
@@ -631,9 +649,7 @@ class Bench:
         say, its = asked(task, turn)
         data, usd, names = None, 0.0, {}
         try:
-            if folder.exists():
-                shutil.rmtree(folder)
-            folder.mkdir(parents=True)
+            emptied(folder)
             data = data_of(folder)
             # The ones that the app gives here and the one that is tested: it may wait, or not be given here any more.
             given = [r for r in self.recipes if r is recipe or ("proof" in r and SYSTEM in r.get("systems", SYSTEMS))]
@@ -865,7 +881,8 @@ def play(args, recipes, tasks, jobs, record):
         waiting = {lanes.submit(bench.run, *job) for job in jobs}
         while waiting:
             try:
-                done, waiting = concurrent.futures.wait(waiting, return_when=concurrent.futures.FIRST_COMPLETED)
+                # On Windows, Ctrl+C is not heard while it waits.
+                done, waiting = concurrent.futures.wait(waiting, timeout=0.5, return_when=concurrent.futures.FIRST_COMPLETED)
                 for future in done:
                     future.result()
             except KeyboardInterrupt:
