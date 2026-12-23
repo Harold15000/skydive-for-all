@@ -41,6 +41,20 @@ pub struct Screen {
     pub paused: bool,
 }
 
+/// How the app is, for the panel. Never what the user says.
+pub struct Summary {
+    /// What the capsule says.
+    pub title: String,
+    /// Why it does not work, if it does not.
+    pub trouble: Option<String>,
+    /// The model is using the computer.
+    pub busy: bool,
+    pub paused: bool,
+    /// On hold, whether it comes back with the app.
+    pub hands_free: bool,
+    pub cursor: Option<bool>,
+}
+
 /// What the menu offers for `max_steps`, unlimited first.
 pub const TURN_CHOICES: [usize; 4] = [0, 20, 40, 80];
 
@@ -509,7 +523,7 @@ impl Shell {
             // While speaking, what has been heard so far; the title says if it is already acting.
             _ if s.heard.is_some() => s.heard.as_deref().map(heard_line),
             (Some(d), _, _) => Some(d.to_string()),
-            (None, Some(n), _) => Some(n.clone()),
+            (None, Some(n), _) => Some(lang.diagnostic(n)),
             (None, None, Phase::Listening) if s.holding => {
                 Some(format!("{} {}", lang.text("While you hold", "Mientras mantienes"), lang.talk_key(s.talk_key)))
             }
@@ -535,6 +549,38 @@ impl Shell {
         s.shown += 1;
         self.changed.notify_all();
         (self.render)(self.screen(s));
+    }
+
+    /// Something was changed in the panel: what failed before is no longer news there.
+    pub fn mend(&self) {
+        self.lock().hud.mend();
+        self.touch();
+    }
+
+    /// Something that the capsule does not say is different: the panel looks again.
+    pub fn touch(&self) {
+        self.lock().shown += 1;
+        self.changed.notify_all();
+    }
+
+    /// How the app is, for the panel.
+    pub fn summary(&self) -> Summary {
+        let s = self.lock();
+        let paused = self.is_paused();
+        // How the last task ended is for the capsule, unless something does not work: that may be fixed in the panel.
+        let failed = s.hud.has_failed();
+        Summary {
+            title: if paused || failed || s.hud.is_active() { self.screen(&s).title } else { ui().ready().into() },
+            trouble: match failed {
+                _ if paused => None,
+                true => s.hud.detail().map(str::to_string),
+                false => s.notice.as_deref().map(|n| ui().diagnostic(n)),
+            },
+            busy: !paused && matches!(s.hud.phase(), Phase::Planning | Phase::Checking | Phase::Blocked),
+            paused,
+            hands_free: if paused { s.hands_free_later } else { s.hands_free },
+            cursor: s.cursor,
+        }
     }
 
     // MARK: What happens
@@ -899,7 +945,8 @@ impl Shell {
     /// A notice that stops nothing: it shows below the title until the next task.
     pub fn notice(&self, text: &str) {
         let mut s = self.lock();
-        s.notice = Some(ui().diagnostic(text));
+        // As it comes: the language can change while it is there.
+        s.notice = Some(text.into());
         self.show(&mut s);
     }
 
@@ -987,6 +1034,22 @@ mod tests {
         assert!(!shown.paused && shown.resumable);
         assert_eq!(shown.detail.as_deref(), Some(Rejection::AppPaused.user_text(ui())));
         assert_eq!(s.status()["paused"], false);
+        assert_eq!((s.summary().title.as_str(), s.summary().trouble), (ui().ready(), None));
+    }
+
+    #[test]
+    fn the_panel_says_what_does_not_work_until_something_is_changed() {
+        let (s, seen) = shell(true);
+        s.event(&Event::new(EventKind::Finished, 1).note("Calculator open"));
+        assert_eq!((s.summary().title.as_str(), s.summary().trouble), (ui().ready(), None), "how a task ended is for the capsule");
+        s.event(&Event::new(EventKind::Failed, 2).reason(Rejection::BudgetSpent));
+        let why = Rejection::BudgetSpent.user_text(ui());
+        assert_eq!((s.summary().title.as_str(), s.summary().trouble.as_deref()), (ui().text("Failed", "Falló"), Some(why)));
+        s.mend();
+        assert_eq!((s.summary().title.as_str(), s.summary().trouble), (ui().ready(), None));
+        // It can still be continued, now with a higher limit.
+        s.refresh();
+        assert!(last(&seen).resumable && last(&seen).detail.as_deref() == Some(why));
     }
 
     #[test]

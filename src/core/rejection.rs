@@ -188,8 +188,8 @@ impl Rejection {
             Rejection::Unavailable => ("This is not available yet.", "Esto aún no está disponible."),
             Rejection::ModelFailed => ("The request to the model failed.", "Falló la petición al modelo."),
             Rejection::MaxTurns => (
-                "Stopped: too many steps without finishing (max_steps in the settings).",
-                "Paré: demasiados pasos sin terminar (max_steps en la configuración).",
+                "Stopped: too many steps without finishing. You can allow more in Settings.",
+                "Paré: demasiados pasos sin terminar. Puedes permitir más en Ajustes.",
             ),
             Rejection::NoProgress => ("No progress after several tries.", "Sin avances tras varios intentos."),
             Rejection::Timeout => ("Time ran out.", "Se agotó el tiempo."),
@@ -217,8 +217,8 @@ impl Rejection {
                 concat!(app_name!(), " ya no ve tu ratón ni tu teclado. Reinícialo."),
             ),
             Rejection::BudgetSpent => (
-                "Spending limit reached (budget_usd in the settings).",
-                "Se llegó al tope de gasto (budget_usd en la configuración).",
+                "Spending limit reached. Raise it in Settings.",
+                "Se llegó al tope de gasto. Súbelo en Ajustes.",
             ),
             Rejection::ForeignScreen => (
                 "Stopped without sending the screen: it shows something this test did not open (only_new_windows).",

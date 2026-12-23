@@ -56,11 +56,15 @@ pub struct Hud {
     covered: Option<Card>,
     /// The talk key is pressed.
     pub holding: bool,
+    /// The task was left half way by the pause of the whole app. By the time this shows, that pause is over.
+    left_on_hold: bool,
+    /// What failed has been seen to since, for example with a higher limit. It can still be continued.
+    mended: bool,
 }
 
 impl Default for Hud {
     fn default() -> Hud {
-        Hud { phase: Phase::Ready, detail: None, run: 0, covered: None, holding: false }
+        Hud { phase: Phase::Ready, detail: None, run: 0, covered: None, holding: false, left_on_hold: false, mended: false }
     }
 }
 
@@ -107,6 +111,8 @@ impl Hud {
             Phase::Listening => lang.text("Listening", "Escuchando"),
             Phase::Planning => lang.text("Thinking", "Pensando"),
             Phase::Checking => lang.text("Checking", "Comprobando"),
+            // Not «Paused»: whoever has just resumed the app would think that it did not work.
+            Phase::Paused if self.left_on_hold => lang.text("Half done", "A medias"),
             Phase::Paused => lang.text("Paused", "En pausa"),
             Phase::Blocked => lang.text("Blocked · checking again", "Bloqueado · mirando otra vez"),
             Phase::Stopped => lang.text("Stopped", "Parado"),
@@ -158,6 +164,16 @@ impl Hud {
         matches!(self.phase, Phase::Paused | Phase::Failed | Phase::Unverified)
     }
 
+    /// Something does not work, and nobody has done anything about it yet.
+    pub fn has_failed(&self) -> bool {
+        self.phase == Phase::Failed && !self.mended
+    }
+
+    /// A setting has changed: what failed before may not fail any more.
+    pub fn mend(&mut self) {
+        self.mended = true;
+    }
+
     pub fn apply(&mut self, event: &Event) {
         if event.run < self.run {
             return;
@@ -179,7 +195,7 @@ impl Hud {
             }
             EventKind::Rejected => match event.reason {
                 None => self.set(Phase::Planning, None),
-                Some(r) if r.is_pause() => self.set(Phase::Paused, Some(reason_text(r).to_string())),
+                Some(r) if r.is_pause() => self.pause(r),
                 Some(r) => {
                     let phase = if r.is_stale() { Phase::Blocked } else { Phase::Planning };
                     self.set(phase, Some(reason_text(r).to_string()));
@@ -191,7 +207,7 @@ impl Hud {
             EventKind::Stopped => match event.reason {
                 Some(Rejection::Superseded) => {}
                 Some(Rejection::ListeningLost) => self.set(Phase::Failed, Some(reason_text(Rejection::ListeningLost).into())),
-                Some(r) if r.is_pause() => self.set(Phase::Paused, Some(reason_text(r).into())),
+                Some(r) if r.is_pause() => self.pause(r),
                 Some(r) => self.set(Phase::Stopped, Some(reason_text(r).into())),
                 None => self.set(Phase::Stopped, event.note.clone()),
             },
@@ -230,7 +246,8 @@ impl Hud {
             if self.phase == Phase::Listening {
                 return;
             }
-            let card = KEPT.contains(&self.phase).then(|| Card { phase: self.phase, detail: self.detail.clone() });
+            let kept = KEPT.contains(&self.phase) && !self.mended;
+            let card = kept.then(|| Card { phase: self.phase, detail: self.detail.clone() });
             self.set(Phase::Listening, None);
             self.covered = card;
         } else if self.phase == Phase::Listening {
@@ -278,10 +295,16 @@ impl Hud {
         self.set(phase, text);
     }
 
+    fn pause(&mut self, reason: Rejection) {
+        self.set(Phase::Paused, Some(reason_text(reason).into()));
+        self.left_on_hold = reason == Rejection::AppPaused;
+    }
+
     fn set(&mut self, phase: Phase, detail: Option<String>) {
         self.phase = phase;
         self.detail = detail;
         self.covered = None;
+        (self.left_on_hold, self.mended) = (false, false);
     }
 }
 
@@ -360,6 +383,23 @@ mod tests {
         assert_eq!(h.phase(), Phase::Paused, "an old task does not count");
         h.apply(&ev(EventKind::Instruction, 3).note("y"));
         assert_eq!(h.phase(), Phase::Planning);
+        // The pause of the whole app is over when this shows: it does not say the same word.
+        h.apply(&ev(EventKind::Stopped, 3).reason(Rejection::AppPaused));
+        assert_eq!((h.phase(), h.title()), (Phase::Paused, ui().text("Half done", "A medias")));
+        assert!(h.is_resumable());
+        h.apply(&ev(EventKind::Stopped, 4).reason(Rejection::TakeoverMove));
+        assert_eq!(h.title(), ui().text("Paused", "En pausa"));
+    }
+
+    #[test]
+    fn what_failed_counts_until_something_is_done_about_it() {
+        let mut h = Hud::default();
+        h.apply(&ev(EventKind::Failed, 1).reason(Rejection::BudgetSpent));
+        assert!(h.has_failed());
+        h.mend();
+        assert!(!h.has_failed() && h.is_resumable(), "the capsule still offers to go on with it");
+        h.apply(&ev(EventKind::Failed, 2).reason(Rejection::BudgetSpent));
+        assert!(h.has_failed());
     }
 
     #[test]
