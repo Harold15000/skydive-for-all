@@ -260,6 +260,8 @@ struct Line {
     /// The last activity: calm counts from here.
     since: f64,
     running: bool,
+    /// What is running does not come back to the line if it is cut off.
+    dropped: bool,
     shut: bool,
     count: u64,
 }
@@ -267,7 +269,14 @@ struct Line {
 impl Reflector {
     pub fn new(quiet_ms: f64) -> Arc<Reflector> {
         Arc::new(Reflector {
-            line: Mutex::new(Line { records: VecDeque::new(), since: now_ms(), running: false, shut: false, count: 0 }),
+            line: Mutex::new(Line {
+                records: VecDeque::new(),
+                since: now_ms(),
+                running: false,
+                dropped: false,
+                shut: false,
+                count: 0,
+            }),
             wake: Condvar::new(),
             cancel: AtomicBool::new(false),
             quiet_ms,
@@ -299,6 +308,14 @@ impl Reflector {
         let mut l = self.lock();
         let found = l.records.iter_mut().find(|r| r.task == task);
         found.map(|r| r.repeated = true).is_some()
+    }
+
+    /// The user made it forget what they had asked: nothing is learned from the tasks until now.
+    pub fn forget(&self) {
+        let mut l = self.lock();
+        l.records.clear();
+        l.dropped = l.running;
+        self.cancel.store(true, Ordering::SeqCst);
     }
 
     pub fn shut(&self) {
@@ -344,13 +361,19 @@ impl Reflector {
 
     fn put_back(&self, batch: Vec<TaskRecord>) {
         let mut l = self.lock();
+        if l.dropped {
+            return;
+        }
         for r in batch.into_iter().rev() {
             l.records.push_front(r);
         }
     }
 
     fn finished(&self) {
-        self.lock().running = false;
+        let mut l = self.lock();
+        l.running = false;
+        l.dropped = false;
+        drop(l);
         self.wake.notify_all();
     }
 }

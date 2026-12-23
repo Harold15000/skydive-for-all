@@ -747,6 +747,31 @@ fn a_new_task_cuts_the_reflection_and_it_comes_back_later() {
     s.brain.shutdown();
 }
 
+#[test]
+fn nothing_is_learned_from_what_the_user_made_it_forget() {
+    // The task waits for its turn, or is already being reviewed. The next order comes right after, and is learned from.
+    for (is_under_way, quiet_ms, reflect_ms) in [(false, 500.0, 0.0), (true, 40.0, 800.0)] {
+        let mut model = ScriptedModel::new(three_steps);
+        model.reflect_ms = reflect_ms;
+        model.reflect_script = Some(Box::new(|_| Ok("{\"changes\": []}".into())));
+        let quiet = |o: &mut BrainOptions| o.reflect_quiet_ms = quiet_ms;
+        let s = session_tuned(model, Arc::new(Lessons::in_memory()), Arc::new(Memory::in_memory(Os::Windows)), quiet);
+        s.brain.submit("guarda el documento");
+        s.ending();
+        if is_under_way {
+            until("the reflection starts", || s.model.reflections.lock().unwrap().len() == 1);
+        }
+        s.memory.conversation.clear();
+        s.next_task("cierra el menú");
+        until("the reflection", || !s.logged("reflection_done").is_empty());
+        let sent = s.model.reflections.lock().unwrap().split_off(usize::from(is_under_way));
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].input.contains("Instruction: cierra el menú"));
+        assert!(!sent[0].input.contains("guarda el documento"), "{}", sent[0].input);
+        s.brain.shutdown();
+    }
+}
+
 /// A folder of its own, for what is read again when the app opens.
 fn folder(name: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("{}-brain-{name}-{}", crate::brand::TECH, std::process::id()));

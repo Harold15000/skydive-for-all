@@ -597,6 +597,7 @@ impl Inner {
         let wiped = self.memory.conversation.take_wiped() || s.forgotten;
         if wiped {
             self.lessons.context.forget();
+            self.reflector.forget();
             // While a task ends, its last reply can still come: it goes when the next one opens.
             s.forgotten = s.task_open;
             s.history.clear();
