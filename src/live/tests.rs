@@ -319,6 +319,21 @@ fn what_is_changed_by_hand_counts_when_it_is_read_again() {
     assert!(a.news().is_empty());
 }
 
+/// A busy disk can take seconds to write a change, and whoever opens the settings meanwhile sees them at once.
+#[test]
+fn reading_the_file_again_does_not_wait_for_a_change() {
+    let a = app("busy", "voice_languages = es\n", Some("one"));
+    std::fs::write(a.data.join(config::FILE), "voice_languages = de\n").unwrap();
+    let changing = a.live.changing.lock().unwrap();
+    let live = a.live.clone();
+    let reading = std::thread::spawn(move || live.reload());
+    until(|| reading.is_finished());
+    assert!(a.news().is_empty());
+    drop(changing);
+    a.live.reload();
+    assert_eq!(a.news(), [r#"languages ["de"]"#, r#"voice one ["de"] []"#]);
+}
+
 /// Pausing and resuming many times and very fast ends where the last one says, and nobody is left listening.
 #[test]
 fn the_last_one_wins() {

@@ -170,8 +170,10 @@ impl Shared {
         self.view.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    fn choose(&self, choice: Choice) {
-        (self.on_choice)(choice);
+    /// What is chosen in the menu, in another thread: what the app does can wait for the disk, and this is the one that draws.
+    fn choose(self: &Arc<Self>, choice: Choice) {
+        let shared = self.clone();
+        let _ = std::thread::Builder::new().name("capsule-choice".into()).spawn(move || (shared.on_choice)(choice));
     }
 }
 
@@ -459,7 +461,7 @@ fn open_menu(view: &CapsuleView) {
 /// it. What is running waits while typing.
 fn write_task(shared: &Shared, mtm: MainThreadMarker) {
     let before = NSWorkspace::sharedWorkspace().frontmostApplication();
-    shared.choose(Choice::Typing);
+    (shared.on_choice)(Choice::Typing);
     let alert = NSAlert::new(mtm);
     let lang = ui();
     alert.setMessageText(&NSString::from_str(lang.text("Type a task", "Escribir tarea")));
@@ -490,7 +492,7 @@ fn write_task(shared: &Shared, mtm: MainThreadMarker) {
         app.activateWithOptions(NSApplicationActivationOptions(0));
     }
     if let Some(text) = task {
-        shared.choose(Choice::Task(text));
+        (shared.on_choice)(Choice::Task(text));
     }
 }
 

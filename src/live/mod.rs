@@ -6,7 +6,7 @@ pub mod parts;
 pub mod switch;
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, TryLockError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -257,7 +257,12 @@ impl Live {
 
     /// Takes what somebody has changed in the file by hand. A file that cannot be read changes nothing.
     pub fn reload(&self) {
-        let _changing = self.changing.lock().unwrap_or_else(|e| e.into_inner());
+        let _changing = match self.changing.try_lock() {
+            Ok(changing) => changing,
+            Err(TryLockError::Poisoned(e)) => e.into_inner(),
+            // Whoever is changing a setting reads the file too, and the disk can keep them for seconds.
+            Err(TryLockError::WouldBlock) => return,
+        };
         if let Ok(Some(text)) = config::read_text(&self.data)
             && text != self.lock().text
         {
