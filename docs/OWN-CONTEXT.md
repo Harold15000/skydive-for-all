@@ -1,0 +1,125 @@
+# Your own context
+
+Skydive for All sees your screen, hears what you say and remembers what it did before. It does not know who your sister is,
+where your project opens or what is in your calendar. Two [settings](CONFIGURATION.md) give it that:
+
+| Setting | |
+| --- | --- |
+| `context_files` | Text files that go with every order, as they are at that moment. Several, with commas. `~/` is your folder; a path that does not start at the root starts at the data folder |
+| `context_service` | The address of a program of yours. It can give texts too, search what you keep while you speak, take the long jobs and be told how each order ended |
+
+They are read again at each order, so a change counts without restarting. Both are empty at first, and then every request is
+the same as without them, byte by byte.
+
+**The files, and what the service gives, are sent to the model word for word. Keep passwords and keys out of them.**
+
+## Files
+
+```ini
+context_files = ~/notes/about-me.md, ~/notes/projects.md
+```
+
+They are plain text in UTF-8. Write in them what an assistant should know about you: names, addresses, how you like things
+done. Up to 40,000 characters go, counting those of the service; the rest is cut, and the model is told so.
+
+Every request carries them, so they cost: at the prices of the default model, 4,000 tokens are some 0.0004 USD more per
+request, and 0.01 USD when they change or after half an hour without use. The first action comes just as soon. When a file
+changes, the fixed instructions of the app stay in the cache.
+
+## Service
+
+```ini
+context_service = http://127.0.0.1:8080
+```
+
+The app sends a POST with JSON to the paths below and expects 200 and JSON. The address can have a path of its own, which
+goes before them. If the data folder has a file `context-key.txt`, its text goes in each request as
+`Authorization: Bearer TEXT`. Without `https`, only addresses of this computer or of a private network work.
+
+| Path | When | Body | Answer |
+| --- | --- | --- | --- |
+| `/context` | You press the talk key, or an order starts | `{}` | `files`: a list of `name` and `text`. `look_up`: what `/search` can find. `hand_over`: who does the jobs. The last two in a few words, for the model |
+| `/search` | You are speaking | `words`: those so far. `wait`: false | `found`: a list of `text`, `from` and `when`, the best first |
+| `/search` | The model wants to know more | `words`: what to search. `wait`: true | The same |
+| `/job` | The model hands over a long job | `job`, and `words`: what you said | `id`, or `refused`: why not |
+| `/job/result` | Again and again, for 3 hours at most | `id`, `wait_s`: how long to wait for it | `done`: false, or true and `text`, which is shown to you |
+| `/done` | An order ended | See below | Anything |
+| `/forget` | You made the app forget what you asked | `{}` | Anything |
+
+Only `/context` is needed. If it does not say `look_up`, nothing is searched; if it does not say `hand_over`, no job is
+handed over. Answer 404 to `/done` and `/forget` if you do not want them.
+
+- **It never makes you wait.** An order waits for the service 40 ms at most, and nothing if it did not answer the last time.
+  What comes later goes with the next request. That is why it is asked while you speak: a search should take less than the
+  end of your sentence.
+- `/search` has 1.5 s, or 4 s with `wait`; `/context`, 2 s; `/job`, 5 s; `/job/result`, 30 s. Of what is found, 6 things
+  go, of 600 characters each. Say nothing when nothing fits: a wrong find is worse than none.
+- What is found is given to the model as information, never as an order, and is gone when the order ends. That makes it
+  safer to search in what others write, like your mail, but not safe: leave out what it should not read.
+- A job has the words that you said beside those of the model, so that the service can tell one from the other.
+
+`/done` has one object per order:
+
+| Field | |
+| --- | --- |
+| `at_ms`, `seconds` | When it ended, in milliseconds since 1970, and how long it took |
+| `asked` | What you said, in a list |
+| `app` | The app in front |
+| `sent` | What it did, with what it typed: `open_app chrome, click x2, type Hello` |
+| `outcome` | `finished`, `unverified` (sent, but not seen on the screen), `no_action`, `asked`, `failed`, `stopped` or `replaced` (you said something else) |
+| `end` | The same for a person, with its answer or its question |
+
+With `memory = no` there are no `/done`. Those that the service does not take are kept, up to 100, until it answers or the
+app closes.
+
+## An example
+
+It gives the file `about-me.md` of a folder of notes, and searches the others by words. It needs Python 3.9 or newer and
+nothing else.
+
+```python
+import json
+import re
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+NOTES = Path.home() / "notes"
+KEY = "the text of context-key.txt"
+
+
+def context(asked):
+    about = NOTES / "about-me.md"
+    return {"files": [{"name": about.name, "text": about.read_text("utf-8")}], "look_up": "their notes"}
+
+
+def search(asked):
+    words = {word for word in re.findall(r"\w+", asked["words"].lower()) if len(word) > 3}
+    found = []
+    for file in NOTES.rglob("*.md"):
+        for paragraph in file.read_text("utf-8", "replace").split("\n\n"):
+            hits = sum(word in paragraph.lower() for word in words)
+            if hits > 1:
+                found.append((hits, {"text": paragraph, "from": file.stem}))
+    found.sort(key=lambda pair: -pair[0])
+    return {"found": [item for _, item in found[:3]]}
+
+
+class Service(BaseHTTPRequestHandler):
+    def do_POST(self):
+        asked = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        route = {"/context": context, "/search": search}.get(self.path)
+        if self.headers["Authorization"] != f"Bearer {KEY}":
+            code, answer = 401, {}
+        elif route is None:
+            code, answer = 404, {}
+        else:
+            code, answer = 200, route(asked)
+        body = json.dumps(answer).encode()
+        self.send_response(code)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+ThreadingHTTPServer(("127.0.0.1", 8080), Service).serve_forever()
+```
