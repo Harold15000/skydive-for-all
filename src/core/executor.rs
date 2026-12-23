@@ -1376,6 +1376,10 @@ impl Executor {
         started?;
         self.note_post();
         self.note_action();
+        // However this ends, the keys are no longer for what was clicked before. With one monitor that is only so if it ends well.
+        if self.placing.is_some() {
+            self.last_click = None;
+        }
         // The next command usually writes, and until the change ends another app still has the keyboard.
         let until = now_ms() + COMES_UP_MS;
         for _ in 0..150 {

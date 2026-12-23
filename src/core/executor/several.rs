@@ -849,6 +849,23 @@ fn if_the_system_does_not_move_it_the_model_knows() {
     assert_eq!(b.desktop.moved.lock().unwrap().len(), asked);
 }
 
+/// `open_app` does not end well, and the model sees the app in the next image and types: the keys are not for what it clicked before.
+#[test]
+fn a_click_before_an_app_that_does_not_end_where_asked_does_not_hold_its_keys_back() {
+    let mut b = Bench::opening_on("right", true);
+    assert!(b.run("click 100 50").ran());
+    b.desktop.is_fixed.store(true, Ordering::SeqCst);
+    b.opens_on("main");
+    assert_eq!(b.run("open_app calculator").code(), Some("not_moved"));
+    b.ctx.turn = 2;
+    b.ctx.around.open_at = None;
+    b.ctx.around.shown[1].1 = 2_000.0;
+    b.ctx.front = Some(CALCULATOR);
+    b.looks();
+    let typed = b.run("type 2");
+    assert!(typed.ran(), "{typed:?}");
+}
+
 /// On macOS an app that is starting shows its window before it listens to anybody.
 #[test]
 fn a_window_that_does_not_move_yet_is_asked_again() {
