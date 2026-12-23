@@ -62,6 +62,19 @@ impl TalkKey {
         }
     }
 
+    /// The ones that can be chosen on this system, the usual one first.
+    pub fn choices() -> Vec<TalkKey> {
+        if cfg!(target_os = "macos") {
+            return vec![TalkKey::RightCmd, TalkKey::RightOption, TalkKey::RightCtrl];
+        }
+        [TalkKey::RightCtrl, TalkKey::Pause].into_iter().chain((13..=24).map(TalkKey::F)).collect()
+    }
+
+    /// Its name in the settings file.
+    pub fn word(self) -> String {
+        self.label().to_lowercase().replace(' ', "_")
+    }
+
     /// Its key code on a Mac, where the others are not offered.
     pub fn mac_code(self) -> u32 {
         match self {
@@ -285,6 +298,17 @@ mod tests {
         assert_eq!(on_mac("Right Option"), Some(("Right Option", 61)));
         assert_eq!(on_mac("right_ctrl"), Some(("Right Ctrl", 62)));
         assert_eq!((on_mac("f13"), on_mac("left_option"), parse("right_option")), (None, None, None));
+    }
+
+    #[test]
+    fn the_keys_that_are_offered_are_the_ones_that_are_understood() {
+        assert_eq!(TalkKey::choices()[0], TalkKey::DEFAULT);
+        for key in TalkKey::choices() {
+            assert_eq!(TalkKey::parse(&key.word()), Some(key), "{}", key.word());
+        }
+        for key in [TalkKey::RightCmd, TalkKey::RightOption, TalkKey::RightCtrl] {
+            assert_eq!(TalkKey::parse_on(&key.word(), true), Some(key), "{}", key.word());
+        }
     }
 
     #[test]

@@ -20,6 +20,7 @@ pub mod memory;
 pub mod model;
 pub mod motion;
 pub mod os;
+pub mod pen;
 pub mod prompt;
 pub mod reflect;
 pub mod rejection;

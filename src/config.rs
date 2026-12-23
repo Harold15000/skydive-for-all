@@ -79,6 +79,8 @@ pub struct Config {
     /// `swallow_talk_key`: apps do not see the talk key while it is in use, and a click can go out while the user speaks.
     /// With `no` they see it, and with Right Ctrl every input waits until it is released.
     pub swallow_talk_key: bool,
+    /// `mark_color` and `mark_width`: what the marks on the screen are drawn with.
+    pub pen: crate::core::pen::Pen,
     /// Keys that were not understood, to report them.
     pub unknown: Vec<String>,
 }
@@ -116,6 +118,7 @@ impl Default for Config {
             launch_prefix: None,
             talk_key: crate::core::talk::TalkKey::DEFAULT,
             swallow_talk_key: true,
+            pen: crate::core::pen::Pen::default(),
             unknown: Vec::new(),
         }
     }
@@ -220,6 +223,12 @@ const TEMPLATE: &[(&str, &str, &str)] = &[
         "yes: a second cursor flies to each click (Windows only; also in the menu)",
         "yes: un cursor propio va a cada clic (solo en Windows; también en el menú)",
     ),
+    (
+        "mark_color = red",
+        "what it draws on the screen: red, yellow, green, blue, orange, or six digits such as ff3b30",
+        "lo que pinta en la pantalla: red, yellow, green, blue, orange, o seis cifras como ff3b30",
+    ),
+    ("mark_width = 3.5", "thickness of its lines, from 2 to 11", "grosor de sus líneas, de 2 a 11"),
     (
         "capsule_in_captures = no",
         "yes: screenshots and recordings show the capsule, and the model sees it too (Windows only)",
@@ -387,6 +396,8 @@ impl Config {
             "launch_prefix" => path(&mut self.launch_prefix),
             "talk_key" => crate::core::talk::TalkKey::parse(value).map(|k| self.talk_key = k).is_some(),
             "swallow_talk_key" => flag(&mut self.swallow_talk_key),
+            "mark_color" => crate::core::pen::Pen::parse_color(value).map(|c| self.pen.color = c).is_some(),
+            "mark_width" => crate::core::pen::Pen::parse_width(value).map(|w| self.pen.width = w).is_some(),
             _ => false,
         }
     }

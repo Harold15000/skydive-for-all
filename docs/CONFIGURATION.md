@@ -8,9 +8,13 @@ Skydive for All keeps its settings in `skydive-for-all.conf`, a text file in its
 | macOS | `~/.local/share/skydive-for-all` |
 | Linux | `~/.local/share/skydive-for-all` (or `$XDG_DATA_HOME/skydive-for-all`) |
 
-The app writes the file the first time it starts, with every setting of your system commented out. Remove the first `#` of a line, change
-its value and restart the app. The companion, the cursor and the steps per task can also be changed from the menu of the
-capsule, and take effect at once.
+**The everyday ones are in the window of the settings**, which opens with the app. It is also in the menu of the capsule, with
+`skydive-for-all ctl panel`, or by opening the app again. What you change there counts at once and is kept in the file: only the
+line of that setting changes, and your comments and any line that the app does not know stay as they are.
+
+**The rest are changed by hand.** The app writes the file the first time it starts, with every setting of your system commented
+out. Remove the first `#` of a line, change its value and restart the app. What the window also shows does not need the restart:
+it is read again each time the window opens.
 
 Yes/no settings accept `yes`, `no`, `on`, `off`, `true` and `false`. Lists are separated by commas.
 
@@ -50,6 +54,8 @@ Yes/no settings accept `yes`, `no`, `on`, `off`, `true` and `false`. Lists are s
 | --- | --- | --- |
 | `companion` | `yes` | The animated face of the capsule. `still` keeps its expressions without motion; `no` shows a plain dot. |
 | `cursor` | `no` | Windows only: a second cursor that flies to every click, to follow what it does. |
+| `mark_color` | `red` | What it draws on the screen when you ask it to show you something: `red`, `yellow`, `green`, `blue`, `orange`, or any colour as six digits, such as `ff3b30`. |
+| `mark_width` | `3.5` | Thickness of those lines, from 2 to 11. |
 | `capsule_in_captures` | `no` | Windows only: let screenshots and recordings show the capsule. The model will see it too. |
 
 ## Local control
