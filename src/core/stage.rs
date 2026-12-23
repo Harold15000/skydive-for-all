@@ -238,9 +238,9 @@ impl Stage {
         self.views.iter().enumerate().map(|(i, v)| (i + 1, v.geometry())).collect()
     }
 
-    /// The images that the model has in mind, at most one of each.
-    pub fn images(&self) -> Vec<Arc<Frame>> {
-        self.views.iter().filter_map(|v| Some(v.shown.as_ref()?.0.clone())).collect()
+    /// The images that the model has in mind, at most one of each, and when each one was sent.
+    pub fn images(&self) -> Vec<(Arc<Frame>, f64)> {
+        self.views.iter().filter_map(|v| v.shown.clone()).collect()
     }
 
     pub fn is_chosen(&self) -> bool {
@@ -572,8 +572,8 @@ them. The pointer is on the left one."
         assert_eq!(stage.choose(1), Choice::Unseen);
         assert!(stage.images().is_empty());
         let right = several.one("right").frame();
-        show(&mut stage, 3, &right, 0.0);
-        assert_eq!(stage.images(), [right]);
+        show(&mut stage, 3, &right, 5.0);
+        assert_eq!(stage.images(), [(right, 5.0)]);
     }
 
     #[test]
@@ -590,7 +590,7 @@ them. The pointer is on the left one."
         // It has those of the others since the first one.
         assert_eq!(stage.choose(1), Choice::Seen(several.one("left").frame(), 1_000.0));
         stage.forget_older();
-        assert_eq!(stage.images(), [here]);
+        assert_eq!(stage.images(), [(here, 2_000.0)]);
         assert_eq!(stage.choose(3), Choice::Unseen);
     }
 
@@ -752,7 +752,6 @@ them. The pointer is on the left one."
         let image = several.one("right").frame();
         show(&mut stage, 3, &image, 0.0);
         assert_eq!(stage.geometries()[2], (3, image.geometry));
-        assert_eq!(stage.images(), [image]);
     }
 
     #[test]

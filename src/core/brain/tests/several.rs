@@ -132,6 +132,35 @@ fn it_follows_a_window_that_comes_up_late_and_does_not_wait_the_whole_time() {
     s.brain.shutdown();
 }
 
+/// It goes back to a screen with the image of the first request, and another window came up there after it.
+#[test]
+fn going_back_to_a_screen_it_does_not_click_on_a_window_it_never_saw() {
+    let several = Several::three();
+    let desktop: Arc<std::sync::OnceLock<Arc<FakeDesktop>>> = Arc::default();
+    let (late, next) = (desktop.clone(), std::sync::atomic::AtomicUsize::new(0));
+    let model = ScriptedModel::new(move |_| {
+        let lines: &[&str] = match next.fetch_add(1, Ordering::SeqCst) {
+            0 => {
+                late.get().unwrap().show(77, 12, Rect::new(-400.0, -40.0, 400.0, 240.0));
+                &["click 100 50"]
+            }
+            1 => &["screen 1", "click 400 240"],
+            2 => &["click 400 240"],
+            _ => &["done"],
+        };
+        lines.iter().map(|l| l.to_string()).collect()
+    });
+    let s = over(&several, model);
+    let _ = desktop.set(s.desktop.clone());
+    s.brain.submit("dale a publicar en la izquierda");
+    assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
+    let refused: Vec<Value> = s.logged("command_refused").iter().map(|e| e["reason"].clone()).collect();
+    assert_eq!(refused, [json!("window_changed")]);
+    assert!(shown(&s.requests()[2])[0].contains("Current screen 1,"), "{:?}", shown(&s.requests()[2]));
+    assert_eq!(s.sent(), [InputAction::Click(Point::new(100.0, 50.0), 1), InputAction::Click(Point::new(-200.0, 80.0), 1)]);
+    s.brain.shutdown();
+}
+
 #[test]
 fn a_reply_that_only_chooses_a_screen_gets_its_image() {
     let several = Several::three();

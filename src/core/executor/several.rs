@@ -27,7 +27,7 @@ impl Bench {
         let exec = Executor::new(sent.clone(), gate, desktop.clone(), screens.clone(), Os::Windows);
         let windows = Arc::new(desktop.windows());
         // As after the first request, which shows all of them.
-        let shown = ["left", "main", "right"].map(|id| screens.one(id).frame()).into();
+        let shown = ["left", "main", "right"].map(|id| (screens.one(id).frame(), 1_000.0)).into();
         let around = Around { in_front: desktop.front_window(), shown, ..Around::default() };
         let ctx = StepContext { run, turn: 1, frame, windows, front: Some(7), focus: None, around };
         Bench { exec, sent, screens, desktop, ctx }
@@ -119,6 +119,30 @@ fn what_changes_on_its_own_screen_does() {
     assert_eq!(b.run("click 150 75").code(), Some("stale"));
     assert_eq!(b.run("key k").code(), Some("stale"));
     assert!(b.sent().is_empty());
+}
+
+/// The model goes back to a screen with the image it got of it some requests ago. A window that came up there since then, as blank
+/// as what it covers, is not in that image.
+#[test]
+fn a_window_that_came_up_after_the_image_of_a_screen_stops_a_click_there() {
+    let mut b = Bench::on("main");
+    assert!(b.run("click 100 50").ran());
+    b.desktop.show(77, 12, b.display("left"));
+    // The request that goes out now only shows the main one: it is sent again, with the windows there are now.
+    b.ctx.turn = 2;
+    b.ctx.around.shown[1].1 = 2_000.0;
+    b.looks();
+    assert!(b.run("click 100 50").ran());
+    // «screen 1»
+    b.ctx.frame = b.screens.one("left").frame();
+    b.ctx.around.is_chosen = true;
+    assert_eq!(b.run("click 100 50").code(), Some("window_changed"));
+    // Once the model has seen it, it is one more window, also if the image is the same one.
+    b.ctx.turn = 3;
+    b.ctx.around.shown[0].1 = 3_000.0;
+    b.looks();
+    let click = b.run("click 100 50");
+    assert!(click.ran(), "{click:?}");
 }
 
 #[test]
@@ -300,7 +324,7 @@ fn keys_are_checked_on_the_screen_where_they_land() {
 fn keys_do_not_go_to_a_screen_the_model_has_no_image_of() {
     let mut b = Bench::on("main");
     b.front_on("right");
-    b.ctx.around.shown.retain(|f| f.geometry.display != b.screens.one("right").monitor.rect);
+    b.ctx.around.shown.retain(|(f, _)| f.geometry.display != b.screens.one("right").monitor.rect);
     let blind = b.run("type hola");
     assert_eq!(blind.code(), Some("keyboard_elsewhere"), "{blind:?}");
     assert!(blind.for_model().contains("on screen 3, and you have no image of it"), "{}", blind.for_model());

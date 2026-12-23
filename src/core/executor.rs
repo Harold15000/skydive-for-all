@@ -64,12 +64,18 @@ pub struct StepContext {
 pub struct Around {
     /// The window in front, on whichever it was.
     pub in_front: Option<WindowStamp>,
-    /// The images it has in mind, one of each screen it saw.
-    pub shown: Vec<Arc<Frame>>,
+    /// The images it has in mind, one of each screen it saw, and when each one was sent.
+    pub shown: Vec<(Arc<Frame>, f64)>,
     /// It wrote `screen <n>`: the keys are for that one too.
     pub is_chosen: bool,
     /// Where an app opened now has to be. None: wherever it opens.
     pub open_at: Option<OpenAt>,
+}
+
+impl Around {
+    fn images(&self) -> impl Iterator<Item = &Arc<Frame>> {
+        self.shown.iter().map(|(image, _)| image)
+    }
 }
 
 /// What already proves the last command worked, without looking at the screen again.
@@ -162,6 +168,8 @@ pub struct Executor {
     /// With several monitors, the turn of the last command and the window it wrote in. No window if it did something else, like
     /// a click: the keyboard is then wherever that took it.
     wrote_in: Option<(usize, Option<WindowStamp>)>,
+    /// With several monitors, the windows there were when each of the images that the model has in mind was sent.
+    windows_then: Vec<(f64, Arc<Vec<WindowStamp>>)>,
     /// With several monitors, what was on each one when the last app was asked to open.
     before_launch: Vec<Arc<Frame>>,
     /// The last command opened an app that had to be on a given monitor: how that went, for the log.
@@ -288,6 +296,7 @@ impl Executor {
             last_click: None,
             keyboard: None,
             wrote_in: None,
+            windows_then: Vec::new(),
             before_launch: Vec::new(),
             placed: None,
             placing: None,
@@ -325,10 +334,24 @@ impl Executor {
         self.second_look = false;
         self.patch_split = None;
         self.placed = None;
+        self.note_windows(ctx);
         match self.run(step, ctx) {
             Ok(outcome) => outcome,
             Err(refusal) => refusal.into(),
         }
+    }
+
+    /// The images that are new since the last command were sent with the windows of this turn.
+    fn note_windows(&mut self, ctx: &StepContext) {
+        let known = std::mem::take(&mut self.windows_then);
+        let then = |sent: f64| known.iter().find(|(at, _)| *at == sent).map_or(&ctx.windows, |(_, windows)| windows).clone();
+        self.windows_then = ctx.around.shown.iter().map(|(_, sent)| (*sent, then(*sent))).collect();
+    }
+
+    /// The windows there were when the model got this image. With several monitors it can be from some requests ago.
+    fn windows_with(&self, ctx: &StepContext) -> Arc<Vec<WindowStamp>> {
+        let sent = ctx.around.shown.iter().find(|(image, _)| image.id == ctx.frame.id).map(|(_, sent)| *sent);
+        self.windows_then.iter().find(|(at, _)| Some(*at) == sent).map_or(&ctx.windows, |(_, windows)| windows).clone()
     }
 
     fn user(&self) -> Result<(), Refusal> {
@@ -546,8 +569,8 @@ impl Executor {
         });
         // With several monitors, the keys land where the window in front is. An app that is opening can show up on one and jump to
         // the one where it was closed.
-        let images = if k.opening.is_some() { &k.before } else { &ctx.around.shown };
-        if let Some(there) = self.image_in_front(images).filter(|f| f.geometry.display != k.frame.geometry.display) {
+        let there = if k.opening.is_some() { self.image_in_front(k.before.iter()) } else { self.image_in_front(ctx.around.images()) };
+        if let Some(there) = there.filter(|f| f.geometry.display != k.frame.geometry.display) {
             k.frame = there;
         }
         k
@@ -603,7 +626,7 @@ impl Executor {
                 format!(
                     "the keyboard is not on that screen but on screen {number}; click the window you need first, or write screen {number}"
                 )
-            } else if ctx.around.shown.iter().any(|f| f.geometry.display == display) {
+            } else if ctx.around.images().any(|f| f.geometry.display == display) {
                 return Ok(());
             } else {
                 format!("the app with the keyboard is on screen {number}, and you have no image of it; look at the new one")
@@ -684,12 +707,11 @@ impl Executor {
     }
 
     /// Among these images, the one of the screen that has the window in front.
-    fn image_in_front(&self, images: &[Arc<Frame>]) -> Option<Arc<Frame>> {
-        if images.is_empty() {
-            return None;
-        }
+    fn image_in_front<'a>(&self, images: impl Iterator<Item = &'a Arc<Frame>>) -> Option<Arc<Frame>> {
+        let mut images = images.peekable();
+        images.peek()?;
         let display = self.screen_in_front()?.monitor.rect;
-        images.iter().find(|f| f.geometry.display == display).cloned()
+        images.find(|f| f.geometry.display == display).cloned()
     }
 
     /// The `turn` response brought another app to the front and no key has been pressed yet.
@@ -763,7 +785,7 @@ impl Executor {
     /// A key that was for another screen than the one the model works on: with this code, what it sees next is that other one. With
     /// the image of the one it works on, it would be held back again for the same reason.
     fn said_of_its_screen(&self, mut refusal: Refusal, ctx: &StepContext) -> Refusal {
-        let there = self.image_in_front(&ctx.around.shown);
+        let there = self.image_in_front(ctx.around.images());
         if there.is_some_and(|f| f.geometry.display != ctx.frame.geometry.display) {
             refusal.code = "keyboard_elsewhere".into();
         }
@@ -968,7 +990,7 @@ impl Executor {
         let started = now_ms();
         let now = self.desktop.windows();
         // The image excludes the app's windows, so the model saw what was underneath.
-        let seen: Vec<WindowStamp> = ctx.windows.iter().filter(|w| !w.is_own).cloned().collect();
+        let seen: Vec<WindowStamp> = self.windows_with(ctx).iter().filter(|w| !w.is_own).cloned().collect();
         let latest = self.latest(&ctx.frame);
         let moving = self.moving_since(&ctx.frame);
         self.moving_cells = Some(moving.count());
