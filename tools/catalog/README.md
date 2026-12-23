@@ -115,7 +115,7 @@ requests, as the seconds are of another computer.
 
    | | |
    |---|---|
-   | `say` | the request, in three languages: `in` is the one of the browser. Any other key can be used in `check` as `{key}` |
+   | `say` | the request, in three languages: `in` is the one of the browser. Any other key can be used in `check` as `{key}`. A date is always in the month after this one, `{month} {year}`; `{mon}` are the first three letters of that month, which is what pages show |
    | `start`, `warm` | the pages that are open at the beginning, and for how many seconds: a video that has just been opened still shows its buttons |
    | `replicas` | which file answers for which site |
    | `check` | what has to be so at the end. In each one, every part: `url`, `js` (with `site`), `file` (in the downloads), `answer`, `preference` (of the browser) with `is`, `not_visited`, `run` (a command) with `gives` |

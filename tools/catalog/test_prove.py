@@ -6,6 +6,7 @@
 import argparse
 import contextlib
 import copy
+import datetime
 import hashlib
 import http.server
 import io
@@ -91,12 +92,14 @@ class Verdict(unittest.TestCase):
             self.assertEqual((proof, enough), (None, False))
 
     def test_each_sentence_of_the_task_has_to_be_asked(self):
-        task = dict(TASK, say=[{"in": "en-US", "text": "Open my files."}, {"in": "es-ES", "text": "Abre mis archivos."}])
+        # By its number: with the date in it, it is another text each month.
+        task = dict(TASK, say=[{"in": "en-US", "text": "Open the files of {month}."}, {"in": "es-ES", "text": "Abre mis archivos."}])
         marks = {with_it: prove.mark(RECIPE if with_it else None, task) for with_it in (True, False)}
-        runs = [{**r, "mark": marks[r["with"]]} for r in three(True) + three(False)]
-        self.assertEqual(prove.verdict(RECIPE, task, runs, WHERE), (None, "not tested yet with «Abre mis archivos.»", False))
-        runs[0]["text"] = "Abre mis archivos."
+        runs = [{**r, "mark": marks[r["with"]], "text": "Open the files of May."} for r in three(True) + three(False)]
         self.assertIsNotNone(prove.verdict(RECIPE, task, runs, WHERE)[0])
+        for turn, run in enumerate(runs[:3]):
+            run["turn"] = turn * 2
+        self.assertEqual(prove.verdict(RECIPE, task, runs, WHERE), (None, "not tested yet with «Abre mis archivos.»", False))
 
     def test_what_is_measured_now_without_it_goes_before_what_was_known(self):
         runs = three(True) + three(False, requests=2, seconds=5.0)
@@ -494,6 +497,22 @@ class ATask(unittest.TestCase):
         said, asked = prove.asked(task, 3)
         self.assertEqual(said["text"], "Two")
         self.assertEqual(asked, {"before": [["set", "2"]], "check": [{"js": "x === 2"}], "after": []})
+
+    def test_its_dates_are_always_in_the_month_after_this_one(self):
+        task = {"say": [{"in": "es-ES", "text": "Del 9 al 12 de {month} de {year}", "leave": "9 {mon}"},
+                        {"in": "fr-FR", "text": "Du 5 au 7 {month} {year}", "leave": "5 {mon}"},
+                        {"in": "en-US", "text": "{month} 12, {year}", "leave": "{mon} 12"}],
+                "check": [{"js": "/{leave}/"}]}
+        for turn, today, text, looked_for in (
+            (0, datetime.date(2026, 12, 23), "Del 9 al 12 de enero de 2027", "/9 ene/"),
+            (1, datetime.date(2027, 1, 31), "Du 5 au 7 février 2027", "/5 fév/"),
+            (2, datetime.date(2028, 2, 1), "March 12, 2028", "/Mar 12/"),
+        ):
+            with mock.patch.object(prove.datetime, "date", mock.Mock(today=lambda day=today: day)):
+                said, its = prove.asked(task, turn)
+            self.assertEqual((said["text"], its["check"]), (text, [{"js": looked_for}]))
+        # What was tested is the same whatever the month.
+        self.assertIn("{month}", task["say"][0]["text"])
 
     def test_it_can_be_another_one_on_a_system(self):
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(prove, "TASKS", pathlib.Path(folder) / "tasks"):
@@ -1000,7 +1019,7 @@ class OwnFiles(unittest.TestCase):
                 for check in task["check"]:
                     self.assertTrue(set(check) and set(check) <= prove.OF_A_CHECK, check)
                 for turn in range(len(task["say"])):
-                    self.assertNotRegex(json.dumps(prove.asked(task, turn)[1]), r"\{[a-z]+\}")
+                    self.assertNotRegex(json.dumps(prove.asked(task, turn)), r"\{[a-z]+\}")
                 self.assertGreaterEqual(len({say["in"] for say in task["say"]}), 3)
                 for file in task.get("replicas", {}).values():
                     self.assertTrue((prove.REPLICAS / file).is_file(), file)

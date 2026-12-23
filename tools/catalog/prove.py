@@ -65,6 +65,12 @@ OF_A_CHECK = {"url", "js", "site", "file", "answer", "preference", "is", "not_vi
 OF_THE_PLACE = {"ignored_overlays", "blocked_keys", "blocked_apps"}
 #: Why the app stops when the recipe has nothing to do with it. And, whatever the reason, when somebody took over.
 NOT_ITS_FAULT = {"modelFailed", "budgetSpent", "foreignScreen", "sessionLocked", "cancelledByUser"}
+#: The months in the languages of the tasks. What a page shows of one, however short, begins with its first three letters.
+MONTHS = {
+    "es": "enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre",
+    "en": "January February March April May June July August September October November December",
+    "fr": "janvier février mars avril mai juin juillet août septembre octobre novembre décembre",
+}
 #: What OpenAI answers when it is no use to go on.
 NO_MORE = {"rate_limited", "quota_exceeded", "unauthorized"}
 #: The shortcuts that would bring something of whoever has the computer to the front: other windows, and the ones to open, to
@@ -193,7 +199,8 @@ def verdict(recipe, task, runs, where):
         without = known(recipe, task, where) or without
     enough = ours["runs"] >= ENOUGH
     missed = [r["text"] for r in with_it if recipe["name"] not in r["given"]]
-    not_asked = [say["text"] for say in task["say"] if say["text"] not in {r["text"] for r in with_it}]
+    turns = {r["turn"] % len(task["say"]) for r in with_it}
+    not_asked = [say["text"] for n, say in enumerate(task["say"]) if n not in turns]
     figures = (f"{ours['requests']} requests and {ours['seconds']} s with it, "
                f"{without['requests']} and {without['seconds']} without ({without['wins']} of {without['runs']})")
     if missed:
@@ -473,10 +480,18 @@ def fill(value, words):
     return value
 
 
+def next_month(language):
+    """`{month}`, `{mon}` and `{year}`: a task with a date of its own would ask some day for one that has gone by."""
+    after = datetime.date.today().replace(day=1) + datetime.timedelta(days=31)
+    month = MONTHS[language.split("-")[0]].split()[after.month - 1]
+    return {"month": month, "mon": month[:3], "year": after.year}
+
+
 def asked(task, turn):
     """How a task is asked for that time, and what has to be done and looked at with that sentence."""
     say = task["say"][turn % len(task["say"])]
-    return say, {part: fill(task.get(part, []), {"system": SYSTEM, **say}) for part in ("before", "check", "after")}
+    words = {"system": SYSTEM, **say, **next_month(say["in"])}
+    return fill(say, words), {part: fill(task.get(part, []), words) for part in ("before", "check", "after")}
 
 
 def holds(check, browser, note):
