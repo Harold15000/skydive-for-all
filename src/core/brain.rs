@@ -177,7 +177,7 @@ struct Draft {
     /// All the apps that were in front, and the one that is now.
     apps: Vec<String>,
     front: String,
-    /// It goes on from a task that ended with the memory off: its words do not go to the disk.
+    /// It began with the memory off, or goes on from a task that ended like that: its words do not go to the disk.
     unsaved: bool,
     steps: u32,
     corrected: bool,
@@ -1163,7 +1163,8 @@ the same one again if it is not finished, or end the task."
         let last = s.interrupted.as_ref().and_then(|_| self.memory.conversation.take_last());
         s.task_count += 1;
         s.task_ended = false;
-        s.draft = Draft { started: now_ms(), unsaved: last.is_some_and(|e| e.unsaved), ..Draft::default() };
+        let unsaved = !self.memory.is_enabled() || last.is_some_and(|e| e.unsaved);
+        s.draft = Draft { started: now_ms(), unsaved, ..Draft::default() };
         s.task_log = self.log.scoped(json!({"task": s.task_count}));
         let start = s.pending.first().map_or(now_ms(), |w| w.sent.map_or(w.at, |x| x.at));
         s.task_log.write("task_started", json!({"sent_ms": start, "wall_ms": wall_ms(start), "dry_run": false}));
