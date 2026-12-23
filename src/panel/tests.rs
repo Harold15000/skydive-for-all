@@ -1,7 +1,7 @@
 //! The window of the settings through its real port, with the whole session running over fake parts: who must get nothing
 //! gets nothing, and each thing that is changed counts at once, in the app and in the file.
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::Mutex;
 
@@ -559,15 +559,13 @@ fn screens_are_chosen_by_their_name() {
         {"id": "DP-1", "name": "Dell U2720Q", "place": "left", "x": -1920, "y": 0, "width": 3840, "height": 2160, "scale": 2.0, "pointer": false, "seen": true},
         {"id": "HDMI-A-1", "name": "LG", "place": "right", "x": 0, "y": 0, "width": 1920, "height": 1080, "scale": 1.0, "pointer": true, "seen": true},
     ])));
-    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
-    let port = server.server_addr().to_ip().unwrap().port();
     let shown = listed.clone();
-    std::thread::spawn(move || {
-        for request in server.incoming_requests() {
-            let list = json!({"ok": true, "screens": *shown.lock().unwrap()});
-            let _ = request.respond(Response::from_string(list.to_string()));
-        }
+    let server = crate::http::Server::start(crate::http::listen(0).unwrap(), move |request| {
+        let list = json!({"ok": true, "screens": *shown.lock().unwrap()});
+        request.answer(200, &[], list.to_string().as_bytes());
     });
+    let server = server.unwrap();
+    let port = server.port();
     let a = app("panel-screens", "open_on = usual\n", Some("one"));
     let new = |port| Panel::new(port, TOKEN.into(), a.shell.clone(), Arc::new(Lessons::in_memory()), a.memory.clone(), Log::none(), STARTUP);
     let panel = new(port);

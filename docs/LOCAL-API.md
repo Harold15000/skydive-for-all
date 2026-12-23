@@ -16,6 +16,7 @@ instructions you trust.
   program that can read that file can use your desktop through the app: keep it private.
 - It refuses requests with an `Origin` header (web pages) or with a `Host` other than `127.0.0.1:PORT` or `localhost:PORT`.
 - Bodies and answers are JSON. A success has `"ok": true`; an error has `"ok": false`, `error` (a fixed code) and `message`.
+- Each connection is for one request, which has 10 seconds to arrive and a body of 64 KB at most.
 
 ```sh
 token=$(cat ~/.local/share/skydive-for-all/token)

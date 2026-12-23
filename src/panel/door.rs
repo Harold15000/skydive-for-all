@@ -14,9 +14,8 @@ use std::net::SocketAddr;
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
-use tiny_http::{Method, Request};
-
 use crate::core::clock::now_ms;
+use crate::http::{Method, Request};
 
 /// The header with the key of a window.
 pub const KEY: &str = "X-Panel-Key";
@@ -71,7 +70,7 @@ fn random() -> Result<String, String> {
 
 /// The value of a header that has to come once at most. `Err` if it comes twice: the two ends could read different ones.
 fn header<'a>(request: &'a Request, name: &'static str) -> Result<Option<&'a str>, Refusal> {
-    let mut found = request.headers().iter().filter(|h| h.field.equiv(name)).map(|h| h.value.as_str());
+    let mut found = request.headers(name);
     let first = found.next();
     if found.next().is_some() { Err((400, "header")) } else { Ok(first) }
 }
@@ -110,7 +109,7 @@ impl Door {
         }
         let own = self.address();
         let origin = header(request, "Origin")?;
-        if origin.is_some_and(|o| o != own) || (*request.method() == Method::Post && origin.is_none()) {
+        if origin.is_some_and(|o| o != own) || (request.method() == Method::Post && origin.is_none()) {
             return Err((403, "origin"));
         }
         // Browsers say who asks. Anybody can lead the user to the page, which is empty without a ticket; nothing else is
@@ -120,7 +119,7 @@ impl Door {
         if site.is_some_and(|s| s != "same-origin" && s != "none") && !opened {
             return Err((403, "site"));
         }
-        if *request.method() == Method::Post {
+        if request.method() == Method::Post {
             let kind = header(request, "Content-Type")?.map(|k| k.split(';').next().unwrap_or("").trim().to_lowercase());
             if kind.as_deref() != Some("application/json") {
                 return Err((415, "type"));
@@ -130,7 +129,7 @@ impl Door {
     }
 
     /// The key of a new window, for a ticket. The ticket is over, whether or not it works.
-    pub fn enter(&self, ticket: &str, peer: Option<&SocketAddr>) -> Result<String, Refusal> {
+    pub fn enter(&self, ticket: &str, peer: SocketAddr) -> Result<String, Refusal> {
         let now = now_ms();
         let used = {
             let mut k = self.lock();
@@ -225,9 +224,9 @@ impl Door {
 
 /// Whether the other end of a connection to `port` belongs to the user of the app.
 #[cfg(target_os = "linux")]
-fn is_the_user(peer: Option<&SocketAddr>, port: u16) -> bool {
+fn is_the_user(peer: SocketAddr, port: u16) -> bool {
     use std::os::unix::fs::MetadataExt;
-    let (Some(peer), Ok(me)) = (peer, std::fs::metadata("/proc/self")) else { return false };
+    let Ok(me) = std::fs::metadata("/proc/self") else { return false };
     let tables = ["/proc/net/tcp", "/proc/net/tcp6"].map(|path| std::fs::read_to_string(path).unwrap_or_default());
     // Without tables there is nothing to look at.
     tables.iter().all(String::is_empty) || tables.iter().find_map(|t| owner(t, peer.port(), port)) == Some(me.uid())
@@ -235,7 +234,7 @@ fn is_the_user(peer: Option<&SocketAddr>, port: u16) -> bool {
 
 /// On the others, the arguments of a program are not for other users, or the address does not go in them.
 #[cfg(not(target_os = "linux"))]
-fn is_the_user(_peer: Option<&SocketAddr>, _port: u16) -> bool {
+fn is_the_user(_peer: SocketAddr, _port: u16) -> bool {
     true
 }
 
@@ -258,18 +257,19 @@ mod tests {
     fn a_ticket_is_good_once_and_only_for_a_while() {
         let door = Door::new(1);
         let ticket = |door: &Door| door.invitation().unwrap().split_once('#').unwrap().1.to_string();
+        let enter = |ticket: &str| door.enter(ticket, ([127, 0, 0, 1], 1).into());
         let first = ticket(&door);
         assert_eq!(first.len(), 64);
         assert_ne!(first, ticket(&door));
-        assert!(door.enter("", None).is_err() && door.enter(&first[1..], None).is_err());
+        assert!(enter("").is_err() && enter(&first[1..]).is_err());
         door.expire();
-        assert_eq!(door.enter(&first, None), Err((401, "ticket")));
+        assert_eq!(enter(&first), Err((401, "ticket")));
         // With too many, the oldest are forgotten.
         let old = ticket(&door);
         for _ in 0..MOST_TICKETS {
             ticket(&door);
         }
-        assert_eq!(door.enter(&old, None), Err((401, "ticket")));
+        assert_eq!(enter(&old), Err((401, "ticket")));
         assert_eq!(door.entered(), 0);
         assert!(!door.is_open());
     }
@@ -292,7 +292,7 @@ mod tests {
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = server.local_addr().unwrap().port();
         let client = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-        assert!(is_the_user(Some(&client.local_addr().unwrap()), port));
-        assert!(!is_the_user(None, port));
+        assert!(is_the_user(client.local_addr().unwrap(), port));
+        assert!(!is_the_user(([127, 0, 0, 1], 1).into(), port), "nobody is there");
     }
 }

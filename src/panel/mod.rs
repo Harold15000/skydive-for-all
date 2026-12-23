@@ -10,16 +10,16 @@ mod tests;
 pub mod window;
 
 use std::borrow::Cow;
-use std::io::Read;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
-use tiny_http::{Header, Method, Request, Response};
 
 use crate::app::Shell;
 use crate::core::lessons::Lessons;
 use crate::core::log::Log;
 use crate::core::memory::Memory;
+use crate::entry::Visits;
+use crate::http::{Method, Request};
 #[cfg(all(target_os = "linux", not(test)))]
 use crate::linux::autostart;
 use crate::locale::ui;
@@ -32,7 +32,7 @@ use door::{Door, Refusal};
 #[cfg(test)]
 use tests::autostart;
 
-const MOST_BODY: u64 = 64 * 1024;
+const MOST_BODY: usize = 64 * 1024;
 /// How long a window waits for something new before it asks again.
 const POLL_MS: f64 = 25_000.0;
 const JSON: &str = "application/json; charset=utf-8";
@@ -109,6 +109,7 @@ pub struct Panel {
     lessons: Arc<Lessons>,
     memory: Arc<Memory>,
     log: Log,
+    visits: Visits,
     startup: Startup,
 }
 
@@ -119,7 +120,7 @@ pub fn is_here(path: &str) -> bool {
 
 impl Panel {
     pub fn new(port: u16, token: String, shell: Arc<Shell>, lessons: Arc<Lessons>, memory: Arc<Memory>, log: Log, startup: Startup) -> Panel {
-        Panel { door: Door::new(port), port, token, shell, lessons, memory, log, startup }
+        Panel { door: Door::new(port), port, token, shell, lessons, memory, visits: Visits::new(log.clone()), log, startup }
     }
 
     pub fn shell(&self) -> &Arc<Shell> {
@@ -145,19 +146,15 @@ impl Panel {
         };
         // A window asks for these all the time.
         if status != 200 || !["/panel/state", "/panel/screens"].contains(&path) {
-            self.log.write("panel_request", json!({"method": request.method().as_str(), "path": path, "status": status}));
+            self.visits.note("panel_request", request.method(), path, status);
         }
-        let header = |name: &str, value: &str| Header::from_bytes(name.as_bytes(), value.as_bytes()).expect("an ASCII header");
-        let mut response = Response::from_data(body.into_owned()).with_status_code(status).with_header(header("Content-Type", kind));
-        for (name, value) in HEADERS {
-            response.add_header(header(name, value));
-        }
-        let _ = request.respond(response);
+        let headers: Vec<(&str, &str)> = std::iter::once(("Content-Type", kind)).chain(HEADERS).collect();
+        request.answer(status, &headers, &body);
     }
 
     fn answer(&self, request: &mut Request, path: &str, query: &str) -> Result<Answer, Wrong> {
         self.door.check_origin(request, path == "/panel")?;
-        let method = request.method().clone();
+        let method = request.method();
         if method == Method::Get {
             if path == "/panel" {
                 return Ok(Answer::Piece("text/html; charset=utf-8", crate::brand::fill(PAGE).into_bytes().into()));
@@ -197,8 +194,7 @@ impl Panel {
     /// The ticket of the app for the key of a window.
     fn enter(&self, request: &mut Request) -> Result<Answer, Wrong> {
         let body = body(request)?;
-        let peer = request.remote_addr().copied();
-        let key = self.door.enter(body["ticket"].as_str().unwrap_or(""), peer.as_ref())?;
+        let key = self.door.enter(body["ticket"].as_str().unwrap_or(""), request.peer())?;
         // What somebody has changed in the file by hand counts from now on.
         if let Some(live) = self.shell.live() {
             live.reload();
@@ -210,10 +206,6 @@ impl Panel {
 }
 
 fn body(request: &mut Request) -> Result<Value, Wrong> {
-    let mut text = String::new();
-    let read = request.as_reader().take(MOST_BODY + 1).read_to_string(&mut text);
-    if read.is_err() || text.len() as u64 > MOST_BODY {
-        return Err((400, "body").into());
-    }
+    let text = request.text(MOST_BODY).ok_or((400, "body"))?;
     serde_json::from_str(&text).ok().filter(Value::is_object).ok_or_else(|| (400, "json").into())
 }

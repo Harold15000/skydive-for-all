@@ -5,15 +5,12 @@
 //! is the window of the settings (`src/panel/`), which does not take the token.
 
 use std::collections::HashSet;
-use std::io::Read;
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread::JoinHandle;
-use std::time::Duration;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::{Value, json};
-use tiny_http::{Header, Method, Request, Response, Server};
 
 use crate::app::Shell;
 use crate::core::clock::now_ms;
@@ -23,6 +20,7 @@ use crate::core::lessons::{Learned, Lessons};
 use crate::core::log::Log;
 use crate::core::memory::{Change, Memory};
 use crate::core::screen::{FrameSource, settled};
+use crate::http::{Method, Request, Server};
 use crate::panel::Panel;
 use crate::panel::door::same;
 
@@ -32,7 +30,7 @@ const PORT_FILE: &str = "port";
 /// The maximum wait time for a request at the end of a task.
 pub const MOST_WAIT_S: f64 = 600.0;
 pub const DEFAULT_WAIT_S: f64 = 120.0;
-const MOST_BODY: u64 = 64 * 1024;
+const MOST_BODY: usize = 64 * 1024;
 /// `ctl talk`: the maximum hold time for the talk key, like `touch talk`.
 const MOST_TALK_MS: f64 = 30_000.0;
 /// What acts, listens or looks: with the app on hold, nobody does, whoever asks.
@@ -70,13 +68,37 @@ pub struct Looks {
     pub system: Box<dyn Fn() -> Value + Send + Sync>,
 }
 
+/// What came in, for the log. Any page can ask here as many times as it wants, so of what stays outside only the first ones
+/// are written.
+pub struct Visits {
+    log: Log,
+    refused: AtomicUsize,
+}
+
+impl Visits {
+    const MOST_REFUSED: usize = 200;
+
+    pub fn new(log: Log) -> Visits {
+        Visits { log, refused: AtomicUsize::new(0) }
+    }
+
+    pub fn note(&self, event: &str, method: Method, path: &str, status: u16) {
+        let refused = if matches!(status, 401 | 403 | 415) { self.refused.fetch_add(1, Ordering::Relaxed) + 1 } else { 0 };
+        if refused <= Visits::MOST_REFUSED {
+            let path: String = path.chars().take(80).collect();
+            let last = (refused == Visits::MOST_REFUSED).then_some(true);
+            self.log.write(event, json!({"method": method.name(), "path": path, "status": status, "no_more_refused": last}));
+        }
+    }
+}
+
 struct Ctx {
     port: u16,
     token: String,
     shell: Arc<Shell>,
     lessons: Arc<Lessons>,
     memory: Arc<Memory>,
-    log: Log,
+    visits: Visits,
     looks: Option<Looks>,
     /// The window of the settings, at the same port and behind a door of its own.
     panel: Arc<Panel>,
@@ -118,16 +140,14 @@ fn picture(frames: &dyn FrameSource, region: Option<Rect>) -> Result<(Vec<u8>, V
 }
 
 pub struct Entry {
-    server: Arc<Server>,
-    closed: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
+    server: Server,
     panel: Arc<Panel>,
     /// The file with the port, if it is not the one of the settings.
     port_file: Option<PathBuf>,
 }
 
-fn listen(port: u16) -> Result<Server, String> {
-    Server::http(("127.0.0.1", port)).map_err(|e| format!("could not open 127.0.0.1:{port}: {e}"))
+fn listen(port: u16) -> Result<TcpListener, String> {
+    crate::http::listen(port).map_err(|e| format!("could not open 127.0.0.1:{port}: {e}"))
 }
 
 impl Entry {
@@ -144,22 +164,21 @@ impl Entry {
     ) -> Result<Entry, String> {
         let file = data.join(PORT_FILE);
         let was_elsewhere = std::fs::remove_file(&file).is_ok();
-        let server = listen(port);
-        if server.is_err() || was_elsewhere {
+        let listener = listen(port);
+        if listener.is_err() || was_elsewhere {
             // Whoever has that port can have been sent the token: that one is over.
             let _ = std::fs::remove_file(data.join(TOKEN_FILE));
         }
         let token = token(data)?;
-        let error = match server {
-            Ok(server) => return Entry::over(server, port, token, shell, lessons, memory, log, looks),
+        let error = match listener {
+            Ok(listener) => return Entry::over(listener, token, shell, lessons, memory, log, looks),
             Err(e) => e,
         };
-        let server = listen(0)?;
-        let other = server.server_addr().to_ip().ok_or("no port")?.port();
+        let mut entry = Entry::over(listen(0)?, token, shell, lessons, memory, log.clone(), looks)?;
+        let other = entry.server.port();
         write_private(&file, &other.to_string()).map_err(|e| format!("could not save the port: {e}"))?;
-        log.write("entry_port", json!({"port": other, "error": error}));
-        let mut entry = Entry::over(server, other, token, shell, lessons, memory, log, looks)?;
         entry.port_file = Some(file);
+        log.write("entry_port", json!({"port": other, "error": error}));
         Ok(entry)
     }
 
@@ -172,12 +191,11 @@ impl Entry {
         log: Log,
         looks: Option<Looks>,
     ) -> Result<Entry, String> {
-        Entry::over(listen(port)?, port, token, shell, lessons, memory, log, looks)
+        Entry::over(listen(port)?, token, shell, lessons, memory, log, looks)
     }
 
     fn over(
-        server: Server,
-        port: u16,
+        listener: TcpListener,
         token: String,
         shell: Arc<Shell>,
         lessons: Arc<Lessons>,
@@ -185,29 +203,12 @@ impl Entry {
         log: Log,
         looks: Option<Looks>,
     ) -> Result<Entry, String> {
-        let server = Arc::new(server);
-        let closed = Arc::new(AtomicBool::new(false));
+        let port = listener.local_addr().map_err(|e| e.to_string())?.port();
         let panel = Panel::new(port, token.clone(), shell.clone(), lessons.clone(), memory.clone(), log.clone(), crate::panel::STARTUP);
         let panel = Arc::new(panel);
-        let ctx = Arc::new(Ctx { port, token, shell, lessons, memory, log, looks, panel: panel.clone() });
-        let (srv, done) = (server.clone(), closed.clone());
-        let thread = std::thread::Builder::new()
-            .name("control".into())
-            .spawn(move || {
-                while !done.load(Ordering::SeqCst) {
-                    match srv.recv_timeout(Duration::from_millis(500)) {
-                        Ok(Some(request)) => {
-                            let ctx = ctx.clone();
-                            // A request waiting for the end of a task does not block others (status, stop).
-                            let _ = std::thread::Builder::new().name("control-request".into()).spawn(move || handle(request, &ctx));
-                        }
-                        Ok(None) => {}
-                        Err(_) => break,
-                    }
-                }
-            })
-            .map_err(|e| e.to_string())?;
-        Ok(Entry { server, closed, thread: Some(thread), panel, port_file: None })
+        let ctx = Ctx { port, token, shell, lessons, memory, visits: Visits::new(log), looks, panel: panel.clone() };
+        let server = Server::start(listener, move |request| handle(request, &ctx)).map_err(|e| e.to_string())?;
+        Ok(Entry { server, panel, port_file: None })
     }
 
     pub fn panel(&self) -> Arc<Panel> {
@@ -215,11 +216,7 @@ impl Entry {
     }
 
     pub fn close(&mut self) {
-        self.closed.store(true, Ordering::SeqCst);
-        self.server.unblock();
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
+        self.server.close();
         if let Some(file) = self.port_file.take() {
             let _ = std::fs::remove_file(file);
         }
@@ -233,7 +230,7 @@ impl Drop for Entry {
 }
 
 fn header<'a>(request: &'a Request, name: &'static str) -> Option<&'a str> {
-    request.headers().iter().find(|h| h.field.equiv(name)).map(|h| h.value.as_str())
+    request.headers(name).next()
 }
 
 fn error(code: &str, text: &str) -> Value {
@@ -255,18 +252,13 @@ fn handle(mut request: Request, ctx: &Ctx) {
         Reply::Json(status, _) => *status,
         Reply::Jpeg(..) => 200,
     };
-    ctx.log.write("entry_request", json!({"method": request.method().as_str(), "path": path, "status": status}));
-    let header = |name: &str, value: &str| Header::from_bytes(name.as_bytes(), value.as_bytes()).expect("an ASCII header");
-    let _ = match reply {
-        Reply::Json(status, body) => request.respond(
-            Response::from_string(body.to_string())
-                .with_status_code(status)
-                .with_header(header("Content-Type", "application/json; charset=utf-8")),
-        ),
-        Reply::Jpeg(bytes, meta) => request.respond(
-            Response::from_data(bytes).with_header(header("Content-Type", "image/jpeg")).with_header(header(crate::ctl::META_HEADER, &meta.to_string())),
-        ),
-    };
+    ctx.visits.note("entry_request", request.method(), &path, status);
+    match reply {
+        Reply::Json(status, body) => request.answer(status, &[("Content-Type", "application/json; charset=utf-8")], body.to_string().as_bytes()),
+        Reply::Jpeg(bytes, meta) => {
+            request.answer(200, &[("Content-Type", "image/jpeg"), (crate::ctl::META_HEADER, &meta.to_string())], &bytes);
+        }
+    }
     if path == "/quit" && status == 200 {
         ctx.shell.quit();
     }
@@ -332,12 +324,11 @@ fn route(request: &mut Request, ctx: &Ctx) -> Reply {
 fn commands(request: &mut Request, ctx: &Ctx) -> (u16, Value) {
     let url = request.url().to_string();
     let (path, query) = url.split_once('?').unwrap_or((url.as_str(), ""));
-    let method = request.method().clone();
+    let method = request.method();
     let body: Value = if matches!(method, Method::Post | Method::Put) {
-        let mut text = String::new();
-        if request.as_reader().take(MOST_BODY).read_to_string(&mut text).is_err() {
-            return (400, error("body", "The body is not UTF-8."));
-        }
+        let Some(text) = request.text(MOST_BODY) else {
+            return (400, error("body", "The body is not UTF-8, is not all here or has more than 64 KB."));
+        };
         if text.trim().is_empty() {
             json!({})
         } else {
@@ -494,7 +485,7 @@ fn commands(request: &mut Request, ctx: &Ctx) -> (u16, Value) {
 mod tests {
     use super::*;
     use crate::core::event::{Event, EventKind};
-    use std::io::Write;
+    use std::io::{Read, Write};
     use std::net::TcpStream;
 
     fn call(port: u16, token: &str, method: &str, path: &str, body: &str, extra: &str) -> (u16, Value) {
@@ -526,6 +517,26 @@ mod tests {
         assert_eq!(status, 200);
         assert_eq!(body["state"]["phase"], "ready");
         assert_eq!(call(port, &"t".repeat(48), "GET", "/nothing", "", "").0, 404);
+    }
+
+    #[test]
+    fn what_stays_outside_does_not_fill_the_log() {
+        let shell = Shell::new(Box::new(|_| {}), Box::new(|| {}), None, "Right Ctrl");
+        let port = free_port();
+        let token = "v".repeat(48);
+        let (log, lines) = Log::memory();
+        let _entry = Entry::start(port, token.clone(), shell, Arc::new(Lessons::in_memory()), mem(), log, None).unwrap();
+        let long = format!("/{}", "a".repeat(5000));
+        for _ in 0..Visits::MOST_REFUSED + 20 {
+            assert_eq!(call(port, "wrong", "GET", &long, "", "").0, 401);
+        }
+        assert_eq!(call(port, &token, "GET", "/status", "", "").0, 200);
+        let lines = lines.lock().unwrap();
+        assert_eq!(lines.len(), Visits::MOST_REFUSED + 1);
+        assert_eq!(lines[0]["path"].as_str().unwrap().len(), 80);
+        assert_eq!((&lines[0]["no_more_refused"], &lines[Visits::MOST_REFUSED - 1]["no_more_refused"]), (&Value::Null, &json!(true)));
+        // What it does answer is always there.
+        assert_eq!((&lines.last().unwrap()["path"], &lines.last().unwrap()["status"]), (&json!("/status"), &json!(200)));
     }
 
     #[test]
@@ -689,7 +700,7 @@ mod tests {
         shell.event(&Event::new(EventKind::Finished, 4));
         let ender = shell.clone();
         let t = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(150));
+            std::thread::sleep(std::time::Duration::from_millis(150));
             ender.event(&Event::new(EventKind::Instruction, 7).note("new"));
             ender.event(&Event::new(EventKind::FinishedUnverified, 7).note("Sent"));
         });

@@ -23,7 +23,6 @@ tungstenite = { version = "0.30", default-features = false, features = ["handsha
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 webpki-roots = "1"
 jpeg-encoder = "0.7"
-tiny_http = "0.12"
 getrandom = "0.3"
 # The letters of the capsule and of the marks on the screen.
 ab_glyph = "0.2"

@@ -11,6 +11,7 @@ mod core;
 mod ctl;
 mod cursor;
 mod entry;
+mod http;
 mod keys;
 mod live;
 mod locale;
