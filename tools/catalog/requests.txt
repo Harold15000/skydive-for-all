@@ -754,6 +754,19 @@ youtube-keys|para o vídeo
 youtube-keys|para o YouTube um momentinho
 youtube-keys|¡Para el vídeo!
 netflix-keys|para o filme na Netflix
+youtube-keys|Skip the video forward ten seconds
+youtube-keys|Fast forward the video 30 seconds
+youtube-keys|Rewind the video one minute
+youtube-keys|Adelanta el vídeo 10 segundos
+youtube-keys|Retrocede el vídeo un minuto
+youtube-keys|Adelanta el vídeo un par de minutos
+youtube-keys|Avance la vidéo de dix secondes
+youtube-keys|Recule la vidéo d'une minute
+youtube-keys|Spul das Video zehn Sekunden vor
+youtube-keys|Spul das Video eine Minute zurück
+youtube-keys|Avança o vídeo dez segundos
+youtube-keys|Volta o vídeo um minuto
+youtube-keys|Manda avanti il video di dieci secondi
 
 # Close to them, but of another task
 -|¿Qué me ha mandado Ana por WhatsApp?
@@ -1550,6 +1563,35 @@ windows-settings|Põe o Windows no modo claro
 -|Para Ana
 -|Necesito un título para el vídeo
 -|Para o vídeo da escola, procura fotos de vulcões
+-|Fast forward the video to minute two
+-|Go to minute 3 of the video
+-|Move the video forward to the two minute mark
+-|Rewind the video to minute one
+-|Take the video to second forty
+-|Fast forward the video up to minute ten
+-|Adelanta el vídeo hasta el minuto dos
+-|Adelanta el vídeo al minuto 2
+-|Avanza el vídeo hasta 2:30
+-|Pon el vídeo en el minuto cinco
+-|Lleva el vídeo al segundo 30
+-|Vuelve al minuto uno del vídeo
+-|Retrocede el vídeo hasta el minuto tres
+-|Adelanta el vídeo hasta el segundo cuarenta
+-|Adelanta el vídeo de YouTube hasta la mitad
+-|Adelanta el vídeo hasta donde empieza la canción
+-|Avance la vidéo jusqu'à la minute deux
+-|Mets la vidéo à la minute 3
+-|Avance la vidéo jusqu'à 2 minutes
+-|Spul das Video bis Minute zwei vor
+-|Spring im Video zu Minute drei
+-|Spul das Video bis zur dritten Minute vor
+-|Adianta o vídeo até ao minuto dois
+-|Avança o vídeo até o minuto dois
+-|Põe o vídeo no minuto três
+-|Manda avanti il video fino al minuto due
+-|Porta il video al minuto tre
+-|Vai al minuto due del video
+-|Manda avanti il video fino a 2:30
 
 # The usual ones that no recipe is for
 -|abre WhatsApp

@@ -1440,7 +1440,15 @@
     "zur minute",
     "ao minuto",
     "no minuto",
-    "o minuto"
+    "o minuto",
+    "until",
+    "till",
+    "minute mark",
+    "hasta",
+    "jusqu",
+    "bis",
+    "até",
+    "fino"
    ],
    "steps": [
     "key shift+. is 0.25 faster, key shift+, slower: from normal, 1.5 is key shift+. twice",
@@ -2281,7 +2289,15 @@
     "suscripción",
     "abonnement",
     "assinatura",
-    "abbonamento"
+    "abbonamento",
+    "until",
+    "till",
+    "minute mark",
+    "hasta",
+    "jusqu",
+    "bis",
+    "até",
+    "fino"
    ],
    "steps": [
     "key s skips the intro, key space pause and play, key f full screen, key escape out of it",
