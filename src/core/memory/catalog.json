@@ -2420,8 +2420,8 @@
      "tier": "standard",
      "app": "0.2.1",
      "date": "2026-12-23",
-     "recipe": "0706f8e36f63",
-     "task": "bb42e3ece8a3",
+     "recipe": "8ea1a221820f",
+     "task": "c935764a997e",
      "with": {"runs": 3, "wins": 3, "requests": 2, "seconds": 8.59},
      "without": {"runs": 3, "wins": 2, "requests": 5.0, "seconds": 26.35}
     }

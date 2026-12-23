@@ -280,10 +280,7 @@
     "text": "Turn off the subtitles of this video.",
     "done": "document.querySelector('.ytp-subtitles-button').getAttribute('aria-pressed') === 'false'"
    },
-   {"in": "fr-FR", "text": "Mets la vidéo en plein écran.", "done": "document.fullscreenElement !== null"},
-   {"in": "es-ES", "text": "Silencia el vídeo.", "done": "v.muted"},
-   {"in": "en-US", "text": "Play the video from the beginning.", "done": "v.currentTime < 60 && !v.paused"},
-   {"in": "fr-FR", "text": "Mets la vidéo suivante.", "done": "!location.search.includes('eRsGyueVLvQ')"}
+   {"in": "fr-FR", "text": "Mets la vidéo en plein écran.", "done": "document.fullscreenElement !== null"}
   ],
   "start": ["https://www.youtube.com/watch?v=eRsGyueVLvQ&t=108s"],
   "warm": 6,

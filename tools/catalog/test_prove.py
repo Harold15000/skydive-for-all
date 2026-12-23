@@ -1442,8 +1442,12 @@ class OwnFiles(unittest.TestCase):
     def test_each_proof_is_of_the_recipe_and_the_task_as_they_are(self):
         for recipe in prove.load(prove.CATALOG)["recipes"]:
             for proof in recipe["proof"]:
-                task = prove.tasks_of(proof["system"])[recipe["name"]]
-                self.assertEqual((proof["recipe"], proof["task"]), (prove.mark(recipe, task), prove.mark(None, task)), recipe["name"])
+                # All of the ones that have to be proven again are said, and not only the first one.
+                with self.subTest(recipe["name"], system=proof["system"]):
+                    task = prove.tasks_of(proof["system"])[recipe["name"]]
+                    self.assertEqual((proof["recipe"], proof["task"]), (prove.mark(recipe, task), prove.mark(None, task)))
+                    # With each of its requests, at least once.
+                    self.assertGreaterEqual(proof["with"]["runs"], len(task["say"]))
 
 
 if __name__ == "__main__":
