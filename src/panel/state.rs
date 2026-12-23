@@ -54,6 +54,8 @@ impl Panel {
             "lang": lang.code(),
             "version": env!("CARGO_PKG_VERSION"),
             "app": {"title": app.title, "trouble": app.trouble, "busy": app.busy, "paused": app.paused},
+            // Whether all that has been asked for is in place.
+            "settled": live.wait(0.0),
             "key": {"is": key, "sealed": cfg!(windows)},
             "voice": {
                 "key": config.talk_key.word(),

@@ -26,6 +26,8 @@ let last = null, over = false;
 /** Of each setting: the last change that was asked for, and how many are on their way. Until they are back, its control shows
  * what the user chose. */
 const turns = {}, waiting = {};
+/** The rows that say that something takes longer than usual: until it is in place. */
+const late = new Set();
 let tab = '', updates = [], rows = 0;
 /** The lists that are asked for apart: what it has learned, and the screens. */
 let learned = null, monitors = null;
@@ -88,6 +90,12 @@ async function change(what, value, row, {meanwhile = '', done = '', after} = {})
   waiting[what]--;
   if (last) show(last);
   say(row, answer.message || (answer.ok ? done : t('failed')), !answer.ok);
+  if (answer.error === 'timeout') {
+    late.add(row);
+    // It can be in place by now.
+    const state = await ask('/panel/state');
+    if (state.status === 200) await take(state);
+  }
   return answer.ok === true;
 }
 
@@ -182,6 +190,7 @@ function build() {
 
 function show(state) {
   for (const update of updates) update(state);
+  if (state.settled) for (const row of late) say(row, '');
 }
 
 /** The first time: where to start. */
@@ -274,6 +283,7 @@ function note(row, text, counts) {
 
 function say(row, text, wrong) {
   const said = row.said;
+  late.delete(row);
   clearTimeout(said.timer);
   if (said.id === 'esc') {
     // The left side has no line of its own for this: only what goes wrong is worth it.
