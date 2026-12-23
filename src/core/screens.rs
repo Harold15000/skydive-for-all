@@ -56,7 +56,8 @@ pub fn in_order(list: Vec<Monitor>) -> Vec<Monitor> {
 }
 
 /// Names for the monitors that can be written in the settings, where a comma separates them and a # starts a comment: none is
-/// repeated nor is one of the words that mean something there. `raw` is how the system tells them apart.
+/// repeated nor is one of the words that mean something there. `raw` is how the system tells them apart. If it does not, the
+/// equal ones say how many they are too: when one goes, no other gets its name, that may be of one the user lets the app see.
 pub fn ids(raw: &[String]) -> Vec<String> {
     let clean = |raw: &String| {
         let words: Vec<&str> = raw.split(|c: char| !c.is_ascii_alphanumeric() && !"-_.".contains(c)).filter(|w| !w.is_empty()).collect();
@@ -66,22 +67,22 @@ pub fn ids(raw: &[String]) -> Vec<String> {
             id => id.to_string(),
         }
     };
-    let mut all: Vec<String> = Vec::with_capacity(raw.len());
-    for id in raw.iter().map(clean) {
-        let is_taken = |id: &str| all.iter().any(|other| other.eq_ignore_ascii_case(id));
-        let free = if is_taken(&id) { (2..).map(|n| format!("{id}-{n}")).find(|id| !is_taken(id)) } else { None };
-        all.push(free.unwrap_or(id));
-    }
-    all
+    let all: Vec<String> = raw.iter().map(clean).collect();
+    let equal = |list: &[String], id: &str| list.iter().filter(|other| other.eq_ignore_ascii_case(id)).count();
+    let one = |(i, id): (usize, &String)| match equal(&all, id) {
+        1 => id.clone(),
+        total => format!("{id}-{}of{total}", equal(&all[..=i], id)),
+    };
+    all.iter().enumerate().map(one).collect()
 }
 
-/// The model of a monitor and the output it is plugged into, from what Windows calls its interface
-/// (`\\?\DISPLAY#DELA0B1#5&2c3a1f0b&0&UID4353#{…}`): it is the same after restarting.
+/// The model of a monitor, its graphics card and its output, from what Windows calls its interface
+/// (`\\?\DISPLAY#DELA0B1#5&2c3a1f0b&0&UID4353#{…}`): it is the same after restarting, and no other one has it.
 pub fn id_of_interface(path: &str) -> Option<String> {
     let mut parts = path.split('#').skip(1);
     let model = parts.next().filter(|model| !model.is_empty())?;
-    let output = parts.next()?.rsplit('&').next().filter(|output| !output.is_empty())?;
-    Some(format!("{model}-{output}"))
+    let place = parts.next().filter(|place| !place.is_empty())?;
+    Some(format!("{model}-{place}"))
 }
 
 /// What a monitor has for the windows.
@@ -385,18 +386,30 @@ mod tests {
         assert_eq!(ids(&["DELA0B1-UID4353", "eDP-1"]), ["DELA0B1-UID4353", "eDP-1"]);
         // Several go with commas between them, and what is after a # is a comment.
         assert_eq!(ids(&["610,41024 #3", " HDMI/2 "]), ["610-41024-3", "HDMI-2"]);
-        // Two of the same model that do not say their number.
-        assert_eq!(ids(&["610-41024-0", "610-41024-0", "610-41024-0"]), ["610-41024-0", "610-41024-0-2", "610-41024-0-3"]);
-        assert_eq!(ids(&["a", "a-2", "a", "A"]), ["a", "a-2", "a-3", "A-4"]);
         // The words of the settings are not names.
-        assert_eq!(ids(&["all", "Pointer", "usual", "", "#"]), ["screen-all", "screen-Pointer", "screen-usual", "screen", "screen-2"]);
+        assert_eq!(ids(&["all", "Pointer", "usual", ""]), ["screen-all", "screen-Pointer", "screen-usual", "screen"]);
+    }
+
+    /// Equal ones that the system does not tell apart, of which the user hides one: if another one goes, the hidden one is not
+    /// called like the one that the app may see.
+    #[test]
+    fn no_monitor_gets_the_name_that_another_one_had() {
+        let ids = |raw: &[&str]| ids(&raw.iter().map(|r| r.to_string()).collect::<Vec<_>>());
+        let of = |count: usize| ids(&vec!["610-41024-0"; count]);
+        assert_eq!(of(3), ["610-41024-0-1of3", "610-41024-0-2of3", "610-41024-0-3of3"]);
+        let all: Vec<String> = (1..=4).flat_map(of).collect();
+        let different: std::collections::HashSet<&String> = all.iter().collect();
+        assert_eq!(different.len(), all.len(), "{all:?}");
+        // In the settings, big and small letters are the same.
+        assert_eq!(ids(&["a", "b", "A"]), ["a-1of2", "b", "A-2of2"]);
     }
 
     #[test]
-    fn a_monitor_of_windows_is_named_by_its_model_and_its_output() {
-        let dell = r"\\?\DISPLAY#DELA0B1#5&2c3a1f0b&0&UID4353#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}";
-        assert_eq!(id_of_interface(dell).as_deref(), Some("DELA0B1-UID4353"));
-        assert_eq!(id_of_interface(r"\\?\DISPLAY#Default_Monitor#1&8713bca&0&UID0#{e6f0}").as_deref(), Some("Default_Monitor-UID0"));
+    fn a_monitor_of_windows_is_named_as_windows_does() {
+        // Two of the same model, on the same output of two graphics cards.
+        let dell = |card: &str| format!(r"\\?\DISPLAY#DELA0B1#5&{card}&0&UID4353#{{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}}");
+        let raw = ["2c3a1f0b", "7d00e1"].map(|card| id_of_interface(&dell(card)).unwrap());
+        assert_eq!(ids(&raw), ["DELA0B1-5-2c3a1f0b-0-UID4353", "DELA0B1-5-7d00e1-0-UID4353"]);
         assert_eq!(id_of_interface(r"\\.\DISPLAY1"), None);
         assert_eq!(id_of_interface(""), None);
     }

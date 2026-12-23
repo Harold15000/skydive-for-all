@@ -2,12 +2,14 @@
 //! after restarting.
 
 use std::collections::HashMap;
+use std::ptr::NonNull;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use dispatch2::DispatchQueue;
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::NSScreen;
+use objc2_core_foundation::{CFRetained, CFUUID};
 use objc2_core_graphics::{
     CGDirectDisplayID, CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayIsBuiltin, CGDisplayMode, CGDisplayModelNumber,
     CGDisplaySerialNumber, CGDisplayVendorNumber, CGError, CGEvent, CGGetActiveDisplayList, CGMainDisplayID,
@@ -25,6 +27,12 @@ const MAX_DISPLAYS: usize = 32;
 const LOOK_AGAIN_MS: f64 = 1_000.0;
 /// What the menu bar takes at the top of each display. Where it is taller, the system takes the windows down by itself.
 const MENU_BAR: f64 = 25.0;
+
+// It is of ColorSync, which is part of this framework.
+#[link(name = "ApplicationServices", kind = "framework")]
+unsafe extern "C-unwind" {
+    fn CGDisplayCreateUUIDFromDisplayID(display: CGDirectDisplayID) -> Option<NonNull<CFUUID>>;
+}
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
@@ -66,6 +74,13 @@ fn bounds(id: CGDirectDisplayID) -> Rect {
 
 pub fn main_display() -> Rect {
     bounds(CGMainDisplayID())
+}
+
+/// What macOS keeps the settings of a display by: two of the same model do not share it, wherever each one is.
+fn uuid(id: CGDirectDisplayID) -> Option<String> {
+    // SAFETY: it takes any number, and what it returns is an object of our own, or nothing.
+    let uuid = unsafe { CGDisplayCreateUUIDFromDisplayID(id).map(|uuid| CFRetained::from_raw(uuid)) }?;
+    CFUUID::new_string(None, Some(&uuid)).map(|text| text.to_string())
 }
 
 fn scale(id: CGDirectDisplayID) -> f64 {
@@ -143,10 +158,10 @@ impl Monitors {
     fn named(&self, found: &[(CGDirectDisplayID, Rect)]) -> Vec<Monitor> {
         let names = lock(&self.names);
         // The vendor, the model and the serial number, that is 0 in some.
-        let raw = |id: CGDirectDisplayID| {
+        let model = |id: CGDirectDisplayID| {
             format!("{:x}-{:x}-{:x}", CGDisplayVendorNumber(id), CGDisplayModelNumber(id), CGDisplaySerialNumber(id))
         };
-        let raw: Vec<String> = found.iter().map(|(id, _)| raw(*id)).collect();
+        let raw: Vec<String> = found.iter().map(|(id, _)| uuid(*id).unwrap_or_else(|| model(*id))).collect();
         found
             .iter()
             .zip(ids(&raw))
