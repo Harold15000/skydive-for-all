@@ -1,7 +1,7 @@
 //! Fake desktop, capture, and input for core tests.
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::clock::now_ms;
@@ -226,6 +226,8 @@ pub struct FakeDesktop {
     pub pointer: Mutex<Option<Point>>,
     /// Where the calculator opens; None: it opens without a window.
     pub opens_at: Mutex<Option<Rect>>,
+    /// The windows it already has and nobody sees.
+    pub out_of_view: Mutex<Vec<u64>>,
     /// It takes its time: opening it shows nothing yet.
     pub is_slow: AtomicBool,
     /// Its new windows open without the keyboard.
@@ -234,8 +236,14 @@ pub struct FakeDesktop {
     pub is_secretive: AtomicBool,
     /// It has a single window: opening it again brings that one.
     pub is_single: AtomicBool,
+    /// It has a single window and it says so.
+    pub says_single: AtomicBool,
+    /// The monitors where it was asked to open.
+    pub launched_on: Mutex<Vec<Rect>>,
     /// Its windows stay where they are.
     pub is_fixed: AtomicBool,
+    /// How many times its windows are asked to move before they do: it is still starting.
+    pub deaf_for: AtomicUsize,
     /// The windows that were taken to a monitor, and to which.
     pub moved: Mutex<Vec<(u64, Rect)>>,
 }
@@ -255,11 +263,15 @@ impl FakeDesktop {
             screen_checks: Mutex::default(),
             pointer: Mutex::new(None),
             opens_at: Mutex::new(None),
+            out_of_view: Mutex::default(),
             is_slow: AtomicBool::new(false),
             is_shy: AtomicBool::new(false),
             is_secretive: AtomicBool::new(false),
             is_single: AtomicBool::new(false),
+            says_single: AtomicBool::new(false),
+            launched_on: Mutex::default(),
             is_fixed: AtomicBool::new(false),
+            deaf_for: AtomicUsize::new(0),
             moved: Mutex::default(),
         }
     }
@@ -338,12 +350,20 @@ impl Desktop for FakeDesktop {
             launch: "calc.exe".into(),
             process: Some("calculatorapp".into()),
             window: self.calculator(|_| !self.is_secretive.load(Ordering::SeqCst)).map(|w| w.id),
+            elsewhere: None,
         })
     }
 
     fn find_app_on(&self, name: &str, display: Rect) -> Option<AppLaunch> {
         let there = self.calculator(|w| display.contains(Point::new(w.bounds.x, w.bounds.y)));
-        Some(AppLaunch { window: there.map(|w| w.id), ..self.find_app(name)? })
+        let app = self.find_app(name)?;
+        let only = app.window.filter(|_| self.says_single.load(Ordering::SeqCst));
+        Some(AppLaunch { window: there.map(|w| w.id).or(only), elsewhere: app.window, ..app })
+    }
+
+    fn launch_on(&self, app: &AppLaunch, display: Rect) -> Result<(), String> {
+        self.launched_on.lock().unwrap().push(display);
+        self.launch(app)
     }
 
     fn launch(&self, app: &AppLaunch) -> Result<(), String> {
@@ -368,6 +388,10 @@ impl Desktop for FakeDesktop {
         Ok(())
     }
 
+    fn out_of_view(&self, _app: &AppLaunch) -> Vec<u64> {
+        self.out_of_view.lock().unwrap().clone()
+    }
+
     fn bring_new(&self, _app: &AppLaunch, known: &HashSet<u64>) {
         let front = self.front_window().map(|w| w.id);
         if let Some(new) = self.calculator(|w| !known.contains(&w.id) && Some(w.id) != front) {
@@ -377,12 +401,13 @@ impl Desktop for FakeDesktop {
 
     fn move_window(&self, window: u64, display: Rect) -> Result<(), String> {
         self.moved.lock().unwrap().push((window, display));
-        if self.is_fixed.load(Ordering::SeqCst) {
+        let deaf_for = self.deaf_for.load(Ordering::SeqCst);
+        self.deaf_for.store(deaf_for.saturating_sub(1), Ordering::SeqCst);
+        if deaf_for > 0 || self.is_fixed.load(Ordering::SeqCst) {
             return Err("fixed".into());
         }
-        let mut windows = self.windows.lock().unwrap();
-        let moved = windows.iter_mut().find(|w| w.id == window).ok_or("no such window")?;
-        moved.bounds = Rect { x: display.x, y: display.y, ..moved.bounds };
+        let was = self.windows.lock().unwrap().iter().find(|w| w.id == window).cloned().ok_or("no such window")?;
+        self.bring(window, was.pid, "calculatorapp", Rect { x: display.x, y: display.y, ..was.bounds });
         Ok(())
     }
 

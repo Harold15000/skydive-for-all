@@ -268,6 +268,10 @@ impl Desktop for LinDesktop {
         self.launch(app)
     }
 
+    fn out_of_view(&self, app: &AppLaunch) -> Vec<u64> {
+        apps::every_window(&self.compositor, app)
+    }
+
     /// Sway opens without the keyboard a window that a rule sends to another monitor.
     fn bring_new(&self, app: &AppLaunch, known: &HashSet<u64>) {
         if let Some(window) = apps::newcomer(app, &self.compositor.windows(), known) {

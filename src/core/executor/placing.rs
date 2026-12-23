@@ -10,8 +10,12 @@ const PLACING_MS: f64 = 15_000.0;
 const NEW_WINDOW_MS: f64 = 1_000.0;
 /// The same, if opening the app is what brought that window to the front: it is what an app with a single window does.
 const RAISED_MS: f64 = 300.0;
-/// How long a window can take to be on the other monitor.
-const MOVE_MS: f64 = 500.0;
+/// The same, if nothing of the app has come to the front.
+const NOTHING_MS: f64 = 1_400.0;
+/// How long a window can take to be on the other monitor: the one of an app that is still starting does not listen at once.
+const MOVE_MS: f64 = 1_500.0;
+/// How long to wait before asking again a window that could not be moved.
+const ASK_AGAIN_MS: f64 = 50.0;
 
 /// What became of the window of an app that had to be on a monitor. For the log.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,11 +59,16 @@ pub(super) struct Placing {
 
 impl Placing {
     pub(super) fn new(name: &str, app: AppLaunch, at: Option<OpenAt>, desktop: &dyn Desktop) -> Placing {
+        let mut known: HashSet<u64> = desktop.windows().iter().map(|w| w.id).collect();
+        // If nobody asked to move the ones it has, it has to be known which ones those are.
+        if at.is_some_and(|at| !at.is_asked) {
+            known.extend(desktop.out_of_view(&app));
+        }
         Placing {
             name: name.to_string(),
             app,
             at,
-            known: desktop.windows().iter().map(|w| w.id).collect(),
+            known,
             front: desktop.front_window().map(|w| w.id),
             started: now_ms(),
             known_since: None,
@@ -98,6 +107,12 @@ impl Placing {
         let patience = if self.front == Some(window) { NEW_WINDOW_MS } else { RAISED_MS };
         (now - *self.known_since.get_or_insert(now) >= patience).then_some(is_asked)
     }
+
+    /// Somebody wants the app on this monitor and it does not open another window: the one it has elsewhere is the only one.
+    fn only_window(&self) -> Option<(u64, Rect)> {
+        let at = self.at.filter(|at| at.is_asked && !self.is_settled && now_ms() - self.started >= NOTHING_MS)?;
+        Some((self.app.elsewhere?, at.display))
+    }
 }
 
 impl Executor {
@@ -115,7 +130,9 @@ impl Executor {
             return None;
         }
         if !self.desktop.is_in_front(&placing.app) {
-            return None;
+            let (window, display) = placing.only_window()?;
+            placing.is_settled = true;
+            return Some(if self.take_to(window, display) { Placed::Moved } else { Placed::Stuck });
         }
         let window = self.desktop.front_window()?;
         let Some(OpenAt { display, is_asked }) = placing.at else {
@@ -129,7 +146,7 @@ impl Executor {
             Placed::There
         } else if !may_move {
             Placed::Left
-        } else if self.take_to(&window, display) {
+        } else if self.take_to(window.id, display) {
             Placed::Moved
         } else {
             Placed::Stuck
@@ -148,19 +165,19 @@ impl Executor {
         holding(&rects, &window.bounds).is_some_and(|at| rects[at] == display)
     }
 
-    fn take_to(&self, window: &WindowStamp, display: Rect) -> bool {
-        if self.desktop.move_window(window.id, display).is_err() {
-            return false;
-        }
+    /// False if the system does not move it, or if the user takes over while it is asked to.
+    fn take_to(&self, window: u64, display: Rect) -> bool {
         let until = now_ms() + MOVE_MS;
+        let mut has_listened = false;
         loop {
-            if self.desktop.windows().iter().any(|w| w.id == window.id && self.is_on(w, display)) {
+            has_listened = has_listened || self.desktop.move_window(window, display).is_ok();
+            if self.desktop.windows().iter().any(|w| w.id == window && self.is_on(w, display)) {
                 return true;
             }
-            if now_ms() >= until {
+            if now_ms() >= until || self.user().is_err() {
                 return false;
             }
-            sleep_ms(10.0);
+            sleep_ms(if has_listened { 10.0 } else { ASK_AGAIN_MS });
         }
     }
 }

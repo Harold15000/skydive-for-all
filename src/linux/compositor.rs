@@ -121,6 +121,15 @@ impl Compositor {
         }
     }
 
+    /// The windows of every workspace, also of the ones that are not showing.
+    pub fn every_window(&self) -> Vec<Window> {
+        match self {
+            Compositor::Hyprland(_) => self.hypr_json("clients").map(|c| hypr_every_client(&c)).unwrap_or_default(),
+            Compositor::Sway(_) => self.sway(4, "").map(|tree| sway_every_window(&tree)).unwrap_or_default(),
+            Compositor::Other => Vec::new(),
+        }
+    }
+
     fn hypr_windows(&self) -> Vec<Window> {
         let (Some(clients), Some(monitors)) = (self.hypr_json("clients"), self.hypr_json("monitors")) else { return Vec::new() };
         let mut out = hypr_clients(&clients, &monitors);
@@ -355,6 +364,10 @@ fn hypr_clients(clients: &Value, monitors: &Value) -> Vec<Window> {
     list.into_iter().map(|t| t.4).collect()
 }
 
+fn hypr_every_client(clients: &Value) -> Vec<Window> {
+    clients.as_array().into_iter().flatten().filter_map(|c| hypr_client(c, 0)).collect()
+}
+
 /// Some Hyprland monitor (`j/monitors`) says the session is locked: `LOCK` in `solitaryBlockedBy`.
 fn monitors_locked(monitors: &Value) -> bool {
     monitors.as_array().is_some_and(|all| {
@@ -396,27 +409,26 @@ fn hypr_layers(layers: &Value) -> (Vec<Window>, Vec<Window>) {
     (front.into_iter().map(|t| t.1).collect(), back.into_iter().map(|t| t.1).collect())
 }
 
-/// Sway windows in view: floating in front, the focused one first.
-fn sway_windows(tree: &Value) -> Vec<Window> {
-    let mut found: Vec<(bool, Window)> = Vec::new();
-    fn walk(node: &Value, floating: bool, out: &mut Vec<(bool, Window)>) {
+/// Each window of sway: whether it is in view, whether it floats, and what it is.
+fn sway_nodes(tree: &Value) -> Vec<(bool, bool, Window)> {
+    let mut found: Vec<(bool, bool, Window)> = Vec::new();
+    fn walk(node: &Value, floating: bool, out: &mut Vec<(bool, bool, Window)>) {
         if let Some(pid) = node["pid"].as_i64() {
-            if node["visible"].as_bool() != Some(false) {
-                let class = node["app_id"].as_str().or_else(|| node["window_properties"]["class"].as_str()).unwrap_or_default();
-                let r = &node["rect"];
-                out.push((
-                    floating,
-                    Window {
-                        id: node["id"].as_u64().unwrap_or(0),
-                        pid: pid.max(0) as Pid,
-                        class: class.to_lowercase(),
-                        title: node["name"].as_str().unwrap_or_default().to_string(),
-                        rect: Rect::new(number(&r["x"]), number(&r["y"]), number(&r["width"]), number(&r["height"])),
-                        focused: node["focused"].as_bool() == Some(true),
-                        layer: 0,
-                    },
-                ));
-            }
+            let class = node["app_id"].as_str().or_else(|| node["window_properties"]["class"].as_str()).unwrap_or_default();
+            let r = &node["rect"];
+            out.push((
+                node["visible"].as_bool() != Some(false),
+                floating,
+                Window {
+                    id: node["id"].as_u64().unwrap_or(0),
+                    pid: pid.max(0) as Pid,
+                    class: class.to_lowercase(),
+                    title: node["name"].as_str().unwrap_or_default().to_string(),
+                    rect: Rect::new(number(&r["x"]), number(&r["y"]), number(&r["width"]), number(&r["height"])),
+                    focused: node["focused"].as_bool() == Some(true),
+                    layer: 0,
+                },
+            ));
         }
         for child in node["nodes"].as_array().into_iter().flatten() {
             walk(child, floating, out);
@@ -426,8 +438,18 @@ fn sway_windows(tree: &Value) -> Vec<Window> {
         }
     }
     walk(tree, false, &mut found);
-    found.sort_by_key(|(floating, w)| (!floating, !w.focused));
-    found.into_iter().map(|(_, w)| w).collect()
+    found
+}
+
+/// Sway windows in view: floating in front, the focused one first.
+fn sway_windows(tree: &Value) -> Vec<Window> {
+    let mut found: Vec<(bool, bool, Window)> = sway_nodes(tree).into_iter().filter(|(in_view, ..)| *in_view).collect();
+    found.sort_by_key(|(_, floating, w)| (!floating, !w.focused));
+    found.into_iter().map(|(.., w)| w).collect()
+}
+
+fn sway_every_window(tree: &Value) -> Vec<Window> {
+    sway_nodes(tree).into_iter().map(|(.., w)| w).collect()
 }
 
 #[cfg(test)]
@@ -494,6 +516,21 @@ mod tests {
         let list = sway_windows(&tree);
         assert_eq!(list.iter().map(|w| w.id).collect::<Vec<_>>(), vec![6, 5, 4]);
         assert_eq!(list[1].class, "xterm");
+    }
+
+    #[test]
+    fn a_workspace_that_is_not_showing_has_its_windows_too() {
+        let tree = json!({"id": 1, "nodes": [{"id": 2, "type": "output", "nodes": [
+            {"id": 3, "type": "workspace", "nodes": [{"id": 4, "pid": 100, "app_id": "foot", "visible": true}]},
+            {"id": 5, "type": "workspace", "nodes": [{"id": 6, "pid": 101, "app_id": "Signal", "visible": false}]}]}]});
+        let ids = |list: Vec<Window>| list.iter().map(|w| w.id).collect::<Vec<_>>();
+        assert_eq!((ids(sway_windows(&tree)), ids(sway_every_window(&tree))), (vec![4], vec![4, 6]));
+        let monitors = json!([{"name": "DP-1", "activeWorkspace": {"id": 1}, "specialWorkspace": {"id": 0}}]);
+        let clients = json!([
+            {"address": "0x10", "workspace": {"id": 1}, "class": "foot", "pid": 100, "focusHistoryID": 0},
+            {"address": "0x20", "workspace": {"id": 2}, "class": "Signal", "pid": 101, "focusHistoryID": 1}
+        ]);
+        assert_eq!((ids(hypr_clients(&clients, &monitors)), ids(hypr_every_client(&clients))), (vec![0x10], vec![0x10, 0x20]));
     }
 
     #[test]

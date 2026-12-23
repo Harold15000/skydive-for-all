@@ -234,13 +234,14 @@ fn owns(app: &AppLaunch, pid: Pid) -> bool {
 
 fn window_launch(name: String, h: HWND, pid: Pid) -> AppLaunch {
     let window = winlist::raw(h);
-    AppLaunch { name, launch: format!("{WINDOW}{window}"), process: winlist::process_name(pid), window: Some(window) }
+    let process = winlist::process_name(pid);
+    AppLaunch { name, launch: format!("{WINDOW}{window}"), process, window: Some(window), elsewhere: None }
 }
 
 /// The app with that name. If it already has an open window, that window (it is brought to the front, like macOS
 /// activating a running app); otherwise, the Start menu one. An open window not in the Start menu (a portable
 /// program) also counts, by its title or its program. With `on`, which says if a window is on the monitor where it is wanted: the
-/// one it has there or, if it has none, the Start menu one, that opens another or brings to the front the only one it can have.
+/// one it has there or, if it has none, the Start menu one, that opens another or finds out that it can only have one.
 pub fn find(name: &str, own: Pid, on: Option<&dyn Fn(HWND) -> bool>) -> Option<AppLaunch> {
     let query = plain(name);
     if query.is_empty() {
@@ -255,7 +256,9 @@ pub fn find(name: &str, own: Pid, on: Option<&dyn Fn(HWND) -> bool>) -> Option<A
                 Some((best, std::cmp::Reverse(shown.chars().count()), shown.clone(), parsing.clone()))
             })
             .max()
-            .map(|(best, _, shown, parsing)| (best, AppLaunch { process: exe_of(&parsing), name: shown, launch: parsing, window: None }))
+            .map(|(best, _, shown, parsing)| {
+                (best, AppLaunch { process: exe_of(&parsing), name: shown, launch: parsing, window: None, elsewhere: None })
+            })
     };
     let installed = pick(&catalog(false)).or_else(|| pick(&catalog(true)));
     let windows = winlist::app_windows(own);
@@ -266,8 +269,8 @@ pub fn find(name: &str, own: Pid, on: Option<&dyn Fn(HWND) -> bool>) -> Option<A
         if let Some((h, pid, _)) = first.into_iter().chain(its).find(|(h, ..)| is_there(*h)) {
             return Some(window_launch(app.name.clone(), *h, *pid));
         }
-        if first.is_some() {
-            return Some(app.clone());
+        if let Some((h, ..)) = first {
+            return Some(AppLaunch { elsewhere: Some(winlist::raw(*h)), ..app.clone() });
         }
     }
     let best = |only_there: bool| {

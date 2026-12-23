@@ -1296,6 +1296,7 @@ impl Executor {
             return Ok(self.desktop.is_in_front(app));
         }
         if self.placed == Some(Placed::Stuck) {
+            self.user()?;
             return Err(refuse(
                 "not_moved",
                 "it opened on another screen, and it could not be moved to that one; look at the new image",

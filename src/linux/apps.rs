@@ -329,9 +329,11 @@ fn choose(
         if let Some(w) = own.iter().find(|w| is_there(w)).or(own.first().filter(|_| entry.is_single)) {
             return Some(window_launch(entry.name.clone(), w));
         }
-        if !own.is_empty() {
+        if let Some(other) = own.first() {
             let exec = entry.new_window.as_ref().unwrap_or(&entry.exec);
-            return Some(entry_launch(entry, exec));
+            // Many that only have one window do not say so: Spotify, Discord or Slack.
+            let elsewhere = entry.new_window.is_none().then_some(other.id);
+            return Some(AppLaunch { elsewhere, ..entry_launch(entry, exec) });
         }
     }
     let best = |only_there: bool| {
@@ -353,13 +355,13 @@ fn choose(
 }
 
 fn window_launch(name: String, w: &Window) -> AppLaunch {
-    AppLaunch { name, launch: format!("{WINDOW}{}", w.id), process: Some(w.class.clone()), window: Some(w.id) }
+    AppLaunch { name, launch: format!("{WINDOW}{}", w.id), process: Some(w.class.clone()), window: Some(w.id), elsewhere: None }
 }
 
 /// `exec` is one of its commands.
 fn entry_launch(e: &Entry, exec: &str) -> AppLaunch {
     let launch = if e.terminal { format!("xdg-terminal-exec {exec}") } else { exec.to_string() };
-    AppLaunch { name: e.name.clone(), launch, process: Some(e.classes.join(" ")), window: None }
+    AppLaunch { name: e.name.clone(), launch, process: Some(e.classes.join(" ")), window: None, elsewhere: None }
 }
 
 /// Opens an app, or brings its window to the front. With `prefix` (`launch_prefix`), the command goes after it: in
@@ -375,9 +377,17 @@ pub fn launch(compositor: &Compositor, app: &AppLaunch, prefix: Option<&str>) ->
     }
 }
 
-/// The window that this app has just opened, if it does not have the keyboard: one that is not among the `known`.
+/// The windows of this app on any workspace.
+pub fn every_window(compositor: &Compositor, app: &AppLaunch) -> Vec<u64> {
+    compositor.every_window().iter().filter(|w| is_of(app, w)).map(|w| w.id).collect()
+}
+
+/// The window that this app has just opened, one that is not among the `known`, if the keyboard is not in one of those: the one that
+/// has it may be asking something before the other.
 pub fn newcomer(app: &AppLaunch, windows: &[Window], known: &HashSet<u64>) -> Option<u64> {
-    windows.iter().find(|w| w.layer == 0 && !w.focused && !known.contains(&w.id) && is_of(app, w)).map(|w| w.id)
+    let mut new = windows.iter().filter(|w| w.layer == 0 && !known.contains(&w.id) && is_of(app, w));
+    let first = new.next()?;
+    (!first.focused && !new.any(|w| w.focused)).then_some(first.id)
 }
 
 /// The front app is this one.
@@ -469,7 +479,12 @@ mod tests {
         let known = HashSet::from([1, 2]);
         assert_eq!(newcomer(&app, &[editor.clone(), new.clone()], &known), Some(3));
         assert_eq!(newcomer(&app, &[editor.clone(), window(2, "web", "Mail", 0.0)], &known), None, "it was already there");
-        assert_eq!(newcomer(&app, &[Window { focused: true, ..new.clone() }], &known), None, "it has the keyboard");
+        let focused = Window { focused: true, ..new.clone() };
+        assert_eq!(newcomer(&app, std::slice::from_ref(&focused), &known), None, "it has the keyboard");
+        let main = window(5, "web", "Mail", 1000.0);
+        assert_eq!(newcomer(&app, &[main.clone(), focused], &known), None, "its dialog has the keyboard");
+        let old = Window { focused: true, ..window(2, "web", "Mail", 0.0) };
+        assert_eq!(newcomer(&app, &[old, main], &known), Some(5), "the one with the keyboard was already there");
         assert_eq!(newcomer(&app, &[editor, window(4, "chat", "Marta", 0.0)], &known), None, "it is of another app");
         assert_eq!(newcomer(&app, &[Window { layer: 1, ..new }], &known), None, "a notification");
     }
@@ -486,13 +501,14 @@ mod tests {
         assert_eq!(app(&both, None).window, Some(1), "nobody says where: as always");
         // It only has one on the other monitor: that one stays there, and another one opens.
         let other = app(&both[..1], there);
-        assert_eq!((other.launch.as_str(), other.window), ("web --new-window", None));
+        assert_eq!((other.launch.as_str(), other.window, other.elsewhere), ("web --new-window", None, None));
         assert_eq!(app(&both[..1], None).window, Some(1));
         // It is not open yet.
         assert_eq!(app(&[], there).launch, "web");
         // One that does not say how to open another window: opening it again is what opens another one, if it can.
         let plain = Entry { new_window: None, ..browser() };
-        assert_eq!(choose(&["web"], Some((100, plain.clone())), &both[..1], there).unwrap().launch, "web");
+        let again = choose(&["web"], Some((100, plain.clone())), &both[..1], there).unwrap();
+        assert_eq!((again.launch.as_str(), again.window, again.elsewhere), ("web", None, Some(1)));
         // It can only have one window: that one, wherever it is.
         let single = Entry { is_single: true, ..plain };
         assert_eq!(choose(&["web"], Some((100, single)), &both[..1], there).unwrap().window, Some(1));

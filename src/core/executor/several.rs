@@ -392,6 +392,20 @@ fn an_app_with_a_single_window_brings_that_one() {
     }
 }
 
+/// Discord only has one window too, and does not say so: opened again, it asks for attention where it is and nothing comes up.
+#[test]
+fn an_app_that_opens_nothing_brings_the_window_it_has() {
+    let mut b = Bench::opening_on("right", true);
+    b.desktop.bring(5, CALCULATOR, "calculatorapp", b.display("left"));
+    b.desktop.bring(1, 7, "notepad", b.display("main"));
+    b.desktop.is_slow.store(true, Ordering::SeqCst);
+    let opened = b.run("open_app calculator");
+    assert!(opened.ran(), "{opened:?}");
+    assert_eq!(b.calculators(), [(5, "right")]);
+    assert_eq!(b.desktop.front_window().map(|w| w.id), Some(5));
+    assert_eq!(b.exec.placed, Some(Placed::Moved));
+}
+
 #[test]
 fn a_window_it_already_has_on_that_screen_is_the_one() {
     let mut b = Bench::opening_on("right", true);
@@ -423,14 +437,15 @@ fn by_default_only_a_window_that_opens_now_is_moved() {
     assert!(now_ms() - start < 250.0, "{} ms", now_ms() - start);
 }
 
-/// Nobody had seen that window: the app turns out to have one that it brings instead of opening another.
+/// It was minimized, or on a workspace that was not showing: the app brings it instead of opening another.
 #[test]
-fn by_default_a_window_that_was_hidden_from_the_list_of_apps_stays() {
+fn by_default_a_window_that_was_out_of_view_stays() {
     let mut b = Bench::opening_on("right", false);
+    b.desktop.out_of_view.lock().unwrap().push(5);
     b.desktop.is_slow.store(true, Ordering::SeqCst);
     let display = b.display("left");
     assert_eq!(b.run("open_app calculator").code(), Some("not_in_front"));
-    b.desktop.bring(1, CALCULATOR, "calculatorapp", display);
+    b.desktop.bring(5, CALCULATOR, "calculatorapp", display);
     let placed = std::iter::repeat_with(|| b.exec.place_opened().inspect(|_| ()).or_else(|| { sleep_ms(20.0); None }));
     assert_eq!(placed.take(100).flatten().next(), Some(Placed::Left));
     assert!(b.desktop.moved.lock().unwrap().is_empty());
@@ -545,8 +560,36 @@ fn if_the_system_does_not_move_it_the_model_knows() {
     assert_eq!(opened.code(), Some("not_moved"), "{opened:?}");
     assert_eq!(b.exec.placed, Some(Placed::Stuck));
     // Trying again for ever changes nothing.
+    let asked = b.desktop.moved.lock().unwrap().len();
     b.exec.place_opened();
-    assert_eq!(b.desktop.moved.lock().unwrap().len(), 1);
+    assert_eq!(b.desktop.moved.lock().unwrap().len(), asked);
+}
+
+/// On macOS an app that is starting shows its window before it listens to anybody.
+#[test]
+fn a_window_that_does_not_move_yet_is_asked_again() {
+    let mut b = Bench::opening_on("right", true);
+    b.desktop.deaf_for.store(3, Ordering::SeqCst);
+    b.opens_on("main");
+    let opened = b.run("open_app calculator");
+    assert!(opened.ran(), "{opened:?}");
+    assert_eq!(b.calculators(), [(CALCULATOR_WINDOW, "right")]);
+    assert_eq!(b.exec.placed, Some(Placed::Moved));
+}
+
+#[test]
+fn the_user_can_stop_it_while_it_insists() {
+    let mut b = Bench::opening_on("right", true);
+    b.desktop.is_fixed.store(true, Ordering::SeqCst);
+    b.opens_on("main");
+    let desktop = b.desktop.clone();
+    b.exec.check_user = Box::new(move || match desktop.moved.lock().unwrap().len() {
+        0 | 1 => Ok(()),
+        _ => Err(Rejection::TakeoverMove.into()),
+    });
+    let start = now_ms();
+    assert_eq!(b.run("open_app calculator").code(), Some("takeoverMove"));
+    assert!(now_ms() - start < 500.0, "{} ms", now_ms() - start);
 }
 
 #[test]

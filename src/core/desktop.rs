@@ -22,6 +22,9 @@ pub struct AppLaunch {
     pub process: Option<String>,
     /// The window it already has, which is the one that comes to the front. None if it opens another one, or it is unknown.
     pub window: Option<u64>,
+    /// For one that is wanted on a monitor and has no window there: the one it has on another, if it may be the only one it can
+    /// have.
+    pub elsewhere: Option<u64>,
 }
 
 pub trait Desktop: Send + Sync {
@@ -67,6 +70,11 @@ pub trait Desktop: Send + Sync {
     /// `launch`, asking for the monitor at `display` where the system allows it. The window can still come up elsewhere.
     fn launch_on(&self, app: &AppLaunch, _display: Rect) -> Result<(), String> {
         self.launch(app)
+    }
+    /// The windows that this app already has and may not be in `windows`: minimized, hidden, or on a workspace that is not
+    /// showing.
+    fn out_of_view(&self, _app: &AppLaunch) -> Vec<u64> {
+        Vec::new()
     }
     /// If this app, which has just been opened, has a window that is not one of `known` and it does not have the keyboard, gives
     /// it. For the systems where a new window can come up without it.

@@ -164,15 +164,15 @@ fn ax_windows(app: &AXUIElement) -> Vec<CFRetained<AXUIElement>> {
     unsafe { list.cast_unchecked::<AXUIElement>() }.to_vec()
 }
 
+/// But for what is lost in rounding.
+fn is_same_place(a: &Rect, b: &Rect) -> bool {
+    [a.x - b.x, a.y - b.y, a.w - b.w, a.h - b.h].iter().all(|d| d.abs() <= 1.0)
+}
+
 /// A window of the list of the system, for accessibility, which does not know its number, only where it is. If two are in the
 /// same place, the one that has the focus.
 fn ax_window(window: &WindowInfo) -> Option<CFRetained<AXUIElement>> {
-    let is_it = |w: &CFRetained<AXUIElement>| {
-        frame(w).is_some_and(|f| {
-            let b = &window.bounds;
-            [f.x - b.x, f.y - b.y, f.w - b.w, f.h - b.h].iter().all(|d| d.abs() <= 1.0)
-        })
-    };
+    let is_it = |w: &CFRetained<AXUIElement>| frame(w).is_some_and(|f| is_same_place(&f, &window.bounds));
     let app = application(window.pid);
     child(&app, "AXFocusedWindow").filter(is_it).or_else(|| ax_windows(&app).into_iter().find(is_it))
 }
@@ -217,6 +217,11 @@ fn regular_apps() -> Vec<Retained<NSRunningApplication>> {
 /// The running app is this one.
 fn is_app(running: &NSRunningApplication, app: &AppLaunch) -> bool {
     bundle_path(running).is_some_and(|p| p == app.launch) || (app.process.is_some() && bundle_id(running) == app.process)
+}
+
+/// Its processes, if it is running.
+fn pids(app: &AppLaunch) -> Vec<Pid> {
+    regular_apps().iter().filter(|a| is_app(a, app)).map(|a| a.processIdentifier() as Pid).collect()
 }
 
 pub struct MacDesktop {
@@ -592,16 +597,15 @@ impl Desktop for MacDesktop {
         let bundle = NSBundle::bundleWithPath(&ns(&path));
         let process = bundle.as_ref().and_then(|b| b.bundleIdentifier()).map(|b| b.to_string());
         let shown = NSFileManager::defaultManager().displayNameAtPath(&ns(&path)).to_string();
-        Some(AppLaunch { name: shown.trim_end_matches(".app").to_string(), launch: path, process, window: None })
+        let name = shown.trim_end_matches(".app").to_string();
+        Some(AppLaunch { name, launch: path, process, window: None, elsewhere: None })
     }
 
     /// An app is open once, and opening it again only brings it to the front: the window it has there or, if it has none, the one
     /// that is more in front, that is taken there.
     fn find_app_on(&self, name: &str, display: Rect) -> Option<AppLaunch> {
         let app = self.find_app(name)?;
-        let displays = self.frames.places();
-        let pids: Vec<Pid> =
-            regular_apps().iter().filter(|a| is_app(a, &app)).map(|a| a.processIdentifier() as Pid).collect();
+        let (displays, pids) = (self.frames.places(), pids(&app));
         let its: Vec<WindowInfo> = window_infos()
             .into_iter()
             .filter(|w| pids.contains(&w.pid) && w.layer == 0 && w.alpha > 0.0 && !w.bounds.is_empty())
@@ -609,6 +613,19 @@ impl Desktop for MacDesktop {
         let is_there = |w: &&WindowInfo| holding(&displays, &w.bounds).is_some_and(|at| displays[at] == display);
         let window = its.iter().find(is_there).or(its.first()).map(|w| w.id);
         Some(AppLaunch { window, ..app })
+    }
+
+    /// Together with the windows that are minimized or hidden, the system lists some that were closed and are kept.
+    /// Accessibility only knows the first ones.
+    fn out_of_view(&self, app: &AppLaunch) -> Vec<u64> {
+        let all = window_infos_with(CGWindowListOption::OptionAll);
+        let mut found = Vec::new();
+        for pid in pids(app) {
+            let open: Vec<Rect> = ax_windows(&application(pid)).iter().filter_map(|w| frame(w)).collect();
+            let its = all.iter().filter(|w| w.pid == pid && w.layer == 0);
+            found.extend(its.filter(|w| open.iter().any(|place| is_same_place(place, &w.bounds))).map(|w| w.id));
+        }
+        found
     }
 
     fn move_window(&self, window: u64, display: Rect) -> Result<(), String> {
