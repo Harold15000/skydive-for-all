@@ -1217,6 +1217,7 @@
   {
    "id": "f9",
    "name": "youtube-keys",
+   "many": true,
    "when": "control the YouTube video that is open",
    "said": {
     "en": [
@@ -1872,6 +1873,7 @@
   {
    "id": "f12",
    "name": "docs-menus",
+   "many": true,
    "when": "download as PDF, number the pages, turn the page or do anything else of the menus of a Google Doc",
    "said": {
     "en": [
@@ -2032,6 +2034,7 @@
   {
    "id": "f13",
    "name": "browser-dark",
+   "many": true,
    "when": "put the browser (Chrome or Edge) in dark or light mode",
    "said": {
     "en": [
@@ -2154,6 +2157,7 @@
   {
    "id": "f14",
    "name": "netflix-keys",
+   "many": true,
    "when": "control what is playing on Netflix",
    "said": {
     "en": [

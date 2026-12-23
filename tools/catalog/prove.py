@@ -58,7 +58,7 @@ TO_SETTLE = 5
 TO_LET_GO = 10
 #: What a recipe can have, in the order in which it is written, what a task can, and each of its checks: README.md says what
 #: they are.
-OF_A_RECIPE = ("id", "replaces", "name", "systems", "not_on", "when", "said", "not", "app", "steps", "avoid", "tested",
+OF_A_RECIPE = ("id", "replaces", "name", "systems", "not_on", "many", "when", "said", "not", "app", "steps", "avoid", "tested",
                "sources", "why", "proof")
 OF_A_TASK = {"say", "start", "warm", "replicas", "check", "programs", "before", "after"}
 OF_A_CHECK = {"url", "js", "site", "file", "answer", "preference", "is", "not_visited", "run", "gives"}

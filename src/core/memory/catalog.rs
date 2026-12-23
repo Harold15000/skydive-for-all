@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::asked::{Phrase, Said};
-use super::{Recipe, similar, terms};
+use super::{Learned, Recipe, terms};
 use crate::core::os::Os;
 
 /// A recipe as the file has it.
@@ -26,6 +26,9 @@ struct Written {
     /// `windows`, `mac`, `linux`; empty, all of them.
     #[serde(default)]
     systems: Vec<String>,
+    /// It is for many tasks: the keys of a player, the menus of a page.
+    #[serde(default)]
+    many: bool,
     when: String,
     /// The ways to ask for it, by language; `asked.rs` says how they are written.
     #[serde(default)]
@@ -46,7 +49,11 @@ pub struct Entry {
     recipe: Recipe,
     number: String,
     replaces: Vec<String>,
+    many: bool,
     said: BTreeMap<String, Vec<String>>,
+    /// The words of its «when», and of all the ways to ask for it.
+    when: HashSet<String>,
+    words: HashSet<String>,
     /// The ways to ask for it, and what says that it is another task.
     phrases: Vec<Phrase>,
     not: Vec<Said>,
@@ -126,6 +133,8 @@ impl Entry {
         // One word is not a way to ask for anything.
         let phrases = r.said.values().flatten().chain([&r.when]).map(|p| Phrase::new(p)).filter(|p| p.length() > 1).collect();
         let not = r.not.iter().map(|n| Said::new(n)).collect();
+        let when = set(&r.when);
+        let words = r.said.values().flatten().flat_map(|p| terms(p)).chain(when.iter().cloned()).collect();
         let recipe = Recipe {
             id: format!("f{:08x}", ids.hash_one(&r.id) as u32),
             when: r.when,
@@ -135,7 +144,7 @@ impl Entry {
             origin: "factory".into(),
             ..Recipe::default()
         };
-        Entry { recipe, number: r.id, replaces: r.replaces, said: r.said, phrases, not, version }
+        Entry { recipe, number: r.id, replaces: r.replaces, many: r.many, said: r.said, when, words, phrases, not, version }
     }
 
     /// The one it has in the catalog.
@@ -159,11 +168,40 @@ impl Entry {
         self.phrases.iter().filter_map(|p| p.asked(said, &self.not, writes)).flatten().collect()
     }
 
-    /// Whether a recipe of the user, with this «when» and this «said», is for the same task.
+    /// Whether a recipe of the user, with this «when» and this «said», is for the same task, or for a case of it.
     pub fn same_task(&self, when: &str, said: &str) -> bool {
-        [when, said].iter().any(|text| !self.asked_by(&Said::new(text)).is_empty())
-            || similar(&terms(when), &terms(&self.recipe.when)) >= 0.7
+        alike(&set(when), &self.when) || [when, said].iter().any(|text| !self.asked_by(&Said::new(text)).is_empty())
     }
+
+    /// Whether one of the user that was written to correct this one does so. For one case of it, «a hotel in Bilbao», it is
+    /// a recipe of its own.
+    pub fn is_corrected_by(&self, when: &str, said: &str) -> bool {
+        let is_any = |text: &&str| text.contains('{') || is_in(&set(text), &self.words);
+        alike(&set(when), &self.when) || (!self.many && self.same_task(when, said) && [when, said].iter().any(is_any))
+    }
+
+    /// Whether one of the user goes in its place for these words: it is for all that this one does, or for what they ask.
+    pub fn leaves_its_place_to(&self, own: &Learned, spoken: &HashSet<String>) -> bool {
+        let is_whole = |text| !self.many && is_in(text, &self.words);
+        alike(&own.when, &self.when)
+            || ([&own.when, &own.said].iter().any(|text| is_whole(text) || is_in(text, spoken))
+                && self.same_task(&own.recipe.when, &own.recipe.said))
+    }
+}
+
+fn set(text: &str) -> HashSet<String> {
+    terms(text).into_iter().collect()
+}
+
+/// Whether all of these words are among those.
+fn is_in(some: &HashSet<String>, all: &HashSet<String>) -> bool {
+    !some.is_empty() && some.is_subset(all)
+}
+
+/// Whether two «when» are nearly the same, as for two of the user.
+fn alike(a: &HashSet<String>, b: &HashSet<String>) -> bool {
+    let both = a.intersection(b).count();
+    both > 0 && both * 10 >= (a.len() + b.len() - both) * 7
 }
 
 /// FNV-1a: the same on every computer and with every compiler.
@@ -508,6 +546,56 @@ mod tests {
         let short = m.apply(learned("text {name} on WhatsApp", "escribe a {nombre} por WhatsApp"), &none(), "entry").unwrap();
         m.record_use(std::slice::from_ref(&short), true, 2);
         assert_eq!(ids(&m, "Schick Ana eine WhatsApp"), [short]);
+    }
+
+    /// One that is for many tasks, and one that is for a single one, whatever the city.
+    const MANY: &str = r#"{"next": 3, "recipes": [
+        {"id": "f1", "name": "netflix-keys", "many": true, "when": "control what is playing on Netflix",
+         "said": {"en": ["pause|play Netflix", "skip the intro on Netflix"], "es": ["pausa|pon Netflix", "salta la intro en Netflix"]},
+         "steps": ["key space pauses, key s skips the intro"]},
+        {"id": "f2", "name": "hotels", "when": "look for a hotel in {city} for some dates",
+         "said": {"en": ["look|find a hotel in {city}"], "es": ["busca un hotel en {ciudad}"]}, "steps": ["key mod+t"]}
+    ]}"#;
+
+    #[test]
+    fn one_learned_for_a_single_case_does_not_go_in_its_place() {
+        let dir = Folder::new("case");
+        let m = dir.open(Os::Linux, MANY);
+        let intro = m.apply(learned("skip the intro on Netflix", "salta la intro en Netflix"), &none(), "reflection").unwrap();
+        let bilbao = m.apply(learned("look for a hotel in Bilbao", "busca un hotel en Bilbao"), &none(), "reflection").unwrap();
+        // When that is what is asked, it wins.
+        for words in ["Salta la intro en Netflix, por favor", "Skip the intro on Netflix"] {
+            assert_eq!(ids(&m, words), std::slice::from_ref(&intro), "{words}");
+        }
+        assert_eq!(ids(&m, "Busca un hotel en Bilbao para el viernes"), std::slice::from_ref(&bilbao));
+        // For everything else there is the one of the catalog.
+        assert_eq!(ids(&m, "Pausa Netflix"), ["f1"]);
+        assert_eq!(ids(&m, "Find a hotel in Paris").last().unwrap(), "f2");
+        assert_eq!(ids(&m, "Busca un hotel en París").last().unwrap(), "f2");
+        // Also after giving it with the first words.
+        assert_eq!(m.search("Busca un hotel en París", None, std::slice::from_ref(&bilbao)).recipes.len(), 1);
+        // One that is for any city goes in its place, however they ask for it.
+        let any = m.apply(learned("find a hotel in {city}", "encuentra un hotel en {ciudad}"), &none(), "reflection").unwrap();
+        let found = ids(&m, "Busca un hotel en París");
+        assert!(found.contains(&any) && !found.contains(&"f2".to_string()), "{found:?}");
+    }
+
+    #[test]
+    fn to_correct_one_of_its_tasks_is_not_to_correct_it() {
+        let dir = Folder::new("one-of-many");
+        let m = dir.open(Os::Linux, MANY);
+        let intro = m.apply(fixed("f1", "skip the intro on Netflix", "key s"), &none(), "reflection").unwrap();
+        assert_eq!((ids(&m, "Skip the intro on Netflix"), ids(&m, "Pausa Netflix")), (vec![intro.clone()], vec!["f1".to_string()]));
+        let bilbao = m.apply(fixed("f2", "look for a hotel in Bilbao", "key ctrl+l"), &none(), "reflection").unwrap();
+        assert_eq!(ids(&m, "Find a hotel in Paris").last().unwrap(), "f2");
+        // They are apart: to forget one of them is not to forget the other.
+        assert_eq!(m.export()["recipes"].as_array().unwrap().len(), 4);
+        assert!(m.remove(&intro) && m.remove(&bilbao));
+        assert_eq!((ids(&m, "Skip the intro on Netflix"), ids(&m, "Find a hotel in Bilbao")), (vec!["f1".to_string()], vec!["f2".to_string()]));
+        // With the whole of it corrected, it goes in its place for all of them.
+        let whole = m.apply(fixed("f1", "control what is playing on Netflix", "key k pauses"), &none(), "reflection").unwrap();
+        assert_eq!(ids(&m, "Pausa Netflix"), std::slice::from_ref(&whole));
+        assert!(m.remove(&whole) && ids(&m, "Pausa Netflix").is_empty());
     }
 
     #[test]
@@ -1100,14 +1188,40 @@ mod tests {
         }
     }
 
-    /// While the user speaks: next to what takes looking for it in all that was learned, it cannot be noticed.
+    /// The keys of a player are many recipes in one: whoever learned one of them still needs the others.
+    #[test]
+    fn what_was_learned_for_one_case_hides_none_of_the_app() {
+        for (when, said, words, same, other) in [
+            ("skip the intro on Netflix", "salta la intro en Netflix", "Salta la intro en Netflix", "Skip the intro on Netflix", "Pausa Netflix"),
+            ("turn on the subtitles of the YouTube video", "pon los subtítulos en YouTube", "Pon los subtítulos en YouTube",
+             "Turn on the subtitles of the YouTube video", "Pon YouTube a pantalla completa"),
+            ("number the pages of a Google Doc", "numera las páginas de mi Google Doc", "Numera las páginas de mi Google Doc",
+             "Number the pages of my Google Doc", "Descarga mi Google Doc en PDF"),
+            ("put Chrome in dark mode", "pon Chrome en modo oscuro", "Pon Chrome en modo oscuro", "Put Chrome in dark mode", "Pon Chrome en modo claro"),
+            ("send the monthly report to the accountant with Gmail", "manda el informe mensual a la gestoría con Gmail",
+             "Manda el informe mensual a la gestoría con Gmail", "Send the monthly report to the accountant with Gmail",
+             "Manda un correo con Gmail a Ana diciendo que ya voy"),
+        ] {
+            let dir = Folder::new("one-case");
+            let m = dir.open(Os::Linux, OF_THE_APP);
+            let its_own = ids(&m, other);
+            assert_eq!(its_own.len(), 1, "{other}");
+            let own = m.apply(learned(when, said), &none(), "reflection").unwrap();
+            for words in [words, same] {
+                assert_eq!(ids(&m, words), std::slice::from_ref(&own), "{words}");
+            }
+            assert_eq!(ids(&m, other).last(), its_own.last(), "{other}, having learned to {when}");
+        }
+    }
+
+    /// While the user speaks: next to what takes looking for it in all that was learned, it cannot be noticed. Not even when
+    /// all of it is about the same app.
     #[test]
     fn looking_in_the_catalog_takes_no_time_next_to_many_learned_ones() {
         let dir = Folder::new("speed");
         let recipe = |n: usize| {
-            let place = if n.is_multiple_of(5) { "WhatsApp".to_string() } else { format!("place{}", n % 11) };
-            let when = format!("do thing number{n} with the tool{} of the {place}", n % 37);
-            json!({"id": format!("r{n}"), "when": when, "app": "chrome", "steps": ["key ctrl+l", "type {what}", "click the first one"]})
+            let (when, said) = (format!("do thing number{n} with the tool{} of WhatsApp", n % 37), format!("haz la cosa número{n} de WhatsApp"));
+            json!({"id": format!("r{n}"), "when": when, "said": said, "app": "chrome", "steps": ["key ctrl+l", "type {what}", "click the first one"]})
         };
         let many: Vec<Value> = (1..=MAX_RECIPES).map(recipe).collect();
         std::fs::write(dir.0.join("recipes.json"), json!({"recipes": many}).to_string()).unwrap();

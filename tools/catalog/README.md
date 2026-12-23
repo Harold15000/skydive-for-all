@@ -96,6 +96,7 @@ is compared with what it takes without it where it was proven, if the task is th
    |---|---|
    | `name` | how the tool and the tasks call it |
    | `systems` | `windows`, `mac`, `linux`; without it, all of them. The tool takes out the ones where it fails, and `not_on` says why |
+   | `many` | `true` if it is for many tasks, as the keys of a player: what the user learned for one of them does not hide it for the others |
    | `when` | what it is for, in English: the model reads it |
    | `said` | how people ask for it, in `en`, `es`, `fr`, `de`, `pt` and `it`. The first one is a sentence, with gaps for what changes: `play {song} on YouTube`. The others can be shorter and have several words for the same: `play\|put\|watch {song} on YouTube`, `write\|send … Gmail` |
    | `not` | the words that say that it is another task, in any language: `full screen`, for the one that plays a song |

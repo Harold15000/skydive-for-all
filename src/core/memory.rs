@@ -316,26 +316,25 @@ impl Memory {
     /// their own for that, it goes in its place.
     fn add_factory(&self, s: &State, learned: &[Learned], words: &str, app: Option<&str>, skip: &[String], found: &mut Found) {
         let mut places = MAX_GIVEN.saturating_sub(skip.len() + found.recipes.len());
+        let spoken: HashSet<String> = terms(words).into_iter().collect();
         let is_there = |r: &&Recipe| skip.contains(&r.id) || found.recipes.iter().any(|f| f.id == r.id);
-        let mut own: Vec<&Recipe> = s.learned.value.recipes.iter().filter(is_there).collect();
+        let mut given: Vec<Learned> = s.learned.value.recipes.iter().filter(is_there).map(Learned::new).collect();
         for (score, entry) in self.catalog.search(words, app) {
             if places == 0 {
                 break;
             }
             let recipe = s.local.value.recipe(entry);
-            if skip.contains(&recipe.id) || s.is_forgotten(entry) || own.iter().any(|r| entry.same_task(&r.when, &r.said)) {
+            let corrects = |l: &Learned| s.local.value.corrected_by(entry) == Some(l.recipe.id.as_str());
+            let is_mine = |l: &&Learned| corrects(l) || entry.leaves_its_place_to(l, &spoken);
+            if skip.contains(&recipe.id) || s.is_forgotten(entry) || given.iter().any(|l| is_mine(&l)) {
                 continue;
             }
-            // Learned with other words, the search has not found it. Only the ones that share one are looked into: reading
-            // them all would take longer than the search.
-            let near: HashSet<String> = terms(&recipe.when).into_iter().chain(terms(words)).collect();
-            let shares = |l: &&Learned| !l.when.is_disjoint(&near) || !l.said.is_disjoint(&near);
-            let mine = learned.iter().filter(shares).map(|l| l.recipe).filter(|r| entry.same_task(&r.when, &r.said));
-            let mine = mine.max_by_key(|r| (s.local.value.corrected_by(entry) == Some(r.id.as_str()), r.wins));
+            // Learned with other words, the search has not found it.
+            let mine = learned.iter().filter(is_mine).max_by_key(|l| (corrects(l), l.recipe.wins)).map(|l| l.recipe);
             if mine.is_none() && !self.is_given(&recipe) {
                 continue;
             }
-            own.extend(mine);
+            given.extend(mine.map(Learned::new));
             found.recipes.push(mine.cloned().unwrap_or(recipe));
             found.scores.push(score);
             places -= 1;
@@ -481,7 +480,7 @@ impl Memory {
                     return Err("forgotten");
                 }
                 // With the id of one and the words of another task, it corrects nothing.
-                let corrected = corrected.filter(|e| e.same_task(&when, &said));
+                let corrected = corrected.filter(|e| e.is_corrected_by(&when, &said));
                 let as_it_came = corrected.map(|e| s.local.value.recipe(e));
                 let mine = s.learned.value.recipes.iter().find(|r| id.as_ref() == Some(&r.id));
                 // The lines that a correction leaves as they were do not come from this task.
