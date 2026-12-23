@@ -55,6 +55,7 @@ const LOOK_UP_MS: f64 = 5_000.0;
 const MOST_JOBS: usize = 3;
 /// The answer of a job is waited for this long.
 const JOB_MS: f64 = 3.0 * 3_600_000.0;
+const JOB_CHARS: usize = 160;
 /// The lines about the orders that the service has not taken yet.
 const MOST_UNTOLD: usize = 100;
 /// What the service still has to forget, in the data folder: the app can be closed before it hears of it.
@@ -97,6 +98,8 @@ pub enum Handed {
     Refused(Option<String>),
     /// It arrived, or may have, and the service did not say that it took it.
     Unknown,
+    /// The user went on before it went out, so it did not.
+    Dropped,
 }
 
 /// A job that the service took.
@@ -105,6 +108,34 @@ pub struct Job {
     service: Service,
     /// As it came: a text or a number.
     id: Value,
+}
+
+/// How a job that was taken ended.
+enum Came {
+    Answer(String),
+    /// It is over, and there is nothing to read.
+    Nothing,
+    /// It was waited for long enough.
+    Late,
+}
+
+/// Which job it is here: the order that gave it and its place in it.
+type JobId = (u64, usize);
+
+#[derive(Clone, Copy, PartialEq)]
+enum Stage {
+    /// It went out, and the service has not said anything yet.
+    Sent,
+    Taken,
+    /// It did not say that it took it, nor will it.
+    Unknown,
+}
+
+/// A job that went out and whose answer the user has not seen: the model has to know, or it would give it again.
+struct UnderWay {
+    id: JobId,
+    job: String,
+    stage: Stage,
 }
 
 struct State {
@@ -117,8 +148,8 @@ struct State {
     warming: bool,
     given: Given,
     given_at: f64,
-    /// It is being asked for them now.
-    asking: bool,
+    /// The one that is being asked for them now.
+    asking: Option<Service>,
     /// Whether it answered the last time. None: it has not been asked yet.
     answers: Option<bool>,
     /// What goes with the order that is open, and which of the two commands it has.
@@ -138,6 +169,7 @@ struct State {
     known: HashSet<String>,
     look_ups: usize,
     jobs: usize,
+    under_way: Vec<UnderWay>,
     /// What the service has not been told yet, with the path that each thing goes to.
     untold: VecDeque<(&'static str, Value)>,
     telling: bool,
@@ -171,6 +203,18 @@ struct Attached {
     memory: Arc<Memory>,
 }
 
+/// A text of others, to go between the marks of a file: none of it can end that file and go on as if it were from outside.
+fn inside(text: &str) -> String {
+    // Whatever there is between its letters, seen or not, it would still read as the end.
+    let ends = |rest: &str| {
+        let letters: String = rest.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '/').take(5).collect();
+        letters.eq_ignore_ascii_case("/file")
+    };
+    let mut pieces = text.split('<');
+    let first = pieces.next().unwrap_or("").to_string();
+    pieces.fold(first, |text, rest| text + if ends(rest) { "(" } else { "<" } + rest)
+}
+
 /// The message that goes after the fixed instructions, and how many texts did not fit in it. None if there is nothing to
 /// say.
 fn block(files: &[(String, String)], given: &Given) -> (Option<Arc<String>>, usize) {
@@ -179,8 +223,7 @@ fn block(files: &[(String, String)], given: &Given) -> (Option<Arc<String>>, usi
     let mut text = String::new();
     let mut out = vec![];
     for (name, content) in files.iter().chain(&given.files) {
-        // None of it can end its file and go on as if it were from outside.
-        let content = content.trim().replace("</file", "< /file");
+        let content = inside(content.trim());
         if content.is_empty() {
             continue;
         }
@@ -262,7 +305,7 @@ impl Context {
                 warming: false,
                 given: Given::default(),
                 given_at: f64::NEG_INFINITY,
-                asking: false,
+                asking: None,
                 answers: None,
                 carried: None,
                 can_look_up: false,
@@ -276,6 +319,7 @@ impl Context {
                 known: HashSet::new(),
                 look_ups: 0,
                 jobs: 0,
+                under_way: vec![],
                 untold: VecDeque::new(),
                 telling: false,
                 forgets: 0,
@@ -421,7 +465,7 @@ impl Context {
             }
             if then.is_some() {
                 // What takes longer goes with the order, but the model is not kept cold for it.
-                me.wait(|s| is_reading(s, WARMING_MS) || (s.asking && s.answers != Some(false)), WARMING_MS);
+                me.wait(|s| is_reading(s, WARMING_MS) || (s.asking.is_some() && s.answers != Some(false)), WARMING_MS);
             }
             me.lock().warming = false;
             if let Some(then) = then {
@@ -433,14 +477,15 @@ impl Context {
         }
     }
 
-    /// Asks the service for its texts on another thread, unless it is being asked already.
+    /// Asks the service for its texts on another thread, unless it is being asked already. Another one that was there before
+    /// and does not answer is not waited for.
     fn ask_soon(&self, service: &Service) {
-        if std::mem::replace(&mut self.lock().asking, true) {
+        if self.lock().asking.replace(service.clone()).as_ref() == Some(service) {
             return;
         }
         let service = service.clone();
         if !self.spawn("context-ask", move |me| me.ask(&service)) {
-            self.lock().asking = false;
+            self.lock().asking = None;
         }
     }
 
@@ -448,7 +493,9 @@ impl Context {
         let started = now_ms();
         let answer = service.ask("/context", &json!({}), 2_000);
         let mut s = self.lock();
-        s.asking = false;
+        if s.asking.as_ref() == Some(service) {
+            s.asking = None;
+        }
         // If the settings say another one by now, this one no longer counts.
         if s.settings.service.as_ref() == Some(service) {
             s.answers = Some(answer.is_ok());
@@ -500,6 +547,8 @@ impl Context {
         s.known.clear();
         s.look_ups = 0;
         s.jobs = 0;
+        // What is known of these does not change any more, and the text of the last orders says it.
+        s.under_way.retain(|w| w.stage != Stage::Unknown);
     }
 
     /// The order begins: what goes with it from here to its end.
@@ -513,7 +562,7 @@ impl Context {
             if !is_fresh {
                 self.ask_soon(service);
             }
-            self.wait_while(|s| s.asking && s.answers == Some(true));
+            self.wait_while(|s| s.asking.is_some() && s.answers == Some(true));
         }
         self.wait_while(|s| is_reading(s, PATIENCE_MS));
         let (texts, given) = (self.texts(&settings.files), self.given());
@@ -594,7 +643,7 @@ impl Context {
     }
 
     /// Keeps what was found for the next request, if the order is still the same: the newest things, which are those of the
-    /// most words. `again`: also what it already got.
+    /// most words. `again`: also what it already got, and it counts what was going to come anyway.
     fn keep(&self, items: &[Value], order: u64, again: bool) -> usize {
         let mut s = self.lock();
         if s.order != order {
@@ -602,7 +651,9 @@ impl Context {
         }
         let mut new = 0;
         for line in items.iter().filter_map(item).take(MOST_FOUND) {
-            if (s.known.insert(line.clone()) || again) && !s.found.contains(&line) {
+            if s.found.contains(&line) {
+                new += usize::from(again);
+            } else if s.known.insert(line.clone()) || again {
                 s.found.push(line);
                 new += 1;
             }
@@ -677,20 +728,54 @@ unless the user asked for that very thing: tell them what it says instead. Leave
 
     // MARK: Long jobs
 
-    /// Gives a job to the service. `words`: those of the user, so that it can tell what they asked from what the model made
-    /// of it.
-    fn hand_over(&self, job: &str, words: &[String]) -> Handed {
+    /// Gives a job to the service, if `goes` still says so when there is a connection. `words`: those of the user, so that
+    /// it can tell what they asked from what the model made of it.
+    fn hand_over(&self, job: &str, words: &[String], goes: &dyn Fn() -> bool) -> Handed {
         let Some(service) = self.lock().settings.service.clone() else { return Handed::Refused(None) };
-        let why = match service.ask("/job", &json!({"job": job, "words": words}), 5_000) {
+        let why = match service.ask_if("/job", &json!({"job": job, "words": words}), 5_000, goes) {
             Ok(answer) => match (answer["refused"].as_str().map(|why| quoted(why, 200)), &answer["id"]) {
                 (Some(why), _) if !why.is_empty() => return Handed::Refused(Some(why)),
                 (_, id @ (Value::String(_) | Value::Number(_))) => return Handed::Taken(Job { service, id: id.clone() }),
                 _ => "no_id",
             },
+            Err(service::NOT_SENT) => return Handed::Dropped,
             Err(why) => why,
         };
         self.write("context_failed", json!({"what": "job", "why": why}));
         if service::was_not_taken(why) { Handed::Refused(None) } else { Handed::Unknown }
+    }
+
+    /// A job goes out now.
+    fn goes_out(&self, id: JobId, job: &str) {
+        self.lock().under_way.push(UnderWay { id, job: job.to_string(), stage: Stage::Sent });
+    }
+
+    /// What is known now of a job that went out. None: it is over, and the user knows how.
+    fn settle(&self, id: JobId, stage: Option<Stage>) {
+        let mut s = self.lock();
+        match stage {
+            Some(stage) => s.under_way.iter_mut().filter(|w| w.id == id).for_each(|w| w.stage = stage),
+            None => s.under_way.retain(|w| w.id != id),
+        }
+    }
+
+    /// The jobs that went out and have no answer yet, for the model: its other texts only have the last things that it did.
+    /// Nothing if there is none.
+    pub fn under_way(&self) -> String {
+        let s = self.lock();
+        let line = |w: &UnderWay| {
+            let doubt = if w.stage == Stage::Taken { "" } else { " (nobody said that they took it)" };
+            format!("\"{}\"{doubt}", quoted(&w.job, JOB_CHARS))
+        };
+        let jobs: Vec<String> = s.under_way.iter().map(line).collect();
+        if jobs.is_empty() {
+            return String::new();
+        }
+        format!(
+            " Already handed over, with no answer yet: {}. The user will see the answer when it comes: do not give it again \
+nor do it here, unless they ask for that.",
+            jobs.join("; ")
+        )
     }
 
     /// An order ended. The service is told on another thread, along with what it did not take before.
@@ -721,8 +806,10 @@ unless the user asked for that very thing: tell them what it says instead. Leave
             s.searched.clear();
             s.found.clear();
             s.known.clear();
+            s.under_way.clear();
             s.untold.clear();
-            if s.settings.service.is_none() {
+            // One that is out of the settings for a while hears of it when it is back.
+            if s.settings.service.is_none() && s.last.is_none() {
                 return;
             }
             // It can arrive after the next orders, which are not to be forgotten.
@@ -730,6 +817,13 @@ unless the user asked for that very thing: tell them what it says instead. Leave
         }
         self.keep_to_forget();
         self.tell();
+    }
+
+    /// The app closes. What the user deleted meanwhile, with no order after it, is to be forgotten all the same.
+    pub fn close(&self) {
+        if self.is_wiped() {
+            self.forget();
+        }
     }
 
     fn tell(&self) {
@@ -746,17 +840,22 @@ unless the user asked for that very thing: tell them what it says instead. Leave
                 let is_wiped = me.is_wiped();
                 let next = {
                     let mut s = me.lock();
-                    if is_wiped {
-                        // The brain will ask to forget them when it sees it. Until then, none goes.
-                        s.untold.retain(|(path, _)| *path != "/done");
-                    }
-                    let next = s.untold.front().filter(|said| failed.as_ref() != Some(*said)).cloned();
+                    // If they are to be forgotten, the brain will ask for it when it sees it. Until then, none goes.
+                    let next = s.untold.front().filter(|said| !(is_wiped && said.0 == "/done"));
+                    let next = next.filter(|said| failed.as_ref() != Some(*said)).cloned();
                     let next = next.zip(s.settings.service.clone());
                     s.telling = next.is_some();
                     next
                 };
                 let Some((said, service)) = next else { return };
-                let told = service.tell(said.0, &said.1);
+                let told = if said.0 == "/forget" {
+                    // Its clock can be another one, and this can come much later.
+                    let mut body = said.1.clone();
+                    body["now_ms"] = json!(wall_ms(now_ms()).round());
+                    service.tell(said.0, &body)
+                } else {
+                    service.tell(said.0, &said.1)
+                };
                 // One that does not have that path does not want to know, and what it refuses it would refuse again.
                 let is_over = matches!(told, Ok(()) | Err(service::NO_PATH | service::REFUSED));
                 if let Err(why) = told
@@ -826,17 +925,26 @@ unless the user asked for that very thing: tell them what it says instead. Leave
 }
 
 impl Job {
-    /// Its answer, once it is there. None if it does not come, or if `stop`.
-    fn answer(&self, stop: &dyn Fn() -> bool) -> Option<String> {
+    /// How it ends, once it does. None if `stop`.
+    fn answer(&self, stop: &dyn Fn() -> bool) -> Option<Came> {
         let started = now_ms();
         let mut failures = 0;
-        while !stop() && now_ms() - started < JOB_MS {
+        // How many times in a row it said that it does not have that job: another program can answer for it while it starts.
+        let mut denied = 0;
+        while !stop() {
             let asked = now_ms();
-            match self.service.ask("/job/result", &json!({"id": self.id, "wait_s": 20}), 30_000) {
+            if asked - started > JOB_MS {
+                return Some(Came::Late);
+            }
+            let answer = self.service.ask("/job/result", &json!({"id": self.id, "wait_s": 20}), 30_000);
+            denied = if matches!(answer, Err(service::NO_PATH | service::REFUSED)) { denied + 1 } else { 0 };
+            match answer {
                 Ok(answer) if answer["done"] == true => {
-                    return answer["text"].as_str().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
+                    let text = answer["text"].as_str().map_or("", str::trim);
+                    return Some(if text.is_empty() { Came::Nothing } else { Came::Answer(text.to_string()) });
                 }
                 Ok(_) => failures = 0,
+                Err(_) if denied == 3 => return Some(Came::Nothing),
                 Err(_) => failures += 1,
             }
             // Also a service that answers at once is asked once a second, and one that is not there, less and less.
@@ -854,6 +962,11 @@ fn command<'a>(line: &'a str, name: &str) -> Option<&'a str> {
     let line = line.trim().trim_matches('`').trim_start_matches(['-', '*']).trim_start();
     let rest = line.strip_prefix(name)?;
     (rest.is_empty() || rest.starts_with([' ', '\t', ':'])).then(|| rest.trim_start_matches(':').trim())
+}
+
+/// What the model wrote for the service in that line. Like what it types, nothing of it is learned.
+pub fn written(line: &str) -> Option<&str> {
+    ["look_up", "hand_over"].iter().find_map(|name| command(line, name))
 }
 
 /// What others wrote, to go between quotes: on one line, and with none of its own that could close them.

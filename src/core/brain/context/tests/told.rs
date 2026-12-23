@@ -89,9 +89,8 @@ fn what_it_has_to_forget_is_told_also_when_the_app_was_closed_meanwhile() {
     s.until("the try", || !fake.asked("/forget").is_empty());
     s.quiet();
     let asked = fake.asked("/forget")[0].clone();
+    assert_eq!(serde_json::from_str::<Value>(&kept).unwrap(), json!({"until_ms": asked["until_ms"]}), "only until when");
     s.close();
-    assert_eq!(std::fs::read_to_string(folder.join(TO_FORGET_FILE)).unwrap(), kept);
-    assert_eq!(serde_json::from_str::<Value>(&kept).unwrap(), asked, "only until when");
 
     up.store(true, Ordering::SeqCst);
     let before = fake.asked("/forget").len();
@@ -99,8 +98,54 @@ fn what_it_has_to_forget_is_told_also_when_the_app_was_closed_meanwhile() {
     s.press();
     s.until("that it forgets", || fake.asked("/forget").len() > before);
     s.quiet();
-    assert_eq!(fake.asked("/forget").last(), Some(&asked));
+    let last = fake.asked("/forget").last().unwrap().clone();
+    assert!(last["until_ms"].as_f64() >= asked["until_ms"].as_f64(), "{last}");
+    // With the time that it is here when it is asked, for a service whose clock is another one.
+    assert!(last["now_ms"].as_f64() > asked["now_ms"].as_f64() && asked["now_ms"].as_f64() >= asked["until_ms"].as_f64(), "{asked} {last}");
     assert!(s.untold().is_empty() && !folder.join(TO_FORGET_FILE).exists());
+}
+
+#[test]
+fn what_is_deleted_before_closing_the_app_is_forgotten_too() {
+    let fake = Fake::start(|path, _| full(path, json!([])));
+    let folder = folder("told-deleted-closed");
+    let s = opened(&folder, &fake.url);
+    s.order("something to forget");
+    s.quiet();
+    std::fs::remove_file(folder.join("conversation.json")).unwrap();
+    s.close();
+    let s = opened(&folder, &fake.url);
+    s.order("open the door");
+    s.until("that it forgets", || !fake.asked("/forget").is_empty());
+    s.quiet();
+    let (until, done) = (fake.asked("/forget")[0]["until_ms"].as_f64().unwrap(), fake.asked("/done"));
+    assert!(done[0]["at_ms"].as_f64().unwrap() <= until && until <= done.last().unwrap()["at_ms"].as_f64().unwrap());
+}
+
+#[test]
+fn a_service_that_is_out_of_the_settings_for_a_while_forgets_when_it_is_back() {
+    let fake = Fake::start(|path, _| full(path, json!([])));
+    let folder = folder("told-out");
+    let settings = format!("context_service = {}", fake.url);
+    let s = session(folder.clone(), &settings, done);
+    s.order("something to forget");
+    s.quiet();
+    std::fs::write(folder.join(crate::brand::CONFIG_FILE), "# nothing\n").unwrap();
+    s.order("what time is it");
+    s.memory.conversation.clear();
+    s.brain.lessons.context.forget();
+    assert!(folder.join(TO_FORGET_FILE).exists());
+    std::fs::write(folder.join(crate::brand::CONFIG_FILE), &settings).unwrap();
+    s.order("open the door");
+    s.until("that it forgets", || !fake.asked("/forget").is_empty());
+    s.quiet();
+    assert!(!folder.join(TO_FORGET_FILE).exists());
+
+    // An app that never had one writes nothing.
+    let s = session(self::folder("told-none"), "", done);
+    s.order("open the door");
+    s.brain.lessons.context.forget();
+    assert!(!s.folder.join(TO_FORGET_FILE).exists() && s.untold().is_empty());
 }
 
 #[test]

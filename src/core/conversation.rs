@@ -13,6 +13,7 @@
 //! - With `memory = no`, nothing is written, and the file is deleted when the app starts. It then only lasts while the app is
 //!   open.
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::SystemTime;
@@ -103,6 +104,11 @@ fn modified(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
+/// Not there, which is not the same as one that cannot be looked at now.
+fn is_deleted(path: &Path) -> bool {
+    std::fs::metadata(path).is_err_and(|e| e.kind() == ErrorKind::NotFound)
+}
+
 fn read(path: &Path) -> Vec<Entry> {
     let text = std::fs::read_to_string(path).unwrap_or_default();
     let mut entries: Vec<Entry> = serde_json::from_str(&text).unwrap_or_default();
@@ -169,7 +175,7 @@ impl Conversation {
     fn lock(&self) -> MutexGuard<'_, State> {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(path) = self.path.as_ref().filter(|_| s.seen.is_some())
-            && modified(path).is_none()
+            && is_deleted(path)
         {
             *s = State { wiped: true, ..State::default() };
         }
@@ -220,9 +226,11 @@ impl Conversation {
         std::mem::take(&mut self.lock().wiped)
     }
 
-    /// The same, without telling that it was asked.
+    /// The same, without telling that it was asked. Nothing is forgotten for looking at it: the file can come back, if
+    /// another program took it away for an instant.
     pub fn is_wiped(&self) -> bool {
-        self.lock().wiped
+        let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        s.wiped || (s.seen.is_some() && self.path.as_ref().is_some_and(|p| is_deleted(p)))
     }
 
     pub fn export(&self) -> Value {

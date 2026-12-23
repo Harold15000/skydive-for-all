@@ -4,7 +4,7 @@ use super::*;
 use crate::run::hud::Hud;
 
 /// All that the model was told, in one text.
-fn read(request: &Request) -> String {
+pub fn read(request: &Request) -> String {
     request.history.iter().map(|m| m.content.as_str()).collect::<Vec<_>>().join("\n")
 }
 
@@ -14,7 +14,7 @@ fn gives(job: &'static str) -> impl Fn(&Request) -> Vec<String> + Send + Sync + 
 }
 
 /// A service whose job is ready when the test says.
-fn waits(ready: &Arc<AtomicBool>) -> Fake {
+pub fn waits(ready: &Arc<AtomicBool>) -> Fake {
     let ready = ready.clone();
     Fake::start(move |path, _| match path {
         "/job/result" if !ready.load(Ordering::SeqCst) => (200, json!({"done": false})),

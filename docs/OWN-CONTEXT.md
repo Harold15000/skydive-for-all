@@ -37,7 +37,8 @@ context_service = http://127.0.0.1:8080
 The app sends a POST with JSON to the paths below and expects 200 and JSON; to `/done` and `/forget`, any 2xx is enough.
 The address can have a path of its own, which goes before them. If the data folder has a file `context-key.txt`, its text
 goes in each request as `Authorization: Bearer TEXT`. Without `https`, only `localhost` and numbers of this computer or of
-a private network work, such as `http://192.168.1.20:8080`. An address that cannot be used is in the log as
+a private network work, such as `http://192.168.1.20:8080`. With it, the certificate has to be one that a browser would
+take: the app does not know those that you made yourself. An address that cannot be used is in the log as
 `context_failed`, with `settings`.
 
 | Path | When | Body | Answer |
@@ -48,7 +49,7 @@ a private network work, such as `http://192.168.1.20:8080`. An address that cann
 | `/job` | The model hands over a long job | `job`, and `words`: what you said | `id`, a text or a number, or `refused`: why not |
 | `/job/result` | Again and again, for 3 hours at most | `id`, `wait_s`: how long to wait for it | `done`: false, or true and `text`, which is shown to you |
 | `/done` | An order ended | See below | Anything |
-| `/forget` | You made the app forget what you asked | `until_ms`: the orders that ended by then, in milliseconds since 1970 | Anything |
+| `/forget` | You made the app forget what you asked | `until_ms`: the orders that ended by then, in milliseconds since 1970. `now_ms`: the time in the app, if your clock is another one | Anything |
 
 Only `/context` is needed. If it does not say `look_up`, nothing is searched; if it does not say `hand_over`, no job is
 handed over. Answer 404 to `/done` and `/forget` if you do not want them.
@@ -62,13 +63,17 @@ handed over. Answer 404 to `/done` and `/forget` if you do not want them.
   that it is `mail` or an `invitation`: what those ask for is told to you, not done. That makes it safer to search in what
   others write, but not safe: leave out what it should not read.
 - A job is given when you have finished speaking, three at most in one order, and has the words that you said beside those
-  of the model, so that the service can tell one from the other. Its answer is shown when nothing is running, and your next
-  order knows of it. If the app is closed before, it is not shown.
+  of the model, so that the service can tell one from the other. If you stop the order, or say something else, before it
+  goes out, it does not go. Until its answer comes, the model knows in every order that it is under way.
 - Answer `/job` as soon as it is written down, before you do it. If the answer fails or does not come, the job may have
   been taken: it is not given again, and you are told. `refused` is read by the model and can be shown to you.
+- The answer of a job is shown when nothing is running, and your next order knows of it. You are also told if it ends with
+  no `text`, or if `/job/result` answers 404 three times in a row: the service no longer has it. If the app is closed
+  before, nothing is shown.
 - When you make the app forget, the answers of the jobs from before are no longer shown, and what the service was not told
   yet is never told. `/forget` is asked again until the service takes it, also after the app is closed, so it can come after
-  newer orders. If you delete `conversation.json` while the app is closed, the service is not told.
+  newer orders. The service is not told if you delete `conversation.json` while the app is closed, nor if the setting was
+  empty since the app was opened.
 
 `/done` has one object per order:
 

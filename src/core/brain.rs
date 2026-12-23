@@ -1129,6 +1129,7 @@ the same one again if it is not finished, or end the task."
         self.gate.close();
         self.stop_task(Rejection::Cancelled, true, None);
         self.shut.store(true, Ordering::SeqCst);
+        self.lessons.context.close();
         let mut s = self.lock();
         if let Some(c) = &s.reader_cancel {
             c.store(true, Ordering::SeqCst);
@@ -1214,7 +1215,7 @@ the same one again if it is not finished, or end the task."
     /// repeated, and the log for reflection, which will arrive when there is calm.
     fn learn_from(&self, s: &mut State, outcome: &str, reason: Option<Rejection>) {
         let draft = std::mem::take(&mut s.draft);
-        if !self.memory.is_enabled() || draft.said.is_empty() {
+        if !self.memory.is_enabled() || draft.unsaved || draft.said.is_empty() {
             return;
         }
         let now = now_ms();
@@ -1249,11 +1250,12 @@ the same one again if it is not finished, or end the task."
         let from = draft.from.min(s.history.len());
         let mut lines = vec![];
         // Also what was typed before the history was summed up, because the summary has it.
+        let written = |line: &str| line.strip_prefix("type ").or_else(|| context::written(line)).map(str::to_string);
         let mut typed: Vec<String> =
-            s.ledger.actions.iter().filter_map(|a| a.what.strip_prefix("type ")).map(|t| t.trim_end_matches('…').to_string()).collect();
+            s.ledger.actions.iter().filter_map(|a| written(&a.what)).map(|t| t.trim_end_matches('…').to_string()).collect();
         for m in &s.history[from..] {
             if m.role == "assistant" {
-                typed.extend(m.content.lines().filter_map(|l| l.strip_prefix("type ")).map(str::to_string));
+                typed.extend(m.content.lines().filter_map(written));
                 lines.push(format!("Assistant:\n{}", m.content));
             } else if !m.content.starts_with(RECIPES_LEAD) && !m.content.starts_with(context::FOUND_LEAD) {
                 lines.push(m.content.clone());
@@ -1994,6 +1996,10 @@ have changed things since, so only the new image counts. Never repeat what was s
             focus_text += &marks;
         }
         focus_text += &context::drawn_outside(&self.marks);
+        // With the chain, the model still has it from the first request.
+        if chain.is_none() {
+            focus_text += &self.lessons.context.under_way();
+        }
         s.wrote_note = false;
         let utterance = s.utterance;
         s.turn_count += 1;
