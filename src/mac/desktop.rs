@@ -31,6 +31,7 @@ use super::monitors::rooms;
 use crate::core::clock::{now_ms, sleep_ms};
 use crate::core::desktop::{AppInfo, AppLaunch, Desktop};
 use crate::core::geometry::{Point, Rect};
+use crate::core::rejection::Rejection;
 use crate::core::safety::{ElementRef, Pid, Target, WindowStamp};
 use crate::core::screens::{holding, moved};
 
@@ -216,16 +217,26 @@ fn element_at(at: Point) -> Option<CFRetained<AXUIElement>> {
     NonNull::new(found.cast_mut()).map(|p| unsafe { CFRetained::from_raw(p) })
 }
 
+/// The window of what is at a point, or that thing itself if it is in none.
+fn window_at(at: Point) -> Option<CFRetained<AXUIElement>> {
+    let element = element_at(at)?;
+    child(&element, "AXWindow").or(Some(element))
+}
+
 /// On a Mac the first click on a window that is not the one in use only brings it to the front, and what is under the pointer
 /// never hears of it. With two monitors there is always one like that. So the window comes to the front before the click.
-pub fn use_window_at(at: Point) {
+/// What was checked is what was there before: if something else is at the point after it, that does not get the click.
+pub fn use_window_at(at: Point) -> Result<(), Rejection> {
     /// What an app can take to come to the front. If it does not, the click goes all the same.
     const COMES_MS: f64 = 300.0;
     let is = |element: &AXUIElement, name: &str, what: &str| string(element, name).as_deref() == Some(what);
-    let Some(element) = element_at(at) else { return };
     // The menus and the Dock have no window, and take the first click as it is. So does the capsule.
-    let Some(window) = child(&element, "AXWindow").or(Some(element)).filter(|w| is(w, "AXRole", "AXWindow")) else { return };
-    let Some(pid) = pid_of(&window).filter(|pid| *pid != std::process::id() as Pid) else { return };
+    let Some(window) = window_at(at).filter(|w| is(w, "AXRole", "AXWindow")) else { return Ok(()) };
+    let Some(pid) = pid_of(&window).filter(|pid| *pid != std::process::id() as Pid) else { return Ok(()) };
+    // The panels of the system and of the menu bar work over the app that is in use, and take nothing from it.
+    if !running(pid).is_some_and(|a| a.activationPolicy() == NSApplicationActivationPolicy::Regular) {
+        return Ok(());
+    }
     let app = application(pid);
     let is_front = || value(&app, "AXFrontmost").and_then(|v| v.downcast::<CFBoolean>().ok()).is_some_and(|v| v.as_bool());
     // A sheet has the focus instead of the window that it belongs to.
@@ -233,7 +244,7 @@ pub fn use_window_at(at: Point) {
     let was_front = is_front();
     // In the app that is in front, only another of its windows: a list that opens over one of them would close.
     if was_front && (is_in_use() || !is(&window, "AXSubrole", "AXStandardWindow")) {
-        return;
+        return Ok(());
     }
     raise(&window);
     if !was_front {
@@ -243,6 +254,9 @@ pub fn use_window_at(at: Point) {
     while !(is_front() && is_in_use()) && now_ms() < until {
         sleep_ms(5.0);
     }
+    // A panel that hides with its app comes back with it, and can be over the window. If nothing answers, the click goes.
+    let is_other = window_at(at).is_some_and(|now| now != window && is(&now, "AXRole", "AXWindow"));
+    if is_other { Err(Rejection::WindowChanged) } else { Ok(()) }
 }
 
 fn ns(text: &str) -> Retained<NSString> {

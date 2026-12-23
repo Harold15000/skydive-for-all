@@ -364,15 +364,20 @@ impl InputSink for MacInput {
         }
         match action {
             InputAction::Click(p, count) => {
-                use_window_at(*p);
+                // Whoever stops the app waits for this to end: the click must not go out after they did.
+                let seen = self.hooks.takeovers();
+                use_window_at(*p)?;
+                if self.hooks.takeovers() != seen {
+                    return Err(Rejection::Superseded);
+                }
                 self.click(*p, CGEventType::LeftMouseDown, CGEventType::LeftMouseUp, CGMouseButton::Left, *count)
             }
             InputAction::RightClick(p) => {
                 self.click(*p, CGEventType::RightMouseDown, CGEventType::RightMouseUp, CGMouseButton::Right, 1)
             }
             InputAction::Move(p) => move_to(*p),
+            // The window stays where it is: in front, it could cover the place where this is going to be dropped.
             InputAction::DragDown(p) => {
-                use_window_at(*p);
                 self.modifiers_up()?;
                 move_to(*p)?;
                 sleep_ms(HOVER_MS);
