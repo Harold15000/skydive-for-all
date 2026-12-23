@@ -989,6 +989,19 @@ class Options(unittest.TestCase):
         for name in ("ignored_overlays", "blocked_keys", "blocked_apps"):
             self.assertEqual(self.given("--write", "--set", f"{name} = A").set, {name: "A"})
 
+    def test_what_the_tool_decides_in_each_run_cannot_be_changed(self):
+        # The limit of the money, what of the screen goes to the model, or which arm it is.
+        guard = {"only_new_windows": "yes", "allowed_apps": "b", "browser_profile": "p", "blocked_apps": "", "blocked_keys": ""}
+        bench = prove.Bench.__new__(prove.Bench)
+        bench.args, bench.installed = self.given(), []
+        with mock.patch.object(prove, "SYSTEM", "mac"), mock.patch.object(prove, "guard", lambda *_: guard):
+            its_own = set(bench._settings(1, True, {"in": "es-ES"}, "profile", None)) - prove.OF_THE_PLACE
+        self.assertIn("budget_usd", its_own)
+        for name in its_own:
+            with contextlib.redirect_stderr(io.StringIO()) as said, self.assertRaises(SystemExit, msg=name):
+                self.given("--set", f"{name} = 0")
+            self.assertIn(name, said.getvalue())
+
     def test_only_what_changes_what_is_tested_is_part_of_the_proof(self):
         self.assertEqual(self.given("--set", "ignored_overlays = A", "--set", "blocked_keys = alt+1").where,
                          {"system": prove.SYSTEM, "model": prove.MODEL, "tier": "standard"})
@@ -1022,7 +1035,15 @@ class WhatToRun(unittest.TestCase):
         tasks = {name: dict(TASK, say=TASK["say"] * 5) for name in "abcd"}
         self.assertEqual([turn for _, _, turn in self.jobs(tasks, only=["a"], arms=["with"])[1]], [0, 1, 2, 3, 4])
         self.assertEqual([turn for _, _, turn in self.jobs(tasks, only=["a"], arms=["with"], runs=2, first=3)[1]], [3, 4])
+        # The same line with the number of the first one goes on from there, and ends where it was going to end.
+        self.assertEqual([turn for _, _, turn in self.jobs(tasks, only=["a"], arms=["with"], first=3)[1]], [3, 4])
         self.assertEqual(self.jobs(tasks, runs=0)[1], [])
+
+    def test_the_command_of_each_version_can_end_with_the_money_that_it_has(self):
+        with mock.patch.object(sys, "argv", ["prove.py", "--app", "a", "--browser", "b"]):
+            args = prove.options()
+        jobs = prove.plan(args, prove.load(prove.CATALOG)["recipes"], prove.tasks_of("linux"))
+        self.assertLess(len(jobs) * prove.USUALLY + 2 * prove.A_RUN, args.budget)
 
     def test_a_name_that_is_not_one_is_said(self):
         for name in ("nobody", "c"):

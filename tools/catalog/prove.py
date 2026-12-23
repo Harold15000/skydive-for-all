@@ -63,6 +63,9 @@ OF_A_CHECK = {"url", "js", "site", "file", "answer", "preference", "is", "not_vi
 #: The lists of what this computer has: the ones of --set are added to the ones of `guard`. With any other setting, it is
 #: another test.
 OF_THE_PLACE = {"ignored_overlays", "blocked_keys", "blocked_apps"}
+#: What this program decides in each run: the money, what of the screen goes to the model, and whether there are recipes.
+ITS_OWN = {"port", "language", "budget_usd", "max_steps", "tier", "companion", "only_esc_stops", "catalog", "only_new_windows",
+           "allowed_apps", "browser_profile"}
 #: Why the app stops when the recipe has nothing to do with it. And, whatever the reason, when somebody took over.
 NOT_ITS_FAULT = {"modelFailed", "budgetSpent", "foreignScreen", "sessionLocked", "cancelledByUser"}
 #: The months in the languages of the tasks. What a page shows of one, however short, begins with its first three letters.
@@ -790,13 +793,13 @@ def options():
                                                    "the ones that were never measured like that")
     parser.add_argument("--runs", type=int, help=f"how many of each: if it is not said, {ENOUGH}, or as many as sentences has the "
                                                  "task. With 0, only what came out before")
-    parser.add_argument("--first", type=int, default=0, help="the number of the first run, to go on from others")
+    parser.add_argument("--first", type=int, default=0, help="the number of the first run, to go on from the ones before it")
     parser.add_argument("--write", action="store_true", help="write what comes out in catalog.json and pending.json")
     parser.add_argument("--tier", choices=tuple(SHARE), default="standard", help="fast costs double")
     parser.add_argument("--lanes", type=int, default=1, help="Linux: how many at the same time, each one on a screen of its own")
     parser.add_argument("--size", default="1920x1080", type=lambda s: tuple(int(n) for n in s.split("x")))
     parser.add_argument("--port", type=int, default=47830, help="the first of the ports: two for each lane")
-    parser.add_argument("--budget", type=float, default=0.5, help="the most to spend, in USD")
+    parser.add_argument("--budget", type=float, default=1, help="the most to spend, in USD")
     parser.add_argument("--work", type=lambda s: pathlib.Path(s).expanduser().resolve(), default=pathlib.Path("prove").resolve())
     parser.add_argument("--set", action="append", default=[], help="another setting of the app: --set 'effort = none'")
     parser.add_argument("--nobodys-computer", action="store_true", dest="clean",
@@ -813,6 +816,8 @@ def options():
     if any("=" not in line for line in args.set):
         parser.error("--set is 'name = value'")
     args.set = {k.strip(): v.strip() for k, v in (line.split("=", 1) for line in args.set)}
+    if its_own := sorted(ITS_OWN & set(args.set)):
+        parser.error(f"--set cannot change {', '.join(its_own)}: each run has its own")
     if args.write and (args.simulated or set(args.set) - OF_THE_PLACE):
         parser.error("what goes out is tested with the model and the settings that the app comes with")
     if args.simulated:
@@ -841,9 +846,9 @@ def plan(args, chosen, tasks):
     jobs = []
     for recipe in chosen:
         task = tasks[recipe["name"]]
-        runs = max(ENOUGH, len(task["say"])) if args.runs is None else args.runs
+        last = max(ENOUGH, len(task["say"])) if args.runs is None else args.first + args.runs
         arms = args.arms or (["with"] if known(recipe, task, args.where) else ["with", "without"])
-        jobs += [(recipe["name"], arm == "with", turn) for turn in range(args.first, args.first + runs) for arm in arms]
+        jobs += [(recipe["name"], arm == "with", turn) for turn in range(args.first, last) for arm in arms]
     return sorted(jobs, key=lambda job: job[2])
 
 
