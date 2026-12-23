@@ -237,7 +237,8 @@ pub fn ask(port: u16, token: &str, path: &str) -> Result<Value, String> {
     serde_json::from_slice(&answer.body).map_err(|e| format!("{path}: {e}"))
 }
 
-/// The port and the token of the app of this data folder.
+/// The port and the token of the app of this data folder. The token is read first: the app writes it the last, so a new one
+/// never goes to a port of before.
 fn address(data: &Path) -> Result<(u16, String), String> {
     let token = std::fs::read_to_string(data.join(crate::entry::TOKEN_FILE))
         .map_err(|_| concat!("there is no token: start ", app_name!(), " once.").to_string())?;

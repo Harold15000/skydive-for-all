@@ -293,6 +293,10 @@ fn a_ticket_opens_once_and_each_door_has_its_own_key() {
     let r = Room::new("doors", "", Some("one"));
     let ticket = r.ticket();
     let come_in = |ticket: &str| r.page("", "POST", "/panel/enter", &json!({"ticket": ticket}).to_string());
+    if cfg!(target_os = "linux") {
+        // Another user of the computer has read it, and does not spend it.
+        assert_eq!(r.entry.panel().door.enter(&ticket, ([127, 0, 0, 1], 1).into()), Err((401, "ticket")));
+    }
     let first = come_in(&ticket);
     assert_eq!(first.status, 200);
     let key = first.json()["key"].as_str().unwrap().to_string();
@@ -323,6 +327,36 @@ fn a_ticket_opens_once_and_each_door_has_its_own_key() {
     for secret in [&ticket, &key, &late, TOKEN] {
         assert!(!log.contains(secret));
     }
+}
+
+/// A page of anybody can lead the user here again and again.
+#[test]
+fn whoever_has_no_key_does_not_fill_the_log() {
+    let r = Room::new("noise", "", None);
+    let host = r.host();
+    let lines = || r.a.logged.lock().unwrap().iter().filter(|l| l["path"].as_str().is_some_and(|p| p.starts_with("/panel"))).count();
+    let mine = ("Host", host.as_str());
+    let link = [mine, ("Sec-Fetch-Site", "cross-site"), ("Sec-Fetch-Mode", "navigate"), ("Sec-Fetch-Dest", "document")];
+    for path in ["/panel", "/panel?a=1"] {
+        assert_eq!(r.ask("GET", path, &link, "").status, 200);
+    }
+    for path in ["/panel/page.js", "/panel/page.css", "/panel/texts"] {
+        assert_eq!(r.page("", "GET", path, "").status, 200);
+    }
+    assert_eq!(lines(), 0, "it says nothing of anybody");
+    for _ in 0..Visits::MOST_REFUSED / 2 {
+        for (answer, status) in [
+            (r.ask("GET", "/panel", &[mine, mine], ""), 400),
+            (r.page("", "POST", "/panel/enter", "{"), 400),
+            (r.page("", "GET", "/panel/nothing", ""), 401),
+            (r.ask("PUT", "/panel", &[mine], ""), 401),
+        ] {
+            assert_eq!(answer.status, status, "{}", answer.body);
+        }
+    }
+    assert_eq!(lines(), Visits::MOST_REFUSED);
+    r.enter();
+    assert_eq!(lines(), Visits::MOST_REFUSED + 1, "whoever comes in is always there");
 }
 
 #[test]
@@ -504,7 +538,9 @@ fn while_it_acts_only_what_quiets_it_works() {
 #[test]
 fn the_openai_key_goes_in_and_never_comes_out() {
     let openai = Fake::start(true, |_| vec![]);
-    let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let hangs_up = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let nobody = hangs_up.local_addr().unwrap();
+    std::thread::spawn(move || hangs_up.incoming().for_each(drop));
     let settings = |address: &str| format!("voice_languages = es\napi_url = {address}\n");
     let secret = "sk-a-secret-of-nobody-0123456789";
     let r = Room::new("key", &settings(&openai.base), None);
@@ -544,7 +580,7 @@ fn the_openai_key_goes_in_and_never_comes_out() {
     let answer = r.change(&key, "key", json!(secret));
     assert_eq!((answer.status, answer.error().as_str()), (409, "key"));
     assert!(r.a.news().is_empty() && !answer.body.contains(secret));
-    let r = Room::new("key-alone", &settings(&format!("http://{gone}/v1")), Some("sk-the-first-one"));
+    let r = Room::new("key-alone", &settings(&format!("http://{nobody}/v1")), Some("sk-the-first-one"));
     let key = r.enter();
     let answer = r.change(&key, "key", json!(secret));
     assert_eq!(answer.json()["message"], ui().panel("key_unchecked"));
@@ -724,8 +760,11 @@ fn it_opens_with_whatever_brings_a_window_in() {
         };
         let host = host.clone();
         let browser = move |address: &str| come_in(&host, address);
+        let mut ended = way("ended", Box::new(|_| Ok(())));
+        ended.gone = Some(Box::new(|| true));
         vec![
             way("gone", Box::new(|_| Err("it is not there".into()))),
+            ended,
             way("mute", Box::new(|_| Ok(()))),
             way("browser", Box::new(browser)),
             way("last", Box::new(|_| Err("nobody gets here".into()))),
@@ -737,11 +776,11 @@ fn it_opens_with_whatever_brings_a_window_in() {
     // Whoever asks again while it opens gets the same window.
     window.open();
     entered(1);
-    assert_eq!(*tried.lock().unwrap(), ["gone", "mute", "browser"]);
-    // The next time it does not try the ones that did not work.
+    assert_eq!(std::mem::take(&mut *tried.lock().unwrap()), ["gone", "ended", "mute", "browser"]);
+    // The next time nobody waits for the one that never came. The others may work now, and asking them takes no time.
     window.open();
     entered(2);
-    assert_eq!(tried.lock().unwrap()[3..], ["browser"]);
+    assert_eq!(*tried.lock().unwrap(), ["gone", "ended", "browser"]);
     assert!(!r.logged().contains("/panel#"), "{}", r.logged());
 
     // With nothing that works, the capsule says so.

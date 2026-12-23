@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use crate::app::Shell;
 use crate::core::clock::now_ms;
-use crate::core::files::write_private;
+use crate::core::files::{replace_private, write_private};
 use crate::core::geometry::Rect;
 use crate::core::lessons::{Learned, Lessons};
 use crate::core::log::Log;
@@ -36,20 +36,18 @@ const MOST_TALK_MS: f64 = 30_000.0;
 /// What acts, listens or looks: with the app on hold, nobody does, whoever asks.
 const NOT_ON_HOLD: [&str; 5] = ["/task", "/talk", "/hands-free", "/screen", "/windows"];
 
-/// The input token: reads it from the data folder, or creates it (random, 48 hex digits).
-pub fn token(data: &Path) -> Result<String, String> {
-    let path = data.join(TOKEN_FILE);
-    if let Ok(text) = std::fs::read_to_string(&path) {
-        let text = text.trim().to_string();
-        if text.len() >= 32 {
-            return Ok(text);
-        }
-    }
+/// The input token: random, 48 hex digits. It is another one each time the app starts: while it is closed, any user of the
+/// computer can take its port, and `ctl` or the SDK would send them the one of before.
+fn new_token() -> Result<String, String> {
     let mut bytes = [0u8; 24];
     getrandom::fill(&mut bytes).map_err(|e| format!("no randomness for the token: {e}"))?;
-    let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-    write_private(&path, &token).map_err(|e| format!("could not save the token: {e}"))?;
-    Ok(token)
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn save_token(data: &Path, token: &str) -> std::io::Result<()> {
+    let path = data.join(TOKEN_FILE);
+    // On Windows, it cannot be replaced while somebody reads it.
+    replace_private(&path, token.as_bytes()).or_else(|_| write_private(&path, token))
 }
 
 /// Where the app of this data folder answers, with this port in its settings.
@@ -74,14 +72,15 @@ pub struct Visits {
 }
 
 impl Visits {
-    const MOST_REFUSED: usize = 200;
+    pub const MOST_REFUSED: usize = 200;
 
     pub fn new(log: Log) -> Visits {
         Visits { log, refused: AtomicUsize::new(0) }
     }
 
-    pub fn note(&self, event: &str, method: Method, path: &str, status: u16) {
-        let refused = if matches!(status, 401 | 403 | 415) { self.refused.fetch_add(1, Ordering::Relaxed) + 1 } else { 0 };
+    /// `is_known` if whoever asked has shown a token or a key.
+    pub fn note(&self, event: &str, method: Method, path: &str, status: u16, is_known: bool) {
+        let refused = if is_known { 0 } else { self.refused.fetch_add(1, Ordering::Relaxed) + 1 };
         if refused <= Visits::MOST_REFUSED {
             let path: String = path.chars().take(80).collect();
             let last = (refused == Visits::MOST_REFUSED).then_some(true);
@@ -161,22 +160,26 @@ impl Entry {
         looks: Option<Looks>,
     ) -> Result<Entry, String> {
         let file = data.join(PORT_FILE);
-        let was_elsewhere = std::fs::remove_file(&file).is_ok();
-        let listener = listen(port);
-        if listener.is_err() || was_elsewhere {
-            // Whoever has that port can have been sent the token: that one is over.
-            let _ = std::fs::remove_file(data.join(TOKEN_FILE));
-        }
-        let token = token(data)?;
-        let error = match listener {
-            Ok(listener) => return Entry::over(listener, token, shell, lessons, memory, log, looks),
-            Err(e) => e,
+        let _ = std::fs::remove_file(&file);
+        let (listener, taken) = match listen(port) {
+            Ok(listener) => (listener, None),
+            Err(e) => (listen(0)?, Some(e)),
         };
-        let mut entry = Entry::over(listen(0)?, token, shell, lessons, memory, log.clone(), looks)?;
-        let other = entry.server.port();
-        write_private(&file, &other.to_string()).map_err(|e| format!("could not save the port: {e}"))?;
-        entry.port_file = Some(file);
-        log.write("entry_port", json!({"port": other, "error": error}));
+        let own = listener.local_addr().map_err(|e| e.to_string())?.port();
+        let token = new_token()?;
+        // The port before the token, and they are read the other way round: nobody sends the new one to the old port.
+        let mut saved = Ok(());
+        let port_file = taken.map(|error| {
+            log.write("entry_port", json!({"port": own, "error": error}));
+            saved = write_private(&file, &own.to_string());
+            file
+        });
+        // Without room on the disk, `ctl` does not come in; the window of the settings needs none of these files.
+        if let Err(e) = saved.and_then(|()| save_token(data, &token)) {
+            log.write("entry_files", json!({"error": e.to_string()}));
+        }
+        let mut entry = Entry::over(listener, token, shell, lessons, memory, log, looks)?;
+        entry.port_file = port_file;
         Ok(entry)
     }
 
@@ -250,7 +253,7 @@ fn handle(mut request: Request, ctx: &Ctx) {
         Reply::Json(status, _) => *status,
         Reply::Jpeg(..) => 200,
     };
-    ctx.visits.note("entry_request", request.method(), &path, status);
+    ctx.visits.note("entry_request", request.method(), &path, status, !matches!(status, 401 | 403));
     match reply {
         Reply::Json(status, body) => request.answer(status, &[("Content-Type", "application/json; charset=utf-8")], body.to_string().as_bytes()),
         Reply::Jpeg(bytes, meta) => {
@@ -288,8 +291,9 @@ fn route(request: &mut Request, ctx: &Ctx) -> Reply {
     if header(request, "Origin").is_some() {
         return (403, error("origin", "Local control does not answer web pages.")).into();
     }
-    let host_ok = header(request, "Host").is_some_and(|h| h == format!("127.0.0.1:{}", ctx.port) || h == format!("localhost:{}", ctx.port));
-    if !host_ok {
+    let host = header(request, "Host").unwrap_or("");
+    let (name, port) = host.split_once(':').unwrap_or((host, "80"));
+    if !["127.0.0.1", "localhost"].contains(&name) || port != ctx.port.to_string() {
         return (403, error("host", "Only through 127.0.0.1.")).into();
     }
     let authorized = header(request, "Authorization").and_then(|v| v.strip_prefix("Bearer ")).is_some_and(|t| same(t.trim(), &ctx.token));
@@ -515,6 +519,19 @@ mod tests {
         assert_eq!(status, 200);
         assert_eq!(body["state"]["phase"], "ready");
         assert_eq!(call(port, &"t".repeat(48), "GET", "/nothing", "", "").0, 404);
+        // Nor with another name.
+        let from = |host: &str| {
+            let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            let token = "t".repeat(48);
+            s.write_all(format!("GET /status HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n").as_bytes()).unwrap();
+            let mut out = String::new();
+            s.read_to_string(&mut out).unwrap();
+            out[9..12].to_string()
+        };
+        assert_eq!(from(&format!("localhost:{port}")), "200");
+        for wrong in ["127.0.0.1", "localhost", "127.0.0.1:1", "127.0.0.1:", "", &format!("evil.example:{port}"), &format!("127.0.0.1:{port}:{port}"), &format!("0127.0.0.1:{port}")] {
+            assert_eq!(from(wrong), "403", "{wrong}");
+        }
     }
 
     #[test]
@@ -663,28 +680,34 @@ mod tests {
     fn with_the_port_taken_it_answers_at_another_one() {
         let data = std::env::temp_dir().join(format!("skydive-port-{}", std::process::id()));
         std::fs::create_dir_all(&data).unwrap();
-        let open = |port_in_settings: u16| {
+        let open_in = |data: &Path, port_in_settings: u16| {
             let shell = Shell::new(Box::new(|_| {}), Box::new(|| {}), None, "Right Ctrl");
-            Entry::open(&data, port_in_settings, shell, Arc::new(Lessons::in_memory()), mem(), Log::none(), None).unwrap()
+            Entry::open(data, port_in_settings, shell, Arc::new(Lessons::in_memory()), mem(), Log::none(), None).unwrap()
         };
+        let open = |port_in_settings: u16| open_in(&data, port_in_settings);
         let works = |port: u16, token: &str| call(port, token, "GET", "/status", "", "").0 == 200;
+        let token = || std::fs::read_to_string(data.join(TOKEN_FILE)).unwrap();
         let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let usual = taken.local_addr().unwrap().port();
-        let before = token(&data).unwrap();
-        {
+        let mut before = {
             let entry = open(usual);
-            let (own, now) = (port(&data, usual), token(&data).unwrap());
-            assert!(own != usual && works(own, &now));
+            let own = port(&data, usual);
+            assert!(own != usual && token().len() == 48 && works(own, &token()));
             assert_eq!(entry.panel().door.address(), format!("http://127.0.0.1:{own}"));
-            // The one that has the port can have been sent the old one.
-            assert!(now != before && !works(own, &before));
-        }
+            token()
+        };
         // Once closed, nobody is sent there; and with the port free, everything is as always.
         assert_eq!(port(&data, usual), usual);
+        // With nowhere to write that, the settings are there all the same.
+        assert!(open_in(&data.join("nowhere"), usual).panel().door.address() != format!("http://127.0.0.1:{usual}"));
         drop(taken);
-        let kept = token(&data).unwrap();
-        let _entry = open(usual);
-        assert!(port(&data, usual) == usual && works(usual, &kept));
+        for _ in 0..2 {
+            let _entry = open(usual);
+            assert!(port(&data, usual) == usual && works(usual, &token()));
+            // Whoever had the port while the app was closed can have been sent the one of before.
+            assert!(before != token() && !works(usual, &before));
+            before = token();
+        }
         std::fs::remove_dir_all(&data).unwrap();
     }
 

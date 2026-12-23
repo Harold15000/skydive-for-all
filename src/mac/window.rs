@@ -66,14 +66,20 @@ impl Helper {
 }
 
 pub fn ways(helper: &Arc<Helper>) -> Vec<Way> {
-    let (opens, asks) = (helper.clone(), helper.clone());
-    let mut own = Way::new("own window", move |address| opens.open(address));
-    own.gone = Some(Box::new(move || !asks.alive.load(Ordering::SeqCst)));
+    let own = |name: &str, only_new: bool| {
+        let (opens, asks) = (helper.clone(), helper.clone());
+        let mut way = Way::new(name, move |address| {
+            if only_new && opens.alive.load(Ordering::SeqCst) { Err("the one that is open does not answer".into()) } else { opens.open(address) }
+        });
+        way.gone = Some(Box::new(move || !asks.alive.load(Ordering::SeqCst)));
+        way
+    };
     let browser = Way::new("default browser", |address| {
         let url = NSURL::URLWithString(&NSString::from_str(address)).ok_or("a wrong address")?;
         if NSWorkspace::sharedWorkspace().openURL(&url) { Ok(()) } else { Err("nothing opens it".into()) }
     });
-    vec![own, browser]
+    // The one that was open can be closing just when it is asked: then, another one.
+    vec![own("own window", false), own("own window, again", true), browser]
 }
 
 // The window.
@@ -194,6 +200,13 @@ fn web_view(frame: NSRect, delegate: &Delegate) -> Result<Retained<NSView>, Stri
         let setup: Retained<AnyObject> = msg_send![setup, new];
         let store: Retained<AnyObject> = msg_send![store, nonPersistentDataStore];
         let _: () = msg_send![&setup, setWebsiteDataStore: &*store];
+        // The tabulator reaches the buttons too, and not only where something is written. macOS 10.12.4 and later.
+        let choices: Retained<AnyObject> = msg_send![&setup, preferences];
+        let reach_all = sel!(setTabFocusesLinks:);
+        let knows: bool = msg_send![&choices, respondsToSelector: reach_all];
+        if knows {
+            let _: () = msg_send![&choices, setTabFocusesLinks: true];
+        }
         let view: Allocated<AnyObject> = msg_send![view, alloc];
         let view: Retained<AnyObject> = msg_send![view, initWithFrame: frame, configuration: &*setup];
         // It keeps neither of them alive: `Shown` does.
@@ -205,7 +218,7 @@ fn web_view(frame: NSRect, delegate: &Delegate) -> Result<Retained<NSView>, Stri
 
 /// The menu bar while the settings are in front. Without «Edit», the shortcuts to copy and paste would do nothing.
 fn menus(mtm: MainThreadMarker) -> Retained<NSMenu> {
-    let lang = ui();
+    let texts = ui().window_menu();
     let menu = |title: &str| NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(title));
     let bar = menu("");
     let add = |title: &str, items: &[(&str, objc2::runtime::Sel, &str)]| {
@@ -229,21 +242,21 @@ fn menus(mtm: MainThreadMarker) -> Retained<NSMenu> {
     add(
         crate::brand::NAME,
         &[
-            (lang.text("Hide", "Ocultar"), sel!(hide:), "h"),
-            (lang.text("Minimize", "Minimizar"), sel!(performMiniaturize:), "m"),
-            (lang.text("Close", "Cerrar"), sel!(performClose:), "w"),
+            (texts.hide, sel!(hide:), "h"),
+            (texts.minimize, sel!(performMiniaturize:), "m"),
+            (texts.close, sel!(performClose:), "w"),
             // Only this window: the app goes on. To quit it, its capsule.
-            (lang.text("Quit Settings", "Salir de los ajustes"), sel!(terminate:), "q"),
+            (texts.quit, sel!(terminate:), "q"),
         ],
     );
     add(
-        lang.text("Edit", "Edición"),
+        texts.edit,
         &[
-            (lang.text("Undo", "Deshacer"), sel!(undo:), "z"),
-            (lang.text("Cut", "Cortar"), sel!(cut:), "x"),
-            (lang.text("Copy", "Copiar"), sel!(copy:), "c"),
-            (lang.text("Paste", "Pegar"), sel!(paste:), "v"),
-            (lang.text("Select All", "Seleccionar todo"), sel!(selectAll:), "a"),
+            (texts.undo, sel!(undo:), "z"),
+            (texts.cut, sel!(cut:), "x"),
+            (texts.copy, sel!(copy:), "c"),
+            (texts.paste, sel!(paste:), "v"),
+            (texts.select_all, sel!(selectAll:), "a"),
         ],
     );
     bar
@@ -251,7 +264,7 @@ fn menus(mtm: MainThreadMarker) -> Retained<NSMenu> {
 
 /// Only the settings of the app, which are on this computer.
 fn is_ours(address: &str) -> bool {
-    address.starts_with("http://127.0.0.1:")
+    address.starts_with("http://127.0.0.1:") || address.starts_with("http://127.0.0.1/")
 }
 
 /// The whole process: the addresses arrive in lines, and it ends with its window or with the app.

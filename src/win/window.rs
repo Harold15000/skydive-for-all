@@ -10,6 +10,7 @@ use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow
 use windows::core::{PCWSTR, w};
 
 use super::{ensure_com, wide, winlist};
+use crate::locale::ui;
 use crate::panel::window::{Way, alone};
 
 /// The program, and where it usually is.
@@ -54,11 +55,15 @@ pub fn allow_front() {
 }
 
 fn bring(program: &str) {
-    let found = winlist::app_windows(std::process::id())
+    let mut found: Vec<_> = winlist::app_windows(std::process::id())
         .into_iter()
-        .find(|(_, pid, title)| title.starts_with(crate::brand::NAME) && winlist::process_name(*pid).as_deref() == Some(program));
-    if let Some((window, ..)) = found {
-        winlist::activate(window);
+        .filter(|(_, pid, title)| title.starts_with(crate::brand::NAME) && winlist::process_name(*pid).as_deref() == Some(program))
+        .collect();
+    // The browser of the user can have a page open that is also called like that, and says it before the name of the browser.
+    let own = [crate::brand::NAME.to_string(), format!("{} · {}", crate::brand::NAME, ui().panel("settings"))];
+    found.sort_by_key(|(.., title)| !own.contains(title));
+    if let Some((window, ..)) = found.first() {
+        winlist::activate(*window);
     }
 }
 

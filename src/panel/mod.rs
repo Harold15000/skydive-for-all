@@ -136,7 +136,8 @@ impl Panel {
     pub fn serve(&self, mut request: Request) {
         let url = request.url().to_string();
         let (path, query) = url.split_once('?').unwrap_or((url.as_str(), ""));
-        let (status, kind, body): (u16, &str, Cow<'static, [u8]>) = match self.answer(&mut request, path, query) {
+        let mut is_known = false;
+        let (status, kind, body): (u16, &str, Cow<'static, [u8]>) = match self.answer(&mut request, path, query, &mut is_known) {
             Ok(Answer::Piece(kind, bytes)) => (200, kind, bytes),
             Ok(Answer::Json(value)) => (200, JSON, value.to_string().into_bytes().into()),
             Err(w) => {
@@ -144,15 +145,16 @@ impl Panel {
                 (w.status, JSON, body.to_string().into_bytes().into())
             }
         };
-        // A window asks for these all the time.
-        if status != 200 || !["/panel/state", "/panel/screens"].contains(&path) {
-            self.visits.note("panel_request", request.method(), path, status);
+        // What anybody can have says nothing, and a window asks for these two all the time.
+        if status != 200 || (is_known && !["/panel/state", "/panel/screens"].contains(&path)) {
+            self.visits.note("panel_request", request.method(), path, status, is_known);
         }
         let headers: Vec<(&str, &str)> = std::iter::once(("Content-Type", kind)).chain(HEADERS).collect();
         request.answer(status, &headers, &body);
     }
 
-    fn answer(&self, request: &mut Request, path: &str, query: &str) -> Result<Answer, Wrong> {
+    /// `is_known` is for whoever comes with a good ticket or a key.
+    fn answer(&self, request: &mut Request, path: &str, query: &str, is_known: &mut bool) -> Result<Answer, Wrong> {
         self.door.check_origin(request, path == "/panel")?;
         let method = request.method();
         if method == Method::Get {
@@ -167,10 +169,13 @@ impl Panel {
             }
         }
         if method == Method::Post && path == "/panel/enter" {
-            return self.enter(request);
+            let came_in = self.enter(request);
+            *is_known = came_in.is_ok();
+            return came_in;
         }
         // From here on, only with the key of a window.
         let window = self.door.who(request)?;
+        *is_known = true;
         match (method, path) {
             (Method::Get, "/panel/state") => {
                 let after = query.strip_prefix("after=").and_then(|v| v.parse::<u64>().ok());

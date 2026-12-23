@@ -88,7 +88,7 @@ things open, without sending any of that to the model.
 | --- | --- |
 | `key.dpapi` (Windows), `key.txt` (macOS, Linux) | Your OpenAI API key. On Windows it is encrypted for your user with DPAPI; on the others only your user can read it. |
 | `signing/` (macOS) | The certificate the installer made to sign the app on this Mac. Without it, the next update has to ask for the permissions again. |
-| `token` | The secret of the local API. A new one is created if you delete it. |
+| `token` | The secret of the local API. It is a new one each time the app starts. |
 | `port` | The port of the local API, only while something else has the one of the settings. |
 | `window/` (Windows, Linux) | What the browser keeps to show the window of the settings, apart from your own. You can delete it. |
 | `lessons.md` | Short lessons the model wrote for itself. You can edit it while the app is running. |

@@ -112,6 +112,28 @@ class LocalServerTests(unittest.TestCase):
         in_use.write_text(f"{self.port}\n", encoding="utf-8")
         self.assertEqual(Skydive(data_dir=self.data).status(), self.reply[1])
 
+    def test_the_same_client_finds_an_app_that_started_again(self):
+        (self.data / "skydive-for-all.conf").write_text("port = 1\n", encoding="utf-8")
+        client = Skydive(data_dir=self.data)
+        for _ in range(2):
+            self.token = secrets.token_hex(24)
+            (self.data / "token").write_text(self.token, encoding="ascii")
+            (self.data / "port").write_text(str(self.port), encoding="ascii")
+            self.assertEqual(client.status(), self.reply[1])
+            self.assertTrue(self.authenticated)
+        read = []
+        with patch("skydive_for_all.client._read_file", side_effect=lambda path, limit: read.append(path.name) or path.read_bytes()):
+            client.status()
+        self.assertEqual(read, ["token", "port"])
+
+    def test_a_configuration_saved_by_any_editor(self):
+        text = f"port = {self.port}\nwords = Íñigo “Pixel”\n"
+        utf16 = text.encode("utf-16-be")
+        for raw in (text.encode("utf-8-sig"), text.encode("cp1252"), text.encode("utf-16"), b"\xfe\xff" + utf16):
+            (self.data / "skydive-for-all.conf").write_bytes(raw)
+            with self.subTest(start=raw[:4]):
+                self.assertEqual(Skydive(data_dir=self.data).status(), self.reply[1])
+
     def test_default_windows_installation(self):
         data = self.data / "Programs" / "Skydive for All" / "data"
         data.mkdir(parents=True)

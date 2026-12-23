@@ -1,5 +1,6 @@
 """Direct requests to the local desktop app."""
 
+import codecs
 import json
 import os
 import stat
@@ -79,6 +80,16 @@ def _token(data_dir: Path) -> str:
     return token
 
 
+def _config_text(raw: bytes) -> str:
+    # UTF-8, or what editors on Windows can save instead: UTF-16, or one byte per letter.
+    if raw[:2] in (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE):
+        return raw.decode("utf-16", "replace")
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return raw.decode("latin-1")
+
+
 def _configured_port(data_dir: Path) -> int:
     # The app writes this file while something else has the port of its settings.
     try:
@@ -89,10 +100,10 @@ def _configured_port(data_dir: Path) -> int:
         pass
 
     try:
-        text = _read_file(data_dir / "skydive-for-all.conf", _MAX_CONFIG).decode("utf-8")
+        text = _config_text(_read_file(data_dir / "skydive-for-all.conf", _MAX_CONFIG))
     except FileNotFoundError:
         return _DEFAULT_PORT
-    except (OSError, ValueError):
+    except OSError:
         raise SkydiveError("Cannot read the app configuration.") from None
 
     # The app keeps the last valid port. Its 'api_url' setting is not the local API.
@@ -169,7 +180,7 @@ class Skydive:
         if port is not None and not _valid_port(port):
             raise ValueError("port must be an integer from 1 to 65535, excluding 8765")
         self._data_dir = _default_dir() if data_dir is None else Path(data_dir)
-        self._port = _configured_port(self._data_dir) if port is None else port
+        self._port = port
 
     def status(self) -> dict[str, Any]:
         """Read the app state without submitting a task."""
@@ -232,14 +243,16 @@ class Skydive:
         wait_s: float = 0,
         accepted: bool = False,
     ) -> dict[str, Any]:
+        # Both change when the app starts again. It writes the port first, so a new token never goes to the old port.
         token = _token(self._data_dir)
+        port = _configured_port(self._data_dir) if self._port is None else self._port
         headers = {
             "Content-Type": "application/json",
-            "Host": f"127.0.0.1:{self._port}",
+            "Host": f"127.0.0.1:{port}",
             "Authorization": f"Bearer {token}",
             "Connection": "close",
         }
-        connection = HTTPConnection("127.0.0.1", self._port, timeout=min(2, self._timeout))
+        connection = HTTPConnection("127.0.0.1", port, timeout=min(2, self._timeout))
         connection.set_debuglevel(0)
         try:
             connection.connect()

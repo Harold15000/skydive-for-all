@@ -41,8 +41,9 @@ pub struct Window {
     wait_ms: f64,
     /// Whoever asks twice gets one window.
     opening: AtomicBool,
-    /// The one that worked the last time.
-    good: Mutex<Option<String>>,
+    /// The ways that made the user wait for a window that did not come, with the invitation they were given. They are the
+    /// last ones to be asked again, unless it came later.
+    late: Mutex<Vec<(String, String)>>,
 }
 
 impl Window {
@@ -51,7 +52,7 @@ impl Window {
     }
 
     pub fn with_wait(panel: Arc<Panel>, ways: Box<dyn Fn() -> Vec<Way> + Send + Sync>, wait_ms: f64) -> Arc<Window> {
-        Arc::new(Window { panel, ways, wait_ms, opening: AtomicBool::new(false), good: Mutex::new(None) })
+        Arc::new(Window { panel, ways, wait_ms, opening: AtomicBool::new(false), late: Mutex::new(Vec::new()) })
     }
 
     /// Opens a window without making whoever asks wait. The one that was open before closes when the new one comes in.
@@ -78,18 +79,27 @@ impl Window {
 
     fn show(&self) -> bool {
         let (door, log) = (&self.panel.door, self.panel.log());
+        let mut late = self.late.lock().unwrap_or_else(|e| e.into_inner());
+        late.retain(|(_, address)| !door.came_with(address));
         let mut ways = (self.ways)();
-        let good = self.good.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        ways.sort_by_key(|way| Some(&way.name) != good.as_ref());
+        ways.sort_by_key(|way| late.iter().any(|(name, _)| *name == way.name));
         let before = door.entered();
         let mut asked = Vec::new();
         for Way { name, open, front, gone } in ways {
             let started = now_ms();
             let address = door.invitation();
             let opened = address.clone().and_then(|address| open(&address));
-            let no_use = || self.panel.shell().is_quitting() || gone.as_ref().is_some_and(|gone| gone());
-            let came = opened.is_ok() && door.wait_entered(before, self.wait_ms, &no_use);
-            asked.push((address.unwrap_or_default(), started, name, front));
+            let is_gone = || gone.as_ref().is_some_and(|gone| gone());
+            let came = opened.is_ok() && door.wait_entered(before, self.wait_ms, &|| self.panel.shell().is_quitting() || is_gone());
+            let address = address.unwrap_or_default();
+            if self.panel.shell().is_quitting() {
+                break;
+            }
+            if !came && opened.is_ok() && !is_gone() {
+                late.retain(|(known, _)| *known != name);
+                late.push((name.clone(), address.clone()));
+            }
+            asked.push((address, started, name, front));
             // The window of a slow one can come in while the next one is tried.
             let whose = asked.iter().position(|(address, ..)| came && door.came_with(address)).unwrap_or(asked.len() - 1);
             let (_, started, name, front) = &mut asked[whose];
@@ -98,11 +108,7 @@ impl Window {
                 if let Some(front) = front.take() {
                     front();
                 }
-                *self.good.lock().unwrap_or_else(|e| e.into_inner()) = Some(name.clone());
                 return true;
-            }
-            if self.panel.shell().is_quitting() {
-                break;
             }
         }
         false

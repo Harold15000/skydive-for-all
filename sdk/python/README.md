@@ -53,8 +53,8 @@ Inspect `result["end"]` before assuming success. For example, `failed`, `stopped
 `Skydive(data_dir=None, port=None, timeout=10)` accepts keyword arguments only. Set `data_dir` to the directory containing the app's `token` and `skydive-for-all.conf` files for a portable or custom installation.
 
 - On Linux and macOS, discovery uses `$XDG_DATA_HOME/skydive-for-all` or `~/.local/share/skydive-for-all`. On Windows, it uses the standard installation's `data` directory next to the executable.
-- The SDK reads the port at construction: the one in the file `port`, which the app writes while something else has the one of its settings, or the last valid `port` setting, defaulting to `47613`. An explicit `port` overrides both. Ports must be integers from 1 through 65535, excluding the reserved port 8765.
-- Requests go directly to `127.0.0.1` over HTTP. The SDK never uses a proxy, follows redirects or retries a request. Only use a trusted local app and port. The client reads the bearer token from disk on every call and never writes it. Keep the token file private.
+- The SDK reads the port on every call: the one in the file `port`, which the app writes while something else has the one of its settings, or the last valid `port` setting, defaulting to `47613`. An explicit `port` overrides both. Ports must be integers from 1 through 65535, excluding the reserved port 8765.
+- Requests go directly to `127.0.0.1` over HTTP. The SDK never uses a proxy, follows redirects or retries a request. Only use a trusted local app and port. The client reads the bearer token from disk on every call, since the app makes a new one each time it starts, and never writes it. Keep the token file private.
 - Nonblank task text must fit in a 64 KiB UTF-8 JSON request, including escaping and other fields. The SDK caps responses and configuration files at 1 MiB each, and token files at 4 KiB.
 - `timeout` and `max_s` must be positive and at most 600 seconds. The connection timeout is the smaller of `timeout` and 2 seconds. Socket operations use `timeout`, plus `max_s` for calls that wait for a result. A wait limit does not cancel the task.
 

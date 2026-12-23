@@ -11,9 +11,10 @@ instructions you trust.
 
 - It listens on 127.0.0.1 only. The port is `port` in the [settings](CONFIGURATION.md). If another program has it, or another
   user of the computer with the app open, it takes any other one and writes it in the file `port` of the data folder until it
-  closes, with a new token.
-- Every request needs `Authorization: Bearer TOKEN`, where TOKEN is the text of the file `token` in the data folder. Any
-  program that can read that file can use your desktop through the app: keep it private.
+  closes.
+- Every request needs `Authorization: Bearer TOKEN`, where TOKEN is the text of the file `token` in the data folder. It is a
+  new one each time the app starts: read both files for each request, the token first. Any program that can read that file can
+  use your desktop through the app: keep it private.
 - It refuses requests with an `Origin` header (web pages) or with a `Host` other than `127.0.0.1:PORT` or `localhost:PORT`.
 - Bodies and answers are JSON. A success has `"ok": true`; an error has `"ok": false`, `error` (a fixed code) and `message`.
 - Each connection is for one request, which has 10 seconds to arrive and a body of 64 KB at most.

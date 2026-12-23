@@ -86,6 +86,21 @@ pub struct Menu {
     pub quit: &'static str,
 }
 
+/// What the menu bar says on a Mac while the window of the settings is in front.
+#[cfg(target_os = "macos")]
+pub struct WindowMenu {
+    pub hide: &'static str,
+    pub minimize: &'static str,
+    pub close: &'static str,
+    pub quit: &'static str,
+    pub edit: &'static str,
+    pub undo: &'static str,
+    pub cut: &'static str,
+    pub copy: &'static str,
+    pub paste: &'static str,
+    pub select_all: &'static str,
+}
+
 /// The fixed notices that can reach the capsule or a dialog.
 const SPANISH: &[(&str, &str)] = &[
     ("Starting", "Arrancando"),
@@ -285,6 +300,22 @@ impl Locale {
             pause: self.text("Pause the app", "Pausar la app"),
             unpause: self.text("Resume the app", "Reanudar la app"),
             quit: self.text("Quit", "Salir"),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn window_menu(self) -> WindowMenu {
+        WindowMenu {
+            hide: self.text("Hide", "Ocultar"),
+            minimize: self.text("Minimize", "Minimizar"),
+            close: self.text("Close", "Cerrar"),
+            quit: self.text("Quit Settings", "Salir de los ajustes"),
+            edit: self.text("Edit", "Edición"),
+            undo: self.text("Undo", "Deshacer"),
+            cut: self.text("Cut", "Cortar"),
+            copy: self.text("Copy", "Copiar"),
+            paste: self.text("Paste", "Pegar"),
+            select_all: self.text("Select All", "Seleccionar todo"),
         }
     }
 

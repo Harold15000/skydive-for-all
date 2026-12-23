@@ -47,8 +47,8 @@ struct Keys {
     tickets: Vec<Ticket>,
     windows: Vec<Window>,
     entered: u64,
-    /// The ticket that the last window brought. It is worth nothing now.
-    last: String,
+    /// The last tickets that brought a window. They are worth nothing now.
+    used: Vec<String>,
 }
 
 pub struct Door {
@@ -84,9 +84,9 @@ impl Door {
         self.keys.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The only address where the panel is.
+    /// The only address where the panel is, as a browser says it: without the port if it is the one of the web.
     pub fn address(&self) -> String {
-        format!("http://127.0.0.1:{}", self.port)
+        if self.port == 80 { "http://127.0.0.1".into() } else { format!("http://127.0.0.1:{}", self.port) }
     }
 
     /// An address that opens the panel once, for the window that the app is about to open.
@@ -128,22 +128,27 @@ impl Door {
         Ok(())
     }
 
-    /// The key of a new window, for a ticket. The ticket is over, whether or not it works.
+    /// The key of a new window, for a ticket, which is over with that. Another user who has read it does not get the key, nor
+    /// leaves the window of this one outside.
     pub fn enter(&self, ticket: &str, peer: SocketAddr) -> Result<String, Refusal> {
         let now = now_ms();
-        let used = {
-            let mut k = self.lock();
-            let at = k.tickets.iter().position(|t| same(&t.text, ticket));
-            at.map(|i| k.tickets.remove(i)).filter(|t| t.until > now)
-        };
-        let used = used.filter(|_| is_the_user(peer, self.port)).ok_or((401, "ticket"))?;
+        let find = |k: &Keys| k.tickets.iter().position(|t| same(&t.text, ticket) && t.until > now).ok_or((401, "ticket"));
+        find(&self.lock())?;
+        if !is_the_user(peer, self.port) {
+            return Err((401, "ticket"));
+        }
         let key = random().map_err(|_| (500, "random"))?;
         let mut k = self.lock();
+        let at = find(&k)?;
+        let used = k.tickets.remove(at).text;
         if k.windows.len() >= MOST_WINDOWS {
             let quiet = (0..k.windows.len()).min_by(|&a, &b| k.windows[a].heard.total_cmp(&k.windows[b].heard));
             quiet.map(|i| k.windows.remove(i));
         }
-        k.last = used.text;
+        if k.used.len() >= MOST_TICKETS {
+            k.used.remove(0);
+        }
+        k.used.push(used);
         k.entered += 1;
         let number = k.entered;
         k.windows.push(Window { key: key.clone(), number, heard: now, waiting: 0 });
@@ -192,10 +197,9 @@ impl Door {
         self.lock().entered
     }
 
-    /// Whether the last window came in with this invitation.
+    /// Whether a window has come in with this invitation.
     pub fn came_with(&self, invitation: &str) -> bool {
-        let k = self.lock();
-        !k.last.is_empty() && invitation.ends_with(&k.last)
+        self.lock().used.iter().any(|ticket| invitation.ends_with(ticket.as_str()))
     }
 
     /// Waits until another window comes in, `ms` at most, or until `give_up`.
