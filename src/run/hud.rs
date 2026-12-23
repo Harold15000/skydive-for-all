@@ -44,6 +44,9 @@ pub enum Tone {
 struct Card {
     phase: Phase,
     detail: Option<String>,
+    left_half_way: bool,
+    mended: bool,
+    of_the_app: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -56,15 +59,27 @@ pub struct Hud {
     covered: Option<Card>,
     /// The talk key is pressed.
     pub holding: bool,
-    /// The task was left half way by the pause of the whole app. By the time this shows, that pause is over.
-    left_on_hold: bool,
+    /// The task was left half way, and not by the user taking control: by the pause of the whole app, which is over by the time
+    /// this shows, or by a key that is no longer the one in use.
+    left_half_way: bool,
     /// What failed has been seen to since, for example with a higher limit. It can still be continued.
     mended: bool,
+    /// What failed is not a task, but a piece of the app.
+    of_the_app: bool,
 }
 
 impl Default for Hud {
     fn default() -> Hud {
-        Hud { phase: Phase::Ready, detail: None, run: 0, covered: None, holding: false, left_on_hold: false, mended: false }
+        Hud {
+            phase: Phase::Ready,
+            detail: None,
+            run: 0,
+            covered: None,
+            holding: false,
+            left_half_way: false,
+            mended: false,
+            of_the_app: false,
+        }
     }
 }
 
@@ -112,7 +127,7 @@ impl Hud {
             Phase::Planning => lang.text("Thinking", "Pensando"),
             Phase::Checking => lang.text("Checking", "Comprobando"),
             // Not «Paused»: whoever has just resumed the app would think that it did not work.
-            Phase::Paused if self.left_on_hold => lang.text("Half done", "A medias"),
+            Phase::Paused if self.left_half_way => lang.text("Half done", "A medias"),
             Phase::Paused => lang.text("Paused", "En pausa"),
             Phase::Blocked => lang.text("Blocked · checking again", "Bloqueado · mirando otra vez"),
             Phase::Stopped => lang.text("Stopped", "Parado"),
@@ -246,14 +261,18 @@ impl Hud {
             if self.phase == Phase::Listening {
                 return;
             }
-            let kept = KEPT.contains(&self.phase) && !self.mended;
-            let card = kept.then(|| Card { phase: self.phase, detail: self.detail.clone() });
+            let card = KEPT.contains(&self.phase).then(|| Card {
+                phase: self.phase,
+                detail: self.detail.clone(),
+                left_half_way: self.left_half_way,
+                mended: self.mended,
+                of_the_app: self.of_the_app,
+            });
             self.set(Phase::Listening, None);
             self.covered = card;
         } else if self.phase == Phase::Listening {
-            let card = self.covered.take();
-            match card {
-                Some(c) => self.set(c.phase, c.detail),
+            match self.covered.take() {
+                Some(card) => self.put(card),
                 None => self.set(Phase::Ready, None),
             }
         }
@@ -281,12 +300,16 @@ impl Hud {
 
     pub fn fail(&mut self, text: &str) {
         self.set(Phase::Failed, Some(text.to_string()));
+        self.of_the_app = true;
     }
 
-    /// What failed no longer counts, for example because the key is another one: ready again.
+    /// The key is another one: why a task failed is no longer true, and it was left half way.
     pub fn forget_failure(&mut self) {
-        if self.phase == Phase::Failed {
-            self.set(Phase::Ready, None);
+        let half_way = Card { phase: Phase::Paused, detail: None, left_half_way: true, mended: false, of_the_app: false };
+        if self.phase == Phase::Failed && !self.of_the_app {
+            self.put(half_way);
+        } else if let Some(c) = self.covered.as_mut().filter(|c| c.phase == Phase::Failed && !c.of_the_app) {
+            *c = half_way;
         }
     }
 
@@ -297,14 +320,17 @@ impl Hud {
 
     fn pause(&mut self, reason: Rejection) {
         self.set(Phase::Paused, Some(reason_text(reason).into()));
-        self.left_on_hold = reason == Rejection::AppPaused;
+        self.left_half_way = reason == Rejection::AppPaused;
     }
 
     fn set(&mut self, phase: Phase, detail: Option<String>) {
-        self.phase = phase;
-        self.detail = detail;
+        self.put(Card { phase, detail, left_half_way: false, mended: false, of_the_app: false });
+    }
+
+    fn put(&mut self, card: Card) {
         self.covered = None;
-        (self.left_on_hold, self.mended) = (false, false);
+        (self.phase, self.detail) = (card.phase, card.detail);
+        (self.left_half_way, self.mended, self.of_the_app) = (card.left_half_way, card.mended, card.of_the_app);
     }
 }
 
@@ -398,8 +424,39 @@ mod tests {
         assert!(h.has_failed());
         h.mend();
         assert!(!h.has_failed() && h.is_resumable(), "the capsule still offers to go on with it");
+        // A touch of the talk key without saying anything leaves it as it was.
+        h.voice(true);
+        assert!(h.phase() == Phase::Listening && !h.is_resumable());
+        h.voice(false);
+        assert!(!h.has_failed() && h.is_resumable());
+        assert_eq!(h.detail(), Some(Rejection::BudgetSpent.user_text(ui())));
         h.apply(&ev(EventKind::Failed, 2).reason(Rejection::BudgetSpent));
         assert!(h.has_failed());
+        h.voice(true);
+        h.voice(false);
+        assert!(h.has_failed());
+    }
+
+    #[test]
+    fn with_another_key_a_failed_task_is_only_half_done() {
+        let mut h = Hud::default();
+        h.forget_failure();
+        assert_eq!(h.phase(), Phase::Ready);
+        h.apply(&ev(EventKind::Failed, 1).reason(Rejection::ModelFailed).note("OpenAI rejected the API key. Check it."));
+        h.forget_failure();
+        assert_eq!((h.title(), h.detail()), (ui().text("Half done", "A medias"), None));
+        assert!(h.is_resumable() && !h.has_failed());
+        h.apply(&ev(EventKind::Failed, 2).reason(Rejection::ModelFailed));
+        h.voice(true);
+        h.forget_failure();
+        h.voice(false);
+        assert_eq!((h.title(), h.is_resumable()), (ui().text("Half done", "A medias"), true));
+        // A piece of the app that does not work has nothing to do with the key.
+        h.fail("The screen capture did not start.");
+        h.voice(true);
+        h.voice(false);
+        h.forget_failure();
+        assert_eq!((h.phase(), h.detail()), (Phase::Failed, Some("The screen capture did not start.")));
     }
 
     #[test]

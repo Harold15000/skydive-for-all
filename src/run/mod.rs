@@ -277,15 +277,18 @@ impl Run {
     }
 
     /// Starts hands-free in its own thread: any previous microphone is closed first, and nothing said counts until
-    /// the new one is open. `on_status` receives the state of its microphone.
-    pub fn start_voice(self: &Arc<Self>, on_status: Arc<dyn Fn(VoiceStatus) + Send + Sync>) -> Result<(), ModelError> {
+    /// the new one is open. `request` is what `stop_voice` has returned: if something stops the voice after that, or
+    /// starts it again, this one opens nothing. `on_status` receives the state of its microphone.
+    pub fn start_voice(self: &Arc<Self>, request: u64, on_status: Arc<dyn Fn(VoiceStatus) + Send + Sync>) -> Result<(), ModelError> {
         let Some(Voice { parts, hold }) = self.voice().clone() else {
             return Err(ModelError::new("missing_key", "Voice needs an OpenAI API key."));
         };
-        self.stop_voice();
-        let request = self.hands().request;
         hold.hand_over(request);
-        let closing = self.hands().closing.take();
+        let closing = {
+            let mut hands = self.hands();
+            // Of a newer one, that one waits for it.
+            if request == hands.request { hands.closing.take() } else { None }
+        };
         if let Some(closing) = closing {
             let _ = closing.join();
         }
@@ -380,13 +383,13 @@ impl Run {
     }
 
     /// Turning off hands-free closes its microphone immediately. A phrase said before, or one currently being said,
-    /// is delivered as usual; nothing said after is heard.
-    pub fn stop_voice(&self) {
-        self.close_voice(true);
+    /// is delivered as usual; nothing said after is heard. It returns what `start_voice` needs to open another one.
+    pub fn stop_voice(&self) -> u64 {
+        self.close_voice(true)
     }
 
     /// `finishing: false`: nothing said counts from here, and every microphone closes right away.
-    fn close_voice(&self, finishing: bool) {
+    fn close_voice(&self, finishing: bool) -> u64 {
         if !finishing {
             self.bridge.set_hearing(false);
             // Outside the lock: a voice engine that finishes notifies from inside its own.
@@ -403,7 +406,7 @@ impl Run {
             if let Some(hold) = self.hold() {
                 hold.hands_free_ended(request);
             }
-            return;
+            return request + 1;
         };
         if finishing {
             hands.finishing.push(input.clone());
@@ -430,6 +433,7 @@ impl Run {
                 }
             })
             .ok();
+        request + 1
     }
 
     pub fn shutdown(&self) {

@@ -294,7 +294,7 @@ fn the_voice_can_be_taken_away_and_given_back() {
     s.run.bridge.talk(TalkGesture::Pressed);
     sleep_ms(80.0);
     s.run.bridge.talk(TalkGesture::Released);
-    assert_eq!(s.run.start_voice(Arc::new(|_| {})).unwrap_err().code, "missing_key");
+    assert_eq!(s.run.start_voice(s.run.stop_voice(), Arc::new(|_| {})).unwrap_err().code, "missing_key");
     sleep_ms(200.0);
     assert_eq!(first.mic.opened.load(Ordering::SeqCst), 0, "no microphone");
     assert_eq!(first.connected.load(Ordering::SeqCst), 1, "and no new connection");
@@ -342,10 +342,15 @@ fn a_pause_closes_the_microphone() {
 
     let voice = fake_voice(&["una"], &[]);
     let s = Session::with_voice(&["done"], Some(voice.parts.clone()));
-    s.run.start_voice(Arc::new(|_| {})).unwrap();
+    s.run.start_voice(s.run.stop_voice(), Arc::new(|_| {})).unwrap();
     assert!(until(|| voice.mic.is_open()));
     s.run.interrupt(Rejection::AppPaused);
     assert!(until(|| !voice.mic.is_open()) && !s.run.is_hands_free());
+    // Asked for before the pause, it gets there after it: it opens nothing.
+    let (asked, opened) = (s.run.stop_voice(), voice.mic.opened.load(Ordering::SeqCst));
+    s.run.interrupt(Rejection::AppPaused);
+    assert_eq!(s.run.start_voice(asked, Arc::new(|_| {})).unwrap_err().code, "cancelled");
+    assert_eq!(voice.mic.opened.load(Ordering::SeqCst), opened);
     s.run.bridge.talk(TalkGesture::Pressed);
     assert!(until(|| voice.mic.is_open()));
     s.run.interrupt(Rejection::AppPaused);
@@ -359,7 +364,7 @@ fn hands_free_ends_with_the_voice_and_never_comes_back_alone() {
     let s = Session::with_voice(&["done"], Some(voice.parts.clone()));
     let status = Arc::new(Mutex::new(Vec::new()));
     let seen = status.clone();
-    s.run.start_voice(Arc::new(move |st| seen.lock().unwrap().push(st))).unwrap();
+    s.run.start_voice(s.run.stop_voice(), Arc::new(move |st| seen.lock().unwrap().push(st))).unwrap();
     assert!(until(|| voice.mic.is_open()));
     s.run.set_voice(None);
     assert!(!voice.mic.is_open() && !s.run.is_hands_free());
@@ -368,7 +373,7 @@ fn hands_free_ends_with_the_voice_and_never_comes_back_alone() {
     for i in 0..20 {
         s.run.set_voice(Some(voice.parts.clone()));
         let run = s.run.clone();
-        let starting = std::thread::spawn(move || run.start_voice(Arc::new(|_| {})).is_ok());
+        let starting = std::thread::spawn(move || run.start_voice(run.stop_voice(), Arc::new(|_| {})).is_ok());
         sleep_ms(f64::from(i % 5));
         s.run.set_voice(None);
         let _ = starting.join().unwrap();

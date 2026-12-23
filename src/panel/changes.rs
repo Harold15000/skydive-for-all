@@ -75,10 +75,11 @@ impl Panel {
     /// Changes one thing and waits until it is in place. It answers with a text to say, if there is something to say.
     ///
     /// While the app is acting, only the pause and closing the microphone: the model sees this window like any other, and what
-    /// it reads on a page must not get it to raise its own limit or to listen.
+    /// it reads on a page must not get it to raise its own limit or to listen. Neither with its last click, whose effect
+    /// arrives when the task is over.
     pub(super) fn change(&self, what: &str, value: &Value) -> Result<Option<&'static str>, Wrong> {
         let quiets = what == "paused" || (what == "hands_free" && *value == json!(false));
-        if !quiets && self.shell.summary().busy {
+        if !quiets && (self.shell.summary().busy || self.shell.has_just_acted()) {
             return Err(Wrong::say(409, "busy", "busy"));
         }
         let live = self.live()?;

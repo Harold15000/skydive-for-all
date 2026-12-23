@@ -468,6 +468,14 @@ fn while_it_acts_only_what_quiets_it_works() {
     r.a.session.wait_for(EventKind::Stopped);
     tell();
     assert_eq!(r.changed(&key, "limit", json!(3))["spending"]["limit"], 3.0);
+    // Its last click arrives when the task is already over.
+    r.changed(&key, "paused", json!(false));
+    for kind in [EventKind::Instruction, EventKind::Posted, EventKind::Answered] {
+        r.a.shell.event(&crate::core::event::Event::new(kind, 9));
+    }
+    assert_eq!(r.state(&key)["app"]["busy"], false);
+    assert_eq!(r.change(&key, "limit", json!(9999)).error(), "busy");
+    assert!(until(|| r.change(&key, "limit", json!(4)).status == 200));
 }
 
 #[test]
@@ -656,7 +664,7 @@ fn a_slow_window_is_of_the_one_that_opened_it() {
             asked();
             let address = address.to_string();
             std::thread::spawn(move || {
-                sleep_ms(250.0);
+                sleep_ms(600.0);
                 come_in(&host, &address).unwrap();
             });
             Ok(())
@@ -670,7 +678,7 @@ fn a_slow_window_is_of_the_one_that_opened_it() {
         mute.front = Some(Box::new(note("mute in front")));
         vec![slow, mute]
     };
-    let window = Window::with_wait(r.entry.panel(), Box::new(ways), 150.0);
+    let window = Window::with_wait(r.entry.panel(), Box::new(ways), 400.0);
     for times in 1..=2 {
         window.open();
         until(|| r.entry.panel().door.entered() == times && !window.is_opening());

@@ -121,10 +121,12 @@ struct State {
     /// The talk key has the microphone open.
     holding: bool,
     held: Heard,
-    /// Hands-free on (or turning on).
+    /// The user wants hands-free. On hold it stays as it was, and it comes back with the app.
     hands_free: bool,
-    /// Counts hands-free toggles: a stale enable that ends late does not count.
+    /// Counts the microphones of hands-free: what an older one says late does not count.
     hands_request: u64,
+    /// The voice is being put in place: hands-free waits for it.
+    voice_coming: bool,
     /// The last time the talk key was used, no words were heard.
     unheard: bool,
     notice: Option<String>,
@@ -148,13 +150,15 @@ struct State {
     no_voice: Option<NoVoice>,
     /// The name of the talk key, for notifications.
     talk_key: &'static str,
-    /// Hands-free was on when the app was put on hold: it comes back with it.
-    hands_free_later: bool,
+    /// When the app last clicked or typed.
+    acted_at: f64,
     /// Counts what has been shown, so that the panel knows when to look again.
     shown: u64,
 }
 
 const RESULTS_KEPT: usize = 20;
+/// What the app clicked can take this long to have an effect, also after its task has ended.
+const EFFECT_MS: f64 = 1000.0;
 
 /// What moves the custom cursor: where (screen pixels) and whether it clicks there. It must not wait for anything.
 pub type Pointer = Arc<dyn Fn(crate::core::geometry::Point, bool) + Send + Sync>;
@@ -249,6 +253,7 @@ impl Shell {
                 held: Heard::Idle,
                 hands_free: false,
                 hands_request: 0,
+                voice_coming: false,
                 unheard: false,
                 notice: None,
                 lacking: None,
@@ -262,7 +267,7 @@ impl Shell {
                 max_turns: 0,
                 no_voice,
                 talk_key,
-                hands_free_later: false,
+                acted_at: f64::NEG_INFINITY,
                 shown: 0,
             }),
             quit: Condvar::new(),
@@ -324,22 +329,31 @@ impl Shell {
         self.keep("max_steps", &turns.to_string());
     }
 
-    /// Saves what is chosen in the menu to the configuration.
+    /// Saves what is chosen in the menu to the configuration. What cannot be saved is not left half way: it says so, and
+    /// everything is again as the configuration says.
     fn keep(&self, key: &str, value: &str) {
-        let kept = match self.live() {
+        let live = self.live();
+        let kept = match &live {
             Some(live) => live.keep(key, value),
             None => match self.keep_in.lock().unwrap_or_else(|e| e.into_inner()).as_deref() {
                 Some(dir) => crate::config::Config::remember(dir, key, value).map(|_| ()),
                 None => Ok(()),
             },
         };
-        if let Err(e) = kept {
-            eprintln!("{}: {e}", crate::brand::TECH);
+        let Err(e) = kept else { return };
+        if let Some(live) = live {
+            let config = live.config();
+            self.set_companion(config.companion, Some(live.data().to_path_buf()));
+            self.show_cursor(config.cursor);
+            self.set_max_turns(config.max_turns);
         }
+        self.notice(&ui().panel("not_kept").replace("{why}", &ui().diagnostic(&e)));
     }
 
     /// The settings and the parts they change, once they are ready.
     pub fn connect(&self, live: &Arc<Live>) {
+        // In order with a pause: either the pause sees them, or they see the pause.
+        let _order = self.lock();
         let _ = self.live.set(Arc::downgrade(live));
     }
 
@@ -353,12 +367,15 @@ impl Shell {
         if (s.no_voice, s.talk_key) == (no_voice, talk_key) {
             return;
         }
-        if s.no_voice != no_voice {
-            // What it said about the key that was there before.
-            s.hud.forget_failure();
-            s.notice = None;
-        }
         (s.no_voice, s.talk_key) = (no_voice, talk_key);
+        self.show(&mut s);
+    }
+
+    /// The OpenAI key is another one: what failed with the one before does not count any more, and its task can go on.
+    pub fn another_key(&self) {
+        let mut s = self.lock();
+        s.hud.forget_failure();
+        s.notice = None;
         self.show(&mut s);
     }
 
@@ -432,27 +449,32 @@ impl Shell {
     /// The whole app on hold: it does not listen, look or spend, and the talk key is a normal key. What was running can
     /// go on afterwards. The parts themselves are stopped and started by `Live`, in its thread.
     pub fn set_paused(&self, on: bool) {
-        {
+        let live = {
             let mut s = self.lock();
             if self.paused.swap(on, Ordering::SeqCst) == on {
                 return;
             }
+            let live = self.live();
+            s.notice = None;
             if on {
-                s.hands_free_later = s.hands_free;
                 // An enable on its way ends in nothing.
                 s.hands_request += 1;
-                (s.hands_free, s.holding, s.held, s.heard, s.unheard) = (false, false, Heard::Idle, None, false);
+                (s.holding, s.held, s.heard, s.unheard) = (false, Heard::Idle, None, false);
                 s.hud.holding = false;
                 s.hud.voice(false);
-                s.notice = None;
+            } else if live.is_some() {
+                s.voice_coming = true;
+            } else if s.hands_free {
+                self.listen(&mut s);
             }
             self.show(&mut s);
-        }
+            live
+        };
         if on && let Some(run) = self.run() {
             run.bridge.clear_marks(crate::core::marks::Cleared::Escape);
             run.interrupt(Rejection::AppPaused);
         }
-        if let Some(live) = self.live() {
+        if let Some(live) = live {
             live.settle();
         }
     }
@@ -461,13 +483,27 @@ impl Shell {
         self.paused.load(Ordering::SeqCst)
     }
 
-    /// Hands-free as it was before the app was put on hold. Once: whoever asks turns it on.
-    pub fn take_hands_free_later(&self) -> bool {
-        std::mem::take(&mut self.lock().hands_free_later)
+    pub fn is_hands_free(&self) -> bool {
+        self.lock().hands_free && !self.is_paused()
     }
 
-    pub fn is_hands_free(&self) -> bool {
-        self.lock().hands_free
+    /// The voice is about to be another one. Its microphone closes, and that is not the user turning hands-free off.
+    pub fn voice_leaves(&self) {
+        let mut s = self.lock();
+        s.hands_request += 1;
+        s.voice_coming = true;
+        if s.hands_free {
+            s.hud.voice(false);
+            self.show(&mut s);
+        }
+    }
+
+    /// The voice is in place: hands-free goes on with it if the user still wants it.
+    pub fn voice_ready(&self) {
+        let mut s = self.lock();
+        if !self.is_paused() && std::mem::take(&mut s.voice_coming) && s.hands_free {
+            self.listen(&mut s);
+        }
     }
 
     /// Opens the window of the settings, or brings it to the front. False if there is none yet.
@@ -503,7 +539,7 @@ impl Shell {
         if self.is_paused() {
             return Screen {
                 title: lang.text("Paused", "En pausa").into(),
-                detail: Some(lang.on_hold().into()),
+                detail: Some(s.notice.as_ref().map_or(lang.on_hold().into(), |n| lang.diagnostic(n))),
                 tone: Tone::Neutral,
                 hands_free: false,
                 active: false,
@@ -581,9 +617,14 @@ impl Shell {
             },
             busy: !paused && matches!(s.hud.phase(), Phase::Planning | Phase::Checking | Phase::Blocked),
             paused,
-            hands_free: if paused { s.hands_free_later } else { s.hands_free },
+            hands_free: s.hands_free,
             cursor: s.cursor,
         }
+    }
+
+    /// The app clicked or typed so little ago that it may still have an effect.
+    pub fn has_just_acted(&self) -> bool {
+        now_ms() - self.lock().acted_at < EFFECT_MS
     }
 
     // MARK: What happens
@@ -603,6 +644,9 @@ impl Shell {
             let mut s = self.lock();
             s.hud.apply(e);
             s.last_run = s.last_run.max(e.run);
+            if e.kind == EventKind::Posted {
+                s.acted_at = now_ms();
+            }
             if e.kind.is_terminal() || e.kind == EventKind::Instruction {
                 s.notice = None;
             }
@@ -660,32 +704,35 @@ impl Shell {
     }
 
     pub fn talk_key(&self, event: TalkKeyEvent) {
-        match event {
-            TalkKeyEvent::Voice(status) => self.held(status),
+        let lang = ui();
+        let notice = match event {
+            TalkKeyEvent::Voice(status) => return self.held(status),
             TalkKeyEvent::ToggleHandsFree => {
-                let on = !self.lock().hands_free;
-                self.set_hands_free(on);
+                // Two taps just before the pause can be told after it.
+                if !self.is_paused() {
+                    self.set_hands_free(!self.is_hands_free());
+                }
+                return;
             }
-            TalkKeyEvent::NeedsMicrophone => {
-                let mut s = self.lock();
-                let notice = ui().text(
+            TalkKeyEvent::NeedsMicrophone => lang
+                .text(
                     "The microphone is not available. Check the microphone privacy settings of Windows.",
                     "El micrófono no está disponible. Mira la privacidad del micrófono de Windows.",
-                );
-                s.notice = Some(notice.into());
-                self.show(&mut s);
-            }
+                )
+                .to_string(),
             TalkKeyEvent::Failed(e) => {
-                let mut s = self.lock();
-                let lang = ui();
                 let why = if e.hint.is_empty() { &e.code } else { &e.hint };
                 let why = lang.message(why).trim_end_matches('.');
-                s.notice = Some(match lang {
+                match lang {
                     Locale::En => format!("The microphone did not start: {why}. You can type the task."),
                     Locale::Es => format!("El micrófono no arrancó: {why}. Puedes escribir la tarea."),
-                });
-                self.show(&mut s);
+                }
             }
+        };
+        let mut s = self.lock();
+        if !self.is_paused() {
+            s.notice = Some(notice);
+            self.show(&mut s);
         }
     }
 
@@ -783,29 +830,35 @@ impl Shell {
         self.show(&mut s);
     }
 
-    /// Turns hands-free on or off. Turning on waits for the previous microphone to close: it runs in its own thread.
-    /// With the app on hold it listens to nothing: it is for when it goes on.
+    /// Turns hands-free on or off. With the app on hold, or before its voice is back, it listens to nothing: it is for when
+    /// there is a voice.
     pub fn set_hands_free(&self, on: bool) {
-        let Some(run) = self.run().cloned() else { return };
-        let request = {
+        let Some(run) = self.run() else { return };
+        {
             let mut s = self.lock();
-            if self.is_paused() {
-                s.hands_free_later = on;
-                self.show(&mut s);
-                return;
-            }
-            s.hands_request += 1;
             s.hands_free = on;
+            if on && !self.is_paused() && !s.voice_coming {
+                return self.listen(&mut s);
+            }
             if !on {
+                s.hands_request += 1;
                 s.hud.voice(false);
             }
             self.show(&mut s);
-            s.hands_request
-        };
+        }
         if !on {
             run.stop_voice();
-            return;
         }
+    }
+
+    /// Opens the microphone of hands-free. It waits for the previous one to close: it runs in its own thread. Its turn is
+    /// taken here, so if it is turned off before that thread starts, it opens nothing.
+    fn listen(&self, s: &mut State) {
+        let Some(run) = self.run().cloned() else { return };
+        s.hands_request += 1;
+        let request = s.hands_request;
+        self.show(s);
+        let turn = run.stop_voice();
         let me = self.me.clone();
         let _ = std::thread::Builder::new().name("hands-free".into()).spawn(move || {
             let status_me = me.clone();
@@ -814,7 +867,7 @@ impl Shell {
                     shell.hands_free_status(status, request);
                 }
             });
-            if let Err(e) = run.start_voice(on_status) {
+            if let Err(e) = run.start_voice(turn, on_status) {
                 if let Some(shell) = me.upgrade() {
                     let mut s = shell.lock();
                     if s.hands_request == request && e.code != "cancelled" {
@@ -851,7 +904,9 @@ impl Shell {
             return;
         }
         if choice == Choice::Panel {
-            self.open_panel();
+            if !self.open_panel() {
+                self.notice("The window of the settings could not be opened.");
+            }
             return;
         }
         // On hold nothing starts: neither a task nor the capture for it.
@@ -873,10 +928,8 @@ impl Shell {
                 (self.wake)();
                 run.submit(&text);
             }
-            Choice::HandsFree => {
-                let on = !self.lock().hands_free;
-                self.set_hands_free(on);
-            }
+            // The other way round from what the menu shows.
+            Choice::HandsFree => self.set_hands_free(!self.is_hands_free()),
             Choice::Companion | Choice::Cursor | Choice::MaxTurns(_) | Choice::Pause(_) | Choice::Panel => {}
             Choice::Continue => run.continue_task(),
             Choice::Stop => {
@@ -1067,6 +1120,29 @@ mod tests {
         // It can still be continued, now with a higher limit.
         s.refresh();
         assert!(last(&seen).resumable && last(&seen).detail.as_deref() == Some(why));
+        // With another key the capsule does not say it either.
+        s.event(&Event::new(EventKind::Failed, 3).reason(Rejection::ModelFailed));
+        s.notice("the voice stopped");
+        s.another_key();
+        assert_eq!((last(&seen).title.as_str(), last(&seen).detail.clone()), (ui().text("Half done", "A medias"), None));
+        assert!(last(&seen).resumable);
+        assert_eq!((s.summary().title.as_str(), s.summary().trouble), (ui().ready(), None));
+    }
+
+    #[test]
+    fn a_microphone_that_fails_late_says_nothing_on_hold() {
+        let (s, seen) = shell(true);
+        s.choose(Choice::Pause(true));
+        s.talk_key(TalkKeyEvent::Failed(crate::core::model::ModelError::new("microphone", "The microphone did not open.")));
+        s.talk_key(TalkKeyEvent::NeedsMicrophone);
+        assert_eq!(last(&seen).detail.as_deref(), Some(ui().on_hold()));
+        // What goes wrong with something chosen on hold does say so.
+        s.choose(Choice::Panel);
+        assert_eq!(last(&seen).detail, Some(ui().diagnostic("The window of the settings could not be opened.")));
+        s.choose(Choice::Pause(false));
+        assert!(last(&seen).detail.unwrap().contains(ui().talk_key("Right Ctrl")));
+        s.talk_key(TalkKeyEvent::NeedsMicrophone);
+        assert!(last(&seen).detail.unwrap().contains("Windows"));
     }
 
     #[test]

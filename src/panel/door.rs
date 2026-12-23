@@ -243,7 +243,9 @@ fn is_the_user(_peer: SocketAddr, _port: u16) -> bool {
 fn owner(table: &str, from: u16, to: u16) -> Option<u32> {
     let home = format!("{:08X}", u32::from_ne_bytes([127, 0, 0, 1]));
     let is_at = |field: &str, port: u16| field.split_once(':').is_some_and(|(ip, p)| ip.ends_with(&home) && u16::from_str_radix(p, 16) == Ok(port));
-    table.lines().skip(1).find_map(|line| {
+    // The table can have thousands of lines, and only a few with that port.
+    let near = format!(":{from:04X} ");
+    table.lines().skip(1).filter(|line| line.contains(&near)).find_map(|line| {
         let fields: Vec<&str> = line.split_whitespace().collect();
         (fields.len() > 7 && is_at(fields[1], from) && is_at(fields[2], to)).then(|| fields[7].parse().ok())?
     })

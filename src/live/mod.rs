@@ -72,6 +72,8 @@ struct Wanted {
     spoken: Vec<String>,
     no_voice: Option<NoVoice>,
     key_label: &'static str,
+    /// How many times the OpenAI key has changed.
+    keys: u64,
     /// On hold there is none of the three: nothing listens, nothing is connected, and the talk key is a normal key.
     model: Option<u64>,
     voice: Option<Voice>,
@@ -152,6 +154,10 @@ impl Live {
             .map_err(|e| format!("settings: {e}"))?;
         *live.thread.lock().unwrap_or_else(|e| e.into_inner()) = Some(thread);
         shell.connect(&live);
+        if shell.is_paused() {
+            // The user did not wait for the app to finish starting.
+            live.settle();
+        }
         Ok(live)
     }
 
@@ -310,6 +316,7 @@ impl Live {
             spoken,
             no_voice,
             key_label: config.talk_key.label(),
+            keys: s.keys,
             model: (!hold).then_some(s.keys),
             voice: (!hold && no_voice.is_none()).then_some(voice),
             // Without voice the talk key does nothing: let it remain for the apps.
@@ -365,6 +372,9 @@ impl Live {
             });
             self.switch.set(model);
         }
+        if now.keys != was.keys {
+            self.shell.another_key();
+        }
         self.shell.set_voice(now.no_voice, now.key_label);
         if !stops {
             self.put_voice(was, now, config, key);
@@ -383,12 +393,8 @@ impl Live {
                 None
             })
         });
-        // Hands-free was with the old voice; it goes on with the new one.
-        let hands_free = self.shell.is_hands_free();
+        self.shell.voice_leaves();
         self.run.set_voice(voice);
-        if hands_free {
-            self.shell.set_hands_free(now.voice.is_some());
-        }
     }
 
     fn put_talk_key(&self, was: &Wanted, now: &Wanted) {
@@ -420,8 +426,8 @@ impl Live {
                 held = hold;
                 self.log.write(if hold { "app_paused" } else { "app_resumed" }, json!({}));
             }
-            if !hold && self.shell.take_hands_free_later() {
-                self.shell.set_hands_free(true);
+            if !hold {
+                self.shell.voice_ready();
             }
             self.lock().done = asked;
             self.done.notify_all();

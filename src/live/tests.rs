@@ -28,6 +28,11 @@ pub struct App {
 }
 
 pub fn app(name: &str, settings: &str, key: Option<&str>) -> App {
+    starting(name, settings, key, |_| {})
+}
+
+/// With something that happens before the app has finished starting.
+fn starting(name: &str, settings: &str, key: Option<&str>, meanwhile: impl Fn(&Shell)) -> App {
     let data = std::env::temp_dir().join(format!("skydive-live-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&data);
     std::fs::create_dir_all(&data).unwrap();
@@ -60,6 +65,7 @@ pub fn app(name: &str, settings: &str, key: Option<&str>) -> App {
     shell.attach(session.run.clone());
     let memory = Arc::new(Memory::load(data.join("recipes.json"), Os::Linux));
     let (log, logged) = Log::memory();
+    meanwhile(&shell);
     let live = Live::start(Setup {
         data: data.clone(),
         config,
@@ -182,6 +188,14 @@ fn hands_free_comes_back_with_the_app() {
     a.live.keep("words", "Pixel").unwrap();
     assert!(until(|| a.voice.mic.opened.load(Ordering::SeqCst) > opened && a.voice.mic.is_open()));
     assert!(a.shell.is_hands_free());
+    // Put on hold again before its voice is back, it does not lose it.
+    for i in 0..15 {
+        a.shell.set_paused(true);
+        sleep_ms(f64::from(i % 4));
+        a.shell.set_paused(false);
+        sleep_ms(f64::from(i % 3));
+    }
+    assert!(until(|| a.voice.mic.is_open() && a.shell.is_hands_free()));
     // Turned off on hold, it stays off.
     a.shell.set_paused(true);
     a.shell.set_hands_free(false);
@@ -189,6 +203,49 @@ fn hands_free_comes_back_with_the_app() {
     assert!(a.live.wait(5000.0));
     sleep_ms(100.0);
     assert!(!a.voice.mic.is_open() && !a.shell.is_hands_free());
+}
+
+#[test]
+fn turning_hands_free_off_wins_over_a_voice_that_is_coming() {
+    let a = app("hands-off", "voice_languages = es\n", Some("one"));
+    for i in 0..12 {
+        a.shell.set_hands_free(true);
+        assert!(until(|| a.voice.mic.is_open()), "round {i}");
+        a.live.keep("words", &format!("Pixel {i}")).unwrap();
+        sleep_ms(f64::from(i % 6));
+        a.shell.set_hands_free(false);
+        assert!(a.live.wait(5000.0));
+        assert!(!a.shell.is_hands_free(), "round {i}");
+        assert!(until(|| !a.voice.mic.is_open()), "round {i}");
+        sleep_ms(20.0);
+        assert!(!a.voice.mic.is_open(), "round {i}");
+    }
+    // Turned on meanwhile, it waits for the new one.
+    a.live.keep("words", "Pixel").unwrap();
+    a.shell.set_hands_free(true);
+    assert!(until(|| a.voice.mic.is_open() && a.shell.is_hands_free()));
+}
+
+#[test]
+fn a_pause_from_before_everything_was_ready_counts() {
+    let a = starting("early", "voice_languages = es\n", Some("one"), |shell| shell.set_paused(true));
+    assert_eq!(a.news(), ["key None"]);
+    assert!(!a.session.run.has_voice());
+    a.shell.set_paused(false);
+    assert_eq!(a.news().len(), 3, "the model, the voice and the key");
+    assert!(a.session.run.has_voice());
+}
+
+#[test]
+fn what_cannot_be_saved_says_so_and_goes_back() {
+    let a = app("unsaved", "max_steps = 20\n", Some("one"));
+    std::fs::remove_file(a.data.join(config::FILE)).unwrap();
+    std::fs::create_dir(a.data.join(config::FILE)).unwrap();
+    a.shell.choose(crate::app::Choice::MaxTurns(80));
+    assert_eq!(a.session.run.max_turns(), 20);
+    let said = a.shell.status()["detail"].as_str().unwrap().to_string();
+    assert!(said.starts_with(locale::ui().panel("not_kept").split('{').next().unwrap()), "{said}");
+    std::fs::remove_dir(a.data.join(config::FILE)).unwrap();
 }
 
 #[test]
