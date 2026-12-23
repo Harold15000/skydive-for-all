@@ -3,7 +3,9 @@
 
 use std::collections::HashMap;
 use std::ptr::NonNull;
+use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use dispatch2::DispatchQueue;
 use objc2::MainThreadMarker;
@@ -25,8 +27,11 @@ use crate::locale::ui;
 const MAX_DISPLAYS: usize = 32;
 /// How often to look again at what can change without any of them moving: the pixels of a point, and what they are called.
 const LOOK_AGAIN_MS: f64 = 1_000.0;
-/// What the menu bar takes at the top of each display. Where it is taller, the system takes the windows down by itself.
+/// What the menu bar takes at the top of each display, if the system does not say it in time. Where it is taller, the windows are
+/// taken down by themselves.
 const MENU_BAR: f64 = 25.0;
+/// How long to wait for the main thread, that may be busy.
+const ASK_FOR: Duration = Duration::from_millis(200);
 
 // It is of ColorSync, which is part of this framework.
 #[link(name = "ApplicationServices", kind = "framework")]
@@ -89,10 +94,26 @@ fn scale(id: CGDirectDisplayID) -> f64 {
     if points > 0 && pixels > 0 { pixels as f64 / points as f64 } else { 1.0 }
 }
 
-/// What a display has for the windows. Their places are in points: a window is as big on all of them.
-pub fn room(display: Rect) -> Room {
-    let free = Rect::new(display.x, display.y + MENU_BAR, display.w, (display.h - MENU_BAR).max(0.0));
-    Room { monitor: display, free, scale: 1.0 }
+/// What each of these displays has for the windows, without the menu bar and the Dock. Their places are in points: a window is as
+/// big on all of them.
+pub fn rooms<const N: usize>(displays: [Rect; N]) -> [Room; N] {
+    let (tx, rx) = channel();
+    // Only the main thread may ask where the Dock is.
+    DispatchQueue::main().exec_async(move || {
+        let Some(mtm) = MainThreadMarker::new() else { return };
+        let (screens, main_height) = (NSScreen::screens(mtm), main_display().h);
+        let free = |display: Rect| {
+            let screen = screens.iter().find(|s| s.frame() == upwards(display, main_height))?;
+            Some(downwards(screen.visibleFrame(), main_height))
+        };
+        let _ = tx.send(displays.map(free));
+    });
+    let told = rx.recv_timeout(ASK_FOR).unwrap_or([None; N]);
+    let below_menu_bar = |d: Rect| Rect::new(d.x, d.y + MENU_BAR, d.w, (d.h - MENU_BAR).max(0.0));
+    std::array::from_fn(|i| {
+        let monitor = displays[i];
+        Room { monitor, free: told[i].unwrap_or_else(|| below_menu_bar(monitor)), scale: 1.0 }
+    })
 }
 
 /// A place on the desktop, as AppKit counts it: upwards from the bottom left corner of the main display.
@@ -102,6 +123,12 @@ pub fn frame_of(rect: Rect) -> NSRect {
 
 fn upwards(rect: Rect, main_height: f64) -> NSRect {
     NSRect::new(NSPoint::new(rect.x, main_height - rect.max_y()), NSSize::new(rect.w, rect.h))
+}
+
+/// The other way round: a place of AppKit, as the rest of the system counts it.
+fn downwards(frame: NSRect, main_height: f64) -> Rect {
+    let NSRect { origin, size } = frame;
+    Rect::new(origin.x, main_height - origin.y - size.height, size.width, size.height)
 }
 
 /// The screen of AppKit that is this display or, if it has just gone, the main one.
@@ -209,6 +236,17 @@ mod tests {
         // One above it, and one on its left that goes lower.
         assert_eq!(frame(Rect::new(200.0, -1440.0, 2560.0, 1440.0)), [200.0, 982.0, 2560.0, 1440.0]);
         assert_eq!(frame(Rect::new(-1080.0, 0.0, 1080.0, 1920.0)), [-1080.0, -938.0, 1080.0, 1920.0]);
+        for place in [main, Rect::new(200.0, -1440.0, 2560.0, 1440.0), Rect::new(-1080.0, 40.0, 1080.0, 1800.0)] {
+            assert_eq!(downwards(upwards(place, main.h), main.h), place);
+        }
+    }
+
+    /// Where the menu bar and the Dock are is not known here: at least, each one is inside its display.
+    #[test]
+    fn the_room_of_a_display_is_inside_it() {
+        for room in rooms([main_display(), Rect::new(9_000.0, 0.0, 100.0, 100.0)]) {
+            assert_eq!(room.free.intersection(&room.monitor), Some(room.free), "{room:?}");
+        }
     }
 
     /// With whatever this Mac has.

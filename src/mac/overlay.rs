@@ -31,6 +31,8 @@ use crate::overlay::{Canvas, Fonts, Where, plan};
 
 /// While something appears or fades, one picture every so often.
 const FRAME_MS: f64 = 16.0;
+/// While there are marks, how often to see if a display was plugged in, moved or taken away.
+const LOOK_AGAIN_MS: f64 = 1_000.0;
 
 /// A finished picture and where it goes, in points from the top left corner of its display.
 struct Picture {
@@ -293,14 +295,16 @@ fn sheets(marks: &[Shown], fonts: &Fonts, now: f64, displays: Vec<Display>) -> V
     displays.into_iter().map(|display| Sheet { picture: own(&display), display }).collect()
 }
 
-/// The thread of the marks: a picture with each change, and one after another while they move. Still marks cost nothing.
+/// The thread of the marks: a picture with each change, and one after another while they move. Still marks are not painted again
+/// unless the displays change.
 fn paint(shared: &Arc<Shared>, fonts: &Fonts, ui: &Arc<MainThreadBound<Ui>>) {
-    let mut next = f64::INFINITY;
+    let (mut next, mut look_at) = (f64::INFINITY, f64::INFINITY);
+    let mut painted_on = Vec::new();
     loop {
-        let (marks, closed) = {
+        let (marks, closed, is_new) = {
             let mut state = shared.state();
             loop {
-                let left = next - now_ms();
+                let left = next.min(look_at) - now_ms();
                 if state.fresh || state.closed || left <= 0.0 {
                     break;
                 }
@@ -311,11 +315,16 @@ fn paint(shared: &Arc<Shared>, fonts: &Fonts, ui: &Arc<MainThreadBound<Ui>>) {
                     shared.changed.wait(state).unwrap_or_else(|e| e.into_inner())
                 };
             }
-            state.fresh = false;
-            (if state.closed { Vec::new() } else { state.marks.clone() }, state.closed)
+            let is_new = std::mem::take(&mut state.fresh) || state.closed;
+            (if state.closed { Vec::new() } else { state.marks.clone() }, state.closed, is_new)
         };
-        let (started, now) = (Instant::now(), now_ms());
-        let made = sheets(&marks, fonts, now, displays());
+        let (started, now, on) = (Instant::now(), now_ms(), displays());
+        look_at = if marks.iter().all(|m| m.gone(now)) { f64::INFINITY } else { now + LOOK_AGAIN_MS };
+        if !is_new && now < next && on == painted_on {
+            continue;
+        }
+        painted_on = on.clone();
+        let made = sheets(&marks, fonts, now, on);
         shared.last_us.store(started.elapsed().as_micros() as u64, Ordering::Relaxed);
         *shared.sheets() = made;
         let (shared_, ui_) = (shared.clone(), ui.clone());

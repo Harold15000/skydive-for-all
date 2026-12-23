@@ -15,7 +15,9 @@ use std::time::Duration;
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication, NSWorkspace, NSWorkspaceOpenConfiguration};
+use objc2_app_kit::{
+    NSApplicationActivationPolicy, NSRunningApplication, NSScreenSaverWindowLevel, NSWorkspace, NSWorkspaceOpenConfiguration,
+};
 use objc2_application_services::{AXError, AXIsProcessTrusted, AXUIElement, AXValue, AXValueType};
 use objc2_core_foundation::{CFArray, CFBoolean, CFHash, CFRetained, CFString, CFType, CGPoint, CGSize};
 use objc2_core_graphics::{
@@ -25,7 +27,7 @@ use objc2_foundation::{NSArray, NSBundle, NSDictionary, NSError, NSFileManager, 
 
 use super::Sendable;
 use super::capture::MacFrames;
-use super::monitors::room;
+use super::monitors::rooms;
 use crate::core::desktop::{AppInfo, AppLaunch, Desktop};
 use crate::core::geometry::{Point, Rect};
 use crate::core::safety::{ElementRef, Pid, Target, WindowStamp};
@@ -233,9 +235,8 @@ pub struct MacDesktop {
     /// attribute.
     asked_manual: Mutex<HashSet<Pid>>,
     asked_voice_over: Mutex<HashSet<Pid>>,
-    /// The capsule, while on screen, and the own windows that let clicks pass through.
+    /// The capsule, while on screen.
     pub capsule: Mutex<Option<u64>>,
-    pub click_through: Mutex<HashSet<u64>>,
 }
 
 impl MacDesktop {
@@ -247,7 +248,6 @@ impl MacDesktop {
             asked_manual: Mutex::new(HashSet::new()),
             asked_voice_over: Mutex::new(HashSet::new()),
             capsule: Mutex::new(None),
-            click_through: Mutex::new(HashSet::new()),
         }
     }
 
@@ -326,13 +326,13 @@ impl MacDesktop {
     }
 
     /// Each window from front to back, across all layers except the pointer, including the own ones (OVC,
-    /// `WindowList`).
+    /// `WindowList`). The marks do not count: what is clicked is below them.
     fn window_list(&self) -> Vec<WindowStamp> {
         let pointer = i64::from(CGWindowLevelForKey(CGWindowLevelKey::CursorWindowLevelKey));
-        let through = self.click_through.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let is_marks = |w: &WindowInfo| w.pid == self.own && w.layer == NSScreenSaverWindowLevel as i64;
         window_infos()
             .into_iter()
-            .filter(|w| w.layer < pointer && w.alpha > 0.0 && !(w.pid == self.own && through.contains(&w.id)))
+            .filter(|w| w.layer < pointer && w.alpha > 0.0 && !is_marks(w))
             .map(|w| WindowStamp { id: w.id, pid: w.pid, bounds: w.bounds, is_own: w.pid == self.own, layer: w.layer as i32 })
             .collect()
     }
@@ -633,7 +633,8 @@ impl Desktop for MacDesktop {
         let element = ax_window(&info).ok_or("accessibility does not know the window")?;
         let displays = self.frames.places();
         let from = holding(&displays, &info.bounds).map_or(display, |at| displays[at]);
-        set_frame(&element, moved(&info.bounds, &room(from), &room(display)))?;
+        let [from, to] = rooms([from, display]);
+        set_frame(&element, moved(&info.bounds, &from, &to))?;
         raise(&element);
         Ok(())
     }
