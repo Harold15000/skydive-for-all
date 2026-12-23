@@ -72,6 +72,8 @@ fn put(board: &Board, line: &str, geometry: &Geometry) -> Result<(), String> {
             board.keep(now_ms());
             Ok(())
         }
+        // What it waits for is marked there, and without it the order would go on as if the user had taken it away.
+        Command::ClearMarks if board.expects_user() => Err("a guide is waiting for the user".into()),
         Command::ClearMarks => {
             board.clear(now_ms());
             Ok(())

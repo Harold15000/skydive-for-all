@@ -103,6 +103,7 @@ fn picture(frames: &dyn FrameSource, region: Option<Rect>) -> Result<(Vec<u8>, V
         .map_err(|e| (400, error("region", &format!("That region is not valid: {e}."))))?;
     let d = detail.region;
     meta["region"] = json!([g.display.x + d.x * sx, g.display.y + d.y * sy, d.w * sx, d.h * sy]);
+    meta["image"] = json!([detail.width, detail.height]);
     Ok((detail.jpeg, meta))
 }
 

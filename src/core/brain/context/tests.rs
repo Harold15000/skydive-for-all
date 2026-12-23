@@ -693,25 +693,63 @@ fn marks_are_drawn_without_an_order() {
 }
 
 #[test]
-fn the_local_control_draws_on_the_board_of_the_brain() {
+fn another_program_does_not_take_away_what_a_guide_waits_for() {
+    let s = session(folder("guide"), "", |r| {
+        if r.history.iter().any(|m| m.content.contains("Results:")) { vec!["done".into()] } else { vec!["circle 100 50 20".into(), "wait_user".into()] }
+    });
+    s.brain.marks.set_view(Arc::new(View));
+    s.brain.submit("show me where it is");
+    s.until("the wait", || s.events.lock().unwrap().iter().any(|e| e.kind == EventKind::Waiting));
+    let (status, reply) = draw(Some(&s.brain.marks), &Frames::grey(), &json!({"lines": ["clear_marks"]}));
+    assert_eq!((status, &reply["drawn"], &reply["not_drawn"][0]["why"]), (200, &json!(0), &json!("a guide is waiting for the user")));
+    sleep_ms(100.0);
+    assert!(s.logged("user_waited").is_empty() && s.brain.is_task_open());
+}
+
+/// The local control of an app that sees `frames`, and how to ask it: the head of the answer and its body.
+fn local(s: &Session, frames: Frames) -> (crate::entry::Entry, impl Fn(&str, &str, Value) -> (String, Vec<u8>)) {
     use std::io::{Read, Write};
-    let s = session(folder("route"), "", done);
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let shell = crate::app::Shell::new(Box::new(|_| {}), Box::new(|| {}), None, "Right Ctrl");
-    let looks = crate::entry::Looks { frames: Arc::new(Frames::grey()), windows: Box::new(|| json!([])), system: Box::new(|| json!({})) };
+    let looks = crate::entry::Looks { frames: Arc::new(frames), windows: Box::new(|| json!([])), system: Box::new(|| json!({})) };
     let token = "k".repeat(48);
-    let _entry = crate::entry::Entry::start(port, token.clone(), shell, s.brain.lessons.clone(), s.memory.clone(), Log::none(), Some(looks)).unwrap();
-    let draw = |line: &str| {
-        let body = json!({"lines": [line]}).to_string();
+    let entry = crate::entry::Entry::start(port, token.clone(), shell, s.brain.lessons.clone(), s.memory.clone(), Log::none(), Some(looks));
+    let ask = move |method: &str, path: &str, body: Value| {
+        let body = body.to_string();
         let mut to = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-        let head = format!("POST /marks HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        let head = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
         to.write_all(head.as_bytes()).unwrap();
-        let mut out = String::new();
-        to.read_to_string(&mut out).unwrap();
-        out[9..12].to_string()
+        let mut out = vec![];
+        to.read_to_end(&mut out).unwrap();
+        let end = out.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        (String::from_utf8_lossy(&out[..end]).into_owned(), out[end + 4..].to_vec())
     };
-    assert_eq!(draw("circle 100 50 20"), "503");
+    (entry.unwrap(), ask)
+}
+
+#[test]
+fn the_local_control_draws_on_the_board_of_the_brain() {
+    let s = session(folder("route"), "", done);
+    let (_entry, ask) = local(&s, Frames::grey());
+    let draw = || ask("POST", "/marks", json!({"lines": ["circle 100 50 20"]})).0[9..12].to_string();
+    assert_eq!(draw(), "503");
     s.brain.marks.set_view(Arc::new(View));
-    assert_eq!(draw("circle 100 50 20"), "200");
+    assert_eq!(draw(), "200");
     assert_eq!(s.brain.marks.visible(now_ms()).len(), 1);
+}
+
+#[test]
+fn a_mark_on_a_crop_goes_where_the_crop_says_that_it_is() {
+    let s = session(folder("crop"), "", done);
+    s.brain.marks.set_view(Arc::new(View));
+    // The image of all of it is smaller than the screen, and that of a crop is not.
+    let screen = Frame::from_capture(Bgra::filled(2560, 1440, 10, 20, 30), Rect::new(0.0, 0.0, 2560.0, 1440.0), now_ms());
+    let (_entry, ask) = local(&s, Frames(Mutex::new(Some(Arc::new(screen)))));
+    let (head, _) = ask("GET", "/screen?x=1000&y=400&w=400&h=200", json!({}));
+    let meta: Value = serde_json::from_str(head.lines().find_map(|l| l.split_once("-meta: ")).unwrap().1).unwrap();
+    // The middle of the crop, with what came with it as it came.
+    let (_, reply) = ask("POST", "/marks", json!({"lines": ["circle 200 100 20"], "image": meta["image"], "region": meta["region"]}));
+    assert_eq!(serde_json::from_slice::<Value>(&reply).unwrap()["drawn"], 1);
+    let Shape::Circle { center, r } = s.brain.marks.visible(now_ms()).last().unwrap().shape.clone() else { panic!() };
+    assert_eq!((center.x, center.y, r), (1200.0, 500.0, 20.0), "{meta}");
 }
