@@ -626,6 +626,52 @@ fn a_window_waits_for_what_is_new_and_leaves_when_there_is_another() {
     assert_eq!((&old["old"], &r.state(&second)["old"]), (&json!(true), &json!(false)));
 }
 
+/// What the page does with its address, in a browser.
+fn come_in(host: &str, address: &str) -> Result<(), String> {
+    let body = json!({"ticket": address.split_once("/panel#").unwrap().1}).to_string();
+    let head = format!("POST /panel/enter HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\nContent-Type: application/json\r\nConnection: close");
+    let answer = raw(host.rsplit(':').next().unwrap().parse().unwrap(), &format!("{head}\r\nContent-Length: {}\r\n\r\n{body}", body.len()));
+    if answer.status == 200 { Ok(()) } else { Err(answer.body) }
+}
+
+/// The first time, a browser can take longer than the app waits before it tries another one.
+#[test]
+fn a_slow_window_is_of_the_one_that_opened_it() {
+    let r = Room::new("slow", "", None);
+    let done = Arc::new(Mutex::new(Vec::new()));
+    let (seen, host) = (done.clone(), r.host());
+    let ways = move || {
+        let note = |what: &'static str| {
+            let seen = seen.clone();
+            move || seen.lock().unwrap().push(what)
+        };
+        let (asked, host) = (note("slow"), host.clone());
+        let mut slow = Way::new("slow", move |address| {
+            asked();
+            let address = address.to_string();
+            std::thread::spawn(move || {
+                sleep_ms(250.0);
+                come_in(&host, &address).unwrap();
+            });
+            Ok(())
+        });
+        slow.front = Some(Box::new(note("slow in front")));
+        let asked = note("mute");
+        let mut mute = Way::new("mute", move |_| {
+            asked();
+            Ok(())
+        });
+        mute.front = Some(Box::new(note("mute in front")));
+        vec![slow, mute]
+    };
+    let window = Window::with_wait(r.entry.panel(), Box::new(ways), 150.0);
+    for times in 1..=2 {
+        window.open();
+        until(|| r.entry.panel().door.entered() == times && !window.is_opening());
+        assert_eq!(std::mem::take(&mut *done.lock().unwrap()), ["slow", "mute", "slow in front"]);
+    }
+}
+
 #[test]
 fn it_opens_with_whatever_brings_a_window_in() {
     let r = Room::new("ways", "", None);
@@ -640,12 +686,7 @@ fn it_opens_with_whatever_brings_a_window_in() {
             })
         };
         let host = host.clone();
-        let browser = move |address: &str| {
-            let body = json!({"ticket": address.split_once("/panel#").unwrap().1}).to_string();
-            let head = format!("POST /panel/enter HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\nContent-Type: application/json\r\nConnection: close");
-            let answer = raw(host.rsplit(':').next().unwrap().parse().unwrap(), &format!("{head}\r\nContent-Length: {}\r\n\r\n{body}", body.len()));
-            if answer.status == 200 { Ok(()) } else { Err(answer.body) }
-        };
+        let browser = move |address: &str| come_in(&host, address);
         vec![
             way("gone", Box::new(|_| Err("it is not there".into()))),
             way("mute", Box::new(|_| Ok(()))),

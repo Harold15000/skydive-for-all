@@ -48,6 +48,8 @@ struct Keys {
     tickets: Vec<Ticket>,
     windows: Vec<Window>,
     entered: u64,
+    /// The ticket that the last window brought. It is worth nothing now.
+    last: String,
 }
 
 pub struct Door {
@@ -135,15 +137,14 @@ impl Door {
             let at = k.tickets.iter().position(|t| same(&t.text, ticket));
             at.map(|i| k.tickets.remove(i)).filter(|t| t.until > now)
         };
-        if used.is_none() || !is_the_user(peer, self.port) {
-            return Err((401, "ticket"));
-        }
+        let used = used.filter(|_| is_the_user(peer, self.port)).ok_or((401, "ticket"))?;
         let key = random().map_err(|_| (500, "random"))?;
         let mut k = self.lock();
         if k.windows.len() >= MOST_WINDOWS {
             let quiet = (0..k.windows.len()).min_by(|&a, &b| k.windows[a].heard.total_cmp(&k.windows[b].heard));
             quiet.map(|i| k.windows.remove(i));
         }
+        k.last = used.text;
         k.entered += 1;
         let number = k.entered;
         k.windows.push(Window { key: key.clone(), number, heard: now, waiting: 0 });
@@ -190,6 +191,12 @@ impl Door {
     /// How many windows have come in since the start.
     pub fn entered(&self) -> u64 {
         self.lock().entered
+    }
+
+    /// Whether the last window came in with this invitation.
+    pub fn came_with(&self, invitation: &str) -> bool {
+        let k = self.lock();
+        !k.last.is_empty() && invitation.ends_with(&k.last)
     }
 
     /// Waits until another window comes in, `ms` at most, or until `give_up`.

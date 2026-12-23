@@ -81,15 +81,24 @@ impl Window {
         let mut ways = (self.ways)();
         let good = self.good.lock().unwrap_or_else(|e| e.into_inner()).clone();
         ways.sort_by_key(|way| Some(&way.name) != good.as_ref());
-        for way in ways {
-            let (asked, before) = (now_ms(), door.entered());
-            let opened = door.invitation().and_then(|address| (way.open)(&address));
-            let no_use = || self.panel.shell().is_quitting() || way.gone.as_ref().is_some_and(|gone| gone());
+        let before = door.entered();
+        let mut asked = Vec::new();
+        for Way { name, open, front, gone } in ways {
+            let started = now_ms();
+            let address = door.invitation();
+            let opened = address.clone().and_then(|address| open(&address));
+            let no_use = || self.panel.shell().is_quitting() || gone.as_ref().is_some_and(|gone| gone());
             let came = opened.is_ok() && door.wait_entered(before, self.wait_ms, &no_use);
-            log.write("panel_window", json!({"with": way.name, "came": came, "ms": (now_ms() - asked).round(), "error": opened.err()}));
+            asked.push((address.unwrap_or_default(), started, name, front));
+            // The window of a slow one can come in while the next one is tried.
+            let whose = asked.iter().position(|(address, ..)| came && door.came_with(address)).unwrap_or(asked.len() - 1);
+            let (_, started, name, front) = &mut asked[whose];
+            log.write("panel_window", json!({"with": name, "came": came, "ms": (now_ms() - *started).round(), "error": opened.err()}));
             if came {
-                way.front.into_iter().for_each(|front| front());
-                *self.good.lock().unwrap_or_else(|e| e.into_inner()) = Some(way.name);
+                if let Some(front) = front.take() {
+                    front();
+                }
+                *self.good.lock().unwrap_or_else(|e| e.into_inner()) = Some(name.clone());
                 return true;
             }
             if self.panel.shell().is_quitting() {
