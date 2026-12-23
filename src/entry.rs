@@ -84,14 +84,27 @@ impl From<(u16, Value)> for Reply {
     }
 }
 
+/// The capture of the screen where the user is. None if the app may not see that one.
+fn at_user(frames: &Arc<dyn FrameSource>) -> Option<Arc<dyn FrameSource>> {
+    let mut screens = frames.screens();
+    if screens.is_empty() {
+        return Some(frames.clone());
+    }
+    let here = frames.user_on();
+    let at = screens.iter().position(|s| Some(&s.monitor.id) == here.as_ref()).unwrap_or(0);
+    screens.swap_remove(at).frames
+}
+
 /// What is visible now, or a crop in screen pixels at full resolution. Wakes the capture and waits for a new image. With
 /// several screens, the one where the user is, or the one that has the crop.
 fn picture(frames: &Arc<dyn FrameSource>, region: Option<Rect>) -> Result<(Vec<u8>, Value), (u16, Value)> {
-    let off_limits = || (400, error("region", "That region is not on a screen that the app may see."));
-    let frames = &region.map_or(Some(frames.clone()), |r| capture_at(frames, r)).ok_or_else(off_limits)?;
+    let frames = match region {
+        Some(r) => capture_at(frames, r).ok_or((400, error("region", "That region is not on a screen that the app may see.")))?,
+        None => at_user(frames).ok_or((403, error("screen", "The user is on a screen that the app may not see.")))?,
+    };
     frames.wake();
     let asked = now_ms();
-    let frame = settled(&**frames, asked, None, 3000.0, &|| false)
+    let frame = settled(&*frames, asked, None, 3000.0, &|| false)
         .or_else(|| frames.latest())
         .ok_or((503, error("screen", "There is no image of the screen yet.")))?;
     let g = frame.geometry;
@@ -552,6 +565,20 @@ mod tests {
             let (status, body) = shown(elsewhere).unwrap_err();
             assert_eq!((status, &body["error"]), (400, &json!("region")), "off limits or out of the desktop");
         }
+    }
+
+    #[test]
+    fn with_the_user_on_a_screen_that_is_off_limits_there_is_no_picture() {
+        let several = Several::three();
+        *several.here.lock().unwrap() = "right".into();
+        let asked = now_ms();
+        let (status, body) = picture(&two_of(several.clone()), None).unwrap_err();
+        assert_eq!((status, &body["error"]), (403, &json!("screen")));
+        // Also if it is the only one that is left.
+        several.unplug("left");
+        several.unplug("main");
+        assert_eq!(picture(&two_of(several), None).unwrap_err().0, 403);
+        assert!(now_ms() - asked < 1_000.0, "there is nothing to wait for");
     }
 
     #[test]

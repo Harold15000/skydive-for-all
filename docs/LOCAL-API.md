@@ -34,7 +34,7 @@ curl -s -H "Authorization: Bearer $token" http://127.0.0.1:47613/task \
 | `POST /quit` | | Closes the app |
 | `GET /windows` | | `windows`: title, program, rectangle and focus of the app windows |
 | `GET /screens` | | [`screens`](#screens): the monitors, where they are and which ones the app may see |
-| `GET /screen` | `?x=&y=&w=&h=` (optional) | A JPEG of the screen where the user is, or of that region at full resolution, on any screen that the app may see. Its geometry goes in the header `X-skydive-for-all-meta` |
+| `GET /screen` | `?x=&y=&w=&h=` (optional) | A JPEG of the screen where the user is, or of that region at full resolution. Its geometry goes in the header `X-skydive-for-all-meta`. 403 if the user is on a screen that the app may not see, and 400 if the region is on one |
 | `GET /lessons` | | `lessons` (text) and `length` |
 | `POST /lessons` | `text` | Adds a lesson. `outcome`: `kept`, `kept_cut`, `known` or `full` |
 | `PUT /lessons` | `text` | Replaces all the lessons, one per line |

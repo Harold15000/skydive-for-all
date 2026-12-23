@@ -542,7 +542,7 @@ fn with_none_of_the_screens_it_may_see_it_says_so_and_looks_at_nothing() {
     let s = over(&several, turns(&[&["click 10 10"]]));
     s.brain.submit("pulsa el botón");
     let end = s.ending();
-    assert_eq!((end.kind, end.reason), (EventKind::Failed, Some(Rejection::HiddenScreen)));
+    assert_eq!((end.kind, end.reason), (EventKind::Failed, Some(Rejection::NoScreen)));
     sleep_ms(200.0);
     assert!(s.requests().is_empty());
     assert_eq!(s.logged("task_started").len(), 1, "the same words do not start it again");

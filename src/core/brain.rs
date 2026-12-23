@@ -1491,7 +1491,7 @@ if it is still to be done, or end the task."
         if next.is_none() {
             // Left there, these words would start the same task again at once, and again, for ever.
             self.lock().pending.clear();
-            return Err(TaskError::Rejection(Rejection::HiddenScreen));
+            return Err(TaskError::Rejection(Rejection::NoScreen));
         }
         Ok(next)
     }
