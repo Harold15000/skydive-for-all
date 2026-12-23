@@ -312,10 +312,10 @@ fn hypr_move(ask: &dyn Fn(&str) -> Result<String, String>, lua: bool, id: u64, n
     let Some(window) = window.filter(|w| showing.is_some() && hypr_workspace(&w["workspace"]) == showing) else {
         return expect_ok(answer);
     };
-    match hypr_back_in_sight(lua, window, monitor, &hypr_places(&monitors)) {
-        Some(request) => expect_ok(ask(&request)?),
-        None => Ok(()),
+    for request in hypr_back_in_sight(lua, window, monitor, &hypr_places(&monitors)) {
+        expect_ok(ask(&request)?)?;
     }
+    Ok(())
 }
 
 /// What takes a window to this monitor (of `j/monitors`), with the configuration of Hyprland in Lua or the classic one.
@@ -334,20 +334,24 @@ fn hypr_to_output(lua: bool, id: u64, monitor: &Value) -> String {
 }
 
 /// What takes a floating window to the middle of its monitor, if most of it is out: up to 0.53 Hyprland leaves it as far from the
-/// corner as it was, also if the monitor is smaller, and the next ones only bring it back if its middle is out.
-fn hypr_back_in_sight(lua: bool, window: &Value, monitor: &Value, places: &[Rect]) -> Option<String> {
+/// corner as it was, also if the monitor is smaller, and the next ones only bring it back if its middle is out. One that does not
+/// fit is made as big as the monitor.
+fn hypr_back_in_sight(lua: bool, window: &Value, monitor: &Value, places: &[Rect]) -> Vec<String> {
     let place = hypr_place(monitor);
-    let Window { id, rect, .. } = hypr_client(window, 0).filter(|_| window["floating"].as_bool() == Some(true))?;
-    if holding(places, &rect).is_some_and(|at| places[at] == place) {
-        return None;
-    }
-    // One that does not fit, from the corner.
-    let (x, y) = ((place.x + (place.w - rect.w) / 2.0).max(place.x), (place.y + (place.h - rect.h) / 2.0).max(place.y));
-    Some(if lua {
-        format!("dispatch hl.dsp.window.move({{ window = \"address:0x{id:x}\", x = {x:.0}, y = {y:.0} }})")
-    } else {
-        format!("dispatch movewindowpixel exact {x:.0} {y:.0},address:0x{id:x}")
-    })
+    let floating = hypr_client(window, 0).filter(|_| window["floating"].as_bool() == Some(true));
+    let is_there = |rect: &Rect| holding(places, rect).is_some_and(|at| places[at] == place);
+    let Some(Window { id, rect, .. }) = floating.filter(|w| !is_there(&w.rect)) else { return Vec::new() };
+    let request = |what: &str, x: f64, y: f64| {
+        if lua {
+            format!("dispatch hl.dsp.window.{what}({{ window = \"address:0x{id:x}\", x = {x:.0}, y = {y:.0} }})")
+        } else {
+            format!("dispatch {what}windowpixel exact {x:.0} {y:.0},address:0x{id:x}")
+        }
+    };
+    let (w, h) = (rect.w.min(place.w), rect.h.min(place.h));
+    let resize = ((w, h) != (rect.w, rect.h)).then(|| request("resize", w, h));
+    let to_the_middle = request("move", place.x + (place.w - w) / 2.0, place.y + (place.h - h) / 2.0);
+    resize.into_iter().chain([to_the_middle]).collect()
 }
 
 /// Any text as a quoted Lua string: backslashes, quotes and control characters, escaped.
@@ -700,15 +704,31 @@ mod tests {
     #[test]
     fn a_floating_window_does_not_end_with_most_of_it_on_the_monitor_beside() {
         // Its middle is on DP-1: for Hyprland it is there already.
-        let window = window(4, [800, 300], [800, 800], true);
+        let window = window(4, [800, 300], [800, 700], true);
+        assert_eq!(after_the_move(false, "ok", &window, 1280), Ok(vec!["dispatch movewindowpixel exact 240 10,address:0x5a".into()]));
+        assert_eq!(
+            after_the_move(true, "ok", &window, 1280),
+            Ok(vec!["dispatch hl.dsp.window.move({ window = \"address:0x5a\", x = 240, y = 10 })".into()])
+        );
+    }
+
+    #[test]
+    fn a_floating_window_too_big_for_the_monitor_ends_as_big_as_it() {
+        // It covers the whole of DP-1, and still most of it is on the one beside.
+        let window = window(4, [0, 0], [2600, 700], true);
         assert_eq!(
             after_the_move(false, "ok", &window, 1280),
-            // From the top, because it does not fit.
-            Ok(vec!["dispatch movewindowpixel exact 240 0,address:0x5a".into()])
+            Ok(vec![
+                "dispatch resizewindowpixel exact 1280 700,address:0x5a".into(),
+                "dispatch movewindowpixel exact 0 10,address:0x5a".into()
+            ])
         );
         assert_eq!(
             after_the_move(true, "ok", &window, 1280),
-            Ok(vec!["dispatch hl.dsp.window.move({ window = \"address:0x5a\", x = 240, y = 0 })".into()])
+            Ok(vec![
+                "dispatch hl.dsp.window.resize({ window = \"address:0x5a\", x = 1280, y = 700 })".into(),
+                "dispatch hl.dsp.window.move({ window = \"address:0x5a\", x = 0, y = 10 })".into()
+            ])
         );
     }
 
