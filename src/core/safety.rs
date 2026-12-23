@@ -57,10 +57,10 @@ impl Target {
         self.lineage.iter().any(takes)
     }
 
-    /// It is a field, or in one. Being in a page is not enough, nor is being the name of a file.
+    /// It is a field, or in one. Being in a page is not enough. The name of a file in a list is one too.
     pub fn is_field(&self) -> bool {
         let is_document = self.element.as_ref().is_some_and(|e| DOCUMENT_ROLES.contains(&e.role.as_str()));
-        !self.is_item() && (is_document || self.outer(&FIELD_ROLES).is_some())
+        is_document || self.outer(&FIELD_ROLES).is_some()
     }
 
     /// A double click on it opens something, unless it is on a text: there, it selects a word.

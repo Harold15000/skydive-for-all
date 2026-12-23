@@ -92,6 +92,8 @@ pub enum Evidence {
 #[derive(Clone)]
 struct Click {
     turn: usize,
+    /// It was in a field, to write in it. A double click on the name of a file is not.
+    is_in_field: bool,
     target: Target,
     pid: Option<Pid>,
     focus_before: Option<ElementRef>,
@@ -520,6 +522,7 @@ impl Executor {
                 }
                 self.last_click = Some(Click {
                     turn: ctx.turn,
+                    is_in_field: target.is_field() && !(*kind == ClickKind::Double && target.opens()),
                     target: target.clone(),
                     pid: inspected.app,
                     focus_before: before,
@@ -876,7 +879,7 @@ impl Executor {
         }
         let types = matches!(step.command, Command::Type(_));
         let edits = edits(&step.command);
-        if last.target.is_field() {
+        if last.is_in_field {
             // Some fields open another one to write in. The model was told that the keyboard is there, has looked at what its click
             // did, and writes.
             let knows = |(told, had): &(usize, Option<ElementRef>)| *told != turn && *had == focus.element;
@@ -893,7 +896,9 @@ without clicking if the keyboard is where it should be",
         if !(edits && last.turn == turn) {
             return None;
         }
-        if (focus.is_text_input() || !types) && focus.element != last.focus_before {
+        // One that could not be read when it clicked may have been there already.
+        let has_moved = last.focus_before.is_some() && focus.element != last.focus_before;
+        if (focus.is_text_input() || !types) && has_moved {
             return None;
         }
         Some(
@@ -2248,6 +2253,38 @@ mod tests {
         assert_eq!(desktop.focus.lock().unwrap().label, "to", "it did not wait");
         opening.join().unwrap();
         assert_eq!(rec.0.lock().unwrap().last(), Some(&InputAction::Text("ana".into())));
+    }
+
+    /// What had the keyboard could not be read when it clicked, with a busy app. That it can be read later is not that it moved: the
+    /// text for the new chat would go to the one before.
+    #[test]
+    fn a_focus_that_could_not_be_read_has_not_moved() {
+        let (mut exec, rec, _, ctx, desktop) = setup_with(7, &[]);
+        *desktop.under.lock().unwrap() = thing("Eva", &["ListItem", "Document"]);
+        assert!(exec.perform(&Step::parse("click 100 50").unwrap(), &ctx).ran());
+        *desktop.focus.lock().unwrap() = thing("message for Ana", &["Edit", "Document"]);
+        let outcome = exec.perform(&Step::parse("type hola\\n").unwrap(), &ctx);
+        assert_eq!(outcome.code(), Some("focus_changed"), "sent: {:?}", rec.0.lock().unwrap());
+    }
+
+    /// A form in a table or in a list of a page. The keyboard ends in a field that is not the one that was clicked.
+    #[test]
+    fn a_field_in_a_table_is_a_field() {
+        let mut wrong = Vec::new();
+        for roles in [&["Edit", "Group", "Document"][..], &["Edit", "DataItem", "Table", "Document"], &["AXTextField", "AXGroup", "AXList", "AXWebArea"]] {
+            for later in [false, true] {
+                let (mut exec, _, _, mut ctx, desktop) = setup_with(7, &[]);
+                *desktop.focus.lock().unwrap() = thing("search", &[roles[0], "Pane"]);
+                *desktop.under.lock().unwrap() = thing("body", roles);
+                assert!(exec.perform(&Step::parse("click 100 50").unwrap(), &ctx).ran());
+                *desktop.focus.lock().unwrap() = thing("to", &[roles[0], "Pane"]);
+                ctx.turn += usize::from(later);
+                if exec.perform(&Step::parse("type hola").unwrap(), &ctx).ran() {
+                    wrong.push((roles, if later { "next response" } else { "same response" }));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "written in «to» without a word: {wrong:?}");
     }
 
     #[test]
