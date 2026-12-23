@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
+use super::app::quoted;
+use super::compositor::{Compositor, lua_string};
+
 /// With it the app opens without the window of the settings.
 const BACKGROUND: &str = crate::BACKGROUND;
 const FILE: &str = concat!(tech_name!(), ".desktop");
@@ -47,7 +50,8 @@ pub fn by_hand() -> Option<String> {
             let ask = ["--user", "--quiet", "is-active", "xdg-desktop-autostart.target"];
             Command::new("systemctl").args(ask).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
         };
-        if looks_there(&desktop) || by_systemd() { None } else { program().ok().map(|exe| line(&desktop, &exe)) }
+        let is_lua = || Compositor::detect().hypr_lua();
+        if looks_there(&desktop) || by_systemd() { None } else { program().ok().map(|exe| line(&desktop, &exe, is_lua)) }
     });
     answer.clone()
 }
@@ -56,13 +60,27 @@ fn looks_there(desktop: &str) -> bool {
     desktop.split(':').any(|name| DESKTOPS.contains(&name.to_lowercase().as_str()))
 }
 
-fn line(desktop: &str, exe: &str) -> String {
-    match desktop.to_lowercase().as_str() {
-        "hyprland" => format!("exec-once = {exe} {BACKGROUND}"),
-        "sway" => format!("exec {exe} {BACKGROUND}"),
-        "niri" => format!("spawn-at-startup \"{exe}\" \"{BACKGROUND}\""),
-        _ => format!("{exe} {BACKGROUND}"),
+/// The line as that compositor writes its settings; `is_lua` says it of a Hyprland. With another one, only the command.
+fn line(desktop: &str, exe: &str, is_lua: impl FnOnce() -> bool) -> String {
+    let is_plain = exe.chars().all(|c| c.is_alphanumeric() || "/._-+".contains(c));
+    let command = format!("{} {BACKGROUND}", if is_plain { exe.to_string() } else { quoted(exe) });
+    let desktop = desktop.to_lowercase();
+    let is = |name: &str| desktop.split(':').any(|one| one == name);
+    if is("hyprland") {
+        if is_lua() {
+            return format!("hl.on(\"hyprland.start\", function() hl.exec_cmd({}) end)", lua_string(&command));
+        }
+        // There a `#` starts a comment, but for two together.
+        return format!("exec-once = {}", command.replace('#', "##"));
     }
+    if is("sway") {
+        return format!("exec {command}");
+    }
+    if is("niri") {
+        // It takes the program as it is, without a shell, and its texts escape the same letters.
+        return format!("spawn-at-startup {} \"{BACKGROUND}\"", lua_string(exe));
+    }
+    command
 }
 
 /// The desktops turn an entry off without deleting it.
@@ -133,8 +151,23 @@ mod tests {
     fn a_compositor_alone_needs_a_line() {
         assert!(looks_there("ubuntu:GNOME") && looks_there("KDE") && looks_there("X-Cinnamon"));
         assert!(!looks_there("Hyprland") && !looks_there("sway") && !looks_there(""));
-        assert_eq!(line("Hyprland", "/x"), "exec-once = /x --background");
-        assert_eq!(line("sway", "/x"), "exec /x --background");
-        assert_eq!(line("river", "/x"), "/x --background");
+        let plain = |desktop, exe| line(desktop, exe, || false);
+        assert_eq!(plain("Hyprland", "/x"), "exec-once = /x --background");
+        assert_eq!(plain("sway:wlroots", "/opt/ñandú/x-1.0"), "exec /opt/ñandú/x-1.0 --background");
+        assert_eq!(plain("niri", "/x"), "spawn-at-startup \"/x\" \"--background\"");
+        assert_eq!(plain("river", "/x"), "/x --background");
+        let lua = "hl.on(\"hyprland.start\", function() hl.exec_cmd(\"/x --background\") end)";
+        assert_eq!(line("Hyprland", "/x", || true), lua);
+    }
+
+    #[test]
+    fn a_line_with_an_odd_path_starts_the_same_program() {
+        let exe = "/home/ana/my apps/it's \"#1\"";
+        let plain = |desktop| line(desktop, exe, || false);
+        assert_eq!(plain("sway"), r###"exec '/home/ana/my apps/it'\''s "#1"' --background"###);
+        assert_eq!(plain("Hyprland"), r###"exec-once = '/home/ana/my apps/it'\''s "##1"' --background"###);
+        assert_eq!(plain("niri"), r###"spawn-at-startup "/home/ana/my apps/it's \"#1\"" "--background""###);
+        let lua = r###"hl.on("hyprland.start", function() hl.exec_cmd("'/home/ana/my apps/it'\\''s \"#1\"' --background") end)"###;
+        assert_eq!(line("Hyprland", exe, || true), lua);
     }
 }
