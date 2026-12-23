@@ -933,9 +933,9 @@ impl Board {
         self.lock().waiting.is_some_and(|w| w.paused(now))
     }
 
-    /// When the last of the marks is wholly drawn.
+    /// When the last of the marks is wholly drawn. What another program draws does not count: it can do it all the time.
     pub fn drawn_by(&self) -> f64 {
-        self.lock().marks.iter().map(|m| m.drawn_at + m.shape.anim_ms()).fold(0.0, f64::max)
+        self.lock().marks.iter().filter(|m| !m.is_outside()).map(|m| m.drawn_at + m.shape.anim_ms()).fold(0.0, f64::max)
     }
 
     /// There is a guide waiting for the user: their mouse and keys are part of it, they do not take control.

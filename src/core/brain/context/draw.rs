@@ -108,6 +108,6 @@ pub fn drawn_outside(board: &Board) -> String {
         1 => "1 mark".into(),
         n => format!("{n} marks"),
     };
-    let how = "which the image does not show; clear_marks removes them as well";
+    let how = "which the image does not show; keep_marks and clear_marks count for them as well";
     format!(" Another program of the user drew {marks} too, {how}.")
 }
