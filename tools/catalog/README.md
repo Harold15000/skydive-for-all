@@ -99,7 +99,7 @@ is compared with what it takes without it where it was proven, if the task is th
    | `many` | `true` if it is for many tasks, as the keys of a player: what the user learned for one of them does not hide it for the others |
    | `when` | what it is for, in English: the model reads it |
    | `said` | how people ask for it, in `en`, `es`, `fr`, `de`, `pt` and `it`. The first one is a sentence, with gaps for what changes: `play {song} on YouTube`. The others can be shorter and have several words for the same: `play\|put\|watch {song} on YouTube`, `write\|send … Gmail` |
-   | `not` | the words that say that it is another task, in any language: `full screen`, for the one that plays a song |
+   | `not` | the words that say that it is another task, in any language: `full screen`, for the one that plays a song. They count in the order that asks for it; with `…` before them, `… as a draft`, in the whole request |
    | `app` | the app it is for, if it is only for one |
    | `steps`, `avoid` | for the model, in English: up to six and up to two. `mod+` is Cmd on a Mac and Ctrl elsewhere. Shortcuts and addresses before buttons: they do not depend on the language or the design |
    | `tested`, `sources` | `site`, `replica` or `app`, and the official pages that say those shortcuts and addresses |
@@ -146,4 +146,5 @@ The numbers (`f12`) are for ever: the app remembers with them what each user for
 one that nobody has had. If a recipe takes the place of others, `replaces` has their numbers.
 
 `cargo test` looks at the catalog and at what each request finds; `python3 -m unittest discover tools/catalog`, at the tool,
-the tasks and the ones that wait.
+the tasks and the ones that wait. It also says which recipes are no longer as they were proven: with another step, or another
+task, they have to be proven again.

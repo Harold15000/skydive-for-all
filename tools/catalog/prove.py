@@ -223,7 +223,8 @@ def verdict(recipe, task, runs, where):
             return None, f"to know whether it is quicker, --arms with,without: {figures}", False
         return None, f"no better than having none: {figures}", True
     last = with_it[-1]
-    proof = {**where, "app": last["app"], "date": last["date"], "task": mark(None, task), "with": ours, "without": without}
+    marks = {"recipe": mark(recipe, task), "task": mark(None, task)}
+    proof = {**where, "app": last["app"], "date": last["date"], **marks, "with": ours, "without": without}
     return proof, figures, True
 
 

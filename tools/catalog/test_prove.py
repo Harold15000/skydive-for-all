@@ -60,7 +60,7 @@ class Verdict(unittest.TestCase):
     def test_three_clean_runs_that_are_better_than_none_prove_it(self):
         proof, _, _ = prove.verdict(RECIPE, TASK, three(True) + three(False), WHERE)
         self.assertEqual(proof, {
-            **WHERE, "app": "0.2.1", "date": "2026-12-23", "task": prove.mark(None, TASK),
+            **WHERE, "app": "0.2.1", "date": "2026-12-23", "recipe": prove.mark(RECIPE, TASK), "task": prove.mark(None, TASK),
             "with": {"runs": 3, "wins": 3, "requests": 2, "seconds": 5.0},
             "without": {"runs": 3, "wins": 3, "requests": 4, "seconds": 9.0},
         })
@@ -1226,10 +1226,11 @@ class OwnFiles(unittest.TestCase):
             self.assertTrue(prove.tasks_of(system)["page-to-pdf"].get("programs"), system)
         self.assertNotIn("programs", prove.tasks_of("linux")["page-to-pdf"])
 
-    def test_each_proof_is_of_the_task_as_it_is(self):
+    def test_each_proof_is_of_the_recipe_and_the_task_as_they_are(self):
         for recipe in prove.load(prove.CATALOG)["recipes"]:
             for proof in recipe["proof"]:
-                self.assertEqual(proof["task"], prove.mark(None, prove.tasks_of(proof["system"])[recipe["name"]]), recipe["name"])
+                task = prove.tasks_of(proof["system"])[recipe["name"]]
+                self.assertEqual((proof["recipe"], proof["task"]), (prove.mark(recipe, task), prove.mark(None, task)), recipe["name"])
 
 
 if __name__ == "__main__":

@@ -10,7 +10,8 @@
 //! - Its first word is a verb, in any of its forms, unless there is an article before it: `the page as a PDF`.
 //! - In that order there is none of the words that the recipe has in `not`: they say that it is another task. With a `…`
 //!   before them, there are none in the whole request.
-//! - Nowhere in it do they ask not to do it, or not yet: «write to Ana with Gmail, but don't send it».
+//! - Nowhere in it do they ask not to do it, or not yet: «write to Ana with Gmail, but don't send it». Nor to write it down
+//!   for later: «put on my to-do list to write to Ana with Gmail».
 
 use std::collections::HashSet;
 use std::sync::LazyLock;
