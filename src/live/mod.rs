@@ -401,7 +401,8 @@ impl Live {
             self.shell.show_cursor(now.cursor);
         }
         if now.memory != was.memory {
-            self.memory.set_enabled(now.memory);
+            // Turned off, what was asked leaves the disk too.
+            self.memory.start(now.memory);
         }
         if now.spoken != was.spoken {
             (self.system.languages)(now.spoken.clone());

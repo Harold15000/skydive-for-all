@@ -86,7 +86,9 @@ async function change(what, value, row, {meanwhile = '', done = '', after} = {})
     await after?.();
     return answer;
   };
-  const answer = await (turns[what] = turn(turns[what]));
+  // All that is forgotten goes to the same file.
+  const line = what.startsWith('forget') ? 'forget' : what;
+  const answer = await (turns[line] = turn(turns[line]));
   waiting[what]--;
   if (last) show(last);
   say(row, answer.message || (answer.ok ? done : t('failed')), !answer.ok);
@@ -231,7 +233,8 @@ async function look() {
     const answer = await ask('/panel/memory');
     if (answer.status === 200) learned = answer;
   } else {
-    monitors = (await ask('/panel/screens')).screens ?? null;
+    const answer = await ask('/panel/screens');
+    if (answer.status === 200) monitors = answer.screens ?? null;
   }
   if (last) show(last);
 }
@@ -244,7 +247,9 @@ function side(state) {
   // The same words again would be read out loud again.
   if (title.textContent !== said) title.textContent = said;
   title.classList.toggle('long', said.length > 12);
-  how.textContent = app.paused ? t('on_hold')
+  // A part can take its time to stop, or to start: until it does, it is not said that it has.
+  how.textContent = !state.settled ? t('settling')
+    : app.paused ? t('on_hold')
     : missing ? t('no_key_about')
     : app.trouble ? app.trouble
     : state.key.is === 'test' ? t('simulated_about')
@@ -253,7 +258,9 @@ function side(state) {
   $('app').classList.toggle('off', app.paused);
   $('main').textContent = app.paused ? t('resume') : missing ? t('key_add') : t('pause');
   $('main').onclick = () => missing ? askForKey() : change('paused', !app.paused, {said: $('esc')});
-  $('esc').textContent = app.paused ? t('key_is_free', {key: name}) : t('esc_stops');
+  // What went wrong with the last «Pause» stays there until it is read.
+  if ($('esc').wrong) return;
+  $('esc').textContent = !state.settled ? '' : app.paused ? t('key_is_free', {key: name}) : t('esc_stops');
   // What fails can be the keyboard, and then Esc stops nothing.
   $('esc').className = !app.paused && app.trouble ? 'esc mute' : 'esc';
 }
@@ -288,7 +295,16 @@ function say(row, text, wrong) {
   clearTimeout(said.timer);
   if (said.id === 'esc') {
     // The left side has no line of its own for this: only what goes wrong is worth it.
-    if (wrong) Object.assign(said, {textContent: text, className: 'esc bad'});
+    said.wrong = Boolean(wrong && text);
+    if (said.wrong) {
+      said.setAttribute('role', 'alert');
+      Object.assign(said, {textContent: text, className: 'esc bad'});
+      // What is only late goes when it is in place.
+      said.timer = setTimeout(() => { if (!late.has(row)) say(row, ''); }, 10_000);
+    } else {
+      said.removeAttribute('role');
+      if (last) side(last);
+    }
     return;
   }
   said.className = wrong ? 'said bad' : 'said';
@@ -504,7 +520,12 @@ function memory() {
   const find = el('input', {className: 'txt find', type: 'search', placeholder: t('find'), 'aria-label': t('find'), oninput: () => list()});
   const [recipes, facts, lessons] = [el('ul', {className: 'know'}), el('ul', {className: 'know'}), el('ul', {className: 'know'})];
   const none = el('p', {className: 'none'});
-  const more = el('button', {className: 'btn more', type: 'button', onclick: () => { all = true; list(); }});
+  const more = el('button', {className: 'btn more', type: 'button', onclick: () => {
+    const next = recipes.children.length;
+    all = true;
+    list();
+    recipes.children[next]?.querySelector('button').focus();
+  }});
   const [programs, advice] = [[t('programs'), facts], [t('advice'), lessons]].map(([text, items]) => el('details', {}, el('summary', {textContent: text}), items));
   let all = false, shown = null;
 
@@ -521,8 +542,10 @@ function memory() {
       const line = button.closest('li'), items = line.parentNode;
       const next = (line.nextElementSibling ?? line.previousElementSibling)?.querySelector('button').dataset.of;
       if (!await change(what, value, {said}, {done: t('forgotten')})) return;
+      // Whoever is writing by now stays there: on the next button, a space would forget another one.
+      const at = document.activeElement, is_here = at === document.body || at?.dataset.of === value;
       line.remove();
-      go(items, next);
+      if (is_here) go(items, next);
       look();
     }});
     return el('li', {className: 'row'}, el('div', {}, el('b', {textContent: name}), tag && el('p', {className: own ? 'tag own' : 'tag', textContent: tag})), button);

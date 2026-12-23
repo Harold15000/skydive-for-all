@@ -8,9 +8,10 @@ use std::sync::Mutex;
 use super::*;
 use crate::companion::Companion;
 use crate::core::clock::{now_ms, sleep_ms};
-use crate::core::event::EventKind;
+use crate::core::event::{Event, EventKind};
 use crate::core::lessons::Lessons;
 use crate::core::memory::Change;
+use crate::core::rejection::Rejection;
 use crate::entry::Entry;
 use crate::live::tests::{App, app};
 use crate::openai::fake::Fake;
@@ -525,6 +526,29 @@ fn what_is_not_in_place_says_so() {
     assert_eq!(seen["settled"], true);
     assert!(r.a.live.wait(5000.0) && r.a.shell.is_paused());
     assert_eq!((control("/resume").status, r.change(&key, "talk_key", json!(OTHER_KEY.0)).status), (200, 200));
+}
+
+#[test]
+fn what_fails_is_said_until_something_that_can_fix_it_changes() {
+    let r = Room::new("failed", "", Some("one"));
+    let key = r.enter();
+    r.a.shell.event(&Event::new(EventKind::Failed, 1).reason(Rejection::BudgetSpent));
+    let trouble = |state: Value| state["app"]["trouble"].clone();
+    let why = json!(Rejection::BudgetSpent.user_text(ui()));
+    assert_eq!(trouble(r.state(&key)), why);
+    assert_eq!(trouble(r.changed(&key, "mark_width", json!(6.5))), why);
+    assert_eq!(trouble(r.changed(&key, "limit", json!(20))), json!(null));
+}
+
+#[test]
+fn with_learning_turned_off_what_was_asked_leaves_the_disk() {
+    let r = Room::new("not-learning", "", Some("one"));
+    let (key, file) = (r.enter(), r.a.data.join("conversation.json"));
+    let asked = json!({"at": crate::core::clock::wall_ms(now_ms()), "app": "chrome", "asked": ["x"], "end": "Done"});
+    r.a.memory.conversation.add(serde_json::from_value(asked).unwrap(), true);
+    assert!(file.exists());
+    r.changed(&key, "memory", json!(false));
+    assert!(!file.exists());
 }
 
 #[test]

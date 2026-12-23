@@ -615,7 +615,7 @@ impl Shell {
         (self.render)(self.screen(s));
     }
 
-    /// Something was changed in the panel: what failed before is no longer news there.
+    /// Something that can fix it was changed in the panel: what failed before is no longer news there.
     pub fn mend(&self) {
         self.lock().hud.mend();
         self.touch();

@@ -25,6 +25,8 @@ const WORD_CHARS: usize = 60;
 const MOST_LANGUAGES: usize = 12;
 const MOST_USD: f64 = 100_000.0;
 const MOST_STEPS: u64 = 1000;
+/// The changes that can fix what does not work. After any other one it still does not, and it is still said.
+const MENDS: [&str; 5] = ["paused", "key", "limit", "steps", "screen"];
 
 fn not_understood() -> Wrong {
     Wrong::say(400, "value", "not_understood")
@@ -145,8 +147,8 @@ impl Panel {
             "memory" => {
                 let on = is_on(value)?;
                 keep("memory", yes(on))?;
-                // Local control can have changed it only until the app is closed.
-                self.memory.set_enabled(on);
+                // Local control can have changed it only until the app is closed. Turned off, what was asked leaves the disk now.
+                self.memory.start(on);
             }
             "catalog" => {
                 let on = is_on(value)?;
@@ -214,7 +216,9 @@ impl Panel {
             _ => return Err(Wrong::say(400, "what", "not_understood")),
         }
         self.log.write("panel_change", json!({"what": what}));
-        self.shell.mend();
+        if MENDS.contains(&what) {
+            self.shell.mend();
+        }
         if !live.is_in_place() {
             return Err(Wrong::say(504, "timeout", "not_yet"));
         }
