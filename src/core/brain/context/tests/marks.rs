@@ -77,6 +77,21 @@ fn each_mark_of_another_program_stays_its_own_time() {
 }
 
 #[test]
+fn what_left_a_moment_ago_comes_back_beside_what_another_program_drew() {
+    let board = Board::new();
+    let circle = Shape::Circle { center: Point::new(50.0, 50.0), r: 10.0 };
+    let names = |at: f64| -> Vec<Option<String>> { board.visible(at).into_iter().map(|m| m.name).collect() };
+    board.add_named(Some("/old"), circle.clone(), 0.0);
+    board.add_named(Some("own"), circle.clone(), 0.0);
+    let later = HOLD_MS + 1_000.0;
+    board.add_named(Some("/note"), circle, later);
+    assert_eq!(names(later), [Some("/note".to_string())]);
+    // Only what the model drew: the other program did not ask for its own.
+    assert_eq!(board.keep(later), 2);
+    assert_eq!(names(later), [Some("/note".to_string()), Some("own".to_string())]);
+}
+
+#[test]
 fn the_model_knows_that_others_drew_but_not_what_it_says() {
     let s = session(folder("own-marks"), "", done);
     s.brain.marks.set_view(Arc::new(View));

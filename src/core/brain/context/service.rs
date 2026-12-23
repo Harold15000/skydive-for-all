@@ -3,7 +3,7 @@
 //! inside a private network.
 
 use std::fs::File;
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
@@ -80,9 +80,13 @@ impl Settings {
         !self.files.is_empty() || self.service.is_some()
     }
 
-    /// Those of the data folder.
-    pub fn read(folder: &Path) -> Settings {
-        let text = std::fs::read_to_string(folder.join(crate::brand::CONFIG_FILE)).unwrap_or_default();
+    /// Those of the data folder. None: there is a file and it cannot be read now.
+    pub fn read(folder: &Path) -> Option<Settings> {
+        let text = match std::fs::read_to_string(folder.join(crate::brand::CONFIG_FILE)) {
+            Ok(text) => text,
+            Err(e) if e.kind() == ErrorKind::NotFound => String::new(),
+            Err(_) => return None,
+        };
         let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from);
         let mut settings = Settings::parse(&text, folder, home);
         if let Some(service) = &mut settings.service {
@@ -90,7 +94,7 @@ impl Settings {
             // It goes in a header: nothing that ends one.
             service.key = Some(key.trim().to_string()).filter(|k| !k.is_empty() && !k.chars().any(char::is_control));
         }
-        settings
+        Some(settings)
     }
 
     /// `~` is the folder of the user, and a path that does not start at the root starts at the data folder.

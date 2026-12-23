@@ -1,6 +1,7 @@
 //! Drawing on the screen without an order: another program of the user writes the same lines as the model, and nothing of
-//! it goes through the model nor sends input. It has its own marks: it does not change those of an order, nor an order
-//! those. The model only knows that they are there, because what they say was written by neither it nor the user.
+//! it goes through the model nor sends input. It has its own marks and does not change those of an order. An order only
+//! takes them away with all the others, before its input or with `clear_marks`, and the model only knows that they are
+//! there: neither it nor the user wrote what they say.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 

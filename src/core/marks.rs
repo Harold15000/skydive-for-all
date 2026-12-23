@@ -636,8 +636,8 @@ impl State {
             }
         }
         self.marks = stay;
-        // The «NOW» does not return with `keep_marks`: it was for a moment.
-        went.retain(|m| !matches!(m.shape, Shape::Now { .. }));
+        // The «NOW» does not return with `keep_marks`: it was for a moment. Nor does what another program drew.
+        went.retain(|m| !matches!(m.shape, Shape::Now { .. }) && !m.is_outside());
         if !went.is_empty() {
             self.gone = went;
             self.gone_at = now;
@@ -1038,7 +1038,7 @@ impl Board {
             let mut words: Vec<(f64, u64)> = s
                 .marks
                 .iter()
-                .filter(|m| m.lit == Lit::Off)
+                .filter(|m| m.lit == Lit::Off && !m.is_outside())
                 .filter_map(|m| match &m.shape {
                     Shape::Word { at, .. } if inside(at.x) => Some((at.x, m.id)),
                     _ => None,
@@ -1146,7 +1146,7 @@ impl Board {
             Trigger::Line(x) => Some(x),
             Trigger::At(_) | Trigger::Click(_) => None,
         });
-        let words = s.marks.iter().filter(|m| m.lit == Lit::Off).filter_map(|m| match &m.shape {
+        let words = s.marks.iter().filter(|m| m.lit == Lit::Off && !m.is_outside()).filter_map(|m| match &m.shape {
             Shape::Word { at, .. } => Some(at.x),
             _ => None,
         });
@@ -1168,12 +1168,12 @@ impl Board {
         let count = {
             let mut s = self.lock();
             s.prune(now);
-            if s.marks.is_empty() && !s.gone.is_empty() && now - s.gone_at < REVIVE_MS {
+            if s.marks.iter().all(Mark::is_outside) && !s.gone.is_empty() && now - s.gone_at < REVIVE_MS {
                 let mut back = std::mem::take(&mut s.gone);
                 for m in &mut back {
                     m.drawn_at = now;
                 }
-                s.marks = back;
+                s.marks.extend(back);
             }
             for m in &mut s.marks {
                 m.kept = true;

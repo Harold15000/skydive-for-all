@@ -136,7 +136,19 @@ fn what_one_service_was_not_told_is_not_for_another() {
     s.press();
     s.quiet();
     assert_eq!(s.untold(), ["/done"]);
-    std::fs::write(folder.join(crate::brand::CONFIG_FILE), format!("context_service = {}", new.url)).unwrap();
+    // Nor is it another one while its settings are being written: the file is empty, or cannot be read.
+    let settings = folder.join(crate::brand::CONFIG_FILE);
+    let context = &s.brain.lessons.context;
+    std::fs::write(&settings, "").unwrap();
+    assert!(context.settings().service.is_none());
+    std::fs::write(&settings, format!("context_service = {}", old.url)).unwrap();
+    assert!(context.settings().service.is_some());
+    std::fs::remove_file(&settings).unwrap();
+    std::fs::create_dir(&settings).unwrap();
+    assert!(context.settings().service.is_some());
+    assert_eq!(s.untold(), ["/done"]);
+    std::fs::remove_dir(&settings).unwrap();
+    std::fs::write(&settings, format!("context_service = {}", new.url)).unwrap();
     s.press();
     s.order("for the new one");
     s.until("the new line", || !new.asked("/done").is_empty());

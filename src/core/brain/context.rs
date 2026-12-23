@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 
 use super::{Board, Log, Memory, now_ms, sleep_ms, wall_ms};
 use crate::core::ledger::{cut, one_line};
+use crate::openai::net::Url;
 
 mod draw;
 mod hooks;
@@ -109,6 +110,8 @@ pub struct Job {
 struct State {
     /// What the settings said when they were last read.
     settings: Settings,
+    /// The address of the last service that there was: what is untold is for it.
+    last: Option<Url>,
     files: Vec<Kept>,
     /// What there is now is on its way to the model, to warm it up.
     warming: bool,
@@ -254,6 +257,7 @@ impl Context {
             folder,
             state: Mutex::new(State {
                 settings: Settings::default(),
+                last: None,
                 files: vec![],
                 warming: false,
                 given: Given::default(),
@@ -324,16 +328,19 @@ impl Context {
 
     /// The settings as they are now. If the service is another one, nothing of the last one counts.
     fn settings(&self) -> Settings {
-        let settings = self.folder.as_deref().map(Settings::read).unwrap_or_default();
+        let read = self.folder.as_deref().map_or_else(|| Some(Settings::default()), Settings::read);
         let mut s = self.lock();
+        // Somebody is writing the file: what it said the last time counts.
+        let Some(settings) = read else { return s.settings.clone() };
         let before = std::mem::replace(&mut s.settings, settings.clone());
         if before.service != settings.service {
             s.given = Given::default();
             s.given_at = f64::NEG_INFINITY;
             s.answers = None;
         }
-        let base = |s: &Settings| s.service.as_ref().map(|s| s.base.clone());
-        if base(&before) != base(&settings) {
+        if let Some(service) = &settings.service
+            && s.last.replace(service.base.clone()).is_some_and(|last| last != service.base)
+        {
             // What one was not told is not for another. That it has to forget is: it can be the same one, somewhere else.
             s.untold.retain(|(path, _)| *path == "/forget");
         }
