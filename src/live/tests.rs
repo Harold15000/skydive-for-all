@@ -381,3 +381,36 @@ fn the_last_one_wins() {
     assert!(a.live.wait(10_000.0));
     assert!(a.session.run.has_voice());
 }
+
+/// What is asked after «forget everything» is learned from as always. Without forgetting, it is.
+#[test]
+fn after_forgetting_the_next_task_is_learned_from() {
+    for forgets in [false, true] {
+        let a = app(&format!("forget-{forgets}"), "voice_languages = es\n", Some("one"));
+        // Each task: click, click and done, which is when it is worth learning from.
+        let turn = AtomicUsize::new(0);
+        let mut model = ScriptedModel::new(move |_| match turn.fetch_add(1, Ordering::SeqCst) % 3 {
+            0 => vec!["click 100 50".into()],
+            1 => vec!["click 120 60".into()],
+            _ => vec!["done".into()],
+        });
+        model.reflect_script = Some(Box::new(|_| Ok("{\"changes\": []}".into())));
+        let model = Arc::new(model);
+        a.switch.set(Some(model.clone()));
+        a.session.run.submit("guarda el documento");
+        assert!(until(|| a.session.run.learning().0 == 1), "it waits to be learned from");
+        if forgets {
+            assert!(a.live.forget_asked());
+            assert_eq!(a.session.run.learning().0, 0, "nothing waits any more");
+        }
+        a.session.run.submit("cierra el menú");
+        assert!(until(|| a.session.run.learning().0 == if forgets { 1 } else { 2 }));
+        // It is learned from after 6 s of calm.
+        let end = now_ms() + 20_000.0;
+        while now_ms() < end && a.session.run.learning() != (0, false) {
+            sleep_ms(20.0);
+        }
+        let sent = model.reflections.lock().unwrap();
+        assert!(sent.iter().any(|r| r.input.contains("cierra el menú")), "forgets: {forgets}. The next task was thrown away: {} sent", sent.len());
+    }
+}

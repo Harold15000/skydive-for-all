@@ -203,8 +203,8 @@ struct Draft {
     steps: u32,
     corrected: bool,
     /// What was under each click, uncompressed: it compresses only if the task goes to reflection. From a long task,
-    /// the first and last clicks remain.
-    views: Vec<(String, Bgra)>,
+    /// the first and last clicks remain. With several monitors, each one with the monitor it is from.
+    views: Vec<(String, Option<String>, Bgra)>,
     /// How many clicks the task saw, even if not all remain in `views`.
     clicks: usize,
 }
@@ -537,6 +537,7 @@ impl Brain {
             inner.options.model.clone(),
             inner.options.os,
             inner.log.clone(),
+            inner.options.rules.clone(),
             is_busy,
         ));
         *thread = Some(
@@ -1348,7 +1349,7 @@ if it is still to be done, or end the task."
         };
         if record.worth_it() {
             let views: Vec<reflect::View> =
-                draft.views.into_iter().map(|(line, image)| reflect::View { line, jpeg: image.jpeg(VIEW_QUALITY) }).collect();
+                draft.views.into_iter().map(|(line, screen, image)| reflect::View { line, jpeg: image.jpeg(VIEW_QUALITY), screen }).collect();
             let bytes: usize = views.iter().map(|v| v.jpeg.len()).sum();
             s.task_log.write("task_kept_for_reflection", json!({"steps": record.steps, "views": views.len(), "view_bytes": bytes}));
             self.reflector.push(TaskRecord { views, ..record });
@@ -2804,7 +2805,8 @@ have changed things since, so only the new image counts. Never repeat what was s
             if learned && outcome.ran() {
                 if let Some(view) = step.pressed_at().and_then(|p| frame.view_at(p.x, p.y)) {
                     s.draft.clicks += 1;
-                    s.draft.views.push((line.clone(), view));
+                    let screen = stage.as_deref().map(|stage| stage.current().monitor.id.clone());
+                    s.draft.views.push((line.clone(), screen, view));
                     if s.draft.views.len() > reflect::MAX_VIEWS {
                         s.draft.views.remove(reflect::FIRST_VIEWS);
                     }

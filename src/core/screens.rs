@@ -63,6 +63,7 @@ pub fn ids(raw: &[String]) -> Vec<String> {
         let words: Vec<&str> = raw.split(|c: char| !c.is_ascii_alphanumeric() && !"-_.".contains(c)).filter(|w| !w.is_empty()).collect();
         match words.join("-").as_str() {
             "" => "screen".to_string(),
+            word if word.starts_with('-') => format!("screen{word}"),
             word if ["all", "usual", "pointer"].iter().any(|taken| taken.eq_ignore_ascii_case(word)) => format!("screen-{word}"),
             id => id.to_string(),
         }
@@ -226,18 +227,53 @@ pub enum Seen {
     All,
     /// By `Monitor::id`.
     Only(Vec<String>),
+    /// All of them, also the ones that are plugged in later, but these.
+    But(Vec<String>),
 }
 
 impl Seen {
+    /// `all`, their names, or `all` and the ones to leave out with a - before: `all, -DP-2`.
     pub fn parse(value: &str) -> Seen {
-        let ids: Vec<String> = value.split(',').map(str::trim).filter(|v| !v.is_empty()).map(str::to_string).collect();
-        if ids.is_empty() || ids.iter().any(|id| id.eq_ignore_ascii_case("all")) { Seen::All } else { Seen::Only(ids) }
+        let words = || value.split(',').map(str::trim).filter(|v| !v.is_empty());
+        let out: Vec<String> = words().filter_map(|v| v.strip_prefix('-')).map(|v| v.trim().to_string()).collect();
+        let names: Vec<String> = words().filter(|v| !v.starts_with('-')).map(str::to_string).collect();
+        if !names.is_empty() && !names.iter().any(|id| id.eq_ignore_ascii_case("all")) {
+            Seen::Only(names)
+        } else if out.is_empty() {
+            Seen::All
+        } else {
+            Seen::But(out)
+        }
+    }
+
+    /// As it is written in the settings.
+    pub fn text(&self) -> String {
+        match self {
+            Seen::All => "all".into(),
+            Seen::Only(ids) => ids.join(", "),
+            Seen::But(ids) => ids.iter().fold("all".into(), |text, id| format!("{text}, -{id}")),
+        }
     }
 
     pub fn allows(&self, id: &str) -> bool {
+        let is_in = |ids: &[String]| ids.iter().any(|i| i.eq_ignore_ascii_case(id));
         match self {
             Seen::All => true,
-            Seen::Only(ids) => ids.iter().any(|i| i.eq_ignore_ascii_case(id)),
+            Seen::Only(ids) => is_in(ids),
+            Seen::But(ids) => !is_in(ids),
+        }
+    }
+
+    /// The same with this one allowed or not. The ones that are not connected now stay as they were.
+    pub fn with(&self, id: &str, allowed: bool) -> Seen {
+        let without = |ids: &[String]| ids.iter().filter(|i| !i.eq_ignore_ascii_case(id)).cloned().collect::<Vec<_>>();
+        let and = |ids: &[String]| [without(ids), vec![id.to_string()]].concat();
+        match self {
+            Seen::All if allowed => Seen::All,
+            Seen::All => Seen::But(vec![id.into()]),
+            Seen::Only(ids) => Seen::Only(if allowed { and(ids) } else { without(ids) }),
+            Seen::But(ids) if !allowed => Seen::But(and(ids)),
+            Seen::But(ids) => Some(without(ids)).filter(|left| !left.is_empty()).map_or(Seen::All, Seen::But),
         }
     }
 }
@@ -470,6 +506,25 @@ mod tests {
         assert_eq!(some, Seen::Only(vec!["DP-1".into(), "hdmi-a-1".into()]));
         assert!(some.allows("DP-1") && some.allows("HDMI-A-1") && !some.allows("DP-2"));
         assert!(Seen::All.allows("DP-2"));
+        let but = Seen::parse("all, -DP-2,- hdmi-a-1");
+        assert_eq!(but, Seen::But(vec!["DP-2".into(), "hdmi-a-1".into()]));
+        assert!(but.allows("DP-1") && !but.allows("dp-2") && !but.allows("HDMI-A-1"));
+        assert_eq!((but.text().as_str(), Seen::parse("-DP-2")), ("all, -DP-2, -hdmi-a-1", Seen::But(vec!["DP-2".into()])));
+        // With names, they are the only ones: what is left out besides changes nothing.
+        assert_eq!(Seen::parse("DP-1, -DP-2"), Seen::Only(vec!["DP-1".into()]));
+        assert_eq!(ids(&["-1".into()]), ["screen-1"]);
+    }
+
+    #[test]
+    fn a_screen_is_left_out_or_allowed_without_changing_the_others() {
+        let after = |value: &str, id: &str, allowed: bool| Seen::parse(value).with(id, allowed).text();
+        assert_eq!(after("all", "DP-1", false), "all, -DP-1");
+        assert_eq!(after("all", "DP-1", true), "all");
+        assert_eq!(after("all, -DP-1", "DP-2", false), "all, -DP-1, -DP-2");
+        assert_eq!(after("all, -DP-1, -DP-2", "dp-2", true), "all, -DP-1");
+        assert_eq!(after("all, -DP-1", "DP-1", true), "all");
+        assert_eq!(after("DP-1, DP-2", "dp-2", false), "DP-1");
+        assert_eq!(after("DP-1", "DP-2", true), "DP-1, DP-2");
     }
 
     #[test]

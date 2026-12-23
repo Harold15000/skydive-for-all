@@ -13,6 +13,7 @@ use crate::core::clock::sleep_ms;
 use crate::core::files::replace;
 use crate::core::memory::Change;
 use crate::core::pen::Pen;
+use crate::core::screens::Seen;
 use crate::core::talk::TalkKey;
 use crate::live::parts;
 use crate::locale::ui;
@@ -286,25 +287,17 @@ impl Panel {
         forgets(!path.exists() && !is_known())
     }
 
-    /// The value of `screens` with this one on or off. With all of them on it is `all`, also for the ones that are plugged in
-    /// later; if not, the ones that are allowed and not connected now stay allowed.
+    /// The value of `screens` with this one on or off. One that was left out stays out while it is not connected: nobody has
+    /// allowed it.
     fn screens_with(&self, id: &str, seen: bool, before: &str) -> Result<String, Wrong> {
         let list = self.screens().as_array().cloned().unwrap_or_default();
-        let ids: Vec<&str> = list.iter().filter_map(|s| s["id"].as_str()).collect();
-        if !ids.contains(&id) || id.contains(',') {
+        if !list.iter().any(|s| s["id"] == id) || id.contains(',') {
             return Err(not_understood());
         }
-        let on = |s: &&Value| if s["id"] == id { seen } else { s["seen"] == true };
-        let mut allowed: Vec<&str> = list.iter().filter(on).filter_map(|s| s["id"].as_str()).collect();
-        if allowed.is_empty() {
+        if !list.iter().any(|s| if s["id"] == id { seen } else { s["seen"] == true }) {
             return Err(Wrong::say(409, "last", "screens_last"));
         }
-        if allowed.len() == ids.len() {
-            return Ok("all".into());
-        }
-        let gone = |i: &&str| !i.is_empty() && !i.eq_ignore_ascii_case("all") && !ids.iter().any(|here| here.eq_ignore_ascii_case(i));
-        allowed.extend(before.split(',').map(str::trim).filter(gone));
-        Ok(allowed.join(", "))
+        Ok(Seen::parse(before).with(id, seen).text())
     }
 
     /// Keeps another OpenAI key, if OpenAI does not say that it is wrong. Opening the transcription costs nothing.

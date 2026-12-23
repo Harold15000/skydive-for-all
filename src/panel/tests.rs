@@ -866,17 +866,17 @@ fn screens_are_chosen_by_their_name() {
     let seen = |id: &str, on: bool| panel.change("screen", &json!({"id": id, "seen": on}));
     let written = || a.live.raw("screens").unwrap_or_default();
     seen("DP-1", false).unwrap();
-    assert_eq!(written(), "HDMI-A-1");
+    assert_eq!(written(), "all, -DP-1");
     listed.lock().unwrap()[0]["seen"] = json!(false);
     assert_eq!(seen("HDMI-A-1", false).unwrap_err().code, "last");
     // One that is not plugged in now stays as it was.
     a.live.write("screens", "HDMI-A-1, eDP-1").unwrap();
     listed.lock().unwrap().as_array_mut().unwrap().push(json!({"id": "DP-9", "name": "", "place": "", "width": 100, "height": 100, "seen": false}));
     seen("DP-9", true).unwrap();
-    assert_eq!(written(), "HDMI-A-1, DP-9, eDP-1");
+    assert_eq!(written(), "HDMI-A-1, eDP-1, DP-9");
     listed.lock().unwrap()[2]["seen"] = json!(true);
     seen("DP-1", true).unwrap();
-    assert_eq!(written(), "all");
+    assert_eq!(written(), "HDMI-A-1, eDP-1, DP-9, DP-1", "who wrote names wants only those");
     panel.change("open_on", &json!("DP-1")).unwrap();
     assert_eq!(a.live.raw("open_on").as_deref(), Some("DP-1"));
     for wrong in ["DP-7", "all", ""] {
@@ -1004,4 +1004,31 @@ fn it_opens_with_whatever_brings_a_window_in() {
     // Until one comes in, later than the app waited.
     r.enter();
     assert_eq!(r.a.shell.summary().trouble, None);
+}
+
+/// A screen that the user left out, and is not plugged in now, is still left out when another one is allowed.
+#[test]
+fn a_screen_left_out_stays_out_while_it_is_unplugged() {
+    let one = |id: &str, seen: bool| json!({"id": id, "name": id, "place": "", "x": 0, "y": 0, "width": 100, "height": 100, "scale": 1.0, "pointer": false, "seen": seen});
+    let listed = Arc::new(Mutex::new(json!([one("DP-1", true), one("DP-2", true), one("BANK", true)])));
+    let shown = listed.clone();
+    let server = crate::http::Server::start(crate::http::listen(0).unwrap(), move |request| {
+        request.answer(200, &[], json!({"ok": true, "screens": *shown.lock().unwrap()}).to_string().as_bytes());
+    })
+    .unwrap();
+    let a = app("unplugged", "", Some("one"));
+    let panel = Panel::new((server.port(), TOKEN.into()), a.shell.clone(), Arc::new(Lessons::in_memory()), a.memory.clone(), Log::none(), STARTUP);
+    let set = |id: &str, on: bool| panel.change("screen", &json!({"id": id, "seen": on})).unwrap();
+    // The user leaves two of the three out.
+    set("BANK", false);
+    listed.lock().unwrap()[2]["seen"] = json!(false);
+    set("DP-2", false);
+    listed.lock().unwrap()[1]["seen"] = json!(false);
+    assert!(!a.live.config().rules().seen.allows("BANK"));
+    // That one is turned off, and DP-2 is allowed again.
+    listed.lock().unwrap().as_array_mut().unwrap().pop();
+    set("DP-2", true);
+    // It is turned on again.
+    let written = a.live.raw("screens").unwrap();
+    assert!(!a.live.config().rules().seen.allows("BANK"), "screens = {written}: the app sees the one that was left out");
 }

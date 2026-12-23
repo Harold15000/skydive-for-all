@@ -49,7 +49,8 @@ pub struct Config {
     /// `live_ear`: in hands-free mode, a second live ear to act while the user is still speaking. With `no`, a sentence
     /// arrives whole at its end and is transcribed once.
     pub ear: bool,
-    /// `screens`: the monitors it may see and use: `all`, or their names separated by commas. `ctl screens` lists them.
+    /// `screens`: the monitors it may see and use: `all`, their names separated by commas, or `all` and the ones to leave out
+    /// with a - before. `ctl screens` lists them.
     pub screens: Seen,
     /// `open_on`: where the apps it opens go when the user does not say: `usual` (where each one opens by itself), `pointer`
     /// (the monitor where the pointer is) or the name of one.
@@ -233,8 +234,8 @@ const TEMPLATE: &[(&str, &str, &str)] = &[
     ("only_esc_stops = no", "yes: your mouse and keyboard do not pause a task", "yes: tu ratón y tu teclado no paran una tarea"),
     (
         "screens = all",
-        "with several monitors, the ones it may see and use: their names, with commas (ctl screens lists them)",
-        "con varios monitores, los que puede ver y usar: sus nombres, con comas (los dice ctl screens)",
+        "with several monitors, the ones it may see and use: their names, or all but one: all, -NAME (ctl screens lists them)",
+        "con varios monitores, los que puede ver y usar: sus nombres, o todos menos uno: all, -NOMBRE (los dice ctl screens)",
     ),
     (
         "open_on = usual",
@@ -454,7 +455,16 @@ impl Config {
 
     /// Reads the settings of the data folder; without a file, it leaves the template and uses the default values.
     pub fn load(data: &Path) -> Config {
-        match read_text(data) {
+        // An editor or a backup can have it in its hands for a moment. Without it, the app would do what the user told it not to.
+        let mut text = read_text(data);
+        for _ in 0..20 {
+            if text.is_ok() {
+                break;
+            }
+            crate::core::clock::sleep_ms(50.0);
+            text = read_text(data);
+        }
+        match text {
             Ok(Some(text)) => Config::parse(&text),
             Ok(None) => {
                 let _ = std::fs::write(data.join(FILE), template(ui()));

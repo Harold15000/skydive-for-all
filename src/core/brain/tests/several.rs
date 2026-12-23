@@ -1037,3 +1037,39 @@ fn with_one_screen_a_line_that_chooses_one_is_only_prose() {
     assert_eq!(shown(&requests[0]), ["Current screen, 400 x 200 pixels: In front: notepad."]);
     s.brain.shutdown();
 }
+
+/// The user puts a screen off limits, at once or halfway with the app on hold, while what was done on it waits to be learned.
+#[test]
+fn what_was_clicked_on_a_screen_now_off_limits_does_not_go_out_to_be_learned() {
+    for (is_cut, left_out, goes) in [(false, "left", 0), (true, "left", 0), (false, "right", 3)] {
+        let several = Several::three();
+        let mut turns_of = vec![&["screen 1", "click 400 240"][..], &["screen 1", "click 300 200"], &["screen 1", "click 200 100"]];
+        if is_cut {
+            turns_of.push(&["wait 5000"]);
+        }
+        let mut model = turns(&turns_of);
+        model.reflect_script = Some(Box::new(|_| Ok("{\"changes\": []}".into())));
+        let seen = Arc::new(Mutex::new(Seen::All));
+        let now = seen.clone();
+        let s = over_tuned(&several, model, |o| {
+            o.reflect_quiet_ms = 600.0;
+            o.rules = Arc::new(move || Rules { seen: now.lock().unwrap().clone(), ..Rules::default() });
+        });
+        s.brain.submit("mira mi banco en la izquierda");
+        if is_cut {
+            until("it is at work", || s.model.requests.lock().unwrap().len() == 4);
+            sleep_ms(100.0);
+            s.brain.stop_task(Rejection::AppPaused, true, None);
+        }
+        s.ending();
+        assert!(s.model.reflections.lock().unwrap().is_empty(), "nothing has gone out yet");
+        *seen.lock().unwrap() = Seen::All.with(left_out, false);
+        several.hide(left_out);
+        until("the reflection", || !s.model.reflections.lock().unwrap().is_empty());
+        let sent = s.model.reflections.lock().unwrap()[0].clone();
+        let captions: Vec<&str> = sent.images.iter().map(|(caption, _)| caption.as_str()).collect();
+        assert_eq!(captions.len(), goes, "without {left_out}: {captions:?}");
+        assert_eq!(sent.input.contains("What its clicks hit"), goes > 0, "{}", sent.input);
+        s.brain.shutdown();
+    }
+}

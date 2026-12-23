@@ -54,7 +54,7 @@ Yes/no settings accept `yes`, `no`, `on`, `off`, `true` and `false`. Lists are s
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `screens` | `all` | The monitors it may see and use: `all`, or their names separated by commas. `skydive-for-all ctl screens` lists them. The ones you leave out are never captured, and it never clicks or types on them: if the app you ask for is there, it opens another window on one that it sees or, when it cannot, it tells you. |
+| `screens` | `all` | The monitors it may see and use: `all`, or their names separated by commas. To leave some out and see the rest, also the ones you plug in later, put a `-` before their names: `all, -DP-2`. `skydive-for-all ctl screens` lists them. The ones you leave out are never captured, and it never clicks or types on them: if the app you ask for is there, it opens another window on one that it sees or, when it cannot, it tells you. |
 | `open_on` | `usual` | Where the apps it opens go when you do not say. `usual` leaves each one where it opens by itself, `pointer` takes them to the monitor where the pointer is (on Linux, the one with the focus), and the name of a monitor, to that one. If you name a monitor when you ask for the app, it goes there. |
 
 ## Safety

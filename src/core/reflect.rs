@@ -20,6 +20,7 @@ use super::log::Log;
 use super::memory::{self, Change, Memory};
 use super::model::{Model, ModelOptions, TextRequest};
 use super::os::Os;
+use super::screens::{ReadRules, Seen};
 
 /// The quiet required: no task, no words, and no talk key.
 pub const QUIET_MS: f64 = 6000.0;
@@ -42,6 +43,8 @@ pub const FIRST_VIEWS: usize = 2;
 pub struct View {
     pub line: String,
     pub jpeg: Vec<u8>,
+    /// With several monitors, the one it is from (`Monitor::id`).
+    pub screen: Option<String>,
 }
 
 /// What remains of a task for reflection. It lives only in memory: it is never written to disk.
@@ -386,6 +389,7 @@ pub fn start(
     options: ModelOptions,
     os: Os,
     log: Log,
+    rules: ReadRules,
     is_busy: Box<dyn Fn() -> bool + Send>,
 ) -> JoinHandle<()> {
     // No one waits for reflection: it runs at normal priority (half the cost) with minimal reasoning.
@@ -393,14 +397,27 @@ pub fn start(
     std::thread::Builder::new()
         .name("reflection".into())
         .spawn(move || {
-            while let Some((count, batch)) = reflector.next(&*is_busy) {
+            while let Some((count, mut batch)) = reflector.next(&*is_busy) {
                 if memory.is_enabled() {
+                    leave_out(&mut batch, &rules().seen);
                     reflect(&reflector, &*model, &memory, &options, os, &log.scoped(json!({"reflection": count})), batch);
                 }
                 reflector.finished();
             }
         })
         .expect("reflection thread")
+}
+
+/// Without the images of the monitors that the user has put off limits since they were taken.
+fn leave_out(batch: &mut [TaskRecord], seen: &Seen) {
+    for record in batch {
+        let had = record.views.len();
+        record.views.retain(|view| view.screen.as_ref().map_or(*seen == Seen::All, |id| seen.allows(id)));
+        if record.views.len() < had {
+            // Which clicks are the ones that are left is not told any more.
+            record.clicks = record.views.len();
+        }
+    }
 }
 
 fn reflect(reflector: &Reflector, model: &dyn Model, memory: &Memory, options: &ModelOptions, os: Os, log: &Log, batch: Vec<TaskRecord>) {
@@ -479,6 +496,11 @@ fn keep(changes: Vec<Change>, batch: &[TaskRecord], memory: &Memory, log: &Log) 
 mod tests {
     use super::*;
     use crate::core::model::{ModelError, ScriptedModel};
+    use crate::core::screens::Rules;
+
+    fn no_rules() -> ReadRules {
+        Arc::new(Rules::default)
+    }
 
     fn record(task: usize, steps: u32) -> TaskRecord {
         TaskRecord {
@@ -580,7 +602,7 @@ mod tests {
 
     #[test]
     fn clicks_go_as_small_images_after_the_text() {
-        let view = |line: &str| View { line: line.into(), jpeg: vec![0xFF, 0xD8, 1, 2] };
+        let view = |line: &str| View { line: line.into(), jpeg: vec![0xFF, 0xD8, 1, 2], screen: None };
         let batch = [
             TaskRecord { views: vec![view("click 1830 32"), view("click 140 320")], ..record(1, 4) },
             record(2, 3),
@@ -639,7 +661,7 @@ mod tests {
             let busy = busy.clone();
             Box::new(move || busy.load(Ordering::SeqCst))
         };
-        let thread = start(reflector.clone(), model.clone(), memory.clone(), ModelOptions::default(), Os::Windows, log, is_busy);
+        let thread = start(reflector.clone(), model.clone(), memory.clone(), ModelOptions::default(), Os::Windows, log, no_rules(), is_busy);
         reflector.push(record(1, 4));
         // While there is activity, nothing is emitted.
         crate::core::clock::sleep_ms(150.0);
@@ -669,7 +691,7 @@ mod tests {
         let memory = Arc::new(Memory::in_memory(Os::Linux));
         let reflector = Reflector::new(30.0);
         let (log, lines) = Log::memory();
-        let thread = start(reflector.clone(), model.clone(), memory, ModelOptions::default(), Os::Linux, log, Box::new(|| false));
+        let thread = start(reflector.clone(), model.clone(), memory, ModelOptions::default(), Os::Linux, log, no_rules(), Box::new(|| false));
         reflector.push(record(1, 4));
         reflector.push(record(2, 5));
         wait_for(|| reflector.is_running());
@@ -705,7 +727,7 @@ mod tests {
         let reflector = Reflector::new(0.0);
         let (log, lines) = Log::memory();
         let thread =
-            start(reflector.clone(), model, Arc::new(Memory::in_memory(Os::Linux)), ModelOptions::default(), Os::Linux, log, Box::new(|| false));
+            start(reflector.clone(), model, Arc::new(Memory::in_memory(Os::Linux)), ModelOptions::default(), Os::Linux, log, no_rules(), Box::new(|| false));
         reflector.push(record(1, 4));
         wait_for(|| lines.lock().unwrap().iter().any(|l| l["event"] == "reflection_failed"));
         wait_for(|| !reflector.is_running());

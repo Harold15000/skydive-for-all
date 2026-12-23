@@ -307,8 +307,9 @@ impl Live {
             return false;
         }
         self.memory.conversation.clear();
-        self.learn_no_more();
+        // First what waits goes away: counted as if it still waited, the next tasks would be thrown away in its place.
         self.shell.forgotten();
+        self.learn_no_more();
         !file.exists()
     }
 
