@@ -3,7 +3,7 @@
 
 use std::io::{BufRead, Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -301,36 +301,46 @@ pub fn type_task(input: &mut dyn BufRead, send: &mut dyn FnMut(&str) -> Result<(
 }
 
 /// There is one app open at most, the one that has the place that `take` gives. If somebody else has it, whoever opens the app
-/// again wants its settings (`show`), and that one opens them; one that opens with the session has nothing else to do.
-pub fn only_one<T>(show: bool, take: impl FnMut() -> Result<Option<T>, String>) -> Result<Option<T>, String> {
-    let is_there = || {
-        if show {
-            return order("/show-panel", None).is_ok();
+/// again wants its settings (`show`), and that one opens them; one that opens with the session has nothing else to do. `data`
+/// is the data folder of the one that has it.
+pub fn only_one<T>(
+    show: bool,
+    take: impl FnMut() -> Result<Option<T>, String>,
+    data: impl Fn() -> Result<PathBuf, String>,
+) -> Result<Option<T>, String> {
+    let question = if show { call("POST", "/show-panel", None, 10.0) } else { call("GET", "/status", None, 5.0) };
+    let asked = || {
+        let (port, token) = address(&data().ok()?).ok()?;
+        match send(port, &token, &question).ok()?.status {
+            200..300 => Some(true),
+            // It is of a version that has no such window.
+            404 => Some(false),
+            _ => None,
         }
-        data_dir().and_then(|data| address(&data)).and_then(|(port, token)| ask(port, &token, "/status")).is_ok()
     };
-    let taken = place(take, is_there, Duration::from_secs(10))?;
-    // The one that has it says nothing. Nobody is waiting for one that opens with the session.
+    let taken = place(take, asked, Duration::from_secs(10))?;
+    // The one that has it shows nothing. Nobody is waiting for one that opens with the session.
     if taken.is_none() && show { Err(concat!(app_name!(), " is already running.").into()) } else { Ok(taken.flatten()) }
 }
 
-/// The place, or that the one that has it is there. None if it does not answer: that is so while it starts and also while it
-/// closes, and then it leaves the place.
+/// The place, or that the one that has it did what it was asked. None if it cannot do it (`Some(false)`), or if it does not
+/// answer: that is so while it starts and also while it closes, and then it leaves the place.
 fn place<T>(
     mut take: impl FnMut() -> Result<Option<T>, String>,
-    mut is_there: impl FnMut() -> bool,
+    mut asked: impl FnMut() -> Option<bool>,
     wait: Duration,
 ) -> Result<Option<Option<T>>, String> {
     let until = Instant::now() + wait;
     loop {
         let taken = take()?;
-        if taken.is_some() || is_there() {
+        if taken.is_some() {
             return Ok(Some(taken));
         }
-        if Instant::now() > until {
-            return Ok(None);
+        match asked() {
+            Some(true) => return Ok(Some(None)),
+            None if Instant::now() < until => std::thread::sleep(wait / 50),
+            _ => return Ok(None),
         }
-        std::thread::sleep(wait / 50);
     }
 }
 
@@ -480,32 +490,69 @@ mod tests {
     #[test]
     fn there_is_one_app_open_and_never_none() {
         let wait = Duration::from_millis(100);
-        // Turns of asking until the place is free, or until the one that has it answers.
-        let run = |free_at: usize, answers_at: usize| {
+        // Turns of asking until the place is free, or until the one that has it answers, and what it answers.
+        let run = |free_at: usize, answers_at: usize, answer: bool| {
             let (mut takes, mut asks) = (0, 0);
             let take = || {
                 takes += 1;
                 Ok((takes > free_at).then_some("mine"))
             };
-            let is_there = || {
+            let asked = || {
                 asks += 1;
-                asks > answers_at
+                (asks > answers_at).then_some(answer)
             };
-            let place = place(take, is_there, wait);
+            let place = place(take, asked, wait);
             (place, asks)
         };
         const NEVER: usize = usize::MAX;
-        assert_eq!(run(0, NEVER), (Ok(Some(Some("mine"))), 0));
-        assert_eq!(run(NEVER, 0), (Ok(Some(None)), 1));
+        assert_eq!(run(0, NEVER, true), (Ok(Some(Some("mine"))), 0));
+        assert_eq!(run(NEVER, 0, true), (Ok(Some(None)), 1));
         // It is still starting.
-        assert_eq!(run(NEVER, 3), (Ok(Some(None)), 4));
+        assert_eq!(run(NEVER, 3, true), (Ok(Some(None)), 4));
         // It is closing: it does not answer any more, and it leaves the place a bit later.
-        assert_eq!(run(3, NEVER), (Ok(Some(Some("mine"))), 3));
-        assert_eq!(run(NEVER, NEVER).0, Ok(None));
+        assert_eq!(run(3, NEVER, true), (Ok(Some(Some("mine"))), 3));
+        assert_eq!(run(NEVER, NEVER, true).0, Ok(None));
+        // It is one that does not know how to do it: there is nothing to wait for.
+        assert_eq!(run(NEVER, 0, false), (Ok(None), 1));
         // Without a folder for the place, the app does not start, and says it.
         for show in [true, false] {
-            assert_eq!(only_one::<()>(show, || Err("no folder".into())), Err("no folder".into()));
+            assert_eq!(only_one::<()>(show, || Err("no folder".into()), crate::config::data_path), Err("no folder".into()));
         }
+    }
+
+    /// Each copy of the app can have its own data folder: the one to ask is the one that is open.
+    #[test]
+    fn the_app_that_is_open_is_asked_for_its_settings() {
+        let data = std::env::temp_dir().join(format!("skydive-open-{}", std::process::id()));
+        std::fs::create_dir_all(&data).unwrap();
+        // What the other copy answers, and what it was asked.
+        let open = |status: u16| {
+            let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            std::fs::write(data.join(crate::config::FILE), format!("port = {}\n", listener.local_addr().unwrap().port())).unwrap();
+            std::fs::write(data.join(crate::entry::TOKEN_FILE), "its token").unwrap();
+            std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut asked = [0u8; 1024];
+                let n = stream.read(&mut asked).unwrap();
+                stream.write_all(format!("HTTP/1.1 {status} x\r\n\r\n").as_bytes()).unwrap();
+                String::from_utf8_lossy(&asked[..n]).to_string()
+            })
+        };
+        let again = |show: bool| only_one::<()>(show, || Ok(None), || Ok(data.clone()));
+        let other = open(202);
+        assert_eq!(again(true), Ok(None));
+        let asked = other.join().unwrap();
+        assert!(asked.starts_with("POST /show-panel ") && asked.contains("Bearer its token"), "{asked}");
+        // One that opens with the session only looks whether it is there.
+        let other = open(200);
+        assert_eq!(again(false), Ok(None));
+        assert!(other.join().unwrap().starts_with("GET /status "));
+        // A version without that window says at once that it does not know what is asked.
+        let (other, started) = (open(404), Instant::now());
+        assert!(again(true).unwrap_err().contains("already running"));
+        assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+        other.join().unwrap();
+        let _ = std::fs::remove_dir_all(data);
     }
 
     #[test]

@@ -133,11 +133,15 @@ pub fn data_base() -> Option<PathBuf> {
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
 }
 
+/// Where each copy of the app keeps its data on Windows.
+pub fn data_next_to(exe: &Path) -> Result<PathBuf, String> {
+    Ok(exe.parent().ok_or("the executable is not in a folder")?.join("data"))
+}
+
 /// The data folder: `data` next to the executable on Windows, the app's own XDG folder elsewhere. It is not created.
-fn data_path() -> Result<PathBuf, String> {
+pub fn data_path() -> Result<PathBuf, String> {
     if cfg!(windows) {
-        let exe = std::env::current_exe().map_err(|e| format!("cannot find the executable: {e}"))?;
-        Ok(exe.parent().ok_or("the executable is not in a folder")?.join("data"))
+        data_next_to(&std::env::current_exe().map_err(|e| format!("cannot find the executable: {e}"))?)
     } else {
         Ok(data_base().ok_or("HOME is not set")?.join(crate::brand::TECH))
     }

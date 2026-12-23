@@ -17,7 +17,7 @@ use super::input::LinInput;
 use super::key;
 use super::watch::{Handlers, UserWatch};
 use crate::app::{Choice, Screen, Shell};
-use crate::config::{Config, data_dir};
+use crate::config::{Config, data_dir, data_path};
 use crate::core::brain::BrainOptions;
 use crate::core::gate::Gate;
 use crate::core::lessons::Lessons;
@@ -115,7 +115,7 @@ fn open_prompt(compositor: &Compositor, log: &Log) {
 
 /// `show`: with the window of the settings.
 pub fn main(show: bool) -> Result<(), String> {
-    let Some(_single) = crate::ctl::only_one(show, single_instance)? else { return Ok(()) };
+    let Some(_single) = crate::ctl::only_one(show, single_instance, data_path)? else { return Ok(()) };
     let data = data_dir()?;
     session(&data, show)
 }

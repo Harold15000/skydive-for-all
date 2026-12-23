@@ -46,6 +46,8 @@ use crate::keys::{VK_ESCAPE, VK_RETURN};
 use crate::locale;
 use crate::run::hud::Tone;
 
+/// The class of its window, by which another copy of the app finds the one that is open.
+pub const CLASS: &str = concat!(tech_name!(), "-capsule");
 const UPDATE: u32 = WM_APP + 1;
 const OPEN_BOX: u32 = WM_APP + 2;
 /// Of the edit controls of Windows: which piece of the text is selected.
@@ -758,7 +760,7 @@ fn ui(ready: std::sync::mpsc::Sender<Result<(), String>>) {
     ensure_com_sta();
     let Some(sh) = shared() else { return };
     // Class and title names, including the app name (brand.rs).
-    let capsule_class = crate::win::wide(concat!(tech_name!(), "-capsule"));
+    let capsule_class = crate::win::wide(CLASS);
     let box_class = crate::win::wide(concat!(tech_name!(), "-task"));
     let capsule_title = crate::win::wide(app_name!());
     let box_title = crate::win::wide(locale::ui().text(concat!("Task for ", app_name!()), concat!("Tarea para ", app_name!())));

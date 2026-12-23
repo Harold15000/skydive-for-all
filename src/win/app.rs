@@ -2,12 +2,13 @@
 //! Exit. Everything it saves goes in `data\` next to the executable (in the installation,
 //! `%LOCALAPPDATA%\Programs\Skydive for All\`).
 
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use serde_json::json;
-use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
 use windows::Win32::System::Threading::CreateMutexW;
-use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, MB_ICONERROR, MB_OK, MessageBoxW};
 use windows::core::PCWSTR;
 
 use super::audio::WinMic;
@@ -18,14 +19,14 @@ use super::hooks::{Handlers, Hooks};
 use super::input::WinInput;
 use super::{idle_ms, init, key, session_id, wide, winlist};
 use crate::app::{Screen, Shell};
-use crate::config::{Config, data_dir};
+use crate::config::{Config, data_dir, data_next_to, data_path};
 use crate::core::brain::BrainOptions;
 use crate::core::gate::Gate;
 use crate::core::lessons::Lessons;
 use crate::core::log::Log;
 use crate::core::memory::Memory;
 use crate::core::os::Os;
-use crate::entry::{Entry, Looks};
+use crate::entry::{Entry, Looks, TOKEN_FILE};
 use crate::live::parts::{self, Maker};
 use crate::live::switch::Switch;
 use crate::live::{Live, Setup};
@@ -61,21 +62,34 @@ impl Drop for Single {
 fn single_instance() -> Result<Option<Single>, String> {
     let name = wide(&format!("Local\\{}", crate::brand::TECH));
     // SAFETY: a named mutex, and the last error of this thread right after.
-    let (single, last) = unsafe { (CreateMutexW(None, true, PCWSTR(name.as_ptr())), GetLastError()) };
-    let single = Single(single.map_err(|e| e.to_string())?);
-    if last != ERROR_ALREADY_EXISTS {
-        return Ok(Some(single));
+    let (made, last) = unsafe { (CreateMutexW(None, true, PCWSTR(name.as_ptr())), GetLastError()) };
+    match made.map(Single) {
+        Ok(single) if last != ERROR_ALREADY_EXISTS => return Ok(Some(single)),
+        // This handle does not stay: the mutex would still be there after the one that is open closes.
+        Ok(_) => {}
+        // It belongs to one opened as administrator.
+        Err(_) if last == ERROR_ACCESS_DENIED => {}
+        Err(e) => return Err(e.to_string()),
     }
-    // The one that is open may bring its window to the front, now that the user has opened this one. This handle does not stay:
-    // the mutex would still be there after that one closes.
+    // The one that is open may bring its window to the front, now that the user has opened this one.
     super::window::allow_front();
     Ok(None)
+}
+
+/// The data folder of the app that is open: each copy has its own. The one of this copy if that one has no window yet.
+fn data_of_open() -> Result<PathBuf, String> {
+    let class = wide(super::capsule::CLASS);
+    // SAFETY: a null-terminated string that lives for the duration of the call.
+    let capsule = unsafe { FindWindowW(PCWSTR(class.as_ptr()), PCWSTR::null()) };
+    let exe = capsule.ok().and_then(|window| winlist::image_path(winlist::pid_of(window)));
+    let its = exe.and_then(|exe| data_next_to(Path::new(&exe)).ok()).filter(|data| data.join(TOKEN_FILE).is_file());
+    its.map_or_else(data_path, Ok)
 }
 
 /// `show`: with the window of the settings.
 pub fn main(show: bool) -> Result<(), String> {
     init();
-    let Some(_single) = crate::ctl::only_one(show, single_instance)? else { return Ok(()) };
+    let Some(_single) = crate::ctl::only_one(show, single_instance, data_of_open)? else { return Ok(()) };
     session(show)
 }
 

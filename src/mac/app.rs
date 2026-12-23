@@ -28,7 +28,7 @@ use super::input::MacInput;
 use super::key;
 use super::window::Helper;
 use crate::app::{Choice, Screen, Shell};
-use crate::config::{Config, data_base, data_dir};
+use crate::config::{Config, data_base, data_dir, data_path};
 use crate::core::brain::BrainOptions;
 use crate::core::gate::Gate;
 use crate::core::lessons::Lessons;
@@ -122,7 +122,7 @@ fn idle_ms() -> f64 {
 /// `show`: with the window of the settings.
 pub fn main(show: bool) -> Result<(), String> {
     let mtm = MainThreadMarker::new().ok_or("the app has to start on the main thread")?;
-    let Some(_single) = crate::ctl::only_one(show, single_instance)? else { return Ok(()) };
+    let Some(_single) = crate::ctl::only_one(show, single_instance, data_path)? else { return Ok(()) };
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     // The app does not keep it: it lives until the end of this function.
