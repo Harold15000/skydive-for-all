@@ -269,3 +269,78 @@ fn the_answer_of_a_job_from_before_the_user_made_it_forget_does_not_come() {
     sleep_ms(1_300.0);
     assert_eq!(s.answers(), 0);
 }
+
+#[test]
+fn a_job_that_may_have_arrived_is_not_done_twice() {
+    // It fails after having taken it, or it answers without saying which one it is.
+    for (name, status, answer) in [("failed", 500, json!({})), ("nameless", 200, json!({"ok": true}))] {
+        let fake = Fake::start(move |path, _| if path == "/job" { (status, answer.clone()) } else { full(path, json!([])) });
+        let s = session(folder(&format!("job-{name}")), &format!("context_service = {}", fake.url), gives("Send it to the team."));
+        let requests = s.order("send it to the team");
+        let told = messages(&requests[1], "user")[0].clone();
+        assert!(told.contains("hand_over: sent, but it did not say") && !told.contains("do it here"), "{told}");
+        s.until("the line", || !fake.asked("/done").is_empty());
+        assert_eq!(fake.asked("/done")[0]["sent"], "hand_over Send it to the team.");
+    }
+    // The connection breaks half way, which is not the same as nobody being there.
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let service = |port: u16| Settings::parse(&format!("context_service = http://127.0.0.1:{port}"), std::path::Path::new("/data"), None).service.unwrap();
+    let port = server.local_addr().unwrap().port();
+    let one = std::thread::spawn(move || drop(server.accept()));
+    assert!(!service::was_not_taken(service(port).ask("/job", &json!({}), 500).unwrap_err()));
+    one.join().unwrap();
+    assert!(service::was_not_taken(service(port).ask("/job", &json!({}), 500).unwrap_err()));
+}
+
+#[test]
+fn a_job_can_have_a_number_for_a_name() {
+    let fake = Fake::start(|path, _| if path == "/job" { (200, json!({"id": 17, "refused": ""})) } else { full(path, json!([])) });
+    let s = session(folder("job-number"), &format!("context_service = {}", fake.url), gives("The report."));
+    let requests = s.order("prepare the report");
+    assert!(requests.len() == 1 || messages(&requests[1], "user")[0].contains("hand_over: given"), "{requests:?}");
+    s.until("the answer", || s.answers() == 1);
+    assert_eq!(fake.asked("/job/result")[0]["id"], 17);
+}
+
+#[test]
+fn a_job_that_had_gone_when_the_user_stopped_is_known_later() {
+    let fake = Fake::start(|path, _| {
+        if path == "/job" {
+            sleep_ms(300.0);
+        }
+        full(path, json!([]))
+    });
+    let s = session(folder("job-gone"), &format!("context_service = {}", fake.url), |r| {
+        let is_new = r.history.last().unwrap().content.starts_with("Instruction: prepare");
+        if is_new { vec!["hand_over The report.".into(), "done".into()] } else { vec!["done".into()] }
+    });
+    s.brain.submit("prepare the report");
+    s.until("the job", || !fake.asked("/job").is_empty());
+    s.brain.stop_task(Rejection::CancelledByUser, true, None);
+    s.until("the line", || !fake.asked("/done").is_empty());
+    assert_eq!(fake.asked("/done")[0]["sent"], "hand_over The report.");
+    let told = messages(&s.order("and now what")[0], "user").into_iter().find(|m| m.starts_with(conversation::LEAD)).unwrap();
+    assert!(told.contains("You sent: hand_over The report."), "{told}");
+}
+
+#[test]
+fn that_a_job_was_not_taken_reaches_the_user_who_had_gone_on() {
+    let fake = Fake::start(|path, _| {
+        if path == "/job" {
+            sleep_ms(300.0);
+            return (200, json!({"refused": "It is closed on Sundays."}));
+        }
+        full(path, json!([]))
+    });
+    let s = session(folder("job-late-no"), &format!("context_service = {}", fake.url), |r| {
+        let is_new = r.history.last().unwrap().content.starts_with("Instruction: prepare");
+        if is_new { vec!["hand_over The report".into(), "done".into()] } else { vec!["done".into()] }
+    });
+    s.brain.submit("prepare the report");
+    s.until("the job", || !fake.asked("/job").is_empty());
+    s.brain.submit("open the door");
+    s.until("the news", || s.answers() == 1);
+    assert_eq!(s.events.lock().unwrap().last().unwrap().note.as_deref(), Some("The report: It is closed on Sundays."));
+    let told = messages(&s.order("what time is it")[0], "user").into_iter().find(|m| m.starts_with(conversation::LEAD)).unwrap();
+    assert!(told.contains("what you had handed over was not taken: \"The report: It is closed on Sundays.\""), "{told}");
+}

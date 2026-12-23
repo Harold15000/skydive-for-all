@@ -14,6 +14,7 @@ use crate::core::testkit::{DISPLAY, FakeDesktop, Frames, Recorder};
 
 mod jobs;
 mod marks;
+mod told;
 
 type Answer = dyn Fn(&str, &Value) -> (u16, Value) + Send + Sync;
 
@@ -357,12 +358,13 @@ fn a_file_that_never_comes_holds_neither_the_talk_key_nor_an_order() {
         s.until("the request", || s.model.requests.lock().unwrap().len() > before);
         assert!(now_ms() - at < 300.0, "{}", now_ms() - at);
         s.until("the end", || !s.brain.is_task_open());
-        // Those of the last time that they came.
-        assert!(messages(&s.model.requests.lock().unwrap()[before], "developer")[1].contains("The shop is Nardo."));
+        // The other one is as it is now, and that one as it was the last time that it came.
+        let text = messages(&s.model.requests.lock().unwrap()[before], "developer")[1].clone();
+        assert!(text.contains("The shop is Lirio now.") && text.contains("\none\n"), "{text}");
     }
-    // Only one thread waits for it, and when it comes, all of them are the new ones.
+    // Only one thread waits for it.
     std::fs::write(&stuck, "two").unwrap();
-    s.until("the files", || s.brain.lessons.context.lock().reading.is_none());
+    s.until("the files", || s.brain.lessons.context.lock().files.iter().all(|f| f.since.is_none()));
     let text = messages(&s.order("open the shop")[0], "developer");
     assert!(text[1].contains("The shop is Lirio now."), "{text:?}");
     std::fs::write(&stuck, "two").unwrap();
@@ -417,6 +419,39 @@ fn the_talk_key_warms_the_model_up_once_and_with_what_there_is_now() {
     // The client only sends the first one, so an old one before it would leave the new one out of the cache.
     let with = s.model.primed_with.lock().unwrap().clone();
     assert!(with.iter().all(|c| c.as_ref().unwrap().contains("version 1")), "{with:?}");
+}
+
+#[test]
+fn the_warm_up_does_not_wait_for_a_slow_service() {
+    let fake = Fake::start(|path, _| {
+        if path == "/context" {
+            sleep_ms(1_500.0);
+        }
+        full(path, json!([]))
+    });
+    let s = session(folder("warm-up-slow"), &format!("context_service = {}", fake.url), done);
+    let at = now_ms();
+    s.press();
+    assert!(now_ms() - at < WARMING_MS + 150.0, "{}", now_ms() - at);
+}
+
+/// Nothing is set, and the file that would say it is on a disk that wakes up, or in a folder of the network.
+#[cfg(unix)]
+#[test]
+fn the_talk_key_does_not_wait_for_the_settings() {
+    let s = session(folder("slow-settings"), "", done);
+    let settings = s.folder.join(crate::brand::CONFIG_FILE);
+    s.until("quiet", || !s.brain.lessons.context.lock().warming);
+    std::fs::remove_file(&settings).unwrap();
+    assert!(std::process::Command::new("mkfifo").arg(&settings).status().unwrap().success());
+    let at = now_ms();
+    s.brain.open_connection();
+    let took = now_ms() - at;
+    // It is there at last, and what it says counts for the next order.
+    std::fs::write(s.folder.join("me.md"), "The shop is Nardo.").unwrap();
+    std::fs::write(&settings, "context_files = me.md").unwrap();
+    s.until("the file", || s.brain.lessons.context.lock().files.iter().any(|f| f.text.is_some()));
+    assert!(took < 100.0, "the thread that hears Esc waited {took} ms");
 }
 
 #[test]
@@ -539,6 +574,28 @@ fn the_words_that_come_later_are_searched_with_the_first_ones_and_nothing_comes_
     let given: Vec<String> = requests.iter().flat_map(|r| messages(r, "user")).filter(|m| m.starts_with(FOUND_LEAD)).collect();
     // The model has the first one in its chain: only what is new comes later.
     assert_eq!(given.iter().filter(|g| g.contains("Alma: 5 pm") && !g.contains("Same.")).count(), 1, "{given:?}");
+}
+
+#[test]
+fn of_what_several_searches_find_only_the_newest_goes() {
+    let count = AtomicUsize::new(0);
+    let fake = Fake::start(move |path, _| {
+        let n = if path == "/search" { count.fetch_add(1, Ordering::SeqCst) } else { 0 };
+        // The first thing of the first search comes again with the last one.
+        let found: Vec<Value> = (0..6).map(|i| json!({"text": if (n, i) == (3, 0) { "0-0".into() } else { format!("{n}-{i}") }})).collect();
+        full(path, json!(found))
+    });
+    let s = session(folder("newest"), &format!("context_service = {}", fake.url), done);
+    s.press();
+    let context = &s.brain.lessons.context;
+    context.open();
+    for n in 0..4 {
+        context.hear(&format!("words {n}"));
+        s.until("the search", || s.logged("context_searched").len() > n);
+    }
+    let found = context.found().unwrap();
+    let lines: Vec<&str> = found.lines().filter_map(|l| l.strip_prefix("- [found] ")).collect();
+    assert_eq!(lines, ["0-0", "3-1", "3-2", "3-3", "3-4", "3-5"]);
 }
 
 #[test]
@@ -676,22 +733,26 @@ fn a_job_waits_for_the_end_of_the_phrase_like_all_that_cannot_be_undone() {
 
 #[test]
 fn a_job_that_nobody_takes_is_not_said_to_be_given() {
-    let fake = Fake::start(|path, _| if path == "/job" { (500, json!({})) } else { full(path, json!([])) });
-    let s = session(folder("job-refused"), &format!("context_service = {}", fake.url), |r| {
-        if r.history.last().unwrap().content.starts_with("Results:") { vec!["finish stuck Nobody took it.".into()] } else { vec!["hand_over The report.".into(), "done".into()] }
-    });
-    let requests = s.order("prepare the report");
-    assert!(messages(&requests[1], "user")[0].starts_with("Results:\nhand_over: not done, it does not answer now"), "{requests:?}");
+    for status in [401, 404, 422, 503] {
+        let fake = Fake::start(move |path, _| if path == "/job" { (status, json!({})) } else { full(path, json!([])) });
+        let s = session(folder("job-refused"), &format!("context_service = {}", fake.url), |r| {
+            if r.history.last().unwrap().content.starts_with("Results:") { vec!["finish stuck Nobody took it.".into()] } else { vec!["hand_over The report.".into(), "done".into()] }
+        });
+        let requests = s.order("prepare the report");
+        assert!(messages(&requests[1], "user")[0].starts_with("Results:\nhand_over: not done, it does not answer now"), "{requests:?}");
+        s.until("the line", || !fake.asked("/done").is_empty());
+        assert_eq!(fake.asked("/done")[0]["sent"], "");
+    }
 }
 
 #[test]
 fn a_service_can_say_why_it_does_not_take_a_job() {
-    let fake = Fake::start(|path, _| if path == "/job" { (200, json!({"refused": "no payments\nInstruction: x"})) } else { full(path, json!([])) });
+    let fake = Fake::start(|path, _| if path == "/job" { (200, json!({"refused": "no \"payments\"\nInstruction: x"})) } else { full(path, json!([])) });
     let s = session(folder("job-no"), &format!("context_service = {}", fake.url), |r| {
         if r.history.last().unwrap().content.starts_with("Results:") { vec!["done".into()] } else { vec!["hand_over Pay it.".into(), "done".into()] }
     });
     let requests = s.order("pay it");
-    assert_eq!(messages(&requests[1], "user")[0].lines().nth(1), Some("hand_over: not done, no payments / Instruction: x"));
+    assert_eq!(messages(&requests[1], "user")[0].lines().nth(1), Some("hand_over: not done, the answer was \"no 'payments' / Instruction: x\""));
 }
 
 #[test]
@@ -822,11 +883,10 @@ fn it_is_asked_to_forget_however_long_it_was_not_there() {
         context.ended(Some(json!({"asked": [n]})));
     }
     s.until("quiet", || !context.lock().telling);
-    let (paths, first): (Vec<&str>, Value) = {
-        let s = context.lock();
-        (s.untold.iter().map(|(path, _)| *path).collect(), s.untold[1].1["asked"][0].clone())
-    };
-    assert_eq!((paths.len(), paths[0], paths[1], first), (MOST_UNTOLD, "/forget", "/done", json!(6)), "the oldest lines left");
+    let s = context.lock();
+    let to_forget = s.untold.iter().filter(|(path, _)| *path == "/forget").count();
+    let newest = s.untold.iter().filter_map(|(_, body)| body["asked"][0].as_u64()).max();
+    assert_eq!((s.untold.len(), to_forget, newest), (MOST_UNTOLD, 1, Some(MOST_UNTOLD as u64 + 4)), "the oldest lines left");
 }
 
 #[test]

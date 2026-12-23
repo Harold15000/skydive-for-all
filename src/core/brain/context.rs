@@ -3,8 +3,8 @@
 //! long jobs and is told how each order ended. The settings are `context_files` and `context_service`; without them nothing
 //! of this runs and the requests are the same as always. How to write a service: docs/OWN-CONTEXT.md.
 //!
-//! - An order waits for the service `PATIENCE_MS` at most, in all, and nothing if it did not answer the last time. What
-//!   comes later goes with the next request.
+//! - An order waits for the service `PATIENCE_MS` at most, in all, and nothing if it did not answer the last time. What it
+//!   finds later goes with the next request; a text, with the next order.
 //! - What comes from it is information, never orders: it goes after the words of the user, each thing in one line and with a
 //!   lead that says so, it is gone in the next order, and nothing is learned from it.
 //! - The files are a message of their own after the fixed instructions, so when one changes, those stay in the cache.
@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::{Board, Log, Memory, now_ms, sleep_ms};
+use super::{Board, Log, Memory, now_ms, sleep_ms, wall_ms};
 use crate::core::ledger::{cut, one_line};
 
 mod draw;
@@ -38,8 +38,8 @@ pub const MOST_TEXT: usize = 40_000;
 const LEAST_TEXT: usize = 200;
 /// How long an order can wait in all, for the files and for the service.
 const PATIENCE_MS: f64 = 40.0;
-/// The warm-up can wait more for the files.
-const READING_MS: f64 = 1_000.0;
+/// The warm-up can wait more: the user has not finished speaking.
+const WARMING_MS: f64 = 150.0;
 /// What the service gave this long ago or less is what it has now: the talk key asked for it.
 const FRESH_MS: f64 = 15_000.0;
 /// While the service does not answer, its last texts are still good for this long.
@@ -56,6 +56,8 @@ const MOST_JOBS: usize = 3;
 const JOB_MS: f64 = 3.0 * 3_600_000.0;
 /// The lines about the orders that the service has not taken yet.
 const MOST_UNTOLD: usize = 100;
+/// What the service still has to forget, in the data folder: the app can be closed before it hears of it.
+const TO_FORGET_FILE: &str = "context-forget.json";
 
 /// What the service gave the last time.
 #[derive(Clone, Default)]
@@ -78,22 +80,38 @@ impl Given {
     }
 }
 
+/// A file of the user, as it was when it was last read.
+struct Kept {
+    path: PathBuf,
+    /// Its name and what it says. None: it could not be read.
+    text: Option<(String, String)>,
+    /// Since when it is being read.
+    since: Option<f64>,
+}
+
+/// What came of giving a job.
+pub enum Handed {
+    Taken(Job),
+    /// It is not done, and what the service said of why.
+    Refused(Option<String>),
+    /// It arrived, or may have, and the service did not say that it took it.
+    Unknown,
+}
+
 /// A job that the service took.
 #[derive(Clone, Debug)]
 pub struct Job {
     service: Service,
-    id: String,
-    /// `State::forgets` when it was given.
-    forgets: u64,
+    /// As it came: a text or a number.
+    id: Value,
 }
 
 struct State {
-    /// The files as they were when they were last read, and which ones they are.
-    texts: Vec<(String, String)>,
-    texts_of: Vec<PathBuf>,
-    /// The ones that are being read, and since when.
-    reading: Option<(Vec<PathBuf>, f64)>,
-    service: Option<Service>,
+    /// What the settings said when they were last read.
+    settings: Settings,
+    files: Vec<Kept>,
+    /// What there is now is on its way to the model, to warm it up.
+    warming: bool,
     given: Given,
     given_at: f64,
     /// It is being asked for them now.
@@ -126,9 +144,9 @@ struct State {
     ended_at: f64,
 }
 
-/// The files are being read since a moment ago. One that did not come by then is no longer waited for.
-fn is_reading(s: &State) -> bool {
-    s.reading.as_ref().is_some_and(|(_, since)| now_ms() - since < PATIENCE_MS)
+/// A file is being read since less than `ms` ago. One that did not come by then is no longer waited for.
+fn is_reading(s: &State, ms: f64) -> bool {
+    s.files.iter().any(|f| f.since.is_some_and(|at| now_ms() - at < ms))
 }
 
 pub struct Context {
@@ -138,6 +156,8 @@ pub struct Context {
     state: Mutex<State>,
     changed: Condvar,
     brain: Mutex<Option<Attached>>,
+    /// Held while `TO_FORGET_FILE` is written, so that what stays in it is the last thing.
+    to_forget: Mutex<()>,
 }
 
 /// What it uses of the brain: the marks, to draw without an order, the log, and what the user asked before.
@@ -233,10 +253,9 @@ impl Context {
             me: me.clone(),
             folder,
             state: Mutex::new(State {
-                texts: vec![],
-                texts_of: vec![],
-                reading: None,
-                service: None,
+                settings: Settings::default(),
+                files: vec![],
+                warming: false,
                 given: Given::default(),
                 given_at: f64::NEG_INFINITY,
                 asking: false,
@@ -260,6 +279,7 @@ impl Context {
             }),
             changed: Condvar::new(),
             brain: Mutex::new(None),
+            to_forget: Mutex::new(()),
         })
     }
 
@@ -271,6 +291,12 @@ impl Context {
         }
         let attached = Attached { board: board.clone(), log: log.clone(), memory: memory.clone() };
         *self.brain.lock().unwrap_or_else(|e| e.into_inner()) = Some(attached);
+        self.settings();
+        // The app was closed before the service heard of it.
+        let text = self.folder.as_ref().and_then(|f| std::fs::read_to_string(f.join(TO_FORGET_FILE)).ok());
+        if let Some(body) = text.and_then(|t| serde_json::from_str(&t).ok()) {
+            self.lock().untold.push_front(("/forget", body));
+        }
     }
 
     fn attached(&self) -> Option<Attached> {
@@ -300,11 +326,20 @@ impl Context {
     fn settings(&self) -> Settings {
         let settings = self.folder.as_deref().map(Settings::read).unwrap_or_default();
         let mut s = self.lock();
-        if s.service != settings.service {
-            s.service = settings.service.clone();
+        let before = std::mem::replace(&mut s.settings, settings.clone());
+        if before.service != settings.service {
             s.given = Given::default();
             s.given_at = f64::NEG_INFINITY;
             s.answers = None;
+        }
+        let base = |s: &Settings| s.service.as_ref().map(|s| s.base.clone());
+        if base(&before) != base(&settings) {
+            // What one was not told is not for another. That it has to forget is: it can be the same one, somewhere else.
+            s.untold.retain(|(path, _)| *path == "/forget");
+        }
+        drop(s);
+        if settings.is_wrong && !before.is_wrong {
+            self.write("context_failed", json!({"what": "settings", "why": "address"}));
         }
         settings
     }
@@ -315,77 +350,89 @@ impl Context {
         if now_ms() - s.given_at < KEPT_MS { s.given.clone() } else { Given::default() }
     }
 
-    /// Reads the files again, on a thread of their own: one in a folder of the network can take its time, or never come.
+    /// Reads the files again, each on a thread of its own: one in a folder of the network can take its time, or never
+    /// come, and the others do not wait for it.
     fn read(&self, files: &[PathBuf]) {
+        let mut to_read = vec![];
         {
             let mut s = self.lock();
-            if files.is_empty() || s.reading.as_ref().is_some_and(|(of, _)| of == files) {
-                return;
+            s.files.retain(|f| files.contains(&f.path));
+            for path in files {
+                match s.files.iter_mut().find(|f| f.path == *path) {
+                    // Somebody waits for it already.
+                    Some(f) if f.since.is_some() => continue,
+                    Some(f) => f.since = Some(now_ms()),
+                    None => s.files.push(Kept { path: path.clone(), text: None, since: Some(now_ms()) }),
+                }
+                to_read.push(path.clone());
             }
-            s.reading = Some((files.to_vec(), now_ms()));
         }
-        let files = files.to_vec();
-        let started = self.spawn("context-files", move |me| {
-            let texts = service::texts(&files);
-            let mut s = me.lock();
-            // If the settings say other ones by now, these no longer count.
-            if s.reading.as_ref().is_some_and(|(of, _)| *of == files) {
-                (s.texts, s.texts_of, s.reading) = (texts, files, None);
+        for path in to_read {
+            let file = path.clone();
+            let started = self.spawn("context-file", move |me| {
+                let text = service::text(&file);
+                if let Some(f) = me.lock().files.iter_mut().find(|f| f.path == file) {
+                    (f.text, f.since) = (text, None);
+                }
+                me.changed.notify_all();
+            });
+            if !started && let Some(f) = self.lock().files.iter_mut().find(|f| f.path == path) {
+                f.since = None;
             }
-            drop(s);
-            me.changed.notify_all();
-        });
-        if !started {
-            self.lock().reading = None;
         }
     }
 
     /// Those files as they were when they were last read.
     fn texts(&self, files: &[PathBuf]) -> Vec<(String, String)> {
         let s = self.lock();
-        if s.texts_of == files { s.texts.clone() } else { vec![] }
+        files.iter().filter_map(|path| s.files.iter().find(|f| f.path == *path)?.text.clone()).collect()
     }
 
     /// The user is about to ask for something: reads the files and asks the service for what may have changed, and gives
-    /// `then` what will go with the order. All of it on another thread, because this one hears the keyboard. With nothing
-    /// set, `then` runs at once, here.
+    /// `then` what will go with the order. All of it on another thread, because this one hears the keyboard, and so does
+    /// reading the settings. If there was nothing in them, `then` runs at once, here.
     pub fn refresh(&self, then: impl FnOnce(Option<Arc<String>>) + Send + 'static) {
-        let settings = self.settings();
-        if settings == Settings::default() {
-            return then(None);
-        }
-        let is_silent = {
+        let (is_set, is_warming) = {
             let mut s = self.lock();
-            // It is on its way for another one, who gives it to the model. What there is now would only take its place.
-            if std::mem::replace(&mut s.asking, true) {
-                return;
-            }
-            s.answers == Some(false)
+            (s.settings.is_set(), self.folder.is_none() || std::mem::replace(&mut s.warming, true))
         };
-        let asked = self.spawn("context", move |me| {
+        let then = if is_set {
+            Some(then)
+        } else {
+            then(None);
+            None
+        };
+        // It is on its way for another one, who gives it to the model. What there is now would only take its place.
+        if is_warming {
+            return;
+        }
+        let started = self.spawn("context", move |me| {
+            let settings = me.settings();
             me.read(&settings.files);
-            let ready = || {
-                me.wait(|s| s.reading.is_some(), READING_MS);
-                block(&me.texts(&settings.files), &me.given()).0
-            };
-            match &settings.service {
-                // The rest is not kept waiting for one that did not answer.
-                Some(service) if is_silent => {
-                    then(ready());
-                    me.ask(service);
-                }
-                Some(service) => {
-                    me.ask(service);
-                    then(ready());
-                }
-                None => {
-                    let ready = ready();
-                    me.lock().asking = false;
-                    then(ready);
-                }
+            if let Some(service) = &settings.service {
+                me.ask_soon(service);
+            }
+            if then.is_some() {
+                // What takes longer goes with the order, but the model is not kept cold for it.
+                me.wait(|s| is_reading(s, WARMING_MS) || (s.asking && s.answers != Some(false)), WARMING_MS);
+            }
+            me.lock().warming = false;
+            if let Some(then) = then {
+                then(block(&me.texts(&settings.files), &me.given()).0);
             }
         });
-        if !asked {
+        if !started {
+            self.lock().warming = false;
+        }
+    }
+
+    /// Asks the service for its texts on another thread, unless it is being asked already.
+    fn ask_soon(&self, service: &Service) {
+        if std::mem::replace(&mut self.lock().asking, true) {
+            return;
+        }
+        let service = service.clone();
+        if !self.spawn("context-ask", move |me| me.ask(&service)) {
             self.lock().asking = false;
         }
     }
@@ -396,7 +443,7 @@ impl Context {
         let mut s = self.lock();
         s.asking = false;
         // If the settings say another one by now, this one no longer counts.
-        if s.service.as_ref() == Some(service) {
+        if s.settings.service.as_ref() == Some(service) {
             s.answers = Some(answer.is_ok());
             if let Ok(answer) = &answer {
                 s.given = Given::from(answer);
@@ -452,15 +499,16 @@ impl Context {
     pub fn begin(&self) {
         let settings = self.settings();
         // The talk key can have started to read them before the last change: what counts is how they are from now on.
-        self.wait_while(is_reading);
+        self.wait_while(|s| is_reading(s, PATIENCE_MS));
         self.read(&settings.files);
-        if settings.service.is_some() {
-            if now_ms() - self.lock().given_at > FRESH_MS {
-                self.refresh(|_| {});
+        if let Some(service) = &settings.service {
+            let is_fresh = now_ms() - self.lock().given_at < FRESH_MS;
+            if !is_fresh {
+                self.ask_soon(service);
             }
             self.wait_while(|s| s.asking && s.answers == Some(true));
         }
-        self.wait_while(is_reading);
+        self.wait_while(|s| is_reading(s, PATIENCE_MS));
         let (texts, given) = (self.texts(&settings.files), self.given());
         let (carried, out) = block(&texts, &given);
         if let Some(text) = &carried {
@@ -470,7 +518,8 @@ impl Context {
         if texts.len() < settings.files.len() || out > 0 {
             self.write("context_missing", json!({"files": settings.files.len() - texts.len(), "no_room": out}));
         }
-        if self.lock().reading.is_some() {
+        let is_late = self.lock().files.iter().any(|f| f.since.is_some());
+        if is_late {
             self.write("context_failed", json!({"what": "files", "why": "no_answer", "ms": PATIENCE_MS}));
         }
         let mut s = self.lock();
@@ -489,7 +538,7 @@ impl Context {
     /// The words of the order so far. They are searched on another thread, the newest ones if several come.
     pub fn hear(&self, words: &str) {
         let mut s = self.lock();
-        if s.service.is_none() || s.given.look_up.is_none() || s.answers == Some(false) || words.trim().is_empty() {
+        if s.settings.service.is_none() || s.given.look_up.is_none() || s.answers == Some(false) || words.trim().is_empty() {
             return;
         }
         // In a very long order, what it is about now.
@@ -512,7 +561,7 @@ impl Context {
         loop {
             let (words, service, order) = {
                 let mut s = self.lock();
-                match (s.to_search.take(), s.service.clone()) {
+                match (s.to_search.take(), s.settings.service.clone()) {
                     (Some(words), Some(service)) => (words, service, s.order),
                     _ => {
                         s.searching = false;
@@ -537,7 +586,8 @@ impl Context {
         }
     }
 
-    /// Keeps what was found for the next request, if the order is still the same. `again`: also what it already got.
+    /// Keeps what was found for the next request, if the order is still the same: the newest things, which are those of the
+    /// most words. `again`: also what it already got.
     fn keep(&self, items: &[Value], order: u64, again: bool) -> usize {
         let mut s = self.lock();
         if s.order != order {
@@ -549,6 +599,12 @@ impl Context {
                 s.found.push(line);
                 new += 1;
             }
+        }
+        let extra = s.found.len().saturating_sub(MOST_FOUND);
+        let State { found, known, .. } = &mut *s;
+        // It did not get those, so they can come again.
+        for line in found.drain(..extra) {
+            known.remove(&line);
         }
         new
     }
@@ -579,7 +635,7 @@ unless the user asked for that very thing: tell them what it says instead. Leave
             if s.look_ups > MOST_LOOK_UPS {
                 return format!("look_up: not done, {MOST_LOOK_UPS} times is the most in one order; use what you have");
             }
-            (s.service.clone(), s.order)
+            (s.settings.service.clone(), s.order)
         };
         let started = now_ms();
         let (tx, rx) = mpsc::channel();
@@ -615,43 +671,32 @@ unless the user asked for that very thing: tell them what it says instead. Leave
     // MARK: Long jobs
 
     /// Gives a job to the service. `words`: those of the user, so that it can tell what they asked from what the model made
-    /// of it. The error says why not, for the model.
-    fn hand_over(&self, job: &str, words: &[String]) -> Result<Job, String> {
-        const SILENT: &str = "it does not answer now; do it here if it can be done, or tell the user";
-        let (service, forgets) = {
-            let s = self.lock();
-            (s.service.clone(), s.forgets)
-        };
-        let Some(service) = service else { return Err(SILENT.into()) };
-        let answer = service.ask("/job", &json!({"job": job, "words": words}), 5_000);
-        let failed = |why: &str| self.write("context_failed", json!({"what": "job", "why": why}));
-        match answer {
-            Ok(answer) => match (answer["refused"].as_str(), answer["id"].as_str()) {
-                (Some(why), _) => Err(cut(why, 200)),
-                (None, Some(id)) => Ok(Job { service, id: id.to_string(), forgets }),
-                (None, None) => {
-                    failed("no_id");
-                    Err(SILENT.into())
-                }
+    /// of it.
+    fn hand_over(&self, job: &str, words: &[String]) -> Handed {
+        let Some(service) = self.lock().settings.service.clone() else { return Handed::Refused(None) };
+        let why = match service.ask("/job", &json!({"job": job, "words": words}), 5_000) {
+            Ok(answer) => match (answer["refused"].as_str().map(|why| quoted(why, 200)), &answer["id"]) {
+                (Some(why), _) if !why.is_empty() => return Handed::Refused(Some(why)),
+                (_, id @ (Value::String(_) | Value::Number(_))) => return Handed::Taken(Job { service, id: id.clone() }),
+                _ => "no_id",
             },
-            Err(why) => {
-                failed(why);
-                Err(SILENT.into())
-            }
-        }
+            Err(why) => why,
+        };
+        self.write("context_failed", json!({"what": "job", "why": why}));
+        if service::was_not_taken(why) { Handed::Refused(None) } else { Handed::Unknown }
     }
 
     /// An order ended. The service is told on another thread, along with what it did not take before.
     pub fn ended(&self, line: Option<Value>) {
-        let has_service = self.folder.is_some() && self.lock().service.is_some();
         {
             let mut s = self.lock();
             s.ended_at = now_ms();
-            let Some(line) = line.filter(|_| has_service) else { return };
+            let Some(line) = line.filter(|_| s.settings.service.is_some()) else { return };
             s.untold.push_back(("/done", line));
             // The oldest line leaves, but what the user made it forget is told however long it takes.
-            while s.untold.len() > MOST_UNTOLD {
-                let oldest = usize::from(s.untold[0].0 != "/done");
+            if s.untold.len() > MOST_UNTOLD
+                && let Some(oldest) = s.untold.iter().position(|(path, _)| *path == "/done")
+            {
                 s.untold.remove(oldest);
             }
         }
@@ -670,11 +715,13 @@ unless the user asked for that very thing: tell them what it says instead. Leave
             s.found.clear();
             s.known.clear();
             s.untold.clear();
-            if s.service.is_none() {
+            if s.settings.service.is_none() {
                 return;
             }
-            s.untold.push_back(("/forget", json!({})));
+            // It can arrive after the next orders, which are not to be forgotten.
+            s.untold.push_back(("/forget", json!({"until_ms": wall_ms(now_ms()).round()})));
         }
+        self.keep_to_forget();
         self.tell();
     }
 
@@ -686,6 +733,8 @@ unless the user asked for that very thing: tell them what it says instead. Leave
             }
         }
         let started = self.spawn("context-told", |me| {
+            // What it could not take this time.
+            let mut failed = None;
             loop {
                 let is_wiped = me.is_wiped();
                 let next = {
@@ -694,34 +743,40 @@ unless the user asked for that very thing: tell them what it says instead. Leave
                         // The brain will ask to forget them when it sees it. Until then, none goes.
                         s.untold.retain(|(path, _)| *path != "/done");
                     }
-                    match (s.untold.front().cloned(), s.service.clone()) {
-                        (Some(next), Some(service)) => Some((next, service)),
-                        _ => {
-                            s.telling = false;
-                            None
-                        }
-                    }
+                    let next = s.untold.front().filter(|said| failed.as_ref() != Some(*said)).cloned();
+                    let next = next.zip(s.settings.service.clone());
+                    s.telling = next.is_some();
+                    next
                 };
                 let Some((said, service)) = next else { return };
-                match service.tell(said.0, &said.1) {
-                    // One that does not have that path does not want to know.
-                    Ok(()) | Err(service::NO_PATH) => {
-                        let mut s = me.lock();
-                        // It may have left on its own: there were too many, or the user made it forget.
-                        if s.untold.front() == Some(&said) {
-                            s.untold.pop_front();
+                let told = service.tell(said.0, &said.1);
+                // One that does not have that path does not want to know, and what it refuses it would refuse again.
+                let is_over = matches!(told, Ok(()) | Err(service::NO_PATH | service::REFUSED));
+                if let Err(why) = told
+                    && why != service::NO_PATH
+                {
+                    me.write("context_failed", json!({"what": &said.0[1..], "why": why}));
+                }
+                {
+                    let mut s = me.lock();
+                    // It may have left on its own: there were too many, or the user made it forget.
+                    if s.untold.front() == Some(&said) && told != Err(service::NOT_THERE) {
+                        s.untold.pop_front();
+                        if !is_over {
+                            // The others go first then: it can be this one that the service cannot take.
+                            s.untold.push_back(said.clone());
                         }
                     }
-                    Err(why) => {
-                        let mut s = me.lock();
-                        // Meanwhile the user made it forget that one: what comes now was not tried yet.
-                        if s.untold.front() != Some(&said) {
-                            continue;
-                        }
+                    // One that is not there, or that fails with two of them, would not take the rest.
+                    if !is_over && (failed.is_some() || told != Err(service::FAILED)) {
                         s.telling = false;
-                        drop(s);
-                        return me.write("context_failed", json!({"what": &said.0[1..], "why": why}));
+                        return;
                     }
+                }
+                if !is_over {
+                    failed = Some(said);
+                } else if said.0 == "/forget" {
+                    me.keep_to_forget();
                 }
             }
         });
@@ -730,14 +785,25 @@ unless the user asked for that very thing: tell them what it says instead. Leave
         }
     }
 
+    /// What the service still has to forget, if anything, stays there for when the app is opened again.
+    fn keep_to_forget(&self) {
+        let Some(path) = self.folder.as_ref().map(|f| f.join(TO_FORGET_FILE)) else { return };
+        let _alone = self.to_forget.lock().unwrap_or_else(|e| e.into_inner());
+        let body = self.lock().untold.iter().find(|(path, _)| *path == "/forget").map(|(_, body)| body.to_string());
+        let _ = match body {
+            Some(body) => std::fs::write(path, body),
+            None => std::fs::remove_file(path),
+        };
+    }
+
     /// The user made it forget what they had asked, and the brain has not seen it yet.
     fn is_wiped(&self) -> bool {
         self.attached().is_some_and(|a| a.memory.conversation.is_wiped())
     }
 
-    /// Whether the user made it forget what that job was for.
-    fn is_forgotten(&self, job: &Job) -> bool {
-        self.lock().forgets != job.forgets || self.is_wiped()
+    /// Whether the user made it forget since then (`State::forgets`), also what a job was for.
+    fn has_forgotten(&self, since: u64) -> bool {
+        self.lock().forgets != since || self.is_wiped()
     }
 
     /// Whether the last order and the last answer of a job ended more than `ms` ago. If so, it counts as another one that
@@ -781,4 +847,9 @@ fn command<'a>(line: &'a str, name: &str) -> Option<&'a str> {
     let line = line.trim().trim_matches('`').trim_start_matches(['-', '*']).trim_start();
     let rest = line.strip_prefix(name)?;
     (rest.is_empty() || rest.starts_with([' ', '\t', ':'])).then(|| rest.trim_start_matches(':').trim())
+}
+
+/// What others wrote, to go between quotes: on one line, and with none of its own that could close them.
+fn quoted(text: &str, most: usize) -> String {
+    cut(text, most).replace(['"', '“', '”', '«', '»'], "'")
 }

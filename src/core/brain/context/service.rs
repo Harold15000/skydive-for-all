@@ -12,20 +12,30 @@ use serde_json::{Value, json};
 use super::MOST_TEXT;
 use crate::core::clock::now_ms;
 use crate::openai::http;
-use crate::openai::net::{Url, is_loopback};
+use crate::openai::net::{self, Url, is_loopback};
 
 /// The key that the service asks for, in the data folder.
 pub const KEY_FILE: &str = "context-key.txt";
 /// How long the service can take to accept the connection.
 const CONNECT_MS: u64 = 1_000;
 const MOST_ANSWER: usize = 512 * 1024;
-/// Why it failed, if the service does not have that path.
+/// Why it failed, with a fixed name for the log. It could not even connect, so nothing arrived.
+pub const NOT_THERE: &str = "not_there";
+/// It does not have that path.
 pub const NO_PATH: &str = "no_path";
+/// It does not want what it was sent, nor will it if it comes again.
+pub const REFUSED: &str = "refused";
+/// It failed with that, and may not with something else.
+pub const FAILED: &str = "status";
+const KEY_REFUSED: &str = "key_refused";
+const BUSY: &str = "busy";
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Settings {
     pub files: Vec<PathBuf>,
     pub service: Option<Service>,
+    /// There is an address that cannot be used.
+    pub is_wrong: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -66,6 +76,10 @@ fn address(text: &str) -> Option<Url> {
 }
 
 impl Settings {
+    pub fn is_set(&self) -> bool {
+        !self.files.is_empty() || self.service.is_some()
+    }
+
     /// Those of the data folder.
     pub fn read(folder: &Path) -> Settings {
         let text = std::fs::read_to_string(folder.join(crate::brand::CONFIG_FILE)).unwrap_or_default();
@@ -93,7 +107,10 @@ impl Settings {
                     };
                     settings.files = value.split(',').map(str::trim).filter(|f| !f.is_empty()).map(place).collect();
                 }
-                "context_service" => settings.service = address(value).map(|base| Service { base, key: None }),
+                "context_service" => {
+                    settings.service = address(value).map(|base| Service { base, key: None });
+                    settings.is_wrong = settings.service.is_none() && !value.trim().is_empty();
+                }
                 _ => {}
             }
         }
@@ -101,16 +118,18 @@ impl Settings {
     }
 }
 
-/// The files as they are now, each with its name. One that cannot be read is left out.
-pub fn texts(files: &[PathBuf]) -> Vec<(String, String)> {
-    let file = |path: &PathBuf| {
-        let mut bytes = vec![];
-        // However large it is, no more than what can go of it: a letter has 4 bytes at most.
-        File::open(path).ok()?.take(4 * MOST_TEXT as u64 + 4).read_to_end(&mut bytes).ok()?;
-        let name = path.file_name()?.to_string_lossy().into_owned();
-        Some((name, String::from_utf8_lossy(&bytes).into_owned()))
-    };
-    files.iter().filter_map(file).collect()
+/// The name of a file and what it says now. None if it cannot be read.
+pub fn text(path: &Path) -> Option<(String, String)> {
+    let mut bytes = vec![];
+    // However large it is, no more than what can go of it: a letter has 4 bytes at most.
+    File::open(path).ok()?.take(4 * MOST_TEXT as u64 + 4).read_to_end(&mut bytes).ok()?;
+    let name = path.file_name()?.to_string_lossy().into_owned();
+    Some((name, String::from_utf8_lossy(&bytes).into_owned()))
+}
+
+/// Whether what was sent was not taken, by why it failed. If not, nobody knows: it can have arrived.
+pub fn was_not_taken(why: &str) -> bool {
+    [NOT_THERE, NO_PATH, REFUSED, KEY_REFUSED, BUSY].contains(&why)
 }
 
 impl Service {
@@ -137,12 +156,15 @@ impl Service {
         if let Some(key) = &key {
             headers.push(("Authorization", key));
         }
-        let answer = http::post(&url, &headers, body.to_string().as_bytes(), CONNECT_MS, ms).map_err(|_| "no_answer")?;
+        let conn = net::connect(&url, CONNECT_MS).map_err(|_| NOT_THERE)?;
+        let answer = http::post_on(conn, &url, &headers, body.to_string().as_bytes(), ms).map_err(|_| "no_answer")?;
         match answer.status {
             200..=299 => Ok(answer),
-            401 | 403 => Err("key_refused"),
-            404 => Err(NO_PATH),
-            _ => Err("status"),
+            401 | 403 => Err(KEY_REFUSED),
+            404 | 405 | 501 => Err(NO_PATH),
+            408 | 425 | 429 | 503 => Err(BUSY),
+            400..=499 => Err(REFUSED),
+            _ => Err(FAILED),
         }
     }
 

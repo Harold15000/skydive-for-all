@@ -44,7 +44,11 @@ fn bad(what: &str) -> io::Error {
 
 /// Sends the request and reads the response header, waiting at most `head_ms` for it.
 pub fn post(url: &Url, headers: &[(&str, &str)], body: &[u8], connect_ms: u64, head_ms: u64) -> io::Result<Response> {
-    let mut conn = net::connect(url, connect_ms)?;
+    post_on(net::connect(url, connect_ms)?, url, headers, body, head_ms)
+}
+
+/// The same on a connection that is already open: what fails from here on may have arrived.
+pub fn post_on(mut conn: Conn, url: &Url, headers: &[(&str, &str)], body: &[u8], head_ms: u64) -> io::Result<Response> {
     let mut head = format!(
         "POST {} HTTP/1.1\r\nHost: {}\r\nContent-Length: {}\r\nConnection: close\r\nUser-Agent: skydive-for-all\r\n",
         url.path,
