@@ -69,6 +69,8 @@ pub struct OneScreen {
     asleep: Mutex<Option<(Option<Arc<Frame>>, f64)>>,
     /// Its capture does not start again.
     pub is_stuck: AtomicBool,
+    /// It looks as time goes by, so waiting for it takes what it takes. Otherwise it is always up to date.
+    pub is_timed: AtomicBool,
 }
 
 impl OneScreen {
@@ -83,6 +85,7 @@ impl OneScreen {
             motion: Arc::default(),
             asleep: Mutex::default(),
             is_stuck: AtomicBool::new(false),
+            is_timed: AtomicBool::new(false),
         })
     }
 
@@ -111,7 +114,8 @@ impl FrameSource for OneScreen {
     }
 
     fn checked_at(&self) -> f64 {
-        self.asleep.lock().unwrap().as_ref().map_or(now_ms() + 1_000_000.0, |(_, at)| *at)
+        let ahead = if self.is_timed.load(Ordering::SeqCst) { 0.0 } else { 1_000_000.0 };
+        self.asleep.lock().unwrap().as_ref().map_or(now_ms() + ahead, |(_, at)| *at)
     }
 
     fn wake(&self) {

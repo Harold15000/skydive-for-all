@@ -245,7 +245,7 @@ struct State {
     refusal: Option<Rejection>,
     posted: bool,
     ledger: Ledger,
-    unseen: Vec<(usize, Evidence)>,
+    unseen: Vec<Unseen>,
     verifying: bool,
     looks: usize,
     pushbacks: usize,
@@ -369,6 +369,24 @@ fn merge_more(pending: Vec<Words>) -> Vec<Words> {
         }
     }
     out
+}
+
+/// Something it sent whose result nobody has looked at yet.
+#[derive(Clone)]
+struct Unseen {
+    /// Its number in the ledger.
+    action: usize,
+    evidence: Evidence,
+    /// The monitor where it landed, if it is known.
+    on: Option<Rect>,
+}
+
+/// With several monitors, an image of the one at `here` would not show everything it did. The last thing that a reply did shows
+/// where the work went after it, unless it chose a screen then.
+fn acted_elsewhere(unseen: &[Unseen], here: Rect, acted: Option<Acted>) -> bool {
+    let followed = unseen.last().filter(|_| acted != Some(Acted::Chose)).and_then(|u| u.on);
+    let is_elsewhere = |on: Rect| on != here && Some(on) != followed;
+    unseen.iter().any(|u| u.evidence != Evidence::Confirmed && u.on.is_some_and(is_elsewhere))
 }
 
 /// Of a task that is over, or that is summed up, the last messages go as they were.
@@ -1468,13 +1486,13 @@ the same one again if it is not finished, or end the task."
         stage.follow(window.as_ref(), app.as_deref(), acted)
     }
 
-    /// With several monitors, the image to work on, as `take` takes it. If the window in front goes to another one, also while
-    /// it is being taken, it is of that one, once it stops moving.
+    /// With several monitors, the image to work on, as `take` takes it (told whether the work has just moved to that one). If the
+    /// window in front goes to another one, also while it is being taken, it is of that one.
     fn frame_in_front(
         &self,
         stage: &mut Stage,
         acted: Option<Acted>,
-        take: &dyn Fn(&dyn FrameSource) -> Option<Arc<Frame>>,
+        take: &dyn Fn(&dyn FrameSource, bool) -> Option<Arc<Frame>>,
         stop: &dyn Fn() -> bool,
     ) -> Option<Arc<Frame>> {
         let has_moved = acted.is_some_and(|a| self.follow_front(stage, a));
@@ -1484,15 +1502,14 @@ the same one again if it is not finished, or end the task."
             settled(&*frames, now_ms() - RECENT_MS, None, RECENT_MS + LOOK_AROUND_MS, stop);
             frames
         };
-        let settle = |stage: &Stage| still(&*watched(stage), 120.0, 800.0, stop);
-        let mut frame = if has_moved { settle(stage) } else { take(&*watched(stage)) };
+        let mut frame = take(&*watched(stage), has_moved);
         // What it did is already counted. If it asked for a screen, it stays there.
         let then = if acted == Some(Acted::Chose) { Acted::Chose } else { Acted::No };
         for _ in 0..MAX_MOVES {
             if acted.is_none() || stop() || !self.follow_front(stage, then) {
                 break;
             }
-            frame = settle(stage);
+            frame = take(&*watched(stage), true);
         }
         frame
     }
@@ -1516,7 +1533,7 @@ the same one again if it is not finished, or end the task."
             s.effort = options.model.effort.clone();
             // Continue: what was sent earlier still needs to be seen.
             if s.posted {
-                s.unseen = vec![(0, Evidence::None)];
+                s.unseen = vec![Unseen { action: 0, evidence: Evidence::None, on: None }];
             }
             // A task starts from the text of previous ones, never from their images.
             s.chain = None;
@@ -1577,11 +1594,11 @@ the same one again if it is not finished, or end the task."
                     let s = self.lock();
                     (s.last_input_at, s.turn_count)
                 };
-                // After switching to another app, the image counts when its window stops moving.
-                let take = |frames: &dyn FrameSource| {
+                // After switching to another app, or to another monitor, the image counts when its window stops moving.
+                let take = |frames: &dyn FrameSource, has_moved: bool| {
                     if check_calm && since.is_some() {
                         self.calm_frame(frames, since.unwrap_or_default())
-                    } else if !first && exec.has_switched_app(turn_count) {
+                    } else if has_moved || (!first && exec.has_switched_app(turn_count)) {
                         still(frames, 120.0, 800.0, &stop_waiting)
                     } else if let Some(at) = look_at {
                         settled(frames, at, click.as_ref(), 600.0, &stop_waiting)
@@ -1591,7 +1608,7 @@ the same one again if it is not finished, or end the task."
                 };
                 frame = match &mut stage {
                     Some(stage) => self.frame_in_front(stage, acted, &take, &stop_waiting),
-                    None => take(&*self.frames),
+                    None => take(&*self.frames, false),
                 };
                 if !self.must_hold() {
                     break;
@@ -1616,12 +1633,19 @@ the same one again if it is not finished, or end the task."
                 self.stop_task(Rejection::ListeningLost, true, None);
                 break;
             }
-            // What the user asks for can be on any screen, also halfway through.
+            let mut recent = now_ms() - RECENT_MS;
             if let Some(stage) = &mut stage
                 && !first
-                && has_new_words(&self.lock().pending)
             {
-                stage.introduce(self.frames.user_on().as_deref());
+                let s = self.lock();
+                recent = s.last_input_at.map_or(recent, |at| recent.max(at));
+                // What the user asks for can be on any screen, also halfway through.
+                if has_new_words(&s.pending) {
+                    drop(s);
+                    stage.introduce(self.frames.user_on().as_deref());
+                } else if acted_elsewhere(&s.unseen, frame.geometry.display, acted) {
+                    stage.show_all();
+                }
             }
             let mut shows_all = stage.as_mut().filter(|s| s.shows_all());
             // Where the marks appear in captures (Linux), the model receives one without them.
@@ -1634,7 +1658,7 @@ the same one again if it is not finished, or end the task."
                 clean
             });
             if let Some(stage) = shows_all.filter(|_| hidden.is_none()) {
-                stage.look_around(asked - RECENT_MS, LOOK_AROUND_MS, &stop_waiting);
+                stage.look_around(recent, LOOK_AROUND_MS, &stop_waiting);
             }
             let frame = match hidden {
                 Some(Some(clean)) => {
@@ -1884,14 +1908,14 @@ different way is left."
     fn is_confirmed(&self, exec: &Executor) -> bool {
         let unseen = self.lock().unseen.clone();
         let Some(last) = unseen.last() else { return false };
-        if last.1 == Evidence::Focusing {
+        if last.evidence == Evidence::Focusing {
             return false;
         }
-        for (id, evidence) in unseen.iter().filter(|(_, e)| *e != Evidence::Focusing) {
-            if !exec.confirm(evidence) {
+        for one in unseen.iter().filter(|u| u.evidence != Evidence::Focusing) {
+            if !exec.confirm(&one.evidence) {
                 return false;
             }
-            self.lock().ledger.settle(*id, ActionState::Verified);
+            self.lock().ledger.settle(one.action, ActionState::Verified);
         }
         true
     }
@@ -2739,7 +2763,9 @@ have changed things since, so only the new image counts. Never repeat what was s
                 }
                 if state == ActionState::Sent || state == ActionState::Partial {
                     let evidence = if state == ActionState::Sent { exec.evidence.clone() } else { Evidence::None };
-                    s.unseen.push((action, evidence));
+                    let here = frame.geometry.display;
+                    let on = if is_for_keys { exec.keyboard_on().unwrap_or(here) } else { here };
+                    s.unseen.push(Unseen { action, evidence, on: Some(on) });
                 }
             }
             if exec.posted.is_some() {

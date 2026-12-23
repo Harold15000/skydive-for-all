@@ -134,6 +134,11 @@ impl Stage {
         self.user = self.spots.iter().position(|s| Some(s.id.as_str()) == user_on);
     }
 
+    /// The next request shows all of them again, for the same work.
+    pub fn show_all(&mut self) {
+        self.is_introduced = false;
+    }
+
     /// The next request carries an image of each one. With only one to see, it is like any other.
     pub fn shows_all(&self) -> bool {
         !self.is_introduced && self.views.len() > 1
@@ -159,7 +164,6 @@ impl Stage {
         let views = self.views.iter().enumerate().filter(|(i, v)| *i == self.current || (shows_all && v.next.is_some()));
         views.map(|(i, v)| if i == self.current { here.geometry.display } else { v.monitor.rect }).collect()
     }
-
     /// Takes again the images of the others for the next request.
     pub fn look_again(&mut self) {
         for view in self.views.iter_mut().filter(|v| v.next.is_some()) {

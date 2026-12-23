@@ -318,6 +318,68 @@ fn the_final_check_looks_at_the_screen_where_it_acted() {
     s.brain.shutdown();
 }
 
+/// «Guarda esto», with the pointer on one screen and the editor on another: the dialog takes a moment to come up.
+#[test]
+fn the_final_check_waits_for_what_the_keys_did_on_another_screen() {
+    let several = Several::three();
+    let right = several.one("right");
+    right.is_timed.store(true, Ordering::SeqCst);
+    let is_first = std::sync::atomic::AtomicBool::new(true);
+    let model = ScriptedModel::new(move |_| {
+        if !is_first.swap(false, Ordering::SeqCst) {
+            return vec!["done".into()];
+        }
+        let right = right.clone();
+        std::thread::spawn(move || {
+            sleep_ms(500.0);
+            right.paint(0.2, 0.8, 40);
+        });
+        vec!["key ctrl+s".into(), "done".into()]
+    });
+    let s = over(&several, model);
+    s.desktop.bring(1, 7, "notepad", Rect::new(420.0, 20.0, 150.0, 200.0));
+    let without_dialog = image_of(&several, "right");
+    s.brain.submit("guarda esto");
+    assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
+    let requests = s.requests();
+    assert!(requests[1].to_string().contains("You wrote done before the result could be seen"));
+    assert_eq!(images(&requests[1]).len(), 1);
+    assert!(images(&requests[1])[0] != without_dialog, "it was taken before the dialog came up");
+    s.brain.shutdown();
+}
+
+/// «Dale a me gusta y guarda la factura», each on its own screen: with an image of the last one only, nobody would have seen
+/// what the first click did.
+#[test]
+fn what_it_did_on_another_screen_is_seen_before_it_ends() {
+    let several = Several::three();
+    let all = ["left", "main", "right"].map(|id| image_of(&several, id));
+    let of = |id| vec![image_of(&several, id)];
+    // What the second request shows, and how many there were.
+    let after = |reply: &[&str]| {
+        let s = over(&several, turns(&[reply]));
+        s.brain.submit("dale a me gusta y guarda la factura");
+        assert_eq!(s.ending().kind, EventKind::Finished, "{reply:?}: {:?}", s.kinds());
+        s.brain.shutdown();
+        let requests = s.requests();
+        (images(&requests[1]), requests.len())
+    };
+    let like = ["screen 1", "click 400 240"];
+    assert_eq!(after(&[&like[..], &["screen 3", "click 30 60"]].concat()), (all.to_vec(), 2));
+    assert_eq!(after(&[&like[..], &["screen 3", "click 30 60", "done"]].concat()), (all.to_vec(), 2));
+    // It went to look at another one.
+    assert_eq!(after(&[&like[..], &["screen 3"]].concat()), (all.to_vec(), 2));
+    assert_eq!(after(&[&like[..], &["screen 3", "done"]].concat()), (all.to_vec(), 2));
+    // It only acted on one: that one is enough.
+    assert_eq!(after(&like), (of("left"), 2));
+    assert_eq!(after(&["screen 3", "screen 1", "click 400 240", "click 410 240"]), (of("left"), 2));
+    // The keys went to the window in front.
+    assert_eq!(after(&["type hola", "screen 3"]), (all.to_vec(), 2));
+    assert_eq!(after(&["screen 1", "screen 2", "type hola"]), (of("main"), 2));
+    // That an app came to the front is already known.
+    assert_eq!(after(&["open_app Calculator", "screen 3"]), (of("right"), 2));
+}
+
 #[test]
 fn a_monitor_unplugged_halfway_is_told_and_the_rest_are_shown_again() {
     let several = Several::three();
@@ -613,10 +675,10 @@ fn a_screen_it_chose_to_do_something_is_not_where_apps_open() {
     s.brain.submit("dale a me gusta al vídeo y abre la calculadora");
     s.ending();
     assert!(s.desktop.moved.lock().unwrap().is_empty());
-    assert_eq!(
-        shown(&s.requests()[1]),
-        ["calculatorapp is on screen 2 (middle). Current screen 2, 400 x 200 pixels: In front: calculatorapp."]
-    );
+    // It goes on where the app opened, and the click on the other screen has to be seen too.
+    let next = shown(&s.requests()[1]).remove(0);
+    assert!(next.starts_with("calculatorapp is on screen 2 (middle). The user has 3 screens."), "{next}");
+    assert!(next.contains(" Commands act on screen 2."), "{next}");
     s.brain.shutdown();
 }
 

@@ -648,6 +648,11 @@ impl Executor {
         self.keyboard.as_ref().is_some_and(|k| k.turn == turn && k.has_switched_app)
     }
 
+    /// The monitor where the last key landed, right after it.
+    pub fn keyboard_on(&self) -> Option<Rect> {
+        self.keyboard.as_ref().map(|k| k.frame.geometry.display)
+    }
+
     /// A wait after `open_app` ends early on the next image. A key that follows does not need an image but a ready
     /// app, so it receives the remaining time requested by the model.
     fn finish_opening(&self, ctx: &StepContext) -> Result<(), Refusal> {
