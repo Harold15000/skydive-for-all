@@ -902,6 +902,10 @@ fn marks_are_drawn_without_an_order() {
     assert_eq!(reply["drawn"], 1);
     let Shape::Circle { center, r } = board.visible(now_ms()).last().unwrap().shape.clone() else { panic!() };
     assert_eq!((center.x, center.y, r), (-375.0, 45.0, 5.0));
+    // That also counts when there is no image of the screen where the user is now.
+    let nothing = |body: Value| super::draw(Some(&board), &Frames(Mutex::new(None)), &body);
+    assert_eq!(nothing(json!({"lines": ["circle 50 50 10"], "image": [100, 100], "region": [-400, 20, 50, 50]})).1["drawn"], 1);
+    assert_eq!(nothing(json!({"lines": ["circle 50 50 10"], "image": [100, 100]})).0, 503);
     for wrong in [json!({"region": [0, 0, 50, 50]}), json!({"image": [100]}), json!({"image": [100, 100], "region": [0, 0, 0, 50]}), json!({"image": "x"})] {
         let mut body = wrong;
         body["lines"] = json!(["circle 50 50 10"]);

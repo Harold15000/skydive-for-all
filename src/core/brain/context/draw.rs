@@ -22,10 +22,17 @@ pub fn draw(board: Option<&Board>, frames: &dyn FrameSource, body: &Value) -> (u
     let Some(board) = board.filter(|b| b.available()) else {
         return error(503, "marks", "This computer cannot draw on the screen.");
     };
-    frames.wake();
-    let Some(frame) = frames.latest() else { return error(503, "screen", "There is no image of the screen yet.") };
-    let Some(geometry) = described(body, frame.geometry) else {
-        return error(400, "image", "image is [width, height] and region, which needs it, [x, y, width, height].");
+    let geometry = match described(body) {
+        None => return error(400, "image", "image is [width, height] and region, which needs it, [x, y, width, height]."),
+        // It says all: of that screen there may be no image now, because the user is on another one.
+        Some((Some((width, height)), Some(display))) => Geometry { display, width, height },
+        Some((size, _)) => {
+            frames.wake();
+            let Some(now) = frames.latest().map(|frame| frame.geometry) else {
+                return error(503, "screen", "There is no image of the screen yet.");
+            };
+            size.map_or(now, |(width, height)| Geometry { width, height, ..now })
+        }
     };
     let mut drawn = 0;
     let mut not_drawn = vec![];
@@ -38,8 +45,9 @@ pub fn draw(board: Option<&Board>, frames: &dyn FrameSource, body: &Value) -> (u
     (200, json!({"ok": true, "drawn": drawn, "not_drawn": not_drawn}))
 }
 
-/// The image that the points are of. None if what is said of it is wrong: drawing somewhere else is worse than not drawing.
-fn described(body: &Value, now: Geometry) -> Option<Geometry> {
+/// What is said of the image that the points are of: its size and what part of the desktop it shows. None if it is wrong:
+/// drawing somewhere else is worse than not drawing.
+fn described(body: &Value) -> Option<(Option<(u32, u32)>, Option<Rect>)> {
     let sizes = |key: &str| -> Option<Vec<f64>> {
         match &body[key] {
             Value::Null => Some(vec![]),
@@ -48,10 +56,10 @@ fn described(body: &Value, now: Geometry) -> Option<Geometry> {
     };
     let (image, region) = (sizes("image")?, sizes("region")?);
     match (&image[..], &region[..]) {
-        ([], []) => Some(now),
-        (&[w, h], []) if w >= 1.0 && h >= 1.0 => Some(Geometry { width: w as u32, height: h as u32, ..now }),
+        ([], []) => Some((None, None)),
+        (&[w, h], []) if w >= 1.0 && h >= 1.0 => Some((Some((w as u32, h as u32)), None)),
         (&[w, h], &[x, y, rw, rh]) if w >= 1.0 && h >= 1.0 && rw > 0.0 && rh > 0.0 => {
-            Some(Geometry { display: Rect::new(x, y, rw, rh), width: w as u32, height: h as u32 })
+            Some((Some((w as u32, h as u32)), Some(Rect::new(x, y, rw, rh))))
         }
         _ => None,
     }
