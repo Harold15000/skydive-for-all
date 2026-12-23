@@ -334,6 +334,11 @@ pub fn out_of_date(marks: &[Shown], painted: f64) -> f64 {
     marks.iter().filter_map(|m| m.next_change(painted)).fold(f64::INFINITY, f64::min)
 }
 
+/// The marks of a monitor, for the systems that draw each one apart: the place a mark refers to says which one it is on.
+pub fn on_monitor(marks: &[Shown], monitor: Rect) -> Vec<Shown> {
+    marks.iter().filter(|m| monitor.contains(m.mark.shape.anchor())).cloned().collect()
+}
+
 /// How marks are drawn in a system.
 pub trait MarksView: Send + Sync {
     /// Current marks. Arrive with every change; must not wait for anything.
@@ -663,9 +668,7 @@ impl Board {
     /// What the current marks occupy in the `monitor` captures.
     pub fn occupied(&self, now: f64, monitor: Rect) -> Vec<Rect> {
         let Some(view) = self.view().filter(|v| v.in_captures()) else { return Vec::new() };
-        let mut marks = self.snapshot(now);
-        marks.retain(|m| monitor.contains(m.mark.shape.anchor()));
-        view.occupied(&marks, monitor)
+        view.occupied(&on_monitor(&self.snapshot(now), monitor), monitor)
     }
 
     /// Sends the current state to the system, without the lock taken.
@@ -1517,6 +1520,26 @@ callout 40 50 «Llamar a Juan»."
         );
         board.keep(20.0);
         assert!(board.describe(&g, 20.0).unwrap().contains("(kept until the user removes them)"));
+    }
+
+    #[test]
+    fn each_monitor_draws_only_its_marks() {
+        let at = |x: f64| Shown {
+            mark: Mark {
+                id: 1,
+                shape: Shape::Check { at: Point::new(x, 300.0) },
+                drawn_at: 0.0,
+                name: None,
+                lit: Lit::Off,
+                struck_at: None,
+                kept: false,
+            },
+            fade_at: None,
+        };
+        let (left, right) = (Rect::new(-1280.0, 0.0, 1280.0, 720.0), Rect::new(0.0, 0.0, 1920.0, 1080.0));
+        let marks = [at(-10.0), at(0.0), at(500.0), at(5_000.0)];
+        assert_eq!(on_monitor(&marks, left), [at(-10.0)]);
+        assert_eq!(on_monitor(&marks, right), [at(0.0), at(500.0)]);
     }
 
     #[test]
