@@ -340,6 +340,13 @@ pub fn launch(app: &AppLaunch) -> Result<(), String> {
     if result.0 as isize > 32 { Ok(()) } else { Err(format!("ShellExecute: {}", result.0 as isize)) }
 }
 
+/// The windows of this app that are minimized.
+pub fn minimized(app: &AppLaunch, own: Pid) -> Vec<u64> {
+    let mut windows = winlist::app_windows(own);
+    windows.retain(|(h, pid, _)| winlist::is_minimized(*h) && is_of(app, *h, *pid));
+    windows.into_iter().map(|(h, ..)| winlist::raw(h)).collect()
+}
+
 /// The front app is this one.
 pub fn is_in_front(app: &AppLaunch) -> bool {
     winlist::foreground().is_some_and(|(pid, front)| is_of(app, front, pid))

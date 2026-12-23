@@ -97,6 +97,10 @@ impl Desktop for WinDesktop {
         apps::find(name, self.own, Some(&is_there))
     }
 
+    fn out_of_view(&self, app: &AppLaunch) -> Vec<u64> {
+        apps::minimized(app, self.own)
+    }
+
     /// Windows does not always give the keyboard to what another program opens: its button only blinks on the taskbar. One that is
     /// still loading gets it when it answers.
     fn bring_new(&self, app: &AppLaunch, known: &HashSet<u64>) {
