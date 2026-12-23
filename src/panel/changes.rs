@@ -13,7 +13,7 @@ use crate::core::talk::TalkKey;
 use crate::live::parts;
 use crate::locale::ui;
 use crate::openai::key::Key;
-use crate::openai::voice::connector;
+use crate::openai::voice::{connector, takes_the_key};
 use crate::openai::ws::WsError;
 
 const MOST_WORDS: usize = 100;
@@ -270,10 +270,15 @@ impl Panel {
         let key = Key::new(written).filter(|_| plausible).ok_or_else(|| Wrong::say(400, "value", "key_wrong"))?;
         let live = self.live()?;
         let connect = connector(key.clone(), live.api()).map_err(|e| failed("not_kept", &e))?;
-        let said = match connect() {
-            Ok(_) => "key_kept",
-            Err(WsError::Status(401)) => return Err(Wrong::say(409, "key", "key_refused")),
-            Err(_) => "key_unchecked",
+        let takes = match connect() {
+            Ok(openai) => takes_the_key(&openai),
+            Err(WsError::Status(401)) => Some(false),
+            Err(_) => None,
+        };
+        let said = match takes {
+            Some(true) => "key_kept",
+            Some(false) => return Err(Wrong::say(409, "key", "key_refused")),
+            None => "key_unchecked",
         };
         live.set_key(key).map_err(|e| failed("not_kept", &e))?;
         Ok(said)

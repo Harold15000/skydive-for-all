@@ -124,7 +124,16 @@ fn handle(mut stream: TcpStream, sockets: bool, seen: &Seen, script: &Script) {
             let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
             return;
         }
-        let Ok(ws) = tungstenite::accept(stream) else { return };
+        let Ok(mut ws) = tungstenite::accept(stream) else { return };
+        // The transcription speaks first, and a wrong key is only known there.
+        if head.contains("/realtime") {
+            let wrong = json!({"type": "error", "error": {"type": "invalid_request_error", "code": "invalid_api_key"}});
+            let is_wrong = head.contains("Bearer sk-wrong");
+            let first = if is_wrong { wrong } else { json!({"type": "session.created", "session": {}}) };
+            if ws.send(Message::Text(first.to_string().into())).is_err() || is_wrong {
+                return;
+            }
+        }
         seen.open.fetch_add(1, Ordering::SeqCst);
         talk(ws, seen, script);
         seen.open.fetch_sub(1, Ordering::SeqCst);

@@ -36,6 +36,19 @@ pub fn connector(key: super::key::Key, base: &str) -> Result<Connect, String> {
     ))?;
     Ok(Arc::new(move || Ws::connect(&url, &[("Authorization", key.bearer().as_str())], 10_000)))
 }
+
+/// What OpenAI thinks of the key of a transcription that has just been opened. With a wrong one it opens all the same, and the
+/// first thing that it says is that. None if it says nothing, or something else.
+pub fn takes_the_key(openai: &Ws) -> Option<bool> {
+    let first: Value = serde_json::from_str(&openai.receive(FIRST_WORDS_MS).ok()??).ok()?;
+    match first["type"].as_str()? {
+        "error" => first["error"]["code"].as_str()?.contains("invalid_api_key").then_some(false),
+        _ => Some(true),
+    }
+}
+
+/// They come some milliseconds after the connection.
+const FIRST_WORDS_MS: i32 = if cfg!(test) { 500 } else { 5000 };
 const EVENT_PREFIX: &str = "conversation.item.input_audio_transcription.";
 /// PCM16 mono at 24 kHz.
 pub const BYTES_PER_SECOND: f64 = 48_000.0;

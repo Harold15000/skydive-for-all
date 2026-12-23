@@ -599,9 +599,6 @@ fn while_it_acts_only_what_quiets_it_works() {
 #[test]
 fn the_openai_key_goes_in_and_never_comes_out() {
     let openai = Fake::start(true, |_| vec![]);
-    let hangs_up = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let nobody = hangs_up.local_addr().unwrap();
-    std::thread::spawn(move || hangs_up.incoming().for_each(drop));
     let settings = |address: &str| format!("voice_languages = es\napi_url = {address}\n");
     let secret = "sk-a.secret.of.nobody";
     let r = Room::new("key", &settings(&openai.base), None);
@@ -627,25 +624,36 @@ fn the_openai_key_goes_in_and_never_comes_out() {
         assert_eq!(r.page(&key, "GET", path, "").status, 404, "{path}");
     }
 
-    // One that OpenAI refuses changes nothing; without OpenAI at the other end, it is kept and it says so.
-    let refuses = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = format!("http://{}/v1", refuses.local_addr().unwrap());
-    std::thread::spawn(move || {
-        for mut stream in refuses.incoming().flatten() {
-            let _ = std::io::Read::read(&mut stream, &mut [0u8; 4096]);
-            let _ = stream.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-        }
+    // One that OpenAI refuses changes nothing. It opens the connection with any key, and then it says so; some others who
+    // answer in the same way do not open it.
+    let refuses = at_the_other_end(|mut stream| {
+        let _ = stream.read(&mut [0u8; 4096]);
+        let _ = stream.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
     });
-    let r = Room::new("key-refused", &settings(&address), Some("sk-the-first-one"));
-    let key = r.enter();
-    let answer = r.change(&key, "key", json!(secret));
-    assert_eq!((answer.status, answer.error().as_str()), (409, "key"));
-    assert!(r.a.news().is_empty() && !answer.body.contains(secret));
-    let r = Room::new("key-alone", &settings(&format!("http://{nobody}/v1")), Some("sk-the-first-one"));
-    let key = r.enter();
-    let answer = r.change(&key, "key", json!(secret));
-    assert_eq!(answer.json()["message"], ui().panel("key_unchecked"));
-    assert!(r.a.news().iter().any(|n| n == &format!("model {secret}")));
+    for (name, address, wrong) in [("key-refused", &openai.base, "sk-wrong.of.nobody"), ("key-not-open", &refuses, secret)] {
+        let r = Room::new(name, &settings(address), Some("sk-the-first-one"));
+        let answer = r.change(&r.enter(), "key", json!(wrong));
+        assert_eq!((answer.status, answer.error().as_str()), (409, "key"), "{name}");
+        assert!(r.a.news().is_empty() && !answer.body.contains(wrong));
+    }
+    // Without OpenAI at the other end, or with one that says nothing, it is kept and it says so.
+    let says_nothing = at_the_other_end(|stream| {
+        let _ = tungstenite::accept(stream).map(|mut ws| ws.read());
+    });
+    for (name, address) in [("key-alone", at_the_other_end(drop)), ("key-silence", says_nothing)] {
+        let r = Room::new(name, &settings(&address), Some("sk-the-first-one"));
+        let answer = r.change(&r.enter(), "key", json!(secret));
+        assert_eq!(answer.json()["message"], ui().panel("key_unchecked"), "{name}");
+        assert!(r.a.news().iter().any(|n| n == &format!("model {secret}")));
+    }
+}
+
+/// The address of somebody who is not OpenAI, and does this with each connection.
+fn at_the_other_end(answer: fn(TcpStream)) -> String {
+    let there = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/v1", there.local_addr().unwrap());
+    std::thread::spawn(move || there.incoming().flatten().for_each(answer));
+    address
 }
 
 #[test]
