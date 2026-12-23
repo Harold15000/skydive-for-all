@@ -7,9 +7,7 @@
 //! logical ones of the compositor (those of its windows and the pointer); the original image has the real resolution
 //! of the monitor.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::sync::Arc;
 
 use wayland_client::globals::{GlobalList, GlobalListContents, registry_queue_init};
 use wayland_client::protocol::{wl_buffer, wl_output, wl_registry, wl_shm, wl_shm_pool};
@@ -19,10 +17,10 @@ use wayland_protocols_wlr::screencopy::v1::client::{zwlr_screencopy_frame_v1, zw
 
 use super::outputs::{Listening, Outputs, is_sideways, listen};
 use super::shm::{Shm, dispatch_for};
+use crate::core::capture::{Capture, Shared, Trouble};
 use crate::core::captures::{Captures, Displays};
 use crate::core::clock::{now_ms, sleep_ms};
-use crate::core::motion::Motion;
-use crate::core::screen::{Bgra, Frame, FrameSource};
+use crate::core::screen::{Bgra, FrameSource};
 use crate::core::screens::Monitor;
 
 /// The minimum time between two frame requests (the compositor composes one per refresh).
@@ -213,9 +211,9 @@ impl Session {
                 break;
             }
             if self.delivered {
-                shared.bump(now_ms() - LAG_MS);
+                shared.checked(now_ms() - LAG_MS);
             }
-            if now_ms() > shared.wanted_until() || shared.is_over() {
+            if !shared.is_wanted() {
                 return Ok(None);
             }
         }
@@ -281,112 +279,6 @@ fn upright(raw: Bgra, transform: wl_output::Transform) -> Bgra {
     Bgra::new(width, height, data)
 }
 
-struct Shared {
-    monitor: Monitor,
-    latest: Mutex<Option<Arc<Frame>>>,
-    /// What moves only in the capture (a video): the guards do not count it as a change.
-    motion: Arc<Motion>,
-    checked_at: AtomicU64,
-    wanted_until: AtomicU64,
-    woken: Mutex<bool>,
-    signal: Condvar,
-    /// Nobody has this capture any more.
-    is_over: AtomicBool,
-    error: Trouble,
-}
-
-/// What went wrong last in the captures, until one works again.
-type Trouble = Arc<Mutex<Option<String>>>;
-
-impl Shared {
-    fn wanted_until(&self) -> f64 {
-        f64::from_bits(self.wanted_until.load(Ordering::SeqCst))
-    }
-
-    fn is_over(&self) -> bool {
-        self.is_over.load(Ordering::SeqCst)
-    }
-
-    fn bump(&self, checked: f64) {
-        let old = f64::from_bits(self.checked_at.load(Ordering::SeqCst));
-        if checked > old {
-            self.checked_at.store(checked.to_bits(), Ordering::SeqCst);
-        }
-    }
-
-    fn set_error(&self, e: Option<String>) {
-        *self.error.lock().unwrap_or_else(|e| e.into_inner()) = e;
-    }
-
-    fn poke(&self) {
-        *self.woken.lock().unwrap_or_else(|e| e.into_inner()) = true;
-        self.signal.notify_all();
-    }
-}
-
-/// The capture of a monitor, as it was when it was asked for: if it moves or changes its size, it needs another one.
-struct Capture {
-    shared: Arc<Shared>,
-}
-
-impl Capture {
-    /// On a thread of its own, closed until someone requests it.
-    fn start(monitor: Monitor, error: Trouble) -> Capture {
-        let shared = Arc::new(Shared {
-            monitor,
-            latest: Mutex::new(None),
-            motion: Arc::default(),
-            checked_at: AtomicU64::new(0f64.to_bits()),
-            wanted_until: AtomicU64::new(0f64.to_bits()),
-            woken: Mutex::new(false),
-            signal: Condvar::new(),
-            is_over: AtomicBool::new(false),
-            error,
-        });
-        let inner = shared.clone();
-        if let Err(e) = std::thread::Builder::new().name("capture".into()).spawn(move || run(&inner)) {
-            shared.set_error(Some(format!("capture: {e}")));
-        }
-        Capture { shared }
-    }
-
-    fn keep(&self, wake: bool) {
-        let now = now_ms();
-        let was = self.shared.wanted_until();
-        self.shared.wanted_until.store((now + IDLE_CLOSE_MS).to_bits(), Ordering::SeqCst);
-        if wake || was < now {
-            self.shared.poke();
-        }
-    }
-}
-
-impl Drop for Capture {
-    fn drop(&mut self) {
-        self.shared.is_over.store(true, Ordering::SeqCst);
-        self.shared.poke();
-    }
-}
-
-impl FrameSource for Capture {
-    fn latest(&self) -> Option<Arc<Frame>> {
-        self.keep(false);
-        self.shared.latest.lock().unwrap_or_else(|e| e.into_inner()).clone()
-    }
-
-    fn checked_at(&self) -> f64 {
-        self.keep(false);
-        f64::from_bits(self.shared.checked_at.load(Ordering::SeqCst))
-    }
-
-    fn wake(&self) {
-        self.keep(true);
-    }
-
-    fn motion(&self) -> Option<Arc<Motion>> {
-        Some(self.shared.motion.clone())
-    }
-}
-
 /// The monitors of the compositor.
 struct Wayland {
     monitors: Listening,
@@ -405,7 +297,7 @@ impl Displays for Wayland {
     }
 
     fn capture(&self, monitor: &Monitor) -> Arc<dyn FrameSource> {
-        Arc::new(Capture::start(monitor.clone(), self.error.clone()))
+        Arc::new(Capture::start(monitor.clone(), self.error.clone(), IDLE_CLOSE_MS, |shared| run(shared)))
     }
 
     fn last_error(&self) -> Option<String> {
@@ -425,57 +317,47 @@ impl Captures {
 }
 
 fn run(shared: &Shared) {
-    let mut session: Option<Session> = None;
-    while !shared.is_over() {
-        if now_ms() > shared.wanted_until() {
-            session = None;
-            let mut woken = shared.woken.lock().unwrap_or_else(|e| e.into_inner());
-            while !*woken {
-                woken = shared.signal.wait_timeout(woken, Duration::from_secs(1)).map(|(g, _)| g).unwrap_or_else(|e| e.into_inner().0);
+    while shared.rest() {
+        let mut session: Option<Session> = None;
+        while shared.is_wanted() {
+            if session.is_none() {
+                match Session::open() {
+                    Ok(s) => {
+                        session = Some(s);
+                        shared.set_error(None);
+                        shared.motion.awake(now_ms());
+                    }
+                    Err(e) => {
+                        shared.set_error(Some(e));
+                        sleep_ms(500.0);
+                        continue;
+                    }
+                }
             }
-            *woken = false;
-            continue;
-        }
-        if session.is_none() {
-            match Session::open() {
-                Ok(s) => {
-                    session = Some(s);
-                    shared.set_error(None);
-                    shared.motion.awake(now_ms());
+            let Some(s) = session.as_mut() else { continue };
+            let looked = now_ms();
+            match s.grab(shared) {
+                Ok(Some(image)) => {
+                    let composed = now_ms() - 4.0;
+                    shared.show(image, composed, looked.max(composed - LAG_MS));
+                    s.delivered = true;
+                }
+                Ok(None) => {
+                    if s.delivered {
+                        shared.checked(looked);
+                    }
                 }
                 Err(e) => {
                     shared.set_error(Some(e));
-                    sleep_ms(500.0);
+                    session = None;
+                    sleep_ms(200.0);
                     continue;
                 }
             }
-        }
-        let Some(s) = session.as_mut() else { continue };
-        let looked = now_ms();
-        match s.grab(shared) {
-            Ok(Some(image)) => {
-                let composed = now_ms() - 4.0;
-                let frame = Arc::new(Frame::from_capture(image, shared.monitor.rect, composed));
-                shared.motion.observe(&frame);
-                *shared.latest.lock().unwrap_or_else(|e| e.into_inner()) = Some(frame);
-                s.delivered = true;
-                shared.bump(looked.max(composed - LAG_MS));
+            let spent = now_ms() - looked;
+            if spent < POLL_MS {
+                sleep_ms(POLL_MS - spent);
             }
-            Ok(None) => {
-                if s.delivered {
-                    shared.bump(looked);
-                }
-            }
-            Err(e) => {
-                shared.set_error(Some(e));
-                session = None;
-                sleep_ms(200.0);
-                continue;
-            }
-        }
-        let spent = now_ms() - looked;
-        if spent < POLL_MS {
-            sleep_ms(POLL_MS - spent);
         }
     }
 }
