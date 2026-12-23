@@ -37,11 +37,17 @@ struct Put {
     name: String,
     code: i64,
     description: String,
+    /// It only goes off inside this one. Outside of any, empty.
+    submap: &'static str,
 }
 
 struct Hyprland {
     version: Version,
     put: Mutex<Vec<Put>>,
+    /// Those of XKB for the keyboards.
+    options: Mutex<String>,
+    /// How a request begins, and how many of them are answered in time before the one that is not.
+    late: Mutex<Option<(&'static str, usize)>>,
     socket: PathBuf,
 }
 
@@ -53,6 +59,10 @@ impl Drop for Hyprland {
 
 impl Hyprland {
     fn bind(&self, keys: &str, description: &str) {
+        self.bind_in("", keys, description);
+    }
+
+    fn bind_in(&self, submap: &'static str, keys: &str, description: &str) {
         let (mut modmask, mut name, mut code) = (0, String::new(), 0);
         for part in keys.split('+').map(str::trim) {
             match (part, part.strip_prefix("code:")) {
@@ -64,7 +74,15 @@ impl Hyprland {
         if name == RIGHT_CTRL.0 && self.version != Version::Lua56 {
             modmask |= RIGHT_CTRL.2;
         }
-        self.put.lock().unwrap().push(Put { keys: keys.into(), modmask, name, code, description: description.into() });
+        self.put.lock().unwrap().push(Put { keys: keys.into(), modmask, name, code, description: description.into(), submap });
+    }
+
+    /// It does what it is asked, but says so too late.
+    fn is_late(&self, request: &str) -> bool {
+        let mut late = self.late.lock().unwrap();
+        let Some((begins, before)) = late.filter(|(begins, _)| request.starts_with(begins)) else { return false };
+        *late = before.checked_sub(1).map(|left| (begins, left));
+        before == 0
     }
 
     fn answer(&self, request: &str) -> String {
@@ -76,8 +94,11 @@ impl Hyprland {
             if code.starts_with("hl.bind(") {
                 self.bind(texts[0], texts[1]);
             } else if code.starts_with("hl.unbind(") {
+                // Whatever the submap, in all versions (`removeByDisplayKey`, `removeKeybind`).
                 let plain = |keys: &str| keys.replace(' ', "").to_lowercase();
                 self.put.lock().unwrap().retain(|p| plain(&p.keys) != plain(texts[0]));
+            } else if code.starts_with("hl.config(") {
+                *self.options.lock().unwrap() = texts[1].into();
             } else {
                 panic!("{code}");
             }
@@ -86,6 +107,8 @@ impl Hyprland {
         match request {
             "j/binds" => Value::Array(self.put.lock().unwrap().iter().map(|p| self.listed(p)).collect()).to_string(),
             "binds" => self.put.lock().unwrap().iter().map(|p| self.shown(p)).collect(),
+            "j/getoption input:kb_options" => json!({"option": "input:kb_options", "str": *self.options.lock().unwrap()}).to_string(),
+            "j/devices" => json!({"keyboards": [{"name": "at-translated-set-2-keyboard"}]}).to_string(),
             _ if request.starts_with("keyword ") && self.version == Version::Lua56 => {
                 "keyword can't work with non-legacy parsers. Use eval.".into()
             }
@@ -96,7 +119,7 @@ impl Hyprland {
     fn listed(&self, p: &Put) -> Value {
         // Until 0.56, one by its code tells neither.
         let code = if self.version == Version::Lua56 { 0 } else { p.code };
-        json!({"mouse": false, "modmask": p.modmask, "submap": "", "key": p.name, "keycode": code, "catch_all": false,
+        json!({"mouse": false, "modmask": p.modmask, "submap": p.submap, "key": p.name, "keycode": code, "catch_all": false,
             "description": p.description, "dispatcher": "__lua", "arg": "7"})
     }
 
@@ -115,8 +138,11 @@ impl Hyprland {
         // Until 0.56 the mask of the key itself does not count, and one by its code also goes off with a key without a name.
         let is_old = self.version == Version::Lua56;
         let mask = if is_old { held } else { held | own };
-        let is_key = |p: &Put| if p.code > 0 { p.code == code || is_old && name.is_empty() } else { p.name == name };
-        self.put.lock().unwrap().iter().filter(|p| p.modmask == mask && is_key(p)).map(|p| p.description.clone()).collect()
+        // XKB takes a key by its number too.
+        let is_named = |p: &Put| p.name == name || p.name == ESC_KEY && name == ESC.0;
+        let is_key = |p: &Put| if p.code > 0 { p.code == code || is_old && name.is_empty() } else { is_named(p) };
+        let list = self.put.lock().unwrap();
+        list.iter().filter(|p| p.submap.is_empty() && p.modmask == mask && is_key(p)).map(|p| p.description.clone()).collect()
     }
 
     /// What goes off when the app types this with this map. In the one of Hyprland, those keys have no name.
@@ -137,7 +163,13 @@ fn watcher(version: Version, talk: Option<(TalkKey, bool)>) -> (Arc<Hyprland>, U
     let socket = std::env::temp_dir().join(format!("skydive-hypr-{}-{number}", std::process::id()));
     let _ = std::fs::remove_file(&socket);
     let listener = UnixListener::bind(&socket).unwrap();
-    let hyprland = Arc::new(Hyprland { version, put: Mutex::new(Vec::new()), socket: socket.clone() });
+    let hyprland = Arc::new(Hyprland {
+        version,
+        put: Mutex::new(Vec::new()),
+        options: Mutex::new("compose:caps".into()),
+        late: Mutex::new(None),
+        socket: socket.clone(),
+    });
     let serves = Arc::downgrade(&hyprland);
     std::thread::spawn(move || {
         for stream in listener.incoming() {
@@ -145,13 +177,19 @@ fn watcher(version: Version, talk: Option<(TalkKey, bool)>) -> (Arc<Hyprland>, U
             let mut stream = stream.unwrap();
             let mut request = [0u8; 4096];
             let read = stream.read(&mut request).unwrap();
-            let _ = stream.write_all(hyprland.answer(&String::from_utf8_lossy(&request[..read])).as_bytes());
+            let request = String::from_utf8_lossy(&request[..read]).to_string();
+            let answer = hyprland.answer(&request).into_bytes();
+            // For the app, one that is not text is as none in time, and nobody has to wait for it.
+            let _ = stream.write_all(if hyprland.is_late(&request) { &[0xff] } else { &answer });
         }
     });
+    // The guard of right Ctrl: something that ends when its input closes.
+    let guard = std::process::Command::new("cat").stdin(std::process::Stdio::piped()).spawn().unwrap();
     let watch = UserWatch {
         shared: Arc::new(Shared::new(talk.map(|(key, _)| key.evdev()))),
         takeovers: Arc::new(AtomicU64::new(0)),
         source: Source::Hyprland,
+        marker: Some(socket.with_extension("keyboard")),
         compositor: Compositor::Hyprland(socket),
         raw: channel().0,
         binds: Mutex::new(Binds::default()),
@@ -163,8 +201,9 @@ fn watcher(version: Version, talk: Option<(TalkKey, bool)>) -> (Arc<Hyprland>, U
         unheard: AtomicBool::new(false),
         takes_none: AtomicBool::new(false),
         tells: Mutex::new(None),
+        unsure: AtomicBool::new(false),
         remapped_from: Mutex::new(None),
-        guard: Mutex::new(None),
+        guard: Mutex::new(Some(guard)),
     };
     (hyprland, watch)
 }
@@ -177,11 +216,11 @@ fn right_ctrl_comes_and_goes_in_each_hyprland() {
         let (hyprland, watch) = watcher(version, TALK);
         assert_eq!(watch.install_permanent(), Ok(()), "{version:?}");
         let set = hyprland.all();
-        assert_eq!(set, ["Escape", "Control_R", "CTRL + Control_R"], "{version:?}");
+        assert_eq!(set, [ESC_KEY, "Control_R", "CTRL + Control_R"], "{version:?}");
         assert!(!hyprland.press(RIGHT_CTRL).is_empty() && watch.lacks().is_none(), "{version:?}");
         for _ in 0..3 {
             watch.set_talk_key(None);
-            assert_eq!(hyprland.all(), ["Escape"], "on hold it is a key like the others: {version:?}");
+            assert_eq!(hyprland.all(), [ESC_KEY], "on hold it is a key like the others: {version:?}");
             watch.set_talk_key(TALK);
             assert_eq!(hyprland.all(), set, "{version:?}");
         }
@@ -189,7 +228,7 @@ fn right_ctrl_comes_and_goes_in_each_hyprland() {
         assert_eq!(watch.install_permanent(), Ok(()));
         assert_eq!(hyprland.all(), set, "{version:?}");
         watch.set_talk_key(Some((TalkKey::F(13), false)));
-        assert_eq!(hyprland.all(), ["Escape", "code:191", "CTRL + code:191"], "{version:?}");
+        assert_eq!(hyprland.all(), [ESC_KEY, "code:191", "CTRL + code:191"], "{version:?}");
         assert!(hyprland.press(RIGHT_CTRL).is_empty() && !hyprland.press(F13).is_empty(), "{version:?}");
         watch.close();
         assert!(hyprland.all().is_empty(), "{version:?}: {:?}", hyprland.all());
@@ -205,8 +244,78 @@ fn what_an_app_that_did_not_close_left_goes() {
         }
         hyprland.bind("Escape", &shortcut_tag(crate::brand::TECH, "esc"));
         assert_eq!(watch.install_permanent(), Ok(()));
-        assert_eq!(hyprland.all(), ["Escape", "code:191", "CTRL + code:191"], "{version:?}");
+        assert_eq!(hyprland.all(), [ESC_KEY, "code:191", "CTRL + code:191"], "{version:?}");
         assert_eq!(hyprland.press(ESC).len(), 1);
+    }
+}
+
+/// Hyprland removes at once all that is written alike, whatever its submap: one that the user cannot leave would be a trap.
+#[test]
+fn what_the_user_has_in_a_submap_stays() {
+    let theirs = ["right", "Escape", "mouse:272"];
+    for version in [Version::Lua56, Version::Lua57] {
+        for talk in [TALK, Some((TalkKey::RightCtrl, true)), Some((TalkKey::F(13), true))] {
+            let (hyprland, watch) = watcher(version, talk);
+            theirs.iter().for_each(|keys| hyprland.bind_in("resize", keys, "Mine"));
+            let what = format!("{version:?} {talk:?}");
+            let has_them = || hyprland.all().iter().filter(|keys| theirs.contains(&keys.as_str())).count() == theirs.len();
+            assert_eq!(watch.install_permanent(), Ok(()), "{what}");
+            assert_eq!((hyprland.press(ESC), watch.lacks()), (vec!["skydive-for-all:esc".to_string()], None), "{what}");
+            watch.set_talk_key(None);
+            assert!(has_them(), "on hold, {what}");
+            watch.set_talk_key(talk);
+            watch.install_clicks();
+            assert!(hyprland.all().contains(&"mouse:273".to_string()), "{what}");
+            watch.idle();
+            assert!(has_them() && !hyprland.all().contains(&"mouse:273".to_string()), "{what}");
+            watch.close();
+            assert_eq!(hyprland.all(), theirs, "{what}");
+        }
+    }
+}
+
+/// Hyprland does what it is asked but says so too late, once, in whatever moment: a little later all is as it had to be.
+#[test]
+fn what_has_no_answer_is_tried_again() {
+    let requests = ["j/binds", "binds", "j/getoption", "j/devices", "eval hl.bind", "eval hl.unbind", "eval hl.config", "[[BATCH]]"];
+    let state = |hyprland: &Hyprland| {
+        let mut all = hyprland.all();
+        all.sort();
+        (all, hyprland.options.lock().unwrap().clone())
+    };
+    for version in [Version::Lua56, Version::Lua57] {
+        for talk in [TALK, Some((TalkKey::RightCtrl, true)), Some((TalkKey::F(13), true))] {
+            let (hyprland, watch) = watcher(version, talk);
+            assert_eq!(watch.install_permanent(), Ok(()));
+            let listening = state(&hyprland);
+            watch.set_talk_key(None);
+            let on_hold = state(&hyprland);
+            assert_eq!(on_hold, (vec![ESC_KEY.to_string()], "compose:caps".to_string()));
+            for (request, before) in requests.iter().flat_map(|request| (0..4).map(move |before| (*request, before))) {
+                let what = format!("{version:?} {talk:?} {request} {before}");
+                let late = || *hyprland.late.lock().unwrap() = Some((request, before));
+                late();
+                watch.set_talk_key(talk);
+                assert_eq!(watch.lacks(), None, "going on, {what}");
+                watch.refresh_keyboards();
+                watch.refresh_keyboards();
+                assert_eq!((state(&hyprland), watch.lacks()), (listening.clone(), None), "going on, {what}");
+                late();
+                watch.set_talk_key(None);
+                watch.refresh_keyboards();
+                watch.refresh_keyboards();
+                assert_eq!((state(&hyprland), watch.lacks()), (on_hold.clone(), None), "on hold, {what}");
+                assert!(!watch.marker.as_ref().unwrap().exists(), "on hold, {what}");
+                // And if it is closed without time to try again.
+                let (hyprland, watch) = watcher(version, talk);
+                assert_eq!(watch.install_permanent(), Ok(()));
+                *hyprland.late.lock().unwrap() = Some((request, before));
+                watch.set_talk_key(None);
+                watch.close();
+                assert_eq!(state(&hyprland), (vec![], "compose:caps".to_string()), "closed, {what}");
+                assert!(!watch.marker.as_ref().unwrap().exists(), "closed, {what}");
+            }
+        }
     }
 }
 

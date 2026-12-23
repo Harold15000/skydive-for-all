@@ -215,8 +215,12 @@ pub struct UserWatch {
     takes_none: AtomicBool,
     /// Who is told what the system keeps from the app, each time that it can be something else.
     tells: Mutex<Option<Lacking>>,
+    /// Hyprland did not answer something in time, and it is not known if it did it: it is tried again shortly.
+    unsure: AtomicBool,
     /// With right Ctrl remapped on real keyboards, the XKB options to restore on exit.
     remapped_from: Mutex<Option<String>>,
+    /// Where those options are noted, for whoever has to restore them if the app does not.
+    marker: Option<PathBuf>,
     /// The process that restores the original state if the app exits without doing so.
     guard: Mutex<Option<std::process::Child>>,
 }
@@ -257,8 +261,12 @@ const RCTRL_NAME: &str = "Control_R";
 const RCTRL_CODE: &str = "code:105";
 /// Virtual keyboards in Hyprland: they bring their own layout, and the option does not change them.
 const VIRTUAL_KEYBOARD: &str = "hl-virtual-keyboard";
-/// How often to check for a new keyboard with right Ctrl remapped.
+/// How often to check for a new keyboard with right Ctrl remapped, and to try again what Hyprland did not answer.
 const KEYBOARD_SCAN_MS: f64 = 3000.0;
+/// How many times the app, as it closes, asks a Hyprland that does not answer.
+const CLOSE_TRIES: usize = 2;
+/// And the guard, that nobody waits for.
+const GUARD_TRIES: usize = 20;
 
 /// XKB options with right Ctrl as Hangul. Without repeating it, if it was already there.
 fn with_rctrl(options: &str) -> String {
@@ -317,10 +325,11 @@ impl Bind {
             }
     }
 
-    /// The user already has a shortcut on that key, with any of its names: both would go off.
+    /// The user already has a shortcut on that key, with any of its names: both would go off. One of a submap only counts if it is
+    /// written in the same way: Hyprland would remove it together with the one of the app.
     fn is_taken(&self, e: &Existing) -> bool {
         let named = e.modmask == modmask(self.mods) && self.names.iter().any(|name| e.key.eq_ignore_ascii_case(name));
-        e.ours().is_none() && (named || self.same_keys(e))
+        e.ours().is_none() && (named && !e.in_submap || self.same_keys(e))
     }
 }
 
@@ -414,20 +423,26 @@ impl Dialect {
 
 /// The current XKB options of Hyprland.
 fn read_kb_options(compositor: &Compositor) -> Option<String> {
-    let text = compositor.hypr("j/getoption input:kb_options").ok()?;
-    let value: Value = serde_json::from_str(&text).ok()?;
+    kb_options_in(&compositor.hypr(KB_OPTIONS).ok()?)
+}
+
+const KB_OPTIONS: &str = "j/getoption input:kb_options";
+
+fn kb_options_in(answer: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(answer).ok()?;
     let options = value["str"].as_str()?.trim();
     Some(if options == "[[EMPTY]]" { String::new() } else { options.to_string() })
 }
 
 /// Removes the right Ctrl option if it was not in `original`. The rest of the current state remains, even if it
-/// changed in the meantime.
-fn restore_kb_options(compositor: &Compositor, dialect: Dialect, original: &str) {
-    if let Some(now) = read_kb_options(compositor) {
-        if has_rctrl(&now) && !has_rctrl(original) {
-            let _ = compositor.hypr(&dialect.kb_options(&without_rctrl(&now)));
-        }
+/// changed in the meantime. False if it is not known that it is gone: Hyprland did not answer in time.
+fn restore_kb_options(compositor: &Compositor, dialect: Dialect, original: &str) -> bool {
+    let Some(now) = read_kb_options(compositor) else { return false };
+    if !has_rctrl(&now) || has_rctrl(original) {
+        return true;
     }
+    let _ = compositor.hypr(&dialect.kb_options(&without_rctrl(&now)));
+    read_kb_options(compositor).is_some_and(|now| !has_rctrl(&now))
 }
 
 /// `keyboard-guard lua|keyword`: waits for its input to close (the app that started it holds it) and, if the marker
@@ -440,11 +455,18 @@ pub fn keyboard_guard(dialect: Option<&str>) -> i32 {
     let _ = std::io::stdin().read_to_end(&mut rest);
     let Some(marker) = remap_marker() else { return 0 };
     let Ok(original) = std::fs::read_to_string(&marker) else { return 0 };
-    let compositor = Compositor::detect();
-    restore_kb_options(&compositor, dialect, original.trim());
-    // And removes its right Ctrl shortcuts by code: one swallows the key, and without the app no one hears it.
-    let _ = compositor.hypr_batch(&[dialect.unbind("", RCTRL_CODE), dialect.unbind("CTRL", RCTRL_CODE)]);
-    let _ = std::fs::remove_file(&marker);
+    // While Hyprland does not answer, again: nobody else is left to do it.
+    for _ in 0..GUARD_TRIES {
+        let compositor = Compositor::detect();
+        // And removes its right Ctrl shortcuts by code: one swallows the key, and without the app no one hears it.
+        let unbinds = [dialect.unbind("", RCTRL_CODE), dialect.unbind("CTRL", RCTRL_CODE)];
+        let is_over = !matches!(compositor, Compositor::Hyprland(_));
+        if is_over || restore_kb_options(&compositor, dialect, original.trim()) && compositor.hypr_batch(&unbinds).is_ok() {
+            let _ = std::fs::remove_file(&marker);
+            break;
+        }
+        sleep_ms(500.0);
+    }
     0
 }
 
@@ -479,6 +501,8 @@ struct Existing {
     keycode: i64,
     arg: String,
     description: String,
+    /// It only goes off inside a submap. Those of the app are never in one.
+    in_submap: bool,
 }
 
 impl Existing {
@@ -495,11 +519,14 @@ impl Existing {
     }
 }
 
-/// The shortcuts the app set in Hyprland, to remove them on exit.
+/// Modifiers and key of a shortcut.
+type Keys = (String, String);
+
+/// The shortcuts the app set in Hyprland, or may have, to remove them on exit.
 #[derive(Default)]
 struct Binds {
-    permanent: Vec<(String, String)>,
-    clicks: Vec<(String, String)>,
+    permanent: Vec<Keys>,
+    clicks: Vec<Keys>,
 }
 
 /// The talk key shortcuts, depending on how it is heard. Each one, also with CTRL: on releasing right Ctrl, or with
@@ -521,11 +548,18 @@ fn talk_binds(plan: &TalkPlan, talk: Option<(TalkKey, bool)>) -> Vec<Bind> {
     }
 }
 
-const ESC_BINDS: [(&str, &str, &str); 1] = [("", "Escape", "esc")];
-const CLICK_BINDS: [(&str, &str, &str); 3] = [("", "mouse:272", "click"), ("", "mouse:273", "click"), ("", "mouse:274", "click")];
+const ESC_NAME: &str = "Escape";
+/// Escape by its number. Hyprland removes at once every shortcut whose keys are written alike, also those of a submap: with its name,
+/// the one of the app would take along the one that gets the user out of theirs.
+const ESC_KEY: &str = "0xff1b";
+const CLICK_KEYS: [&str; 3] = ["mouse:272", "mouse:273", "mouse:274"];
 
-fn plain_binds(list: &[(&'static str, &str, &'static str)]) -> Vec<Bind> {
-    list.iter().map(|(mods, key, action)| Bind::plain(mods, key, action)).collect()
+fn esc_bind() -> Bind {
+    Bind { names: &[ESC_NAME], ..Bind::plain("", ESC_KEY, "esc") }
+}
+
+fn click_binds() -> Vec<Bind> {
+    CLICK_KEYS.iter().map(|key| Bind::plain("", key, "click")).collect()
 }
 
 fn modmask(mods: &str) -> i64 {
@@ -592,7 +626,9 @@ impl UserWatch {
             unheard: AtomicBool::new(false),
             takes_none: AtomicBool::new(false),
             tells: Mutex::new(None),
+            unsure: AtomicBool::new(false),
             remapped_from: Mutex::new(None),
+            marker: remap_marker(),
             guard: Mutex::new(None),
         });
         if source == Source::Hyprland {
@@ -634,7 +670,7 @@ impl UserWatch {
     /// Whether that talk key would be only for the app. Through the shortcuts of the desktop, not one that the user already has.
     pub fn is_free(&self, key: TalkKey) -> bool {
         let bind = if key.is_modifier() { Bind::plain("", RCTRL_NAME, "talk") } else { Bind::free_key(key, true) };
-        self.source != Source::Hyprland || !self.existing().iter().any(|e| bind.is_taken(e))
+        self.source != Source::Hyprland || !self.existing().is_some_and(|list| list.iter().any(|e| bind.is_taken(e)))
     }
 
     /// Tells what of the keyboard the system keeps from the app: now, and each time that it can be something else.
@@ -760,23 +796,31 @@ impl UserWatch {
         Some(socket.with_file_name(".socket2.sock"))
     }
 
+    /// What Hyprland answers. Without an answer in time, `unsure`: what was asked can be done all the same.
+    fn ask(&self, request: &str) -> Result<String, String> {
+        let answer = self.compositor.hypr(request);
+        if answer.is_err() {
+            self.unsure.store(true, Ordering::SeqCst);
+        }
+        answer
+    }
+
     /// Existing Hyprland shortcuts, with their binding, argument, and description (from the user or a previous run of
-    /// the app).
-    fn existing(&self) -> Vec<Existing> {
-        let Ok(text) = self.compositor.hypr("j/binds") else { return Vec::new() };
-        let Ok(Value::Array(list)) = serde_json::from_str::<Value>(&text) else { return Vec::new() };
+    /// the app). None without an answer, which is not the same as none.
+    fn existing(&self) -> Option<Vec<Existing>> {
+        let text = self.ask("j/binds").ok()?;
+        let Ok(Value::Array(list)) = serde_json::from_str::<Value>(&text) else { return Some(Vec::new()) };
         let key = |b: &Value| b["key"].as_str().unwrap_or_default().to_string();
         let blind = |b: &Value| key(b).is_empty() && b["keycode"].as_i64().unwrap_or(0) == 0;
         // Lua ones by code: their code, from the text list. Valid if it matches this one, shortcut by shortcut (those
         // with a key, with the same one); otherwise, unknown (`UNKNOWN_CODE`).
-        let shown = list.iter().any(blind).then(|| self.compositor.hypr("binds").ok()).flatten().map(|t| shown_keys(&t))
+        let shown = list.iter().any(blind).then(|| self.ask("binds").ok()).flatten().map(|t| shown_keys(&t))
             .filter(|shown| {
                 shown.len() == list.len() && list.iter().zip(shown).all(|(b, s)| key(b).is_empty() || key(b) == *s)
             });
         let mut found: Vec<Existing> = list
             .iter()
             .enumerate()
-            .filter(|(_, b)| b["submap"].as_str().unwrap_or_default().is_empty())
             .map(|(i, b)| Existing {
                 modmask: b["modmask"].as_i64().unwrap_or(0),
                 key: key(b).to_lowercase(),
@@ -787,22 +831,26 @@ impl UserWatch {
                 },
                 arg: b["arg"].as_str().unwrap_or_default().to_string(),
                 description: b["description"].as_str().unwrap_or_default().to_string(),
+                in_submap: !b["submap"].as_str().unwrap_or_default().is_empty(),
             })
             .collect();
         // Right Ctrl by its name, where it is the same with CTRL and without it, counts as both.
         let of_right_ctrl = |e: &&Existing| e.key.eq_ignore_ascii_case(RCTRL_NAME) && e.modmask == modmask("CTRL");
         let mut alone: Vec<Existing> = found.iter().filter(of_right_ctrl).cloned().collect();
-        if !alone.is_empty() && self.compositor.hypr("binds").is_ok_and(|text| names_carry_their_mask(&text)) {
+        if !alone.is_empty() && self.ask("binds").is_ok_and(|text| names_carry_their_mask(&text)) {
             alone.iter_mut().for_each(|e| e.modmask = 0);
             found.append(&mut alone);
         }
-        found
+        Some(found)
     }
 
     /// Sets the shortcuts and returns the combinations that stay set, and whether all of them were. A combination that the
     /// user already has is left alone. Those of an earlier session of the app are removed and set again.
-    fn install(&self, wanted: &[Bind]) -> (Vec<(String, String)>, bool) {
-        let existing = self.existing();
+    fn install(&self, wanted: &[Bind]) -> (Vec<Keys>, bool) {
+        let Some(existing) = self.existing() else {
+            self.takes_none.store(self.dialect().is_none(), Ordering::SeqCst);
+            return (Vec::new(), false);
+        };
         let (mut usable, mut blocked) = (Vec::new(), Vec::new());
         for b in wanted {
             let keys = (b.mods.to_string(), b.key.clone());
@@ -815,7 +863,7 @@ impl UserWatch {
             }
             if let Some(found) = existing.iter().filter(|e| b.same_keys(e)).find_map(|e| e.ours()) {
                 let dialect = *self.dialect.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(found);
-                if !self.compositor.hypr(&dialect.unbind(b.mods, &b.key)).is_ok_and(|r| r.trim() == "ok") {
+                if !self.ask(&dialect.unbind(b.mods, &b.key)).is_ok_and(|r| r.trim() == "ok") {
                     blocked.push(keys);
                     continue;
                 }
@@ -839,7 +887,8 @@ impl UserWatch {
         (added, all)
     }
 
-    /// Sets a shortcut. The first time, it determines if this Hyprland wants them in `keyword` or in Lua.
+    /// Sets a shortcut. The first time, it determines if this Hyprland wants them in `keyword` or in Lua. Without an answer it
+    /// counts as set: it can be, and it has to be removed.
     fn put(&self, b: &Bind) -> bool {
         let tag = shortcut_tag(crate::brand::TECH, b.action);
         let known = *self.dialect.lock().unwrap_or_else(|e| e.into_inner());
@@ -849,14 +898,15 @@ impl UserWatch {
             None => &[Dialect::Keyword, Dialect::Lua],
         };
         for &dialect in tries {
-            match self.compositor.hypr(&dialect.bind(b, &tag)) {
+            match self.ask(&dialect.bind(b, &tag)) {
                 Ok(reply) if reply.trim() == "ok" => {
                     *self.dialect.lock().unwrap_or_else(|e| e.into_inner()) = Some(dialect);
                     self.takes_none.store(false, Ordering::SeqCst);
                     return true;
                 }
                 Ok(reply) if dialect == Dialect::Keyword && wants_lua(&reply) => continue,
-                _ => break,
+                Ok(_) => break,
+                Err(_) => return true,
             }
         }
         self.takes_none.store(known.is_none(), Ordering::SeqCst);
@@ -878,8 +928,18 @@ impl UserWatch {
         if self.shared.quit.load(Ordering::SeqCst) {
             return Ok(());
         }
+        const NONE_SET: &str = "could not set the Hyprland shortcuts (talk key and Esc)";
+        self.unsure.store(false, Ordering::SeqCst);
         let key = self.talk();
-        let (mut added, _) = self.install(&plain_binds(&ESC_BINDS));
+        // Everything that it may have set until now: what is not wanted goes, and what is not known to be gone stays noted.
+        let mut past = self.binds.lock().unwrap_or_else(|e| e.into_inner()).permanent.clone();
+        let (mut added, _) = self.install(&[esc_bind()]);
+        if self.unsure.load(Ordering::SeqCst) {
+            // It answers nothing now. All stays as it was until it is tried again.
+            past.extend(added.into_iter().filter(|keys| !past.contains(keys)).collect::<Vec<_>>());
+            self.binds.lock().unwrap_or_else(|e| e.into_inner()).permanent = past;
+            return Err(NONE_SET.into());
+        }
         let known = self.dialect().is_some();
         let mut plan = self.prepare_talk(key);
         let (mut talk, mut all) = self.install(&talk_binds(&plan, key));
@@ -888,57 +948,59 @@ impl UserWatch {
             let better = self.prepare_talk(key);
             if better != plan {
                 self.remove(&talk);
+                past.append(&mut talk);
                 plan = better;
                 (talk, all) = self.install(&talk_binds(&plan, key));
             }
         }
         if matches!(plan, TalkPlan::Remapped { .. }) && !all {
             self.remove(&talk);
+            past.append(&mut talk);
             self.restore_remap();
             plan = TalkPlan::Seen;
             talk = self.install(&talk_binds(&plan, key)).0;
         }
-        self.remove_stale_talk(&talk);
         *self.plan.lock().unwrap_or_else(|e| e.into_inner()) = plan;
-        self.unheard.store(key.is_some() && !talk.iter().any(|(mods, _)| mods.is_empty()), Ordering::SeqCst);
-        added.extend(talk);
-        if added.is_empty() && key.is_some() {
-            return Err("could not set the Hyprland shortcuts (talk key and Esc)".into());
-        }
+        added.extend(talk.iter().cloned());
+        let is_empty = added.is_empty();
+        let left = self.remove_stale(&added, past);
+        // Nobody else is to blame for what has no answer.
+        let is_known = !self.unsure.load(Ordering::SeqCst);
+        self.unheard.store(is_known && key.is_some() && !talk.iter().any(|(mods, _)| mods.is_empty()), Ordering::SeqCst);
+        added.extend(left);
         self.binds.lock().unwrap_or_else(|e| e.into_inner()).permanent = added;
-        Ok(())
+        if is_empty && key.is_some() { Err(NONE_SET.into()) } else { Ok(()) }
     }
 
     fn dialect(&self) -> Option<Dialect> {
         *self.dialect.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The app's talk shortcuts on other keys (from a session that did not remove them, or with another talk key)
-    /// would also trigger: out.
-    fn remove_stale_talk(&self, kept: &[(String, String)]) {
-        let Some(dialect) = self.dialect() else { return };
-        let existing = self.existing();
-        let tags = ["talk", "talk_free"].map(|action| shortcut_tag(crate::brand::TECH, action));
+    /// The app's shortcuts on other keys would also trigger: out. Those that it set itself in the `past`, and the ones of a session that
+    /// did not remove them. It returns what may still be there.
+    fn remove_stale(&self, kept: &[Keys], past: Vec<Keys>) -> Vec<Keys> {
+        let mut stale: Vec<Keys> = past.into_iter().filter(|keys| !kept.contains(keys)).collect();
+        let existing = self.existing().unwrap_or_default();
+        let tags = ["talk", "talk_free", "esc"].map(|action| shortcut_tag(crate::brand::TECH, action));
         let ours = |e: &Existing| tags.iter().any(|tag| e.arg == *tag || e.description == *tag);
         // Earlier versions set them all by name.
-        let keys = TalkKey::choices().into_iter().flat_map(|k| [k.keysyms()[0].to_string(), k.xkb_code()]);
-        let mut commands = Vec::new();
-        for key in keys {
+        let talk_keys = TalkKey::choices().into_iter().flat_map(|k| [k.keysyms()[0].to_string(), k.xkb_code()]);
+        for key in talk_keys.chain([ESC_NAME.to_string()]) {
             // One whose code could not be read can only be right Ctrl: with another code, it could be a shortcut of the user that goes.
             let is_read = |e: &Existing| e.keycode != UNKNOWN_CODE || key == RCTRL_CODE;
             for mods in ["", "CTRL"] {
-                if kept.iter().any(|(m, k)| m == mods && *k == key) {
-                    continue;
-                }
+                let keys = (mods.to_string(), key.clone());
                 let probe = Bind::plain(mods, &key, "talk");
-                if existing.iter().any(|e| ours(e) && is_read(e) && probe.same_keys(e)) {
-                    commands.push(dialect.unbind(mods, &key));
+                // One of the user on the same keys, that of a submap too, would go along.
+                let is_shared = existing.iter().any(|e| probe.is_taken(e));
+                if !is_shared && !kept.contains(&keys) && existing.iter().any(|e| ours(e) && is_read(e) && probe.same_keys(e)) {
+                    stale.push(keys);
                 }
             }
         }
-        if !commands.is_empty() {
-            let _ = self.compositor.hypr_batch(&commands);
-        }
+        stale.sort();
+        stale.dedup();
+        if self.remove(&stale) { Vec::new() } else { stale }
     }
 
     /// How the talk key will be heard. With right Ctrl swallowed and the configuration in Lua (which allows keyboard
@@ -962,7 +1024,7 @@ impl UserWatch {
 
     /// Real keyboards (those that are not virtual), by their name in Hyprland.
     fn physical_keyboards(&self) -> Vec<String> {
-        let Ok(text) = self.compositor.hypr("j/devices") else { return Vec::new() };
+        let Ok(text) = self.ask("j/devices") else { return Vec::new() };
         let Ok(devices) = serde_json::from_str::<Value>(&text) else { return Vec::new() };
         let mut names: Vec<String> = devices["keyboards"]
             .as_array()
@@ -978,21 +1040,26 @@ impl UserWatch {
     }
 
     fn read_kb_options(&self) -> Option<String> {
-        read_kb_options(&self.compositor)
+        kb_options_in(&self.ask(KB_OPTIONS).ok()?)
+    }
+
+    /// The XKB options to restore, if right Ctrl is changed: by this session, or by one that did not end well (its marker says so).
+    fn changed_from(&self) -> Option<String> {
+        let mut from = self.remapped_from.lock().unwrap_or_else(|e| e.into_inner());
+        if from.is_none() {
+            *from = self.marker.as_ref().and_then(|m| std::fs::read_to_string(m).ok()).map(|s| s.trim().to_string());
+        }
+        from.clone()
     }
 
     /// Right Ctrl becomes Hangul on keyboards using Hyprland's XKB options. What was there is noted in a session
-    /// directory marker, in case the app does not restore it on exit: the next one does.
+    /// directory marker, in case the app does not restore it on exit: the next one does. If it is not to be, what it did is for
+    /// `restore_remap`.
     fn remap(&self, dialect: Dialect) -> bool {
         let Some(now) = self.read_kb_options() else { return false };
-        let marker = remap_marker();
         if has_rctrl(&now) {
-            // Already set: by this same session (when setting shortcuts again), by an app session that did not end
-            // well (its marker says so), or by the user, and then it is not removed on exit.
-            let mut from = self.remapped_from.lock().unwrap_or_else(|e| e.into_inner());
-            if from.is_none() {
-                *from = marker.as_ref().and_then(|m| std::fs::read_to_string(m).ok()).map(|s| s.trim().to_string());
-            }
+            // Already set. If no session of the app did it, it was the user, and then it is not removed on exit.
+            let _ = self.changed_from();
             return true;
         }
         if !plain_options(&now) || !plain_options(&with_rctrl(&now)) {
@@ -1000,33 +1067,29 @@ impl UserWatch {
         }
         // Without a marker or guardian, it is not changed: if the app ended without restoring it, right Ctrl would
         // not become Ctrl again.
-        let Some(m) = &marker else { return false };
+        let Some(m) = &self.marker else { return false };
         if std::fs::write(m, &now).is_err() || !self.start_guard(dialect) {
             let _ = std::fs::remove_file(m);
             return false;
         }
-        let set = self.compositor.hypr(&dialect.kb_options(&with_rctrl(&now))).is_ok_and(|r| r.trim() == "ok");
-        if set && self.read_kb_options().is_some_and(|v| has_rctrl(&v)) {
-            *self.remapped_from.lock().unwrap_or_else(|e| e.into_inner()) = Some(now);
-            return true;
-        }
-        if set {
-            let _ = self.compositor.hypr(&dialect.kb_options(&now));
-        }
-        if let Some(m) = &marker {
-            let _ = std::fs::remove_file(m);
-        }
-        false
+        let set = self.ask(&dialect.kb_options(&with_rctrl(&now)));
+        // Also without an answer: it can be changed.
+        *self.remapped_from.lock().unwrap_or_else(|e| e.into_inner()) = Some(now);
+        set.is_ok_and(|r| r.trim() == "ok") && self.read_kb_options().is_some_and(|v| has_rctrl(&v))
     }
 
-    /// Restores right Ctrl to how it was, if the app changed it.
-    fn restore_remap(&self) {
-        let Some(original) = self.remapped_from.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
-        let dialect = self.dialect().unwrap_or(Dialect::Lua);
-        restore_kb_options(&self.compositor, dialect, &original);
-        if let Some(m) = remap_marker() {
+    /// Restores right Ctrl to how it was, if the app changed it. False if it is not known that it is: then it stays noted.
+    fn restore_remap(&self) -> bool {
+        let Some(original) = self.changed_from() else { return true };
+        if !restore_kb_options(&self.compositor, self.dialect().unwrap_or(Dialect::Lua), &original) {
+            self.unsure.store(true, Ordering::SeqCst);
+            return false;
+        }
+        *self.remapped_from.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        if let Some(m) = &self.marker {
             let _ = std::fs::remove_file(m);
         }
+        true
     }
 
     /// The guardian: another process that, if this app exits without restoring the right Ctrl key (it is killed or
@@ -1064,8 +1127,12 @@ impl UserWatch {
     }
 
     /// If the right Ctrl key changes, a new keyboard (or one that is gone) changes who swallows it: the shortcuts are
-    /// reset.
+    /// reset. And if something had no answer the last time.
     fn refresh_keyboards(&self) {
+        if self.unsure.load(Ordering::SeqCst) {
+            let _ = self.install_permanent();
+            return;
+        }
         let TalkPlan::Remapped { physical } = self.talk_plan() else { return };
         // If someone changed the XKB options (without reloading the configuration, which is already watched), they
         // are reset.
@@ -1079,23 +1146,31 @@ impl UserWatch {
     fn install_clicks(&self) {
         let mut binds = self.binds.lock().unwrap_or_else(|e| e.into_inner());
         if binds.clicks.is_empty() {
-            binds.clicks = self.install(&plain_binds(&CLICK_BINDS)).0;
+            binds.clicks = self.install(&click_binds()).0;
         }
     }
 
-    fn remove(&self, list: &[(String, String)]) {
+    /// False if it is not known that they are gone.
+    fn remove(&self, list: &[Keys]) -> bool {
+        if list.is_empty() {
+            return true;
+        }
         // No dialect was set because none was reached.
-        let Some(dialect) = *self.dialect.lock().unwrap_or_else(|e| e.into_inner()) else { return };
+        let Some(dialect) = self.dialect() else { return false };
         let commands: Vec<String> = list.iter().map(|(mods, key)| dialect.unbind(mods, key)).collect();
-        if !commands.is_empty() {
-            let _ = self.compositor.hypr_batch(&commands);
+        let is_done = self.compositor.hypr_batch(&commands).is_ok();
+        if !is_done {
+            self.unsure.store(true, Ordering::SeqCst);
         }
+        is_done
     }
 
-    /// No longer active: remove the shortcuts from the clicks.
+    /// No longer active: remove the shortcuts from the clicks. Not those of a task that has just begun.
     fn idle(&self) {
-        let clicks = std::mem::take(&mut self.binds.lock().unwrap_or_else(|e| e.into_inner()).clicks);
-        self.remove(&clicks);
+        let mut binds = self.binds.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.shared.acting() && self.remove(&binds.clicks) {
+            binds.clicks.clear();
+        }
     }
 }
 
@@ -1108,9 +1183,10 @@ impl UserWatch {
         // What another thread was setting ends first, and nobody sets anything after this.
         let _installing = self.installing.lock().unwrap_or_else(|e| e.into_inner());
         let binds = std::mem::take(&mut *self.binds.lock().unwrap_or_else(|e| e.into_inner()));
-        self.remove(&binds.clicks);
-        self.remove(&binds.permanent);
-        self.restore_remap();
+        let all = [binds.clicks, binds.permanent].concat();
+        let _ = (0..CLOSE_TRIES).any(|_| self.remove(&all));
+        // If it does not get to know that right Ctrl is as it was, the guard goes on.
+        let _ = (0..CLOSE_TRIES).any(|_| self.restore_remap());
         self.stop_guard();
     }
 }
@@ -1596,6 +1672,7 @@ mod tests {
             keycode,
             arg: arg.into(),
             description: String::new(),
+            in_submap: false,
         };
         // Many desktops mute the microphone with the key that XKB calls so, and it is F20.
         let f20 = Bind::free_key(TalkKey::F(20), true);
@@ -1641,6 +1718,7 @@ mod tests {
             keycode: 0,
             arg: arg.into(),
             description: description.into(),
+            in_submap: false,
         };
         let tag = shortcut_tag(crate::brand::TECH, "talk_free");
         assert_eq!(existing(&tag, "").ours(), Some(Dialect::Keyword));
@@ -1672,6 +1750,7 @@ mod tests {
             keycode,
             arg: String::new(),
             description: String::new(),
+            in_submap: false,
         };
         let by_code = Bind::plain("CTRL", RCTRL_CODE, "talk");
         assert!(by_code.same_keys(&existing(4, "", 105)));
