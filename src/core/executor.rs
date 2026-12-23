@@ -159,6 +159,9 @@ pub struct Executor {
     early_wakes: usize,
     last_click: Option<Click>,
     keyboard: Option<Keyboard>,
+    /// With several monitors, the turn of the last command and the window it wrote in. No window if it did something else, like
+    /// a click: the keyboard is then wherever that took it.
+    wrote_in: Option<(usize, Option<WindowStamp>)>,
     /// With several monitors, what was on each one when the last app was asked to open.
     before_launch: Vec<Arc<Frame>>,
     /// The last command opened an app that had to be on a given monitor: how that went, for the log.
@@ -284,6 +287,7 @@ impl Executor {
             early_wakes: 0,
             last_click: None,
             keyboard: None,
+            wrote_in: None,
             before_launch: Vec::new(),
             placed: None,
             placing: None,
@@ -437,6 +441,7 @@ impl Executor {
         let latest = self.latest(&on);
         let windows = if command.uses_keyboard() { Arc::new(self.desktop.windows()) } else { Arc::new(vec![]) };
         let front = self.front_pid();
+        let writes_in = if command.uses_keyboard() && !self.frames.screens().is_empty() { self.desktop.front_window() } else { None };
         // What the keyboard had before a click, to know if the click moved it.
         let before = if command.is_pointer() { self.desktop.focused_element() } else { None };
         if let Command::Click { kind: ClickKind::Left, .. } = command {
@@ -467,6 +472,7 @@ impl Executor {
         self.inject(command, &points, &target, &seen, ctx)?;
         if !matches!(command, Command::Wait { .. }) {
             self.early_wakes = 0;
+            self.wrote_in = Some((ctx.turn, writes_in));
         }
         if let Some(typed) = typed {
             self.evidence = typed;
@@ -512,6 +518,7 @@ impl Executor {
         self.last_click = None;
         self.early_wakes = 0;
         self.keyboard = None;
+        self.wrote_in = None;
         self.held_back = 0;
         self.placing = None;
     }
@@ -566,7 +573,14 @@ impl Executor {
     /// one in this response, they are for there: a click takes the keyboard there a moment later. On any other one, it has to
     /// know what is there. After `open_app` they are for that app, wherever it opened, until it chooses a screen again.
     fn check_screen(&self, ctx: &StepContext) -> Result<(), Refusal> {
-        if self.frames.screens().is_empty() || (self.has_switched_app(ctx.turn) && !ctx.around.is_chosen) {
+        if self.frames.screens().is_empty() {
+            return Ok(());
+        }
+        if !ctx.around.is_chosen && self.has_jumped(ctx) {
+            let message = "another window has the keyboard now, on another screen; look at the new image";
+            return Err(refuse("keyboard_elsewhere", message, Rejection::FocusChanged));
+        }
+        if self.has_switched_app(ctx.turn) && !ctx.around.is_chosen {
             return Ok(());
         }
         let here = ctx.frame.geometry.display;
@@ -596,6 +610,19 @@ impl Executor {
             };
             return Err(refuse("keyboard_elsewhere", &message, Rejection::FocusChanged));
         }
+    }
+
+    /// The keys were for a window that closed, or that the last one left, and the window that gets them now is on another screen. On
+    /// the same one, what changed on it stops them.
+    fn has_jumped(&self, ctx: &StepContext) -> bool {
+        let last = self.wrote_in.as_ref().filter(|(turn, _)| *turn == ctx.turn);
+        let was = last.map_or(&ctx.around.in_front, |(_, window)| window);
+        let (Some(was), Some(now)) = (was, self.desktop.front_window()) else { return false };
+        let screens = self.frames.screens();
+        let rects: Vec<Rect> = screens.iter().map(|s| s.monitor.rect).collect();
+        let at = holding(&rects, &now.bounds);
+        // On one that is off limits, `inspect` says it.
+        now.id != was.id && at != holding(&rects, &was.bounds) && at.is_some_and(|at| screens[at].frames.is_some())
     }
 
     /// A window came to the front on another screen than the one of this image, and it was not there before.

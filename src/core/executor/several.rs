@@ -77,8 +77,18 @@ impl Bench {
     fn front_on(&mut self, id: &str) {
         self.desktop.bring(2, 8, "editor", self.screens.one(id).monitor.rect);
         self.ctx.front = Some(8);
+        self.looks();
+    }
+
+    /// The model knows which windows there are now, and which one is in front.
+    fn looks(&mut self) {
         self.ctx.around.in_front = self.desktop.front_window();
         self.ctx.windows = Arc::new(self.desktop.windows());
+    }
+
+    /// This window closes: the next one of its app gets the keyboard.
+    fn close(&self, id: u64) {
+        self.desktop.windows.lock().unwrap().retain(|w| w.id != id);
     }
 }
 
@@ -290,6 +300,68 @@ fn keys_do_not_go_to_a_screen_the_model_has_no_image_of() {
     assert_eq!(blind.code(), Some("keyboard_elsewhere"), "{blind:?}");
     assert!(blind.for_model().contains("on screen 3, and you have no image of it"), "{}", blind.for_model());
     assert!(b.sent().is_empty());
+}
+
+/// Two documents of the same app, one on each screen. A key closes the one in front, and the system gives the keyboard to the
+/// other one. The model has an image of it, but what it wrote next was not for it.
+#[test]
+fn what_follows_a_key_that_closes_a_window_does_not_go_to_another_screen() {
+    let mut b = Bench::on("main");
+    b.desktop.show(2, 7, b.display("right"));
+    b.looks();
+    assert!(b.run("key ctrl+w").ran());
+    b.close(1);
+    for line in ["type hola", "key return"] {
+        assert_eq!(b.run(line).code(), Some("keyboard_elsewhere"), "{line}");
+    }
+    assert_eq!(b.sent().len(), 1);
+    // Once the model has seen where they go, they do.
+    b.ctx.turn = 2;
+    b.looks();
+    assert!(b.run("type hola").ran());
+}
+
+/// The same, with the one that closes on another screen than the one it works on, where the other document is.
+#[test]
+fn nor_does_it_go_to_the_screen_it_works_on() {
+    let mut b = Bench::on("right");
+    b.desktop.bring(2, 7, "notepad", b.display("main"));
+    b.looks();
+    assert!(b.run("key ctrl+w").ran());
+    b.close(2);
+    assert_eq!(b.run("type hola").code(), Some("keyboard_elsewhere"));
+}
+
+/// And the same with the app that the response has just opened.
+#[test]
+fn nor_when_it_closes_the_app_that_it_opened() {
+    let mut b = Bench::on("main");
+    b.desktop.show(30, CALCULATOR, b.display("main"));
+    b.desktop.show(31, CALCULATOR, b.display("right"));
+    b.looks();
+    assert!(b.run("open_app calculator").ran());
+    assert_eq!(b.desktop.front_window().map(|w| w.id), Some(30));
+    assert!(b.run("key ctrl+w").ran());
+    b.close(30);
+    assert_eq!(b.run("type 2").code(), Some("keyboard_elsewhere"));
+}
+
+#[test]
+fn keys_go_with_their_window_and_with_the_pointer() {
+    // A shortcut takes the window itself to another screen.
+    let mut b = Bench::on("main");
+    assert!(b.run("key super+shift+right").ran());
+    b.desktop.bring(1, 7, "notepad", b.display("right"));
+    let typed = b.run("type hola");
+    assert!(typed.ran(), "{typed:?}");
+    // The window under the pointer gets the keyboard, as some desktops do.
+    let mut b = Bench::on("right");
+    b.desktop.bring(2, 7, "notepad", b.display("main"));
+    b.looks();
+    assert!(b.run("scroll 150 75 down 3").ran());
+    b.desktop.bring(1, 7, "notepad", b.display("right"));
+    let key = b.run("key end");
+    assert!(key.ran(), "{key:?}");
 }
 
 /// A click on the taskbar of a screen brings up a window that was already open on another one.
