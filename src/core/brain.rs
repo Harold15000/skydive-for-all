@@ -2307,7 +2307,9 @@ have changed things since, so only the new image counts. Never repeat what was s
                 if reply.starts_over() {
                     stage.forget_older();
                 }
-                if let Some(number) = chosen_screen(&line) {
+                // After a note, one that names none of them is more of the note.
+                if let Some(words) = chosen_screen(&line).filter(|w| !noted || stage.find(w) != 0) {
+                    let number = stage.find(&words);
                     let choice = stage.choose(number);
                     log.write(
                         "screen_chosen",
@@ -2326,7 +2328,10 @@ have changed things since, so only the new image counts. Never repeat what was s
                             acted = Acted::Chose;
                             format!("screen: you had no image of screen {number}; this is the new one")
                         }
-                        Choice::Missing => format!("screen: not done: there is no screen {number}, only {}", stage.numbers()),
+                        Choice::Missing if words.parse::<usize>().is_ok() => {
+                            format!("screen: not done: there is no screen {words}, only {}", stage.numbers())
+                        }
+                        Choice::Missing => format!("screen: not done: write only its number. There are {}", stage.numbers()),
                     });
                     refused = true;
                     break;

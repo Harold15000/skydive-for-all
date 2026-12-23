@@ -1033,12 +1033,14 @@ pub fn known_name(raw: &str) -> Option<&'static str> {
     COMMAND_NAMES.iter().copied().find(|c| !c.is_empty() && *c == name)
 }
 
-/// `screen <n>`: what comes next is for that monitor. It is not among the commands of the fixed instructions, because it only
-/// means something with several: there, the brain asks this about each line before reading it as a command.
-pub fn chosen_screen(raw: &str) -> Option<usize> {
+/// `screen <n>`: what comes next is for that monitor. These are the words after `screen`, without what surrounds them. It is not
+/// among the commands of the fixed instructions, because it only means something with several monitors: there, the brain asks
+/// this about each line before reading it as a command.
+pub fn chosen_screen(raw: &str) -> Option<String> {
     let line = normalize(raw).to_lowercase();
-    let number = line.strip_prefix("screen ")?.trim_matches(|c| " <>().,;:".contains(c));
-    number.chars().all(|c| c.is_ascii_digit()).then(|| number.parse().ok())?
+    let rest = line.strip_prefix("screen").filter(|r| r.starts_with([' ', ':']))?;
+    let words: Vec<&str> = rest.split(|c| " <>().,;:".contains(c)).filter(|w| !w.is_empty()).collect();
+    (!words.is_empty()).then(|| words.join(" "))
 }
 
 /// Prose or a list item. After a note, this is more note text with real line breaks.
@@ -1362,10 +1364,17 @@ mod tests {
 
     #[test]
     fn a_line_can_choose_the_screen() {
-        for line in ["screen 3", " Screen 3", "screen <3>", "`screen 3`", "- screen 3", "screen 3.", "screen 3 "] {
-            assert_eq!(chosen_screen(line), Some(3), "{line}");
+        let asked = |line| chosen_screen(line).unwrap_or_else(|| panic!("{line}"));
+        for line in ["screen 3", " Screen 3", "screen <3>", "`screen 3`", "- screen 3", "screen 3.", "screen 3 ", "screen: 3"] {
+            assert_eq!(asked(line), "3", "{line}");
         }
-        for line in ["screen", "screen three", "screen 3 is on the right", "screen -1", "screen 1.5", "screenshot 3", "the screen 3", "type screen 3"] {
+        // As the app itself writes them before each image.
+        for line in ["screen 3 (top right)", "Screen 3 (top right):", "screen 3, top right", "screen <3> top  right"] {
+            assert_eq!(asked(line), "3 top right", "{line}");
+        }
+        assert_eq!(asked("screen right"), "right");
+        assert_eq!(asked("screen 3 is on the right"), "3 is on the right");
+        for line in ["screen", "screen ", "screenshot 3", "the screen 3", "type screen 3"] {
             assert_eq!(chosen_screen(line), None, "{line}");
         }
         // Only the brain, and only with several monitors, reads it as a command: with one it is still prose.

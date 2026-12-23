@@ -220,6 +220,41 @@ fn a_screen_that_does_not_exist_is_said() {
     s.brain.shutdown();
 }
 
+/// Taken for prose, the click after it would go to the screen of before with the point of another image.
+#[test]
+fn a_line_about_a_screen_chooses_it_or_nothing_after_it_runs() {
+    let clicks = |line: &str| {
+        let several = Several::three();
+        let s = over(&several, turns(&[&[line, "click 30 60"]]));
+        s.brain.submit("pulsa a la derecha");
+        s.ending();
+        s.brain.shutdown();
+        (s.sent(), s.requests()[1].to_string())
+    };
+    let right = [InputAction::Click(Point::new(420.0, 40.0), 1)];
+    for line in ["screen 3 (right)", "screen 3 right", "screen right", "Screen 3 (right):"] {
+        assert_eq!(clicks(line).0, right, "{line}");
+    }
+    // It says two different ones, or none.
+    for line in ["screen 3 (left)", "screen 3 is loading", "screen of the video"] {
+        let (sent, next) = clicks(line);
+        assert!(sent.is_empty(), "{line}: {sent:?}");
+        assert!(next.contains("screen: not done: write only its number. There are 1, 2 and 3"), "{next}");
+    }
+}
+
+#[test]
+fn after_a_note_only_the_name_of_a_screen_chooses_it() {
+    let several = Several::three();
+    let s = over(&several, turns(&[&["note 40", "screen 3", "click 30 60"], &["note Total: 40", "screen of the shop", "click 40 60"]]));
+    s.brain.submit("apunta el total y pulsa a la derecha");
+    s.ending();
+    assert_eq!(s.sent(), [InputAction::Click(Point::new(420.0, 40.0), 1)]);
+    let last = s.requests()[2].to_string();
+    assert!(last.contains("note: a line after it read like more of the note"), "{last}");
+    s.brain.shutdown();
+}
+
 #[test]
 fn keys_go_to_the_screen_it_chose_or_they_do_not_go() {
     let several = Several::three();

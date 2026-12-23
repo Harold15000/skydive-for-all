@@ -278,6 +278,16 @@ the app or the browser opens there, even if it is already open on another screen
         text
     }
 
+    /// The number of the screen that these words name: «2», «2 right» or «right». 0, which is none of them, if they do not tell.
+    pub fn find(&self, words: &str) -> usize {
+        let names = |n: usize, v: &View| [n.to_string(), v.place.clone(), format!("{n} {}", v.place)];
+        let mut found = (1..).zip(&self.views).filter(|(n, v)| names(*n, v).iter().any(|name| name == words)).map(|(n, _)| n);
+        match (found.next(), found.next()) {
+            (Some(number), None) => number,
+            _ => 0,
+        }
+    }
+
     /// `screen <n>`.
     pub fn choose(&mut self, number: usize) -> Choice {
         self.is_just_chosen = false;
@@ -484,6 +494,18 @@ them. The pointer is on the left one."
             assert_eq!(stage.choose(n), Choice::Missing);
         }
         assert_eq!(stage.number(), 1);
+    }
+
+    #[test]
+    fn a_screen_is_named_by_its_number_its_place_or_both() {
+        let stage = stage(&Several::three());
+        assert_eq!(["2", "middle", "2 middle", "3", "right"].map(|words| stage.find(words)), [2, 2, 2, 3, 3]);
+        assert_eq!(["3 left", "0", "4", "12", "", "top", "3 is loading"].map(|words| stage.find(words)), [0; 7]);
+        // Two that show the same are in the same place: that does not tell which one.
+        let twins = Several::with(["a", "b"].map(|id| OneScreen::new(id, Rect::new(0.0, 0.0, 400.0, 200.0), 1.0)).into(), "a");
+        let twins = Stage::new(twins.screens(), Some("a")).unwrap();
+        assert_eq!(twins.views[0].place, twins.views[1].place);
+        assert_eq!([twins.find(&twins.views[0].place), twins.find("2")], [0, 2]);
     }
 
     #[test]
