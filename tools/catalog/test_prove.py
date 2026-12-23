@@ -1410,6 +1410,12 @@ class OwnFiles(unittest.TestCase):
                 for keys in re.findall(r"(?:\w+\+)+[^\s,;)]+", " ".join(before)):
                     self.assertTrue(keys.rsplit("+", 1)[-1].isalnum(), f"{recipe['name']}: {keys}")
 
+    def test_no_local_copy_makes_a_text_of_the_keys(self):
+        """The keys do not say what a program types on Windows, and on macOS they say it by groups of letters: only a field
+        has all of them."""
+        for page in prove.REPLICAS.glob("*.html"):
+            self.assertNotRegex(page.read_text(encoding="utf-8"), r"\+=?\s*e\.key\b", page.name)
+
     def test_the_files_are_written_as_the_program_writes_them(self):
         for path in (prove.CATALOG, prove.PENDING):
             self.assertEqual(path.read_text(encoding="utf-8"), prove.written(prove.load(path)), path.name)

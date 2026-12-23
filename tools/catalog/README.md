@@ -129,7 +129,7 @@ for `--arms with,without`, because there it may take more without it too.
    |---|---|
    | `say` | the request, in three languages: `in` is the one of the browser. Any other key can be used in `check` as `{key}`. A date that has to be still to come is in the month after this one, `{month} {year}`; `{mon}` is how the pages begin that month, however short: `jan`. One without a year is always to come |
    | `start`, `warm` | the pages that are open at the beginning, and for how many seconds: a video that has just been opened still shows its buttons |
-   | `replicas` | which file answers for which site |
+   | `replicas` | which file answers for which site. There, what is typed is taken from a field and not from the keys, which on Windows and macOS do not say each letter that a program types |
    | `check` | what has to be so at the end. In each one, every part: `url`, `js` (with `site`), `file` (in the downloads), `answer`, `preference` (of the browser) with `is`, `not_visited`, `run` (a command) with `gives` |
    | `programs` | what it opens besides the page, on Windows and macOS: there it is only run with `--nobodys-computer` |
    | `before`, `after` | commands that leave the computer as it has to be before the task, and as it was after it. If one of `before` fails, nothing is run and `after` neither: that is how to say that there is something of somebody |

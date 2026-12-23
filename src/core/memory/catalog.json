@@ -2958,10 +2958,10 @@
      "tier": "standard",
      "app": "0.2.1",
      "date": "2026-12-23",
-     "recipe": "4a325bfbb37b",
-     "task": "839b8ed64a35",
-     "with": {"runs": 3, "wins": 3, "requests": 3, "seconds": 8.22},
-     "without": {"runs": 3, "wins": 3, "requests": 4, "seconds": 14.8}
+     "recipe": "833ae5f9d2a7",
+     "task": "61c6f0454e1b",
+     "with": {"runs": 3, "wins": 3, "requests": 3, "seconds": 6.85},
+     "without": {"runs": 3, "wins": 3, "requests": 4, "seconds": 7.97}
     }
    ]
   },
