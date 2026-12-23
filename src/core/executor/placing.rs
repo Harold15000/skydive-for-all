@@ -53,6 +53,8 @@ pub(super) struct Placing {
     /// The one that was in front.
     front: Option<u64>,
     started: f64,
+    /// Until when it is worth waiting for something of the app to come to the front by itself.
+    nothing_until: f64,
     /// Since when the one in front is one that the app already had.
     known_since: Option<f64>,
     /// One of its windows has already been taken care of.
@@ -66,6 +68,7 @@ impl Placing {
         if at.is_some_and(|at| !at.is_asked) {
             known.extend(desktop.out_of_view(&app));
         }
+        let started = now_ms();
         Placing {
             name: name.to_string(),
             app,
@@ -73,7 +76,8 @@ impl Placing {
             at,
             known,
             front: desktop.front_window().map(|w| w.id),
-            started: now_ms(),
+            started,
+            nothing_until: started + NOTHING_MS,
             known_since: None,
             is_settled: false,
         }
@@ -113,7 +117,7 @@ impl Placing {
 
     /// Somebody wants the app on this monitor and it does not open another window: the one it has elsewhere is the only one.
     fn only_window(&self) -> Option<(u64, Rect)> {
-        let at = self.at.filter(|at| at.is_asked && !self.is_settled && now_ms() - self.started >= NOTHING_MS)?;
+        let at = self.at.filter(|at| at.is_asked && !self.is_settled && now_ms() >= self.nothing_until)?;
         Some((self.app.elsewhere?, at.display))
     }
 }
@@ -134,8 +138,16 @@ impl Executor {
         }
         if !self.desktop.is_in_front(&placing.app) {
             let (window, display) = placing.only_window()?;
+            let has_moved = self.take_to(window, display);
+            let placing = self.placing.as_mut()?;
+            // It can get there without the keyboard, and what comes next is for it: it is asked again.
+            if has_moved && !self.desktop.is_in_front(&placing.app) {
+                placing.app.window = Some(window);
+                placing.nothing_until = now_ms() + ASK_AGAIN_MS;
+                return None;
+            }
             placing.is_settled = true;
-            return Some(if self.take_to(window, display) { Placed::Moved } else { Placed::Stuck });
+            return Some(if has_moved { Placed::Moved } else { Placed::Stuck });
         }
         let window = self.desktop.front_window()?;
         let Some(OpenAt { display, is_asked }) = placing.at else {

@@ -292,6 +292,10 @@ pub fn move_to(h: HWND, display: Rect) -> Result<(), String> {
         }
     }
     activate_if_it_answers(h);
+    if from == to {
+        // It is asked again because it did not get the keyboard. A maximized one would blink if it moved.
+        return Ok(());
+    }
     // SAFETY: as above, with outputs of our own.
     unsafe {
         let is_maximized = IsZoomed(h).as_bool();

@@ -584,6 +584,33 @@ fn an_app_that_opens_nothing_brings_the_window_it_has() {
     assert_eq!(b.exec.placed, Some(Placed::Moved));
 }
 
+/// The same one, on Windows: it does not get the keyboard while the window that has it does not answer.
+#[test]
+fn a_window_that_gets_there_without_the_keyboard_is_not_in_front() {
+    let opens = |behind_for: usize| {
+        let mut b = Bench::opening_on("right", true);
+        b.desktop.bring(5, CALCULATOR, "calculatorapp", b.display("left"));
+        b.desktop.bring(1, 7, "notepad", b.display("main"));
+        b.desktop.is_slow.store(true, Ordering::SeqCst);
+        b.desktop.behind_for.store(behind_for, Ordering::SeqCst);
+        let opened = b.run("open_app calculator");
+        (b, opened)
+    };
+    let (b, opened) = opens(1);
+    assert!(opened.ran(), "it is asked again: {opened:?}");
+    assert_eq!(b.desktop.front_window().map(|w| w.id), Some(5));
+
+    let (mut b, opened) = opens(usize::MAX);
+    assert_eq!(opened.code(), Some("not_in_front"), "what comes next would be for the notepad: {opened:?}");
+    assert_eq!(b.calculators(), [(5, "right")]);
+    // Not all the time.
+    let asked = b.desktop.moved.lock().unwrap().len();
+    assert!(asked < 15, "{asked}");
+    // If it comes up later, it is the one.
+    b.desktop.bring(5, CALCULATOR, "calculatorapp", b.display("right"));
+    assert_eq!(b.exec.place_opened(), Some(Placed::There));
+}
+
 #[test]
 fn a_window_it_already_has_on_that_screen_is_the_one() {
     let mut b = Bench::opening_on("right", true);

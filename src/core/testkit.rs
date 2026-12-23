@@ -244,6 +244,8 @@ pub struct FakeDesktop {
     pub is_fixed: AtomicBool,
     /// How many times its windows are asked to move before they do: it is still starting.
     pub deaf_for: AtomicUsize,
+    /// How many times its windows are taken to a monitor before they get the keyboard: the one that has it does not answer.
+    pub behind_for: AtomicUsize,
     /// The milliseconds that each look at its new windows takes: they are busy.
     pub busy_ms: AtomicUsize,
     /// The windows that were taken to a monitor, and to which.
@@ -274,6 +276,7 @@ impl FakeDesktop {
             launched_on: Mutex::default(),
             is_fixed: AtomicBool::new(false),
             deaf_for: AtomicUsize::new(0),
+            behind_for: AtomicUsize::new(0),
             busy_ms: AtomicUsize::new(0),
             moved: Mutex::default(),
         }
@@ -411,7 +414,14 @@ impl Desktop for FakeDesktop {
             return Err("fixed".into());
         }
         let was = self.windows.lock().unwrap().iter().find(|w| w.id == window).cloned().ok_or("no such window")?;
-        self.bring(window, was.pid, "calculatorapp", Rect { x: display.x, y: display.y, ..was.bounds });
+        let there = Rect { x: display.x, y: display.y, ..was.bounds };
+        let behind_for = self.behind_for.load(Ordering::SeqCst);
+        self.behind_for.store(behind_for.saturating_sub(1), Ordering::SeqCst);
+        if behind_for > 0 {
+            self.windows.lock().unwrap().iter_mut().filter(|w| w.id == window).for_each(|w| w.bounds = there);
+        } else {
+            self.bring(window, was.pid, "calculatorapp", there);
+        }
         Ok(())
     }
 
