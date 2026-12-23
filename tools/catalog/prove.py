@@ -31,7 +31,7 @@ import time
 import urllib.error
 import urllib.request
 
-from browser import APART, LOCAL, Browser, preference, taken, visited
+from browser import APART, LOCAL, TO_OPEN, Browser, preference, taken, visited
 
 HERE = pathlib.Path(__file__).resolve().parent
 CATALOG = HERE.parent.parent / "src/core/memory/catalog.json"
@@ -274,16 +274,16 @@ class Desk:
         alone = dict(env, WLR_BACKENDS="headless", WLR_RENDERER="pixman", WLR_LIBINPUT_NO_DEVICES="1")
         with open(folder / "sway.log", "w") as log:
             self.process = subprocess.Popen(["sway", "-c", str(config)], env=alone, stdout=log, stderr=log, **APART)
-        for _ in range(100):
-            screens = [p for p in run.glob("wayland-*") if p.is_socket()]
-            doors = list(run.glob("sway-ipc.*.sock"))
-            if screens and doors:
-                break
-            time.sleep(0.1)
-        else:
+
+        def doors():
+            screen = next((p for p in run.glob("wayland-*") if p.is_socket()), None)
+            control = next(run.glob("sway-ipc.*.sock"), None)
+            return screen and control and {"WAYLAND_DISPLAY": str(screen), "SWAYSOCK": str(control)}
+
+        if not (found := once_open(self.process, doors)):
             self.close()
-            raise RuntimeError(f"sway did not start: see {folder / 'sway.log'}")
-        self.env = dict(env, WAYLAND_DISPLAY=str(screens[0]), SWAYSOCK=str(doors[0]))
+            raise NotRun(f"sway did not start: see {folder / 'sway.log'}")
+        self.env = {**env, **found}
         self.flags = ["--ozone-platform=wayland"]
 
     def programs(self, folder, browser, profile):
@@ -313,6 +313,15 @@ class Here:
 
     def close(self):
         pass
+
+
+def once_open(process, ready):
+    """What `ready` gives as soon as it gives something, unless that program closes or takes too long: a computer that is
+    busy, or that looks into each new program, needs its time to open one."""
+    until = time.monotonic() + TO_OPEN
+    while not (found := ready()) and process.poll() is None and time.monotonic() < until:
+        time.sleep(0.1)
+    return found
 
 
 def ended(process, seconds):
@@ -410,16 +419,18 @@ class App:
             env["OPENAI_API_KEY"] = key
         with open(folder / "app.log", "w") as log:
             self.process = subprocess.Popen([str(program)], env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, **APART)
-        for _ in range(100):
-            with contextlib.suppress(OSError, ValueError):
-                if self.call("GET", "/status").get("ok"):
-                    return
-            if self.process.poll() is not None:
-                break
-            time.sleep(0.1)
+        if once_open(self.process, self._answers):
+            return
+        late = f" in {TO_OPEN} s" if self.process.poll() is None else ""
         said = (folder / "app.log").read_text(errors="replace").strip()
-        self.close()
-        raise NotRun(f"the app did not start: {said or 'is it already open?'}")
+        # Not asked to quit: one that did not open does not listen.
+        self.process.kill()
+        ended(self.process, 8)
+        raise NotRun(f"the app did not start{late}: {said or 'is it already open?'}")
+
+    def _answers(self):
+        with contextlib.suppress(OSError, ValueError):
+            return self.call("GET", "/status").get("ok")
 
     def ask(self, method, path, body=None, seconds=10):
         token = (self.data / "token").read_text(encoding="utf-8").strip()

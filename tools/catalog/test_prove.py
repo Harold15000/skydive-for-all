@@ -721,6 +721,17 @@ class ARun(unittest.TestCase):
         self.assertEqual(run["end"], "not run")
         self.assertIn("the app did not start", run["note"])
 
+    def test_an_app_that_takes_long_to_open_is_not_waited_for_without_end(self):
+        self.app.write_text("#!/bin/sh\nexec sleep 40\n", encoding="utf-8")
+        with mock.patch.object(prove, "TO_OPEN", 0.3):
+            run = self.bench().run("open-files", True, 0)
+        self.assertEqual((run["end"], run["note"]), ("not run", "the app did not start in 0.3 s: is it already open?"))
+
+    def test_an_app_that_closes_is_not_waited_for(self):
+        self.app.write_text("#!/bin/sh\necho It is already running.\n", encoding="utf-8")
+        run = self.bench().run("open-files", True, 0)
+        self.assertEqual((run["end"], run["note"]), ("not run", "the app did not start: It is already running."))
+
     def test_if_the_computer_cannot_be_prepared_nothing_is_touched(self):
         left = self.work / "left"
         after = [[sys.executable, "-c", f"open({str(left)!r}, 'w')"]]
