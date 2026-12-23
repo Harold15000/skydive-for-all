@@ -165,7 +165,12 @@ impl Stream {
                 let _ = old.Close();
             }
         }
-        let Some(f) = newest else { return Ok(None) };
+        let Some(f) = newest else {
+            // After the graphics driver starts again, no more come: that is not a screen where nothing changes.
+            // SAFETY: a read on our own device.
+            unsafe { d3d.device.GetDeviceRemovedReason() }.map_err(err("the device was lost"))?;
+            return Ok(None);
+        };
         let content = f.ContentSize().map_err(err("content size"))?;
         if content.Width <= 0 || content.Height <= 0 {
             let _ = f.Close();
