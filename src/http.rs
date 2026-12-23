@@ -141,7 +141,7 @@ impl Incoming {
                 let fits = line.len() <= most;
                 let line = String::from_utf8_lossy(line).into_owned();
                 self.at = from + n + 2;
-                return (fits && !line.contains(|c: char| c.is_control() && c != '\t')).then_some(line);
+                return (fits && !line.contains(|c: char| c.is_ascii_control() && c != '\t')).then_some(line);
             }
             // The end can come in two pieces.
             from = self.got.len().saturating_sub(1).max(self.at);
@@ -455,9 +455,12 @@ mod tests {
         let mut out = String::new();
         slow.read_to_string(&mut out).unwrap();
         assert!(out.ends_with("POST /x [] Some(\"abc\")"), "{out}");
-        // A cookie that is not UTF-8, from the program of another port.
-        let odd = ask(&s, b"GET /x HTTP/1.1\r\nCookie: a=caf\xe9\r\nX-One: 1\r\n\r\n");
-        assert!(odd.ends_with("GET /x [\"1\"] Some(\"\")"), "{odd}");
+        // Cookies from the program of another port: one that is not UTF-8, and one with a control character of those that
+        // are not ASCII.
+        for cookie in [&b"caf\xe9"[..], b"\xc2\x85"] {
+            let odd = ask(&s, &[b"GET /x HTTP/1.1\r\nCookie: a=", cookie, b"\r\nX-One: 1\r\n\r\n"].concat());
+            assert!(odd.ends_with("GET /x [\"1\"] Some(\"\")"), "{odd}");
+        }
     }
 
     /// The library that was here before took as much memory as a request said that it had, and with a huge one the app ended.
