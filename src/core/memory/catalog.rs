@@ -1407,13 +1407,17 @@ mod tests {
             assert_eq!(found.recipes.len(), finds);
             found.micros
         };
-        // One after the other and the best of each, so that what else the computer is doing does not count.
+        // One after the other and the best of each, so that what else the computer is doing does not count. When it does a lot, a
+        // few of each say nothing: only what goes on being slower is.
         let (mut best, mut before) = (u64::MAX, u64::MAX);
-        for _ in 0..15 {
+        for round in 0..300 {
             best = best.min(took(&with_it, 1));
             before = before.min(took(&without, 0));
+            if round >= 15 && best < before * 3 / 2 {
+                return;
+            }
         }
-        assert!(best < before * 3 / 2, "{best} µs with the catalog, {before} without it");
+        panic!("{best} µs with the catalog, {before} without it");
     }
 
     /// Each `…` of a phrase can be any number of words: with some of them, the time grows with the cube of the length.
