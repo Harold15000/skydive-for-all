@@ -294,18 +294,38 @@ pub fn type_task(input: &mut dyn BufRead, send: &mut dyn FnMut(&str) -> Result<(
     }
 }
 
-/// The app is already open. Opening it again shows its settings; if it opens with the session (`show` false), there is
-/// nothing to do.
-pub fn open_again(show: bool) -> Result<(), String> {
-    // One that is still starting does not answer yet.
-    let until = Instant::now() + Duration::from_secs(3);
-    while show && order("/show-panel", None).is_err() {
-        if Instant::now() > until {
-            return Err(concat!(app_name!(), " is already running.").into());
+/// There is one app open at most, the one that has the place that `take` gives. If somebody else has it, whoever opens the app
+/// again wants its settings (`show`), and that one opens them; one that opens with the session has nothing else to do.
+pub fn only_one<T>(show: bool, take: impl FnMut() -> Result<Option<T>, String>) -> Result<Option<T>, String> {
+    let is_there = || {
+        if show {
+            return order("/show-panel", None).is_ok();
         }
-        std::thread::sleep(Duration::from_millis(200));
+        data_dir().and_then(|data| address(&data)).and_then(|(port, token)| ask(port, &token, "/status")).is_ok()
+    };
+    let taken = place(take, is_there, Duration::from_secs(10))?;
+    // The one that has it says nothing. Nobody is waiting for one that opens with the session.
+    if taken.is_none() && show { Err(concat!(app_name!(), " is already running.").into()) } else { Ok(taken.flatten()) }
+}
+
+/// The place, or that the one that has it is there. None if it does not answer: that is so while it starts and also while it
+/// closes, and then it leaves the place.
+fn place<T>(
+    mut take: impl FnMut() -> Result<Option<T>, String>,
+    mut is_there: impl FnMut() -> bool,
+    wait: Duration,
+) -> Result<Option<Option<T>>, String> {
+    let until = Instant::now() + wait;
+    loop {
+        let taken = take()?;
+        if taken.is_some() || is_there() {
+            return Ok(Some(taken));
+        }
+        if Instant::now() > until {
+            return Ok(None);
+        }
+        std::thread::sleep(wait / 50);
     }
-    Ok(())
 }
 
 /// Returns the exit code: 0 ok, 1 input said no, 2 usage, 3 no connection.
@@ -430,6 +450,37 @@ mod tests {
         assert_eq!(run("one\n\ntwo\n", 2), (0, "one|one|two".into()));
         // From a script, there is nobody to ask again.
         assert_eq!(run("one\n", 1), (1, "one".into()));
+    }
+
+    #[test]
+    fn there_is_one_app_open_and_never_none() {
+        let wait = Duration::from_millis(100);
+        // Turns of asking until the place is free, or until the one that has it answers.
+        let run = |free_at: usize, answers_at: usize| {
+            let (mut takes, mut asks) = (0, 0);
+            let take = || {
+                takes += 1;
+                Ok((takes > free_at).then_some("mine"))
+            };
+            let is_there = || {
+                asks += 1;
+                asks > answers_at
+            };
+            let place = place(take, is_there, wait);
+            (place, asks)
+        };
+        const NEVER: usize = usize::MAX;
+        assert_eq!(run(0, NEVER), (Ok(Some(Some("mine"))), 0));
+        assert_eq!(run(NEVER, 0), (Ok(Some(None)), 1));
+        // It is still starting.
+        assert_eq!(run(NEVER, 3), (Ok(Some(None)), 4));
+        // It is closing: it does not answer any more, and it leaves the place a bit later.
+        assert_eq!(run(3, NEVER), (Ok(Some(Some("mine"))), 3));
+        assert_eq!(run(NEVER, NEVER).0, Ok(None));
+        // Without a folder for the place, the app does not start, and says it.
+        for show in [true, false] {
+            assert_eq!(only_one::<()>(show, || Err("no folder".into())), Err("no folder".into()));
+        }
     }
 
     #[test]

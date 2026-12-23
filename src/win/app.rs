@@ -5,7 +5,7 @@
 use std::sync::{Arc, OnceLock};
 
 use serde_json::json;
-use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
+use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
 use windows::core::PCWSTR;
@@ -45,24 +45,38 @@ pub fn alert(text: &str) {
     }
 }
 
+/// The place of the only app that is open. Letting go of it leaves the place.
+struct Single(HANDLE);
+
+impl Drop for Single {
+    fn drop(&mut self) {
+        // SAFETY: the mutex handle, once.
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+/// One at a time: two watchers and two capsules would collide. None if the app is already open.
+fn single_instance() -> Result<Option<Single>, String> {
+    let name = wide(&format!("Local\\{}", crate::brand::TECH));
+    // SAFETY: a named mutex, and the last error of this thread right after.
+    let (single, last) = unsafe { (CreateMutexW(None, true, PCWSTR(name.as_ptr())), GetLastError()) };
+    let single = Single(single.map_err(|e| e.to_string())?);
+    if last != ERROR_ALREADY_EXISTS {
+        return Ok(Some(single));
+    }
+    // The one that is open may bring its window to the front, now that the user has opened this one. This handle does not stay:
+    // the mutex would still be there after that one closes.
+    super::window::allow_front();
+    Ok(None)
+}
+
 /// `show`: with the window of the settings.
 pub fn main(show: bool) -> Result<(), String> {
     init();
-    // One at a time: two watchers and two capsules would collide. SAFETY: a named mutex that closes on exit.
-    let name = wide(&format!("Local\\{}", crate::brand::TECH));
-    let single = unsafe { CreateMutexW(None, true, PCWSTR(name.as_ptr())) }.map_err(|e| e.to_string())?;
-    // SAFETY: reading the last error of this thread.
-    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-        // The one that is open may bring its window to the front, now that the user has opened this one.
-        super::window::allow_front();
-        return crate::ctl::open_again(show);
-    }
-    let result = session(show);
-    // SAFETY: the mutex handle, once.
-    unsafe {
-        let _ = CloseHandle(single);
-    }
-    result
+    let Some(_single) = crate::ctl::only_one(show, single_instance)? else { return Ok(()) };
+    session(show)
 }
 
 fn session(show: bool) -> Result<(), String> {

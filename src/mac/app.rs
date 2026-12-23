@@ -122,7 +122,7 @@ fn idle_ms() -> f64 {
 /// `show`: with the window of the settings.
 pub fn main(show: bool) -> Result<(), String> {
     let mtm = MainThreadMarker::new().ok_or("the app has to start on the main thread")?;
-    let Some(_single) = single_instance()? else { return crate::ctl::open_again(show) };
+    let Some(_single) = crate::ctl::only_one(show, single_instance)? else { return Ok(()) };
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     // The app does not keep it: it lives until the end of this function.

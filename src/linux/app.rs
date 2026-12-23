@@ -115,7 +115,7 @@ fn open_prompt(compositor: &Compositor, log: &Log) {
 
 /// `show`: with the window of the settings.
 pub fn main(show: bool) -> Result<(), String> {
-    let Some(_single) = single_instance()? else { return crate::ctl::open_again(show) };
+    let Some(_single) = crate::ctl::only_one(show, single_instance)? else { return Ok(()) };
     let data = data_dir()?;
     session(&data, show)
 }

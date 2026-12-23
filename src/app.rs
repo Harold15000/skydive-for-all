@@ -506,9 +506,9 @@ impl Shell {
         }
     }
 
-    /// Opens the window of the settings, or brings it to the front. False if there is none yet.
+    /// Opens the window of the settings, or brings it to the front. False if there is none yet, or not any more.
     pub fn open_panel(&self) -> bool {
-        self.live().is_some_and(|live| live.open_panel())
+        self.live().is_some_and(|live| !self.is_quitting() && live.open_panel())
     }
 
     /// How many times something has been shown. With `after`, it waits until there is something newer, at most `ms`.
