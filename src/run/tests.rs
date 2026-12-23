@@ -37,10 +37,10 @@ impl Session {
         script: impl Fn(&crate::core::model::Request) -> Vec<String> + Send + Sync + 'static,
         voice: Option<VoiceParts>,
     ) -> Session {
-        Session::over(Arc::new(ScriptedModel::new(script)), voice)
+        Session::over(Arc::new(ScriptedModel::new(script)), voice, Arc::new(Memory::in_memory(Os::Windows)))
     }
 
-    pub fn over(model: Arc<dyn Model>, voice: Option<VoiceParts>) -> Session {
+    pub fn over(model: Arc<dyn Model>, voice: Option<VoiceParts>, memory: Arc<Memory>) -> Session {
         let sink = Arc::new(Recorder::default());
         let events = Arc::new(Mutex::new(Vec::new()));
         let seen = events.clone();
@@ -54,7 +54,7 @@ impl Session {
             sink: sink.clone(),
             gate: Arc::new(Gate::new()),
             lessons: Arc::new(Lessons::in_memory()),
-            memory: Arc::new(Memory::in_memory(Os::Windows)),
+            memory,
             marks: crate::core::marks::Board::new(),
             log: Log::none(),
             on_event: Arc::new(move |e| seen.lock().unwrap().push(e)),

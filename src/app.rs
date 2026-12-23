@@ -382,6 +382,20 @@ impl Shell {
         self.show(&mut s);
     }
 
+    /// What the user asked is forgotten: the capsule does not offer to go on with a task that cannot.
+    pub fn forgotten(&self) {
+        // Outside the lock: the brain tells what it does from inside its own.
+        let can_continue = self.run().is_some_and(|run| run.can_continue());
+        let mut s = self.lock();
+        if !can_continue {
+            s.hud.forget_task();
+        }
+        if s.hands_free && !s.voice_coming && !self.is_paused() {
+            s.hud.voice_waiting();
+        }
+        self.show(&mut s);
+    }
+
     /// Says it all again: in another language, for instance.
     pub fn refresh(&self) {
         self.show(&mut self.lock());

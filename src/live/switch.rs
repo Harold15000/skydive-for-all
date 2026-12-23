@@ -2,7 +2,7 @@
 //! be another (a new key) or nobody, while the app is on hold: then no request goes out and no connection stays open.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use crate::core::clock::now_ms;
@@ -35,14 +35,41 @@ impl Behind for OpenAi {
 
 type Place = Option<Arc<dyn Behind>>;
 
+/// Whether the user wants the app to learn from what it does.
+type Learns = Box<dyn Fn() -> bool + Send + Sync>;
+
 pub struct Switch {
     model: Mutex<Place>,
     changed: Condvar,
+    /// Without it (tests), always.
+    learns: OnceLock<Learns>,
+    /// The user has made it forget what they had asked, and has asked for nothing since.
+    forgotten: AtomicBool,
 }
 
 impl Switch {
     pub fn new(model: Arc<dyn Behind>) -> Arc<Switch> {
-        Arc::new(Switch { model: Mutex::new(Some(model)), changed: Condvar::new() })
+        Arc::new(Switch {
+            model: Mutex::new(Some(model)),
+            changed: Condvar::new(),
+            learns: OnceLock::new(),
+            forgotten: AtomicBool::new(false),
+        })
+    }
+
+    pub fn learn_while(&self, wanted: Learns) {
+        let _ = self.learns.set(wanted);
+    }
+
+    /// Nothing is learned any more from what was asked until now.
+    pub fn forget(&self) {
+        let _model = self.lock();
+        self.forgotten.store(true, Ordering::SeqCst);
+        self.changed.notify_all();
+    }
+
+    fn may_learn(&self) -> bool {
+        !self.forgotten.load(Ordering::SeqCst) && self.learns.get().is_none_or(|wanted| wanted())
     }
 
     /// Another model from the next request on, or nobody.
@@ -68,14 +95,14 @@ impl Switch {
         self.lock().clone()
     }
 
-    /// The model of now or, with nobody there, the one that comes in the next `ms`. None also if it is cancelled.
-    fn coming(&self, cancel: &AtomicBool, ms: f64) -> Place {
+    /// The model of now or, with nobody there, the one that comes in the next `ms`. None also if it is not wanted any more.
+    fn coming(&self, is_over: &dyn Fn() -> bool, ms: f64) -> Place {
         let until = now_ms() + ms;
         let mut model = self.lock();
-        while model.is_none() && !cancel.load(Ordering::SeqCst) && now_ms() < until {
+        while model.is_none() && !is_over() && now_ms() < until {
             model = self.wait(model);
         }
-        model.clone().filter(|_| !cancel.load(Ordering::SeqCst))
+        model.clone().filter(|_| !is_over())
     }
 }
 
@@ -88,7 +115,8 @@ impl Model for Switch {
         reply: &ReplyBox,
         sink: &mut dyn ReplySink,
     ) -> Result<(), ModelError> {
-        match self.coming(cancel, COMING_MS) {
+        self.forgotten.store(false, Ordering::SeqCst);
+        match self.coming(&|| cancel.load(Ordering::SeqCst), COMING_MS) {
             Some(model) => model.respond(request, log, cancel, reply, sink),
             None if cancel.load(Ordering::SeqCst) => Ok(()),
             None => Err(reply::error("paused")),
@@ -107,16 +135,18 @@ impl Model for Switch {
         }
     }
 
-    /// What learns can wait: with the app on hold it goes on afterwards, and one that had already gone out is cut.
+    /// What learns can wait: with the app on hold it goes on afterwards, and one that had already gone out is cut. Whoever asks
+    /// tries again what was «cancelled», but not what the user does not want to be learned from: that ends here.
     fn reflect(&self, request: &TextRequest, log: &Log, cancel: &AtomicBool) -> Result<String, ModelError> {
-        let cancelled = || ModelError::new("cancelled", "");
-        let model = self.coming(cancel, f64::INFINITY).ok_or_else(cancelled)?;
+        let is_over = || cancel.load(Ordering::SeqCst) || !self.may_learn();
+        let why = || ModelError::new(if self.may_learn() { "cancelled" } else { "forgotten" }, "");
+        let model = self.coming(&is_over, f64::INFINITY).ok_or_else(why)?;
         let (cut, done) = (AtomicBool::new(false), AtomicBool::new(false));
         std::thread::scope(|threads| {
             threads.spawn(|| {
                 let mut now = self.lock();
                 while !done.load(Ordering::SeqCst) {
-                    if cancel.load(Ordering::SeqCst) || !now.as_ref().is_some_and(|now| Arc::ptr_eq(now, &model)) {
+                    if is_over() || !now.as_ref().is_some_and(|now| Arc::ptr_eq(now, &model)) {
                         return cut.store(true, Ordering::SeqCst);
                     }
                     now = self.wait(now);
@@ -125,7 +155,7 @@ impl Model for Switch {
             let result = model.reflect(request, log, &cut);
             done.store(true, Ordering::SeqCst);
             // Whatever a connection says when it is cut, it was cut.
-            if result.is_err() && cut.load(Ordering::SeqCst) { Err(cancelled()) } else { result }
+            if !self.may_learn() || result.is_err() && cut.load(Ordering::SeqCst) { Err(why()) } else { result }
         })
     }
 }
@@ -186,6 +216,43 @@ mod tests {
         switch.set(None);
         assert_eq!(thread.join().unwrap().unwrap_err().code, "cancelled");
         assert!(now_ms() - began < 10_000.0);
+    }
+
+    /// The memory turned off, or what was asked forgotten: while it waits on hold, with the answer on its way and before that.
+    #[test]
+    fn what_the_user_does_not_want_learned_is_not_asked_again() {
+        for (on_hold, by_forgetting) in [(true, false), (true, true), (false, false), (false, true)] {
+            let model = Arc::new(learner(20_000.0));
+            let switch = Switch::new(model.clone());
+            let wanted = Arc::new(AtomicBool::new(true));
+            let (learning, asked) = (switch.clone(), wanted.clone());
+            switch.learn_while(Box::new(move || asked.load(Ordering::SeqCst)));
+            if on_hold {
+                switch.set(None);
+            }
+            let began = now_ms();
+            let thread = std::thread::spawn(move || learning.reflect(&learn("a"), &Log::none(), &AtomicBool::new(false)));
+            sleep_ms(60.0);
+            if by_forgetting {
+                switch.forget();
+            } else {
+                wanted.store(false, Ordering::SeqCst);
+            }
+            assert_eq!(thread.join().unwrap().unwrap_err().code, "forgotten");
+            assert!(now_ms() - began < 10_000.0);
+            switch.set(Some(model.clone()));
+            assert_eq!(switch.reflect(&learn("b"), &Log::none(), &AtomicBool::new(false)).unwrap_err().code, "forgotten");
+            assert_eq!(model.reflections.lock().unwrap().len(), usize::from(!on_hold));
+        }
+    }
+
+    #[test]
+    fn what_is_asked_after_forgetting_is_learned_from() {
+        let switch = Switch::new(Arc::new(learner(0.0)));
+        switch.forget();
+        assert!(switch.reflect(&learn("a"), &Log::none(), &AtomicBool::new(false)).is_err());
+        switch.respond(&order(), &Log::none(), &AtomicBool::new(false), &ReplyBox::default(), &mut Collect::default()).unwrap();
+        assert_eq!(switch.reflect(&learn("b"), &Log::none(), &AtomicBool::new(false)).unwrap(), "learned");
     }
 
     fn order() -> Request {

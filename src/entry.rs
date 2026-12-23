@@ -468,10 +468,11 @@ fn commands(request: &mut Request, ctx: &Ctx) -> (u16, Value) {
         }
         // What was asked before and how it ended, which every task starts with.
         (Method::Get, "/conversation") => (200, json!({"ok": true, "conversation": ctx.memory.conversation.export()})),
-        (Method::Post, "/forget") => {
-            ctx.memory.conversation.clear();
-            (200, json!({"ok": true}))
-        }
+        (Method::Post, "/forget") => match ctx.shell.live().map(|live| live.forget_asked()) {
+            Some(true) => (200, json!({"ok": true})),
+            Some(false) => (500, error("failed", "It could not be deleted from the disk.")),
+            None => (503, error("closing", "The app is closing.")),
+        },
         (Method::Post, "/memory") => match body.get("enabled").and_then(Value::as_bool) {
             Some(on) => {
                 ctx.memory.set_enabled(on);

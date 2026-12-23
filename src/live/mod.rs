@@ -35,6 +35,9 @@ use switch::{Behind, Switch};
 /// the whole time.
 const SETTLE_MS: f64 = if cfg!(test) { 3000.0 } else { 8000.0 };
 
+/// The file with what the user has asked, in the data folder.
+pub const ASKED: &str = "conversation.json";
+
 /// The talk key, if there is one, and whether the focused app does not see it.
 pub type Talk = Option<(TalkKey, bool)>;
 
@@ -149,6 +152,8 @@ impl Live {
             thread: Mutex::new(None),
             panel: OnceLock::new(),
         });
+        let memory = live.memory.clone();
+        live.switch.learn_while(Box::new(move || memory.is_enabled()));
         let was = live.wanted(&live.lock(), false);
         let me = live.clone();
         let thread = std::thread::Builder::new()
@@ -282,6 +287,15 @@ impl Live {
         }
         self.settle();
         Ok(())
+    }
+
+    /// Forgets what the user has asked: a task left half way does not go on, and nothing is learned from any. False if it is
+    /// still on the disk.
+    pub fn forget_asked(&self) -> bool {
+        self.memory.conversation.clear();
+        self.switch.forget();
+        self.shell.forgotten();
+        !self.data.join(ASKED).exists()
     }
 
     /// What opens the panel, once there is one.

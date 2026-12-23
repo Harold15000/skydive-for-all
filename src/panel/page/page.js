@@ -530,7 +530,7 @@ function memory() {
     if (!learned || same(learned, shown)) return;
     shown = learned;
     list();
-    fill(facts, shown.facts.map(f => item(capital(f.app), f.text, 'forget_fact', f.app)));
+    fill(facts, shown.facts.map(f => item(capital(f.app), f.text, 'forget_fact', f.id)));
     fill(lessons, shown.lessons.map(l => item(l, null, 'forget_lesson', l)));
     programs.hidden = !shown.facts.length;
     advice.hidden = !shown.lessons.length;

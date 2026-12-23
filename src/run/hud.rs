@@ -84,6 +84,8 @@ impl Default for Hud {
 }
 
 const KEPT: [Phase; 2] = [Phase::Failed, Phase::Stopped];
+/// From these, the user can make the task go on.
+const CONTINUED: [Phase; 3] = [Phase::Paused, Phase::Failed, Phase::Unverified];
 
 /// Why something was not done, for the user.
 fn reason_text(reason: Rejection) -> &'static str {
@@ -176,7 +178,7 @@ impl Hud {
 
     /// Continue is only requested by the user, and only when the agent released. A stopped task is finished.
     pub fn is_resumable(&self) -> bool {
-        matches!(self.phase, Phase::Paused | Phase::Failed | Phase::Unverified)
+        CONTINUED.contains(&self.phase)
     }
 
     /// Something does not work, and nobody has done anything about it yet.
@@ -304,6 +306,16 @@ impl Hud {
             self.put(half_way);
         } else if let Some(c) = self.covered.as_mut().filter(|c| c.phase == Phase::Failed && !c.of_the_app) {
             *c = half_way;
+        }
+    }
+
+    /// The task that could be continued cannot any more: there is nothing to say of it.
+    pub fn forget_task(&mut self) {
+        let is_a_task = |phase: Phase, of_the_app: bool| CONTINUED.contains(&phase) && !of_the_app;
+        if is_a_task(self.phase, self.of_the_app) {
+            self.set(Phase::Ready, None);
+        } else if self.covered.as_ref().is_some_and(|c| is_a_task(c.phase, c.of_the_app)) {
+            self.covered = None;
         }
     }
 
@@ -440,6 +452,29 @@ mod tests {
         h.voice(true);
         h.voice(false);
         assert!(h.has_failed());
+    }
+
+    #[test]
+    fn a_task_that_is_forgotten_leaves_nothing_to_go_on_with() {
+        let mut h = Hud::default();
+        for reason in [Rejection::AppPaused, Rejection::TakeoverClick] {
+            h.apply(&ev(EventKind::Stopped, 1).reason(reason));
+            h.forget_task();
+            assert_eq!((h.phase(), h.detail(), h.is_resumable()), (Phase::Ready, None, false));
+        }
+        h.apply(&ev(EventKind::Failed, 2).reason(Rejection::BudgetSpent));
+        h.voice(true);
+        h.forget_task();
+        assert_eq!(h.phase(), Phase::Listening);
+        h.voice(false);
+        assert_eq!(h.phase(), Phase::Ready);
+        // How one ended that could not go on anyway stays, and so does what does not work in the app.
+        h.apply(&ev(EventKind::Finished, 3).note("Calculator open"));
+        h.forget_task();
+        assert_eq!(h.detail(), Some("Calculator open"));
+        h.fail("The capture has stopped.");
+        h.forget_task();
+        assert_eq!(h.phase(), Phase::Failed);
     }
 
     #[test]

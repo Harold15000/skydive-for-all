@@ -1,14 +1,13 @@
 //! What the window of the settings can change: this list and nothing else. Each value is looked at here, whoever sends it.
 
-use std::collections::HashSet;
-
 use serde_json::{Value, json};
 
-use super::state::LANGUAGES;
+use super::state::{LANGUAGES, RECIPES, fact_id};
 use super::{Panel, Wrong};
 use crate::app::NoVoice;
 use crate::companion::Companion;
-use crate::core::memory::Change;
+use crate::core::clock::sleep_ms;
+use crate::core::files::replace_private;
 use crate::core::pen::Pen;
 use crate::core::talk::TalkKey;
 use crate::live::parts;
@@ -44,6 +43,11 @@ fn failed(text: &str, why: &str) -> Wrong {
     let mut wrong = Wrong::say(500, "failed", text);
     wrong.message = wrong.message.replace("{why}", &ui().diagnostic(why));
     wrong
+}
+
+/// It only says that something is forgotten if it is gone from the disk too: if not, it would be back the next time.
+fn forgets(is_gone: bool) -> Result<(), Wrong> {
+    if is_gone { Ok(()) } else { Err(Wrong::say(500, "failed", "failed")) }
 }
 
 /// An amount as people write it: `7.50`, `7,50` or `7,50 $`. In some places `1.000` is a thousand and in others it is one:
@@ -148,18 +152,20 @@ impl Panel {
                 write("catalog", yes(on))?;
             }
             "forget_recipe" => {
-                self.memory.remove(text(value)?);
+                let id = text(value)?;
+                self.memory.remove(id);
+                self.leave_out("recipes", &|r| r["id"] == id)?;
             }
             "forget_fact" => {
-                let change = Change::Fact { app: text(value)?.to_string(), text: String::new() };
-                self.memory.apply(change, &HashSet::new(), "panel").map_err(|_| not_understood())?;
+                let id = text(value)?;
+                let is_it = |f: &Value| fact_id(f) == id;
+                self.leave_out("app_facts", &is_it)?;
+                // What is learned at this same moment could bring it back.
+                let facts = self.memory.export()["app_facts"].take();
+                forgets(!facts.as_array().is_some_and(|facts| facts.iter().any(is_it)))?;
             }
-            "forget_lesson" => {
-                if !self.lessons.forget(text(value)?) {
-                    return Err(Wrong::say(500, "failed", "failed"));
-                }
-            }
-            "forget_asked" => self.memory.conversation.clear(),
+            "forget_lesson" => forgets(self.lessons.forget(text(value)?))?,
+            "forget_asked" => forgets(live.forget_asked())?,
             "limit" => {
                 let amount = dollars(value).ok_or_else(|| Wrong::say(400, "value", "limit_wrong"))?;
                 keep("budget_usd", &amount.to_string())?;
@@ -207,6 +213,33 @@ impl Panel {
             return Err(Wrong::say(504, "timeout", "not_yet"));
         }
         Ok(said)
+    }
+
+    /// Takes something out of the file of what is learned, if it is there. The app reads it again, as when somebody changes it
+    /// by hand.
+    fn leave_out(&self, list: &str, is_it: &dyn Fn(&Value) -> bool) -> Result<(), Wrong> {
+        let path = self.live()?.data().join(RECIPES);
+        let date = || std::fs::metadata(&path).and_then(|file| file.modified()).ok();
+        let leave_out = || -> std::io::Result<()> {
+            let was = date();
+            let mut all: Value = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
+            let Some(items) = all.get_mut(list).and_then(Value::as_array_mut) else { return Ok(()) };
+            let had = items.len();
+            items.retain(|item| !is_it(item));
+            if items.len() == had {
+                return Ok(());
+            }
+            let left = serde_json::to_string_pretty(&all)?;
+            loop {
+                replace_private(&path, left.as_bytes())?;
+                // The app knows that the file is another by its date, and two writes in a row can have the same one.
+                if date() != was {
+                    return Ok(());
+                }
+                sleep_ms(20.0);
+            }
+        };
+        forgets(leave_out().is_ok() || !path.exists())
     }
 
     /// The value of `screens` with this one on or off. With all of them on it is `all`, also for the ones that are plugged in

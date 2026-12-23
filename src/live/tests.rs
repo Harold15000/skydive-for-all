@@ -1,13 +1,13 @@
 //! The settings changing with the whole session running, over fake parts. The window of the settings is tested over the same.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use serde_json::Value;
 
 use super::*;
 use crate::core::clock::sleep_ms;
 use crate::core::event::EventKind;
-use crate::core::model::{Model, ScriptedModel};
+use crate::core::model::{Model, ModelOptions, ScriptedModel, TextRequest};
 use crate::core::os::Os;
 use crate::core::rejection::Rejection;
 use crate::core::talk::TalkGesture;
@@ -59,11 +59,11 @@ fn starting(name: &str, settings: &str, key: Option<&str>, meanwhile: impl Fn(&S
     let config = Config::load(&data);
     let key = key.and_then(Key::new);
     let switch = Switch::new(Arc::new(ScriptedModel::new(|_| vec!["wait 3000".into()])));
-    let session = Session::over(switch.clone(), key.is_some().then(|| voice.parts.clone()));
+    let memory = Arc::new(Memory::load(data.join("recipes.json"), Os::Linux));
+    let session = Session::over(switch.clone(), key.is_some().then(|| voice.parts.clone()), memory.clone());
     let shell = Shell::new(Box::new(|_| {}), Box::new(|| {}), parts::no_voice(&config, key.as_ref()), config.talk_key.label());
     shell.set_companion(config.companion, Some(data.clone()));
     shell.attach(session.run.clone());
-    let memory = Arc::new(Memory::load(data.join("recipes.json"), Os::Linux));
     let (log, logged) = Log::memory();
     meanwhile(&shell);
     let live = Live::start(Setup {
@@ -176,6 +176,30 @@ fn on_hold_nobody_listens_and_nothing_is_connected() {
     a.session.events.lock().unwrap().clear();
     a.shell.resume();
     assert!(until(|| a.session.events.lock().unwrap().iter().any(|e| e.kind.is_terminal())));
+}
+
+/// Forgetting what was asked, on hold: the task that the pause cut does not go on, and nothing is learned from it later.
+#[test]
+fn what_is_forgotten_does_not_come_back_with_the_app() {
+    let a = app("forgotten", "voice_languages = es\n", Some("one"));
+    a.session.run.submit("rellena el formulario");
+    a.session.wait_for(EventKind::Command);
+    a.shell.set_paused(true);
+    a.shell.event(&a.session.wait_for(EventKind::Stopped));
+    assert!(until(|| a.session.run.can_continue() && a.data.join(ASKED).exists()));
+    let learning = a.switch.clone();
+    let request = TextRequest { options: ModelOptions::default(), instructions: String::new(), input: "a".into(), images: vec![], max_output: 100 };
+    let thread = std::thread::spawn(move || learning.reflect(&request, &Log::none(), &AtomicBool::new(false)));
+    assert!(a.live.forget_asked());
+    assert_eq!(thread.join().unwrap().unwrap_err().code, "forgotten");
+    a.shell.set_paused(false);
+    assert!(a.live.wait(5000.0));
+    let shown = a.shell.status();
+    assert_eq!((shown["phase"].as_str(), shown["resumable"].as_bool()), (Some("ready"), Some(false)));
+    assert!(!a.session.run.can_continue() && !a.data.join(ASKED).exists());
+    // Something else keeps it on the disk: whoever asked has to know.
+    std::fs::create_dir(a.data.join(ASKED)).unwrap();
+    assert!(!a.live.forget_asked());
 }
 
 /// A microphone can take seconds to open, and the key is of the other programs before that.

@@ -598,7 +598,8 @@ fn what_it_learned_is_seen_and_forgotten() {
 
     let all = r.page(&key, "GET", "/panel/memory", "").json();
     assert_eq!((&all["recipes"][0]["name"], &all["recipes"][0]["factory"]), (&json!("pon un vídeo de {tema}"), &json!(false)));
-    assert_eq!(all["facts"], json!([{"app": "chrome", "text": "ctrl+l goes to the address bar"}]));
+    let fact = &all["facts"][0];
+    assert_eq!((&fact["app"], &fact["text"]), (&json!("chrome"), &json!("ctrl+l goes to the address bar")));
     assert_eq!(all["lessons"], json!(["In Calculator, Esc clears", "<img src=x onerror=alert(1)>"]));
     assert_eq!((&all["asked"], &all["catalog"]), (&json!(0), &r.a.memory.export()["catalog"]));
     if all["catalog"].is_null() {
@@ -607,13 +608,47 @@ fn what_it_learned_is_seen_and_forgotten() {
 
     sleep_ms(20.0);
     r.changed(&key, "forget_recipe", all["recipes"][0]["id"].clone());
-    r.changed(&key, "forget_fact", json!("chrome"));
-    let s = r.changed(&key, "forget_lesson", json!("In Calculator, Esc clears"));
+    r.changed(&key, "forget_fact", fact["id"].clone());
+    let s =r.changed(&key, "forget_lesson", json!("In Calculator, Esc clears"));
     assert_ne!(s["memory"]["mark"], mark, "the page learns that the list is another");
     let all = r.page(&key, "GET", "/panel/memory", "").json();
     assert_eq!((&all["facts"], all["lessons"].as_array().map(Vec::len)), (&json!([]), Some(1)));
     assert!(all["recipes"].as_array().unwrap().iter().all(|r| r["factory"] == true), "{all}");
     assert!(r.a.memory.search("pon un vídeo de gatos", None, &[]).recipes.is_empty());
+}
+
+/// What somebody wrote by hand has no system, or capitals. And what stays on the disk would be back the next time.
+#[test]
+fn it_forgets_exactly_what_is_shown_or_says_that_it_could_not() {
+    let r = Room::new("forget", "", Some("one"));
+    let key = r.enter();
+    let file = r.a.data.join("recipes.json");
+    let known = json!([
+        {"app": "Chrome", "text": "by hand"},
+        {"app": "chrome", "system": "windows", "text": "on Windows"},
+        {"app": "chrome", "system": "linux", "text": "on Linux"},
+    ]);
+    std::fs::write(&file, json!({"app_facts": known, "recipes": [{"id": "r1", "when": "x"}], "note": "of the user"}).to_string()).unwrap();
+    let shown = || r.page(&key, "GET", "/panel/memory", "").json()["facts"].as_array().unwrap().clone();
+    for left in [vec!["on Windows", "on Linux"], vec!["on Linux"]] {
+        r.changed(&key, "forget_fact", shown()[0]["id"].clone());
+        assert_eq!(shown().iter().map(|f| f["text"].as_str().unwrap()).collect::<Vec<_>>(), left);
+    }
+    assert!(std::fs::read_to_string(&file).unwrap().contains("of the user"));
+
+    // Nothing can be written there now.
+    let taken = ["recipes.new", "recipes.json.tmp"].map(|name| r.a.data.join(name));
+    taken.iter().for_each(|path| std::fs::create_dir(path).unwrap());
+    std::fs::create_dir(r.a.data.join("conversation.json")).unwrap();
+    let fact = shown()[0]["id"].clone();
+    for (what, value) in [("forget_fact", fact.clone()), ("forget_recipe", json!("r1")), ("forget_asked", json!(true))] {
+        assert_eq!(r.change(&key, what, value).status, 500, "{what}");
+    }
+    assert_eq!(shown().len(), 1);
+    taken.iter().for_each(|path| std::fs::remove_dir(path).unwrap());
+    r.changed(&key, "forget_fact", fact);
+    r.changed(&key, "forget_recipe", json!("r1"));
+    assert!(!std::fs::read_to_string(&file).unwrap().contains("r1") && shown().is_empty());
 }
 
 fn recipe(when: &str, said: &str) -> Change {

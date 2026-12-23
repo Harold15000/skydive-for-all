@@ -8,7 +8,7 @@ use super::{Panel, Wrong};
 use crate::app::{NoVoice, TURN_CHOICES};
 use crate::core::pen;
 use crate::core::talk::TalkKey;
-use crate::live::{Live, parts};
+use crate::live::{ASKED, Live, parts};
 use crate::locale::ui;
 use crate::openai::key::Key;
 
@@ -19,8 +19,15 @@ pub const LANGUAGES: [&str; 57] = [
     "sk", "sl", "sr", "sv", "sw", "ta", "th", "tl", "tr", "uk", "ur", "vi", "zh",
 ];
 
+pub(super) const RECIPES: &str = "recipes.json";
 /// The files of what is learned and asked. When one changes, the page asks for the list again.
-const LEARNED: [&str; 4] = ["recipes.json", "catalog.json", "lessons.md", "conversation.json"];
+const LEARNED: [&str; 4] = [RECIPES, "catalog.json", "lessons.md", ASKED];
+
+/// What tells one thing it knows of a program from the others: of the same program there can be several, of another system or
+/// written by hand.
+pub(super) fn fact_id(fact: &Value) -> String {
+    json!(["app", "system", "text"].map(|key| fact[key].as_str().unwrap_or(""))).to_string()
+}
 
 impl Panel {
     /// The settings while the app runs. There is none only while it opens or closes.
@@ -93,7 +100,7 @@ impl Panel {
                 json!({"id": r["id"], "name": name, "app": r["app"], "factory": r["origin"] == "factory"})
             })
             .collect();
-        let facts: Vec<Value> = list("app_facts").iter().map(|f| json!({"app": f["app"], "text": f["text"]})).collect();
+        let facts: Vec<Value> = list("app_facts").iter().map(|f| json!({"id": fact_id(f), "app": f["app"], "text": f["text"]})).collect();
         let lessons: Vec<String> = self.lessons.text().lines().map(|l| l.strip_prefix("- ").unwrap_or(l).to_string()).collect();
         json!({
             "recipes": recipes,
