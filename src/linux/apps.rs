@@ -8,7 +8,7 @@ use std::sync::Mutex;
 
 use super::compositor::{Compositor, Window};
 use crate::core::clock::now_ms;
-use crate::core::desktop::{AppLaunch, likeliest};
+use crate::core::desktop::{AppLaunch, SURE, likeliest};
 use crate::core::safety::Pid;
 
 /// The list is re-read at most this often (unless the requested app is missing).
@@ -355,7 +355,12 @@ fn choose(
     };
     match (installed, likeliest(best(true), is_for_a_monitor.then(|| best(false)).flatten())) {
         (Some((by_name, _)), Some((by_window, w))) if by_window > by_name => Some(window_launch(w.title.clone(), w)),
-        (Some((_, e)), _) => Some(entry_launch(&e, &e.exec)),
+        (Some((_, e)), likely) => {
+            // Its class did not say so.
+            let is_its = |score: u32| is_for_a_monitor && score >= SURE && e.new_window.is_none();
+            let only = likely.filter(|(score, _)| is_its(*score)).map(|(_, w)| w.id);
+            Some(AppLaunch { only, ..entry_launch(&e, &e.exec) })
+        }
         (None, Some((_, w))) => Some(window_launch(w.title.clone(), w)),
         (None, None) => None,
     }
@@ -540,6 +545,23 @@ mod tests {
         // One that can open another window opens it.
         let other = app(browser(), &[]);
         assert_eq!((other.launch.as_str(), other.window, other.only), ("web --new-window", None, None));
+    }
+
+    /// Started by a script, its entry does not say of which class its windows are.
+    #[test]
+    fn a_window_known_by_its_title_can_be_the_only_one_of_its_app() {
+        let there: Option<&dyn Fn(&Window) -> bool> = Some(&on_the_second);
+        let chat = parse("run-it", "[Desktop Entry]\nType=Application\nName=Chat\nExec=run-it\n", &Languages::default()).unwrap();
+        let only = |title: &str, x: f64, there| {
+            let windows = [window(1, "electron", title, x)];
+            let app = choose(&["chat"], Some((100, chat.clone())), &windows, &windows, there).unwrap();
+            assert_eq!((app.launch.as_str(), app.window), ("run-it", None));
+            app.only
+        };
+        assert_eq!(only("General - Chat", 1000.0, there), Some(1), "it is already where it is wanted");
+        assert_eq!(only("General - Chat", 0.0, there), Some(1));
+        assert_eq!(only("General - Chat", 1000.0, None), None, "nobody says where: as always");
+        assert_eq!(only("Chat rooms of the world - Web", 1000.0, there), None, "it can be a page");
     }
 
     #[test]

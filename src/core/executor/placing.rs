@@ -123,7 +123,7 @@ impl Placing {
         (now - *self.known_since.get_or_insert(now) >= patience).then_some(is_asked)
     }
 
-    /// Somebody wants the app on this monitor and it does not open another window: the one it has elsewhere is the only one.
+    /// Somebody wants the app on this monitor and it does not open another window: the one it has is the only one.
     fn only_window(&self) -> Option<(u64, Rect)> {
         let at = self.at.filter(|at| at.is_asked && !self.is_settled && now_ms() >= self.nothing_until)?;
         Some((self.app.only?, at.display))

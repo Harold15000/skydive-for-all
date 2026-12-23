@@ -223,7 +223,7 @@ enum Pick {
 fn what_to_open(by_name: u32, by_window: u32, is_here: bool, is_its: bool) -> Pick {
     if by_window > by_name && (is_here || !is_its) {
         Pick::Window
-    } else if !is_here && by_window >= SURE {
+    } else if by_window >= SURE {
         Pick::AppOrWindow
     } else {
         Pick::App
@@ -315,7 +315,7 @@ pub fn find(name: &str, own: Pid, on: Option<&dyn Fn(HWND) -> bool>) -> Option<A
             Some(match what_to_open(by_name, by_window, is_here, !is_here && is_of(&app, h, pid)) {
                 Pick::Window => window_launch(title, h, pid),
                 Pick::App => app,
-                Pick::AppOrWindow => AppLaunch { only: Some(winlist::raw(h)), ..app },
+                Pick::AppOrWindow => AppLaunch { only: on.map(|_| winlist::raw(h)), ..app },
             })
         }
         (Some((_, app)), None) => Some(app),
@@ -404,8 +404,8 @@ mod tests {
         // «chrome», with «YouTube - Google Chrome» open: it is chrome.exe, and the name in the Start menu only has that word.
         assert_eq!(what_to_open(50, 90, true, true), Pick::Window);
         assert_eq!(what_to_open(50, 90, false, true), Pick::AppOrWindow);
-        // «discord»: it can be the only one it has.
-        assert_eq!(what_to_open(100, 90, true, true), Pick::App);
+        // «discord»: it can be the only one it has, wherever it is.
+        assert_eq!(what_to_open(100, 90, true, true), Pick::AppOrWindow);
         assert_eq!(what_to_open(100, 90, false, true), Pick::AppOrWindow);
         // «notes», with a notes.exe that is not in the Start menu and Sticky Notes, that is.
         assert_eq!(what_to_open(50, 90, false, false), Pick::Window);
