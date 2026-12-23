@@ -97,6 +97,14 @@ impl Placing {
         self.at.filter(|_| !self.is_settled && !self.is_over() && self.name.eq_ignore_ascii_case(name))
     }
 
+    /// The window in front is of the app. If somebody wants it on a monitor, the one that was already in front only counts if it is
+    /// known to be its own: by the title, a page about WordPress can be Word.
+    fn is_in_front(&self, desktop: &dyn Desktop) -> bool {
+        let is_known = |window: Option<u64>| window == self.app.window || window == self.app.elsewhere;
+        let may_be_another = self.at.is_some_and(|at| at.is_asked) && self.front.is_some() && !is_known(self.front);
+        desktop.is_in_front(&self.app) && !(may_be_another && desktop.front_window().map(|w| w.id) == self.front)
+    }
+
     /// This window is what opening the app had to bring.
     fn is_the_one(&self, window: u64) -> bool {
         !self.known.contains(&window) || (!self.is_settled && self.app.window == Some(window))
@@ -136,12 +144,12 @@ impl Executor {
         } else if !placing.has_place() {
             return None;
         }
-        if !self.desktop.is_in_front(&placing.app) {
+        if !placing.is_in_front(&*self.desktop) {
             let (window, display) = placing.only_window()?;
             let has_moved = self.take_to(window, display);
             let placing = self.placing.as_mut()?;
             // It can get there without the keyboard, and what comes next is for it: it is asked again.
-            if has_moved && !self.desktop.is_in_front(&placing.app) {
+            if has_moved && !placing.is_in_front(&*self.desktop) {
                 placing.app.window = Some(window);
                 placing.nothing_until = now_ms() + ASK_AGAIN_MS;
                 return None;

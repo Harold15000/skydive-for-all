@@ -596,6 +596,34 @@ fn an_app_with_a_single_window_brings_that_one() {
     }
 }
 
+/// «Open Word on the right», with «WordPress - Chrome» in front: by its title it could be Word, which is still starting.
+#[test]
+fn a_window_that_was_in_front_and_may_not_be_of_the_app_stays_where_it_is() {
+    let mut b = Bench::opening_on("right", true);
+    b.desktop.bring(1, 7, "calculatorapp", b.display("main"));
+    b.desktop.is_slow.store(true, Ordering::SeqCst);
+    let opened = b.run("open_app calculator");
+    assert_eq!(opened.code(), Some("not_in_front"), "what comes next would be for the other one: {opened:?}");
+    assert!(b.desktop.moved.lock().unwrap().is_empty());
+    // The one of the app goes there when it comes up.
+    b.desktop.bring(CALCULATOR_WINDOW, CALCULATOR, "calculatorapp", b.display("main"));
+    assert_eq!(b.exec.place_opened(), Some(Placed::Moved));
+    assert_eq!(b.calculators(), [(CALCULATOR_WINDOW, "right")]);
+}
+
+/// The same with Discord, that has its window on the left, and a web page about Discord in front.
+#[test]
+fn the_only_window_of_an_app_goes_although_another_one_in_front_has_its_name() {
+    let mut b = Bench::opening_on("right", true);
+    b.desktop.bring(5, CALCULATOR, "calculatorapp", b.display("left"));
+    b.desktop.bring(1, 7, "calculatorapp", b.display("main"));
+    b.desktop.is_slow.store(true, Ordering::SeqCst);
+    let opened = b.run("open_app calculator");
+    assert!(opened.ran(), "{opened:?}");
+    assert_eq!(b.desktop.moved.lock().unwrap().iter().map(|(id, _)| *id).collect::<Vec<_>>(), [5]);
+    assert_eq!(b.desktop.front_window().map(|w| w.id), Some(5));
+}
+
 /// Discord only has one window too, and does not say so: opened again, it asks for attention where it is and nothing comes up.
 #[test]
 fn an_app_that_opens_nothing_brings_the_window_it_has() {
