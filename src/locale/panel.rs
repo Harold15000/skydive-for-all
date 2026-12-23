@@ -172,6 +172,7 @@ const TEXTS: &[(&str, &str, &str)] = &[
     ("steps_about", "When it runs out of them, it stops.", "Cuando se le acaban, se para."),
     ("language", "Language of the app", "Idioma de la aplicación"),
     ("language_auto", "The one of the system", "El del sistema"),
+    ("language_env", "It comes from SKYDIVE_LANG, a variable of your system.", "Viene de SKYDIVE_LANG, una variable de tu sistema."),
     // What happens with a change.
     ("saved", "Saved", "Guardado"),
     (

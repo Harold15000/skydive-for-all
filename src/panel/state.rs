@@ -74,6 +74,7 @@ impl Panel {
                 "steps": config.max_turns,
                 "steps_choices": steps.collect::<Vec<_>>(),
                 "language": config.language,
+                "language_env": crate::locale::env_wins(),
             },
             "open_on": live.raw("open_on").filter(|v| !v.is_empty()).unwrap_or_else(|| "usual".into()),
         }))

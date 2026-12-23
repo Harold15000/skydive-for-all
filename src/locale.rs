@@ -25,6 +25,11 @@ pub fn choose(setting: &str) {
     LANGUAGE.store(chosen.number(), Ordering::Relaxed);
 }
 
+/// Whether the variable chooses the language, whatever the settings say.
+pub fn env_wins() -> bool {
+    std::env::var("SKYDIVE_LANG").is_ok()
+}
+
 /// The language in use. English if nobody chose one.
 pub fn ui() -> Locale {
     let number = LANGUAGE.load(Ordering::Relaxed);

@@ -646,12 +646,17 @@ function general() {
   updates.push(({general: g}) => { cursor.hidden = g.cursor === null; });
   // Each language with its own name, for whoever does not understand this one.
   const tongues = () => [['auto', t('language_auto')], ['es', 'Español'], ['en', 'English']];
+  const tongue = choice('language', t('language'), t('language_env'), tongues, s => s.general.language);
+  updates.push(({general: g}) => {
+    note(tongue, t('language_env'), g.language_env);
+    $('c-language').disabled = g.language_env;
+  });
   return [
     el('h2', {textContent: t('general_title')}), about, autostart,
     choice('pilot', t('pilot'), t('pilot_about'), pilots, s => s.general.pilot),
     cursor,
     choice('steps', t('steps'), t('steps_about'), s => s.general.steps_choices, s => s.general.steps),
-    choice('language', t('language'), null, tongues, s => s.general.language),
+    tongue,
   ];
 }
 
