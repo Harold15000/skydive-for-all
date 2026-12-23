@@ -16,7 +16,7 @@ use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSBackingStoreType, NSMenu, NSMenuItem, NSView, NSWindow,
     NSWindowCollectionBehavior, NSWindowStyleMask, NSWorkspace,
 };
-use objc2_foundation::{NSError, NSObject, NSPoint, NSRect, NSSize, NSString, NSURL, NSURLErrorCancelled, NSURLRequest};
+use objc2_foundation::{NSError, NSNotification, NSObject, NSPoint, NSRect, NSSize, NSString, NSURL, NSURLErrorCancelled, NSURLRequest};
 
 use crate::locale::ui;
 use crate::panel::window::{SIZE, Way};
@@ -94,6 +94,14 @@ define_class!(
     unsafe impl NSObjectProtocol for Delegate {}
 
     unsafe impl NSApplicationDelegate for Delegate {
+        /// With its icon in the Dock and its menu bar, while it is open. Not before this moment: since macOS 10.15, the menus
+        /// of whoever asks for them earlier do not answer until another app has been in front.
+        #[unsafe(method(applicationDidFinishLaunching:))]
+        fn launched(&self, _notification: &NSNotification) {
+            NSApplication::sharedApplication(self.mtm()).setActivationPolicy(NSApplicationActivationPolicy::Regular);
+            with_shown(Shown::front);
+        }
+
         #[unsafe(method(applicationShouldTerminateAfterLastWindowClosed:))]
         fn last_window_closed(&self, _app: &NSApplication) -> bool {
             true
@@ -275,8 +283,6 @@ pub fn main() -> Result<(), String> {
     drop(lines);
 
     let app = NSApplication::sharedApplication(mtm);
-    // With its icon in the Dock and its menu bar, while it is open.
-    app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
     app.setMainMenu(Some(&menus(mtm)));
     let delegate = Delegate::new(mtm);
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
@@ -299,7 +305,6 @@ pub fn main() -> Result<(), String> {
     window.center();
     let shown = Shown { window, view, _delegate: delegate };
     shown.load(&first);
-    shown.front();
     SHOWN.with(|slot| slot.set(shown).map_err(|_| "two windows"))?;
 
     let reads = || {
