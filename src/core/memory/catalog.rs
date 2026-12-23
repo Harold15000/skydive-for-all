@@ -51,7 +51,7 @@ pub struct Entry {
     replaces: Vec<String>,
     many: bool,
     said: BTreeMap<String, Vec<String>>,
-    /// The words of its «when», and of all the ways to ask for it.
+    /// The words of its «when», and all the ones that are used to ask for it.
     when: HashSet<String>,
     words: HashSet<String>,
     ways: Ways,
@@ -123,14 +123,20 @@ impl Catalog {
     }
 }
 
+/// What goes with a name or with a text, whatever the task.
+const NAMING: &str = "named called titled with its name saying telling llamado llamada llame nombre diciendo diga nommé appelé nom disant \
+    namens genannt chamado chamada chame nome dizendo chiamato chiamata dicendo";
+
 impl Entry {
     fn new(r: Written, os: Os, ids: &RandomState) -> Entry {
         let version = fingerprint(r.steps.iter().chain(&r.avoid));
         let key = if os == Os::Mac { "cmd+" } else { "ctrl+" };
         let here = |lines: Vec<String>| lines.into_iter().map(|l| l.replace("mod+", key)).collect();
-        let ways = Ways::new(r.said.values().flatten().chain([&r.when]), &r.not);
         let when = set(&r.when);
-        let words = r.said.values().flatten().flat_map(|p| terms(p)).chain(when.iter().cloned()).collect();
+        let ways = || r.said.values().flatten().chain([&r.when]);
+        let names = ways().chain(&r.steps).flat_map(|text| text.split(['{', '}']).skip(1).step_by(2));
+        let words = ways().flat_map(|way| terms(way)).chain(names.flat_map(terms)).chain(terms(NAMING)).collect();
+        let ways = Ways::new(ways(), &r.not);
         let recipe = Recipe {
             id: format!("f{:08x}", ids.hash_one(&r.id) as u32),
             when: r.when,
@@ -165,20 +171,20 @@ impl Entry {
 
     /// Whether a recipe of the user, with this «when» and this «said», is for the same task, or for a case of it.
     pub fn same_task(&self, when: &str, said: &str) -> bool {
-        alike(&set(when), &self.when) || [when, said].iter().any(|text| !self.asked_by(&Said::new(text)).is_empty())
+        set(when) == self.when || [when, said].iter().any(|text| !self.asked_by(&Said::new(text)).is_empty())
     }
 
-    /// Whether one of the user that was written to correct this one does so. For one case of it, «a hotel in Bilbao», it is
-    /// a recipe of its own.
+    /// Whether one of the user that was written to correct this one does so. For one case of it, «a hotel in Bilbao» or «in
+    /// {city} with a pool», it is a recipe of its own.
     pub fn is_corrected_by(&self, when: &str, said: &str) -> bool {
-        let is_any = |text: &&str| text.contains('{') || is_in(&set(text), &self.words);
-        alike(&set(when), &self.when) || (!self.many && self.same_task(when, said) && [when, said].iter().any(is_any))
+        let is_whole = |text: &&str| is_in(&set(text), &self.words);
+        set(when) == self.when || (!self.many && self.same_task(when, said) && [when, said].iter().any(is_whole))
     }
 
     /// Whether one of the user goes in its place for these words: it is for all that this one does, or for what they ask.
     pub fn leaves_its_place_to(&self, own: &Learned, spoken: &HashSet<String>) -> bool {
         let is_whole = |text| !self.many && is_in(text, &self.words);
-        alike(&own.when, &self.when)
+        own.when == self.when
             || ([&own.when, &own.said].iter().any(|text| is_whole(text) || is_in(text, spoken))
                 && self.same_task(&own.recipe.when, &own.recipe.said))
     }
@@ -191,12 +197,6 @@ fn set(text: &str) -> HashSet<String> {
 /// Whether all of these words are among those.
 fn is_in(some: &HashSet<String>, all: &HashSet<String>) -> bool {
     !some.is_empty() && some.is_subset(all)
-}
-
-/// Whether two «when» are nearly the same, as for two of the user.
-fn alike(a: &HashSet<String>, b: &HashSet<String>) -> bool {
-    let both = a.intersection(b).count();
-    both > 0 && both * 10 >= (a.len() + b.len() - both) * 7
 }
 
 /// FNV-1a: the same on every computer and with every compiler.
@@ -544,6 +544,17 @@ mod tests {
         assert_eq!(ids(&m, "manda un WhatsApp a Ana diciendo que ya voy"), ["f1"]);
     }
 
+    /// `recipes.json` copied from another computer.
+    #[test]
+    fn what_was_learned_on_another_system_is_not_given() {
+        let dir = Folder::new("another-system");
+        let words = "manda un WhatsApp a Ana diciendo que ya voy";
+        let own = learned("send a WhatsApp message to {name}", "manda un WhatsApp a {nombre}");
+        let own = dir.open(Os::Windows, RECIPES).apply(own, &none(), "reflection").unwrap();
+        assert_eq!(ids(&dir.open(Os::Windows, RECIPES), words), [own]);
+        assert_eq!(ids(&dir.open(Os::Linux, RECIPES), words), ["f1"]);
+    }
+
     #[test]
     fn what_the_user_learned_wins_however_they_ask_for_it() {
         let dir = Folder::new("however");
@@ -731,7 +742,8 @@ mod tests {
         assert!(ids(&m, words).is_empty());
         // Still so after closing the app, and after an update that leaves it as it was.
         assert!(ids(&dir.open(Os::Linux, RECIPES), words).is_empty());
-        // The failures were of the old steps.
+        // The failures were of the old steps, and of what it had to avoid.
+        assert_eq!(ids(&dir.open(Os::Linux, &RECIPES.replace("a second mod+f", "another mod+f")), words), ["f1"]);
         let better = RECIPES.replace("key mod+f\"", "key mod+k\"");
         let m = dir.open(Os::Linux, &better);
         assert_eq!(m.search(words, None, &[]).recipes[0].uses, 0);
@@ -999,6 +1011,9 @@ mod tests {
         // The setting of the file the app writes, commented out, is the default one: on.
         dir.write(crate::brand::CONFIG_FILE, "# catalog = no\n", 13);
         assert_eq!(ids(&m, words), ["f3"]);
+        let is_on = |value: &str| Wanted::parse(&format!("catalog = {value}")).unwrap().0;
+        assert!(["yes", "true", "On", "1", "sí", "perhaps", ""].into_iter().all(is_on));
+        assert!(!["no", "false", "Off", "0"].into_iter().any(is_on));
     }
 
     #[test]
@@ -1386,6 +1401,62 @@ mod tests {
                 assert_eq!(ids(&m, words), std::slice::from_ref(&own), "{words}");
             }
             assert_eq!(ids(&m, other).last(), its_own.last(), "{other}, having learned to {when}");
+        }
+    }
+
+    /// One word more is another task: a voice message is not sent with the steps of a message.
+    #[test]
+    fn what_was_learned_for_a_nearby_task_hides_none_of_the_app() {
+        for (when, said, words) in [
+            ("send a WhatsApp voice message to {name}", "manda un audio de WhatsApp a {nombre}", "Manda un WhatsApp a Ana diciendo que llego tarde"),
+            ("send a WhatsApp message with a photo to {name}", "manda la foto a {nombre} por WhatsApp", "Manda un WhatsApp a Ana diciendo que llego tarde"),
+            ("send a WhatsApp message to the group {group}", "escribe en el grupo {grupo} de WhatsApp", "Send a WhatsApp to Ana saying that I am late"),
+            ("forward a WhatsApp message to {name}", "reenvía el mensaje de WhatsApp a {nombre}", "Manda un WhatsApp a Ana diciendo que llego tarde"),
+            ("write and send an email with an attachment with Gmail", "manda un correo con el archivo adjunto con Gmail", "Escribe un correo con Gmail a Ana diciendo que llego tarde"),
+            ("write an email draft in Gmail", "deja un borrador en Gmail para {nombre}", "Escribe un correo con Gmail a Ana diciendo que llego tarde"),
+            ("create a shared folder in Google Drive", "crea una carpeta compartida en Google Drive", "Crea una carpeta en Google Drive que se llame Facturas"),
+            ("delete a folder in Google Drive", "borra la carpeta {nombre} de Google Drive", "Crea una carpeta en Google Drive que se llame Facturas"),
+            ("add a weekly {event} to Google Calendar", "pon {evento} todas las semanas en Google Calendar", "Pon cena con Ana el viernes en Google Calendar"),
+            ("save the web page that is open as a PDF in landscape", "guarda la página en PDF en horizontal", "Guarda esta página en PDF"),
+            ("look for a hotel with a pool in {city} for some dates", "busca un hotel con piscina en {ciudad}", "Busca un hotel en Roma"),
+            ("play {song} on YouTube Music", "pon {canción} en YouTube Music", "Pon Bohemian Rhapsody en YouTube"),
+            ("create a Google Doc, with its name, its text and an image", "crea un documento de Google con una imagen", "Crea un documento de Google que se llame Notas"),
+        ] {
+            let dir = Folder::new("nearby");
+            let m = dir.open(Os::Linux, OF_THE_APP);
+            let its_own = m.search(words, None, &[]).recipes.remove(0);
+            let own = m.apply(learned(when, said), &none(), "reflection").unwrap();
+            assert!(m.search(words, None, &[]).recipes.iter().any(|r| r.id == its_own.id), "{words}, having learned to {when}");
+            // Nor is it hidden when it was written with its id, to correct it.
+            assert!(m.remove(&own));
+            m.apply(fixed(&its_own.id, when, "key ctrl+k"), &none(), "reflection").unwrap();
+            assert!(m.search(words, None, &[]).recipes.iter().any(|r| r.id == its_own.id), "{words}, having corrected it to {when}");
+        }
+    }
+
+    /// To say who it is for, or how it is called, is not to say that it is another task.
+    #[test]
+    fn a_correction_in_other_words_is_still_the_correction() {
+        for (when, words) in [
+            ("send a message to {name} on WhatsApp", "Manda un WhatsApp a Ana diciendo que llego tarde"),
+            ("send a WhatsApp message to {name} saying {text}", "Manda un WhatsApp a Ana diciendo que llego tarde"),
+            ("send an email from Gmail to {address}", "Escribe un correo con Gmail a Ana diciendo que llego tarde"),
+            ("write an email in Gmail with its subject and its text", "Escribe un correo con Gmail a Ana diciendo que llego tarde"),
+            ("create a folder in Google Drive named {name}", "Crea una carpeta en Google Drive que se llame Facturas"),
+            ("create a new Google Doc with a title", "Crea un documento de Google que se llame Notas"),
+            ("add an event to Google Calendar", "Pon cena con Ana el viernes en Google Calendar"),
+            ("save this web page as a PDF", "Guarda esta página en PDF"),
+            ("find a hotel in {city}", "Busca un hotel en Roma"),
+            ("play a song on YouTube", "Pon Bohemian Rhapsody en YouTube"),
+            ("play {video} on YouTube", "Pon Bohemian Rhapsody en YouTube"),
+            ("start a Google Meet", "Crea un Google Meet"),
+            ("make a new Google Sheet with data", "Crea una hoja de cálculo de Google"),
+        ] {
+            let dir = Folder::new("in-other-words");
+            let m = dir.open(Os::Linux, OF_THE_APP);
+            let its_own = m.search(words, None, &[]).recipes.remove(0);
+            let own = m.apply(fixed(&its_own.id, when, "key ctrl+k"), &none(), "reflection").unwrap();
+            assert_eq!(ids(&m, words), [own], "{words}, having corrected it to {when}");
         }
     }
 
