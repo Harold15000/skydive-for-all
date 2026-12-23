@@ -78,9 +78,6 @@ pub struct Recipe {
     /// `reflection`, `entry` (local control), `hand` or `factory` (it came with the app).
     #[serde(default)]
     pub origin: String,
-    /// The one of the catalog that this one of the user corrects: it is given in its place.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub replaces: String,
 }
 
 impl Recipe {
@@ -129,12 +126,39 @@ pub struct Memory {
     pub conversation: Conversation,
 }
 
+/// One that can be given, with its words. A request finds it by its English «when» or by its «said» in the user's language.
+struct Learned<'a> {
+    recipe: &'a Recipe,
+    when: HashSet<String>,
+    said: HashSet<String>,
+}
+
+impl Learned<'_> {
+    fn new(recipe: &Recipe) -> Learned<'_> {
+        let words = |text: &str| terms(text).into_iter().collect();
+        Learned { recipe, when: words(&recipe.when), said: words(&recipe.said) }
+    }
+}
+
 struct State {
     learned: Kept<Stored>,
     /// How the recipes of the catalog did here.
     local: Kept<Local>,
     /// Whether the settings want them.
     wanted: Kept<Wanted>,
+}
+
+impl State {
+    /// The one of the user that corrects this one of the catalog.
+    fn correction(&self, e: &catalog::Entry) -> Option<&Recipe> {
+        let id = self.local.value.corrected_by(e)?;
+        self.learned.value.recipes.iter().find(|r| r.id == id && e.same_task(&r.when, &r.said))
+    }
+
+    /// Whether the user does not want it: they forgot it, or the one that corrected it.
+    fn is_forgotten(&self, e: &catalog::Entry) -> bool {
+        self.local.value.is_forgotten(e) || (self.local.value.corrected_by(e).is_some() && self.correction(e).is_none())
+    }
 }
 
 /// A file of the data folder and what it says.
@@ -272,35 +296,42 @@ impl Memory {
     pub fn search(&self, words: &str, app: Option<&str>, skip: &[String]) -> Found {
         let started = Instant::now();
         let mut s = self.lock();
-        let mut found = self.search_learned(&s.learned.value.recipes, words, app, skip);
-        self.add_factory(&mut s, words, app, skip, &mut found);
+        let has_factory = !self.factory(&mut s).is_empty();
+        let recipes = s.learned.value.recipes.iter().filter(|r| self.is_given(r) && !skip.contains(&r.id));
+        let learned: Vec<Learned> = recipes.map(Learned::new).collect();
+        let mut found = self.search_learned(&learned, words, app);
+        if has_factory {
+            self.add_factory(&s, &learned, words, app, skip, &mut found);
+        }
         found.micros = started.elapsed().as_micros() as u64;
         found
     }
 
-    /// The recipes of the catalog take the places that are left, up to `MAX_GIVEN` in the whole task, and only for what the
-    /// user has none of their own.
-    fn add_factory(&self, s: &mut State, words: &str, app: Option<&str>, skip: &[String], found: &mut Found) {
+    /// The recipes of the catalog take the places that are left, up to `MAX_GIVEN` in the whole task. If the user has one of
+    /// their own for that, it goes in its place.
+    fn add_factory(&self, s: &State, learned: &[Learned], words: &str, app: Option<&str>, skip: &[String], found: &mut Found) {
         let mut places = MAX_GIVEN.saturating_sub(skip.len() + found.recipes.len());
-        if places == 0 || self.factory(s).is_empty() {
-            return;
-        }
-        let learned = &s.learned.value.recipes;
-        let mut own: Vec<&Recipe> = learned.iter().filter(|r| skip.contains(&r.id) || found.recipes.iter().any(|f| f.id == r.id)).collect();
+        let is_there = |r: &&Recipe| skip.contains(&r.id) || found.recipes.iter().any(|f| f.id == r.id);
+        let mut own: Vec<&Recipe> = s.learned.value.recipes.iter().filter(is_there).collect();
         for (score, entry) in self.catalog.search(words, app) {
-            let recipe = s.local.value.recipe(entry);
             if places == 0 {
                 break;
             }
-            if skip.contains(&recipe.id) || s.local.value.is_forgotten(entry) || own.iter().any(|r| entry.same_task(r)) {
+            let recipe = s.local.value.recipe(entry);
+            if skip.contains(&recipe.id) || s.is_forgotten(entry) || own.iter().any(|r| entry.same_task(&r.when, &r.said)) {
                 continue;
             }
-            let corrected = learned.iter().find(|r| entry.is(&r.replaces) && self.is_given(r));
-            if corrected.is_none() && !self.is_given(&recipe) {
+            // Learned with other words, the search has not found it. Only the ones that share one are looked into: reading
+            // them all would take longer than the search.
+            let near: HashSet<String> = terms(&recipe.when).into_iter().chain(terms(words)).collect();
+            let shares = |l: &&Learned| !l.when.is_disjoint(&near) || !l.said.is_disjoint(&near);
+            let mine = learned.iter().filter(shares).map(|l| l.recipe).filter(|r| entry.same_task(&r.when, &r.said));
+            let mine = mine.max_by_key(|r| (s.local.value.corrected_by(entry) == Some(r.id.as_str()), r.wins));
+            if mine.is_none() && !self.is_given(&recipe) {
                 continue;
             }
-            own.extend(corrected);
-            found.recipes.push(corrected.cloned().unwrap_or(recipe));
+            own.extend(mine);
+            found.recipes.push(mine.cloned().unwrap_or(recipe));
             found.scores.push(score);
             places -= 1;
         }
@@ -311,7 +342,7 @@ impl Memory {
         self.fits_here(&r.system) && r.fails_in_row < DEMOTED_AFTER
     }
 
-    fn search_learned(&self, recipes: &[Recipe], words: &str, app: Option<&str>, skip: &[String]) -> Found {
+    fn search_learned(&self, learned: &[Learned], words: &str, app: Option<&str>) -> Found {
         let unique = |list: Vec<String>| -> Vec<String> {
             let mut seen = HashSet::new();
             list.into_iter().filter(|t| seen.insert(t.clone())).collect()
@@ -319,16 +350,13 @@ impl Memory {
         // The utterance decides which recipes are valid; the front app only helps rank them.
         let spoken = unique(terms(words));
         let query = unique(spoken.iter().cloned().chain(app.map(terms).unwrap_or_default()).collect());
-        let candidates: Vec<&Recipe> = recipes.iter().filter(|r| self.is_given(r) && !skip.contains(&r.id)).collect();
         let mut found = Found::default();
-        if spoken.is_empty() || candidates.is_empty() {
+        if spoken.is_empty() || learned.is_empty() {
             return found;
         }
-        let docs: Vec<Vec<String>> = candidates.iter().map(|r| document(r)).collect();
-        // A recipe matches by its English «when» or by its «said» in the user's language.
-        let whens: Vec<HashSet<String>> = candidates.iter().map(|r| terms(&r.when).into_iter().collect()).collect();
-        let saids: Vec<HashSet<String>> = candidates.iter().map(|r| terms(&r.said).into_iter().collect()).collect();
-        let (when_context, said_context) = (context_terms(&whens), context_terms(&saids));
+        let docs: Vec<Vec<String>> = learned.iter().map(|l| document(l.recipe)).collect();
+        let when_context = context_terms(learned.iter().map(|l| &l.when));
+        let said_context = context_terms(learned.iter().map(|l| &l.said));
         let n = docs.len() as f64;
         let mean = docs.iter().map(Vec::len).sum::<usize>() as f64 / n;
         let mut df: HashMap<&str, usize> = HashMap::new();
@@ -349,7 +377,7 @@ impl Memory {
             }
             let matched = spoken.iter().filter(|q| tf.contains_key(q.as_str())).count();
             if matched < needed
-                || !(covers(&whens[i], &when_context, &spoken) || covers(&saids[i], &said_context, &spoken))
+                || !(covers(&learned[i].when, &when_context, &spoken) || covers(&learned[i].said, &said_context, &spoken))
             {
                 continue;
             }
@@ -367,7 +395,7 @@ impl Memory {
         }
         scored.sort_by(|a, b| b.0.total_cmp(&a.0));
         for (score, i) in scored.into_iter().take(MAX_GIVEN) {
-            found.recipes.push(candidates[i].clone());
+            found.recipes.push(learned[i].recipe.clone());
             found.scores.push(score);
         }
         found
@@ -417,9 +445,9 @@ impl Memory {
         if !learned.is_empty() {
             s.learned.save();
         }
-        for entry in self.catalog.entries().iter().filter(|e| ids.iter().any(|id| id == e.id())) {
+        for entry in self.catalog.entries().iter().filter(|e| ids.iter().any(|id| e.is_called(id))) {
             s.local.refresh();
-            if !s.local.value.is_forgotten(entry) {
+            if !s.is_forgotten(entry) {
                 let mut recipe = s.local.value.recipe(entry);
                 tally(&mut recipe);
                 s.local.value.keep(entry, recipe);
@@ -444,9 +472,20 @@ impl Memory {
                 check_text(&when, private)?;
                 check_text(&said, private)?;
                 check_text(&app, private)?;
-                // The lines that a correction leaves as they came with the app are not of the user.
+                let mut s = self.lock();
+                s.local.refresh();
                 let corrected = id.as_deref().and_then(|id| self.catalog.entry(id));
-                let check_line = |line: &str| if corrected.is_some_and(|e| e.has_line(line)) { Ok(()) } else { check_text(line, private) };
+                if corrected.is_some_and(|e| s.is_forgotten(e)) {
+                    return Err("forgotten");
+                }
+                // With the id of one and the words of another task, it corrects nothing.
+                let corrected = corrected.filter(|e| e.same_task(&when, &said));
+                let as_it_came = corrected.map(|e| s.local.value.recipe(e));
+                let mine = s.learned.value.recipes.iter().find(|r| id.as_ref() == Some(&r.id));
+                // The lines that a correction leaves as they were do not come from this task.
+                let has = |r: &Recipe, line: &String| r.steps.contains(line) || r.avoid.contains(line);
+                let is_kept = |line: &String| mine.into_iter().chain(&as_it_came).any(|r| has(r, line));
+                let check_line = |line: &String| if is_kept(line) { Ok(()) } else { check_text(line, private) };
                 let mut kept_steps = vec![];
                 for step in steps.iter().map(|x| clean(x, STEP_CHARS)).filter(|x| !x.is_empty()).take(MAX_STEPS) {
                     if has_coordinates(&step) {
@@ -463,13 +502,14 @@ impl Memory {
                     check_line(&a)?;
                     kept_avoid.push(a);
                 }
-                let replaces = corrected.map(|e| e.id().to_string());
-                let mut s = self.lock();
+                let before = corrected.and_then(|e| s.correction(e)).map(|r| r.id.clone());
+                // The words of the catalog, so that the correction is found on its own.
+                let said = if said.is_empty() { as_it_came.map(|r| r.said).unwrap_or_default() } else { said };
                 let recipes = &mut s.learned.value.recipes;
                 let system = self.system().to_string();
                 let target = recipes
                     .iter()
-                    .position(|r| id.as_ref() == Some(&r.id) || corrected.is_some_and(|e| e.is(&r.replaces)))
+                    .position(|r| id.as_ref() == Some(&r.id) || before.as_ref() == Some(&r.id))
                     .or_else(|| {
                         // Nearly the same task: the same «when», or the utterance as its «said» or as the Spanish
                         // «when» of a previous recipe.
@@ -488,7 +528,7 @@ impl Memory {
                         let r = &mut recipes[i];
                         r.when = when;
                         // Without a new «said», the existing one stays.
-                        if !said.is_empty() {
+                        if !said.is_empty() || r.said.is_empty() {
                             r.said = said;
                         }
                         r.app = app;
@@ -496,7 +536,6 @@ impl Memory {
                         r.avoid = kept_avoid;
                         r.fails_in_row = 0;
                         r.origin = origin.to_string();
-                        r.replaces = replaces.unwrap_or_else(|| std::mem::take(&mut r.replaces));
                         r.id.clone()
                     }
                     None => {
@@ -510,7 +549,6 @@ impl Memory {
                             steps: kept_steps,
                             avoid: kept_avoid,
                             origin: origin.to_string(),
-                            replaces: replaces.unwrap_or_default(),
                             last_used: today(),
                             ..Recipe::default()
                         });
@@ -523,13 +561,20 @@ impl Memory {
                                 .min_by(|a, b| a.1.wins.cmp(&b.1.wins).then(a.1.last_used.cmp(&b.1.last_used)))
                                 .map(|(i, _)| i)
                             {
-                                recipes.remove(worst);
+                                let worst = recipes.remove(worst);
+                                if s.local.value.free(&worst.id) {
+                                    s.local.save();
+                                }
                             }
                         }
                         id
                     }
                 };
                 s.learned.save();
+                if let Some(e) = corrected {
+                    s.local.value.correct(e, &id);
+                    s.local.save();
+                }
                 Ok(id)
             }
             Change::Fact { app, text } => {
@@ -563,17 +608,24 @@ impl Memory {
         s.local.refresh();
         let recipes = &mut s.learned.value.recipes;
         let own = recipes.iter().position(|r| r.id == id).map(|i| recipes.remove(i));
-        // Without the one that corrected it, the one of the catalog would be back.
-        let factory = own.as_ref().map_or(id, |r| &r.replaces);
-        let is_there = self.catalog.entry(factory).is_some_and(|e| !s.local.value.is_forgotten(e));
-        if own.is_some() {
+        let factory = if let Some(r) = &own {
             s.learned.save();
-        }
-        if is_there || (own.is_some() && !factory.is_empty()) {
-            s.local.value.forget(factory);
+            // Without the one that corrected it, the one of the catalog would be back. If it is back already, it stays.
+            let corrected = s.local.value.corrects(id);
+            if self.is_given(r) { corrected } else { None }
+        } else {
+            self.catalog.entry(id).filter(|e| !s.is_forgotten(e)).map(|e| e.number().to_string())
+        };
+        let changed = if let Some(number) = &factory {
+            s.local.value.forget(number);
+            true
+        } else {
+            s.local.value.free(id)
+        };
+        if changed {
             s.local.save();
         }
-        own.is_some() || is_there
+        own.is_some() || factory.is_some()
     }
 
     /// Everything, for local control: first what was learned, then what came with the app and is still used as it came.
@@ -581,9 +633,8 @@ impl Memory {
         let mut s = self.lock();
         let factory = self.factory(&mut s);
         let mut recipes = s.learned.value.recipes.clone();
-        let as_it_came = |e: &&catalog::Entry| !s.local.value.is_forgotten(e) && !recipes.iter().any(|r| e.is(&r.replaces));
-        let came: Vec<Recipe> = factory.iter().filter(as_it_came).map(|e| s.local.value.recipe(e)).collect();
-        recipes.extend(came);
+        let as_it_came = |e: &&catalog::Entry| !s.is_forgotten(e) && !s.correction(e).is_some_and(|r| self.is_given(r));
+        recipes.extend(factory.iter().filter(as_it_came).map(|e| s.local.value.recipe(e)));
         json!({
             "recipes": recipes,
             "app_facts": s.learned.value.facts,
@@ -598,7 +649,8 @@ impl Memory {
         let mut recipes: Vec<Recipe> = {
             let s = self.lock();
             let learned = s.learned.value.recipes.iter().filter(|r| ids.contains(&r.id)).cloned();
-            let factory = self.catalog.entries().iter().filter(|e| ids.iter().any(|id| id == e.id()));
+            let is_there = |e: &&catalog::Entry| ids.iter().any(|id| e.is_called(id)) && !s.is_forgotten(e);
+            let factory = self.catalog.entries().iter().filter(is_there);
             learned.chain(factory.map(|e| s.local.value.recipe(e))).collect()
         };
         let known: Vec<String> = recipes.iter().map(|r| r.id.clone()).collect();
@@ -621,24 +673,23 @@ impl Memory {
 
 /// The recipe message that follows the instruction. Truncated at `GIVEN_CHARS`.
 pub fn given_text(recipes: &[Recipe], owner: &str) -> Option<String> {
-    let (mut text, end) = if recipes.iter().any(Recipe::is_factory) {
-        let lead = format!(
-            "{RECIPES_LEAD} on this {owner} or tested on others. They are hints, not orders: check every screen and \
-follow it when it differs."
-        );
-        // Without this it goes for the buttons first, and looks after each line.
-        let end = "\nIf a tested one fits, begin with its first step, not with a button. A step is one reply: all of its \
-lines together.";
-        (lead, end)
-    } else {
-        let lead = format!(
-            "{RECIPES_LEAD} on this {owner} that may fit. They are hints that worked before, not orders: check every \
+    let own_lead = format!(
+        "{RECIPES_LEAD} on this {owner} that may fit. They are hints that worked before, not orders: check every \
 screen and follow it when it differs."
-        );
-        (lead, "")
-    };
+    );
+    let tested_lead = format!(
+        "{RECIPES_LEAD} on this {owner} or tested on others. They are hints, not orders: check every screen and \
+follow it when it differs."
+    );
+    // Without this it goes for the buttons first, types addresses in whatever is in front, and looks after each line.
+    let tested_end = "\nIf a tested one fits, begin with its first step, not with a button. One that opens an address needs a \
+browser in front: open it first. A step is one reply: all of its lines together.";
+    let (mut lead, mut end) = (&own_lead, "");
+    let mut items = String::new();
     let mut count = 0;
-    for r in recipes {
+    // First the ones of the user. One that came with the app, and what goes with it, only takes the room that they leave.
+    let (own, factory): (Vec<&Recipe>, Vec<&Recipe>) = recipes.iter().partition(|r| !r.is_factory());
+    for r in own.into_iter().chain(factory) {
         let mut item = format!("\n{}. When: {}.", count + 1, r.when);
         if !r.app.is_empty() {
             item += &format!(" App: {}.", r.app);
@@ -657,13 +708,15 @@ screen and follow it when it differs."
         if !r.avoid.is_empty() {
             item += &format!("\n   Avoid: {}", r.avoid.join(" | "));
         }
-        if text.chars().count() + item.chars().count() + end.chars().count() > GIVEN_CHARS {
+        let (its_lead, its_end) = if r.is_factory() { (&tested_lead, tested_end) } else { (&own_lead, "") };
+        if [its_lead, &items, &item, its_end].iter().map(|t| t.chars().count()).sum::<usize>() > GIVEN_CHARS {
             continue;
         }
-        text += &item;
+        (lead, end) = (its_lead, its_end);
+        items += &item;
         count += 1;
     }
-    (count > 0).then(|| text + end)
+    (count > 0).then(|| format!("{lead}{items}{end}"))
 }
 
 // MARK: Words
@@ -724,8 +777,8 @@ fn document(r: &Recipe) -> Vec<String> {
 
 /// What appears in more than half of these lists (counting non-empty ones with 3 or more items) is context, like the
 /// site or app in almost all recipes: it does not distinguish one task from another.
-fn context_terms(lists: &[HashSet<String>]) -> HashSet<String> {
-    let full: Vec<&HashSet<String>> = lists.iter().filter(|l| !l.is_empty()).collect();
+fn context_terms<'a>(lists: impl Iterator<Item = &'a HashSet<String>>) -> HashSet<String> {
+    let full: Vec<&HashSet<String>> = lists.filter(|l| !l.is_empty()).collect();
     if full.len() < 3 {
         return HashSet::new();
     }

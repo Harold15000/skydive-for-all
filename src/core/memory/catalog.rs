@@ -7,6 +7,7 @@
 //!   `tools/catalog/README.md` says how that is tested.
 
 use std::collections::{BTreeMap, HashSet};
+use std::hash::{BuildHasher, RandomState};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -41,7 +42,9 @@ struct Written {
 }
 
 pub struct Entry {
+    /// With the id that it has until the app closes. What each number is for is public, and the ids go to the log.
     recipe: Recipe,
+    number: String,
     replaces: Vec<String>,
     said: BTreeMap<String, Vec<String>>,
     /// The ways to ask for it, and what says that it is another task.
@@ -75,13 +78,14 @@ impl Catalog {
             Os::Linux => "linux",
             Os::Mac => "mac",
         };
+        let ids = RandomState::new();
         let entries = all
             .get("recipes")?
             .as_array()?
             .iter()
             .filter_map(|r| Written::deserialize(r).ok())
             .filter(|r| r.systems.is_empty() || r.systems.iter().any(|s| s == system))
-            .map(|r| Entry::new(r, os))
+            .map(|r| Entry::new(r, os, &ids))
             .collect();
         Some(Catalog { entries })
     }
@@ -91,7 +95,7 @@ impl Catalog {
     }
 
     pub fn entry(&self, id: &str) -> Option<&Entry> {
-        self.entries.iter().find(|e| e.is(id))
+        self.entries.iter().find(|e| e.is_called(id))
     }
 
     /// The recipes that these words ask for. First, the ones that account for more of them and the ones of the app in front.
@@ -115,7 +119,7 @@ impl Catalog {
 }
 
 impl Entry {
-    fn new(r: Written, os: Os) -> Entry {
+    fn new(r: Written, os: Os, ids: &RandomState) -> Entry {
         let version = fingerprint(r.steps.iter().chain(&r.avoid));
         let key = if os == Os::Mac { "cmd+" } else { "ctrl+" };
         let here = |lines: Vec<String>| lines.into_iter().map(|l| l.replace("mod+", key)).collect();
@@ -123,7 +127,7 @@ impl Entry {
         let phrases = r.said.values().flatten().chain([&r.when]).map(|p| Phrase::new(p)).filter(|p| p.length() > 1).collect();
         let not = r.not.iter().map(|n| Said::new(n)).collect();
         let recipe = Recipe {
-            id: r.id,
+            id: format!("f{:08x}", ids.hash_one(&r.id) as u32),
             when: r.when,
             app: r.app,
             steps: here(r.steps),
@@ -131,20 +135,22 @@ impl Entry {
             origin: "factory".into(),
             ..Recipe::default()
         };
-        Entry { recipe, replaces: r.replaces, said: r.said, phrases, not, version }
+        Entry { recipe, number: r.id, replaces: r.replaces, said: r.said, phrases, not, version }
     }
 
-    pub fn id(&self) -> &str {
-        &self.recipe.id
+    /// The one it has in the catalog.
+    pub fn number(&self) -> &str {
+        &self.number
+    }
+
+    /// By its id, or by a number that it has or had.
+    pub fn is_called(&self, id: &str) -> bool {
+        self.recipe.id == id || self.is(id)
     }
 
     /// Whether it has this number, or had it in an earlier version.
-    pub fn is(&self, id: &str) -> bool {
-        self.recipe.id == id || self.replaces.iter().any(|r| r == id)
-    }
-
-    pub fn has_line(&self, line: &str) -> bool {
-        self.recipe.steps.iter().chain(&self.recipe.avoid).any(|l| l == line)
+    pub fn is(&self, number: &str) -> bool {
+        self.number == number || self.replaces.iter().any(|r| r == number)
     }
 
     /// Where the words that ask for it are in what was said; none, if it does not.
@@ -153,11 +159,10 @@ impl Entry {
         self.phrases.iter().filter_map(|p| p.asked(said, &self.not, writes)).flatten().collect()
     }
 
-    /// Whether this recipe of the user is for the same task.
-    pub fn same_task(&self, own: &Recipe) -> bool {
-        self.is(&own.replaces)
-            || [&own.when, &own.said].iter().any(|text| !self.asked_by(&Said::new(text)).is_empty())
-            || similar(&terms(&own.when), &terms(&self.recipe.when)) >= 0.5
+    /// Whether a recipe of the user, with this «when» and this «said», is for the same task.
+    pub fn same_task(&self, when: &str, said: &str) -> bool {
+        [when, said].iter().any(|text| !self.asked_by(&Said::new(text)).is_empty())
+            || similar(&terms(when), &terms(&self.recipe.when)) >= 0.7
     }
 }
 
@@ -174,6 +179,10 @@ struct Here {
     /// The user does not want it: never again.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     forgotten: bool,
+    /// The one of the user that corrects it, and goes in its place. It is not said in `recipes.json`, which an older version
+    /// would write without it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    corrected_by: String,
     /// The one of the recipe when this was written.
     version: String,
     uses: u32,
@@ -194,11 +203,33 @@ pub struct Local {
 
 impl Local {
     pub fn is_forgotten(&self, e: &Entry) -> bool {
-        self.recipes.iter().any(|(id, here)| here.forgotten && e.is(id))
+        self.recipes.iter().any(|(number, here)| here.forgotten && e.is(number))
     }
 
-    pub fn forget(&mut self, id: &str) {
-        self.recipes.insert(id.to_string(), Here { forgotten: true, ..Here::default() });
+    pub fn forget(&mut self, number: &str) {
+        self.recipes.insert(number.to_string(), Here { forgotten: true, ..Here::default() });
+    }
+
+    /// The id of the one of the user that corrects it.
+    pub fn corrected_by(&self, e: &Entry) -> Option<&str> {
+        let mut here = self.recipes.iter().filter(|(number, _)| e.is(number)).map(|(_, here)| here.corrected_by.as_str());
+        here.find(|id| !id.is_empty())
+    }
+
+    /// The number of the one that this one of the user corrects.
+    pub fn corrects(&self, id: &str) -> Option<String> {
+        self.recipes.iter().find(|(_, here)| !id.is_empty() && here.corrected_by == id).map(|(number, _)| number.clone())
+    }
+
+    pub fn correct(&mut self, e: &Entry, id: &str) {
+        self.free(id);
+        self.recipes.entry(e.number.clone()).or_default().corrected_by = id.to_string();
+    }
+
+    /// The one that this one of the user corrected is as it came again. Whether there was one.
+    pub fn free(&mut self, id: &str) -> bool {
+        let number = self.corrects(id);
+        number.and_then(|n| self.recipes.get_mut(&n)).map(|here| here.corrected_by.clear()).is_some()
     }
 
     /// The recipe with its figures on this computer. They are of its steps: with others, they start again.
@@ -208,7 +239,7 @@ impl Local {
             crate::locale::Locale::Es => "es",
         };
         let said = e.said.get(ui).or(e.said.values().next()).and_then(|s| s.first()).cloned().unwrap_or_default();
-        let here = self.recipes.get(e.id()).filter(|h| h.version == e.version).cloned().unwrap_or_default();
+        let here = self.recipes.get(e.number()).filter(|h| h.version == e.version).cloned().unwrap_or_default();
         Recipe {
             said,
             uses: here.uses,
@@ -225,6 +256,7 @@ impl Local {
     pub fn keep(&mut self, e: &Entry, r: Recipe) {
         let here = Here {
             forgotten: false,
+            corrected_by: self.corrected_by(e).unwrap_or_default().to_string(),
             version: e.version.clone(),
             uses: r.uses,
             wins: r.wins,
@@ -234,7 +266,7 @@ impl Local {
             best_steps: r.best_steps,
             last_used: r.last_used,
         };
-        self.recipes.insert(r.id, here);
+        self.recipes.insert(e.number.clone(), here);
     }
 }
 
@@ -318,8 +350,10 @@ mod tests {
         }
     }
 
+    /// What is found: the ones of the catalog by the number they have there.
     fn ids(m: &Memory, words: &str) -> Vec<String> {
-        m.search(words, None, &[]).recipes.into_iter().map(|r| r.id).collect()
+        let number = |r: Recipe| m.catalog.entry(&r.id).map_or(r.id.clone(), |e| e.number().to_string());
+        m.search(words, None, &[]).recipes.into_iter().map(number).collect()
     }
 
     fn learned(when: &str, said: &str) -> Change {
@@ -329,6 +363,18 @@ mod tests {
             said: said.into(),
             app: "chrome".into(),
             steps: vec!["click the chat of {name}".into(), "type {text}\\n".into()],
+            avoid: vec![],
+        }
+    }
+
+    /// A correction of the recipe with this id.
+    fn fixed(id: &str, when: &str, step: &str) -> Change {
+        Change::Recipe {
+            id: Some(id.into()),
+            when: when.into(),
+            said: String::new(),
+            app: String::new(),
+            steps: vec![step.into()],
             avoid: vec![],
         }
     }
@@ -351,6 +397,30 @@ mod tests {
         // They are not among what the user learned.
         assert_eq!(m.recipe_count(), 0);
         assert!(!dir.0.join("recipes.json").exists());
+    }
+
+    /// The log of a task has the ids of what it was given, and what each number of the catalog is for is public.
+    #[test]
+    fn the_id_of_one_does_not_say_which_one_it_is() {
+        let dir = Folder::new("log");
+        let words = "directions to Bilbao on Google Maps";
+        let id = |m: &Memory| m.search(words, None, &[]).recipes[0].id.clone();
+        let m = dir.open(Os::Linux, RECIPES);
+        let one = id(&m);
+        assert!(one.len() == 9 && one.starts_with('f') && one[1..].chars().all(|c| c.is_ascii_hexdigit()), "{one}");
+        assert_ne!(id(&dir.open(Os::Linux, RECIPES)), one, "another each time that the app opens");
+        // It is the one to use for everything else.
+        assert_eq!(id(&m), one);
+        assert!(m.search(words, None, std::slice::from_ref(&one)).recipes.is_empty());
+        m.record_use(std::slice::from_ref(&one), true, 2);
+        let listed = m.export()["recipes"].as_array().unwrap().iter().find(|r| r["id"] == one.as_str()).cloned().unwrap();
+        assert_eq!((&listed["when"], &listed["wins"]), (&json!("get directions to {place} on Google Maps"), &json!(1)));
+        assert_eq!(m.related(std::slice::from_ref(&one), "", &[]).0[0].wins, 1);
+        // What is kept is the number, that is the same after an update.
+        let kept: Value = serde_json::from_str(&std::fs::read_to_string(dir.0.join("catalog.json")).unwrap()).unwrap();
+        assert_eq!(kept["recipes"]["f3"]["wins"], 1);
+        assert!(m.remove(&one) && ids(&m, words).is_empty());
+        assert!(ids(&dir.open(Os::Linux, RECIPES), words).is_empty());
     }
 
     #[test]
@@ -419,18 +489,33 @@ mod tests {
     }
 
     #[test]
+    fn what_the_user_learned_wins_however_they_ask_for_it() {
+        let dir = Folder::new("however");
+        let m = dir.open(Os::Linux, RECIPES);
+        // It is for another task of that app: it takes no place of the general one.
+        let file = m.apply(learned("send a file on WhatsApp", "pasa un archivo por WhatsApp"), &none(), "entry").unwrap();
+        for words in ["manda un WhatsApp a Ana", "escribe a Ana por WhatsApp"] {
+            assert_eq!(ids(&m, words), ["f1"], "{words}");
+        }
+        assert_eq!(ids(&m, "pasa un archivo por WhatsApp a Ana"), std::slice::from_ref(&file));
+        assert_eq!(m.search("manda un WhatsApp a Ana", None, std::slice::from_ref(&file)).recipes.len(), 1, "after giving it");
+        // Learned with some words, and asked for with others or in another language.
+        let own = m.apply(learned("send a WhatsApp message to {name}", "manda un WhatsApp a {nombre}"), &none(), "reflection").unwrap();
+        for words in ["manda un WhatsApp a Ana", "escribe a Ana por WhatsApp", "text Ana on WhatsApp", "Schick Ana eine WhatsApp"] {
+            assert_eq!(ids(&m, words), std::slice::from_ref(&own), "{words}");
+        }
+        // Of two for the same, the one that did better.
+        let short = m.apply(learned("text {name} on WhatsApp", "escribe a {nombre} por WhatsApp"), &none(), "entry").unwrap();
+        m.record_use(std::slice::from_ref(&short), true, 2);
+        assert_eq!(ids(&m, "Schick Ana eine WhatsApp"), [short]);
+    }
+
+    #[test]
     fn a_corrected_one_becomes_the_users_and_replaces_it() {
         let dir = Folder::new("corrected");
         let m = dir.open(Os::Linux, RECIPES);
-        let fixed = |step: &str| Change::Recipe {
-            id: Some("f1".into()),
-            when: "send a WhatsApp message to {name}".into(),
-            said: String::new(),
-            app: "chrome".into(),
-            steps: vec![step.into()],
-            avoid: vec![],
-        };
-        let own = m.apply(fixed("click the chat of {name}"), &none(), "reflection").unwrap();
+        let fix = |step: &str| fixed("f1", "send a WhatsApp message to {name}", step);
+        let own = m.apply(fix("click the chat of {name}"), &none(), "reflection").unwrap();
         assert_eq!(own, "r1");
         assert_eq!(m.recipe_count(), 1);
         // It is found by every phrase of the one it replaces, in any language.
@@ -438,7 +523,7 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!((found[0].id.as_str(), found[0].origin.as_str()), ("r1", "reflection"));
         // Corrected again: the same one.
-        assert_eq!(m.apply(fixed("key ctrl+k"), &none(), "reflection").unwrap(), own);
+        assert_eq!(m.apply(fix("key ctrl+k"), &none(), "reflection").unwrap(), own);
         assert_eq!(m.recipe_count(), 1);
         // After an update too.
         let m = dir.open(Os::Linux, RECIPES);
@@ -451,6 +536,34 @@ mod tests {
         assert!(m.remove(&own));
         assert!(ids(&dir.open(Os::Linux, RECIPES), "manda un WhatsApp a Ana diciendo que ya voy").is_empty());
         assert!(ids(&dir.open(Os::Linux, &renamed), "manda un WhatsApp a Ana diciendo que ya voy").is_empty());
+    }
+
+    /// It writes `recipes.json` with what it knows, and does not know that there is a catalog.
+    #[test]
+    fn an_older_version_in_between_does_not_bring_back_a_corrected_one() {
+        let dir = Folder::new("older");
+        let words = "Schick Ana eine WhatsApp, dass ich komme";
+        let m = dir.open(Os::Linux, RECIPES);
+        let own = m.apply(fixed("f1", "send a WhatsApp message to {name}", "key ctrl+k"), &none(), "reflection").unwrap();
+        // There is nothing in that file that an older one loses.
+        let text = std::fs::read_to_string(dir.0.join("recipes.json")).unwrap();
+        for new in ["replaces", "f1"] {
+            assert!(!text.contains(new), "{text}");
+        }
+        assert_eq!(ids(&dir.open(Os::Linux, RECIPES), words), std::slice::from_ref(&own));
+        // The user forgets it there.
+        dir.write("recipes.json", r#"{"recipes": []}"#, 5);
+        let m = dir.open(Os::Linux, RECIPES);
+        assert!(ids(&m, words).is_empty());
+        assert_eq!(m.export()["recipes"].as_array().unwrap().len(), 2);
+        // And it learns something else, that takes its number.
+        let other = r#"{"recipes": [{"id": "r1", "when": "open the calendar", "said": "abre el calendario", "steps": ["key ctrl+t"]}]}"#;
+        dir.write("recipes.json", other, 9);
+        let m = dir.open(Os::Linux, RECIPES);
+        assert!(ids(&m, words).is_empty());
+        assert_eq!(ids(&m, "abre el calendario"), ["r1"]);
+        assert!(m.remove("r1"));
+        assert_eq!(ids(&m, "directions to Bilbao on Google Maps"), ["f3"]);
     }
 
     /// The addresses of the catalog have fixed values, which in what is learned could be something the user typed.
@@ -470,6 +583,10 @@ mod tests {
         assert_eq!(m.apply(change(None, "wait 2000"), &none(), "reflection"), Err("value_in_url"));
         assert_eq!(m.apply(change(Some("f3"), "type https://example.org/?q=somebody"), &none(), "reflection"), Err("value_in_url"));
         assert_eq!(m.apply(change(Some("f3"), "wait 2000"), &none(), "reflection").as_deref(), Ok("r1"));
+        // It can be corrected again, by any of its ids.
+        assert_eq!(m.apply(change(Some("r1"), "wait 1000"), &none(), "entry").as_deref(), Ok("r1"));
+        assert_eq!(m.apply(change(Some("f3"), "wait 500"), &none(), "entry").as_deref(), Ok("r1"));
+        assert_eq!(m.apply(change(Some("r1"), "type https://example.org/?q=somebody"), &none(), "entry"), Err("value_in_url"));
     }
 
     #[test]
@@ -523,6 +640,77 @@ mod tests {
         assert_eq!(ids(&dir.open(Os::Linux, &renamed), "directions to Bilbao on Google Maps"), ["f3"]);
     }
 
+    /// Forgotten while the reflection about a task that had it waits.
+    #[test]
+    fn a_forgotten_one_does_not_come_back_as_a_correction() {
+        let dir = Folder::new("late");
+        let words = "manda un WhatsApp a Ana diciendo que ya voy";
+        let m = dir.open(Os::Linux, RECIPES);
+        let given = m.search(words, None, &[]).recipes[0].id.clone();
+        assert!(m.remove(&given));
+        assert!(m.related(std::slice::from_ref(&given), words, &[]).0.is_empty());
+        let late = fixed(&given, "send a WhatsApp message to {name}", "key ctrl+k");
+        assert_eq!(m.apply(late, &none(), "reflection"), Err("forgotten"));
+        assert!(ids(&m, words).is_empty());
+        // The user can still teach it one.
+        m.apply(learned("send a WhatsApp message to {name}", "manda un WhatsApp a {nombre}"), &none(), "entry").unwrap();
+        assert_eq!(ids(&m, words), ["r1"]);
+    }
+
+    #[test]
+    fn when_the_correction_fails_the_first_one_is_back() {
+        let dir = Folder::new("back");
+        let words = "manda un WhatsApp a Ana diciendo que ya voy";
+        let m = dir.open(Os::Linux, RECIPES);
+        let own = m.apply(fixed("f1", "send a WhatsApp message to {name}", "key ctrl+k"), &none(), "reflection").unwrap();
+        for _ in 0..2 {
+            m.record_use(std::slice::from_ref(&own), false, 4);
+        }
+        assert_eq!(ids(&m, words), ["f1"]);
+        // What is given can be seen and forgotten.
+        let listed = || m.export()["recipes"].as_array().unwrap().iter().filter(|r| r["when"] == "send a WhatsApp message to {name}").count();
+        assert_eq!(listed(), 2);
+        // Its uses do not separate them: corrected again, there is only one.
+        let given = m.search(words, None, &[]).recipes[0].id.clone();
+        m.record_use(std::slice::from_ref(&given), true, 2);
+        let again = |step: &str| m.apply(fixed(&given, "send a WhatsApp message to {name}", step), &none(), "reflection").unwrap();
+        assert_eq!(again("key ctrl+j"), own);
+        assert_eq!((ids(&m, words), listed()), (vec![own.clone()], 1));
+        // To forget the one that failed is not to forget the first one.
+        for _ in 0..2 {
+            m.record_use(std::slice::from_ref(&own), false, 4);
+        }
+        assert!(m.remove(&own));
+        assert_eq!((ids(&m, words), listed()), (vec!["f1".to_string()], 1));
+        // Corrected once more, both go together.
+        let own = again("key ctrl+k");
+        assert_eq!(ids(&m, words), std::slice::from_ref(&own));
+        assert!(m.remove(&own) && ids(&m, words).is_empty());
+    }
+
+    /// The reflection can give the id of one and write down another task.
+    #[test]
+    fn a_correction_for_another_task_is_a_recipe_of_its_own() {
+        let dir = Folder::new("another");
+        let m = dir.open(Os::Linux, RECIPES);
+        let own = m.apply(fixed("f1", "open the calendar", "key ctrl+t"), &none(), "reflection").unwrap();
+        assert_eq!(ids(&m, "manda un WhatsApp a Ana"), ["f1"]);
+        assert_eq!(ids(&m, "open the calendar"), [own]);
+        assert_eq!(m.export()["recipes"].as_array().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn a_correction_without_the_words_of_the_user_has_the_ones_of_the_catalog() {
+        let dir = Folder::new("words");
+        let m = dir.open(Os::Linux, RECIPES);
+        let own = m.apply(fixed("f1", "send a WhatsApp message to {name}", "key ctrl+k"), &none(), "reflection").unwrap();
+        let said = |m: &Memory| m.export()["recipes"][0]["said"].as_str().unwrap().to_string();
+        assert!(["send a WhatsApp to {name}", "manda un WhatsApp a {nombre}"].contains(&said(&m).as_str()), "{}", said(&m));
+        // It is the user's: also without the catalog.
+        dir.write(crate::brand::CONFIG_FILE, "catalog = no\n", 5);
+        assert_eq!(ids(&m, &said(&m)), [own]);
+    }
+
     #[test]
     fn a_task_gets_three_at_most() {
         let dir = Folder::new("three");
@@ -571,8 +759,8 @@ mod tests {
         assert_eq!(std::fs::read(dir.0.join("recipes.json")).unwrap(), before);
         // A use of both goes to each one.
         m.record_use(&["f3".to_string(), own.clone()], true, 4);
-        let wins = |id: &str| m.export()["recipes"].as_array().unwrap().iter().find(|r| r["id"] == id).unwrap()["wins"].clone();
-        assert_eq!((wins("f3"), wins(&own)), (json!(2), json!(1)));
+        let wins = |when: &str| m.export()["recipes"].as_array().unwrap().iter().find(|r| r["when"] == when).unwrap()["wins"].clone();
+        assert_eq!((wins("get directions to {place} on Google Maps"), wins("send a WhatsApp message to {name}")), (json!(2), json!(1)));
     }
 
     #[test]
@@ -582,28 +770,21 @@ mod tests {
         m.record_use(&["f3".to_string()], true, 2);
         m.remove("f2");
         let all = m.export();
-        let seen: Vec<(&str, &str)> =
-            all["recipes"].as_array().unwrap().iter().map(|r| (r["id"].as_str().unwrap(), r["origin"].as_str().unwrap())).collect();
+        let number = |r: &Value| m.catalog.entry(r["id"].as_str().unwrap()).map_or(r["id"].to_string(), |e| e.number().to_string());
+        let seen: Vec<(String, &str)> =
+            all["recipes"].as_array().unwrap().iter().map(|r| (number(r), r["origin"].as_str().unwrap())).collect();
         // Only the ones of this system that are not forgotten.
-        assert_eq!(seen, [("f1", "factory"), ("f3", "factory")]);
+        assert_eq!(seen, [("f1".to_string(), "factory"), ("f3".to_string(), "factory")]);
         let maps = &all["recipes"][1];
         assert_eq!((maps["wins"].clone(), maps["best_steps"].clone()), (json!(1), json!(2)));
         assert_eq!(maps["when"], "get directions to {place} on Google Maps");
         assert_eq!(maps["said"], "directions to {place} on Google Maps");
         assert_eq!(maps["steps"][0], "key ctrl+l");
         // The one that replaces it is listed in its place.
-        let fixed = Change::Recipe {
-            id: Some("f3".into()),
-            when: "get directions to {place} on Google Maps".into(),
-            said: String::new(),
-            app: String::new(),
-            steps: vec!["key ctrl+l".into()],
-            avoid: vec![],
-        };
-        m.apply(fixed, &none(), "entry").unwrap();
+        m.apply(fixed("f3", "get directions to {place} on Google Maps", "key ctrl+l"), &none(), "entry").unwrap();
         let all = m.export();
-        let seen: Vec<&str> = all["recipes"].as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap()).collect();
-        assert_eq!(seen, ["r1", "f1"]);
+        let seen: Vec<String> = all["recipes"].as_array().unwrap().iter().map(number).collect();
+        assert_eq!(seen, ["\"r1\"", "f1"]);
     }
 
     #[test]
@@ -613,8 +794,10 @@ mod tests {
         let own = m.apply(learned("open the calendar", "abre el calendario"), &none(), "entry").unwrap();
         // The same recipe was given to two tasks of the batch.
         let task = |given: &str| TaskRecord { said: "abre el calendario".into(), given: vec![given.into()], ..TaskRecord::default() };
-        let text = reflect::input(&[task("f3"), task("f3"), task(&own)], &m);
-        assert_eq!(text.matches("\nf3, which came with the app: when get directions to {place} on Google Maps;").count(), 1, "{text}");
+        let maps = m.search("directions to Bilbao on Google Maps", None, &[]).recipes[0].id.clone();
+        let text = reflect::input(&[task(&maps), task(&maps), task(&own)], &m);
+        let line = format!("\n{maps}, which came with the app: when get directions to {{place}} on Google Maps;");
+        assert_eq!(text.matches(&line).count(), 1, "{text}");
         assert_eq!(text.matches("\nr1: when open the calendar;").count(), 1, "{text}");
         assert!(reflect::instructions(Os::Linux).contains("came with the app"));
     }
@@ -630,28 +813,28 @@ mod tests {
         assert!(text.contains("1. When: get directions to {place} on Google Maps. Tested.\n   Steps: key cmd+l | type https://"), "{text}");
         // Seen as one more hint, it goes for the buttons first. And it looks after each line if nobody says how far to go.
         assert!(text.ends_with("A step is one reply: all of its lines together."), "{text}");
+        // The first step of many is an address, and in front there may be anything.
+        assert!(text.contains("One that opens an address needs a browser in front: open it first."), "{text}");
         // With one of the user only, nothing of this is said.
         let mine = m.apply(learned("open the calendar", "abre el calendario"), &none(), "entry").unwrap();
         let text = given_text(&m.search("abre el calendario", None, &[]).recipes, "Mac").unwrap();
         assert!(!text.contains("ested") && !text.contains("one reply"), "{mine}: {text}");
     }
 
+    /// What has to be said with one of the catalog takes room too.
     #[test]
-    fn the_three_longest_ones_fit() {
-        let long = |id: &str| Recipe {
-            id: id.into(),
-            when: "x".repeat(ITEM_CHARS - "1. When: . Tested.\n   Steps: y\n".chars().count()),
-            steps: vec!["y".into()],
-            origin: "factory".into(),
-            ..Recipe::default()
-        };
-        let text = given_text(&[long("f1"), long("f2"), long("f3")], "Linux computer").unwrap();
-        assert!(text.contains("\n3. When: xxx") && text.ends_with("together."), "{text}");
-        assert!(text.chars().count() <= GIVEN_CHARS);
+    fn one_of_the_catalog_takes_no_place_of_the_ones_of_the_user() {
+        let long = |id: &str, chars: usize| Recipe { id: id.into(), when: id.into(), steps: vec!["x".repeat(chars)], ..Recipe::default() };
+        let room = GIVEN_CHARS - given_text(&[long("r1", 0), long("r2", 0)], "PC").unwrap().chars().count();
+        let own = [long("r1", room / 2), long("r2", room - room / 2)];
+        let text = given_text(&own, "PC").unwrap();
+        assert_eq!(text.chars().count(), GIVEN_CHARS);
+        let factory = Recipe { origin: "factory".into(), ..long("f1", 0) };
+        assert_eq!(given_text(&[own[0].clone(), own[1].clone(), factory.clone()], "PC").unwrap(), text);
+        // With room for all of them, it is told how to use the one that is tested.
+        let text = given_text(&[own[0].clone(), factory], "PC").unwrap();
+        assert!(text.contains("\n1. When: r1.") && text.contains("\n2. When: f1. Tested.") && text.contains("If a tested one fits"), "{text}");
     }
-
-    /// The most that a recipe can take, so that three fit in what a task is given.
-    const ITEM_CHARS: usize = 440;
 
     /// What is wrong in a catalog: nothing, in the one of the app.
     fn problems(text: &str) -> Vec<String> {
@@ -701,6 +884,7 @@ mod tests {
         };
         let number = |id: &str| id.strip_prefix('f').and_then(|n| n.parse::<u64>().ok()).filter(|n| (1..whole.next).contains(n));
         let mut wrong = vec![];
+        let mut given: Vec<Recipe> = vec![];
         let (mut ids, mut names) = (HashSet::new(), HashSet::new());
         for value in &whole.recipes {
             let id = value["id"].as_str().unwrap_or("?").to_string();
@@ -752,15 +936,6 @@ mod tests {
                     say(&format!("a key that is not one: {line}"));
                 }
             }
-            // Three together have to fit in what a task is given.
-            let entry = Entry::new(r, Os::Windows);
-            let given = given_text(std::slice::from_ref(&entry.recipe), "PC").unwrap_or_default();
-            // Without the lines before and after it, which are there only once.
-            let item = given.split_once("\n1.").and_then(|(_, rest)| rest.rsplit_once('\n')).map(|(item, _)| item);
-            let alone = item.map_or(usize::MAX, |item| item.chars().count() + 3);
-            if alone > ITEM_CHARS {
-                say(&format!("{alone} characters, more than a third of what a task is given"));
-            }
             if !["site", "replica", "app"].contains(&origin.tested.as_str()) {
                 say("it does not say where it was tested");
             }
@@ -774,6 +949,15 @@ mod tests {
             if origin.proof.iter().any(|p| !["windows", "mac", "linux"].contains(&p.system.as_str())) {
                 say("proven on a system that is not one");
             }
+            given.push(Entry::new(r, Os::Windows, &RandomState::new()).recipe);
+        }
+        // Whichever three a task finds, it is given.
+        let size = |some: &[Recipe]| given_text(some, "Linux computer").map_or(usize::MAX, |text| text.chars().count());
+        given.sort_by_key(|r| std::cmp::Reverse(size(std::slice::from_ref(r))));
+        given.truncate(MAX_GIVEN);
+        let text = given_text(&given, "Linux computer").unwrap_or_default();
+        if !given.is_empty() && !text.contains(&format!("\n{}. When: ", given.len())) {
+            wrong.push("the longest ones do not fit together in what a task is given".into());
         }
         wrong
     }
@@ -811,6 +995,23 @@ mod tests {
     }
 
     #[test]
+    fn three_that_do_not_fit_together_are_seen() {
+        let with_steps = |steps: usize| {
+            let mut all: Value = serde_json::from_str(GOOD).unwrap();
+            let one = |n: usize| {
+                let mut r = all["recipes"][0].clone();
+                (r["id"], r["name"], r["steps"]) = (json!(format!("f{n}")), json!(format!("open-{n}")), json!(vec!["x".repeat(140); steps]));
+                r
+            };
+            let recipes: Vec<Value> = (1..=4).map(one).collect();
+            (all["next"], all["recipes"]) = (json!(5), json!(recipes));
+            problems(&all.to_string())
+        };
+        assert_eq!(with_steps(2), Vec::<String>::new());
+        assert_eq!(with_steps(3), ["the longest ones do not fit together in what a task is given"]);
+    }
+
+    #[test]
     fn the_catalog_of_the_app_is_right() {
         assert_eq!(problems(OF_THE_APP), Vec::<String>::new());
     }
@@ -837,9 +1038,9 @@ mod tests {
         let task = |name: &str| name.trim_end_matches("-mac").to_string();
         let names: HashMap<&str, String> =
             whole["recipes"].as_array().unwrap().iter().map(|r| (r["id"].as_str().unwrap(), task(r["name"].as_str().unwrap()))).collect();
-        let here: HashSet<&String> = catalog.entries().iter().map(|e| &names[e.id()]).collect();
+        let here: HashSet<&String> = catalog.entries().iter().map(|e| &names[e.number()]).collect();
         let one = |(name, words): &(&str, &str)| {
-            let found = catalog.search(words, None).iter().map(|(_, e)| names[e.id()].clone()).collect();
+            let found = catalog.search(words, None).iter().map(|(_, e)| names[e.number()].clone()).collect();
             (found, Some(task(name)).filter(|n| here.contains(n)).into_iter().collect(), format!("{os:?}: «{words}»"))
         };
         requests.iter().map(one).collect()
@@ -884,7 +1085,8 @@ mod tests {
     fn looking_in_the_catalog_takes_no_time_next_to_many_learned_ones() {
         let dir = Folder::new("speed");
         let recipe = |n: usize| {
-            let when = format!("do thing number{n} with the tool{} of the place{}", n % 37, n % 11);
+            let place = if n.is_multiple_of(5) { "WhatsApp".to_string() } else { format!("place{}", n % 11) };
+            let when = format!("do thing number{n} with the tool{} of the {place}", n % 37);
             json!({"id": format!("r{n}"), "when": when, "app": "chrome", "steps": ["key ctrl+l", "type {what}", "click the first one"]})
         };
         let many: Vec<Value> = (1..=MAX_RECIPES).map(recipe).collect();
