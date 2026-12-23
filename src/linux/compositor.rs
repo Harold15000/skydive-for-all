@@ -308,7 +308,8 @@ fn hypr_move(ask: &dyn Fn(&str) -> Result<String, String>, lua: bool, id: u64, n
     let is_it = |c: &&Value| hypr_client(c, 0).is_some_and(|w| w.id == id);
     let window = clients.as_array().into_iter().flatten().find(is_it);
     // Of the workspace that shows there: it has gone, or it was already, which some versions answer as an error.
-    let Some(window) = window.filter(|w| w["workspace"]["id"] == monitor["activeWorkspace"]["id"]) else {
+    let showing = hypr_workspace(&monitor["activeWorkspace"]);
+    let Some(window) = window.filter(|w| showing.is_some() && hypr_workspace(&w["workspace"]) == showing) else {
         return expect_ok(answer);
     };
     match hypr_back_in_sight(lua, window, monitor, &hypr_places(&monitors)) {
@@ -393,24 +394,25 @@ fn hypr_client(c: &Value, layer: i32) -> Option<Window> {
     })
 }
 
+/// What tells a workspace from the others: its number or, from Hyprland 0.57 on, the address of one that only has a name or is
+/// special. None: there is no workspace.
+fn hypr_workspace(workspace: &Value) -> Option<&Value> {
+    let number = Some(&workspace["id"]).filter(|id| id.as_i64().is_some_and(|id| id != 0));
+    number.or_else(|| Some(&workspace["address"]).filter(|address| address.as_str().is_some_and(|a| !a.is_empty())))
+}
+
 /// Hyprland windows in the visible workspaces: full-screen, pinned and floating in front; among them, the most
 /// recently used first.
 fn hypr_clients(clients: &Value, monitors: &Value) -> Vec<Window> {
-    let mut visible: Vec<i64> = Vec::new();
-    for m in monitors.as_array().into_iter().flatten() {
-        if let Some(id) = m["activeWorkspace"]["id"].as_i64() {
-            visible.push(id);
-        }
-        if let Some(id) = m["specialWorkspace"]["id"].as_i64().filter(|id| *id != 0) {
-            visible.push(id);
-        }
-    }
+    let monitors = monitors.as_array().into_iter().flatten();
+    let visible: Vec<&Value> =
+        monitors.flat_map(|m| [&m["activeWorkspace"], &m["specialWorkspace"]]).filter_map(hypr_workspace).collect();
     let mut list: Vec<(i64, i64, i64, i64, Window)> = clients
         .as_array()
         .into_iter()
         .flatten()
         .filter(|c| c["mapped"].as_bool() != Some(false) && c["hidden"].as_bool() != Some(true))
-        .filter(|c| c["workspace"]["id"].as_i64().is_some_and(|id| visible.contains(&id)) || c["pinned"].as_bool() == Some(true))
+        .filter(|c| hypr_workspace(&c["workspace"]).is_some_and(|w| visible.contains(&w)) || c["pinned"].as_bool() == Some(true))
         .filter_map(|c| {
             let w = hypr_client(c, 0)?;
             let fullscreen = c["fullscreen"].as_i64().unwrap_or(0).min(1);
@@ -574,6 +576,28 @@ mod tests {
         assert_eq!(list[0].rect, Rect::new(100.0, 100.0, 300.0, 200.0));
     }
 
+    /// How Hyprland tells a workspace that only has a name, from 0.57 on.
+    fn named(name: &str) -> Value {
+        json!({"address": name, "type": "normal", "name": name})
+    }
+
+    #[test]
+    fn hyprland_clients_on_workspaces_without_a_number() {
+        let monitors = json!([
+            {"name": "DP-1", "activeWorkspace": named("mail"), "specialWorkspace": named("special:keys")},
+            {"name": "DP-2", "activeWorkspace": {"address": "3", "id": 3, "type": "normal", "name": "web"}, "specialWorkspace": named("")}
+        ]);
+        let clients = json!([
+            {"address": "0x10", "workspace": named("mail"), "focusHistoryID": 0},
+            {"address": "0x20", "workspace": named("special:keys"), "focusHistoryID": 1},
+            {"address": "0x30", "workspace": {"address": "3", "id": 3, "type": "normal", "name": "web"}, "focusHistoryID": 2},
+            // They are not showing: one of another workspace, and one that has none.
+            {"address": "0x40", "workspace": named("special:chat"), "focusHistoryID": 3},
+            {"address": "0x50", "workspace": named(""), "focusHistoryID": 4}
+        ]);
+        assert_eq!(hypr_clients(&clients, &monitors).iter().map(|w| w.id).collect::<Vec<_>>(), [0x10, 0x20, 0x30]);
+    }
+
     #[test]
     fn hyprland_layers_split_front_and_back() {
         let layers = json!({"DP-1": {"levels": {
@@ -633,9 +657,14 @@ mod tests {
     /// What Hyprland is asked for after the move of the window 0x5a to DP-1, if this is its answer and it leaves the window like
     /// this. There is one of 2560x1440 beside it, at `other`.
     fn after_the_move(lua: bool, answer: &str, window: &Value, other: i64) -> Result<Vec<String>, String> {
+        after_the_move_to(&json!({"id": 4}), lua, answer, window, other)
+    }
+
+    /// The same, if DP-1 shows this workspace.
+    fn after_the_move_to(showing: &Value, lua: bool, answer: &str, window: &Value, other: i64) -> Result<Vec<String>, String> {
         let x = if other == 0 { 2560 } else { 0 };
         let monitors = json!([
-            {"name": "DP-1", "x": x, "y": 0, "width": 1920, "height": 1080, "scale": 1.5, "transform": 0, "activeWorkspace": {"id": 4}},
+            {"name": "DP-1", "x": x, "y": 0, "width": 1920, "height": 1080, "scale": 1.5, "transform": 0, "activeWorkspace": showing},
             {"name": "DP-2", "x": other, "y": 0, "width": 2560, "height": 1440, "scale": 1.0, "transform": 0, "activeWorkspace": {"id": 1}}
         ]);
         let another = json!({"address": "0x10", "workspace": {"id": 1}, "at": [0, 0], "size": [600, 400], "floating": true});
@@ -692,6 +721,18 @@ mod tests {
         assert_eq!(after_the_move(false, answer, &window(4, [0, 0], [1280, 720], false), 1280), Ok(vec![]));
         // And one that has not gone is told.
         assert_eq!(after_the_move(false, answer, &window(1, [2000, 200], [600, 400], true), 1280), Err(format!("hyprland: {answer}")));
+    }
+
+    #[test]
+    fn a_window_goes_to_a_workspace_without_a_number_too() {
+        let of = |workspace: Value| {
+            json!({"address": "0x5a", "workspace": workspace, "at": [2000, 200], "size": [600, 400], "floating": true})
+        };
+        assert_eq!(
+            after_the_move_to(&named("mail"), true, "ok", &of(named("mail")), 1280),
+            Ok(vec!["dispatch hl.dsp.window.move({ window = \"address:0x5a\", x = 340, y = 160 })".into()])
+        );
+        assert_eq!(after_the_move_to(&named("mail"), true, "no", &of(named("chat")), 1280), Err("hyprland: no".into()));
     }
 
     #[test]
