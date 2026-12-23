@@ -1425,10 +1425,19 @@ class OwnFiles(unittest.TestCase):
             for recipe in prove.load(path)["recipes"]:
                 self.assertEqual(list(recipe), sorted(recipe, key=prove.OF_A_RECIPE.index), recipe["name"])
 
-    def test_saving_a_page_waits_for_a_computer_without_the_folders_and_the_printers_of_anybody(self):
-        for system in ("windows", "mac"):
-            self.assertTrue(prove.tasks_of(system)["page-to-pdf"].get("programs"), system)
-        self.assertNotIn("programs", prove.tasks_of("linux")["page-to-pdf"])
+    def test_one_with_a_shortcut_that_is_blocked_waits_for_a_computer_without_anybodys_data(self):
+        """It would fail there without having been tried, and `--write` would take it out of that system."""
+        own = {"windows": "ctrl", "mac": "cmd"}
+        waits = {system: set() for system in own}
+        for recipe in prove.load(prove.CATALOG)["recipes"] + prove.load(prove.PENDING)["recipes"]:
+            for system in own.keys() & set(recipe.get("systems", prove.SYSTEMS)):
+                keys = re.findall(r"\bkey (\S+?)(?=[\s,;)]|$)", " ".join(recipe["steps"]).replace("mod+", f"{own[system]}+"))
+                if set(keys) & set(prove.OTHER_WINDOWS[system].split(", ")):
+                    waits[system].add(recipe["name"])
+                    self.assertTrue(prove.tasks_of(system)[recipe["name"]].get("programs"), f"{recipe['name']} on {system}")
+        self.assertEqual(waits, {system: {"page-to-pdf", "calendar-event"} for system in own}, "these are the ones that have one")
+        for name in waits["mac"]:
+            self.assertNotIn("programs", prove.tasks_of("linux")[name])
 
     def test_each_proof_is_of_the_recipe_and_the_task_as_they_are(self):
         for recipe in prove.load(prove.CATALOG)["recipes"]:

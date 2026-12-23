@@ -223,7 +223,11 @@
     "site": "calendar.google.com",
     "js": "lab.events.length === 1 && /{title}/i.test(lab.events[0].title) && lab.events[0].date.endsWith('{on}') && lab.events[0].start === '{at}'"
    }
-  ]
+  ],
+  "on": {
+   "windows": {"programs": ["the window to save, if the page does not take the shortcut"]},
+   "mac": {"programs": ["the window to save, if the page does not take the shortcut"]}
+  }
  },
  "meet-new": {
   "say": [

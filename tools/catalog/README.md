@@ -87,8 +87,9 @@ computer has of its own is added to those lists: a layer that shows nothing of a
 `--set "blocked_keys = …"`.
 
 The tasks that open something else (`programs`) are left out there: the settings of Windows show the account, Explorer and
-Finder the files, and to save a page as a PDF, the folders and the printers. They need `--nobodys-computer`. WhatsApp is
-tested with its web copy already open, as the program cannot be opened.
+Finder the files, and to save a page as a PDF, the folders and the printers. So does the shortcut that saves an event of the
+calendar, when the page does not take it. They need `--nobodys-computer`. WhatsApp is tested with its web copy already open,
+as the program cannot be opened.
 
 Chrome or Chromium are better than Edge, which signs a new profile in with the account of Windows, so that the name of
 whoever has it can be on the screen, and which may keep its settings elsewhere: `browser-dark` reads them.
