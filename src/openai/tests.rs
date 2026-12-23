@@ -100,7 +100,7 @@ fn streams_lines_over_the_socket() {
     assert_eq!(sink.lines, ["click 10 20", "done"]);
     assert!(sink.first.is_some());
     let chain = reply.chain().unwrap();
-    assert_eq!((chain.response_id.as_str(), chain.lane.as_str(), chain.link, chain.pictures, chain.lines), ("resp_1", "lane-1", 1, 1, 2));
+    assert_eq!((chain.response_id.as_str(), chain.lane.as_str(), chain.link as u32, chain.pictures, chain.lines), ("resp_1", "lane-1", 1, 1, 2));
     let sent = fake.seen.socket.lock().unwrap()[0].clone();
     assert_eq!(sent["type"], "response.create");
     assert_eq!(sent["stream_id"], "lane-1");
@@ -143,6 +143,21 @@ fn a_chained_request_sends_only_what_is_new() {
     assert_eq!(reply.chain().unwrap().pictures, 2);
     // One connection for both.
     assert_eq!(fake.seen.paths.lock().unwrap().len(), 1);
+}
+
+/// With another key there is another client in the middle of a conversation, and nothing of the one before is in its
+/// connection, which is the first one too.
+#[test]
+fn what_another_client_left_open_is_not_followed() {
+    let fake = Fake::start(true, |_| reply_events("resp_1", "done"));
+    let [before, after] = [(); 2].map(|()| client(&fake, Arc::new(Spend::in_memory(0.0))));
+    let (_, reply, _) = ask(&before, &request(vec![Message::user("Instruction: pulsa")], None));
+    let history = vec![Message::user("Instruction: pulsa"), Message::assistant("click 1 1"), Message::user("Results:\n#1 click: sent")];
+    let (result, reply, _) = ask(&after, &request(history, Some(Chain { from: 2, ..reply.chain().unwrap() })));
+    result.unwrap();
+    let sent = fake.seen.socket.lock().unwrap()[1].clone();
+    assert!(sent.get("previous_response_id").is_none() && sent.to_string().contains("Instruction: pulsa"));
+    assert_eq!(reply.chain().unwrap().pictures, 1);
 }
 
 #[test]

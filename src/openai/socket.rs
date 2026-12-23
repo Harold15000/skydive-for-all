@@ -4,7 +4,7 @@
 //! goes nowhere. Nothing here is sent on its own. Opening the connection is a greeting with no content.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -139,7 +139,11 @@ impl Drop for InboxGuard<'_> {
 
 impl ResponsesSocket {
     pub fn new(timeouts: Timeouts, log: Log, connect: Connect, on_completed: OnCompleted) -> Arc<ResponsesSocket> {
-        Arc::new(ResponsesSocket { connect, on_completed, timeouts, log, shared: Mutex::new(Shared::default()) })
+        // With another key there is another client in the middle of a conversation, and what that one left in a connection of
+        // the client before is not in any of this one: they cannot have the same number.
+        static CLIENTS: AtomicU64 = AtomicU64::new(0);
+        let shared = Shared { count: CLIENTS.fetch_add(1, Ordering::Relaxed) << 32, ..Shared::default() };
+        Arc::new(ResponsesSocket { connect, on_completed, timeouts, log, shared: Mutex::new(shared) })
     }
 
     fn lock(&self) -> MutexGuard<'_, Shared> {
@@ -187,7 +191,7 @@ impl ResponsesSocket {
             self.lose(n, reason);
         }
         let me = self.clone();
-        let _ = std::thread::Builder::new().name(format!("socket-{number}")).spawn(move || {
+        let _ = std::thread::Builder::new().name(format!("socket-{}", number as u32)).spawn(move || {
             let ws = match (me.connect)() {
                 Ok(ws) => Arc::new(ws),
                 Err(_) => return me.lose(number, "handshake"),
