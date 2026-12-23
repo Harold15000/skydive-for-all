@@ -20,7 +20,12 @@ pub struct ElementRef {
     pub key: String,
 }
 
-const TEXT_ROLES: [&str; 9] = ["Edit", "Document", "ComboBox", "text", "entry", "document text", "combo box", "terminal", "password text"];
+/// What takes text, as Windows, Linux and macOS call it.
+const FIELD_ROLES: [&str; 11] = [
+    "Edit", "ComboBox", "text", "entry", "combo box", "terminal", "password text", "AXTextField", "AXTextArea", "AXComboBox", "AXSearchField",
+];
+/// A document takes text too, but a web page is another one, and has everything that can be clicked in it.
+const DOCUMENT_ROLES: [&str; 2] = ["Document", "document text"];
 
 /// What the accessibility of the site where a command would act says. `element == None`: could not be determined, and
 /// the command runs anyway (the log records it).
@@ -44,9 +49,16 @@ impl Target {
         self.element.is_some()
     }
 
-    /// The element, or something inside it, receives text.
+    /// It is in something that takes text, or in a page that may.
     pub fn is_text_input(&self) -> bool {
-        self.lineage.iter().any(|e| TEXT_ROLES.contains(&e.role.as_str()))
+        let takes = |e: &ElementRef| FIELD_ROLES.contains(&e.role.as_str()) || DOCUMENT_ROLES.contains(&e.role.as_str());
+        self.lineage.iter().any(takes)
+    }
+
+    /// It is a field, or in one. Being in a page is not enough.
+    pub fn is_field(&self) -> bool {
+        self.lineage.iter().any(|e| FIELD_ROLES.contains(&e.role.as_str()))
+            || self.element.as_ref().is_some_and(|e| DOCUMENT_ROLES.contains(&e.role.as_str()))
     }
 
     /// One is the other or one of its close ancestors.
