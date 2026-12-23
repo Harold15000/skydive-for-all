@@ -11,7 +11,6 @@ use serde_json::Value;
 
 use crate::core::geometry::{Point, Rect};
 use crate::core::safety::Pid;
-use crate::core::screens::holding;
 
 /// A window or layer (bar, notifications, launcher) on screen.
 #[derive(Clone, Debug, PartialEq)]
@@ -312,7 +311,7 @@ fn hypr_move(ask: &dyn Fn(&str) -> Result<String, String>, lua: bool, id: u64, n
     let Some(window) = window.filter(|w| showing.is_some() && hypr_workspace(&w["workspace"]) == showing) else {
         return expect_ok(answer);
     };
-    for request in hypr_back_in_sight(lua, window, monitor, &hypr_places(&monitors)) {
+    for request in hypr_back_in_sight(lua, window, monitor) {
         expect_ok(ask(&request)?)?;
     }
     Ok(())
@@ -333,13 +332,13 @@ fn hypr_to_output(lua: bool, id: u64, monitor: &Value) -> String {
     format!("dispatch movetoworkspace {workspace},address:0x{id:x}")
 }
 
-/// What takes a floating window to the middle of its monitor, if most of it is out: up to 0.53 Hyprland leaves it as far from the
-/// corner as it was, also if the monitor is smaller, and the next ones only bring it back if its middle is out. One that does not
-/// fit is made as big as the monitor.
-fn hypr_back_in_sight(lua: bool, window: &Value, monitor: &Value, places: &[Rect]) -> Vec<String> {
+/// What takes a floating window to the middle of its monitor, if any of it is out: some versions of Hyprland leave it as far from the
+/// corner as it was, also if the monitor is smaller, and others only bring it back if its middle is out. One that does not fit is
+/// made as big as the monitor.
+fn hypr_back_in_sight(lua: bool, window: &Value, monitor: &Value) -> Vec<String> {
     let place = hypr_place(monitor);
     let floating = hypr_client(window, 0).filter(|_| window["floating"].as_bool() == Some(true));
-    let is_there = |rect: &Rect| holding(places, rect).is_some_and(|at| places[at] == place);
+    let is_there = |rect: &Rect| rect.intersection(&place) == Some(*rect);
     let Some(Window { id, rect, .. }) = floating.filter(|w| !is_there(&w.rect)) else { return Vec::new() };
     let request = |what: &str, x: f64, y: f64| {
         if lua {
@@ -408,20 +407,25 @@ fn hypr_workspace(workspace: &Value) -> Option<&Value> {
 /// Hyprland windows in the visible workspaces: full-screen, pinned and floating in front; among them, the most
 /// recently used first.
 fn hypr_clients(clients: &Value, monitors: &Value) -> Vec<Window> {
-    let monitors = monitors.as_array().into_iter().flatten();
-    let visible: Vec<&Value> =
-        monitors.flat_map(|m| [&m["activeWorkspace"], &m["specialWorkspace"]]).filter_map(hypr_workspace).collect();
+    let monitors: Vec<&Value> = monitors.as_array().into_iter().flatten().collect();
+    let showing = monitors.iter().flat_map(|m| [&m["activeWorkspace"], &m["specialWorkspace"]].map(|w| (w, hypr_place(m))));
+    let visible: Vec<(&Value, Rect)> = showing.filter_map(|(w, place)| Some((hypr_workspace(w)?, place))).collect();
+    let place_of = |c: &Value| hypr_workspace(&c["workspace"]).and_then(|w| visible.iter().find(|v| v.0 == w)).map(|v| v.1);
     let mut list: Vec<(i64, i64, i64, i64, Window)> = clients
         .as_array()
         .into_iter()
         .flatten()
         .filter(|c| c["mapped"].as_bool() != Some(false) && c["hidden"].as_bool() != Some(true))
-        .filter(|c| hypr_workspace(&c["workspace"]).is_some_and(|w| visible.contains(&w)) || c["pinned"].as_bool() == Some(true))
+        .filter(|c| place_of(c).is_some() || c["pinned"].as_bool() == Some(true))
         .filter_map(|c| {
-            let w = hypr_client(c, 0)?;
+            let mut w = hypr_client(c, 0)?;
             let fullscreen = c["fullscreen"].as_i64().unwrap_or(0).min(1);
             let pinned = i64::from(c["pinned"].as_bool() == Some(true));
             let floating = i64::from(c["floating"].as_bool() == Some(true));
+            // A tiled one is only seen on its monitor. The scrolling layout leaves columns out, where the monitor beside is.
+            if let Some(place) = place_of(c).filter(|_| monitors.len() > 1 && pinned + floating == 0) {
+                w.rect = w.rect.intersection(&place).unwrap_or(Rect::new(place.x, place.y, 0.0, 0.0));
+            }
             let history = c["focusHistoryID"].as_i64().unwrap_or(i64::MAX);
             Some((-fullscreen, -pinned, -floating, history, Window { focused: history == 0, ..w }))
         })
@@ -603,6 +607,32 @@ mod tests {
     }
 
     #[test]
+    fn a_column_scrolled_out_of_its_monitor_is_not_over_the_one_beside() {
+        let mut monitors = json!([
+            {"name": "DP-1", "x": 0, "y": 0, "width": 2560, "height": 1440, "scale": 1.0, "activeWorkspace": {"id": 1}},
+            {"name": "DP-2", "x": 2560, "y": 0, "width": 1920, "height": 1080, "scale": 1.0, "activeWorkspace": {"id": 2}}
+        ]);
+        let window = |address: &str, workspace: i64, x: i64, history: i64, is_floating: bool| {
+            json!({"address": address, "at": [x, 0], "size": [1000, 1000], "workspace": {"id": workspace}, "floating": is_floating,
+                   "focusHistoryID": history})
+        };
+        // Of the scrolling layout of DP-1: a column with a part in sight and another one with nothing, used after the editor of DP-2.
+        let columns = [window("0x10", 1, 2000, 0, false), window("0x20", 1, 3000, 1, false), window("0x30", 2, 2560, 2, false)];
+        let at = |clients: &Value, monitors: &Value, x: f64| {
+            hypr_clients(clients, monitors).iter().find(|w| w.rect.contains(Point::new(x, 500.0))).map(|w| w.id)
+        };
+        let clients = json!(columns);
+        let seen = [2100.0, 2700.0, 3200.0].map(|x| at(&clients, &monitors, x));
+        assert_eq!(seen, [Some(0x10), Some(0x30), Some(0x30)]);
+        // A floating one is seen on both.
+        let clients = json!([window("0x40", 1, 2000, 3, true), columns[2]]);
+        assert_eq!(at(&clients, &monitors, 2700.0), Some(0x40));
+        // With a single monitor they are as Hyprland says.
+        monitors.as_array_mut().unwrap().truncate(1);
+        assert_eq!(at(&json!(columns), &monitors, 3200.0), Some(0x20));
+    }
+
+    #[test]
     fn hyprland_layers_split_front_and_back() {
         let layers = json!({"DP-1": {"levels": {
             "0": [{"address": "0x1", "x": 0, "y": 0, "w": 1600, "h": 900, "namespace": "hyprpaper", "pid": 5}],
@@ -696,6 +726,8 @@ mod tests {
         // From the one of 2560x1440, on its left.
         let after = |at: [i64; 2], is_floating: bool| after_the_move(false, "ok", &window(4, at, [600, 400], is_floating), 0);
         assert_eq!(after([4360, 900], true), Ok(vec!["dispatch movewindowpixel exact 2900 160,address:0x5a".into()]));
+        // The one that was in the middle there has a corner in sight here, and there is no other monitor with more of it.
+        assert_eq!(after([3540, 520], true), Ok(vec!["dispatch movewindowpixel exact 2900 160,address:0x5a".into()]));
         // It stays where Hyprland leaves it if it can be seen, and a tiled one always.
         assert_eq!(after([2700, 100], true), Ok(vec![]));
         assert_eq!(after([4360, 900], false), Ok(vec![]));
