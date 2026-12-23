@@ -2,8 +2,10 @@
 //! and the Store ones with their name in the language of the system. They are opened with `shell:AppsFolder\<parsing
 //! name>`, as from the Start menu.
 
+use std::collections::HashSet;
 use std::sync::Mutex;
 
+use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::{
     BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, KF_FLAG_DEFAULT, SHGetKnownFolderItem,
@@ -230,15 +232,16 @@ fn owns(app: &AppLaunch, pid: Pid) -> bool {
     false
 }
 
-fn window_launch(name: String, h: windows::Win32::Foundation::HWND, pid: Pid) -> AppLaunch {
+fn window_launch(name: String, h: HWND, pid: Pid) -> AppLaunch {
     let window = winlist::raw(h);
     AppLaunch { name, launch: format!("{WINDOW}{window}"), process: winlist::process_name(pid), window: Some(window) }
 }
 
 /// The app with that name. If it already has an open window, that window (it is brought to the front, like macOS
 /// activating a running app); otherwise, the Start menu one. An open window not in the Start menu (a portable
-/// program) also counts, by its title or its program.
-pub fn find(name: &str, own: Pid) -> Option<AppLaunch> {
+/// program) also counts, by its title or its program. With `on`, which says if a window is on the monitor where it is wanted: the
+/// one it has there or, if it has none, the Start menu one, that opens another or brings to the front the only one it can have.
+pub fn find(name: &str, own: Pid, on: Option<&dyn Fn(HWND) -> bool>) -> Option<AppLaunch> {
     let query = plain(name);
     if query.is_empty() {
         return None;
@@ -256,24 +259,34 @@ pub fn find(name: &str, own: Pid) -> Option<AppLaunch> {
     };
     let installed = pick(&catalog(false)).or_else(|| pick(&catalog(true)));
     let windows = winlist::app_windows(own);
+    let is_there = |h: HWND| on.is_none_or(|on| on(h));
     if let Some((_, app)) = &installed {
-        if let Some((h, pid, _)) = windows.iter().find(|(_, pid, _)| owns(app, *pid)) {
+        let mut its = windows.iter().filter(|(_, pid, _)| owns(app, *pid));
+        let first = its.next();
+        if let Some((h, pid, _)) = first.into_iter().chain(its).find(|(h, ..)| is_there(*h)) {
             return Some(window_launch(app.name.clone(), *h, *pid));
         }
+        if first.is_some() {
+            return Some(app.clone());
+        }
     }
-    let open = windows
-        .iter()
-        .filter_map(|(h, pid, title)| {
-            let exe = winlist::process_name(*pid).unwrap_or_default();
-            let best = queries.iter().filter_map(|q| window_score(q, title, &exe)).max()?;
-            Some((best, *h, *pid, title.clone()))
-        })
-        // From front to back: with the same note, the one that was more in front wins.
-        .fold(None::<(u32, windows::Win32::Foundation::HWND, Pid, String)>, |best, w| match &best {
-            Some(b) if b.0 >= w.0 => best,
-            _ => Some(w),
-        });
-    match (installed, open) {
+    let best = |only_there: bool| {
+        windows
+            .iter()
+            .filter(|(h, ..)| !only_there || is_there(*h))
+            .filter_map(|(h, pid, title)| {
+                let exe = winlist::process_name(*pid).unwrap_or_default();
+                let best = queries.iter().filter_map(|q| window_score(q, title, &exe)).max()?;
+                Some((best, *h, *pid, title.clone()))
+            })
+            // From front to back: with the same note, the one that was more in front wins.
+            .fold(None::<(u32, HWND, Pid, String)>, |best, w| match &best {
+                Some(b) if b.0 >= w.0 => best,
+                _ => Some(w),
+            })
+    };
+    // One that is only on another monitor is taken to this one.
+    match (installed, best(true).or_else(|| on.and_then(|_| best(false)))) {
         (Some((by_name, _)), Some((by_window, h, pid, title))) if by_window > by_name => Some(window_launch(title, h, pid)),
         (Some((_, app)), _) => Some(app),
         (None, Some((_, h, pid, title))) => Some(window_launch(title, h, pid)),
@@ -296,17 +309,29 @@ pub fn launch(app: &AppLaunch) -> Result<(), String> {
     if result.0 as isize > 32 { Ok(()) } else { Err(format!("ShellExecute: {}", result.0 as isize)) }
 }
 
-/// The front app is this one: the requested window, or by its executable, its Store package, or its name in the
-/// title.
+/// The front app is this one.
 pub fn is_in_front(app: &AppLaunch) -> bool {
-    let Some((pid, front)) = winlist::foreground() else { return false };
-    if app.launch.strip_prefix(WINDOW).and_then(|r| r.parse::<u64>().ok()) == Some(winlist::raw(front)) {
+    winlist::foreground().is_some_and(|(pid, front)| is_of(app, front, pid))
+}
+
+/// The window that this app has just opened, one that is not among the `known`, if the keyboard is not in one of those.
+pub fn newcomer(app: &AppLaunch, own: Pid, known: &HashSet<u64>) -> Option<HWND> {
+    let is_new = |h: HWND, pid: Pid| !known.contains(&winlist::raw(h)) && is_of(app, h, pid);
+    if winlist::foreground().is_some_and(|(pid, front)| is_new(front, pid)) {
+        return None;
+    }
+    winlist::app_windows(own).into_iter().find(|(h, pid, _)| !winlist::is_minimized(*h) && is_new(*h, *pid)).map(|(h, ..)| h)
+}
+
+/// The window is of this app: the requested one, or by its executable, its Store package, or its name in the title.
+fn is_of(app: &AppLaunch, h: HWND, pid: Pid) -> bool {
+    if app.launch.strip_prefix(WINDOW).and_then(|r| r.parse::<u64>().ok()) == Some(winlist::raw(h)) {
         return true;
     }
     if owns(app, pid) {
         return true;
     }
-    let title = plain(&winlist::title(front));
+    let title = plain(&winlist::title(h));
     let name = plain(&app.name);
     !name.is_empty() && title.contains(&name)
 }

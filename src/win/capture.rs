@@ -1,20 +1,18 @@
-//! The screen: Windows.Graphics.Capture of the monitor under the pointer. Based on `win/capture.rs` from the Freefall
-//! client for Windows (MIT): own D3D11 device, a thread-free frame pool and copy to the CPU.
+//! The screen: Windows.Graphics.Capture of each monitor. Based on `win/capture.rs` from the Freefall client for Windows
+//! (MIT): own D3D11 device, a thread-free frame pool and copy to the CPU.
 //!
 //! Windows only sends a frame when something changes. Each one carries the time it was composed; if none is new when
 //! checked, the screen is considered known until shortly before that check (the time it takes for a change to be
-//! composed and arrive). Capture opens when requested (`wake`, or the brain looking) and closes itself 15 s after the
-//! last use; while open, Windows shows its yellow border.
+//! composed and arrive). The capture of a monitor opens when requested (`wake`, or the brain looking) and closes itself
+//! 15 s after the last use; while open, Windows shows its yellow border.
 
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::sync::Arc;
 
 use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
-use windows::Win32::Foundation::{HMODULE, POINT};
+use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE,
@@ -22,18 +20,20 @@ use windows::Win32::Graphics::Direct3D11::{
     ID3D11Multithread, ID3D11Texture2D,
 };
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
-use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint};
+use windows::Win32::Graphics::Gdi::HMONITOR;
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
-use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 use windows::core::Interface;
 
 use super::ensure_com;
+use super::monitors::{self, Monitors};
+use crate::core::capture::{Capture, Shared, Trouble};
+use crate::core::captures::{Captures, Displays};
 use crate::core::clock::{now_ms, sleep_ms};
 use crate::core::geometry::Rect;
-use crate::core::motion::Motion;
-use crate::core::screen::{Bgra, Frame, FrameSource};
+use crate::core::screen::{Bgra, FrameSource};
+use crate::core::screens::Monitor;
 
 const FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
 /// How often to check for a new frame.
@@ -133,56 +133,21 @@ fn qpc_100ns() -> Option<i64> {
     (freq > 0).then(|| (count as i128 * 10_000_000 / freq as i128) as i64)
 }
 
-#[derive(Clone, Copy, PartialEq)]
-struct Monitor {
-    handle: HMONITOR,
-    rect: Rect,
-}
-
-fn monitor_info(handle: HMONITOR) -> Option<Monitor> {
-    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-    // SAFETY: a monitor and a structure with its size.
-    if !unsafe { GetMonitorInfoW(handle, &mut info) }.as_bool() {
-        return None;
-    }
-    let r = info.rcMonitor;
-    Some(Monitor {
-        handle,
-        rect: Rect::new(r.left as f64, r.top as f64, (r.right - r.left) as f64, (r.bottom - r.top) as f64),
-    })
-}
-
-/// The monitor rectangle where the pointer is, in screen pixels.
-pub fn pointer_display() -> Option<Rect> {
-    monitor_under_pointer().map(|m| m.rect)
-}
-
-/// The monitor where the pointer is (the primary one if unknown).
-fn monitor_under_pointer() -> Option<Monitor> {
-    let mut at = POINT::default();
-    // SAFETY: side-effect-free reads.
-    let handle = unsafe {
-        let _ = GetCursorPos(&mut at);
-        MonitorFromPoint(at, MONITOR_DEFAULTTOPRIMARY)
-    };
-    monitor_info(handle)
-}
-
 /// An open capture of a monitor.
 struct Stream {
     pool: Direct3D11CaptureFramePool,
     session: GraphicsCaptureSession,
     size: SizeInt32,
-    monitor: Monitor,
+    monitor: HMONITOR,
     /// It has sent its first frame: until then, the previous image says nothing about the current screen.
     delivered: bool,
 }
 
 impl Stream {
-    fn open(d3d: &D3d, monitor: Monitor) -> Result<Stream, String> {
+    fn open(d3d: &D3d, monitor: HMONITOR) -> Result<Stream, String> {
         let interop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>().map_err(err("interop"))?;
-        // SAFETY: a monitor from EnumDisplayMonitors / MonitorFromPoint.
-        let item: GraphicsCaptureItem = unsafe { interop.CreateForMonitor(monitor.handle) }.map_err(err("monitor item"))?;
+        // SAFETY: a monitor from EnumDisplayMonitors.
+        let item: GraphicsCaptureItem = unsafe { interop.CreateForMonitor(monitor) }.map_err(err("monitor item"))?;
         let size = item.Size().map_err(err("size"))?;
         let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&d3d.winrt, FORMAT, 2, size).map_err(err("frame pool"))?;
         let session = pool.CreateCaptureSession(&item).map_err(err("session"))?;
@@ -234,173 +199,107 @@ impl Drop for Stream {
     }
 }
 
-struct Shared {
-    latest: Mutex<Option<Arc<Frame>>>,
-    /// What moves only in the capture (a video): the guards do not count it as a change.
-    motion: Arc<Motion>,
-    checked_at: AtomicU64,
-    wanted_until: AtomicU64,
-    display: Mutex<Rect>,
-    /// It needs to be checked now (open, or switch to the pointer's monitor).
-    woken: Mutex<bool>,
-    signal: Condvar,
-    error: Mutex<Option<String>>,
+/// The monitors of Windows, each with its capture. The user is on the one with the pointer.
+struct Desk {
+    monitors: Arc<Monitors>,
+    error: Trouble,
 }
 
-impl Shared {
-    fn wanted_until(&self) -> f64 {
-        f64::from_bits(self.wanted_until.load(Ordering::SeqCst))
+impl Displays for Desk {
+    fn monitors(&self) -> Vec<Monitor> {
+        self.monitors.now().into_iter().map(|(_, monitor)| monitor).collect()
+    }
+
+    fn user_on(&self) -> Option<String> {
+        let here = monitors::under_pointer();
+        self.monitors.now().into_iter().find(|(handle, _)| *handle == here).map(|(_, monitor)| monitor.id)
+    }
+
+    fn capture(&self, monitor: &Monitor) -> Arc<dyn FrameSource> {
+        let monitors = self.monitors.clone();
+        Arc::new(Capture::start(monitor.clone(), self.error.clone(), IDLE_CLOSE_MS, move |shared| run(shared, &monitors)))
+    }
+
+    fn last_error(&self) -> Option<String> {
+        self.error.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 }
 
-pub struct WinFrames {
-    shared: Arc<Shared>,
-}
+pub type WinFrames = Captures;
 
-impl WinFrames {
-    /// Starts the capture thread, closed until someone requests it. Fails if Windows cannot capture here (for
+impl Captures {
+    /// The monitors, with their captures closed until someone requests them. Fails if Windows cannot capture here (for
     /// example, in SSH session 0).
-    pub fn start() -> Result<Arc<WinFrames>, String> {
+    pub fn start() -> Result<Arc<Captures>, String> {
         if !GraphicsCaptureSession::IsSupported().unwrap_or(false) {
             return Err("Windows.Graphics.Capture is not available in this session".into());
         }
-        let first = monitor_under_pointer().ok_or("capture: no monitor")?;
-        let shared = Arc::new(Shared {
-            latest: Mutex::new(None),
-            motion: Arc::default(),
-            checked_at: AtomicU64::new(0f64.to_bits()),
-            wanted_until: AtomicU64::new(0f64.to_bits()),
-            display: Mutex::new(first.rect),
-            woken: Mutex::new(false),
-            signal: Condvar::new(),
-            error: Mutex::new(None),
-        });
-        let inner = shared.clone();
-        std::thread::Builder::new()
-            .name("capture".into())
-            .spawn(move || run(inner))
-            .map_err(|e| format!("capture: {e}"))?;
-        Ok(Arc::new(WinFrames { shared }))
-    }
-
-    /// The bounds of the captured monitor, in virtual desktop pixels.
-    pub fn display(&self) -> Rect {
-        *self.shared.display.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    pub fn last_error(&self) -> Option<String> {
-        self.shared.error.lock().unwrap_or_else(|e| e.into_inner()).clone()
-    }
-
-    /// Someone is using the screen: the capture stays open a bit longer, and opens if it was closed.
-    fn keep(&self, wake: bool) {
-        let now = now_ms();
-        let was = self.shared.wanted_until();
-        self.shared.wanted_until.store((now + IDLE_CLOSE_MS).to_bits(), Ordering::SeqCst);
-        if wake || was < now {
-            *self.shared.woken.lock().unwrap_or_else(|e| e.into_inner()) = true;
-            self.shared.signal.notify_all();
+        let desk = Desk { monitors: Arc::default(), error: Trouble::default() };
+        if desk.monitors().is_empty() {
+            return Err("capture: no monitor".into());
         }
+        Ok(Arc::new(Captures::new(Box::new(desk))))
     }
 }
 
-impl FrameSource for WinFrames {
-    fn latest(&self) -> Option<Arc<Frame>> {
-        self.keep(false);
-        self.shared.latest.lock().unwrap_or_else(|e| e.into_inner()).clone()
-    }
-
-    fn checked_at(&self) -> f64 {
-        self.keep(false);
-        f64::from_bits(self.shared.checked_at.load(Ordering::SeqCst))
-    }
-
-    fn wake(&self) {
-        self.keep(true);
-    }
-
-    fn motion(&self) -> Option<Arc<Motion>> {
-        Some(self.shared.motion.clone())
-    }
+/// The rectangle of the monitor where the pointer is, in pixels of the desktop.
+pub fn pointer_display() -> Option<Rect> {
+    monitors::bounds(monitors::under_pointer())
 }
 
-fn run(shared: Arc<Shared>) {
+fn run(shared: &Shared, monitors: &Monitors) {
     ensure_com();
     let d3d = match D3d::new() {
         Ok(d) => d,
-        Err(e) => {
-            *shared.error.lock().unwrap_or_else(|e| e.into_inner()) = Some(e);
-            return;
-        }
+        Err(e) => return shared.set_error(Some(e)),
     };
-    let mut stream: Option<Stream> = None;
-    let mut layout_checked = 0.0;
-    loop {
-        let now = now_ms();
-        if now > shared.wanted_until() {
-            // No one is using it: it closes (and the yellow border goes away) until requested.
-            stream = None;
-            let mut woken = shared.woken.lock().unwrap_or_else(|e| e.into_inner());
-            while !*woken {
-                woken = shared.signal.wait_timeout(woken, Duration::from_secs(1)).map(|(g, _)| g).unwrap_or_else(|e| e.into_inner().0);
-            }
-            continue;
-        }
-        let woken = std::mem::take(&mut *shared.woken.lock().unwrap_or_else(|e| e.into_inner()));
-        if woken || now - layout_checked > LAYOUT_CHECK_MS {
-            layout_checked = now;
-            // At startup, the pointer monitor; if the open monitor moved or resized, again.
-            let wanted = if woken || stream.is_none() { monitor_under_pointer() } else { stream.as_ref().and_then(|s| monitor_info(s.monitor.handle)) };
-            if wanted.is_some() && wanted != stream.as_ref().map(|s| s.monitor) {
-                stream = None;
-            }
-            if stream.is_none() {
-                match wanted.map(|m| Stream::open(&d3d, m)) {
-                    Some(Ok(s)) => {
-                        *shared.display.lock().unwrap_or_else(|e| e.into_inner()) = s.monitor.rect;
-                        *shared.error.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                        shared.motion.awake(now_ms());
-                        stream = Some(s);
-                    }
-                    Some(Err(e)) => {
-                        *shared.error.lock().unwrap_or_else(|e| e.into_inner()) = Some(e);
-                        sleep_ms(500.0);
-                        continue;
-                    }
-                    None => {
-                        sleep_ms(500.0);
-                        continue;
+    // While no one is using it, it is closed (and the yellow border goes away).
+    while shared.rest() {
+        let mut stream: Option<Stream> = None;
+        let mut layout_checked = 0.0;
+        while shared.is_wanted() {
+            let now = now_ms();
+            if stream.is_none() || now - layout_checked > LAYOUT_CHECK_MS {
+                layout_checked = now;
+                // Whenever a monitor comes or goes, Windows can call the other ones something else.
+                let handle = monitors.handle(&shared.monitor);
+                if stream.as_ref().is_none_or(|s| Some(s.monitor) != handle) {
+                    stream = None;
+                    match handle.ok_or_else(|| "capture: the monitor is gone".to_string()).and_then(|h| Stream::open(&d3d, h)) {
+                        Ok(s) => {
+                            shared.set_error(None);
+                            shared.motion.awake(now_ms());
+                            stream = Some(s);
+                        }
+                        Err(e) => {
+                            shared.set_error(Some(e));
+                            sleep_ms(500.0);
+                            continue;
+                        }
                     }
                 }
             }
-        }
-        let Some(s) = stream.as_mut() else { continue };
-        let looked = now_ms();
-        match s.next(&d3d) {
-            Ok(Some((img, composed))) => {
-                let frame = Arc::new(Frame::from_capture(img, s.monitor.rect, composed));
-                shared.motion.observe(&frame);
-                *shared.latest.lock().unwrap_or_else(|e| e.into_inner()) = Some(frame);
-                let checked = composed.max(looked - LAG_MS);
-                shared.checked_at.store(checked.to_bits(), Ordering::SeqCst);
-            }
-            Ok(None) => {
+            let Some(s) = stream.as_mut() else { continue };
+            let looked = now_ms();
+            match s.next(&d3d) {
+                Ok(Some((image, composed))) => shared.show(image, composed, composed.max(looked - LAG_MS)),
                 // No changes: only counts if this capture already sent its image.
-                if s.delivered {
-                    let checked = f64::from_bits(shared.checked_at.load(Ordering::SeqCst)).max(looked - LAG_MS);
-                    shared.checked_at.store(checked.to_bits(), Ordering::SeqCst);
+                Ok(None) => {
+                    if s.delivered {
+                        shared.checked(looked - LAG_MS);
+                    }
+                }
+                Err(e) => {
+                    shared.set_error(Some(e));
+                    stream = None;
+                    sleep_ms(200.0);
+                    continue;
                 }
             }
-            Err(e) => {
-                *shared.error.lock().unwrap_or_else(|e| e.into_inner()) = Some(e);
-                stream = None;
-                sleep_ms(200.0);
-                continue;
+            let spent = now_ms() - looked;
+            if spent < POLL_MS {
+                sleep_ms(POLL_MS - spent);
             }
-        }
-        let spent = now_ms() - looked;
-        if spent < POLL_MS {
-            sleep_ms(POLL_MS - spent);
         }
     }
 }

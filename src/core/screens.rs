@@ -47,6 +47,60 @@ pub fn in_order(list: Vec<Monitor>) -> Vec<Monitor> {
     reading_order(&rects).into_iter().filter_map(|i| kept[i].take()).collect()
 }
 
+/// Names for the monitors that can be written in the settings, where a comma separates them and a # starts a comment: none is
+/// repeated nor is one of the words that mean something there. `raw` is how the system tells them apart.
+pub fn ids(raw: &[String]) -> Vec<String> {
+    let clean = |raw: &String| {
+        let words: Vec<&str> = raw.split(|c: char| !c.is_ascii_alphanumeric() && !"-_.".contains(c)).filter(|w| !w.is_empty()).collect();
+        match words.join("-").as_str() {
+            "" => "screen".to_string(),
+            word if ["all", "usual", "pointer"].iter().any(|taken| taken.eq_ignore_ascii_case(word)) => format!("screen-{word}"),
+            id => id.to_string(),
+        }
+    };
+    let mut all: Vec<String> = Vec::with_capacity(raw.len());
+    for id in raw.iter().map(clean) {
+        let is_taken = |id: &str| all.iter().any(|other| other.eq_ignore_ascii_case(id));
+        let free = if is_taken(&id) { (2..).map(|n| format!("{id}-{n}")).find(|id| !is_taken(id)) } else { None };
+        all.push(free.unwrap_or(id));
+    }
+    all
+}
+
+/// The model of a monitor and the output it is plugged into, from what Windows calls its interface
+/// (`\\?\DISPLAY#DELA0B1#5&2c3a1f0b&0&UID4353#{…}`): it is the same after restarting.
+pub fn id_of_interface(path: &str) -> Option<String> {
+    let mut parts = path.split('#').skip(1);
+    let model = parts.next().filter(|model| !model.is_empty())?;
+    let output = parts.next()?.rsplit('&').next().filter(|output| !output.is_empty())?;
+    Some(format!("{model}-{output}"))
+}
+
+/// What a monitor has for the windows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Room {
+    pub monitor: Rect,
+    /// Without the taskbar or the menu bar.
+    pub free: Rect,
+    /// How big things are drawn on it.
+    pub scale: f64,
+}
+
+/// Where a window goes when it is taken to another monitor: as big as it was, if it fits, and at the same place of the free space.
+/// One that covers its whole monitor covers the other one.
+pub fn moved(window: &Rect, from: &Room, to: &Room) -> Rect {
+    if window.intersection(&from.monitor) == Some(from.monitor) {
+        return to.monitor;
+    }
+    let scale = to.scale / from.scale;
+    let (w, h) = ((window.w * scale).min(to.free.w), (window.h * scale).min(to.free.h));
+    // From 0, against the top or the left, to 1, against the other side.
+    let place = |at: f64, room: f64| if room > 0.0 { (at / room).clamp(0.0, 1.0) } else { 0.0 };
+    let across = place(window.x - from.free.x, from.free.w - window.w);
+    let down = place(window.y - from.free.y, from.free.h - window.h);
+    Rect::new(to.free.x + across * (to.free.w - w), to.free.y + down * (to.free.h - h), w, h)
+}
+
 /// How much of the shorter one two stretches share, from 0 to 1.
 fn shared(a: (f64, f64), b: (f64, f64)) -> f64 {
     let common = a.1.min(b.1) - a.0.max(b.0);
@@ -315,6 +369,49 @@ mod tests {
             monitor("smaller copy", Rect::new(1920.0, 0.0, 1280.0, 720.0)),
         ]);
         assert_eq!(list.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["left", "right"]);
+    }
+
+    #[test]
+    fn ids_can_be_written_in_the_settings_and_are_all_different() {
+        let ids = |raw: &[&str]| ids(&raw.iter().map(|r| r.to_string()).collect::<Vec<_>>());
+        assert_eq!(ids(&["DELA0B1-UID4353", "eDP-1"]), ["DELA0B1-UID4353", "eDP-1"]);
+        // Several go with commas between them, and what is after a # is a comment.
+        assert_eq!(ids(&["610,41024 #3", " HDMI/2 "]), ["610-41024-3", "HDMI-2"]);
+        // Two of the same model that do not say their number.
+        assert_eq!(ids(&["610-41024-0", "610-41024-0", "610-41024-0"]), ["610-41024-0", "610-41024-0-2", "610-41024-0-3"]);
+        assert_eq!(ids(&["a", "a-2", "a", "A"]), ["a", "a-2", "a-3", "A-4"]);
+        // The words of the settings are not names.
+        assert_eq!(ids(&["all", "Pointer", "usual", "", "#"]), ["screen-all", "screen-Pointer", "screen-usual", "screen", "screen-2"]);
+    }
+
+    #[test]
+    fn a_monitor_of_windows_is_named_by_its_model_and_its_output() {
+        let dell = r"\\?\DISPLAY#DELA0B1#5&2c3a1f0b&0&UID4353#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}";
+        assert_eq!(id_of_interface(dell).as_deref(), Some("DELA0B1-UID4353"));
+        assert_eq!(id_of_interface(r"\\?\DISPLAY#Default_Monitor#1&8713bca&0&UID0#{e6f0}").as_deref(), Some("Default_Monitor-UID0"));
+        assert_eq!(id_of_interface(r"\\.\DISPLAY1"), None);
+        assert_eq!(id_of_interface(""), None);
+    }
+
+    #[test]
+    fn a_window_taken_to_another_monitor_keeps_its_size_and_its_place() {
+        // With a taskbar at the bottom of each one.
+        let room = |monitor: Rect, scale| Room { monitor, free: Rect::new(monitor.x, monitor.y, monitor.w, monitor.h - 48.0), scale };
+        let (small, big) = (room(at(-1920.0, 0.0), 1.0), room(Rect::new(0.0, 0.0, 2560.0, 1440.0), 1.0));
+        // In the middle, against the right edge and in the top left corner.
+        assert_eq!(moved(&Rect::new(-1360.0, 116.0, 800.0, 800.0), &small, &big), Rect::new(880.0, 296.0, 800.0, 800.0));
+        assert_eq!(moved(&Rect::new(-800.0, 232.0, 800.0, 800.0), &small, &big), Rect::new(1760.0, 592.0, 800.0, 800.0));
+        assert_eq!(moved(&Rect::new(-1920.0, 0.0, 800.0, 800.0), &small, &big), Rect::new(0.0, 0.0, 800.0, 800.0));
+        // One that is partly outside ends up inside, and one that does not fit is as big as the free space.
+        assert_eq!(moved(&Rect::new(-2100.0, -20.0, 800.0, 800.0), &small, &big), Rect::new(0.0, 0.0, 800.0, 800.0));
+        assert_eq!(moved(&Rect::new(100.0, 20.0, 2000.0, 1300.0), &big, &small), small.free);
+        assert_eq!(moved(&big.free, &big, &small), small.free);
+        // A video that covers its monitor covers the other one.
+        assert_eq!(moved(&big.monitor, &big, &small), small.monitor);
+        // Where things are drawn bigger, the same window takes more pixels.
+        let fine = room(Rect::new(0.0, 0.0, 3840.0, 2160.0), 1.5);
+        assert_eq!(moved(&Rect::new(-1920.0, 0.0, 800.0, 800.0), &small, &fine), Rect::new(0.0, 0.0, 1200.0, 1200.0));
+        assert_eq!(moved(&Rect::new(0.0, 0.0, 1200.0, 1200.0), &fine, &small), Rect::new(-1920.0, 0.0, 800.0, 800.0));
     }
 
     #[test]

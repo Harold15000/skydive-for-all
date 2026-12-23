@@ -12,13 +12,17 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, EnumChildWindows, EnumWindows, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetWindow,
-    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsGUIThread, IsIconic, IsWindowVisible,
-    SW_RESTORE, SetForegroundWindow, ShowWindow, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsGUIThread, IsIconic,
+    IsWindowVisible, IsZoomed, SW_MAXIMIZE, SW_RESTORE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER,
+    SetForegroundWindow, SetWindowPos, ShowWindow, ShowWindowAsync, WINDOWPLACEMENT, WS_EX_APPWINDOW, WS_EX_LAYERED,
+    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 use windows::core::{BOOL, PWSTR};
 
+use super::monitors;
 use crate::core::geometry::Rect;
 use crate::core::safety::{Pid, WindowStamp};
+use crate::core::screens::moved;
 
 /// The frame in which every Store app is drawn; it belongs to ApplicationFrameHost.exe.
 pub const FRAME_HOST_CLASS: &str = "ApplicationFrameWindow";
@@ -151,6 +155,11 @@ fn on_screen(h: HWND) -> Option<RECT> {
     (r.right > r.left && r.bottom > r.top).then_some(r)
 }
 
+pub fn is_minimized(h: HWND) -> bool {
+    // SAFETY: a read on a window handle.
+    unsafe { IsIconic(h) }.as_bool()
+}
+
 /// Passes clicks through: does not count as the window under a point.
 fn clicks_through(h: HWND) -> bool {
     // SAFETY: reads the style of a window.
@@ -166,25 +175,27 @@ pub fn on_screen_all() -> Vec<(HWND, RECT)> {
 
 /// On-screen windows, front to back, with their app process. The app's windows are marked.
 pub fn stamps(own: Pid) -> Vec<WindowStamp> {
-    all()
-        .into_iter()
-        .filter_map(|h| {
-            let r = on_screen(h)?;
-            if clicks_through(h) {
-                return None;
-            }
-            let class = class_name(h);
-            let (pid, _) = owner_of(h);
-            let layer = if POPUP_CLASSES.contains(&class.as_str()) { 3 } else { 0 };
-            Some(WindowStamp {
-                id: raw(h),
-                pid,
-                bounds: Rect::new(r.left as f64, r.top as f64, (r.right - r.left) as f64, (r.bottom - r.top) as f64),
-                is_own: pid == own,
-                layer,
-            })
-        })
-        .collect()
+    all().into_iter().filter_map(|h| stamp(h, own)).collect()
+}
+
+fn stamp(h: HWND, own: Pid) -> Option<WindowStamp> {
+    let r = on_screen(h)?;
+    if clicks_through(h) {
+        return None;
+    }
+    let class = class_name(h);
+    let (pid, _) = owner_of(h);
+    let layer = if POPUP_CLASSES.contains(&class.as_str()) { 3 } else { 0 };
+    Some(WindowStamp { id: raw(h), pid, bounds: rect(r), is_own: pid == own, layer })
+}
+
+fn rect(r: RECT) -> Rect {
+    Rect::new(r.left as f64, r.top as f64, (r.right - r.left) as f64, (r.bottom - r.top) as f64)
+}
+
+/// The window with the keyboard, if it is of another app.
+pub fn front(own: Pid) -> Option<WindowStamp> {
+    stamp(foreground()?.1, own).filter(|w| !w.is_own && w.layer == 0)
 }
 
 /// App windows, like Alt+Tab, front to back: visible (including minimized), not hidden by DWM, ownerless (or marked
@@ -245,6 +256,40 @@ pub fn activate(h: HWND) -> bool {
         }
         GetForegroundWindow() == h
     }
+}
+
+/// Takes a window that is on screen to the monitor at `display`, and gives it the keyboard. It is told what to do without waiting
+/// for it: one that does not answer does not stop the app.
+pub fn move_to(h: HWND, display: Rect) -> Result<(), String> {
+    let rooms = monitors::room(monitors::of_window(h)).zip(monitors::room_at(display));
+    let (from, to) = rooms.ok_or("that monitor is gone")?;
+    let failed = |e: windows::core::Error| format!("the window did not move: {e}");
+    // SAFETY: calls on a window handle, with outputs of our own; with one that is gone, they fail.
+    unsafe {
+        let is_maximized = IsZoomed(h).as_bool();
+        let mut now = RECT::default();
+        if is_maximized {
+            // A maximized window does not leave its monitor: it goes back to its size, moves and is maximized there.
+            let mut placement = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+            GetWindowPlacement(h, &mut placement).map_err(failed)?;
+            now = placement.rcNormalPosition;
+            let _ = ShowWindowAsync(h, SW_RESTORE);
+        } else {
+            GetWindowRect(h, &mut now).map_err(failed)?;
+        }
+        let there = moved(&rect(now), &from, &to);
+        let [x, y, width, height] = [there.x, there.y, there.w, there.h].map(|v| v.round() as i32);
+        let quietly = SWP_ASYNCWINDOWPOS | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE;
+        // Twice: on a monitor with another scale, the window changes its size by itself when it arrives.
+        for _ in 0..2 {
+            SetWindowPos(h, None, x, y, width, height, quietly).map_err(failed)?;
+        }
+        if is_maximized {
+            let _ = ShowWindowAsync(h, SW_MAXIMIZE);
+        }
+    }
+    activate(h);
+    Ok(())
 }
 
 /// The front window and its app process.
