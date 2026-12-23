@@ -923,7 +923,7 @@ impl Shell {
         }
         if choice == Choice::Panel {
             if !self.open_panel() {
-                self.notice("The window of the settings could not be opened.");
+                self.notice(crate::panel::window::NOT_OPENED);
             }
             return;
         }
@@ -1022,6 +1022,15 @@ impl Shell {
         // As it comes: the language can change while it is there.
         s.notice = Some(text.into());
         self.show(&mut s);
+    }
+
+    /// What a notice said is no longer so.
+    pub fn take_back(&self, text: &str) {
+        let mut s = self.lock();
+        if s.notice.as_deref() == Some(text) {
+            s.notice = None;
+            self.show(&mut s);
+        }
     }
 
     /// What the system does not let the app do now, if there is something. The capsule says it once, as a notice; the panel,
@@ -1156,7 +1165,7 @@ mod tests {
         assert_eq!(last(&seen).detail.as_deref(), Some(ui().on_hold()));
         // What goes wrong with something chosen on hold does say so.
         s.choose(Choice::Panel);
-        assert_eq!(last(&seen).detail, Some(ui().diagnostic("The window of the settings could not be opened.")));
+        assert_eq!(last(&seen).detail, Some(ui().diagnostic(crate::panel::window::NOT_OPENED)));
         s.choose(Choice::Pause(false));
         assert!(last(&seen).detail.unwrap().contains(ui().talk_key("Right Ctrl")));
         s.talk_key(TalkKeyEvent::NeedsMicrophone);

@@ -246,6 +246,8 @@ impl Panel {
         if let Some(live) = self.shell.live() {
             live.reload();
         }
+        // One that took longer than the app waited is here after all.
+        self.shell.take_back(window::NOT_OPENED);
         // The window that was open before learns that there is a newer one.
         self.shell.touch();
         Ok(Answer::Json(json!({"key": key})))

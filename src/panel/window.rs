@@ -11,6 +11,8 @@ use serde_json::json;
 use super::Panel;
 use crate::core::clock::now_ms;
 
+/// What the capsule says when no window came.
+pub const NOT_OPENED: &str = "The window of the settings could not be opened.";
 /// How long a window may take to come in: the first time, a browser makes its folder.
 const WAIT_MS: f64 = 12_000.0;
 /// The size of the window, where it can be asked for.
@@ -63,7 +65,7 @@ impl Window {
         let me = self.clone();
         let started = std::thread::Builder::new().name("panel-window".into()).spawn(move || {
             if !me.show() && !me.panel.shell().is_quitting() {
-                me.panel.shell().notice("The window of the settings could not be opened.");
+                me.panel.shell().notice(NOT_OPENED);
             }
             me.opening.store(false, Ordering::SeqCst);
         });

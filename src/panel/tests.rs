@@ -883,6 +883,8 @@ fn it_opens_with_whatever_brings_a_window_in() {
     let window = Window::with_wait(r.entry.panel(), Box::new(Vec::new), 50.0);
     window.open();
     until(|| !window.is_opening());
-    let said = ui().diagnostic("The window of the settings could not be opened.");
-    assert_eq!(r.a.shell.summary().trouble, Some(said));
+    assert_eq!(r.a.shell.summary().trouble, Some(ui().diagnostic(window::NOT_OPENED)));
+    // Until one comes in, later than the app waited.
+    r.enter();
+    assert_eq!(r.a.shell.summary().trouble, None);
 }
