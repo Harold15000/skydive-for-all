@@ -334,24 +334,32 @@ impl Executor {
         self.second_look = false;
         self.patch_split = None;
         self.placed = None;
-        self.note_windows(ctx);
+        self.note_windows(&ctx.around.shown, &ctx.windows);
         match self.run(step, ctx) {
             Ok(outcome) => outcome,
             Err(refusal) => refusal.into(),
         }
     }
 
-    /// The images that are new since the last command were sent with the windows of this turn.
-    fn note_windows(&mut self, ctx: &StepContext) {
+    /// Of the images that the model has in mind, the ones that are new since the last time were sent with these windows.
+    pub fn note_windows(&mut self, shown: &[(Arc<Frame>, f64)], windows: &Arc<Vec<WindowStamp>>) {
         let known = std::mem::take(&mut self.windows_then);
-        let then = |sent: f64| known.iter().find(|(at, _)| *at == sent).map_or(&ctx.windows, |(_, windows)| windows).clone();
-        self.windows_then = ctx.around.shown.iter().map(|(_, sent)| (*sent, then(*sent))).collect();
+        let then = |sent: f64| known.iter().find(|(at, _)| *at == sent).map_or(windows, |(_, windows)| windows).clone();
+        self.windows_then = shown.iter().map(|(_, sent)| (*sent, then(*sent))).collect();
     }
 
-    /// The windows there were when the model got this image. With several monitors it can be from some requests ago.
-    fn windows_with(&self, ctx: &StepContext) -> Arc<Vec<WindowStamp>> {
-        let sent = ctx.around.shown.iter().find(|(image, _)| image.id == ctx.frame.id).map(|(_, sent)| *sent);
-        self.windows_then.iter().find(|(at, _)| Some(*at) == sent).map_or(&ctx.windows, |(_, windows)| windows).clone()
+    /// With several monitors, the windows there were when the model got this image. It can be from some requests ago.
+    fn windows_with(&self, ctx: &StepContext, image: &Frame) -> Option<&Arc<Vec<WindowStamp>>> {
+        let (_, sent) = ctx.around.shown.iter().find(|(shown, _)| shown.id == image.id)?;
+        self.windows_then.iter().find(|(at, _)| at == sent).map(|(_, windows)| windows)
+    }
+
+    /// This window is on the screen of this image, and it did not exist yet when the model got it.
+    fn has_come_since(&self, image: &Frame, window: &WindowStamp, ctx: &StepContext) -> bool {
+        if self.windows_with(ctx, image).is_none_or(|then| then.iter().any(|w| w.id == window.id)) {
+            return false;
+        }
+        self.screen_of(|| Some(window.clone())).is_some_and(|s| s.monitor.rect == image.geometry.display)
     }
 
     fn user(&self) -> Result<(), Refusal> {
@@ -772,7 +780,8 @@ impl Executor {
         // A small dialog may keep the key even if the same field still claims to have the keyboard.
         let seen: HashSet<u64> = expected.windows.iter().map(|w| w.id).collect();
         let front = self.front_pid();
-        if self.desktop.windows().iter().any(|w| Some(w.pid) == front && !w.is_own && !seen.contains(&w.id)) {
+        let is_new = |w: &WindowStamp| !seen.contains(&w.id) || self.has_come_since(&expected.frame, w, ctx);
+        if self.desktop.windows().iter().any(|w| Some(w.pid) == front && !w.is_own && is_new(w)) {
             return Err(refuse("window_changed", "a new window opened; look at the new image", Rejection::WindowChanged));
         }
         if self.has_changed_much(&expected.frame) {
@@ -990,7 +999,8 @@ impl Executor {
         let started = now_ms();
         let now = self.desktop.windows();
         // The image excludes the app's windows, so the model saw what was underneath.
-        let seen: Vec<WindowStamp> = self.windows_with(ctx).iter().filter(|w| !w.is_own).cloned().collect();
+        let then = self.windows_with(ctx, &ctx.frame).unwrap_or(&ctx.windows);
+        let seen: Vec<WindowStamp> = then.iter().filter(|w| !w.is_own).cloned().collect();
         let latest = self.latest(&ctx.frame);
         let moving = self.moving_since(&ctx.frame);
         self.moving_cells = Some(moving.count());

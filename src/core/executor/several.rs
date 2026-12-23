@@ -145,6 +145,32 @@ fn a_window_that_came_up_after_the_image_of_a_screen_stops_a_click_there() {
     assert!(click.ran(), "{click:?}");
 }
 
+/// Nor does it get the keys, although it is too small to change much of that screen.
+#[test]
+fn a_window_that_came_up_after_the_image_of_a_screen_does_not_get_the_keys() {
+    let mut b = Bench::on("main");
+    assert!(b.run("click 100 50").ran());
+    // The same app asks something there.
+    let left = b.display("left");
+    b.desktop.bring(77, 7, "notepad", Rect::new(left.x, left.y, 150.0, 100.0));
+    b.ctx.turn = 2;
+    b.ctx.around.shown[1].1 = 2_000.0;
+    b.looks();
+    // Without saying where, the next image is of that screen.
+    assert_eq!(b.run("key return").code(), Some("keyboard_elsewhere"));
+    // «screen 1», also after doing something on this one.
+    assert!(b.run("click 100 50").ran());
+    b.ctx.frame = b.screens.one("left").frame();
+    b.ctx.around.is_chosen = true;
+    assert_eq!(b.run("key return").code(), Some("window_changed"));
+    assert_eq!(b.sent().len(), 2);
+    b.ctx.turn = 3;
+    b.ctx.around.shown[0].1 = 3_000.0;
+    b.looks();
+    let key = b.run("key return");
+    assert!(key.ran(), "{key:?}");
+}
+
 #[test]
 fn a_video_only_counts_as_one_on_its_own_screen() {
     let mut b = Bench::on("right");
