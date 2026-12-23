@@ -2,6 +2,7 @@
 
 pub mod allow;
 pub mod brain;
+pub mod captures;
 pub mod clock;
 pub mod commands;
 pub mod conversation;

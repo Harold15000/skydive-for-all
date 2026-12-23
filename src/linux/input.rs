@@ -22,6 +22,7 @@ use crate::core::gate::{InputAction, InputSink};
 use crate::core::geometry::{Point, Rect};
 use crate::core::log::Log;
 use crate::core::rejection::Rejection;
+use crate::core::screens::outline;
 use crate::keys::TYPE_GAP_MS;
 
 /// After moving the pointer, before pressing: ensure the app sees the pointer over it.
@@ -38,13 +39,21 @@ const SUBPIXEL: f64 = 16.0;
 /// types goes there (Omarchy has one on the left edge).
 const EDGE_MARGIN: f64 = 2.0;
 
-/// The point, placed `EDGE_MARGIN` inside `layout` (the rectangle of all screens).
-fn off_the_edge(p: Point, layout: Rect) -> Point {
-    let inside = |v: f64, start: f64, len: f64| {
-        let (lo, hi) = (start + EDGE_MARGIN, start + len - 1.0 - EDGE_MARGIN);
+/// The point, at least `EDGE_MARGIN` away from the edges of its monitor that have no other one beside them.
+fn off_the_edge(p: Point, monitors: &[Rect]) -> Point {
+    let within = |r: &Rect| Point { x: p.x.min(r.max_x() - 1.0).max(r.x), y: p.y.min(r.max_y() - 1.0).max(r.y) };
+    let gap = |r: &Rect| (p.x - within(r).x).hypot(p.y - within(r).y);
+    let Some(own) = monitors.iter().min_by(|a, b| gap(a).total_cmp(&gap(b))) else { return p };
+    let (near, is_screen) = (within(own), |x: f64, y: f64| monitors.iter().any(|m| m.contains(Point { x, y })));
+    let inside = |v: f64, start: f64, len: f64, is_before: bool, is_after: bool| {
+        let margin = |has_neighbour: bool| if has_neighbour { 0.0 } else { EDGE_MARGIN };
+        let (lo, hi) = (start + margin(is_before), start + len - 1.0 - margin(is_after));
         if hi < lo { start + len / 2.0 } else { v.clamp(lo, hi) }
     };
-    Point { x: inside(p.x, layout.x, layout.w), y: inside(p.y, layout.y, layout.h) }
+    Point {
+        x: inside(p.x, own.x, own.w, is_screen(own.x - 1.0, near.y), is_screen(own.max_x(), near.y)),
+        y: inside(p.y, own.y, own.h, is_screen(near.x, own.y - 1.0), is_screen(near.x, own.max_y())),
+    }
 }
 
 struct State;
@@ -265,10 +274,10 @@ impl LinInput {
     }
 
     fn pointer_to(&self, d: &mut Devices, p: Point) {
-        let layout = self.frames.layout();
-        let p = off_the_edge(p, layout);
+        let monitors = self.frames.places();
+        let p = off_the_edge(p, &monitors);
         self.watch.own_pointer(p);
-        d.move_to(p, layout);
+        d.move_to(p, outline(&monitors));
     }
 
     fn press(&self, p: Point, button: u32, count: u32) -> Result<(), Rejection> {
@@ -443,15 +452,22 @@ mod tests {
     #[test]
     fn the_pointer_never_touches_the_outer_edge() {
         // Omarchy: 1600x900 logical, with the LAN Mouse strip at x = 0.
-        let screen = Rect { x: 0.0, y: 0.0, w: 1600.0, h: 900.0 };
-        assert_eq!(off_the_edge(Point { x: 0.0, y: 450.0 }, screen), Point { x: 2.0, y: 450.0 });
-        assert_eq!(off_the_edge(Point { x: 1599.0, y: 0.0 }, screen), Point { x: 1597.0, y: 2.0 });
-        assert_eq!(off_the_edge(Point { x: 800.0, y: 899.5 }, screen), Point { x: 800.0, y: 897.0 });
+        let screen = [Rect { x: 0.0, y: 0.0, w: 1600.0, h: 900.0 }];
+        assert_eq!(off_the_edge(Point { x: 0.0, y: 450.0 }, &screen), Point { x: 2.0, y: 450.0 });
+        assert_eq!(off_the_edge(Point { x: 1599.0, y: 0.0 }, &screen), Point { x: 1597.0, y: 2.0 });
+        assert_eq!(off_the_edge(Point { x: 800.0, y: 899.5 }, &screen), Point { x: 800.0, y: 897.0 });
         // The inside does not move.
-        assert_eq!(off_the_edge(Point { x: 3.0, y: 4.0 }, screen), Point { x: 3.0, y: 4.0 });
+        assert_eq!(off_the_edge(Point { x: 3.0, y: 4.0 }, &screen), Point { x: 3.0, y: 4.0 });
         // Two screens, one to the left of the other: only the outer edge counts.
-        let two = Rect { x: -1920.0, y: 0.0, w: 3520.0, h: 1080.0 };
-        assert_eq!(off_the_edge(Point { x: 0.0, y: 500.0 }, two), Point { x: 0.0, y: 500.0 });
-        assert_eq!(off_the_edge(Point { x: -1920.0, y: 500.0 }, two), Point { x: -1918.0, y: 500.0 });
+        let two = [Rect { x: -1920.0, y: 0.0, w: 1920.0, h: 1080.0 }, screen[0]];
+        assert_eq!(off_the_edge(Point { x: 0.0, y: 500.0 }, &two), Point { x: 0.0, y: 500.0 });
+        assert_eq!(off_the_edge(Point { x: -1.0, y: 500.0 }, &two), Point { x: -1.0, y: 500.0 });
+        assert_eq!(off_the_edge(Point { x: -1920.0, y: 500.0 }, &two), Point { x: -1918.0, y: 500.0 });
+        // The one on the left goes further down: there, its right edge is an outer one. And the other one ends before.
+        assert_eq!(off_the_edge(Point { x: -1.0, y: 1000.0 }, &two), Point { x: -3.0, y: 1000.0 });
+        assert_eq!(off_the_edge(Point { x: 800.0, y: 899.5 }, &two), Point { x: 800.0, y: 897.0 });
+        // Out of all of them, it goes to the nearest.
+        assert_eq!(off_the_edge(Point { x: 1600.0, y: 500.0 }, &two), Point { x: 1597.0, y: 500.0 });
+        assert_eq!(off_the_edge(Point { x: 5.0, y: 5.0 }, &[]), Point { x: 5.0, y: 5.0 });
     }
 }

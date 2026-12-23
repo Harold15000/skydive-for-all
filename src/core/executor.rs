@@ -1540,7 +1540,7 @@ mod tests {
         }
     }
 
-    struct Frames(Mutex<Option<Arc<Frame>>>, Motion);
+    struct Frames(Mutex<Option<Arc<Frame>>>, Arc<Motion>);
 
     impl FrameSource for Frames {
         fn latest(&self) -> Option<Arc<Frame>> {
@@ -1549,8 +1549,8 @@ mod tests {
         fn checked_at(&self) -> f64 {
             now_ms()
         }
-        fn motion(&self) -> Option<&Motion> {
-            Some(&self.1)
+        fn motion(&self) -> Option<Arc<Motion>> {
+            Some(self.1.clone())
         }
     }
 
@@ -1623,7 +1623,7 @@ mod tests {
         opens: &[&str],
     ) -> (Executor, Arc<Recorder>, Arc<Frames>, StepContext, Arc<FakeDesktop>) {
         let frame = Arc::new(Frame::from_image(Bgra::filled(400, 200, 200, 200, 200), DISPLAY, now_ms()));
-        let frames = Arc::new(Frames(Mutex::new(Some(frame.clone())), Motion::default()));
+        let frames = Arc::new(Frames(Mutex::new(Some(frame.clone())), Arc::default()));
         let window = WindowStamp { id: 1, pid: window_pid, bounds: DISPLAY, is_own: false, layer: 0 };
         let desktop = Arc::new(FakeDesktop {
             windows: Mutex::new(vec![window.clone()]),

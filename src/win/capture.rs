@@ -237,7 +237,7 @@ impl Drop for Stream {
 struct Shared {
     latest: Mutex<Option<Arc<Frame>>>,
     /// What moves only in the capture (a video): the guards do not count it as a change.
-    motion: Motion,
+    motion: Arc<Motion>,
     checked_at: AtomicU64,
     wanted_until: AtomicU64,
     display: Mutex<Rect>,
@@ -267,7 +267,7 @@ impl WinFrames {
         let first = monitor_under_pointer().ok_or("capture: no monitor")?;
         let shared = Arc::new(Shared {
             latest: Mutex::new(None),
-            motion: Motion::default(),
+            motion: Arc::default(),
             checked_at: AtomicU64::new(0f64.to_bits()),
             wanted_until: AtomicU64::new(0f64.to_bits()),
             display: Mutex::new(first.rect),
@@ -319,8 +319,8 @@ impl FrameSource for WinFrames {
         self.keep(true);
     }
 
-    fn motion(&self) -> Option<&Motion> {
-        Some(&self.shared.motion)
+    fn motion(&self) -> Option<Arc<Motion>> {
+        Some(self.shared.motion.clone())
     }
 }
 

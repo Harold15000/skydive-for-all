@@ -13,6 +13,7 @@ pub mod idle;
 pub mod input;
 pub mod key;
 pub mod keymap;
+pub mod outputs;
 pub mod overlay;
 pub mod probe;
 pub mod probe_voice;

@@ -47,7 +47,7 @@ const FIRST_FRAME_MS: f64 = 3000.0;
 struct Shared {
     latest: Mutex<Option<Arc<Frame>>>,
     /// What moves only in the capture (a video): the guards do not count it as a change.
-    motion: Motion,
+    motion: Arc<Motion>,
     checked_at: AtomicU64,
     /// The main display, in points (event coordinates).
     display: Mutex<Rect>,
@@ -350,8 +350,8 @@ impl FrameSource for MacFrames {
         self.shared.keep(now_ms());
     }
 
-    fn motion(&self) -> Option<&Motion> {
-        Some(&self.shared.motion)
+    fn motion(&self) -> Option<Arc<Motion>> {
+        Some(self.shared.motion.clone())
     }
 }
 

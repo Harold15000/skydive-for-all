@@ -1,27 +1,29 @@
-//! The screen on Wayland: wlr-screencopy of the monitor the compositor says (the focused one), copied to shared
-//! memory. Works on Hyprland, sway and the other wlroots compositors.
+//! The screen on Wayland: wlr-screencopy of each monitor, copied to shared memory. Works on Hyprland, sway and the other
+//! wlroots compositors.
 //!
-//! As on Windows, the capture opens when somebody asks for it (`wake`, or the brain looking) and closes by itself 15
+//! As on Windows, the capture of a monitor opens when somebody asks for it (`wake`, or the brain looking) and closes by itself 15
 //! s after the last time. While it is open, it asks for one frame after another; one equal to the previous one does
 //! not make a new frame, it only says that the screen is still the same up to that look. The coordinates are the
 //! logical ones of the compositor (those of its windows and the pointer); the original image has the real resolution
 //! of the monitor.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use wayland_client::globals::{GlobalList, GlobalListContents, registry_queue_init};
 use wayland_client::protocol::{wl_buffer, wl_output, wl_registry, wl_shm, wl_shm_pool};
-use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop};
+use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_dispatch, delegate_noop};
 use wayland_protocols::xdg::xdg_output::zv1::client::{zxdg_output_manager_v1, zxdg_output_v1};
 use wayland_protocols_wlr::screencopy::v1::client::{zwlr_screencopy_frame_v1, zwlr_screencopy_manager_v1};
 
+use super::outputs::{Listening, Outputs, is_sideways, listen};
 use super::shm::{Shm, dispatch_for};
+use crate::core::captures::{Captures, Displays};
 use crate::core::clock::{now_ms, sleep_ms};
-use crate::core::geometry::Rect;
 use crate::core::motion::Motion;
 use crate::core::screen::{Bgra, Frame, FrameSource};
+use crate::core::screens::Monitor;
 
 /// The minimum time between two frame requests (the compositor composes one per refresh).
 const POLL_MS: f64 = 12.0;
@@ -29,36 +31,9 @@ const POLL_MS: f64 = 12.0;
 const LAG_MS: f64 = 22.0;
 /// The capture closes this long after the last time someone requested it.
 const IDLE_CLOSE_MS: f64 = 15_000.0;
-/// How often to check if the desired monitor is still the same.
-const PICK_CHECK_MS: f64 = 1_000.0;
 /// The maximum wait for the buffer description or frame (without damage, sway does not send it until something
 /// changes).
 const BUFFER_WAIT_MS: f64 = 2_000.0;
-
-/// A monitor seen by Wayland.
-struct Output {
-    global: u32,
-    output: wl_output::WlOutput,
-    name: Option<String>,
-    /// Logical position and size (xdg-output): those of the windows and pointer.
-    logical: (i32, i32, i32, i32),
-    /// The same without xdg-output: `geometry` position and current mode between the scale.
-    position: (i32, i32),
-    mode: (i32, i32),
-    scale: i32,
-    has_logical: bool,
-}
-
-impl Output {
-    fn rect(&self) -> Rect {
-        if self.has_logical && self.logical.2 > 0 && self.logical.3 > 0 {
-            let (x, y, w, h) = self.logical;
-            return Rect::new(x as f64, y as f64, w as f64, h as f64);
-        }
-        let s = self.scale.max(1) as f64;
-        Rect::new(self.position.0 as f64, self.position.1 as f64, self.mode.0 as f64 / s, self.mode.1 as f64 / s)
-    }
-}
 
 /// What the compositor reports about the current frame.
 #[derive(Default)]
@@ -72,71 +47,26 @@ struct Pending {
 }
 
 struct State {
-    outputs: Vec<Output>,
+    outputs: Outputs,
     frame: Pending,
+}
+
+impl AsMut<Outputs> for State {
+    fn as_mut(&mut self) -> &mut Outputs {
+        &mut self.outputs
+    }
 }
 
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
     fn event(
         state: &mut Self,
-        _: &wl_registry::WlRegistry,
+        registry: &wl_registry::WlRegistry,
         event: wl_registry::Event,
         _: &GlobalListContents,
         _: &Connection,
-        _: &QueueHandle<Self>,
+        qh: &QueueHandle<Self>,
     ) {
-        if let wl_registry::Event::GlobalRemove { name } = event {
-            state.outputs.retain(|o| o.global != name);
-        }
-    }
-}
-
-impl Dispatch<wl_output::WlOutput, u32> for State {
-    fn event(
-        state: &mut Self,
-        _: &wl_output::WlOutput,
-        event: wl_output::Event,
-        global: &u32,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        let Some(o) = state.outputs.iter_mut().find(|o| o.global == *global) else { return };
-        match event {
-            wl_output::Event::Geometry { x, y, .. } => o.position = (x, y),
-            wl_output::Event::Mode { flags: WEnum::Value(flags), width, height, .. } if flags.contains(wl_output::Mode::Current) => {
-                o.mode = (width, height)
-            }
-            wl_output::Event::Scale { factor } => o.scale = factor,
-            wl_output::Event::Name { name } => o.name = Some(name),
-            _ => {}
-        }
-    }
-}
-
-impl Dispatch<zxdg_output_v1::ZxdgOutputV1, u32> for State {
-    fn event(
-        state: &mut Self,
-        _: &zxdg_output_v1::ZxdgOutputV1,
-        event: zxdg_output_v1::Event,
-        global: &u32,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        let Some(o) = state.outputs.iter_mut().find(|o| o.global == *global) else { return };
-        match event {
-            zxdg_output_v1::Event::LogicalPosition { x, y } => {
-                o.logical.0 = x;
-                o.logical.1 = y;
-                o.has_logical = true;
-            }
-            zxdg_output_v1::Event::LogicalSize { width, height } => {
-                o.logical.2 = width;
-                o.logical.3 = height;
-                o.has_logical = true;
-            }
-            zxdg_output_v1::Event::Name { name } if o.name.is_none() => o.name = Some(name),
-            _ => {}
-        }
+        state.outputs.registry_event(registry, &event, qh);
     }
 }
 
@@ -166,6 +96,8 @@ delegate_noop!(State: ignore wl_shm_pool::WlShmPool);
 delegate_noop!(State: ignore wl_buffer::WlBuffer);
 delegate_noop!(State: zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1);
 delegate_noop!(State: zxdg_output_manager_v1::ZxdgOutputManagerV1);
+delegate_dispatch!(State: [wl_output::WlOutput: u32] => Outputs);
+delegate_dispatch!(State: [zxdg_output_v1::ZxdgOutputV1: u32] => Outputs);
 
 /// The memory where the compositor copies, as long as size and format do not change.
 struct Target {
@@ -205,38 +137,14 @@ impl Session {
         let manager: zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1 = globals
             .bind(&qh, 1..=3, ())
             .map_err(|_| "the compositor does not allow screen capture (no wlr-screencopy)".to_string())?;
-        let xdg: Option<zxdg_output_manager_v1::ZxdgOutputManagerV1> = globals.bind(&qh, 1..=3, ()).ok();
-        let mut state = State { outputs: Vec::new(), frame: Pending::default() };
-        let listed: Vec<(u32, u32)> =
-            globals.contents().with_list(|list| list.iter().filter(|g| g.interface == "wl_output").map(|g| (g.name, g.version)).collect());
-        for (name, version) in listed {
-            let output: wl_output::WlOutput = globals.registry().bind(name, version.min(4), &qh, name);
-            if let Some(x) = &xdg {
-                x.get_xdg_output(&output, &qh, name);
-            }
-            state.outputs.push(Output {
-                global: name,
-                output,
-                name: None,
-                logical: (0, 0, 0, 0),
-                position: (0, 0),
-                mode: (0, 0),
-                scale: 1,
-                has_logical: false,
-            });
-        }
+        let mut state = State { outputs: Outputs::bind(&globals, &qh), frame: Pending::default() };
         // Two round trips: the monitors and, after them, their xdg-output data.
         queue.roundtrip(&mut state).map_err(|e| format!("wayland: {e}"))?;
         queue.roundtrip(&mut state).map_err(|e| format!("wayland: {e}"))?;
-        if state.outputs.is_empty() {
+        if state.outputs.all.is_empty() {
             return Err("the compositor has no monitors".into());
         }
         Ok(Session { _conn: conn, queue, qh, state, shm, manager, target: None, previous: None, delivered: false })
-    }
-
-    /// The monitor named `wanted`, or the first one.
-    fn output(&self, wanted: Option<&str>) -> usize {
-        wanted.and_then(|w| self.state.outputs.iter().position(|o| o.name.as_deref() == Some(w))).unwrap_or(0)
     }
 
     fn wait(&mut self, done: impl Fn(&Pending) -> bool, ms: f64) -> Result<bool, String> {
@@ -251,16 +159,17 @@ impl Session {
         Ok(true)
     }
 
-    /// A frame from monitor `index`. None if it is the same as the previous one (or the compositor had nothing new).
-    fn grab(&mut self, index: usize, shared: &Shared) -> Result<Option<Bgra>, String> {
-        let output = self.state.outputs.get(index).ok_or("the monitor is gone")?.output.clone();
+    /// A frame of the monitor. None if it is the same as the previous one (or the compositor had nothing new).
+    fn grab(&mut self, shared: &Shared) -> Result<Option<Bgra>, String> {
+        let monitor = self.state.outputs.named(&shared.monitor.id).ok_or("the monitor is gone")?;
+        let (output, transform) = (monitor.output.clone(), monitor.facts.transform);
         self.state.frame = Pending::default();
         let frame = self.manager.capture_output(0, &output, &self.qh, ());
         let v3 = self.manager.version() >= 3;
         let described = self.wait(|p| p.failed || if v3 { p.buffer_done } else { p.buffer.is_some() }, BUFFER_WAIT_MS)?;
         let result = self.copy(&frame, described, shared);
         frame.destroy();
-        result
+        Ok(result?.map(|image| upright(image, transform)))
     }
 
     fn copy(
@@ -306,7 +215,7 @@ impl Session {
             if self.delivered {
                 shared.bump(now_ms() - LAG_MS);
             }
-            if now_ms() > shared.wanted_until() || shared.take_woken_peek() {
+            if now_ms() > shared.wanted_until() || shared.is_over() {
                 return Ok(None);
             }
         }
@@ -345,25 +254,57 @@ fn to_bgra(bytes: &[u8], width: u32, height: u32, stride: u32, swap: bool, y_inv
     Bgra::new(width, height, data)
 }
 
+/// The image as it is seen, from the one of the panel of a monitor that is turned.
+fn upright(raw: Bgra, transform: wl_output::Transform) -> Bgra {
+    use wl_output::Transform;
+    let (w, h) = (raw.width as isize, raw.height as isize);
+    let (last_column, last_row) = (w - 1, (h - 1) * w);
+    // In the panel: where the first pixel is, and how far the next one across and the next one down are.
+    let (first, across, down) = match transform {
+        Transform::_90 => (last_row, -w, 1),
+        Transform::_180 => (last_row + last_column, -1, -w),
+        Transform::_270 => (last_column, w, -1),
+        Transform::Flipped => (last_column, -1, w),
+        Transform::Flipped90 => (0, w, 1),
+        Transform::Flipped180 => (last_row, 1, -w),
+        Transform::Flipped270 => (last_row + last_column, -w, -1),
+        _ => return raw,
+    };
+    let (width, height) = if is_sideways(transform) { (raw.height, raw.width) } else { (raw.width, raw.height) };
+    let mut data = Vec::with_capacity(raw.data.len());
+    for y in 0..height as isize {
+        for x in 0..width as isize {
+            let at = (first + x * across + y * down) as usize * 4;
+            data.extend_from_slice(&raw.data[at..at + 4]);
+        }
+    }
+    Bgra::new(width, height, data)
+}
+
 struct Shared {
+    monitor: Monitor,
     latest: Mutex<Option<Arc<Frame>>>,
     /// What moves only in the capture (a video): the guards do not count it as a change.
-    motion: Motion,
+    motion: Arc<Motion>,
     checked_at: AtomicU64,
     wanted_until: AtomicU64,
-    display: Mutex<Rect>,
-    /// The outline of all monitors (for the virtual pointer).
-    layout: Mutex<Rect>,
     woken: Mutex<bool>,
     signal: Condvar,
-    error: Mutex<Option<String>>,
-    /// The name of the monitor to capture; None for the first one.
-    pick: Box<dyn Fn() -> Option<String> + Send + Sync>,
+    /// Nobody has this capture any more.
+    is_over: AtomicBool,
+    error: Trouble,
 }
+
+/// What went wrong last in the captures, until one works again.
+type Trouble = Arc<Mutex<Option<String>>>;
 
 impl Shared {
     fn wanted_until(&self) -> f64 {
         f64::from_bits(self.wanted_until.load(Ordering::SeqCst))
+    }
+
+    fn is_over(&self) -> bool {
+        self.is_over.load(Ordering::SeqCst)
     }
 
     fn bump(&self, checked: f64) {
@@ -373,58 +314,40 @@ impl Shared {
         }
     }
 
-    /// Check now (without consuming the notice: the loop reads it).
-    fn take_woken_peek(&self) -> bool {
-        *self.woken.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
     fn set_error(&self, e: Option<String>) {
         *self.error.lock().unwrap_or_else(|e| e.into_inner()) = e;
     }
+
+    fn poke(&self) {
+        *self.woken.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        self.signal.notify_all();
+    }
 }
 
-pub struct LinFrames {
+/// The capture of a monitor, as it was when it was asked for: if it moves or changes its size, it needs another one.
+struct Capture {
     shared: Arc<Shared>,
 }
 
-impl LinFrames {
-    /// Starts the capture thread, closed until someone requests it. First checks once that the compositor allows
-    /// capture, to warn at startup and not on the first task.
-    pub fn start(pick: Box<dyn Fn() -> Option<String> + Send + Sync>) -> Result<Arc<LinFrames>, String> {
-        let probe = Session::open()?;
-        let index = probe.output(pick().as_deref());
-        let display = probe.state.outputs[index].rect();
-        let layout = layout_of(&probe.state.outputs);
-        drop(probe);
+impl Capture {
+    /// On a thread of its own, closed until someone requests it.
+    fn start(monitor: Monitor, error: Trouble) -> Capture {
         let shared = Arc::new(Shared {
+            monitor,
             latest: Mutex::new(None),
-            motion: Motion::default(),
+            motion: Arc::default(),
             checked_at: AtomicU64::new(0f64.to_bits()),
             wanted_until: AtomicU64::new(0f64.to_bits()),
-            display: Mutex::new(display),
-            layout: Mutex::new(layout),
             woken: Mutex::new(false),
             signal: Condvar::new(),
-            error: Mutex::new(None),
-            pick,
+            is_over: AtomicBool::new(false),
+            error,
         });
         let inner = shared.clone();
-        std::thread::Builder::new().name("capture".into()).spawn(move || run(inner)).map_err(|e| format!("capture: {e}"))?;
-        Ok(Arc::new(LinFrames { shared }))
-    }
-
-    /// The bounds of the captured monitor, in the compositor's logical coordinates.
-    pub fn display(&self) -> Rect {
-        *self.shared.display.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// The outline of all monitors.
-    pub fn layout(&self) -> Rect {
-        *self.shared.layout.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    pub fn last_error(&self) -> Option<String> {
-        self.shared.error.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        if let Err(e) = std::thread::Builder::new().name("capture".into()).spawn(move || run(&inner)) {
+            shared.set_error(Some(format!("capture: {e}")));
+        }
+        Capture { shared }
     }
 
     fn keep(&self, wake: bool) {
@@ -432,13 +355,19 @@ impl LinFrames {
         let was = self.shared.wanted_until();
         self.shared.wanted_until.store((now + IDLE_CLOSE_MS).to_bits(), Ordering::SeqCst);
         if wake || was < now {
-            *self.shared.woken.lock().unwrap_or_else(|e| e.into_inner()) = true;
-            self.shared.signal.notify_all();
+            self.shared.poke();
         }
     }
 }
 
-impl FrameSource for LinFrames {
+impl Drop for Capture {
+    fn drop(&mut self) {
+        self.shared.is_over.store(true, Ordering::SeqCst);
+        self.shared.poke();
+    }
+}
+
+impl FrameSource for Capture {
     fn latest(&self) -> Option<Arc<Frame>> {
         self.keep(false);
         self.shared.latest.lock().unwrap_or_else(|e| e.into_inner()).clone()
@@ -453,42 +382,66 @@ impl FrameSource for LinFrames {
         self.keep(true);
     }
 
-    fn motion(&self) -> Option<&Motion> {
-        Some(&self.shared.motion)
+    fn motion(&self) -> Option<Arc<Motion>> {
+        Some(self.shared.motion.clone())
     }
 }
 
-fn layout_of(outputs: &[Output]) -> Rect {
-    let rects: Vec<Rect> = outputs.iter().map(Output::rect).collect();
-    let left = rects.iter().map(|r| r.x).fold(f64::INFINITY, f64::min);
-    let top = rects.iter().map(|r| r.y).fold(f64::INFINITY, f64::min);
-    let right = rects.iter().map(|r| r.x + r.w).fold(f64::NEG_INFINITY, f64::max);
-    let bottom = rects.iter().map(|r| r.y + r.h).fold(f64::NEG_INFINITY, f64::max);
-    if rects.is_empty() { Rect::new(0.0, 0.0, 0.0, 0.0) } else { Rect::new(left, top, right - left, bottom - top) }
+/// The monitors of the compositor.
+struct Wayland {
+    monitors: Listening,
+    /// The name of the one the user is on.
+    pick: Box<dyn Fn() -> Option<String> + Send + Sync>,
+    error: Trouble,
 }
 
-fn run(shared: Arc<Shared>) {
+impl Displays for Wayland {
+    fn monitors(&self) -> Vec<Monitor> {
+        self.monitors.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn user_on(&self) -> Option<String> {
+        (self.pick)()
+    }
+
+    fn capture(&self, monitor: &Monitor) -> Arc<dyn FrameSource> {
+        Arc::new(Capture::start(monitor.clone(), self.error.clone()))
+    }
+
+    fn last_error(&self) -> Option<String> {
+        self.error.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+pub type LinFrames = Captures;
+
+impl Captures {
+    /// The monitors, with their captures closed until someone requests them. `pick` says which one the user is on, by its name.
+    /// First checks once that the compositor allows capture, to warn at startup and not on the first task.
+    pub fn start(pick: Box<dyn Fn() -> Option<String> + Send + Sync>) -> Result<Arc<Captures>, String> {
+        drop(Session::open()?);
+        Ok(Arc::new(Captures::new(Box::new(Wayland { monitors: listen()?, pick, error: Trouble::default() }))))
+    }
+}
+
+fn run(shared: &Shared) {
     let mut session: Option<Session> = None;
-    let mut index = 0;
-    let mut picked_at = 0.0;
-    loop {
-        let now = now_ms();
-        if now > shared.wanted_until() {
+    while !shared.is_over() {
+        if now_ms() > shared.wanted_until() {
             session = None;
             let mut woken = shared.woken.lock().unwrap_or_else(|e| e.into_inner());
             while !*woken {
                 woken = shared.signal.wait_timeout(woken, Duration::from_secs(1)).map(|(g, _)| g).unwrap_or_else(|e| e.into_inner().0);
             }
+            *woken = false;
             continue;
         }
-        let woken = std::mem::take(&mut *shared.woken.lock().unwrap_or_else(|e| e.into_inner()));
         if session.is_none() {
             match Session::open() {
                 Ok(s) => {
                     session = Some(s);
                     shared.set_error(None);
                     shared.motion.awake(now_ms());
-                    picked_at = 0.0;
                 }
                 Err(e) => {
                     shared.set_error(Some(e));
@@ -498,26 +451,11 @@ fn run(shared: Arc<Shared>) {
             }
         }
         let Some(s) = session.as_mut() else { continue };
-        if woken || now - picked_at > PICK_CHECK_MS {
-            picked_at = now;
-            let wanted = s.output((shared.pick)().as_deref());
-            if wanted != index {
-                index = wanted;
-                s.delivered = false;
-                s.previous = None;
-            }
-            let rect = s.state.outputs.get(index).map(Output::rect);
-            if let Some(r) = rect {
-                *shared.display.lock().unwrap_or_else(|e| e.into_inner()) = r;
-            }
-            *shared.layout.lock().unwrap_or_else(|e| e.into_inner()) = layout_of(&s.state.outputs);
-        }
         let looked = now_ms();
-        match s.grab(index, &shared) {
+        match s.grab(shared) {
             Ok(Some(image)) => {
-                let display = *shared.display.lock().unwrap_or_else(|e| e.into_inner());
                 let composed = now_ms() - 4.0;
-                let frame = Arc::new(Frame::from_capture(image, display, composed));
+                let frame = Arc::new(Frame::from_capture(image, shared.monitor.rect, composed));
                 shared.motion.observe(&frame);
                 *shared.latest.lock().unwrap_or_else(|e| e.into_inner()) = Some(frame);
                 s.delivered = true;
@@ -545,6 +483,36 @@ fn run(shared: Arc<Shared>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a sway with its monitor turned each way gives for a background with red, green and blue in the top left, top right
+    /// and bottom left corners, against what grim shows. (Sway turns clockwise: its `transform 90` is 270 here.)
+    #[test]
+    fn a_turned_monitor_is_seen_upright() {
+        use wl_output::Transform::{_90, _180, _270, Flipped, Flipped90, Flipped180, Flipped270, Normal};
+        let picture = |w: u32, rows: [&str; 2]| {
+            let pixels = rows.concat().bytes().flat_map(|c| [c, c, c, 255]).collect();
+            Bgra::new(w, 2, pixels)
+        };
+        let wide = picture(3, ["r-g", "b-x"]);
+        for (turned, raw) in [
+            (Normal, picture(3, ["r-g", "b-x"])),
+            (_180, picture(3, ["x-b", "g-r"])),
+            (Flipped, picture(3, ["g-r", "x-b"])),
+            (Flipped180, picture(3, ["b-x", "r-g"])),
+        ] {
+            assert_eq!(upright(raw, turned), wide, "{turned:?}");
+        }
+        // On its side: two across and three down.
+        let tall = Bgra::new(2, 3, "rg--bx".bytes().flat_map(|c| [c, c, c, 255]).collect());
+        for (turned, raw) in [
+            (_270, picture(3, ["b-r", "x-g"])),
+            (_90, picture(3, ["g-x", "r-b"])),
+            (Flipped270, picture(3, ["x-g", "b-r"])),
+            (Flipped90, picture(3, ["r-b", "g-x"])),
+        ] {
+            assert_eq!(upright(raw, turned), tall, "{turned:?}");
+        }
+    }
 
     #[test]
     fn converts_rows_and_channels() {

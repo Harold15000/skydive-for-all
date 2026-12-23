@@ -9,7 +9,7 @@ use base64::Engine;
 
 use super::clock::{now_ms, sleep_ms};
 use super::geometry::{Geometry, Point, Rect};
-use super::screens::{Monitor, holding};
+use super::screens::{Listed, Monitor, holding};
 
 /// Long side of the image seen by the model.
 pub const LONG_EDGE: u32 = 1280;
@@ -366,7 +366,7 @@ pub trait FrameSource: Send + Sync {
     /// Someone will need the screen soon (starts talking or typing): ensure the capture is running.
     fn wake(&self) {}
     /// What moves on its own in the captured area, if the capture tracks it.
-    fn motion(&self) -> Option<&super::motion::Motion> {
+    fn motion(&self) -> Option<Arc<super::motion::Motion>> {
         None
     }
     /// All the monitors, in the order they are numbered, when there are several. None with only one: this is its capture.
@@ -376,6 +376,10 @@ pub trait FrameSource: Send + Sync {
     /// `Monitor::id` of the one the user is on: where the pointer is or, if the system does not say, the keyboard.
     fn user_on(&self) -> Option<String> {
         None
+    }
+    /// The monitors there are, also when there is only one, to show them to the user. It opens no capture.
+    fn listed(&self) -> Vec<Listed> {
+        Vec::new()
     }
 }
 

@@ -19,6 +19,18 @@ pub struct Monitor {
     pub scale: f64,
 }
 
+/// A monitor as the user sees it in a list.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Listed {
+    pub monitor: Monitor,
+    /// «left», «bottom right». Empty if it is the only one.
+    pub place: String,
+    /// The one the user is on.
+    pub has_user: bool,
+    /// The app may see it.
+    pub is_seen: bool,
+}
+
 /// The monitors in the order they are numbered, without the ones that show what another one shows (a projector that copies
 /// the laptop) nor those that are off.
 pub fn in_order(list: Vec<Monitor>) -> Vec<Monitor> {
@@ -122,6 +134,15 @@ pub fn holding(rects: &[Rect], window: &Rect) -> Option<usize> {
 
 pub fn containing(rects: &[Rect], p: Point) -> Option<usize> {
     rects.iter().position(|r| r.contains(p))
+}
+
+/// The smallest rectangle with all of them in it.
+pub fn outline(rects: &[Rect]) -> Rect {
+    let all = |a: Rect, b: &Rect| {
+        let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+        Rect::new(x, y, a.max_x().max(b.max_x()) - x, a.max_y().max(b.max_y()) - y)
+    };
+    rects.iter().fold(None, |sum, r| Some(sum.map_or(*r, |s| all(s, r)))).unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0))
 }
 
 /// `screens`: the ones the app may see and use.
@@ -273,6 +294,14 @@ mod tests {
         assert_eq!(containing(&rects, Point::new(-1.0, 0.0)), Some(0));
         assert_eq!(containing(&rects, Point::new(0.0, 0.0)), Some(1));
         assert_eq!(containing(&rects, Point::new(-5.0, 1000.0)), None);
+    }
+
+    #[test]
+    fn the_outline_has_all_of_them() {
+        let rects = [at(-1920.0, -200.0), at(0.0, 0.0), Rect::new(1920.0, 300.0, 1280.0, 1024.0)];
+        assert_eq!(outline(&rects), Rect::new(-1920.0, -200.0, 5120.0, 1524.0));
+        assert_eq!(outline(&rects[1..2]), rects[1]);
+        assert!(outline(&[]).is_empty());
     }
 
     #[test]

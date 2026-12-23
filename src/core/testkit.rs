@@ -63,7 +63,7 @@ impl FrameSource for Frames {
 pub struct OneScreen {
     pub monitor: Monitor,
     pub image: Mutex<Option<Arc<Frame>>>,
-    pub motion: Motion,
+    pub motion: Arc<Motion>,
     /// Its capture stopped: this is the last image it took, and when.
     asleep: Mutex<Option<(Option<Arc<Frame>>, f64)>>,
     /// Its capture does not start again.
@@ -79,7 +79,7 @@ impl OneScreen {
         Arc::new(OneScreen {
             monitor,
             image: Mutex::new(Some(Arc::new(image))),
-            motion: Motion::default(),
+            motion: Arc::default(),
             asleep: Mutex::default(),
             is_stuck: AtomicBool::new(false),
         })
@@ -119,8 +119,8 @@ impl FrameSource for OneScreen {
         }
     }
 
-    fn motion(&self) -> Option<&Motion> {
-        Some(&self.motion)
+    fn motion(&self) -> Option<Arc<Motion>> {
+        Some(self.motion.clone())
     }
 }
 
