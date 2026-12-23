@@ -1360,10 +1360,10 @@ impl Executor {
         self.before_launch = self.frames.screens().iter().filter_map(|s| s.frames.as_ref()?.latest()).collect();
         // `open_on` is for what opens now: a window that is already open stays where the user has it.
         let at = at.filter(|at| at.is_asked || app.window.is_none());
-        self.placing = (!self.frames.screens().is_empty()).then(|| Placing::new(name, app.clone(), run, at, &*self.desktop));
         // Apps can open where the user is, and it may not see that monitor.
         let is_user_hidden = || self.frames.listed().iter().any(|m| m.has_user && !m.is_seen);
         let place = at.map(|at| at.display).or_else(|| (app.window.is_none() && is_user_hidden()).then_some(here));
+        self.placing = (!self.frames.screens().is_empty()).then(|| Placing::new(name, app.clone(), run, at, place, &*self.desktop));
         let desktop = self.desktop.clone();
         let launch = app.clone();
         let started = self.gate.start(run, &*self.sink, || {
@@ -1409,8 +1409,10 @@ impl Executor {
     /// The app that was opened is in front, on a monitor that it may see and, if it had to be on a given one, there.
     fn has_come_up(&mut self, app: &AppLaunch) -> Result<bool, Refusal> {
         self.placed = self.place_opened();
-        if !self.placing.as_ref().is_some_and(Placing::has_place) {
-            return Ok(self.desktop.is_in_front(app) && !self.is_front_hidden());
+        let placing = self.placing.as_ref();
+        if !placing.is_some_and(Placing::has_place) {
+            let is_in_front = placing.map_or_else(|| self.desktop.is_in_front(app), |placing| placing.is_in_front(&*self.desktop));
+            return Ok(is_in_front && !self.is_front_hidden());
         }
         if self.placed == Some(Placed::Stuck) {
             self.user()?;

@@ -659,6 +659,18 @@ fn a_page_with_the_name_of_the_app_does_not_get_what_is_for_the_app() {
     }
 }
 
+/// Nobody named a screen, but the user is on one that it may not see: the app is opened where it works, and there is the page.
+#[test]
+fn nor_does_it_when_apps_open_where_it_works() {
+    let mut b = Bench::on("right");
+    b.screens.hide("left");
+    *b.screens.here.lock().unwrap() = "left".into();
+    b.front_on("right");
+    with_a_page_about_the_app_on_the_right(&b);
+    let opened = b.run("open_app calculator");
+    assert_eq!(opened.code(), Some("not_in_front"), "{opened:?}");
+}
+
 #[test]
 fn the_only_window_of_an_app_goes_although_there_is_a_page_with_its_name_there() {
     let mut b = Bench::opening_on("right", true);
