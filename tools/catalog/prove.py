@@ -74,7 +74,8 @@ ITS_OWN = {"port", "language", "model", "budget_usd", "max_steps", "tier", "comp
            "allowed_apps", "browser_profile"}
 #: Why the app stops when the recipe has nothing to do with it. And, whatever the reason, when somebody took over.
 NOT_ITS_FAULT = {"modelFailed", "budgetSpent", "foreignScreen", "sessionLocked", "cancelledByUser"}
-#: The months in the languages of the tasks. What a page shows of one, however short, begins with its first three letters.
+#: The months in the languages of the tasks. What a page shows of one, however short, begins with its first three letters, or
+#: with four of the French June and July.
 MONTHS = {
     "es": "enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre",
     "en": "January February March April May June July August September October November December",
@@ -227,10 +228,11 @@ def verdict(recipe, task, runs, where):
         return None, f"not tested yet with «{not_asked[0]}»", False
     if without["runs"] < ENOUGH:
         return None, f"tested {without['runs']} times without it, and it takes {ENOUGH}", False
-    # The seconds of another day, or of another computer, cannot be compared.
+    # The seconds of another day, or of another computer, cannot be compared. On another system, without it, it may also take
+    # more requests.
     if not better(ours, without if without is now else {**without, "seconds": 0}):
-        if without is not now and ours["requests"] <= without["requests"]:
-            return None, f"to know whether it is quicker, --arms with,without: {figures}", False
+        if "system" in without or (without is not now and ours["requests"] <= without["requests"]):
+            return None, f"to know whether it is better, --arms with,without: {figures}", False
         return None, f"no better than having none: {figures}", True
     last = with_it[-1]
     marks = {"recipe": mark(recipe, task), "task": mark(None, task)}
@@ -518,8 +520,10 @@ def fill(value, words):
 def next_month(language):
     """`{month}`, `{mon}` and `{year}`: a task with a date of its own would ask some day for one that has gone by."""
     after = datetime.date.today().replace(day=1) + datetime.timedelta(days=31)
-    month = MONTHS[language.split("-")[0]].split()[after.month - 1]
-    return {"month": month, "mon": month[:3], "year": after.year}
+    months = MONTHS[language.split("-")[0]].split()
+    month = months[after.month - 1]
+    short = next(month[:n] for n in (3, 4) if sum(other.startswith(month[:n]) for other in months) == 1)
+    return {"month": month, "mon": short, "year": after.year}
 
 
 def asked(task, turn):
@@ -940,6 +944,8 @@ def play(args, recipes, tasks, jobs, record):
     """Runs them all, while nothing stops it."""
     if SYSTEM == "mac" and (missing := not_permitted()):
         sys.exit(f"give this terminal {' and '.join(missing)}, in the settings of the system, and open it again")
+    if SYSTEM == "mac" and not args.clean and command(["defaults", "read", "com.apple.dock", "autohide"]) != "1":
+        sys.exit("hide the Dock, in the settings of the system: it shows the windows that are minimized. README.md says how")
     bench = Bench(args, recipes, tasks, record)
     if SYSTEM != "linux":
         bench.look(jobs[0][0])

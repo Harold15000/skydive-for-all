@@ -70,11 +70,14 @@ everything on it was opened by the test (`only_new_windows`), no program that is
 there is no way to change to another window, nor to open the ones that show the folders and the printers (`blocked_keys`). So
 nothing of anybody can be there:
 
-- the windows, closed or minimized; the ones of the browser of the test and the app that is installed, closed;
+- the windows, closed; on Windows, minimized is enough, but not for the ones of the browser of the test nor for the app that is
+  installed;
 - on Windows, the taskbar hidden (its settings, «Automatically hide the taskbar») and the desktop without icons (right
   click, View);
 - on a Mac, the desktop without icons: `defaults write com.apple.finder CreateDesktop false; killall Finder`, and `true` to
-  have them back. The Dock and the menu bar can stay;
+  have them back. The menu bar can stay, if it has nobody's name;
+- on a Mac, the Dock hidden, because it shows the windows that are minimized and the last documents:
+  `defaults write com.apple.dock autohide -bool true; killall Dock`, and `false` to have it back;
 - on a Mac, the terminal needs the permissions of the app, Accessibility and Screen Recording: macOS looks at who opened it.
   `--app` is the executable, in `Contents/MacOS/`.
 
@@ -91,8 +94,11 @@ Chrome or Chromium are better than Edge, which signs a new profile in with the a
 whoever has it can be on the screen, and which may keep its settings elsewhere: `browser-dark` reads them.
 
 A recipe that was proven on one system is given on the others too when it is only for the web, with Cmd in the place of
-Ctrl on a Mac. When it does not work there, the run with `--write` takes it out of that system only. The first time there, it
-is compared with what it takes without it where it was proven, if the task is the same: the pages and the model are.
+Ctrl on a Mac. There is one exception: on Windows, `whatsapp-message` opens the program, which these tests cannot do. Its help
+gives it the same shortcuts as the web copy, which is what is tested. When a recipe does not work on a system, the run with
+`--write` takes it out of that one only. The first time there, it is compared with what it takes without it where it was
+proven, if the task is the same: the pages and the model are. If it is not better than that, it is not taken out: the tool asks
+for `--arms with,without`, because there it may take more without it too.
 
 ## A new recipe
 
@@ -121,7 +127,7 @@ is compared with what it takes without it where it was proven, if the task is th
 
    | | |
    |---|---|
-   | `say` | the request, in three languages: `in` is the one of the browser. Any other key can be used in `check` as `{key}`. A date is always in the month after this one, `{month} {year}`; `{mon}` are the first three letters of that month, which is what pages show |
+   | `say` | the request, in three languages: `in` is the one of the browser. Any other key can be used in `check` as `{key}`. A date that has to be still to come is in the month after this one, `{month} {year}`; `{mon}` is how the pages begin that month, however short: `jan`. One without a year is always to come |
    | `start`, `warm` | the pages that are open at the beginning, and for how many seconds: a video that has just been opened still shows its buttons |
    | `replicas` | which file answers for which site |
    | `check` | what has to be so at the end. In each one, every part: `url`, `js` (with `site`), `file` (in the downloads), `answer`, `preference` (of the browser) with `is`, `not_visited`, `run` (a command) with `gives` |

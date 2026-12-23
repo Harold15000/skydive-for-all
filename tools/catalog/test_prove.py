@@ -169,6 +169,15 @@ class Verdict(unittest.TestCase):
         same = three(True, system="windows", requests=4, seconds=1.0)
         for proofs in (shipped["proof"], [*shipped["proof"], proof]):
             self.assertIn("--arms with,without", prove.verdict(dict(RECIPE, proof=proofs), TASK, same, there)[1])
+        # Nor its requests that it is worse: without it, there it may take more too.
+        more = three(True, system="windows", requests=6)
+        for proofs in (shipped["proof"], [*shipped["proof"], proof]):
+            verdict = prove.verdict(dict(RECIPE, proof=proofs), TASK, more, there)
+            self.assertEqual((verdict[0], verdict[2]), (None, False))
+            self.assertIn("--arms with,without", verdict[1])
+        # Once it is known there, it is.
+        proof, why, enough = prove.verdict(shipped, TASK, more + three(False, system="windows"), there)
+        self.assertEqual((proof, enough), (None, True))
 
     def test_what_was_measured_without_it_stands_when_its_steps_change(self):
         fixed = dict(RECIPE, steps=["key mod+t", "type {place}\\n"])
@@ -261,7 +270,8 @@ class Written(unittest.TestCase):
     SHIPPED = {"id": "f1", **{k: v for k, v in RECIPE.items() if k != "why"}, "proof": [{**Settled.PROOF, **HERE}]}
     WAITING = dict(RECIPE, name="wait-files", steps=["key f5"], why="needs a Mac")
 
-    def ended(self, runs, *more, app=b"this one", catalog=(SHIPPED,), pending=(WAITING,), tasks=("open-files", "wait-files")):
+    def ended(self, runs, *more, app=b"this one", catalog=(SHIPPED,), pending=(WAITING,), tasks=("open-files", "wait-files"),
+              write=True):
         """What `main` leaves in the catalog and in the ones that wait, and how it ends, when these runs are written down."""
         with tempfile.TemporaryDirectory() as folder:
             work = pathlib.Path(folder)
@@ -274,8 +284,8 @@ class Written(unittest.TestCase):
             # A note can have any character in it, and the last line can be cut.
             lines = [json.dumps({**r, "note": "one\u2028two"}, ensure_ascii=False) for r in runs]
             (work / "runs.jsonl").write_text("\n".join([*lines, '{"recipe": "open-f']), encoding="utf-8")
-            called = ["prove.py", "--app", str(work / "app.exe"), "--browser", str(work / "app.exe"), "--runs", "0", "--write",
-                      "--work", folder, *more]
+            called = ["prove.py", "--app", str(work / "app.exe"), "--browser", str(work / "app.exe"), "--runs", "0",
+                      *["--write"][:write], "--work", folder, *more]
             places = {name: work / name for name in files}
             with (mock.patch.multiple(prove, **places), mock.patch.object(sys, "argv", called),
                   contextlib.redirect_stdout(io.StringIO()) as said, self.assertRaises(SystemExit) as end):
@@ -296,6 +306,12 @@ class Written(unittest.TestCase):
         ):
             self.assertEqual(self.ended(runs)[:2], (catalog, pending))
             self.assertEqual(self.ended(runs, "--pending")[:2], ([self.SHIPPED], [self.WAITING]))
+
+    def test_nothing_is_written_if_nobody_asks_for_it(self):
+        runs = self.now(True, ok=False)
+        self.assertEqual(self.ended(runs, write=False), ([self.SHIPPED], [self.WAITING], 1))
+        self.assertIn("OUT    open-files", self.said)
+        self.assertEqual(self.ended(runs)[0], [])
 
     def test_each_app_is_judged_by_its_own_runs(self):
         for before, now, end in ((False, True, 0), (True, False, 1)):
@@ -525,7 +541,8 @@ class OnSomebodysComputer(unittest.TestCase):
         # one of the test is called as its executable.
         self.assertEqual(guard["blocked_apps"], "explorer, gmail, microsoft edge, outlook")
         # Nor what shows the windows, the folders or the printers that somebody has.
-        for system, keys in (("windows", ("alt+tab", "ctrl+o", "ctrl+s", "ctrl+p")), ("mac", ("cmd+tab", "cmd+o", "cmd+s", "cmd+p"))):
+        for system, keys in (("windows", ("win", "ctrl+esc", "alt+tab", "alt+esc", "ctrl+o", "ctrl+s", "ctrl+p")),
+                             ("mac", ("cmd+space", "cmd+tab", "cmd+h", "ctrl+up", "cmd+o", "cmd+s", "cmd+p"))):
             blocked = prove.OTHER_WINDOWS[system].split(", ")
             self.assertEqual([k for k in keys if k not in blocked], [])
         self.assertEqual(guard["blocked_keys"], prove.OTHER_WINDOWS["windows"])
@@ -553,13 +570,28 @@ class OnSomebodysComputer(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()) as said:
                 self.assertEqual(prove.installed("windows"), ["Gmail", "explorer"])
         self.assertIn("C# docs", said.getvalue())
-        self.assertIn("Get-StartApps", " ".join(asked.call_args.args[0]))
+        for asks in ("Get-StartApps", "Get-Process"):
+            self.assertIn(asks, " ".join(asked.call_args.args[0]))
         # With nothing to block, anything could be opened.
         with mock.patch.object(prove, "command", return_value=""), self.assertRaisesRegex(prove.NotRun, "programs"):
             prove.installed("windows")
 
 
 class OnItsOwnScreen(unittest.TestCase):
+    def test_it_is_not_the_one_of_whoever_is_there(self):
+        theirs = {"DISPLAY": ":0", "WAYLAND_DISPLAY": "wayland-0", "SWAYSOCK": "/run/sway", "HYPRLAND_INSTANCE_SIGNATURE": "one",
+                  "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/bus", "XDG_RUNTIME_DIR": "/run/user/1000", "PULSE_SERVER": "/run/pulse"}
+        given = []
+        with (tempfile.TemporaryDirectory() as folder, mock.patch.dict(os.environ, theirs),
+              mock.patch.object(prove.subprocess, "Popen", lambda line, **more: given.append(more["env"]) or mock.Mock()),
+              mock.patch.object(prove, "once_open", return_value={"WAYLAND_DISPLAY": "its own"})):
+            desk = prove.Desk(pathlib.Path(folder), (1, 1))
+            given += [desk.env, desk.programs(pathlib.Path(folder), "b", "p")]
+            desk.close()
+        self.assertEqual(len(given), 3)
+        for env in given:
+            self.assertEqual([name for name, value in theirs.items() if env.get(name) == value], [])
+
     def test_the_browser_of_the_menu_is_the_one_of_the_test_wherever_it_is(self):
         words = ["/opt/a b/chrome", "--user-data-dir=/tmp/it's 100% $HOME \"new\"/profile"]
         with tempfile.TemporaryDirectory() as folder:
@@ -589,6 +621,9 @@ class ATask(unittest.TestCase):
             (0, datetime.date(2026, 12, 23), "Del 9 al 12 de enero de 2027", "/9 ene/"),
             (1, datetime.date(2027, 1, 31), "Du 5 au 7 février 2027", "/5 fév/"),
             (2, datetime.date(2028, 2, 1), "March 12, 2028", "/Mar 12/"),
+            # The first three letters are not enough for these two.
+            (1, datetime.date(2027, 5, 31), "Du 5 au 7 juin 2027", "/5 juin/"),
+            (1, datetime.date(2027, 6, 30), "Du 5 au 7 juillet 2027", "/5 juil/"),
         ):
             with mock.patch.object(prove.datetime, "date", mock.Mock(today=lambda day=today: day)):
                 said, its = prove.asked(task, turn)
@@ -1040,6 +1075,15 @@ class ARun(unittest.TestCase):
             run = bench.run("open-files", True, 2)
         self.assertEqual((run["end"], run["note"]), ("not run", "PermissionError: in use"))
 
+    def test_on_windows_what_is_opened_is_a_copy_with_data_of_its_own(self):
+        # There, the data of the app are next to it: the ones of whoever has it, next to the one that is tested.
+        opened = []
+        with (mock.patch.object(prove, "SYSTEM", "windows"), mock.patch.object(prove, "once_open", return_value=True),
+              mock.patch.object(prove.subprocess, "Popen", lambda line, **more: opened.append(pathlib.Path(line[0])) or mock.Mock())):
+            app = prove.App(self.app, self.work / "lane", {"port": free_port()}, {}, None)
+        self.assertEqual([(one.parent, one.read_bytes()) for one in opened], [(app.data.parent, self.app.read_bytes())])
+        self.assertIn(self.work / "lane", opened[0].parents)
+
     def test_one_that_is_interrupted_while_it_opens_is_not_left_open(self):
         opened, real = [], subprocess.Popen
 
@@ -1107,6 +1151,20 @@ class SeveralRuns(unittest.TestCase):
                   mock.patch.object(prove, "Bench") as bench, self.assertRaisesRegex(SystemExit, missing)):
                 prove.play(argparse.Namespace(lanes=1, simulated=True), [RECIPE], {}, [(RECIPE["name"], True, 0)], None)
             bench.assert_not_called()
+
+    def test_on_a_mac_of_somebody_nothing_is_opened_with_the_dock_in_sight(self):
+        # It has the windows that are minimized, in small, and the last documents. The app lets it through, as it is always
+        # there. If nobody ever hid it, macOS has no setting to read.
+        for says, clean, begins in (("1", False, True), ("0", False, False), ("The domain/default pair … does not exist", False, False),
+                                    ("0", True, True)):
+            bench = mock.Mock(spent=0.0, stop=None)
+            with (mock.patch.object(prove, "not_permitted", list), mock.patch.object(prove, "SYSTEM", "mac"),
+                  mock.patch.object(prove, "command", return_value=says) as asked, mock.patch("builtins.print"),
+                  mock.patch.object(prove, "Bench", return_value=bench),
+                  contextlib.nullcontext() if begins else self.assertRaisesRegex(SystemExit, "Dock")):
+                prove.play(argparse.Namespace(lanes=1, simulated=True, clean=clean), [RECIPE], {}, [(RECIPE["name"], True, 0)], None)
+            self.assertEqual((bench.look.called, bench.run.called), (begins, begins), says)
+            self.assertIn(asked.mock_calls, ([], [mock.call(["defaults", "read", "com.apple.dock", "autohide"])]))
 
     def test_the_screen_and_the_credit_are_looked_at_before_paying_for_anything(self):
         for system, credit, ends in (("linux", True, ["credit", "run", "credit"]), ("windows", True, ["look", "credit", "run", "credit"]),
