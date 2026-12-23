@@ -21,6 +21,8 @@ type Sink = Arc<dyn Fn(Option<Vec<u8>>) + Send + Sync>;
 pub struct Mic {
     sink: Mutex<Option<Sink>>,
     pub opened: AtomicU64,
+    /// What it takes to open, in milliseconds.
+    pub slow: AtomicU64,
 }
 
 impl Mic {
@@ -45,6 +47,7 @@ impl Mic {
 impl AudioSource for Mic {
     fn start(&self, sink: Box<dyn Fn(Option<Vec<u8>>) + Send + Sync>) -> Result<(), String> {
         self.opened.fetch_add(1, Ordering::SeqCst);
+        sleep_ms(self.slow.load(Ordering::SeqCst) as f64);
         *self.sink.lock().unwrap() = Some(Arc::from(sink));
         Ok(())
     }

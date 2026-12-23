@@ -367,11 +367,12 @@ impl Live {
         if now.spoken != was.spoken {
             (self.system.languages)(now.spoken.clone());
         }
-        // To stop, first whoever listens; to start, whoever listens comes last.
+        // To stop, first whoever listens; to start, whoever listens comes last. The key goes back to the other programs before
+        // anything else: a microphone that is opening can take seconds to close.
         let stops = now.model.is_none();
         if stops {
-            self.put_voice(was, now, config, key);
             self.put_talk_key(was, now);
+            self.put_voice(was, now, config, key);
         }
         if now.model != was.model {
             let model = now.model.and_then(|_| {

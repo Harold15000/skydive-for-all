@@ -178,6 +178,20 @@ fn on_hold_nobody_listens_and_nothing_is_connected() {
     assert!(until(|| a.session.events.lock().unwrap().iter().any(|e| e.kind.is_terminal())));
 }
 
+/// A microphone can take seconds to open, and the key is of the other programs before that.
+#[test]
+fn on_hold_the_key_does_not_wait_for_the_microphone() {
+    let a = app("slow-microphone", "voice_languages = es\n", Some("one"));
+    a.voice.mic.slow.store(1500, Ordering::SeqCst);
+    a.shell.talk(TalkGesture::Pressed);
+    assert!(until(|| a.voice.mic.opened.load(Ordering::SeqCst) == 1));
+    a.shell.set_paused(true);
+    assert!(until(|| !a.asked.lock().unwrap().is_empty()));
+    assert!(!a.live.wait(0.0), "the microphone is still opening");
+    assert_eq!(a.news(), ["key None"]);
+    assert!(!a.voice.mic.is_open() && !a.session.run.has_voice());
+}
+
 #[test]
 fn hands_free_comes_back_with_the_app() {
     let a = app("hands", "voice_languages = es\n", Some("one"));
