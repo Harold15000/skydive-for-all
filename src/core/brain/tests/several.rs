@@ -208,6 +208,50 @@ fn the_lines_after_looking_closer_do_not_take_the_other_screens_away() {
     s.brain.shutdown();
 }
 
+/// A cough while the first request is on its way: its reply is dropped before the model says anything.
+#[test]
+fn a_noise_before_it_answers_leaves_no_screen_out() {
+    let several = Several::three();
+    let mut model = turns(&[&["screen 1", "click 400 240"], &["screen 1", "click 400 240"]]);
+    model.first_ms = 300.0;
+    let s = over(&several, model);
+    s.brain.submit("dale a me gusta al vídeo");
+    until("the first request", || s.requests().len() == 1);
+    let held = s.brain.gate.advance(true, false);
+    s.brain.inner.hold_for_speech(held);
+    s.brain.inner.resume_after_noise(s.brain.gate.release_holding(held).unwrap());
+    assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
+    assert_eq!(images(&s.requests()[1]).len(), 3);
+    assert_eq!(s.sent(), [InputAction::Click(Point::new(-200.0, 80.0), 1)]);
+    s.brain.shutdown();
+}
+
+/// Without the chain, the model forgets what it saw. If it did nothing with it, it is asked the same again.
+#[test]
+fn after_a_reply_that_does_nothing_it_sees_every_screen_again() {
+    for reply in [["Voy a buscar el vídeo."], ["finish stuck No veo ningún vídeo."]] {
+        let several = Several::three();
+        let s = over(&several, turns(&[&reply, &["screen 1", "click 400 240"]]));
+        s.brain.submit("dale a me gusta al vídeo");
+        assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
+        assert_eq!(images(&s.requests()[1]).len(), 3, "{reply:?}");
+        assert_eq!(s.sent(), [InputAction::Click(Point::new(-200.0, 80.0), 1)], "{reply:?}");
+        s.brain.shutdown();
+    }
+}
+
+/// What it does not find on the screen it works on may be on another one.
+#[test]
+fn asked_to_try_another_way_it_sees_every_screen_again() {
+    let several = Several::three();
+    let s = over(&several, turns(&[&["click 100 50"], &["finish stuck No hay ningún vídeo."], &["screen 1", "click 400 240"]]));
+    s.brain.submit("dale a me gusta al vídeo");
+    assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
+    let counts: Vec<usize> = s.requests().iter().map(|r| images(r).len()).collect();
+    assert_eq!(counts[..3], [3, 1, 3]);
+    s.brain.shutdown();
+}
+
 #[test]
 fn a_screen_that_does_not_exist_is_said() {
     let several = Several::three();

@@ -450,9 +450,12 @@ impl Executor {
                 }
             }
         }
-        // A wait is about what the commands before it did, wherever that was.
-        let has_acted = self.keyboard.as_ref().is_some_and(|k| k.turn == ctx.turn);
-        let seen = if has_acted { self.expected(ctx).frame } else { frame.clone() };
+        // A wait is about what the commands before it did, wherever that was. An app that is opening can come up on any screen.
+        let seen = match self.keyboard.as_ref().filter(|k| k.turn == ctx.turn) {
+            Some(k) if k.opening.is_none() => k.frame.clone(),
+            Some(_) => self.expected(ctx).frame,
+            None => frame.clone(),
+        };
         self.inject(command, &points, &target, &seen, ctx)?;
         if !matches!(command, Command::Wait { .. }) {
             self.early_wakes = 0;

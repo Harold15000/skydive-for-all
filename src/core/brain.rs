@@ -1738,6 +1738,10 @@ the same one again if it is not finished, or end the task."
                                 break;
                             }
                             self.push_back();
+                            // The other way may be on another monitor.
+                            if let Some(stage) = &mut stage {
+                                stage.show_all();
+                            }
                             continue;
                         }
                         s = self.lock();
@@ -2186,6 +2190,7 @@ have changed things since, so only the new image counts. Never repeat what was s
             log.write("screens_sent", json!({"screen": number, "images": all.len().max(1)}));
             Scene { intro, notice, number, all }
         });
+        let showed_all = scene.as_ref().is_some_and(|scene| !scene.all.is_empty());
         let request = Request {
             options: model,
             instructions: s.instructions.clone(),
@@ -2934,6 +2939,10 @@ have changed things since, so only the new image counts. Never repeat what was s
         }
         // The next request can carry only the new stuff if the model's memory of this turn is what happened.
         let read = commands + chosen;
+        // It did nothing with what it saw, and without a chain it forgets it: it sees every monitor again.
+        if let Some(stage) = stage.as_deref_mut().filter(|_| read == 0 && showed_all) {
+            stage.show_all();
+        }
         if read > 0 && read == line_count && lost.is_none() && !held_up && !is_void(&s) {
             if let Some(mut next) = reply.chain() {
                 if next.lines == line_count || (next.lines > line_count && waits_for_rest) {

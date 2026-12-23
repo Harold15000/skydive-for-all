@@ -173,6 +173,29 @@ fn a_wait_ends_when_an_app_comes_up_on_another_screen() {
     assert!(b.exec.woke_early && now_ms() - start < 1_000.0, "{} ms", now_ms() - start);
 }
 
+/// The window in front is on another screen than what was clicked: it changes a moment later, or never.
+#[test]
+fn a_wait_after_a_click_looks_where_the_click_was() {
+    let mut b = Bench::on("right");
+    b.front_on("main");
+    assert!(b.run("click 150 75").ran());
+    let (desktop, right) = (b.desktop.clone(), b.display("right"));
+    let late = std::thread::spawn(move || {
+        sleep_ms(100.0);
+        desktop.bring(1, 7, "notepad", right);
+    });
+    assert!(b.run("wait 300").ran());
+    late.join().unwrap();
+    assert!(!b.exec.woke_early, "the window that was clicked is not news");
+    let mut b = Bench::on("right");
+    b.front_on("main");
+    assert!(b.run("click 150 75").ran());
+    b.screens.one("right").paint(0.0, 1.0, 0);
+    let start = now_ms();
+    assert!(b.run("wait 2000").ran());
+    assert!(b.exec.woke_early && now_ms() - start < 1_000.0, "{} ms", now_ms() - start);
+}
+
 #[test]
 fn a_window_that_was_already_in_front_on_another_screen_ends_no_wait() {
     let mut b = Bench::on("right");
