@@ -11,6 +11,7 @@ use serde_json::Value;
 
 use crate::core::geometry::{Point, Rect};
 use crate::core::safety::Pid;
+use crate::core::screens::holding;
 
 /// A window or layer (bar, notifications, launcher) on screen.
 #[derive(Clone, Debug, PartialEq)]
@@ -271,14 +272,7 @@ impl Compositor {
     pub fn move_to_output(&self, id: u64, name: &str) -> Result<(), String> {
         match self {
             Compositor::Hyprland(_) => {
-                let monitors = self.hypr_json("monitors").ok_or("hyprland did not answer")?;
-                let monitor = monitors.as_array().into_iter().flatten().find(|m| m["name"] == name).ok_or("that monitor is gone")?;
-                let lua = self.hypr_lua();
-                expect_ok(self.hypr(&hypr_to_output(lua, id, monitor))?)?;
-                let clients = if lua { None } else { self.hypr_json("clients") };
-                if let Some(request) = clients.and_then(|clients| hypr_back_in_sight(&clients, id, monitor)) {
-                    self.hypr(&request)?;
-                }
+                hypr_move(&|request| self.hypr(request), self.hypr_lua(), id, name)?;
                 self.focus_window(id)
             }
             Compositor::Sway(_) => sway_ok(self.sway(0, &format!("[con_id={id}] move container to output \"{name}\"; [con_id={id}] focus"))),
@@ -304,6 +298,25 @@ fn hypr_misses_changes(version: &Value) -> bool {
     (parts.next().unwrap_or(0), parts.next().unwrap_or(0)) < (0, 56)
 }
 
+/// Takes a window to the monitor with this name, to where it can be seen.
+fn hypr_move(ask: &dyn Fn(&str) -> Result<String, String>, lua: bool, id: u64, name: &str) -> Result<(), String> {
+    let read = |what: &str| ask(what).ok().and_then(|reply| serde_json::from_str::<Value>(&reply).ok());
+    let monitors = read("j/monitors").ok_or("hyprland did not answer")?;
+    let monitor = monitors.as_array().into_iter().flatten().find(|m| m["name"] == name).ok_or("that monitor is gone")?;
+    let answer = ask(&hypr_to_output(lua, id, monitor))?;
+    let clients = read("j/clients").unwrap_or_default();
+    let is_it = |c: &&Value| hypr_client(c, 0).is_some_and(|w| w.id == id);
+    let window = clients.as_array().into_iter().flatten().find(is_it);
+    // Of the workspace that shows there: it has gone, or it was already, which some versions answer as an error.
+    let Some(window) = window.filter(|w| w["workspace"]["id"] == monitor["activeWorkspace"]["id"]) else {
+        return expect_ok(answer);
+    };
+    match hypr_back_in_sight(lua, window, monitor, &hypr_places(&monitors)) {
+        Some(request) => expect_ok(ask(&request)?),
+        None => Ok(()),
+    }
+}
+
 /// What takes a window to this monitor (of `j/monitors`), with the configuration of Hyprland in Lua or the classic one.
 fn hypr_to_output(lua: bool, id: u64, monitor: &Value) -> String {
     if lua {
@@ -319,18 +332,21 @@ fn hypr_to_output(lua: bool, id: u64, monitor: &Value) -> String {
     format!("dispatch movetoworkspace {workspace},address:0x{id:x}")
 }
 
-/// What brings back a floating window that is on this monitor but cannot be seen: up to 0.53, the classic Hyprland leaves it as far
-/// from the corner as it was, also if the monitor is smaller. The next ones center it, like this.
-fn hypr_back_in_sight(clients: &Value, id: u64, monitor: &Value) -> Option<String> {
-    let floating = clients.as_array()?.iter().filter(|c| c["floating"].as_bool() == Some(true));
-    let window = floating.filter_map(|c| hypr_client(c, 0)).find(|w| w.id == id)?.rect;
+/// What takes a floating window to the middle of its monitor, if most of it is out: up to 0.53 Hyprland leaves it as far from the
+/// corner as it was, also if the monitor is smaller, and the next ones only bring it back if its middle is out.
+fn hypr_back_in_sight(lua: bool, window: &Value, monitor: &Value, places: &[Rect]) -> Option<String> {
     let place = hypr_place(monitor);
-    let middle = |r: &Rect| Point::new(r.x + r.w / 2.0, r.y + r.h / 2.0);
-    if place.contains(middle(&window)) {
+    let Window { id, rect, .. } = hypr_client(window, 0).filter(|_| window["floating"].as_bool() == Some(true))?;
+    if holding(places, &rect).is_some_and(|at| places[at] == place) {
         return None;
     }
-    let at = middle(&place);
-    Some(format!("dispatch movewindowpixel exact {:.0} {:.0},address:0x{id:x}", at.x - window.w / 2.0, at.y - window.h / 2.0))
+    // One that does not fit, from the corner.
+    let (x, y) = ((place.x + (place.w - rect.w) / 2.0).max(place.x), (place.y + (place.h - rect.h) / 2.0).max(place.y));
+    Some(if lua {
+        format!("dispatch hl.dsp.window.move({{ window = \"address:0x{id:x}\", x = {x:.0}, y = {y:.0} }})")
+    } else {
+        format!("dispatch movewindowpixel exact {x:.0} {y:.0},address:0x{id:x}")
+    })
 }
 
 /// Any text as a quoted Lua string: backslashes, quotes and control characters, escaped.
@@ -509,8 +525,11 @@ fn sway_every_window(tree: &Value) -> Vec<Window> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::cell::RefCell;
+
     use serde_json::json;
+
+    use super::*;
 
     #[test]
     fn a_locked_session_is_seen_on_its_monitors() {
@@ -611,21 +630,68 @@ mod tests {
         assert_eq!(hypr_to_output(false, 0x5a, &named), "dispatch movetoworkspace name:mail,address:0x5a");
     }
 
+    /// What Hyprland is asked for after the move of the window 0x5a to DP-1, if this is its answer and it leaves the window like
+    /// this. There is one of 2560x1440 beside it, at `other`.
+    fn after_the_move(lua: bool, answer: &str, window: &Value, other: i64) -> Result<Vec<String>, String> {
+        let x = if other == 0 { 2560 } else { 0 };
+        let monitors = json!([
+            {"name": "DP-1", "x": x, "y": 0, "width": 1920, "height": 1080, "scale": 1.5, "transform": 0, "activeWorkspace": {"id": 4}},
+            {"name": "DP-2", "x": other, "y": 0, "width": 2560, "height": 1440, "scale": 1.0, "transform": 0, "activeWorkspace": {"id": 1}}
+        ]);
+        let another = json!({"address": "0x10", "workspace": {"id": 1}, "at": [0, 0], "size": [600, 400], "floating": true});
+        let asked = RefCell::new(Vec::new());
+        let ask = |request: &str| {
+            Ok(match request {
+                "j/monitors" => monitors.to_string(),
+                "j/clients" => json!([another, window]).to_string(),
+                _ => {
+                    asked.borrow_mut().push(request.to_string());
+                    if asked.borrow().len() == 1 { answer.to_string() } else { "ok".to_string() }
+                }
+            })
+        };
+        hypr_move(&ask, lua, 0x5a, "DP-1")?;
+        Ok(asked.into_inner().split_off(1))
+    }
+
+    fn window(workspace: i64, at: [i64; 2], size: [i64; 2], is_floating: bool) -> Value {
+        json!({"address": "0x5a", "workspace": {"id": workspace}, "at": at, "size": size, "floating": is_floating})
+    }
+
     #[test]
     fn a_floating_window_does_not_end_out_of_a_smaller_monitor() {
-        // From one of 2560x1440 to this one, on its right.
-        let monitor = json!({"name": "DP-1", "x": 2560, "y": 0, "width": 1920, "height": 1536, "scale": 1.5, "transform": 0});
-        let asked = |x: i64, y: i64, is_floating: bool| {
-            let clients = json!([
-                {"address": "0x10", "at": [0, 0], "size": [600, 400], "floating": true},
-                {"address": "0x5a", "at": [x, y], "size": [600, 400], "floating": is_floating}
-            ]);
-            hypr_back_in_sight(&clients, 0x5a, &monitor)
-        };
-        assert_eq!(asked(4360, 900, true).as_deref(), Some("dispatch movewindowpixel exact 2900 312,address:0x5a"));
-        // It stays where Hyprland leaves it if its middle can be seen, and a tiled one always.
-        assert_eq!(asked(2700, 100, true), None);
-        assert_eq!(asked(4360, 900, false), None);
+        // From the one of 2560x1440, on its left.
+        let after = |at: [i64; 2], is_floating: bool| after_the_move(false, "ok", &window(4, at, [600, 400], is_floating), 0);
+        assert_eq!(after([4360, 900], true), Ok(vec!["dispatch movewindowpixel exact 2900 160,address:0x5a".into()]));
+        // It stays where Hyprland leaves it if it can be seen, and a tiled one always.
+        assert_eq!(after([2700, 100], true), Ok(vec![]));
+        assert_eq!(after([4360, 900], false), Ok(vec![]));
+    }
+
+    #[test]
+    fn a_floating_window_does_not_end_with_most_of_it_on_the_monitor_beside() {
+        // Its middle is on DP-1: for Hyprland it is there already.
+        let window = window(4, [800, 300], [800, 800], true);
+        assert_eq!(
+            after_the_move(false, "ok", &window, 1280),
+            // From the top, because it does not fit.
+            Ok(vec!["dispatch movewindowpixel exact 240 0,address:0x5a".into()])
+        );
+        assert_eq!(
+            after_the_move(true, "ok", &window, 1280),
+            Ok(vec!["dispatch hl.dsp.window.move({ window = \"address:0x5a\", x = 240, y = 0 })".into()])
+        );
+    }
+
+    #[test]
+    fn a_window_of_the_workspace_that_shows_there_does_not_fail_to_go() {
+        let answer = "Not moving to workspace because it didn't change.";
+        // It is of that workspace, but it is seen on the other monitor.
+        let floating = window(4, [2000, 200], [600, 400], true);
+        assert_eq!(after_the_move(false, answer, &floating, 1280), Ok(vec!["dispatch movewindowpixel exact 340 160,address:0x5a".into()]));
+        assert_eq!(after_the_move(false, answer, &window(4, [0, 0], [1280, 720], false), 1280), Ok(vec![]));
+        // And one that has not gone is told.
+        assert_eq!(after_the_move(false, answer, &window(1, [2000, 200], [600, 400], true), 1280), Err(format!("hyprland: {answer}")));
     }
 
     #[test]
