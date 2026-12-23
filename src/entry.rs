@@ -25,7 +25,7 @@ use crate::panel::Panel;
 use crate::panel::door::same;
 
 pub const TOKEN_FILE: &str = "token";
-/// The port, only while it is not the one of the settings because somebody else has that one.
+/// The port, while the app is open.
 const PORT_FILE: &str = "port";
 /// The maximum wait time for a request at the end of a task.
 pub const MOST_WAIT_S: f64 = 600.0;
@@ -137,7 +137,7 @@ fn picture(frames: &dyn FrameSource, region: Option<Rect>) -> Result<(Vec<u8>, V
 pub struct Entry {
     server: Server,
     panel: Arc<Panel>,
-    /// The file with the port, if it is not the one of the settings.
+    /// The file with the port, if it was opened for the app of a data folder.
     port_file: Option<PathBuf>,
 }
 
@@ -147,7 +147,7 @@ fn listen(port: u16) -> Result<TcpListener, String> {
 
 impl Entry {
     /// At the port of the settings or, if somebody else has it (another user of the computer with the app open), at any
-    /// other one, which is written down for `ctl` and the SDK.
+    /// other one. It is written down for `ctl` and the SDK: the one of the settings can be another by now.
     pub fn open(
         data: &Path,
         port: u16,
@@ -157,27 +157,23 @@ impl Entry {
         log: Log,
         looks: Option<Looks>,
     ) -> Result<Entry, String> {
-        let file = data.join(PORT_FILE);
-        let _ = std::fs::remove_file(&file);
         let (listener, taken) = match listen(port) {
             Ok(listener) => (listener, None),
             Err(e) => (listen(0)?, Some(e)),
         };
         let own = listener.local_addr().map_err(|e| e.to_string())?.port();
-        let token = new_token()?;
-        // The port before the token, and they are read the other way round: nobody sends the new one to the old port.
-        let mut saved = Ok(());
-        let port_file = taken.map(|error| {
+        if let Some(error) = taken {
             log.write("entry_port", json!({"port": own, "error": error}));
-            saved = write_private(&file, &own.to_string());
-            file
-        });
-        // Without room on the disk, `ctl` does not come in; the window of the settings needs none of these files.
-        if let Err(e) = saved.and_then(|()| save_token(data, &token)) {
+        }
+        let (file, token) = (data.join(PORT_FILE), new_token()?);
+        let _ = std::fs::remove_file(&file);
+        // The port before the token, and they are read the other way round: nobody sends the new one to the old port. Without
+        // room on the disk, `ctl` does not come in; the window of the settings needs none of these files.
+        if let Err(e) = write_private(&file, &own.to_string()).and_then(|()| save_token(data, &token)) {
             log.write("entry_files", json!({"error": e.to_string()}));
         }
         let mut entry = Entry::over(listener, token, shell, lessons, memory, log, looks)?;
-        entry.port_file = port_file;
+        entry.port_file = Some(file);
         Ok(entry)
     }
 
@@ -736,7 +732,8 @@ mod tests {
         drop(taken);
         for _ in 0..2 {
             let _entry = open(usual);
-            assert!(port(&data, usual) == usual && works(usual, &token()));
+            // Whoever changes the port in the settings with the app open sends nothing to somebody else.
+            assert!(port(&data, usual - 1) == usual && works(usual, &token()));
             // Whoever had the port while the app was closed can have been sent the one of before.
             assert!(before != token() && !works(usual, &before));
             before = token();
