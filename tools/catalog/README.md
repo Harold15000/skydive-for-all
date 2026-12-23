@@ -67,13 +67,14 @@ there is no way to change to another window (`blocked_keys`). So nothing of anyb
 - on Windows, the taskbar hidden (its settings, «Automatically hide the taskbar») and the desktop without icons (right
   click, View);
 - on a Mac, the desktop without icons: `defaults write com.apple.finder CreateDesktop false; killall Finder`, and `true` to
-  have them back. The Dock and the menu bar can stay. If the icon of another program in the bar shows nothing of anybody,
-  `--set 'ignored_overlays = …'` lets it pass. It takes the place of the list of the tool (`MAC_OVERLAYS`), so it has to have
-  those names too;
+  have them back. The Dock and the menu bar can stay;
 - on a Mac, the terminal needs the permissions of the app, Accessibility and Screen Recording: macOS looks at who opened it.
   `--app` is the executable, in `Contents/MacOS/`.
 
-Before paying for anything, the tool looks at the screen once without a model, and says what is in the way.
+Before paying for anything, the tool looks at the screen once without a model, and says what is in the way. What this
+computer has of its own is added to those lists: a layer that shows nothing of anybody and is always there, with
+`--set 'ignored_overlays = …'`, and the shortcuts of a window manager that change to another window, with
+`--set 'blocked_keys = …'`.
 
 The tasks that open another program (`programs`) are left out there: the settings of Windows show the account, and Explorer
 and Finder the files. They need `--nobodys-computer`. WhatsApp is tested with its web copy already open, as the program

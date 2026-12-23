@@ -60,8 +60,9 @@ OF_A_RECIPE = ("id", "replaces", "name", "systems", "not_on", "when", "said", "n
                "sources", "why", "proof")
 OF_A_TASK = {"say", "start", "warm", "replicas", "check", "programs", "before", "after"}
 OF_A_CHECK = {"url", "js", "site", "file", "answer", "preference", "is", "not_visited", "run", "gives"}
-#: The settings that say what there is on the screen of this computer. With any other, it is another test.
-OF_THE_PLACE = {"ignored_overlays"}
+#: The lists of what this computer has: the ones of --set are added to the ones of `guard`. With any other setting, it is
+#: another test.
+OF_THE_PLACE = {"ignored_overlays", "blocked_keys", "blocked_apps"}
 #: Why the app stops when the recipe has nothing to do with it. And, whatever the reason, when somebody took over.
 NOT_ITS_FAULT = {"modelFailed", "budgetSpent", "foreignScreen", "sessionLocked", "cancelledByUser"}
 #: What OpenAI answers when it is no use to go on.
@@ -703,7 +704,7 @@ class Bench:
             print(f"what the app wrote is not in {kept}: {e}")
 
     def _settings(self, port, with_it, say, profile, model):
-        return {
+        settings = {
             "port": port,
             "language": "es" if say["in"].startswith("es") else "en",
             "budget_usd": round(A_RUN / SHARE[self.args.tier], 3),
@@ -713,9 +714,9 @@ class Bench:
             "only_esc_stops": "yes",
             "catalog": "yes" if with_it else "no",
             **({} if SYSTEM == "linux" or self.args.clean else guard(SYSTEM, self.args.browser, profile, self.installed)),
-            **self.args.set,
-            **({"model": model} if model else {}),
         }
+        more = {k: f"{settings[k]}, {v}" if k in OF_THE_PLACE & settings.keys() else v for k, v in self.args.set.items()}
+        return {**settings, **more, **({"model": model} if model else {})}
 
 
 def own_key(file):

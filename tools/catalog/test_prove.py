@@ -625,6 +625,16 @@ class ARun(unittest.TestCase):
             run = self.bench({"result": {"end": "failed", "reason": reason}}).run("open-files", True, 0)
             self.assertEqual((run["ok"], run["end"]), (False, "failed"))
 
+    def test_what_this_computer_has_is_added_to_what_the_tool_keeps_away(self):
+        guard = {"blocked_keys": "win, alt+tab", "blocked_apps": "mail", "allowed_apps": "b"}
+        with mock.patch.object(prove, "SYSTEM", "windows"), mock.patch.object(prove, "guard", lambda *_: guard):
+            bench = self.bench()
+            bench.installed = ["Mail"]
+            bench.args.set = {"blocked_keys": "alt+1, alt+2", "ignored_overlays": "Cursor", "effort": "none"}
+            settings = bench._settings(1, True, {"in": "es-ES"}, "profile", None)
+        self.assertEqual((settings["blocked_keys"], settings["blocked_apps"]), ("win, alt+tab, alt+1, alt+2", "mail"))
+        self.assertEqual((settings["ignored_overlays"], settings["effort"]), ("Cursor", "none"))
+
     def test_somebody_who_stops_it_stops_it_all(self):
         bench = self.bench({"result": {"end": "stopped", "reason": "cancelledByUser"}})
         bench.run("open-files", True, 0)
@@ -896,10 +906,11 @@ class Options(unittest.TestCase):
                           ["--work", "a#b"]):
                 with self.assertRaises(SystemExit, msg=wrong):
                     self.given(*wrong)
-        self.assertEqual(self.given("--write", "--set", "ignored_overlays = A").set, {"ignored_overlays": "A"})
+        for name in ("ignored_overlays", "blocked_keys", "blocked_apps"):
+            self.assertEqual(self.given("--write", "--set", f"{name} = A").set, {name: "A"})
 
     def test_only_what_changes_what_is_tested_is_part_of_the_proof(self):
-        self.assertEqual(self.given("--set", "ignored_overlays = A").where,
+        self.assertEqual(self.given("--set", "ignored_overlays = A", "--set", "blocked_keys = alt+1").where,
                          {"system": prove.SYSTEM, "model": prove.MODEL, "tier": "standard"})
         self.assertEqual(self.given("--set", "effort = none", "--set", "model = other").where,
                          {"system": prove.SYSTEM, "model": "other", "tier": "standard", "set": {"effort": "none"}})
