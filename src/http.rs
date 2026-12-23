@@ -24,7 +24,8 @@ struct Limits {
     many: usize,
     /// How long one of too many may be silent.
     hurry: Duration,
-    /// The next ones are closed. They must not use up the files that a system lets an app have open, which on a Mac are 256.
+    /// The next ones wait for a place. They must not use up the files that a system lets an app have open, which on a Mac
+    /// are 256.
     most: usize,
 }
 
@@ -74,6 +75,18 @@ impl Place {
         (all.fetch_add(1, Ordering::SeqCst) < limits.most).then_some(place)
     }
 
+    /// With all of them taken there is a hurry, and the ones that say nothing leave soon.
+    fn wait_for(all: &Arc<AtomicUsize>, limits: Limits, closed: &AtomicBool) -> Option<Place> {
+        let until = Instant::now() + limits.hurry * 10;
+        loop {
+            let place = Place::take(all, limits);
+            if place.is_some() || Instant::now() >= until || closed.load(Ordering::SeqCst) {
+                return place;
+            }
+            std::thread::sleep(limits.hurry / 20);
+        }
+    }
+
     fn is_one_of_many(&self) -> bool {
         self.all.load(Ordering::SeqCst) > self.limits.many
     }
@@ -118,19 +131,21 @@ impl Incoming {
         n > 0
     }
 
-    /// The next line, without its end. None if it is longer than `most`, if it does not end or if it is not text.
+    /// The next line, without its end. None if it is longer than `most`, if it does not end or if it is not plain text. The
+    /// program of another port can have left a cookie here in any encoding: what is not UTF-8 is only a letter that is lost.
     fn line(&mut self, most: usize) -> Option<String> {
         let mut from = self.at;
         loop {
             if let Some(n) = self.got[from..].windows(2).position(|two| two == b"\r\n") {
-                let line = self.got[self.at..from + n].to_vec();
+                let line = &self.got[self.at..from + n];
+                let fits = line.len() <= most;
+                let line = String::from_utf8_lossy(line).into_owned();
                 self.at = from + n + 2;
-                let is_plain = |line: &String| line.len() <= most && !line.contains(|c: char| c.is_control() && c != '\t');
-                return String::from_utf8(line).ok().filter(is_plain);
+                return (fits && !line.contains(|c: char| c.is_control() && c != '\t')).then_some(line);
             }
             // The end can come in two pieces.
             from = self.got.len().saturating_sub(1).max(self.at);
-            if self.got.len() - self.at > most || !self.more() {
+            if self.got.len() - self.at > most + 1 || !self.more() {
                 return None;
             }
         }
@@ -178,7 +193,7 @@ impl Request {
         let first = incoming.line(MOST_HEAD)?;
         let mut words = first.split(' ');
         let (method, url, version) = (words.next()?, words.next()?, words.next()?);
-        if words.next().is_some() || !url.starts_with('/') || !version.starts_with("HTTP/1.") {
+        if words.next().is_some() || !url.starts_with('/') || !url.is_ascii() || !version.starts_with("HTTP/1.") {
             return None;
         }
         let mut headers: Vec<(String, String)> = Vec::new();
@@ -335,7 +350,7 @@ impl Server {
                     std::thread::sleep(Duration::from_millis(50));
                     continue;
                 };
-                let Some(place) = Place::take(&all, limits) else { continue };
+                let Some(place) = Place::wait_for(&all, limits, &done) else { continue };
                 let handle = handle.clone();
                 let _ = std::thread::Builder::new().name("control-request".into()).spawn(move || attend(stream, peer, place, &*handle));
             }
@@ -432,6 +447,17 @@ mod tests {
         let mut out = String::new();
         slow.read_to_string(&mut out).unwrap();
         assert!(out.ends_with("POST /x [] Some(\"abcd\")"), "{out}");
+        let mut slow = TcpStream::connect(("127.0.0.1", s.port())).unwrap();
+        for piece in ["POST /x HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n2\r", "\nab\r", "\n1\r\nc", "\r\n0\r\n\r", "\n"] {
+            slow.write_all(piece.as_bytes()).unwrap();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let mut out = String::new();
+        slow.read_to_string(&mut out).unwrap();
+        assert!(out.ends_with("POST /x [] Some(\"abc\")"), "{out}");
+        // A cookie that is not UTF-8, from the program of another port.
+        let odd = ask(&s, b"GET /x HTTP/1.1\r\nCookie: a=caf\xe9\r\nX-One: 1\r\n\r\n");
+        assert!(odd.ends_with("GET /x [\"1\"] Some(\"\")"), "{odd}");
     }
 
     /// The library that was here before took as much memory as a request said that it had, and with a huge one the app ended.
@@ -532,7 +558,6 @@ mod tests {
         for one in crowd.iter().step_by(2) {
             let _ = (&*one).write_all(b"GET /x HT");
         }
-        std::thread::sleep(QUICK.hurry * 6);
         for _ in 0..QUICK.most {
             assert_eq!(body(&s, "GET /x HTTP/1.1\r\n\r\n"), "GET /x [] Some(\"\")");
         }
