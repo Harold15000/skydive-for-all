@@ -517,40 +517,67 @@ pub fn read_text(data: &Path) -> Result<Option<String>, String> {
     Ok(Some(match bytes.as_slice() {
         [0xff, 0xfe, ..] => wide(u16::from_le_bytes),
         [0xfe, 0xff, ..] => wide(u16::from_be_bytes),
-        // Not UTF-8: one byte per letter, as the old editors of Windows save.
-        _ => String::from_utf8(bytes).unwrap_or_else(|e| e.into_bytes().iter().map(|b| *b as char).collect()),
+        _ => String::from_utf8(bytes).unwrap_or_else(|e| western(e.as_bytes())),
     }))
 }
 
+/// A text that is not UTF-8. The old editors of Windows save one byte per letter, in Windows-1252; and a script of theirs
+/// can add a line like that to a file that is UTF-8: then only what does not fit is read so.
+fn western(bytes: &[u8]) -> String {
+    /// From 0x80 to 0x9f, where it is not Latin-1. The five that it does not use stay as they are.
+    const OWN: &str = "€\u{81}‚ƒ„…†‡ˆ‰Š‹Œ\u{8d}Ž\u{8f}\u{90}‘’“”•–—˜™š›œ\u{9d}žŸ";
+    let letter = |b: &u8| match b {
+        0x80..=0x9f => OWN.chars().nth(usize::from(b - 0x80)).unwrap_or(char::from(*b)),
+        _ => char::from(*b),
+    };
+    let whole: usize = bytes.utf8_chunks().map(|c| c.valid().chars().filter(|c| !c.is_ascii()).count()).sum();
+    let loose: usize = bytes.utf8_chunks().map(|c| c.invalid().len()).sum();
+    if whole <= loose {
+        return bytes.iter().map(letter).collect();
+    }
+    let mut text = String::new();
+    for chunk in bytes.utf8_chunks() {
+        text.push_str(chunk.valid());
+        text.extend(chunk.invalid().iter().map(letter));
+    }
+    text
+}
+
+/// What is said of a settings file that whoever put it there does not want changed.
+const READ_ONLY: &str = "the settings file is read-only";
+
 /// Replaces the settings file at once: whoever reads it finds the old text or the new one, never half.
 fn write_text(data: &Path, text: &str) -> Result<(), String> {
-    let explain = |e: std::io::Error| format!("{FILE}: {e}");
     let path = data.join(FILE);
     // A link stays a link: what changes is the file it leads to.
     let path = std::fs::canonicalize(&path).unwrap_or(path);
-    let tmp = path.with_extension("conf.new");
-    let mut file = std::fs::File::create(&tmp).map_err(explain)?;
-    std::io::Write::write_all(&mut file, text.as_bytes()).and_then(|()| file.sync_all()).map_err(explain)?;
-    drop(file);
-    #[cfg(unix)]
-    if let Ok(old) = std::fs::metadata(&path) {
-        let _ = std::fs::set_permissions(&tmp, old.permissions());
+    let allowed = std::fs::metadata(&path).ok().map(|m| m.permissions());
+    // Outside Windows, the folder would let it be replaced all the same.
+    if allowed.as_ref().is_some_and(std::fs::Permissions::readonly) {
+        return Err(READ_ONLY.into());
     }
-    // On Windows, an antivirus can have it open for a moment.
-    let mut tries = 0;
-    loop {
-        match std::fs::rename(&tmp, &path) {
-            Ok(()) => return Ok(()),
-            Err(e) if tries == 10 => {
-                let _ = std::fs::remove_file(&tmp);
-                return Err(explain(e));
-            }
-            Err(_) => {
-                tries += 1;
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
+    let aside = path.with_extension("conf.new");
+    let replace = || {
+        let mut file = std::fs::File::create(&aside)?;
+        std::io::Write::write_all(&mut file, text.as_bytes()).and_then(|()| file.sync_all())?;
+        drop(file);
+        #[cfg(unix)]
+        if let Some(allowed) = allowed {
+            let _ = std::fs::set_permissions(&aside, allowed);
         }
-    }
+        // On Windows, an antivirus can have it open for a moment.
+        for _ in 0..10 {
+            if std::fs::rename(&aside, &path).is_ok() {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        std::fs::rename(&aside, &path)
+    };
+    replace().map_err(|e| {
+        let _ = std::fs::remove_file(&aside);
+        format!("{FILE}: {e}")
+    })
 }
 
 /// The settings as they are now, for whoever needs them while the app runs: they change without restarting it.
@@ -833,6 +860,13 @@ mod tests {
         assert_eq!((c.words, c.cap_usd), (vec!["Ágora".to_string()], 2.0));
         Config::remember(&dir, "budget_usd", "3").unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "words = Ágora\r\nbudget_usd = 3\r\n");
+        // The euro and the quotation marks are not where Latin-1 has nothing to write.
+        std::fs::write(&path, b"# \x93Hasta 2 \x80\x94 \x97 S\xcd\x94\r\nwords = \x8a\xe1rka\r\n").unwrap();
+        assert_eq!(read_text(&dir).unwrap().unwrap(), "# “Hasta 2 €” — SÍ”\r\nwords = Šárka\r\n");
+        // A line of those at the end of a file that is UTF-8, as `Add-Content` leaves it: the rest is well as it is.
+        let mixed = [template(Locale::Es).as_bytes(), b"words = \xc1gora\r\n"].concat();
+        std::fs::write(&path, mixed).unwrap();
+        assert_eq!(read_text(&dir).unwrap().unwrap(), template(Locale::Es) + "words = Ágora\r\n");
         let wide: Vec<u8> = [0xff, 0xfe].into_iter().chain("words = Ágora\n".encode_utf16().flat_map(u16::to_le_bytes)).collect();
         std::fs::write(&path, &wide).unwrap();
         assert_eq!(Config::load(&dir).words, ["Ágora"]);
@@ -841,6 +875,22 @@ mod tests {
         assert_eq!(Config::load(&dir), Config::default());
         assert!(Config::remember(&dir, "budget_usd", "3").is_err());
         assert!(path.is_dir(), "it stays as it was");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A read-only file belongs to whoever put it there: a change says that it cannot be, and leaves nothing behind.
+    #[test]
+    fn a_read_only_file_is_not_replaced() {
+        let dir = folder("read-only");
+        let path = dir.join(FILE);
+        std::fs::write(&path, "budget_usd = 2\n").unwrap();
+        let mut locked = std::fs::metadata(&path).unwrap().permissions();
+        locked.set_readonly(true);
+        std::fs::set_permissions(&path, locked).unwrap();
+        assert_eq!(Config::remember(&dir, "budget_usd", "3"), Err(READ_ONLY.to_string()));
+        assert_ne!(Locale::Es.diagnostic(READ_ONLY), READ_ONLY);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "budget_usd = 2\n");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
