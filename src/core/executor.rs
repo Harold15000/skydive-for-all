@@ -42,6 +42,8 @@ const UNWATCHED_MS: f64 = 1_000.0;
 const WATCH_AGAIN_MS: f64 = 500.0;
 /// How often a wait asks where the window in front is.
 const FRONT_EVERY_MS: f64 = 100.0;
+/// With several monitors, the most that an app that is opened is waited for: each look at its windows can take a while.
+const COMES_UP_MS: f64 = 2_000.0;
 
 /// What the executor needs from the brain for a command.
 #[derive(Clone)]
@@ -1304,12 +1306,16 @@ impl Executor {
         self.note_post();
         self.note_action();
         // The next command usually writes, and until the change ends another app still has the keyboard.
+        let until = now_ms() + COMES_UP_MS;
         for _ in 0..150 {
             if self.has_come_up(&app)? {
                 return Ok(());
             }
             sleep_ms(10.0);
             self.user()?;
+            if self.placing.is_some() && now_ms() >= until {
+                break;
+            }
         }
         if self.has_come_up(&app)? {
             return Ok(());

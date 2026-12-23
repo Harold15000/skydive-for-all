@@ -97,10 +97,11 @@ impl Desktop for WinDesktop {
         apps::find(name, self.own, Some(&is_there))
     }
 
-    /// Windows does not always give the keyboard to what another program opens: its button only blinks on the taskbar.
+    /// Windows does not always give the keyboard to what another program opens: its button only blinks on the taskbar. One that is
+    /// still loading gets it when it answers.
     fn bring_new(&self, app: &AppLaunch, known: &HashSet<u64>) {
         if let Some(h) = apps::newcomer(app, self.own, known) {
-            winlist::activate(h);
+            winlist::activate_if_it_answers(h);
         }
     }
 

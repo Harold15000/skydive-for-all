@@ -244,6 +244,8 @@ pub struct FakeDesktop {
     pub is_fixed: AtomicBool,
     /// How many times its windows are asked to move before they do: it is still starting.
     pub deaf_for: AtomicUsize,
+    /// The milliseconds that each look at its new windows takes: they are busy.
+    pub busy_ms: AtomicUsize,
     /// The windows that were taken to a monitor, and to which.
     pub moved: Mutex<Vec<(u64, Rect)>>,
 }
@@ -272,6 +274,7 @@ impl FakeDesktop {
             launched_on: Mutex::default(),
             is_fixed: AtomicBool::new(false),
             deaf_for: AtomicUsize::new(0),
+            busy_ms: AtomicUsize::new(0),
             moved: Mutex::default(),
         }
     }
@@ -393,6 +396,7 @@ impl Desktop for FakeDesktop {
     }
 
     fn bring_new(&self, _app: &AppLaunch, known: &HashSet<u64>) {
+        super::clock::sleep_ms(self.busy_ms.load(Ordering::SeqCst) as f64);
         let front = self.front_window().map(|w| w.id);
         if let Some(new) = self.calculator(|w| !known.contains(&w.id) && Some(w.id) != front) {
             self.bring(new.id, CALCULATOR, "calculatorapp", new.bounds);

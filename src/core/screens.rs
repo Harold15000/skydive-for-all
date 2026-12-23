@@ -95,6 +95,13 @@ pub struct Room {
     pub scale: f64,
 }
 
+impl Room {
+    /// Where on the desktop a maximized window goes back to: Windows says it as if the monitor began where its free space does.
+    pub fn on_desktop(&self, place: &Rect) -> Rect {
+        Rect { x: place.x + self.free.x - self.monitor.x, y: place.y + self.free.y - self.monitor.y, ..*place }
+    }
+}
+
 /// Where a window goes when it is taken to another monitor: as big as it was, if it fits, and at the same place of the free space.
 /// One that covers its whole monitor covers the other one.
 pub fn moved(window: &Rect, from: &Room, to: &Room) -> Rect {
@@ -433,6 +440,15 @@ mod tests {
         let fine = room(Rect::new(0.0, 0.0, 3840.0, 2160.0), 1.5);
         assert_eq!(moved(&Rect::new(-1920.0, 0.0, 800.0, 800.0), &small, &fine), Rect::new(0.0, 0.0, 1200.0, 1200.0));
         assert_eq!(moved(&Rect::new(0.0, 0.0, 1200.0, 1200.0), &fine, &small), Rect::new(-1920.0, 0.0, 800.0, 800.0));
+    }
+
+    /// With the taskbar on the left and another bar at the top, on a monitor that is on the left of the main one.
+    #[test]
+    fn a_maximized_window_goes_back_to_a_place_of_the_free_space() {
+        let free = Rect::new(-1860.0, 40.0, 1860.0, 1040.0);
+        let room = Room { monitor: at(-1920.0, 0.0), free, scale: 1.0 };
+        assert_eq!(room.on_desktop(&Rect::new(-1920.0, 0.0, 800.0, 600.0)), Rect::new(-1860.0, 40.0, 800.0, 600.0));
+        assert_eq!(room.on_desktop(&Rect::new(-1000.0, 200.0, 800.0, 600.0)), Rect::new(-940.0, 240.0, 800.0, 600.0));
     }
 
     #[test]

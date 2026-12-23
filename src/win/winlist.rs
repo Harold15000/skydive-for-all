@@ -4,7 +4,7 @@
 
 use std::ffi::c_void;
 
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, RECT};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::System::Threading::{
     AttachThreadInput, GetCurrentThreadId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -13,9 +13,9 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, EnumChildWindows, EnumWindows, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetWindow,
     GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsGUIThread, IsIconic,
-    IsWindowVisible, IsZoomed, SW_MAXIMIZE, SW_RESTORE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER,
-    SetForegroundWindow, SetWindowPos, ShowWindow, ShowWindowAsync, WINDOWPLACEMENT, WS_EX_APPWINDOW, WS_EX_LAYERED,
-    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    IsWindowVisible, IsZoomed, SMTO_ABORTIFHUNG, SW_MAXIMIZE, SW_RESTORE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOOWNERZORDER,
+    SWP_NOZORDER, SendMessageTimeoutW, SetForegroundWindow, SetWindowPos, ShowWindow, ShowWindowAsync, WINDOWPLACEMENT, WM_NULL,
+    WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -31,6 +31,8 @@ pub const CORE_WINDOW_CLASS: &str = "Windows.UI.Core.CoreWindow";
 const FRAME_HOST_IMAGE: &str = "applicationframehost.exe";
 /// Pop-up menus, notifications, and shadows: on top of everything, but not the window that receives a click.
 const POPUP_CLASSES: [&str; 5] = ["#32768", "tooltips_class32", "Xaml_WindowedPopupClass", "SysShadow", "DropDown"];
+/// How long a window has to answer.
+const ANSWER_MS: u32 = 20;
 
 pub fn hwnd(raw: u64) -> HWND {
     HWND(raw as usize as *mut c_void)
@@ -258,26 +260,53 @@ pub fn activate(h: HWND) -> bool {
     }
 }
 
-/// Takes a window that is on screen to the monitor at `display`, and gives it the keyboard. It is told what to do without waiting
-/// for it: one that does not answer does not stop the app.
+/// It looks at its messages. One that is loading, or that has hung, does not, and `activate` would wait until it does.
+fn answers(h: HWND) -> bool {
+    // SAFETY: a message that means nothing and has no pointers; if the window does not look at it in time, it is dropped.
+    unsafe { SendMessageTimeoutW(h, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, ANSWER_MS, None) }.0 != 0
+}
+
+/// Like `activate`, but it waits neither for this window nor for the one that has the keyboard: with one that does not answer, it
+/// does nothing.
+pub fn activate_if_it_answers(h: HWND) {
+    let front = foreground().map(|(_, front)| front);
+    if front != Some(h) && [Some(h), front].into_iter().flatten().all(answers) {
+        activate(h);
+    }
+}
+
+/// Takes a window to the monitor at `display`, and gives it the keyboard. It is told what to do without waiting for it: one that
+/// does not answer does not stop the app, and it goes there when it can.
 pub fn move_to(h: HWND, display: Rect) -> Result<(), String> {
     let rooms = monitors::room(monitors::of_window(h)).zip(monitors::room_at(display));
     let (from, to) = rooms.ok_or("that monitor is gone")?;
     let failed = |e: windows::core::Error| format!("the window did not move: {e}");
-    // SAFETY: calls on a window handle, with outputs of our own; with one that is gone, they fail.
+    // SAFETY: calls on a window handle; with one that is gone, they fail.
+    unsafe {
+        if IsIconic(h).as_bool() {
+            // It is nowhere until it is back. Two of these in a row would take it out of being maximized.
+            if answers(h) {
+                let _ = ShowWindowAsync(h, SW_RESTORE);
+            }
+            return Err("the window was minimized".into());
+        }
+    }
+    activate_if_it_answers(h);
+    // SAFETY: as above, with outputs of our own.
     unsafe {
         let is_maximized = IsZoomed(h).as_bool();
-        let mut now = RECT::default();
-        if is_maximized {
+        let now = if is_maximized {
             // A maximized window does not leave its monitor: it goes back to its size, moves and is maximized there.
             let mut placement = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
             GetWindowPlacement(h, &mut placement).map_err(failed)?;
-            now = placement.rcNormalPosition;
             let _ = ShowWindowAsync(h, SW_RESTORE);
+            from.on_desktop(&rect(placement.rcNormalPosition))
         } else {
+            let mut now = RECT::default();
             GetWindowRect(h, &mut now).map_err(failed)?;
-        }
-        let there = moved(&rect(now), &from, &to);
+            rect(now)
+        };
+        let there = moved(&now, &from, &to);
         let [x, y, width, height] = [there.x, there.y, there.w, there.h].map(|v| v.round() as i32);
         let quietly = SWP_ASYNCWINDOWPOS | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE;
         // Twice: on a monitor with another scale, the window changes its size by itself when it arrives.
@@ -288,7 +317,6 @@ pub fn move_to(h: HWND, display: Rect) -> Result<(), String> {
             let _ = ShowWindowAsync(h, SW_MAXIMIZE);
         }
     }
-    activate(h);
     Ok(())
 }
 
@@ -318,4 +346,52 @@ pub fn app_names(own: Pid) -> Vec<String> {
         }
     }
     names
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::{TryRecvError, channel};
+    use std::time::Duration;
+
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, MSG, PM_REMOVE, PeekMessageW, WINDOW_EX_STYLE, WS_POPUP,
+    };
+    use windows::core::w;
+
+    use super::*;
+    use crate::core::clock::now_ms;
+
+    #[test]
+    fn a_window_answers_when_its_thread_looks_at_its_messages() {
+        let (tell, told) = channel();
+        let (free, is_free) = channel::<()>();
+        let owner = std::thread::spawn(move || {
+            // SAFETY: a window of this thread, that nobody sees and that is destroyed here.
+            unsafe {
+                let (class, name) = (w!("STATIC"), w!("busy"));
+                let h = CreateWindowExW(WINDOW_EX_STYLE(0), class, name, WS_POPUP, 0, 0, 10, 10, None, None, None, None).unwrap();
+                tell.send(raw(h)).unwrap();
+                // It does something else, as a program that is loading.
+                is_free.recv().unwrap();
+                let mut message = MSG::default();
+                while is_free.try_recv() == Err(TryRecvError::Empty) {
+                    let _ = PeekMessageW(&mut message, None, 0, 0, PM_REMOVE);
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                DestroyWindow(h).unwrap();
+            }
+        });
+        let h = hwnd(told.recv().unwrap());
+        assert!(!answers(h));
+        free.send(()).unwrap();
+        let until = now_ms() + 5_000.0;
+        let mut has_answered = false;
+        while !has_answered && now_ms() < until {
+            has_answered = answers(h);
+        }
+        assert!(has_answered);
+        drop(free);
+        owner.join().unwrap();
+        assert!(!answers(h), "it is gone");
+    }
 }

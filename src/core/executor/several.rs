@@ -592,6 +592,17 @@ fn it_gets_it_too_when_it_comes_up_late() {
     assert_eq!(b.desktop.front_window().map(|w| w.id), Some(CALCULATOR_WINDOW));
 }
 
+/// On Windows, each look at a window that is busy with something else takes a while.
+#[test]
+fn one_that_does_not_answer_is_not_waited_for_any_longer() {
+    let mut b = Bench::on("main");
+    b.desktop.is_slow.store(true, Ordering::SeqCst);
+    b.desktop.busy_ms.store(20, Ordering::SeqCst);
+    let start = now_ms();
+    assert_eq!(b.run("open_app calculator").code(), Some("not_in_front"));
+    assert!(now_ms() - start < 3_000.0, "{} ms", now_ms() - start);
+}
+
 #[test]
 fn an_app_that_is_asked_for_again_while_it_opens_still_goes_there() {
     let mut b = Bench::opening_on("right", true);
