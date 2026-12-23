@@ -231,10 +231,18 @@ impl Model for OpenAi {
     ) -> Result<(), ModelError> {
         self.spend.allow()?;
         *self.last_request.lock().unwrap_or_else(|e| e.into_inner()) = Some(now_ms());
+        let goes_whole = || {
+            if request.chain.is_some() {
+                reply.started_over.store(true, Ordering::SeqCst);
+            }
+        };
         let result = if request.http_only {
             Err(SocketError::Unavailable(String::new()))
         } else {
             let message = |chain: Option<&Chain>, lane: &str| {
+                if chain.is_none() {
+                    goes_whole();
+                }
                 let mut body = request.body(chain, false);
                 body["type"] = json!("response.create");
                 body["stream_id"] = json!(lane);
@@ -258,6 +266,7 @@ impl Model for OpenAi {
                 if cancel.load(Ordering::SeqCst) {
                     return Ok(());
                 }
+                goes_whole();
                 self.read_http(request, log, cancel, sink)
             }
         }

@@ -230,6 +230,8 @@ impl Request {
 pub struct ReplyBox {
     pub chain: Mutex<Option<Chain>>,
     pub fell_back: AtomicBool,
+    /// The request had a chain to go on from and went whole: the model has none of the images from before.
+    pub started_over: AtomicBool,
 }
 
 impl ReplyBox {
@@ -239,6 +241,10 @@ impl ReplyBox {
 
     pub fn fell_back(&self) -> bool {
         self.fell_back.load(Ordering::SeqCst)
+    }
+
+    pub fn starts_over(&self) -> bool {
+        self.started_over.load(Ordering::SeqCst)
     }
 }
 
@@ -376,7 +382,15 @@ impl Model for ScriptedModel {
     ) -> Result<(), ModelError> {
         let body = request.body(request.chain.as_ref(), false);
         self.requests.lock().unwrap().push(body);
-        let lines = (self.script)(request);
+        let mut lines = (self.script)(request);
+        // «!lost» acts as a server that no longer has the response this request goes on from: it goes again, whole.
+        if lines.first().is_some_and(|l| l == "!lost") {
+            lines.remove(0);
+            reply.started_over.store(true, Ordering::SeqCst);
+            if let Some(last) = self.requests.lock().unwrap().last_mut() {
+                *last = request.body(None, false);
+            }
+        }
         // «!fail CODE» acts as a failed request, like «budget_spent» when reaching the spending cap.
         if let Some(code) = lines.first().and_then(|l| l.strip_prefix("!fail ")) {
             return Err(ModelError::new(code, ""));

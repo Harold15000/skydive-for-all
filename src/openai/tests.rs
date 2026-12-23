@@ -171,6 +171,36 @@ fn a_lost_chain_is_sent_again_whole() {
     assert!(lines.lock().unwrap().iter().any(|l| l["event"] == "request_retried" && l["reason"] == "chain_missing"));
 }
 
+/// What was sent before the response it goes on from, images included, is no longer there.
+#[test]
+fn it_says_when_a_request_had_to_start_over() {
+    let words = |n: usize| (0..n).map(|i| Message::user(format!("words {i}"))).collect::<Vec<_>>();
+    let fake = Fake::start(true, |body| {
+        if body["previous_response_id"] == "resp_gone" {
+            vec![json!({"type": "error", "status": 400, "error": {"code": "previous_response_not_found", "message": "x"}})]
+        } else {
+            reply_events("resp_1", "done")
+        }
+    });
+    let to = client(&fake, Arc::new(Spend::in_memory(0.0)));
+    let (_, first, _) = ask(&to, &request(words(1), None));
+    assert!(!first.starts_over(), "there was nothing before");
+    let chain = first.chain().unwrap();
+    let (_, next, _) = ask(&to, &request(words(2), Some(chain.clone())));
+    assert!(!next.starts_over());
+    // The server lost it, it has too many images, or it was on another connection.
+    for broken in [Chain { response_id: "resp_gone".into(), ..chain.clone() }, Chain { pictures: 6, ..chain.clone() }, Chain { link: 99, ..chain.clone() }] {
+        let (result, reply, sink) = ask(&to, &request(words(3), Some(broken.clone())));
+        result.unwrap();
+        assert_eq!(sink.lines, ["done"]);
+        assert!(reply.starts_over(), "{broken:?}");
+    }
+    // Over HTTPS there is no chain.
+    let fake = Fake::start(false, |_| reply_events("resp_h", "done"));
+    let (_, reply, _) = ask(&client(&fake, Arc::new(Spend::in_memory(0.0))), &request(words(2), Some(chain)));
+    assert!(reply.fell_back() && reply.starts_over());
+}
+
 #[test]
 fn without_sockets_it_falls_back_to_https() {
     let fake = Fake::start(false, |_| reply_events("resp_h", "scroll 640 400 down 3\ndone"));
