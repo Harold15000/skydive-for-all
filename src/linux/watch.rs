@@ -1039,7 +1039,7 @@ impl UserWatch {
             return true;
         }
         use std::os::unix::process::CommandExt;
-        let Ok(exe) = std::env::current_exe() else { return false };
+        let Ok(exe) = super::app::program() else { return false };
         let child = std::process::Command::new(exe)
             .args(["keyboard-guard", dialect.name()])
             .stdin(std::process::Stdio::piped())

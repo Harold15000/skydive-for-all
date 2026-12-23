@@ -62,6 +62,13 @@ fn on_path(program: &str) -> bool {
     find(program).is_some()
 }
 
+/// This program. After an update with the app open, the system says that the file it came from is gone; the new one is there.
+pub fn program() -> Result<String, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let path = exe.to_str().ok_or("the path of the app has odd letters")?;
+    Ok(path.strip_suffix(" (deleted)").unwrap_or(path).to_string())
+}
+
 /// Single-quoted for `sh`.
 pub fn quoted(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
@@ -97,8 +104,8 @@ const PROMPT_SIZE: (u32, u32) = (760, 180);
 /// «Type a task…»: a small terminal with `skydive-for-all write`, which sends the line to this session through local
 /// control. The terminal takes care of the keyboard layout and the dead keys.
 fn open_prompt(compositor: &Compositor, log: &Log) {
-    let Ok(exe) = std::env::current_exe() else { return };
-    let mut inner = format!("{} write", quoted(&exe.to_string_lossy()));
+    let Ok(exe) = program() else { return };
+    let mut inner = format!("{} write", quoted(&exe));
     // The compositor launches the terminal with its environment: use the same data folder as this session.
     if let Some(dir) = std::env::var_os("XDG_DATA_HOME") {
         inner = format!("env XDG_DATA_HOME={} {inner}", quoted(&dir.to_string_lossy()));

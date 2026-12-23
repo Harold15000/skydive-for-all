@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use super::app::{find, quoted};
+use super::app::{find, program, quoted};
 use super::compositor::{Compositor, lua_string};
 use crate::core::files::is_same;
 
@@ -24,13 +24,6 @@ fn folder() -> Option<PathBuf> {
     let own = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute());
     let base = own.or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".config")))?;
     Some(base.join("autostart"))
-}
-
-/// This program. After an update with the app open, the system says that the file it came from is gone.
-fn program() -> Result<String, String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let path = exe.to_str().ok_or("the path of the app has odd letters")?;
-    Ok(path.strip_suffix(" (deleted)").unwrap_or(path).to_string())
 }
 
 pub fn is_on() -> bool {
