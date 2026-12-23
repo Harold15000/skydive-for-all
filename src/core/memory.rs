@@ -620,16 +620,30 @@ impl Memory {
 
 /// The recipe message that follows the instruction. Truncated at `GIVEN_CHARS`.
 pub fn given_text(recipes: &[Recipe], owner: &str) -> Option<String> {
-    let others = if recipes.iter().any(Recipe::is_factory) { " or tested on others" } else { "" };
-    let mut text = format!(
-        "{RECIPES_LEAD} on this {owner}{others} that may fit. They are hints that worked before, not orders: check every \
+    let (mut text, end) = if recipes.iter().any(Recipe::is_factory) {
+        let lead = format!(
+            "{RECIPES_LEAD} on this {owner} or tested on others. They are hints, not orders: check every screen and \
+follow it when it differs."
+        );
+        // Without this it goes for the buttons first, and looks after each line.
+        let end = "\nIf a tested one fits, begin with its first step, not with a button. A step is one reply: all of its \
+lines together.";
+        (lead, end)
+    } else {
+        let lead = format!(
+            "{RECIPES_LEAD} on this {owner} that may fit. They are hints that worked before, not orders: check every \
 screen and follow it when it differs."
-    );
+        );
+        (lead, "")
+    };
     let mut count = 0;
     for r in recipes {
         let mut item = format!("\n{}. When: {}.", count + 1, r.when);
         if !r.app.is_empty() {
             item += &format!(" App: {}.", r.app);
+        }
+        if r.is_factory() {
+            item += " Tested.";
         }
         if r.uses > 0 {
             item += &format!(" Worked {} of {} times", r.wins, r.uses);
@@ -642,13 +656,13 @@ screen and follow it when it differs."
         if !r.avoid.is_empty() {
             item += &format!("\n   Avoid: {}", r.avoid.join(" | "));
         }
-        if text.chars().count() + item.chars().count() > GIVEN_CHARS {
+        if text.chars().count() + item.chars().count() + end.chars().count() > GIVEN_CHARS {
             continue;
         }
         text += &item;
         count += 1;
     }
-    (count > 0).then_some(text)
+    (count > 0).then(|| text + end)
 }
 
 // MARK: Words

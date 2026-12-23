@@ -623,8 +623,31 @@ mod tests {
         // The brain takes them out of the history by this start.
         assert!(text.starts_with(RECIPES_LEAD), "{text}");
         assert!(text.contains("on this Mac or tested on others"), "{text}");
-        assert!(text.contains("1. When: get directions to {place} on Google Maps.\n   Steps: key cmd+l | type https://"), "{text}");
+        assert!(text.contains("1. When: get directions to {place} on Google Maps. Tested.\n   Steps: key cmd+l | type https://"), "{text}");
+        // Seen as one more hint, it goes for the buttons first. And it looks after each line if nobody says how far to go.
+        assert!(text.ends_with("A step is one reply: all of its lines together."), "{text}");
+        // With one of the user only, nothing of this is said.
+        let mine = m.apply(learned("open the calendar", "abre el calendario"), &none(), "entry").unwrap();
+        let text = given_text(&m.search("abre el calendario", None, &[]).recipes, "Mac").unwrap();
+        assert!(!text.contains("ested") && !text.contains("one reply"), "{mine}: {text}");
     }
+
+    #[test]
+    fn the_three_longest_ones_fit() {
+        let long = |id: &str| Recipe {
+            id: id.into(),
+            when: "x".repeat(ITEM_CHARS - "1. When: . Tested.\n   Steps: y\n".chars().count()),
+            steps: vec!["y".into()],
+            origin: "factory".into(),
+            ..Recipe::default()
+        };
+        let text = given_text(&[long("f1"), long("f2"), long("f3")], "Linux computer").unwrap();
+        assert!(text.contains("\n3. When: xxx") && text.ends_with("together."), "{text}");
+        assert!(text.chars().count() <= GIVEN_CHARS);
+    }
+
+    /// The most that a recipe can take, so that three fit in what a task is given.
+    const ITEM_CHARS: usize = 440;
 
     /// What is wrong in a catalog: nothing, in the one of the app.
     fn problems(text: &str) -> Vec<String> {
@@ -720,8 +743,10 @@ mod tests {
             // Three together have to fit in what a task is given.
             let entry = Entry::new(r, Os::Windows);
             let given = given_text(std::slice::from_ref(&entry.recipe), "PC").unwrap_or_default();
-            let alone = given.split_once("\n1.").map_or(usize::MAX, |(_, item)| item.chars().count());
-            if alone > 440 {
+            // Without the lines before and after it, which are there only once.
+            let item = given.split_once("\n1.").and_then(|(_, rest)| rest.rsplit_once('\n')).map(|(item, _)| item);
+            let alone = item.map_or(usize::MAX, |item| item.chars().count() + 3);
+            if alone > ITEM_CHARS {
                 say(&format!("{alone} characters, more than a third of what a task is given"));
             }
             if !["site", "replica", "app"].contains(&origin.tested.as_str()) {
@@ -779,6 +804,57 @@ mod tests {
     }
 
     /// While the user speaks: it cannot be noticed.
+    /// Usual requests that no recipe is for.
+    const OTHER_TASKS: &[&str] = &[
+        "abre WhatsApp", "léeme el último WhatsApp de Ana", "llama a Juan por WhatsApp", "abre YouTube", "pon música",
+        "sube este vídeo a YouTube", "resume este vídeo de YouTube", "descarga el vídeo", "graba un vídeo de la pantalla",
+        "manda un correo a Juan", "lee mis correos", "borra este correo", "busca en el navegador recetas de paella",
+        "cierra el navegador", "abre el navegador", "pon el portátil en modo oscuro", "pon el móvil en modo avión",
+        "abre este PDF", "qué dice este PDF", "imprime esta página", "traduce esta página", "haz una captura de pantalla",
+        "abre el documento de Google de las vacaciones", "pega el texto en el documento de Google", "crea un documento de Word",
+        "crea una carpeta en el escritorio", "comparte la carpeta de Drive con Ana", "sube este archivo a Drive",
+        "qué tengo hoy en el calendario", "borra el evento del calendario de Google", "únete a la reunión de Google Meet",
+        "cuelga la reunión de Meet", "baja el volumen", "apaga el ordenador", "abre la calculadora", "qué hora es en Tokio",
+        "abre la hoja de cálculo de Google de los gastos", "abre Google Maps", "repite el último mensaje",
+        "pon una alarma a las siete", "cuánto queda del temporizador", "reserva una mesa para dos", "cuánto cuesta el hotel",
+        "open WhatsApp", "read me the last WhatsApp from Ana", "open YouTube", "play some music", "upload this video to YouTube",
+        "summarize this video", "download the video", "open my email", "delete this email", "search the web for a paella recipe",
+        "close the browser", "put my laptop in dark mode", "open this PDF", "print this page", "translate this page",
+        "take a screenshot", "open the Google Doc about holidays", "create a Word document", "create a folder on the desktop",
+        "share the Drive folder with Ana", "what is on my calendar today", "join the Google Meet call", "turn down the volume",
+        "turn off the computer", "open the calculator", "what time is it in Tokyo", "set an alarm for seven",
+        "how much is the hotel", "ouvre WhatsApp", "mets de la musique", "télécharge la vidéo", "supprime ce mail",
+        "ferme le navigateur", "imprime cette page", "ouvre le document Google des vacances", "crée un dossier sur le bureau",
+        "baisse le volume", "éteins l'ordinateur", "mets une alarme à sept heures", "öffne WhatsApp", "mach die Musik lauter",
+        "lade das Video herunter", "lösche diese E-Mail", "drucke diese Seite", "mach den Computer aus", "abre o WhatsApp",
+        "toca uma música", "baixa o vídeo", "apaga este e-mail", "fecha o navegador", "desliga o computador", "apri WhatsApp",
+        "metti della musica", "scarica il video", "stampa questa pagina", "spegni il computer",
+    ];
+
+    /// With the sentences that each recipe is tested with.
+    #[test]
+    fn what_is_asked_finds_its_recipe_and_no_other() {
+        let tasks: Value = serde_json::from_str(include_str!("../../../tools/catalog/tasks.json")).unwrap();
+        let whole: Value = serde_json::from_str(OF_THE_APP).unwrap();
+        let mut wrong = Vec::new();
+        for os in [Os::Windows, Os::Mac, Os::Linux] {
+            let catalog = Catalog::parse(OF_THE_APP, os).unwrap();
+            let found = |words: &str| catalog.search(words, None).iter().map(|(_, e)| e.id().to_string()).collect::<Vec<_>>();
+            for r in whole["recipes"].as_array().unwrap() {
+                let (id, name) = (r["id"].as_str().unwrap(), r["name"].as_str().unwrap());
+                let its_own = if catalog.entry(id).is_some() { vec![id.to_string()] } else { vec![] };
+                for say in tasks[name]["say"].as_array().unwrap_or_else(|| panic!("no task for {name}")) {
+                    let words = say["text"].as_str().unwrap();
+                    if found(words) != its_own {
+                        wrong.push(format!("{os:?}: «{words}» finds {:?}, not {its_own:?}", found(words)));
+                    }
+                }
+            }
+            wrong.extend(OTHER_TASKS.iter().filter(|w| !found(w).is_empty()).map(|w| format!("{os:?}: «{w}» finds {:?}", found(w))));
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
     #[test]
     fn it_is_searched_at_once_next_to_many_learned_ones() {
         let dir = Folder::new("speed");
