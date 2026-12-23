@@ -49,7 +49,7 @@ curl -s -H "Authorization: Bearer $token" http://127.0.0.1:47613/task \
 | `POST /app-fact` | `app`, `text` | Sets the fact about an app; an empty text deletes it |
 | `POST /memory` | `enabled` | Turns learning on or off until the app closes |
 | `GET /conversation` | | `conversation`: what was asked in the last two days, what was sent, how each task ended and its notes |
-| `POST /forget` | | Forgets it |
+| `POST /forget` | | Forgets it, or 500 if it is still on the disk |
 
 `POST /talk` and `POST /hands-free` press the talk key for a test. They work only with the `test_voice` setting, so nobody
 can use them to listen to the real microphone.
