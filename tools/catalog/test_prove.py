@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 from unittest import mock
@@ -595,13 +596,14 @@ class ATask(unittest.TestCase):
 
 #: In the place of the app: what it is asked says what it has to answer, and what to leave in its files.
 APP = """#!{python}
-import http.server, json, os, pathlib
+import http.server, json, os, pathlib, threading
 home = pathlib.Path(os.environ["XDG_DATA_HOME"]) / "skydive-for-all"
 settings = dict(line.split(" = ", 1) for line in (home / "skydive-for-all.conf").read_text().splitlines())
 recipes = json.loads(pathlib.Path(os.environ["SKYDIVE_CATALOG"]).read_text())["recipes"]
 given = [dict(r, id="f%08x" % n, origin="factory") for n, r in enumerate(recipes)
          if settings["catalog"] == "yes" and "SYSTEM" in r.get("systems", ["SYSTEM"])]
 (home / "logs").mkdir()
+stopped = threading.Event()
 
 def note(file, *lines):
     with open(home / file, "a") as f:
@@ -625,6 +627,9 @@ class Door(http.server.BaseHTTPRequestHandler):
         if self.path == "/quit":
             self.say({{"ok": True}})
             os._exit(0)
+        if self.path == "/stop":
+            stopped.set()
+            return self.say({{"ok": True}})
         asked = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if self.path == "/memory":
             note("memory.jsonl", asked)
@@ -633,16 +638,20 @@ class Door(http.server.BaseHTTPRequestHandler):
             told = {{"result": json.loads(os.environ["SEEN"])}}
         else:
             told = json.loads(asked["text"])
+        if stopped.wait(told.get("lasts", 0)):
+            told["result"] = {{"end": "stopped", "reason": "cancelledByUser"}}
         found = [r["id"] for r in given if r["name"] == told.get("finds")]
         model = settings.get("model", "gpt-6.1-terra")
         note("logs/app.jsonl", {{"event": "session_started", "model": model, "version": "0.2.1"}},
              {{"event": "task_started", "t_ms": 1000}}, {{"event": "recipes_searched", "found": found}},
              {{"event": "request_sent"}}, *told.get("log", []), {{"event": "task_ended", "t_ms": 42913.6}})
+        if told.get("closes"):
+            os._exit(1)
         self.say(told.get("instead") or {{"ok": True, "result": told["result"]}})
 
 # What is asked before anything else, to be quick after.
 note("spend.jsonl", {{"usd": 0.01}})
-door = http.server.HTTPServer(("127.0.0.1", int(settings["port"])), Door)
+door = http.server.ThreadingHTTPServer(("127.0.0.1", int(settings["port"])), Door)
 (home / "token").write_text("t")
 door.serve_forever()
 """.replace("SYSTEM", prove.SYSTEM)
@@ -725,8 +734,9 @@ class ARun(unittest.TestCase):
 
     def test_the_app_does_not_learn_from_it(self):
         # It would begin a few seconds after a task that went wrong, with a request of its own that nobody counts.
-        self.bench({"result": {"end": "failed"}}).run("open-files", True, 0)
-        self.assertEqual(prove.lines_of(self.work / "runs/open-files-with-0/memory.jsonl"), [{"enabled": False}])
+        for told in ({"result": {"end": "failed"}}, self.REFUSED):
+            self.bench(told).run("open-files", True, 0)
+            self.assertEqual(prove.lines_of(self.work / "runs/open-files-with-0/memory.jsonl"), [{"enabled": False}])
 
     def test_one_that_did_not_end_in_time_is_not_done(self):
         late = {"instead": {"ok": False, "error": "timeout", "message": "It has not finished yet."}}
@@ -795,6 +805,49 @@ class ARun(unittest.TestCase):
         # Neither a figure nor another failure says that.
         bench = self.bench({**self.WENT_WELL, "log": [{"event": "request_failed", "failure": "network", "t_ms": 1429.4}]})
         self.assertEqual((bench.run("open-files", True, 0)["ok"], bench.stop), (True, None))
+
+    REFUSED = {"result": {"end": "failed", "reason": "modelFailed"}, "log": [{"event": "request_failed", "failure": "rate_limited"}]}
+
+    def test_after_the_first_429_nobody_asks_for_anything_else(self):
+        """The credit is of whoever has the key, and what is measured after one says nothing."""
+        # The second one is refused while the first one is in the middle of its task, and the third one waits for its turn.
+        bench = self.bench({**self.WENT_WELL, "lasts": 60}, self.REFUSED, self.WENT_WELL, lanes=2)
+        lanes = [threading.Thread(target=bench.run, args=("open-files", True, turn)) for turn in range(3)]
+        began = time.monotonic()
+        for lane, ready in zip(lanes, (lambda: bench.busy, bench.lanes.empty, lambda: True)):
+            lane.start()
+            while not ready() and time.monotonic() - began < 30:
+                time.sleep(0.01)
+        for lane in lanes:
+            lane.join()
+        self.assertLess(time.monotonic() - began, 30)
+        no = "OpenAI answered rate_limited."
+        # And nobody stopped the first one: it does not say so.
+        self.assertEqual(sorted((r["turn"], r["end"], r["note"]) for r in self.written()), [(0, "not run", no), (1, "not run", no)])
+        self.assertEqual(bench.stop, no)
+
+    def test_an_app_that_closes_after_a_429_has_said_so(self):
+        bench = self.bench({**self.REFUSED, "closes": True})
+        self.assertEqual(bench.run("open-files", True, 0)["note"], "OpenAI answered rate_limited.")
+        self.assertEqual(bench.stop, "OpenAI answered rate_limited.")
+
+    def test_the_others_know_of_a_429_before_everything_of_that_one_is_closed(self):
+        bench, known, close = self.bench(self.REFUSED), [], Page.close
+        with mock.patch.object(Page, "close", lambda page: known.append(bench.stop) or close(page)):
+            bench.run("open-files", True, 0)
+        self.assertEqual(known, ["OpenAI answered rate_limited."])
+
+    def test_after_a_429_no_app_is_opened(self):
+        # Another one may be about to open its own. Each one asks OpenAI for something as it opens.
+        bench = self.bench()
+
+        class Desk(prove.Here):
+            def __init__(self, *_):
+                bench.halt("OpenAI answered rate_limited.", now=True)
+
+        with mock.patch.object(prove, "Desk", Desk), mock.patch.object(prove, "Here", Desk):
+            run = bench.run("open-files", True, 0)
+        self.assertEqual((run["end"], run["note"], bench.spent), ("not run", "OpenAI answered rate_limited.", 0))
 
     def test_when_two_in_a_row_cannot_be_run_no_more_are_tried(self):
         bench = self.bench()
@@ -1010,12 +1063,24 @@ class SeveralRuns(unittest.TestCase):
         for system, credit, ends in (("linux", True, ["credit", "run", "credit"]), ("windows", True, ["look", "credit", "run", "credit"]),
                                      ("linux", False, ["credit"])):
             did = []
-            bench = mock.Mock(spent=0.0, stop=None, look=lambda name: did.append("look"), run=lambda *job: did.append("run"))
+            bench = mock.Mock(spent=0.0, stop=None, cut=False, look=lambda name: did.append("look"),
+                              run=lambda *job: did.append("run"))
             with (mock.patch.object(prove, "Bench", return_value=bench), mock.patch.object(prove, "SYSTEM", system),
                   mock.patch.object(prove, "ask_openai", lambda key: did.append("credit") or credit), mock.patch("builtins.print"),
                   contextlib.nullcontext() if credit else self.assertRaisesRegex(SystemExit, "credit")):
                 prove.play(argparse.Namespace(lanes=1, simulated=False), [RECIPE], {}, [(RECIPE["name"], True, 0)], None)
             self.assertEqual(did, ends)
+
+    def test_what_was_paid_for_is_judged_also_when_the_credit_ends(self):
+        # Each run knows whether it was refused. After a 429, OpenAI is not asked again.
+        for cut, asked in ((True, 1), (False, 2)):
+            credit = iter([True, False])
+            bench = mock.Mock(spent=0.0, stop="OpenAI answered quota_exceeded." if cut else None, cut=cut)
+            with (mock.patch.object(prove, "Bench", return_value=bench), mock.patch.object(prove, "SYSTEM", "linux"),
+                  mock.patch.object(prove, "ask_openai", side_effect=credit) as ask, contextlib.redirect_stdout(io.StringIO()) as said):
+                prove.play(argparse.Namespace(lanes=1, simulated=False), [RECIPE], {}, [(RECIPE["name"], True, 0)], None)
+            self.assertEqual(ask.call_count, asked)
+            self.assertIn("quota_exceeded" if cut else "no credit", said.getvalue())
 
     def played(self, turns, wait=None):
         """What is run when the first one is halfway and that happens."""

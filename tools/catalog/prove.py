@@ -576,8 +576,10 @@ class Bench:
     def __init__(self, args, recipes, tasks, record):
         self.args, self.recipes, self.tasks, self.record = args, recipes, tasks, record
         self.key = None if args.simulated else own_key(args.key_file)
-        self.spent, self.running, self.spoiled, self.stop = 0.0, 0, 0, None
+        self.spent, self.running, self.spoiled, self.stop, self.cut = 0.0, 0, 0, None, False
         self.turn = threading.Condition()
+        #: The apps that are doing their task now.
+        self.busy = set()
         self.lanes = queue.Queue()
         for n in range(args.lanes):
             # By its port: two of these programs with other ports can share the work folder.
@@ -591,11 +593,42 @@ class Bench:
     def installed(self):
         return installed(SYSTEM)
 
-    def halt(self, why):
-        """What has begun ends, and nothing else begins."""
+    def halt(self, why, now=False):
+        """What has begun ends, and nothing else begins. With `now`, it ends as it is, and it does not count."""
         with self.turn:
-            self.stop = self.stop or why
+            self.stop, self.cut = self.stop or why, self.cut or now
             self.turn.notify_all()
+        until = time.monotonic() + TO_LET_GO
+        while now and time.monotonic() < until:
+            with self.turn:
+                busy = list(self.busy)
+            if not busy:
+                break
+            # More than once: the task of one may have been on its way.
+            for app in busy:
+                with contextlib.suppress(OSError, ValueError):
+                    app.call("POST", "/stop", seconds=2)
+            time.sleep(0.1)
+
+    def _go_on(self):
+        if self.cut:
+            raise NotRun(self.stop)
+
+    def _open(self, folder, settings, env):
+        # It asks OpenAI for something as it opens, to be quick later.
+        self._go_on()
+        return App(self.args.app, folder, settings, env, self.key)
+
+    def _ask(self, app, text):
+        """The task, and what the app answers when it ends."""
+        with self.turn:
+            self._go_on()
+            self.busy.add(app)
+        try:
+            return app.call("POST", "/task", {"text": text, "wait": True, "max_s": 150}, seconds=170)
+        finally:
+            with self.turn:
+                self.busy.discard(app)
 
     def look(self, name):
         """On the screen of somebody, before paying for anything: whether what is on it would spoil every run."""
@@ -649,7 +682,7 @@ class Bench:
         """One try. What it spends counts, however it ends."""
         recipe, task = next(r for r in self.recipes if r["name"] == name), self.tasks[name]
         say, its = asked(task, turn)
-        data, usd, names = None, 0.0, {}
+        data, usd, names, settings = None, 0.0, {}, {}
         try:
             emptied(folder)
             data = data_of(folder)
@@ -669,8 +702,8 @@ class Bench:
                 self.spent += usd
                 self.turn.notify_all()
         events = log_of(data) if data else []
-        if why := self._no_more(events, model or self.args.where["model"]):
-            self.halt(why)
+        if why := self._no_more(events, settings):
+            self.halt(why, now=True)
             done = {**done, "ok": False, "end": "not run", "note": why}
         if data:
             self._copy(data, f"{name}-{'with' if with_it else 'without'}-{turn}")
@@ -688,8 +721,7 @@ class Bench:
             # The app goes before the browser: with `only_new_windows`, what was open before it is not of the test.
             with (
                 contextlib.closing(Desk(folder, self.args.size) if SYSTEM == "linux" else Here()) as desk,
-                contextlib.closing(App(self.args.app, folder, settings, desk.programs(folder, self.args.browser, profile),
-                                       self.key)) as app,
+                contextlib.closing(self._open(folder, settings, desk.programs(folder, self.args.browser, profile))) as app,
                 contextlib.closing(Browser(self.args.browser, profile, debug_port, task.get("start", ["about:blank"]), replicas,
                                            say["in"], self.args.size, desk.env, desk.flags)) as browser,
             ):
@@ -697,9 +729,13 @@ class Bench:
                 ours = {r["when"]: r["name"] for r in given}
                 names.update({r["id"]: ours[r["when"]] for r in app.call("GET", "/recipes")["memory"]["recipes"]})
                 time.sleep(task.get("warm", WARM))
-                answer = app.call("POST", "/task", {"text": say["text"], "wait": True, "max_s": 150}, seconds=170)
+                answer = self._ask(app, say["text"])
                 # To learn from it takes another request, a few seconds later: it would be paid for and not counted.
                 app.call("POST", "/memory", {"enabled": False})
+                # Before closing all this, which takes a while: meanwhile, the others would go on.
+                if why := self._no_more(log_of(app.data), settings):
+                    self.halt(why, now=True)
+                self._go_on()
                 result = answer.get("result") or {"end": answer.get("error"), "note": answer.get("message")}
                 end, reason, note = result.get("end"), result.get("reason") or "", result.get("note") or ""
                 if reason == "cancelledByUser" or reason.startswith("takeover"):
@@ -726,8 +762,9 @@ class Bench:
         return {"check": good, "ok": good and end in ("finished", "answered"), "end": end, "note": note[:300], "urls": urls,
                 **({"looked": trouble} if trouble else {})}
 
-    def _no_more(self, events, model):
+    def _no_more(self, events, settings):
         """Why nothing else can be run after that one, which does not count either."""
+        model = settings.get("model", MODEL)
         if no := sorted({e["failure"] for e in events if e.get("event") == "request_failed" and e.get("failure") in NO_MORE}):
             return f"OpenAI answered {' and '.join(no)}."
         used = {e["model"] for e in events if e.get("event") == "session_started" and "model" in e} - {model}
@@ -890,8 +927,9 @@ def play(args, recipes, tasks, jobs, record):
             except KeyboardInterrupt:
                 bench.halt("Interrupted: what had begun ended, and nothing else began.")
     print(f"spent {bench.spent:.4f} USD. {bench.stop or ''}")
-    if not args.simulated and not ask_openai(bench.key):
-        sys.exit("the last runs may not count: there is no credit")
+    # What was run counts all the same: each one knows whether it was refused. After one that was, nobody asks again.
+    if not args.simulated and not bench.cut and not ask_openai(bench.key):
+        print("there is no credit for anything else")
 
 
 def main():

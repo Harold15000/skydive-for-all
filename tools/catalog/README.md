@@ -38,7 +38,8 @@ less than 0.05 left for it, which no run has ever needed. The money of the runs 
 A run says nothing about a recipe when the browser or the app did not open, when OpenAI did not answer or when there was
 something else on the screen. That one is `not run`: it is tried once more, and it does not count. Everything stops when it
 happens twice in a row, when there is no money for another one, at the first 429 or key that is refused, when somebody
-presses Esc and with Ctrl+C. What had begun ends, and the same line with `--first` goes on from there.
+presses Esc and with Ctrl+C. What had begun ends; after a 429, it is stopped at once and it does not count, and OpenAI is not
+asked again. What had ended is judged and written as always, and the same line with `--first` goes on from there.
 
 `--runs 0` only looks at what is written of that app in the work folder (`prove/`, or the one of `--work`), without running
 anything. There, `runs.jsonl` has every run, and `runs/` what the app wrote in each one and the last screen, which is where to
