@@ -28,8 +28,10 @@
 - The settings file is understood in the encoding of an old editor too, and what the app does not know in it stays as it was.
 - With learning turned off, what you asked in the last two days leaves the disk at once.
 - It opens on Hyprland 0.57, where 0.2.1 does not, and your own shortcuts inside a submap stay.
-- On Windows and macOS, it types straight away in the cells of a spreadsheet, the box of a chat and other places where what takes the
-  letters is not what you click. Before, it could refuse several times in a row.
+- On Windows and macOS, it can write in the cells of a spreadsheet, the box of a chat and other places where what takes the letters
+  is not what you click. Before, it could refuse several times in a row.
+- After a double click on the name of a folder, the next key waits until it opens. In the Windows Explorer it went to the folder
+  before: what you asked to paste inside stayed outside.
 - On a Mac, a click on a window that is not the one in use does its job the first time. Before, it only brought the window to the
   front, and the model had to look and click again.
 - On Windows, `Edge` opens by its name, a monitor is seen again after its graphics driver restarts, and what you type in the box of
