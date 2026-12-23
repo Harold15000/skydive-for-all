@@ -87,7 +87,7 @@ impl Window {
         let mut asked = Vec::new();
         for Way { name, open, front, gone } in ways {
             let started = now_ms();
-            let address = door.invitation();
+            let address = self.panel.invitation();
             let opened = address.clone().and_then(|address| open(&address));
             let is_gone = || gone.as_ref().is_some_and(|gone| gone());
             let came = opened.is_ok() && door.wait_entered(before, self.wait_ms, &|| self.panel.shell().is_quitting() || is_gone());

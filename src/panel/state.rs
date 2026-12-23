@@ -114,7 +114,8 @@ impl Panel {
 
     /// The screens of the computer, as local control lists them. Null if it cannot say.
     pub(super) fn screens(&self) -> Value {
-        let Some(list) = crate::ctl::ask(self.port, &self.token, "/screens").ok().and_then(|v| v["screens"].as_array().cloned()) else {
+        let (port, token) = &self.control;
+        let Some(list) = crate::ctl::ask(*port, token, "/screens").ok().and_then(|v| v["screens"].as_array().cloned()) else {
             return Value::Null;
         };
         let lang = ui();

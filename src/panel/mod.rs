@@ -1,6 +1,6 @@
-//! The window of the settings: a page that the app itself serves, only for this computer and behind a door of its own
-//! (`door.rs`). Whoever comes in sees how the app is (`state.rs`) and changes it (`changes.rs`); what shows the page is in
-//! `window.rs`. While nobody has it open, nothing of this runs.
+//! The window of the settings: a page that the app itself serves, only for this computer, at a port and behind a door of its
+//! own (`door.rs`). Whoever comes in sees how the app is (`state.rs`) and changes it (`changes.rs`); what shows the page is
+//! in `window.rs`. Until somebody opens it, nothing of this runs.
 
 mod changes;
 pub mod door;
@@ -10,7 +10,7 @@ mod tests;
 pub mod window;
 
 use std::borrow::Cow;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use serde_json::{Value, json};
 
@@ -19,7 +19,7 @@ use crate::core::lessons::Lessons;
 use crate::core::log::Log;
 use crate::core::memory::Memory;
 use crate::entry::Visits;
-use crate::http::{Method, Request};
+use crate::http::{Method, Request, Server};
 #[cfg(all(target_os = "linux", not(test)))]
 use crate::linux::autostart;
 use crate::locale::ui;
@@ -101,10 +101,11 @@ enum Answer {
 }
 
 pub struct Panel {
+    me: Weak<Panel>,
     pub door: Door,
-    port: u16,
-    /// The one of local control: to ask it which screens there are.
-    token: String,
+    server: Mutex<Option<Server>>,
+    /// The port and the token of local control: to ask it which screens there are.
+    control: (u16, String),
     shell: Arc<Shell>,
     lessons: Arc<Lessons>,
     memory: Arc<Memory>,
@@ -113,14 +114,53 @@ pub struct Panel {
     startup: Startup,
 }
 
-/// Whether a path is of the panel and not of local control.
-pub fn is_here(path: &str) -> bool {
-    path == "/panel" || path.starts_with("/panel/")
-}
-
 impl Panel {
-    pub fn new(port: u16, token: String, shell: Arc<Shell>, lessons: Arc<Lessons>, memory: Arc<Memory>, log: Log, startup: Startup) -> Panel {
-        Panel { door: Door::new(port), port, token, shell, lessons, memory, visits: Visits::new(log.clone()), log, startup }
+    pub fn new(control: (u16, String), shell: Arc<Shell>, lessons: Arc<Lessons>, memory: Arc<Memory>, log: Log, startup: Startup) -> Arc<Panel> {
+        Arc::new_cyclic(|me| Panel {
+            me: me.clone(),
+            door: Door::new(),
+            server: Mutex::new(None),
+            control,
+            shell,
+            lessons,
+            memory,
+            visits: Visits::new(log.clone()),
+            log,
+            startup,
+        })
+    }
+
+    fn server(&self) -> MutexGuard<'_, Option<Server>> {
+        self.server.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// An address that opens the settings once. The first one opens their port, any that is free: nobody can know it before.
+    /// If it were always the same, another user of the computer could have it while the app is closed, and leave in the
+    /// browser of this one a page that would come out later in the place of the settings.
+    pub fn invitation(&self) -> Result<String, String> {
+        let mut server = self.server();
+        if server.is_none() {
+            if self.shell.is_quitting() {
+                return Err("the app is closing".into());
+            }
+            let open = || {
+                let listener = crate::http::listen(0)?;
+                self.door.open_at(listener.local_addr()?.port());
+                let me = self.me.clone();
+                Server::start(listener, move |request| {
+                    if let Some(panel) = me.upgrade() {
+                        panel.serve(request);
+                    }
+                })
+            };
+            *server = Some(open().map_err(|e: std::io::Error| format!("no port for the settings: {e}"))?);
+        }
+        self.door.invitation()
+    }
+
+    /// Nobody else comes in.
+    pub fn close(&self) {
+        self.server().take();
     }
 
     pub fn shell(&self) -> &Arc<Shell> {
@@ -131,13 +171,12 @@ impl Panel {
         &self.log
     }
 
-    /// Answers a request for one of its paths. Local control knows nothing of the keys of the panel, nor the panel of the
-    /// token of local control.
-    pub fn serve(&self, mut request: Request) {
+    /// Local control knows nothing of the keys of the panel, nor the panel of the token of local control.
+    fn serve(&self, mut request: Request) {
         let url = request.url().to_string();
         let (path, query) = url.split_once('?').unwrap_or((url.as_str(), ""));
-        let mut is_known = false;
-        let (status, kind, body): (u16, &str, Cow<'static, [u8]>) = match self.answer(&mut request, path, query, &mut is_known) {
+        let mut seal = None;
+        let (status, kind, body): (u16, &str, Cow<'static, [u8]>) = match self.answer(&mut request, path, query, &mut seal) {
             Ok(Answer::Piece(kind, bytes)) => (200, kind, bytes),
             Ok(Answer::Json(value)) => (200, JSON, value.to_string().into_bytes().into()),
             Err(w) => {
@@ -146,16 +185,21 @@ impl Panel {
             }
         };
         // What anybody can have says nothing, and a window asks for these two all the time.
-        if status != 200 || (is_known && !["/panel/state", "/panel/screens"].contains(&path)) {
-            self.visits.note("panel_request", request.method(), path, status, is_known);
+        if status != 200 || (seal.is_some() && !["/panel/state", "/panel/screens"].contains(&path)) {
+            self.visits.note("panel_request", request.method(), path, status, seal.is_some());
         }
-        let headers: Vec<(&str, &str)> = std::iter::once(("Content-Type", kind)).chain(HEADERS).collect();
+        let shown = seal.as_deref().map(|seal| (door::SEAL, seal));
+        let headers: Vec<(&str, &str)> = std::iter::once(("Content-Type", kind)).chain(HEADERS).chain(shown).collect();
         request.answer(status, &headers, &body);
     }
 
-    /// `is_known` is for whoever comes with a good ticket or a key.
-    fn answer(&self, request: &mut Request, path: &str, query: &str, is_known: &mut bool) -> Result<Answer, Wrong> {
+    /// `seal` is there once it is known who asks: a window, with its key or with a good ticket.
+    fn answer(&self, request: &mut Request, path: &str, query: &str, seal: &mut Option<String>) -> Result<Answer, Wrong> {
         self.door.check_origin(request, path == "/panel")?;
+        let window = self.door.who(request).map(|(number, its)| {
+            *seal = Some(its);
+            number
+        });
         let method = request.method();
         if method == Method::Get {
             if path == "/panel" {
@@ -169,13 +213,10 @@ impl Panel {
             }
         }
         if method == Method::Post && path == "/panel/enter" {
-            let came_in = self.enter(request);
-            *is_known = came_in.is_ok();
-            return came_in;
+            return self.enter(request, seal);
         }
         // From here on, only with the key of a window.
-        let window = self.door.who(request)?;
-        *is_known = true;
+        let window = window?;
         match (method, path) {
             (Method::Get, "/panel/state") => {
                 let after = query.strip_prefix("after=").and_then(|v| v.parse::<u64>().ok());
@@ -197,9 +238,10 @@ impl Panel {
     }
 
     /// The ticket of the app for the key of a window.
-    fn enter(&self, request: &mut Request) -> Result<Answer, Wrong> {
+    fn enter(&self, request: &mut Request, seal: &mut Option<String>) -> Result<Answer, Wrong> {
         let body = body(request)?;
-        let key = self.door.enter(body["ticket"].as_str().unwrap_or(""), request.peer())?;
+        let (key, its) = self.door.enter(body["ticket"].as_str().unwrap_or(""), request.peer())?;
+        *seal = Some(its);
         // What somebody has changed in the file by hand counts from now on.
         if let Some(live) = self.shell.live() {
             live.reload();

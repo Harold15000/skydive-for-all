@@ -57,6 +57,10 @@ impl Answer {
     fn error(&self) -> String {
         self.json()["error"].as_str().unwrap_or("").to_string()
     }
+
+    fn seal(&self) -> Option<&str> {
+        self.head.lines().find_map(|line| line.strip_prefix("x-panel-seal: "))
+    }
 }
 
 /// A request as it is written, whatever it says.
@@ -82,34 +86,46 @@ fn raw(port: u16, request: &str) -> Answer {
     Answer { status, head: head.to_lowercase(), body }
 }
 
+/// With exactly these headers, besides the ones that say how long it is.
+fn send(port: u16, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> Answer {
+    let headers: String = headers.iter().map(|(n, v)| format!("{n}: {v}\r\n")).collect();
+    raw(port, &format!("{method} {path} HTTP/1.1\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()))
+}
+
 struct Room {
     a: App,
     entry: Entry,
     lessons: Arc<Lessons>,
+    /// The one of the settings, which is not the one of local control.
     port: u16,
 }
 
 impl Room {
     fn new(name: &str, settings: &str, key: Option<&str>) -> Room {
         let a = app(&format!("panel-{name}"), settings, key);
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let lessons = Arc::new(Lessons::in_memory());
-        let entry = Entry::start(port, TOKEN.into(), a.shell.clone(), lessons.clone(), a.memory.clone(), a.log.clone(), None).unwrap();
+        let entry = Entry::start(0, TOKEN.into(), a.shell.clone(), lessons.clone(), a.memory.clone(), a.log.clone(), None).unwrap();
+        entry.panel().invitation().unwrap();
+        let port = entry.panel().door.address().rsplit(':').next().unwrap().parse().unwrap();
         Room { a, entry, lessons, port }
     }
 
     fn ticket(&self) -> String {
-        let address = self.entry.panel().door.invitation().unwrap();
+        let address = self.entry.panel().invitation().unwrap();
         let (page, ticket) = address.split_once('#').unwrap();
         assert_eq!(page, format!("http://127.0.0.1:{}/panel", self.port));
         ticket.to_string()
     }
 
-    /// With exactly these headers, besides the ones that say how long it is.
     fn ask(&self, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> Answer {
-        let headers: String = headers.iter().map(|(n, v)| format!("{n}: {v}\r\n")).collect();
-        let request = format!("{method} {path} HTTP/1.1\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
-        raw(self.port, &request)
+        send(self.port, method, path, headers, body)
+    }
+
+    /// Asks local control, at its port.
+    fn control(&self, method: &str, path: &str, token: &str, more: &[(&str, &str)]) -> Answer {
+        let (host, token) = (format!("127.0.0.1:{}", self.entry.port()), format!("Bearer {token}"));
+        let headers: Vec<(&str, &str)> = [("Host", host.as_str()), ("Authorization", &token)].iter().chain(more).copied().collect();
+        send(self.entry.port(), method, path, &headers, "")
     }
 
     fn host(&self) -> String {
@@ -186,7 +202,7 @@ fn a_page_of_another_site_gets_nothing() {
         ] {
             let answer = r.ask(method, path, headers, body);
             assert_eq!((answer.status, answer.error().as_str()), (status, why), "{method} {path} {headers:?}");
-            assert!(!answer.body.contains("key\":") && !answer.head.contains("access-control"), "{headers:?}");
+            assert!(!answer.body.contains("key\":") && !answer.head.contains("access-control") && answer.seal().is_none(), "{headers:?}");
         }
     };
     // A name of the attacker that leads here (DNS rebinding): its page is «same-origin» with itself.
@@ -308,14 +324,11 @@ fn a_ticket_opens_once_and_each_door_has_its_own_key() {
     r.entry.panel().door.expire();
     assert_eq!(come_in(&late).status, 401);
     // Neither the key of a window nor a ticket is worth anything at local control, which goes on without web pages.
-    let (host, own) = (r.host(), r.origin());
     for wrong in [key.as_str(), late.as_str()] {
-        let bearer = format!("Bearer {wrong}");
-        assert_eq!(r.ask("GET", "/status", &[("Host", &host), ("Authorization", &bearer)], "").status, 401);
+        assert_eq!(r.control("GET", "/status", wrong, &[]).status, 401);
     }
-    let bearer = format!("Bearer {TOKEN}");
-    assert_eq!(r.ask("GET", "/status", &[("Host", &host), ("Authorization", &bearer), ("Origin", &own)], "").status, 403);
-    assert_eq!(r.ask("GET", "/status", &[("Host", &host), ("Authorization", &bearer)], "").status, 200);
+    assert_eq!(r.control("GET", "/status", TOKEN, &[("Origin", &r.origin())]).status, 403);
+    assert_eq!(r.control("GET", "/status", TOKEN, &[]).status, 200);
     // Bodies that are not what they should be.
     for (body, why) in [("", "json"), ("[]", "json"), ("{", "json"), ("\"x\"", "json"), (&"x".repeat(70 * 1024), "body")] {
         let answer = r.page(&key, "POST", "/panel/change", body);
@@ -324,8 +337,59 @@ fn a_ticket_opens_once_and_each_door_has_its_own_key() {
     // None of the keys is in the log.
     let log = r.logged();
     assert!(log.contains("panel_request"));
-    for secret in [&ticket, &key, &late, TOKEN] {
+    for secret in [&ticket, &key, first.seal().unwrap(), &late, TOKEN] {
         assert!(!log.contains(secret));
+    }
+}
+
+/// While the app was closed, another user of the computer could have the port that the settings are going to have, if it
+/// could be known, and leave something in the browser of this one.
+#[test]
+fn the_settings_have_a_port_of_their_own_from_the_first_window() {
+    let a = app("panel-port", "", Some("one"));
+    let new = || Entry::start(0, TOKEN.into(), a.shell.clone(), Arc::new(Lessons::in_memory()), a.memory.clone(), Log::none(), None).unwrap();
+    let mut entry = new();
+    let place = |entry: &Entry| entry.panel().invitation().unwrap().split_once("/panel#").unwrap().0.to_string();
+    assert_eq!(entry.panel().door.address(), "http://127.0.0.1:0", "nobody has opened them");
+    let first = place(&entry);
+    assert!(place(&entry) == first && first != format!("http://127.0.0.1:{}", entry.port()) && place(&new()) != first);
+    // At the one of local control there is nothing of them.
+    let host = format!("127.0.0.1:{}", entry.port());
+    for path in ["/panel", "/panel/page.js", "/panel/state"] {
+        assert_eq!(send(entry.port(), "GET", path, &[("Host", &host)], "").status, 401);
+        assert_eq!(send(entry.port(), "GET", path, &[("Host", &host), ("Authorization", &format!("Bearer {TOKEN}"))], "").status, 404);
+    }
+    let host = first.strip_prefix("http://").unwrap();
+    let port = host.rsplit(':').next().unwrap().parse().unwrap();
+    assert_eq!(send(port, "GET", "/panel", &[("Host", host)], "").status, 200);
+    entry.close();
+    assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
+}
+
+/// Whoever takes the port once the app is closed does not have it, and the window that is still open tells them nothing.
+#[test]
+fn each_answer_to_a_window_carries_the_seal_of_the_app() {
+    let r = Room::new("seal", "", Some("one"));
+    let come_in = || r.page("", "POST", "/panel/enter", &json!({"ticket": r.ticket()}).to_string());
+    let (first, second) = (come_in(), come_in());
+    let key = |answer: &Answer| answer.json()["key"].as_str().unwrap().to_string();
+    let seal = first.seal().unwrap();
+    assert!(seal.len() == 64 && seal != key(&first) && Some(seal) != second.seal());
+    let ask = |key: &str, method: &str, path: &str, body: &str| r.page(key, method, path, body);
+    for (method, path, body, status) in [
+        ("GET", "/panel/state", "", 200),
+        ("GET", "/panel/memory", "", 200),
+        ("GET", "/panel/screens", "", 200),
+        ("GET", "/panel/texts", "", 200),
+        ("GET", "/panel/nothing", "", 404),
+        ("POST", "/panel/change", r#"{"what": "steps", "value": 40}"#, 200),
+        ("POST", "/panel/change", r#"{"what": "steps", "value": "x"}"#, 400),
+    ] {
+        let known = ask(&key(&first), method, path, body);
+        assert_eq!((known.status, known.seal()), (status, Some(seal)), "{path}");
+        assert!(!known.body.contains(seal), "{path}");
+        assert_eq!(ask(&key(&second), method, path, body).seal(), second.seal(), "{path}");
+        assert_eq!(ask("wrong", method, path, body).seal(), None, "{path}");
     }
 }
 
@@ -432,10 +496,7 @@ fn each_setting_counts_at_once() {
 fn what_is_not_in_place_says_so() {
     let r = Room::new("stuck", "", Some("one"));
     let key = r.enter();
-    let control = |path: &str| {
-        let (host, token) = (r.host(), format!("Bearer {TOKEN}"));
-        r.ask("POST", path, &[("Host", &host), ("Authorization", &token), JSON_BODY], "")
-    };
+    let control = |path: &str| r.control("POST", path, TOKEN, &[JSON_BODY]);
     let stuck = r.a.stuck();
     let (change, pause) = std::thread::scope(|s| {
         let pause = s.spawn(|| control("/pause"));
@@ -677,7 +738,7 @@ fn screens_are_chosen_by_their_name() {
     let server = server.unwrap();
     let port = server.port();
     let a = app("panel-screens", "open_on = usual\n", Some("one"));
-    let new = |port| Panel::new(port, TOKEN.into(), a.shell.clone(), Arc::new(Lessons::in_memory()), a.memory.clone(), Log::none(), STARTUP);
+    let new = |port| Panel::new((port, TOKEN.into()), a.shell.clone(), Arc::new(Lessons::in_memory()), a.memory.clone(), Log::none(), STARTUP);
     let panel = new(port);
     let screens = panel.screens();
     assert_eq!(screens[0]["at"], if cfg!(windows) { json!([-1920.0, 0.0, 3840.0, 2160.0]) } else { json!([-1920.0, 0.0, 1920.0, 1080.0]) });

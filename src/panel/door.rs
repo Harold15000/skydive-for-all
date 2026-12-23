@@ -8,17 +8,24 @@
 //! - other programs on other ports of 127.0.0.1: there are no cookies, which are shared between ports;
 //! - the history of the browser: the ticket goes after the `#`, which is not sent, and is worth nothing once used;
 //! - another user of the computer who reads the arguments of the programs: on Linux, whoever uses a ticket has to be the
-//!   user of the app.
+//!   user of the app;
+//! - another user of the computer who had this port before, and left something of theirs for it in the browser of this one:
+//!   it is another port each time the app starts;
+//! - whoever takes the port when the app closes, with a window still open: the app shows a seal in every answer, and
+//!   without it the page says nothing more.
 
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
 use crate::core::clock::now_ms;
 use crate::http::{Method, Request};
 
-/// The header with the key of a window.
+/// The header with the key of a window, in what it asks.
 pub const KEY: &str = "X-Panel-Key";
+/// The header with the seal of the app, in what a window gets. The window never sends it.
+pub const SEAL: &str = "X-Panel-Seal";
 const TICKET_MS: f64 = 120_000.0;
 const MOST_TICKETS: usize = 8;
 const MOST_WINDOWS: usize = 8;
@@ -35,6 +42,7 @@ struct Ticket {
 
 struct Window {
     key: String,
+    seal: String,
     /// They are counted as they come in: the highest is the one in front of the user.
     number: u64,
     heard: f64,
@@ -52,7 +60,8 @@ struct Keys {
 }
 
 pub struct Door {
-    port: u16,
+    /// None yet, with 0.
+    port: AtomicU16,
     keys: Mutex<Keys>,
     came_in: Condvar,
 }
@@ -76,17 +85,26 @@ fn header<'a>(request: &'a Request, name: &'static str) -> Result<Option<&'a str
 }
 
 impl Door {
-    pub fn new(port: u16) -> Door {
-        Door { port, keys: Mutex::new(Keys::default()), came_in: Condvar::new() }
+    pub fn new() -> Door {
+        Door { port: AtomicU16::new(0), keys: Mutex::new(Keys::default()), came_in: Condvar::new() }
+    }
+
+    /// Where it is, before anybody can come.
+    pub fn open_at(&self, port: u16) {
+        self.port.store(port, Ordering::SeqCst);
+    }
+
+    fn port(&self) -> u16 {
+        self.port.load(Ordering::SeqCst)
     }
 
     fn lock(&self) -> MutexGuard<'_, Keys> {
         self.keys.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The only address where the panel is, as a browser says it: without the port if it is the one of the web.
+    /// The only address where the panel is, as a browser says it.
     pub fn address(&self) -> String {
-        if self.port == 80 { "http://127.0.0.1".into() } else { format!("http://127.0.0.1:{}", self.port) }
+        format!("http://127.0.0.1:{}", self.port())
     }
 
     /// An address that opens the panel once, for the window that the app is about to open.
@@ -128,16 +146,17 @@ impl Door {
         Ok(())
     }
 
-    /// The key of a new window, for a ticket, which is over with that. Another user who has read it does not get the key, nor
-    /// leaves the window of this one outside.
-    pub fn enter(&self, ticket: &str, peer: SocketAddr) -> Result<String, Refusal> {
+    /// The key and the seal of a new window, for a ticket, which is over with that. Another user who has read it does not get
+    /// them, nor leaves the window of this one outside.
+    pub fn enter(&self, ticket: &str, peer: SocketAddr) -> Result<(String, String), Refusal> {
         let now = now_ms();
         let find = |k: &Keys| k.tickets.iter().position(|t| same(&t.text, ticket) && t.until > now).ok_or((401, "ticket"));
         find(&self.lock())?;
-        if !is_the_user(peer, self.port) {
+        if !is_the_user(peer, self.port()) {
             return Err((401, "ticket"));
         }
-        let key = random().map_err(|_| (500, "random"))?;
+        let new = || random().map_err(|_| (500, "random"));
+        let (key, seal) = (new()?, new()?);
         let mut k = self.lock();
         let at = find(&k)?;
         let used = k.tickets.remove(at).text;
@@ -151,20 +170,20 @@ impl Door {
         k.used.push(used);
         k.entered += 1;
         let number = k.entered;
-        k.windows.push(Window { key: key.clone(), number, heard: now, waiting: 0 });
+        k.windows.push(Window { key: key.clone(), seal: seal.clone(), number, heard: now, waiting: 0 });
         self.came_in.notify_all();
-        Ok(key)
+        Ok((key, seal))
     }
 
-    /// The number of the window that asks. It is there from now on.
-    pub fn who(&self, request: &Request) -> Result<u64, Refusal> {
+    /// The number of the window that asks, and its seal. It is there from now on.
+    pub fn who(&self, request: &Request) -> Result<(u64, String), Refusal> {
         let key = header(request, KEY)?.unwrap_or("");
         let mut k = self.lock();
         // All of them are compared, so that the time does not say how close it was.
         let found = k.windows.iter().enumerate().fold(None, |found, (i, w)| if same(&w.key, key) { Some(i) } else { found });
         let window = found.map(|i| &mut k.windows[i]).ok_or((401, "key"))?;
         window.heard = now_ms();
-        Ok(window.number)
+        Ok((window.number, window.seal.clone()))
     }
 
     /// A newer window has come in: the settings are there.
@@ -261,7 +280,7 @@ mod tests {
 
     #[test]
     fn a_ticket_is_good_once_and_only_for_a_while() {
-        let door = Door::new(1);
+        let door = Door::new();
         let ticket = |door: &Door| door.invitation().unwrap().split_once('#').unwrap().1.to_string();
         let enter = |ticket: &str| door.enter(ticket, ([127, 0, 0, 1], 1).into());
         let first = ticket(&door);

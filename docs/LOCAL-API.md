@@ -57,8 +57,8 @@ can use them to listen to the real microphone.
 While the app is on hold, `/task`, `/talk`, `/hands-free`, `/screen` and `/windows` answer 409 with the error `paused`. A task
 that the hold stopped does not go on by itself afterwards: `POST /resume` once more to continue it.
 
-The addresses that start with `/panel` belong to the window of the settings, which has a door of its own. The token does not
-open it, and what opens it is not valid here.
+The window of the settings is not here. It has a port of its own, another one each time the app starts, and a door of its own:
+the token does not open it, and what opens it is not valid here.
 
 ## State
 

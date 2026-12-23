@@ -1,8 +1,8 @@
 //! Local control: HTTP on 127.0.0.1 with a token, so that an assistant (or another program of the same user) can send
 //! tasks, read how they ended and look after the lessons. The token is in the file `token` of the data folder; the app
 //! creates it when it starts and `skydive-for-all ctl` reads it from there. It does not answer web pages: with an `Origin`
-//! header, or another `Host`, nothing. The calls are in `docs/LOCAL-API.md`. What starts with `/panel` is not of this: it
-//! is the window of the settings (`src/panel/`), which does not take the token.
+//! header, or another `Host`, nothing. The calls are in `docs/LOCAL-API.md`. The window of the settings is not here: it has a
+//! port and a door of its own (`src/panel/`).
 
 use std::collections::HashSet;
 use std::net::TcpListener;
@@ -97,8 +97,6 @@ struct Ctx {
     memory: Arc<Memory>,
     visits: Visits,
     looks: Option<Looks>,
-    /// The window of the settings, at the same port and behind a door of its own.
-    panel: Arc<Panel>,
 }
 
 enum Reply {
@@ -205,9 +203,9 @@ impl Entry {
         looks: Option<Looks>,
     ) -> Result<Entry, String> {
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-        let panel = Panel::new(port, token.clone(), shell.clone(), lessons.clone(), memory.clone(), log.clone(), crate::panel::STARTUP);
-        let panel = Arc::new(panel);
-        let ctx = Ctx { port, token, shell, lessons, memory, visits: Visits::new(log), looks, panel: panel.clone() };
+        let control = (port, token.clone());
+        let panel = Panel::new(control, shell.clone(), lessons.clone(), memory.clone(), log.clone(), crate::panel::STARTUP);
+        let ctx = Ctx { port, token, shell, lessons, memory, visits: Visits::new(log), looks };
         let server = Server::start(listener, move |request| handle(request, &ctx)).map_err(|e| e.to_string())?;
         Ok(Entry { server, panel, port_file: None })
     }
@@ -216,8 +214,14 @@ impl Entry {
         self.panel.clone()
     }
 
+    #[cfg(test)]
+    pub fn port(&self) -> u16 {
+        self.server.port()
+    }
+
     pub fn close(&mut self) {
         self.server.close();
+        self.panel.close();
         if let Some(file) = self.port_file.take() {
             let _ = std::fs::remove_file(file);
         }
@@ -245,9 +249,6 @@ fn timed_out(text: &str, after: u64) -> Value {
 
 fn handle(mut request: Request, ctx: &Ctx) {
     let path = request.url().split('?').next().unwrap_or("").to_string();
-    if crate::panel::is_here(&path) {
-        return ctx.panel.serve(request);
-    }
     let reply = route(&mut request, ctx);
     let status = match &reply {
         Reply::Json(status, _) => *status,
@@ -694,13 +695,13 @@ mod tests {
             let entry = open(usual);
             let own = port(&data, usual);
             assert!(own != usual && token().len() == 48 && works(own, &token()));
-            assert_eq!(entry.panel().door.address(), format!("http://127.0.0.1:{own}"));
+            assert_eq!(entry.port(), own);
             token()
         };
         // Once closed, nobody is sent there; and with the port free, everything is as always.
         assert_eq!(port(&data, usual), usual);
         // With nowhere to write that, the settings are there all the same.
-        assert!(open_in(&data.join("nowhere"), usual).panel().door.address() != format!("http://127.0.0.1:{usual}"));
+        assert!(open_in(&data.join("nowhere"), usual).panel().invitation().is_ok());
         drop(taken);
         for _ in 0..2 {
             let _entry = open(usual);

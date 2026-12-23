@@ -18,7 +18,9 @@ const ENDS = {
   moved: ['moved_title', 'moved_about'],
 };
 
-let texts = {}, lang = '', key = '';
+let texts = {}, lang = '';
+/** What this window got when it came in: what it shows to the app, and what the app shows in each answer. */
+let key = '', seal = '';
 /** The last state the app gave. */
 let last = null, over = false;
 /** Of each setting: the last change that was asked for, and how many are on their way. Until they are back, its control shows
@@ -59,10 +61,12 @@ async function ask(path, body) {
   }
   try {
     const answer = await fetch(path, options);
-    return {status: answer.status, ...await answer.json()};
-  } catch {
-    return {status: 0};
-  }
+    const shown = answer.headers.get('X-Panel-Seal');
+    if (!seal || shown === seal) return {...await answer.json(), status: answer.status, seal: shown};
+    // The app does not know this window any more, or it is closed and somebody else has its port.
+    end(answer.status === 401 ? 'shut' : 'gone');
+  } catch { /* Nobody is there. */ }
+  return {status: 0};
 }
 
 /** Asks for a change and says in its row how it went. What the page shows afterwards is what the app answers. A `value` that
@@ -73,7 +77,9 @@ async function change(what, value, row, {meanwhile = '', done = '', after} = {})
   const turn = async before => {
     // Of the same setting, one at a time: whoever writes two names in a hurry gets both.
     await before;
-    const answer = await ask('/panel/change', {what, value: typeof value === 'function' ? value() : value});
+    // Nothing is told, and still less a key, before the app has shown that it is there.
+    let answer = await ask('/panel/state');
+    if (answer.status === 200) answer = await ask('/panel/change', {what, value: typeof value === 'function' ? value() : value});
     if (answer.state) await take(answer.state);
     await after?.();
     return answer;
@@ -104,9 +110,8 @@ async function follow() {
       lost = 0;
       if (state.old) return end('moved');
       await take(state);
-    } else if (state.status === 401) {
-      return end('shut');
-    } else if (++lost > 3) {
+    } else if (state.status === 503 || ++lost > 3) {
+      // It says that it is closing, or it says nothing.
       return end('gone');
     }
     await pause(lost ? 500 : 150);
@@ -127,12 +132,13 @@ async function start() {
   // It is good only once, and there is no reason to leave it in sight.
   history.replaceState(null, '', location.pathname);
   await speak();
+  const came = ticket ? await ask('/panel/enter', {ticket}) : {};
   // Some browsers let no page keep anything. This one works all the same, until it is loaded again.
-  try { key = sessionStorage.getItem(KEPT) ?? ''; } catch { /* Nothing kept. */ }
-  if (ticket) {
-    key = (await ask('/panel/enter', {ticket})).key ?? key;
-    try { sessionStorage.setItem(KEPT, key); } catch { /* Not kept. */ }
-  }
+  try {
+    if (came.key) sessionStorage.setItem(KEPT, `${came.key} ${came.seal}`);
+    [key, seal = ''] = (sessionStorage.getItem(KEPT) ?? '').split(' ');
+  } catch { /* Nothing is kept. */ }
+  if (came.key) ({key, seal} = came);
   if (!key) return end('shut');
   monitors = (await ask('/panel/screens')).screens ?? null;
   follow();
@@ -141,7 +147,8 @@ async function start() {
 /** There is nothing to do here any more. A window that the app opened closes; a tab of the browser says why. */
 function end(why) {
   over = true;
-  if (why !== 'shut') window.close();
+  // One that never came in stays, to say how to open the settings.
+  if (why !== 'shut' || last) window.close();
   const [title, about] = ENDS[why];
   $('alone-title').textContent = t(title);
   $('alone-about').textContent = t(about);
