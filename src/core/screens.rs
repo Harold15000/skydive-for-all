@@ -103,10 +103,14 @@ impl Room {
 }
 
 /// Where a window goes when it is taken to another monitor: as big as it was, if it fits, and at the same place of the free space.
-/// One that covers its whole monitor covers the other one.
+/// One that covers its whole monitor covers the other one, and one that fills the free space fills the other.
 pub fn moved(window: &Rect, from: &Room, to: &Room) -> Rect {
     if window.intersection(&from.monitor) == Some(from.monitor) {
         return to.monitor;
+    }
+    let sides = |r: &Rect| [r.x, r.y, r.max_x(), r.max_y()];
+    if sides(window).iter().zip(sides(&from.free)).all(|(at, end)| (at - end).abs() <= 10.0) {
+        return to.free;
     }
     let scale = to.scale / from.scale;
     let (w, h) = ((window.w * scale).min(to.free.w), (window.h * scale).min(to.free.h));
@@ -434,8 +438,12 @@ mod tests {
         assert_eq!(moved(&Rect::new(-2100.0, -20.0, 800.0, 800.0), &small, &big), Rect::new(0.0, 0.0, 800.0, 800.0));
         assert_eq!(moved(&Rect::new(100.0, 20.0, 2000.0, 1300.0), &big, &small), small.free);
         assert_eq!(moved(&big.free, &big, &small), small.free);
-        // A video that covers its monitor covers the other one.
+        // A video that covers its monitor covers the other one, and one that fills the free space fills that one too: macOS has no
+        // maximized windows, and leaves 8 points around the ones it tiles.
         assert_eq!(moved(&big.monitor, &big, &small), small.monitor);
+        assert_eq!(moved(&small.free, &small, &big), big.free);
+        assert_eq!(moved(&Rect::new(-1912.0, 8.0, 1904.0, 1016.0), &small, &big), big.free);
+        assert_eq!(moved(&Rect::new(-1920.0, 0.0, 1920.0, 1000.0), &small, &big), Rect::new(0.0, 0.0, 1920.0, 1000.0));
         // Where things are drawn bigger, the same window takes more pixels.
         let fine = room(Rect::new(0.0, 0.0, 3840.0, 2160.0), 1.5);
         assert_eq!(moved(&Rect::new(-1920.0, 0.0, 800.0, 800.0), &small, &fine), Rect::new(0.0, 0.0, 1200.0, 1200.0));
