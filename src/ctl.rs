@@ -52,10 +52,15 @@ struct Call {
     save_to: Option<String>,
 }
 
+/// How much. `nan`, `inf` and less than nothing are also numbers for the language.
+fn amount(text: &str) -> Option<f64> {
+    text.parse().ok().filter(|n: &f64| n.is_finite() && *n >= 0.0)
+}
+
 fn flag_value(args: &[String], name: &str) -> Result<Option<f64>, String> {
     match args.iter().position(|a| a == name) {
         None => Ok(None),
-        Some(i) => args.get(i + 1).and_then(|v| v.parse::<f64>().ok()).map(Some).ok_or(format!("{name} needs a number")),
+        Some(i) => args.get(i + 1).and_then(|v| amount(v)).map(Some).ok_or(format!("{name} needs a number")),
     }
 }
 
@@ -98,7 +103,7 @@ fn parse(args: &[String], stdin: impl FnOnce() -> String) -> Result<Call, String
         "status" => simple("GET", "/status"),
         "stop" => simple("POST", "/stop"),
         "talk" => {
-            let ms: f64 = rest.first().and_then(|v| v.parse().ok()).ok_or("usage: ctl talk MS")?;
+            let ms = rest.first().and_then(|v| amount(v)).ok_or("usage: ctl talk MS")?;
             Ok(call("POST", "/talk", Some(json!({"ms": ms})), 10.0))
         }
         "hands-free" => {
@@ -207,7 +212,8 @@ fn send(port: u16, token: &str, call: &Call) -> Result<Answer, String> {
     let address: SocketAddr = ([127, 0, 0, 1], port).into();
     let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(2))
         .map_err(|_| format!("{} is not running (nothing listens on 127.0.0.1:{port}).", crate::brand::NAME))?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs_f64(call.wait_s)));
+    // More than what fits in a clock is without an end.
+    let _ = stream.set_read_timeout(Duration::try_from_secs_f64(call.wait_s).ok());
     let body = call.body.as_ref().map(Value::to_string).unwrap_or_default();
     let request = format!(
         "{} {} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -402,6 +408,25 @@ mod tests {
         assert!(parse(&args(&["task", "--wait"]), String::new).is_err());
         assert!(parse(&args(&["fly"]), String::new).is_err());
         assert!(parse(&args(&["task", "x", "--max"]), String::new).is_err());
+        for odd in ["nan", "inf", "-20", "x"] {
+            assert!(parse(&args(&["task", "x", "--max", odd]), String::new).is_err(), "{odd}");
+            assert!(parse(&args(&["talk", odd]), String::new).is_err(), "{odd}");
+        }
+    }
+
+    /// Nobody waits so long, but it is what the user asked for.
+    #[test]
+    fn a_wait_without_an_end_is_one() {
+        let there = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = there.local_addr().unwrap().port();
+        let answers = std::thread::spawn(move || {
+            let (mut stream, _) = there.accept().unwrap();
+            let _ = stream.read(&mut [0u8; 1024]);
+            stream.write_all(b"HTTP/1.1 200 OK\r\n\r\n{}").unwrap();
+        });
+        let call = parse(&args(&["task", "x", "--wait", "--max", "1e300"]), String::new).unwrap();
+        assert_eq!(send(port, "token", &call).unwrap().status, 200);
+        answers.join().unwrap();
     }
 
     #[test]
