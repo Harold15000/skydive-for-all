@@ -4,7 +4,9 @@
 """
 
 import argparse
+import contextlib
 import copy
+import io
 import json
 import pathlib
 import sqlite3
@@ -46,7 +48,7 @@ def three(with_it, **more):
 
 class Verdict(unittest.TestCase):
     def test_three_clean_runs_that_are_better_than_none_prove_it(self):
-        proof, _ = prove.verdict(RECIPE, TASK, three(True) + three(False), WHERE)
+        proof, _, _ = prove.verdict(RECIPE, TASK, three(True) + three(False), WHERE)
         self.assertEqual(proof, {
             **WHERE, "app": "0.2.1", "date": "2026-12-23",
             "with": {"runs": 3, "wins": 3, "requests": 2, "seconds": 5.0},
@@ -55,23 +57,26 @@ class Verdict(unittest.TestCase):
 
     def test_a_single_failure_is_enough_to_leave_it_out(self):
         runs = three(True) + [run(True, 3, ok=False)] + three(False)
-        proof, why = prove.verdict(RECIPE, TASK, runs, WHERE)
+        proof, why, enough = prove.verdict(RECIPE, TASK, runs, WHERE)
         self.assertIsNone(proof)
         self.assertIn("3 of 4", why)
+        self.assertTrue(enough)
 
     def test_one_that_changes_nothing_is_left_out(self):
-        proof, why = prove.verdict(RECIPE, TASK, three(True, requests=4, seconds=8.9) + three(False), WHERE)
+        proof, why, enough = prove.verdict(RECIPE, TASK, three(True, requests=4, seconds=8.9) + three(False), WHERE)
         self.assertIsNone(proof)
         self.assertIn("no better than having none", why)
+        self.assertTrue(enough)
 
     def test_it_has_to_be_found_by_what_was_said(self):
-        proof, why = prove.verdict(RECIPE, TASK, three(True, given=[]) + three(False), WHERE)
+        proof, why, enough = prove.verdict(RECIPE, TASK, three(True, given=[]) + three(False), WHERE)
         self.assertIsNone(proof)
         self.assertIn("Open my files.", why)
+        self.assertTrue(enough)
 
-    def test_it_takes_three_of_each(self):
-        self.assertIn("2 times with it", prove.verdict(RECIPE, TASK, three(True)[:2] + three(False), WHERE)[1])
-        self.assertIn("0 times without it", prove.verdict(RECIPE, TASK, three(True), WHERE)[1])
+    def test_it_takes_three_of_each_to_say_anything(self):
+        for runs, why in ((three(True)[:2] + three(False), "2 times with it"), (three(True), "0 times without it")):
+            self.assertEqual(prove.verdict(RECIPE, TASK, runs, WHERE), (None, f"tested {why}, and it takes 3", False))
 
     def test_only_the_runs_of_these_steps_in_this_place_count(self):
         others = [
@@ -81,21 +86,32 @@ class Verdict(unittest.TestCase):
             # The browser did not open: it says nothing about the recipe.
             run(True, ok=False, end="not run"),
         ]
-        proof, _ = prove.verdict(RECIPE, TASK, others + three(True) + three(False), WHERE)
+        proof, _, _ = prove.verdict(RECIPE, TASK, others + three(True) + three(False), WHERE)
         self.assertEqual(proof["with"]["runs"], 3)
 
     def test_for_a_new_version_the_figures_without_it_can_be_the_ones_of_before(self):
-        proof, _ = prove.verdict(RECIPE, TASK, three(True) + three(False), WHERE)
+        proof, _, _ = prove.verdict(RECIPE, TASK, three(True) + three(False), WHERE)
         shipped = dict(RECIPE, proof=[proof])
-        again, _ = prove.verdict(shipped, TASK, three(True, app="0.3.0", date="2027-01-10"), WHERE)
+        again, _, _ = prove.verdict(shipped, TASK, three(True, app="0.3.0", date="2027-01-10"), WHERE)
         self.assertEqual((again["app"], again["without"]), ("0.3.0", proof["without"]))
         # With another model they say nothing.
         other = dict(WHERE, model="another")
         self.assertIsNone(prove.verdict(shipped, TASK, three(True, model="another"), other)[0])
 
+    def test_the_first_time_on_another_system_they_are_the_ones_of_where_it_was_proven(self):
+        there = dict(WHERE, system="windows")
+        shipped = dict(RECIPE, proof=[prove.verdict(RECIPE, TASK, three(True) + three(False), WHERE)[0]])
+        proof, _, _ = prove.verdict(shipped, TASK, three(True, system="windows"), there)
+        self.assertEqual((proof["system"], proof["with"]["runs"]), ("windows", 3))
+        self.assertEqual(proof["without"], {**shipped["proof"][0]["without"], "system": "linux"})
+        # The seconds of another computer do not say that it is quicker, neither now nor in the next version.
+        slow = three(True, system="windows", requests=4, seconds=1.0)
+        for proofs in (shipped["proof"], [*shipped["proof"], proof]):
+            self.assertIn("no better", prove.verdict(dict(RECIPE, proof=proofs), TASK, slow, there)[1])
+
     def test_what_was_measured_without_it_stands_when_its_steps_change(self):
         fixed = dict(RECIPE, steps=["key mod+t", "type {place}\\n"])
-        proof, _ = prove.verdict(fixed, TASK, three(True, recipe=fixed) + three(False), WHERE)
+        proof, _, _ = prove.verdict(fixed, TASK, three(True, recipe=fixed) + three(False), WHERE)
         self.assertEqual(proof["without"]["runs"], 3)
 
     def test_the_mark_changes_with_what_is_tested_and_not_with_the_rest(self):
@@ -162,6 +178,32 @@ class Settled(unittest.TestCase):
 
 
 class Written(unittest.TestCase):
+    def test_nothing_is_written_until_there_are_enough_runs(self):
+        proof = dict(Settled.PROOF, system=prove.SYSTEM, model=prove.MODEL)
+        shipped = {"id": "f1", **{k: v for k, v in RECIPE.items() if k != "why"}, "proof": [proof]}
+        waiting = dict(RECIPE, name="wait-files", steps=["key f5"], why="needs a Mac")
+        here = {"system": prove.SYSTEM, "model": prove.MODEL}
+        for runs, catalog, pending in (
+            ([run(True, **here)], [shipped], [waiting]),
+            (three(True, ok=False, **here), [], [waiting, {**shipped, "why": mock.ANY}]),
+        ):
+            with tempfile.TemporaryDirectory() as folder:
+                work = pathlib.Path(folder)
+                files = {"CATALOG": {"next": 2, "recipes": [shipped]}, "PENDING": {"recipes": [waiting]},
+                         "TASKS": {"open-files": TASK, "wait-files": TASK}}
+                for name, value in files.items():
+                    (work / name).write_text(json.dumps(value), encoding="utf-8")
+                (work / "runs.jsonl").write_text("".join(json.dumps(r) + "\n" for r in runs), encoding="utf-8")
+                called = ["prove.py", "--app", "a", "--browser", "b", "--runs", "0", "--write", "--work", folder]
+                places = {name: work / name for name in files}
+                for more in ([], ["--pending"]):
+                    with (mock.patch.multiple(prove, **places), mock.patch.object(sys, "argv", called + more),
+                          contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit)):
+                        prove.main()
+                self.assertEqual(prove.load(work / "CATALOG")["recipes"], catalog)
+                left = prove.load(work / "PENDING")["recipes"]
+                self.assertEqual(left, [{k: v for k, v in r.items() if k != "proof"} for r in pending])
+
     def test_it_reads_the_same_and_no_line_is_long_if_it_can_be_split(self):
         value = {"next": 2, "recipes": [dict(RECIPE, steps=["a" * 90, "b" * 90, "«ñ»"]), {}, []], "none": None}
         text = prove.written(value)

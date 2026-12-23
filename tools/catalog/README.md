@@ -27,7 +27,8 @@ official help and nothing else. The recipe says so: `"tested": "replica"`, and `
 
 It tests again the ones that go out and compares them with the figures without a recipe that the catalog already has, which
 only the first time have to be measured. With `--write`, the figures go to the catalog, and one that fails is not given on
-this system any more, or goes back to `pending.json` if it was the only one where it was proven. It ends with 1 if any did.
+this system any more, or goes back to `pending.json` if it was the only one where it was proven. Nothing is written about one
+with less than three runs. It ends with 1 if any failed or was left half tested.
 
 Each run costs about 0.01 USD, and `--budget` is the most that it can spend. It asks OpenAI for the smallest thing before and
 after, and with a 429 it stops: what was running does not count.
@@ -68,7 +69,9 @@ program shows the account of whoever is there, so it is for a computer without a
 layer of another program that is always on top.
 
 A recipe that was proven on one system is given on the others too when it is only for the web, with Cmd in the place of
-Ctrl on a Mac. When it does not work there, the run with `--write` takes it out of that system only.
+Ctrl on a Mac. When it does not work there, the run with `--write` takes it out of that system only. The first time there, it
+is compared with what it takes without it where it was proven: the pages and the model are the same. Only the requests, as
+the seconds are of another computer.
 
 ## A new recipe
 

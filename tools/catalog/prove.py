@@ -123,33 +123,40 @@ def better(with_it, without):
 
 
 def verdict(recipe, task, runs, where):
-    """The proof of a recipe and its figures, or None and why there is none. Every run of these steps counts, also the ones
-    that failed: `where` is the system, the model and the tier."""
+    """The proof of a recipe and its figures, or None and why there is none; and whether there are enough runs to say so. Every
+    run of these steps counts, also the ones that failed: `where` is the system, the model and the tier."""
 
     def here(record):
         return all(record.get(k) == v for k, v in where.items())
+
+    def alike(record):
+        return all(record.get(k) == v for k, v in where.items() if k != "system")
 
     runs = [r for r in runs if r["mark"] == mark(recipe if r["with"] else None, task) and r["end"] != "not run" and here(r)]
     with_it = [r for r in runs if r["with"]]
     without = summary([r for r in runs if not r["with"]])
     if not without["runs"]:
-        without = next((p["without"] for p in recipe.get("proof", []) if here(p)), without)
+        # The ones of another system, if it was not measured in this one: the pages and the model are the same.
+        known = sorted(filter(alike, recipe.get("proof", [])), key=here, reverse=True)
+        if known:
+            without = known[0]["without"] if here(known[0]) else {"system": known[0]["system"], **known[0]["without"]}
     ours = summary(with_it)
     missed = [r["text"] for r in with_it if recipe["name"] not in r["given"]]
     figures = (f"{ours['requests']} requests and {ours['seconds']} s with it, "
                f"{without['requests']} and {without['seconds']} without ({without['wins']} of {without['runs']})")
     if missed:
-        return None, f"it is not found by «{missed[0]}»"
+        return None, f"it is not found by «{missed[0]}»", True
     if ours["wins"] < ours["runs"]:
-        return None, f"it works {ours['wins']} of {ours['runs']} times: {figures}"
+        return None, f"it works {ours['wins']} of {ours['runs']} times: {figures}", True
     if ours["runs"] < ENOUGH:
-        return None, f"tested {ours['runs']} times with it, and it takes {ENOUGH}"
+        return None, f"tested {ours['runs']} times with it, and it takes {ENOUGH}", False
     if without["runs"] < ENOUGH:
-        return None, f"tested {without['runs']} times without it, and it takes {ENOUGH}"
-    if not better(ours, without):
-        return None, f"no better than having none: {figures}"
+        return None, f"tested {without['runs']} times without it, and it takes {ENOUGH}", False
+    # The seconds of another computer cannot be compared.
+    if not better(ours, {**without, "seconds": 0} if "system" in without else without):
+        return None, f"no better than having none: {figures}", True
     last = max(with_it, key=lambda r: r["date"])
-    return {**where, "app": last["app"], "date": last["date"], "with": ours, "without": without}, figures
+    return {**where, "app": last["app"], "date": last["date"], "with": ours, "without": without}, figures, True
 
 
 def settle(catalog, pending, name, system, proof, why):
@@ -622,15 +629,15 @@ def main():
     runs = [json.loads(line) for line in record.read_text(encoding="utf-8").splitlines()] if record.exists() else []
     out = 0
     for recipe in chosen:
-        proof, why = verdict(recipe, tasks[recipe["name"]], runs, args.where)
+        proof, why, enough = verdict(recipe, tasks[recipe["name"]], runs, args.where)
         out += proof is None
-        print(f"{'proven' if proof else 'OUT   '} {recipe['name']:<26} {why}")
-        if args.write:
+        print(f"{'proven' if proof else 'OUT   ' if enough else '?     '} {recipe['name']:<26} {why}")
+        if args.write and enough:
             settle(catalog, pending, recipe["name"], SYSTEM, proof, why)
     if args.write:
         save(CATALOG, catalog)
         save(PENDING, pending)
-    # So that whoever makes a version notices: one of the ones that go out does not work any more.
+    # So that whoever makes a version notices: one of the ones that go out does not work any more, or it is not known.
     sys.exit(1 if out and not args.pending else 0)
 
 
