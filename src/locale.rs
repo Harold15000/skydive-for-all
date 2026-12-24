@@ -165,12 +165,25 @@ const SPANISH: &[(&str, &str)] = &[
         "Windows.Graphics.Capture is not available in this session",
         "Windows.Graphics.Capture no está disponible en esta sesión",
     ),
+    ("the iPhone is locked", "el iPhone está bloqueado"),
+    (
+        "the iPhone does not know this computer any more. Run phone/ios/start again",
+        "el iPhone ya no conoce este ordenador. Ejecuta phone/ios/start otra vez",
+    ),
+    ("the hand is not running. Run phone/ios/start", "la mano no está en marcha. Ejecuta phone/ios/start"),
+    ("the hand is of another version. Run phone/ios/start again", "la mano es de otra versión. Ejecuta phone/ios/start otra vez"),
+    ("there is no iPhone plugged in", "no hay ningún iPhone enchufado"),
+    ("that iPhone is not plugged in", "ese iPhone no está enchufado"),
+    ("it has just been unplugged", "se acaba de desenchufar"),
+    ("it takes too long", "tarda demasiado"),
+    ("the connection was cut off", "se cortó la conexión"),
 ];
 
 /// Notices that end with a detail of the system, which stays as it is.
 const SPANISH_PREFIXES: &[(&str, &str)] = &[
     ("Screen capture did not start: ", "La captura de pantalla no arrancó: "),
     ("Local control did not start: ", "La entrada local no arrancó: "),
+    ("the iPhone does not answer: ", "el iPhone no contesta: "),
 ];
 
 impl Locale {

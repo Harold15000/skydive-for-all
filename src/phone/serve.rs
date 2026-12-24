@@ -81,7 +81,7 @@ fn session(data: &Path, address: Address) -> Result<(), String> {
     options.model.tier = config.tier.clone();
     options.max_turns = config.turn_limit();
     options.only_new_windows = config.new_windows_gate(data);
-    let events = shell.clone();
+    let (events, eyes) = (shell.clone(), phone.frames.clone());
     let run = Run::start(Parts {
         options,
         model: switch,
@@ -93,7 +93,7 @@ fn session(data: &Path, address: Address) -> Result<(), String> {
         memory: memory.clone(),
         marks: crate::core::marks::Board::new(),
         log: log.clone(),
-        on_event: Arc::new(move |e| events.event(&e)),
+        on_event: Arc::new(move |e| events.event(&super::explained(e, &eyes))),
         voice: None,
     });
     shell.attach(run.clone());

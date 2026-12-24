@@ -40,6 +40,8 @@ const MOST_HEAD: usize = 16 * 1024;
 const MOST_BODY: usize = 16 * 1024 * 1024;
 const SHORTEST_TOKEN: usize = 32;
 
+pub const LOCKED: &str = "the iPhone is locked";
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -229,9 +231,9 @@ impl Trouble {
     /// For the person, in English: whoever shows it translates it if it can.
     pub fn for_user(&self) -> String {
         match self {
-            Trouble::Gone(why) => format!("the iPhone does not answer ({why})"),
-            Trouble::Refused { status: 423, .. } => "the iPhone is locked".into(),
-            Trouble::Refused { status: 401, .. } => "the iPhone does not know this computer any more: run phone/ios/start again".into(),
+            Trouble::Gone(why) => format!("the iPhone does not answer: {why}"),
+            trouble if trouble.is_locked() => LOCKED.into(),
+            Trouble::Refused { status: 401, .. } => "the iPhone does not know this computer any more. Run phone/ios/start again".into(),
             Trouble::Refused { message, .. } => format!("the iPhone says: {message}"),
         }
     }
@@ -501,7 +503,7 @@ fn gone(e: &io::Error) -> Trouble {
         _ if e.get_ref().is_some() => e.to_string(),
         _ if is_slow(e) => "it takes too long".into(),
         _ if is_cut(e) => "the connection was cut off".into(),
-        ErrorKind::ConnectionRefused => "the hand is not running: run phone/ios/start".into(),
+        ErrorKind::ConnectionRefused => "the hand is not running. Run phone/ios/start".into(),
         ErrorKind::InvalidData => "what it says cannot be understood".into(),
         _ => e.to_string(),
     })
@@ -557,7 +559,7 @@ impl Link {
     pub fn hello(&self) -> Result<Hello, Trouble> {
         let hello: Hello = self.ask("/v1/hello")?.all()?;
         let is_known = hello.version == VERSION;
-        is_known.then_some(hello).ok_or_else(|| Trouble::Gone("the hand is of another version: run phone/ios/start again".into()))
+        is_known.then_some(hello).ok_or_else(|| Trouble::Gone("the hand is of another version. Run phone/ios/start again".into()))
     }
 
     /// How the phone is now: at most, how it was some milliseconds ago, if nothing has been asked of it since.
@@ -935,7 +937,7 @@ mod tests {
 
         fake.unplug();
         let e = link.at(Point::new(1.0, 1.0)).unwrap_err();
-        assert_eq!(e.for_user(), "the iPhone does not answer (the hand is not running: run phone/ios/start)");
+        assert_eq!(e.for_user(), "the iPhone does not answer: the hand is not running. Run phone/ios/start");
         assert!(link.order(&Order::Home).is_err());
         fake.plug();
         link.order(&Order::Home).unwrap();
@@ -1023,7 +1025,7 @@ mod tests {
         let link = old("");
         let e = link.state().unwrap_err();
         assert!(matches!(e, Trouble::Refused { status: 401, .. }), "there is no other one yet: {e:?}");
-        assert_eq!(e.for_user(), "the iPhone does not know this computer any more: run phone/ios/start again");
+        assert_eq!(e.for_user(), "the iPhone does not know this computer any more. Run phone/ios/start again");
         fake.link(&folder);
         link.state().unwrap();
 

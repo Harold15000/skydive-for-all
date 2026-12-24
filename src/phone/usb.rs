@@ -47,8 +47,8 @@ fn connect_through(socket: &Path, device: Option<&str>, port: u16) -> io::Result
     let (stream, answer) = ask(socket, "Connect", &which)?;
     match answer["Number"].as_u64() {
         Some(0) => Ok(stream),
-        Some(2) => Err(Error::new(ErrorKind::NotFound, "the iPhone has just been unplugged")),
-        Some(3) => Err(Error::new(ErrorKind::ConnectionRefused, "the hand is not running on the iPhone")),
+        Some(2) => Err(Error::new(ErrorKind::NotFound, "it has just been unplugged")),
+        Some(3) => Err(ErrorKind::ConnectionRefused.into()),
         other => Err(odd(&format!("it does not open the port: {}", other.map_or("no reason".into(), |n| n.to_string())))),
     }
 }
@@ -311,7 +311,7 @@ mod tests {
         fails(vec![devices(&[(4, PHONE, false)])], None, NotFound, "no iPhone plugged in");
         fails(vec![devices(&[(3, TABLET, true)])], Some(PHONE), NotFound, "that iPhone is not plugged in");
         fails(vec![devices(&[(3, TABLET, true), (9, PHONE, true)])], None, InvalidInput, "several");
-        fails(vec![devices(&[(9, PHONE, true)]), result(3)], None, ConnectionRefused, "the hand is not running");
+        fails(vec![devices(&[(9, PHONE, true)]), result(3)], None, ConnectionRefused, "refused");
         fails(vec![devices(&[(9, PHONE, true)]), result(2)], None, NotFound, "unplugged");
         let nowhere = std::env::temp_dir().join("skydive-usb-nowhere");
         let error = connect_through(&nowhere, None, 1).unwrap_err();

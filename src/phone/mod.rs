@@ -29,8 +29,11 @@ use serde_json::json;
 use crate::config::data_dir;
 use crate::core::brain::BrainOptions;
 use crate::core::captures::Captures;
+use crate::core::event::{Event, EventKind};
 use crate::core::log::Log;
 use crate::core::os::{self, Os};
+use crate::core::rejection::Rejection;
+use crate::locale::ui;
 use desktop::PhoneDesktop;
 use hands::Hands;
 use input::PhoneInput;
@@ -107,6 +110,28 @@ pub fn adapt(options: &mut BrainOptions) {
     options.rules = Arc::new(Default::default);
 }
 
+/// The same, for the person: a task that ends because of the phone says what happens to it. The core only knows that there is no image, or
+/// speaks of a computer.
+pub fn explained(event: Event, frames: &Captures) -> Event {
+    if os::is_phone() { of_the_phone(event, || frames.last_error()) } else { event }
+}
+
+fn of_the_phone(event: Event, trouble: impl FnOnce() -> Option<String>) -> Event {
+    let why = match event.reason.filter(|_| matches!(event.kind, EventKind::Failed | EventKind::Stopped)) {
+        Some(Rejection::SessionLocked) => Some(link::LOCKED.to_string()),
+        Some(Rejection::StreamStalled) => trouble(),
+        _ => None,
+    };
+    let Some(why) = why else { return event };
+    Event { reason: None, note: Some(sentence(&ui().diagnostic(&why))), ..event }
+}
+
+/// What is said inside of another sentence, on its own.
+fn sentence(text: &str) -> String {
+    let mut letters = text.chars();
+    letters.next().map_or_else(String::new, |first| format!("{}{}.", first.to_uppercase(), letters.as_str()))
+}
+
 /// The recipes that come with the app for a phone. `SKYDIVE_CATALOG`: others in their place, to try them.
 pub fn recipes() -> String {
     let others = std::env::var_os("SKYDIVE_CATALOG").and_then(|path| std::fs::read_to_string(path).ok());
@@ -180,6 +205,23 @@ mod tests {
 
     fn asked(line: &str) -> Option<Asked> {
         parse(&line.split_whitespace().map(str::to_string).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn a_task_that_ends_because_of_the_phone_says_what_happens_to_it() {
+        let told = |kind: EventKind, reason: Rejection| {
+            let event = of_the_phone(Event::new(kind, 1).reason(reason), || Some(link::Trouble::Gone("it takes too long".into()).for_user()));
+            (event.reason, event.note)
+        };
+        assert_eq!(told(EventKind::Stopped, Rejection::SessionLocked), (None, Some("The iPhone is locked.".into())));
+        let gone = "The iPhone does not answer: it takes too long.";
+        assert_eq!(told(EventKind::Failed, Rejection::StreamStalled), (None, Some(gone.into())));
+        // What does not end it, and what is of anything else, stays as it is.
+        for (kind, reason) in [(EventKind::Rejected, Rejection::StreamStalled), (EventKind::Failed, Rejection::Stuck)] {
+            assert_eq!(told(kind, reason), (Some(reason), None));
+        }
+        let unknown = of_the_phone(Event::new(EventKind::Failed, 1).reason(Rejection::StreamStalled), || None);
+        assert_eq!((unknown.reason, unknown.note), (Some(Rejection::StreamStalled), None));
     }
 
     #[test]

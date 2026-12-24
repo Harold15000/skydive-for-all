@@ -277,7 +277,7 @@ fn session(data: &Path, show: bool) -> Result<(), String> {
         Some(phone) => phone.desktop.clone(),
         None => desktop.clone(),
     };
-    let events = shell.clone();
+    let (events, eyes) = (shell.clone(), seen.clone());
     let run = Run::start(Parts {
         options,
         model: switch.clone(),
@@ -289,7 +289,7 @@ fn session(data: &Path, show: bool) -> Result<(), String> {
         memory: memory.clone(),
         marks,
         log: log.clone(),
-        on_event: Arc::new(move |e| events.event(&e)),
+        on_event: Arc::new(move |e| events.event(&crate::phone::explained(e, &eyes))),
         voice,
     });
     shell.attach(run.clone());
