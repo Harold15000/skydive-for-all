@@ -27,6 +27,22 @@ pub struct AppLaunch {
     pub only: Option<u64>,
 }
 
+/// A button, a menu entry, a link or anything else with a name in a window, as accessibility gives it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Control {
+    pub name: String,
+    pub bounds: Rect,
+    pub is_enabled: bool,
+    pub element: ElementRef,
+}
+
+/// A name without what surrounds it: the shortcut that a menu puts after it, the dots that say that it opens a dialog, and the
+/// case.
+pub fn plain_name(name: &str) -> String {
+    let name = name.split('\t').next().unwrap_or_default();
+    name.trim().trim_end_matches(['…', '.']).trim_end().to_lowercase()
+}
+
 /// From here, a window looks like an app by its whole title, by its program or by how its title ends. Less than that can be a page
 /// that talks about something else.
 pub const SURE: u32 = 80;
@@ -43,6 +59,11 @@ pub trait Desktop: Send + Sync {
     /// some seconds more.
     fn expect_user(&self) {}
     fn target(&self, at: Point) -> Target;
+    /// What has this name, or may have it, in the window in front and in the menus open over it: each one after those that
+    /// contain it. A system that cannot look for it gives nothing, and there `click_when` is not offered.
+    fn named(&self, _name: &str) -> Vec<Control> {
+        Vec::new()
+    }
     fn focus(&self) -> Target;
     /// Only the identity of what has focus, cheap to query between text chunks.
     fn focused_element(&self) -> Option<ElementRef>;

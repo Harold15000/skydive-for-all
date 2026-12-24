@@ -37,6 +37,11 @@ impl Rect {
         p.x >= self.x && p.x < self.max_x() && p.y >= self.y && p.y < self.max_y()
     }
 
+    /// All of the other one is in this one.
+    pub fn holds(&self, o: &Rect) -> bool {
+        o.x >= self.x && o.max_x() <= self.max_x() && o.y >= self.y && o.max_y() <= self.max_y()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.w <= 0.0 || self.h <= 0.0
     }

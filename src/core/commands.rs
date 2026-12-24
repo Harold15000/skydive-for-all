@@ -174,6 +174,8 @@ pub enum Command {
     Key(KeyChord),
     OpenApp(String),
     Wait { ms: u32 },
+    /// Clicks the control with this name when it comes up.
+    ClickWhen(String),
     Move { x: f64, y: f64 },
     Hold { x: f64, y: f64 },
     Release { x: f64, y: f64 },
@@ -253,6 +255,7 @@ impl Command {
         matches!(
             self,
             Command::Click { .. }
+                | Command::ClickWhen(_)
                 | Command::Drag { .. }
                 | Command::Scroll { .. }
                 | Command::Type(_)
@@ -359,6 +362,11 @@ fn xy() -> Vec<Param> {
         p("y", Kind::Number, "Image pixels from the top."),
     ]
 }
+
+const CLICK_WHEN: &str = "Click the button, menu entry or link with exactly this name as soon as it comes up: for what a command \
+before it opens in the same window, such as an entry of a menu. With click 40 12 and then click_when Save as you do not need \
+an image between them. Only when you are sure of its name, as that app writes it, and never for what sends, buys, deletes or \
+confirms something: look at that first. If it does not come up, you get a new image. After it, only wait, click_when or done.";
 
 impl CommandSpec {
     /// Commands, each one once: this is where the prompt syntax and parser come from.
@@ -518,6 +526,11 @@ impl CommandSpec {
         // The marks, before the ones that end the task.
         let at = all.iter().position(|s| s.name == "answer").unwrap_or(all.len());
         all.splice(at..at, marks);
+        // Only where the app can look for a control by its name.
+        if os == Os::Windows {
+            let after = all.iter().position(|s| s.name == "wait").map_or(all.len(), |wait| wait + 1);
+            all.insert(after, spec("click_when", CLICK_WHEN, vec![p("name", Kind::Rest, "Its name on the screen.")]));
+        }
         all
     }
 
@@ -541,7 +554,7 @@ impl CommandSpec {
     }
 }
 
-pub const COMMAND_NAMES: [&str; 45] = [
+pub const COMMAND_NAMES: [&str; 46] = [
     "click",
     "drag",
     "scroll",
@@ -549,6 +562,7 @@ pub const COMMAND_NAMES: [&str; 45] = [
     "key",
     "open_app",
     "wait",
+    "click_when",
     "move",
     "hold",
     "release",
@@ -704,6 +718,7 @@ fn build(name: &str, args: &Args) -> Result<Command, CommandError> {
         "key" => Command::Key(parse_chord(&t("keys")?)?),
         "open_app" => Command::OpenApp(t("name")?),
         "wait" => Command::Wait { ms: n("ms")?.clamp(0.0, 5000.0) as u32 },
+        "click_when" => Command::ClickWhen(unquote(&t("name")?)),
         "move" => Command::Move { x: n("x")?, y: n("y")? },
         "hold" => Command::Hold { x: n("x")?, y: n("y")? },
         "release" => Command::Release { x: n("x")?, y: n("y")? },
@@ -979,6 +994,7 @@ impl Step {
                 ClickKind::Double => "double_click",
                 ClickKind::Right => "right_click",
             },
+            Command::ClickWhen(_) => "click",
             _ => &self.name,
         }
     }
@@ -1252,6 +1268,18 @@ mod tests {
             assert_eq!(parse_chord(name).unwrap().key, "printscreen", "{name}");
         }
         assert_eq!(parse_chord("alt+printscreen").unwrap(), KeyChord { modifiers: vec![Modifier::Alt], key: "printscreen".into() });
+    }
+
+    /// The app looks for what it clicks by its name, and only offers it where it can.
+    #[test]
+    fn a_click_can_wait_for_what_it_clicks() {
+        for line in ["click_when Save as", "click_when \"Save as\"", "`click_when Save as`", "- click_when «Save as»"] {
+            assert_eq!(step(line), Command::ClickWhen("Save as".into()), "{line}");
+        }
+        assert!(step("click_when OK").sends_input() && !step("click_when OK").uses_keyboard());
+        assert!(Step::parse("click_when").is_err());
+        let is_offered = |os| CommandSpec::all(os).iter().any(|s| s.name == "click_when");
+        assert!(is_offered(Os::Windows) && !is_offered(Os::Linux) && !is_offered(Os::Mac));
     }
 
     #[test]

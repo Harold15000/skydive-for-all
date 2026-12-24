@@ -6,14 +6,14 @@ use crate::core::geometry::Rect;
 use crate::core::screen::{Bgra, SIGNATURE_CELLS};
 
 /// A screen that is looked at as time goes by.
-struct Screen(Mutex<Arc<Frame>>);
+pub(super) struct Screen(Mutex<Arc<Frame>>);
 
 impl Screen {
     fn new() -> Arc<Screen> {
         Arc::new(Screen(Mutex::new(Self::with(200))))
     }
 
-    fn show(&self, frame: Arc<Frame>) {
+    pub(super) fn show(&self, frame: Arc<Frame>) {
         *self.0.lock().unwrap() = frame;
     }
 
@@ -54,14 +54,14 @@ fn answering(model: ScriptedModel) -> Session {
 }
 
 /// Nothing that is sent shows.
-fn quiet(model: ScriptedModel) -> (Session, Arc<Screen>) {
+pub(super) fn quiet(model: ScriptedModel) -> (Session, Arc<Screen>) {
     let screen = Screen::new();
     let (lessons, memory) = (Arc::new(Lessons::in_memory()), Arc::new(Memory::in_memory(Os::Windows)));
     let s = session_over(model, lessons, memory, |_| {}, Some(screen.clone()));
     (s, screen)
 }
 
-fn is_check(r: &Request) -> bool {
+pub(super) fn is_check(r: &Request) -> bool {
     last_user(r).contains("You wrote done before the result could be seen")
 }
 

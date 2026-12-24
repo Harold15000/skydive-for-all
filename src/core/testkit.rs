@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::clock::now_ms;
-use super::desktop::{AppInfo, AppLaunch, Desktop};
+use super::desktop::{AppInfo, AppLaunch, Control, Desktop};
 use super::gate::{InputAction, InputSink};
 use super::geometry::{Point, Rect};
 use super::motion::Motion;
@@ -252,6 +252,8 @@ pub struct FakeDesktop {
     pub busy_ms: AtomicUsize,
     /// The windows that were taken to a monitor, and to which.
     pub moved: Mutex<Vec<(u64, Rect)>>,
+    /// What accessibility says there is, each one after those that contain it. The last one is on top.
+    pub controls: Mutex<Vec<Control>>,
 }
 
 /// The process of the calculator, and the first window it opens.
@@ -282,7 +284,15 @@ impl FakeDesktop {
             behind_for: AtomicUsize::new(0),
             busy_ms: AtomicUsize::new(0),
             moved: Mutex::default(),
+            controls: Mutex::default(),
         }
+    }
+
+    /// From now on there is a control like this one, on top of what was there.
+    pub fn puts(&self, role: &str, name: &str, bounds: Rect) {
+        let mut controls = self.controls.lock().unwrap();
+        let element = ElementRef { pid: 7, role: role.into(), key: format!("{role}-{}", controls.len()) };
+        controls.push(Control { name: name.into(), bounds, is_enabled: true, element });
     }
 
     fn calculator(&self, is_on: impl Fn(&WindowStamp) -> bool) -> Option<WindowStamp> {
@@ -308,8 +318,17 @@ impl FakeDesktop {
 }
 
 impl Desktop for FakeDesktop {
-    fn target(&self, _at: Point) -> Target {
-        Target::default()
+    fn target(&self, at: Point) -> Target {
+        let controls = self.controls.lock().unwrap();
+        let mut under = controls.iter().rev().filter(|c| c.bounds.contains(at));
+        let Some(top) = under.next() else { return Target::default() };
+        let around = under.filter(|c| c.bounds.holds(&top.bounds));
+        let lineage = std::iter::once(top).chain(around).map(|c| c.element.clone()).collect();
+        Target::with(top.element.clone(), lineage, false, top.name.clone())
+    }
+
+    fn named(&self, _name: &str) -> Vec<Control> {
+        self.controls.lock().unwrap().clone()
     }
 
     fn focus(&self) -> Target {

@@ -8,7 +8,7 @@ use windows::Win32::Foundation::HWND;
 use super::capsule::Capsule;
 use super::capture::WinFrames;
 use super::{apps, monitors, uia, winlist};
-use crate::core::desktop::{AppInfo, AppLaunch, Desktop};
+use crate::core::desktop::{AppInfo, AppLaunch, Control, Desktop};
 use crate::core::geometry::{Point, Rect};
 use crate::core::safety::{ElementRef, Pid, Target, WindowStamp};
 
@@ -32,6 +32,14 @@ impl WinDesktop {
 impl Desktop for WinDesktop {
     fn target(&self, at: Point) -> Target {
         uia::target_at(at)
+    }
+
+    /// The menus of an app are windows of their own.
+    fn named(&self, name: &str) -> Vec<Control> {
+        let Some(front) = self.front_window() else { return Vec::new() };
+        let menus = self.windows().into_iter().filter(|w| w.pid == front.pid && w.layer > 0);
+        let windows: Vec<HWND> = menus.map(|w| w.id).chain([front.id]).map(winlist::hwnd).collect();
+        uia::named(&windows, name)
     }
 
     fn focus(&self) -> Target {

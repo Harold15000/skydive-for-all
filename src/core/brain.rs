@@ -2881,7 +2881,8 @@ have changed things since, so only the new image counts. Never repeat what was s
             self.emit(&s, event);
             let latest = capture.latest();
             let is_for_keys = matches!(step.command, Command::Type(_) | Command::Key(_) | Command::OpenApp(_));
-            let what = if is_for_keys { &line } else { &step.name };
+            let is_told_whole = is_for_keys || matches!(step.command, Command::ClickWhen(_));
+            let what = if is_told_whole { &line } else { &step.name };
             let action = (step.name != "wait").then(|| s.ledger.queue(what));
             let context = StepContext {
                 run,
@@ -2967,6 +2968,7 @@ have changed things since, so only the new image counts. Never repeat what was s
                     }
                     let mut event = Event::new(EventKind::Posted, run).turn(turn);
                     event.verb = Some(step.verb().to_string());
+                    event.point = exec.found_at;
                     event.ms = Some(now_ms() - started);
                     event.changed = outcome.changed();
                     self.emit(&s, event);

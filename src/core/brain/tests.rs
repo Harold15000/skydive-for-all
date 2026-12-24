@@ -11,6 +11,7 @@ use crate::core::testkit::{DISPLAY, FakeDesktop, Frames, Recorder};
 
 mod behind;
 mod several;
+mod when;
 
 struct Session {
     brain: Brain,

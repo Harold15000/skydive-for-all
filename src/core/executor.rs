@@ -22,6 +22,7 @@ use super::screens::{OpenAt, holding};
 
 mod answer;
 mod placing;
+mod when;
 pub use placing::Placed;
 use answer::Sent;
 use placing::Placing;
@@ -186,6 +187,10 @@ pub struct Executor {
     /// The last command opened an app that had to be on a given monitor: how that went, for the log.
     pub placed: Option<Placed>,
     placing: Option<Placing>,
+    /// The turn of the last `click_when` that clicked. The model has seen nothing of what came of it.
+    unseen_click: Option<usize>,
+    /// Where the last command clicked, if it was a `click_when`: until then nobody knows it.
+    pub found_at: Option<Point>,
     held_at: Point,
     /// When we send something: what changes right after in a static zone is because of that, not moving on its own.
     acted: VecDeque<f64>,
@@ -327,6 +332,8 @@ impl Executor {
             before_launch: Vec::new(),
             placed: None,
             placing: None,
+            unseen_click: None,
+            found_at: None,
             held_at: Point::default(),
             acted: VecDeque::new(),
             readings: VecDeque::new(),
@@ -361,6 +368,7 @@ impl Executor {
         self.second_look = false;
         self.patch_split = None;
         self.placed = None;
+        self.found_at = None;
         self.note_windows(&ctx.around.shown, &ctx.windows);
         match self.run(step, ctx) {
             Ok(outcome) => outcome,
@@ -411,6 +419,10 @@ impl Executor {
     fn run(&mut self, step: &Step, ctx: &StepContext) -> Result<Outcome, Refusal> {
         self.user()?;
         let command = &step.command;
+        if command.uses_keyboard() && self.unseen_click == Some(ctx.turn) {
+            let message = "you have not seen what click_when opened; look at the new image before you write";
+            return Err(refuse("unseen", message, Rejection::FocusChanged));
+        }
         // Opening an app does not send input: it exits even if the user is holding the talk key.
         if command.sends_input() && !matches!(command, Command::OpenApp(_)) {
             self.wait_keys_up(ctx.run)?;
@@ -455,6 +467,9 @@ impl Executor {
                     return Err(refuse("held", "the mouse button is held; release it first", Rejection::Invalid));
                 }
             }
+        }
+        if let Command::ClickWhen(name) = command {
+            return self.click_when(name, &self.waits_from(ctx), ctx);
         }
         let mut changed = None;
         let mut moved = Vec::new();
@@ -522,12 +537,7 @@ impl Executor {
                 }
             }
         }
-        // A wait is about what the commands before it did, wherever that was. An app that is opening can come up on any screen.
-        let seen = match self.keyboard.as_ref().filter(|k| k.turn == ctx.turn) {
-            Some(k) if k.opening.is_none() => k.frame.clone(),
-            Some(_) => self.expected(ctx).frame,
-            None => frame.clone(),
-        };
+        let seen = self.waits_from(ctx);
         let own = if command.sends_input() { self.own_windows() } else { vec![] };
         self.inject(command, &points, &target, &seen, ctx)?;
         if command.sends_input() {
@@ -547,6 +557,7 @@ impl Executor {
         self.note_keyboard(command, ctx, target.element.clone(), started, latest, windows, front);
         match command {
             Command::Click { kind, .. } => {
+                self.unseen_click = None;
                 if *kind == ClickKind::Left && target.is_field() {
                     self.evidence = Evidence::Focusing;
                 }
@@ -583,6 +594,16 @@ impl Executor {
         Ok(Outcome::Executed { started_at: started, finished_at: now_ms(), changed })
     }
 
+    /// A wait is about what the commands before it did, wherever that was: the image of there. An app that is opening can come up on
+    /// any screen.
+    fn waits_from(&self, ctx: &StepContext) -> Arc<Frame> {
+        match self.keyboard.as_ref().filter(|k| k.turn == ctx.turn) {
+            Some(k) if k.opening.is_none() => k.frame.clone(),
+            Some(_) => self.expected(ctx).frame,
+            None => ctx.frame.clone(),
+        }
+    }
+
     /// A new task starts from what the user focused in the meantime.
     pub fn forget_click(&mut self) {
         self.last_click = None;
@@ -592,6 +613,7 @@ impl Executor {
         self.wrote_in = None;
         self.held_back = 0;
         self.placing = None;
+        self.unseen_click = None;
     }
 
     /// Much of the screen is different: another page, or a dialog covering most of it. What moves on its own (a

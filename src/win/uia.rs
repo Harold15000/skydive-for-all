@@ -14,14 +14,16 @@ use windows::Win32::System::Ole::{SafeArrayDestroy, SafeArrayGetElement, SafeArr
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
     CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest, IUIAutomationElement,
-    IUIAutomationTextPattern, IUIAutomationTreeWalker, IUIAutomationValuePattern, TreeScope_Children,
-    UIA_ControlTypePropertyId, UIA_IsPasswordPropertyId, UIA_NamePropertyId, UIA_ProcessIdPropertyId,
-    UIA_SelectionItemIsSelectedPropertyId, UIA_TextPatternId, UIA_ValuePatternId,
+    IUIAutomationTextPattern, IUIAutomationTreeWalker, IUIAutomationValuePattern, PropertyConditionFlags_IgnoreCase,
+    TreeScope_Children, TreeScope_Descendants, UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId,
+    UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId, UIA_MenuItemControlTypeId, UIA_NamePropertyId,
+    UIA_ProcessIdPropertyId, UIA_SelectionItemIsSelectedPropertyId, UIA_TextPatternId, UIA_ValuePatternId,
 };
 use windows::core::Interface;
 
 use super::ensure_com;
-use crate::core::geometry::Point;
+use crate::core::desktop::{Control, plain_name};
+use crate::core::geometry::{Point, Rect};
 use crate::core::safety::{ElementRef, Pid, Target};
 
 /// A longer field is not read to check what was typed.
@@ -86,12 +88,46 @@ impl Client {
     }
 
     fn reference(&mut self, e: &IUIAutomationElement) -> Option<ElementRef> {
-        // SAFETY: reads from the cache of an element of this client.
-        let (control, pid) = unsafe { (e.CachedControlType().ok()?.0, e.CachedProcessId().ok()? as u32) };
-        let key = runtime_id(e)?;
-        let r = ElementRef { pid, role: role(control), key };
+        let r = identity(e)?;
         self.remember(&r, e);
         Some(r)
+    }
+
+    /// What has this name in a window, each one after those that contain it. A menu can write a shortcut after the name of an
+    /// entry, so all of its entries are looked at.
+    fn named_in(&self, window: HWND, name: &str) -> windows::core::Result<Vec<Control>> {
+        let mut named = Vec::new();
+        // SAFETY: queries of this client, and reads from the cache of what they give.
+        unsafe {
+            let cache = self.uia.CreateCacheRequest()?;
+            for id in [
+                UIA_ControlTypePropertyId, UIA_ProcessIdPropertyId, UIA_NamePropertyId, UIA_BoundingRectanglePropertyId,
+                UIA_IsEnabledPropertyId,
+            ] {
+                cache.AddProperty(id)?;
+            }
+            let mut wanted = self.uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_MenuItemControlTypeId.0))?;
+            for end in ["", "…", "..."] {
+                let text = VARIANT::from(format!("{name}{end}").as_str());
+                let same = self.uia.CreatePropertyConditionEx(UIA_NamePropertyId, &text, PropertyConditionFlags_IgnoreCase)?;
+                wanted = self.uia.CreateOrCondition(&wanted, &same)?;
+            }
+            let in_sight = self.uia.CreatePropertyCondition(UIA_IsOffscreenPropertyId, &VARIANT::from(false))?;
+            let wanted = self.uia.CreateAndCondition(&in_sight, &wanted)?;
+            let found = self.uia.ElementFromHandle(window)?.FindAllBuildCache(TreeScope_Descendants, &wanted, &cache)?;
+            for i in 0..found.Length()? {
+                let e = found.GetElement(i)?;
+                let shown = e.CachedName()?.to_string();
+                if plain_name(&shown) != plain_name(name) {
+                    continue;
+                }
+                let r = e.CachedBoundingRectangle()?;
+                let bounds = Rect::new(r.left as f64, r.top as f64, (r.right - r.left) as f64, (r.bottom - r.top) as f64);
+                let is_enabled = e.CachedIsEnabled()?.as_bool();
+                named.extend(identity(&e).map(|element| Control { name: shown, bounds, is_enabled, element }));
+            }
+        }
+        Ok(named)
     }
 
     /// The element and a few ancestors: if any is a password, the control name.
@@ -182,6 +218,18 @@ pub fn selected_names(list: HWND, most: usize) -> Option<Vec<String>> {
             Some(names)
         }
     })
+}
+
+/// What has this name in these windows. One that does not answer gives nothing.
+pub fn named(windows: &[HWND], name: &str) -> Vec<Control> {
+    with_client(Vec::new(), |c| windows.iter().flat_map(|window| c.named_in(*window, name).unwrap_or_default()).collect())
+}
+
+/// Who it is. It has to come with its type and its process in the cache.
+fn identity(e: &IUIAutomationElement) -> Option<ElementRef> {
+    // SAFETY: reads from the cache of an element.
+    let (control, pid) = unsafe { (e.CachedControlType().ok()?.0, e.CachedProcessId().ok()? as u32) };
+    Some(ElementRef { pid, role: role(control), key: runtime_id(e)? })
 }
 
 fn runtime_id(e: &IUIAutomationElement) -> Option<String> {

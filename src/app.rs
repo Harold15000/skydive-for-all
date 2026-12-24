@@ -656,7 +656,7 @@ impl Shell {
 
     pub fn event(&self, e: &Event) {
         // The own cursor appears as soon as the command is parsed, before the capsule.
-        if e.kind == EventKind::Command
+        if matches!(e.kind, EventKind::Command | EventKind::Posted)
             && let Some(point) = e.point
             && self.lock().cursor == Some(true)
         {
@@ -1283,6 +1283,11 @@ mod tests {
         key.verb = Some("key".into());
         s.event(&key);
         assert_eq!(*flights.lock().unwrap(), vec![(Point::new(300.0, 200.0), true), (Point::new(10.0, 20.0), false)]);
+        // The place of a `click_when` is only known once it has clicked.
+        let mut found = Event::new(EventKind::Posted, 1);
+        (found.verb, found.point) = (Some("click".into()), Some(Point::new(50.0, 60.0)));
+        s.event(&found);
+        assert_eq!(flights.lock().unwrap().last(), Some(&(Point::new(50.0, 60.0), true)));
     }
 
     #[test]
