@@ -499,6 +499,71 @@ fn the_check_does_not_look_at_what_the_user_does() {
     s.brain.shutdown();
 }
 
+/// How it is known, or not, that the user is at something of theirs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Known {
+    /// They click, in the window that was in front.
+    Click,
+    /// The same, where the system does not say which window that is.
+    ClickAnywhere,
+    /// Nobody would tell that they do anything.
+    Nothing,
+}
+
+/// They go on in the same window, with another tab. The check saw the page half loaded, or takes what is done for impossible, and
+/// wants to look again: what there is now is theirs, or can be.
+#[test]
+fn the_check_does_not_look_again_at_what_the_user_does_in_the_same_window() {
+    const WAITS: &[&[&str]] = &[PRESSED, &["wait 100"]];
+    const GIVES_UP: &[&[&str]] = &[PRESSED, &["finish stuck there is nothing here"]];
+    for (replies, known) in [(WAITS, Known::Click), (GIVES_UP, Known::Click), (WAITS, Known::ClickAnywhere), (WAITS, Known::Nothing)] {
+        let (s, screen) = quiet(slowly(300.0, replies));
+        if known == Known::ClickAnywhere {
+            *s.desktop.front.lock().unwrap() = None;
+        }
+        s.desktop.is_deaf.store(known == Known::Nothing, Ordering::SeqCst);
+        s.brain.submit("pulsa el botón");
+        until("the click", || !s.sent().is_empty());
+        screen.show(Screen::with(60));
+        until("the check", || s.model.requests.lock().unwrap().len() == 2);
+        assert!(s.has(EventKind::Told));
+        if known != Known::Nothing {
+            s.brain.user_input(Rejection::TakeoverClick, true);
+        }
+        screen.show(Arc::new(Frame::from_image(Bgra::filled(400, 200, 5, 5, 5), DISPLAY, now_ms())));
+        assert_eq!(s.ending().kind, EventKind::FinishedUnverified, "{replies:?} {known:?}: {:?}", s.kinds());
+        assert_eq!(s.model.requests.lock().unwrap().len(), 2, "{replies:?} {known:?}");
+        s.brain.shutdown();
+    }
+}
+
+/// On Linux what is drawn shows in the captures, so it is taken away for the image of the check. What there was until the user
+/// went to their mail has it, and what there is without it is the mail.
+#[test]
+fn with_a_mark_the_check_does_not_look_at_where_the_user_went_either() {
+    let looked = Arc::new(Mutex::new(vec![]));
+    let seen = looked.clone();
+    let mut model = ScriptedModel::new(move |r| {
+        if !is_check(r) {
+            return vec!["click 100 50".into(), "circle 60 140 20".into(), "done".into()];
+        }
+        seen.lock().unwrap().push((r.frame.signature[0], r.frame.signature[SIGNATURE_CELLS - 1]));
+        vec!["done".into()]
+    });
+    model.line_ms = 5.0;
+    let (s, screen) = quiet(model);
+    s.drawn.captured.store(true, Ordering::SeqCst);
+    s.desktop.is_deaf.store(true, Ordering::SeqCst);
+    s.brain.submit("pulsa el botón y rodéame el otro");
+    until("the click", || !s.sent().is_empty());
+    screen.show(Screen::with(60));
+    until("told", || s.has(EventKind::Told));
+    goes_elsewhere(&s, &screen);
+    assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
+    assert_eq!(*looked.lock().unwrap(), [(200, 60)]);
+    s.brain.shutdown();
+}
+
 /// Nobody touched anything: it is what the task opened, which took its time.
 #[test]
 fn a_window_that_comes_up_on_its_own_is_of_the_task() {

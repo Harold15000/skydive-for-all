@@ -214,12 +214,24 @@ impl Inner {
         }
     }
 
-    /// On this monitor there is now what the user went to, and not what the task did.
+    /// The user has got to something of theirs since they were told: a new image of the screens would show it.
+    pub(super) fn is_theirs(&self) -> bool {
+        matches!(self.since_told().0, Since::Touched | Since::Gone)
+    }
+
+    /// On this monitor there is now what the user does, or there can be, and not what the task did: the check does not look at it
+    /// again.
     pub(super) fn is_out_of_sight(&self, display: &Rect) -> bool {
         let (since, now) = self.since_told();
-        // By its middle: the edges of a maximized window can be on the monitor next to it.
+        let is_theirs = match since {
+            Since::Touched | Since::Gone => true,
+            Since::AnotherWindow => false,
+            // They have had time to go on with something, and nobody would know.
+            Since::Nothing => self.has_told() && !self.desktop.hears_user(),
+        };
+        // By its middle: the edges of a maximized window can be on the monitor next to it. Without a window, it can be any.
         let middle = now.map(|w| Point::new(w.bounds.x + w.bounds.w / 2.0, w.bounds.y + w.bounds.h / 2.0));
-        since == Since::Gone && middle.is_some_and(|middle| display.contains(middle))
+        is_theirs && middle.is_none_or(|middle| display.contains(middle))
     }
 
     /// The app in front and its window, for the task: once the user has been told that it is done, the one that they go to is not

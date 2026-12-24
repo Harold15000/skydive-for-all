@@ -1296,6 +1296,36 @@ fn the_check_stays_on_the_monitor_of_the_task() {
     }
 }
 
+/// It did something on two monitors, so its check sees all of them: but not once the user has gone to one.
+#[test]
+fn the_check_of_several_monitors_does_not_show_where_the_user_went() {
+    for has_gone in [false, true] {
+        let several = Several::three();
+        for screen in several.all.lock().unwrap().iter() {
+            screen.is_timed.store(true, Ordering::SeqCst);
+        }
+        let mut model = turns(&[&["screen 1", "click 400 240", "screen 2", "click 100 50", "done"]]);
+        model.line_ms = 5.0;
+        let s = over(&several, model);
+        // Nobody would tell that they do anything: all that shows is that another window is in front.
+        s.desktop.is_deaf.store(has_gone, Ordering::SeqCst);
+        s.brain.submit("pulsa los dos botones");
+        until("the clicks", || s.sent().len() == 2);
+        several.one("main").paint(0.5, 1.0, 60);
+        until("told", || s.kinds().contains(&EventKind::Told));
+        if has_gone {
+            s.desktop.bring(77, 12, "mail", several.one("right").monitor.rect);
+        }
+        several.one("right").paint(0.0, 1.0, 5);
+        assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
+        let requests = s.requests();
+        assert_eq!(requests.len(), 2, "the order and its check");
+        let of = |id: &str| images(&requests[1]).contains(&image_of(&several, id));
+        assert_eq!((of("main"), of("right")), (true, !has_gone), "{has_gone}: {:?}", shown(&requests[1]));
+        s.brain.shutdown();
+    }
+}
+
 #[test]
 fn the_check_does_nothing_on_the_monitor_of_the_user() {
     for is_deaf in [true, false] {

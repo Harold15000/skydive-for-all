@@ -1818,21 +1818,28 @@ if it is still to be done, or end the task."
                     stage.show_all();
                 }
             }
-            let mut shows_all = stage.as_mut().filter(|s| s.shows_all());
+            // Once the user is at something of theirs, the check only gets the image that it already had.
+            let is_theirs = || self.is_theirs();
+            let stop_looking = || stop_waiting() || is_theirs();
+            let mut shows_all = stage.as_mut().filter(|s| s.shows_all() && !is_theirs());
             // Where the marks appear in captures (Linux), the model receives one without them.
             let asked = now_ms();
-            let hidden = self.marks.without_marks(asked, |since| {
-                let clean = settled(&*frames, since, None, 400.0, &stop_waiting);
-                if let Some(stage) = &mut shows_all {
-                    stage.look_around(since, 400.0, &stop_waiting);
-                }
-                clean
-            });
+            let hidden = if is_theirs() {
+                None
+            } else {
+                self.marks.without_marks(asked, |since| {
+                    let clean = settled(&*frames, since, None, 400.0, &stop_looking);
+                    if let Some(stage) = &mut shows_all {
+                        stage.look_around(since, 400.0, &stop_looking);
+                    }
+                    clean
+                })
+            };
             if let Some(stage) = shows_all.filter(|_| hidden.is_none()) {
-                stage.look_around(recent, LOOK_AROUND_MS, &stop_waiting);
+                stage.look_around(recent, LOOK_AROUND_MS, &stop_looking);
             }
             let frame = match hidden {
-                Some(Some(clean)) => {
+                Some(Some(clean)) if !is_theirs() => {
                     let s = self.lock();
                     s.task_log.write(
                         "marks_hidden",
