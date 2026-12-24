@@ -98,7 +98,15 @@ impl Fonts {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many letters have been measured on this thread, for the tests of what it costs: the time depends on the computer.
+    static MEASURED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn measure(font: &FontVec, em: f64, text: &str) -> f64 {
+    #[cfg(test)]
+    MEASURED.set(MEASURED.get() + text.chars().count());
     let scaled = font.as_scaled(px_scale(font, em as f32));
     let mut width = 0.0;
     let mut prev = None;
@@ -735,14 +743,14 @@ mod tests {
     fn a_label_as_long_as_a_page_is_cut_at_once() {
         let Some(fonts) = fonts() else { return };
         let page = "words ".repeat(2_000);
-        let took = (0..20).map(|_| {
-            let began = std::time::Instant::now();
-            assert!(ellipsize(&fonts.regular, 14.0, &page, 300.0).ends_with('…'));
-            began.elapsed()
-        });
-        // The best one: the computer can be busy.
-        let best = took.min().unwrap();
-        assert!(best.as_millis() < 50, "{best:?}");
+        // How many letters are measured to cut it, besides going over all of it once.
+        let cost = |text: &str| {
+            MEASURED.set(0);
+            assert!(ellipsize(&fonts.regular, 14.0, text, 300.0).ends_with('…'));
+            MEASURED.get() - text.len()
+        };
+        assert_eq!(cost(&page), cost(&page[..600]), "a longer one does not cost more");
+        assert!(cost(&page) < 1_000, "{}", cost(&page));
         // As it was cut before: as many letters as fit.
         let cut = ellipsize(&fonts.regular, 14.0, &page, 300.0);
         let longer = format!("{}{}…", cut.trim_end_matches('…'), &page[cut.len() - '…'.len_utf8()..][..2]);
