@@ -1799,6 +1799,71 @@ fn control_taken_while_a_reply_draws_counts_at_its_end_unless_the_task_ends_ther
     }
 }
 
+/// It writes `first`, slowly, and `then` if it is asked again. The user takes control once it has drawn something, and `after` is what
+/// happens next. How it ends, how many things were sent, and how many times the model was asked.
+fn taken_while_it_draws(
+    first: &'static [&'static str],
+    then: &'static [&'static str],
+    after: impl FnOnce(&Session),
+) -> (EventKind, Option<Rejection>, usize, usize) {
+    let turn = AtomicUsize::new(0);
+    let s = written_slowly(150.0, move |_| {
+        let lines = [first, then].get(turn.fetch_add(1, Ordering::SeqCst)).copied().unwrap_or(&["done"]);
+        lines.iter().map(|l| l.to_string()).collect()
+    });
+    s.brain.submit("press the button and show me the other one");
+    drawn(&s, 1);
+    assert!(s.brain.inner.user_input(Rejection::TakeoverClick, true), "it is held");
+    after(&s);
+    let end = s.ending();
+    let (sent, asked) = (s.sent().len(), s.model.requests.lock().unwrap().len());
+    s.brain.shutdown();
+    (end.kind, end.reason, sent, asked)
+}
+
+const TAKEN: (EventKind, Option<Rejection>) = (EventKind::Stopped, Some(Rejection::TakeoverClick));
+
+/// It says that it is done, but nobody has seen the result: the check would press what it finds missing with the mouse in the hands
+/// of the user.
+#[test]
+fn control_taken_while_a_reply_draws_counts_before_its_result_is_checked() {
+    let end = taken_while_it_draws(&["click 100 50", "circle 60 140 20", "note seen", "done"], &["key enter", "done"], |_| {});
+    assert_eq!(end, (TAKEN.0, TAKEN.1, 1, 1));
+}
+
+/// They have gone somewhere else, so the screen is another one: it is not for the task to look at it and go on there.
+#[test]
+fn control_taken_while_a_reply_draws_counts_when_the_screen_changes_too() {
+    let end = taken_while_it_draws(&["circle 60 140 20", "note seen", "done"], &["click 100 50", "done"], |s| {
+        let mail = Bgra::filled(400, 200, 5, 5, 5);
+        *s.frames.0.lock().unwrap() = Some(Arc::new(Frame::from_image(mail, DISPLAY, now_ms())));
+    });
+    assert_eq!(end, (TAKEN.0, TAKEN.1, 0, 1));
+}
+
+/// A noise cuts the reply off, and it says nothing: the task would go on where it was.
+#[test]
+fn control_taken_while_a_reply_draws_counts_after_a_noise() {
+    const REPLY: &[&str] = &["circle 60 140 20", "note seen", "click 100 50", "done"];
+    let end = taken_while_it_draws(REPLY, &["click 100 50", "done"], |s| {
+        let held = s.brain.gate.advance(true, false);
+        s.brain.inner.hold_for_speech(held);
+        sleep_ms(30.0);
+        s.brain.resume_after_noise(s.brain.gate.release_holding(held).unwrap());
+    });
+    assert_eq!(end, (TAKEN.0, TAKEN.1, 0, 1));
+}
+
+/// But not if they say something else: that is what they want now.
+#[test]
+fn control_taken_while_a_reply_draws_gives_way_to_other_words() {
+    const REPLY: &[&str] = &["circle 60 140 20", "note seen", "click 100 50", "done"];
+    let end = taken_while_it_draws(REPLY, &["click 200 100", "done"], |s| {
+        s.brain.submit("no, press the other one");
+    });
+    assert_eq!((end.0, end.2), (EventKind::Finished, 1), "{end:?}");
+}
+
 #[test]
 fn a_step_with_the_keyboard_goes_on_when_the_user_pauses() {
     let turn = std::sync::atomic::AtomicUsize::new(0);

@@ -193,7 +193,7 @@ struct TurnResult {
     /// Something else came in the middle, if only a noise: it did not get to its end.
     is_void: bool,
     pacing: Pacing,
-    /// The user took control while it drew, and it ended the task: it counts if the task goes on after all.
+    /// It only drew, with no step for the user, and they took control meanwhile: it counts if the task goes on.
     held: Option<Rejection>,
     /// The image that its last commands were for, and what they did.
     frame: Arc<Frame>,
@@ -1711,6 +1711,8 @@ if it is still to be done, or end the task."
         // With several monitors: what the model knows of them, and what its last reply did.
         let mut stage: Option<Stage> = None;
         let mut acted: Option<Acted> = None;
+        // The user took control while the last reply drew.
+        let mut held: Option<Rejection> = None;
         let stop_waiting = || self.shut.load(Ordering::SeqCst);
         while limit.is_none_or(|l| turns < l) {
             turns += 1;
@@ -1724,6 +1726,13 @@ if it is still to be done, or end the task."
                     sleep_ms(10.0);
                     if self.shut.load(Ordering::SeqCst) {
                         return Err(TaskError::Cancelled);
+                    }
+                }
+                // The task goes on after that reply, so it counts now. Not if they have said something since: that is what they want.
+                if let Some(reason) = held.take() {
+                    let has_words = !self.lock().pending.is_empty();
+                    if !has_words {
+                        self.take_over(reason);
                     }
                 }
                 frame = None;
@@ -1853,6 +1862,7 @@ if it is still to be done, or end the task."
             first = false;
             let result = self.turn(exec, frame, stage.as_mut())?;
             acted = Some(result.acted);
+            held = result.held;
             {
                 let s = self.lock();
                 // Reading something long takes one turn per screen.
@@ -1936,14 +1946,13 @@ if it is still to be done, or end the task."
                     {
                         drop(s);
                         if !self.must_hold() {
-                            if let Some(reason) = result.held {
-                                self.take_over(reason);
-                                break;
-                            }
-                            self.push_back();
-                            // The other way may be on another monitor.
-                            if let Some(stage) = &mut stage {
-                                stage.show_all();
+                            // With the user in control, there is no other way to try.
+                            if held.is_none() {
+                                self.push_back();
+                                // The other way may be on another monitor.
+                                if let Some(stage) = &mut stage {
+                                    stage.show_all();
+                                }
                             }
                             continue;
                         }
@@ -3311,13 +3320,8 @@ on the current screen, or note what you need from it first."
             if let Some(at) = self.await_user(step, (&frame, current_until), stage.is_some(), run, turn, &log) {
                 pacing = Pacing { input: Some(at), wait: None, click: None };
             }
-        } else if let Some(reason) = self.marks.reply_over().filter(|_| !void) {
-            // It only drew, with no step for the user, and they took control meanwhile.
-            if goes_on {
-                self.take_over(reason);
-            } else if ending.is_some() {
-                held = Some(reason);
-            }
+        } else {
+            held = self.marks.reply_over();
         }
         // Speech cancelled this request, so its end is not a task failure.
         if let Some(lost) = lost {
