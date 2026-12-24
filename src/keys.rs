@@ -42,9 +42,9 @@ fn own_type_gap(os: Os) -> f64 {
         // Notepad of Windows 11 loses or repeats characters that arrive in a burst; one per call with 15 ms between them was exact
         // in 30 of 30 Freefall tests. Nobody has seen yet whether they all arrive with less.
         Os::Windows => 15.0,
-        // Nobody has looked for a shorter one. It hardly matters: a piece of text from the executor goes in one event, and the pause
-        // is only between two events of a piece.
-        Os::Mac => 15.0,
+        // 23,296 letters arrived, at rest and with the computer busy, in the pages of a browser and in a text box of the system. It
+        // hardly matters: a piece of text from the executor goes in one event, and the pause is only between two events of a piece.
+        Os::Mac => 5.0,
         // Every letter arrived, at rest and with the computer busy, in a browser and in a terminal, alone and with an input method in
         // between, and in X11 windows: accents, line breaks, emojis of up to seven characters, and so many different ones in a row
         // that the key map has to change.
@@ -425,6 +425,11 @@ mod tests {
         assert_eq!(joined(&marks), (marks.clone(), false));
         let spaces = format!("x{}y", " ".repeat(45));
         assert_eq!(joined(&spaces), (spaces.clone(), true));
+    }
+
+    #[test]
+    fn the_mac_and_linux_type_fast_everywhere() {
+        assert_eq!([Os::Mac, Os::Linux].map(|os| type_gap(os, None)), [5.0, 5.0]);
     }
 
     #[test]
