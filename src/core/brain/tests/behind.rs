@@ -264,6 +264,21 @@ fn what_was_done_is_not_impossible() {
     }
 }
 
+/// It presses two buttons in one reply, and the screen changes after both. Nobody knows which one it is of, so the user is not told
+/// yet. But something came of them: the check hears of it, and that it cannot be done is no answer either.
+#[test]
+fn what_came_of_two_clicks_is_not_impossible() {
+    const BOTH: &[&str] = &["click 300 150", "click 100 50", "done"];
+    let (s, screen) = quiet(in_turns(&[BOTH, OFF, &["done"]]));
+    s.brain.submit("guarda y pide ayuda");
+    until("the clicks", || s.sent().len() == 2);
+    screen.show(pressed());
+    assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
+    assert!(!s.has(EventKind::Told), "{:?}", s.kinds());
+    assert!(s.asked("The screen changed after what you sent") && s.asked("finish stuck is not an answer"));
+    s.brain.shutdown();
+}
+
 /// The button did nothing.
 #[test]
 fn if_the_screen_did_not_change_it_can_be_impossible() {

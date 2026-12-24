@@ -1936,11 +1936,11 @@ if it is still to be done, or end the task."
                     s = self.lock();
                 }
                 if s.pending.is_empty() && !self.stopping() {
-                    // It was sent and the screen answered, and maybe the user knows that it is done. It looks once more, and if it
-                    // says the same, nobody knows.
+                    // It was sent and the screen answered, whichever command that was of, and maybe the user knows that it is done. It
+                    // looks once more, and if it says the same, nobody knows.
                     if let Ending::Stuck(why) = &ending
                         && s.verifying
-                        && (s.told.is_some() || exec.has_answered())
+                        && (s.told.is_some() || exec.has_reacted())
                     {
                         if was_stuck {
                             self.conclude(&mut s, Ending::Unverified(why.clone()));
@@ -2384,7 +2384,7 @@ have changed things since, so only the new image counts. Never repeat what was s
         let app = front.as_ref().and_then(|f| f.name.clone());
         let blocked = is_blocked_app(options.os, app.as_deref());
         let is_check = self.lock().verifying;
-        let has_answered = is_check && exec.has_answered();
+        let has_reacted = is_check && exec.has_reacted();
         self.lessons.context.wait_found();
 
         let mut s = self.lock();
@@ -2459,7 +2459,7 @@ have changed things since, so only the new image counts. Never repeat what was s
         let notes = s.ledger.notes_block();
         let screen = stage.as_deref().map(Stage::number);
         let mut earlier = if options.max_images > 1 { s.earlier_screens.see(&frame, app.clone(), screen, blocked) } else { vec![] };
-        if has_answered {
+        if has_reacted {
             focus_text += behind::ANSWERED;
             // With the chain, no earlier image goes.
             if chain.is_none() && s.earlier_screens.add_kept(&mut earlier) {
