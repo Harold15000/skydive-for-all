@@ -43,8 +43,10 @@ fn own_type_gap(os: Os) -> f64 {
         // Nobody has looked for a shorter one. It hardly matters: the text goes eight characters to an event, and the pause is only
         // between two events of the same piece, which takes emojis of several characters.
         Os::Mac => 15.0,
-        // Nobody has looked for a shorter one with emojis, in a terminal or with the computer busy.
-        Os::Linux => 15.0,
+        // Every letter arrived, at rest and with the computer busy, in a browser and in a terminal, alone and with an input method in
+        // between, and in X11 windows: accents, line breaks, emojis of up to seven characters, and so many different ones in a row
+        // that the key map has to change.
+        Os::Linux => 5.0,
     }
 }
 
