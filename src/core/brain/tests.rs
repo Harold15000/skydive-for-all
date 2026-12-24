@@ -68,6 +68,8 @@ fn session_over(
     let mut options = BrainOptions::new(Os::Windows);
     // In tests, the reflection does not wait for 6 s of silence.
     options.reflect_quiet_ms = 80.0;
+    // Nor is it told what time it is, unless the test is about that.
+    options.local_time = || None;
     tune(&mut options);
     let desktop = Arc::new(FakeDesktop::notepad(7));
     let marks = crate::core::marks::Board::new();
@@ -174,6 +176,35 @@ fn finishes_after_looking_at_the_result() {
     assert_eq!(task[0]["sent"], 1);
     assert_eq!(s.logged("command_executed").len(), 1);
     assert_eq!(s.logged("checking_result").len(), 1);
+    s.brain.shutdown();
+}
+
+/// «Tomorrow», «in ten minutes»: nobody told the model from when.
+#[test]
+fn each_order_says_what_time_it_is() {
+    static TIMES: Mutex<Vec<&str>> = Mutex::new(vec![]);
+    *TIMES.lock().unwrap() = vec!["Friday 25 December 2026, 00:04", "Thursday 24 December 2026, 23:58"];
+    let (lessons, memory) = (Arc::new(Lessons::in_memory()), Arc::new(Memory::in_memory(Os::Windows)));
+    let s = session_tuned(ScriptedModel::new(|_| vec!["answer listo".into()]), lessons, memory, |o| {
+        o.local_time = || TIMES.lock().unwrap().pop().map(str::to_string);
+    });
+    s.next_task("pon una alarma en diez minutos");
+    s.next_task("y otra para mañana");
+    let requests = s.model.requests.lock().unwrap().clone();
+    let (first, last) = (&requests[0], requests.last().unwrap());
+    // Right before what is asked. The orders that ended keep theirs.
+    let said = |request: &Value| {
+        let texts = texts_of(request);
+        let is_order = |t: &&[String]| t[1].starts_with("Instruction: ");
+        texts.windows(2).filter(is_order).map(|t| t.join(" ")).collect::<Vec<_>>()
+    };
+    let orders = [
+        "It is Thursday 24 December 2026, 23:58. Instruction: pon una alarma en diez minutos",
+        "It is Friday 25 December 2026, 00:04. Instruction: y otra para mañana",
+    ];
+    assert_eq!((said(first), said(last)), (vec![orders[0].to_string()], orders.map(str::to_string).to_vec()));
+    // What OpenAI keeps from one order to the next does not have it: it would be paid whole each minute.
+    assert_eq!(first["input"][0], last["input"][0]);
     s.brain.shutdown();
 }
 
@@ -595,6 +626,50 @@ fn memory_with_calculator() -> Arc<Memory> {
     };
     memory.apply(recipe, &HashSet::new(), "entry").unwrap();
     memory
+}
+
+/// With half a sentence it waits for the rest, and then it answers.
+fn answers_the_whole_sentence(r: &Request) -> Vec<String> {
+    let is_whole = |m: &Message| m.content.starts_with(MORE) || m.content.starts_with("The user's whole sentence");
+    if r.history.iter().any(is_whole) { vec!["answer listo".into()] } else { vec!["done".into()] }
+}
+
+/// A recipe is looked for with the first words, before anybody knows how the sentence ends. This one, in Gmail, ends by sending it.
+#[test]
+fn a_recipe_leaves_when_the_sentence_ends_up_asking_for_something_else() {
+    let first = "escribe un correo a ana@example.com con Gmail";
+    for (more, said) in [("pero no lo mandes", Said::More), ("Escribe un correo a ana@example.com con Outlook.", Said::Retold)] {
+        let folder = std::env::temp_dir().join(format!("{}-withdrawn-{}", crate::brand::TECH, std::process::id()));
+        let memory = Arc::new(Memory::load(folder.join("recipes.json"), Os::Windows));
+        let s = session_with(ScriptedModel::new(answers_the_whole_sentence), Arc::new(Lessons::in_memory()), memory);
+        let held = s.speak(first);
+        until("the recipe of the first words", || s.asked("tested on others"));
+        let given = s.logged("recipes_searched")[0]["found"].clone();
+        s.brain.end_live(held, Some((more.into(), said)), None);
+        assert_eq!(s.ending().kind, EventKind::Answered);
+        let texts = texts_of(s.model.requests.lock().unwrap().last().unwrap());
+        let at = |what: &str| texts.iter().position(|t| t.contains(what)).unwrap_or_else(|| panic!("{what}: {texts:?}"));
+        let taken_back = &texts[at("do not fit after all")];
+        assert!(at(more) < at("do not fit after all") && taken_back.contains("Gmail"), "{texts:?}");
+        assert_eq!(s.logged("recipes_searched").last().unwrap()["taken_back"], given);
+        // Nor does it count as one that worked.
+        let recipes = s.memory.export()["recipes"].clone();
+        assert!(recipes.as_array().unwrap().iter().all(|r| r["uses"].as_u64().unwrap_or(0) == 0), "{recipes}");
+        s.brain.shutdown();
+    }
+}
+
+/// With more to do besides, it is still for what they asked.
+#[test]
+fn a_recipe_stays_when_the_sentence_goes_on() {
+    let s = session_with(ScriptedModel::new(answers_the_whole_sentence), Arc::new(Lessons::in_memory()), memory_with_calculator());
+    let held = s.speak("calcula 25 por 4 en la calculadora");
+    until("the recipe of the first words", || s.asked(RECIPES_LEAD));
+    s.brain.end_live(held, Some(("y luego abre el bloc de notas y escribe el resultado con la fecha de hoy".into(), Said::More)), None);
+    assert_eq!(s.ending().kind, EventKind::Answered);
+    assert!(!s.asked("do not fit after all"));
+    assert_eq!((s.recipe("uses"), s.recipe("wins")), (1.into(), 1.into()));
+    s.brain.shutdown();
 }
 
 /// Click, click and done: three steps, which is when a task is worth a reflection.

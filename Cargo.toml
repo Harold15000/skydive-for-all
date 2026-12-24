@@ -78,6 +78,8 @@ features = [
 ]
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# The time where the user is.
+libc = "0.2"
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }

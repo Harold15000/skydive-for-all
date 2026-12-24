@@ -105,6 +105,8 @@ pub struct BrainOptions {
     pub only_new_windows: Option<NewWindows>,
     /// With several monitors: which ones it may see, and where apps open.
     pub rules: ReadRules,
+    /// The date and the time where the user is, in words.
+    pub local_time: fn() -> Option<String>,
 }
 
 impl BrainOptions {
@@ -122,6 +124,7 @@ impl BrainOptions {
             reflect_quiet_ms: reflect::QUIET_MS,
             only_new_windows: None,
             rules: Arc::new(Rules::default),
+            local_time: super::clock::local_time,
         }
     }
 }
@@ -192,8 +195,10 @@ struct Draft {
     from: usize,
     started: f64,
     said: Vec<String>,
-    /// How many chunks of `said` have already been searched in the recipes.
-    searched: usize,
+    /// Where the last sentence begins in `said`: the rest are more words of it.
+    sentence: usize,
+    /// The recipes for all of `said` have been looked for.
+    is_searched: bool,
     given: Vec<String>,
     /// All the apps that were in front, and the one that is now.
     apps: Vec<String>,
@@ -1728,7 +1733,7 @@ if it is still to be done, or end the task."
                     s.unseen.clear();
                 }
                 self.take_words(&mut s, first, &frame.geometry, stage.as_ref());
-                Self::compact(&mut s, options.os);
+                self.compact(&mut s);
                 is_new
             };
             first = false;
@@ -1972,7 +1977,13 @@ different way is left."
     }
 
     /// A long task keeps what came before it, its words, what was done, and the last steps; the images were never here.
-    fn compact(s: &mut State, os: Os) {
+    /// What time it is for the user, for «tomorrow» or «in ten minutes». It goes with the order: in the instructions, which are the
+    /// same for all of them, OpenAI would have to read them again each minute.
+    fn tell_time(&self, history: &mut Vec<Message>) {
+        history.extend((self.options.local_time)().map(|time| Message::user(format!("It is {time}."))));
+    }
+
+    fn compact(&self, s: &mut State) {
         if s.history.len() <= 40 {
             return;
         }
@@ -1981,7 +1992,8 @@ different way is left."
         let mut history: Vec<Message> = s.before.iter().cloned().collect();
         s.draft.from = history.len();
         s.last_from = s.draft.from;
-        history.push(Message::user(format!("The task so far.\n{}", s.ledger.summary(os.owner_machine()))));
+        self.tell_time(&mut history);
+        history.push(Message::user(format!("The task so far.\n{}", s.ledger.summary(self.options.os.owner_machine()))));
         history.extend(found);
         history.extend(tail);
         s.history = history;
@@ -2011,10 +2023,23 @@ have changed things since, so only the new image counts. Never repeat what was s
             let opens = first && index == 0 && s.interrupted.is_none();
             // For learning: everything said, and if a new phrase arrived with the task already in progress.
             if !continues {
-                if !s.draft.said.is_empty() && matches!(words.said, Said::Whole | Said::Live) {
-                    s.draft.corrected = true;
+                match words.said {
+                    Said::Whole | Said::Live => {
+                        s.draft.corrected |= !s.draft.said.is_empty();
+                        s.draft.sentence = s.draft.said.len();
+                    }
+                    Said::More => {}
+                    // It comes whole, and some of the words that were heard first may not be in it.
+                    Said::Retold => {
+                        let sentence = s.draft.sentence;
+                        s.draft.said.truncate(sentence);
+                    }
                 }
                 s.draft.said.push(words.text.clone());
+                s.draft.is_searched = false;
+            }
+            if continues || matches!(words.said, Said::Whole | Said::Live) {
+                self.tell_time(&mut s.history);
             }
             let lead = match words.said {
                 _ if continues => "The user gives control back: go on with that task.",
@@ -2167,11 +2192,16 @@ have changed things since, so only the new image counts. Never repeat what was s
         let learned = self.memory.is_enabled();
         // Recipes for what the user asks: with the first words and with each new piece. They follow their words, not
         // the fixed block, so the prompt cache does not change.
-        if learned && s.draft.searched < s.draft.said.len() {
-            s.draft.searched = s.draft.said.len();
-            let found = self.memory.search(&s.draft.said.join(" "), app.as_deref(), &s.draft.given);
+        if learned && !s.draft.is_searched {
+            s.draft.is_searched = true;
+            let said = s.draft.said.join(" ");
+            let unfit = self.memory.unfit(&said, &s.draft.given);
+            let taken_back: Vec<&String> = unfit.iter().map(|r| &r.id).collect();
+            s.draft.given.retain(|id| !taken_back.contains(&id));
+            s.history.extend(memory::taken_back_text(&unfit).map(Message::user));
+            let found = self.memory.search(&said, app.as_deref(), &s.draft.given);
             let ids: Vec<String> = found.recipes.iter().map(|r| r.id.clone()).collect();
-            s.task_log.write("recipes_searched", json!({"micros": found.micros, "found": ids}));
+            s.task_log.write("recipes_searched", json!({"micros": found.micros, "found": ids, "taken_back": taken_back}));
             if let Some(text) = memory::given_text(&found.recipes, options.os.owner_machine()) {
                 s.draft.given.extend(ids);
                 s.history.push(Message::user(text));
