@@ -4,7 +4,7 @@
 //! (a transparent 1×1 buffer, stretched) and come back as soon as it is done. They live on their own thread, with their own
 //! connection; without marks, there are no layers.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::os::fd::OwnedFd;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -40,6 +40,28 @@ const REOPEN_MS: f64 = 1_000.0;
 const HIDE_WAIT_MS: f64 = 250.0;
 /// Content buffers at most: the one shown, the one released, and one more.
 const MAX_BUFFERS: usize = 3;
+/// How long it is remembered what was painted again.
+const REMEMBER_MS: f64 = 1_000.0;
+/// If it is more than this part of a monitor, it is not: other things change there too.
+const MOST_OF_IT: f64 = 0.1;
+
+/// What the layers have painted again lately, and when.
+static REPAINTED: Mutex<VecDeque<(f64, Vec<Rect>)>> = Mutex::new(VecDeque::new());
+
+fn remember(changed: Vec<Rect>, monitor: Rect, now: f64) {
+    let mut repainted = REPAINTED.lock().unwrap_or_else(|e| e.into_inner());
+    repainted.retain(|(at, _)| now - at < REMEMBER_MS);
+    if changed.iter().map(|r| r.w * r.h).sum::<f64>() <= MOST_OF_IT * monitor.w * monitor.h {
+        repainted.push_back((now, changed));
+    }
+}
+
+/// Where the marks have been painted again since then, the last ones first. The marks come out in the captures, and by this it is
+/// known that what has changed on the screen is only them.
+pub fn repainted(since: f64) -> Vec<Rect> {
+    let repainted = REPAINTED.lock().unwrap_or_else(|e| e.into_inner());
+    repainted.iter().rev().take_while(|(at, _)| *at >= since).flat_map(|(_, rects)| rects.iter().copied()).collect()
+}
 
 #[derive(Default)]
 struct Wanted {
@@ -642,12 +664,13 @@ impl Layer {
         self.surface.attach(Some(&buf.buffer), 0, 0);
         buf.released.store(false, Ordering::SeqCst);
         self.stretch(scale, (lw, lh));
+        let changed = drawing.changes(self.shown.as_deref().unwrap_or(&Drawing::default()));
         let damage: Vec<Px> = if self.whole {
             vec![(0, 0, bw, bh)]
         } else {
-            let changed = drawing.changes(self.shown.as_deref().unwrap_or(&Drawing::default()));
             changed.iter().filter_map(|r| pixels(r, origin, scale, (bw, bh))).collect()
         };
+        remember(changed, monitor, now_ms());
         for (x, y, w, h) in damage {
             if self.surface.version() >= 4 {
                 self.surface.damage_buffer(x as i32, y as i32, w as i32, h as i32);
@@ -931,6 +954,21 @@ mod tests {
                 _ => sleep_ms(1.0),
             }
         }
+    }
+
+    #[test]
+    fn it_is_known_for_a_while_what_was_painted_again() {
+        let monitor = Rect::new(0.0, 0.0, 1000.0, 1000.0);
+        let bar = |x: f64| Rect::new(x, 0.0, 10.0, 200.0);
+        REPAINTED.lock().unwrap().clear();
+        remember(vec![bar(1.0), bar(2.0)], monitor, 1_000.0);
+        // A light that dims the screen is painted everywhere: what changes there may be something else.
+        remember(vec![Rect::new(0.0, 0.0, 1000.0, 900.0), bar(3.0)], monitor, 1_016.0);
+        remember(vec![bar(4.0)], monitor, 1_033.0);
+        assert_eq!(repainted(1_020.0), [bar(4.0)]);
+        assert_eq!(repainted(900.0), [bar(4.0), bar(1.0), bar(2.0)], "the last ones first");
+        remember(vec![bar(5.0)], monitor, 2_010.0);
+        assert_eq!(repainted(0.0), [bar(5.0), bar(4.0)], "it does not grow for ever");
     }
 
     /// The one of a request to the model, and the one of a magnifier that another program asks for.

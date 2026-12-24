@@ -87,6 +87,11 @@ impl Shared {
         }
     }
 
+    /// While only what the app draws moves, nobody needs to see it: nobody has looked, and what follows the screen is at rest.
+    pub fn is_only_glanced(&self) -> bool {
+        !self.wants_news() && self.eye().is_some_and(|eye| eye.pause(self.monitor.rect, now_ms()) > 0.0)
+    }
+
     /// Nothing has changed until then.
     pub fn checked(&self, at: f64) {
         if at > f64::from_bits(self.checked_at.load(Ordering::SeqCst)) {
@@ -404,6 +409,25 @@ mod tests {
         drop(eye);
         let _ = waits(&told);
         assert!(waits(&told) < 30.0, "it is no longer there");
+    }
+
+    #[test]
+    fn what_only_the_app_moves_is_glanced_at_until_somebody_looks() {
+        let capture = Capture::start(monitor(), Trouble::default(), 5_000.0, |_| {});
+        let shared = &capture.shared;
+        shared.show(image(90), now_ms(), now_ms());
+        assert!(!shared.is_only_glanced(), "nothing of the app moves");
+        let eye: Arc<dyn Eye> = Arc::new(Drawing);
+        capture.follow(&eye);
+        assert!(shared.is_only_glanced());
+        sleep_ms(2.0);
+        capture.latest();
+        assert!(!shared.is_only_glanced(), "somebody looks, and has to see it as it is");
+        sleep_ms(2.0);
+        shared.show(image(90), now_ms(), now_ms());
+        assert!(shared.is_only_glanced());
+        drop(eye);
+        assert!(!shared.is_only_glanced(), "it is no longer there");
     }
 
     #[test]
