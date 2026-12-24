@@ -199,17 +199,18 @@ impl Hunt {
         let Some(chase) = &mut self.chase else { return 0 };
         let was_lost = chase.is_lost();
         if !was_lost {
-            // Only the mark has moved, after what it follows. Two in a row are looked at, in case what is new is too faint.
+            if veil.hides(&chase.area()) > BLIND {
+                return LATE;
+            }
+            // Only the mark has moved, after what it follows. Two in a row are looked at, in case what is new is too faint. It is
+            // not looked at again without another image: each look moves the mark a little, and that is one more image.
             let is_echo = |(at, was): &(usize, [u8; 3])| {
                 let now = below(&look.image, *at, &veil);
                 now.is_none_or(|now| now.iter().zip(was).all(|(a, b)| a.abs_diff(*b) <= CHANGE))
             };
             if !self.glance.is_empty() && self.glance.iter().all(is_echo) {
                 self.glance.clear();
-                return 1;
-            }
-            if veil.hides(&chase.area()) > BLIND {
-                return LATE;
+                return 0;
             }
         }
         let is_seen = chase.follow(&look.image, look.at, &veil);

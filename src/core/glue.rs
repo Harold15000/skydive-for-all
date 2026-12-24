@@ -955,17 +955,43 @@ mod tests {
         assert!(hunt.news().moved.x.abs() < 4.0, "{:?}", hunt.news());
     }
 
+    /// A mark on a thing of the images of `scene`, and what covers a place: only its top edge, or all of it.
+    fn on_a_thing(thing: (f64, f64, f64)) -> Stuck {
+        let (k, r) = (DISPLAY.w / 480.0, around(thing));
+        let subject = Rect::new(r.x * k, r.y * k, r.w * k, r.h * k);
+        Stuck { id: 1, drawn_at: 0.0, subject, anchor: subject.middle(), stick: Stick::Object, seen: None }
+    }
+
+    fn covered(area: Rect, is_all: bool) -> Option<Cover> {
+        let mut px = vec![if is_all { 255 } else { 0 }; 16 * 16 * 4];
+        px[..16 * 4].fill(255);
+        Some(Cover { area, px, across: 16 })
+    }
+
+    /// Each move of a mark is one more image, and what it sees there must not keep the thread awake.
+    #[test]
+    fn a_thing_that_stands_still_lets_the_thread_sleep() {
+        let thing = (150.0, 135.0, 50.0);
+        let image = Arc::new(scene(480, 270, Some(thing)));
+        let look = |at: f64| Look { display: DISPLAY, image: image.clone(), at };
+        let edge = |area: Rect, _: f64| covered(area, false);
+        let mut hunt = Hunt::new(on_a_thing(thing), &look(0.0), &Memory::default(), &edge);
+        for i in 1..=6 {
+            hunt.look(&look(33.0 * f64::from(i)), &edge);
+            assert!(!hunt.is_unsure(), "image {i}");
+        }
+    }
+
     /// What the marks hid in the last image may be the last thing that moves: nobody sends another one.
     #[test]
     fn what_the_marks_hid_is_looked_at_again_once_they_are_still() {
         let thing = |x: f64| (x, 135.0, 50.0);
         let look = |x: f64, at: f64| Look { display: DISPLAY, image: Arc::new(scene(480, 270, Some(thing(x)))), at };
         let hides = std::cell::Cell::new(false);
-        let covers = |area: Rect, _: f64| Some(Cover { area, px: vec![if hides.get() { 255 } else { 0 }; 16 * 16 * 4], across: 16 });
-        let (k, r) = (DISPLAY.w / 480.0, around(thing(150.0)));
-        let subject = Rect::new(r.x * k, r.y * k, r.w * k, r.h * k);
-        let mark = Stuck { id: 1, drawn_at: 0.0, subject, anchor: subject.middle(), stick: Stick::Object, seen: None };
-        let mut hunt = Hunt::new(mark, &look(150.0, 0.0), &Memory::default(), &covers);
+        let covers = |area: Rect, _: f64| covered(area, hides.get());
+        let k = DISPLAY.w / 480.0;
+        let mut hunt = Hunt::new(on_a_thing(thing(150.0)), &look(150.0, 0.0), &Memory::default(), &covers);
+        hunt.look(&look(150.0, 16.0), &covers);
         let again = |hunt: &mut Hunt, last: &Look| {
             let mut times = 0;
             while hunt.is_unsure() && times < 20 {
