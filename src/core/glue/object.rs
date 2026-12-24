@@ -34,6 +34,8 @@ const LEARNS_COLOR: f32 = 0.04;
 const COLORS_COUNT: f32 = 0.3;
 /// Colours that are taken for the same: 16 of each one.
 const TONES: usize = 16 * 16 * 16;
+/// Its own are the ones of this part of it: its corners are usually what is behind it.
+const INNER: f64 = 0.8;
 
 /// How big it is, among these many sizes, each one this much bigger than the one before.
 const SIZES: usize = 32;
@@ -56,12 +58,20 @@ const MOMENT: f32 = 150.0;
 const LATELY: f32 = 1_000.0;
 /// The images it learns from come this often.
 const EACH_MS: f32 = 33.0;
-/// The filter is kept from time to time, as it was before losing sight of the thing.
+/// What is known is kept from time to time, as it was before losing sight of the thing.
 const KEEP_MS: f64 = 700.0;
-/// While it is lost, this many windows are looked at each time this passes, from the closest to the furthest.
+/// While it is lost, this many windows are looked at each time this passes: where its colours are, the closest ones to where it was,
+/// and others by turns.
 const WINDOWS: usize = 10;
+const SPOTS: usize = 3;
 const HERE: usize = 3;
 const LOOK_AGAIN_MS: f64 = 90.0;
+/// To know where its colours are, the image is gone through with this many samples along the thing, or as many as these across it.
+const SPOT: f64 = 12.0;
+const MOST_ACROSS: f64 = 480.0;
+/// The colours that only it has are at least this part of it, and a place with less than this part of them is not worth looking at.
+const OWN_COLORS: f32 = 0.05;
+const ENOUGH_COLORS: f32 = 0.35;
 /// How much the light changes from a sample to the next one at an edge that is seen, and fewer of those than these, of all the ones
 /// of a thing, are nothing.
 const EDGE: f32 = 0.05;
@@ -71,20 +81,15 @@ const LEAST_SIDE: f64 = 8.0;
 const MOST_CHANGE: f64 = 5.0;
 
 /// Something that is followed, in pixels of the image.
+#[cfg_attr(test, derive(Clone))]
 pub struct Chase {
     middle: (f64, f64),
     size: (f64, f64),
     first: (f64, f64),
-    /// The filter.
-    knows: Filter,
-    /// How it was a moment ago, and before, and when that was.
-    kept: [Option<Filter>; 2],
+    knows: Known,
+    /// What was known a moment ago, and before, with how big it was, and when that was.
+    kept: [Option<(Known, (f64, f64))>; 2],
     kept_at: f64,
-    /// How often each colour is in the thing, and around it.
-    inside: Vec<f32>,
-    around: Vec<f32>,
-    size_top: Planes,
-    size_under: Vec<f32>,
     /// How it looked when it was marked, by cells.
     looked: Vec<f32>,
     /// How much it looks like that now and lately, and when it was last looked at.
@@ -96,11 +101,18 @@ pub struct Chase {
     looked_at: f64,
 }
 
-/// What each channel says of each frequency, and how much there is of it.
+/// What is known of a thing.
 #[derive(Clone)]
-struct Filter {
+struct Known {
+    /// The filter: what each channel says of each frequency, and how much there is of it.
     top: Planes,
     under: Vec<f32>,
+    /// How often each colour is in the thing, and around it.
+    inside: Vec<f32>,
+    around: Vec<f32>,
+    /// The filter of its sizes.
+    size_top: Planes,
+    size_under: Vec<f32>,
 }
 
 /// Complex numbers, the real parts and the imaginary ones apart.
@@ -215,13 +227,16 @@ impl Chase {
             middle: (seen.x + seen.w / 2.0, seen.y + seen.h / 2.0),
             size: (seen.w, seen.h),
             first: (seen.w, seen.h),
-            knows: Filter { top: Planes::new(CHANNELS * CELLS), under: vec![0.0; CELLS] },
+            knows: Known {
+                top: Planes::new(CHANNELS * CELLS),
+                under: vec![0.0; CELLS],
+                inside: vec![0.0; TONES],
+                around: vec![0.0; TONES],
+                size_top: Planes::new(SIZE_KNOWN * SIZES),
+                size_under: vec![0.0; SIZES],
+            },
             kept: [None, None],
             kept_at: at,
-            inside: vec![0.0; TONES],
-            around: vec![0.0; TONES],
-            size_top: Planes::new(SIZE_KNOWN * SIZES),
-            size_under: vec![0.0; SIZES],
             looked: Vec::new(),
             like: 2.0,
             usual: 2.0,
@@ -233,7 +248,7 @@ impl Chase {
         let now = sample(image, veil, chase.middle, window, S);
         let new = cells(&now);
         chase.learn((image, veil), &now, &spectra(&new), window, None);
-        chase.kept[0] = Some(chase.knows.clone());
+        chase.kept[0] = Some((chase.knows.clone(), chase.size));
         chase.looked = new;
         // A plain area does not even look like itself: it has no edges to know it by.
         (chase.likeness(&chase.looked) > IS_IT + 1.0).then_some(chase)
@@ -259,7 +274,8 @@ impl Chase {
 
     /// How many times it has to be looked for in an image to have looked in all of it.
     pub fn turns(&self, image: &Bgra) -> usize {
-        places(self.middle, self.window(), image).len().saturating_sub(HERE).div_ceil(WINDOWS - HERE).max(1)
+        let by_turns = |is_between: bool| places(self.middle, self.window(), image, is_between).len().saturating_sub(HERE);
+        (by_turns(false) + by_turns(true)).div_ceil(WINDOWS - HERE - SPOTS).max(1)
     }
 
     /// It is not known where it is: it has to be looked for.
@@ -296,16 +312,16 @@ impl Chase {
             if self.like < IS_IT.max(self.usual * DROPS) {
                 (self.middle, self.size) = was;
                 self.lost = Some(0);
-                // What it has learnt since may be of something else.
+                // What it has learnt since may be of something else, and so may its size.
                 if let Some(kept) = self.kept[1].take().or_else(|| self.kept[0].clone()) {
-                    self.knows = kept;
+                    (self.knows, self.size) = kept;
                 }
                 return false;
             }
             if like >= IS_IT {
                 self.learn((image, veil), &seen, &spectra(&new), window, Some(ms));
                 if at - self.kept_at >= KEEP_MS {
-                    self.kept = [Some(self.knows.clone()), self.kept[0].take()];
+                    self.kept = [Some((self.knows.clone(), self.size)), self.kept[0].take()];
                     self.kept_at = at;
                 }
             }
@@ -316,11 +332,15 @@ impl Chase {
         }
         self.looked_at = at;
         let window = self.window();
-        let places = places(self.middle, window, image);
-        // Where it was, every time: it is where it usually comes back. Then, the others by turns.
-        let others = places.len().saturating_sub(HERE).max(1);
-        for i in 0..WINDOWS.min(places.len()) {
-            let from = places[if i < HERE { i } else { HERE + (next + i - HERE) % others }];
+        // Where its colours are, and where it was, every time: it is where it usually comes back. Then, all the others by turns, and
+        // after them, the ones between them: what stands still away from the middle of a window may not be known there.
+        let mut froms = self.spots(image);
+        let (near, between) = (places(self.middle, window, image, false), places(self.middle, window, image, true));
+        froms.extend(near.iter().take(HERE));
+        let others: Vec<_> = near.iter().skip(HERE).chain(between.iter().skip(HERE)).collect();
+        let turn = WINDOWS - froms.len();
+        froms.extend((0..turn.min(others.len())).map(|i| *others[(next + i) % others.len()]));
+        for from in froms {
             let (to, peak) = self.look(image, veil, from);
             let like = self.likeness(&cells(&sample(image, veil, to, window, S)));
             if like >= IS_IT_AGAIN && like + peak >= AND_PEAKS {
@@ -328,8 +348,65 @@ impl Chase {
                 return true;
             }
         }
-        self.lost = Some((next + WINDOWS - HERE) % others);
+        self.lost = Some((next + turn) % others.len().max(1));
         false
+    }
+
+    /// The places of the whole image that have most of its colours, the first one with the most. The ones that are all over the
+    /// screen say little of where it is, and with nothing else there is no place.
+    fn spots(&self, image: &Bgra) -> Vec<(f64, f64)> {
+        let (w, h) = (image.width as usize, image.height as usize);
+        let step = (self.size.0.min(self.size.1) / SPOT).max(w as f64 / MOST_ACROSS).max(1.0);
+        let line = |most: usize| -> Vec<usize> {
+            let count = ((most as f64 / step) as usize).max(1);
+            (0..count).map(|i| (((i as f64 + 0.5) * step) as usize).min(most - 1)).collect()
+        };
+        let (xs, ys) = (line(w), line(h));
+        let mut tones = Vec::with_capacity(xs.len() * ys.len());
+        let mut count = vec![0.0f32; TONES];
+        for y in &ys {
+            for x in &xs {
+                let p = &image.data[(y * w + x) * 4..][..3];
+                let tone = tone(u32::from(p[0]), u32::from(p[1]), u32::from(p[2])) as usize;
+                count[tone] += 1.0;
+                tones.push(tone);
+            }
+        }
+        // Its colours are known from this part of it: `learn_colors`.
+        let half = |side: f64| (side * INNER / step / 2.0) as usize;
+        let (dx, dy) = (half(self.size.0), half(self.size.1));
+        let whole = ((2 * dx + 1) * (2 * dy + 1)) as f32;
+        // How likely it is that a sample of each colour is of the thing: it has some of them, and there are these in the image.
+        let own: Vec<f32> = self.knows.inside.iter().zip(&count).map(|(part, n)| (part * whole / n.max(1.0)).min(1.0)).collect();
+        let usual: f32 = own.iter().zip(&self.knows.inside).map(|(k, part)| k * part).sum();
+        if usual < OWN_COLORS {
+            return Vec::new();
+        }
+        // The sum of what is above and to the left of each sample.
+        let across = xs.len() + 1;
+        let mut sums = vec![0.0f32; across * (ys.len() + 1)];
+        for (j, line) in tones.chunks_exact(xs.len()).enumerate() {
+            let mut row = 0.0;
+            for (i, tone) in line.iter().enumerate() {
+                row += own[*tone];
+                sums[(j + 1) * across + i + 1] = sums[j * across + i + 1] + row;
+            }
+        }
+        let score = |k: usize| {
+            let (i, j) = (k % xs.len(), k / xs.len());
+            let (x0, x1) = (i.saturating_sub(dx), (i + dx + 1).min(xs.len()));
+            let (y0, y1) = (j.saturating_sub(dy), (j + dy + 1).min(ys.len()));
+            (sums[y1 * across + x1] - sums[y0 * across + x1] - sums[y1 * across + x0] + sums[y0 * across + x0]) / whole
+        };
+        let place = |k: usize| (xs[k % xs.len()] as f64, ys[k / xs.len()] as f64);
+        let mut left: Vec<(f32, usize)> = (0..tones.len()).map(|k| (score(k), k)).filter(|(s, _)| *s >= ENOUGH_COLORS * usual).collect();
+        let mut out = Vec::new();
+        while let Some(best) = left.iter().max_by(|a, b| a.0.total_cmp(&b.0)).filter(|_| out.len() < SPOTS) {
+            let (x, y) = place(best.1);
+            out.push((x, y));
+            left.retain(|(_, k)| (place(*k).0 - x).abs() > self.size.0 / 2.0 || (place(*k).1 - y).abs() > self.size.1 / 2.0);
+        }
+        out
     }
 
     fn resize(&mut self, bigger: f64) {
@@ -389,8 +466,7 @@ impl Chase {
     }
 
     fn learn_colors(&mut self, seen: &Sampled, window: (f64, f64), k: f32) {
-        // Its corners are usually what is behind it.
-        let ([xi, yi], [xo, yo]) = (self.spans(window, 0.8), self.spans(window, 1.1));
+        let ([xi, yi], [xo, yo]) = (self.spans(window, INNER), self.spans(window, 1.1));
         let (mut inside, mut around) = (vec![0.0f32; TONES], vec![0.0f32; TONES]);
         let (mut a, mut b) = (0.0f32, 0.0f32);
         for (y, row) in seen.tones.chunks_exact(S).enumerate() {
@@ -406,8 +482,8 @@ impl Chase {
         }
         inside.iter_mut().for_each(|v| *v /= a.max(1.0));
         around.iter_mut().for_each(|v| *v /= b.max(1.0));
-        learn(&mut self.inside, &inside, k);
-        learn(&mut self.around, &around, k);
+        learn(&mut self.knows.inside, &inside, k);
+        learn(&mut self.knows.around, &around, k);
     }
 
     /// Where it seems to be, looking around `from`, and how much it seems so.
@@ -459,7 +535,7 @@ impl Chase {
             let mut row = 0.0;
             for x in 0..S {
                 let tone = seen.tones[y * S + x] as usize;
-                let (a, b) = (self.inside[tone], self.around[tone]);
+                let (a, b) = (self.knows.inside[tone], self.knows.around[tone]);
                 row += if a + b > 0.0 { a / (a + b) } else { 0.5 };
                 sums[(y + 1) * W + x + 1] = sums[y * W + x + 1] + row;
             }
@@ -507,22 +583,23 @@ impl Chase {
             (top.re[i], top.im[i]) = (goal.re[f] * new.re[i] + goal.im[f] * new.im[i], goal.re[f] * new.im[i] - goal.im[f] * new.re[i]);
             under[f] += new.re[i] * new.re[i] + new.im[i] * new.im[i];
         }
-        self.size_top.learn(&top, k);
-        learn(&mut self.size_under, &under, k);
+        self.knows.size_top.learn(&top, k);
+        learn(&mut self.knows.size_under, &under, k);
     }
 
     /// How many times bigger it is than the last time.
     fn look_size(&self, image: &Bgra, veil: &Veil) -> f64 {
         let new = self.sizes(image, veil);
+        let (top, under) = (&self.knows.size_top, &self.knows.size_under);
         let mut answer = Planes::new(SIZES);
         for i in 0..new.re.len() {
             let f = i % SIZES;
-            answer.re[f] += self.size_top.re[i] * new.re[i] + self.size_top.im[i] * new.im[i];
-            answer.im[f] += self.size_top.re[i] * new.im[i] - self.size_top.im[i] * new.re[i];
+            answer.re[f] += top.re[i] * new.re[i] + top.im[i] * new.im[i];
+            answer.im[f] += top.re[i] * new.im[i] - top.im[i] * new.re[i];
         }
-        let least = 0.01 * self.size_under.iter().sum::<f32>() / SIZES as f32;
+        let least = 0.01 * under.iter().sum::<f32>() / SIZES as f32;
         for f in 0..SIZES {
-            let k = 1.0 / (self.size_under[f] + least);
+            let k = 1.0 / (under[f] + least);
             (answer.re[f], answer.im[f]) = (answer.re[f] * k, answer.im[f] * k);
         }
         line_fft(&mut answer.re, &mut answer.im, true);
@@ -541,11 +618,18 @@ pub fn is_plain(image: &Bgra, area: Rect, veil: &Veil) -> bool {
     (0..CELLS).filter(is_edge).count() < FEW_EDGES
 }
 
-/// The windows of an image where a thing could be, from the closest to where it was to the furthest.
-fn places(from: (f64, f64), window: (f64, f64), image: &Bgra) -> Vec<(f64, f64)> {
+/// The colours that are taken for the same as this one.
+fn tone(b: u32, g: u32, r: u32) -> u16 {
+    ((r >> 4) << 8 | (g >> 4) << 4 | b >> 4) as u16
+}
+
+/// The windows of an image where a thing could be, from the closest to where it was to the furthest. `is_between`: the ones whose
+/// middle is between four of the others.
+fn places(from: (f64, f64), window: (f64, f64), image: &Bgra, is_between: bool) -> Vec<(f64, f64)> {
     let (w, h) = (f64::from(image.width), f64::from(image.height));
     // Half of one falls on the next: what is at its edge counts less.
     let (dx, dy) = ((window.0 / 2.0).max(w / 24.0), (window.1 / 2.0).max(h / 24.0));
+    let from = if is_between { (from.0 + dx / 2.0, from.1 + dy / 2.0) } else { from };
     let line = |at: f64, step: f64, most: f64| {
         let (back, on) = ((at / step).floor() as i32, ((most - at) / step).floor() as i32);
         (-back..=on).map(move |i| at + f64::from(i) * step).collect::<Vec<_>>()
@@ -601,7 +685,7 @@ fn sample(image: &Bgra, veil: &Veil, middle: (f64, f64), window: (f64, f64), sid
             out.light[i] = light;
             out.red[i] = r as f32 / 255.0 - light;
             out.blue[i] = b as f32 / 255.0 - light;
-            out.tones[i] = ((r >> 4) << 8 | (g >> 4) << 4 | b >> 4) as u16;
+            out.tones[i] = tone(b, g, r);
         }
     }
     unveil(&mut out, &hidden, side);
@@ -1013,6 +1097,55 @@ pub mod tests {
         let back = (380.0, 190.0, 50.0);
         let found = see(&mut chase, Some(back), 60);
         assert!(found.last().unwrap() & (off(&chase, back) < 4.0), "{:?} {found:?}", chase.middle);
+    }
+
+    /// On a big screen there are hundreds of places to look at, and what moves is not in the same one for long.
+    #[test]
+    fn it_is_found_at_once_wherever_it_comes_back() {
+        let (w, h, wide) = (960, 540, 40.0);
+        let first = (200.0, 150.0, wide);
+        let known = Chase::new(&scene(w, h, Some(first)), around(first), 0.0, &Veil::default()).unwrap();
+        let without = scene(w, h, None);
+        for back in [(713.0, 402.0, wide), (88.0, 466.0, wide), (871.0, 61.0, wide), (467.0, 287.0, wide)] {
+            let mut chase = known.clone();
+            let mut now = 0.0;
+            let mut see = |chase: &mut Chase, image: &Bgra| {
+                now += 100.0;
+                chase.follow(image, now, &Veil::default())
+            };
+            let gone = (0..12).map(|_| see(&mut chase, &without)).collect::<Vec<_>>();
+            assert!(!gone[11], "{gone:?}");
+            // It goes on while it is looked for.
+            let at = |i: u32| (back.0 + 30.0 * f64::from(i), back.1, back.2);
+            let found = (0..3).find(|i| see(&mut chase, &scene(w, h, Some(at(*i)))));
+            assert!(found.is_some_and(|i| off(&chase, at(i)) < 4.0), "{back:?}: {found:?} {:?}", chase.middle);
+        }
+    }
+
+    /// While something goes over it, it seems smaller and of other colours. It comes back as it was.
+    #[test]
+    fn what_hides_it_is_not_learnt() {
+        let (w, h, thing) = (480, 270, (240.0, 135.0, 60.0));
+        let whole = scene(w, h, Some(thing));
+        let mut chase = Chase::new(&whole, around(thing), 0.0, &Veil::default()).unwrap();
+        let mut now = 0.0;
+        for _ in 0..60 {
+            now += 33.0;
+            assert!(chase.follow(&whole, now, &Veil::default()));
+        }
+        let of_before = (chase.size, chase.knows.inside.clone());
+        for i in 1.. {
+            assert!(i < 40, "it is still seen");
+            // A board that comes from the left.
+            let mut image = whole.clone();
+            image.fill_rect(Rect::new(0.0, 60.0, (210.0 + 6.0 * f64::from(i)).min(480.0), 150.0), 30, 60, 100);
+            now += 33.0;
+            if !chase.follow(&image, now, &Veil::default()) {
+                break;
+            }
+        }
+        let far: f32 = chase.knows.inside.iter().zip(&of_before.1).map(|(a, b)| (a - b).abs()).sum();
+        assert!((chase.size.0 / of_before.0.0 - 1.0).abs() < 0.03 && far < 0.05, "{:?}, and not {:?}; {far} of its colours", chase.size, of_before.0);
     }
 
     #[test]
