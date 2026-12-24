@@ -41,7 +41,7 @@ pub fn specs() -> Vec<CommandSpec> {
     };
     vec![
         spec("line", "Straight lines from point to point: x y of each one.", vec![rest("points")]),
-        spec("path", "A smooth stroke through the points, as drawn with a pen: any figure, such as a heart, a wave or a signature. x y of each one, as many as it needs.", vec![rest("points")]),
+        spec("path", "A smooth stroke through the points, which rounds them all: a heart, a wave, a signature. x y of each one, as many as it needs. What has corners, such as a house, is made of line and polygon, also when it is drawn by hand.", vec![rest("points")]),
         spec("polygon", "A closed figure with a corner at each point, such as a triangle or a star.", vec![rest("points")]),
         spec("ellipse", "An ellipse centred at x y.", with(xy(), vec![number("rx"), number("ry")])),
         spec("text", "Letters alone, with no box, right where you want them: their top left corner at x y.", with(xy(), vec![rest("text")])),
