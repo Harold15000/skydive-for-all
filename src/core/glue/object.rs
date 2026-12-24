@@ -642,10 +642,12 @@ impl Chase {
 /// There is hardly anything to see in an area of an image: at most some noise, or what is left of a mark that is painted over it.
 pub fn is_plain(image: &Bgra, area: Rect, veil: &Veil) -> bool {
     let light = sample(image, veil, (area.x + area.w / 2.0, area.y + area.h / 2.0), (area.w, area.h), N).light;
-    let is_edge = |i: &usize| {
-        let (x, y) = (i % N, i / N);
-        x + 1 < N && (light[i + 1] - light[*i]).abs() > EDGE || y + 1 < N && (light[i + N] - light[*i]).abs() > EDGE
-    };
+    let places = |from: f64, long: f64| (0..N).map(|i| from + long * (i as f64 + 0.5) / N as f64).collect::<Vec<_>>();
+    let over = veil.over(&places(area.x, area.w), &places(area.y, area.h));
+    // What is hidden says nothing. In the corners of a frame there is nothing around to take it for, and it has the colour of the mark.
+    let is_seen = |i: usize| over.get(i).is_none_or(|p| p[3] <= OPAQUE);
+    let is_other = |i: usize, next: usize| is_seen(i) && is_seen(next) && (light[next] - light[i]).abs() > EDGE;
+    let is_edge = |i: &usize| (i % N + 1 < N && is_other(*i, i + 1)) || (i / N + 1 < N && is_other(*i, i + N));
     (0..CELLS).filter(is_edge).count() < FEW_EDGES
 }
 
