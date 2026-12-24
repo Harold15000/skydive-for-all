@@ -109,6 +109,20 @@ fn folder(name: &str) -> PathBuf {
     folder
 }
 
+/// Another program takes that file away for a moment, and meanwhile this runs. False if the moment was so long, with a busy
+/// computer, that the file counts as deleted: then it says nothing.
+fn away_for_a_moment(file: &std::path::Path, run: impl FnOnce()) -> bool {
+    let (file, aside, left) = (file.to_path_buf(), file.with_extension("aside"), now_ms());
+    std::fs::rename(&file, &aside).unwrap();
+    let back = std::thread::spawn(move || {
+        sleep_ms(20.0);
+        std::fs::rename(&aside, &file).unwrap();
+        now_ms() - left
+    });
+    run();
+    back.join().unwrap() < 150.0
+}
+
 fn session(folder: PathBuf, settings: &str, script: impl Fn(&Request) -> Vec<String> + Send + Sync + 'static) -> Session {
     session_on(folder, settings, ScriptedModel::new(script))
 }

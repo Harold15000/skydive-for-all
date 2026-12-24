@@ -654,9 +654,12 @@ impl Inner {
 
     /// The user made it forget what they had asked: neither the last messages nor unfinished work are left.
     fn forget_if_asked(&self, s: &mut State) -> bool {
-        let wiped = self.memory.conversation.take_wiped() || s.forgotten;
+        let is_new = self.memory.conversation.take_wiped(|| self.lessons.context.forget());
+        let wiped = is_new || s.forgotten;
         if wiped {
-            self.lessons.context.forget();
+            if !is_new {
+                self.lessons.context.forget();
+            }
             self.reflector.forget();
             // While a task ends, its last reply can still come: it goes when the next one opens.
             s.forgotten = s.task_open;

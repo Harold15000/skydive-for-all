@@ -123,6 +123,45 @@ fn what_is_deleted_before_closing_the_app_is_forgotten_too() {
 }
 
 #[test]
+fn a_file_that_is_away_for_a_moment_when_the_app_closes_was_not_deleted() {
+    let is_tried = |n: usize| {
+        let fake = Fake::start(|path, _| full(path, json!([])));
+        let folder = folder(&format!("told-away-closed-{n}"));
+        let s = opened(&folder, &fake.url);
+        s.order("open the shop");
+        s.quiet();
+        if !away_for_a_moment(&folder.join("conversation.json"), || s.close()) {
+            return false;
+        }
+        let s = opened(&folder, &fake.url);
+        s.order("open the door");
+        s.until("the lines", || told(&fake).len() == 2);
+        s.quiet();
+        assert!(fake.asked("/forget").is_empty());
+        true
+    };
+    assert!((0..20).any(is_tried), "the moment is always too long");
+}
+
+#[test]
+fn a_line_whose_turn_comes_while_the_file_is_away_for_a_moment_goes_without_waiting_for_another_order() {
+    let is_tried = |n: usize| {
+        let fake = Fake::start(|path, _| full(path, json!([])));
+        let folder = folder(&format!("told-away-{n}"));
+        let s = opened(&folder, &fake.url);
+        s.order("open the shop");
+        s.quiet();
+        let ends = || s.brain.lessons.context.ended(Some(json!({"asked": ["open the door"]})));
+        if !away_for_a_moment(&folder.join("conversation.json"), ends) {
+            return false;
+        }
+        s.until("the line", || told(&fake) == ["open the shop", "open the door"]);
+        true
+    };
+    assert!((0..20).any(is_tried), "the moment is always too long");
+}
+
+#[test]
 fn a_service_that_is_out_of_the_settings_for_a_while_forgets_when_it_is_back() {
     let fake = Fake::start(|path, _| full(path, json!([])));
     let folder = folder("told-out");

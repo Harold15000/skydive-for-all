@@ -42,6 +42,8 @@ const LEAST_TEXT: usize = 200;
 const PATIENCE_MS: f64 = 40.0;
 /// The warm-up can wait more: the user has not finished speaking.
 const WARMING_MS: f64 = 150.0;
+/// The file of the conversation was deleted if it is not back after this long, as for whoever reads it.
+const AWAY_MS: f64 = 200.0;
 /// What the service gave this long ago or less is what it has now: the talk key asked for it.
 const FRESH_MS: f64 = 15_000.0;
 /// While the service does not answer, its last texts are still good for this long.
@@ -342,7 +344,7 @@ impl Context {
     pub fn attach(&self, board: &Arc<Board>, log: &Log, memory: &Arc<Memory>) {
         // With the memory off, the app forgets on its own when it opens: the user did not ask the service for that.
         if !memory.is_enabled() {
-            memory.conversation.take_wiped();
+            memory.conversation.take_wiped(|| ());
         }
         let attached = Attached { board: board.clone(), log: log.clone(), memory: memory.clone() };
         *self.brain.lock().unwrap_or_else(|e| e.into_inner()) = Some(attached);
@@ -828,7 +830,7 @@ nor do it here, unless they ask for that.",
 
     /// The app closes. What the user deleted meanwhile, with no order after it, is to be forgotten all the same.
     pub fn close(&self) {
-        if self.is_wiped() {
+        if self.stays_wiped() {
             self.forget();
         }
     }
@@ -844,7 +846,7 @@ nor do it here, unless they ask for that.",
             // What it could not take this time.
             let mut failed = None;
             loop {
-                let is_wiped = me.is_wiped();
+                let is_wiped = me.stays_wiped();
                 let next = {
                     let mut s = me.lock();
                     // If they are to be forgotten, the brain will ask for it when it sees it. Until then, none goes.
@@ -914,9 +916,20 @@ nor do it here, unless they ask for that.",
         self.attached().is_some_and(|a| a.memory.conversation.is_wiped())
     }
 
+    /// The same, and still after a moment: another program can take the file away to put a new one in its place. With one look,
+    /// that was enough to have the service forget all the orders, or never hear of the last one.
+    fn stays_wiped(&self) -> bool {
+        self.is_wiped() && {
+            sleep_ms(AWAY_MS);
+            self.is_wiped()
+        }
+    }
+
     /// Whether the user made it forget since then (`State::forgets`), also what a job was for.
     fn has_forgotten(&self, since: u64) -> bool {
-        self.lock().forgets != since || self.is_wiped()
+        // One after the other: who forgets has the conversation, and then waits for this one.
+        let forgets = self.lock().forgets;
+        forgets != since || self.is_wiped()
     }
 
     /// Whether the last order and the last answer of a job ended more than `ms` ago. If so, it counts as another one that
