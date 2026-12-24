@@ -183,16 +183,17 @@ fn ways(mark: &Mark) -> Vec<Point> {
     }
 }
 
-/// What some marks cover of an `area` at `now`, or once they are drawn if they are not yet: a sample for each unit of the desktop.
-pub fn cover(marks: &[Shown], fonts: &Fonts, place: Where, area: Rect, now: f64) -> Cover {
-    let (across, down) = (area.w.ceil().max(0.0) as usize, area.h.ceil().max(0.0) as usize);
+/// What some marks cover of an `area` at `now`, or once they are drawn if they are not yet, with `per` pixels in each unit of the
+/// desktop.
+pub fn cover(marks: &[Shown], fonts: &Fonts, place: Where, area: Rect, per: f64, now: f64) -> Cover {
+    let (across, down) = ((area.w * per).ceil().max(0.0) as usize, (area.h * per).ceil().max(0.0) as usize);
     let mut canvas = Canvas::new(across, down);
     for shown in marks {
         let one = Shown { fade_at: None, ..shown.clone() };
         let at = now.max(one.mark.drawn_at + one.mark.anim_ms().max(APPEAR_MS) + 1.0);
-        plan(&[one], fonts, at, |_| place).paint(&mut canvas, fonts, Point::new(area.x, area.y), 1.0);
+        plan(&[one], fonts, at, |_| place).paint(&mut canvas, fonts, Point::new(area.x, area.y), per);
     }
-    Cover { area, alpha: canvas.px.chunks_exact(4).map(|p| p[3]).collect(), across }
+    Cover { area, px: canvas.px, across }
 }
 
 /// The area of a spotlight, where it is now.
@@ -574,7 +575,7 @@ mod tests {
         let all = mark_bounds(&marks, &fonts, monitor())[0];
         assert!(all.x < 81.0 && all.y < 91.0 && all.max_x() > 519.0 && all.max_y() > 429.0, "{all:?}");
         let area = Rect::new(0.0, 0.0, 800.0, 600.0);
-        let is_covered = |now: f64, x: f64, y: f64| cover(&marks, &fonts, monitor(), area, now).seen(Point::new(x, y)) != Some(1.0);
+        let is_covered = |now: f64, x: f64, y: f64| cover(&marks, &fonts, monitor(), area, 1.0, now).seen(Point::new(x, y)) != Some(1.0);
         // The ring, before it goes and once it has arrived.
         assert!(is_covered(1_000.0, 120.0, 110.0) && !is_covered(1_000.0, 520.0, 410.0));
         assert!(is_covered(3_000.0, 520.0, 410.0) && !is_covered(3_000.0, 120.0, 110.0));

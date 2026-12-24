@@ -26,7 +26,7 @@ pub(super) fn extra(step: &Step, frame: &Frame) -> Extra {
 
 /// The image where the place of a mark is chosen, for the mark to stay with what is there.
 pub(super) fn seen(frame: &Frame, cover: Option<Cover>) -> Option<Seen> {
-    Some(Seen { image: frame.original.clone()?, display: frame.geometry.display, cover })
+    Some(Seen { image: frame.original.clone()?, at: frame.captured_at, display: frame.geometry.display, cover })
 }
 
 /// A piece of the desktop as an image has it, with all the pixels that the screen had.

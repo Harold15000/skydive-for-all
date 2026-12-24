@@ -238,6 +238,22 @@ impl Shape {
         self.map(|p| Some(Point::new(p.x + by.x, p.y + by.y)), 1.0, 1.0, rect).unwrap_or_else(|| self.clone())
     }
 
+    /// The same shape around something that is `k` times bigger, with its anchor in the same place. What only points at it, or
+    /// says something of it, is as big as it was.
+    pub fn grown(&self, k: f64) -> Shape {
+        let goes_around = matches!(
+            self,
+            Shape::Circle { .. } | Shape::Ellipse { .. } | Shape::Box(_) | Shape::Highlight(_) | Shape::Spotlight(_) | Shape::Zoom { .. }
+        ) || matches!(self, Shape::Stroke { join, .. } if *join != Join::Arrow);
+        if k == 1.0 || !goes_around {
+            return self.clone();
+        }
+        let a = self.anchor();
+        let to = |p: Point| Point::new(a.x + (p.x - a.x) * k, a.y + (p.y - a.y) * k);
+        let rect = |r: &Rect| Some(Rect::new(r.x, r.y, r.w * k, r.h * k));
+        self.map(|p| Some(to(p)), k, k, rect).unwrap_or_else(|| self.clone())
+    }
+
     /// The same shape with each point changed to `f` and the sizes to `sx`, `sy`. None if `f` does not know one.
     fn map(&self, f: impl Fn(Point) -> Option<Point>, sx: f64, sy: f64, rect: impl Fn(&Rect) -> Option<Rect>) -> Option<Shape> {
         let is_size = |v: f64| v.is_finite() && v > 0.0;
@@ -419,6 +435,9 @@ const SAMPLE: char = '~';
 /// How long that sample stays.
 const SAMPLE_MS: f64 = 2_500.0;
 
+/// How long a mark on something that moves by itself stays, at least, if nobody has said it.
+const HUNT_MS: f64 = 60_000.0;
+
 /// And how the names of what the user goes round with the pointer start.
 const INK: char = '^';
 /// It is drawn at once: they have just made it.
@@ -454,6 +473,8 @@ pub struct Mark {
     pub picture: Option<Picture>,
     /// How far what it is about has gone since it was drawn: the page scrolled, or its window moved.
     pub moved: Point,
+    /// How big that is, in times what it was: something that comes closer.
+    pub grown: f64,
     /// What it is about is not in view: neither is the mark, until it comes back.
     pub away: bool,
     pub glide: Option<Glide>,
@@ -473,6 +494,7 @@ impl Mark {
             style: Style::default(),
             picture: None,
             moved: Point::new(0.0, 0.0),
+            grown: 1.0,
             away: false,
             glide: None,
         }
@@ -512,7 +534,7 @@ impl Mark {
 
     /// Its shape where it is now.
     pub fn placed(&self, now: f64) -> Shape {
-        self.shape.moved(self.offset(now))
+        self.shape.grown(self.grown).moved(self.offset(now))
     }
 
     /// Until when it moves without a pause, as far as is known now. A thing that never stops rests after `REST_MS`.
@@ -612,20 +634,19 @@ pub fn on_monitor(marks: &[Shown], monitor: Rect) -> Vec<Shown> {
 pub struct Cover {
     /// On the desktop.
     pub area: Rect,
-    /// How opaque they are in each unit of it, by rows.
-    pub alpha: Vec<u8>,
-    /// How many units there are in a row.
+    /// What is painted there, by rows of `across` pixels spread over it: blue, green, red and how opaque, the colours times that.
+    pub px: Vec<u8>,
     pub across: usize,
 }
 
 impl Cover {
     /// How much of what is at `at` is still seen: 1 if there is nothing over it. None: the border of something is there, and nobody
-    /// can say.
+    /// can say. With a pixel for each unit of the desktop.
     pub fn seen(&self, at: Point) -> Option<f64> {
         let (x, y) = ((at.x - self.area.x).floor(), (at.y - self.area.y).floor());
         let alpha = |x: f64, y: f64| {
             let is_in = x >= 0.0 && y >= 0.0 && x < self.across as f64;
-            is_in.then(|| self.alpha.get(y as usize * self.across + x as usize)).flatten().copied().unwrap_or(0)
+            is_in.then(|| self.px.get((y as usize * self.across + x as usize) * 4 + 3)).flatten().copied().unwrap_or(0)
         };
         let here = alpha(x, y);
         let is_even = [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)].iter().all(|(dx, dy)| alpha(x + dx, y + dy).abs_diff(here) <= 4);
@@ -637,6 +658,8 @@ impl Cover {
 #[derive(Clone, Debug)]
 pub struct Seen {
     pub image: Arc<Bgra>,
+    /// When it was on the screen.
+    pub at: f64,
     /// Its monitor.
     pub display: Rect,
     /// What the app itself had drawn there: it is not what the mark is about.
@@ -655,7 +678,9 @@ pub struct Stuck {
     pub id: u64,
     /// With the number, it says which one it is: one that takes the place of another is not it.
     pub drawn_at: f64,
+    /// What it is about, and its place: `Shape::subject` and `Shape::anchor`.
     pub subject: Rect,
+    pub anchor: Point,
     pub stick: Stick,
     /// Only the first time.
     pub seen: Option<Seen>,
@@ -674,6 +699,8 @@ pub struct Went {
     pub drawn_at: f64,
     /// How far from where it was.
     pub moved: Point,
+    /// How big it is, in times what it was.
+    pub grown: f64,
     /// It is not in view.
     pub is_away: bool,
 }
@@ -682,6 +709,8 @@ pub struct Went {
 pub trait Follower: Send + Sync {
     /// The marks have changed. It must not wait for anything.
     fn poke(&self);
+    /// The model has been given an image, and may draw something on what is there; or the order is over, and it will not.
+    fn expect(&self, _on: bool) {}
 }
 
 /// How marks are drawn in a system.
@@ -700,8 +729,8 @@ pub trait MarksView: Send + Sync {
     fn occupied(&self, _marks: &[Shown], _monitor: Rect) -> Vec<Rect> {
         Vec::new()
     }
-    /// The same, exactly, in an `area` of the `monitor`, as they are at `now`.
-    fn cover(&self, _marks: &[Shown], _area: Rect, _monitor: Rect, _now: f64) -> Option<Cover> {
+    /// The same, exactly, in an `area` of the `monitor`, as they are at `now`, with these many pixels in each unit of it.
+    fn cover(&self, _marks: &[Shown], _area: Rect, _monitor: Rect, _per: f64, _now: f64) -> Option<Cover> {
         None
     }
 }
@@ -892,6 +921,8 @@ impl State {
             return Some(last.max(arrives) + stay);
         }
         let hold = self.pen.seconds * 1000.0;
+        // They want to see where it goes.
+        let hold = if mark.style.stick == Some(Stick::Object) { hold.max(HUNT_MS) } else { hold };
         if mark.is_outside() {
             // Each on its own: a card of another program is not part of the guide of the model.
             let stays = if mark.shape.is_guide() { GUIDE_IDLE_MS } else { hold };
@@ -927,7 +958,10 @@ impl State {
     /// Draws, or replaces the one with the same name in its place. Returns its number.
     fn insert(&mut self, name: Option<String>, shape: Shape, extra: Extra, now: f64) -> u64 {
         let seen = extra.seen.filter(|_| self.is_followed);
+        // Something that moves is not any more where the model saw it: the mark comes out when it is known where it is.
+        let is_away = self.is_followed && extra.style.stick == Some(Stick::Object);
         let id = self.put(name, shape, extra.style, extra.picture, now);
+        self.marks.iter_mut().filter(|m| m.id == id).for_each(|m| m.away = is_away);
         self.seen.retain(|(other, _)| *other != id);
         self.seen.extend(seen.map(|seen| (id, seen)));
         id
@@ -1052,7 +1086,9 @@ impl State {
     }
 
     fn snapshot(&self) -> Vec<Shown> {
-        self.marks.iter().map(|m| Shown { mark: m.clone(), fade_at: self.fade_at(m), pen: m.style.pen(self.pen) }).collect()
+        // Whoever paints them only has to put each one in its place.
+        let sized = |m: &Mark| Mark { shape: m.shape.grown(m.grown), grown: 1.0, ..m.clone() };
+        self.marks.iter().map(|m| Shown { mark: sized(m), fade_at: self.fade_at(m), pen: m.style.pen(self.pen) }).collect()
     }
 }
 
@@ -1106,7 +1142,17 @@ impl Board {
         };
         // Whole units: the samples are the ones of the desktop.
         let (x, y) = (all.x.floor(), all.y.floor());
-        view.cover(&marks, Rect::new(x, y, all.max_x().ceil() - x, all.max_y().ceil() - y), monitor, now)
+        view.cover(&marks, Rect::new(x, y, all.max_x().ceil() - x, all.max_y().ceil() - y), monitor, 1.0, now)
+    }
+
+    /// The same of a piece of it, `area`, with `most` pixels in its longest side at most.
+    pub fn cover_in(&self, now: f64, monitor: Rect, area: Rect, most: f64) -> Option<Cover> {
+        let view = self.view().filter(|v| v.in_captures())?;
+        let area = area.intersection(&monitor)?;
+        let (x, y) = (area.x.floor(), area.y.floor());
+        let area = Rect::new(x, y, area.max_x().ceil() - x, area.max_y().ceil() - y);
+        let marks = on_monitor(&self.snapshot(now), monitor);
+        view.cover(&marks, area, monitor, (most / area.w.max(area.h)).min(1.0), now)
     }
 
     /// What the marks that are moving by themselves occupy in the captures of the `monitor`. Nothing where they do not come out in
@@ -1125,6 +1171,14 @@ impl Board {
             if let Some(follower) = follower {
                 follower.poke();
             }
+        }
+    }
+
+    /// The model has been given an image, and may draw something on it; or the order is over.
+    fn expect(&self, on: bool) {
+        let follower = self.follower.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(follower) = follower {
+            follower.expect(on);
         }
     }
 
@@ -1152,11 +1206,11 @@ impl Board {
         s.prune(now);
         let mut seen = std::mem::take(&mut s.seen);
         let mut take = |id: u64| seen.iter().position(|(other, _)| *other == id).map(|i| seen.swap_remove(i).1);
-        let stuck = |m: &Mark| Some((m.id, m.drawn_at, m.shape.subject(), s.sticks(m)?));
+        let stuck = |m: &Mark| Some((m.id, m.drawn_at, m.shape.subject(), m.shape.anchor(), s.sticks(m)?));
         s.marks
             .iter()
             .filter_map(stuck)
-            .map(|(id, drawn_at, subject, stick)| Stuck { id, drawn_at, subject, stick, seen: take(id) })
+            .map(|(id, drawn_at, subject, anchor, stick)| Stuck { id, drawn_at, subject, anchor, stick, seen: take(id) })
             .collect()
     }
 
@@ -1261,9 +1315,9 @@ impl Board {
             let mut any = false;
             for m in s.marks.iter_mut() {
                 if let Some(new) = news.iter().find(|n| (n.id, n.drawn_at) == (m.id, m.drawn_at))
-                    && (m.moved, m.away) != (new.moved, new.is_away)
+                    && (m.moved, m.grown, m.away) != (new.moved, new.grown, new.is_away)
                 {
-                    (m.moved, m.away) = (new.moved, new.is_away);
+                    (m.moved, m.grown, m.away) = (new.moved, new.grown, new.is_away);
                     any = true;
                 }
             }
@@ -1427,6 +1481,7 @@ impl Board {
     /// The task ended, `stopped` by the user or not. If they stopped it, or a step was still to do, its marks say nothing
     /// any more; what they asked to keep stays. True if there was anything.
     pub fn end_task(&self, stopped: bool, now: f64) -> bool {
+        self.expect(false);
         let over = stopped || self.lock().waiting.is_some();
         let had = over && self.clear_loose(now);
         self.end_walk();
@@ -1805,6 +1860,7 @@ impl Board {
     }
 
     fn told(&self, screens: &[(Option<usize>, Geometry)], now: f64) -> Option<String> {
+        self.expect(true);
         let (marks, follow, cues) = {
             let mut s = self.lock();
             s.prune(now);

@@ -5,6 +5,8 @@
 //! It costs nothing with nothing to follow: its thread sleeps, and the images are not even looked at. While there is something,
 //! the capture stays open, and it only sends an image when the screen changes.
 
+mod hunt;
+mod object;
 pub mod print;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -15,6 +17,8 @@ use super::clock::now_ms;
 use super::geometry::{Point, Rect};
 use super::marks::{Board, Cover, Follower, Stuck, Went};
 use super::screen::{Bgra, Eye, FrameSource, capture_at};
+use super::style::Stick;
+use hunt::{Hunt, Memory};
 use print::{By, ENOUGH, Place, Print, SURE};
 
 /// How often the capture is asked to stay open.
@@ -49,6 +53,10 @@ const GLANCE_MS: f64 = 33.0;
 const RECENT_MS: f64 = 500.0;
 /// What moves by itself in a drawing can go this much out of where it is at rest.
 const BEAT: f64 = 8.0;
+/// How long the model can take to draw on an image that it has been given.
+const ANSWER_MS: f64 = 20_000.0;
+/// If there is no image of the monitor for this long, a mark on something that moves is shown where it was drawn.
+const NO_IMAGE_MS: f64 = 500.0;
 
 /// The newest image of a monitor.
 struct Look {
@@ -73,10 +81,16 @@ pub struct Glue {
     is_on: AtomicBool,
     /// Until when each image counts: something that is followed is moving, or it is not known where it is.
     busy_until: AtomicU64,
+    /// Until when the images are remembered: the model may draw on something that has moved since.
+    expects_until: AtomicU64,
     board: Weak<Board>,
 }
 
 impl Glue {
+    fn expects(&self, now: f64) -> bool {
+        now < f64::from_bits(self.expects_until.load(Ordering::SeqCst))
+    }
+
     fn lock(&self) -> MutexGuard<'_, Inbox> {
         self.inbox.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -99,7 +113,7 @@ impl Glue {
 
 impl Eye for Glue {
     fn see(&self, image: &Arc<Bgra>, display: Rect, at: f64) {
-        if !self.is_on.load(Ordering::SeqCst) {
+        if !self.is_on.load(Ordering::SeqCst) && !self.expects(at) {
             return;
         }
         let mut inbox = self.lock();
@@ -125,6 +139,15 @@ impl Follower for Glue {
         self.lock().is_poked = true;
         self.signal.notify_all();
     }
+
+    fn expect(&self, on: bool) {
+        let until = if on { now_ms() + ANSWER_MS } else { 0.0 };
+        let had = f64::from_bits(self.expects_until.swap(until.to_bits(), Ordering::SeqCst));
+        if !on && had != 0.0 {
+            // What was remembered can go.
+            self.poke();
+        }
+    }
 }
 
 /// From now on, the marks of `board` stay with what they are about.
@@ -134,6 +157,7 @@ pub fn start(board: &Arc<Board>, frames: Arc<dyn FrameSource>) {
         signal: Condvar::new(),
         is_on: AtomicBool::new(false),
         busy_until: AtomicU64::new(0f64.to_bits()),
+        expects_until: AtomicU64::new(0f64.to_bits()),
         board: Arc::downgrade(board),
     });
     board.set_follower(glue.clone());
@@ -147,6 +171,9 @@ pub fn start(board: &Arc<Board>, frames: Arc<dyn FrameSource>) {
 
 fn run(glue: &Glue, board: &Weak<Board>, frames: &Arc<dyn FrameSource>) {
     let mut held: Vec<Held> = Vec::new();
+    // The ones on something that moves by itself.
+    let mut hunts: Vec<Hunt> = Vec::new();
+    let mut memory = Memory::default();
     // The ones that have come and still wait for an image of their monitor.
     let mut come: Vec<Stuck> = Vec::new();
     // The last image of each monitor, for a mark that comes when nothing moves.
@@ -154,28 +181,37 @@ fn run(glue: &Glue, board: &Weak<Board>, frames: &Arc<dyn FrameSource>) {
     let mut asked = f64::NEG_INFINITY;
     loop {
         let is_waiting = !come.is_empty() || held.iter().any(Held::is_in_doubt);
-        let wait = if is_waiting { Some(30.0) } else { (!held.is_empty()).then_some(1_000.0) };
+        let is_idle = held.is_empty() && hunts.is_empty();
+        let wait = if is_waiting { Some(30.0) } else { (!is_idle).then_some(1_000.0) };
         let (news, mut is_changed) = glue.wait(wait);
         let Some(board) = board.upgrade() else { return };
         let now = now_ms();
+        if glue.expects(now) {
+            news.iter().for_each(|look| memory.keep(look));
+        }
         let stuck = board.stuck(now);
         if stuck.is_empty() {
             glue.is_on.store(false, Ordering::SeqCst);
-            (held, come, last, asked) = (Vec::new(), Vec::new(), Vec::new(), f64::NEG_INFINITY);
+            (held, hunts, come, last, asked) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), f64::NEG_INFINITY);
+            if !glue.expects(now) {
+                memory.forget();
+            }
             continue;
         }
         glue.is_on.store(true, Ordering::SeqCst);
         held.retain(|h| stuck.iter().any(|s| h.is_of(s)));
+        hunts.retain(|h| stuck.iter().any(|s| h.is_of(s)));
         come.retain(|c| stuck.iter().any(|s| c.is_as(s)));
         for mark in stuck {
-            if !held.iter().any(|h| h.is_of(&mark)) && !come.iter().any(|c| c.is_as(&mark)) {
+            let is_known = held.iter().any(|h| h.is_of(&mark)) || hunts.iter().any(|h| h.is_of(&mark));
+            if !is_known && !come.iter().any(|c| c.is_as(&mark)) {
                 come.push(mark);
                 asked = f64::NEG_INFINITY;
             }
         }
         if now - asked >= STAY_OPEN_MS {
             asked = now;
-            for area in held.iter().map(|h| h.place).chain(come.iter().map(|s| s.subject)) {
+            for area in held.iter().map(|h| h.place).chain(hunts.iter().map(Hunt::place)).chain(come.iter().map(|s| s.subject)) {
                 if let Some(capture) = capture_at(frames, grown(area)) {
                     capture.wake();
                 }
@@ -190,6 +226,9 @@ fn run(glue: &Glue, board: &Weak<Board>, frames: &Arc<dyn FrameSource>) {
             }
             last.retain(|l| l.display != look.display);
             see(&mut held, &look);
+            for hunt in hunts.iter_mut().filter(|h| h.display == look.display) {
+                hunt.look(&look, &|area, most| board.cover_in(look.at, look.display, area, most));
+            }
             last.push(look);
         }
         let mut covers: Vec<(Rect, Option<Cover>)> = Vec::new();
@@ -201,10 +240,19 @@ fn run(glue: &Glue, board: &Weak<Board>, frames: &Arc<dyn FrameSource>) {
             covers.iter().find(|c| c.0 == display).and_then(|c| c.1.clone())
         };
         for mark in std::mem::take(&mut come) {
+            let is_hunt = mark.stick == Stick::Object;
             let Some(look) = newest(&mut last, &mark, frames, now) else {
+                if is_hunt && now - mark.drawn_at >= NO_IMAGE_MS {
+                    let still = Went { id: mark.id, drawn_at: mark.drawn_at, moved: Point::new(0.0, 0.0), grown: 1.0, is_away: false };
+                    board.went(&[still], now);
+                }
                 come.push(mark);
                 continue;
             };
+            if is_hunt {
+                hunts.push(Hunt::new(mark, look, &memory, &|area, most| board.cover_in(look.at, look.display, area, most)));
+                continue;
+            }
             let cover = covered(look.display);
             held.push(Held::new(mark, look, cover.as_ref(), &held));
             is_changed = true;
@@ -218,10 +266,10 @@ fn run(glue: &Glue, board: &Weak<Board>, frames: &Arc<dyn FrameSource>) {
         }
         let now = now_ms();
         held.iter_mut().for_each(|h| h.decide(now));
-        if held.iter().any(|h| h.is_in_doubt() || now - h.moved_at < RECENT_MS) {
+        if !hunts.is_empty() || held.iter().any(|h| h.is_in_doubt() || now - h.moved_at < RECENT_MS) {
             glue.busy_until.store((now + RECENT_MS).to_bits(), Ordering::SeqCst);
         }
-        board.went(&held.iter().map(Held::news).collect::<Vec<_>>(), now);
+        board.went(&held.iter().map(Held::news).chain(hunts.iter().map(Hunt::news)).collect::<Vec<_>>(), now);
     }
 }
 
@@ -454,7 +502,7 @@ impl Held {
 
     fn news(&self) -> Went {
         let moved = Point::new(f64::from(self.by.0) / self.scale, f64::from(self.by.1) / self.scale);
-        Went { id: self.id, drawn_at: self.drawn_at, moved, is_away: self.is_away }
+        Went { id: self.id, drawn_at: self.drawn_at, moved, grown: 1.0, is_away: self.is_away }
     }
 }
 
@@ -490,6 +538,7 @@ fn find(print: &Print, image: &Bgra, last: By, guess: By, ways: &[By], usual: f6
 
 #[cfg(test)]
 mod tests {
+    use super::object::tests::{around, scene};
     use super::print::tests::page;
     use super::*;
     use crate::core::clock::sleep_ms;
@@ -519,7 +568,7 @@ mod tests {
 
         fn seen(&self) -> Seen {
             let frame = self.latest.lock().unwrap().clone().unwrap();
-            Seen { image: frame.original.clone().unwrap(), display: DISPLAY, cover: None }
+            Seen { image: frame.original.clone().unwrap(), at: frame.captured_at, display: DISPLAY, cover: None }
         }
     }
 
@@ -657,8 +706,8 @@ mod tests {
             mark_bounds(marks, &self.0, Where { monitor, pt: 1.0 })
         }
 
-        fn cover(&self, marks: &[Shown], area: Rect, monitor: Rect, now: f64) -> Option<Cover> {
-            Some(overlay::cover(marks, &self.0, Where { monitor, pt: 1.0 }, area, now))
+        fn cover(&self, marks: &[Shown], area: Rect, monitor: Rect, per: f64, now: f64) -> Option<Cover> {
+            Some(overlay::cover(marks, &self.0, Where { monitor, pt: 1.0 }, area, per, now))
         }
     }
 
@@ -696,6 +745,109 @@ mod tests {
             assert_eq!(after_a_while(&board, id, |by, _| by.y == y), (Point::new(0.0, y), false));
         }
         assert_eq!(eye.pause(DISPLAY, now_ms()), 0.0, "the page moves");
+    }
+
+    /// The mark is around the thing: where it is, and how big, on the desktop.
+    fn is_around(mark: &crate::core::marks::Mark, thing: (f64, f64, f64)) -> bool {
+        // The images are three times smaller than the desktop.
+        let k = DISPLAY.w / 480.0;
+        let (at, r) = (mark.placed(0.0).subject(), around(thing));
+        let off = |a: f64, b: f64| (a - b * k).abs();
+        let middle = off(at.x + at.w / 2.0, r.x + r.w / 2.0).hypot(off(at.y + at.h / 2.0, r.y + r.h / 2.0));
+        !mark.away && middle < 14.0 && (at.w / (r.w * k) - 1.0).abs() < 0.2
+    }
+
+    fn until(board: &Board, id: u64, is_done: impl Fn(&crate::core::marks::Mark) -> bool) -> Result<(), String> {
+        let limit = now_ms() + 3_000.0;
+        loop {
+            let mark = board.visible(now_ms()).into_iter().find(|m| m.id == id).unwrap();
+            if is_done(&mark) {
+                return Ok(());
+            }
+            if now_ms() > limit {
+                return Err(format!("{:?} away: {} grown: {}", mark.placed(0.0), mark.away, mark.grown));
+            }
+            sleep_ms(2.0);
+        }
+    }
+
+    /// A box around a thing of the images of `scene`.
+    fn box_on(board: &Board, seen: Seen, thing: (f64, f64, f64), options: &[&str]) -> u64 {
+        let (k, r) = (DISPLAY.w / 480.0, around(thing));
+        let mut style = Style { stick: Some(Stick::Object), ..Style::default() };
+        options.iter().for_each(|w| style.read(w));
+        let shape = Shape::Box(Rect::new(r.x * k, r.y * k, r.w * k, r.h * k));
+        board.draw(None, shape, Extra { style, seen: Some(seen), ..Extra::default() }, now_ms())
+    }
+
+    #[test]
+    fn a_mark_goes_with_a_thing_that_moves_by_itself() {
+        let (board, screen) = begin();
+        let way = |i: u32| (150.0 + 5.0 * f64::from(i), 130.0 + 20.0 * (f64::from(i) / 8.0).sin(), 48.0 + 0.3 * f64::from(i));
+        screen.show(scene(480, 270, Some(way(0))));
+        // The model is given that image, and while it thinks, the thing goes on.
+        board.describe(&screen.latest().unwrap().geometry, now_ms());
+        let seen = screen.seen();
+        for i in 1..=20 {
+            screen.show(scene(480, 270, Some(way(i))));
+            sleep_ms(33.0);
+        }
+        let id = box_on(&board, seen, way(0), &[]);
+        assert!(board.visible(now_ms()).iter().any(|m| m.id == id && m.away), "it is not where the model saw it");
+        until(&board, id, |m| is_around(m, way(20))).unwrap();
+        for i in 21..=40 {
+            screen.show(scene(480, 270, Some(way(i))));
+            sleep_ms(33.0);
+        }
+        until(&board, id, |m| is_around(m, way(40))).unwrap();
+        // It goes away, and comes back somewhere else.
+        let shown = |thing, is_done: &dyn Fn(&crate::core::marks::Mark) -> bool| {
+            let image = scene(480, 270, thing);
+            let limit = now_ms() + 3_000.0;
+            while now_ms() < limit && !board.visible(now_ms()).iter().any(|m| m.id == id && is_done(m)) {
+                screen.show(image.clone());
+                sleep_ms(33.0);
+            }
+            until(&board, id, |m| is_done(m)).unwrap();
+        };
+        shown(None, &|m| m.away);
+        let back = (130.0, 190.0, 60.0);
+        shown(Some(back), &|m| is_around(m, back));
+    }
+
+    #[test]
+    fn what_is_drawn_over_a_thing_does_not_hide_where_it_goes() {
+        let Ok(fonts) = Fonts::load() else { return };
+        let (board, screen) = begin();
+        let paper = Arc::new(Paper(fonts));
+        board.set_view(paper.clone());
+        let way = |i: u32| (150.0 + 4.0 * f64::from(i), 135.0, 50.0);
+        screen.show(scene(480, 270, Some(way(0))));
+        // Light, and with a thick border: they come out in each image, where the thing was in the one before.
+        let id = box_on(&board, screen.seen(), way(0), &["fill=soft", "width=8", "color=blue"]);
+        let mut marks = Vec::new();
+        for i in 0..=40 {
+            let mut page = scene(480, 270, Some(way(i)));
+            let mut canvas = Canvas::over(480, 270, &mut page.data[..]);
+            plan(&marks, &paper.0, now_ms(), |_| Paper::PLACE).paint(&mut canvas, &paper.0, Point::new(0.0, 0.0), 480.0 / DISPLAY.w);
+            screen.show(page);
+            marks = board.snapshot(now_ms());
+            sleep_ms(40.0);
+            assert!(i < 3 || !board.visible(now_ms()).iter().any(|m| m.away), "it blinks: {i}");
+        }
+        until(&board, id, |m| is_around(m, way(40))).unwrap();
+        // One that hides it all does not know where it goes: it stays.
+        board.clear(now_ms());
+        let id = box_on(&board, Seen { at: now_ms(), ..screen.seen() }, way(40), &["fill=yes"]);
+        until(&board, id, |m| !m.away).unwrap();
+        for i in 0..12 {
+            let mut page = scene(480, 270, Some(way(40)));
+            let mut canvas = Canvas::over(480, 270, &mut page.data[..]);
+            plan(&board.snapshot(now_ms()), &paper.0, now_ms() + 500.0, |_| Paper::PLACE).paint(&mut canvas, &paper.0, Point::new(0.0, 0.0), 480.0 / DISPLAY.w);
+            screen.show(page);
+            sleep_ms(40.0);
+            assert!(!board.visible(now_ms()).iter().any(|m| m.away), "it blinks: {i}");
+        }
     }
 
     #[test]
