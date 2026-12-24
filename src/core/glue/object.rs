@@ -72,6 +72,12 @@ const MOST_ACROSS: f64 = 480.0;
 /// The colours that only it has are at least this part of it, and a place with less than this part of them is not worth looking at.
 const OWN_COLORS: f32 = 0.05;
 const ENOUGH_COLORS: f32 = 0.35;
+/// The colours of the thing itself, and not of what is behind it in its box, are the ones that are more in it than around it: from this
+/// part of both on. If they are less than this part of what was marked, they do not say where it is.
+const OWN_FROM: f32 = 0.75;
+const OWN_PART: f32 = 0.05;
+/// How much less like it the thing itself can look than all that was marked.
+const OWN_LESS: f32 = 0.2;
 /// How much the light changes from a sample to the next one at an edge that is seen, and fewer of those than these, of all the ones
 /// of a thing, are nothing.
 const EDGE: f32 = 0.05;
@@ -90,8 +96,9 @@ pub struct Chase {
     /// What was known a moment ago, and before, with how big it was, and when that was.
     kept: [Option<(Known, (f64, f64))>; 2],
     kept_at: f64,
-    /// How it looked when it was marked, by cells.
+    /// How it looked when it was marked, by cells, and how much each one was of the thing.
     looked: Vec<f32>,
+    own: Vec<f32>,
     /// How much it looks like that now and lately, and when it was last looked at.
     like: f32,
     usual: f32,
@@ -238,6 +245,7 @@ impl Chase {
             kept: [None, None],
             kept_at: at,
             looked: Vec::new(),
+            own: Vec::new(),
             like: 2.0,
             usual: 2.0,
             at,
@@ -250,6 +258,7 @@ impl Chase {
         chase.learn((image, veil), &now, &spectra(&new), window, None);
         chase.kept[0] = Some((chase.knows.clone(), chase.size));
         chase.looked = new;
+        chase.own = chase.own(&now, window);
         // A plain area does not even look like itself: it has no edges to know it by.
         (chase.likeness(&chase.looked) > IS_IT + 1.0).then_some(chase)
     }
@@ -414,23 +423,45 @@ impl Chase {
         self.size = ((self.first.0 * k).max(LEAST_SIDE), (self.first.1 * k).max(LEAST_SIDE));
     }
 
-    /// How much it looks like when it was marked: its edges, and all of it. Only the thing: what is around it can be the same with
-    /// the thing gone.
+    /// How much each cell of what was marked is of the thing itself, by its colours. The box of whoever marks it takes a good part of
+    /// what is behind it, and that is around it as well.
+    fn own(&self, seen: &Sampled, window: (f64, f64)) -> Vec<f32> {
+        let mut own = vec![0.0f32; CELLS];
+        for (i, tone) in seen.tones.iter().enumerate() {
+            let (a, b) = (self.knows.inside[*tone as usize], self.knows.around[*tone as usize]);
+            let is_its = if a + b > 0.0 { a / (a + b) } else { 0.5 };
+            own[i / S / 2 * N + i % S / 2] += (is_its - OWN_FROM).max(0.0) / (1.0 - OWN_FROM) / 4.0;
+        }
+        let own = blurred(&own, N, 1);
+        let [xs, ys] = self.spans(window, 1.0).map(|s| s.start / 2..s.end.div_ceil(2));
+        let (count, sum) = (xs.len() * ys.len(), ys.map(|y| own[y * N + xs.start..y * N + xs.end].iter().sum::<f32>()).sum::<f32>());
+        if sum < OWN_PART * count as f32 { vec![1.0; CELLS] } else { own }
+    }
+
+    /// How much it looks like when it was marked: its edges, and all of it. Only what was marked: what is around it can be the same with
+    /// the thing gone. So can what is behind it in its box, and what is of the thing alone cannot look much less like it than all.
     fn likeness(&self, now: &[f32]) -> f32 {
         let [xs, ys] = self.spans(self.window(), 1.0).map(|s| s.start / 2..s.end.div_ceil(2));
-        let dot = |a: &[f32], b: &[f32], channels: std::ops::Range<usize>| -> f32 {
-            let mut sum = 0.0;
-            for start in channels.flat_map(|c| ys.clone().map(move |y| (c * N + y) * N)) {
-                let row = start + xs.start..start + xs.end;
-                sum += a[row.clone()].iter().zip(&b[row]).map(|(a, b)| a * b).sum::<f32>();
+        let dot = |a: &[f32], b: &[f32], channels: std::ops::Range<usize>| -> [f32; 2] {
+            let mut sums = [0.0; 2];
+            for (c, y) in channels.flat_map(|c| ys.clone().map(move |y| (c, y))) {
+                let own = &self.own[y * N + xs.start..y * N + xs.end];
+                let row = (c * N + y) * N + xs.start..(c * N + y) * N + xs.end;
+                for ((a, b), k) in a[row.clone()].iter().zip(&b[row]).zip(own) {
+                    sums[0] += a * b;
+                    sums[1] += a * b * k;
+                }
             }
-            sum
+            sums
         };
         let of = |a: &[f32], b: &[f32]| (dot(a, b, 0..WAYS), dot(a, b, WAYS..CHANNELS));
         let (both, old, now) = (of(&self.looked, now), of(&self.looked, &self.looked), of(now, now));
         // Neither is it if it is as faint as a wall, whatever it looks like.
         let like = |both: f32, a: f32, b: f32| 2.0 * both / (a + b).max(1e-9);
-        like(both.0, old.0, now.0) + like(both.0 + both.1, old.0 + old.1, now.0 + now.1)
+        let [all, own] = [0, 1].map(|i| {
+            like(both.0[i], old.0[i], now.0[i]) + like(both.0[i] + both.1[i], old.0[i] + old.1[i], now.0[i] + now.1[i])
+        });
+        all.min(own + OWN_LESS)
     }
 
     /// Learns how it looks here. `ms`: since the image before, or all of it if it is the first one.
@@ -1146,6 +1177,28 @@ pub mod tests {
         }
         let far: f32 = chase.knows.inside.iter().zip(&of_before.1).map(|(a, b)| (a - b).abs()).sum();
         assert!((chase.size.0 / of_before.0.0 - 1.0).abs() < 0.03 && far < 0.05, "{:?}, and not {:?}; {far} of its colours", chase.size, of_before.0);
+    }
+
+    /// The box of whoever marks it takes a good part of what is behind it. With the thing gone that is still there, and it is not it.
+    #[test]
+    fn what_is_behind_it_in_its_box_is_not_it() {
+        let (w, h, thing) = (480, 270, (200.0, 150.0, 40.0));
+        let (whole, without) = (scene(w, h, Some(thing)), scene(w, h, None));
+        for (dx, dy, wide) in [(0.0, 0.0, 60.0), (0.0, 0.0, 80.0), (7.0, -5.0, 70.0)] {
+            let mut chase = Chase::new(&whole, around((thing.0 + dx, thing.1 + dy, wide)), 0.0, &Veil::default()).unwrap();
+            let mut now = 0.0;
+            let mut see = |chase: &mut Chase, image: &Bgra| {
+                now += 33.0;
+                chase.follow(image, now, &Veil::default())
+            };
+            assert!((0..10).all(|_| see(&mut chase, &whole)), "{wide}");
+            let gone: Vec<_> = (0..40).map(|_| see(&mut chase, &without)).collect();
+            assert!(!gone[6..].contains(&true), "a box of {wide}: {gone:?}");
+            let back = (390.0, 80.0, 40.0);
+            let image = scene(w, h, Some(back));
+            assert!((0..20).any(|_| see(&mut chase, &image)), "a box of {wide}: it has not been found");
+            assert!(off(&chase, (back.0 + dx, back.1 + dy, 0.0)) < 5.0, "a box of {wide}: {:?}", chase.middle);
+        }
     }
 
     #[test]
