@@ -2525,6 +2525,26 @@ mod tests {
         assert!(!exec.has_answered());
     }
 
+    /// The same part of the screen, right under the button, is its label on a laptop, where all is drawn big, and a menu on a large
+    /// monitor.
+    #[test]
+    fn what_is_right_under_a_button_is_an_answer_where_no_label_is_that_big() {
+        for (scale, is_answer) in [(2.0, false), (1.0, true)] {
+            let (mut exec, _, _, mut ctx) = setup(7);
+            let mut one = Arc::into_inner(testkit::OneScreen::new("main", DISPLAY, 1.0)).unwrap();
+            (one.monitor.width, one.monitor.height, one.monitor.scale) = (2560, 1440, scale);
+            let screens = testkit::Several::with(vec![Arc::new(one)], "main");
+            ctx.frame = screens.one("main").frame();
+            exec.frames = screens.clone();
+            assert!(exec.perform(&Step::parse("click 100 50").unwrap(), &ctx).ran());
+            let mut image = Bgra::filled(400, 200, 200, 200, 200);
+            image.fill_rect(Rect::new(85.0, 55.0, 30.0, 25.0), 40, 40, 40);
+            sleep_ms(2.0);
+            *screens.one("main").image.lock().unwrap() = Some(Arc::new(Frame::from_image(image, DISPLAY, now_ms())));
+            assert_eq!(exec.has_answered(), is_answer, "at {scale}");
+        }
+    }
+
     /// An image can take a moment to arrive. What it shows is from before.
     #[test]
     fn an_image_from_before_the_click_is_no_answer() {

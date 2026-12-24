@@ -4,18 +4,47 @@
 use std::cell::{Cell, RefCell};
 
 use super::*;
-use crate::core::screen::{SIGNATURE_CELLS, SIGNATURE_COLUMNS, SIGNATURE_ROWS};
+use crate::core::screen::{SIGNATURE_CELLS, SIGNATURE_COLUMNS, SIGNATURE_ROWS, monitor_of};
+use crate::core::screens::Monitor;
 
 /// How much of the screen has to change, in cells. A word that shows up is enough.
 const ANSWER_CELLS: usize = 2;
-/// Where the label of a button comes out, in cells from the pointer: above it or below, and centred on it, or from the pointer to the
-/// right if it is the one of the system. Measured with the styles that Bootstrap, MUI, Ant Design, shadcn/ui and Primer publish: with two
-/// lines it ends within 84 units of the middle of the button. Those are five rows of a screen of 1080 where all is half as big again, as
-/// in many laptops, and fewer of the other ones. A menu takes more than that.
-const LABEL: Rect = Rect::new(-8.0, -5.0, 23.0, 11.0);
-/// And how many rows from the pointer it begins, at most. It is right next to its button, and those that float over a page are the
-/// tallest, with 56 units.
-const LABEL_BEGINS: f64 = 3.0;
+/// How far from the pointer the label of a button comes out: above it or below, and centred on it, or from the pointer to the right if
+/// it is the one of the system. And how far it begins, at most.
+#[derive(Clone, Copy)]
+struct Label {
+    left: f64,
+    right: f64,
+    high: f64,
+    begins: f64,
+}
+
+impl Label {
+    /// In units. Measured with the styles that Bootstrap, MUI, Ant Design, shadcn/ui and Primer publish: with two lines it ends within 84
+    /// of the middle of the button. It is right next to it, and the buttons that float over a page are the tallest, with 56. A menu takes
+    /// more than that.
+    const UNITS: Label = Label { left: 225.0, right: 420.0, high: 100.0, begins: 42.0 };
+    /// The most that it may take, in cells: what it does on a screen of 1080 where all is half as big again, as in many laptops.
+    const AT_MOST: Label = Label { left: 8.0, right: 14.0, high: 5.0, begins: 3.0 };
+
+    /// In cells of this monitor. The larger it is, the fewer they are.
+    fn on(monitor: Option<Monitor>) -> Label {
+        let (units, most) = (Label::UNITS, Label::AT_MOST);
+        let Some(m) = monitor.filter(|m| m.scale > 0.0) else { return most };
+        let column = f64::from(m.width) / m.scale / SIGNATURE_COLUMNS as f64;
+        let row = f64::from(m.height) / m.scale / SIGNATURE_ROWS as f64;
+        Label {
+            left: (units.left / column).ceil().min(most.left),
+            right: (units.right / column).ceil().min(most.right),
+            high: (units.high / row).ceil().min(most.high),
+            begins: (units.begins / row).ceil().min(most.begins),
+        }
+    }
+
+    fn reaches(&self, p: Point) -> bool {
+        p.y.abs() <= self.high && p.x >= -self.left && p.x <= self.right
+    }
+}
 
 /// What the commands of a reply had still to show when the next one was sent. If it is anything, what comes up can be theirs.
 #[derive(Clone, Copy, PartialEq)]
@@ -43,6 +72,7 @@ pub(super) struct Sent {
     echoes: Vec<Rect>,
     /// Where the pointer has been meanwhile. What it does by being there can be wider: see `piece_at`.
     touched: Vec<Point>,
+    label: Label,
     /// Where the pointer is. What is there stops being lit as soon as the pointer goes somewhere else.
     under: Option<Point>,
     /// The answer to a text is to see it written.
@@ -85,11 +115,11 @@ fn button_at(pointer: Point) -> Rect {
 /// Out of the cells that have changed, the ones that the pointer alone can change by being there, or by going away. The button lights
 /// up, however wide it is, and its label comes out. All of it is in one piece with what is right over the pointer or under it, and what
 /// a page writes next to a button is not.
-fn piece_at(pointer: Point, changed: &[usize]) -> Vec<usize> {
+fn piece_at(pointer: Point, label: Label, changed: &[usize]) -> Vec<usize> {
     let from_pointer = |cell: usize| (cell, Point::new(place_of(cell).x - pointer.x, place_of(cell).y - pointer.y));
     let mut rest: Vec<(usize, Point)> = changed.iter().map(|cell| from_pointer(*cell)).collect();
-    rest.retain(|(_, p)| p.y.abs() <= 1.0 || LABEL.contains(*p));
-    let mut piece: Vec<(usize, Point)> = rest.extract_if(.., |(_, p)| p.x.abs() <= 1.0 && p.y.abs() <= LABEL_BEGINS).collect();
+    rest.retain(|(_, p)| p.y.abs() <= 1.0 || label.reaches(*p));
+    let mut piece: Vec<(usize, Point)> = rest.extract_if(.., |(_, p)| p.x.abs() <= 1.0 && p.y.abs() <= label.begins).collect();
     let mut done = 0;
     while let Some((_, p)) = piece.get(done).copied() {
         piece.extend(rest.extract_if(.., |(_, next)| (next.x - p.x).abs() <= 1.0 && (next.y - p.y).abs() <= 1.0));
@@ -150,8 +180,10 @@ impl Executor {
         }
         let is_text = matches!(step.command, Command::Type(_));
         let commits = step.command.commits() && !is_for_the_field(&step.command);
+        let label = Label::on(monitor_of(&self.frames, before.geometry.display));
         let (drawn, looked) = (RefCell::default(), Cell::default());
-        self.sent = Some(Sent { before, at, turn, owed, monitors, commits, echoes, touched, under, is_text, own, drawn, seen, looked });
+        self.sent =
+            Some(Sent { before, at, turn, owed, monitors, commits, echoes, touched, label, under, is_text, own, drawn, seen, looked });
     }
 
     /// What the commands of this turn have still to show in `now`, when this one is sent. A text needs no answer, nor does what is only
@@ -207,7 +239,7 @@ impl Executor {
             changed.retain(|c| new_to_model.binary_search(c).is_ok());
         }
         if !sent.is_text {
-            let by_pointer: Vec<usize> = sent.touched.iter().flat_map(|pointer| piece_at(*pointer, &changed)).collect();
+            let by_pointer: Vec<usize> = sent.touched.iter().flat_map(|pointer| piece_at(*pointer, sent.label, &changed)).collect();
             changed.retain(|c| !is_in(&sent.echoes, *c) && !by_pointer.contains(c));
         }
         // The app is only asked where it is when something has changed: this is called over and over.
