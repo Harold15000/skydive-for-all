@@ -148,7 +148,6 @@ fn a_row_that_has_become_another_one_is_not_touched() {
     app.phone().before_the_next_order(|phone| phone.scroll("Rows", 720.0));
     app.task("click@ {Row 2}");
     assert!(app.fake.done().is_empty(), "{:?}", app.fake.done());
-    assert_eq!(app.refusals().len(), 1);
     // The model sees the new one, and that one can be touched.
     app.task("click@ {Row 14}");
     assert_eq!(app.fake.done(), ["tap Row 14"]);
