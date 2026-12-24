@@ -8,7 +8,29 @@ use super::os::Os;
 /// How many commands of a reply run, at most.
 pub const MOST_COMMANDS: usize = 12;
 
+/// The number of the first line of the instructions, if they have one. It tells the model nothing. The first words of a
+/// request seem to decide which server of OpenAI answers it, and some take twice as long as others: any change to them can
+/// make every request slower. `tools/first_line.py` measures the final text with several numbers and says which one to put.
+fn edition(os: Os) -> Option<u32> {
+    match os {
+        Os::Windows => None,
+        Os::Linux => None,
+        Os::Mac => None,
+    }
+}
+
+fn numbered(edition: Option<u32>, text: String) -> String {
+    match edition {
+        Some(number) => format!("Edition {number}.\n{text}"),
+        None => text,
+    }
+}
+
 pub fn instructions(os: Os) -> String {
+    numbered(edition(os), text(os))
+}
+
+fn text(os: Os) -> String {
     let machine = os.machine();
     let owner = os.owner_machine();
     let system = os.system();
@@ -130,7 +152,7 @@ mod tests {
     #[test]
     fn says_the_right_machine() {
         let w = instructions(Os::Windows);
-        assert!(w.starts_with("You operate a Windows PC for the user"));
+        assert!(text(Os::Windows).starts_with("You operate a Windows PC for the user"));
         assert!(w.contains("means Windows took the input"));
         assert!(w.contains("on the user's PC and nobody is asked first"));
         assert!(!w.contains("Mac"));
@@ -140,7 +162,7 @@ mod tests {
         // previous task, which had failed. The word is what the brain puts in front.
         assert!(w.contains("A message that starts with Instruction begins a new task. The tasks before it are over"));
         let l = instructions(Os::Linux);
-        assert!(l.starts_with("You operate a Linux computer"));
+        assert!(text(Os::Linux).starts_with("You operate a Linux computer"));
         assert!(!l.contains(", win,"));
         // The ctrl+a issue in classic fields is Windows-only, and it goes right before the commands.
         assert!(w.contains("ctrl+a selects nothing: to replace the text of a one-line field, use key end, then key shift+home, then type.\nCommands:\n\n"));
@@ -171,13 +193,23 @@ mod tests {
     #[test]
     fn the_mac_speaks_as_ovc() {
         let m = instructions(Os::Mac);
-        assert!(m.starts_with("You operate a Mac for the user"));
+        assert!(text(Os::Mac).starts_with("You operate a Mac for the user"));
         assert!(m.contains("happens on the user's Mac and nobody is asked first"));
         assert!(m.contains("A result that says sent means macOS took the input"));
         assert!(m.contains("such as return, cmd+a, shift+tab, cmd+comma, f5 or numpad1."));
         // Neither the Windows issue nor the Linux capsule: on Mac, the capture excludes the app's windows, as in OVC.
         assert!(!m.contains("ctrl+a selects nothing") && !m.contains("rounded box"));
         assert!(with_lessons(Os::Mac, "").ends_with("Lessons from earlier tasks on this Mac: none yet."));
+    }
+
+    /// `tools/first_line.py` measures lines like this one and says which number goes in `edition`.
+    #[test]
+    fn a_first_line_changes_nothing_else() {
+        assert_eq!(numbered(None, "You operate".into()), "You operate");
+        assert_eq!(numbered(Some(8020), "You operate".into()), "Edition 8020.\nYou operate");
+        for os in [Os::Windows, Os::Linux, Os::Mac] {
+            assert!(instructions(os).ends_with(&text(os)));
+        }
     }
 
     /// What each reply can bring decides how many requests a task takes. A request only to say `done` was one of every four.

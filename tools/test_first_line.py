@@ -1,0 +1,160 @@
+"""Tests of what decides the first line of the instructions, without the app or OpenAI:
+
+    python3 tools/test_first_line.py
+"""
+
+import contextlib
+import http.client
+import http.server
+import io
+import json
+import pathlib
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+
+sys.dont_write_bytecode = True
+import first_line  # noqa: E402
+
+SOURCE = """fn edition(os: Os) -> Option<u32> {
+    match os {
+        Os::Windows => None,
+        Os::Linux => Some(12),
+        Os::Mac => None,
+    }
+}
+
+fn other(os: Os) -> Option<u32> {
+    match os {
+        Os::Windows => None,
+        Os::Linux => None,
+        Os::Mac => None,
+    }
+}
+"""
+
+
+class Server(http.server.BaseHTTPRequestHandler):
+    """As OpenAI, but it takes what `waits` says for the first line of each request."""
+
+    protocol_version = "HTTP/1.1"
+    waits, seen, status, says = {}, [], 200, "click 250 130\ndone"
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        line = body["input"][0]["content"][0]["text"].split("\n")[0]
+        self.seen.append(line)
+        if self.status != 200:
+            self.answer(self.status, b'{"error": {"message": "no more today"}}')
+            return
+        time.sleep(self.waits.get(line, 0.08))
+        usage = {"input_tokens": 3100, "output_tokens": 10, "input_tokens_details": {"cached_tokens": 3000, "cache_write_tokens": 0}}
+        events = [{"type": "response.created"}, {"type": "response.output_text.delta", "delta": self.says},
+                  {"type": "response.completed", "response": {"usage": usage}}]
+        self.answer(200, "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events).encode())
+
+    def answer(self, status, data):
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *_):
+        pass
+
+
+class Choice(unittest.TestCase):
+    def test_the_quickest_one_that_stays_so(self):
+        times = {None: [0.60] * 8, 5: [0.45] * 8, 6: [0.90] * 8}
+        self.assertEqual(first_line.choice(times, None), 5)
+
+    def test_one_that_was_quick_only_for_a_while_is_no_better(self):
+        times = {None: [0.60] * 8, 5: [0.30] * 4 + [0.65] * 4}
+        self.assertIsNone(first_line.choice(times, None))
+
+    def test_what_there_is_stays_if_the_other_wins_by_nothing(self):
+        self.assertEqual(first_line.choice({7: [0.60] * 8, 5: [0.58] * 8}, 7), 7)
+
+
+class Source(unittest.TestCase):
+    def test_the_number_of_each_system(self):
+        self.assertEqual(first_line.numbers_in(SOURCE), {"windows": None, "linux": 12, "macos": None})
+
+    def test_it_goes_in_its_place_and_nothing_else_changes(self):
+        after = first_line.put(SOURCE, {"windows": 8020, "linux": None})
+        self.assertEqual(first_line.numbers_in(after), {"windows": 8020, "linux": None, "macos": None})
+        self.assertEqual(after.split("fn other")[1], SOURCE.split("fn other")[1])
+        self.assertEqual(after.replace("Some(8020)", "None").replace("Os::Linux => None", "Os::Linux => Some(12)", 1), SOURCE)
+
+    def test_the_one_of_the_repository_can_be_read(self):
+        self.assertEqual(set(first_line.numbers_in(first_line.PROMPT.read_text(encoding="utf-8"))), {"windows", "linux", "macos"})
+
+
+class Whole(unittest.TestCase):
+    def setUp(self):
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Server)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.prompt = pathlib.Path(folder.name) / "prompt.rs"
+        self.prompt.write_text(SOURCE, encoding="utf-8")
+        self.key = pathlib.Path(folder.name) / "key.txt"
+        self.key.write_text("sk-test\n", encoding="utf-8")
+        Server.waits, Server.seen, Server.status, Server.says = {}, [], 200, "click 250 130\ndone"
+
+    def run_it(self, *more):
+        """What it returns and what it says."""
+        def connect():
+            return http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=10)
+
+        def text_of(_app, system):
+            number = first_line.numbers_in(SOURCE)[system]
+            return (f"Edition {number}.\n" if number else "") + f"You operate {system}\nand more"
+
+        out = io.StringIO()
+        with (mock.patch.object(first_line, "connect", connect), mock.patch.object(first_line, "text_of", text_of),
+              mock.patch.object(first_line, "PROMPT", self.prompt), contextlib.redirect_stdout(out)):
+            code = first_line.main(["--app", "app", "--key-file", str(self.key), "--rounds", "4", *more])
+        return code, out.getvalue()
+
+    def test_it_writes_the_quick_one_of_each_system(self):
+        Server.waits = {"Edition 501.": 0.001, "Edition 12.": 0.001}
+        code, said = self.run_it("--numbers", "501,502", "--write")
+        self.assertEqual(code, 0, said)
+        # The one that Linux had is as quick as the new one.
+        self.assertEqual(first_line.numbers_in(self.prompt.read_text()), {"windows": 501, "linux": 12, "macos": 501}, said)
+        # The first line that there was is not kept under the new one.
+        self.assertNotIn("Edition 12.", [line for line in Server.seen if line.startswith("You")])
+        self.assertIn("USD", said)
+
+    def test_without_write_it_only_says_it(self):
+        Server.waits = {"Edition 501.": 0.001}
+        code, said = self.run_it("--numbers", "501", "--systems", "windows")
+        self.assertEqual((code, self.prompt.read_text()), (0, SOURCE))
+        self.assertIn("Os::Windows => Some(501)", said)
+
+    def test_a_line_that_confuses_the_model_is_out(self):
+        Server.waits, Server.says = {"Edition 501.": 0.001}, "answer What button?"
+        code, said = self.run_it("--numbers", "501", "--systems", "windows", "--write")
+        self.assertEqual((code, self.prompt.read_text()), (1, SOURCE), said)
+
+    def test_it_stops_at_the_first_refusal(self):
+        Server.status = 429
+        code, said = self.run_it("--numbers", "501,502,503", "--write")
+        self.assertEqual((code, self.prompt.read_text()), (1, SOURCE), said)
+        self.assertLessEqual(len(Server.seen), 3)
+        self.assertIn("429", said)
+
+    def test_it_does_not_spend_more_than_it_may(self):
+        code, said = self.run_it("--numbers", "501,502,503", "--budget", "0.002", "--write")
+        self.assertEqual((code, self.prompt.read_text()), (1, SOURCE), said)
+        self.assertLessEqual(len(Server.seen), 7)
+
+
+if __name__ == "__main__":
+    unittest.main()

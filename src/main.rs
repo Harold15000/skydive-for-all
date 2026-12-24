@@ -75,6 +75,7 @@ fn main() {
         Some("companion") => std::process::exit(companion_probe(&args[1..])),
         Some("cursor") => std::process::exit(cursor_probe(&args[1..])),
         Some("marks") => std::process::exit(marks_probe(&args[1..])),
+        Some("instructions") => std::process::exit(instructions(&args[1..])),
         #[cfg(target_os = "linux")]
         Some("probe") => std::process::exit(linux::probe::main(&args[1..])),
         // The app starts it on Hyprland when it remaps Right Ctrl: if the app ends without putting it back, this does.
@@ -190,6 +191,22 @@ fn marks_probe(args: &[String]) -> i32 {
     let measured = mac::overlay::probe(times);
     let line = measured.unwrap_or_else(|e| format!("marks: {e}\n"));
     report(&line, args.get(1))
+}
+
+/// `instructions windows|linux|macos [FILE]`: the fixed text that the requests begin with on that system, with no lessons
+/// yet, whatever this one is. `tools/first_line.py` measures it.
+fn instructions(args: &[String]) -> i32 {
+    let os = match args.first().map(String::as_str) {
+        Some("windows") => core::os::Os::Windows,
+        Some("linux") => core::os::Os::Linux,
+        Some("macos") => core::os::Os::Mac,
+        _ => {
+            console();
+            eprintln!("{}: instructions windows|linux|macos [FILE]", brand::TECH);
+            return 2;
+        }
+    };
+    report(&core::prompt::with_lessons(os, ""), args.get(1))
 }
 
 /// A measurement: to FILE if there is one (started in the desktop session of Windows), otherwise to the console.
