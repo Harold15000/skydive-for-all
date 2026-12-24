@@ -1096,7 +1096,7 @@ fn the_keys_that_copy_a_screen_are_not_pressed_with_one_off_limits() {
 fn what_was_clicked_on_a_screen_now_off_limits_does_not_go_out_to_be_learned() {
     // Also by the name that people know it by.
     for (is_cut, left_out, written, goes) in
-        [(false, "left", "-left", 0), (true, "left", "-left", 0), (false, "left", "-monitor-left", 0), (false, "right", "-right", 3)]
+        [(false, "left", "-left", 0), (true, "left", "-left", 0), (false, "left", "-monitor-left", 0), (false, "right", "-monitor-right", 3)]
     {
         let several = Several::three();
         let mut turns_of = vec![&["screen 1", "click 400 240"][..], &["screen 1", "click 300 200"], &["screen 1", "click 200 100"]];

@@ -1,9 +1,11 @@
 //! The monitors of the desktop: how they are numbered, where each one is, which one a window is on, and which of them the
 //! app may see. Only numbers and names: the system gives the list and `FrameSource`, the images.
 
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, LazyLock};
 
 use super::geometry::{Point, Rect};
+use crate::locale::Locale;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Monitor {
@@ -28,14 +30,39 @@ impl Monitor {
 
     /// Whether `name` can mean this one: it is its id or the name people know it by, or some words of one, however they write it.
     fn can_be(&self, name: &str) -> bool {
-        let words = |text: &str| {
-            let all = text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty());
-            all.map(str::to_lowercase).collect::<Vec<_>>()
-        };
         let written = words(name);
         let is_in = |own: Vec<String>| own.concat() == written.concat() || own.windows(written.len()).any(|some| some == written);
         !written.is_empty() && [&self.id, &self.name].into_iter().any(|own| is_in(words(own)))
     }
+}
+
+/// The words of a name, however they are joined.
+fn words(name: &str) -> Vec<String> {
+    name.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect()
+}
+
+/// The ones that a name in the settings means: the one with that id or, if there is none, all those that can be called so. None
+/// if it only says where it is or its number: when another one is plugged in, that can be the place or the number of another.
+fn called<'a>(name: &str, monitors: &'a [Monitor]) -> Option<Vec<&'a Monitor>> {
+    if let Some(one) = monitors.iter().find(|m| m.id.eq_ignore_ascii_case(name)) {
+        return Some(vec![one]);
+    }
+    (!is_place(name)).then(|| monitors.iter().filter(|m| m.can_be(name)).collect())
+}
+
+/// Whether it is all words of the places that the app tells, in any of its languages («right», «Abajo a la derecha»), or a number.
+fn is_place(name: &str) -> bool {
+    static TOLD: LazyLock<HashSet<String>> = LazyLock::new(|| {
+        // With more monitors at each side than the ones that have a word.
+        let all = |first, last| (0..9).flat_map(|n| [(n, 0), (n, 1), (n, 2)]).map(move |(n, m)| position(n, m, first, last));
+        let told = all("top", "bottom").flat_map(|down| all("left", "right").map(move |across| in_both(&down, &across)));
+        let told = told.flat_map(|place| [Locale::En, Locale::Es].map(|lang| lang.place(&place))).flatten();
+        // Also the whole of it in one word: «bottomright».
+        told.map(|place| words(&place)).flat_map(|words| [words.clone(), vec![words.concat()]].concat()).collect()
+    });
+    let words = words(name);
+    let is_number = words.len() == 1 && words[0].chars().all(|c| c.is_ascii_digit());
+    is_number || !words.is_empty() && words.iter().all(|word| TOLD.contains(word))
 }
 
 /// A monitor as the user sees it in a list.
@@ -181,6 +208,14 @@ fn position(before: usize, after: usize, first: &str, last: &str) -> String {
     }
 }
 
+/// Its place in its column and in its row, together.
+fn in_both(down: &str, across: &str) -> String {
+    match (down, across) {
+        ("middle", "middle") => "center".to_string(),
+        _ => [down, across].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" "),
+    }
+}
+
 /// Where each one is, in words for the model: «left», «bottom right». Empty if there is only one.
 pub fn places(rects: &[Rect]) -> Vec<String> {
     let place = |i: usize| {
@@ -197,12 +232,7 @@ pub fn places(rects: &[Rect]) -> Vec<String> {
             across = count(&|_| true, &|p| p.x < at.x);
             down = count(&|_| true, &|p| p.y < at.y);
         }
-        let across = position(across.0, across.1, "left", "right");
-        let down = position(down.0, down.1, "top", "bottom");
-        match (down.as_str(), across.as_str()) {
-            ("middle", "middle") => "center".to_string(),
-            _ => [down, across].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" "),
-        }
+        in_both(&position(down.0, down.1, "top", "bottom"), &position(across.0, across.1, "left", "right"))
     };
     (0..rects.len()).map(place).collect()
 }
@@ -297,19 +327,19 @@ impl Seen {
     }
 
     /// The same, also with the ids of the monitors that are left out by something else: the name that people know one by, or
-    /// `DP2` for `DP-2`. Whoever wrote it believes that it is not seen. `monitors` are all the ones there are now.
+    /// `DP2` for `DP-2`. Whoever wrote it believes that it is not seen, so if it does not say which one it is, none is, as in
+    /// `read`. `monitors` are all the ones there are now.
     pub fn by_id(&self, monitors: &[Monitor]) -> Seen {
         let Seen::But(names) = self else { return self.clone() };
-        let is_id = |name: &str| monitors.iter().any(|m| m.id.eq_ignore_ascii_case(name));
-        let others = names.iter().filter(|name| !is_id(name));
-        let meant = others.flat_map(|name| monitors.iter().filter(|m| m.can_be(name)).map(|m| m.id.clone()));
-        Seen::But(names.iter().cloned().chain(meant).collect())
+        let meant: Option<Vec<_>> = names.iter().map(|name| called(name, monitors)).collect();
+        let Some(meant) = meant else { return Seen::Only(vec![]) };
+        Seen::But(names.iter().cloned().chain(meant.into_iter().flatten().map(|m| m.id.clone())).collect())
     }
 
-    /// What is left out by a name that none of these monitors has.
+    /// What is left out by a name that none of these monitors has, or that does not say which one it is.
     pub fn unknown(&self, monitors: &[Monitor]) -> Vec<&str> {
         let Seen::But(names) = self else { return vec![] };
-        names.iter().map(String::as_str).filter(|name| !monitors.iter().any(|m| m.can_be(name))).collect()
+        names.iter().map(String::as_str).filter(|name| called(name, monitors).is_none_or(|some| some.is_empty())).collect()
     }
 
     pub fn allows(&self, id: &str) -> bool {
@@ -639,6 +669,44 @@ mod tests {
         }
         assert_eq!(sees("LG"), [false, false, false]);
         assert_eq!(sees("all"), [true, true, true]);
+    }
+
+    /// The settings and `ctl screens` show where each one is, and tomorrow another one can be there: that does not say which one stays
+    /// out, so none is seen, and it is told as what is not understood.
+    #[test]
+    fn a_place_or_a_number_does_not_say_which_one_is_left_out() {
+        let screen = |id: &str| Monitor { id: id.into(), name: "LG".into(), rect: at(0.0, 0.0), width: 1920, height: 1080, scale: 1.0 };
+        let there = [screen("DP-1"), screen("DP-2")];
+        let sees = |there: &[Monitor], value: &str| {
+            let seen = Seen::parse(value).by_id(there);
+            there.iter().map(|m| seen.allows(&m.id)).collect::<Vec<_>>()
+        };
+        // Every place that the app can tell, in each language.
+        let desks = [
+            (0..9).map(|n| at(1920.0 * f64::from(n), 0.0)).collect::<Vec<_>>(),
+            (0..9).map(|n| at(0.0, 1080.0 * f64::from(n))).collect(),
+            (0..9).map(|n| at(1920.0 * f64::from(n % 3), 1080.0 * f64::from(n / 3))).collect(),
+        ];
+        let told = desks.iter().flat_map(|rects| places(rects)).flat_map(|p| [Locale::En, Locale::Es].map(|lang| lang.place(&p)));
+        let mut written: Vec<String> = told.flatten().flat_map(|p| ["-", "_", "."].map(|space| p.replace(' ', space))).collect();
+        assert!(["Bottom-right", "Abajo_a_la_derecha", "Next.from.the.left", "Izquierda"].iter().all(|p| written.iter().any(|w| w == p)));
+        // The way people cut them short, and the numbers.
+        written.extend(["arriba-derecha", "a-la-derecha", "segunda", "DERECHA", "2", "02", "17"].map(str::to_string));
+        for place in &written {
+            for list in [format!("all, -{place}"), format!("-{place}"), format!("all, \u{2013}{place}"), format!("all, -DP-1, -{place}")] {
+                assert_eq!(sees(&there, &list), [false, false], "{list}");
+                assert!(Seen::parse(&list).unknown(&there).contains(&place.as_str()), "{list}: nobody would know");
+            }
+        }
+        // One that is called so is that one.
+        let odd = [screen("Right"), screen("2"), screen("DP-3")];
+        assert_eq!(sees(&odd, "all, -right"), [false, true, true]);
+        assert_eq!(sees(&odd, "all, -2"), [true, false, true]);
+        assert!(Seen::parse("all, -right, -2").unknown(&odd).is_empty());
+        // What looks like a name can be of one that is not plugged in: the others are seen.
+        for gone in ["DP-3", "610-41024-3", "BANK", "right-one", "C27"] {
+            assert_eq!(sees(&there, &format!("all, -{gone}")), [true, true], "{gone}");
+        }
     }
 
     /// Any list written by hand, of up to three words.

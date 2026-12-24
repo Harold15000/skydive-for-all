@@ -270,6 +270,22 @@ mod tests {
         }
     }
 
+    /// The settings show each monitor by its place and `ctl screens` tells it too, and the app numbers them from left to right. Any
+    /// of that can be another one when the next one is plugged in, so it does not say which one to leave out.
+    #[test]
+    fn one_that_is_left_out_by_its_place_or_its_number_is_not_captured() {
+        for written in ["all, -right", "all, -Derecha", "-right", "all, -2"] {
+            // The second one is DP-1, and 2 is a word of the other one.
+            let desk = Desk::with(vec![monitor("DP-1", 192.0), monitor("DP-2", 0.0)], "DP-2");
+            let captures = captures(&desk);
+            assert_eq!((captures.listed()[1].place.as_str(), captures.listed()[1].monitor.id.as_str()), ("right", "DP-1"));
+            captures.obey(Arc::new(move || Rules { seen: Seen::parse(written), ..Rules::default() }));
+            captures.wake();
+            assert_eq!(seen(&captures.screens()), [("DP-2", false), ("DP-1", false)], "{written}");
+            assert!(captures.latest().is_none(), "{written}");
+        }
+    }
+
     #[test]
     fn with_one_monitor_it_is_its_capture() {
         let desk = Desk::with(vec![monitor("only", 0.0)], "only");
