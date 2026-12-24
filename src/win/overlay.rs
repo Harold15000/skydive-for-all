@@ -29,14 +29,12 @@ use windows::core::PCWSTR;
 use crate::core::clock::now_ms;
 use crate::core::geometry::{Point, Rect};
 use crate::core::marks::{MarksView, Shown, out_of_date};
-use crate::overlay::{Canvas, Fonts, Where, plan};
+use crate::overlay::{Canvas, Fonts, Where, pace, plan};
 
 const CHANGED: u32 = WM_APP + 1;
 /// Toggles whether the window appears in captures (wparam 1: excluded), for the test.
 const AFFINITY: u32 = WM_APP + 2;
 const TIMER: usize = 1;
-/// While something appears or fades, a frame every so often.
-const FRAME_MS: f64 = 16.0;
 
 struct Shared {
     window: AtomicIsize,
@@ -337,12 +335,12 @@ fn surface(w: usize, h: usize) -> Option<Surface> {
 }
 
 /// Timer for the next visual change: none while the marks stay still.
-fn schedule(h: HWND, marks: &[Shown], now: f64) {
+fn schedule(h: HWND, marks: &[Shown], now: f64, took: f64) {
     let next = out_of_date(marks, now);
     // SAFETY: A timer for this window, on its thread; the same number replaces the previous one.
     unsafe {
         if next.is_finite() {
-            SetTimer(Some(h), TIMER, (next - now).max(FRAME_MS).ceil() as u32, None);
+            SetTimer(Some(h), TIMER, (next - now).max(pace(took)).ceil() as u32, None);
         } else {
             let _ = KillTimer(Some(h), TIMER);
         }
@@ -355,7 +353,7 @@ fn frame(h: HWND, sh: &Shared) {
     let started = std::time::Instant::now();
     let now = now_ms();
     let marks = sh.marks.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    schedule(h, &marks, now);
+    schedule(h, &marks, now, sh.last_us.load(Ordering::Relaxed) as f64 / 1000.0);
     let painted = FONTS.with(|fonts| {
         let fonts = fonts.borrow();
         let fonts = fonts.as_ref()?;

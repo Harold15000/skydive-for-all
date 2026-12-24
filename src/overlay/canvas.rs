@@ -15,8 +15,9 @@ pub type Rgb = [u8; 3];
 
 /// How many lines each row of a filled area is looked at.
 const SUBROWS: usize = 4;
-/// Shapes of letters that are kept, at most: with more, it starts over.
-const MOST_GLYPHS: usize = 3000;
+/// Pixels of the shapes of letters that are kept, at most: with more, it starts over. The usual ones have some hundreds each; one
+/// as tall as the screen, more than a million, and if it beats, another one in each frame.
+const MOST_KEPT: usize = 4_000_000;
 
 /// Premultiplied BGRA pixels, top to bottom: what `UpdateLayeredWindow` and `wl_shm` (ARGB8888) want.
 pub struct Canvas<P = Vec<u8>> {
@@ -237,12 +238,19 @@ impl<P: AsRef<[u8]> + AsMut<[u8]>> Canvas<P> {
                 if xs.is_empty() {
                     continue;
                 }
-                let len2 = (dx * dx + dy * dy).max(1e-9);
+                let part = 1.0 / (dx * dx + dy * dy).max(1e-9);
+                let (away, inside) = (reach * reach, (reach - 1.0).max(0.0).powi(2));
                 for x in xs.clone() {
                     let px = x as f64 + 0.5;
-                    let t = (((px - a.x) * dx + (py - a.y) * dy) / len2).clamp(0.0, 1.0);
+                    let t = (((px - a.x) * dx + (py - a.y) * dy) * part).clamp(0.0, 1.0);
                     let (ex, ey) = (px - (a.x + t * dx), py - (a.y + t * dy));
-                    let c = (reach - (ex * ex + ey * ey).sqrt()).clamp(0.0, 1.0) as f32;
+                    let far = ex * ex + ey * ey;
+                    // Most of them are wholly inside or outside.
+                    let c = match () {
+                        () if far >= away => continue,
+                        () if far <= inside && reach >= 1.0 => 1.0,
+                        () => (reach - far.sqrt()).min(1.0) as f32,
+                    };
                     if c > row[x] {
                         row[x] = c;
                     }
@@ -559,9 +567,21 @@ type GlyphKey = (bool, u16, u32, u8, u8);
 
 /// The letters already worked out: the same ones come in every frame.
 #[derive(Default)]
-pub struct Glyphs(Mutex<HashMap<GlyphKey, std::sync::Arc<Glyph>>>);
+pub struct Glyphs(Mutex<Kept>);
+
+#[derive(Default)]
+struct Kept {
+    glyphs: HashMap<GlyphKey, std::sync::Arc<Glyph>>,
+    /// The pixels of all of them.
+    pixels: usize,
+}
 
 impl Glyphs {
+    #[cfg(test)]
+    pub fn pixels(&self) -> usize {
+        self.0.lock().unwrap().pixels
+    }
+
     /// The letter, and the pixel where it starts.
     fn get(&self, font: &FontVec, bold: bool, id: ab_glyph::GlyphId, scale: PxScale, at: Point) -> (std::sync::Arc<Glyph>, i64, i64) {
         // To a quarter of a pixel: nobody sees less, and a text that moves still moves smoothly.
@@ -572,29 +592,34 @@ impl Glyphs {
         let ((x, fx), (y, fy)) = (quarters(at.x), quarters(at.y));
         let key = (bold, id.0, scale.y.to_bits(), fx, fy);
         let mut kept = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if kept.len() > MOST_GLYPHS {
-            kept.clear();
-        }
-        let glyph = kept
-            .entry(key)
-            .or_insert_with(|| {
-                let glyph = id.with_scale_and_position(scale, point(f32::from(fx) / 4.0, f32::from(fy) / 4.0));
-                let Some(outline) = font.outline_glyph(glyph) else {
-                    return std::sync::Arc::new(Glyph { x: 0, y: 0, w: 0, h: 0, cover: Vec::new() });
-                };
-                let b = outline.px_bounds();
-                let (w, h) = ((b.max.x - b.min.x).ceil().max(0.0) as usize, (b.max.y - b.min.y).ceil().max(0.0) as usize);
-                let mut cover = vec![0.0; w * h];
-                outline.draw(|gx, gy, c| {
-                    if let Some(v) = cover.get_mut(gy as usize * w + gx as usize) {
-                        *v = c;
-                    }
-                });
-                std::sync::Arc::new(Glyph { x: b.min.x as i64, y: b.min.y as i64, w, h, cover })
-            })
-            .clone();
+        let glyph = kept.glyphs.get(&key).cloned().unwrap_or_else(|| {
+            let glyph = std::sync::Arc::new(Glyph::of(font, id.with_scale_and_position(scale, point(f32::from(fx) / 4.0, f32::from(fy) / 4.0))));
+            // An empty one, such as a space, takes something too.
+            let pixels = glyph.cover.len() + 64;
+            if kept.pixels + pixels > MOST_KEPT {
+                *kept = Kept::default();
+            }
+            kept.pixels += pixels;
+            kept.glyphs.insert(key, glyph.clone());
+            glyph
+        });
         let (gx, gy) = (x + glyph.x, y + glyph.y);
         (glyph, gx, gy)
+    }
+}
+
+impl Glyph {
+    fn of(font: &FontVec, glyph: ab_glyph::Glyph) -> Glyph {
+        let Some(outline) = font.outline_glyph(glyph) else { return Glyph { x: 0, y: 0, w: 0, h: 0, cover: Vec::new() } };
+        let b = outline.px_bounds();
+        let (w, h) = ((b.max.x - b.min.x).ceil().max(0.0) as usize, (b.max.y - b.min.y).ceil().max(0.0) as usize);
+        let mut cover = vec![0.0; w * h];
+        outline.draw(|gx, gy, c| {
+            if let Some(v) = cover.get_mut(gy as usize * w + gx as usize) {
+                *v = c;
+            }
+        });
+        Glyph { x: b.min.x as i64, y: b.min.y as i64, w, h, cover }
     }
 }
 

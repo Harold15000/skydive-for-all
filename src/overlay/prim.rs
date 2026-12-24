@@ -70,7 +70,8 @@ impl Prim {
             Prim::Frame { r, w, .. } => r.inset(-(w / 2.0 + 1.0)),
             Prim::Shade { within, .. } => *within,
             Prim::Picture { r, .. } => *r,
-            Prim::Text { at, em, width, .. } => Rect::new(at.x - 1.0, at.y - em * 1.1, width + 2.0, em * 1.5),
+            // Some letters go out of the width that they take, such as a j, and the marks of some capitals, above it.
+            Prim::Text { at, em, width, .. } => Rect::new(at.x - 1.0 - em * 0.2, at.y - em * 1.3, width + 2.0 + em * 0.4, em * 1.7),
         }
     }
 

@@ -28,12 +28,10 @@ use crate::core::clock::now_ms;
 use crate::core::geometry::{Point, Rect};
 use crate::core::marks::{Cover, MarksView, Shown, on_monitor, out_of_date};
 use crate::core::screens::Monitor;
-use crate::overlay::{Canvas, Drawing, Fonts, Where, cover, mark_bounds, pixels, plan};
+use crate::overlay::{Canvas, Drawing, FRAME_MS, Fonts, Where, cover, mark_bounds, pace, pixels, plan};
 
 /// The layer name: the desktop skips it when listing what is on screen, like the other private ones.
 pub const NAMESPACE: &str = concat!(tech_name!(), "-marks");
-/// While something appears or fades, a frame every so often.
-const FRAME_MS: f64 = 16.0;
 /// No marks on a monitor for a while, its layer closes.
 const CLOSE_AFTER_MS: f64 = 1_000.0;
 /// If it is the compositor that closes it, it opens again after this long: it could close it once and again.
@@ -369,8 +367,8 @@ struct Buf {
     shm: Shm,
     released: Arc<AtomicBool>,
     size: (usize, usize),
-    /// What is painted in it: the rest is transparent.
-    painted: Arc<Drawing>,
+    /// What is painted in it: the rest is transparent. None if it was left half painted.
+    painted: Option<Arc<Drawing>>,
 }
 
 impl Buf {
@@ -382,7 +380,7 @@ impl Buf {
         let released = Arc::new(AtomicBool::new(true));
         let buffer = pool.create_buffer(0, w as i32, h as i32, stride as i32, wl_shm::Format::Argb8888, qh, released.clone());
         pool.destroy();
-        Ok(Buf { buffer, shm, released, size: (w, h), painted: Arc::default() })
+        Ok(Buf { buffer, shm, released, size: (w, h), painted: Some(Arc::default()) })
     }
 
     fn free(&self) -> bool {
@@ -418,8 +416,9 @@ struct Layer {
     /// The marks of this monitor.
     marks: Vec<Shown>,
     dirty: bool,
-    /// When its last frame was.
+    /// When its last frame was, and what it took.
     painted_at: f64,
+    took_ms: f64,
     /// Since when it has no marks.
     empty_since: Option<f64>,
     /// What is painted in the visible buffer, if there is anything.
@@ -469,6 +468,7 @@ impl Layer {
             marks: Vec::new(),
             dirty: true,
             painted_at: 0.0,
+            took_ms: 0.0,
             empty_since: None,
             shown: None,
             whole: true,
@@ -507,8 +507,12 @@ impl Layer {
 
     /// It is time for another frame: something changed, or something is appearing or fading.
     fn is_due(&self, now: f64) -> bool {
-        let is_late = out_of_date(&self.marks, self.painted_at) <= now && now - self.painted_at >= FRAME_MS - 1.0;
-        self.size.is_some() && (self.dirty || is_late)
+        self.size.is_some() && (self.dirty || self.next_frame() <= now + 1.0)
+    }
+
+    /// When what is painted has to be painted again, if the marks do not change.
+    fn next_frame(&self) -> f64 {
+        out_of_date(&self.marks, self.painted_at).max(self.painted_at + pace(self.took_ms))
     }
 
     /// Set the transparent buffer and request a frame notification: when it arrives, the compositor has already
@@ -562,7 +566,7 @@ impl Layer {
 
     /// The current state, in a free buffer, with the change told to the compositor only where it changed. False if there was
     /// nothing to draw.
-    fn render(&mut self, now: f64, said: &Said, tools: &Tools, fonts: &Fonts) -> Result<bool, String> {
+    fn render(&mut self, now: f64, said: &Said, tools: &Tools, fonts: &Fonts, shared: &Shared) -> Result<bool, String> {
         self.dirty = false;
         self.painted_at = now;
         let Some((lw, lh)) = self.size else { return Ok(false) };
@@ -597,8 +601,22 @@ impl Layer {
         // What it had, from two or three frames ago, is mostly what it has to have now.
         let buf = &mut self.buffers[index];
         let origin = Point::new(monitor.x, monitor.y);
-        drawing.repaint(&buf.painted, &mut Canvas::over(bw, bh, buf.shm.bytes_mut()), fonts, origin, scale);
-        buf.painted = drawing.clone();
+        let mut canvas = Canvas::over(bw, bh, buf.shm.bytes_mut());
+        let before = buf.painted.take().unwrap_or_else(|| {
+            canvas.clear();
+            Arc::default()
+        });
+        // Whoever waits for them to step aside does not wait for a long frame.
+        let is_over = || {
+            let wanted = shared.lock();
+            wanted.hide || wanted.quit
+        };
+        if !drawing.repaint(&before, &mut canvas, fonts, origin, scale, &is_over) {
+            self.dirty = true;
+            return Ok(false);
+        }
+        buf.painted = Some(drawing.clone());
+        self.took_ms = now_ms() - now;
         self.surface.attach(Some(&buf.buffer), 0, 0);
         buf.released.store(false, Ordering::SeqCst);
         self.stretch(scale, (lw, lh));
@@ -817,8 +835,8 @@ impl Ui {
         let now = now_ms();
         let mut next = self.hiding.map_or(f64::INFINITY, |asked| asked + HIDE_WAIT_MS).min(self.reopen_at.unwrap_or(f64::INFINITY));
         for layer in self.layers.iter().filter(|_| !self.is_aside()) {
-            let change = if layer.dirty { now } else { out_of_date(&layer.marks, layer.painted_at) };
-            next = next.min(change.max(now + FRAME_MS)).min(layer.empty_since.map_or(f64::INFINITY, |since| since + CLOSE_AFTER_MS));
+            let change = if layer.dirty { now + FRAME_MS } else { layer.next_frame() };
+            next = next.min(change).min(layer.empty_since.map_or(f64::INFINITY, |since| since + CLOSE_AFTER_MS));
         }
         next.is_finite().then(|| ((next - now).max(0.0).ceil() as i32).min(60_000))
     }
@@ -838,7 +856,7 @@ impl Ui {
                 if let Some(size) = said.configure.take() {
                     layer.configure(size);
                 }
-                if !is_aside && layer.is_due(now) && layer.render(now, said, &self.tools, &self.fonts)? {
+                if !is_aside && layer.is_due(now) && layer.render(now, said, &self.tools, &self.fonts, &self.shared)? {
                     self.shared.frames.fetch_add(1, Ordering::Relaxed);
                 }
             }

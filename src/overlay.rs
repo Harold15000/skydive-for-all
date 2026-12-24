@@ -19,6 +19,14 @@ use prim::{Prim, merged};
 use crate::core::geometry::{Point, Rect};
 use crate::core::marks::{APPEAR_MS, Cover, Mark, Shape, Shown};
 
+/// While something moves, there is another image of it each time this passes.
+pub const FRAME_MS: f64 = 16.0;
+
+/// How long it is from an image that took `took` ms to the next one: a heavy drawing leaves the computer half of the time.
+pub fn pace(took: f64) -> f64 {
+    FRAME_MS.max(2.0 * took)
+}
+
 pub struct Fonts {
     regular: FontVec,
     bold: FontVec,
@@ -109,7 +117,14 @@ fn ellipsize(font: &FontVec, em: f64, text: &str, width: f64) -> String {
     if measure(font, em, text) <= width {
         return text.to_string();
     }
-    let mut out: String = text.to_string();
+    // Up to where it fits alone, and from there back: it can be a whole page.
+    let scaled = font.as_scaled(px_scale(font, em as f32));
+    let mut long = 0.0;
+    let fits = text.char_indices().find(|(_, c)| {
+        long += f64::from(scaled.h_advance(scaled.glyph_id(*c)));
+        long > width + em
+    });
+    let mut out: String = text[..fits.map_or(text.len(), |(at, c)| at + c.len_utf8())].to_string();
     while !out.is_empty() {
         out.pop();
         let candidate = format!("{}…", out.trim_end());
@@ -162,9 +177,17 @@ pub fn mark_bounds(marks: &[Shown], fonts: &Fonts, place: Where) -> Vec<Rect> {
             ways(mark).into_iter().map(|by| Rect::new(still.x + by.x, still.y + by.y, still.w, still.h)).reduce(Rect::union)
         })
         .collect();
-    // Of a spotlight, the dark: what it lets see can be looked at.
-    let holes: Vec<Rect> = marks.iter().filter(|s| !s.mark.away).filter_map(|s| lit_area(s, 0.0)).collect();
-    if let Some(all) = holes.into_iter().reduce(Rect::union) {
+    // Of a spotlight, the dark: what it always lets see can be looked at.
+    let is_spotlight = |s: &&Shown| !s.mark.away && matches!(s.mark.shape, Shape::Spotlight(_));
+    let always = |s: &Shown| {
+        let r = s.mark.shape.subject();
+        let places = ways(&s.mark).into_iter().map(|by| Rect::new(r.x + by.x, r.y + by.y, r.w, r.h));
+        places.map(Some).reduce(|a, b| a?.intersection(&b?)).flatten()
+    };
+    let holes: Vec<Option<Rect>> = marks.iter().filter(is_spotlight).map(always).collect();
+    if holes.iter().any(Option::is_none) {
+        out.push(place.monitor);
+    } else if let Some(all) = holes.into_iter().flatten().reduce(Rect::union) {
         let (m, a) = (place.monitor, all.inset(-6.0 * place.pt));
         out.push(Rect::new(m.x, m.y, m.w, (a.y - m.y).max(0.0)));
         out.push(Rect::new(m.x, a.max_y(), m.w, (m.max_y() - a.max_y()).max(0.0)));
@@ -242,7 +265,7 @@ pub fn plan(marks: &[Shown], fonts: &Fonts, now: f64, place: impl Fn(Point) -> W
         if opacity <= 0.0 {
             continue;
         }
-        let w = place(mark.shape.anchor());
+        let w = place(mark.shape.home());
         if let Some(area) = lit_area(shown, now) {
             match darks.iter_mut().find(|d| d.0 == w) {
                 Some(dark) => {
@@ -286,12 +309,22 @@ impl Drawing {
         }
     }
 
-    /// The same over pixels that have `before` painted: only what is not as in it is painted again.
-    pub fn repaint<P: AsRef<[u8]> + AsMut<[u8]>>(&self, before: &Drawing, canvas: &mut Canvas<P>, fonts: &Fonts, origin: Point, ppu: f64) {
+    /// The same over pixels that have `before` painted: only what is not as in it is painted again. False if `is_over` said to leave
+    /// it before the end: then the canvas is neither one nor the other.
+    #[allow(clippy::too_many_arguments)]
+    pub fn repaint<P: AsRef<[u8]> + AsMut<[u8]>>(
+        &self,
+        before: &Drawing,
+        canvas: &mut Canvas<P>,
+        fonts: &Fonts,
+        origin: Point,
+        ppu: f64,
+        is_over: &dyn Fn() -> bool,
+    ) -> bool {
         let size = (canvas.w, canvas.h);
         let changes = self.changes(before);
         if changes.is_empty() {
-            return;
+            return true;
         }
         // A line that advances is hundreds of pieces, and few of them are in each place that changes.
         let pieces: Vec<(Rect, &Prim, f64)> =
@@ -303,9 +336,13 @@ impl Drawing {
             // As big as the whole pixels that it touches.
             let r = r.inset(-1.0 / ppu);
             for (_, prim, opacity) in pieces.iter().filter(|(b, ..)| b.intersection(&r).is_some()) {
+                if is_over() {
+                    return false;
+                }
                 prim.paint(canvas, fonts, origin, ppu, *opacity);
             }
         }
+        true
     }
 
     /// Where this one and `before` are not painted the same: with only that painted again, `before` becomes this one.
@@ -590,6 +627,85 @@ mod tests {
     }
 
     #[test]
+    fn big_letters_are_painted_whole() {
+        let Some(fonts) = fonts() else { return };
+        for (size, word) in [(60.0, "juega"), (200.0, "ÁÉÍ"), (200.0, "ftf"), (400.0, "Å")] {
+            let mut mark = shown(Shape::Text { at: Point::new(200.0, 200.0), text: word.into() });
+            mark.mark.style.read(&format!("size={size}"));
+            let d = plan(&[mark], &fonts, 5_000.0, |_| monitor());
+            let [mut whole, mut part] = [Canvas::new(1280, 720), Canvas::new(1280, 720)];
+            d.paint(&mut whole, &fonts, Point::new(0.0, 0.0), 1.0);
+            d.repaint(&Drawing::default(), &mut part, &fonts, Point::new(0.0, 0.0), 1.0, &|| false);
+            assert!(whole.px == part.px, "{word} {size}");
+            let b = d.bounds.unwrap();
+            let is_out = |i: usize| !b.contains(Point::new((i % 1280) as f64 + 0.5, (i / 1280) as f64 + 0.5));
+            assert!(whole.px.chunks_exact(4).enumerate().all(|(i, p)| p[3] == 0 || !is_out(i)), "{word} {size} goes out of {b:?}");
+        }
+    }
+
+    #[test]
+    fn letters_that_beat_do_not_take_all_the_memory() {
+        let Some(fonts) = fonts() else { return };
+        let mut mark = shown(Shape::Text { at: Point::new(10.0, 10.0), text: "LOOK".into() });
+        for word in ["size=300", "anim=pulse"] {
+            mark.mark.style.read(word);
+        }
+        let mut canvas = Canvas::new(1280, 720);
+        for i in 0..40 {
+            plan(&[mark.clone()], &fonts, 1_000.0 + 16.0 * f64::from(i), |_| monitor()).paint(&mut canvas, &fonts, Point::new(0.0, 0.0), 1.0);
+            assert!(fonts.glyphs.pixels() < 5_000_000, "{}", fonts.glyphs.pixels());
+        }
+    }
+
+    #[test]
+    fn a_label_as_long_as_a_page_is_cut_at_once() {
+        let Some(fonts) = fonts() else { return };
+        let page = "words ".repeat(2_000);
+        let began = std::time::Instant::now();
+        for _ in 0..20 {
+            assert!(ellipsize(&fonts.regular, 14.0, &page, 300.0).ends_with('…'));
+        }
+        assert!(began.elapsed().as_millis() < 1_000, "{:?}", began.elapsed());
+        // As it was cut before: as many letters as fit.
+        let cut = ellipsize(&fonts.regular, 14.0, &page, 300.0);
+        let longer = format!("{}{}…", cut.trim_end_matches('…'), &page[cut.len() - '…'.len_utf8()..][..2]);
+        assert!(measure(&fonts.regular, 14.0, &cut) <= 300.0 && measure(&fonts.regular, 14.0, &longer) > 300.0, "{cut}");
+        assert_eq!(ellipsize(&fonts.regular, 14.0, "short", 300.0), "short");
+        assert_eq!(ellipsize(&fonts.regular, 14.0, "word", 1.0), "…");
+    }
+
+    #[test]
+    fn a_spotlight_that_goes_along_a_path_changes_the_whole_screen() {
+        let Some(fonts) = fonts() else { return };
+        let mut mark = shown(Shape::Spotlight(Rect::new(100.0, 100.0, 200.0, 100.0)));
+        let is_watched = |mark: &Shown, x: f64, y: f64| {
+            !mark_bounds(std::slice::from_ref(mark), &fonts, monitor()).iter().any(|r| r.contains(Point::new(x, y)))
+        };
+        assert!(is_watched(&mark, 200.0, 150.0) && !is_watched(&mark, 400.0, 150.0));
+        let way = |x: f64| crate::core::style::Glide { path: vec![Point::new(100.0, 100.0), Point::new(x, 100.0)], from: 0.0, ms: 2_000.0, repeats: false };
+        // What it lets see all the time.
+        mark.mark.glide = Some(way(200.0));
+        assert!(is_watched(&mark, 250.0, 150.0) && !is_watched(&mark, 120.0, 150.0) && !is_watched(&mark, 390.0, 150.0));
+        mark.mark.glide = Some(way(500.0));
+        assert!(![150.0, 400.0, 600.0].iter().any(|x| is_watched(&mark, *x, 150.0)));
+    }
+
+    #[test]
+    fn a_long_frame_can_be_left_half_painted() {
+        let Some(fonts) = fonts() else { return };
+        let marks: Vec<Shown> = (0..4).map(|i| Shown { mark: Mark { id: i, ..shown(Shape::Circle { center: Point::new(100.0 + 90.0 * i as f64, 100.0), r: 40.0 }).mark }, ..shown(Shape::Check { at: Point::new(0.0, 0.0) }) }).collect();
+        let d = plan(&marks, &fonts, 5_000.0, |_| monitor());
+        let mut canvas = Canvas::new(800, 600);
+        let left = std::cell::Cell::new(3);
+        let is_over = || left.replace(left.get() - 1) == 0;
+        assert!(!d.repaint(&Drawing::default(), &mut canvas, &fonts, Point::new(0.0, 0.0), 1.0, &is_over));
+        let mut whole = Canvas::new(800, 600);
+        assert!(d.repaint(&Drawing::default(), &mut whole, &fonts, Point::new(0.0, 0.0), 1.0, &|| false));
+        let count = |c: &Canvas| c.px.chunks_exact(4).filter(|p| p[3] > 0).count();
+        assert!(count(&canvas) < count(&whole));
+    }
+
+    #[test]
     fn a_circle_is_a_red_ring_with_a_dark_edge_and_nothing_inside() {
         let Some(fonts) = fonts() else { return };
         let d = plan(&[shown(Shape::Circle { center: Point::new(100.0, 100.0), r: 40.0 })], &fonts, 1000.0, |_| monitor());
@@ -744,7 +860,7 @@ mod tests {
                 // Only what is not as in the frame before, over the same pixels.
                 let start = std::time::Instant::now();
                 let d = plan(&marks, &fonts, 10_000.0 + 16.0 * f64::from(i), place);
-                d.repaint(&before, &mut paper, &fonts, Point::new(0.0, 0.0), 1.0);
+                d.repaint(&before, &mut paper, &fonts, Point::new(0.0, 0.0), 1.0, &|| false);
                 if i > 0 {
                     changed.push(start.elapsed().as_secs_f64() * 1000.0);
                     area = d.changes(&before).iter().map(|r| r.w * r.h).sum::<f64>() / 1e6;
@@ -789,7 +905,7 @@ mod tests {
                 let there: Vec<Shown> = marks.iter().filter(|m| m.mark.id != 2 || !(60..90).contains(&i)).cloned().collect();
                 let d = plan(&there, &fonts, now, |_| Where { monitor: display, pt: 1.0 });
                 let (paper, before) = &mut papers[i as usize % 3];
-                d.repaint(before, paper, &fonts, origin, ppu);
+                d.repaint(before, paper, &fonts, origin, ppu, &|| false);
                 *before = d.clone();
                 if i % 10 == 9 {
                     let mut whole = Canvas::new(size.0, size.1);

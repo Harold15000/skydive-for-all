@@ -27,10 +27,8 @@ use super::monitors::{Display, displays, frame_of};
 use crate::core::clock::now_ms;
 use crate::core::geometry::{Point, Rect};
 use crate::core::marks::{MarksView, Shown, on_monitor, out_of_date};
-use crate::overlay::{Canvas, Fonts, Where, plan};
+use crate::overlay::{Canvas, Fonts, Where, pace, plan};
 
-/// While something appears or fades, one picture every so often.
-const FRAME_MS: f64 = 16.0;
 /// While there are marks, how often to see if a display was plugged in, moved or taken away.
 const LOOK_AGAIN_MS: f64 = 1_000.0;
 
@@ -337,7 +335,7 @@ fn paint(shared: &Arc<Shared>, fonts: &Fonts, ui: &Arc<MainThreadBound<Ui>>) {
             return;
         }
         let change = out_of_date(&marks, now);
-        next = change.max(now + FRAME_MS);
+        next = change.max(now + pace(started.elapsed().as_secs_f64() * 1000.0));
     }
 }
 
