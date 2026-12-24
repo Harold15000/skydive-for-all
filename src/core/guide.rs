@@ -1,15 +1,16 @@
 //! The line to track: in the region the model gave, the column that changes from one capture to the next is the
 //! moving line (a video or music editor playhead, a progress bar). Its speed reveals when it reaches each word and
 //! each signal. And where the system does not say where the user clicked (sway), the expected region changing says
-//! it. Here we only look and draw: we never send input.
+//! it. Where the captures have the marks, it also sees that what a step marks has gone. Here we only look and draw: we never
+//! send input.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
 
 use super::clock::{now_ms, sleep_ms};
 use super::geometry::{Point, Rect};
-use super::marks::Board;
-use super::screen::{Frame, FrameSource, capture_at, still};
+use super::marks::{Board, Cover};
+use super::screen::{Bgra, Frame, FrameSource, capture_at, still};
 
 /// A pixel changed if any channel moved more than this.
 const CHANGED: u8 = 28;
@@ -40,6 +41,15 @@ const CLICK_WAIT_MS: f64 = 2_000.0;
 const CLICK_CHANGE: f64 = 0.000_2;
 /// The part of a target that has to change for it to be gone. When the pointer is on a button, it changes less than that.
 const REPLACED: f64 = 0.08;
+/// How often a target is looked at among the marks, at most, and how many of its points.
+const TARGET_EVERY_MS: f64 = 100.0;
+const TARGET_POINTS: f64 = 10_000.0;
+/// What a mark paints takes a while to come out in a capture, and nobody says how long: one that moves can be there as it was at
+/// any of these moments before it.
+const PAINTED_LOOKS: u32 = 12;
+const PAINTED_EVERY_MS: f64 = 25.0;
+/// With less than this of the page seen through a mark, nobody can say what is under it.
+const LEAST_SEEN: f64 = 0.25;
 /// Distance between the two pre-click captures.
 const STIRRING_MS: f64 = 300.0;
 /// After the click of a step: how long to wait for something to change, how long without changes is the end of it, and the
@@ -304,6 +314,137 @@ pub fn replaced((before, was): (&Frame, Rect), (after, is): (&Frame, Rect)) -> b
     changed as f64 >= REPLACED * f64::from(a.width) * f64::from(a.height)
 }
 
+/// What a step waits for a click on, as it was before the user did anything.
+struct Before {
+    image: Arc<Bgra>,
+    display: Rect,
+    area: Rect,
+    /// What the marks can have painted on it in that image. If they had been still for a while (`is_still`), it is just that.
+    painted: Vec<Cover>,
+    is_still: bool,
+}
+
+impl Before {
+    /// What was at `at`, which is seen as `color` in the image. None if what is painted there does not let anybody know.
+    fn page(&self, at: Point, color: [u8; 3]) -> Option<[u8; 3]> {
+        match &self.painted[..] {
+            [paint] if self.is_still => paint.seen(at).filter(|part| *part >= LEAST_SEEN).map(|_| paint.under(at, color)),
+            all => all.iter().all(|c| c.seen(at) == Some(1.0)).then_some(color),
+        }
+    }
+
+    /// The same as `replaced` where the captures have the marks: only what is seen among them, and through them, counts.
+    fn is_gone(&self, after: &Frame, is: Rect, painted: &[Cover]) -> bool {
+        let (image, display) = (after.original.as_deref().unwrap_or(&after.image), after.geometry.display);
+        let apart = (self.area.w * self.area.h / TARGET_POINTS).sqrt().max(1.0);
+        let along = |most: f64| (0..(most / apart).round() as u32).map(move |i| (f64::from(i) + 0.5) * apart);
+        let (mut all, mut changed) = (0, 0);
+        for (x, y) in along(self.area.h).flat_map(|y| along(self.area.w).map(move |x| (x, y))) {
+            let (then, now) = (Point::new(self.area.x + x, self.area.y + y), Point::new(is.x + x, is.y + y));
+            let Some(color) = color_at(&self.image, &self.display, then) else { continue };
+            all += 1;
+            let Some(page) = self.page(then, color) else { continue };
+            if !painted.iter().all(|c| c.seen(now).is_some_and(|part| part >= LEAST_SEEN)) {
+                continue;
+            }
+            // As the page was, or on its way from that to how a mark over it makes it look: one can come out little by little.
+            let is_there = color_at(image, &display, now).is_some_and(|color| {
+                let is_it = |over: [u8; 3]| {
+                    (0..3).all(|c| {
+                        let (least, most) = (page[c].min(over[c]), page[c].max(over[c]));
+                        (least.saturating_sub(CHANGED)..=most.saturating_add(CHANGED)).contains(&color[c])
+                    })
+                };
+                is_it(page) || painted.iter().any(|c| is_it(c.over(now, page)))
+            });
+            changed += u32::from(!is_there);
+        }
+        changed > 0 && f64::from(changed) >= REPLACED * f64::from(all)
+    }
+}
+
+/// The blue, green and red that an image of a monitor has at a point of the desktop.
+fn color_at(image: &Bgra, display: &Rect, at: Point) -> Option<[u8; 3]> {
+    if !display.contains(at) {
+        return None;
+    }
+    let x = ((at.x - display.x) * f64::from(image.width) / display.w) as usize;
+    let y = ((at.y - display.y) * f64::from(image.height) / display.h) as usize;
+    let from = (y * image.width as usize + x) * 4;
+    image.data.get(from..from + 3)?.try_into().ok()
+}
+
+/// What the marks can have painted on an area of a capture: as they were then and, if any of them moves, a little before.
+fn painted_on(board: &Board, frame: &Frame, area: Rect) -> Vec<Cover> {
+    let display = frame.geometry.display;
+    let moment = |i: u32| frame.captured_at - f64::from(i) * PAINTED_EVERY_MS;
+    let looks = if board.moving(moment(PAINTED_LOOKS), display).is_empty() { 1 } else { PAINTED_LOOKS };
+    (0..looks).filter_map(|i| board.cover_in(moment(i), display, area, f64::INFINITY)).collect()
+}
+
+/// The steps that the user does some other way: they press Return instead of the button, and it goes away. Where the captures have
+/// the marks, one that beats, that advances or that is still being drawn is never twice the same: that is not the button.
+#[derive(Default)]
+struct Instead {
+    /// Which step is awaited, and what it waits for a click on.
+    step: Option<(f64, Before)>,
+    /// What was looked at last, whether it seemed to be gone, and from when on it can be looked at again.
+    looked: Option<(u64, Rect)>,
+    seems_gone: bool,
+    next: f64,
+}
+
+impl Instead {
+    fn look(&mut self, board: &Board, frames: &Arc<dyn FrameSource>, now: f64) {
+        let Some(target) = board.target(now) else {
+            *self = Instead::default();
+            return;
+        };
+        let Some(frames) = watched(frames, Some(target.area)) else { return };
+        // Asked before taking the image, which is at least as new. Without the marks, for the time that a capture takes, nothing is
+        // as it was.
+        let current = frames.checked_at();
+        let Some(frame) = frames.latest().filter(|f| !board.were_aside(current.max(f.captured_at))) else { return };
+        if self.step.as_ref().is_none_or(|(since, _)| *since != target.since) {
+            let before = match target.seen.as_deref() {
+                // They may have done it before it was asked for, or while its mark is being drawn: this one is from before all that.
+                Some((seen, area)) => Before {
+                    image: seen.image.clone(),
+                    display: seen.display,
+                    area: *area,
+                    painted: seen.cover.iter().cloned().collect(),
+                    is_still: false,
+                },
+                None => {
+                    let painted = painted_on(board, &frame, target.area);
+                    Before {
+                        image: frame.original.clone().unwrap_or_else(|| Arc::new(frame.image.clone())),
+                        display: frame.geometry.display,
+                        area: target.area,
+                        is_still: painted.len() == 1,
+                        painted,
+                    }
+                }
+            };
+            *self = Instead { step: Some((target.since, before)), ..Instead::default() };
+        }
+        let look = (frame.id, target.area);
+        let is_known = self.looked == Some(look) && !self.seems_gone;
+        let Some((since, before)) = self.step.as_ref().filter(|_| target.is_worked && !is_known && now >= self.next) else {
+            return;
+        };
+        let began = now_ms();
+        let is_gone = before.is_gone(&frame, target.area, &painted_on(board, &frame, target.area));
+        // Twice in a row: a mark that has just been taken away can still be in a capture.
+        if is_gone && self.seems_gone {
+            board.target_gone(*since);
+        }
+        (self.looked, self.seems_gone) = (Some(look), is_gone);
+        // A big one takes its time, and this is not all that there is to do.
+        self.next = now + ((now_ms() - began) * 5.0).max(TARGET_EVERY_MS);
+    }
+}
+
 /// After the change of a step: until the screen is still, so the model does not get a menu half open.
 pub fn calm(frames: &dyn FrameSource, stop: &dyn Fn() -> bool) {
     still(frames, STEP_QUIET_MS, STEP_CALM_MS, stop);
@@ -399,6 +540,7 @@ pub fn watch(board: Arc<Board>, frames: Arc<dyn FrameSource>, probe: bool, keep:
 
 fn run(board: &Board, frames: &Arc<dyn FrameSource>, probe: bool, keep: &dyn Fn(), reached: &dyn Fn(&[f64])) {
     let mut clicks = Clicks::default();
+    let mut instead = Instead::default();
     let mut kept = f64::NEG_INFINITY;
     let mut tracker = LineTracker::default();
     let mut masks = Masks::default();
@@ -421,6 +563,7 @@ fn run(board: &Board, frames: &Arc<dyn FrameSource>, probe: bool, keep: &dyn Fn(
                 keep();
                 kept = now;
             }
+            instead.look(board, frames, now);
             if probe {
                 clicks.look(board, frames, now);
                 wait = wait.min(20.0);
@@ -505,11 +648,14 @@ pub(crate) fn test_band(w: usize, h: usize, x: f64) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
-    use crate::core::marks::{Lit, MarksView, Progress, Shape, Shown, UserStep};
-    use crate::core::screen::{Bgra, Screen};
+    use crate::core::commands::{Command, Step};
+    use crate::core::marks::{Extra, Lit, MarksView, Progress, Shape, Shown, UserStep, WORKED_PAUSE_MS};
+    use crate::core::screen::Screen;
     use crate::core::screens::Monitor;
+    use crate::overlay::{Canvas, Fonts, Where};
 
     const W: usize = 400;
     const H: usize = 40;
@@ -816,6 +962,161 @@ mod tests {
         let there = Rect::new(40.0, 10.0, 60.4, 24.0);
         assert!(!replaced((&page(&[face]), button), (&page(&[(40, 10, 60, 24)]), there)));
         assert!(replaced((&page(&[face]), button), (&page(&[]), there)));
+    }
+
+    /// A page with a button where the captures have the marks, as on Linux: as they were painted a moment before.
+    struct Page {
+        fonts: Fonts,
+        has_button: AtomicBool,
+        last: Mutex<Option<Arc<Frame>>>,
+    }
+
+    const PAGE: Rect = Rect::new(0.0, 0.0, 160.0, 80.0);
+    const BUTTON: Rect = Rect::new(50.0, 30.0, 60.0, 20.0);
+
+    impl Page {
+        fn bare(&self) -> Bgra {
+            let mut image = Bgra::filled(PAGE.w as u32, PAGE.h as u32, 235, 235, 235);
+            if self.has_button.load(Ordering::SeqCst) {
+                image.fill_rect(BUTTON, 200, 90, 20);
+            }
+            image
+        }
+
+        fn capture(&self, board: &Board, now: f64) {
+            let mut image = self.bare();
+            let mut marks = Canvas::new(PAGE.w as usize, PAGE.h as usize);
+            let drawing = crate::overlay::plan(&board.snapshot(now), &self.fonts, now - 60.0, |_| Where { monitor: PAGE, pt: 1.0 });
+            drawing.paint(&mut marks, &self.fonts, Point::new(0.0, 0.0), 1.0);
+            for (page, mark) in image.data.chunks_exact_mut(4).zip(marks.px.chunks_exact(4)) {
+                for c in 0..3 {
+                    page[c] = (u32::from(mark[c]) + u32::from(page[c]) * (255 - u32::from(mark[3])) / 255).min(255) as u8;
+                }
+            }
+            *self.last.lock().unwrap() = Some(Arc::new(Frame::from_image(image, PAGE, now)));
+        }
+    }
+
+    impl FrameSource for Page {
+        fn latest(&self) -> Option<Arc<Frame>> {
+            self.last.lock().unwrap().clone()
+        }
+
+        fn checked_at(&self) -> f64 {
+            self.latest().map_or(0.0, |f| f.captured_at)
+        }
+    }
+
+    impl MarksView for Page {
+        fn show(&self, _: Vec<Shown>) {}
+
+        fn in_captures(&self) -> bool {
+            true
+        }
+
+        fn occupied(&self, marks: &[Shown], monitor: Rect) -> Vec<Rect> {
+            crate::overlay::mark_bounds(marks, &self.fonts, Where { monitor, pt: 1.0 })
+        }
+
+        fn cover(&self, marks: &[Shown], area: Rect, monitor: Rect, per: f64, now: f64) -> Option<Cover> {
+            Some(crate::overlay::cover(marks, &self.fonts, Where { monitor, pt: 1.0 }, area, per, now))
+        }
+    }
+
+    /// A step with a mark on the button, which is drawn at 0.
+    #[derive(Clone, Copy)]
+    struct Marked {
+        mark: &'static str,
+        /// When the model asks for the click.
+        asked: f64,
+        /// The board has the image that the model saw.
+        is_seen: bool,
+        /// When the user turns the wheel, and when they press Return, which takes the button away a moment later.
+        wheel: Option<f64>,
+        key: Option<f64>,
+    }
+
+    impl Marked {
+        /// When it is taken as done, if it is before `until`. None if this computer has no letters.
+        fn done(self, until: f64) -> Option<Option<f64>> {
+            let page = Arc::new(Page { fonts: Fonts::load().ok()?, has_button: true.into(), last: Mutex::default() });
+            let frames: Arc<dyn FrameSource> = page.clone();
+            let board = Board::new();
+            board.set_view(page.clone());
+            let line = Step::parse(self.mark).unwrap();
+            let Command::Mark(shape) = line.command else { panic!("{}", self.mark) };
+            let seen = crate::core::marks::Seen { image: Arc::new(page.bare()), at: -900.0, display: PAGE, cover: None };
+            board.drawing(0.0);
+            board.draw(None, shape, Extra { style: line.style, seen: self.is_seen.then_some(seen), ..Extra::default() }, 0.0);
+            let mut instead = Instead::default();
+            let (mut last, mut now) = (f64::NEG_INFINITY, 0.0);
+            while now < until {
+                let is_time = |at: Option<f64>| at.is_some_and(|at| at > last && at <= now);
+                if is_time(self.wheel) {
+                    board.user_worked(false, now);
+                }
+                if is_time(self.key) {
+                    board.user_worked(true, now);
+                }
+                if is_time(self.key.map(|at| at + 80.0)) {
+                    page.has_button.store(false, Ordering::SeqCst);
+                }
+                if is_time(Some(self.asked)) {
+                    board.await_user(UserStep::Click(Some(BUTTON)), -900.0, now);
+                }
+                page.capture(&board, now);
+                instead.look(&board, &frames, now);
+                if board.user_done(now) == Some(Progress::Typed) {
+                    return Some(Some(now));
+                }
+                (last, now) = (now, now + 107.0);
+            }
+            Some(None)
+        }
+    }
+
+    /// What moves is the mark: the button that they look for with the wheel is still there. And when Return takes it away, it is
+    /// noticed whatever is over it.
+    #[test]
+    fn a_mark_that_moves_neither_does_its_step_nor_hides_that_it_is_done() {
+        let marks = [
+            ("box 50 30 60 20", true),
+            ("box 50 30 60 20 anim=pulse", true),
+            ("box 50 30 60 20 anim=march", true),
+            ("circle 80 40 14 anim=march", true),
+            // The whole button is under it: only who has the image that the model saw knows how it was.
+            ("highlight 50 30 60 20 anim=pulse", false),
+        ];
+        for (mark, is_enough) in marks {
+            for is_seen in [true, false] {
+                let looking = Marked { mark, asked: 40.0, is_seen, wheel: Some(200.0), key: None };
+                let Some(done) = looking.done(3_000.0) else { return };
+                assert_eq!(done, None, "{mark}, {is_seen}: nobody has done it");
+                let done = Marked { key: Some(1_000.0), ..looking }.done(4_000.0).unwrap();
+                assert_eq!(done.is_some(), is_seen || is_enough, "{mark}, {is_seen}");
+                assert!(done.is_none_or(|at| at >= 1_000.0 + WORKED_PAUSE_MS), "{mark}, {is_seen}: they may not have finished");
+            }
+        }
+    }
+
+    #[test]
+    fn a_step_done_while_its_mark_is_still_being_drawn_or_before_it_is_asked_for_is_noticed() {
+        let slow = Marked { mark: "box 50 30 60 20 anim=draw time=5", asked: 40.0, is_seen: true, wheel: None, key: Some(300.0) };
+        let Some(done) = slow.done(4_000.0) else { return };
+        assert!(done.is_some(), "it does not wait for the mark to be finished");
+        assert!(Marked { is_seen: false, ..slow }.done(4_000.0).unwrap().is_some());
+        // The line that asks for it comes when the button is not there any more.
+        let early = Marked { mark: "box 50 30 60 20", asked: 700.0, is_seen: true, wheel: None, key: Some(200.0) };
+        assert!(early.done(4_000.0).unwrap().is_some());
+    }
+
+    /// They talk in the middle of a guide, and the model asks for the same step again without drawing anything.
+    #[test]
+    fn what_is_under_a_mark_that_was_there_already_is_known() {
+        let looking = Marked { mark: "highlight 50 30 60 20", asked: 900.0, is_seen: false, wheel: Some(1_000.0), key: None };
+        let Some(done) = looking.done(4_000.0) else { return };
+        assert_eq!(done, None, "nobody has done it");
+        assert!(Marked { key: Some(1_200.0), ..looking }.done(4_500.0).unwrap().is_some());
     }
 
     /// Each word lights when the line reaches it. The line plays on `display`.

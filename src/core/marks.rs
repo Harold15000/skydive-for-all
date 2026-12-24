@@ -715,6 +715,30 @@ impl Cover {
         is_even.then(|| 1.0 - f64::from(here) / 255.0)
     }
 
+    /// How `page`, the blue, green and red of what is at `at`, is seen with what is painted there. With a pixel for each unit of the
+    /// desktop.
+    pub fn over(&self, at: Point, page: [u8; 3]) -> [u8; 3] {
+        let paint = self.paint(at);
+        let left = 255 - u32::from(paint[3]);
+        std::array::from_fn(|c| (u32::from(paint[c]) + u32::from(page[c]) * left / 255).min(255) as u8)
+    }
+
+    /// The other way round: what is at `at` if it is seen like this. Only good where something of it is seen.
+    pub fn under(&self, at: Point, seen: [u8; 3]) -> [u8; 3] {
+        let paint = self.paint(at);
+        let left = 255 - u32::from(paint[3]).min(254);
+        std::array::from_fn(|c| (u32::from(seen[c].saturating_sub(paint[c])) * 255 / left).min(255) as u8)
+    }
+
+    fn paint(&self, at: Point) -> [u8; 4] {
+        let (x, y) = ((at.x - self.area.x).floor(), (at.y - self.area.y).floor());
+        if x < 0.0 || y < 0.0 || x >= self.across as f64 {
+            return [0; 4];
+        }
+        let from = (y as usize * self.across + x as usize) * 4;
+        self.px.get(from..from + 4).and_then(|px| px.try_into().ok()).unwrap_or_default()
+    }
+
     /// The cells of the signature of a capture of `display` that have something painted on them.
     pub fn cells(&self, display: &Rect) -> Vec<bool> {
         let mut out = vec![false; SIGNATURE_CELLS];
@@ -896,6 +920,10 @@ struct UserWait {
     clicked: bool,
     /// When they last pressed a key or, if the step is not typing, moved the wheel.
     worked_at: Option<f64>,
+    /// Since when it is awaited, which says which step it is.
+    since: f64,
+    /// They did it some other way: what they had to click is not there any more.
+    is_gone: bool,
 }
 
 impl UserWait {
@@ -906,6 +934,19 @@ impl UserWait {
     fn click(&mut self, at: Point) {
         self.clicked |= matches!(self.step, UserStep::Click(area) if hit(area, at));
     }
+}
+
+/// What a step waits for a click on, for whoever looks whether it is still there.
+#[derive(Clone, Debug)]
+pub struct Target {
+    /// Which step it is of.
+    pub since: f64,
+    /// Where it is now, on the desktop.
+    pub area: Rect,
+    /// The image where the model saw it, and where it was there. None if the reply that asks for the step drew nothing.
+    pub seen: Option<Arc<(Seen, Rect)>>,
+    /// The user typed or moved the wheel instead of clicking, and paused.
+    pub is_worked: bool,
 }
 
 /// A reply is drawing, and nobody knows yet whether it is a step for the user.
@@ -1001,6 +1042,10 @@ struct State {
     unseen_click: Option<f64>,
     /// A reply is drawing, and it has sent no input since.
     drawing: Option<Drawing>,
+    /// The image where the model chose the place of the last mark, and when it was drawn. And the one of the awaited step, with the
+    /// place where it asked for the click. Only where the captures have the marks.
+    chosen: Option<(f64, Seen)>,
+    asked_on: Option<Arc<(Seen, Rect)>>,
     did: Did,
     /// How many captures are being taken without the marks, and when the last one ended.
     aside: usize,
@@ -1160,6 +1205,16 @@ impl State {
     /// What the user does now can be a step, also one that nobody has asked for yet.
     fn can_be_step(&self) -> bool {
         self.expects_user() || self.drawing.is_some()
+    }
+
+    /// Nobody waits for the user any more, and what they did was no step.
+    fn over(&mut self) {
+        self.walking = false;
+        self.waiting = None;
+        self.unseen_click = None;
+        self.drawing = None;
+        (self.chosen, self.asked_on) = (None, None);
+        self.did = Did::default();
     }
 
     /// The armed click zone: the one from the first unfulfilled click signal.
@@ -1372,9 +1427,13 @@ impl Board {
 
     /// Like `add_named`, with what it has of its own.
     pub fn draw(&self, name: Option<&str>, shape: Shape, extra: Extra, now: f64) -> u64 {
+        let chosen = extra.seen.clone().filter(|_| self.in_captures());
         let id = {
             let mut s = self.lock();
             s.prune(now);
+            if let Some(seen) = chosen {
+                s.chosen = Some((now, seen));
+            }
             s.insert(name.map(str::to_string), shape, extra, now)
         };
         self.changed(now);
@@ -1551,6 +1610,7 @@ impl Board {
             s.follow = None;
             s.cues.clear();
             s.waiting = None;
+            s.asked_on = None;
             s.unseen_click = None;
             s.generation += 1;
             had
@@ -1609,11 +1669,7 @@ impl Board {
             g.until = Some(now);
         }
         s.cues.retain(|c| !matches!(c.trigger, Trigger::Click(_)));
-        s.waiting = None;
-        s.walking = false;
-        s.unseen_click = None;
-        s.drawing = None;
-        s.did = Did::default();
+        s.over();
     }
 
     /// A reply drew something. From now on and until `reply_over`, what the user does may be the step it is about to ask
@@ -1663,12 +1719,7 @@ impl Board {
 
     /// The walk ended (the task, or it is about to send input): the user's input takes control back.
     pub fn end_walk(&self) {
-        let mut s = self.lock();
-        s.walking = false;
-        s.waiting = None;
-        s.unseen_click = None;
-        s.drawing = None;
-        s.did = Did::default();
+        self.lock().over();
     }
 
     /// The task ended, `stopped` by the user or not. If they stopped it, or a step was still to do, its marks say nothing
@@ -1689,9 +1740,16 @@ impl Board {
             s.prune(now);
             s.walking = true;
             let since = s.drawing.take().map(|d| d.since);
+            // The marks of another monitor were chosen on another image.
+            let chosen = s.chosen.take().filter(|(at, _)| since.is_some_and(|t| *at >= t)).map(|(_, seen)| seen);
+            s.asked_on = match step {
+                UserStep::Click(Some(zone)) => chosen.filter(|c| c.display.contains(zone.middle())).map(|c| Arc::new((c, zone))),
+                _ => None,
+            };
             let step = if let UserStep::Click(Some(zone)) = step { UserStep::Click(Some(s.zone_now(zone, since))) } else { step };
             let after = seen - SHOWS_MS;
-            let mut wait = UserWait { step, clicked: false, worked_at: s.did.typed_at.filter(|t| *t > after) };
+            let worked_at = s.did.typed_at.filter(|t| *t > after);
+            let mut wait = UserWait { step, clicked: false, worked_at, since: now, is_gone: false };
             if let Some((at, _)) = s.did.click.filter(|c| c.1 > after) {
                 wait.click(at);
             }
@@ -1721,7 +1779,7 @@ impl Board {
         Some(if w.clicked {
             s.did.click = None;
             Progress::Clicked
-        } else if w.paused(now) && matches!(w.step, UserStep::Keys | UserStep::Click(None)) {
+        } else if w.is_gone || (w.paused(now) && matches!(w.step, UserStep::Keys | UserStep::Click(None))) {
             Progress::Typed
         } else {
             Progress::Pending
@@ -1744,9 +1802,28 @@ impl Board {
         self.lock().waiting.is_some_and(|w| w.worked_at.is_some())
     }
 
-    /// A click was awaited, and they typed or moved the wheel instead, and paused.
+    /// A click was awaited, and they typed or moved the wheel instead, and paused: it has to be looked whether what was marked is
+    /// still there. False where the captures have the marks, as the guide watcher looks at it then: it knows what they paint.
     pub fn worked_instead(&self, now: f64) -> bool {
-        self.lock().waiting.is_some_and(|w| w.paused(now))
+        !self.in_captures() && self.lock().waiting.is_some_and(|w| w.paused(now))
+    }
+
+    /// What the awaited step waits for a click on, where the captures have the marks.
+    pub fn target(&self, now: f64) -> Option<Target> {
+        if !self.in_captures() {
+            return None;
+        }
+        let s = self.lock();
+        let w = s.waiting.filter(|w| !w.clicked)?;
+        let UserStep::Click(Some(area)) = w.step else { return None };
+        Some(Target { since: w.since, area, seen: s.asked_on.clone(), is_worked: w.paused(now) })
+    }
+
+    /// The target of the step awaited since `since` is not there any more, after the user typed or moved the wheel.
+    pub fn target_gone(&self, since: f64) {
+        if let Some(w) = self.lock().waiting.as_mut().filter(|w| w.since == since) {
+            w.is_gone = true;
+        }
     }
 
     /// When the last of the marks is wholly drawn. What another program draws does not count: it can do it all the time.
