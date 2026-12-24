@@ -1,7 +1,7 @@
 //! What another program draws, beside what an order draws: each one has its own marks, and none touches those of the other.
 
 use super::*;
-use crate::core::marks::{GUIDE_IDLE_MS, HOLD_MS, MAX_MARKS, Mark, Shape};
+use crate::core::marks::{GUIDE_IDLE_MS, HOLD_MS, MAX_MARKS, Mark, Shape, Went};
 use crate::core::screen::{Frame, FrameSource};
 use crate::core::screens::{Listed, Monitor};
 
@@ -46,6 +46,27 @@ fn another_program_changes_nothing_of_what_a_guide_waits_for() {
     assert_eq!(both(board), (step, vec![]));
     sleep_ms(100.0);
     assert!(s.logged("user_waited").is_empty() && s.brain.is_task_open(), "the order went on as if the user had removed it");
+}
+
+#[test]
+fn a_program_can_ask_where_its_marks_are_now() {
+    let s = guide("where");
+    let board = &s.brain.marks;
+    let (_entry, ask) = local(&s, Frames::grey());
+    let marks = || {
+        let reply: Value = serde_json::from_slice(&ask("GET", "/marks", json!({})).1).unwrap();
+        reply["marks"].as_array().unwrap().clone()
+    };
+    assert_eq!(marks(), Vec::<Value>::new(), "that of the order is not its own");
+    lines(board, &["box@save 100 50 40 30", "circle 200 100 20"]);
+    let here = json!({"name": "save", "kind": "box", "area": [100.0, 50.0, 40.0, 30.0], "away": false});
+    assert_eq!(marks(), [here, json!({"name": null, "kind": "circle", "area": [180.0, 80.0, 40.0, 40.0], "away": false})]);
+    // The page goes up, and the other one goes out of sight.
+    let went = |m: &Mark, y: f64, is_away: bool| Went { id: m.id, drawn_at: m.drawn_at, moved: Point::new(0.0, y), grown: 1.0, is_away };
+    let (_, own) = both(board);
+    board.went(&[went(&own[0], -12.5, false), went(&own[1], 0.0, true)], now_ms());
+    let now = marks();
+    assert_eq!((&now[0]["area"], &now[1]["away"]), (&json!([100.0, 37.5, 40.0, 30.0]), &json!(true)));
 }
 
 #[test]

@@ -474,6 +474,7 @@ fn commands(request: &mut Request, ctx: &Ctx) -> (u16, Value) {
                 (400, error("length", "The lessons are over the limit."))
             }
         }
+        (Method::Get, "/marks") => crate::core::brain::context::drawn(ctx.lessons.context.board().as_deref()),
         // Draws without an order and without the model, with the same lines that it writes.
         (Method::Post, "/marks") if ctx.looks.is_some() => {
             // The pause can come while the lines are on their way.

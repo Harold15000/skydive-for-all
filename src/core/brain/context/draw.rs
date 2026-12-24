@@ -12,7 +12,7 @@ use super::{Board, now_ms};
 use crate::core::commands::{Command, Step};
 use crate::core::geometry::{Geometry, Point, Rect};
 use crate::core::ledger::cut;
-use crate::core::marks::{Extra, OUTSIDE, Shape};
+use crate::core::marks::{Extra, Mark, OUTSIDE, Shape};
 use crate::core::screen::{Frame, FrameSource, settled};
 
 const MOST_LINES: usize = 60;
@@ -55,6 +55,20 @@ pub fn draw(board: Option<&Board>, frames: &dyn FrameSource, body: &Value) -> (u
         }
     }
     (200, json!({"ok": true, "drawn": drawn, "not_drawn": not_drawn}))
+}
+
+/// `GET /marks`: where each one that came this way is now, on the desktop, after going with what it is on.
+pub fn drawn(board: Option<&Board>) -> (u16, Value) {
+    let now = now_ms();
+    let own = board.map(|b| b.visible(now)).unwrap_or_default().into_iter().filter(Mark::is_outside);
+    let marks: Vec<Value> = own
+        .map(|m| {
+            let area = m.placed(now).subject();
+            let name = m.name.as_deref().and_then(|n| n.strip_prefix(OUTSIDE)).filter(|n| !n.starts_with(' '));
+            json!({"name": name, "kind": m.shape.kind(), "area": [area.x, area.y, area.w, area.h], "away": m.away})
+        })
+        .collect();
+    (200, json!({"ok": true, "marks": marks}))
 }
 
 /// What is said of the image that the points are of: its size and what part of the desktop it shows. None if it is wrong:

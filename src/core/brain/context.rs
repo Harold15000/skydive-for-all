@@ -29,7 +29,7 @@ mod service;
 #[cfg(test)]
 mod tests;
 
-pub use draw::{draw, drawn_outside};
+pub use draw::{draw, drawn, drawn_outside};
 pub use service::{Service, Settings};
 
 /// This is how what was found starts for the model; with this, it is removed from the history when the next task starts.

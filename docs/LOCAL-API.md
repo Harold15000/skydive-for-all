@@ -40,6 +40,7 @@ curl -s -H "Authorization: Bearer $token" http://127.0.0.1:47613/task \
 | `GET /windows` | | `windows`: title, program, rectangle and focus of the app windows |
 | `GET /screens` | | [`screens`](#screens): the monitors, where they are and which ones the app may see |
 | `GET /screen` | `?x=&y=&w=&h=` (optional) | A JPEG of the screen where the user is, or of that region at full resolution. Its geometry goes in the header `X-skydive-for-all-meta`: `image` is the size of what comes, also of a region. 403 if the user is on a screen that the app may not see, and 400 if the region is on one |
+| `GET /marks` | | `marks`: [where each mark that came this way is now](#marks) |
 | `POST /marks` | `lines`; optional `image`, `region` | [Draws on the screen](#marks), without a task or the model. `drawn`: how many. `not_drawn`: each `line` that was not, and `why` |
 | `GET /lessons` | | `lessons` (text) and `length` |
 | `POST /lessons` | `text` | Adds a lesson. `outcome`: `kept`, `kept_cut`, `known` or `full` |
@@ -113,6 +114,10 @@ Before its text, a drawing takes options: `color=` (a name or six digits), `widt
 `fill=` a colour, `size=` (height of the letters), `anim=draw`, `pulse` or `march`, `time=` (seconds of the animation), `stay=`
 (seconds on the screen) and `stick=page`, `screen` or `object` (what it moves with). For example,
 `circle@save 420 300 40 color=green fill=soft anim=pulse stay=30`.
+
+`GET /marks` says where each one is, because it goes with the page or the window that it is on: its `name` (null without one), its
+`kind`, the `area` that it is about, `[x, y, width, height]` on the desktop, and whether it is `away`, hidden until what it was on
+is in sight again.
 
 What it drew is apart from what a task draws: here `keep_marks`, `clear_marks`, `erase` and `strike` only change what came this
 way. But when the user asks to keep what is on the screen, or to take it away, that counts for these marks too. Each one goes
