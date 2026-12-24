@@ -3,7 +3,7 @@
 name = "skydive-for-all"
 version = "0.3.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 license = "MIT"
 publish = false
 description = "Talk to your desktop: a voice-driven screen assistant for Windows, macOS and Linux"

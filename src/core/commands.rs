@@ -73,7 +73,7 @@ pub const PUNCTUATION: [(&str, &str); 11] = [
     ("`", "grave"),
 ];
 
-const BASE_KEYS: [&str; 24] = [
+const BASE_KEYS: [&str; 25] = [
     "return",
     "escape",
     "tab",
@@ -96,6 +96,7 @@ const BASE_KEYS: [&str; 24] = [
     "numpaddivide",
     "numpadenter",
     "insert",
+    "printscreen",
     "menu",
     "win",
 ];
@@ -620,6 +621,7 @@ fn key_alias(name: &str) -> &str {
         "backtick" => "grave",
         "forward_delete" => "delete",
         "ins" => "insert",
+        "print" | "print_screen" | "prtsc" | "prtscn" => "printscreen",
         other => other,
     }
 }
@@ -1244,6 +1246,14 @@ mod tests {
 
     // The names of the keys of a PC; those of a Mac have their own test in `safety`.
     #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn print_screen_has_its_names() {
+        for name in ["printscreen", "Print Screen", "print_screen", "PrtSc", "prtscn", "print"] {
+            assert_eq!(parse_chord(name).unwrap().key, "printscreen", "{name}");
+        }
+        assert_eq!(parse_chord("alt+printscreen").unwrap(), KeyChord { modifiers: vec![Modifier::Alt], key: "printscreen".into() });
+    }
+
     #[test]
     fn delete_is_the_delete_key_of_a_pc() {
         // To delete a file in the Explorer, the model sent «key delete», and the backspace key (the Mac name) came

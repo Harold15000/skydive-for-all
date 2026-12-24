@@ -117,8 +117,8 @@ const US: &[(u32, &str, &str, char, char)] = &[
     (109, "Next", "", '\0', '\0'),
 ];
 
-/// Keys missing from the table above for typing nothing: Insert, Delete, Super and Menu keys.
-const EXTRA: [(u32, &str); 5] = [(110, "Insert"), (111, "Delete"), (125, "Super_L"), (126, "Super_R"), (127, "Menu")];
+/// Keys missing from the table above for typing nothing: Print Screen, Insert, Delete, Super and Menu keys.
+const EXTRA: [(u32, &str); 6] = [(99, "Print"), (110, "Insert"), (111, "Delete"), (125, "Super_L"), (126, "Super_R"), (127, "Menu")];
 
 /// The highest evdev code that fits in XKB (255 − 8).
 const HIGHEST: u32 = 247;
@@ -166,6 +166,7 @@ pub fn named(key: &str) -> Option<u32> {
         "numpaddivide" => 98,
         "numpadenter" => 96,
         "insert" => 110,
+        "printscreen" => 99,
         "menu" => 127,
         "win" => 125,
         "comma" => 51,
@@ -503,6 +504,13 @@ mod tests {
         assert_eq!(k.stroke('?'), Some(Stroke { code: 53, shift: true }));
         assert_eq!(k.stroke('\n'), Some(Stroke { code: 28, shift: false }));
         assert_eq!(k.stroke(' '), Some(Stroke { code: 57, shift: false }));
+    }
+
+    /// The code of a real keyboard, and its symbol, which is what the shortcuts of the compositor look for.
+    #[test]
+    fn print_screen_is_the_one_of_a_real_keyboard() {
+        assert_eq!(named("printscreen"), Some(99));
+        assert!(Keymap::default().text().contains("key <I107> { [ Print ] };"));
     }
 
     #[test]

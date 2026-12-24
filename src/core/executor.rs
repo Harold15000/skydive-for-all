@@ -104,6 +104,8 @@ struct Click {
     opens: Option<(Arc<Frame>, f64)>,
     /// When the model was told that this click had not put the keyboard where it should, and what had it.
     told: Option<(usize, Option<ElementRef>)>,
+    /// When it was told that another app has the keyboard since this click, and which one.
+    told_app: Option<(usize, Pid)>,
 }
 
 /// The most a key waits to see what a double click from the same response opened.
@@ -529,6 +531,7 @@ impl Executor {
                     waited: false,
                     opens,
                     told: None,
+                    told_app: None,
                 });
             }
             Command::Wait { .. } | Command::Scroll { .. } | Command::Move { .. } => {}
@@ -1265,12 +1268,18 @@ where it should be",
                 self.unreadable = !focus.is_known();
                 // Typing right after a click must land in what that click focused, not in another field or another
                 // app.
-                if self.last_click.as_ref().and_then(|c| c.pid).is_some_and(|pid| pid != front.pid) {
-                    return Err(refuse(
-                        "focus_changed",
-                        "another app has the keyboard since the click; look at the new image",
-                        Rejection::FocusChanged,
-                    ));
+                if let Some(click) = self.last_click.as_mut().filter(|c| c.pid.is_some_and(|pid| pid != front.pid)) {
+                    if !click.told_app.is_some_and(|(told, app)| told != turn && app == front.pid) {
+                        click.told_app = Some((turn, front.pid));
+                        return Err(refuse(
+                            "focus_changed",
+                            "another app has the keyboard since the click; look at the new image, and write without clicking if \
+it is for that one",
+                            Rejection::FocusChanged,
+                        ));
+                    }
+                    // It has looked since then, and insists: the keys are no longer for what was clicked.
+                    self.last_click = None;
                 }
                 if let Some(message) = self.focus_doubt(step, &focus, turn) {
                     if let Some(click) = self.last_click.as_mut() {
@@ -1407,10 +1416,8 @@ where it should be",
         started?;
         self.note_post();
         self.note_action();
-        // However this ends, the keys are no longer for what was clicked before. With one monitor that is only so if it ends well.
-        if self.placing.is_some() {
-            self.last_click = None;
-        }
+        // However this ends, the keys are no longer for what was clicked before.
+        self.last_click = None;
         // The next command usually writes, and until the change ends another app still has the keyboard.
         let until = now_ms() + COMES_UP_MS;
         for _ in 0..150 {
@@ -1692,7 +1699,9 @@ mod tests {
     use crate::core::geometry::Rect;
     use crate::core::motion::Motion;
     use crate::core::screen::{Bgra, SIGNATURE_CELLS};
+    use crate::core::testkit;
     use std::sync::Mutex;
+    use std::sync::atomic::Ordering;
 
     #[test]
     fn splits_text_like_ovc() {
@@ -1817,6 +1826,62 @@ mod tests {
         let windows = Arc::new(vec![window]);
         let ctx = StepContext { run, turn: 1, frame, windows, front: Some(7), focus: None, around: Around::default() };
         (exec, recorder, frames, ctx, desktop)
+    }
+
+    /// One monitor, with the notepad (pid 7) in it, and a calculator that is not open.
+    fn one_monitor() -> (Executor, Arc<Recorder>, Arc<testkit::FakeDesktop>, StepContext) {
+        let (_, recorder, frames, mut ctx) = setup(7);
+        let desktop = Arc::new(testkit::FakeDesktop::notepad(7));
+        desktop.bring(1, 7, "notepad", DISPLAY);
+        let gate = Arc::new(Gate::new());
+        ctx.run = gate.advance(false, false);
+        gate.accept(ctx.run);
+        (Executor::new(recorder.clone(), gate, desktop.clone(), frames, Os::Windows), recorder, desktop, ctx)
+    }
+
+    /// The model looks again: these are the windows, and the app in front, that its new image shows.
+    fn looks(ctx: &mut StepContext, desktop: &testkit::FakeDesktop) {
+        ctx.turn += 1;
+        ctx.windows = Arc::new(desktop.windows());
+        ctx.front = desktop.front_app().map(|a| a.pid);
+    }
+
+    /// A browser that starts cold: whatever was written in it was refused, once and again, until something was clicked.
+    #[test]
+    fn what_is_written_in_an_app_that_took_its_time_is_not_for_the_click_before() {
+        let (mut exec, sent, desktop, mut ctx) = one_monitor();
+        desktop.is_slow.store(true, Ordering::SeqCst);
+        assert!(exec.perform(&Step::parse("click 100 50").unwrap(), &ctx).ran());
+        assert_eq!(exec.perform(&Step::parse("open_app calculator").unwrap(), &ctx).code(), Some("not_in_front"));
+        desktop.bring(testkit::CALCULATOR_WINDOW, testkit::CALCULATOR, "calculatorapp", DISPLAY);
+        looks(&mut ctx, &desktop);
+        let typed = exec.perform(&Step::parse("type 12").unwrap(), &ctx);
+        assert!(typed.ran(), "{typed:?}");
+        assert!(sent.0.lock().unwrap().iter().any(|a| matches!(a, InputAction::Text(t) if t == "12")));
+    }
+
+    /// A link that opens another program. The model is told once; if it has looked and insists, the keys are for that one.
+    #[test]
+    fn a_click_that_brings_another_app_holds_back_the_keys_only_once() {
+        let (mut exec, _, desktop, mut ctx) = one_monitor();
+        let mut run = |line: &str, ctx: &StepContext| exec.perform(&Step::parse(line).unwrap(), ctx);
+        assert!(run("click 100 50", &ctx).ran());
+        desktop.bring(2, 8, "mail", DISPLAY);
+        for _ in 0..2 {
+            assert_eq!(run("type hi", &ctx).code(), Some("focus_changed"), "nobody has looked since the click");
+        }
+        looks(&mut ctx, &desktop);
+        let typed = run("type hi", &ctx);
+        assert!(typed.ran(), "{typed:?}");
+        // It is told about each one that comes to the front, also when it has looked at the image that shows it.
+        assert!(run("click 100 50", &ctx).ran());
+        for (id, pid) in [(1, 7), (3, 12)] {
+            desktop.bring(id, pid, "another", DISPLAY);
+            looks(&mut ctx, &desktop);
+            assert_eq!(run("type hi", &ctx).code(), Some("focus_changed"), "{pid}");
+        }
+        looks(&mut ctx, &desktop);
+        assert!(run("type hi", &ctx).ran());
     }
 
     /// Regression test: a double click by the model in the test folder could open a PDF, which on that PC opens with

@@ -44,7 +44,7 @@ pub enum WinKey {
     Char(char),
 }
 
-const NAMED: [(&str, u16, bool); 24] = [
+const NAMED: [(&str, u16, bool); 25] = [
     ("return", VK_RETURN, false),
     ("numpadenter", VK_RETURN, true),
     ("escape", VK_ESCAPE, false),
@@ -62,6 +62,7 @@ const NAMED: [(&str, u16, bool); 24] = [
     ("pageup", 0x21, true),
     ("pagedown", 0x22, true),
     ("insert", 0x2D, true),
+    ("printscreen", 0x2C, true),
     ("menu", 0x5D, true),
     ("win", VK_LWIN, true),
     ("plus", 0xBB, false),
@@ -238,7 +239,7 @@ mod tests {
         let names = [
             "return", "escape", "tab", "space", "backspace", "delete", "left", "right", "up", "down", "home", "end",
             "pageup", "pagedown", "plus", "numpaddecimal", "numpadplus", "numpadminus", "numpadmultiply",
-            "numpaddivide", "numpadenter", "insert", "menu", "win", "comma", "period", "slash", "semicolon", "quote",
+            "numpaddivide", "numpadenter", "insert", "printscreen", "menu", "win", "comma", "period", "slash", "semicolon", "quote",
             "bracketleft", "bracketright", "backslash", "minus", "equal", "grave", "f1", "f12", "numpad0", "numpad9",
             "a", "z", "0", "9",
         ];
@@ -249,6 +250,7 @@ mod tests {
         assert_eq!(windows_key("7"), Some(WinKey::Code { vk: 0x37, extended: false }));
         assert_eq!(windows_key("f5"), Some(WinKey::Code { vk: 0x74, extended: false }));
         assert_eq!(windows_key("left"), Some(WinKey::Code { vk: 0x25, extended: true }));
+        assert_eq!(windows_key("printscreen"), Some(WinKey::Code { vk: 0x2C, extended: true }));
         assert_eq!(windows_key("slash"), Some(WinKey::Char('/')));
         assert_eq!(windows_key("f13"), None);
         assert_eq!(windows_key("hyper"), None);
