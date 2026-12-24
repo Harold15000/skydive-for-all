@@ -133,7 +133,7 @@ impl Executor {
                     echoes.push(Rect::new(0.0, field.y, SIGNATURE_COLUMNS as f64, field.h + more));
                 }
             }
-            command if command.is_pointer() => {
+            command if command.is_pointer() || command.is_scroll() => {
                 if let Some(point) = step.coordinates().last() {
                     let pointer = cell_of(&before, *point);
                     echoes.push(button_at(pointer));

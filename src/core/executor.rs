@@ -2731,11 +2731,14 @@ mod tests {
         let (above, below) = (on_a_big_one(860.0, 479.0, 200.0, 30.0), on_a_big_one(860.0, 571.0, 200.0, 30.0));
         // The one of the system goes from the pointer to the right. The other one has two lines, where all is half as big again.
         let (of_the_system, of_two_lines) = (on_a_big_one(970.0, 555.0, 400.0, 26.0), on_a_big_one(735.0, 424.0, 450.0, 70.0));
-        for what in [button, above, below, of_the_system, of_two_lines] {
-            let (mut exec, _, frames, ctx) = setup(7);
-            assert!(exec.perform(&Step::parse("click 200 100").unwrap(), &ctx).ran());
-            show(&frames, what);
-            assert!(!exec.has_answered(), "{what:?}");
+        // To scroll, the pointer goes there too.
+        for line in ["click 200 100", "scroll 200 100 down"] {
+            for what in [button, above, below, of_the_system, of_two_lines] {
+                let (mut exec, _, frames, ctx) = setup(7);
+                assert!(exec.perform(&Step::parse(line).unwrap(), &ctx).ran());
+                show(&frames, what);
+                assert!(!exec.has_answered(), "{line}: {what:?}");
+            }
         }
         let (mut exec, _, frames, mut ctx) = setup(7);
         assert!(exec.perform(&Step::parse("click 200 100").unwrap(), &ctx).ran());
