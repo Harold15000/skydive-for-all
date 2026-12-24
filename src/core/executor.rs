@@ -20,8 +20,10 @@ use super::safety::{
 use super::screen::{Frame, FrameSource, MATERIAL_CELLS, PATCH_H, PATCH_W, Screen, capture_of, settled, still};
 use super::screens::{OpenAt, holding};
 
+mod answer;
 mod placing;
 pub use placing::Placed;
+use answer::Sent;
 use placing::Placing;
 
 /// What is told to the model when the command would open a file with a blocked app.
@@ -169,6 +171,7 @@ pub struct Executor {
     /// The patch of a changed click, split: which part was static and how much of it changed. For the log.
     pub patch_split: Option<(f64, f64)>,
     early_wakes: usize,
+    sent: Option<Sent>,
     last_click: Option<Click>,
     /// The menus that the last Esc found open, and when it went out.
     closing: Option<(Vec<u64>, f64)>,
@@ -315,6 +318,7 @@ impl Executor {
             second_look: false,
             patch_split: None,
             early_wakes: 0,
+            sent: None,
             last_click: None,
             closing: None,
             keyboard: None,
@@ -524,7 +528,11 @@ impl Executor {
             Some(_) => self.expected(ctx).frame,
             None => frame.clone(),
         };
+        let own = if command.sends_input() { self.own_windows() } else { vec![] };
         self.inject(command, &points, &target, &seen, ctx)?;
+        if command.sends_input() {
+            self.note_sent(step, latest.clone(), own);
+        }
         if matches!(command, Command::Key(chord) if chord.key == "escape") {
             let menus: Vec<u64> = windows.iter().filter(|w| w.layer == MENU_LAYER).map(|w| w.id).collect();
             self.closing = (!menus.is_empty()).then_some((menus, now_ms()));
@@ -578,6 +586,7 @@ impl Executor {
     /// A new task starts from what the user focused in the meantime.
     pub fn forget_click(&mut self) {
         self.last_click = None;
+        self.sent = None;
         self.early_wakes = 0;
         self.keyboard = None;
         self.wrote_in = None;
@@ -1876,13 +1885,19 @@ mod tests {
 
     /// One monitor, with the notepad (pid 7) in it, and a calculator that is not open.
     fn one_monitor() -> (Executor, Arc<Recorder>, Arc<testkit::FakeDesktop>, StepContext) {
+        let (exec, recorder, desktop, ctx, _) = one_monitor_with();
+        (exec, recorder, desktop, ctx)
+    }
+
+    /// Like `one_monitor`, with what it shows.
+    fn one_monitor_with() -> (Executor, Arc<Recorder>, Arc<testkit::FakeDesktop>, StepContext, Arc<Frames>) {
         let (_, recorder, frames, mut ctx) = setup(7);
         let desktop = Arc::new(testkit::FakeDesktop::notepad(7));
         desktop.bring(1, 7, "notepad", DISPLAY);
         let gate = Arc::new(Gate::new());
         ctx.run = gate.advance(false, false);
         gate.accept(ctx.run);
-        (Executor::new(recorder.clone(), gate, desktop.clone(), frames, Os::Windows), recorder, desktop, ctx)
+        (Executor::new(recorder.clone(), gate, desktop.clone(), frames.clone(), Os::Windows), recorder, desktop, ctx, frames)
     }
 
     /// The model looks again: these are the windows, and the app in front, that its new image shows.
@@ -2286,6 +2301,90 @@ mod tests {
         let (mut exec, _, frames, ctx) = setup(7);
         let took = wait_while_it_paints(&mut exec, &frames, &ctx, 600, &[(0.0, 100), (100.0, 200)]);
         assert!(!exec.woke_early && took >= 600.0, "{took:.0} ms");
+    }
+
+    /// From now on the screen is grey, with something dark there.
+    fn show(frames: &Frames, area: Rect) {
+        let mut image = Bgra::filled(400, 200, 200, 200, 200);
+        image.fill_rect(area, 40, 40, 40);
+        sleep_ms(2.0);
+        *frames.0.lock().unwrap() = Some(Arc::new(Frame::from_image(image, DISPLAY, now_ms())));
+    }
+
+    /// It tells the user that a task is done before the model has looked: the pointer alone lights up a button.
+    #[test]
+    fn a_click_is_answered_by_something_else_than_its_own_button() {
+        let (mut exec, _, frames, ctx) = setup(7);
+        show(&frames, Rect::new(300.0, 150.0, 60.0, 10.0));
+        assert!(!exec.has_answered(), "nothing was sent");
+        show(&frames, Rect::new(0.0, 0.0, 0.0, 0.0));
+        assert!(exec.perform(&Step::parse("click 100 50").unwrap(), &ctx).ran());
+        assert!(!exec.has_answered(), "nothing changed");
+        show(&frames, Rect::new(85.0, 45.0, 30.0, 9.0));
+        assert!(!exec.has_answered(), "only the button");
+        show(&frames, Rect::new(300.0, 150.0, 60.0, 10.0));
+        assert!(exec.has_answered());
+        // What was asked before the next click is not its answer.
+        assert!(exec.perform(&Step::parse("click 100 50").unwrap(), &ctx).ran());
+        assert!(!exec.has_answered());
+    }
+
+    #[test]
+    fn what_is_typed_is_answered_by_showing_up() {
+        let (mut exec, _, frames, ctx) = setup(7);
+        assert!(exec.perform(&Step::parse("type hello").unwrap(), &ctx).ran());
+        assert!(!exec.has_answered());
+        show(&frames, Rect::new(100.0, 50.0, 30.0, 8.0));
+        assert!(exec.has_answered());
+    }
+
+    /// `click`, `type`, `key enter`: the text shows up a moment later, and that says nothing of what the key did.
+    #[test]
+    fn what_was_typed_does_not_answer_to_the_key_after_it() {
+        let (mut exec, _, frames, ctx) = setup(7);
+        for line in ["click 100 50", "type a longer message", "key enter"] {
+            assert!(exec.perform(&Step::parse(line).unwrap(), &ctx).ran(), "{line}");
+        }
+        show(&frames, Rect::new(90.0, 45.0, 180.0, 9.0));
+        assert!(!exec.has_answered());
+        show(&frames, Rect::new(90.0, 150.0, 180.0, 9.0));
+        assert!(exec.has_answered());
+    }
+
+    /// An app is not opened with a click, and what the one before it changed is not that app.
+    #[test]
+    fn an_app_that_opens_has_to_show_up() {
+        let (mut exec, _, _, ctx, frames) = one_monitor_with();
+        assert!(exec.perform(&Step::parse("click 100 50").unwrap(), &ctx).ran());
+        show(&frames, Rect::new(300.0, 150.0, 60.0, 10.0));
+        assert!(exec.has_answered());
+        assert!(exec.perform(&Step::parse("open_app calculator").unwrap(), &ctx).ran());
+        assert!(!exec.has_answered());
+        show(&frames, Rect::new(0.0, 0.0, 400.0, 200.0));
+        assert!(exec.has_answered());
+    }
+
+    #[test]
+    fn it_knows_whether_somebody_did_something_since_an_image() {
+        let (exec, _, frames, ctx) = setup(7);
+        assert!(exec.is_as_seen(&ctx.frame));
+        show(&frames, Rect::new(300.0, 150.0, 8.0, 5.0));
+        assert!(exec.is_as_seen(&ctx.frame), "a clock");
+        show(&frames, Rect::new(200.0, 100.0, 100.0, 50.0));
+        assert!(!exec.is_as_seen(&ctx.frame));
+    }
+
+    /// On Linux the captures show the capsule, which says something new each time.
+    #[test]
+    fn the_windows_of_the_app_answer_nothing() {
+        let (mut exec, _, frames, ctx, desktop) = setup_with(7, &[]);
+        let capsule = WindowStamp { id: 9, pid: 1, bounds: Rect::new(150.0, 0.0, 100.0, 30.0), is_own: true, layer: 1 };
+        desktop.windows.lock().unwrap().push(capsule);
+        assert!(exec.perform(&Step::parse("key enter").unwrap(), &ctx).ran());
+        show(&frames, Rect::new(160.0, 8.0, 80.0, 12.0));
+        assert!(!exec.has_answered());
+        show(&frames, Rect::new(160.0, 100.0, 80.0, 12.0));
+        assert!(exec.has_answered());
     }
 
     #[test]

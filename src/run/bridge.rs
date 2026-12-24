@@ -154,6 +154,7 @@ impl Bridge {
 
     /// The user takes over, or the watcher is lost. With nothing said or in progress, there is nothing to take.
     pub fn stop(&self, reason: Rejection) {
+        self.brain(|b| b.touched(reason));
         self.halt(reason, |_, gate| {
             if reason.is_takeover() {
                 gate.take_over(reason == Rejection::TakeoverEscape)

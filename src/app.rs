@@ -672,7 +672,7 @@ impl Shell {
             if e.kind == EventKind::Posted {
                 s.acted_at = now_ms();
             }
-            if e.kind.is_terminal() || e.kind == EventKind::Instruction {
+            if e.kind.is_terminal() || matches!(e.kind, EventKind::Instruction | EventKind::Told) {
                 s.notice = None;
             }
             // A handoff for a new task is not its end: the end is that of the new one.
