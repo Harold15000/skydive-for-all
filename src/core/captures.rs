@@ -270,6 +270,23 @@ mod tests {
         }
     }
 
+    /// The app calls the one of a laptop in its own language, that the user can change after leaving it out.
+    #[test]
+    fn the_one_of_a_laptop_that_is_left_out_stays_out_in_another_language() {
+        for written in ["all, -built-in", "all, -Built-in-screen", "all, -integrada", "all, -pantalla_integrada"] {
+            let own = Monitor { name: "Built-in screen".into(), ..monitor("eDP-1", 0.0) };
+            let desk = Desk::with(vec![own, monitor("DP-1", 192.0)], "DP-1");
+            let captures = captures(&desk);
+            captures.obey(Arc::new(move || Rules { seen: Seen::parse(written), ..Rules::default() }));
+            for name in ["Built-in screen", "Pantalla integrada"] {
+                desk.plugged.lock().unwrap()[0].name = name.into();
+                captures.wake();
+                assert_eq!(seen(&captures.screens()), [("eDP-1", false), ("DP-1", true)], "{written}: «{name}»");
+            }
+            assert_eq!(desk.ids(), ["DP-1"], "{written}");
+        }
+    }
+
     /// The settings show each monitor by its place and `ctl screens` tells it too, and the app numbers them from left to right. Any
     /// of that can be another one when the next one is plugged in, so it does not say which one to leave out.
     #[test]

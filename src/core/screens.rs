@@ -7,6 +7,9 @@ use std::sync::{Arc, LazyLock};
 use super::geometry::{Point, Rect};
 use crate::locale::Locale;
 
+/// What the app calls the screen of a laptop if the system has no name for it, in English and in Spanish.
+pub const BUILT_IN: [&str; 2] = ["Built-in screen", "Pantalla integrada"];
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Monitor {
     /// The name the system gives it, the same after restarting: it is what `screens` and `open_on` store.
@@ -32,7 +35,9 @@ impl Monitor {
     fn can_be(&self, name: &str) -> bool {
         let written = words(name);
         let is_in = |own: Vec<String>| own.concat() == written.concat() || own.windows(written.len()).any(|some| some == written);
-        !written.is_empty() && [&self.id, &self.name].into_iter().any(|own| is_in(words(own)))
+        // Whoever left it out by the name it had in one language did not let it be seen in the other.
+        let others = BUILT_IN.iter().filter(|_| BUILT_IN.contains(&self.name.as_str())).copied();
+        !written.is_empty() && [self.id.as_str(), &self.name].into_iter().chain(others).any(|own| is_in(words(own)))
     }
 }
 

@@ -22,7 +22,7 @@ use windows::core::BOOL;
 
 use crate::core::clock::now_ms;
 use crate::core::geometry::Rect;
-use crate::core::screens::{Monitor, Room, id_of_interface, ids};
+use crate::core::screens::{BUILT_IN, Monitor, Room, id_of_interface, ids};
 use crate::locale::ui;
 
 /// One that has just been plugged in can take a moment to have its name: how often to ask for the ones that are missing, and for
@@ -191,7 +191,7 @@ fn named(places: &[Place]) -> (Vec<Monitor>, bool) {
         .map(|(place, id)| {
             let name = match of(place) {
                 Some(names) if !names.shown.is_empty() => names.shown.clone(),
-                Some(names) if names.is_built_in => ui().text("Built-in screen", "Pantalla integrada").to_string(),
+                Some(names) if names.is_built_in => ui().text(BUILT_IN[0], BUILT_IN[1]).to_string(),
                 _ => id.clone(),
             };
             Monitor { id, name, rect: place.rect, width: place.rect.w as u32, height: place.rect.h as u32, scale: scale(place) }

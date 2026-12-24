@@ -20,7 +20,7 @@ use objc2_foundation::{NSPoint, NSRect, NSSize};
 
 use crate::core::clock::now_ms;
 use crate::core::geometry::{Point, Rect};
-use crate::core::screens::{Monitor, Room, containing, ids};
+use crate::core::screens::{BUILT_IN, Monitor, Room, containing, ids};
 use crate::locale::ui;
 
 /// More than a Mac can have.
@@ -201,7 +201,7 @@ impl Monitors {
             .map(|((number, rect), id)| {
                 let name = match names.get(number) {
                     Some(name) if !name.is_empty() => name.clone(),
-                    _ if CGDisplayIsBuiltin(*number) => ui().text("Built-in screen", "Pantalla integrada").to_string(),
+                    _ if CGDisplayIsBuiltin(*number) => ui().text(BUILT_IN[0], BUILT_IN[1]).to_string(),
                     _ => id.clone(),
                 };
                 let scale = scale(*number);
