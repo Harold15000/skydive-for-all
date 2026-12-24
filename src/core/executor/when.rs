@@ -321,11 +321,16 @@ impl Executor {
         // From here on it is a click like any other one, with all its checks, by a model that has seen this image.
         let Point { x, y } = frame.geometry.to_image(at);
         let click = Step { name: "click".into(), command: Command::Click { x, y, kind: ClickKind::Left }, ..step.clone() };
+        let known = self.expected(ctx).windows;
         // Those checks take a moment, and the page can move it in the meantime.
         self.aimed_at = under;
         let outcome = self.run(&click, &StepContext { frame: frame.clone(), windows: Arc::new(windows), ..ctx.clone() });
         self.aimed_at = None;
         let outcome = outcome?;
+        // But it has not seen it. What it writes later in this reply is for the image and the windows that it did see.
+        if let Some(keyboard) = self.keyboard.as_mut() {
+            (keyboard.frame, keyboard.windows) = (seen.clone(), known);
+        }
         (self.found_at, self.unseen_click) = (Some(at), Some(ctx.turn));
         self.came_up = Some(Clicked { turn: ctx.turn, name: plain_name(name), frame });
         Ok(outcome)
@@ -1127,6 +1132,29 @@ mod tests {
         assert!(page.does("click_when Rename").ran());
         (page.ctx.turn, page.ctx.frame) = (2, page.frames.frame());
         assert!(page.does("type notes").ran());
+    }
+
+    /// Since the image that the model has, the page is another one or there is one more window. A text is held back for that after any
+    /// click, and this one is no different.
+    #[test]
+    fn nothing_is_typed_on_a_screen_that_the_model_has_not_seen() {
+        let types_after = |first: &str, is_another_page: bool| {
+            let mut page = Page::new();
+            page.desktop.puts("MenuItem", "New", entry(0));
+            // All of it is different but for the place of the second click.
+            let another = [Rect::new(0.0, 90.0, 260.0, 110.0), Rect::new(180.0, 0.0, 220.0, 60.0)];
+            paint(&page.desktop, &page.frames, if is_another_page { &another } else { &[] });
+            if !is_another_page {
+                page.above(7, 3);
+            }
+            for line in [first, "click 330 120"] {
+                let outcome = page.does(line);
+                assert!(outcome.ran(), "{line}: {outcome:?}");
+            }
+            page.does("type hello").code().map(str::to_string)
+        };
+        let after = [true, false].map(|is_another_page| ["click 20 20", "click_when New"].map(|first| types_after(first, is_another_page)));
+        assert_eq!(after, ["stale", "window_changed"].map(|code| [Some(code.to_string()), Some(code.to_string())]));
     }
 
     #[test]
