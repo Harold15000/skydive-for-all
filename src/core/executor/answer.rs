@@ -4,7 +4,7 @@
 use std::cell::{Cell, RefCell};
 
 use super::*;
-use crate::core::screen::{SIGNATURE_COLUMNS, SIGNATURE_ROWS};
+use crate::core::screen::{SIGNATURE_CELLS, SIGNATURE_COLUMNS, SIGNATURE_ROWS};
 
 /// How much of the screen has to change, in cells. A word that shows up is enough.
 const ANSWER_CELLS: usize = 2;
@@ -124,17 +124,22 @@ impl Executor {
         self.cells_changed(&sent.before, &now, &hidden) < MATERIAL_CELLS
     }
 
-    /// Nobody has done anything on that screen since the image. A clock does not count.
+    /// Nobody has done anything on that screen since the image. A clock does not count, nor what the app draws. If that covers much
+    /// of the screen, as the dark of a spotlight does, nobody can tell.
     pub fn is_as_seen(&self, seen: &Frame) -> bool {
         let Some(now) = self.latest(seen).filter(|f| f.geometry == seen.geometry) else { return false };
-        self.cells_changed(seen, &now, &self.own_places(&now)) < MATERIAL_CELLS
+        let drawn = self.drawn_places(&now);
+        let covered = (0..SIGNATURE_CELLS).filter(|c| is_in(&drawn, *c)).count();
+        let hidden = [self.own_places(&now), drawn].concat();
+        covered < SIGNATURE_CELLS / 4 && self.cells_changed(seen, &now, &hidden) < MATERIAL_CELLS
     }
 
     /// Something has come up on that screen since the image. What was moving on its own by then does not count, and only that: what
     /// comes up where a menu was can be the third change of that place.
     pub fn has_news(&self, seen: &Frame) -> bool {
         let Some(now) = self.latest(seen).filter(|now| now.id != seen.id) else { return false };
-        Self::cells_but(&self.moving_by(seen, seen.captured_at), seen, &now, &self.own_places(&now)).count() >= MATERIAL_CELLS
+        let hidden = [self.own_places(&now), self.drawn_places(&now)].concat();
+        Self::cells_but(&self.moving_by(seen, seen.captured_at), seen, &now, &hidden).count() >= MATERIAL_CELLS
     }
 
     pub(super) fn own_windows(&self) -> Vec<Rect> {

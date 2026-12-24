@@ -2701,6 +2701,21 @@ mod tests {
     }
 
     #[test]
+    fn a_mark_is_nothing_of_the_user() {
+        let (exec, frames, ctx, board) = with_drawn(&[MARK], MARK);
+        assert_eq!((exec.is_as_seen(&ctx.frame), exec.has_news(&ctx.frame)), (true, false));
+        board.lock().unwrap().clear();
+        assert_eq!((exec.is_as_seen(&ctx.frame), exec.has_news(&ctx.frame)), (true, false), "erased, and still in the image");
+        show_all(&frames, &[MARK, PAGE]);
+        assert_eq!((exec.is_as_seen(&ctx.frame), exec.has_news(&ctx.frame)), (false, true), "the page, next to it");
+        // In the dark, nobody can say that the user has touched nothing. Nor once it has gone, while there is an image with it.
+        let (exec, _, ctx, board) = with_drawn(&DARK, PAGE);
+        assert!(!exec.is_as_seen(&ctx.frame));
+        board.lock().unwrap().clear();
+        assert!(!exec.is_as_seen(&ctx.frame));
+    }
+
+    #[test]
     fn refuses_blocked_apps_and_points_outside() {
         let (mut exec, rec, _, ctx) = setup(9);
         let outcome = exec.perform(&Step::parse("click 100 50").unwrap(), &ctx);

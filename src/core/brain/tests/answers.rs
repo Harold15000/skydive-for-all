@@ -116,6 +116,23 @@ fn what_the_app_draws_is_not_an_answer() {
     }
 }
 
+/// Nobody has touched anything, and the check finds that something is missing. What the app has drawn is not of the user.
+#[test]
+fn with_a_mark_what_is_missing_is_still_done() {
+    for draws in [None, CIRCLE] {
+        let (s, screen) = quiet(pressing(draws, &["key enter", "done"]));
+        let view = Painted::on(&s, &screen);
+        s.brain.submit("pulsa el botón, rodéame el otro y acepta");
+        until("the click", || !s.sent().is_empty());
+        view.go(Screen::with(60).image.clone());
+        // Next to the mark, the page can answer.
+        until("told", || is_told(&s));
+        let end = s.ending();
+        assert_eq!((end.kind, s.sent().len()), (EventKind::Finished, 2), "{draws:?}: {:?}", end.note);
+        s.brain.shutdown();
+    }
+}
+
 /// In the dark that a spotlight leaves, nobody can tell what the page does. The user is told once somebody has looked.
 #[test]
 fn a_spotlight_hides_whether_it_answered() {
