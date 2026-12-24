@@ -125,6 +125,10 @@ impl Bridge {
     /// Speech that was not understood. What was written, «Continuar» or a stop since then has already replaced it,
     /// and a closed microphone has nothing more to say.
     pub fn stop_losing(&self, ticket: Option<u64>, by_key: bool) {
+        // With the task done for them, there is nothing to stop: for its check, what nobody understood is a noise.
+        if self.brain.upgrade().is_some_and(|b| b.has_told()) {
+            return self.heard_nothing(ticket, by_key);
+        }
         self.halt(Rejection::SpeechLost, |s, gate| {
             if by_key || s.hearing { ticket.and_then(|t| gate.stop_losing(t)) } else { None }
         });

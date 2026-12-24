@@ -58,6 +58,8 @@ pub const MAX_IDLE_SWITCHES: usize = 4;
 /// How long the end of a response whose rest was discarded can still take, in ms. WebSocket only.
 pub const REPLY_TAIL: f64 = 150.0;
 pub const MAX_PUSHBACKS: usize = 2;
+/// How many noises in the room can cut a check off, and have it asked for again.
+const MAX_CUT_LOOKS: usize = 5;
 /// A similar task that starts before this after the previous one ends repeats it: the previous one did not finish.
 pub const REPEAT_WITHIN: f64 = 60_000.0;
 /// The final check waits at least this long after the last input, then this calm (at most the cap).
@@ -267,6 +269,8 @@ struct State {
     /// How many times the check found something missing, and the task went on.
     mended: usize,
     looks: usize,
+    /// How many times a noise cut the check off.
+    cut_looks: usize,
     pushbacks: usize,
     effort: String,
     last_input_at: Option<f64>,
@@ -482,6 +486,7 @@ impl Brain {
                 told: None,
                 mended: 0,
                 looks: 0,
+                cut_looks: 0,
                 pushbacks: 0,
                 effort,
                 last_input_at: None,
@@ -1744,6 +1749,13 @@ if it is still to be done, or end the task."
                 return Err(TaskError::Rejection(Rejection::StreamStalled));
             };
             // Input that cannot be sent does not deserve a request or a capture.
+            {
+                let mut s = self.lock();
+                if s.verifying && s.pending.is_empty() && s.cut_looks > MAX_CUT_LOOKS {
+                    self.conclude(&mut s, Ending::Unverified(String::new()));
+                    return Ok(());
+                }
+            }
             if self.sink.check_listening().is_err() {
                 self.stop_task(Rejection::ListeningLost, true, None);
                 break;
@@ -1868,9 +1880,10 @@ if it is still to be done, or end the task."
                         }
                         s = self.lock();
                     }
-                    // The screen changed while the model assumed the old one was done. Not after the user was told: what they do
-                    // now changes it too, and the image of the check already had the result.
-                    let is_outdated = s.told.is_none() && exec.has_changed_much(&result.frame);
+                    // The screen changed while the model assumed the old one was done. Once the user has been told and has their
+                    // hands on the computer, or can have them, it is what they do that changes it.
+                    let is_of_the_task = s.told.as_ref().is_none_or(|told| self.is_free(told));
+                    let is_outdated = is_of_the_task && exec.has_changed_much(&result.frame);
                     if matches!(ending, Ending::Done(_)) && is_outdated && (s.verifying || !s.acted) {
                         let count = if s.verifying {
                             s.looks += 1;
@@ -1897,7 +1910,7 @@ if it is still to be done, or end the task."
                                 return Ok(());
                             }
                             s.verifying = true;
-                            s.looks = 0;
+                            (s.looks, s.cut_looks) = (0, 0);
                             // Check after the screen has already reacted and settled (final check with calm).
                             check_calm = true;
                             click = None;
@@ -1927,8 +1940,9 @@ if it is still to be done, or end the task."
                 self.conclude(&mut s, Ending::Stuck("The screen kept changing, so no key was pressed.".into()));
                 return Ok(());
             }
-            if s.verifying && s.pending.is_empty() && !result.is_void {
-                s.looks += 1;
+            if s.verifying && s.pending.is_empty() {
+                let count = if result.is_void { &mut s.cut_looks } else { &mut s.looks };
+                *count += 1;
                 if s.looks > 2 {
                     self.conclude(&mut s, Ending::Unverified(String::new()));
                     return Ok(());
@@ -2496,9 +2510,11 @@ have changed things since, so only the new image counts. Never repeat what was s
                 break;
             }
             if woke_at.take().is_some() {
-                // It sends nothing, and what came of the rest is looked at anyway.
+                // It sends nothing, and what came of the rest is looked at anyway. With nothing left to be seen, nobody would look
+                // at what ended the wait.
+                let ends = says_done(&line) && !self.lock().unseen.is_empty();
                 let looks = |command: &Command| matches!(command, Command::ClickWhen(_)) || cut_short && command.uses_keyboard();
-                if !says_done(&line) && !Step::parse(&line).is_ok_and(|s| looks(&s.command)) {
+                if !ends && !Step::parse(&line).is_ok_and(|s| looks(&s.command)) {
                     woke_up = true;
                     break;
                 }

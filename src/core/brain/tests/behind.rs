@@ -496,6 +496,66 @@ fn noises_are_not_looks() {
     s.brain.shutdown();
 }
 
+/// Each one asks for the check again, and every request costs.
+#[test]
+fn noises_do_not_ask_for_the_check_for_ever() {
+    let s = answering(checking(&["done"]));
+    s.brain.submit("pulsa el botón");
+    for request in 2..20 {
+        until("the check", || s.has_ended() || s.model.requests.lock().unwrap().len() == request);
+        let held = s.brain.gate.advance(true, false);
+        s.brain.inner.hold_for_speech(held);
+        if let Some(released) = s.brain.gate.release_holding(held) {
+            s.brain.resume_after_noise(released);
+        }
+    }
+    assert_eq!(s.ending().kind, EventKind::FinishedUnverified, "{:?}", s.kinds());
+    assert_eq!(s.model.requests.lock().unwrap().len(), 2 + MAX_CUT_LOOKS);
+    s.brain.shutdown();
+}
+
+/// The connection of the voice falls with what they were saying. They were told that it was done: if it is not, they have to hear it.
+#[test]
+fn speech_that_is_lost_does_not_end_the_check() {
+    let mut model = ScriptedModel::new(|r| {
+        if !is_check(r) {
+            return vec!["click 100 50".into(), "done".into()];
+        }
+        sleep_ms(300.0);
+        vec!["finish unverified the list is empty".into()]
+    });
+    model.line_ms = 5.0;
+    let s = answering(model);
+    let bridge = crate::run::bridge::Bridge::new(s.brain.gate.clone(), Arc::downgrade(&s.brain.inner));
+    s.brain.submit("pulsa el botón");
+    until("the check", || s.model.requests.lock().unwrap().len() == 2);
+    let held = s.brain.gate.advance(true, false);
+    s.brain.inner.hold_for_speech(held);
+    bridge.stop_losing(Some(held), true);
+    assert_eq!(s.ending().kind, EventKind::FinishedUnverified, "{:?}", s.kinds());
+    assert!(!s.brain.gate.is_working());
+    s.brain.shutdown();
+}
+
+/// They go for the mouse as they are told, and there is nothing to stop: it is done.
+#[test]
+fn the_mouse_as_they_are_told_stops_nothing() {
+    let trial = || {
+        let s = answering(checking(&["finish unverified the list is empty"]));
+        let bridge = crate::run::bridge::Bridge::new(s.brain.gate.clone(), Arc::downgrade(&s.brain.inner));
+        s.brain.submit("pulsa el botón");
+        while !s.events.lock().unwrap().iter().any(|e| e.kind == EventKind::Told) {}
+        bridge.stop(Rejection::TakeoverMove);
+        assert_eq!(s.ending().kind, EventKind::FinishedUnverified, "{:?}", s.kinds());
+        assert!(!s.has(EventKind::Stopped));
+        s.brain.shutdown();
+    };
+    let trials: Vec<_> = (0..8).map(|_| std::thread::spawn(trial)).collect();
+    for trial in trials {
+        trial.join().unwrap();
+    }
+}
+
 #[test]
 fn the_check_can_wait_and_look_again() {
     let looks = AtomicUsize::new(0);
@@ -569,6 +629,70 @@ fn done_after_a_wait_that_ends_early_counts() {
     assert!(s.has(EventKind::Told));
     let said = texts_of(&requests[1]).join("\n");
     assert!(said.contains("wait 3000\ndone") && !said.contains("the lines after it did not run"), "{said}");
+    s.brain.shutdown();
+}
+
+/// A small box comes up on it: an error, that is a small part of the screen.
+fn with_a_box(shade: u8) -> Arc<Frame> {
+    let mut image = Screen::with(shade).image.clone();
+    image.fill_rect(Rect::new(60.0, 60.0, 100.0, 60.0), 20, 20, 20);
+    Arc::new(Frame::from_image(image, DISPLAY, now_ms()))
+}
+
+/// What it writes in each request, in order.
+fn in_turns(replies: &'static [&'static [&'static str]]) -> ScriptedModel {
+    let turn = AtomicUsize::new(0);
+    let mut model = ScriptedModel::new(move |_| {
+        let reply = replies.get(turn.fetch_add(1, Ordering::SeqCst)).copied().unwrap_or(&["done"]);
+        reply.iter().map(|line| line.to_string()).collect()
+    });
+    model.line_ms = 5.0;
+    model
+}
+
+/// It sees «Saving…» and writes `wait 3000`, `done`. What ends the wait is an error, and nothing that it sent is still to be seen:
+/// if that `done` counted, nobody would look. The same while it is checked, with the user already told.
+#[test]
+fn what_ends_a_wait_early_is_looked_at_before_the_task_ends() {
+    const SAVING: &[&str] = &["wait 3000", "done"];
+    const FAILED: &[&str] = &["finish unverified it could not be saved"];
+    const BEFORE: &[&[&str]] = &[&["click 100 50"], SAVING, FAILED];
+    const BEHIND: &[&[&str]] = &[&["click 100 50", "done"], SAVING, FAILED];
+    for (replies, is_told) in [(BEFORE, false), (BEHIND, true)] {
+        let (s, screen) = quiet(in_turns(replies));
+        s.brain.submit("guarda el archivo");
+        until("the click", || !s.sent().is_empty());
+        screen.show(Screen::with(60));
+        until("the wait", || s.model.requests.lock().unwrap().len() == 2);
+        sleep_ms(400.0);
+        screen.show(with_a_box(60));
+        assert_eq!(s.ending().kind, EventKind::FinishedUnverified, "{:?}", s.kinds());
+        assert_eq!((s.model.requests.lock().unwrap().len(), s.has(EventKind::Told)), (3, is_told));
+        s.brain.shutdown();
+    }
+}
+
+/// A form can take a while to fail. Nobody has touched the computer, so the page that comes is what came of the task.
+#[test]
+fn a_page_that_comes_while_it_is_checked_is_looked_at() {
+    let turn = AtomicUsize::new(0);
+    let mut model = ScriptedModel::new(move |_| match turn.fetch_add(1, Ordering::SeqCst) {
+        0 => vec!["click 100 50".into(), "done".into()],
+        1 => {
+            sleep_ms(500.0);
+            vec!["done".into()]
+        }
+        _ => vec!["finish unverified the page says that it failed".into()],
+    });
+    model.line_ms = 5.0;
+    let (s, screen) = quiet(model);
+    s.brain.submit("envía el formulario");
+    until("the click", || !s.sent().is_empty());
+    screen.show(Screen::with(60));
+    until("the check", || s.model.requests.lock().unwrap().len() == 2);
+    screen.show(Arc::new(Frame::from_image(Bgra::filled(400, 200, 5, 5, 5), DISPLAY, now_ms())));
+    assert_eq!(s.ending().kind, EventKind::FinishedUnverified, "{:?}", s.kinds());
+    assert!(s.has(EventKind::Told));
     s.brain.shutdown();
 }
 

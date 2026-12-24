@@ -110,6 +110,11 @@ impl Inner {
         self.hands.note(what);
     }
 
+    /// The user knows that the task is done, and it is still being checked.
+    pub fn has_told(&self) -> bool {
+        self.lock().told.is_some()
+    }
+
     /// The screen when it has reacted and is at rest, for the check. The user is told as soon as it answers, with `remark`,
     /// which is what the model said with its `done`. If they then touch something before it is at rest, it is the screen as it
     /// was until that.
@@ -199,7 +204,8 @@ impl Inner {
         self.lock().told.as_ref().is_some_and(|told| !self.is_free(told))
     }
 
-    fn is_free(&self, told: &Told) -> bool {
+    /// Nobody has touched the computer since the user was told, and it would be known.
+    pub(super) fn is_free(&self, told: &Told) -> bool {
         self.desktop.hears_user() && !self.hands.are_on(told)
     }
 
@@ -217,16 +223,19 @@ impl Inner {
         let (app, window) = (self.desktop.front_app(), self.desktop.front_window());
         let mut s = self.lock();
         // What they are saying may go on with it.
-        if !s.pending.is_empty() || self.stopping() || self.is_speaking_now() || !self.gate.is_current(s.run) {
+        if !s.pending.is_empty() || self.stopping() || self.is_speaking_now() {
+            return None;
+        }
+        let run = s.run;
+        // From here what they do interrupts nothing, and what they have just done can have stopped it.
+        self.gate.finish(run);
+        if !self.gate.is_current(run) {
             return None;
         }
         let note = remark.take()?;
-        let run = s.run;
         self.emit(&s, Event::new(EventKind::Told, run).note(note.clone()));
         s.task_log.write("told_done", json!({}));
         s.told = Some(Told { run, note, at: now_ms(), app, window, is_dropped: false });
-        // From here what they do interrupts nothing.
-        self.gate.finish(run);
         drop(s);
         self.desktop.expect_user();
         answer
