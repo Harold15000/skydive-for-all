@@ -125,7 +125,9 @@ struct Session {
     /// Which way up the monitor was for it.
     transform: Option<wl_output::Transform>,
     /// The last capture, to avoid framing an identical screen.
-    previous: Option<Vec<u8>>,
+    previous: Option<Arc<Bgra>>,
+    /// The one before: once nobody has it, its memory is for the next one.
+    spare: Option<Arc<Bgra>>,
     delivered: bool,
     /// The compositor does not tell what changes between two requests (`Compositor::misses_changes`).
     misses_changes: bool,
@@ -159,6 +161,7 @@ impl Session {
             target: None,
             transform: None,
             previous: None,
+            spare: None,
             delivered: false,
             misses_changes,
             is_unsure: false,
@@ -179,7 +182,7 @@ impl Session {
 
     /// A frame of the monitor, and when it was copied. None if it is the same as the previous one (or the compositor had nothing
     /// new), or if nobody knows (`is_unsure`).
-    fn grab(&mut self, shared: &Shared) -> Result<Option<(Bgra, f64)>, String> {
+    fn grab(&mut self, shared: &Shared) -> Result<Option<(Arc<Bgra>, f64)>, String> {
         let monitor = self.state.outputs.named(&shared.monitor.id).ok_or("the monitor is gone")?;
         let (output, transform) = (monitor.output.clone(), monitor.facts.transform);
         // Half way round it is as big as it was, and what is known of it is upside down.
@@ -202,7 +205,7 @@ impl Session {
         frame: &zwlr_screencopy_frame_v1::ZwlrScreencopyFrameV1,
         described: bool,
         shared: &Shared,
-    ) -> Result<Option<Bgra>, String> {
+    ) -> Result<Option<Arc<Bgra>>, String> {
         if !described || self.state.frame.failed {
             return Err("the compositor did not describe the frame".into());
         }
@@ -251,11 +254,13 @@ impl Session {
             return Err("the compositor could not copy the screen".into());
         }
         let Some(target) = self.target.as_ref() else { return Err("no buffer".into()) };
-        let image = to_bgra(target.shm.bytes(), width, height, stride, swap, self.state.frame.y_invert);
-        if self.previous.as_deref() == Some(image.data.as_slice()) {
+        let memory = self.spare.take().and_then(|s| Arc::try_unwrap(s).ok()).map(|s| s.data).unwrap_or_default();
+        let image = Arc::new(to_bgra(target.shm.bytes(), width, height, stride, swap, self.state.frame.y_invert, memory));
+        if self.previous.as_ref() == Some(&image) {
+            self.spare = Some(image);
             return Ok(None);
         }
-        self.previous = Some(image.data.clone());
+        self.spare = self.previous.replace(image.clone());
         Ok(Some(image))
     }
 }
@@ -284,30 +289,30 @@ fn is_answered(shared: &Shared, silence: Silence, mut has_come: impl FnMut(f64) 
     Ok(true)
 }
 
-/// Converts the compositor copy to top-down, opaque BGRA.
-fn to_bgra(bytes: &[u8], width: u32, height: u32, stride: u32, swap: bool, y_invert: bool) -> Bgra {
+/// Converts the compositor copy to top-down, opaque BGRA. `memory` is that of an image that is no longer needed, if there is one.
+fn to_bgra(bytes: &[u8], width: u32, height: u32, stride: u32, swap: bool, y_invert: bool, memory: Vec<u8>) -> Bgra {
     let (w, h, stride) = (width as usize, height as usize, stride as usize);
-    let mut data = vec![0u8; w * h * 4];
-    for row in 0..h {
+    let mut data = memory;
+    data.resize(w * h * 4, 0);
+    for (row, dst) in data.chunks_exact_mut(w * 4).enumerate() {
         let from = if y_invert { h - 1 - row } else { row };
-        let src = &bytes[from * stride..from * stride + w * 4];
-        let dst = &mut data[row * w * 4..(row + 1) * w * 4];
-        for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
-            if swap {
-                d[0] = s[2];
-                d[1] = s[1];
-                d[2] = s[0];
-            } else {
-                d[..3].copy_from_slice(&s[..3]);
-            }
-            d[3] = 255;
+        // Four bytes at a time, and always the same with each: the processor does several pixels at once.
+        let pixels = dst.chunks_exact_mut(4).zip(bytes[from * stride..from * stride + w * 4].chunks_exact(4));
+        let value = |s: &[u8]| u32::from_le_bytes([s[0], s[1], s[2], s[3]]) | 0xff00_0000;
+        if swap {
+            pixels.for_each(|(d, s)| {
+                let v = value(s);
+                d.copy_from_slice(&(v & 0xff00_ff00 | v >> 16 & 0xff | (v & 0xff) << 16).to_le_bytes());
+            });
+        } else {
+            pixels.for_each(|(d, s)| d.copy_from_slice(&value(s).to_le_bytes()));
         }
     }
     Bgra::new(width, height, data)
 }
 
 /// The image as it is seen, from the one of the panel of a monitor that is turned.
-fn upright(raw: Bgra, transform: wl_output::Transform) -> Bgra {
+fn upright(raw: Arc<Bgra>, transform: wl_output::Transform) -> Arc<Bgra> {
     use wl_output::Transform;
     let (w, h) = (raw.width as isize, raw.height as isize);
     let (last_column, last_row) = (w - 1, (h - 1) * w);
@@ -330,7 +335,7 @@ fn upright(raw: Bgra, transform: wl_output::Transform) -> Bgra {
             data.extend_from_slice(&raw.data[at..at + 4]);
         }
     }
-    Bgra::new(width, height, data)
+    Arc::new(Bgra::new(width, height, data))
 }
 
 /// The monitors of the compositor.
@@ -494,7 +499,7 @@ mod tests {
             (Flipped, picture(3, ["g-r", "x-b"])),
             (Flipped180, picture(3, ["b-x", "r-g"])),
         ] {
-            assert_eq!(upright(raw, turned), wide, "{turned:?}");
+            assert_eq!(*upright(Arc::new(raw), turned), wide, "{turned:?}");
         }
         // On its side: two across and three down.
         let tall = Bgra::new(2, 3, "rg--bx".bytes().flat_map(|c| [c, c, c, 255]).collect());
@@ -504,7 +509,37 @@ mod tests {
             (Flipped270, picture(3, ["x-g", "b-r"])),
             (Flipped90, picture(3, ["r-b", "g-x"])),
         ] {
-            assert_eq!(upright(raw, turned), tall, "{turned:?}");
+            assert_eq!(*upright(Arc::new(raw), turned), tall, "{turned:?}");
+        }
+    }
+
+    /// `cargo test --release what_an_image_costs -- --ignored --nocapture`
+    #[test]
+    #[ignore = "it measures, it does not check"]
+    fn what_an_image_costs() {
+        use crate::core::motion::Motion;
+        use crate::core::screen::Frame;
+        for (w, h) in [(1920u32, 1080u32), (3840, 2160)] {
+            let page = |by: u32| -> Vec<u8> { (0..w * h).flat_map(|i| [((i + by * w) * 2_654_435_761 >> 24) as u8, (i >> 9) as u8, 90, 0]).collect() };
+            let raw = [page(0), page(7)];
+            let ms = |name: &str, run: &mut dyn FnMut(usize)| {
+                let start = std::time::Instant::now();
+                (0..20).for_each(|i| run(i));
+                println!("{w}x{h} {name}: {:.2} ms", start.elapsed().as_secs_f64() * 50.0);
+            };
+            let mut memory = Vec::new();
+            for swap in [false, true] {
+                ms(if swap { "to convert it, other way round" } else { "to convert it" }, &mut |i| {
+                    memory = to_bgra(&raw[i % 2], w, h, w * 4, swap, false, std::mem::take(&mut memory)).data;
+                });
+            }
+            let images = [0, 1].map(|i| Arc::new(to_bgra(&raw[i], w, h, w * 4, false, false, Vec::new())));
+            let same = Bgra::clone(&images[0]);
+            ms("to compare it", &mut |_| assert!(std::hint::black_box(&same) == &*images[0]));
+            let rect = Rect::new(0.0, 0.0, f64::from(w), f64::from(h));
+            ms("to make a frame", &mut |i| drop(Frame::from_capture(images[i % 2].clone(), rect, i as f64)));
+            let (motion, frames) = (Motion::default(), [0, 1].map(|i| Frame::from_capture(images[i].clone(), rect, i as f64)));
+            ms("to know what moves", &mut |i| motion.observe(&frames[i % 2]));
         }
     }
 
@@ -515,10 +550,11 @@ mod tests {
         let mut bytes = vec![0u8; stride * 2];
         bytes[..8].copy_from_slice(&[10, 20, 30, 0, 11, 21, 31, 0]);
         bytes[12..20].copy_from_slice(&[40, 50, 60, 0, 41, 51, 61, 0]);
-        let img = to_bgra(&bytes, 2, 2, stride as u32, true, true);
+        let img = to_bgra(&bytes, 2, 2, stride as u32, true, true, Vec::new());
         assert_eq!(&img.data[..8], &[60, 50, 40, 255, 61, 51, 41, 255]);
         assert_eq!(&img.data[8..], &[30, 20, 10, 255, 31, 21, 11, 255]);
-        let plain = to_bgra(&bytes, 2, 2, stride as u32, false, false);
-        assert_eq!(&plain.data[..4], &[10, 20, 30, 255]);
+        // Over the memory of another image, bigger than this one.
+        let plain = to_bgra(&bytes, 2, 2, stride as u32, false, false, vec![7; 40]);
+        assert_eq!(plain.data, [10, 20, 30, 255, 11, 21, 31, 255, 40, 50, 60, 255, 41, 51, 61, 255]);
     }
 }

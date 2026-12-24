@@ -14,10 +14,10 @@ pub use canvas::Canvas;
 use canvas::{Glyphs, px_scale};
 pub use layout::Where;
 use layout::{Taken, layer, layout};
-use prim::{Prim, merged, union};
+use prim::{Prim, merged};
 
 use crate::core::geometry::{Point, Rect};
-use crate::core::marks::{Shape, Shown};
+use crate::core::marks::{APPEAR_MS, Cover, Shape, Shown};
 
 pub struct Fonts {
     regular: FontVec,
@@ -158,12 +158,12 @@ pub fn mark_bounds(marks: &[Shown], fonts: &Fonts, place: Where) -> Vec<Rect> {
             let done = mark.drawn_at + mark.anim_ms() + 1.0;
             let prims = taken.place(&mark.shape, layout(shown, fonts, &place, done), &place);
             let by = mark.moved;
-            prims.iter().map(Prim::bounds).reduce(union).map(|b| Rect::new(b.x + by.x, b.y + by.y, b.w, b.h))
+            prims.iter().map(Prim::bounds).reduce(Rect::union).map(|b| Rect::new(b.x + by.x, b.y + by.y, b.w, b.h))
         })
         .collect();
     // Of a spotlight, the dark: what it lets see can be looked at.
     let holes: Vec<Rect> = marks.iter().filter(|s| !s.mark.away).filter_map(|s| lit_area(s, 0.0)).collect();
-    if let Some(all) = holes.into_iter().reduce(union) {
+    if let Some(all) = holes.into_iter().reduce(Rect::union) {
         let (m, a) = (place.monitor, all.inset(-6.0 * place.pt));
         out.push(Rect::new(m.x, m.y, m.w, (a.y - m.y).max(0.0)));
         out.push(Rect::new(m.x, a.max_y(), m.w, (m.max_y() - a.max_y()).max(0.0)));
@@ -171,6 +171,18 @@ pub fn mark_bounds(marks: &[Shown], fonts: &Fonts, place: Where) -> Vec<Rect> {
         out.push(Rect::new(a.max_x(), m.y, (m.max_x() - a.max_x()).max(0.0), m.h));
     }
     out
+}
+
+/// What some marks cover of an `area` once they are drawn, a sample for each unit of the desktop.
+pub fn cover(marks: &[Shown], fonts: &Fonts, place: Where, area: Rect) -> Cover {
+    let (across, down) = (area.w.ceil().max(0.0) as usize, area.h.ceil().max(0.0) as usize);
+    let mut canvas = Canvas::new(across, down);
+    for shown in marks {
+        let one = Shown { fade_at: None, ..shown.clone() };
+        let done = one.mark.drawn_at + one.mark.anim_ms().max(APPEAR_MS) + 1.0;
+        plan(&[one], fonts, done, |_| place).paint(&mut canvas, fonts, Point::new(area.x, area.y), 1.0);
+    }
+    Cover { area, alpha: canvas.px.chunks_exact(4).map(|p| p[3]).collect(), across }
 }
 
 /// The area of a spotlight, where it is now.
@@ -244,7 +256,7 @@ pub fn plan(marks: &[Shown], fonts: &Fonts, now: f64, place: impl Fn(Point) -> W
     }
     // Strokes below and text boxes above, so an arrow does not strike through a word; within each layer, in order.
     out.sort_by_key(|m| m.layer);
-    let bounds = out.iter().flat_map(|m| &m.prims).map(Prim::bounds).reduce(union);
+    let bounds = out.iter().flat_map(|m| &m.prims).map(Prim::bounds).reduce(Rect::union);
     Drawing { marks: out, bounds }
 }
 

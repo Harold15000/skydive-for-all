@@ -155,6 +155,12 @@ impl Shape {
         matches!(self, Shape::Card { .. } | Shape::Pill { .. } | Shape::Step { .. } | Shape::Word { .. })
     }
 
+    /// It says something of what is below it, and not of the whole screen.
+    pub fn is_about_a_place(&self) -> bool {
+        let is_panel = matches!(self, Shape::Card { .. } | Shape::Pill { .. } | Shape::Now { .. } | Shape::Countdown { .. });
+        !is_panel && !matches!(self, Shape::Word { .. })
+    }
+
     /// How long it takes to draw or write.
     pub fn anim_ms(&self) -> f64 {
         match self {
@@ -577,6 +583,83 @@ pub fn on_monitor(marks: &[Shown], monitor: Rect) -> Vec<Shown> {
     marks.iter().filter(|m| monitor.contains(at(&m.mark))).cloned().collect()
 }
 
+/// Which part of an area the marks cover, where they come out in the captures: that is not what the screen has there.
+#[derive(Clone, Debug, Default)]
+pub struct Cover {
+    /// On the desktop.
+    pub area: Rect,
+    /// How opaque they are in each unit of it, by rows.
+    pub alpha: Vec<u8>,
+    /// How many units there are in a row.
+    pub across: usize,
+}
+
+impl Cover {
+    /// How much of what is at `at` is still seen: 1 if there is nothing over it. None: the border of something is there, and nobody
+    /// can say.
+    pub fn seen(&self, at: Point) -> Option<f64> {
+        let (x, y) = ((at.x - self.area.x).floor(), (at.y - self.area.y).floor());
+        let alpha = |x: f64, y: f64| {
+            let is_in = x >= 0.0 && y >= 0.0 && x < self.across as f64;
+            is_in.then(|| self.alpha.get(y as usize * self.across + x as usize)).flatten().copied().unwrap_or(0)
+        };
+        let here = alpha(x, y);
+        let is_even = [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)].iter().all(|(dx, dy)| alpha(x + dx, y + dy).abs_diff(here) <= 4);
+        is_even.then(|| 1.0 - f64::from(here) / 255.0)
+    }
+}
+
+/// The image where the place of a mark was chosen.
+#[derive(Clone, Debug)]
+pub struct Seen {
+    pub image: Arc<Bgra>,
+    /// Its monitor.
+    pub display: Rect,
+    /// What the app itself had drawn there: it is not what the mark is about.
+    pub cover: Option<Cover>,
+}
+
+impl PartialEq for Seen {
+    fn eq(&self, other: &Seen) -> bool {
+        Arc::ptr_eq(&self.image, &other.image)
+    }
+}
+
+/// A mark that stays with what it is about.
+#[derive(Clone, Debug)]
+pub struct Stuck {
+    pub id: u64,
+    /// With the number, it says which one it is: one that takes the place of another is not it.
+    pub drawn_at: f64,
+    pub subject: Rect,
+    pub stick: Stick,
+    /// Only the first time.
+    pub seen: Option<Seen>,
+}
+
+impl Stuck {
+    pub fn is_as(&self, other: &Stuck) -> bool {
+        (self.id, self.drawn_at) == (other.id, other.drawn_at)
+    }
+}
+
+/// Where what a mark is about is now.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Went {
+    pub id: u64,
+    pub drawn_at: f64,
+    /// How far from where it was.
+    pub moved: Point,
+    /// It is not in view.
+    pub is_away: bool,
+}
+
+/// Whoever says where the marks that stay with something have to be.
+pub trait Follower: Send + Sync {
+    /// The marks have changed. It must not wait for anything.
+    fn poke(&self);
+}
+
 /// How marks are drawn in a system.
 pub trait MarksView: Send + Sync {
     /// Current marks. Arrive with every change; must not wait for anything.
@@ -592,6 +675,10 @@ pub trait MarksView: Send + Sync {
     /// Where they appear in captures, what they occupy in `monitor`: the guide's watcher does not look at them.
     fn occupied(&self, _marks: &[Shown], _monitor: Rect) -> Vec<Rect> {
         Vec::new()
+    }
+    /// The same, exactly, in an `area` of the `monitor`.
+    fn cover(&self, _marks: &[Shown], _area: Rect, _monitor: Rect) -> Option<Cover> {
+        None
     }
 }
 
@@ -729,6 +816,7 @@ struct Guide {
 pub struct Extra {
     pub style: Style,
     pub picture: Option<Picture>,
+    pub seen: Option<Seen>,
 }
 
 #[derive(Default)]
@@ -736,6 +824,9 @@ struct State {
     marks: Vec<Mark>,
     /// What everything is drawn with where a drawing does not say otherwise.
     pen: Pen,
+    /// Somebody follows what the marks are about, and the images where the places of the last ones were chosen, for them.
+    is_followed: bool,
+    seen: Vec<(u64, Seen)>,
     speaking: bool,
     /// When the user last stopped talking.
     spoke_at: f64,
@@ -799,9 +890,27 @@ impl State {
         }
     }
 
+    /// Whether it stays with what it is about, and how. The ones that are a panel of the app, or a guide over a line that moves,
+    /// have their place on the screen.
+    fn sticks(&self, mark: &Mark) -> Option<Stick> {
+        match mark.style.stick {
+            Some(Stick::Screen) => None,
+            Some(other) => Some(other),
+            None => (self.pen.follows && self.follow.is_none() && mark.shape.is_about_a_place()).then_some(Stick::Page),
+        }
+    }
+
     /// Draws, or replaces the one with the same name in its place. Returns its number.
     fn insert(&mut self, name: Option<String>, shape: Shape, extra: Extra, now: f64) -> u64 {
-        let mark = Mark { name: name.clone(), style: extra.style, picture: extra.picture, ..Mark::plain(self.next_id + 1, shape, now) };
+        let seen = extra.seen.filter(|_| self.is_followed);
+        let id = self.put(name, shape, extra.style, extra.picture, now);
+        self.seen.retain(|(other, _)| *other != id);
+        self.seen.extend(seen.map(|seen| (id, seen)));
+        id
+    }
+
+    fn put(&mut self, name: Option<String>, shape: Shape, style: Style, picture: Option<Picture>, now: f64) -> u64 {
+        let mark = Mark { name: name.clone(), style, picture, ..Mark::plain(self.next_id + 1, shape, now) };
         let is_outside = mark.is_outside();
         if mark.shape.is_guide() && !is_outside {
             self.touch_guide(now);
@@ -932,6 +1041,7 @@ pub struct Board {
     watched: std::sync::atomic::AtomicBool,
     /// Whoever saves what the user changes of the pen.
     keeper: Mutex<Option<Arc<dyn PenKeeper>>>,
+    follower: Mutex<Option<Arc<dyn Follower>>>,
 }
 
 impl Board {
@@ -962,16 +1072,59 @@ impl Board {
         view.occupied(&on_monitor(&self.snapshot(now), monitor), monitor)
     }
 
-    /// Sends the current state to the system, without the lock taken.
+    /// What the current marks cover in the captures of the `monitor`. None where they do not come out in them.
+    pub fn cover(&self, now: f64, monitor: Rect) -> Option<Cover> {
+        let view = self.view().filter(|v| v.in_captures())?;
+        let marks = on_monitor(&self.snapshot(now), monitor);
+        let areas = view.occupied(&marks, monitor);
+        let Some(all) = areas.into_iter().reduce(Rect::union).and_then(|a| a.intersection(&monitor)) else {
+            return Some(Cover::default());
+        };
+        // Whole units: the samples are the ones of the desktop.
+        let (x, y) = (all.x.floor(), all.y.floor());
+        view.cover(&marks, Rect::new(x, y, all.max_x().ceil() - x, all.max_y().ceil() - y), monitor)
+    }
+
+    /// Sends the current state to the system and to whoever follows it, without the lock taken.
     fn changed(&self, now: f64) {
-        let snapshot = {
+        if self.show(now) {
+            let follower = self.follower.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if let Some(follower) = follower {
+                follower.poke();
+            }
+        }
+    }
+
+    /// The same, only to the system. True if there is somebody to follow what the marks are about.
+    fn show(&self, now: f64) -> bool {
+        let (snapshot, is_followed) = {
             let mut s = self.lock();
             s.prune(now);
-            s.snapshot()
+            (s.snapshot(), s.is_followed)
         };
         if let Some(view) = self.view() {
             view.show(snapshot);
         }
+        is_followed
+    }
+
+    pub fn set_follower(&self, follower: Arc<dyn Follower>) {
+        *self.follower.lock().unwrap_or_else(|e| e.into_inner()) = Some(follower);
+        self.lock().is_followed = true;
+    }
+
+    /// The marks that stay with what they are about.
+    pub fn stuck(&self, now: f64) -> Vec<Stuck> {
+        let mut s = self.lock();
+        s.prune(now);
+        let mut seen = std::mem::take(&mut s.seen);
+        let mut take = |id: u64| seen.iter().position(|(other, _)| *other == id).map(|i| seen.swap_remove(i).1);
+        let stuck = |m: &Mark| Some((m.id, m.drawn_at, m.shape.subject(), s.sticks(m)?));
+        s.marks
+            .iter()
+            .filter_map(stuck)
+            .map(|(id, drawn_at, subject, stick)| Stuck { id, drawn_at, subject, stick, seen: take(id) })
+            .collect()
     }
 
     /// Draws a mark (in desktop pixels) and returns its number.
@@ -1042,7 +1195,7 @@ impl Board {
             let letters = Shape::Text { at: Point::new(c.x + 11.0 * u, c.y - 2.5 * u), text: "Aa".into() };
             let style = Style { stay: Some(SAMPLE_MS), stick: Some(Stick::Screen), ..Style::default() };
             for (name, shape) in [("line", stroke), ("letters", letters)] {
-                s.insert(Some(format!("{SAMPLE}{name}")), shape, Extra { style: style.clone(), picture: None }, now);
+                s.insert(Some(format!("{SAMPLE}{name}")), shape, Extra { style: style.clone(), ..Extra::default() }, now);
             }
         }
         self.changed(now);
@@ -1061,23 +1214,23 @@ impl Board {
         had
     }
 
-    /// What some marks are about has moved, or has gone out of view. By number: how far, and whether it cannot be seen.
-    pub fn went(&self, news: &[(u64, Point, bool)], now: f64) {
+    /// What some marks are about has moved, or has gone out of view.
+    pub fn went(&self, news: &[Went], now: f64) {
         let any = {
             let mut s = self.lock();
             let mut any = false;
             for m in s.marks.iter_mut() {
-                if let Some((_, moved, away)) = news.iter().find(|(id, _, _)| *id == m.id)
-                    && (m.moved, m.away) != (*moved, *away)
+                if let Some(new) = news.iter().find(|n| (n.id, n.drawn_at) == (m.id, m.drawn_at))
+                    && (m.moved, m.away) != (new.moved, new.is_away)
                 {
-                    (m.moved, m.away) = (*moved, *away);
+                    (m.moved, m.away) = (new.moved, new.is_away);
                     any = true;
                 }
             }
             any
         };
         if any {
-            self.changed(now);
+            self.show(now);
         }
     }
 

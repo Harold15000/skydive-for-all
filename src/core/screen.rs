@@ -111,36 +111,51 @@ impl Bgra {
                 (a, b)
             })
             .collect();
-        let mut acc = vec![0u32; dw * 4];
-        for y in 0..dh {
-            let ya = y * sh / dh;
-            let yb = ((y + 1) * sh / dh).max(ya + 1).min(sh);
-            acc.iter_mut().for_each(|v| *v = 0);
-            for sy in ya..yb {
-                let row = &self.data[sy * sw * 4..(sy + 1) * sw * 4];
-                for (x, &(a, b)) in xs.iter().enumerate() {
-                    let (mut s0, mut s1, mut s2) = (0u32, 0u32, 0u32);
-                    for sx in a..b {
-                        let i = sx * 4;
-                        s0 += row[i] as u32;
-                        s1 += row[i + 1] as u32;
-                        s2 += row[i + 2] as u32;
+        let narrow = (sw / dw).max(1);
+        // The rows of each destination one are added up first, whole: the processor does many bytes at once, and the columns are
+        // then gone through only once.
+        let shrink = |first: usize, out: &mut [u8]| {
+            let mut rows = vec![0u16; sw * 4];
+            let mut acc = vec![[0u32; 4]; dw];
+            for (y, line) in out.chunks_exact_mut(dw * 4).enumerate() {
+                let y = first + y;
+                let ya = y * sh / dh;
+                let yb = ((y + 1) * sh / dh).max(ya + 1).min(sh);
+                acc.fill([0; 4]);
+                // As many as fit in 16 bits.
+                for block in self.data[ya * sw * 4..yb * sw * 4].chunks(256 * sw * 4) {
+                    rows.fill(0);
+                    for row in block.chunks_exact(sw * 4) {
+                        rows.iter_mut().zip(row).for_each(|(sum, v)| *sum += u16::from(*v));
                     }
-                    acc[x * 4] += s0;
-                    acc[x * 4 + 1] += s1;
-                    acc[x * 4 + 2] += s2;
+                    for (acc, &(a, b)) in acc.iter_mut().zip(&xs) {
+                        for p in rows[a * 4..b * 4].chunks_exact(4) {
+                            (0..4).for_each(|c| acc[c] += u32::from(p[c]));
+                        }
+                    }
+                }
+                // To multiply is faster than to divide, and there are only two amounts of pixels: a column more or less.
+                let parts = [narrow, narrow + 1].map(|wide| (1u64 << 32) / ((yb - ya) * wide) as u64 + 1);
+                for ((px, acc), &(a, b)) in line.chunks_exact_mut(4).zip(&acc).zip(&xs) {
+                    let mean = |c: usize| (u64::from(acc[c]) * parts[b - a - narrow] >> 32) as u8;
+                    px.copy_from_slice(&[mean(0), mean(1), mean(2), 255]);
                 }
             }
-            let rows = (yb - ya) as u32;
-            for (x, &(a, b)) in xs.iter().enumerate() {
-                let n = rows * (b - a) as u32;
-                let o = (y * dw + x) * 4;
-                out[o] = (acc[x * 4] / n) as u8;
-                out[o + 1] = (acc[x * 4 + 1] / n) as u8;
-                out[o + 2] = (acc[x * 4 + 2] / n) as u8;
-                out[o + 3] = 255;
+        };
+        // A big one, among several: it is done between one image of the screen and the next.
+        let hands = if sw * sh >= 1 << 20 { 4 } else { 1 };
+        let part = dh.div_ceil(hands);
+        std::thread::scope(|scope| {
+            let mut parts = out.chunks_mut(part * dw * 4).enumerate();
+            let mine = parts.next();
+            for (i, rows) in parts {
+                let shrink = &shrink;
+                scope.spawn(move || shrink(i * part, rows));
             }
-        }
+            if let Some((_, rows)) = mine {
+                shrink(0, rows);
+            }
+        });
         Bgra { width: width.max(1), height: height.max(1), data: out }
     }
 
@@ -224,7 +239,8 @@ impl std::fmt::Debug for Frame {
 
 impl Frame {
     /// Builds the model frame from the monitor `display` capture.
-    pub fn from_capture(original: Bgra, display: Rect, captured_at: f64) -> Frame {
+    pub fn from_capture(original: impl Into<Arc<Bgra>>, display: Rect, captured_at: f64) -> Frame {
+        let original = original.into();
         let (w, h) = model_size(original.width, original.height);
         let image = original.scaled(w, h);
         let geometry = Geometry { display, width: image.width, height: image.height };
@@ -235,7 +251,7 @@ impl Frame {
             captured_at,
             signature,
             image,
-            original: Some(Arc::new(original)),
+            original: Some(original),
             jpeg: OnceLock::new(),
         }
     }
@@ -358,6 +374,12 @@ impl Detail {
     }
 }
 
+/// Whoever looks at each image of a monitor as soon as it comes, before it is made smaller for the model.
+pub trait Eye: Send + Sync {
+    /// `at`: when it was composed. It must not take long: the capture waits.
+    fn see(&self, image: &Arc<Bgra>, display: Rect, at: f64);
+}
+
 /// Where the frames come from.
 pub trait FrameSource: Send + Sync {
     fn latest(&self) -> Option<Arc<Frame>>;
@@ -367,6 +389,10 @@ pub trait FrameSource: Send + Sync {
     fn wake(&self) {}
     /// The app is on hold, or goes on. On hold, what is open closes at once, and nobody opens it.
     fn hold(&self, _on: bool) {}
+    /// Like `wake`, and from now on `eye` sees each image as soon as it comes.
+    fn follow(&self, _eye: &Arc<dyn Eye>) {
+        self.wake();
+    }
     /// What moves on its own in the captured area, if the capture tracks it.
     fn motion(&self) -> Option<Arc<super::motion::Motion>> {
         None
@@ -621,6 +647,26 @@ mod tests {
         let d = f.detail(600.0, 300.0, 100.0, 50.0).unwrap();
         assert_eq!((d.width, d.height), (200, 100));
         assert_eq!(d.region, Rect::new(600.0, 300.0, 100.0, 50.0));
+    }
+
+    #[test]
+    fn each_pixel_of_a_smaller_image_is_the_mean_of_the_ones_it_covers() {
+        for (sw, sh, dw, dh) in [(1920, 1080, 1280, 720), (2560, 1600, 1280, 800), (701, 333, 480, 100), (90, 40, 70, 60), (40, 900, 3, 2)] {
+            let data = (0..sw * sh * 4u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 23) as u8).collect();
+            let image = Bgra::new(sw, sh, data);
+            let small = image.scaled(dw, dh);
+            assert_eq!((small.width, small.height, small.data.len()), (dw, dh, (dw * dh * 4) as usize));
+            let covered = |at: u32, from: u32, to: u32| at * from / to..((at + 1) * from / to).max(at * from / to + 1);
+            for (x, y) in (0..dh).step_by(7).flat_map(|y| (0..dw).step_by(5).map(move |x| (x, y))).chain([(dw - 1, dh - 1)]) {
+                let (xs, ys) = (covered(x, sw, dw), covered(y, sh, dh));
+                let mean = |c: u32| {
+                    let sum: u32 = ys.clone().flat_map(|y| xs.clone().map(move |x| (y * sw + x) * 4 + c)).map(|i| u32::from(image.data[i as usize])).sum();
+                    (sum / (xs.len() * ys.len()) as u32) as u8
+                };
+                let i = ((y * dw + x) * 4) as usize;
+                assert_eq!(small.data[i..i + 4], [mean(0), mean(1), mean(2), 255], "{sw}x{sh} to {dw}x{dh}, {x},{y}");
+            }
+        }
     }
 
     #[test]

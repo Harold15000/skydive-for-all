@@ -2,12 +2,12 @@
 //! closed again by itself a while after the last time. Each system only says how it opens and where the images come from.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
 use super::clock::now_ms;
 use super::motion::Motion;
-use super::screen::{Bgra, Frame, FrameSource};
+use super::screen::{Bgra, Eye, Frame, FrameSource};
 use super::screens::Monitor;
 
 /// What went wrong last in the captures, until one works again.
@@ -30,6 +30,7 @@ pub struct Shared {
     signal: Condvar,
     is_over: AtomicBool,
     error: Trouble,
+    eye: Mutex<Option<Weak<dyn Eye>>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -57,7 +58,12 @@ impl Shared {
     }
 
     /// A new image, of when it was composed. The screen is known to be like this until `checked`.
-    pub fn show(&self, image: Bgra, composed: f64, checked: f64) {
+    pub fn show(&self, image: impl Into<Arc<Bgra>>, composed: f64, checked: f64) {
+        let image = image.into();
+        let eye = lock(&self.eye).as_ref().and_then(Weak::upgrade);
+        if let Some(eye) = eye {
+            eye.see(&image, self.monitor.rect, composed);
+        }
         let frame = Arc::new(Frame::from_capture(image, self.monitor.rect, composed));
         self.motion.observe(&frame);
         *lock(&self.latest) = Some(frame);
@@ -118,6 +124,7 @@ impl Capture {
             signal: Condvar::new(),
             is_over: AtomicBool::new(false),
             error,
+            eye: Mutex::default(),
         });
         let inner = shared.clone();
         if let Err(e) = std::thread::Builder::new().name("capture".into()).spawn(move || run(&inner)) {
@@ -162,6 +169,11 @@ impl FrameSource for Capture {
         self.shared.is_held.store(on, Ordering::SeqCst);
         // Afterwards it opens when somebody looks, and not because of who looked before.
         self.shared.wanted_until.store(0f64.to_bits(), Ordering::SeqCst);
+    }
+
+    fn follow(&self, eye: &Arc<dyn Eye>) {
+        *lock(&self.shared.eye) = Some(Arc::downgrade(eye));
+        self.keep(true);
     }
 
     fn motion(&self) -> Option<Arc<Motion>> {

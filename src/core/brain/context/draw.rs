@@ -99,7 +99,9 @@ fn put(
                 Shape::Zoom { area, .. } => Some(image.and_then(|f| drawing::picture(area, f)).ok_or("there is no image of that place")?),
                 _ => None,
             };
-            let extra = Extra { style: step.style.to_desktop(geometry), picture };
+            // What is already drawn is in that image, on some systems.
+            let seen = image.and_then(|f| drawing::seen(f, board.cover(now_ms(), f.geometry.display)));
+            let extra = Extra { style: step.style.to_desktop(geometry), picture, seen };
             let id = step.id.unwrap_or_else(|| format!(" {}", NAMELESS.fetch_add(1, Ordering::Relaxed)));
             board.draw(Some(&named(&id)), shape, extra, now_ms());
             Ok(())

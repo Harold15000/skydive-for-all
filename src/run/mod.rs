@@ -125,6 +125,7 @@ impl Run {
         let on_event = parts.on_event.clone();
         let frames = parts.frames.clone();
         let marks = parts.marks.clone();
+        crate::core::glue::start(&marks, frames.clone());
         let brain = Brain::new(
             parts.options,
             parts.model,

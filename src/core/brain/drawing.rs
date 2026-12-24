@@ -9,7 +9,7 @@ use super::{Inner, area_to_desktop, guide, now_ms};
 use crate::core::commands::{Command, CueOn, Step};
 use crate::core::geometry::{Geometry, Point, Rect};
 use crate::core::log::Log;
-use crate::core::marks::{Action, Extra, Picture, Shape, Trigger};
+use crate::core::marks::{Action, Cover, Extra, Picture, Seen, Shape, Trigger};
 use crate::core::screen::Frame;
 
 /// What a mark has besides its shape, which comes in image pixels.
@@ -18,7 +18,13 @@ pub(super) fn extra(step: &Step, frame: &Frame) -> Extra {
         Command::Mark(Shape::Zoom { area, .. }) => area_to_desktop(area, &frame.geometry).and_then(|a| picture(&a, frame)),
         _ => None,
     };
-    Extra { style: step.style.to_desktop(&frame.geometry), picture }
+    // The model sees the screen without the marks.
+    Extra { style: step.style.to_desktop(&frame.geometry), picture, seen: seen(frame, None) }
+}
+
+/// The image where the place of a mark is chosen, for the mark to stay with what is there.
+pub(super) fn seen(frame: &Frame, cover: Option<Cover>) -> Option<Seen> {
+    Some(Seen { image: frame.original.clone()?, display: frame.geometry.display, cover })
 }
 
 /// A piece of the desktop as an image has it, with all the pixels that the screen had.

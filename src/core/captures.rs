@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use super::geometry::{Point, Rect};
 use super::motion::Motion;
-use super::screen::{Frame, FrameSource, Screen};
+use super::screen::{Eye, Frame, FrameSource, Screen};
 use super::screens::{Listed, Monitor, ReadRules, in_order, places};
 
 /// The monitors of a system.
@@ -126,6 +126,12 @@ impl FrameSource for Captures {
     fn hold(&self, on: bool) {
         for (_, frames) in &self.lock().kept {
             frames.hold(on);
+        }
+    }
+
+    fn follow(&self, eye: &Arc<dyn Eye>) {
+        for frames in self.now().into_iter().filter_map(|s| s.frames) {
+            frames.follow(eye);
         }
     }
 

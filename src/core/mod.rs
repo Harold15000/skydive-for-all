@@ -13,6 +13,7 @@ pub mod executor;
 pub mod files;
 pub mod gate;
 pub mod geometry;
+pub mod glue;
 pub mod guide;
 pub mod ledger;
 pub mod lessons;

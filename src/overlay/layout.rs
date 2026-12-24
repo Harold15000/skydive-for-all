@@ -2,7 +2,7 @@
 //! animation has got. It only depends on the mark and the moment: whoever paints it, on a monitor or on a table, gets the same.
 
 use super::canvas::{Rgb, px_scale};
-use super::prim::{Hole, Pixels, Prim, halo, stroked, union};
+use super::prim::{Hole, Pixels, Prim, halo, stroked};
 use super::{Fonts, ellipsize, measure, wrap};
 use crate::core::geometry::{Point, Rect};
 use crate::core::marks::{Join, LIT_MS, Lit, Mark, REST_MS, STRIKE_MS, Shape, Shown};
@@ -849,7 +849,7 @@ pub fn layout(shown: &Shown, fonts: &Fonts, w: &Where, now: f64) -> Vec<Prim> {
     }
     let big = beat(mark, now);
     if big > 0.0
-        && let Some(b) = out.iter().map(Prim::bounds).reduce(union)
+        && let Some(b) = out.iter().map(Prim::bounds).reduce(Rect::union)
     {
         // A few points, whatever its size: a big one does not jump over the whole screen.
         let k = 1.0 + big * (7.0 * pt / (b.w.max(b.h) / 2.0).max(1.0)).min(0.25);
@@ -858,7 +858,7 @@ pub fn layout(shown: &Shown, fonts: &Fonts, w: &Where, now: f64) -> Vec<Prim> {
     }
     // Struck through: dimmed, with its slash and a check in front.
     if let Some(since) = mark.struck_at
-        && let Some(b) = out.iter().map(Prim::bounds).reduce(union)
+        && let Some(b) = out.iter().map(Prim::bounds).reduce(Rect::union)
     {
         let q = ((now - since) / STRIKE_MS).clamp(0.0, 1.0);
         out = out.into_iter().map(|prim| prim.faded(DIM)).collect();
@@ -909,7 +909,7 @@ impl Taken {
             return prims;
         }
         let panel = |prims: &[Prim]| {
-            prims.iter().filter_map(|p| if let Prim::Panel { r, .. } = p { Some(*r) } else { None }).reduce(union)
+            prims.iter().filter_map(|p| if let Prim::Panel { r, .. } = p { Some(*r) } else { None }).reduce(Rect::union)
         };
         let Some(mut r) = panel(&prims) else { return prims };
         if matches!(shape, Shape::Card { .. } | Shape::Pill { .. } | Shape::Now { .. }) {

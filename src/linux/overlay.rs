@@ -26,9 +26,9 @@ use super::outputs::{Output, Outputs};
 use super::shm::Shm;
 use crate::core::clock::now_ms;
 use crate::core::geometry::{Point, Rect};
-use crate::core::marks::{MarksView, Shown, on_monitor, out_of_date};
+use crate::core::marks::{Cover, MarksView, Shown, on_monitor, out_of_date};
 use crate::core::screens::Monitor;
-use crate::overlay::{Canvas, Drawing, Fonts, Where, mark_bounds, pixels, plan};
+use crate::overlay::{Canvas, Drawing, Fonts, Where, cover, mark_bounds, pixels, plan};
 
 /// The layer name: the desktop skips it when listing what is on screen, like the other private ones.
 pub const NAMESPACE: &str = concat!(tech_name!(), "-marks");
@@ -161,6 +161,10 @@ impl MarksView for Overlay {
 
     fn occupied(&self, marks: &[Shown], monitor: Rect) -> Vec<Rect> {
         mark_bounds(marks, &self.fonts, Where { monitor, pt: 1.0 })
+    }
+
+    fn cover(&self, marks: &[Shown], area: Rect, monitor: Rect) -> Option<Cover> {
+        Some(cover(marks, &self.fonts, Where { monitor, pt: 1.0 }, area))
     }
 
     fn hidden(&self, take: &mut dyn FnMut(f64)) {

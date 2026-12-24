@@ -57,11 +57,6 @@ impl PartialEq for Pixels {
     }
 }
 
-pub fn union(a: Rect, b: Rect) -> Rect {
-    let (x, y) = (a.x.min(b.x), a.y.min(b.y));
-    Rect::new(x, y, a.max_x().max(b.max_x()) - x, a.max_y().max(b.max_y()) - y)
-}
-
 impl Prim {
     /// What it occupies, with one extra pixel for smoothing.
     pub fn bounds(&self) -> Rect {
@@ -285,9 +280,9 @@ pub fn merged(rects: Vec<Rect>) -> Vec<Rect> {
     let join = |rects: Vec<Rect>| {
         let mut out: Vec<Rect> = Vec::new();
         for r in rects {
-            let near = out.iter().position(|o| area(&union(*o, r)) <= 1.15 * (area(o) + area(&r)));
+            let near = out.iter().position(|o| area(&o.union(r)) <= 1.15 * (area(o) + area(&r)));
             match near {
-                Some(i) => out[i] = union(out[i], r),
+                Some(i) => out[i] = out[i].union(r),
                 None => out.push(r),
             }
         }
