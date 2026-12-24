@@ -879,7 +879,7 @@ fn a_page_that_comes_while_it_is_checked_is_looked_at() {
 
 const UNSURE: &[&str] = &["finish unverified the download is not to be seen"];
 
-/// The menu goes at once, and the browser shows the download a moment later, when the check has already said that it does not see it.
+/// The menu goes at once, and a slow server has the file ready a moment later, when the check has already said that it does not see it.
 #[test]
 fn what_comes_up_late_is_looked_at_before_nobody_knows() {
     let (s, screen) = quiet(in_turns(&[PRESSED, UNSURE, &["done"]]));

@@ -319,9 +319,9 @@ impl Inner {
         true
     }
 
-    /// Whether something comes up that the check has not seen, and that can say what it does not: a download, or a notice, takes
-    /// longer than the screen to be still. If the user is waiting, only what is there already counts. If they have been told and
-    /// have their hands on the computer, or can have them there, it can be of theirs.
+    /// Whether something comes up that the check has not seen, and that can say what it does not: a server that takes its time
+    /// answers when the screen was already still. If the user is waiting, only what is there already counts. If they have been told
+    /// and have their hands on the computer, or can have them there, it can be of theirs.
     pub(super) fn comes_up_late(&self, seen: &Frame, exec: &Executor) -> bool {
         let until = now_ms() + if self.has_told() { LATE_MS } else { 0.0 };
         loop {
