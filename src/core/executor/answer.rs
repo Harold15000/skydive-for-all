@@ -16,11 +16,25 @@ const LABEL: Rect = Rect::new(-8.0, -5.0, 23.0, 11.0);
 /// And how many rows from the pointer it begins, at most: it is right next to its button.
 const LABEL_BEGINS: f64 = 2.0;
 
+/// What the commands of a reply had still to show when the next one was sent. If it is anything, what comes up can be theirs.
+#[derive(Clone, Copy, PartialEq)]
+enum Owed {
+    Nothing,
+    /// The last one has shown nothing, but it can have been only to write there.
+    Perhaps,
+    Answer,
+}
+
 /// The last thing that was sent. The places are in cells of the image.
 pub(super) struct Sent {
     /// The image from right before it.
     before: Arc<Frame>,
     at: f64,
+    turn: usize,
+    /// What the ones before it in the same turn had still to show.
+    owed: Owed,
+    /// It sends, closes or deletes something: what is written after it is not in the same place.
+    commits: bool,
     /// What changes whatever comes of it: the button that is clicked, which the pointer alone lights up, and the line that is
     /// written in. Those of the commands right before it too, since that image may not show them yet.
     echoes: Vec<Rect>,
@@ -55,6 +69,11 @@ fn is_in(places: &[Rect], cell: usize) -> bool {
     places.iter().any(|r| r.contains(place_of(cell)))
 }
 
+/// A key that leaves the keyboard where it is, to write there.
+fn is_for_the_field(command: &Command) -> bool {
+    matches!(command, Command::Key(chord) if keeps_focus(chord))
+}
+
 /// The button that is there, if it is not a wide one.
 fn button_at(pointer: Point) -> Rect {
     Rect::new(pointer.x - 3.0, pointer.y - 1.0, 7.0, 3.0)
@@ -77,12 +96,21 @@ fn piece_at(pointer: Point, changed: &[usize]) -> Vec<usize> {
 }
 
 impl Executor {
-    /// `step` has just been sent, by what the model saw in `seen`. `before` is the newest image from before it, and `own`, where that
-    /// one can have the windows of the app.
-    pub(super) fn note_sent(&mut self, step: &Step, seen: &Arc<Frame>, before: Option<Arc<Frame>>, mut own: Vec<Rect>) {
+    /// `step` has just been sent. `before` is the newest image from before it, `own`, where that one can have the windows of the app, and
+    /// `was_holding`, whether the button was already held.
+    pub(super) fn note_sent(
+        &mut self,
+        step: &Step,
+        ctx: &StepContext,
+        before: Option<Arc<Frame>>,
+        mut own: Vec<Rect>,
+        was_holding: bool,
+    ) {
+        let (seen, turn) = (&ctx.frame, ctx.turn);
         let at = self.posted.map_or_else(now_ms, |(at, _)| at);
+        let owed = before.as_ref().map(|now| self.still_owed(&step.command, ctx, now, was_holding));
         let earlier = self.sent.take();
-        let Some(before) = before else { return };
+        let (Some(before), Some(owed)) = (before, owed) else { return };
         let earlier = earlier.filter(|s| before.geometry == s.before.geometry);
         let mut under = earlier.as_ref().and_then(|s| s.under);
         // After another command of the same reply, there were no marks any more.
@@ -116,26 +144,57 @@ impl Executor {
             _ => {}
         }
         let is_text = matches!(step.command, Command::Type(_));
+        let commits = step.command.commits() && !is_for_the_field(&step.command);
         let (drawn, looked) = (RefCell::default(), Cell::default());
-        self.sent = Some(Sent { before, at, echoes, touched, under, is_text, own, drawn, seen, looked });
+        self.sent = Some(Sent { before, at, turn, owed, commits, echoes, touched, under, is_text, own, drawn, seen, looked });
     }
 
-    /// If the screen shows something new since the last thing that was sent, however little, that is not there whatever came
-    /// of it. What moves on its own answers nothing, nor do the windows of the app and what it draws, which show in the captures of
-    /// some systems.
+    /// What the commands of this turn have still to show in `now`, when this one is sent. A text needs no answer, nor does what is only
+    /// there to write it: the click on a field, or the keys that select what it had. Until the text comes, nobody knows what they were
+    /// for.
+    fn still_owed(&self, command: &Command, ctx: &StepContext, now: &Arc<Frame>, was_holding: bool) -> Owed {
+        let Some(earlier) = self.sent.as_ref().filter(|s| s.turn == ctx.turn) else { return Owed::Nothing };
+        // `click_when` goes by an image from after it: the one with what it brought.
+        let has_come_up = ctx.frame.captured_at > earlier.at;
+        // Holding the button, moving it and letting it go are one thing.
+        let needs_answer = !was_holding && (!earlier.is_text || earlier.commits);
+        let is_due = needs_answer && !has_come_up && !self.shows_answer(earlier, now);
+        let can_be_to_write = !(is_due && earlier.commits);
+        match (command, earlier.owed) {
+            (_, Owed::Answer) => Owed::Answer,
+            (Command::Type(_), _) if can_be_to_write => Owed::Nothing,
+            (_, Owed::Perhaps) if has_come_up => Owed::Nothing,
+            (command, owed) if can_be_to_write && is_for_the_field(command) => if is_due { Owed::Perhaps } else { owed },
+            (_, owed) => if is_due || owed == Owed::Perhaps { Owed::Answer } else { Owed::Nothing },
+        }
+    }
+
+    /// The last thing that was sent has its answer on the screen: something new that can only be of it. If another command of the same
+    /// reply had shown nothing by then, nobody knows which one it is of.
     pub fn has_answered(&self) -> bool {
-        let Some(sent) = &self.sent else { return false };
-        let is_new = |f: &Arc<Frame>| f.captured_at > sent.at && f.geometry == sent.before.geometry;
-        let Some(now) = self.latest(&sent.before).filter(is_new) else { return false };
+        self.sent.as_ref().is_some_and(|sent| sent.owed == Owed::Nothing) && self.has_reacted()
+    }
+
+    /// The screen shows something new since the last thing that was sent, of that or of what was sent before it.
+    pub fn has_reacted(&self) -> bool {
+        self.sent.as_ref().is_some_and(|sent| self.latest(&sent.before).is_some_and(|now| self.shows_answer(sent, &now)))
+    }
+
+    /// If this image has something new since that was sent, however little, that is not there whatever came of it. What moves on its own
+    /// answers nothing, nor do the windows of the app and what it draws, which show in the captures of some systems.
+    fn shows_answer(&self, sent: &Sent, now: &Arc<Frame>) -> bool {
+        if now.captured_at <= sent.at || now.geometry != sent.before.geometry {
+            return false;
+        }
         let (looked, was_answer) = sent.looked.get();
         if looked == now.id {
             return was_answer;
         }
         let moving = self.moving_since(&sent.before);
-        let mut changed: Vec<usize> = moving.cells_changed(&sent.before, &now).collect();
+        let mut changed: Vec<usize> = moving.cells_changed(&sent.before, now).collect();
         // Where there was a mark, the screen goes back to how the model saw it.
         if let Some(seen) = &sent.seen {
-            let new_to_model: Vec<usize> = moving.cells_changed(seen, &now).collect();
+            let new_to_model: Vec<usize> = moving.cells_changed(seen, now).collect();
             changed.retain(|c| new_to_model.binary_search(c).is_ok());
         }
         if !sent.is_text {
@@ -144,7 +203,7 @@ impl Executor {
         }
         // The app is only asked where it is when something has changed: this is called over and over.
         if changed.len() >= ANSWER_CELLS {
-            let app = [self.own_places(&now), self.drawn_places(&now)].concat();
+            let app = [self.own_places(now), self.drawn_places(now)].concat();
             changed.retain(|c| !is_in(&app, *c));
         }
         let is_answer = changed.len() >= ANSWER_CELLS;

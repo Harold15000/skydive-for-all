@@ -210,9 +210,16 @@ fn without_a_name_the_check_sees_the_image_from_before() {
 /// Each click has its own name, or none.
 #[test]
 fn the_name_of_a_click_is_not_that_of_the_one_before() {
-    let s = with_a_button(in_turns(&[&["click 100 50", "click 300 150", "done"]]));
+    let mut model = in_turns(&[&["click 100 50", "click 300 150", "done"]]);
+    model.line_ms = 200.0;
+    let (s, screen) = quiet(model);
     s.desktop.puts("Button", "Ayuda", Rect::new(80.0, 40.0, 40.0, 20.0));
     s.brain.submit("pulsa los dos botones");
+    // Each one has its answer. If the first one had shown nothing by then, nobody would know which one it is of.
+    until("the first click", || s.sent().len() == 1);
+    screen.show(pressed());
+    until("the second click", || s.sent().len() == 2);
+    screen.show(Screen::with(60));
     assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
     assert!(s.asked("You had already sent: click 100 50, on “Ayuda”; click 300 150. If it shows"));
     // The log says whether there was a name, and not which one: that is of the user's screen.

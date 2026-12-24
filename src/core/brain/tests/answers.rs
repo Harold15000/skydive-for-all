@@ -208,3 +208,17 @@ fn what_the_pointer_alone_does_is_no_answer() {
         s.brain.shutdown();
     }
 }
+
+/// It presses two buttons in one reply. What the first one brings comes up after both, and the second one does nothing.
+#[test]
+fn what_an_earlier_click_brings_is_no_answer_to_the_last_one() {
+    let (s, screen) = quiet(replying(&[&["click 100 50", "click 300 150", "done"], &["finish unverified it is still open"]]));
+    s.brain.submit("guarda y cierra");
+    until("the clicks", || s.sent().len() == 2);
+    let mut image = Screen::with(200).image.clone();
+    image.fill_rect(Rect::new(40.0, 90.0, 120.0, 20.0), 20, 20, 20);
+    screen.show(Arc::new(Frame::from_image(image, DISPLAY, now_ms())));
+    assert_eq!(s.ending().kind, EventKind::FinishedUnverified, "{:?}", s.kinds());
+    assert!(!is_told(&s), "{:?}", s.kinds());
+    s.brain.shutdown();
+}

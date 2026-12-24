@@ -572,7 +572,7 @@ impl Executor {
         }
         self.inject(command, &points, &target, &seen, ctx)?;
         if command.sends_input() {
-            self.note_sent(step, &ctx.frame, latest.clone(), own);
+            self.note_sent(step, ctx, latest.clone(), own, holding);
         }
         // Both close the menus that are open, whatever is clicked.
         let there = match command {
@@ -2769,6 +2769,105 @@ mod tests {
             assert!(exec.perform(&Step::parse("click 200 100").unwrap(), &ctx).ran());
             show(&frames, what);
             assert!(exec.has_answered(), "{what:?}");
+        }
+    }
+
+    /// Far from what the tests below click.
+    const NOTICE: Rect = Rect::new(150.0, 98.0, 100.0, 12.0);
+
+    /// Whether what comes up after these commands, which go one right after the other, answers to the last one.
+    fn is_answer_to_the_last(lines: &[&str]) -> bool {
+        let (mut exec, _, _, ctx, frames) = one_monitor_with();
+        for line in lines {
+            let outcome = exec.perform(&Step::parse(line).unwrap(), &ctx);
+            assert!(outcome.ran(), "{lines:?}, {line}: {outcome:?}");
+        }
+        assert!(!exec.has_answered(), "{lines:?}");
+        show(&frames, NOTICE);
+        exec.has_answered()
+    }
+
+    /// `click`, `click`: what comes up can be the notice that the first one saved it, and the second one has done nothing yet.
+    #[test]
+    fn what_comes_up_can_be_of_an_earlier_command() {
+        for lines in [
+            &["click 100 50", "click 300 150"][..],
+            &["click 100 50", "key enter"],
+            &["key ctrl+s", "click 300 150"],
+            &["click 100 50", "click 300 50", "type hello"],
+            &["click 100 50", "click 300 50", "key ctrl+a", "type hello"],
+            // A key that sends something is not one to write after it.
+            &["type hello", "key enter", "click 300 150"],
+            &["type hello", "key enter", "type bye"],
+            &["type hello\\n", "click 300 150"],
+            &["hold 100 50", "release 100 150", "click 300 150"],
+            // It ends with one that does nothing on its own.
+            &["click 100 50", "key ctrl+a"],
+        ] {
+            assert!(!is_answer_to_the_last(lines), "{lines:?}");
+        }
+    }
+
+    /// What is only there to write in a place needs no answer of its own, nor does what is written.
+    #[test]
+    fn what_is_written_needs_no_answer_before_the_next_command() {
+        for lines in [
+            &["click 100 50"][..],
+            &["click 100 50", "type hello"],
+            &["click 100 50", "type hello", "key enter"],
+            &["click 100 50", "key ctrl+a", "type hello", "key enter"],
+            &["click 100 50", "key ctrl+a", "key delete", "type hello", "key enter"],
+            &["click 100 50", "key ctrl+a", "type Budget", "click 300 50", "type hello"],
+            &["click 100 50", "key ctrl+a", "type Budget", "key ctrl+s"],
+            &["key ctrl+l", "type example.com", "key enter"],
+            &["key ctrl+t", "type example.com"],
+            &["type Ana", "key tab", "type Ruiz", "key tab", "type hello", "key ctrl+return"],
+            &["click 100 50", "type hello", "click 300 150"],
+            &["open_app calculator", "type 12"],
+            // Holding the button, moving it and letting it go are one thing.
+            &["hold 100 50", "move 100 150", "release 300 150"],
+        ] {
+            assert!(is_answer_to_the_last(lines), "{lines:?}");
+        }
+    }
+
+    /// If the first one had its answer by then, or the model has looked since, what comes up is of the last one.
+    #[test]
+    fn what_was_answered_already_leaves_the_rest_to_the_last_command() {
+        let (mut exec, _, frames, ctx) = setup(7);
+        assert!(exec.perform(&Step::parse("click 100 50").unwrap(), &ctx).ran());
+        show(&frames, NOTICE);
+        assert!(exec.perform(&Step::parse("click 300 150").unwrap(), &ctx).ran());
+        assert!(!exec.has_answered());
+        show(&frames, Rect::default());
+        assert!(exec.has_answered());
+
+        let (mut exec, _, frames, mut ctx) = setup(7);
+        assert!(exec.perform(&Step::parse("click 100 50").unwrap(), &ctx).ran());
+        ctx.turn += 1;
+        assert!(exec.perform(&Step::parse("click 300 150").unwrap(), &ctx).ran());
+        show(&frames, NOTICE);
+        assert!(exec.has_answered());
+    }
+
+    /// `click_when` clicks what the command before it brought, so that one has its answer, also when it is no bigger than a label.
+    #[test]
+    fn what_click_when_finds_is_the_answer_to_the_one_before() {
+        for (first, is_known) in [(&["click 100 50"][..], true), (&["click 300 150", "click 100 50"], false)] {
+            let (mut exec, _, desktop, mut ctx, frames) = one_monitor_with();
+            ctx.around.in_front = desktop.front_window();
+            for line in first {
+                assert!(exec.perform(&Step::parse(line).unwrap(), &ctx).ran(), "{line}");
+            }
+            let entry = Rect::new(80.0, 55.0, 50.0, 15.0);
+            desktop.puts("MenuItem", "Rename", entry);
+            let mut image = Bgra::filled(400, 200, 200, 200, 200);
+            testkit::paint_control(&mut image, "Rename", entry);
+            *frames.0.lock().unwrap() = Some(Arc::new(Frame::from_image(image, DISPLAY, now_ms())));
+            let outcome = exec.perform(&Step::parse("click_when Rename").unwrap(), &ctx);
+            assert!(outcome.ran(), "{outcome:?}");
+            show(&frames, NOTICE);
+            assert_eq!(exec.has_answered(), is_known, "{first:?}");
         }
     }
 
