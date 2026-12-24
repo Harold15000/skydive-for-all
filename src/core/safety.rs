@@ -346,11 +346,13 @@ pub fn is_blocked_chord(chord: &KeyChord) -> bool {
         || ALSO_BLOCKED_KEYS.read().unwrap_or_else(|e| e.into_inner()).iter().any(|b| b.blocks(chord))
 }
 
-/// Print Screen, or what the Mac has for it: the copy has all the screens. With `alt`, only the window in front.
-pub fn copies_every_screen(os: Os, chord: &KeyChord) -> bool {
+/// Print Screen, or what the Mac has for it, and the shortcuts to choose what to copy. With `alt`, Windows copies the window in
+/// front, but the desktop is one too, and it goes over all the screens.
+pub fn can_copy_any_screen(os: Os, chord: &KeyChord) -> bool {
+    let has_both = chord.has(Modifier::Win) && chord.has(Modifier::Shift);
     match os {
-        Os::Mac => chord.key == "3" && chord.has(Modifier::Win) && chord.has(Modifier::Shift),
-        _ => chord.key == "printscreen" && !chord.has(Modifier::Alt),
+        Os::Mac => has_both && matches!(chord.key.as_str(), "3" | "4" | "5"),
+        _ => chord.key == "printscreen" || has_both && chord.key == "s",
     }
 }
 
@@ -360,14 +362,21 @@ mod tests {
     use crate::core::commands::parse_chord;
 
     #[test]
-    fn what_copies_every_screen() {
-        let copies = |os, keys: &str| copies_every_screen(os, &parse_chord(keys).unwrap());
-        for keys in ["printscreen", "win+printscreen", "ctrl+printscreen"] {
+    fn what_can_copy_any_screen() {
+        let copies = |os, keys: &str| can_copy_any_screen(os, &parse_chord(keys).unwrap());
+        for keys in ["printscreen", "win+printscreen", "ctrl+printscreen", "alt+printscreen", "win+shift+s"] {
             assert!(copies(Os::Windows, keys) && copies(Os::Linux, keys), "{keys}");
         }
-        assert!(!copies(Os::Windows, "alt+printscreen") && !copies(Os::Windows, "win+shift+3"));
-        // The one with the logo is the Cmd of the Mac.
-        assert!(copies(Os::Mac, "win+shift+3") && copies(Os::Mac, "ctrl+win+shift+3") && !copies(Os::Mac, "win+3"));
+        for keys in ["win+shift+3", "ctrl+shift+s", "win+s"] {
+            assert!(!copies(Os::Windows, keys) && !copies(Os::Linux, keys), "{keys}");
+        }
+        // The one with the logo is the Cmd of the Mac, and there that one saves a file.
+        for keys in ["win+shift+3", "ctrl+win+shift+3", "win+shift+4", "win+shift+5"] {
+            assert!(copies(Os::Mac, keys), "{keys}");
+        }
+        for keys in ["win+3", "shift+4", "win+shift+s"] {
+            assert!(!copies(Os::Mac, keys), "{keys}");
+        }
     }
 
     #[test]

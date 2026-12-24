@@ -1063,14 +1063,17 @@ fn a_screen_left_out_by_a_name_that_none_has_is_told() {
 
 /// A copy of all the screens has the one that is off limits too, and once pasted the model sees it.
 #[test]
-fn the_key_that_copies_every_screen_is_not_pressed_with_one_off_limits() {
+fn the_keys_that_copy_a_screen_are_not_pressed_with_one_off_limits() {
     for (hidden, key, is_sent) in [
         (true, "printscreen", false),
         (true, "win+printscreen", false),
-        // Only the window in front.
-        (true, "alt+printscreen", true),
+        // Only the window in front, but the desktop of Windows is one too, and it goes over all the screens.
+        (true, "alt+printscreen", false),
+        // The user chooses what, on any screen.
+        (true, "win+shift+s", false),
         (true, "ctrl+3", true),
         (false, "printscreen", true),
+        (false, "win+shift+s", true),
     ] {
         let several = Several::three();
         if hidden {
@@ -1082,7 +1085,7 @@ fn the_key_that_copies_every_screen_is_not_pressed_with_one_off_limits() {
         let sent = s.sent();
         assert_eq!(sent.contains(&InputAction::Key(KeyChord::parse(key).unwrap())), is_sent, "{key}, one off limits: {hidden}: {sent:?}");
         if !is_sent {
-            assert!(s.asked("it copies all the screens, also one that you may not see"), "{key}");
+            assert!(s.asked("it can copy a screen that you may not see"), "{key}");
         }
         s.brain.shutdown();
     }
