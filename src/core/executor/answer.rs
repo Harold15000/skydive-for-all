@@ -34,6 +34,8 @@ pub(super) struct Sent {
     turn: usize,
     /// What the ones before it in the same turn had still to show.
     owed: Owed,
+    /// The monitors where this turn has sent something, up to this one.
+    monitors: Vec<Rect>,
     /// It sends, closes or deletes something: what is written after it is not in the same place.
     commits: bool,
     /// What changes whatever comes of it: the button that is clicked, which the pointer alone lights up, and the line that is
@@ -112,6 +114,8 @@ impl Executor {
         let owed = before.as_ref().map(|now| self.still_owed(&step.command, ctx, now, was_holding));
         let earlier = self.sent.take();
         let (Some(before), Some(owed)) = (before, owed) else { return };
+        let mut monitors = earlier.as_ref().filter(|s| s.turn == turn).map_or(vec![], |s| s.monitors.clone());
+        monitors.push(before.geometry.display);
         let earlier = earlier.filter(|s| before.geometry == s.before.geometry);
         let mut under = earlier.as_ref().and_then(|s| s.under);
         // After another command of the same reply, there were no marks any more.
@@ -147,7 +151,7 @@ impl Executor {
         let is_text = matches!(step.command, Command::Type(_));
         let commits = step.command.commits() && !is_for_the_field(&step.command);
         let (drawn, looked) = (RefCell::default(), Cell::default());
-        self.sent = Some(Sent { before, at, turn, owed, commits, echoes, touched, under, is_text, own, drawn, seen, looked });
+        self.sent = Some(Sent { before, at, turn, owed, monitors, commits, echoes, touched, under, is_text, own, drawn, seen, looked });
     }
 
     /// What the commands of this turn have still to show in `now`, when this one is sent. A text needs no answer, nor does what is only
@@ -157,11 +161,13 @@ impl Executor {
         let Some(earlier) = self.sent.as_ref().filter(|s| s.turn == ctx.turn) else { return Owed::Nothing };
         // `click_when` goes by an image from after it: the one with what it brought.
         let has_come_up = ctx.frame.captured_at > earlier.at;
-        // What is done on a monitor shows on that one.
-        let is_elsewhere = earlier.before.geometry.display != now.geometry.display;
+        // What is done on a monitor shows on that one. Back on it, nobody knows if what was sent there before had shown anything.
+        let monitor = now.geometry.display;
+        let is_elsewhere = earlier.before.geometry.display != monitor;
+        let is_back = is_elsewhere && earlier.monitors.contains(&monitor);
         // Holding the button, moving it and letting it go are one thing.
         let needs_answer = !was_holding && (!earlier.is_text || earlier.commits);
-        let is_due = needs_answer && !has_come_up && !is_elsewhere && !self.shows_answer(earlier, now);
+        let is_due = !has_come_up && (is_back || needs_answer && !is_elsewhere && !self.shows_answer(earlier, now));
         let can_be_to_write = !(is_due && earlier.commits);
         match (command, earlier.owed) {
             (_, Owed::Answer) => Owed::Answer,

@@ -238,3 +238,22 @@ fn what_is_clicked_on_another_monitor_shows_there() {
     s.ending();
     s.brain.shutdown();
 }
+
+/// It goes to another monitor and comes back, in one reply. What was clicked there before had not shown anything yet.
+#[test]
+fn back_on_a_monitor_nobody_knows_which_click_it_is_of() {
+    for there in [&["click 100 50"][..], &["click 100 50", "type hola"]] {
+        let several = Several::three();
+        for screen in several.all.lock().unwrap().iter() {
+            screen.is_timed.store(true, Ordering::SeqCst);
+        }
+        let there_and_back = [&["screen 1", "click 400 240", "screen 2"], there, &["screen 1", "click 600 100", "done"]].concat();
+        let s = over(&several, replying(&[&there_and_back, &["finish unverified it is still open"]]));
+        s.brain.submit("guarda, mira y cierra");
+        until("the clicks", || s.sent().len() == 2 + there.len());
+        several.one("left").paint(0.0, 0.3, 60);
+        assert_eq!(s.ending().kind, EventKind::FinishedUnverified, "{there:?}: {:?}", s.kinds());
+        assert!(!is_told(&s), "{there:?}: {:?}", s.kinds());
+        s.brain.shutdown();
+    }
+}
