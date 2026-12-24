@@ -258,6 +258,8 @@ pub struct FakeDesktop {
     pub moved: Mutex<Vec<(u64, Rect)>>,
     /// What accessibility says there is, each one after those that contain it. The last one is on top.
     pub controls: Mutex<Vec<Control>>,
+    /// A look for a name finds each one twice, in the same place, and the second time it seems to be another one.
+    pub is_found_twice: AtomicBool,
     /// The window with the keyboard, when it is not the first one of its app: Windows says which one it is.
     pub keyboard_on: Mutex<Option<u64>>,
     /// Nobody tells what the user does with their hands, as on some Linux.
@@ -306,6 +308,7 @@ impl FakeDesktop {
             busy_ms: AtomicUsize::new(0),
             moved: Mutex::default(),
             controls: Mutex::default(),
+            is_found_twice: AtomicBool::new(false),
             keyboard_on: Mutex::new(None),
             is_deaf: AtomicBool::new(false),
             expected: AtomicUsize::new(0),
@@ -363,7 +366,13 @@ impl Desktop for FakeDesktop {
     fn named(&self, name: &str) -> Vec<Control> {
         let wanted = spellings(name);
         let is_asked = |c: &&Control| c.element.role == "MenuItem" || wanted.contains(&c.name.to_lowercase());
-        self.controls.lock().unwrap().iter().filter(is_asked).cloned().collect()
+        let mut found: Vec<Control> = self.controls.lock().unwrap().iter().filter(is_asked).cloned().collect();
+        if self.is_found_twice.load(Ordering::SeqCst) {
+            let mut again = found.clone();
+            again.iter_mut().for_each(|c| c.element.key += " again");
+            found.extend(again);
+        }
+        found
     }
 
     fn front_window(&self) -> Option<WindowStamp> {

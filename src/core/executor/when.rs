@@ -271,7 +271,12 @@ impl Executor {
         let was_there = |w: &WindowStamp| ctx.windows.iter().any(|b| b.id == w.id);
         let is_menu = |w: &WindowStamp| w.layer > 0 || control.element.role == "MenuItem" && !was_there(w);
         let is_there = over.is_some_and(|w| w.id == window.id || w.pid == window.pid && is_menu(w));
-        if !is_there || !frame.geometry.display.contains(at) || !self.desktop.target(at).lineage.contains(&control.element) {
+        // A menu can hang from two windows, and each of its entries is then found twice in the same place, maybe as two of them.
+        let is_on_top = || {
+            let under = self.desktop.target(at).lineage;
+            named.iter().any(|c| c.bounds == control.bounds && under.contains(&c.element))
+        };
+        if !is_there || !frame.geometry.display.contains(at) || !is_on_top() {
             return Err(doubt("covered", "it is out of sight or something covers it; look at the new image"));
         }
         Ok(Found { at, frame, windows })
@@ -280,6 +285,8 @@ impl Executor {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::Ordering;
+
     use super::*;
     use crate::core::screen::Bgra;
     use crate::core::testkit::{DISPLAY, FakeDesktop, Frames, Recorder, paint_control};
@@ -439,6 +446,30 @@ mod tests {
             paint(&page.desktop, &page.frames, &[]);
             assert!(page.does("click_when Open").ran());
             assert_eq!(page.clicks(), [Point::new(inner.x + inner.w / 2.0, inner.y + inner.h / 2.0)]);
+        }
+    }
+
+    /// The menus of the Explorer hang from two windows, and each entry is found in both of them.
+    #[test]
+    fn an_entry_that_is_found_twice_in_the_same_place_is_one() {
+        let menu = |names: &[&str]| {
+            let page = Page::new();
+            page.desktop.is_found_twice.store(true, Ordering::SeqCst);
+            open(&page.desktop, &page.frames, names);
+            page
+        };
+        let mut page = menu(&["Open", "Rename"]);
+        let outcome = page.does("click_when Rename");
+        assert!(outcome.ran(), "{outcome:?}");
+        assert_eq!(page.clicks(), [SECOND]);
+
+        let mut two = menu(&["Open", "Rename", "Open"]);
+        assert_eq!(two.does("click_when Open").code(), Some("not_alone"));
+        let mut covered = menu(&["Open", "Rename"]);
+        covered.desktop.puts("Pane", "Cookies", Rect::new(60.0, 40.0, 200.0, 100.0));
+        assert_eq!(covered.does("click_when Rename").code(), Some("covered"));
+        for page in [two, covered] {
+            assert!(page.clicks().is_empty());
         }
     }
 
