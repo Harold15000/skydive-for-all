@@ -183,6 +183,7 @@ mod tests {
         let path = dir.join("spend.jsonl");
         let _ = std::fs::remove_file(&path);
         let spend = Spend::open(path.clone(), 0.02);
+        assert!(spend.allow().is_ok(), "the first time there is no file yet");
         let usage = Usage { input: 5000, cached: 3600, output: 20, ..Default::default() };
         // 1400 × 2e-6 + 3600 × 0.1e-6 + 20 × 10e-6 = 0.00336
         assert!((spend.add("turn", "gpt-6.1-terra", &usage) - 0.00336).abs() < 1e-9);

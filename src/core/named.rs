@@ -422,6 +422,9 @@ mod tests {
         let two = list(vec![says("Report"), says("yesterday")]);
         assert_eq!((two.finds("Report"), two.finds("Report yesterday")), (vec![], vec![found("AXRow", 10.0)]));
         assert_eq!(list(vec![says("Report"), button("Share", 10.0)]).finds("Report"), []);
+        // What the button is called is written in it too, and it is said once.
+        let share = item("AXButton", "Share", row(10.0), vec![says("Share")]);
+        assert_eq!(list(vec![says("Report"), share]).finds("Report Share"), [found("AXRow", 10.0)]);
         // The link and the entry that it is in are called the same: from the outside in.
         let link = item("AXLink", "", row(10.0), vec![says("Report")]);
         assert_eq!(list(vec![link]).finds("Report"), [found("AXRow", 10.0), found("AXLink", 10.0)]);

@@ -448,6 +448,12 @@ mod tests {
         assert_eq!(see(&mut e, &later, "web"), (true, vec![mail.id, before.id]));
         e.keep(None);
         assert!(!see(&mut e, &later, "web").0);
+        // Nor does it go twice if the click brought another page, and it goes for that already.
+        let mut e = EarlierScreens::default();
+        see(&mut e, &mail, "mail");
+        see(&mut e, &before, "web");
+        e.keep(Some((&before, None)));
+        assert_eq!(see(&mut e, &later, "web"), (true, vec![mail.id, before.id]));
         // One of a blocked app is not kept.
         see(&mut e, &before, "vault");
         e.keep(Some((&before, None)));
