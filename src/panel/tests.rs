@@ -1008,6 +1008,38 @@ fn it_opens_with_whatever_brings_a_window_in() {
     assert_eq!(r.a.shell.summary().trouble, None);
 }
 
+/// The window with this in the settings, over these screens: the id and the name of each one, and whether the app sees it.
+fn over_screens(name: &str, settings: &str, screens: &[(&str, &str, bool)]) -> (App, Arc<Panel>, crate::http::Server) {
+    let one = |(id, name, seen): &(&str, &str, bool)| json!({"id": id, "name": name, "place": "", "width": 100, "height": 100, "seen": seen});
+    let listed: Vec<Value> = screens.iter().map(one).collect();
+    let server = crate::http::Server::start(crate::http::listen(0).unwrap(), move |request| {
+        request.answer(200, &[], json!({"ok": true, "screens": listed}).to_string().as_bytes());
+    })
+    .unwrap();
+    let a = app(name, settings, Some("one"));
+    let panel = Panel::new((server.port(), TOKEN.into()), a.shell.clone(), Arc::new(Lessons::in_memory()), a.memory.clone(), Log::none(), STARTUP);
+    (a, panel, server)
+}
+
+/// By hand, with the name that people know it by. Another one has that name too, and nobody has let it in.
+#[test]
+fn a_screen_left_out_by_its_name_can_be_let_in_again() {
+    let screens = [("DP-1", "Dell", true), ("DP-2", "LG", false), ("DP-3", "LG", false)];
+    let (a, panel, _server) = over_screens("by-name", "screens = all, -LG\n", &screens);
+    panel.change("screen", &json!({"id": "DP-2", "seen": true})).unwrap();
+    assert!(a.text().contains("screens = all, -DP-3\n"), "it says that it is done, and the file says {:?}", a.text());
+}
+
+/// What people call one that has just been plugged in can take a moment to come: until then it can be the one that was left out.
+#[test]
+fn a_screen_that_nobody_has_let_in_does_not_come_in_with_another() {
+    let screens = [("DP-1", "Dell", true), ("DP-2", "LG", false), ("DP-3", "DP-3", false)];
+    let (a, panel, _server) = over_screens("with-another", "screens = all, -LG\n", &screens);
+    let done = panel.change("screen", &json!({"id": "DP-2", "seen": true}));
+    assert_eq!(done.err().map(|wrong| wrong.status), Some(409), "the file says {:?}", a.text());
+    assert!(a.text().contains("screens = all, -LG\n"), "{:?}", a.text());
+}
+
 /// A screen that the user left out, and is not plugged in now, is still left out when another one is allowed.
 #[test]
 fn a_screen_left_out_stays_out_while_it_is_unplugged() {

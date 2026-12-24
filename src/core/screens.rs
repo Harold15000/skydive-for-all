@@ -10,7 +10,7 @@ use crate::locale::{Locale, ui};
 /// What the app calls the screen of a laptop if the system has no name for it, in English and in Spanish.
 const BUILT_IN: [&str; 2] = ["Built-in screen", "Pantalla integrada"];
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Monitor {
     /// The name the system gives it, the same after restarting: it is what `screens` and `open_on` store.
     pub id: String,
@@ -83,7 +83,7 @@ fn is_place(name: &str) -> bool {
 }
 
 /// A monitor as the user sees it in a list.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Listed {
     pub monitor: Monitor,
     /// «left», «bottom right». Empty if it is the only one.
@@ -379,6 +379,30 @@ impl Seen {
             Seen::But(ids) if !allowed => Seen::But(and(ids)),
             Seen::But(ids) => Some(without(ids)).filter(|left| !left.is_empty()).map_or(Seen::All, Seen::But),
         }
+    }
+
+    /// The same with this one allowed, among the ones there are now: also if it is left out by the name that people know it by.
+    /// The others that have that name stay out, each by its id. None if it would let in another one that is not seen now: the
+    /// name of one that has just been plugged in can take a moment, and a list shows its id until then.
+    pub fn allowing(&self, id: &str, there: &[Listed]) -> Option<Seen> {
+        let Seen::But(names) = self else { return Some(self.with(id, true)) };
+        let is_it = |m: &Monitor| m.id.eq_ignore_ascii_case(id);
+        let monitors: Vec<Monitor> = there.iter().map(|one| one.monitor.clone()).collect();
+        let mut left: Vec<String> = vec![];
+        for name in names {
+            // Nobody knew which ones it left out, and none was seen.
+            let Some(meant) = called(name, &monitors) else { return Some(Seen::Only(vec![id.into()])) };
+            let out = if meant.iter().any(|m| is_it(m)) { meant.iter().map(|m| &m.id).collect() } else { vec![name] };
+            for one in out {
+                if !left.contains(one) {
+                    left.push(one.clone());
+                }
+            }
+        }
+        let after = Seen::But(left).with(id, true);
+        let would_see = after.by_id(&monitors);
+        let is_let_in = |one: &Listed| !one.is_seen && !is_it(&one.monitor) && would_see.allows(&one.monitor.id);
+        (!there.iter().any(is_let_in)).then_some(after)
     }
 }
 
@@ -769,6 +793,49 @@ mod tests {
         assert_eq!(after("all, -DP-1", "DP-1", true), "all");
         assert_eq!(after("DP-1, DP-2", "dp-2", false), "DP-1");
         assert_eq!(after("DP-1", "DP-2", true), "DP-1, DP-2");
+    }
+
+    /// Whoever lets one in with a click does not know what the list says: from then on it is seen, and nothing else changes.
+    #[test]
+    fn one_that_is_allowed_is_not_left_out_by_any_of_its_names() {
+        const WORDS: [&str; 16] =
+            ["all", "", "-LG", "-lg", "\u{2013}LG", "-Dell", "-DP-2", "-dp2", "-HDMI", "-BANK", "-DP-9", "-right", "-2", "-all", "DP-1", "LG"];
+        // The last one is not plugged in when it is allowed.
+        let all = [named("DP-1", "Dell"), named("DP-2", "LG"), named("HDMI-A-1", "LG"), named("DP-9", "BANK")];
+        let after = |value: &str, id: &str| {
+            let there = all[..3].iter().zip(seen_of(&all[..3], value));
+            let there: Vec<_> = there.map(|(m, is_seen)| Listed { monitor: m.clone(), is_seen, ..Listed::default() }).collect();
+            Seen::parse(value).allowing(id, &there).expect("all their names are known").text()
+        };
+        for n in 0..WORDS.len().pow(3) {
+            let value = [n / 256, n / 16 % 16, n % 16].map(|i| WORDS[i]).join(",");
+            for (i, one) in all[..3].iter().enumerate() {
+                let text = after(&value, &one.id);
+                let mut wanted = seen_of(&all, &value);
+                wanted[i] = true;
+                assert_eq!(seen_of(&all, &text), wanted, "{value:?} with {}: {text:?}", one.id);
+            }
+        }
+        assert_eq!(after("all, -LG", "DP-2"), "all, -HDMI-A-1");
+        assert_eq!(after("all, -LG, -HDMI-A-1", "DP-2"), "all, -HDMI-A-1");
+        // The rest is as it was written: a name also leaves out the ones that are plugged in later.
+        assert_eq!(after("all, -Dell, -LG, -BANK", "DP-1"), "all, -LG, -BANK");
+    }
+
+    /// Until the system says what it is called, nobody sees it and a list shows its id.
+    #[test]
+    fn one_without_a_name_yet_is_not_let_in_with_another() {
+        let after = |value: &str, id: &str, name: &str, is_seen: bool| {
+            let all = [("DP-1", "Dell", true), ("DP-2", "LG", false), ("DP-3", name, is_seen)];
+            let there = all.map(|(id, name, is_seen)| Listed { monitor: named(id, name), is_seen, ..Listed::default() });
+            Seen::parse(value).allowing(id, &there).map(|seen| seen.text())
+        };
+        let text = |text: &str| Some(text.to_string());
+        assert_eq!(after("all, -LG", "DP-2", "DP-3", false), None);
+        assert_eq!(after("all, -LG", "DP-2", "LG", false), text("all, -DP-3"));
+        assert_eq!(after("all, -LG", "DP-2", "BenQ", true), text("all"));
+        // It is let in itself, but not by the name that it can have.
+        assert_eq!(after("all, -LG, -DP-3", "DP-3", "DP-3", false), text("all, -LG"));
     }
 
     #[test]
