@@ -1695,11 +1695,7 @@ impl Board {
     /// talk, moving the mouse never does: what they go round with it goes with their words.
     pub fn hold_takeover(&self, reason: Rejection) -> bool {
         let mut s = self.lock();
-        if s.speaking && reason == Rejection::TakeoverMove {
-            s.pointed_at = Some(super::clock::now_ms());
-            return true;
-        }
-        if s.expects_user() {
+        if s.expects_user() || s.speaking && reason == Rejection::TakeoverMove {
             return true;
         }
         match s.drawing.as_mut() {
@@ -1709,6 +1705,11 @@ impl Board {
             }
             None => false,
         }
+    }
+
+    /// They moved the mouse, whether that would take control or not.
+    pub fn hand_moved(&self, now: f64) {
+        self.lock().pointed_at = Some(now);
     }
 
     /// They are moving the mouse while they talk: what has to be clicked for them waits until that hand rests.
@@ -3086,10 +3087,10 @@ which the image does not show (they fade by themselves): circle 640 360 30."
         assert!(board.hold_takeover(TakeoverMove) && board.hold_takeover(TakeoverClick));
         assert_eq!(board.reply_over(), Some(TakeoverClick));
         // Their hand is on the mouse until it has been still for a while, or they are silent.
-        let now = crate::core::clock::now_ms();
-        assert!(board.is_pointing(now) && !board.is_pointing(now + HAND_RESTS_MS + 1.0));
+        board.hand_moved(25.0);
+        assert!(board.is_pointing(26.0) && !board.is_pointing(25.0 + HAND_RESTS_MS));
         board.speaking(false, 30.0);
-        assert!(!board.is_pointing(now) && !board.is_drawing() && !board.hold_takeover(TakeoverMove));
+        assert!(!board.is_pointing(31.0) && !board.is_drawing() && !board.hold_takeover(TakeoverMove));
     }
 
     #[test]

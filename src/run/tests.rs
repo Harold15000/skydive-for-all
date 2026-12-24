@@ -228,24 +228,28 @@ fn once_they_have_said_it_moving_the_mouse_takes_control() {
 /// Without a key to hold down, or on Windows, where the apps do not see it, a click can go out while they are still talking.
 #[test]
 fn what_is_clicked_for_them_waits_until_the_hand_that_goes_round_something_rests() {
-    let (s, mut hands, ticket) = saying(&["click 100 50\ndone"]);
-    let first = hands.go_round(|i| {
-        if i == 4 {
-            s.run.bridge.partial("Click on this.", ticket, true);
+    // Also when only Esc stops: two hands on the same pointer are too many all the same.
+    for only_escape in [false, true] {
+        let (s, mut hands, ticket) = saying(&["click 100 50\ndone"]);
+        hands.watch = super::watch::Watch::new(None, 27, only_escape);
+        let first = hands.go_round(|i| {
+            if i == 4 {
+                s.run.bridge.partial("Click on this.", ticket, true);
+            }
+        });
+        let pause = first.max(hands.go_round(|_| {}));
+        s.wait_for(EventKind::Instruction);
+        // On a computer with too much to do, their hand may have stopped half way.
+        if pause < crate::core::marks::HAND_RESTS_MS / 2.0 {
+            assert!(s.sink.0.lock().unwrap().is_empty(), "only Esc {only_escape}: {:?}", s.sink.0.lock().unwrap());
         }
-    });
-    let pause = first.max(hands.go_round(|_| {}));
-    s.wait_for(EventKind::Instruction);
-    // On a computer with too much to do, their hand may have stopped half way.
-    if pause < crate::core::marks::HAND_RESTS_MS / 2.0 {
-        assert!(s.sink.0.lock().unwrap().is_empty(), "{:?}", s.sink.0.lock().unwrap());
+        // It is still, and the sentence is not over.
+        assert!(until(|| !s.sink.0.lock().unwrap().is_empty()), "{:?}", s.events.lock().unwrap());
+        assert!(s.run.bridge.gate.is_speaking());
+        s.run.bridge.submit("Click on this.", ticket, true, None);
+        s.wait_for(EventKind::Finished);
+        s.run.shutdown();
     }
-    // It is still, and the sentence is not over.
-    assert!(until(|| !s.sink.0.lock().unwrap().is_empty()), "{:?}", s.events.lock().unwrap());
-    assert!(s.run.bridge.gate.is_speaking());
-    s.run.bridge.submit("Click on this.", ticket, true, None);
-    s.wait_for(EventKind::Finished);
-    s.run.shutdown();
 }
 
 /// Nobody goes round anything after the sentence. From then on, their hand takes control if it goes on.
