@@ -716,8 +716,8 @@ impl Inner {
         if let Some((text, said)) = words.filter(|(t, _)| !t.trim().is_empty()) {
             s.pending.push(Words { utterance: ticket, text: text.trim().to_string(), said, at: now_ms(), sent: None, speech_end });
         }
-        self.add_late_ink(&mut s, ticket, speech_end);
         let unseen = !s.pending.is_empty();
+        let unseen = self.add_late_ink(&mut s, ticket, speech_end) || unseen;
         // If the gate has already passed to something else, a stop or a new phrase decides.
         let Some(next) = self.gate.end_live(ticket, unseen) else { return };
         s.task_log.write("speech_ended", json!({"utterance": ticket, "new_words": unseen, "speech_end_ms": speech_end}));
@@ -773,6 +773,7 @@ impl Inner {
         }
         // What interrupted it had no words and has already ended, so there will be no others to start it.
         if let Some(next) = self.gate.ticket_for_earlier_words() {
+            self.said_as(ticket, next);
             return self.hear(text, Some(next), sent, speech_end);
         }
         let mut s = self.lock();
@@ -2505,6 +2506,7 @@ have changed things since, so only the new image counts. Never repeat what was s
             if step.command.draws() || matches!(step.command, Command::WaitUser(_) | Command::WaitKeys) {
                 acted = Acted::No;
             }
+            self.answer_ink(utterance, &step.command);
             // The screen it chose is the one for an app only if opening it is the first thing it does there.
             if let Some(stage) = stage.as_deref_mut()
                 && !matches!(step.command, Command::OpenApp(_) | Command::ListApps | Command::Wait { .. })

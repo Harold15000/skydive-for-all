@@ -2016,6 +2016,12 @@ impl Trail {
         }
     }
 
+    /// The words of that phrase go on with another number.
+    pub fn rename(&self, from: u64, to: u64) {
+        let mut s = self.samples.lock().unwrap_or_else(|e| e.into_inner());
+        s.iter_mut().filter(|(u, ..)| *u == from).for_each(|(u, ..)| *u = to);
+    }
+
     /// The ones from a phrase, from oldest to newest.
     pub fn of(&self, utterance: u64) -> Vec<Point> {
         let s = self.samples.lock().unwrap_or_else(|e| e.into_inner());

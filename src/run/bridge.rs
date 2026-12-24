@@ -73,7 +73,8 @@ pub struct Bridge {
 enum Action {
     Ignore,
     Earlier(u64),
-    Words(u64),
+    /// The words that were being said under one number act under another.
+    Words(u64, u64),
 }
 
 impl Bridge {
@@ -280,7 +281,7 @@ impl Bridge {
             let s = self.lock();
             match ticket {
                 Some(ticket) if by_key || s.hearing => match self.gate.advance_from(ticket, false, false, true) {
-                    Some(next) => Action::Words(next),
+                    Some(next) => Action::Words(ticket, next),
                     // Stopped or replaced since then: the user has already been told. Otherwise, the user is already
                     // saying the next phrase, and both count.
                     None if self.gate.is_discarded(ticket) => Action::Ignore,
@@ -292,7 +293,10 @@ impl Bridge {
         match action {
             Action::Ignore => return false,
             Action::Earlier(ticket) => self.brain(|b| b.hear_earlier(text, ticket, None, speech_end)),
-            Action::Words(next) => self.brain(|b| b.hear(text, Some(next), None, speech_end)),
+            Action::Words(ticket, next) => self.brain(|b| {
+                b.said_as(ticket, next);
+                b.hear(text, Some(next), None, speech_end)
+            }),
         }
         true
     }

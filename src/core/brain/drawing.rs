@@ -1,14 +1,14 @@
 //! What the model draws, beyond its shape: the picture of a magnified area, the marks that move along a path, and what the user
 //! asks to change of how everything is drawn. The rest of the brain only says that such a line has come.
 
-use std::sync::Arc;
+use std::sync::{Arc, MutexGuard};
 
 use serde_json::json;
 
 use super::{Inner, Said, State, Words, area_to_desktop, guide, now_ms};
 use crate::core::commands::{Command, CueOn, Step};
 use crate::core::geometry::{Geometry, Point, Rect};
-use crate::core::ink;
+use crate::core::ink::{self, Ink};
 use crate::core::ledger::{ActionState, Ledger};
 use crate::core::log::Log;
 use crate::core::marks::{Action, Cover, Extra, Picture, Seen, Shape, Trigger};
@@ -80,9 +80,9 @@ pub(super) fn cue_numbers(trigger: &Trigger, action: &Action, now: f64) -> serde
 /// How much of the desktop a point is on each monitor: where the system counts physical pixels, several.
 pub(super) type Points = Vec<(Rect, f64)>;
 
-/// How many things have been done for the user.
-fn sent(ledger: &Ledger) -> usize {
-    ledger.actions.iter().filter(|a| matches!(a.state, ActionState::Sent | ActionState::Partial | ActionState::Verified)).count()
+/// How many things have been begun for the user: also what is being done now.
+fn begun(ledger: &Ledger) -> usize {
+    ledger.actions.iter().filter(|a| !matches!(a.state, ActionState::Refused | ActionState::Cancelled)).count()
 }
 
 impl Inner {
@@ -91,34 +91,82 @@ impl Inner {
         each.map(|m| (m.rect, (m.scale * m.rect.w / f64::from(m.width.max(1))).max(1.0))).collect()
     }
 
+    fn ink(&self) -> MutexGuard<'_, Ink> {
+        self.ink.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Where the pointer is while the user says `ticket`: whether they go round something with it.
     pub(super) fn follow_ink(&self, ticket: u64, p: Point, points: &Points) {
         let point = points.iter().find(|(r, _)| r.contains(p)).map_or(1.0, |(_, point)| *point);
-        let turns = self.ink.lock().unwrap_or_else(|e| e.into_inner()).add(ticket, now_ms(), p, point);
-        self.marks.ink(&turns, ticket, now_ms());
+        self.ink().add(ticket, now_ms(), p, point);
+        self.paint_ink(ticket);
     }
 
     /// They have stopped talking: a turn that was still being made is as good as it gets.
     pub(super) fn end_ink(&self, ticket: u64) {
-        let turns = self.ink.lock().unwrap_or_else(|e| e.into_inner()).end(ticket);
-        self.marks.ink(&turns, ticket, now_ms());
+        self.ink().end(ticket);
+        self.paint_ink(ticket);
     }
 
-    /// The sentence is over, and the model has all its words: what they went round after it was given them is news too. It gets
-    /// the sentence again, with that, unless it has already done something with it.
-    pub(super) fn add_late_ink(&self, s: &mut State, ticket: u64, speech_end: Option<f64>) {
-        self.end_ink(ticket);
-        let is_untold = self.ink.lock().unwrap_or_else(|e| e.into_inner()).is_untold(ticket, sent(&s.ledger));
-        if let Some(text) = s.ledger.instructions.last().filter(|_| is_untold && s.pending.is_empty() && s.utterance == ticket) {
-            let text = text.clone();
-            s.pending.push(Words { utterance: ticket, text, said: Said::Retold, at: now_ms(), sent: None, speech_end });
+    /// What they went round is drawn back to them: that is what was understood. Where the marks appear in the captures it waits
+    /// for the reply, because the first thing that is done for them would wait for a capture without it.
+    fn paint_ink(&self, ticket: u64) {
+        if !self.marks.in_captures() {
+            self.paint_ink_now(ticket);
         }
+    }
+
+    fn paint_ink_now(&self, ticket: u64) {
+        let new = self.ink().to_paint(ticket);
+        if let Some((sentence, turns)) = new {
+            self.marks.ink(&turns, sentence, now_ms());
+        }
+    }
+
+    /// The reply to `ticket` gives this: something to see, and what waited to be painted goes with it, or something that
+    /// changes the screen, and that takes the marks away.
+    pub(super) fn answer_ink(&self, ticket: u64, command: &Command) {
+        if command.sends_input() {
+            self.ink().to_paint(ticket);
+        } else if command.draws() || matches!(command, Command::Answer(..)) {
+            self.paint_ink_now(ticket);
+        }
+    }
+
+    /// The words that were being said as `from` go on as `to`, with what the pointer did meanwhile.
+    pub fn said_as(&self, from: u64, to: u64) {
+        {
+            // Who looks at the pointer holds it while they write down where it is.
+            let mut sampling = self.sampling.lock().unwrap_or_else(|e| e.into_inner());
+            if *sampling == Some(from) {
+                *sampling = Some(to);
+            }
+            self.trail.rename(from, to);
+            self.ink().rename(from, to);
+        }
+        self.end_ink(to);
+    }
+
+    /// The sentence is over, and the model has all its words: what they went round after it was given them is news too. True if
+    /// it gets the sentence again, with that, and nothing of what it was going to answer counts. If something has been begun
+    /// with those words, it is not asked for twice: the model only gets the news, in its next turn.
+    pub(super) fn add_late_ink(&self, s: &mut State, ticket: u64, speech_end: Option<f64>) -> bool {
+        self.end_ink(ticket);
+        let is_untold = self.ink().is_untold(ticket);
+        let is_used = self.ink().is_used(ticket, begun(&s.ledger));
+        if !is_untold || !s.task_open || !s.pending.is_empty() || s.utterance != ticket {
+            return false;
+        }
+        let Some(sentence) = s.ledger.instructions.last().cloned() else { return false };
+        let (text, said) = if is_used { ("…".into(), Said::More) } else { (sentence, Said::Retold) };
+        s.pending.push(Words { utterance: ticket, text, said, at: now_ms(), sent: None, speech_end });
+        !is_used
     }
 
     /// What goes with the words of `ticket` about the pointer, with what they went round.
     pub(super) fn with_ink(&self, pointer: Option<String>, s: &State, ticket: u64, stage: Option<&Stage>, g: &Geometry) -> Option<String> {
         let pointer = pointer?;
-        let turns = self.ink.lock().unwrap_or_else(|e| e.into_inner()).tell(ticket, sent(&s.ledger));
+        let turns = self.ink().tell(ticket, begun(&s.ledger));
         let screens = match stage {
             Some(stage) => stage.geometries().into_iter().map(|(number, g)| (Some(number), g)).collect(),
             None => vec![(None, *g)],

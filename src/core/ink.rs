@@ -2,6 +2,7 @@
 //! anything. It is seen here in the positions of the pointer, with no more help, so it has to be a turn that nobody makes by
 //! chance: in one go, closed, and with room inside.
 
+use std::collections::VecDeque;
 use std::f64::consts::{PI, TAU};
 
 use super::geometry::{Geometry, Point, Rect};
@@ -51,11 +52,91 @@ struct Closing {
     worth: f64,
 }
 
-/// The positions of the pointer in a sentence.
+/// What the user goes round in each sentence. The words of one can come when they are already saying the next one.
 #[derive(Default)]
 pub struct Ink {
-    /// The sentence they are of.
+    sentences: VecDeque<Sentence>,
+}
+
+/// How many sentences are remembered.
+const SENTENCES: usize = 4;
+
+impl Ink {
+    fn of(&mut self, ticket: u64) -> Option<&mut Sentence> {
+        self.sentences.iter_mut().find(|s| s.ticket == ticket)
+    }
+
+    /// The same, and it begins now if there was none.
+    fn begin(&mut self, ticket: u64) -> &mut Sentence {
+        let known = self.sentences.iter().position(|s| s.ticket == ticket);
+        let i = known.unwrap_or_else(|| {
+            if self.sentences.len() == SENTENCES {
+                self.sentences.pop_front();
+            }
+            self.sentences.push_back(Sentence { ticket, first: ticket, ..Sentence::default() });
+            self.sentences.len() - 1
+        });
+        &mut self.sentences[i]
+    }
+
+    /// A position of the pointer while that is said. `point`: how much of the desktop a point is there.
+    pub fn add(&mut self, ticket: u64, at: f64, p: Point, point: f64) {
+        self.begin(ticket).add(at, p, point);
+    }
+
+    /// Those words are over, and nothing gets any better.
+    pub fn end(&mut self, ticket: u64) {
+        if let Some(sentence) = self.of(ticket) {
+            sentence.keep();
+        }
+    }
+
+    /// The words of that sentence go on with another number.
+    pub fn rename(&mut self, from: u64, to: u64) {
+        if let Some(sentence) = self.of(from) {
+            sentence.ticket = to;
+        }
+    }
+
+    /// The turns that have ended and nobody has painted, with the first number of their sentence. They are painted now.
+    pub fn to_paint(&mut self, ticket: u64) -> Option<(u64, Vec<Turn>)> {
+        let sentence = self.of(ticket).filter(|s| s.turns.len() > s.painted)?;
+        let new = sentence.turns[sentence.painted..].to_vec();
+        sentence.painted = sentence.turns.len();
+        Some((sentence.first, new))
+    }
+
+    /// What was gone round while that was said, to tell the model. Not what is still being gone round: a line that comes from
+    /// outside closes a piece of it before the rest. `begun`: how many things have been begun for the user.
+    pub fn tell(&mut self, ticket: u64, begun: usize) -> Vec<Turn> {
+        let is_over = self.sentences.back().is_some_and(|last| last.ticket != ticket);
+        // The words can come before the first position of the pointer.
+        let sentence = self.begin(ticket);
+        if is_over {
+            sentence.keep();
+        }
+        sentence.told = sentence.turns.len();
+        sentence.begun.get_or_insert(begun);
+        sentence.turns.clone()
+    }
+
+    /// Whether some of it has ended since the model was told.
+    pub fn is_untold(&mut self, ticket: u64) -> bool {
+        self.of(ticket).is_some_and(|s| s.turns.len() > s.told)
+    }
+
+    /// Whether something has been begun with those words since the model got the first of them.
+    pub fn is_used(&mut self, ticket: u64, begun: usize) -> bool {
+        self.of(ticket).and_then(|s| s.begun).is_some_and(|before| before != begun)
+    }
+}
+
+/// The positions of the pointer in a sentence.
+#[derive(Default)]
+struct Sentence {
     ticket: u64,
+    /// The number it began with.
+    first: u64,
     /// The stroke that is being made: when, and where.
     stroke: Vec<(f64, Point)>,
     /// Where it stopped trembling, to know if it rests.
@@ -63,26 +144,24 @@ pub struct Ink {
     /// What has closed in that stroke, one after the other, while a better one can still come.
     closing: Vec<Closing>,
     turns: Vec<Turn>,
-    /// How many the model has been told, and what had been done by then.
+    /// How many of them are painted, and how many the model has been told.
+    painted: usize,
     told: usize,
-    done: usize,
+    /// What had been begun for the user when the model got the first words.
+    begun: Option<usize>,
 }
 
-impl Ink {
-    /// A position of the pointer. `point`: how much of the desktop a point is there. Returns the turns that have just ended.
-    pub fn add(&mut self, ticket: u64, at: f64, p: Point, point: f64) -> Vec<Turn> {
-        if self.ticket != ticket {
-            *self = Ink { ticket, ..Ink::default() };
-        }
+impl Sentence {
+    fn add(&mut self, at: f64, p: Point, point: f64) {
         if let Some((since, still)) = self.moved
             && far(still, p) < TREMBLE * point
         {
             // It has stopped: what has closed does not get any better.
             if at - since >= REST_MS || (at - since >= REST_MS / 2.0 && !self.closing.is_empty()) {
                 self.stroke.clear();
-                return self.keep();
+                self.keep();
             }
-            return Vec::new();
+            return;
         }
         self.moved = Some((at, p));
         self.stroke.push((at, p));
@@ -95,41 +174,20 @@ impl Ink {
                 self.closing.push(new);
             }
         }
-        let Some(last) = self.closing.last().map(|c| c.until).filter(|until| at - until >= SETTLE_MS) else { return Vec::new() };
-        // What comes after it may be going round something else already.
-        self.stroke.retain(|(t, _)| *t > last);
-        self.keep()
+        if let Some(last) = self.closing.last().map(|c| c.until).filter(|until| at - until >= SETTLE_MS) {
+            // What comes after it may be going round something else already.
+            self.stroke.retain(|(t, _)| *t > last);
+            self.keep();
+        }
     }
 
-    /// What has closed is as good as it gets. Returns the ones that are other ones.
-    fn keep(&mut self) -> Vec<Turn> {
-        let before = self.turns.len();
+    /// What has closed is as good as it gets.
+    fn keep(&mut self) {
         for Closing { turn, .. } in std::mem::take(&mut self.closing) {
             if self.turns.len() < MOST && !self.turns.iter().any(|t| shared(&t.area, &turn.area) >= SAME) {
                 self.turns.push(turn);
             }
         }
-        self.turns[before..].to_vec()
-    }
-
-    /// Those words are over, and nothing gets any better. Returns the turns that end with them.
-    pub fn end(&mut self, ticket: u64) -> Vec<Turn> {
-        if self.ticket == ticket { self.keep() } else { Vec::new() }
-    }
-
-    /// What was gone round while that was said, to tell the model. Not what is still being gone round: a line that comes from
-    /// outside closes a piece of it before the rest. `done`: how many things have been done for the user.
-    pub fn tell(&mut self, ticket: u64, done: usize) -> Vec<Turn> {
-        if self.ticket != ticket {
-            return Vec::new();
-        }
-        (self.told, self.done) = (self.turns.len(), done);
-        self.turns.clone()
-    }
-
-    /// Whether some of it has ended since the model was told, and it still matters: nothing has been done since with those words.
-    pub fn is_untold(&self, ticket: u64, done: usize) -> bool {
-        self.ticket == ticket && self.turns.len() > self.told && done == self.done
     }
 }
 
@@ -236,7 +294,12 @@ mod tests {
             self.now += 20.0;
             let k = self.now / 20.0;
             let p = Point::new(self.at.x + (k * 1.7).sin(), self.at.y + (k * 2.3).cos());
-            self.seen.extend(self.ink.add(1, self.now, p, 1.0));
+            self.ink.add(1, self.now, p, 1.0);
+            self.see();
+        }
+
+        fn see(&mut self) {
+            self.seen.extend(self.ink.to_paint(1).into_iter().flat_map(|(_, turns)| turns));
         }
 
         fn rest(&mut self, ms: f64) {
@@ -270,8 +333,9 @@ mod tests {
         }
 
         fn turns(&mut self) -> Vec<Rect> {
-            self.seen.extend(self.ink.end(1));
-            self.ink.turns.iter().map(|t| t.area).collect()
+            self.ink.end(1);
+            self.see();
+            self.ink.tell(1, 0).iter().map(|t| t.area).collect()
         }
     }
 
@@ -417,8 +481,27 @@ mod tests {
         assert!(is_like(&seen[0], one, 14.0) && is_like(&seen[1], two, 14.0), "{seen:?}");
         // The next sentence starts with nothing.
         assert!(hand.ink.tell(2, 0).is_empty());
-        assert_eq!(hand.ink.add(2, hand.now + 20.0, hand.at, 1.0), []);
-        assert!(hand.ink.tell(1, 0).is_empty() && hand.ink.tell(2, 0).is_empty());
+        hand.ink.add(2, hand.now + 20.0, hand.at, 1.0);
+        assert!(hand.ink.tell(2, 0).is_empty() && hand.ink.to_paint(2).is_none());
+    }
+
+    #[test]
+    fn each_sentence_has_its_own_until_its_words_come() {
+        let mut hand = Hand::at(100.0, 100.0);
+        // They go on talking just after closing it: nothing says yet that it is whole.
+        hand.round(Rect::new(300.0, 300.0, 100.0, 70.0), 0.0, 1.0, 800.0);
+        assert!(hand.seen.is_empty());
+        assert!(hand.ink.tell(1, 0).is_empty(), "nor for the model");
+        hand.ink.add(2, hand.now + 20.0, hand.at, 1.0);
+        // Its words come later, and with another number.
+        hand.ink.rename(1, 7);
+        assert_eq!((hand.ink.tell(7, 0).len(), hand.ink.tell(2, 0).len()), (1, 0));
+        // What is painted goes with the number it began with.
+        assert!(hand.ink.to_paint(7).is_some_and(|(first, turns)| first == 1 && turns.len() == 1));
+        assert!(hand.ink.to_paint(7).is_none(), "once");
+        // Only the last ones are remembered.
+        (10..20).for_each(|ticket| hand.ink.add(ticket, hand.now, hand.at, 1.0));
+        assert_eq!((hand.ink.tell(7, 0).len(), hand.ink.sentences.len()), (0, SENTENCES));
     }
 
     #[test]
@@ -447,7 +530,6 @@ mod tests {
             // Nothing of the way there: no point is well inside.
             let inside = area.inset(12.0);
             assert!(!hand.seen[0].pts.iter().any(|p| inside.contains(*p)), "{part}: {:?}", hand.seen[0].pts);
-            assert!(hand.ink.is_untold(1, 0));
         }
     }
 
@@ -456,20 +538,23 @@ mod tests {
         let (one, two) = (Rect::new(300.0, 300.0, 100.0, 70.0), Rect::new(800.0, 280.0, 140.0, 40.0));
         let mut hand = Hand::at(100.0, 100.0);
         hand.go(320.0, 300.0, 900.0);
-        assert!(hand.ink.tell(1, 0).is_empty() && !hand.ink.is_untold(1, 0));
+        assert!(!hand.ink.is_used(1, 5), "the model has no words yet");
+        assert!(hand.ink.tell(1, 0).is_empty() && !hand.ink.is_untold(1));
         hand.round(one, 0.0, 1.0, 800.0);
         hand.rest(200.0);
-        assert!(hand.ink.is_untold(1, 0));
+        assert!(hand.ink.is_untold(1));
         assert_eq!(hand.ink.tell(1, 0).len(), 1);
-        assert!(!hand.ink.is_untold(1, 0));
+        assert!(!hand.ink.is_untold(1) && !hand.ink.is_used(1, 0));
+        // More words come once the first ones have been obeyed: they still are the same sentence.
+        assert_eq!(hand.ink.tell(1, 1).len(), 1);
         hand.round(two, 0.5, 1.0, 900.0);
         hand.rest(200.0);
-        assert!(hand.ink.is_untold(1, 0));
-        // The words have already been obeyed.
-        assert!(!hand.ink.is_untold(1, 1));
-        assert_eq!(hand.ink.tell(1, 0).len(), 2);
+        assert!(hand.ink.is_untold(1) && hand.ink.is_used(1, 1));
+        assert_eq!(hand.ink.tell(1, 1).len(), 2);
         // Of other words there is nothing.
-        assert!(!hand.ink.is_untold(2, 0));
+        assert!(!hand.ink.is_untold(2) && !hand.ink.is_used(2, 1));
+        // What had been begun is known also if the words come before the pointer has been looked at.
+        assert!(hand.ink.tell(3, 4).is_empty() && hand.ink.is_used(3, 5));
     }
 
     #[test]
@@ -479,7 +564,8 @@ mod tests {
         for i in 0..60 {
             ink.add(1, f64::from(i) * 20.0, small(f64::from(i) / 8.0), 2.0);
         }
-        assert!(ink.end(1).is_empty() && ink.tell(1, 0).is_empty(), "eleven points across are not a word");
+        ink.end(1);
+        assert!(ink.tell(1, 0).is_empty(), "eleven points across are not a word");
     }
 
     #[test]

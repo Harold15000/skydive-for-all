@@ -12,6 +12,7 @@ use crate::core::testkit::{FakeDesktop, Frames, Recorder};
 pub(crate) struct Session {
     pub run: Arc<Run>,
     sink: Arc<Recorder>,
+    desktop: Arc<FakeDesktop>,
     pub events: Arc<Mutex<Vec<Event>>>,
 }
 
@@ -42,6 +43,7 @@ impl Session {
 
     pub fn over(model: Arc<dyn Model>, voice: Option<VoiceParts>, memory: Arc<Memory>) -> Session {
         let sink = Arc::new(Recorder::default());
+        let desktop = Arc::new(FakeDesktop::notepad(7));
         let events = Arc::new(Mutex::new(Vec::new()));
         let seen = events.clone();
         let mut options = BrainOptions::new(Os::Windows);
@@ -50,7 +52,7 @@ impl Session {
             options,
             model,
             frames: Arc::new(Frames::grey()),
-            desktop: Arc::new(FakeDesktop::notepad(7)),
+            desktop: desktop.clone(),
             sink: sink.clone(),
             gate: Arc::new(Gate::new()),
             lessons: Arc::new(Lessons::in_memory()),
@@ -60,7 +62,7 @@ impl Session {
             on_event: Arc::new(move |e| seen.lock().unwrap().push(e)),
             voice,
         };
-        Session { run: Run::start(parts), sink, events }
+        Session { run: Run::start(parts), sink, desktop, events }
     }
 
     pub fn wait_for(&self, kind: EventKind) -> Event {
@@ -105,6 +107,35 @@ fn a_takeover_pauses_and_continue_goes_on() {
     s.run.continue_task();
     s.wait_for(EventKind::Finished);
     s.run.shutdown();
+}
+
+/// Too short to act while it is being said, or without the live words: it comes whole, and acts with another number.
+#[test]
+fn a_sentence_that_comes_whole_says_what_the_pointer_did() {
+    use crate::core::geometry::Point;
+    for parts in [&["Translate", "Translate this"][..], &[]] {
+        let model = Arc::new(ScriptedModel::new(|_| vec!["answer that".into()]));
+        let s = Session::over(model.clone(), None, Arc::new(Memory::in_memory(Os::Windows)));
+        let at = |turn: f64| {
+            let a = turn * std::f64::consts::TAU;
+            *s.desktop.pointer.lock().unwrap() = Some(Point::new(150.0 + 60.0 * a.cos(), 90.0 + 30.0 * a.sin()));
+        };
+        at(0.0);
+        let ticket = s.run.bridge.hold_for_speech(true);
+        for i in 0..=50 {
+            at(f64::from(i) / 50.0);
+            sleep_ms(14.0);
+        }
+        for part in parts {
+            s.run.bridge.partial(part, ticket, true);
+        }
+        assert!(s.run.bridge.submit("Translate this.", ticket, true, None));
+        s.wait_for(EventKind::Answered);
+        let asked = model.requests.lock().unwrap()[0].to_string();
+        assert!(asked.contains("Translate this.\\n(The user's pointer while saying it: "), "{asked}");
+        assert!(asked.contains("(Meanwhile they went round this area with it: "), "{asked}");
+        s.run.shutdown();
+    }
 }
 
 #[test]

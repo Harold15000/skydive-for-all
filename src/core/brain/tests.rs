@@ -1099,20 +1099,56 @@ fn spoken_words_carry_the_pointer_and_typed_ones_do_not() {
     s.brain.shutdown();
 }
 
+// MARK: what the user goes round while they talk
+
+const WENT_ROUND: &str = "(Meanwhile they went round this area with it: ";
+
+/// A model that gives these replies, one after the other, and the last one for ever.
+fn that_replies(replies: &'static [&'static str]) -> Session {
+    let asked = AtomicUsize::new(0);
+    session(
+        move |_| vec![replies[asked.fetch_add(1, Ordering::SeqCst).min(replies.len() - 1)].into()],
+        Arc::new(Lessons::in_memory()),
+    )
+}
+
+impl Session {
+    /// The user starts to talk, and none of it has been heard yet.
+    fn hold(&self) -> u64 {
+        let held = self.brain.gate.advance(true, false);
+        self.brain.inner.hold_for_speech(held);
+        held
+    }
+
+    /// The pointer on its way round (150, 90), which goes from 0 to 1.
+    fn point_at(&self, turn: f64) {
+        let a = turn * std::f64::consts::TAU;
+        *self.desktop.pointer.lock().unwrap() = Some(Point::new(150.0 + 60.0 * a.cos(), 90.0 + 30.0 * a.sin()));
+    }
+
+    fn go_round(&self) {
+        for i in 0..=50 {
+            self.point_at(f64::from(i) / 50.0);
+            sleep_ms(14.0);
+        }
+    }
+
+    /// Everything that the model has been told, in all the requests.
+    fn told(&self) -> Vec<String> {
+        self.model.requests.lock().unwrap().iter().flat_map(texts_of).collect()
+    }
+
+    fn has_drawn_ink(&self) -> bool {
+        self.drawn.shows.lock().unwrap().iter().flatten().any(|m| m.mark.is_ink())
+    }
+}
+
 #[test]
 fn what_the_user_goes_round_while_talking_is_told_and_drawn() {
-    let s = session(|_| vec!["answer vale".into()], Arc::new(Lessons::in_memory()));
-    let at = |turn: f64| {
-        let a = turn * std::f64::consts::TAU;
-        *s.desktop.pointer.lock().unwrap() = Some(Point::new(150.0 + 60.0 * a.cos(), 90.0 + 30.0 * a.sin()));
-    };
-    at(0.0);
-    let held = s.brain.gate.advance(true, false);
-    s.brain.inner.hold_for_speech(held);
-    for i in 0..=50 {
-        at(f64::from(i) / 50.0);
-        sleep_ms(14.0);
-    }
+    let s = that_replies(&["answer vale"]);
+    s.point_at(0.0);
+    let held = s.hold();
+    s.go_round();
     // As soon as the hand stops, and nobody has answered yet.
     until("it is drawn", || s.drawn.shows.lock().unwrap().last().is_some_and(|m| m.len() == 1 && m[0].mark.is_ink()));
     assert!(s.brain.gate.go_live(held));
@@ -1121,7 +1157,7 @@ fn what_the_user_goes_round_while_talking_is_told_and_drawn() {
     s.brain.end_live(held, None, None);
     s.ending();
     let texts = texts_of(&s.model.requests.lock().unwrap()[0]);
-    let told = texts.iter().find_map(|t| t.split_once("(Meanwhile they went round this area with it: ")).expect("it is told").1;
+    let told = texts.iter().find_map(|t| t.split_once(WENT_ROUND)).expect("it is told").1;
     let area: Vec<f64> = told.split_once(".)").unwrap().0.split(' ').map(|n| n.parse().unwrap()).collect();
     assert!(area.iter().zip([90.0, 60.0, 120.0, 60.0]).all(|(a, b)| (a - b).abs() <= 8.0), "{told}");
     // It is not one of the marks of the model.
@@ -1131,54 +1167,99 @@ fn what_the_user_goes_round_while_talking_is_told_and_drawn() {
 
 #[test]
 fn what_is_gone_round_once_the_words_were_taken_is_told_at_the_end() {
-    let asked = std::sync::atomic::AtomicUsize::new(0);
-    let s = session(
-        move |_| if asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 { vec!["wait 5000".into()] } else { vec!["answer that".into()] },
-        Arc::new(Lessons::in_memory()),
-    );
-    let at = |turn: f64| {
-        let a = turn * std::f64::consts::TAU;
-        *s.desktop.pointer.lock().unwrap() = Some(Point::new(150.0 + 60.0 * a.cos(), 90.0 + 30.0 * a.sin()));
-    };
-    at(0.0);
+    let s = that_replies(&["wait 5000", "answer that"]);
+    s.point_at(0.0);
     let held = s.speak("what is this");
     until("the first request", || s.asked("what is this"));
-    for i in 0..=50 {
-        at(f64::from(i) / 50.0);
-        sleep_ms(14.0);
-    }
+    s.go_round();
     s.brain.end_live(held, None, None);
     assert_eq!(s.ending().kind, EventKind::Answered);
     let requests = s.model.requests.lock().unwrap().clone();
     assert_eq!(requests.len(), 2);
     assert!(!texts_of(&requests[0]).iter().any(|t| t.contains("went round")), "it had not begun");
     let last = texts_of(&requests[1]);
-    assert!(last.iter().any(|t| t.contains("what is this") && t.contains("(Meanwhile they went round this area with it: ")), "{last:?}");
-    assert!(s.drawn.shows.lock().unwrap().last().is_some_and(|m| m.iter().any(|m| m.mark.is_ink())));
+    assert!(last.iter().any(|t| t.contains("what is this") && t.contains(WENT_ROUND)), "{last:?}");
+    assert!(s.has_drawn_ink());
     s.brain.shutdown();
 }
 
 #[test]
 fn what_is_gone_round_after_the_order_was_done_does_not_do_it_again() {
-    let asked = std::sync::atomic::AtomicUsize::new(0);
-    let s = session(
-        move |_| if asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 { vec!["click 150 90".into()] } else { vec!["done".into()] },
-        Arc::new(Lessons::in_memory()),
-    );
-    let held = s.speak("click here");
-    until("the click", || !s.sent().is_empty());
-    for i in 0..=50 {
-        let a = f64::from(i) / 50.0 * std::f64::consts::TAU;
-        *s.desktop.pointer.lock().unwrap() = Some(Point::new(150.0 + 60.0 * a.cos(), 90.0 + 30.0 * a.sin()));
-        sleep_ms(14.0);
+    for more in [None, Some("and look at this")] {
+        let s = that_replies(&["click 150 90", "done"]);
+        s.point_at(0.0);
+        let held = s.speak("click here");
+        until("the click", || !s.sent().is_empty());
+        if let Some(more) = more {
+            s.brain.hear_more(more, held);
+            until("the other words", || s.asked(more));
+        }
+        s.go_round();
+        s.brain.end_live(held, None, None);
+        assert_eq!(s.ending().kind, EventKind::Finished);
+        assert_eq!(s.logged("speech_ended")[0]["new_words"], false);
+        let told = s.told();
+        assert!(told.iter().any(|t| t.starts_with(&format!("{MORE}…\n")) && t.contains(WENT_ROUND)), "only that is new: {told:?}");
+        assert!(!told.iter().any(|t| t.contains("transcribed again")), "{told:?}");
+        assert_eq!(s.sent().len(), 1);
+        s.brain.shutdown();
     }
+}
+
+#[test]
+fn what_is_gone_round_while_something_is_being_done_does_not_cut_it() {
+    let s = that_replies(&["open_app calculator", "done"]);
+    // It takes its time to open.
+    s.desktop.is_slow.store(true, Ordering::SeqCst);
+    s.point_at(0.0);
+    let held = s.speak("open the calculator");
+    until("the first request", || s.asked("open the calculator"));
+    s.go_round();
     s.brain.end_live(held, None, None);
-    assert_eq!(s.ending().kind, EventKind::Finished);
-    assert_eq!(s.logged("speech_ended")[0]["new_words"], false);
-    let requests = s.model.requests.lock().unwrap().clone();
-    assert!(!requests.iter().flat_map(texts_of).any(|t| t.contains("went round") || t.contains("transcribed again")));
-    assert_eq!(s.sent().len(), 1);
+    until("it is told", || s.asked("went round"));
+    let told = s.told();
+    assert!(!told.iter().any(|t| t.contains("transcribed again") || t.contains("not done: cancelled")), "{told:?}");
     s.brain.shutdown();
+}
+
+#[test]
+fn what_they_went_round_is_told_though_they_are_already_saying_something_else() {
+    let s = that_replies(&["answer vale"]);
+    s.point_at(0.0);
+    let first = s.hold();
+    s.go_round();
+    let second = s.hold();
+    sleep_ms(80.0);
+    s.brain.hear_earlier("what does this mean", first, None, None);
+    let next = s.brain.gate.advance_from(second, false, false, true).unwrap();
+    s.brain.inner.said_as(second, next);
+    s.brain.hear("in English", Some(next), None, None);
+    s.ending();
+    let told = s.told();
+    assert!(told.iter().any(|t| t.contains("what does this mean\n(The user's pointer") && t.contains(WENT_ROUND)), "{told:?}");
+    s.brain.shutdown();
+}
+
+/// There, what is painted makes the next image for the model wait, and the one that checks a click.
+#[test]
+fn where_the_captures_have_the_marks_what_they_went_round_comes_out_with_the_reply() {
+    for (s, is_seen) in [(that_replies(&["answer that"]), true), (that_replies(&["click 150 90", "done"]), false)] {
+        s.drawn.captured.store(true, Ordering::SeqCst);
+        s.point_at(0.0);
+        let held = s.hold();
+        s.go_round();
+        sleep_ms(300.0);
+        assert!(!s.has_drawn_ink());
+        assert!(s.brain.gate.go_live(held));
+        s.brain.hear_live("what does this mean", held);
+        until("the first request", || s.asked("what does this mean"));
+        s.brain.end_live(held, None, None);
+        s.ending();
+        assert!(s.told().iter().any(|t| t.contains(WENT_ROUND)));
+        assert_eq!((s.has_drawn_ink(), s.logged("marks_hidden").len()), (is_seen, 0));
+        assert!(!s.logged("marks_cleared").iter().any(|l| l["why"] == "input"), "{:?}", s.logged("marks_cleared"));
+        s.brain.shutdown();
+    }
 }
 
 #[test]
