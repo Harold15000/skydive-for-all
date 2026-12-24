@@ -12,6 +12,7 @@ use crate::core::ink::{self, Ink};
 use crate::core::ledger::{ActionState, Ledger};
 use crate::core::log::Log;
 use crate::core::marks::{Action, Cover, Extra, Picture, Seen, Shape, Trigger};
+use crate::core::pen::PenChange;
 use crate::core::screen::Frame;
 use crate::core::stage::Stage;
 
@@ -178,8 +179,8 @@ impl Inner {
     }
 
     /// `glide` and `pen`. What goes wrong, or what the model has to know of it, comes back. `order`: the words of the user that
-    /// this answers, whatever it takes to answer them.
-    pub(super) fn draw_more(&self, step: &Step, frame: &Frame, order: u64, log: &Log) -> Option<String> {
+    /// this answers, whatever it takes to answer them. `backs`: how many times this reply has gone back to how things were drawn.
+    pub(super) fn draw_more(&self, step: &Step, frame: &Frame, order: u64, backs: &mut usize, log: &Log) -> Option<String> {
         match &step.command {
             Command::Glide { id, path, ms, repeats } => {
                 let Some(path) = path_on_screen(path, &frame.geometry) else {
@@ -190,7 +191,11 @@ impl Inner {
                 (!found).then(|| "glide: there is no mark with that id".into())
             }
             Command::Pen(change) => {
-                let result = self.marks.ask_pen(change, order, now_ms());
+                let further = matches!(change, PenChange::Undo(_)).then(|| {
+                    *backs += 1;
+                    PenChange::Undo(*backs)
+                });
+                let result = self.marks.ask_pen(further.as_ref().unwrap_or(change), order, now_ms());
                 log.write("pen_changed", json!({"asked": change.name(), "confirmed": result.is_ok()}));
                 Some(match result {
                     Ok(pen) => {

@@ -75,7 +75,7 @@ Yes/no settings accept `yes`, `no`, `on`, `off`, `true` and `false`. Lists are s
 | `mark_width` | `3.5` | Thickness of those lines, from 2 to 11. |
 | `mark_text` | `1` | Size of the letters it draws, from 0.7 to 3. |
 | `mark_seconds` | `8` | How long what it draws stays, in seconds, from 2 to 600. |
-| `mark_follow` | `yes` | What it draws moves with the page or the window that it is on. With `no`, it stays where it was drawn. |
+| `mark_follow` | `yes` | What it draws moves with the page or the window that it is on. With `no`, it stays where it was drawn, unless you ask for that one to follow something. |
 | `capsule_in_captures` | `no` | Windows only: let screenshots and recordings show the capsule. The model will see it too. |
 
 The five that start with `mark_` also change by asking for it: "the lines in green and thicker", "leave them longer", "as they

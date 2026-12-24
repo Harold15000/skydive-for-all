@@ -520,15 +520,22 @@ impl Config {
     /// Keeps a value chosen in the capsule or in the panel for the next time: it changes the line of that key, or
     /// uncomments the one of the template, and leaves everything else as it was. Returns the new text.
     pub fn remember(data: &Path, key: &str, value: &str) -> Result<String, String> {
+        Config::remember_all(data, &[(key, value.to_string())])
+    }
+
+    /// The same for several at once: all of them or none.
+    pub fn remember_all(data: &Path, settings: &[(&str, String)]) -> Result<String, String> {
         /// Between reading and writing, nobody else writes.
         static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        // A `#` starts a comment, and a new line another setting.
-        if value.contains('#') || value.chars().any(char::is_control) || !key.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') {
-            return Err(format!("{key}: that value does not fit in {FILE}"));
+        for (key, value) in settings {
+            // A `#` starts a comment, and a new line another setting.
+            if value.contains('#') || value.chars().any(char::is_control) || !key.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') {
+                return Err(format!("{key}: that value does not fit in {FILE}"));
+            }
         }
         let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
         let text = read_text(data)?.unwrap_or_else(|| template(ui()));
-        let next = with_value(&text, key, value);
+        let next = settings.iter().fold(text.clone(), |text, (key, value)| with_value(&text, key, value));
         if next != text {
             write_text(data, &next)?;
         }
@@ -979,7 +986,11 @@ mod tests {
             assert!(Config::remember(&dir, "words", bad).is_err(), "{bad:?}");
         }
         assert!(Config::remember(&dir, "words = x\nmodel", "y").is_err(), "nor through the name");
+        let [good, bad] = [("mark_width", "8".to_string()), ("mark_color", "#25b35b".to_string())];
+        assert!(Config::remember_all(&dir, &[good.clone(), bad]).is_err(), "nor half of what comes together");
         assert_eq!(std::fs::read(dir.join(FILE)).unwrap(), before);
+        let text = Config::remember_all(&dir, &[good, ("mark_text", "2".to_string())]).unwrap();
+        assert_eq!((raw(&text, "mark_width").as_deref(), raw(&text, "mark_text").as_deref()), (Some("8"), Some("2")));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

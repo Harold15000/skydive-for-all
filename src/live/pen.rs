@@ -18,8 +18,23 @@ const MOST: usize = 20;
 
 pub(super) struct Keeper {
     live: Weak<Live>,
-    /// The words that the last change came from, and how things were drawn before them.
-    last: Mutex<Option<(u64, Pen)>>,
+    last: Mutex<Option<Last>>,
+}
+
+/// The settings that were others before a change, as they were.
+type Before = Map<String, Value>;
+
+/// How things are drawn, and what can be undone from there.
+type Kept = (Pen, Vec<Before>);
+
+/// What the last words changed. They can come twice, while they are being said and when they end, and the second time has to
+/// leave everything as the first one: what they change counts from here.
+struct Last {
+    order: u64,
+    /// How it was before them, or after the last time that they went back.
+    from: Kept,
+    /// How it was after each time that they went back.
+    backs: Vec<Kept>,
 }
 
 impl Keeper {
@@ -33,42 +48,46 @@ impl PenKeeper for Keeper {
         let live = self.live.upgrade().ok_or("the app is closing")?;
         let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
         let now = live.config().pen;
-        if *change == PenChange::Undo {
-            let mut before = read(live.data());
-            let Some(was) = before.pop() else { return Err("nothing has been changed, there is nothing to go back to".into()) };
-            // Only what can be asked for: the file could say anything.
-            let known: Vec<&str> = now.settings().iter().map(|(key, _)| *key).collect();
-            let settings: Vec<(&str, String)> =
-                known.iter().filter_map(|key| was.get(*key)?.as_str().map(|v| (*key, v.to_string()))).filter(|(k, v)| is_right(k, v)).collect();
-            live.write_all(&settings)?;
-            write(live.data(), &before);
-            *last = None;
-            return Ok(live.config().pen);
-        }
-        // What the same words change counts as one: said while they are still talking, «thicker» can come twice.
-        let base = last.filter(|(from, _)| *from == order).map_or(now, |(_, pen)| pen);
-        let next = match change {
-            PenChange::Set(options) => options.iter().fold(now, |pen, option| with_one(pen, base, option)),
-            _ => Pen::default(),
+        let known = last.take().filter(|l| l.order == order);
+        let last = last.insert(known.unwrap_or_else(|| Last { order, from: (now, read(live.data())), backs: Vec::new() }));
+        let (from, before) = &last.from;
+        let set = |next: Pen| {
+            // What the same words change is undone together, and what ends as it was leaves nothing to undo.
+            let was: Before = differences(&next, from).into_iter().map(|(key, value)| (key.into(), json!(value))).collect();
+            let before = before.iter().cloned().chain((!was.is_empty()).then_some(was)).collect();
+            (next, before)
         };
-        let changed = differences(&now, &next);
-        if changed.is_empty() {
-            return Ok(now);
+        let next = match change {
+            PenChange::Set(options) => set(options.iter().fold(now, |pen, option| with_one(pen, *from, option))),
+            PenChange::Usual => set(Pen::default()),
+            PenChange::Undo(times) => match last.backs.get(times - 1) {
+                Some(kept) => kept.clone(),
+                None => {
+                    let mut before = read(live.data());
+                    let was = before.pop().ok_or("nothing has been changed, there is nothing to go back to")?;
+                    (as_it_was(now, &was), before)
+                }
+            },
+        };
+        live.write_all(&differences(&now, &next.0))?;
+        write(live.data(), &next.1);
+        if let PenChange::Undo(times) = change {
+            if last.backs.len() < *times {
+                last.backs.push(next.clone());
+            }
+            last.from = next;
         }
-        live.write_all(&changed)?;
-        let mut before = read(live.data());
-        let mut was = if last.is_some_and(|(from, _)| from == order) { before.pop().unwrap_or_default() } else { Map::new() };
-        for (key, value) in differences(&next, &base) {
-            was.entry(key).or_insert(json!(value));
-        }
-        // Back to how it was with the same words: there is nothing to undo.
-        if !was.is_empty() {
-            before.push(was);
-        }
-        write(live.data(), &before);
-        *last = Some((order, base));
         Ok(live.config().pen)
     }
+}
+
+/// `pen` as it was before a change. Only what can be asked for: the file could say anything.
+fn as_it_was(pen: Pen, was: &Before) -> Pen {
+    let settings = pen.settings().into_iter().map(|(key, now)| {
+        let value = was.get(key).and_then(Value::as_str).filter(|v| is_right(key, v)).map_or(now, str::to_string);
+        format!("{key} = {value}\n")
+    });
+    Config::parse(&settings.collect::<String>()).pen
 }
 
 /// `pen` with an option, where «more» and «less» count from `base`.
@@ -94,14 +113,14 @@ fn is_right(key: &str, value: &str) -> bool {
     Config::parse(&format!("{key} = {value}")).unknown.is_empty()
 }
 
-fn read(data: &Path) -> Vec<Map<String, Value>> {
+fn read(data: &Path) -> Vec<Before> {
     let text = std::fs::read_to_string(data.join(BEFORE)).unwrap_or_default();
     let all: Vec<Value> = serde_json::from_str(&text).unwrap_or_default();
     all.into_iter().filter_map(|v| if let Value::Object(one) = v { Some(one) } else { None }).collect()
 }
 
 /// If the disk does not take it, only the going back is lost.
-fn write(data: &Path, before: &[Map<String, Value>]) {
+fn write(data: &Path, before: &[Before]) {
     let from = before.len().saturating_sub(MOST);
     let _ = std::fs::write(data.join(BEFORE), json!(before[from..]).to_string());
 }

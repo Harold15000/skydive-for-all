@@ -144,8 +144,8 @@ pub enum PenOption {
 #[derive(Clone, Debug, PartialEq)]
 pub enum PenChange {
     Set(Vec<PenOption>),
-    /// As it was before the last change.
-    Undo,
+    /// As it was before the last change, or before so many: the first `undo` of a reply is one, the next one, two.
+    Undo(usize),
     /// As it comes.
     Usual,
 }
@@ -155,7 +155,7 @@ impl PenChange {
     pub fn name(&self) -> &'static str {
         match self {
             PenChange::Set(_) => "set",
-            PenChange::Undo => "undo",
+            PenChange::Undo(_) => "undo",
             PenChange::Usual => "reset",
         }
     }

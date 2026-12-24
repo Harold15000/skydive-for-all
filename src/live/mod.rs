@@ -259,23 +259,17 @@ impl Live {
         self.write_all(&[(key, value.to_string())])
     }
 
-    /// Several of them, which come in together.
+    /// Several of them, which come in together or not at all.
     fn write_all(&self, settings: &[(&str, String)]) -> Result<(), String> {
+        if settings.is_empty() {
+            return Ok(());
+        }
         let _changing = self.changing.lock().unwrap_or_else(|e| e.into_inner());
-        let mut written = Ok(None);
-        for (key, value) in settings {
-            match Config::remember(&self.data, key, value) {
-                Ok(text) => written = Ok(Some(text)),
-                Err(e) => {
-                    written = Err(e);
-                    break;
-                }
-            }
+        let text = Config::remember_all(&self.data, settings)?;
+        for (key, _) in settings {
             self.log.write("setting_changed", json!({"key": key}));
         }
-        if let Some(text) = written? {
-            self.take(text);
-        }
+        self.take(text);
         Ok(())
     }
 

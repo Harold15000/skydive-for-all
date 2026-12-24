@@ -199,7 +199,7 @@ fn pen(rest: &str) -> Result<Option<PenChange>, CommandError> {
     let words: Vec<&str> = rest.split(' ').filter(|w| !w.is_empty()).collect();
     let Some(first) = words.first().map(|w| w.trim_matches(|c| ",;.".contains(c)).to_lowercase()) else { return Ok(None) };
     match first.as_str() {
-        "undo" | "back" | "before" | "previous" => return Ok(Some(PenChange::Undo)),
+        "undo" | "back" | "before" | "previous" => return Ok(Some(PenChange::Undo(1))),
         "reset" | "default" | "defaults" | "usual" => return Ok(Some(PenChange::Usual)),
         _ => {}
     }
@@ -307,7 +307,7 @@ mod tests {
         assert_eq!(pen("pen color=red width=thicker"), PenChange::Set(vec![PenOption::Color([255, 59, 48]), PenOption::Width(Amount::More)]));
         assert_eq!(pen("pen green, thicker"), PenChange::Set(vec![PenOption::Color([25, 179, 91]), PenOption::Width(Amount::More)]));
         assert_eq!(pen("pen seconds=longer follow=no"), PenChange::Set(vec![PenOption::Seconds(Amount::More), PenOption::Follows(false)]));
-        assert_eq!((pen("pen undo"), pen("pen reset")), (PenChange::Undo, PenChange::Usual));
+        assert_eq!((pen("pen undo"), pen("pen reset")), (PenChange::Undo(1), PenChange::Usual));
         // The key, the spending limit and the addresses are not among what it can say, however it is written.
         for wrong in ["pen budget_usd=100", "pen color=red budget_usd=100", "pen base_url=http://example.com", "pen openai_api_key=sk-1", "pen tier=fast"] {
             let error = Step::parse(wrong).unwrap_err();

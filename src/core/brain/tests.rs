@@ -1317,6 +1317,28 @@ fn how_everything_is_drawn_changes_in_one_request_and_is_seen() {
 }
 
 #[test]
+fn each_time_that_a_reply_goes_back_is_one_change_further() {
+    use crate::core::pen::PenChange;
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let n = calls.clone();
+    let s = session(
+        move |_| match n.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+            0 => vec!["pen undo".into(), "pen undo".into()],
+            1 => vec!["pen undo".into()],
+            _ => vec!["done".into()],
+        },
+        Arc::new(Lessons::in_memory()),
+    );
+    let book = Arc::new(PenBook::default());
+    s.brain.inner.marks.set_keeper(book.clone());
+    s.brain.submit("two changes back");
+    s.ending();
+    let asked: Vec<PenChange> = book.0.lock().unwrap().iter().map(|(change, _)| change.clone()).collect();
+    assert_eq!(asked, [PenChange::Undo(1), PenChange::Undo(2), PenChange::Undo(1)]);
+    s.brain.shutdown();
+}
+
+#[test]
 fn what_cannot_be_changed_by_asking_is_not_and_the_model_hears_why() {
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let n = calls.clone();

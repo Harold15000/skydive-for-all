@@ -487,7 +487,7 @@ fn how_things_are_drawn_changes_by_asking_and_goes_back() {
     assert_eq!(board.pen(), usual);
     let green = PenOption::Color([25, 179, 91]);
     let ask = |options: &[PenOption], order: u64| board.ask_pen(&PenChange::Set(options.to_vec()), order, now_ms()).unwrap();
-    let undo = |order: u64| board.ask_pen(&PenChange::Undo, order, now_ms());
+    let undo = |order: u64| board.ask_pen(&PenChange::Undo(1), order, now_ms());
 
     // On the screen, in the settings and in the file at the same time; the rest of the file stays as it was.
     let pen = ask(&[green, PenOption::Width(Amount::More)], 1);
@@ -502,7 +502,7 @@ fn how_things_are_drawn_changes_by_asking_and_goes_back() {
     // Back, each order in one go, also after closing the app.
     assert_eq!(undo(3).unwrap(), Pen { text: 1.3, ..pen });
     let again = super::pen::Keeper::new(&a.live);
-    assert_eq!(again.keep(&PenChange::Undo, 1).unwrap(), usual);
+    assert_eq!(again.keep(&PenChange::Undo(1), 1).unwrap(), usual);
     assert!(a.text().contains("mark_color = red") && a.text().contains("mark_width = 3.5"), "{}", a.text());
     assert!(undo(5).unwrap_err().contains("nothing"));
 
@@ -516,6 +516,38 @@ fn how_things_are_drawn_changes_by_asking_and_goes_back() {
     assert_eq!(a.live.config().cap_usd, 3.0);
 }
 
+/// The words are read while they are still being said, and again when they end.
+#[test]
+fn the_same_words_read_again_leave_everything_drawn_the_same_way() {
+    use crate::core::pen::{Amount, PenChange, PenOption};
+    let a = app("pen-again", "budget_usd = 3\n", Some("one"));
+    let board = a.session.run.marks.clone();
+    let (usual, green, blue) = (Pen::default(), [25, 179, 91], [23, 135, 255]);
+    let ask = |change: &PenChange, order: u64| board.ask_pen(change, order, now_ms()).unwrap();
+    let color = |rgb: [u8; 3]| PenChange::Set(vec![PenOption::Color(rgb)]);
+    let thicker = PenChange::Set(vec![PenOption::Width(Amount::More)]);
+    let back = PenChange::Undo(1);
+    ask(&color(green), 1);
+    ask(&thicker, 2);
+    ask(&color(blue), 3);
+    let both = |words: &[&PenChange], order: u64| [(); 2].map(|()| words.iter().fold(board.pen(), |_, change| ask(change, order)));
+    // «As they were», and «two changes back».
+    let green_thick = Pen { color: green, width: 5.5, ..usual };
+    assert_eq!(both(&[&back], 4), [green_thick; 2]);
+    assert_eq!(both(&[&back, &PenChange::Undo(2)], 5), [usual; 2]);
+    // «As they were, but thicker», and «in blue… no, as they were».
+    ask(&color(green), 6);
+    let thick = Pen { width: 5.5, ..usual };
+    assert_eq!(both(&[&back, &thicker], 7), [thick; 2]);
+    assert_eq!(both(&[&color(blue), &back], 8), [thick; 2]);
+    // What ends as it was leaves nothing to undo.
+    ask(&color(green), 9);
+    assert_eq!(both(&[&color(blue), &color(green)], 10), [green_thick; 2]);
+    assert_eq!(ask(&back, 11), thick);
+    assert_eq!(ask(&back, 12), usual);
+    assert!(board.ask_pen(&back, 13, now_ms()).is_err(), "each change goes back once");
+}
+
 /// Neither the key, nor the spending limit, nor an address: not even through the file it goes back with.
 #[test]
 fn going_back_touches_only_how_things_are_drawn() {
@@ -523,13 +555,13 @@ fn going_back_touches_only_how_things_are_drawn() {
     let a = app("pen-only", "budget_usd = 3\n", Some("one"));
     let before = r#"[{"budget_usd": "100", "openai_url": "http://example.com", "mark_width": "900", "mark_color": "blue"}, "nothing"]"#;
     std::fs::write(a.data.join("drawn_before.json"), before).unwrap();
-    let pen = a.session.run.marks.ask_pen(&PenChange::Undo, 1, now_ms()).unwrap();
+    let pen = a.session.run.marks.ask_pen(&PenChange::Undo(1), 1, now_ms()).unwrap();
     assert_eq!(pen, Pen { color: [23, 135, 255], ..Pen::default() });
     assert_eq!(a.live.config().cap_usd, 3.0);
     assert!(!a.text().contains("100") && !a.text().contains("example.com"), "{}", a.text());
     // A file that is not one is as if nothing had been changed.
     std::fs::write(a.data.join("drawn_before.json"), "{").unwrap();
-    assert!(a.session.run.marks.ask_pen(&PenChange::Undo, 2, now_ms()).is_err());
+    assert!(a.session.run.marks.ask_pen(&PenChange::Undo(1), 2, now_ms()).is_err());
 }
 
 /// If the settings cannot be written, everything stays as it was, and it is said.

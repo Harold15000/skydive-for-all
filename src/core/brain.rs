@@ -2328,6 +2328,8 @@ have changed things since, so only the new image counts. Never repeat what was s
         let mut refused = false;
         // How many of the commands only draw, and the step that the user has to take.
         let mut drawn = 0;
+        // How many of them go back to how things were drawn.
+        let mut backs = 0;
         let mut await_user: Option<UserStep> = None;
         let mut woke_up = false;
         let mut held_up = false;
@@ -2618,7 +2620,7 @@ have changed things since, so only the new image counts. Never repeat what was s
                     s.acted = true;
                     // The settings go to the disk, which can take its time.
                     drop(s);
-                    results.extend(self.draw_more(&step, &frame, utterance, &log));
+                    results.extend(self.draw_more(&step, &frame, utterance, &mut backs, &log));
                     continue;
                 }
                 // Live guides: the model declares them and the app paints them, which never sends input for them.
