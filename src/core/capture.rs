@@ -59,12 +59,19 @@ impl Shared {
 
     /// A new image, of when it was composed. The screen is known to be like this until `checked`.
     pub fn show(&self, image: impl Into<Arc<Bgra>>, composed: f64, checked: f64) {
+        self.show_as(image, composed, checked, |_| {});
+    }
+
+    /// The same, with something in it that is compared with other images in another way: `mend` puts right its signature.
+    pub fn show_as(&self, image: impl Into<Arc<Bgra>>, composed: f64, checked: f64, mend: impl FnOnce(&mut [u8])) {
         let image = image.into();
         let eye = self.eye();
         if let Some(eye) = &eye {
             eye.see(&image, self.monitor.rect, composed);
         }
-        let frame = Arc::new(Frame::from_capture(image, self.monitor.rect, composed));
+        let mut frame = Frame::from_capture(image, self.monitor.rect, composed);
+        mend(&mut frame.signature);
+        let frame = Arc::new(frame);
         self.motion.observe(&frame);
         if let Some(eye) = eye {
             self.motion.leave_out(&frame, &eye.own(self.monitor.rect, composed));

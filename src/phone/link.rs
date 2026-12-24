@@ -200,6 +200,8 @@ pub struct Shot {
     pub app: String,
     /// What must not be seen in it, in points: it has to be painted over before it is kept anywhere.
     pub cover: Vec<Rect>,
+    /// Where the keyboard is, in points, if it is on the screen.
+    pub keyboard: Option<Rect>,
     /// When it was asked for: the screen was so then or a little later.
     pub asked_at: f64,
 }
@@ -377,9 +379,11 @@ impl Answer {
         let size: [f64; 2] = numbers(self.header("x-size")?, 'x')?.try_into().ok()?;
         let cover = self.header("x-cover").filter(|all| !all.is_empty());
         let cover = cover.map_or(Some(Vec::new()), |all| all.split(';').map(rect).collect())?;
+        // Unlike what has to be covered, nobody comes to harm if this is not understood.
+        let keyboard = self.header("x-keyboard").and_then(rect);
         let look = Look { size: size.into(), scale, turn: self.header("x-turn")?.parse().ok()? };
         let (hash, app) = (self.header("x-hash")?.to_string(), self.header("x-app")?.to_string());
-        Some(Shot { jpeg: (self.status == 200).then_some(self.body), hash, look, app, cover, asked_at })
+        Some(Shot { jpeg: (self.status == 200).then_some(self.body), hash, look, app, cover, keyboard, asked_at })
     }
 }
 
@@ -873,7 +877,7 @@ mod tests {
         }
         let covered = Link::with(&fake).screen(None).unwrap().cover;
         // The field with its edge, and the keyboard with the letters that come out of its first row.
-        assert_eq!(covered, [Rect::new(12.0, 116.0, 378.0, 52.0), Rect::new(0.0, 504.0, 402.0, 370.0)]);
+        assert_eq!(covered, [Rect::new(12.0, 116.0, 378.0, 52.0), Rect::new(0.0, 488.0, 402.0, 386.0)]);
     }
 
     #[test]

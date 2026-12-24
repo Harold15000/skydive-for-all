@@ -112,6 +112,8 @@ is the same as `seen`. Both bring:
 - `X-Cover`: `x,y,w,h;x,y,w,h`, only if there is something that must not be seen: with the keyboard in a secure field, that field and
   the keyboard on the screen, since the phone shows the last letter for a moment. Who asks for the picture paints over them **before
   keeping it anywhere**. It is looked at before and after taking the picture.
+- `X-Keyboard`: `x,y,w,h`, where the keyboard of the system is, as long as it is on the screen and whatever it writes in. It is where it
+  is going to be, even if it is still coming up. Who compares pictures knows with it what has only been covered.
 
 ### `GET /v1/at?x=200&y=342`
 

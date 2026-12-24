@@ -16,7 +16,7 @@ use crate::core::captures::{Captures, Displays};
 use crate::core::clock::{now_ms, sleep_ms};
 use crate::core::geometry::Rect;
 use crate::core::motion::Motion;
-use crate::core::screen::{Bgra, Eye, Frame, FrameSource};
+use crate::core::screen::{Bgra, Eye, Frame, FrameSource, SIGNATURE_COLUMNS, SIGNATURE_ROWS, changed_cells};
 use crate::core::screens::Monitor;
 
 /// The only monitor.
@@ -135,12 +135,13 @@ struct Watch {
     hash: Option<String>,
     /// What is shown now, and when the first picture with it was asked for.
     shown: Option<(View, f64)>,
+    page: Page,
 }
 
 impl Watch {
     fn new(link: Arc<Link>, hands: Arc<Hands>) -> Watch {
         let curtain = Curtain { link: link.clone(), hands: hands.clone(), cleared: HashSet::new(), nameless: None, hidden: None };
-        Watch { link, hands, curtain, hash: None, shown: None }
+        Watch { link, hands, curtain, hash: None, shown: None, page: Page::default() }
     }
 
     fn run(mut self, shared: &Shared) {
@@ -185,7 +186,8 @@ impl Watch {
                 Some(jpeg) if view != View::Grey => painted(jpeg, &shot)?,
                 _ => Bgra::filled(shared.monitor.width, shared.monitor.height, GREY, GREY, GREY),
             };
-            shared.show(image, at, 0.0);
+            let keyboard = shot.keyboard.filter(|_| view != View::Grey);
+            shared.show_as(image, at, 0.0, |cells| self.page.see(cells, &shot, keyboard));
             self.shown = Some((view, at));
         }
         self.hash = Some(shot.hash);
@@ -231,6 +233,30 @@ impl Watch {
                 return;
             }
             sleep_ms(left.min(STEP_MS));
+        }
+    }
+}
+
+/// The app in front, and the signature of its page the last time that it was seen whole.
+#[derive(Default)]
+struct Page(Option<(String, Vec<u8>)>);
+
+impl Page {
+    /// `cells`: the signature of the picture that comes. The keyboard covers a third of the screen, and the core would take that for another
+    /// page: what the model writes for a field that it has just touched would be held back. But what was there is still under it, so that is
+    /// what is compared. Where the keyboard begins goes as it is: something has come up all the same.
+    fn see(&mut self, cells: &mut [u8], shot: &Shot, keyboard: Option<Rect>) {
+        let Some(keyboard) = keyboard else {
+            self.0 = Some((shot.app.clone(), cells.to_vec()));
+            return;
+        };
+        let Some((_, seen)) = self.0.as_ref().filter(|(app, _)| *app == shot.app) else { return };
+        let edge = keyboard.y * SIGNATURE_ROWS as f64 / shot.look.size.1;
+        let rows = [edge.floor(), edge.ceil() + 1.0].map(|row| (row as usize).min(SIGNATURE_ROWS));
+        let [above, under] = rows.map(|row| row * SIGNATURE_COLUMNS);
+        // With a quarter of what can be seen of it changed, it is another page, and nobody knows what there is under the keyboard.
+        if changed_cells(&cells[..above], &seen[..above]) < above / 4 {
+            cells[under..].copy_from_slice(&seen[under..]);
         }
     }
 }
@@ -347,7 +373,8 @@ mod tests {
     use super::*;
     use crate::core::geometry::Point;
     use crate::core::log::Log;
-    use crate::core::screen::settled;
+    use crate::core::motion::Moving;
+    use crate::core::screen::{SIGNATURE_CELLS, settled, signature};
 
     const DONE: [f64; 4] = [300.0, 60.0, 80.0, 44.0];
     const TITLE: [f64; 4] = [16.0, 120.0, 370.0, 44.0];
@@ -710,6 +737,34 @@ mod tests {
         assert!(!is_alike(corner(&frame, DONE), colour("Done")));
     }
 
+    /// The core holds back what is to be written if much of the screen changes after the click, and the keyboard is a third of it.
+    #[test]
+    fn the_keyboard_that_comes_up_is_not_another_page() {
+        let bench = bench();
+        let has_another_page = |a: &Frame, b: &Frame| Moving::none().changed_much(a, b);
+        let whole = bench.image();
+        bench.fake.phone().keyboard_to("Title");
+        let typing = bench.image();
+        assert!(changed_cells(&signature(&whole.image), &signature(&typing.image)) > SIGNATURE_CELLS / 4, "as it is seen, it would be one");
+        assert!(!has_another_page(&whole, &typing));
+        assert!(typing.differs_materially(&whole), "but something has come up");
+        // What is above the keyboard is compared as always.
+        bench.fake.phone().item_mut("Title").value = "A long enough title".into();
+        let written = bench.image();
+        assert!(written.differs_materially(&typing) && !has_another_page(&typing, &written));
+        // And another page that comes with it is another page, though it is not a quarter of the screen that can be seen to change.
+        bench.fake.phone().show(vec![Item::button("Send", [0.0, 60.0, 402.0, 110.0]), Item::field("Title", [16.0, 300.0, 370.0, 44.0])]);
+        bench.fake.phone().keyboard_to("Title");
+        let other = bench.image();
+        let above = |frame: &Frame| signature(&frame.image)[..SIGNATURE_COLUMNS * 25].to_vec();
+        assert!(changed_cells(&above(&whole), &above(&other)) < SIGNATURE_CELLS / 4);
+        assert!(has_another_page(&whole, &other) && has_another_page(&written, &other));
+        // Once it is gone, what is compared is what there is.
+        bench.fake.phone().hide_keyboard();
+        let last = bench.image();
+        assert_eq!(last.signature, signature(&last.image));
+    }
+
     #[test]
     fn a_locked_phone_has_no_image_and_says_so() {
         let bench = bench();
@@ -743,7 +798,7 @@ mod tests {
     fn a_picture_that_cannot_be_read_is_not_shown() {
         let look = Look { size: (40.0, 80.0), scale: 1.0, turn: 1 };
         let cover = vec![Rect::new(1.5, 2.5, 10.0, 10.0)];
-        let shot = Shot { jpeg: None, hash: "1".into(), look, app: NOTES.into(), cover, asked_at: 1.0 };
+        let shot = Shot { jpeg: None, hash: "1".into(), look, app: NOTES.into(), cover, keyboard: None, asked_at: 1.0 };
         assert!(painted(b"nothing", &shot).unwrap_err().starts_with("the picture of the iPhone cannot be read"));
         let jpeg = Bgra::filled(40, 80, 200, 200, 200).jpeg(90);
         let image = painted(&jpeg, &shot).unwrap();

@@ -635,4 +635,19 @@ mod tests {
         assert!(now_ms() - from > 200.0, "it does wait");
         bench.fake.mute(false);
     }
+
+    /// The keyboard covers a third of what the model saw, and what is over it is still as it was.
+    #[test]
+    fn a_form_is_filled_in_one_reply_with_the_keyboard_coming_up_in_the_middle() {
+        const AMOUNT: [f64; 4] = [16.0, 180.0, 370.0, 44.0];
+        let mut bench = bench_with(|phone| {
+            phone.slow_as_a_real_one();
+            phone.show(vec![Item::field("Title", TITLE), Item::field("Amount", AMOUNT), Item::button("Done", DONE)]);
+            phone.when_touched("Title", |phone| phone.later(100.0, |phone| phone.keyboard_to("Title")));
+        });
+        for line in ["click 200 142", "type Milk", "click 200 202", "type 2 litres", "click 340 82"] {
+            bench.does(line);
+        }
+        assert_eq!(bench.done(), ["tap Title", "type Milk", "tap Amount", "type 2 litres", "tap Done"]);
+    }
 }
