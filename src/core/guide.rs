@@ -388,9 +388,9 @@ fn painted_on(board: &Board, frame: &Frame, area: Rect) -> Vec<Cover> {
 struct Instead {
     /// Which step is awaited, and what it waits for a click on.
     step: Option<(f64, Before)>,
-    /// What was looked at last, whether it seemed to be gone, and from when on it can be looked at again.
+    /// What was looked at last, since when it seems to be gone, and from when on it can be looked at again.
     looked: Option<(u64, Rect)>,
-    seems_gone: bool,
+    gone_at: Option<f64>,
     next: f64,
 }
 
@@ -400,12 +400,17 @@ impl Instead {
             *self = Instead::default();
             return;
         };
+        let is_new = self.step.as_ref().is_none_or(|(since, _)| *since != target.since);
+        // Whoever looks at the screen makes the capture work, and until they do something there is nothing to see.
+        if !is_new && !(target.is_worked && now >= self.next) {
+            return;
+        }
         let Some(frames) = watched(frames, Some(target.area)) else { return };
         // Asked before taking the image, which is at least as new. Without the marks, for the time that a capture takes, nothing is
         // as it was.
         let current = frames.checked_at();
         let Some(frame) = frames.latest().filter(|f| !board.were_aside(current.max(f.captured_at))) else { return };
-        if self.step.as_ref().is_none_or(|(since, _)| *since != target.since) {
+        if is_new {
             let before = match target.seen.as_deref() {
                 // They may have done it before it was asked for, or while its mark is being drawn: this one is from before all that.
                 Some((seen, area)) => Before {
@@ -429,17 +434,16 @@ impl Instead {
             *self = Instead { step: Some((target.since, before)), ..Instead::default() };
         }
         let look = (frame.id, target.area);
-        let is_known = self.looked == Some(look) && !self.seems_gone;
-        let Some((since, before)) = self.step.as_ref().filter(|_| target.is_worked && !is_known && now >= self.next) else {
-            return;
-        };
+        let is_known = self.looked == Some(look) && self.gone_at.is_none();
+        let Some((since, before)) = self.step.as_ref().filter(|_| target.is_worked && !is_known) else { return };
         let began = now_ms();
         let is_gone = before.is_gone(&frame, target.area, &painted_on(board, &frame, target.area));
-        // Twice in a row: a mark that has just been taken away can still be in a capture.
-        if is_gone && self.seems_gone {
+        // Twice, and the second time on the screen of after the first one: a mark that has just been taken away can still be in a
+        // capture, and the next one can take a while.
+        if is_gone && self.gone_at.is_some_and(|at| current.max(frame.captured_at) > at) {
             board.target_gone(*since);
         }
-        (self.looked, self.seems_gone) = (Some(look), is_gone);
+        (self.looked, self.gone_at) = (Some(look), is_gone.then(|| self.gone_at.unwrap_or(now)));
         // A big one takes its time, and this is not all that there is to do.
         self.next = now + ((now_ms() - began) * 5.0).max(TARGET_EVERY_MS);
     }
@@ -1024,7 +1028,7 @@ mod tests {
     }
 
     /// A step with a mark on the button, which is drawn at 0.
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, Default)]
     struct Marked {
         mark: &'static str,
         /// When the model asks for the click.
@@ -1034,6 +1038,8 @@ mod tests {
         /// When the user turns the wheel, and when they press Return, which takes the button away a moment later.
         wheel: Option<f64>,
         key: Option<f64>,
+        /// When its mark is taken away. The computer has a lot to do then, and no new image comes for a while.
+        erased: Option<f64>,
     }
 
     impl Marked {
@@ -1047,7 +1053,8 @@ mod tests {
             let Command::Mark(shape) = line.command else { panic!("{}", self.mark) };
             let seen = crate::core::marks::Seen { image: Arc::new(page.bare()), at: -900.0, display: PAGE, cover: None };
             board.drawing(0.0);
-            board.draw(None, shape, Extra { style: line.style, seen: self.is_seen.then_some(seen), ..Extra::default() }, 0.0);
+            let extra = Extra { style: line.style, seen: self.is_seen.then_some(seen), ..Extra::default() };
+            board.draw(Some("it"), shape, extra, 0.0);
             let mut instead = Instead::default();
             let (mut last, mut now) = (f64::NEG_INFINITY, 0.0);
             while now < until {
@@ -1064,7 +1071,12 @@ mod tests {
                 if is_time(Some(self.asked)) {
                     board.await_user(UserStep::Click(Some(BUTTON)), -900.0, now);
                 }
-                page.capture(&board, now);
+                if is_time(self.erased) {
+                    board.erase("it", now);
+                }
+                if self.erased.is_none_or(|at| !(at - 100.0..at + 400.0).contains(&now)) {
+                    page.capture(&board, now);
+                }
                 instead.look(&board, &frames, now);
                 if board.user_done(now) == Some(Progress::Typed) {
                     return Some(Some(now));
@@ -1089,7 +1101,7 @@ mod tests {
         ];
         for (mark, is_enough) in marks {
             for is_seen in [true, false] {
-                let looking = Marked { mark, asked: 40.0, is_seen, wheel: Some(200.0), key: None };
+                let looking = Marked { mark, asked: 40.0, is_seen, wheel: Some(200.0), ..Marked::default() };
                 let Some(done) = looking.done(3_000.0) else { return };
                 assert_eq!(done, None, "{mark}, {is_seen}: nobody has done it");
                 let done = Marked { key: Some(1_000.0), ..looking }.done(4_000.0).unwrap();
@@ -1101,19 +1113,31 @@ mod tests {
 
     #[test]
     fn a_step_done_while_its_mark_is_still_being_drawn_or_before_it_is_asked_for_is_noticed() {
-        let slow = Marked { mark: "box 50 30 60 20 anim=draw time=5", asked: 40.0, is_seen: true, wheel: None, key: Some(300.0) };
+        let mark = "box 50 30 60 20 anim=draw time=5";
+        let slow = Marked { mark, asked: 40.0, is_seen: true, key: Some(300.0), ..Marked::default() };
         let Some(done) = slow.done(4_000.0) else { return };
         assert!(done.is_some(), "it does not wait for the mark to be finished");
         assert!(Marked { is_seen: false, ..slow }.done(4_000.0).unwrap().is_some());
         // The line that asks for it comes when the button is not there any more.
-        let early = Marked { mark: "box 50 30 60 20", asked: 700.0, is_seen: true, wheel: None, key: Some(200.0) };
+        let early = Marked { mark: "box 50 30 60 20", asked: 700.0, is_seen: true, key: Some(200.0), ..Marked::default() };
         assert!(early.done(4_000.0).unwrap().is_some());
+    }
+
+    /// The last image still has it, and the board does not.
+    #[test]
+    fn a_mark_that_has_just_been_taken_away_does_not_do_its_step() {
+        let mark = "highlight 50 30 60 20";
+        let erased = Some(200.0 + WORKED_PAUSE_MS);
+        let looking = Marked { mark, asked: 40.0, is_seen: true, wheel: Some(200.0), erased, ..Marked::default() };
+        let Some(done) = looking.done(4_000.0) else { return };
+        assert_eq!(done, None, "nobody has done it");
+        assert!(Marked { key: Some(2_500.0), ..looking }.done(5_000.0).unwrap().is_some());
     }
 
     /// They talk in the middle of a guide, and the model asks for the same step again without drawing anything.
     #[test]
     fn what_is_under_a_mark_that_was_there_already_is_known() {
-        let looking = Marked { mark: "highlight 50 30 60 20", asked: 900.0, is_seen: false, wheel: Some(1_000.0), key: None };
+        let looking = Marked { mark: "highlight 50 30 60 20", asked: 900.0, wheel: Some(1_000.0), ..Marked::default() };
         let Some(done) = looking.done(4_000.0) else { return };
         assert_eq!(done, None, "nobody has done it");
         assert!(Marked { key: Some(1_200.0), ..looking }.done(4_500.0).unwrap().is_some());
