@@ -342,6 +342,23 @@ fn a_reply_that_does_not_start_is_asked_for_again_only_once() {
     }
 }
 
+/// Its first event says that it thinks, and it can take a while: it is not a request that nobody answers.
+#[test]
+fn a_reply_that_says_that_it_thinks_is_not_asked_for_again() {
+    for sockets in [true, false] {
+        let fake = Fake::start(sockets, |_| {
+            let mut events = silent(500, "resp_1", "done");
+            events.insert(1, json!({"type": "response.output_item.added", "output_index": 0, "item": {"type": "reasoning", "id": "rs_1"}}));
+            events
+        });
+        let client = hurried(&fake, Arc::new(Spend::in_memory(0.0)));
+        let (result, _, sink) = ask(&client, &request(vec![Message::user("Instruction: pulsa")], None));
+        result.unwrap();
+        assert_eq!(sink.lines, ["done"], "socket: {sockets}");
+        assert_eq!(fake.seen.socket.lock().unwrap().len() + fake.seen.http.lock().unwrap().len(), 1, "socket: {sockets}");
+    }
+}
+
 /// Once in all: when the socket has asked again and gives up, HTTPS waits to the end.
 #[test]
 fn a_silence_over_the_socket_counts_for_https_too() {

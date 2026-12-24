@@ -164,7 +164,7 @@ impl OpenAi {
         }
         let mut reply = Reply::default();
         loop {
-            let limit = if reply.has_output { self.timeouts.gap } else { silence };
+            let limit = if reply.has_begun { self.timeouts.gap } else { silence };
             match response.line(cancel, limit) {
                 Ok(Some(line)) => {
                     let Some(data) = line.strip_prefix("data:") else { continue };

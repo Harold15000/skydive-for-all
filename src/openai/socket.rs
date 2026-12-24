@@ -21,7 +21,7 @@ use crate::core::model::{Chain, ModelError, ModelOptions, ReplySink, Request};
 pub struct Timeouts {
     pub handshake: f64,
     pub first_event: f64,
-    /// From when a request is accepted until its reply starts, where replies start at once (`Timeouts::silence`).
+    /// From when a request is accepted until the model is at work, where replies start at once (`Timeouts::silence`).
     pub silence: f64,
     pub gap: f64,
     /// A connection idle for a long time may be dead without notice, and the server closes each one after an hour.
@@ -495,7 +495,7 @@ impl ResponsesSocket {
         let (mut last, mut any) = (now_ms(), false);
         loop {
             let limit = last
-                + match (any, reply.has_output) {
+                + match (any, reply.has_begun) {
                     (false, _) => self.timeouts.first_event,
                     (true, false) => silence,
                     (true, true) => self.timeouts.gap,
@@ -545,7 +545,7 @@ impl ResponsesSocket {
                     if now_ms() >= limit {
                         // Closing the connection cancels the reply: nothing of it is written after that. OpenAI does not say
                         // what it charges for having read it.
-                        if any && !reply.has_output && silence < self.timeouts.gap {
+                        if any && !reply.has_begun && silence < self.timeouts.gap {
                             return Exchange::Retry(SILENCE, true);
                         }
                         self.lose(number, "no_answer");
