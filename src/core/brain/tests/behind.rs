@@ -889,16 +889,26 @@ fn a_mark_that_the_check_takes_away_is_nothing_to_tell() {
     s.brain.shutdown();
 }
 
-/// Some Linux only listens to the user for some seconds each time that it is asked for, and a reply can take longer. They write
-/// meanwhile, and by the time that something is put right they are reading what they have written.
 #[test]
 fn what_the_user_does_while_a_long_reply_comes_is_heard() {
+    hears_the_user(3_400.0, &["wait 100"]);
+}
+
+#[test]
+fn what_the_user_does_during_a_long_wait_is_heard() {
+    hears_the_user(0.0, &["wait 3400"]);
+}
+
+/// Some Linux only listens to the user for some seconds each time that it is asked for, and the check can take longer: here, what its
+/// first reply takes to come, or what it waits. They write meanwhile, and by the time that something is put right they are reading
+/// what they have written.
+fn hears_the_user(late: f64, check: &'static [&'static str]) {
     const LISTENS_MS: f64 = 2_000.0;
     let turn = AtomicUsize::new(0);
     let mut model = ScriptedModel::new(move |_| {
         let (ms, reply): (f64, &[&str]) = match turn.fetch_add(1, Ordering::SeqCst) {
             0 => (0.0, PRESSED),
-            1 => (3_400.0, &["wait 100"]),
+            1 => (late, check),
             _ => (300.0, &["click 300 150", "done"]),
         };
         sleep_ms(ms);
