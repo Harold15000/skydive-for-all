@@ -7,7 +7,7 @@ use super::{Fonts, ellipsize, measure, wrap};
 use crate::core::geometry::{Point, Rect};
 use crate::core::marks::{Join, LIT_MS, Lit, Mark, STRIKE_MS, Shape, Shown};
 use crate::core::pen::{Pen, is_light};
-use crate::core::style::{Anim, Fill, REST_MS, Style};
+use crate::core::style::{Anim, Fill, REST_MS, Style, dash};
 use ab_glyph::{Font, ScaleFont};
 
 /// Vivid red, with a thin dark border: visible on light and dark backgrounds. A cross is always of this colour; the rest, of
@@ -130,7 +130,7 @@ impl Ink {
                 Fill::Color(color) => (color, 1.0),
             }),
             hand: (style.anim == Some(Anim::Draw)).then_some(mark.id),
-            march: (style.anim == Some(Anim::March)).then(|| still / style.time.unwrap_or(600.0).max(100.0)),
+            march: style.march().map(|ms| still / ms),
             seen: Rect::new(monitor.x - by.x, monitor.y - by.y, monitor.w, monitor.h).inset(-(6.0 * w + 40.0) * pt),
         }
     }
@@ -302,8 +302,8 @@ fn line(out: &mut Vec<Prim>, pts: &[Point], p: f64, ink: &Ink) {
         stroked(out, stroke(pts), ink.pt);
         return;
     };
-    // The round ends of the dashes take part of the gaps.
-    let (dash, gap) = ((2.4 * ink.w).max(8.0 * ink.pt), (2.6 * ink.w).max(9.0 * ink.pt));
+    let (dash, gap) = dash(ink.w / ink.pt);
+    let (dash, gap) = (dash * ink.pt, gap * ink.pt);
     let dashes: Vec<Prim> = dashes(&pts, dash, gap, gone.fract() * (dash + gap), ink.seen).into_iter().map(stroke).collect();
     // Every border first: none goes over the dash beside it.
     out.extend(dashes.iter().map(|d| halo(d, ink.pt)));

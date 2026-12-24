@@ -62,6 +62,13 @@ const MOST_WIDTH: f64 = 40.0;
 /// Usual times, in milliseconds.
 const DRAW_MS: f64 = 1_000.0;
 const BEAT_MS: f64 = 1_100.0;
+const MARCH_MS: f64 = 600.0;
+
+/// How long the dashes of a line that advances are, and the gaps between them, for one of this width: their round ends take part of
+/// the gaps.
+pub fn dash(width: f64) -> (f64, f64) {
+    ((2.4 * width).max(8.0), (2.6 * width).max(9.0))
+}
 
 /// The options, with every name they are understood by.
 const KEYS: [(&str, &str); 14] = [
@@ -154,6 +161,11 @@ impl Style {
     /// How long a beat takes, if it has one.
     pub fn beat(&self) -> Option<f64> {
         (self.anim == Some(Anim::Pulse)).then(|| self.time.unwrap_or(BEAT_MS).max(300.0))
+    }
+
+    /// How long the dashes of a line that advances take to go by.
+    pub fn march(&self) -> Option<f64> {
+        (self.anim == Some(Anim::March)).then(|| self.time.unwrap_or(MARCH_MS).max(100.0))
     }
 
     /// Never still.

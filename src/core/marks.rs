@@ -10,7 +10,7 @@ use super::ink::Turn;
 use super::pen::{Pen, PenChange, PenKeeper};
 use super::rejection::Rejection;
 use super::screen::{Bgra, SIGNATURE_CELLS, SIGNATURE_COLUMNS, SIGNATURE_ROWS};
-use super::style::{Anim, Glide, REST_MS, Stick, Style};
+use super::style::{Anim, Glide, REST_MS, Stick, Style, dash};
 
 /// How long it takes to fade, once its time is over (`Pen::seconds`, from when it is drawn or the user finishes speaking).
 pub const FADE_MS: f64 = 600.0;
@@ -47,6 +47,8 @@ const SHOWS_MS: f64 = 500.0;
 pub const ZERO_MS: f64 = 500.0;
 /// In how many steps its ring empties: more are not seen.
 const RING_STEPS: f64 = 400.0;
+/// A line that goes less than a point in this long is not painted before: nobody would see it, and each image costs.
+const STEP_MS: f64 = 30.0;
 /// A mark that looks another way this soon is moving.
 const SOON_MS: f64 = 250.0;
 
@@ -583,14 +585,21 @@ impl Mark {
         Mark { shape: self.shape.grown(self.grown).moved(by), glide, moved: Point::new(0.0, 0.0), grown: 1.0, drawn_at: now, ..self }
     }
 
-    /// Until when it moves without a pause, as far as is known now. A thing that never stops rests after `REST_MS`.
-    fn moves_until(&self) -> f64 {
+    /// Until when something of it moves that will end, as far as is known now.
+    fn busy_until(&self) -> f64 {
         let drawn = self.drawn_at + self.anim_ms().max(APPEAR_MS);
-        let endless = if self.style.is_endless() { self.drawn_at + REST_MS } else { drawn };
         let arrived = self.glide.as_ref().map_or(drawn, Glide::until);
         let lit = if let Lit::Now(at) = self.lit { at + LIT_MS } else { drawn };
         let struck = self.struck_at.map_or(drawn, |at| at + STRIKE_MS);
-        [endless, arrived, lit, struck].into_iter().fold(drawn, f64::max)
+        [arrived, lit, struck].into_iter().fold(drawn, f64::max)
+    }
+
+    /// When a line that only advances looks another way, with a pen of this width. A thing that never stops rests after `REST_MS`.
+    fn next_dash(&self, now: f64, width: f64) -> Option<f64> {
+        let (dash, gap) = dash(width);
+        let goes_slowly = self.style.march().is_some_and(|ms| ms / (dash + gap) >= STEP_MS);
+        let is_moving = self.style.is_endless() && now < self.drawn_at + REST_MS;
+        is_moving.then_some(if goes_slowly { now + STEP_MS } else { now })
     }
 
     /// When a countdown looks another way: the ring of a long one goes slowly, but the number changes when it has to.
@@ -653,8 +662,12 @@ impl Shown {
     /// When it stops looking as in a frame painted at `now`, or None if it stays like that until the marks change.
     pub fn next_change(&self, now: f64) -> Option<f64> {
         // One that is not in view does not cost frames, and one that has gone, never again.
-        let moves = !self.mark.away && !self.gone(now);
-        let moving = moves.then(|| if now < self.mark.moves_until() { Some(now) } else { self.mark.next_count(now) }).flatten();
+        let mark = &self.mark;
+        let moving = match () {
+            () if mark.away || self.gone(now) => None,
+            () if now < mark.busy_until() => Some(now),
+            () => mark.next_dash(now, self.pen.width).or_else(|| mark.next_count(now)),
+        };
         let fading = match self.fade_at {
             Some(at) if now < at => Some(at),
             Some(at) if now < at + FADE_MS => Some(now),
@@ -2329,6 +2342,25 @@ mod tests {
         assert!(next(3.0, 1_100.0) <= 17.0);
         let over = Shown::plain(Shape::Countdown { at: Point::new(9.0, 9.0), seconds: 60.0, text: None }, 0.0);
         assert_eq!(over.next_change(60_000.0), None);
+    }
+
+    #[test]
+    fn a_line_that_advances_is_drawn_again_when_its_dashes_have_moved() {
+        let next = |words: &str, now: f64| {
+            let mut mark = Mark::plain(1, Shape::Arrow { from: Point::new(9.0, 9.0), to: Point::new(200.0, 90.0) }, 0.0);
+            words.split(' ').for_each(|w| mark.style.read(w));
+            let shown = Shown { home: mark.shape.home(), pen: mark.style.pen(Pen::default()), mark, fade_at: None };
+            shown.next_change(now).map(|at| at - now)
+        };
+        // While it is drawn, as everything.
+        assert_eq!(next("anim=march", 100.0), Some(0.0));
+        // Then, they go less than a point in each frame.
+        assert!(next("anim=march", 1_000.0).is_some_and(|ms| (25.0..=34.0).contains(&ms)));
+        // The ones of a thicker line are longer, and a hurry is a hurry.
+        assert_eq!(next("anim=march width=9", 1_000.0), Some(0.0));
+        assert_eq!(next("anim=march time=0.3", 1_000.0), Some(0.0));
+        assert_eq!(next("anim=pulse", 1_000.0), Some(0.0));
+        assert_eq!(next("anim=march", REST_MS + 1.0), None);
     }
 
     #[test]
