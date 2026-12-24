@@ -226,7 +226,8 @@ fn window_at(at: Point) -> Option<CFRetained<AXUIElement>> {
 /// On a Mac the first click on a window that is not the one in use only brings it to the front, and what is under the pointer
 /// never hears of it. With two monitors there is always one like that. So the window comes to the front before the click.
 /// What was checked is what was there before: if something else is at the point after it, that does not get the click.
-pub fn use_window_at(at: Point) -> Result<(), Rejection> {
+/// `hand_over` waits for the window that is in use to have what was sent to it.
+pub fn use_window_at(at: Point, hand_over: &dyn Fn()) -> Result<(), Rejection> {
     /// What an app can take to come to the front. If it does not, the click goes all the same.
     const COMES_MS: f64 = 300.0;
     let is = |element: &AXUIElement, name: &str, what: &str| string(element, name).as_deref() == Some(what);
@@ -246,6 +247,7 @@ pub fn use_window_at(at: Point) -> Result<(), Rejection> {
     if was_front && (is_in_use() || !is(&window, "AXSubrole", "AXStandardWindow")) {
         return Ok(());
     }
+    hand_over();
     raise(&window);
     if !was_front {
         set_true(&app, "AXFrontmost");

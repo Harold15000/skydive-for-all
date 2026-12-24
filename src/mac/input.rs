@@ -264,6 +264,8 @@ pub struct MacInput {
     log: Log,
     /// The last input that takes a moment to have its effect: the following keys wait for it.
     last: Mutex<Option<Late>>,
+    /// When the last click or key of any kind went out: another window does not come to the front before its app has it.
+    out_at: Mutex<f64>,
 }
 
 /// A click, until the keyboard reaches what was clicked, or a shortcut with Cmd. Those go through the menu of the app,
@@ -279,6 +281,9 @@ struct Late {
 const CLICK_SETTLE_MS: f64 = 60.0;
 /// The same after a shortcut with Cmd.
 const SHORTCUT_SETTLE_MS: f64 = 90.0;
+/// What an app can take to pick up what was sent to it. If another of its windows is in use by then, a click only brings its own
+/// back, and what is under it never hears of it; a key goes to the wrong one.
+const PICKED_UP_MS: f64 = 60.0;
 
 impl Late {
     /// What is left to wait at `now`.
@@ -290,7 +295,7 @@ impl Late {
 
 impl MacInput {
     pub fn new(hooks: Arc<Hooks>, log: Log) -> MacInput {
-        MacInput { hooks, log, last: Mutex::new(None) }
+        MacInput { hooks, log, last: Mutex::new(None), out_at: Mutex::new(f64::NEG_INFINITY) }
     }
 
     /// The user is holding a modifier: a click would be Cmd+click, for example. Wait for them to release it.
@@ -307,6 +312,19 @@ impl MacInput {
 
     fn sent(&self, shortcut: bool) {
         *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Some(Late { at: now_ms(), shortcut });
+    }
+
+    /// A click or a key has just gone out.
+    fn is_out(&self) {
+        *self.out_at.lock().unwrap_or_else(|e| e.into_inner()) = now_ms();
+    }
+
+    /// Before another window comes to the front: what went out has been picked up by the one that was there.
+    fn hand_over(&self) {
+        let left = *self.out_at.lock().unwrap_or_else(|e| e.into_inner()) + PICKED_UP_MS - now_ms();
+        if left > 0.0 {
+            sleep_ms(left);
+        }
     }
 
     /// Before any key: the previous click or shortcut has had its effect.
@@ -332,6 +350,7 @@ impl MacInput {
         }
         post(&events);
         self.sent(false);
+        self.is_out();
         Ok(())
     }
 
@@ -351,6 +370,7 @@ impl MacInput {
                 Piece::Key(code) => key_pair(*code, CGEventFlags(0), None)?,
             };
             post(&events);
+            self.is_out();
         }
         Ok(())
     }
@@ -366,7 +386,7 @@ impl InputSink for MacInput {
             InputAction::Click(p, count) => {
                 // Whoever stops the app waits for this to end: the click must not go out after they did.
                 let seen = self.hooks.takeovers();
-                use_window_at(*p)?;
+                use_window_at(*p, &|| self.hand_over())?;
                 if self.hooks.takeovers() != seen {
                     return Err(Rejection::Superseded);
                 }
@@ -412,6 +432,7 @@ impl InputSink for MacInput {
                 self.settle();
                 let flags = chord_flags(c);
                 post(&key_pair(code, flags, None)?);
+                self.is_out();
                 if flags.contains(CGEventFlags::MaskCommand) {
                     self.sent(true);
                 }
