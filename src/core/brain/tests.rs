@@ -1301,6 +1301,22 @@ fn what_they_went_round_in_the_sentence_before_is_drawn() {
     s.brain.shutdown();
 }
 
+/// The model gets the news of the pointer, and what they said is still what they said.
+#[test]
+fn what_is_gone_round_at_the_end_adds_nothing_to_the_words() {
+    let s = that_replies(&["click 150 90", "done"]);
+    s.point_at(0.0);
+    let held = s.speak("click here");
+    until("the click", || !s.sent().is_empty());
+    s.go_round();
+    s.brain.end_live(held, None, None);
+    s.ending();
+    let kept = s.memory.conversation.export().to_string();
+    assert!(s.told().iter().any(|t| t.contains(WENT_ROUND)));
+    s.brain.shutdown();
+    assert!(kept.contains("click here") && !kept.contains('…'), "{kept}");
+}
+
 /// Whoever asked for it has to know that nothing has changed.
 #[test]
 fn what_could_not_be_drawn_does_not_end_as_done() {
