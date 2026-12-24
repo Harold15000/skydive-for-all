@@ -302,7 +302,7 @@ fn silent(ms: u64, id: &str, text: &str) -> Vec<Value> {
 }
 
 /// Seen once: OpenAI accepted a request and took 20 s to say the first word. Its connection is closed before asking again, which
-/// is how a reply is cancelled there, so nothing of it is run or paid.
+/// is how a reply is cancelled there, so nothing of it is run, and what it would have written is not paid.
 #[test]
 fn a_reply_that_does_not_start_is_asked_for_again_without_running_or_paying_it_twice() {
     for sockets in [true, false] {
@@ -342,18 +342,32 @@ fn a_reply_that_does_not_start_is_asked_for_again_only_once() {
     }
 }
 
-/// The standard tier puts the requests in a queue, and asking again is going back to the end. With more effort, it thinks first.
+/// Once in all: when the socket has asked again and gives up, HTTPS waits to the end.
+#[test]
+fn a_silence_over_the_socket_counts_for_https_too() {
+    let fake = Fake::start(true, |_| silent(3000, "resp_1", "done"));
+    let timeouts = Timeouts { silence: 150.0, gap: 600.0, ..Timeouts::default() };
+    let spend = Arc::new(Spend::in_memory(0.0));
+    let client = OpenAi::tuned(Key::new("not-a-real-key").unwrap(), &fake.base, "gpt-6.1-terra", spend, Log::none(), timeouts).unwrap();
+    let (result, _, _) = ask(&client, &request(vec![Message::user("Instruction: pulsa")], None));
+    assert_eq!(result.unwrap_err().code, "timeout");
+    assert_eq!((fake.seen.socket.lock().unwrap().len(), fake.seen.http.lock().unwrap().len()), (2, 1));
+}
+
+/// The standard tier puts the requests in a queue, and asking again is going back to the end. With more effort, or with a model
+/// that nobody has timed, it may think first.
 #[test]
 fn where_replies_queue_or_think_first_there_is_more_patience() {
-    for (tier, effort) in [(None, "low"), (Some("fast"), "high")] {
+    let fast = Some("fast");
+    for (tier, effort, model) in [(None, "low", "gpt-6.1-terra"), (fast, "high", "gpt-6.1-terra"), (fast, "low", "another-model")] {
         let fake = Fake::start(true, |_| silent(500, "resp_1", "done"));
         let client = hurried(&fake, Arc::new(Spend::in_memory(0.0)));
         let mut r = request(vec![Message::user("Instruction: pulsa")], None);
-        (r.options.tier, r.options.effort) = (tier.map(str::to_string), effort.to_string());
+        (r.options.tier, r.options.effort, r.options.model) = (tier.map(str::to_string), effort.to_string(), model.to_string());
         let (result, _, sink) = ask(&client, &r);
         result.unwrap();
-        assert_eq!(sink.lines, ["done"], "{tier:?} {effort}");
-        assert_eq!(fake.seen.socket.lock().unwrap().len(), 1, "{tier:?} {effort}");
+        assert_eq!(sink.lines, ["done"], "{tier:?} {effort} {model}");
+        assert_eq!(fake.seen.socket.lock().unwrap().len(), 1, "{tier:?} {effort} {model}");
     }
 }
 

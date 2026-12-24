@@ -109,10 +109,18 @@ impl OpenAi {
         }
     }
 
-    /// The full context over HTTPS. As over the socket, what gets no word in `silence` is asked for again, once.
-    fn ask_http(&self, request: &Request, log: &Log, cancel: &AtomicBool, sink: &mut dyn ReplySink) -> Result<(), ModelError> {
-        let is_slow = self.tier_refused.load(Ordering::SeqCst);
-        let silence = if is_slow { self.timeouts.gap } else { self.timeouts.silence(&request.options) };
+    /// The full context over HTTPS. As over the socket, what gets no word in `silence` is asked for again, once: not if it
+    /// `was_silent` there.
+    fn ask_http(
+        &self,
+        request: &Request,
+        was_silent: bool,
+        log: &Log,
+        cancel: &AtomicBool,
+        sink: &mut dyn ReplySink,
+    ) -> Result<(), ModelError> {
+        let is_patient = was_silent || self.tier_refused.load(Ordering::SeqCst);
+        let silence = if is_patient { self.timeouts.gap } else { self.timeouts.silence(&request.options) };
         match self.read_http(request, silence, log, cancel, sink) {
             Err(e) if e.code == SILENCE => {
                 log.write("request_retried", json!({"reason": SILENCE}));
@@ -275,6 +283,7 @@ impl Model for OpenAi {
                 reply.started_over.store(true, Ordering::SeqCst);
             }
         };
+        let mut was_silent = false;
         let result = if request.http_only {
             Err(SocketError::Unavailable(String::new()))
         } else {
@@ -288,7 +297,7 @@ impl Model for OpenAi {
                 self.strip_tier(&mut body);
                 body
             };
-            self.socket.respond(request, message, &self.tier_refused, log, cancel, sink)
+            self.socket.respond(request, message, &self.tier_refused, &mut was_silent, log, cancel, sink)
         };
         match result {
             Ok(chain) => {
@@ -306,7 +315,7 @@ impl Model for OpenAi {
                     return Ok(());
                 }
                 goes_whole();
-                self.ask_http(request, log, cancel, sink)
+                self.ask_http(request, was_silent, log, cancel, sink)
             }
         }
     }
