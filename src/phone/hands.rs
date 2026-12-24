@@ -2,6 +2,7 @@
 //! has the gate closed and cannot wait: here it stays written, and a thread does it.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -125,6 +126,8 @@ impl Shared {
 
 pub struct Hands {
     shared: Arc<Shared>,
+    /// When the last thing after which the screen has been seen still was asked for, as bits.
+    settled: AtomicU64,
 }
 
 impl Hands {
@@ -132,7 +135,7 @@ impl Hands {
         let shared = Arc::new(Shared::default());
         let its_own = shared.clone();
         let _ = std::thread::Builder::new().name("phone-hands".into()).spawn(move || work(&its_own, &link, &log));
-        Arc::new(Hands { shared })
+        Arc::new(Hands { shared, settled: AtomicU64::new(0) })
     }
 
     /// Adds it after the rest. It does not wait.
@@ -199,6 +202,20 @@ impl Hands {
     pub fn last(&self) -> Option<Asked> {
         let queue = self.shared.queue();
         queue.waiting.back().or(queue.doing.as_ref()).map(|entry| entry.asked(None)).or(queue.finished)
+    }
+
+    /// The screen shows already what this did, and is still. The capture says it.
+    pub fn settle(&self, done: &Asked) {
+        self.settled.store(done.at.to_bits(), Ordering::SeqCst);
+    }
+
+    pub fn has_settled(&self, asked: &Asked) -> bool {
+        self.settled.load(Ordering::SeqCst) == asked.at.to_bits()
+    }
+
+    /// The last thing that was asked for, if it is not known that the screen shows it already.
+    pub fn unsettled(&self) -> Option<Asked> {
+        self.last().filter(|last| !self.has_settled(last))
     }
 
     /// The last thing that was not done, once.

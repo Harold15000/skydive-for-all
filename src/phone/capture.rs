@@ -1,16 +1,756 @@
-//! The screen of the phone, as if it was the only monitor of a computer.
+//! The screen of the phone, as if it was the only monitor of a computer. One picture is asked for after another, and before one is kept
+//! anywhere, what must not be seen is out of it.
+//!
+//! The core takes for good an image of some time after what it did. In a phone that time is not always the same: a gesture is done a
+//! quarter of a second later, and a change of page takes eight tenths. So here it is looked at: until the phone has said that it is done
+//! and the screen is still, no image counts as one of afterwards.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
-use super::hands::Hands;
-use super::link::Link;
-use crate::core::captures::Captures;
+use super::hands::{Asked, Hands};
+use super::link::{Link, Look, Shot};
+use super::{SETTLE_MS, guard, jpeg};
+use crate::core::capture::{Capture, Shared, Trouble};
+use crate::core::captures::{Captures, Displays};
+use crate::core::clock::{now_ms, sleep_ms};
+use crate::core::geometry::Rect;
+use crate::core::motion::Motion;
+use crate::core::screen::{Bgra, Eye, Frame, FrameSource};
+use crate::core::screens::Monitor;
 
 /// The only monitor.
 pub const MONITOR: &str = "phone";
 
-/// The capture of the phone. `error` tells what goes wrong with it, in words for the user.
+/// How long it goes on asking after the last time that somebody looked.
+const IDLE_CLOSE_MS: f64 = 15_000.0;
+/// From when a picture is asked for until the next one is: when somebody waits for it, and when nobody does.
+const SOON_MS: f64 = 40.0;
+const CALM_MS: f64 = 100.0;
+/// The same, when the phone gives none.
+const RETRY_MS: f64 = 250.0;
+/// What a gesture has changed is still when the pictures are the same for this long.
+const STILL_MS: f64 = 120.0;
+/// The same, after opening an app or going to the home screen: that is told as done before it begins.
+const OPENED_MS: f64 = 300.0;
+/// This long after the phone has said that it is done, it is taken as it is: a video, or a clock, never ends.
+const MOVES_MS: f64 = 1_300.0;
+/// The core notes when it did something a little after the phone has said that it is done.
+const NOTED_MS: f64 = 50.0;
+/// An app that goes away can still be seen for this long after another one is in front.
+const LEAVES_MS: f64 = 900.0;
+/// An app that has just been opened can take a while to say its name. This much later, its identifier has to do.
+const NAMELESS_MS: f64 = 1_500.0;
+/// The home screen. With a notice of the system over an app, iOS says that it is this too.
+const HOME: &str = "com.apple.springboard";
+const GREY: u8 = 128;
+
+/// The capture of the phone. What goes wrong with it, in words for the user, is its `last_error`.
 pub fn frames(link: Arc<Link>, hands: Arc<Hands>) -> Arc<Captures> {
-    let _ = (link, hands);
-    todo!()
+    Arc::new(Captures::new(Box::new(Phone { link, hands, error: Trouble::default() })))
+}
+
+struct Phone {
+    link: Arc<Link>,
+    hands: Arc<Hands>,
+    error: Trouble,
+}
+
+impl Displays for Phone {
+    /// As it is turned now: on its side, it is another monitor, with another capture.
+    fn monitors(&self) -> Vec<Monitor> {
+        self.link.look().map(monitor).into_iter().collect()
+    }
+
+    fn user_on(&self) -> Option<String> {
+        Some(MONITOR.into())
+    }
+
+    fn capture(&self, monitor: &Monitor) -> Arc<dyn FrameSource> {
+        let watch = Watch::new(self.link.clone(), self.hands.clone());
+        let capture = Capture::start(monitor.clone(), self.error.clone(), IDLE_CLOSE_MS, move |shared| watch.run(shared));
+        Arc::new(Screen { capture, hands: self.hands.clone() })
+    }
+
+    fn last_error(&self) -> Option<String> {
+        self.error.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+/// In points, which is how the phone is told where to touch.
+fn monitor(look: Look) -> Monitor {
+    let (w, h) = look.size;
+    let pixels = |side: f64| (side * look.scale).round() as u32;
+    let rect = Rect::new(0.0, 0.0, w, h);
+    Monitor { id: MONITOR.into(), name: "iPhone".into(), rect, width: pixels(w), height: pixels(h), scale: look.scale }
+}
+
+/// The capture, for someone who has just asked for something: what was known from before is not of afterwards.
+struct Screen {
+    capture: Capture,
+    hands: Arc<Hands>,
+}
+
+impl FrameSource for Screen {
+    fn latest(&self) -> Option<Arc<Frame>> {
+        self.capture.latest()
+    }
+
+    fn checked_at(&self) -> f64 {
+        let known = self.capture.checked_at();
+        self.hands.unsettled().map_or(known, |last| known.min(last.at))
+    }
+
+    fn wake(&self) {
+        self.capture.wake();
+    }
+
+    fn hold(&self, on: bool) {
+        self.capture.hold(on);
+    }
+
+    fn follow(&self, eye: &Arc<dyn Eye>) {
+        self.capture.follow(eye);
+    }
+
+    fn motion(&self) -> Option<Arc<Motion>> {
+        self.capture.motion()
+    }
+}
+
+/// What is shown of a picture. While it is the same, nothing has changed on the screen.
+#[derive(Clone, Debug, PartialEq)]
+enum View {
+    /// Only that there is something there: nobody has to know what, or when it changes.
+    Grey,
+    Open { hash: String, turn: u8, cover: Vec<Rect> },
+}
+
+/// The thread that asks for the pictures.
+struct Watch {
+    link: Arc<Link>,
+    hands: Arc<Hands>,
+    curtain: Curtain,
+    /// Of the last picture that came: the same one does not come again.
+    hash: Option<String>,
+    /// What is shown now, and when the first picture with it was asked for.
+    shown: Option<(View, f64)>,
+}
+
+impl Watch {
+    fn new(link: Arc<Link>, hands: Arc<Hands>) -> Watch {
+        let curtain = Curtain { link: link.clone(), hands: hands.clone(), cleared: HashSet::new(), nameless: None, hidden: None };
+        Watch { link, hands, curtain, hash: None, shown: None }
+    }
+
+    fn run(mut self, shared: &Shared) {
+        while shared.rest() {
+            shared.motion.awake(now_ms());
+            while shared.is_wanted() {
+                let asked = now_ms();
+                let told = self.look(shared);
+                let is_well = told.is_ok();
+                if !is_well {
+                    // What there was is no longer the screen, as far as anybody knows.
+                    self.close(shared);
+                }
+                shared.set_error(told.err());
+                self.pause(shared, asked, is_well);
+            }
+            // Whoever comes later wants the one of then.
+            self.close(shared);
+        }
+    }
+
+    /// Asks for one more picture. What is new in it is shown, and if nothing is, it is known to be so until now.
+    fn look(&mut self, shared: &Shared) -> Result<(), String> {
+        let (shot, view) = loop {
+            let shot = self.link.screen(self.hash.as_deref()).map_err(|trouble| trouble.for_user())?;
+            // Of another size, it is for the capture that there will be of the phone as it is turned now.
+            let view = if monitor(shot.look).is_as(&shared.monitor) { self.curtain.view(&shot) } else { None };
+            let Some(view) = view else {
+                self.close(shared);
+                return Ok(());
+            };
+            // The same picture as the last one can have something else to cover. It has to come again.
+            let is_missing = shot.jpeg.is_none() && view != View::Grey && !self.is_shown(&view);
+            if !is_missing {
+                break (shot, view);
+            }
+            self.hash = None;
+        };
+        let at = shot.asked_at;
+        if !self.is_shown(&view) {
+            let image = match &shot.jpeg {
+                Some(jpeg) if view != View::Grey => painted(jpeg, &shot)?,
+                _ => Bgra::filled(shared.monitor.width, shared.monitor.height, GREY, GREY, GREY),
+            };
+            shared.show(image, at, 0.0);
+            self.shown = Some((view, at));
+        }
+        self.hash = Some(shot.hash);
+        if let Some(until) = self.known_until(at) {
+            shared.checked(until);
+        }
+        Ok(())
+    }
+
+    fn is_shown(&self, view: &View) -> bool {
+        self.shown.as_ref().is_some_and(|(shown, _)| shown == view)
+    }
+
+    /// There is nothing to show.
+    fn close(&mut self, shared: &Shared) {
+        self.shown = None;
+        shared.forget();
+    }
+
+    /// Until when what is shown is good, if the last picture was asked for at `at`. None: it is not known if it is of after the last thing
+    /// that was asked of the phone.
+    fn known_until(&self, at: f64) -> Option<f64> {
+        let Some(last) = self.hands.last() else { return Some(at) };
+        if !self.hands.has_settled(&last) {
+            let since = self.shown.as_ref().map_or(at, |(_, since)| *since);
+            if !is_still(&last, since, at) {
+                return None;
+            }
+            self.hands.settle(&last);
+        }
+        // What the core gives the screen to react has passed already.
+        Some(at.max(last.done.unwrap_or(last.at) + SETTLE_MS + NOTED_MS))
+    }
+
+    /// Until the next picture is of use to somebody.
+    fn pause(&self, shared: &Shared, asked: f64, is_well: bool) {
+        const STEP_MS: f64 = 5.0;
+        while shared.is_wanted() {
+            let is_awaited = || shared.wants_news() || self.shown.is_none() || self.hands.unsettled().is_some();
+            let waits = if !is_well { RETRY_MS } else if is_awaited() { SOON_MS } else { CALM_MS };
+            let left = asked + waits - now_ms();
+            if left <= 0.0 {
+                return;
+            }
+            sleep_ms(left.min(STEP_MS));
+        }
+    }
+}
+
+/// Whether the screen shows already the last thing that was asked for. The pictures have been the same since `since`, until the one that
+/// was asked for at `at`.
+fn is_still(last: &Asked, since: f64, at: f64) -> bool {
+    let Some(done) = last.done.filter(|done| *done <= at) else { return false };
+    let is_quiet = if last.opens {
+        at - since.max(done) >= OPENED_MS
+    } else if since > last.at {
+        at - since >= STILL_MS
+    } else {
+        // Nothing has changed, and it still can: what comes from the network begins later. Taken for the end, the model would do it again.
+        at - last.at >= SETTLE_MS
+    };
+    is_quiet || at - done >= MOVES_MS
+}
+
+/// The picture as it is seen, with what must not be seen painted over.
+fn painted(jpeg: &[u8], shot: &Shot) -> Result<Bgra, String> {
+    let odd = |why: String| format!("the picture of the iPhone cannot be read ({why})");
+    let mut image = jpeg::turned(jpeg::decode(jpeg).map_err(odd)?, shot.look.turn);
+    let (x, y) = (f64::from(image.width) / shot.look.size.0, f64::from(image.height) / shot.look.size.1);
+    // It has to be known where what is covered is.
+    if (x / y - 1.0).abs() > 0.02 {
+        return Err(odd("its size is another one".into()));
+    }
+    for cover in &shot.cover {
+        // Whole pixels, with those that it only touches.
+        let (left, top) = ((cover.x * x).floor(), (cover.y * y).floor());
+        let (right, bottom) = ((cover.max_x() * x).ceil(), (cover.max_y() * y).ceil());
+        image.fill_rect(Rect::new(left, top, right - left, bottom - top), GREY, GREY, GREY);
+    }
+    Ok(image)
+}
+
+/// What keeps the apps that are off limits from being seen.
+struct Curtain {
+    link: Arc<Link>,
+    hands: Arc<Hands>,
+    /// The identifiers of those that can be seen, as their names say.
+    cleared: HashSet<String>,
+    /// The one in front has not said its name yet, since then.
+    nameless: Option<(String, f64)>,
+    hidden: Option<Hidden>,
+}
+
+/// An app that is off limits is in front, or was and could still be seen.
+struct Hidden {
+    since: f64,
+    /// The first picture with another one in front.
+    left: Option<f64>,
+}
+
+impl Curtain {
+    /// What can be shown of this picture. None: nothing for now, since it is not known what is in it.
+    fn view(&mut self, shot: &Shot) -> Option<View> {
+        let at = shot.asked_at;
+        if self.is_off_limits(&shot.app, at)? {
+            self.hidden.get_or_insert(Hidden { since: at, left: None }).left = None;
+            return Some(View::Grey);
+        }
+        if let Some(hidden) = &mut self.hidden {
+            // The notice of the system lets it be seen behind. If it is the home screen, somebody has gone there.
+            let is_sent_away = |last: Asked| last.opens && last.done.is_some_and(|done| done > hidden.since);
+            if shot.app == HOME && hidden.left.is_none() && !self.hands.last().is_some_and(is_sent_away) {
+                return Some(View::Grey);
+            }
+            if at < *hidden.left.get_or_insert(at) + LEAVES_MS {
+                return None;
+            }
+            self.hidden = None;
+        }
+        Some(View::Open { hash: shot.hash.clone(), turn: shot.look.turn, cover: shot.cover.clone() })
+    }
+
+    /// None: it has not said its name yet. A picture only has its identifier, and there are some that are known by the name.
+    fn is_off_limits(&mut self, id: &str, at: f64) -> Option<bool> {
+        if guard::is_off_limits(id, "") {
+            return Some(true);
+        }
+        // Those of Apple are known by their identifiers.
+        if id.starts_with("com.apple.") || self.cleared.contains(id) {
+            return Some(false);
+        }
+        let names = self.names(id);
+        if names.is_empty() {
+            let (_, since) = self.nameless.take().filter(|(its, _)| its == id).unwrap_or_else(|| (id.to_string(), at));
+            self.nameless = Some((id.to_string(), since));
+            return (at - since >= NAMELESS_MS).then_some(false);
+        }
+        let is_one = names.iter().any(|name| guard::is_off_limits(id, name));
+        if !is_one {
+            self.cleared.insert(id.to_string());
+        }
+        Some(is_one)
+    }
+
+    /// What it says that it is called, and what it is called in the list of apps.
+    fn names(&self, id: &str) -> Vec<String> {
+        let its_own = self.link.state().ok().filter(|state| state.app.id == id).map(|state| state.app.name.clone());
+        let listed = self.link.apps().unwrap_or_default().into_iter().find(|app| app.id == id).map(|app| app.name);
+        its_own.into_iter().chain(listed).filter(|name| !name.is_empty()).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::super::fake::{Fake, HOME, Item, NOTES, PASSWORDS, REMINDERS, SECRET, colour};
+    use super::super::link::Order;
+    use super::*;
+    use crate::core::geometry::Point;
+    use crate::core::log::Log;
+    use crate::core::screen::settled;
+
+    const DONE: [f64; 4] = [300.0, 60.0, 80.0, 44.0];
+    const TITLE: [f64; 4] = [16.0, 120.0, 370.0, 44.0];
+    /// What the core waits after what it did, and how much more at most.
+    const WAITS: f64 = 600.0;
+
+    /// Every image that has been shown.
+    #[derive(Default)]
+    struct Album(Mutex<Vec<Arc<Bgra>>>);
+
+    impl Eye for Album {
+        fn see(&self, image: &Arc<Bgra>, _: Rect, _: f64) {
+            self.0.lock().unwrap().push(image.clone());
+        }
+    }
+
+    struct Bench {
+        fake: Arc<Fake>,
+        hands: Arc<Hands>,
+        frames: Arc<Captures>,
+        album: Arc<Album>,
+        /// The capture does not keep it.
+        _eye: Arc<dyn Eye>,
+    }
+
+    /// Notes in front, with a field and a button.
+    fn bench() -> Bench {
+        let fake = Fake::start();
+        {
+            let mut phone = fake.phone();
+            phone.open(NOTES);
+            phone.show(vec![Item::field("Title", TITLE), Item::button("Done", DONE)]);
+        }
+        let link = Link::with(&fake);
+        link.state().unwrap();
+        let hands = Hands::start(link.clone(), Log::none());
+        let frames = frames(link, hands.clone());
+        let album = Arc::new(Album::default());
+        let eye: Arc<dyn Eye> = album.clone();
+        frames.follow(&eye);
+        Bench { fake, hands, frames, album, _eye: eye }
+    }
+
+    impl Bench {
+        /// An image of from now on, if there is one in this long.
+        fn image_in(&self, ms: f64) -> Option<Arc<Frame>> {
+            let now = now_ms();
+            settled(&*self.frames, now, None, ms, &|| false).filter(|_| self.frames.checked_at() >= now)
+        }
+
+        fn image(&self) -> Arc<Frame> {
+            self.image_in(5_000.0).expect("there is an image")
+        }
+
+        /// The image that the core would take after what it has just asked for, and how long it waits for it.
+        fn image_after(&self) -> (Arc<Frame>, f64) {
+            let asked = now_ms();
+            let frame = settled(&*self.frames, asked + SETTLE_MS, None, WAITS, &|| false).unwrap();
+            (frame, now_ms() - asked)
+        }
+
+        /// Waits until this is so.
+        fn until(&self, is_so: impl Fn(&Bench) -> bool) {
+            let from = now_ms();
+            while !is_so(self) {
+                assert!(now_ms() - from < 5_000.0, "it never happens");
+                sleep_ms(5.0);
+            }
+        }
+
+        fn has_been_seen(&self, wanted: [u8; 3]) -> bool {
+            self.album.0.lock().unwrap().iter().any(|image| has(image, wanted))
+        }
+    }
+
+    fn is_alike(a: [u8; 3], b: [u8; 3]) -> bool {
+        a.iter().zip(b).all(|(a, b)| a.abs_diff(b) < 14)
+    }
+
+    fn pixel(image: &Bgra, x: f64, y: f64) -> [u8; 3] {
+        let at = (y as usize * image.width as usize + x as usize) * 4;
+        [image.data[at + 2], image.data[at + 1], image.data[at]]
+    }
+
+    fn has(image: &Bgra, wanted: [u8; 3]) -> bool {
+        image.data.as_chunks::<4>().0.iter().any(|p| is_alike([p[2], p[1], p[0]], wanted))
+    }
+
+    fn original(frame: &Frame) -> &Bgra {
+        frame.original.as_deref().unwrap()
+    }
+
+    /// The colour next to the corner of something: in the middle it has its name written.
+    fn corner(frame: &Frame, [x, y, ..]: [f64; 4]) -> [u8; 3] {
+        let image = original(frame);
+        let scale = f64::from(image.width) / frame.geometry.display.w;
+        pixel(image, (x + 4.0) * scale, (y + 4.0) * scale)
+    }
+
+    fn is_grey(image: &Bgra) -> bool {
+        image.data.as_chunks::<4>().0.iter().all(|p| p[..3] == [GREY; 3])
+    }
+
+    fn tap([x, y, w, h]: [f64; 4]) -> Order {
+        let p = Point::new(x + w / 2.0, y + h / 2.0);
+        Order::Touch { fingers: vec![vec![(p, 0.0), (p, 50.0)]], on: None }
+    }
+
+    #[test]
+    fn the_phone_is_the_only_monitor() {
+        let bench = bench();
+        let frame = bench.image();
+        assert_eq!(frame.geometry.display, Rect::new(0.0, 0.0, 402.0, 874.0));
+        assert!(is_alike(corner(&frame, DONE), colour("Done")), "{:?}", corner(&frame, DONE));
+        assert!(bench.frames.screens().is_empty(), "there is only one");
+        let listed = bench.frames.listed();
+        assert_eq!((listed.len(), listed[0].monitor.id.as_str(), listed[0].monitor.name.as_str()), (1, MONITOR, "iPhone"));
+        assert_eq!(bench.frames.last_error(), None);
+    }
+
+    #[test]
+    fn the_same_screen_is_the_same_image_and_does_not_come_again() {
+        let bench = bench();
+        let first = bench.image();
+        let asked = bench.fake.asked("/v1/screen");
+        sleep_ms(200.0);
+        assert_eq!(bench.image().id, first.id);
+        assert!(bench.fake.asked("/v1/screen") > asked);
+        bench.fake.phone().item_mut("Title").value = "Milk".into();
+        assert_ne!(bench.image().id, first.id);
+        assert_eq!(bench.album.0.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn when_nobody_looks_the_phone_is_left_alone() {
+        let bench = bench();
+        bench.image();
+        bench.frames.hold(true);
+        sleep_ms(100.0);
+        let asked = bench.fake.asked("/v1/screen");
+        sleep_ms(300.0);
+        assert_eq!(bench.fake.asked("/v1/screen"), asked);
+        // The image of then is not kept for whoever comes later.
+        bench.fake.phone().item_mut("Title").value = "Milk".into();
+        bench.frames.hold(false);
+        assert!(bench.frames.latest().is_none());
+        assert!(has(original(&bench.image()), [30, 30, 30]));
+    }
+
+    #[test]
+    fn a_turned_phone_is_seen_upright() {
+        let bench = bench();
+        let upright = bench.image();
+        for turn in [3, 4, 2, 1] {
+            bench.fake.phone().turn_to(turn);
+            let place = bench.fake.phone().item("Done").frame;
+            // It is known with the next picture, whoever asks for it.
+            bench.until(|b| b.image_in(1_000.0).is_some_and(|frame| is_alike(corner(&frame, place), colour("Done"))));
+            let frame = bench.image();
+            let [w, h] = bench.fake.phone().turned();
+            assert_eq!(frame.geometry.display, Rect::new(0.0, 0.0, w, h), "{turn}");
+            assert_eq!(bench.frames.display(), frame.geometry.display);
+        }
+        assert_eq!(bench.image().image, upright.image);
+    }
+
+    #[test]
+    fn an_app_that_is_off_limits_is_never_seen() {
+        let bench = bench();
+        bench.image();
+        bench.fake.phone().open(PASSWORDS);
+        bench.until(|b| b.frames.latest().is_some_and(|frame| is_grey(original(&frame))));
+        assert_eq!(bench.image().geometry.display, Rect::new(0.0, 0.0, 402.0, 874.0));
+        // Whatever moves in it.
+        let id = bench.image().id;
+        bench.fake.phone().show(vec![Item::button("Bank", DONE)]);
+        sleep_ms(150.0);
+        assert_eq!(bench.image().id, id);
+        assert!(!bench.has_been_seen(colour("Bank")));
+    }
+
+    /// The picture only says the identifier.
+    #[test]
+    fn nor_is_one_that_only_its_name_tells() {
+        let bench = bench();
+        {
+            let mut phone = bench.fake.phone();
+            phone.install("com.example.kxz", "Banco del Pueblo");
+            phone.install("com.example.lists", "Lists");
+            phone.open("com.example.kxz");
+            phone.show(vec![Item::button("Bank", DONE)]);
+        }
+        assert!(is_grey(original(&bench.image())));
+        bench.hands.put(Order::Open("com.example.lists".into()));
+        bench.until(|b| b.frames.latest().is_some_and(|frame| !is_grey(original(&frame))));
+        assert!(!bench.has_been_seen(colour("Bank")));
+    }
+
+    #[test]
+    fn one_that_goes_away_is_not_seen_while_it_goes() {
+        let bench = bench();
+        bench.fake.phone().open(PASSWORDS);
+        bench.fake.phone().show(vec![Item::button("Bank", DONE)]);
+        assert!(is_grey(original(&bench.image())));
+        let from = now_ms();
+        {
+            // For a while, both can be seen.
+            let mut phone = bench.fake.phone();
+            phone.open(NOTES);
+            phone.put(Item::button("Bank", [100.0, 300.0, 200.0, 200.0]));
+            phone.later(LEAVES_MS - 200.0, |phone| phone.remove("Bank"));
+        }
+        // No image is better than one that is not of the app in front.
+        bench.until(|b| b.frames.latest().is_none());
+        let frame = bench.image();
+        assert!(now_ms() - from >= LEAVES_MS - 50.0);
+        assert!(is_alike(corner(&frame, DONE), colour("Done")));
+        assert!(!bench.has_been_seen(colour("Bank")));
+    }
+
+    #[test]
+    fn a_notice_of_the_system_does_not_uncover_what_is_under_it() {
+        let bench = bench();
+        {
+            let mut phone = bench.fake.phone();
+            phone.open(PASSWORDS);
+            phone.show(vec![Item::button("Bank", DONE)]);
+        }
+        assert!(is_grey(original(&bench.image())));
+        // It is of another app, and what is seen behind is this one.
+        bench.fake.phone().notice("Battery low", &["OK"]);
+        sleep_ms(LEAVES_MS + 200.0);
+        assert!(is_grey(original(&bench.image())));
+        // The home screen has the same name.
+        bench.hands.put(Order::Home);
+        assert!(bench.hands.rest(false, 2_000.0));
+        bench.fake.phone().dismiss();
+        bench.until(|b| b.frames.latest().is_some_and(|frame| !is_grey(original(&frame))));
+        assert_eq!(bench.fake.phone().app().id, HOME);
+        assert!(!bench.has_been_seen(colour("Bank")));
+    }
+
+    #[test]
+    fn what_is_written_in_a_password_is_never_seen() {
+        let bench = bench();
+        {
+            let mut phone = bench.fake.phone();
+            // Its edges are not whole pixels.
+            phone.scale = 1.5;
+            phone.show(vec![Item::password("Password", [16.3, 120.7, 370.1, 44.3]), Item::button("Done", DONE)]);
+            phone.keyboard_to("Password");
+            phone.item_mut("Password").value = "secret".into();
+        }
+        // It is a phone with another screen.
+        let link = Link::with(&bench.fake);
+        link.state().unwrap();
+        let bench = Bench { frames: frames(link, bench.hands.clone()), ..bench };
+        bench.frames.follow(&bench._eye);
+        for key in ["a", "7"] {
+            let place = bench.fake.phone().at(20.0, 600.0)[0].frame;
+            bench.fake.phone().item_mut("Password").value.push_str(key);
+            bench.hands.put(tap(place));
+            sleep_ms(100.0);
+            let frame = bench.image();
+            assert!(!has(original(&frame), SECRET));
+            assert!(is_alike(corner(&frame, DONE), colour("Done")), "the rest is seen");
+            assert_eq!(corner(&frame, [16.3, 120.7, 0.0, 0.0]), [GREY; 3]);
+            assert_eq!(corner(&frame, [0.0, 568.0, 0.0, 0.0]), [GREY; 3]);
+        }
+        assert!(!bench.has_been_seen(SECRET));
+    }
+
+    #[test]
+    fn a_password_that_takes_the_keyboard_is_covered_though_nothing_moves() {
+        let bench = bench();
+        {
+            let mut phone = bench.fake.phone();
+            // With a keyboard of metal, there is none on the screen.
+            phone.keyboard = None;
+            phone.show(vec![Item::password("Password", TITLE)]);
+        }
+        assert_ne!(corner(&bench.image(), TITLE), [GREY; 3]);
+        bench.fake.phone().keyboard_to("Password");
+        assert_eq!(corner(&bench.image(), TITLE), [GREY; 3]);
+        bench.fake.phone().hide_keyboard();
+        assert_ne!(corner(&bench.image(), TITLE), [GREY; 3]);
+    }
+
+    #[test]
+    fn after_a_gesture_the_image_is_the_one_of_a_still_screen() {
+        let bench = bench();
+        {
+            let mut phone = bench.fake.phone();
+            phone.confirms_ms = 100.0;
+            phone.when_touched("Done", |phone| {
+                phone.slide(400.0);
+                phone.later(400.0, |phone| phone.show(vec![Item::button("Later", TITLE)]));
+            });
+        }
+        bench.image();
+        bench.hands.put(tap(DONE));
+        let (frame, waited) = bench.image_after();
+        assert!(is_alike(corner(&frame, TITLE), colour("Later")), "{waited}");
+        assert!((450.0 + STILL_MS..1_000.0).contains(&waited), "{waited}");
+        // One that changes nothing gets what the core gives a computer, and no more.
+        bench.hands.put(tap([10.0, 400.0, 10.0, 10.0]));
+        let (_, waited) = bench.image_after();
+        assert!((SETTLE_MS - 10.0..SETTLE_MS + 150.0).contains(&waited), "{waited}");
+    }
+
+    /// Otherwise it would seem that the gesture did nothing, and it would be made again.
+    #[test]
+    fn what_takes_a_while_to_begin_is_waited_for() {
+        let bench = bench();
+        {
+            let mut phone = bench.fake.phone();
+            phone.confirms_ms = 100.0;
+            // A page that comes from the network: 150 ms after the phone has said that the finger is up.
+            phone.when_touched("Done", |phone| phone.later(250.0, |phone| phone.show(vec![Item::button("Later", TITLE)])));
+        }
+        bench.image();
+        bench.hands.put(tap(DONE));
+        let (frame, waited) = bench.image_after();
+        assert!(is_alike(corner(&frame, TITLE), colour("Later")), "{waited}");
+    }
+
+    #[test]
+    fn what_never_stops_moving_is_taken_as_it_is() {
+        let bench = bench();
+        bench.fake.phone().when_touched("Done", |phone| phone.slide(60_000.0));
+        bench.image();
+        bench.hands.put(tap(DONE));
+        let asked = now_ms();
+        bench.until(|b| b.frames.checked_at() >= asked);
+        let waited = now_ms() - asked;
+        assert!((MOVES_MS..MOVES_MS + 600.0).contains(&waited), "{waited}");
+        // And from then on, each picture is one of now.
+        assert!(bench.image_in(300.0).is_some());
+    }
+
+    #[test]
+    fn nothing_is_known_of_the_screen_until_the_phone_has_done_what_it_was_asked_for() {
+        let bench = bench();
+        bench.fake.phone().confirms_ms = 400.0;
+        bench.image();
+        bench.hands.put(tap(DONE));
+        let first = bench.hands.last().unwrap();
+        while bench.hands.last().unwrap().done.is_none() {
+            assert!(bench.frames.checked_at() <= first.at);
+            sleep_ms(5.0);
+        }
+        bench.until(|b| b.frames.checked_at() >= first.at + SETTLE_MS);
+        // What is said of afterwards is only good until the next thing.
+        bench.fake.phone().confirms_ms = 10.0;
+        bench.hands.put(Order::Open(REMINDERS.into()));
+        let second = bench.hands.last().unwrap();
+        assert!(second.opens && bench.frames.checked_at() <= second.at);
+        let (frame, waited) = bench.image_after();
+        assert!(waited >= OPENED_MS, "{waited}");
+        assert!(!is_alike(corner(&frame, DONE), colour("Done")));
+    }
+
+    #[test]
+    fn a_locked_phone_has_no_image_and_says_so() {
+        let bench = bench();
+        bench.image();
+        bench.fake.phone().is_locked = true;
+        bench.until(|b| b.frames.latest().is_none());
+        bench.until(|b| b.frames.last_error().is_some());
+        assert_eq!(bench.frames.last_error().unwrap(), "the iPhone is locked");
+        assert_eq!(bench.frames.checked_at(), 0.0);
+        bench.fake.phone().is_locked = false;
+        assert!(is_alike(corner(&bench.image(), DONE), colour("Done")));
+        assert_eq!(bench.frames.last_error(), None);
+    }
+
+    #[test]
+    fn a_cable_that_is_pulled_is_told_and_everything_goes_on_when_it_is_back() {
+        let bench = bench();
+        bench.image();
+        bench.fake.unplug();
+        bench.until(|b| b.frames.latest().is_none());
+        bench.until(|b| b.frames.last_error().is_some());
+        let error = bench.frames.last_error().unwrap();
+        assert!(error.starts_with("the iPhone does not answer"), "{error}");
+        bench.fake.phone().item_mut("Title").value = "Milk".into();
+        bench.fake.plug();
+        assert!(is_alike(corner(&bench.image(), DONE), colour("Done")));
+        assert_eq!(bench.frames.last_error(), None);
+    }
+
+    #[test]
+    fn a_picture_that_cannot_be_read_is_not_shown() {
+        let look = Look { size: (40.0, 80.0), scale: 1.0, turn: 1 };
+        let cover = vec![Rect::new(1.5, 2.5, 10.0, 10.0)];
+        let shot = Shot { jpeg: None, hash: "1".into(), look, app: NOTES.into(), cover, asked_at: 1.0 };
+        assert!(painted(b"nothing", &shot).unwrap_err().starts_with("the picture of the iPhone cannot be read"));
+        let jpeg = Bgra::filled(40, 80, 200, 200, 200).jpeg(90);
+        let image = painted(&jpeg, &shot).unwrap();
+        let is_covered = |x: u32, y: u32| pixel(&image, f64::from(x), f64::from(y)) == [GREY; 3];
+        assert!([(1, 2), (11, 12)].iter().all(|(x, y)| is_covered(*x, *y)));
+        assert!(![(0, 2), (1, 1), (12, 12), (11, 13)].iter().any(|(x, y)| is_covered(*x, *y)));
+        // On its side, what it says to cover would be somewhere else.
+        assert!(painted(&jpeg, &Shot { look: Look { turn: 3, ..look }, ..shot }).is_err());
+    }
 }
