@@ -198,6 +198,8 @@ pub struct Executor {
     came_up: Option<when::Clicked>,
     /// Where the last reply that clicked did it and what was there, with what that was in. Each one with its turn.
     clicks: Vec<(usize, Point, Vec<ElementRef>)>,
+    /// While a `click_when` clicks, what it has found at that point: it has to be there still.
+    aimed_at: Option<ElementRef>,
     /// Where the last command clicked, if it was a `click_when`: until then nobody knows it.
     pub found_at: Option<Point>,
     held_at: Point,
@@ -344,6 +346,7 @@ impl Executor {
             unseen_click: None,
             came_up: None,
             clicks: Vec::new(),
+            aimed_at: None,
             found_at: None,
             held_at: Point::default(),
             acted: VecDeque::new(),
@@ -497,6 +500,9 @@ impl Executor {
             self.check_screen(ctx)?;
         }
         let inspected = self.inspect(step, &points, ctx.turn)?;
+        if self.aimed_at.is_some() && self.aimed_at != inspected.targets.first().and_then(|t| t.element.clone()) {
+            return Err(refuse("stale", "the screen changed at the target; look at the new image", Rejection::StaleTarget));
+        }
         if command.is_pointer() && !holding {
             self.look_again(step, ctx, &inspected, &moved)?;
         }

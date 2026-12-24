@@ -38,9 +38,10 @@ const CLICKABLE: [&str; 9] =
 
 const NOT_THERE: &str = "not_there";
 
-/// Where it is, and the image and the windows that say so.
+/// Where it is and what is at that point, and the image and the windows that say so.
 struct Found {
     at: Point,
+    under: Option<ElementRef>,
     frame: Arc<Frame>,
     windows: Vec<WindowStamp>,
 }
@@ -316,11 +317,15 @@ impl Executor {
             }
         };
         (self.woke_early, self.early_wakes) = (false, 0);
-        let Found { at, frame, windows } = found?;
+        let Found { at, under, frame, windows } = found?;
         // From here on it is a click like any other one, with all its checks, by a model that has seen this image.
         let Point { x, y } = frame.geometry.to_image(at);
         let click = Step { name: "click".into(), command: Command::Click { x, y, kind: ClickKind::Left }, ..step.clone() };
-        let outcome = self.run(&click, &StepContext { frame: frame.clone(), windows: Arc::new(windows), ..ctx.clone() })?;
+        // Those checks take a moment, and the page can move it in the meantime.
+        self.aimed_at = under;
+        let outcome = self.run(&click, &StepContext { frame: frame.clone(), windows: Arc::new(windows), ..ctx.clone() });
+        self.aimed_at = None;
+        let outcome = outcome?;
         (self.found_at, self.unseen_click) = (Some(at), Some(ctx.turn));
         self.came_up = Some(Clicked { turn: ctx.turn, name: plain_name(name), frame });
         Ok(outcome)
@@ -400,20 +405,19 @@ impl Executor {
         // Of what is there, from the inside out, it has to be the first thing that can be clicked: an open folder has others in it, and
         // so can a card. What is written in it is part of it.
         let is_another = |e: &ElementRef| is_clickable(&e.role) && !e.role.ends_with("Text");
-        let is_on_top = || {
-            let under = self.desktop.target(at).lineage;
-            under.iter().find(|e| is_same(control, e) || is_another(e)).is_some_and(|first| is_same(control, first))
-        };
-        if !is_there || !frame.geometry.display.contains(at) || !is_on_top() {
+        let is_in_sight = is_there && frame.geometry.display.contains(at);
+        let under = if is_in_sight { self.desktop.target(at) } else { Target::default() };
+        let first = under.lineage.iter().find(|e| is_same(control, e) || is_another(e));
+        if !first.is_some_and(|first| is_same(control, first)) {
             return Err(doubt("covered", "it is out of sight or something covers it; look at the new image"));
         }
-        Ok(Found { at, frame, windows })
+        Ok(Found { at, under: under.element, frame, windows })
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::Ordering;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
     use crate::core::testkit::{DISPLAY, FakeDesktop, Frames, Recorder, Style, paint_button, paint_control};
@@ -959,6 +963,58 @@ mod tests {
             if outcome.code() != (!is_clicked).then_some("covered") || page.clicks() != expected {
                 wrong.push(format!("{name} with {inner:?}: {outcome:?}, and it clicked {:?}", page.exec.clicked));
             }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// The screen changes when the click is about to go out.
+    struct Late {
+        sent: Recorder,
+        desktop: Arc<FakeDesktop>,
+        /// Each command asks once for the keys that are held. The second time is the click of a `click_when`.
+        asked: AtomicUsize,
+        change: fn(&FakeDesktop),
+    }
+
+    impl InputSink for Late {
+        fn perform(&self, action: &InputAction) -> Result<(), Rejection> {
+            self.sent.perform(action)
+        }
+
+        fn keys_held(&self) -> bool {
+            if self.asked.fetch_add(1, Ordering::SeqCst) == 1 {
+                (self.change)(&self.desktop);
+            }
+            false
+        }
+    }
+
+    /// Between finding it and clicking it, a page that is still loading moves it. There is no new image yet, but accessibility
+    /// knows it already.
+    #[test]
+    fn what_it_clicks_is_still_what_it_found() {
+        let changes: [(&str, fn(&FakeDesktop)); 3] = [
+            ("they change places", |desktop| {
+                let mut controls = desktop.controls.lock().unwrap();
+                (controls[0].bounds, controls[1].bounds) = (entry(1), entry(0));
+            }),
+            ("it closes", |desktop| desktop.controls.lock().unwrap().clear()),
+            ("something covers it", |desktop| desktop.puts("Pane", "Cookies", Rect::new(60.0, 40.0, 200.0, 100.0))),
+        ];
+        let mut wrong = vec![];
+        for (what, change) in changes {
+            let mut page = Page::new();
+            let sink = Arc::new(Late { sent: Recorder::default(), desktop: page.desktop.clone(), asked: AtomicUsize::new(0), change });
+            page.exec.sink = sink.clone();
+            open(&page.desktop, &page.frames, &["Rename", "Delete"]);
+            let outcome = page.does("click_when Rename");
+            let sent = sink.sent.0.lock().unwrap().len();
+            if outcome.code() != Some("stale") || sent > 0 {
+                wrong.push(format!("{what}: {outcome:?}, and it clicked {:?}", page.exec.clicked));
+            }
+            // The next click is for whatever is there.
+            let next = page.does("click 300 170");
+            assert!(next.ran(), "{what}: {next:?}");
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
