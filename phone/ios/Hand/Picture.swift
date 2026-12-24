@@ -13,10 +13,14 @@ struct Picture {
     var headers: [(name: String, value: String)] {
         let size = state.turn.size
         var headers = [("X-Hash", hash), ("X-Turn", "\(state.turn.number)"), ("X-Size", "\(Int(size.width))x\(Int(size.height))"), ("X-App", state.front.id)]
-        if !cover.isEmpty {
-            headers.append(("X-Cover", cover.map { "\(Int($0.minX)),\(Int($0.minY)),\(Int($0.width)),\(Int($0.height))" }.joined(separator: ";")))
-        }
+        if !cover.isEmpty { headers.append(("X-Cover", cover.map(Picture.sides).joined(separator: ";"))) }
         return headers
+    }
+
+    /// `x,y,w,h`, in whole points that hold all of it.
+    static func sides(of frame: CGRect) -> String {
+        let whole = frame.integral
+        return "\(Int(whole.minX)),\(Int(whole.minY)),\(Int(whole.width)),\(Int(whole.height))"
     }
 }
 

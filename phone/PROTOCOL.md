@@ -97,7 +97,8 @@ tells whose phone it is.
 
 - `app`: the one in front. With a notice of the system over it, and at the home screen, `com.apple.springboard`.
 - `turn`: 1 upright, 2 upside down, 3 and 4 on its side, as `UIInterfaceOrientation`. `size` is already turned.
-- `focus`: the element that has the keyboard, or `null`.
+- `focus`: the element that has the keyboard, or `null`. With a keyboard on the screen and nobody that says that it has it, as with the code
+  of Screen Time, it is a password for all that is known: an `Edit` without a name, `secure`, in the place of the keyboard.
 - `locked`: the lock screen is there. iOS says so a second and a half after the button is pressed.
 
 It is asked all the time: it takes a few milliseconds.
@@ -111,20 +112,28 @@ is the same as `seen`. Both bring:
 - `X-Turn`, `X-Size` (`402x874`, turned) and `X-App` (the id of the app in front).
 - `X-Cover`: `x,y,w,h;x,y,w,h`, only if there is something that must not be seen: with the keyboard in a secure field, that field and
   the keyboard on the screen, since the phone shows the last letter for a moment. Who asks for the picture paints over them **before
-  keeping it anywhere**. It is looked at before and after taking the picture.
-- `X-Keyboard`: `x,y,w,h`, where the keyboard of the system is, as long as it is on the screen and whatever it writes in. It is where it
-  is going to be, even if it is still coming up. Who compares pictures knows with it what has only been covered.
+  keeping it anywhere**. It is looked at before and after taking the picture. iOS often leaves that keyboard out of the picture by itself:
+  the cover comes all the same.
+
+A new picture can bring one more:
+
+- `X-Keyboard`: `x,y,w,h`, all that comes out with the keyboard of the screen and covers what was there: also the words that it proposes, and
+  what the app puts over it. In a secure field too. Without a keyboard, or with one of metal, it does not come. While the keyboard is still
+  moving, it can say where it is going to be. Who compares pictures knows with it what has only been covered.
 
 ### `GET /v1/at?x=200&y=342`
 
 `{"lineage": [<element>, …]}`: what a touch there would reach, and what it is in, from the inside out: at most 12. `[]` if there is
 nothing.
 
+What another app shows in the one in front, such as the sheet to share or the one to choose a photo, is told as if it were of that one, here
+and in the rest. One that has just come out can take a second or two to say what it has: until then, this gives what is behind it.
+
 ### `GET /v1/controls?name=Done`
 
 `{"controls": [<element>, …]}`: what can be touched on the screen now and whose label contains that name, without looking at capitals
 or accents. A touch in the middle of its `frame` reaches it: what is covered there, or is out of the screen, is not given. Each one comes
-after those that contain it. Without the keys of the keyboard. Without `name`, all of them.
+after those that contain it. Neither the keys of the keyboard nor the words that it proposes are given. Without `name`, all of them.
 
 ### `GET /v1/value?id=<id>`
 

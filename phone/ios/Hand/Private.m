@@ -23,6 +23,7 @@
 - (void)synthesizeEvent:(XCSynthesizedEventRecord *)event completion:(void (^)(BOOL, NSError *))completion;
 - (void)fetchAttributes:(NSArray<NSString *> *)names forElement:(id)element reply:(void (^)(NSDictionary *, NSError *))reply;
 - (void)fetchSnapshotForElement:(id)element attributes:(NSArray *)attributes parameters:(NSDictionary *)parameters reply:(void (^)(id, NSError *))reply;
+- (void)fetchParameterizedAttribute:(NSString *)name forElement:(id)element parameter:(id)parameter reply:(void (^)(id, NSError *))reply;
 - (void)getInterfaceOrientationWithReply:(void (^)(NSInteger, NSError *))reply;
 - (void)requestApplicationSpecifierForPID:(int)process reply:(void (^)(id, NSError *))reply;
 - (void)requestScreenshotWithRequest:(id)request withReply:(void (^)(id, NSError *))reply;
@@ -33,6 +34,7 @@
 
 @protocol HandElement
 + (id)elementWithProcessIdentifier:(int)process;
++ (id)deviceElement;
 - (int)processIdentifier;
 @end
 
@@ -42,6 +44,7 @@
 - (id)initWithAccessibilityElement:(id)element;
 - (id)accessibilityElement;
 - (unsigned long long)traits;
+- (unsigned)windowContextID;
 @end
 
 @protocol HandAccessibility
@@ -164,16 +167,19 @@ CGRect HandRectangle(id value) {
 @implementation HandNode
 
 - (instancetype)initWithElement:(id)element type:(NSInteger)type traits:(unsigned long long)traits label:(id)label value:(id)value
-                           hint:(id)hint frame:(CGRect)frame parent:(NSInteger)parent {
+                           hint:(id)hint mark:(id)mark frame:(CGRect)frame window:(unsigned)window parent:(NSInteger)parent {
     self = [super init];
     _element = element;
     _key = HandElementKey(element);
+    _process = HandProcess(element);
     _type = type;
     _traits = traits;
     _label = [text(label) copy];
     _value = [text(value) copy];
     _hint = [text(hint) copy];
+    _mark = [text(mark) copy];
     _frame = frame;
+    _window = window;
     _parent = parent;
     return self;
 }
@@ -185,8 +191,9 @@ static HandNode *nodeFromAttributes(id element, NSDictionary *all) {
     // The type that the tree would give: the bare attribute says 0 for a field of a web page.
     NSInteger type = [snapshot elementTypeForAccessibilityElement:element usingAXAttributes_iOS:all useLegacyElementType:NO];
     return [[HandNode alloc] initWithElement:element type:type traits:[attribute(all, @"Traits") unsignedLongLongValue] label:attribute(all, @"Label")
-                                       value:attribute(all, @"Value") hint:attribute(all, @"PlaceholderValue")
-                                       frame:HandRectangle(attribute(all, @"Frame")) parent:-1];
+                                       value:attribute(all, @"Value") hint:attribute(all, @"PlaceholderValue") mark:nil
+                                       frame:HandRectangle(attribute(all, @"Frame"))
+                                      window:[attribute(all, @"WindowContextId") unsignedIntValue] parent:-1];
 }
 
 /// Those of a tree, each one after those that contain it. No screen has so many: it is so that a broken one ends.
@@ -199,9 +206,17 @@ static NSArray<HandNode *> *nodesFromSnapshot(id root) {
         NSInteger parent = [waiting.lastObject[1] integerValue];
         [waiting removeLastObject];
         NSInteger place = nodes.count;
-        [nodes addObject:[[HandNode alloc] initWithElement:[(id<HandSnapshot>)now accessibilityElement] type:now.elementType
-                                                    traits:[(id<HandSnapshot>)now traits] label:now.label value:now.value hint:now.placeholderValue
-                                                     frame:now.frame parent:parent]];
+        id element = [(id<HandSnapshot>)now accessibilityElement];
+        HandNode *outer = parent < 0 ? nil : nodes[parent];
+        // Asked only where another one can begin. A web page does not know which one it is in, and the question is an exception: it is that of what
+        // it is in.
+        unsigned window = outer.window;
+        if (now.elementType == XCUIElementTypeWindow || HandProcess(element) != outer.process) {
+            window = [careful(^id { return @([(id<HandSnapshot>)now windowContextID]); }, NULL) unsignedIntValue] ?: window;
+        }
+        [nodes addObject:[[HandNode alloc] initWithElement:element type:now.elementType traits:[(id<HandSnapshot>)now traits] label:now.label
+                                                     value:now.value hint:now.placeholderValue mark:now.identifier frame:now.frame window:window
+                                                    parent:parent]];
         for (id child in now.children.reverseObjectEnumerator) [waiting addObject:@[child, @(place)]];
     }
     return nodes;
@@ -252,7 +267,8 @@ void HandFetch(id element, NSArray<NSString *> *names, HandReply reply) {
 }
 
 void HandDescribe(id element, HandReply reply) {
-    NSArray *names = @[@"ElementType", @"ElementBaseType", @"AutomationType", @"Traits", @"Label", @"Value", @"PlaceholderValue", @"Frame", @"Parent"];
+    NSArray *names = @[@"ElementType", @"ElementBaseType", @"AutomationType", @"Traits", @"Label", @"Value", @"PlaceholderValue", @"Frame",
+                       @"WindowContextId", @"Parent"];
     NSMutableArray *whole = [NSMutableArray array];
     for (NSString *name in names) [whole addObject:[prefix stringByAppendingString:name]];
     attempt(reply, ^(XCTRunnerDaemonSession *session) {
@@ -266,7 +282,7 @@ void HandDescribe(id element, HandReply reply) {
 
 void HandTree(id element, HandReply reply) {
     attempt(reply, ^(XCTRunnerDaemonSession *session) {
-        NSSet *paths = [NSSet setWithArray:@[@"elementType", @"label", @"value", @"placeholderValue", @"frame", @"traits"]];
+        NSSet *paths = [NSSet setWithArray:@[@"elementType", @"label", @"value", @"placeholderValue", @"identifier", @"frame", @"traits"]];
         id names = [(id)NSClassFromString(@"XCElementSnapshot") axAttributesForElementSnapshotKeyPaths:paths isMacOS:NO];
         if ([names isKindOfClass:NSSet.class]) names = [names allObjects];
         NSNumber *most = @(INT_MAX);
@@ -284,6 +300,19 @@ id HandHit(id application, CGPoint point, NSError **error) {
         id root = [(id<HandSnapshot>)[NSClassFromString(@"XCElementSnapshot") alloc] initWithAccessibilityElement:application];
         return [XCUIDevice.sharedDevice.accessibilityInterface hitTestElement:root withPoint:point error:error];
     }, error);
+}
+
+void HandPlace(CGPoint point, unsigned window, HandReply reply) {
+    attempt(reply, ^(XCTRunnerDaemonSession *session) {
+        id from = CFBridgingRelease(CGPointCreateDictionaryRepresentation(point));
+        id everything = [(id)NSClassFromString(@"XCAccessibilityElement") deviceElement];
+        [session fetchParameterizedAttribute:@"XC_kAXXCParameterizedAttributeConvertHostedViewPositionFromContext" forElement:everything
+                                   parameter:@[from, @(window), @(XCUIScreen.mainScreen.displayID)] reply:^(id found, NSError *error) {
+            CGPoint to = CGPointZero;
+            BOOL isPoint = [found isKindOfClass:NSDictionary.class] && CGPointMakeWithDictionaryRepresentation((CFDictionaryRef)found, &to);
+            reply(isPoint ? [NSValue valueWithCGPoint:to] : nil, isPoint ? nil : error ?: problem(@"that window has no place"));
+        }];
+    });
 }
 
 void HandTurn(HandReply reply) {

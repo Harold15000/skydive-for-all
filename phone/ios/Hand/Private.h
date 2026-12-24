@@ -15,6 +15,8 @@ typedef void (^HandReply)(id _Nullable value, NSError *_Nullable error);
 @property (readonly) id element;
 /// The same for as long as it lives, and of no other element.
 @property (readonly) NSString *key;
+/// The one it belongs to: what is on the screen of an app can be drawn by several.
+@property (readonly) int process;
 /// `XCUIElementType`.
 @property (readonly) NSInteger type;
 /// `UIAccessibilityTraits`, also those that are not public.
@@ -23,7 +25,12 @@ typedef void (^HandReply)(id _Nullable value, NSError *_Nullable error);
 @property (readonly) NSString *value;
 /// What a field shows while it is empty.
 @property (readonly) NSString *hint;
+/// What whoever made the app calls it, the same in every language. Only in a tree, and often empty.
+@property (readonly) NSString *mark;
+/// In the points of its window. Those of the app in front are the ones of the screen as it is seen.
 @property (readonly) CGRect frame;
+/// The number of its window, or 0 if it is not known. What is in a web page does not say it: in a tree, it has that of what it is in.
+@property (readonly) unsigned window;
 /// In a tree, the place in it of the one that contains this one, or -1.
 @property (readonly) NSInteger parent;
 @end
@@ -64,6 +71,10 @@ void HandTree(id element, HandReply reply);
 
 /// What is on top at a point of the upright screen, in this app. Only on the main thread: from another one it takes a hundred times more.
 id _Nullable HandHit(id application, CGPoint point, NSError *_Nullable *_Nullable error);
+
+/// Where on the upright screen is a point of a window: a `CGPoint` in an `NSValue`. The windows that other processes draw inside an app, such as
+/// the sheet to share, can be anywhere.
+void HandPlace(CGPoint point, unsigned window, HandReply reply);
 
 /// How the screen is turned: a number, as `UIInterfaceOrientation`.
 void HandTurn(HandReply reply);

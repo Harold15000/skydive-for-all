@@ -10,6 +10,10 @@ final class Phone {
     /// SpringBoard, which knows what is in front.
     private let system = OSAllocatedUnfairLock(initialState: Int32(0))
     private let names = OSAllocatedUnfairLock(initialState: [String: String]())
+    /// The keyboard that is on the screen, if it is known that it does not say who has it.
+    private let secret = OSAllocatedUnfairLock(initialState: "")
+    /// How long a keyboard is given to say who has it, in seconds. One that has just come out takes a little.
+    private static let patience = 0.5
 
     /// On the main thread.
     init() {
@@ -35,25 +39,17 @@ final class Phone {
         let name: String
     }
 
-    /// What has the keyboard.
-    struct Focus {
-        let element: Element
-        /// What is written in it.
-        let text: String
-        /// Where the keyboard is on the screen, only for a password. Null also with one of metal.
-        let keyboard: CGRect?
-    }
-
     func state(until limit: Limit) throws -> State {
-        let turn = Reply(HandTurn) { [size] in ($0 as? Int).map { Turn($0, of: size) } }
+        let asked = Reply(HandTurn) { [size] in ($0 as? Int).map { Turn($0, of: size) } }
         let process = try front(until: limit)
         let id = Reply({ HandIdentifier(process, $0) }, read: { $0 as? String })
+        let turn = try asked.take(until: limit)
         let isLocked = HandIsLocked()
         // What is behind a lock screen is not looked at.
-        let inside = isLocked ? nil : try inside(process, until: limit)
+        let inside = isLocked ? nil : try inside(process, turned: turn, until: limit)
         let name = try id.take(until: limit)
         return State(front: Front(process: process, id: name, name: names.withLock { $0[name] } ?? inside?.name ?? ""),
-                     turn: try turn.take(until: limit), focus: inside?.focus, isLocked: isLocked)
+                     turn: turn, focus: inside?.focus, isLocked: isLocked)
     }
 
     func json(_ state: State) -> Json {
@@ -87,31 +83,34 @@ final class Phone {
     }
 
     /// What the app says of itself. Null for one that has just been opened, which does not answer yet: it has neither name nor keyboard.
-    private func inside(_ process: Int32, until limit: Limit) throws -> (name: String, focus: Focus?)? {
+    private func inside(_ process: Int32, turned turn: Turn, until limit: Limit) throws -> (name: String, focus: Focus?)? {
         guard let application = HandApplication(process) else { return nil }
+        let patience = DispatchTime.now() + Phone.patience
         var tries = 3
         while true {
-            tries -= 1
             guard let found = try unlessFailed({ try self.fetch(application, ["Label", "ResponderElement"]).take(until: limit) }) else { return nil }
+            let name = Element.clean(found["Label"] as? String ?? "")
             do {
-                return (Element.clean(found["Label"] as? String ?? ""), try focus(found["ResponderElement"], in: application, until: limit))
-            } catch let refusal as Refusal where refusal.status == 500 && tries > 0 {
+                switch try keyboard(in: process, heardBy: found["ResponderElement"], turned: turn, until: limit) {
+                case .free:
+                    secret.withLock { $0 = "" }
+                    return (name, nil)
+                case .of(let focus):
+                    secret.withLock { $0 = "" }
+                    return (name, focus)
+                case .secret(let focus):
+                    // It is waited for only once, and not each time that this is asked.
+                    if secret.withLock({ $0 == focus.element.id }) || .now() > patience {
+                        secret.withLock { $0 = focus.element.id }
+                        return (name, focus)
+                    }
+                    usleep(20_000)
+                }
+            } catch let refusal as Refusal where refusal.status == 500 && tries > 1 {
                 // What had the keyboard has just gone: something else may have it, and it may be a password. It is never taken for nothing.
+                tries -= 1
             }
         }
-    }
-
-    /// `responder`: what hears first of what is pressed. It can also be something that takes no text, such as a page or a list.
-    private func focus(_ responder: Any?, in application: Any, until limit: Limit) throws -> Focus? {
-        guard let responder else { return nil }
-        let node = try describe(responder).take(until: limit).node
-        let element = Element(node)
-        let text = node.value == node.hint ? "" : node.value
-        // Only when it matters: an app with a long list takes 40 ms to say that it has no keyboard, and this is asked all the time.
-        if element.isField, !element.isSecure { return Focus(element: element, text: text, keyboard: nil) }
-        let keyboard = try fetch(application, ["ActiveKeyboard"]).take(until: limit)["ActiveKeyboard"]
-        guard element.isField || keyboard != nil else { return nil }
-        return Focus(element: element, text: text, keyboard: try keyboard.map { HandRectangle(try fetch($0, ["Frame"]).take(until: limit)["Frame"]) })
     }
 
     // MARK: Asking
@@ -160,6 +159,17 @@ struct Turn: Equatable {
         case 2: return CGPoint(x: w - p.x, y: h - p.y)
         case 3: return CGPoint(x: w - p.y, y: p.x)
         case 4: return CGPoint(x: p.y, y: h - p.x)
+        default: return p
+        }
+    }
+
+    /// The other way round: where a point of the upright phone is seen.
+    func seen(_ p: CGPoint) -> CGPoint {
+        let (w, h) = (uprightSize.width, uprightSize.height)
+        switch number {
+        case 2: return CGPoint(x: w - p.x, y: h - p.y)
+        case 3: return CGPoint(x: p.y, y: w - p.x)
+        case 4: return CGPoint(x: h - p.y, y: p.x)
         default: return p
         }
     }

@@ -44,6 +44,13 @@ struct Element {
         takesLines = isField && !isSecure && (kind == .textView || traits.contains(.textArea))
     }
 
+    /// Whoever has a keyboard that does not say who has it: a password for all that is known.
+    init(keyboard id: String, _ frame: CGRect) {
+        (self.id, self.frame) = (id, frame)
+        (role, label) = (.edit, "")
+        (isEnabled, isSelected, isField, isSecure, takesLines) = (true, false, true, true, false)
+    }
+
     var json: Json {
         .object([("id", .text(id)), ("role", .text(role.rawValue)), ("label", .text(label)), ("frame", frame.json), ("enabled", .bool(isEnabled)),
                  ("selected", .bool(isSelected)), ("secure", .bool(isSecure)), ("lines", .bool(takesLines))])

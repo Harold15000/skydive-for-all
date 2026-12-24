@@ -62,7 +62,10 @@ final class Routes {
         guard (1...100).contains(quality) else { throw Refusal.badRequest("\"quality\" goes from 1 to 100") }
         let picture = try phone.picture(quality: quality / 100, until: limit)
         if request.query["seen"] == picture.hash { return Answer(status: 304, headers: picture.headers, type: "", body: Data()) }
-        return Answer(status: 200, headers: picture.headers, type: "image/jpeg", body: picture.jpeg)
+        // It is asked for only now because it takes some more milliseconds. Without it, the picture is as good.
+        let keyboard = try phone.unlessFailed { try self.phone.whatTheKeyboardTakes(in: picture.state, until: limit) } ?? nil
+        let more = keyboard.map { [(name: "X-Keyboard", value: Picture.sides(of: $0))] } ?? []
+        return Answer(status: 200, headers: picture.headers + more, type: "image/jpeg", body: picture.jpeg)
     }
 
     private func at(_ request: Request, until limit: Limit) throws -> Answer {

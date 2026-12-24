@@ -2,36 +2,61 @@
 struct Tree {
     /// Each one after those that contain it.
     private(set) var elements: [Element] = []
-    let nodes: [HandNode]
-    private let places: [String: Int]
+    private(set) var nodes: [HandNode] = []
+    private var places: [String: Int] = [:]
     private var around: [Around] = []
     /// Rows with a switch that say that they are the switch.
     private var disguised: Set<Int> = []
 
     private struct Around {
+        /// What it is in, or -1.
+        var parent = -1
         var isTabBar = false
         var isKeyboard = false
         /// The nearest one that can be touched.
         var control: Int?
+        /// The one it is in, if another process draws it: its frames are not those of the screen.
+        var window: UInt32?
     }
 
-    init(_ nodes: [HandNode]) {
-        self.nodes = nodes
-        places = Dictionary(nodes.enumerated().map { ($0.element.key, $0.offset) }, uniquingKeysWith: { first, _ in first })
-        for (place, node) in nodes.enumerated() {
-            var mine = Around()
-            if node.parent >= 0, node.parent < place {
-                mine = around[node.parent]
-                let role = elements[node.parent].role
-                if role == .keyboard || role == .key { mine.isKeyboard = true }
-                if role.isControl { mine.control = node.parent }
-                if nodes[node.parent].type == Element.Kind.tabBar.number { mine.isTabBar = true }
+    /// `parts`: what an app says of itself, and then what others say that show something in it. What comes in two of them is there once.
+    init(_ parts: [[HandNode]], in app: Int32) {
+        for part in parts {
+            let known = places
+            var here: [Int] = []
+            for node in part {
+                if let place = known[node.key] {
+                    here.append(place)
+                } else {
+                    here.append(nodes.count)
+                    add(node, in: here.indices.contains(node.parent) ? here[node.parent] : -1, of: app)
+                }
             }
-            around.append(mine)
-            elements.append(Element(node, inTabBar: mine.isTabBar))
         }
         nameTheSwitches()
         nameTheNameless()
+    }
+
+    private mutating func add(_ node: HandNode, in parent: Int, of app: Int32) {
+        var mine = Around()
+        if parent >= 0 {
+            mine = around[parent]
+            let role = elements[parent].role
+            if role == .keyboard || role == .key || nodes[parent].mark == Tree.wordsOfTheKeyboard { mine.isKeyboard = true }
+            if role.isControl { mine.control = parent }
+            if nodes[parent].type == Element.Kind.tabBar.number { mine.isTabBar = true }
+        }
+        mine.parent = parent
+        if node.window != (parent >= 0 ? nodes[parent].window : 0) { mine.window = node.process == app ? nil : node.window }
+        if places[node.key] == nil { places[node.key] = nodes.count }
+        nodes.append(node)
+        around.append(mine)
+        elements.append(Element(node, inTabBar: mine.isTabBar))
+    }
+
+    /// The processes that show something in an app in windows of their own.
+    static func guests(in app: Int32, _ nodes: [HandNode]) -> Set<Int32> {
+        Set(nodes.filter { $0.process != app && $0.parent >= 0 && $0.window != nodes[$0.parent].window }.map(\.process))
     }
 
     /// A row with a switch often comes as two, one in the other: the whole row, with the name, which does nothing when it is touched in the
@@ -59,17 +84,23 @@ struct Tree {
         }
     }
 
-    /// Where the ones that a person could touch are, on the screen or not. Without the keys of the keyboard.
+    /// The bar with the words that the keyboard proposes. They are buttons, and could be taken for one of the app that is called the same.
+    private static let wordsOfTheKeyboard = "inputAssistantView"
+
+    /// Where the ones that a person could touch are, on the screen or not. Without what is of the keyboard.
     var touchable: [Int] {
         elements.indices.filter { elements[$0].role.isControl && !around[$0].isKeyboard && !disguised.contains($0) }
     }
 
     func place(of id: String) -> Int? { places[id] }
 
+    /// The window that it is in, if another process draws it.
+    func window(of place: Int) -> UInt32? { around[place].window }
+
     /// Whether it is that one, or is inside it.
     func isIn(_ place: Int, _ other: Int) -> Bool {
         var now = place
-        while now > other { now = nodes[now].parent }
+        while now > other { now = around[now].parent }
         return now == other
     }
 }
