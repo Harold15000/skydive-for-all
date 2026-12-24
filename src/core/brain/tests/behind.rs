@@ -18,7 +18,7 @@ impl Screen {
     }
 
     /// Grey, with this shade on its right half.
-    fn with(shade: u8) -> Arc<Frame> {
+    pub(super) fn with(shade: u8) -> Arc<Frame> {
         let mut image = Bgra::filled(400, 200, 200, 200, 200);
         image.fill_rect(Rect::new(200.0, 0.0, 200.0, 200.0), shade, shade, shade);
         Arc::new(Frame::from_image(image, DISPLAY, now_ms()))

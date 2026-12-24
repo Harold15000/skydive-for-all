@@ -2368,6 +2368,23 @@ mod tests {
         assert!(!exec.has_answered());
     }
 
+    /// An image can take a moment to arrive. What it shows is from before.
+    #[test]
+    fn an_image_from_before_the_click_is_no_answer() {
+        let (mut exec, _, frames, ctx) = setup(7);
+        assert!(exec.perform(&Step::parse("click 100 50").unwrap(), &ctx).ran());
+        let (clicked_at, _) = exec.posted.unwrap();
+        let arrives = |captured_at: f64| {
+            let mut image = Bgra::filled(400, 200, 200, 200, 200);
+            image.fill_rect(Rect::new(300.0, 150.0, 60.0, 10.0), 40, 40, 40);
+            *frames.0.lock().unwrap() = Some(Arc::new(Frame::from_image(image, DISPLAY, captured_at)));
+        };
+        arrives(clicked_at - 1.0);
+        assert!(!exec.has_answered());
+        arrives(clicked_at + 1.0);
+        assert!(exec.has_answered());
+    }
+
     /// The button of the reply before, which the pointer had lit up, goes back to normal when the pointer leaves it.
     #[test]
     fn the_button_that_the_pointer_leaves_is_no_answer() {

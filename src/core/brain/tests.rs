@@ -661,6 +661,24 @@ fn a_recipe_leaves_when_the_sentence_ends_up_asking_for_something_else() {
     }
 }
 
+/// The wait was for the app, which has come up: what is for it is written without asking again.
+#[test]
+fn after_a_wait_that_an_app_ends_the_text_for_it_is_written() {
+    let first = AtomicBool::new(true);
+    let (s, screen) = behind::quiet(ScriptedModel::new(move |_| {
+        let is_first = first.swap(false, Ordering::SeqCst);
+        if is_first { vec!["open_app Calculator".into(), "wait 3000".into(), "type 2+2".into()] } else { vec!["done".into()] }
+    }));
+    s.brain.submit("abre la calculadora y escribe 2+2");
+    until("the wait", || s.logged("command_ready").iter().any(|c| c["name"] == "wait"));
+    sleep_ms(100.0);
+    screen.show(behind::Screen::with(60));
+    until("the text", || !s.sent().is_empty() || s.model.requests.lock().unwrap().len() > 1);
+    assert_eq!(s.sent(), [InputAction::Text("2+2".into())]);
+    s.ending();
+    s.brain.shutdown();
+}
+
 /// With more to do besides, it is still for what they asked.
 #[test]
 fn a_recipe_stays_when_the_sentence_goes_on() {
