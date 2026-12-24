@@ -105,9 +105,12 @@ impl Executor {
         self.cells_changed(seen, &now, &own) < MATERIAL_CELLS
     }
 
-    /// Something has come up on that screen since the image.
+    /// Something has come up on that screen since the image. What was moving on its own by then does not count, and only that: what
+    /// comes up where a menu was can be the third change of that place.
     pub fn has_news(&self, seen: &Frame) -> bool {
-        self.latest(seen).is_some_and(|now| now.id != seen.id) && !self.is_as_seen(seen)
+        let Some(now) = self.latest(seen).filter(|now| now.id != seen.id) else { return false };
+        let own: Vec<Rect> = self.own_windows().iter().map(|w| Self::cells_under(&now, w)).collect();
+        Self::cells_but(&self.moving_by(seen, seen.captured_at), seen, &now, &own) >= MATERIAL_CELLS
     }
 
     pub(super) fn own_windows(&self) -> Vec<Rect> {
@@ -123,7 +126,10 @@ impl Executor {
 
     /// How many cells are different between two images, out of these places and of what moves on its own.
     fn cells_changed(&self, before: &Frame, now: &Frame, places: &[Rect]) -> usize {
-        let moving = self.moving_since(before);
+        Self::cells_but(&self.moving_since(before), before, now, places)
+    }
+
+    fn cells_but(moving: &Moving, before: &Frame, now: &Frame, places: &[Rect]) -> usize {
         let is_in = |cell: usize| {
             let place = Point::new((cell % SIGNATURE_COLUMNS) as f64, (cell / SIGNATURE_COLUMNS) as f64);
             places.iter().any(|r| r.contains(place))

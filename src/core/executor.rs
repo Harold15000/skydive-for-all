@@ -1214,9 +1214,14 @@ where it should be",
 
     /// What was self-moving when `seen` was captured, and still is.
     fn moving_since(&self, seen: &Frame) -> Moving {
+        self.moving_by(seen, now_ms())
+    }
+
+    /// The same, with nothing of what has happened after `time`.
+    fn moving_by(&self, seen: &Frame, time: f64) -> Moving {
         let acted: Vec<f64> = self.acted.iter().copied().collect();
         let Some(capture) = self.capture(seen) else { return Moving::none() };
-        capture.motion().map_or_else(Moving::none, |m| m.moving(seen, now_ms(), &acted))
+        capture.motion().map_or_else(Moving::none, |m| m.moving(seen, time, &acted))
     }
 
     fn note_action(&mut self) {
@@ -2448,6 +2453,29 @@ mod tests {
         assert!(exec.is_as_seen(&ctx.frame), "a clock");
         show(&frames, Rect::new(200.0, 100.0, 100.0, 50.0));
         assert!(!exec.is_as_seen(&ctx.frame));
+    }
+
+    /// A menu opened and closed on the left, and a notice comes up there: it is the third change of that place in some seconds, as if
+    /// it moved on its own.
+    #[test]
+    fn what_comes_up_is_new_unless_that_place_was_already_moving() {
+        let (exec, _, frames, _) = setup(7);
+        let now = now_ms();
+        for (shade, ago) in [(40, 5000.0), (160, 4000.0), (40, 3000.0), (160, 200.0)] {
+            frames.1.observe(&screen(shade, 230, now - ago));
+        }
+        *frames.0.lock().unwrap() = Some(screen(160, 230, now - 200.0));
+        assert!(exec.has_news(&screen(40, 230, now - 1500.0)));
+
+        let (exec, _, frames, _) = setup(7);
+        play(&frames, now - 4000.0, now);
+        let seen = screen(40, 230, now - 1500.0);
+        *frames.0.lock().unwrap() = Some(seen.clone());
+        assert!(!exec.has_news(&seen), "nothing has been painted");
+        *frames.0.lock().unwrap() = Some(screen(160, 230, now));
+        assert!(!exec.has_news(&seen), "it is the video");
+        *frames.0.lock().unwrap() = Some(screen(160, 20, now));
+        assert!(exec.has_news(&seen));
     }
 
     /// On Linux the captures show the capsule, which says something new each time.
