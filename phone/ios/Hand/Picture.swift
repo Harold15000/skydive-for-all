@@ -45,8 +45,8 @@ extension Phone {
         let screen = state.turn.screen
         var cover = [focus.element.frame.insetBy(dx: -4, dy: -4)]
         if let keyboard = focus.keyboard, keyboard.isSound {
-            // The letter of the first row comes out of the keyboard.
-            let top = keyboard.minY - 64
+            // The big letter of a key of the first row comes some 60 points out of the keyboard.
+            let top = keyboard.minY - 80
             cover.append(CGRect(x: 0, y: top, width: screen.width, height: screen.maxY - top))
         }
         return cover.filter(\.isSound).map { $0.integral.intersection(screen) }.filter { !$0.isEmpty }

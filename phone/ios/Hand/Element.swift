@@ -39,7 +39,8 @@ struct Element {
         label = isField ? Element.nameOfField(node) : Element.clean(node.label)
         frame = node.frame
         isEnabled = !traits.contains(.notEnabled)
-        isSelected = traits.contains(.selected)
+        // A switch that is on says so in its value.
+        isSelected = traits.contains(.selected) || (role == .checkBox && node.value == "1")
         takesLines = isField && !isSecure && (kind == .textView || traits.contains(.textArea))
     }
 

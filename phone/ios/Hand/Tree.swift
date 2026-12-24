@@ -5,6 +5,8 @@ struct Tree {
     let nodes: [HandNode]
     private let places: [String: Int]
     private var around: [Around] = []
+    /// Rows with a switch that say that they are the switch.
+    private var disguised: Set<Int> = []
 
     private struct Around {
         var isTabBar = false
@@ -28,7 +30,18 @@ struct Tree {
             around.append(mine)
             elements.append(Element(node, inTabBar: mine.isTabBar))
         }
+        nameTheSwitches()
         nameTheNameless()
+    }
+
+    /// A row with a switch often comes as two, one in the other: the whole row, with the name, which does nothing when it is touched in the
+    /// middle, and the switch, without one. For a person they are one thing, called as the first and touched in the second.
+    private mutating func nameTheSwitches() {
+        for place in elements.indices where elements[place].role == .checkBox && elements[place].isNameless {
+            guard let row = around[place].control, elements[row].role == .checkBox, !elements[row].label.isEmpty else { continue }
+            elements[place].label = elements[row].label
+            disguised.insert(row)
+        }
     }
 
     /// Rows and some buttons have no name of their own: they are called as what is written in them, and if nothing is, as their pictures.
@@ -47,7 +60,9 @@ struct Tree {
     }
 
     /// Where the ones that a person could touch are, on the screen or not. Without the keys of the keyboard.
-    var touchable: [Int] { elements.indices.filter { elements[$0].role.isControl && !around[$0].isKeyboard } }
+    var touchable: [Int] {
+        elements.indices.filter { elements[$0].role.isControl && !around[$0].isKeyboard && !disguised.contains($0) }
+    }
 
     func place(of id: String) -> Int? { places[id] }
 
