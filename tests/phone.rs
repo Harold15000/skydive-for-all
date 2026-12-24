@@ -161,8 +161,8 @@ fn a_row_is_found_by_what_is_written_in_it() {
     app.phone().when_touched("Share", |phone| {
         phone.show(vec![]);
         let row = phone.put(Item::new("ListItem", "", [0.0, 100.0, 402.0, 60.0]));
-        phone.put(Item::text("Groceries", [16.0, 100.0, 200.0, 30.0]).within(&row));
-        phone.put(Item::text("7 items", [16.0, 130.0, 200.0, 30.0]).within(&row));
+        phone.put(Item::text("Groceries", [16.0, 100.0, 150.0, 30.0]).within(&row));
+        phone.put(Item::text("7 items", [16.0, 130.0, 150.0, 30.0]).within(&row));
     });
     app.task("click@ {Share}\nclick_when Groceries");
     assert_eq!(app.fake.done(), ["tap Share", "tap Groceries, 7 items"]);

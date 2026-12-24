@@ -7,7 +7,7 @@ use super::hands::Hands;
 use super::link::{App, Element, Front, Link, Order, State, Trouble};
 use super::{apps, guard};
 use crate::core::clock::{now_ms, sleep_ms};
-use crate::core::desktop::{AppInfo, AppLaunch, Control, Desktop};
+use crate::core::desktop::{AppInfo, AppLaunch, Control, Desktop, plain_name};
 use crate::core::geometry::{Point, Rect};
 use crate::core::rejection::Rejection;
 use crate::core::safety::{ElementRef, Pid, Target, WindowStamp};
@@ -161,6 +161,15 @@ fn nothing(pid: Pid) -> ElementRef {
     ElementRef { pid, role: NOTHING.into(), key: NOTHING.into() }
 }
 
+/// What each of them is called for whoever looks for this name. A row is called as all that is written in it, one thing after another, and
+/// a person calls it as the first one: that is its name too, unless something is called just as they say.
+fn called(all: &[Element], name: &str) -> Vec<String> {
+    let is_it = |label: &str| plain_name(label) == plain_name(name);
+    let is_there = all.iter().any(|e| is_it(&e.label));
+    let begins = |label: &str| label.match_indices(", ").any(|(end, _)| is_it(&label[..end]));
+    all.iter().map(|e| if !is_there && begins(&e.label) { name.to_string() } else { e.label.clone() }).collect()
+}
+
 pub fn takes_text(element: &Element) -> bool {
     matches!(element.role.as_str(), "Edit" | "ComboBox")
 }
@@ -234,13 +243,14 @@ impl Desktop for PhoneDesktop {
         self.hands.rest(false, PATIENCE_MS);
         let Some(state) = self.state() else { return Vec::new() };
         let all = self.link.controls(name).unwrap_or_default();
-        let control = |e: Element| Control {
+        let names = called(&all, name);
+        let control = |(e, name): (Element, String)| Control {
             element: reference(&e, state.app.pid),
-            name: e.label,
+            name,
             bounds: e.frame,
             is_enabled: e.is_enabled,
         };
-        all.into_iter().map(control).collect()
+        all.into_iter().zip(names).map(control).collect()
     }
 
     fn focus(&self) -> Target {
@@ -394,6 +404,19 @@ mod tests {
     fn paying_is_refused_as_a_password_is() {
         assert_eq!(target(&[element("1", "Button", "Pay €9.99")], None, APP).is_password, Some(true));
         assert_eq!(target(&[element("1", "Button", "Add to cart")], None, APP).is_password, Some(false));
+    }
+
+    #[test]
+    fn a_row_is_called_as_the_first_thing_that_is_written_in_it() {
+        let names = |labels: &[&str], name: &str| {
+            called(&labels.iter().map(|label| element("1", "ListItem", label)).collect::<Vec<_>>(), name)
+        };
+        assert_eq!(names(&["Groceries, 7 items", "All groceries"], "groceries"), ["groceries", "All groceries"]);
+        assert_eq!(names(&["Paris, France, 2 hr"], "Paris, France"), ["Paris, France"], "whatever that first thing has inside");
+        assert_eq!(names(&["Milk, today", "Milk, tomorrow"], "Milk"), ["Milk", "Milk"], "with two of them, nobody knows which one it is");
+        // One that is called so is the one that is wanted, and the other ones only begin in the same way.
+        assert_eq!(names(&["Done, 3 items", "Done"], "Done"), ["Done, 3 items", "Done"]);
+        assert_eq!(names(&["Notes from today"], "Notes"), ["Notes from today"]);
     }
 
     #[test]
