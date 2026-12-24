@@ -447,8 +447,10 @@ mod tests {
 
     #[test]
     fn a_text_with_that_name_is_nothing_to_click() {
-        let screen = Screen::new(vec![text("Save", row(10.0)), Item { description: "Save", ..item("AXImage", "", row(40.0), vec![]) }]);
-        assert_eq!(screen.finds("Save"), []);
+        // Some say it in their title.
+        let titled = item("AXStaticText", "Save", row(70.0), vec![]);
+        let image = Item { description: "Save", ..item("AXImage", "", row(40.0), vec![]) };
+        assert_eq!(Screen::new(vec![text("Save", row(10.0)), image, titled]).finds("Save"), []);
     }
 
     /// That is what browsers call what can be chosen in a list of a page.
