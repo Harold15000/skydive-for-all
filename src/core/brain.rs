@@ -1291,7 +1291,13 @@ if it is still to be done, or end the task."
         let time = if waiting.is_empty() { None } else { (self.options.local_time)() };
         for w in waiting {
             if s.interrupted.is_none() || w.sent.is_some() {
-                s.ledger.told(&w.text, time.clone());
+                match w.said {
+                    // It is kept already, or its first words are: what was new can be only what they went round while they said it.
+                    _ if w.text == drawing::NO_WORDS => {}
+                    Said::Retold => s.ledger.told_again(&w.text),
+                    Said::More => s.ledger.told_more(&w.text),
+                    _ => s.ledger.told(&w.text, time.clone()),
+                }
             }
         }
         let keep = (reason.is_pause() || reason == Rejection::ListeningLost).then(|| reason.text().to_string());

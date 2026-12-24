@@ -1438,6 +1438,63 @@ fn what_is_gone_round_once_the_words_were_taken_is_told_at_the_end() {
     s.brain.shutdown();
 }
 
+/// They go round something, let go of the key, and take control before the model is told of it.
+#[test]
+fn what_was_gone_round_at_the_end_of_an_order_does_not_make_another_one_of_it() {
+    // Nothing begun with those words, which wait to be given again; or a click, and only what they went round waits.
+    const NOTHING: &[&str] = &["wait 5000"];
+    const CLICK: &[&str] = &["click 150 90", "wait 5000"];
+    for (first, order) in [(NOTHING, "delete the last row"), (CLICK, "click here")] {
+        let turn = AtomicUsize::new(0);
+        let s = session(
+            move |_| match turn.fetch_add(1, Ordering::SeqCst) {
+                0 => first.iter().map(|line| line.to_string()).collect(),
+                _ => vec!["answer that".into()],
+            },
+            Arc::new(Lessons::in_memory()),
+        );
+        s.point_at(0.0);
+        let held = s.speak(order);
+        until("the first request", || s.asked(order));
+        until("the click", || s.sent().len() + 1 == first.len());
+        s.go_round();
+        s.brain.end_live(held, None, None);
+        s.brain.stop_task(Rejection::TakeoverMove, true, None);
+        until("closed", || !s.brain.is_task_open());
+        s.brain.continue_task();
+        until("the request after it", || s.asked("gives control back"));
+        let last = told(&s).pop().unwrap();
+        let kept = last.iter().find(|t| t.contains("was interrupted")).unwrap();
+        assert!(kept.contains(&format!("Instruction: {order}\n")) && !kept.contains("Then: "), "{kept}");
+        s.brain.shutdown();
+    }
+}
+
+/// The sentence comes in pieces, and at the end the whole of it is transcribed again. They take control with both waiting.
+#[test]
+fn a_sentence_that_comes_in_pieces_and_again_is_one_order() {
+    let turn = AtomicUsize::new(0);
+    let s = session(
+        move |_| match turn.fetch_add(1, Ordering::SeqCst) {
+            0 => vec!["wait 5000".into()],
+            _ => vec!["answer that".into()],
+        },
+        Arc::new(Lessons::in_memory()),
+    );
+    let held = s.speak("delete the last row");
+    until("the first request", || s.asked("delete the last row"));
+    s.brain.hear_more("of the second table", held);
+    s.brain.end_live(held, Some(("Delete the last row of the second table.".into(), Said::Retold)), None);
+    s.brain.stop_task(Rejection::TakeoverMove, true, None);
+    until("closed", || !s.brain.is_task_open());
+    s.brain.continue_task();
+    until("the request after it", || s.asked("gives control back"));
+    let last = told(&s).pop().unwrap();
+    let kept = last.iter().find(|t| t.contains("was interrupted")).unwrap();
+    assert!(kept.contains("Instruction: Delete the last row of the second table.\n") && !kept.contains("Then: "), "{kept}");
+    s.brain.shutdown();
+}
+
 #[test]
 fn what_is_gone_round_after_the_order_was_done_does_not_do_it_again() {
     for more in [None, Some("and look at this")] {
