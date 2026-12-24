@@ -7,8 +7,9 @@ use windows::Win32::Foundation::HWND;
 
 use super::capsule::Capsule;
 use super::capture::WinFrames;
+use super::opening::TASKBARS;
 use super::{apps, monitors, uia, winlist};
-use crate::core::desktop::{AppInfo, AppLaunch, Control, Desktop};
+use crate::core::desktop::{AppInfo, AppLaunch, Control, Desktop, with_menus};
 use crate::core::geometry::{Point, Rect};
 use crate::core::safety::{ElementRef, Pid, Target, WindowStamp};
 
@@ -34,11 +35,10 @@ impl Desktop for WinDesktop {
         uia::target_at(at)
     }
 
-    /// The menus of an app are windows of their own, over the one that opens them.
     fn named(&self, name: &str) -> Vec<Control> {
         let Some(front) = self.front_window() else { return Vec::new() };
-        let over = self.windows().into_iter().take_while(|w| w.id != front.id).filter(|w| w.pid == front.pid);
-        let windows: Vec<HWND> = over.map(|w| w.id).chain([front.id]).map(winlist::hwnd).collect();
+        let is_taskbar = |id| TASKBARS.contains(&winlist::class_name(winlist::hwnd(id)).as_str());
+        let windows: Vec<HWND> = with_menus(&front, &self.windows(), is_taskbar).into_iter().map(winlist::hwnd).collect();
         uia::named(&windows, name)
     }
 
