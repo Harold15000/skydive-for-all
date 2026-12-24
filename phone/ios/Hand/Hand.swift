@@ -7,6 +7,7 @@ final class Hand: XCTestCase {
 
     func testHand() throws {
         continueAfterFailure = true
+        if let why = HandKept() { return Hand.leave("what is seen on the screen would stay on the phone: \(why)") }
         let environment = ProcessInfo.processInfo.environment
         guard let token = environment["SKYDIVE_TOKEN"], token.utf8.count >= Hand.shortestToken else {
             return Hand.leave("there is no token of \(Hand.shortestToken) characters or more in SKYDIVE_TOKEN: it does not listen without one")

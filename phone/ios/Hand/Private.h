@@ -28,6 +28,10 @@ typedef void (^HandReply)(id _Nullable value, NSError *_Nullable error);
 @property (readonly) NSInteger parent;
 @end
 
+/// Why the screen would be kept somewhere, or null if it will not be. While a test lasts, XCTest makes by itself a video of all that is seen, and
+/// this one never ends. This program forbids it as soon as it is loaded, and here it asks XCTest whether it has heard.
+NSString *_Nullable HandKept(void);
+
 /// Starts the session with the system that takes the pictures and makes the gestures. It waits for it.
 NSError *_Nullable HandBegin(void);
 

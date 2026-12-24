@@ -17,7 +17,8 @@ They talk over HTTP/1.1 with JSON. This file is the contract: the app (`src/phon
 - A request with an `Origin` header comes from a web page: 403.
 - At most 16 KB of headers and 64 KB of body: with more, 400 and the connection is closed. At most 16 connections at a time: one more gets
   a 503 and is closed. Whoever has not shown the token in 10 seconds is cut off, and is the first to leave when there is no room.
-- What is typed, what is read and the token never go to a log.
+- What is typed, what is read and the token never go to a log. Nothing that is seen stays on the phone: the test that carries the hand would
+  make a video of the screen by itself, and the hand does not start if that is not forbidden.
 
 Any other app of a real phone can reach that port. The token is what keeps it closed.
 
@@ -75,6 +76,8 @@ writes another token, so the app reads the file again when the hand is not there
   that scrolls), `Text`, `Image`, `Group` (any other).
 - `label`: what it is called. A row or a button without a name is called as the texts that it has inside, or as its pictures. For a field,
   never what is written in it.
+- `selected`: it is the chosen one, or the switch is on. A row that is one with its switch gives only the switch, with the name of the row: a
+  touch anywhere else in it does nothing.
 - `secure`: it takes a password or a passcode.
 - `lines`: Return writes another line in it, and does not leave it.
 

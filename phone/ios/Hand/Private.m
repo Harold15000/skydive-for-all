@@ -66,6 +66,12 @@
 - (NSArray *)allInstalledApplications;
 @end
 
+@protocol HandPolicy
++ (id)activePolicy;
+- (BOOL)allowsScreenRecordingWithDisallowedReason:(NSString **)why;
+- (BOOL)allowsScreenshotWithScreenRecordingActive:(BOOL)active;
+@end
+
 @interface XCUIDevice (Hand)
 @property (readonly) id<HandAccessibility> accessibilityInterface;
 - (void)pressLockButton;
@@ -101,6 +107,31 @@ static id careful(id (NS_NOESCAPE ^body)(void), NSError **error) {
         return nil;
     }
 }
+
+// MARK: Nothing of the screen is kept
+
+@interface HandKeepsNothing : NSObject
+@end
+
+@implementation HandKeepsNothing
+/// XCTest looks at these when a test is about to begin, so they have to be there before. They are only for this program: nothing is written on the
+/// phone.
++ (void)load {
+    [NSUserDefaults.standardUserDefaults registerDefaults:@{@"DisableDiagnosticScreenRecordings": @YES, @"DisableDiagnosticScreenshots": @YES}];
+}
+@end
+
+NSString *HandKept(void) {
+    NSNumber *isAllowed = careful(^id {
+        id<HandPolicy> policy = [(id)NSClassFromString(@"_TtC14XCUIAutomation33XCUIDiagnosticScreenCapturePolicy") activePolicy];
+        NSString *why = nil;
+        return policy ? @([policy allowsScreenRecordingWithDisallowedReason:&why] || [policy allowsScreenshotWithScreenRecordingActive:NO]) : nil;
+    }, NULL);
+    if (!isAllowed) return @"XCTest does not say whether it keeps it, so this version of Xcode is not one that the hand knows";
+    return isAllowed.boolValue ? @"XCTest makes a video of it, or pictures" : nil;
+}
+
+// MARK: Elements
 
 static NSString *const prefix = @"XC_kAXXCAttribute";
 
