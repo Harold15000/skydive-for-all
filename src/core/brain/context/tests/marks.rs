@@ -257,6 +257,74 @@ fn what_is_drawn_goes_with_the_screen_as_it_is_now() {
     }
 }
 
+/// Its image is of a piece of the screen, as `GET /screen` gives it.
+#[test]
+fn a_magnifier_works_on_a_piece_of_the_screen() {
+    for (region, drawn) in [([0, 0, 200, 100], 1), ([200, 100, 200, 100], 1), ([9000, 0, 200, 100], 0)] {
+        let board = Board::new();
+        board.set_view(Arc::new(View));
+        let body = json!({"image": [200, 100], "region": region, "lines": ["zoom 10 10 40 30"]});
+        let reply = draw(Some(&board), &Frames::grey(), &body).1;
+        assert_eq!(reply["drawn"], drawn, "{region:?}: {reply}");
+    }
+}
+
+/// A system where the marks come out in the captures, and what it was asked for.
+#[derive(Default)]
+struct Paper {
+    is_hidden: Arc<std::sync::atomic::AtomicBool>,
+    covered: Mutex<Vec<String>>,
+}
+
+impl crate::core::marks::MarksView for Paper {
+    fn show(&self, _: Vec<crate::core::marks::Shown>) {}
+    fn in_captures(&self) -> bool {
+        true
+    }
+    fn hidden(&self, take: &mut dyn FnMut(f64)) {
+        self.is_hidden.store(true, std::sync::atomic::Ordering::SeqCst);
+        take(now_ms());
+        self.is_hidden.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+    fn occupied(&self, marks: &[crate::core::marks::Shown], _: Rect) -> Vec<Rect> {
+        marks.iter().map(|m| m.mark.shape.subject()).collect()
+    }
+    fn cover(&self, marks: &[crate::core::marks::Shown], _: Rect, _: Rect, _: f64, _: f64) -> Option<crate::core::marks::Cover> {
+        self.covered.lock().unwrap().extend(marks.iter().filter_map(|m| m.mark.name.clone()));
+        Some(crate::core::marks::Cover::default())
+    }
+}
+
+/// White where nothing is drawn over it.
+struct Drawn(Arc<std::sync::atomic::AtomicBool>);
+
+impl FrameSource for Drawn {
+    fn latest(&self) -> Option<Arc<Frame>> {
+        let shade = if self.0.load(std::sync::atomic::Ordering::SeqCst) { 255 } else { 10 };
+        Some(Arc::new(Frame::from_capture(Bgra::filled(400, 200, shade, shade, shade), DISPLAY, now_ms())))
+    }
+
+    fn checked_at(&self) -> f64 {
+        now_ms() + 1000.0
+    }
+}
+
+#[test]
+fn what_the_app_has_drawn_is_not_taken_for_the_screen() {
+    let (board, paper) = (Board::new(), Arc::new(Paper::default()));
+    board.set_view(paper.clone());
+    let ask = |lines: Value| draw(Some(&board), &Drawn(paper.is_hidden.clone()), &json!({"lines": lines})).1;
+    ask(json!(["circle@old 100 50 20"]));
+    paper.covered.lock().unwrap().clear();
+    // The image that goes with these lines still has the first circle on it.
+    ask(json!(["clear_marks", "circle@new 110 55 20"]));
+    assert!(paper.covered.lock().unwrap().contains(&"/old".to_string()));
+    // A magnifier does not show the marks, but what is under them.
+    assert_eq!(ask(json!(["zoom@big 100 50 40 20"]))["drawn"], 1);
+    let big = board.visible(now_ms()).into_iter().find_map(|m| m.picture).unwrap();
+    assert_eq!(big.image.data[0], 255);
+}
+
 /// The pause comes while the lines of another program are on their way.
 #[test]
 fn nothing_is_drawn_on_hold() {

@@ -3,6 +3,7 @@
 //! takes them away with all the others, before its input or with `clear_marks`, and the model only knows that they are
 //! there: neither it nor the user wrote what they say.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Value, json};
@@ -12,7 +13,7 @@ use super::{Board, now_ms};
 use crate::core::commands::{Command, Step};
 use crate::core::geometry::{Geometry, Point, Rect};
 use crate::core::ledger::cut;
-use crate::core::marks::{Extra, MOST_SIZE, Mark, OUTSIDE, Shape};
+use crate::core::marks::{Extra, MOST_SIZE, Mark, OUTSIDE, Seen, Shape};
 use crate::core::screen::{Frame, FrameSource, settled};
 
 const MOST_LINES: usize = 60;
@@ -51,17 +52,38 @@ pub fn draw(board: Option<&Board>, frames: &dyn FrameSource, body: &Value) -> (u
     };
     let screens = frames.listed();
     let is_shown = |at: Point| screens.is_empty() || screens.iter().any(|s| s.is_seen && s.monitor.rect.contains(at));
+    let steps: Vec<Result<Step, String>> = lines.iter().map(|line| Step::parse(line).map_err(|e| e.message)).collect();
+    let sight = Sight::of(board, frames, &steps);
     let mut drawn = 0;
     let mut not_drawn = vec![];
-    // What a magnifier shows comes from the image of now, if it is of the same screen.
-    let image = frames.latest().filter(|f| f.geometry.display == geometry.display);
-    for line in lines {
-        match put(board, line, &geometry, image.as_deref(), &is_shown) {
+    for (line, step) in lines.into_iter().zip(steps) {
+        match step.and_then(|step| put(board, step, &geometry, &sight, &is_shown)) {
             Ok(()) => drawn += 1,
             Err(why) => not_drawn.push(json!({"line": cut(line, 200), "why": why})),
         }
     }
     (200, json!({"ok": true, "drawn": drawn, "not_drawn": not_drawn}))
+}
+
+/// The screen before any of the lines is drawn.
+struct Sight {
+    /// With what is already drawn, on some systems, and what that is.
+    seen: Option<Seen>,
+    /// Without it, if something is going to be magnified.
+    clean: Option<Arc<Frame>>,
+}
+
+impl Sight {
+    fn of(board: &Board, frames: &dyn FrameSource, steps: &[Result<Step, String>]) -> Sight {
+        let image = frames.latest();
+        let seen = image.as_ref().and_then(|f| drawing::seen(f, board.cover(now_ms(), f.geometry.display)));
+        let magnifies = |step: &Step| matches!(step.command, Command::Mark(Shape::Zoom { .. }));
+        let clean = steps.iter().flatten().any(magnifies).then(|| {
+            let hidden = board.without_marks(now_ms(), |since| settled(frames, since, None, MOST_WAIT_MS, &|| false));
+            hidden.flatten().or(image)
+        });
+        Sight { seen, clean: clean.flatten() }
+    }
 }
 
 /// `GET /marks`: where each one that came this way is now, on the desktop, after going with what it is on.
@@ -99,30 +121,27 @@ fn described(body: &Value) -> Option<(Option<(u32, u32)>, Option<Rect>)> {
     }
 }
 
-fn put(
-    board: &Board,
-    line: &str,
-    geometry: &Geometry,
-    image: Option<&Frame>,
-    is_shown: &dyn Fn(Point) -> bool,
-) -> Result<(), String> {
+fn put(board: &Board, step: Step, geometry: &Geometry, sight: &Sight, is_shown: &dyn Fn(Point) -> bool) -> Result<(), String> {
     /// Those without a name have one that nobody can write, with a space.
     static NAMELESS: AtomicU64 = AtomicU64::new(0);
-    let step = Step::parse(line).map_err(|e| e.message)?;
     let named = |id: &str| format!("{OUTSIDE}{id}");
     let is_there = |found: bool| if found { Ok(()) } else { Err("there is no mark with that id".to_string()) };
     match &step.command {
         Command::Mark(shape) => {
             let shape = shape.to_desktop(geometry).ok_or("it is outside the image")?;
-            if !is_shown(shape.home()) {
+            let home = shape.home();
+            if !is_shown(home) {
                 return Err("it is on no screen that the app may see".into());
             }
+            // The image can be of another screen.
             let picture = match &shape {
-                Shape::Zoom { area, .. } => Some(image.and_then(|f| drawing::picture(area, f)).ok_or("there is no image of that place")?),
+                Shape::Zoom { area, .. } => {
+                    let clean = sight.clean.as_ref().filter(|f| f.geometry.display.contains(home));
+                    Some(clean.and_then(|f| drawing::picture(area, f)).ok_or("there is no image of that place")?)
+                }
                 _ => None,
             };
-            // What is already drawn is in that image, on some systems.
-            let seen = image.and_then(|f| drawing::seen(f, board.cover(now_ms(), f.geometry.display)));
+            let seen = sight.seen.clone().filter(|s| s.display.contains(home));
             let extra = Extra { style: step.style.to_desktop(geometry), picture, seen };
             let id = step.id.unwrap_or_else(|| format!(" {}", NAMELESS.fetch_add(1, Ordering::Relaxed)));
             board.draw(Some(&named(&id)), shape, extra, now_ms());

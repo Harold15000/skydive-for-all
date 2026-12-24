@@ -2884,11 +2884,12 @@ which the image does not show (they fade by themselves): circle 640 360 30."
             assert!(board.cue(Trigger::Click(area), Action::Strike("one".into()), 6.0));
             board.await_user(click_in(area), 0.0, 10.0);
             goes(&board, id, (0.0, -200.0), false, 20.0);
+            // The step of the walk is where that one is, too.
+            let is_struck = || board.visible(40.0).iter().any(|m| m.id == id && m.struck_at.is_some());
             assert!(board.user_clicked(Some(there), 30.0));
-            assert_eq!(board.user_done(30.0), Some(Progress::Pending), "there is nothing there any more");
+            assert_eq!((board.user_done(30.0), is_struck()), (Some(Progress::Pending), false), "there is nothing there any more");
             assert!(board.user_clicked(Some(here), 40.0));
-            assert_eq!(board.user_done(40.0), Some(Progress::Clicked));
-            assert!(board.visible(40.0).iter().any(|m| m.id == id && m.struck_at.is_some()), "the step of the walk too");
+            assert_eq!((board.user_done(40.0), is_struck()), (Some(Progress::Clicked), true));
         }
     }
 
@@ -2896,12 +2897,13 @@ which the image does not show (they fade by themselves): circle 640 360 30."
     fn a_step_on_a_mark_of_another_reply_is_where_the_model_sees_it() {
         let (board, _) = board();
         let id = board.add(Shape::Box(Rect::new(2000.0, 500.0, 100.0, 40.0)), 0.0);
-        goes(&board, id, (0.0, -200.0), false, 10.0);
+        goes(&board, id, (0.0, -30.0), false, 10.0);
         // The next image has it already where it is.
         board.drawing(20.0);
-        board.await_user(click_in(Rect::new(2000.0, 300.0, 100.0, 40.0)), 15.0, 30.0);
-        goes(&board, id, (0.0, -260.0), false, 40.0);
-        assert!(board.user_clicked(Some(Point::new(2050.0, 262.0)), 50.0));
+        board.await_user(click_in(Rect::new(2000.0, 470.0, 100.0, 40.0)), 15.0, 30.0);
+        goes(&board, id, (0.0, -90.0), false, 40.0);
+        // Up to its lower edge: it has gone up only what the page has since then.
+        assert!(board.user_clicked(Some(Point::new(2050.0, 449.0)), 50.0));
         assert_eq!(board.user_done(50.0), Some(Progress::Clicked));
     }
 
@@ -2945,7 +2947,8 @@ which the image does not show (they fade by themselves): circle 640 360 30."
         let from = 100_000.0;
         assert!(board.glide("ball", &[Point::new(2400.0, 300.0)], 2_000.0, true, from));
         let shown = &board.snapshot(from)[0];
-        assert!(shown.next_change(from + 100.0).is_some() && shown.next_change(from + REST_MS + 1.0).is_none());
+        assert!(shown.next_change(from + 2_500.0).is_some(), "also in its second lap");
+        assert!(shown.next_change(from + REST_MS + 1.0).is_none());
         let at = |now: f64| shown.mark.placed(now).anchor();
         assert_ne!(at(from + 100.0), at(from + 600.0));
         assert_eq!(at(from + REST_MS + 100.0), at(from + REST_MS + 600.0), "where it is painted is where it is told to be");
