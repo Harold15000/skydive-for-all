@@ -141,6 +141,7 @@ fn what_it_cannot_read_changes_nothing() {
         ("/v1/key", json!({"key": "hyper"}), 422),
         ("/v1/key", json!({"key": "a", "modifiers": ["fn"]}), 422),
         ("/v1/key", json!({"key": "\u{f700}"}), 422),
+        ("/v1/key", json!({"key": "backspace", "modifiers": ["option"]}), 422),
         ("/v1/button", json!({"button": "power"}), 400),
         ("/v1/open", json!({"id": "com.example.nothing"}), 404),
         ("/v1/what", json!({}), 404),
@@ -358,6 +359,27 @@ fn a_password_is_neither_written_nor_read_nor_shown() {
 }
 
 #[test]
+fn one_key_erases_what_is_before_the_cursor_and_another_what_is_after() {
+    let fake = form();
+    fake.phone().keyboard_to("Name");
+    let mut line = Line::with(&fake);
+    let mut after = |path: &str, body: Value| {
+        assert_eq!(line.order(path, body).status, 200);
+        fake.phone().item("Name").value.clone()
+    };
+    assert_eq!(after("/v1/type", json!({"text": "Milk"})), "Milk");
+    assert_eq!(after("/v1/key", json!({"key": "backspace"})), "Mil");
+    assert_eq!(after("/v1/key", json!({"key": "delete"})), "Mil");
+    // The one of the keyboard on the screen has the name of the second, and does what the first does.
+    let [x, y, w, h] = fake.phone().at(10.0, 860.0)[0].frame;
+    let finger = [[x + w / 2.0, y + h / 2.0, 0.0], [x + w / 2.0, y + h / 2.0, 20.0]];
+    assert_eq!(after("/v1/touch", json!({"fingers": [finger]})), "Mi");
+    assert_eq!(after("/v1/key", json!({"key": "a", "modifiers": ["cmd"]})), "Mi");
+    assert_eq!(after("/v1/key", json!({"key": "delete"})), "");
+    assert_eq!(fake.done()[3], "tap delete");
+}
+
+#[test]
 fn with_the_picture_it_says_where_the_keyboard_is() {
     let fake = form();
     let mut line = Line::with(&fake);
@@ -367,7 +389,7 @@ fn with_the_picture_it_says_where_the_keyboard_is() {
     let shot = line.ask("/v1/screen");
     assert_eq!((shot.header("X-Keyboard"), shot.header("X-Cover")), (Some("0,568,402,306"), None), "it is no secret");
     let again = line.ask(&format!("/v1/screen?seen={}", shot.header("X-Hash").unwrap()));
-    assert_eq!((again.status, again.header("X-Keyboard")), (304, Some("0,568,402,306")));
+    assert_eq!((again.status, again.header("X-Keyboard")), (304, None), "who has the picture has been told already");
     // It is what has come over the page: what is above it is as it was. Right at its edge, a JPEG mixes a bit of both.
     let [before, now] = [&without, &shot].map(|shot| Picture::read(&shot.body));
     let differs = |part: [f64; 4]| before.part(part).iter().zip(now.part(part)).filter(|(a, b)| !is_alike(**a, *b)).count();

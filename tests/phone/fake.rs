@@ -62,6 +62,8 @@ const PATIENCE: Duration = Duration::from_secs(10);
 const PARTS: [&str; 8] = ["id", "role", "label", "frame", "enabled", "selected", "secure", "lines"];
 const NAMED_KEYS: [&str; 10] = ["return", "tab", "space", "backspace", "delete", "escape", "left", "right", "up", "down"];
 const MODIFIERS: [&str; 4] = ["cmd", "shift", "option", "control"];
+/// With another key held, iOS does nothing with these.
+const ERASERS: [&str; 2] = ["backspace", "delete"];
 /// The roles of what can be touched.
 const CONTROLS: [&str; 10] =
     ["Button", "Hyperlink", "MenuItem", "CheckBox", "RadioButton", "TabItem", "ListItem", "Edit", "ComboBox", "Slider"];
@@ -747,7 +749,8 @@ impl Phone {
         }
         for item in reached {
             match item.role.as_str() {
-                "Key" => return self.press(&item.label, false),
+                // The one on the screen that is called so is the one that erases what is before.
+                "Key" => return self.press(if item.label == "delete" { "backspace" } else { &item.label }, false),
                 "Button" if self.over.iter().any(|i| i.id == item.id) => return self.dismiss(),
                 "Button" if self.front == HOME => {
                     let id = self.apps.iter().find(|a| a.name == item.label).map(|a| a.id.clone());
@@ -821,7 +824,8 @@ impl Phone {
             "backspace" | "delete" => {
                 let is_all = std::mem::take(&mut self.is_all_selected);
                 if let Some(field) = self.field() {
-                    if is_all { field.value.clear() } else { _ = field.value.pop() }
+                    // What is written is always before the cursor, and `delete` erases what is after it.
+                    if is_all { field.value.clear() } else if key == "backspace" { _ = field.value.pop() }
                 }
             }
             _ if key.chars().count() == 1 => self.write(key),
@@ -1248,7 +1252,8 @@ fn read_order(path: &str, body: &[u8]) -> Result<What, Answer> {
             let modifiers: Vec<String> = serde_json::from_value(modifiers).map_err(|e| bad(&format!("modifiers: {e}")))?;
             let is_key = (key.chars().count() == 1 && !key.chars().any(is_hidden)) || NAMED_KEYS.contains(&key.as_str());
             let is_known = is_key && modifiers.iter().all(|m| MODIFIERS.contains(&m.as_str()));
-            if is_known { Ok(What::Key { key, modifiers }) } else { Err(refusal(422, "bad_key", "there is no such key")) }
+            let does_something = modifiers.is_empty() || !ERASERS.contains(&key.as_str());
+            if is_known && does_something { Ok(What::Key { key, modifiers }) } else { Err(refusal(422, "bad_key", "there is no such key")) }
         }
         "/v1/button" if text("button")? == "home" => Ok(What::Home),
         "/v1/button" => Err(bad("there is no such button")),
@@ -1551,7 +1556,7 @@ impl Hand {
     fn screen(&self, request: &Request) -> Answer {
         let quality = if request.asked("quality").is_some() { request.number("quality") } else { Some(60.0) };
         let Some(quality) = quality.filter(|q| (1.0..=100.0).contains(q)) else { return bad("quality goes from 1 to 100") };
-        let (view, headers) = {
+        let (view, headers, keyboard) = {
             let phone = self.phone();
             let [w, h] = phone.turned();
             let mut headers = vec![("X-Turn", phone.turn.to_string()), ("X-Size", format!("{w}x{h}")), ("X-App", phone.told().id.clone())];
@@ -1560,8 +1565,8 @@ impl Hand {
             if !cover.is_empty() {
                 headers.push(("X-Cover", cover.join(";")));
             }
-            headers.extend(phone.keyboard_at().map(|place| ("X-Keyboard", told(place))));
-            (phone.view(quality as u8), headers)
+            let keyboard = phone.keyboard_at().map(|place| ("X-Keyboard", told(place)));
+            (phone.view(quality as u8), headers, keyboard)
         };
         // Drawing it takes a while, and the phone goes on meanwhile.
         let kept = lock(&self.last).as_ref().filter(|(of, _)| *of == view).map(|(_, picture)| picture.clone());
@@ -1572,7 +1577,7 @@ impl Hand {
         if is_known {
             return Answer { status: 304, headers: headers.collect(), body: Vec::new() };
         }
-        let headers = headers.chain([("Content-Type", "image/jpeg".to_string())]).collect();
+        let headers = headers.chain(keyboard).chain([("Content-Type", "image/jpeg".to_string())]).collect();
         Answer { status: 200, headers, body: shot.jpeg.clone() }
     }
 
