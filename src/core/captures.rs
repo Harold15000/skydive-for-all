@@ -57,8 +57,9 @@ impl Captures {
     fn now(&self) -> Vec<Screen> {
         let rules = self.rules.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let mut state = self.lock();
-        let seen = rules().seen;
-        let screens: Vec<Screen> = in_order(self.displays.monitors())
+        let monitors = in_order(self.displays.monitors());
+        let seen = rules().seen.by_id(&monitors);
+        let screens: Vec<Screen> = monitors
             .into_iter()
             .map(|monitor| {
                 let kept = || state.kept.iter().find(|(m, _)| m.is_as(&monitor)).map(|(_, frames)| frames.clone());
@@ -240,6 +241,20 @@ mod tests {
 
     fn seen(screens: &[Screen]) -> Vec<(&str, bool)> {
         screens.iter().map(|s| (s.monitor.id.as_str(), s.frames.is_some())).collect()
+    }
+
+    /// The app shows both names of a monitor, and people write the one that they know.
+    #[test]
+    fn one_that_is_left_out_by_its_other_name_is_not_captured() {
+        for written in ["all, -LG", "all, -lg_ultragear", "all, -HDMI-A-1", "all, -HDMI_A1", "all, -hdmia1."] {
+            let lg = Monitor { name: "LG ULTRAGEAR".into(), ..monitor("HDMI-A-1", 192.0) };
+            let desk = Desk::with(vec![monitor("DP-1", 0.0), lg], "DP-1");
+            let captures = captures(&desk);
+            captures.obey(Arc::new(move || Rules { seen: Seen::parse(written), ..Rules::default() }));
+            captures.wake();
+            assert_eq!(seen(&captures.screens()), [("DP-1", true), ("HDMI-A-1", false)], "{written}");
+            assert_eq!(desk.ids(), ["DP-1"], "{written}");
+        }
     }
 
     #[test]

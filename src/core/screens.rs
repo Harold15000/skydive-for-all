@@ -25,6 +25,17 @@ impl Monitor {
         let look = |m: &Monitor| (m.rect, m.width, m.height, m.scale);
         self.id == other.id && look(self) == look(other)
     }
+
+    /// Whether `name` can mean this one: it is its id or the name people know it by, or some words of one, however they write it.
+    fn can_be(&self, name: &str) -> bool {
+        let words = |text: &str| {
+            let all = text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty());
+            all.map(str::to_lowercase).collect::<Vec<_>>()
+        };
+        let written = words(name);
+        let is_in = |own: Vec<String>| own.concat() == written.concat() || own.windows(written.len()).any(|some| some == written);
+        !written.is_empty() && [&self.id, &self.name].into_iter().any(|own| is_in(words(own)))
+    }
 }
 
 /// A monitor as the user sees it in a list.
@@ -283,6 +294,22 @@ impl Seen {
             Seen::Only(ids) => ids.join(", "),
             Seen::But(ids) => ids.iter().fold("all".into(), |text, id| format!("{text}, -{id}")),
         }
+    }
+
+    /// The same, also with the ids of the monitors that are left out by something else: the name that people know one by, or
+    /// `DP2` for `DP-2`. Whoever wrote it believes that it is not seen. `monitors` are all the ones there are now.
+    pub fn by_id(&self, monitors: &[Monitor]) -> Seen {
+        let Seen::But(names) = self else { return self.clone() };
+        let is_id = |name: &str| monitors.iter().any(|m| m.id.eq_ignore_ascii_case(name));
+        let others = names.iter().filter(|name| !is_id(name));
+        let meant = others.flat_map(|name| monitors.iter().filter(|m| m.can_be(name)).map(|m| m.id.clone()));
+        Seen::But(names.iter().cloned().chain(meant).collect())
+    }
+
+    /// What is left out by a name that none of these monitors has.
+    pub fn unknown(&self, monitors: &[Monitor]) -> Vec<&str> {
+        let Seen::But(names) = self else { return vec![] };
+        names.iter().map(String::as_str).filter(|name| !monitors.iter().any(|m| m.can_be(name))).collect()
     }
 
     pub fn allows(&self, id: &str) -> bool {
@@ -581,6 +608,37 @@ mod tests {
         for good in ["", "all", "ALL,", "DP-1, hdmi-a-1", "all, -DP-2", "-all", "-all, DP-1", "DP-1, -DP-2"] {
             assert!(Seen::read(good).1.is_empty(), "{good}");
         }
+    }
+
+    /// The app shows two names of each monitor, and which one is for the settings is easy to miss. To let it see one, it has to be the id.
+    #[test]
+    fn what_is_left_out_by_another_name_is_not_seen_either() {
+        let named = |id: &str, name: &str| Monitor {
+            id: id.into(),
+            name: name.into(),
+            rect: Rect::new(0.0, 0.0, 100.0, 100.0),
+            width: 100,
+            height: 100,
+            scale: 1.0,
+        };
+        let all = [named("DP-1", "Dell U2720Q (DP-1)"), named("DP-12", "Dell U2720Q (DP-12)"), named("HDMI-A-1", "LG ULTRAGEAR")];
+        let sees = |value: &str| {
+            let seen = Seen::parse(value).by_id(&all);
+            all.iter().map(|m| seen.allows(&m.id)).collect::<Vec<_>>()
+        };
+        for lg in ["-LG", "-ultragear", "-LG-UltraGear", "-lgultragear", "-HDMI", "-hdmi_a_1"] {
+            assert_eq!(sees(&format!("all, {lg}")), [true, true, false], "{lg}");
+        }
+        assert_eq!(sees("all, -Dell"), [false, false, true]);
+        // The id of one is only that one.
+        assert_eq!(sees("all, -DP-1"), [false, true, true]);
+        assert_eq!(sees("all, -DP12"), [true, false, true]);
+        // One that is not plugged in, and nothing at all.
+        for other in ["-DP-3", "-BANK", "-_", "-."] {
+            assert_eq!(sees(&format!("all, {other}")), [true, true, true], "{other}");
+        }
+        assert_eq!(sees("LG"), [false, false, false]);
+        assert_eq!(sees("all"), [true, true, true]);
     }
 
     /// Any list written by hand, of up to three words.

@@ -1046,10 +1046,55 @@ fn with_one_screen_a_line_that_chooses_one_is_only_prose() {
     s.brain.shutdown();
 }
 
+/// It can be one that is not plugged in, or a mistake that lets the app see it.
+#[test]
+fn a_screen_left_out_by_a_name_that_none_has_is_told() {
+    for (written, told) in [("all, -left, -BANK", Some(json!(["BANK"]))), ("all, -left", None), ("left", None), ("all", None)] {
+        let several = Several::three();
+        let s = over_tuned(&several, turns(&[]), |o| {
+            o.rules = Arc::new(move || Rules { seen: Seen::parse(written), ..Rules::default() });
+        });
+        s.brain.submit("mira la pantalla");
+        s.ending();
+        assert_eq!(s.logged("screens_unknown").first().map(|l| l["names"].clone()), told, "{written}");
+        s.brain.shutdown();
+    }
+}
+
+/// A copy of all the screens has the one that is off limits too, and once pasted the model sees it.
+#[test]
+fn the_key_that_copies_every_screen_is_not_pressed_with_one_off_limits() {
+    for (hidden, key, is_sent) in [
+        (true, "printscreen", false),
+        (true, "win+printscreen", false),
+        // Only the window in front.
+        (true, "alt+printscreen", true),
+        (true, "ctrl+3", true),
+        (false, "printscreen", true),
+    ] {
+        let several = Several::three();
+        if hidden {
+            several.hide("right");
+        }
+        let s = over(&several, turns(&[&[&format!("key {key}")]]));
+        s.brain.submit("haz una captura de pantalla");
+        s.ending();
+        let sent = s.sent();
+        assert_eq!(sent.contains(&InputAction::Key(KeyChord::parse(key).unwrap())), is_sent, "{key}, one off limits: {hidden}: {sent:?}");
+        if !is_sent {
+            assert!(s.asked("it copies all the screens, also one that you may not see"), "{key}");
+        }
+        s.brain.shutdown();
+    }
+}
+
 /// The user puts a screen off limits, at once or halfway with the app on hold, while what was done on it waits to be learned.
 #[test]
 fn what_was_clicked_on_a_screen_now_off_limits_does_not_go_out_to_be_learned() {
-    for (is_cut, left_out, goes) in [(false, "left", 0), (true, "left", 0), (false, "right", 3)] {
+    // Also by the name that people know it by.
+    for (is_cut, left_out, written, goes) in
+        [(false, "left", "-left", 0), (true, "left", "-left", 0), (false, "left", "-monitor-left", 0), (false, "right", "-right", 3)]
+    {
         let several = Several::three();
         let mut turns_of = vec![&["screen 1", "click 400 240"][..], &["screen 1", "click 300 200"], &["screen 1", "click 200 100"]];
         if is_cut {
@@ -1071,12 +1116,12 @@ fn what_was_clicked_on_a_screen_now_off_limits_does_not_go_out_to_be_learned() {
         }
         s.ending();
         assert!(s.model.reflections.lock().unwrap().is_empty(), "nothing has gone out yet");
-        *seen.lock().unwrap() = Seen::All.with(left_out, false);
+        *seen.lock().unwrap() = Seen::parse(&format!("all, {written}"));
         several.hide(left_out);
         until("the reflection", || !s.model.reflections.lock().unwrap().is_empty());
         let sent = s.model.reflections.lock().unwrap()[0].clone();
         let captions: Vec<&str> = sent.images.iter().map(|(caption, _)| caption.as_str()).collect();
-        assert_eq!(captions.len(), goes, "without {left_out}: {captions:?}");
+        assert_eq!(captions.len(), goes, "{written}: {captions:?}");
         assert_eq!(sent.input.contains("What its clicks hit"), goes > 0, "{}", sent.input);
         s.brain.shutdown();
     }

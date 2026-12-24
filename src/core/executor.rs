@@ -14,7 +14,7 @@ use super::motion::{ECHO_MS, Moving, WINDOW_MS};
 use super::os::Os;
 use super::rejection::Rejection;
 use super::safety::{
-    edits, hit, is_blocked_app, is_blocked_chord, keeps_focus, quick_check, window_top, ElementRef, Hit, Pid, Target,
+    copies_every_screen, edits, hit, is_blocked_app, is_blocked_chord, keeps_focus, quick_check, window_top, ElementRef, Hit, Pid, Target,
     Verdict, WindowStamp,
 };
 use super::screen::{Frame, FrameSource, MATERIAL_CELLS, PATCH_H, PATCH_W, Screen, capture_of, settled, still};
@@ -37,6 +37,8 @@ const OWN_KEYBOARD: &str = concat!(app_name!(), " has the keyboard; type into th
 
 /// What is told to the model when the keys would go to a screen it may not see.
 const KEYBOARD_HIDDEN: &str = "the app with the keyboard is on a screen you may not see; click or open the one you need first";
+
+const COPIES_HIDDEN: &str = "it copies all the screens, also one that you may not see; alt+printscreen copies only the window in front";
 
 /// With several monitors, a capture that has not looked for this long may have stopped because nobody needed it, and what it has
 /// is old.
@@ -1305,6 +1307,9 @@ where it should be",
                 if let Command::Key(chord) = command {
                     if is_blocked_chord(chord) {
                         return Err(refuse("blocked_key", "that shortcut is off limits", Rejection::BlockedKey));
+                    }
+                    if copies_every_screen(self.os, chord) && self.frames.screens().iter().any(|s| s.frames.is_none()) {
+                        return Err(refuse("hidden_screen", COPIES_HIDDEN, Rejection::HiddenScreen));
                     }
                 }
                 let front = self.desktop.front_app();

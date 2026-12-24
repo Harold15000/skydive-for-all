@@ -20,7 +20,7 @@ use super::log::Log;
 use super::memory::{self, Change, Memory};
 use super::model::{Model, ModelOptions, TextRequest};
 use super::os::Os;
-use super::screens::{ReadRules, Seen};
+use super::screens::{Monitor, ReadRules, Seen};
 
 /// The quiet required: no task, no words, and no talk key.
 pub const QUIET_MS: f64 = 6000.0;
@@ -43,8 +43,8 @@ pub const FIRST_VIEWS: usize = 2;
 pub struct View {
     pub line: String,
     pub jpeg: Vec<u8>,
-    /// With several monitors, the one it is from (`Monitor::id`).
-    pub screen: Option<String>,
+    /// With several monitors, the one it is from.
+    pub screen: Option<Monitor>,
 }
 
 /// What remains of a task for reflection. It lives only in memory: it is never written to disk.
@@ -412,7 +412,8 @@ pub fn start(
 fn leave_out(batch: &mut [TaskRecord], seen: &Seen) {
     for record in batch {
         let had = record.views.len();
-        record.views.retain(|view| view.screen.as_ref().map_or(*seen == Seen::All, |id| seen.allows(id)));
+        let is_seen = |m: &Monitor| seen.by_id(std::slice::from_ref(m)).allows(&m.id);
+        record.views.retain(|view| view.screen.as_ref().map_or(*seen == Seen::All, is_seen));
         if record.views.len() < had {
             // Which clicks are the ones that are left is not told any more.
             record.clicks = record.views.len();

@@ -45,7 +45,7 @@ use super::reflect::{self, Reflector, TaskRecord};
 use super::rejection::Rejection;
 use super::safety::is_blocked_app;
 use super::screen::{capture_of, settled, still, Bgra, ClickResult, Frame, FrameSource, Pacing, VIEW_QUALITY};
-use super::screens::{OpenOn, ReadRules, Rules};
+use super::screens::{Monitor, OpenOn, ReadRules, Rules, Seen};
 use super::stage::{Acted, Choice, Stage};
 use behind::{Hands, Told};
 
@@ -219,7 +219,7 @@ struct Draft {
     corrected: bool,
     /// What was under each click, uncompressed: it compresses only if the task goes to reflection. From a long task,
     /// the first and last clicks remain. With several monitors, each one with the monitor it is from.
-    views: Vec<(String, Option<String>, Bgra)>,
+    views: Vec<(String, Option<Monitor>, Bgra)>,
     /// How many clicks the task saw, even if not all remain in `views`.
     clicks: usize,
 }
@@ -1550,6 +1550,19 @@ if it is still to be done, or end the task."
     }
 
     /// The monitors for the next request, as they are now. None if there is only one: then nothing here changes.
+    /// A name that no monitor has can be of one that is not plugged in, or a mistake: then the app sees the one that they meant.
+    fn note_unknown_screens(&self) {
+        let seen = (self.options.rules)().seen;
+        if seen == Seen::All {
+            return;
+        }
+        let monitors: Vec<Monitor> = self.frames.listed().into_iter().map(|l| l.monitor).collect();
+        let names = seen.unknown(&monitors);
+        if !names.is_empty() {
+            self.lock().task_log.write("screens_unknown", json!({"names": names}));
+        }
+    }
+
     fn set_stage(&self, stage: Option<Stage>, is_first: bool) -> Result<Option<Stage>, TaskError> {
         let screens = self.frames.screens();
         if screens.is_empty() {
@@ -1665,6 +1678,7 @@ if it is still to be done, or end the task."
         };
         exec.forget_click();
         let mut click: Option<ClickResult> = None;
+        self.note_unknown_screens();
         let mut first = true;
         let mut outdated = 0;
         let mut turns = 0;
@@ -2958,7 +2972,7 @@ have changed things since, so only the new image counts. Never repeat what was s
             if learned && outcome.ran() {
                 if let Some(view) = step.pressed_at().and_then(|p| frame.view_at(p.x, p.y)) {
                     s.draft.clicks += 1;
-                    let screen = stage.as_deref().map(|stage| stage.current().monitor.id.clone());
+                    let screen = stage.as_deref().map(|stage| stage.current().monitor.clone());
                     s.draft.views.push((line.clone(), screen, view));
                     if s.draft.views.len() > reflect::MAX_VIEWS {
                         s.draft.views.remove(reflect::FIRST_VIEWS);
