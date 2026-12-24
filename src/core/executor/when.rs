@@ -350,10 +350,13 @@ impl Executor {
         // The entry of a list and the link in it are the same thing.
         let is_around = |i: usize| named[i + 1..].iter().any(|inner| named[i].bounds.holds(&inner.bounds));
         let inner = (0..named.len()).filter(|i| !is_around(*i)).map(|i| &named[i]);
+        // A menu can hang from two windows, and each of its entries is then found twice in the same place, maybe as two of them.
+        let is_same = |c: &Control, element: &ElementRef| named.iter().any(|twin| twin.bounds == c.bounds && twin.element == *element);
         // What was there already is not what it waits for, wherever it is now: neither what the model saw nor what this reply has
-        // clicked, which can still be there while the next thing comes.
+        // clicked, or what that is in. It can still be there while the next thing comes, and the page can take it anywhere.
         let earlier = self.came_up.as_ref().filter(|c| c.turn == ctx.turn && c.name == wanted).map(|c| &*c.frame);
-        let was_clicked = |c: &Control| self.clicks.iter().any(|(turn, at)| *turn == ctx.turn && c.bounds.contains(*at));
+        let clicks = || self.clicks.iter().filter(|(turn, ..)| *turn == ctx.turn);
+        let was_clicked = |c: &Control| clicks().any(|(_, at, under)| c.bounds.contains(*at) || under.iter().any(|e| is_same(c, e)));
         let in_image = |c: &Control| {
             let (from, to) = (Point::new(c.bounds.x, c.bounds.y), Point::new(c.bounds.max_x(), c.bounds.max_y()));
             let (from, to) = (frame.geometry.to_image(from), frame.geometry.to_image(to));
@@ -376,7 +379,8 @@ impl Executor {
         let has_moved = |picture: Picture| {
             picture.has_moved(seen, &frame, &|right, down| {
                 let there = Rect::new(place.x + right, place.y + down, place.w, place.h);
-                self.clicks.iter().any(|(turn, at)| *turn == ctx.turn && there.contains(frame.geometry.to_image(*at)))
+                // If nobody could say what was clicked, it can be this one.
+                clicks().any(|(_, at, under)| !under.is_empty() && there.contains(frame.geometry.to_image(*at)))
             })
         };
         if Picture::of(&frame, place).is_some_and(has_moved) {
@@ -393,11 +397,7 @@ impl Executor {
         let was_there = |w: &WindowStamp| ctx.windows.iter().any(|b| b.id == w.id);
         let is_menu = |w: &WindowStamp| w.layer > 0 || control.element.role == "MenuItem" && !was_there(w);
         let is_there = over.is_some_and(|w| w.id == window.id || w.pid == window.pid && is_menu(w));
-        // A menu can hang from two windows, and each of its entries is then found twice in the same place, maybe as two of them.
-        let is_on_top = || {
-            let under = self.desktop.target(at).lineage;
-            named.iter().any(|c| c.bounds == control.bounds && under.contains(&c.element))
-        };
+        let is_on_top = || self.desktop.target(at).lineage.iter().any(|e| is_same(control, e));
         if !is_there || !frame.geometry.display.contains(at) || !is_on_top() {
             return Err(doubt("covered", "it is out of sight or something covers it; look at the new image"));
         }
@@ -775,6 +775,59 @@ mod tests {
         paint(&page.desktop, &page.frames, &[]);
         assert!(page.does("click_when Delete").ran());
         assert_eq!(page.clicks(), [FIRST, Point::new(240.0, 152.0)]);
+    }
+
+    /// Send is clicked, and what comes is an error: a notice on top pushes the page down, and the scroll bar, to the left. It is the
+    /// same button, in another place.
+    #[test]
+    fn what_was_clicked_is_not_clicked_again_when_the_page_moves_it() {
+        let send = ("Button", "Send", entry(0));
+        let card = [("ListItem", "Report", Rect::new(20.0, 60.0, 200.0, 20.0)), ("Button", "Delete", Rect::new(150.0, 62.0, 60.0, 16.0))];
+        let mut again = vec![];
+        // What there is, whether the model has seen it, what the same reply does before, and what it waits for.
+        for (controls, is_seen, clicks, name) in [
+            (&[send][..], true, vec!["click 80 70"], "Send"),
+            (&[send][..], true, vec!["click 80 70", "click 330 170"], "Send"),
+            (&[send][..], false, vec!["click_when Send"], "Send"),
+            (&card[..], true, vec!["click 180 70"], "Report"),
+        ] {
+            let mut page = Page::new();
+            controls.iter().for_each(|(role, name, place)| page.desktop.puts(role, name, *place));
+            if is_seen {
+                page.is_seen();
+            }
+            paint(&page.desktop, &page.frames, &[]);
+            for line in &clicks {
+                let outcome = page.does(line);
+                assert!(outcome.ran(), "{line}: {outcome:?}");
+            }
+            let before = page.clicks();
+            for control in page.desktop.controls.lock().unwrap().iter_mut() {
+                (control.bounds.x, control.bounds.y) = (control.bounds.x - 8.0, control.bounds.y + 40.0);
+            }
+            paint(&page.desktop, &page.frames, &[Rect::new(20.0, 50.0, 300.0, 30.0)]);
+            let outcome = page.does(&format!("click_when {name}"));
+            if outcome.code() != Some("not_there") || page.clicks() != before {
+                again.push(format!("{name} after {clicks:?}: {:?}", page.clicks()));
+            }
+        }
+        assert!(again.is_empty(), "{again:#?}");
+    }
+
+    /// Accessibility did not answer when it was clicked. What has its name now can be the same one.
+    #[test]
+    fn what_was_clicked_without_knowing_what_it_was_is_not_told_apart() {
+        let mut page = Page::new();
+        page.desktop.puts("Button", "Send", entry(0));
+        page.is_seen();
+        let unknown = std::mem::take(&mut *page.desktop.controls.lock().unwrap());
+        assert!(page.does("click 80 70").ran());
+        *page.desktop.controls.lock().unwrap() = unknown;
+        page.desktop.controls.lock().unwrap()[0].bounds = Rect::new(12.0, 100.0, 120.0, 20.0);
+        paint(&page.desktop, &page.frames, &[Rect::new(20.0, 50.0, 300.0, 30.0)]);
+        let outcome = page.does("click_when Send");
+        assert_eq!(page.clicks(), [FIRST], "{outcome:?}");
+        assert_eq!(outcome.code(), Some("not_there"));
     }
 
     /// Accessibility is ahead of what is painted.

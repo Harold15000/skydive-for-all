@@ -196,8 +196,8 @@ pub struct Executor {
     /// The turn of the last `click_when` that clicked. The model has seen nothing of what came of it.
     unseen_click: Option<usize>,
     came_up: Option<when::Clicked>,
-    /// Where the last reply that clicked did it, each one with its turn.
-    clicks: Vec<(usize, Point)>,
+    /// Where the last reply that clicked did it and what was there, with what that was in. Each one with its turn.
+    clicks: Vec<(usize, Point, Vec<ElementRef>)>,
     /// Where the last command clicked, if it was a `click_when`: until then nobody knows it.
     pub found_at: Option<Point>,
     held_at: Point,
@@ -580,8 +580,8 @@ impl Executor {
         match command {
             Command::Click { kind, .. } => {
                 self.unseen_click = None;
-                self.clicks.retain(|(turn, _)| *turn == ctx.turn);
-                self.clicks.extend(points.first().map(|at| (ctx.turn, *at)));
+                self.clicks.retain(|(turn, ..)| *turn == ctx.turn);
+                self.clicks.extend(points.first().map(|at| (ctx.turn, *at, target.lineage.clone())));
                 if *kind == ClickKind::Left && target.is_field() {
                     self.evidence = Evidence::Focusing;
                 }
