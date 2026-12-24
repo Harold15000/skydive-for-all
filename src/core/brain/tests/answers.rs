@@ -181,3 +181,30 @@ fn a_late_window_is_let_go_when_the_user_takes_the_mouse() {
     s.ending();
     s.brain.shutdown();
 }
+
+/// A form with a button as wide as itself, in this shade, and maybe the label that says what it is for, right below it.
+fn form(shade: u8, has_label: bool) -> Arc<Frame> {
+    let mut image = Bgra::filled(400, 200, 240, 240, 240);
+    image.fill_rect(Rect::new(55.0, 45.0, 90.0, 10.0), shade, shade, shade);
+    if has_label {
+        image.fill_rect(Rect::new(80.0, 58.0, 40.0, 6.0), 60, 60, 60);
+    }
+    Arc::new(Frame::from_image(image, DISPLAY, now_ms()))
+}
+
+/// The click brings nothing. All that shows is what the pointer does by being there: the whole button gets a bit darker, or its label
+/// comes out.
+#[test]
+fn what_the_pointer_alone_does_is_no_answer() {
+    for (what, shade, has_label) in [("a wide button gets darker", 103, false), ("its label comes out", 121, true)] {
+        let (s, screen) = quiet(replying(&[&["click 100 50", "done"], &["finish unverified the form is still there"]]));
+        screen.show(form(121, false));
+        s.brain.submit("envía el formulario");
+        until("the click", || !s.sent().is_empty());
+        screen.show(form(shade, has_label));
+        assert_eq!(s.ending().kind, EventKind::FinishedUnverified, "{what}: {:?}", s.kinds());
+        assert!(!is_told(&s), "{what}: {:?}", s.kinds());
+        assert!(!s.asked("because the click worked"), "{what}: the check is told that it did");
+        s.brain.shutdown();
+    }
+}

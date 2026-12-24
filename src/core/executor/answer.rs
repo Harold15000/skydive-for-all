@@ -8,6 +8,13 @@ use crate::core::screen::{SIGNATURE_CELLS, SIGNATURE_COLUMNS, SIGNATURE_ROWS};
 
 /// How much of the screen has to change, in cells. A word that shows up is enough.
 const ANSWER_CELLS: usize = 2;
+/// Where the label of a button comes out, in cells from the pointer: above it or below, and centred on it, or from the pointer to the
+/// right if it is the one of the system. Measured with the styles that Bootstrap, MUI, Ant Design, shadcn/ui and Primer publish: with two
+/// lines it ends within 84 units of the middle of the button. Those are five rows of a screen of 1080 where all is half as big again, as
+/// in many laptops, and fewer of the other ones. A menu takes more than that.
+const LABEL: Rect = Rect::new(-8.0, -5.0, 23.0, 11.0);
+/// And how many rows from the pointer it begins, at most: it is right next to its button.
+const LABEL_BEGINS: f64 = 2.0;
 
 /// The last thing that was sent. The places are in cells of the image.
 pub(super) struct Sent {
@@ -17,8 +24,10 @@ pub(super) struct Sent {
     /// What changes whatever comes of it: the button that is clicked, which the pointer alone lights up, and the line that is
     /// written in. Those of the commands right before it too, since that image may not show them yet.
     echoes: Vec<Rect>,
-    /// What the pointer is on. It stops being lit as soon as the pointer goes somewhere else.
-    under: Option<Rect>,
+    /// Where the pointer has been meanwhile. What it does by being there can be wider: see `piece_at`.
+    touched: Vec<Point>,
+    /// Where the pointer is. What is there stops being lit as soon as the pointer goes somewhere else.
+    under: Option<Point>,
     /// The answer to a text is to see it written.
     is_text: bool,
     /// Where the windows of the app have been, on the desktop: an image can be from before they changed.
@@ -38,9 +47,33 @@ fn cell_of(frame: &Frame, p: Point) -> Point {
     Point::new(column.floor(), row.floor())
 }
 
+fn place_of(cell: usize) -> Point {
+    Point::new((cell % SIGNATURE_COLUMNS) as f64, (cell / SIGNATURE_COLUMNS) as f64)
+}
+
 fn is_in(places: &[Rect], cell: usize) -> bool {
-    let place = Point::new((cell % SIGNATURE_COLUMNS) as f64, (cell / SIGNATURE_COLUMNS) as f64);
-    places.iter().any(|r| r.contains(place))
+    places.iter().any(|r| r.contains(place_of(cell)))
+}
+
+/// The button that is there, if it is not a wide one.
+fn button_at(pointer: Point) -> Rect {
+    Rect::new(pointer.x - 3.0, pointer.y - 1.0, 7.0, 3.0)
+}
+
+/// Out of the cells that have changed, the ones that the pointer alone can change by being there, or by going away. The button lights
+/// up, however wide it is, and its label comes out. All of it is in one piece with what is right over the pointer or under it, and what
+/// a page writes next to a button is not.
+fn piece_at(pointer: Point, changed: &[usize]) -> Vec<usize> {
+    let from_pointer = |cell: usize| (cell, Point::new(place_of(cell).x - pointer.x, place_of(cell).y - pointer.y));
+    let mut rest: Vec<(usize, Point)> = changed.iter().map(|cell| from_pointer(*cell)).collect();
+    rest.retain(|(_, p)| p.y.abs() <= 1.0 || LABEL.contains(*p));
+    let mut piece: Vec<(usize, Point)> = rest.extract_if(.., |(_, p)| p.x.abs() <= 1.0 && p.y.abs() <= LABEL_BEGINS).collect();
+    let mut done = 0;
+    while let Some((_, p)) = piece.get(done).copied() {
+        piece.extend(rest.extract_if(.., |(_, next)| (next.x - p.x).abs() <= 1.0 && (next.y - p.y).abs() <= 1.0));
+        done += 1;
+    }
+    piece.into_iter().map(|(cell, _)| cell).collect()
 }
 
 impl Executor {
@@ -57,12 +90,12 @@ impl Executor {
         let can_have_marks = !is_after_another && (self.drawn)(before.geometry.display).is_some();
         let seen = (can_have_marks && seen.geometry == before.geometry).then(|| seen.clone());
         let may_not_show = |s: &Sent| before.captured_at < s.at + ECHO_MS;
-        let mut echoes = match earlier.filter(may_not_show) {
+        let (mut echoes, mut touched) = match earlier.filter(may_not_show) {
             Some(earlier) => {
                 own.extend(earlier.own);
-                earlier.echoes
+                (earlier.echoes, earlier.touched)
             }
-            None => under.into_iter().collect(),
+            None => under.map(|pointer| (button_at(pointer), pointer)).into_iter().unzip(),
         };
         match &step.command {
             // Without a click, nobody knows where it is written.
@@ -74,15 +107,17 @@ impl Executor {
             }
             command if command.is_pointer() => {
                 if let Some(point) = step.coordinates().last() {
-                    let cell = cell_of(&before, *point);
-                    under = Some(Rect::new(cell.x - 3.0, cell.y - 1.0, 7.0, 3.0));
-                    echoes.extend(under);
+                    let pointer = cell_of(&before, *point);
+                    echoes.push(button_at(pointer));
+                    touched.push(pointer);
+                    under = Some(pointer);
                 }
             }
             _ => {}
         }
         let is_text = matches!(step.command, Command::Type(_));
-        self.sent = Some(Sent { before, at, echoes, under, is_text, own, drawn: RefCell::default(), seen, looked: Cell::default() });
+        let (drawn, looked) = (RefCell::default(), Cell::default());
+        self.sent = Some(Sent { before, at, echoes, touched, under, is_text, own, drawn, seen, looked });
     }
 
     /// If the screen shows something new since the last thing that was sent, however little, that is not there whatever came
@@ -97,19 +132,22 @@ impl Executor {
             return was_answer;
         }
         let moving = self.moving_since(&sent.before);
+        let mut changed: Vec<usize> = moving.cells_changed(&sent.before, &now).collect();
         // Where there was a mark, the screen goes back to how the model saw it.
-        let new_to_model = sent.seen.as_ref().map(|seen| moving.cells_changed(seen, &now).collect::<Vec<_>>());
-        let is_answer = |hidden: &[Rect]| {
-            let changed = Self::cells_but(&moving, &sent.before, &now, hidden);
-            changed.filter(|c| new_to_model.as_ref().is_none_or(|new| new.binary_search(c).is_ok())).count() >= ANSWER_CELLS
-        };
-        let mut hidden = if sent.is_text { vec![] } else { sent.echoes.clone() };
+        if let Some(seen) = &sent.seen {
+            let new_to_model: Vec<usize> = moving.cells_changed(seen, &now).collect();
+            changed.retain(|c| new_to_model.binary_search(c).is_ok());
+        }
+        if !sent.is_text {
+            let by_pointer: Vec<usize> = sent.touched.iter().flat_map(|pointer| piece_at(*pointer, &changed)).collect();
+            changed.retain(|c| !is_in(&sent.echoes, *c) && !by_pointer.contains(c));
+        }
         // The app is only asked where it is when something has changed: this is called over and over.
-        let is_answer = is_answer(&hidden) && {
-            hidden.extend(self.own_places(&now));
-            hidden.extend(self.drawn_places(&now));
-            is_answer(&hidden)
-        };
+        if changed.len() >= ANSWER_CELLS {
+            let app = [self.own_places(&now), self.drawn_places(&now)].concat();
+            changed.retain(|c| !is_in(&app, *c));
+        }
+        let is_answer = changed.len() >= ANSWER_CELLS;
         sent.looked.set((now.id, is_answer));
         is_answer
     }

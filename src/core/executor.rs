@@ -2718,6 +2718,60 @@ mod tests {
         assert!(!exec.is_as_seen(&ctx.frame));
     }
 
+    /// This place of a screen of 1920 × 1080, in the one of the tests.
+    fn on_a_big_one(x: f64, y: f64, w: f64, h: f64) -> Rect {
+        Rect::new(x / 4.8, y / 5.4, w / 4.8, h / 5.4)
+    }
+
+    /// With the pointer on it, a button lights up, however wide it is, and its label comes out, above or below. When the pointer goes, so
+    /// does all of it.
+    #[test]
+    fn what_the_pointer_brings_and_takes_away_is_no_answer() {
+        let button = on_a_big_one(660.0, 521.0, 600.0, 38.0);
+        let (above, below) = (on_a_big_one(860.0, 479.0, 200.0, 30.0), on_a_big_one(860.0, 571.0, 200.0, 30.0));
+        // The one of the system goes from the pointer to the right. The other one has two lines, where all is half as big again.
+        let (of_the_system, of_two_lines) = (on_a_big_one(970.0, 555.0, 400.0, 26.0), on_a_big_one(735.0, 424.0, 450.0, 70.0));
+        for what in [button, above, below, of_the_system, of_two_lines] {
+            let (mut exec, _, frames, ctx) = setup(7);
+            assert!(exec.perform(&Step::parse("click 200 100").unwrap(), &ctx).ran());
+            show(&frames, what);
+            assert!(!exec.has_answered(), "{what:?}");
+        }
+        let (mut exec, _, frames, mut ctx) = setup(7);
+        assert!(exec.perform(&Step::parse("click 200 100").unwrap(), &ctx).ran());
+        sleep_ms(1_050.0);
+        show_all(&frames, &[button, above, below]);
+        (ctx.turn, ctx.frame) = (2, frames.latest().unwrap());
+        assert!(exec.perform(&Step::parse("click 40 180").unwrap(), &ctx).ran());
+        show(&frames, Rect::default());
+        assert!(!exec.has_answered(), "the pointer has gone");
+    }
+
+    /// The app draws around a wide button that lights up: what shows at both sides of the mark is still that button.
+    #[test]
+    fn a_mark_does_not_cut_what_the_pointer_brings() {
+        let (button, mark) = (Rect::new(30.0, 45.0, 140.0, 10.0), Rect::new(80.0, 5.0, 40.0, 90.0));
+        let (exec, frames, ..) = with_drawn(&[mark], button);
+        assert!(!exec.has_answered());
+        show_all(&frames, &[button, mark]);
+        assert!(!exec.has_answered(), "with the mark in the image");
+    }
+
+    /// What a click brings is somewhere else, or takes more than a label.
+    #[test]
+    fn what_a_click_brings_next_to_it_is_an_answer() {
+        let menu = on_a_big_one(870.0, 563.0, 200.0, 200.0);
+        let (heading, notice) = (on_a_big_one(200.0, 150.0, 300.0, 40.0), on_a_big_one(1500.0, 980.0, 320.0, 56.0));
+        // A line that the page writes at one side of the button, or some way below it.
+        let (beside, below) = (on_a_big_one(1030.0, 528.0, 300.0, 24.0), on_a_big_one(860.0, 650.0, 200.0, 28.0));
+        for what in [menu, heading, notice, beside, below] {
+            let (mut exec, _, frames, ctx) = setup(7);
+            assert!(exec.perform(&Step::parse("click 200 100").unwrap(), &ctx).ran());
+            show(&frames, what);
+            assert!(exec.has_answered(), "{what:?}");
+        }
+    }
+
     #[test]
     fn refuses_blocked_apps_and_points_outside() {
         let (mut exec, rec, _, ctx) = setup(9);
