@@ -143,6 +143,7 @@ const SPANISH: &[(&str, &str)] = &[
         "Everything was sent, but the screen does not show whether it worked.",
         "Todo se envió, pero la pantalla no muestra si funcionó.",
     ),
+    ("It may not be finished: something still looked missing.", "Puede que no esté terminado: al mirarlo, parecía que faltaba algo."),
     ("No action was taken.", "No se hizo nada."),
     ("No further action was taken.", "No se hizo nada más."),
     (

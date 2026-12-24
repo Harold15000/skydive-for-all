@@ -178,7 +178,10 @@ impl Watch {
             Raw::Move { own: true, .. } => {
                 self.takeover.take(UserInput::OwnMove, now);
             }
-            Raw::Move { at, own: false } => out.extend(self.takeover.take(UserInput::Move(at), now).map(Reaction::Stop)),
+            Raw::Move { at, own: false } => {
+                let what = self.takeover.what(UserInput::Move(at), now);
+                out.extend(what.map(if self.takeover.only_escape { Reaction::Input } else { Reaction::Stop }));
+            }
             #[cfg(target_os = "linux")]
             Raw::Worked => out.push(Reaction::Input(Rejection::TakeoverKey)),
         }
@@ -316,6 +319,17 @@ mod tests {
         assert!(!w.take(key(TALK, true), 5.0).iter().any(|r| matches!(r, Reaction::Input(_))));
         w.take(key(TALK, false), 6.0);
         assert_eq!(w.take(key(ESC, true), 10.0), vec![Reaction::Stop(Rejection::TakeoverEscape)]);
+    }
+
+    /// Nor does it stop a task, but once the user has been told that one is done, the check gives way to their mouse.
+    #[test]
+    fn with_only_escape_the_mouse_that_moves_is_heard() {
+        let mut w = Watch::new(Some(TALK), ESC, true);
+        let mut to = |x: f64, own: bool, now: f64| w.take(Raw::Move { at: Point::new(x, 0.0), own }, now);
+        assert!(to(0.0, false, 0.0).is_empty());
+        assert!(to(500.0, true, 10.0).is_empty(), "the app moved it");
+        assert!(to(505.0, false, 20.0).is_empty(), "our own does not add up");
+        assert_eq!(to(540.0, false, 30.0), vec![Reaction::Input(Rejection::TakeoverMove)]);
     }
 
     /// Without a talk key (the app is on hold) the one it was is a normal key, and another one can take its place.

@@ -67,6 +67,9 @@ pub struct Hud {
     mended: bool,
     /// What failed is not a task, but a piece of the app.
     of_the_app: bool,
+    /// The task that the user knows is done, while it is checked. If the check finds nothing, its end changes nothing: they can
+    /// be talking already.
+    told: Option<u64>,
 }
 
 impl Default for Hud {
@@ -80,6 +83,7 @@ impl Default for Hud {
             left_half_way: false,
             mended: false,
             of_the_app: false,
+            told: None,
         }
     }
 }
@@ -203,7 +207,9 @@ impl Hud {
             // Late arrivals from the task the user took do not wake it.
             return;
         }
+        let was_told = self.told.take() == Some(event.run);
         match event.kind {
+            EventKind::Finished if was_told => {}
             EventKind::Instruction => self.set(Phase::Planning, event.note.as_ref().map(|n| ui().quote(n))),
             EventKind::Preparing | EventKind::Request | EventKind::FirstDelta => {
                 let keep = if self.phase == Phase::Planning { self.detail.clone() } else { None };
@@ -231,7 +237,10 @@ impl Hud {
                 None => self.set(Phase::Stopped, event.note.clone()),
             },
             // The title already says it: the detail is only for what adds something.
-            EventKind::Finished => self.set(Phase::Done, event.note.clone().filter(|n| n != "Done")),
+            EventKind::Told | EventKind::Finished => {
+                self.told = (event.kind == EventKind::Told).then_some(event.run);
+                self.set(Phase::Done, event.note.clone().filter(|n| n != "Done"));
+            }
             EventKind::FinishedWithoutAction => {
                 self.set(Phase::NoAction, event.note.as_deref().filter(|n| *n != "No action was taken.").map(|n| ui().note(n)))
             }
@@ -416,6 +425,26 @@ mod tests {
         assert_eq!(h.gate(), crate::companion::GateState::Worried);
         h.apply(&ev(EventKind::Stopped, 3).reason(Rejection::TakeoverMove));
         assert_eq!(h.gate(), crate::companion::GateState::Resting);
+    }
+
+    /// Told that it is done, the user goes on with something else while it is checked.
+    #[test]
+    fn a_check_that_finds_nothing_changes_nothing() {
+        let mut h = Hud::default();
+        h.apply(&ev(EventKind::Told, 1).note("Sent"));
+        assert_eq!((h.phase(), h.detail(), h.is_active()), (Phase::Done, Some("Sent"), false));
+        h.voice(true);
+        h.apply(&ev(EventKind::Finished, 1).note("Sent"));
+        assert_eq!(h.phase(), Phase::Listening);
+        // If it finds something, it says so, and if it goes on with it, the end is another one.
+        h.apply(&ev(EventKind::Told, 2));
+        h.apply(&ev(EventKind::FinishedUnverified, 2).note("The list is empty"));
+        assert_eq!(h.phase(), Phase::Unverified);
+        h.apply(&ev(EventKind::Told, 3));
+        h.apply(&ev(EventKind::Command, 3));
+        assert_eq!(h.phase(), Phase::Checking);
+        h.apply(&ev(EventKind::Finished, 3).note("Sent"));
+        assert_eq!((h.phase(), h.detail()), (Phase::Done, Some("Sent")));
     }
 
     #[test]

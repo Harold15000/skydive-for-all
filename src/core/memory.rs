@@ -308,6 +308,20 @@ impl Memory {
         Found { recipes, scores, micros: started.elapsed().as_micros() as u64 }
     }
 
+    /// Of the ones that were given, those of the catalog that these words do not ask for. They were found with the first ones, and
+    /// what somebody wants is not known until they end: «write to Ana with Gmail… but don't send it». The learned ones stay: they
+    /// were found because of some words in common, and with more words there are not fewer.
+    pub fn unfit(&self, words: &str, given: &[String]) -> Vec<Recipe> {
+        if given.is_empty() {
+            return vec![];
+        }
+        let asked = self.catalog.search(words, None);
+        let is_asked = |e: &catalog::Entry| asked.iter().any(|(_, a)| a.number() == e.number()) || e.is_still_asked_by(words);
+        let is_unfit = |e: &&catalog::Entry| given.iter().any(|id| e.is_called(id)) && !is_asked(e);
+        let s = self.lock();
+        self.catalog.entries().iter().filter(is_unfit).map(|e| s.local.value.recipe(e)).collect()
+    }
+
     fn find(&self, words: &str, app: Option<&str>, skip: &[String]) -> Found {
         let mut s = self.lock();
         let has_factory = !self.factory(&mut s).is_empty();
@@ -696,6 +710,17 @@ impl Memory {
 pub fn given_text(recipes: &[Recipe], owner: &str) -> Option<String> {
     let (given, text) = message(recipes, owner);
     (!given.is_empty()).then_some(text)
+}
+
+/// What goes after the words that turned what they ask for into something else.
+pub fn taken_back_text(recipes: &[Recipe]) -> Option<String> {
+    let whens: Vec<String> = recipes.iter().map(|r| format!("«{}»", r.when)).collect();
+    (!whens.is_empty()).then(|| {
+        format!(
+            "{RECIPES_LEAD} that do not fit after all, now that the user has said more: {}. Follow their words, not those steps.",
+            whens.join(", ")
+        )
+    })
 }
 
 /// The recipes that fit in the message, by their place in the list, and the message.

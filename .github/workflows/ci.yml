@@ -36,6 +36,8 @@ jobs:
         run: python3 packaging/test_installers.py
       - name: Catalog of recipes
         run: python3 tools/catalog/test_prove.py
+      - name: First line of the instructions
+        run: python3 tools/test_first_line.py
       - name: Python SDK
         run: python3 -m unittest discover -s tests
         working-directory: sdk/python

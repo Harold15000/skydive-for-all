@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use super::clock::now_ms;
-use super::desktop::{AppInfo, AppLaunch, Desktop};
+use super::desktop::{AppInfo, AppLaunch, Control, Desktop, spellings};
 use super::gate::{InputAction, InputSink};
 use super::geometry::{Point, Rect};
 use super::motion::Motion;
@@ -16,9 +16,9 @@ use super::screens::{Listed, Monitor, places};
 
 pub const DISPLAY: Rect = Rect::new(0.0, 0.0, 400.0, 200.0);
 
-/// What was sent. The second field acts as a pressed talk key.
+/// What was sent. The second field acts as a pressed talk key, and the third one, as a watcher of the user that is lost.
 #[derive(Default)]
-pub struct Recorder(pub Mutex<Vec<InputAction>>, pub std::sync::atomic::AtomicBool);
+pub struct Recorder(pub Mutex<Vec<InputAction>>, pub AtomicBool, pub AtomicBool);
 
 impl Recorder {
     pub fn hold_keys(&self, held: bool) {
@@ -34,6 +34,10 @@ impl InputSink for Recorder {
 
     fn keys_held(&self) -> bool {
         self.1.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn check_listening(&self) -> Result<(), Rejection> {
+        if self.2.load(Ordering::SeqCst) { Err(Rejection::ListeningLost) } else { Ok(()) }
     }
 }
 
@@ -259,11 +263,32 @@ pub struct FakeDesktop {
     pub busy_ms: AtomicUsize,
     /// The windows that were taken to a monitor, and to which.
     pub moved: Mutex<Vec<(u64, Rect)>>,
+    /// What accessibility says there is, each one after those that contain it. The last one is on top.
+    pub controls: Mutex<Vec<Control>>,
+    /// A look for a name finds each one twice, in the same place, and the second time it seems to be another one.
+    pub is_found_twice: AtomicBool,
+    /// The window with the keyboard, when it is not the first one of its app: Windows says which one it is.
+    pub keyboard_on: Mutex<Option<u64>>,
+    /// Nobody tells what the user does with their hands, as on some Linux.
+    pub is_deaf: AtomicBool,
+    /// How many times it was asked to listen to the user.
+    pub expected: AtomicUsize,
 }
 
 /// The process of the calculator, and the first window it opens.
 pub const CALCULATOR: Pid = 11;
 pub const CALCULATOR_WINDOW: u64 = 20;
+
+/// A control as it looks, with letters that are not those of another name.
+pub fn paint_control(image: &mut Bgra, name: &str, place: Rect) {
+    image.fill_rect(place, 230, 230, 230);
+    for (index, letter) in name.bytes().enumerate() {
+        let (x, y) = (place.x + 4.0 + 6.0 * index as f64, place.y + 4.0);
+        for bit in (0..6).filter(|bit| letter >> bit & 1 == 1) {
+            image.fill_rect(Rect::new(x + f64::from(bit % 2) * 2.0, y + f64::from(bit / 2) * 4.0, 2.0, 3.0), 30, 30, 30);
+        }
+    }
+}
 
 impl FakeDesktop {
     /// A notepad (pid 7) in full screen; pid 9 is a password manager.
@@ -289,7 +314,19 @@ impl FakeDesktop {
             behind_for: AtomicUsize::new(0),
             busy_ms: AtomicUsize::new(0),
             moved: Mutex::default(),
+            controls: Mutex::default(),
+            is_found_twice: AtomicBool::new(false),
+            keyboard_on: Mutex::new(None),
+            is_deaf: AtomicBool::new(false),
+            expected: AtomicUsize::new(0),
         }
+    }
+
+    /// From now on there is a control like this one, on top of what was there.
+    pub fn puts(&self, role: &str, name: &str, bounds: Rect) {
+        let mut controls = self.controls.lock().unwrap();
+        let element = ElementRef { pid: 7, role: role.into(), key: format!("{role}-{}", controls.len()) };
+        controls.push(Control { name: name.into(), bounds, is_enabled: true, element });
     }
 
     fn calculator(&self, is_on: impl Fn(&WindowStamp) -> bool) -> Option<WindowStamp> {
@@ -315,8 +352,40 @@ impl FakeDesktop {
 }
 
 impl Desktop for FakeDesktop {
-    fn target(&self, _at: Point) -> Target {
-        Target::default()
+    fn expect_user(&self) {
+        self.expected.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn hears_user(&self) -> bool {
+        !self.is_deaf.load(Ordering::SeqCst)
+    }
+
+    fn target(&self, at: Point) -> Target {
+        let controls = self.controls.lock().unwrap();
+        let mut under = controls.iter().rev().filter(|c| c.bounds.contains(at));
+        let Some(top) = under.next() else { return Target::default() };
+        let around = under.filter(|c| c.bounds.holds(&top.bounds));
+        let lineage = std::iter::once(top).chain(around).map(|c| c.element.clone()).collect();
+        Target::with(top.element.clone(), lineage, false, top.name.clone())
+    }
+
+    /// Like Windows, which does not look at the names of the rest.
+    fn named(&self, name: &str) -> Vec<Control> {
+        let wanted = spellings(name);
+        let is_asked = |c: &&Control| c.element.role == "MenuItem" || wanted.contains(&c.name.to_lowercase());
+        let mut found: Vec<Control> = self.controls.lock().unwrap().iter().filter(is_asked).cloned().collect();
+        if self.is_found_twice.load(Ordering::SeqCst) {
+            let mut again = found.clone();
+            again.iter_mut().for_each(|c| c.element.key += " again");
+            found.extend(again);
+        }
+        found
+    }
+
+    fn front_window(&self) -> Option<WindowStamp> {
+        let (front, keyboard_on) = (self.front_app()?.pid, *self.keyboard_on.lock().unwrap());
+        let is_first = |w: &WindowStamp| w.pid == front && w.layer == 0 && !w.is_own && !w.bounds.is_empty();
+        self.windows().into_iter().find(|w| keyboard_on.map_or_else(|| is_first(w), |id| w.id == id))
     }
 
     fn focus(&self) -> Target {

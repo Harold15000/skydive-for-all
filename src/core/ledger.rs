@@ -87,6 +87,8 @@ pub enum NoteResult {
 #[derive(Clone, Debug, Default)]
 pub struct Ledger {
     pub instructions: Vec<String>,
+    /// What time it was with each of them, for «tomorrow» or «in ten minutes».
+    times: Vec<Option<String>>,
     pub actions: Vec<ActionRecord>,
     /// What the model noted about screens it no longer sees. Task content: memory only, never logged.
     pub notes: Vec<String>,
@@ -141,14 +143,16 @@ impl Ledger {
         Some(text)
     }
 
-    pub fn told(&mut self, text: &str) {
+    pub fn told(&mut self, text: &str, time: Option<String>) {
         self.instructions.push(text.to_string());
+        self.times.push(time);
     }
 
     /// The same phrase, transcribed again: replaces the last instruction.
     pub fn told_again(&mut self, text: &str) {
         self.instructions.pop();
-        self.told(text);
+        let time = self.times.pop().flatten();
+        self.told(text, time);
     }
 
     /// More words from the same phrase: follows the last instruction.
@@ -158,7 +162,7 @@ impl Ledger {
                 last.push(' ');
                 last.push_str(text);
             }
-            None => self.told(text),
+            None => self.told(text, None),
         }
     }
 
@@ -214,7 +218,9 @@ impl Ledger {
             if found.is_empty() { "nothing".to_string() } else { found.join(", ") }
         };
         // The first words say what it is about: they always go whole, as they came. Of the ones that followed, the newest.
-        let words = match self.instructions.split_first() {
+        let with_time = |(words, time): (&String, &Option<String>)| time.as_ref().map_or(words.clone(), |t| format!("({t}) {words}"));
+        let instructions: Vec<String> = self.instructions.iter().zip(&self.times).map(with_time).collect();
+        let words = match instructions.split_first() {
             Some((first, rest)) if !rest.is_empty() => format!("{first}\nThen: {}", newest(rest, "\nThen: ", INSTRUCTIONS_LIMIT)),
             first => first.map(|(first, _)| first.clone()).unwrap_or_default(),
         };
@@ -256,6 +262,7 @@ impl EarlierScreen {
 pub struct EarlierScreens {
     last: Option<EarlierScreen>,
     left: Vec<EarlierScreen>,
+    kept: Option<EarlierScreen>,
 }
 
 pub const EARLIER_LIMIT: usize = 6;
@@ -267,6 +274,20 @@ fn is_another(a: &[u8], b: &[u8]) -> bool {
 }
 
 impl EarlierScreens {
+    /// The image of the last request will be needed, or none will, however little has changed since. One of a blocked app is not
+    /// kept.
+    pub fn keep_last(&mut self, is_needed: bool) {
+        self.kept = self.last.clone().filter(|_| is_needed);
+    }
+
+    /// The one that was kept goes last, without those that came after it. Whether there is one.
+    pub fn add_kept(&self, shown: &mut Vec<EarlierScreen>) -> bool {
+        let Some(kept) = &self.kept else { return false };
+        shown.retain(|s| s.id < kept.id);
+        shown.push(kept.clone());
+        true
+    }
+
     /// Takes the image from the next request and returns the previous ones worth showing with it, oldest to newest. A
     /// blocked app's screen is never stored.
     pub fn see(&mut self, frame: &Frame, app: Option<String>, monitor: Option<usize>, blocked: bool) -> Vec<EarlierScreen> {
@@ -310,7 +331,7 @@ mod tests {
     #[test]
     fn notes_and_summary() {
         let mut l = Ledger::default();
-        l.told("open notepad");
+        l.told("open notepad", None);
         let a = l.queue("open_app notepad");
         l.settle(a, ActionState::Sent);
         let b = l.queue("type Ana");
@@ -341,9 +362,9 @@ mod tests {
     fn what_a_task_is_about_is_not_lost_among_the_words_that_follow() {
         let mut l = Ledger::default();
         let list = format!("write these guests:\n{}", "Ana Ruiz\n".repeat(900));
-        l.told(&list);
+        l.told(&list, None);
         for i in 0..300 {
-            l.told(&format!("next, number {i}"));
+            l.told(&format!("next, number {i}"), None);
         }
         let text = l.summary("PC");
         assert!(text.starts_with(&format!("Instruction: {list}\nThen: …\nThen: next, number ")), "{text}");
@@ -356,6 +377,19 @@ mod tests {
         assert_eq!(newest(&[], " / ", 6), "");
         assert_eq!(one_line("one\n\n  two   three\n"), "one / two three");
         assert_eq!(cut("one\n two  three", 9), "one / tw…");
+    }
+
+    /// «In ten minutes» counts from when it was said.
+    #[test]
+    fn each_instruction_keeps_its_time() {
+        let mut l = Ledger::default();
+        l.told("remind me in", Some("Thursday, 10:00".into()));
+        l.told_again("remind me in ten minutes");
+        l.told("and call Ana", Some("Thursday, 10:05".into()));
+        l.told_more("in one hour");
+        let text = l.summary("PC");
+        let said = "Instruction: (Thursday, 10:00) remind me in ten minutes\nThen: (Thursday, 10:05) and call Ana in one hour\n";
+        assert!(text.starts_with(said), "{text}");
     }
 
     #[test]
@@ -386,5 +420,32 @@ mod tests {
         assert_eq!(shown.iter().map(|s| s.monitor).collect::<Vec<_>>(), [Some(1)]);
         // Still on it, the other one is still worth showing.
         assert_eq!(e.see(&white(), Some("a".into()), Some(2), false).len(), 1);
+    }
+
+    /// Little changes when a button is pressed, and how it was before is what tells that it was.
+    #[test]
+    fn the_image_from_before_a_click_can_be_kept() {
+        let display = Rect::new(0.0, 0.0, 320.0, 200.0);
+        let image = |shade| Frame::from_image(Bgra::filled(320, 200, shade, shade, shade), display, 1.0);
+        let ids = |shown: &[EarlierScreen]| shown.iter().map(|s| s.id).collect::<Vec<_>>();
+        let (mail, before, after, later) = (image(90), image(200), image(201), image(20));
+        let mut e = EarlierScreens::default();
+        let see = |e: &mut EarlierScreens, frame: &Frame, app: &str| {
+            let mut shown = e.see(frame, Some(app.into()), None, app == "vault");
+            (e.add_kept(&mut shown), ids(&shown))
+        };
+        see(&mut e, &mail, "mail");
+        see(&mut e, &before, "web");
+        e.keep_last(true);
+        // It goes last, and once.
+        assert_eq!(see(&mut e, &after, "web"), (true, vec![mail.id, before.id]));
+        // What came after it is not from before.
+        assert_eq!(see(&mut e, &later, "web"), (true, vec![mail.id, before.id]));
+        e.keep_last(false);
+        assert!(!see(&mut e, &later, "web").0);
+        // One of a blocked app is not kept.
+        see(&mut e, &before, "vault");
+        e.keep_last(true);
+        assert!(!see(&mut e, &after, "web").0);
     }
 }

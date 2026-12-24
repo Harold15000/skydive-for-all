@@ -336,6 +336,16 @@ fn what_is_changed_by_hand_counts_when_it_is_read_again() {
     assert!(a.news().is_empty());
 }
 
+/// As when the app starts: what it does not understand is in the log.
+#[test]
+fn what_is_not_understood_in_a_change_by_hand_is_told() {
+    let a = app("hand-odd", "screens = all\n", None);
+    std::fs::write(a.data.join(config::FILE), "screens = all, DP-2\n").unwrap();
+    a.live.reload();
+    let told: Vec<Value> = a.logged.lock().unwrap().iter().filter(|l| l["event"] == "config_unknown").map(|l| l["keys"].clone()).collect();
+    assert_eq!(told, [serde_json::json!(["screens: DP-2"])]);
+}
+
 /// A busy disk can take seconds to write a change, and whoever opens the settings meanwhile sees them at once.
 #[test]
 fn reading_the_file_again_does_not_wait_for_a_change() {

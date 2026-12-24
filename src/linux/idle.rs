@@ -53,8 +53,9 @@ impl Dispatch<ext_idle_notification_v1::ExtIdleNotificationV1, ()> for State {
     }
 }
 
-/// While `go_on`, calls `active` when the user does something, and again while they go on, with when it began.
-pub fn listen(go_on: &dyn Fn() -> bool, active: &mut dyn FnMut(f64)) -> Result<(), String> {
+/// While `go_on`, calls `active` when the user does something, and again while they go on, with when it began. Before that,
+/// `at_rest`, once, when they are still for the first time: what they were already doing is not told.
+pub fn listen(go_on: &dyn Fn() -> bool, at_rest: &dyn Fn(), active: &mut dyn FnMut(f64)) -> Result<(), String> {
     let conn = super::connect()?;
     let (globals, mut queue) = registry_queue_init::<State>(&conn).map_err(|e| format!("wayland: {e}"))?;
     let qh = queue.handle();
@@ -68,8 +69,13 @@ pub fn listen(go_on: &dyn Fn() -> bool, active: &mut dyn FnMut(f64)) -> Result<(
         notifier.get_idle_notification(BURST_MS, &seat, &qh, ())
     };
     let mut state = State::default();
+    let mut has_rested = false;
     while go_on() {
         dispatch_for(&mut queue, &mut state, 50.0)?;
+        if state.idled && !has_rested {
+            has_rested = true;
+            at_rest();
+        }
         let Some(began) = state.began else { continue };
         let tell_at = now_ms() + TELL_MS;
         while !state.idled && now_ms() < tell_at {

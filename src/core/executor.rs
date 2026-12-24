@@ -14,14 +14,17 @@ use super::motion::{ECHO_MS, Moving, WINDOW_MS};
 use super::os::Os;
 use super::rejection::Rejection;
 use super::safety::{
-    edits, hit, is_blocked_app, is_blocked_chord, keeps_focus, quick_check, window_top, ElementRef, Hit, Pid, Target,
+    copies_every_screen, edits, hit, is_blocked_app, is_blocked_chord, keeps_focus, quick_check, window_top, ElementRef, Hit, Pid, Target,
     Verdict, WindowStamp,
 };
 use super::screen::{Frame, FrameSource, MATERIAL_CELLS, PATCH_H, PATCH_W, Screen, capture_of, settled, still};
 use super::screens::{OpenAt, holding};
 
+mod answer;
 mod placing;
+mod when;
 pub use placing::Placed;
+use answer::Sent;
 use placing::Placing;
 
 /// What is told to the model when the command would open a file with a blocked app.
@@ -34,6 +37,8 @@ const OWN_KEYBOARD: &str = concat!(app_name!(), " has the keyboard; type into th
 
 /// What is told to the model when the keys would go to a screen it may not see.
 const KEYBOARD_HIDDEN: &str = "the app with the keyboard is on a screen you may not see; click or open the one you need first";
+
+const COPIES_HIDDEN: &str = "it copies all the screens, also one that you may not see; alt+printscreen copies only the window in front";
 
 /// With several monitors, a capture that has not looked for this long may have stopped because nobody needed it, and what it has
 /// is old.
@@ -59,10 +64,10 @@ pub struct StepContext {
     pub around: Around,
 }
 
-/// With several monitors, what the model knew of the others. Nothing with one.
+/// What the model knew of what is around its image. Of the other monitors, nothing if there is only one.
 #[derive(Clone, Default)]
 pub struct Around {
-    /// The window in front, on whichever it was.
+    /// The window with the keyboard, on whichever monitor it was. It is not always the first one of its app.
     pub in_front: Option<WindowStamp>,
     /// The images it has in mind, one of each screen it saw, and when each one was sent.
     pub shown: Vec<(Arc<Frame>, f64)>,
@@ -104,6 +109,8 @@ struct Click {
     opens: Option<(Arc<Frame>, f64)>,
     /// When the model was told that this click had not put the keyboard where it should, and what had it.
     told: Option<(usize, Option<ElementRef>)>,
+    /// When it was told that another app has the keyboard since this click, and which one.
+    told_app: Option<(usize, Pid)>,
 }
 
 /// The most a key waits to see what a double click from the same response opened.
@@ -151,6 +158,8 @@ pub struct Executor {
     pub posted: Option<(f64, usize)>,
     /// The newest image before the last command, when it is a left click.
     pub before_click: Option<Arc<Frame>>,
+    /// The name of what the last command clicked, if the system says it.
+    pub clicked: Option<String>,
     /// Accessibility could not describe what is in the target. The command runs anyway.
     pub unreadable: bool,
     pub evidence: Evidence,
@@ -167,7 +176,10 @@ pub struct Executor {
     /// The patch of a changed click, split: which part was static and how much of it changed. For the log.
     pub patch_split: Option<(f64, f64)>,
     early_wakes: usize,
+    sent: Option<Sent>,
     last_click: Option<Click>,
+    /// The menus that the last Esc found open, and when it went out.
+    closing: Option<(Vec<u64>, f64)>,
     keyboard: Option<Keyboard>,
     /// With several monitors, the turn of the last command and the window it wrote in. No window if it did something else, like
     /// a click: the keyboard is then wherever that took it.
@@ -179,6 +191,13 @@ pub struct Executor {
     /// The last command opened an app that had to be on a given monitor: how that went, for the log.
     pub placed: Option<Placed>,
     placing: Option<Placing>,
+    /// The turn of the last `click_when` that clicked. The model has seen nothing of what came of it.
+    unseen_click: Option<usize>,
+    came_up: Option<when::Clicked>,
+    /// Where the last reply that clicked did it, each one with its turn.
+    clicks: Vec<(usize, Point)>,
+    /// Where the last command clicked, if it was a `click_when`: until then nobody knows it.
+    pub found_at: Option<Point>,
     held_at: Point,
     /// When we send something: what changes right after in a static zone is because of that, not moving on its own.
     acted: VecDeque<f64>,
@@ -212,6 +231,18 @@ const KEYS_HELD_MS: f64 = 10_000.0;
 /// What the keyboard can take to come back to the field that was checked, before writing in it.
 const FIELD_BACK_MS: f64 = 200.0;
 const ACTED_MS: f64 = WINDOW_MS + ECHO_MS + 2_000.0;
+/// The layer of the menus of macOS (`NSPopUpMenuWindowLevel`). The other systems have none there.
+const MENU_LAYER: i32 = 101;
+/// What a menu can take to close after Esc. It was measured in 230 ms.
+const MENU_CLOSES_MS: f64 = 500.0;
+/// A wait is over when nothing else has changed for this part of the time asked for, within these limits. A page loads in
+/// steps, with nothing new for up to half a second between two of them, and who waits for one asks for more time than who
+/// waits for a menu.
+const CALM_SHARE: f64 = 0.12;
+const CALM_LEAST_MS: f64 = 200.0;
+const CALM_MOST_MS: f64 = 600.0;
+/// On a screen that does not rest it is over when this part of the time asked for has gone by since its first change.
+const RESTLESS_SHARE: f64 = 0.4;
 
 fn refuse(code: &str, message: &str, reason: Rejection) -> Refusal {
     Refusal::new(code, message, reason)
@@ -290,6 +321,7 @@ impl Executor {
             guard_ms: None,
             posted: None,
             before_click: None,
+            clicked: None,
             unreadable: false,
             evidence: Evidence::None,
             held_back: 0,
@@ -299,13 +331,19 @@ impl Executor {
             second_look: false,
             patch_split: None,
             early_wakes: 0,
+            sent: None,
             last_click: None,
+            closing: None,
             keyboard: None,
             wrote_in: None,
             windows_then: Vec::new(),
             before_launch: Vec::new(),
             placed: None,
             placing: None,
+            unseen_click: None,
+            came_up: None,
+            clicks: Vec::new(),
+            found_at: None,
             held_at: Point::default(),
             acted: VecDeque::new(),
             readings: VecDeque::new(),
@@ -332,6 +370,7 @@ impl Executor {
     pub fn perform(&mut self, step: &Step, ctx: &StepContext) -> Outcome {
         self.posted = None;
         self.before_click = None;
+        self.clicked = None;
         self.evidence = Evidence::None;
         self.unreadable = false;
         self.guard_ms = None;
@@ -340,6 +379,7 @@ impl Executor {
         self.second_look = false;
         self.patch_split = None;
         self.placed = None;
+        self.found_at = None;
         self.note_windows(&ctx.around.shown, &ctx.windows);
         match self.run(step, ctx) {
             Ok(outcome) => outcome,
@@ -390,6 +430,10 @@ impl Executor {
     fn run(&mut self, step: &Step, ctx: &StepContext) -> Result<Outcome, Refusal> {
         self.user()?;
         let command = &step.command;
+        if command.uses_keyboard() && self.unseen_click == Some(ctx.turn) {
+            let message = "you have not seen what click_when opened; look at the new image before you write";
+            return Err(refuse("unseen", message, Rejection::FocusChanged));
+        }
         // Opening an app does not send input: it exits even if the user is holding the talk key.
         if command.sends_input() && !matches!(command, Command::OpenApp(_)) {
             self.wait_keys_up(ctx.run)?;
@@ -435,9 +479,13 @@ impl Executor {
                 }
             }
         }
+        if let Command::ClickWhen(name) = command {
+            return self.click_when(step, name, &self.waits_from(ctx), ctx);
+        }
         let mut changed = None;
         let mut moved = Vec::new();
         if command.is_pointer() && !holding {
+            self.wait_for_menus()?;
             let (worst, at) = self.guard_point(step, ctx)?;
             changed = Some(worst);
             moved = at;
@@ -500,13 +548,16 @@ impl Executor {
                 }
             }
         }
-        // A wait is about what the commands before it did, wherever that was. An app that is opening can come up on any screen.
-        let seen = match self.keyboard.as_ref().filter(|k| k.turn == ctx.turn) {
-            Some(k) if k.opening.is_none() => k.frame.clone(),
-            Some(_) => self.expected(ctx).frame,
-            None => frame.clone(),
-        };
+        let seen = self.waits_from(ctx);
+        let own = if command.sends_input() { self.own_windows() } else { vec![] };
         self.inject(command, &points, &target, &seen, ctx)?;
+        if command.sends_input() {
+            self.note_sent(step, latest.clone(), own);
+        }
+        if matches!(command, Command::Key(chord) if chord.key == "escape") {
+            let menus: Vec<u64> = windows.iter().filter(|w| w.layer == MENU_LAYER).map(|w| w.id).collect();
+            self.closing = (!menus.is_empty()).then_some((menus, now_ms()));
+        }
         if !matches!(command, Command::Wait { .. }) {
             self.early_wakes = 0;
             self.wrote_in = Some((ctx.turn, writes_in));
@@ -517,9 +568,13 @@ impl Executor {
         self.note_keyboard(command, ctx, target.element.clone(), started, latest, windows, front);
         match command {
             Command::Click { kind, .. } => {
+                self.unseen_click = None;
+                self.clicks.retain(|(turn, _)| *turn == ctx.turn);
+                self.clicks.extend(points.first().map(|at| (ctx.turn, *at)));
                 if *kind == ClickKind::Left && target.is_field() {
                     self.evidence = Evidence::Focusing;
                 }
+                self.clicked = Some(target.label.trim().to_string()).filter(|name| !name.is_empty());
                 self.last_click = Some(Click {
                     turn: ctx.turn,
                     is_in_field: target.is_field() && !(*kind == ClickKind::Double && target.opens()),
@@ -529,6 +584,7 @@ impl Executor {
                     waited: false,
                     opens,
                     told: None,
+                    told_app: None,
                 });
             }
             Command::Wait { .. } | Command::Scroll { .. } | Command::Move { .. } => {}
@@ -552,14 +608,28 @@ impl Executor {
         Ok(Outcome::Executed { started_at: started, finished_at: now_ms(), changed })
     }
 
+    /// A wait is about what the commands before it did, wherever that was: the image of there. An app that is opening can come up on
+    /// any screen.
+    fn waits_from(&self, ctx: &StepContext) -> Arc<Frame> {
+        match self.keyboard.as_ref().filter(|k| k.turn == ctx.turn) {
+            Some(k) if k.opening.is_none() => k.frame.clone(),
+            Some(_) => self.expected(ctx).frame,
+            None => ctx.frame.clone(),
+        }
+    }
+
     /// A new task starts from what the user focused in the meantime.
     pub fn forget_click(&mut self) {
         self.last_click = None;
+        self.sent = None;
         self.early_wakes = 0;
         self.keyboard = None;
         self.wrote_in = None;
         self.held_back = 0;
         self.placing = None;
+        self.unseen_click = None;
+        self.came_up = None;
+        self.clicks.clear();
     }
 
     /// Much of the screen is different: another page, or a dialog covering most of it. What moves on its own (a
@@ -937,6 +1007,16 @@ where it should be",
         Ok(())
     }
 
+    /// macOS closes a menu in its own time, and a click that arrives before goes with it: nobody hears of that click.
+    fn wait_for_menus(&mut self) -> Result<(), Refusal> {
+        let Some((menus, at)) = self.closing.take() else { return Ok(()) };
+        while now_ms() < at + MENU_CLOSES_MS && self.desktop.windows().iter().any(|w| menus.contains(&w.id)) {
+            sleep_ms(10.0);
+            self.user()?;
+        }
+        Ok(())
+    }
+
     /// Apps move the focus a moment after the click, so typing in the same turn waits a bit.
     fn wait_for_focus(&mut self, step: &Step, turn: usize) -> Result<(), Refusal> {
         if !step.command.uses_keyboard() {
@@ -1134,9 +1214,14 @@ where it should be",
 
     /// What was self-moving when `seen` was captured, and still is.
     fn moving_since(&self, seen: &Frame) -> Moving {
+        self.moving_by(seen, now_ms())
+    }
+
+    /// The same, with nothing of what has happened after `time`.
+    fn moving_by(&self, seen: &Frame, time: f64) -> Moving {
         let acted: Vec<f64> = self.acted.iter().copied().collect();
         let Some(capture) = self.capture(seen) else { return Moving::none() };
-        capture.motion().map_or_else(Moving::none, |m| m.moving(seen, now_ms(), &acted))
+        capture.motion().map_or_else(Moving::none, |m| m.moving(seen, time, &acted))
     }
 
     fn note_action(&mut self) {
@@ -1233,6 +1318,9 @@ where it should be",
                     if is_blocked_chord(chord) {
                         return Err(refuse("blocked_key", "that shortcut is off limits", Rejection::BlockedKey));
                     }
+                    if copies_every_screen(self.os, chord) && self.frames.screens().iter().any(|s| s.frames.is_none()) {
+                        return Err(refuse("hidden_screen", COPIES_HIDDEN, Rejection::HiddenScreen));
+                    }
                 }
                 let front = self.desktop.front_app();
                 let front_name = front.as_ref().and_then(|f| f.name.clone());
@@ -1265,12 +1353,18 @@ where it should be",
                 self.unreadable = !focus.is_known();
                 // Typing right after a click must land in what that click focused, not in another field or another
                 // app.
-                if self.last_click.as_ref().and_then(|c| c.pid).is_some_and(|pid| pid != front.pid) {
-                    return Err(refuse(
-                        "focus_changed",
-                        "another app has the keyboard since the click; look at the new image",
-                        Rejection::FocusChanged,
-                    ));
+                if let Some(click) = self.last_click.as_mut().filter(|c| c.pid.is_some_and(|pid| pid != front.pid)) {
+                    if !click.told_app.is_some_and(|(told, app)| told != turn && app == front.pid) {
+                        click.told_app = Some((turn, front.pid));
+                        return Err(refuse(
+                            "focus_changed",
+                            "another app has the keyboard since the click; look at the new image, and write without clicking if \
+it is for that one",
+                            Rejection::FocusChanged,
+                        ));
+                    }
+                    // It has looked since then, and insists: the keys are no longer for what was clicked.
+                    self.last_click = None;
                 }
                 if let Some(message) = self.focus_doubt(step, &focus, turn) {
                     if let Some(click) = self.last_click.as_mut() {
@@ -1407,10 +1501,8 @@ where it should be",
         started?;
         self.note_post();
         self.note_action();
-        // However this ends, the keys are no longer for what was clicked before. With one monitor that is only so if it ends well.
-        if self.placing.is_some() {
-            self.last_click = None;
-        }
+        // However this ends, the keys are no longer for what was clicked before.
+        self.last_click = None;
         // The next command usually writes, and until the change ends another app still has the keyboard.
         let until = now_ms() + COMES_UP_MS;
         for _ in 0..150 {
@@ -1524,22 +1616,30 @@ where it should be",
         });
     }
 
-    /// Wait for the screen to differ from `seen`, at most `ms`. A screen that never rests cannot spend all the turns:
-    /// after two early ends with no other action in between, a wait runs fully. With several monitors, a window that comes to
-    /// the front on another one, instead of `in_front`, ends it too: what it waits for may be there.
+    /// Wait for the screen to differ from `seen` and for what changed to be at rest, at most `ms`. A screen that never rests
+    /// cannot spend all the turns: after two early ends with no other action in between, a wait runs fully. With several
+    /// monitors, a window that comes to the front on another one, instead of `in_front`, ends it too: what it waits for may be
+    /// there.
     fn wait(&mut self, ms: u32, seen: &Arc<Frame>, in_front: Option<&WindowStamp>) -> Result<(), Refusal> {
         self.woke_early = false;
-        let deadline = now_ms() + ms as f64;
-        let mut checked = seen.id;
-        // A video that follows is not the page that just loaded: what moves on its own does not wake the wait.
-        let moving = self.moving_since(seen);
-        self.moving_cells = Some(moving.count());
+        let ms = ms as f64;
+        let deadline = now_ms() + ms;
+        let calm = (ms * CALM_SHARE).clamp(CALM_LEAST_MS, CALM_MOST_MS);
+        let restless = (ms * RESTLESS_SHARE).max(calm);
+        self.moving_cells = Some(self.moving_since(seen).count());
+        // The last image that brought something new; when the first one did, and since when there is nothing else.
+        let (mut last, mut checked) = (seen.clone(), seen.id);
+        let mut changing: Option<(f64, f64)> = None;
         let mut asked_front = 0.0;
         loop {
             self.user()?;
-            if (self.early_wakes < 2 || self.placing.is_some()) && now_ms() - asked_front >= FRONT_EVERY_MS {
-                asked_front = now_ms();
-                self.placed = self.place_opened().or(self.placed);
+            let now = now_ms();
+            if (self.early_wakes < 2 || self.placing.is_some()) && now - asked_front >= FRONT_EVERY_MS {
+                asked_front = now;
+                // Not once the user has been told that it is done: the computer can be theirs.
+                if self.gate.is_working() {
+                    self.placed = self.place_opened().or(self.placed);
+                }
                 if self.early_wakes < 2 && self.came_up_elsewhere(seen, in_front) {
                     self.early_wakes += 1;
                     self.woke_early = true;
@@ -1547,22 +1647,33 @@ where it should be",
                 }
             }
             if self.early_wakes < 2 {
-                if let Some(latest) = self.latest(seen) {
-                    if latest.id != checked {
-                        checked = latest.id;
-                        if moving.changed_still(seen, &latest) >= MATERIAL_CELLS {
+                if let Some(latest) = self.latest(seen).filter(|f| f.id != checked) {
+                    checked = latest.id;
+                    // A video that follows is not the page that just loaded: what moves on its own is not a change.
+                    if self.moving_since(&last).changed_still(&last, &latest) >= MATERIAL_CELLS {
+                        // What was sent last may not show yet.
+                        let since = self.acted.back().map_or(latest.captured_at, |sent| sent.max(latest.captured_at));
+                        changing = Some((changing.map_or(now, |(first, _)| first), since));
+                        last = latest;
+                    }
+                }
+                if let Some((first, since)) = changing {
+                    let is_at_rest = self.capture(seen).is_some_and(|c| c.checked_at() >= since + calm);
+                    if is_at_rest || now >= (first + restless).min(deadline) {
+                        if self.moving_since(seen).changed_still(seen, &last) >= MATERIAL_CELLS {
                             self.early_wakes += 1;
                             self.woke_early = true;
                             return Ok(());
                         }
+                        // It is again as the model saw it.
+                        changing = None;
                     }
                 }
             }
-            let left = deadline - now_ms();
-            if left <= 0.0 {
+            if now >= deadline {
                 break;
             }
-            sleep_ms(left.min(20.0));
+            sleep_ms((deadline - now).min(20.0));
         }
         self.early_wakes = 0;
         Ok(())
@@ -1692,7 +1803,9 @@ mod tests {
     use crate::core::geometry::Rect;
     use crate::core::motion::Motion;
     use crate::core::screen::{Bgra, SIGNATURE_CELLS};
+    use crate::core::testkit;
     use std::sync::Mutex;
+    use std::sync::atomic::Ordering;
 
     #[test]
     fn splits_text_like_ovc() {
@@ -1817,6 +1930,126 @@ mod tests {
         let windows = Arc::new(vec![window]);
         let ctx = StepContext { run, turn: 1, frame, windows, front: Some(7), focus: None, around: Around::default() };
         (exec, recorder, frames, ctx, desktop)
+    }
+
+    /// One monitor, with the notepad (pid 7) in it, and a calculator that is not open.
+    fn one_monitor() -> (Executor, Arc<Recorder>, Arc<testkit::FakeDesktop>, StepContext) {
+        let (exec, recorder, desktop, ctx, _) = one_monitor_with();
+        (exec, recorder, desktop, ctx)
+    }
+
+    /// Like `one_monitor`, with what it shows.
+    fn one_monitor_with() -> (Executor, Arc<Recorder>, Arc<testkit::FakeDesktop>, StepContext, Arc<Frames>) {
+        let (_, recorder, frames, mut ctx) = setup(7);
+        let desktop = Arc::new(testkit::FakeDesktop::notepad(7));
+        desktop.bring(1, 7, "notepad", DISPLAY);
+        let gate = Arc::new(Gate::new());
+        ctx.run = gate.advance(false, false);
+        gate.accept(ctx.run);
+        (Executor::new(recorder.clone(), gate, desktop.clone(), frames.clone(), Os::Windows), recorder, desktop, ctx, frames)
+    }
+
+    /// The model looks again: these are the windows, and the app in front, that its new image shows.
+    fn looks(ctx: &mut StepContext, desktop: &testkit::FakeDesktop) {
+        ctx.turn += 1;
+        ctx.windows = Arc::new(desktop.windows());
+        ctx.front = desktop.front_app().map(|a| a.pid);
+    }
+
+    /// A browser that starts cold: whatever was written in it was refused, once and again, until something was clicked.
+    #[test]
+    fn what_is_written_in_an_app_that_took_its_time_is_not_for_the_click_before() {
+        let (mut exec, sent, desktop, mut ctx) = one_monitor();
+        desktop.is_slow.store(true, Ordering::SeqCst);
+        assert!(exec.perform(&Step::parse("click 100 50").unwrap(), &ctx).ran());
+        assert_eq!(exec.perform(&Step::parse("open_app calculator").unwrap(), &ctx).code(), Some("not_in_front"));
+        desktop.bring(testkit::CALCULATOR_WINDOW, testkit::CALCULATOR, "calculatorapp", DISPLAY);
+        looks(&mut ctx, &desktop);
+        let typed = exec.perform(&Step::parse("type 12").unwrap(), &ctx);
+        assert!(typed.ran(), "{typed:?}");
+        assert!(sent.0.lock().unwrap().iter().any(|a| matches!(a, InputAction::Text(t) if t == "12")));
+    }
+
+    /// A link that opens another program. The model is told once; if it has looked and insists, the keys are for that one.
+    #[test]
+    fn a_click_that_brings_another_app_holds_back_the_keys_only_once() {
+        let (mut exec, _, desktop, mut ctx) = one_monitor();
+        let mut run = |line: &str, ctx: &StepContext| exec.perform(&Step::parse(line).unwrap(), ctx);
+        assert!(run("click 100 50", &ctx).ran());
+        desktop.bring(2, 8, "mail", DISPLAY);
+        for _ in 0..2 {
+            assert_eq!(run("type hi", &ctx).code(), Some("focus_changed"), "nobody has looked since the click");
+        }
+        looks(&mut ctx, &desktop);
+        let typed = run("type hi", &ctx);
+        assert!(typed.ran(), "{typed:?}");
+        // It is told about each one that comes to the front, also when it has looked at the image that shows it.
+        assert!(run("click 100 50", &ctx).ran());
+        for (id, pid) in [(1, 7), (3, 12)] {
+            desktop.bring(id, pid, "another", DISPLAY);
+            looks(&mut ctx, &desktop);
+            assert_eq!(run("type hi", &ctx).code(), Some("focus_changed"), "{pid}");
+        }
+        looks(&mut ctx, &desktop);
+        assert!(run("type hi", &ctx).ran());
+    }
+
+    /// Esc closes the menu that is open after `closes_in` ms, or never. It notes which clicks found it still there.
+    struct MenuSink {
+        desktop: Arc<testkit::FakeDesktop>,
+        closes_in: Option<f64>,
+        swallowed: Mutex<Vec<bool>>,
+    }
+
+    impl InputSink for MenuSink {
+        fn perform(&self, action: &InputAction) -> Result<(), Rejection> {
+            let is_menu = |w: &WindowStamp| w.layer == MENU_LAYER;
+            match action {
+                InputAction::Key(_) => {
+                    let (desktop, closes_in) = (self.desktop.clone(), self.closes_in);
+                    std::thread::spawn(move || {
+                        sleep_ms(closes_in?);
+                        desktop.windows.lock().unwrap().retain(|w| !is_menu(w));
+                        Some(())
+                    });
+                }
+                InputAction::Click(..) => self.swallowed.lock().unwrap().push(self.desktop.windows().iter().any(is_menu)),
+                _ => {}
+            }
+            Ok(())
+        }
+    }
+
+    /// macOS takes a quarter of a second to close a menu, and the click that arrives before goes with it.
+    #[test]
+    fn a_click_after_escape_waits_for_the_menu_to_close() {
+        // The lines, when Esc closes the menu, whether the click finds it there, and how long all of it can take.
+        for (lines, closes_in, is_there, took) in [
+            (vec!["key escape", "click 300 150"], Some(150.0), false, 150.0..400.0),
+            // It is not a menu that Esc closes, or it hangs: the click goes all the same.
+            (vec!["key escape", "click 300 150"], None, true, MENU_CLOSES_MS..MENU_CLOSES_MS + 250.0),
+            // This one is for the menu, or to close it.
+            (vec!["click 300 150"], None, true, 0.0..100.0),
+        ] {
+            let (_, _, desktop, mut ctx) = one_monitor();
+            let menu = WindowStamp { id: 9, pid: 7, bounds: Rect::new(0.0, 0.0, 100.0, 100.0), is_own: false, layer: MENU_LAYER };
+            desktop.windows.lock().unwrap().insert(0, menu);
+            ctx.windows = Arc::new(desktop.windows());
+            let gate = Arc::new(Gate::new());
+            ctx.run = gate.advance(false, false);
+            gate.accept(ctx.run);
+            let sink = Arc::new(MenuSink { desktop: desktop.clone(), closes_in, swallowed: Mutex::default() });
+            let frames = Arc::new(Frames(Mutex::new(Some(ctx.frame.clone())), Arc::default()));
+            let mut exec = Executor::new(sink.clone(), gate, desktop, frames, Os::Mac);
+            let start = now_ms();
+            for line in &lines {
+                let done = exec.perform(&Step::parse(line).unwrap(), &ctx);
+                assert!(done.ran(), "{line}: {done:?}");
+            }
+            let ms = now_ms() - start;
+            assert_eq!(*sink.swallowed.lock().unwrap(), [is_there], "{lines:?} {closes_in:?}");
+            assert!(took.contains(&ms), "{lines:?} {closes_in:?}: {ms:.0} ms");
+        }
     }
 
     /// Regression test: a double click by the model in the test folder could open a PDF, which on that PC opens with
@@ -2067,6 +2300,206 @@ mod tests {
         *frames.0.lock().unwrap() = Some(screen(160, 20, now_ms()));
         assert!(exec.perform(&Step::parse("wait 300").unwrap(), &ctx).ran());
         assert!(exec.woke_early);
+    }
+
+    /// Paints the page with these shades, each one so many ms after now, and waits for `ms` meanwhile. How long it took.
+    fn wait_while_it_paints(exec: &mut Executor, frames: &Arc<Frames>, ctx: &StepContext, ms: u32, steps: &[(f64, u8)]) -> f64 {
+        let started = now_ms();
+        let (shown, steps) = (frames.clone(), steps.to_vec());
+        let painting = std::thread::spawn(move || {
+            for (at, page) in steps {
+                sleep_ms((started + at - now_ms()).max(0.0));
+                *shown.0.lock().unwrap() = Some(screen(200, page, now_ms()));
+            }
+        });
+        assert!(exec.perform(&Step::parse(&format!("wait {ms}")).unwrap(), ctx).ran());
+        let took = now_ms() - started;
+        painting.join().unwrap();
+        took
+    }
+
+    /// Regression test: a page loads in steps, and a wait ended with the first one, which most times was what the commands
+    /// before it had changed. The model got a page that was not there yet, and asked to wait again, and again.
+    #[test]
+    fn a_wait_ends_when_what_changed_is_at_rest() {
+        let (mut exec, _, frames, ctx) = setup(7);
+        *frames.0.lock().unwrap() = Some(screen(200, 100, now_ms()));
+        let took = wait_while_it_paints(&mut exec, &frames, &ctx, 2000, &[(150.0, 20), (300.0, 230)]);
+        assert!(exec.woke_early && (500.0..1_500.0).contains(&took), "{took:.0} ms");
+        // What was at rest when it began ends it at once.
+        *frames.0.lock().unwrap() = Some(screen(200, 20, now_ms() - 1_000.0));
+        let took = wait_while_it_paints(&mut exec, &frames, &ctx, 2000, &[]);
+        assert!(exec.woke_early && took < 100.0, "{took:.0} ms");
+        // And when there is no time to see it at rest, what comes after the wait does not run either.
+        exec.forget_click();
+        let took = wait_while_it_paints(&mut exec, &frames, &ctx, 100, &[(50.0, 230)]);
+        assert!(exec.woke_early && took < 200.0, "{took:.0} ms");
+    }
+
+    #[test]
+    fn a_screen_that_never_rests_does_not_make_a_wait_last_to_its_end() {
+        let (mut exec, _, frames, ctx) = setup(7);
+        let steps: Vec<(f64, u8)> = (0..40u8).map(|n| (f64::from(n) * 50.0, if n % 2 == 0 { 40 } else { 160 })).collect();
+        let took = wait_while_it_paints(&mut exec, &frames, &ctx, 2000, &steps);
+        assert!(exec.woke_early && (700.0..1_600.0).contains(&took), "{took:.0} ms");
+    }
+
+    /// A list of suggestions that opens and closes: the screen is again the one that the model saw.
+    #[test]
+    fn what_changes_and_goes_back_ends_no_wait() {
+        let (mut exec, _, frames, ctx) = setup(7);
+        let took = wait_while_it_paints(&mut exec, &frames, &ctx, 600, &[(0.0, 100), (100.0, 200)]);
+        assert!(!exec.woke_early && took >= 600.0, "{took:.0} ms");
+    }
+
+    /// From now on the screen is grey, with something dark there.
+    fn show(frames: &Frames, area: Rect) {
+        let mut image = Bgra::filled(400, 200, 200, 200, 200);
+        image.fill_rect(area, 40, 40, 40);
+        sleep_ms(2.0);
+        *frames.0.lock().unwrap() = Some(Arc::new(Frame::from_image(image, DISPLAY, now_ms())));
+    }
+
+    /// It tells the user that a task is done before the model has looked: the pointer alone lights up a button.
+    #[test]
+    fn a_click_is_answered_by_something_else_than_its_own_button() {
+        let (mut exec, _, frames, ctx) = setup(7);
+        show(&frames, Rect::new(300.0, 150.0, 60.0, 10.0));
+        assert!(!exec.has_answered(), "nothing was sent");
+        show(&frames, Rect::new(0.0, 0.0, 0.0, 0.0));
+        assert!(exec.perform(&Step::parse("click 100 50").unwrap(), &ctx).ran());
+        assert!(!exec.has_answered(), "nothing changed");
+        show(&frames, Rect::new(85.0, 45.0, 30.0, 9.0));
+        assert!(!exec.has_answered(), "only the button");
+        show(&frames, Rect::new(300.0, 150.0, 60.0, 10.0));
+        assert!(exec.has_answered());
+        // What was asked before the next click is not its answer.
+        assert!(exec.perform(&Step::parse("click 100 50").unwrap(), &ctx).ran());
+        assert!(!exec.has_answered());
+    }
+
+    /// An image can take a moment to arrive. What it shows is from before.
+    #[test]
+    fn an_image_from_before_the_click_is_no_answer() {
+        let (mut exec, _, frames, ctx) = setup(7);
+        assert!(exec.perform(&Step::parse("click 100 50").unwrap(), &ctx).ran());
+        let (clicked_at, _) = exec.posted.unwrap();
+        let arrives = |captured_at: f64| {
+            let mut image = Bgra::filled(400, 200, 200, 200, 200);
+            image.fill_rect(Rect::new(300.0, 150.0, 60.0, 10.0), 40, 40, 40);
+            *frames.0.lock().unwrap() = Some(Arc::new(Frame::from_image(image, DISPLAY, captured_at)));
+        };
+        arrives(clicked_at - 1.0);
+        assert!(!exec.has_answered());
+        arrives(clicked_at + 1.0);
+        assert!(exec.has_answered());
+    }
+
+    /// The button of the reply before, which the pointer had lit up, goes back to normal when the pointer leaves it.
+    #[test]
+    fn the_button_that_the_pointer_leaves_is_no_answer() {
+        let (mut exec, _, frames, mut ctx) = setup(7);
+        assert!(exec.perform(&Step::parse("click 100 50").unwrap(), &ctx).ran());
+        sleep_ms(1_050.0);
+        show(&frames, Rect::new(85.0, 45.0, 30.0, 9.0));
+        (ctx.turn, ctx.frame) = (2, frames.latest().unwrap());
+        assert!(exec.perform(&Step::parse("click 300 150").unwrap(), &ctx).ran());
+        show(&frames, Rect::new(285.0, 145.0, 30.0, 9.0));
+        assert!(!exec.has_answered(), "only the two buttons");
+        show(&frames, Rect::new(200.0, 20.0, 60.0, 10.0));
+        assert!(exec.has_answered());
+    }
+
+    #[test]
+    fn what_is_typed_is_answered_by_showing_up() {
+        let (mut exec, _, frames, ctx) = setup(7);
+        assert!(exec.perform(&Step::parse("type hello").unwrap(), &ctx).ran());
+        assert!(!exec.has_answered());
+        show(&frames, Rect::new(100.0, 50.0, 30.0, 8.0));
+        assert!(exec.has_answered());
+    }
+
+    /// `click`, `type`, `key enter`: the text shows up a moment later, and that says nothing of what the key did.
+    #[test]
+    fn what_was_typed_does_not_answer_to_the_key_after_it() {
+        let (mut exec, _, frames, ctx) = setup(7);
+        for line in ["click 100 50", "type a longer message", "key enter"] {
+            assert!(exec.perform(&Step::parse(line).unwrap(), &ctx).ran(), "{line}");
+        }
+        show(&frames, Rect::new(90.0, 45.0, 180.0, 9.0));
+        assert!(!exec.has_answered());
+        show(&frames, Rect::new(90.0, 150.0, 180.0, 9.0));
+        assert!(exec.has_answered());
+    }
+
+    /// An app is not opened with a click, and what the one before it changed is not that app.
+    #[test]
+    fn an_app_that_opens_has_to_show_up() {
+        let (mut exec, _, _, ctx, frames) = one_monitor_with();
+        assert!(exec.perform(&Step::parse("click 100 50").unwrap(), &ctx).ran());
+        show(&frames, Rect::new(300.0, 150.0, 60.0, 10.0));
+        assert!(exec.has_answered());
+        assert!(exec.perform(&Step::parse("open_app calculator").unwrap(), &ctx).ran());
+        assert!(!exec.has_answered());
+        show(&frames, Rect::new(0.0, 0.0, 400.0, 200.0));
+        assert!(exec.has_answered());
+    }
+
+    #[test]
+    fn it_knows_whether_somebody_did_something_since_an_image() {
+        let (exec, _, frames, ctx) = setup(7);
+        assert!(exec.is_as_seen(&ctx.frame));
+        show(&frames, Rect::new(300.0, 150.0, 8.0, 5.0));
+        assert!(exec.is_as_seen(&ctx.frame), "a clock");
+        show(&frames, Rect::new(200.0, 100.0, 100.0, 50.0));
+        assert!(!exec.is_as_seen(&ctx.frame));
+    }
+
+    /// A menu opened and closed on the left, and a notice comes up there: it is the third change of that place in some seconds, as if
+    /// it moved on its own.
+    #[test]
+    fn what_comes_up_is_new_unless_that_place_was_already_moving() {
+        let (exec, _, frames, _) = setup(7);
+        let now = now_ms();
+        for (shade, ago) in [(40, 5000.0), (160, 4000.0), (40, 3000.0), (160, 200.0)] {
+            frames.1.observe(&screen(shade, 230, now - ago));
+        }
+        *frames.0.lock().unwrap() = Some(screen(160, 230, now - 200.0));
+        assert!(exec.has_news(&screen(40, 230, now - 1500.0)));
+
+        let (exec, _, frames, _) = setup(7);
+        play(&frames, now - 4000.0, now);
+        let seen = screen(40, 230, now - 1500.0);
+        *frames.0.lock().unwrap() = Some(seen.clone());
+        assert!(!exec.has_news(&seen), "nothing has been painted");
+        *frames.0.lock().unwrap() = Some(screen(160, 230, now));
+        assert!(!exec.has_news(&seen), "it is the video");
+        *frames.0.lock().unwrap() = Some(screen(160, 20, now));
+        assert!(exec.has_news(&seen));
+    }
+
+    /// What is sent next can be a key, and nobody is told that it pressed the button.
+    #[test]
+    fn only_a_click_has_the_name_of_what_it_clicked() {
+        let (mut exec, _, _, ctx, desktop) = setup_with(7, &[]);
+        desktop.under.lock().unwrap().label = "Help".into();
+        assert!(exec.perform(&Step::parse("click 100 50").unwrap(), &ctx).ran());
+        assert_eq!(exec.clicked.as_deref(), Some("Help"));
+        assert!(exec.perform(&Step::parse("key enter").unwrap(), &ctx).ran());
+        assert_eq!(exec.clicked, None);
+    }
+
+    /// On Linux the captures show the capsule, which says something new each time.
+    #[test]
+    fn the_windows_of_the_app_answer_nothing() {
+        let (mut exec, _, frames, ctx, desktop) = setup_with(7, &[]);
+        let capsule = WindowStamp { id: 9, pid: 1, bounds: Rect::new(150.0, 0.0, 100.0, 30.0), is_own: true, layer: 1 };
+        desktop.windows.lock().unwrap().push(capsule);
+        assert!(exec.perform(&Step::parse("key enter").unwrap(), &ctx).ran());
+        show(&frames, Rect::new(160.0, 8.0, 80.0, 12.0));
+        assert!(!exec.has_answered());
+        show(&frames, Rect::new(160.0, 100.0, 80.0, 12.0));
+        assert!(exec.has_answered());
     }
 
     #[test]

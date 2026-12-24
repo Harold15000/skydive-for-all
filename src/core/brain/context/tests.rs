@@ -124,6 +124,8 @@ fn session_with(folder: PathBuf, settings: &str, model: ScriptedModel, memory: M
     let (log, lines) = Log::memory();
     let mut options = BrainOptions::new(Os::Linux);
     options.reflect_quiet_ms = 80.0;
+    // Some of these compare a request with another one, and the minute can change between them.
+    options.local_time = || None;
     let memory = Arc::new(memory);
     let brain = Brain::new(
         options,

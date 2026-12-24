@@ -800,6 +800,18 @@ fn a_window_that_comes_up_late_goes_there_too() {
     assert_eq!(b.calculators(), [(CALCULATOR_WINDOW, "right")]);
 }
 
+/// Once the user has been told that it is done, the computer can be theirs.
+#[test]
+fn a_window_that_comes_up_after_the_end_was_told_stays_where_it_is() {
+    let mut b = Bench::opening_on("right", true);
+    b.desktop.is_slow.store(true, Ordering::SeqCst);
+    assert_eq!(b.run("open_app calculator").code(), Some("not_in_front"));
+    b.exec.gate.finish(b.ctx.run);
+    b.desktop.bring(CALCULATOR_WINDOW, CALCULATOR, "calculatorapp", b.display("main"));
+    assert!(b.run("wait 200").ran());
+    assert_eq!(b.calculators(), [(CALCULATOR_WINDOW, "main")]);
+}
+
 /// A rule of the window manager can send an app to another monitor, where sway opens it without the keyboard.
 #[test]
 fn a_window_that_opens_without_the_keyboard_gets_it() {

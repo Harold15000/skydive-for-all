@@ -135,6 +135,8 @@ struct Shared {
     guiding_until: AtomicU64,
     /// There is a thread for `idle::listen`.
     listening: AtomicBool,
+    /// It has said that the user was still, so it would tell if they did something now.
+    would_tell: AtomicBool,
     /// When something last happened that is not typing, or that the app did itself.
     not_typing_at: AtomicU64,
     alive: AtomicBool,
@@ -155,6 +157,7 @@ impl Shared {
             acting_signal: Condvar::new(),
             guiding_until: AtomicU64::new(0f64.to_bits()),
             listening: AtomicBool::new(false),
+            would_tell: AtomicBool::new(false),
             not_typing_at: AtomicU64::new(0f64.to_bits()),
             alive: AtomicBool::new(true),
             quit: AtomicBool::new(false),
@@ -204,6 +207,11 @@ impl Shared {
 
     fn guiding(&self) -> bool {
         now_ms() < f64::from_bits(self.guiding_until.load(Ordering::SeqCst)) && !self.quit.load(Ordering::SeqCst)
+    }
+
+    /// Whether it would know that the user does something now. The devices tell everything.
+    fn hears(&self, source: Source) -> bool {
+        source == Source::Evdev && self.alive.load(Ordering::SeqCst) || self.would_tell.load(Ordering::SeqCst)
     }
 
     fn not_typing(&self) {
@@ -777,6 +785,11 @@ impl UserWatch {
         if spawned.is_err() {
             self.shared.listening.store(false, Ordering::SeqCst);
         }
+    }
+
+    /// Whether it would know that the user does something now: always, or at least a moment after `guiding`.
+    pub fn hears_user(&self) -> bool {
+        self.shared.hears(self.source)
     }
 
     fn watch_mouse(&self) {
@@ -1566,7 +1579,8 @@ fn cursor_loop(compositor: Compositor, tx: Sender<Raw>, shared: Arc<Shared>) {
 fn activity_loop(compositor: Compositor, tx: Sender<Raw>, shared: Arc<Shared>) {
     loop {
         let mut pointer = compositor.cursor();
-        let result = super::idle::listen(&|| shared.guiding(), &mut |began| {
+        let at_rest = || shared.would_tell.store(true, Ordering::SeqCst);
+        let result = super::idle::listen(&|| shared.guiding(), &at_rest, &mut |began| {
             let at = compositor.cursor();
             let moved = std::mem::replace(&mut pointer, at) != at;
             let other = f64::from_bits(shared.not_typing_at.load(Ordering::SeqCst)) > began - NOT_TYPING_MS;
@@ -1574,6 +1588,7 @@ fn activity_loop(compositor: Compositor, tx: Sender<Raw>, shared: Arc<Shared>) {
                 let _ = tx.send(Raw::Worked);
             }
         });
+        shared.would_tell.store(false, Ordering::SeqCst);
         if let Err(e) = result {
             // It would fail again: a guide goes on when the user says that they did the step.
             eprintln!("activity: {e}");
@@ -1627,6 +1642,18 @@ mod tests {
 
     fn device() -> Device {
         Device { path: PathBuf::from("/dev/null"), file: File::open("/dev/null").unwrap(), abs: (None, None) }
+    }
+
+    /// Without the devices, only the compositor tells that the user does something, and not all of them do.
+    #[test]
+    fn it_knows_whether_it_hears_the_user() {
+        let shared = Shared::new(None);
+        assert!(shared.hears(Source::Evdev) && !shared.hears(Source::Hyprland) && !shared.hears(Source::Nothing));
+        shared.would_tell.store(true, Ordering::SeqCst);
+        assert!(shared.hears(Source::Hyprland) && shared.hears(Source::Nothing));
+        shared.would_tell.store(false, Ordering::SeqCst);
+        shared.alive.store(false, Ordering::SeqCst);
+        assert!(!shared.hears(Source::Evdev));
     }
 
     #[test]

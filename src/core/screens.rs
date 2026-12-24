@@ -25,6 +25,17 @@ impl Monitor {
         let look = |m: &Monitor| (m.rect, m.width, m.height, m.scale);
         self.id == other.id && look(self) == look(other)
     }
+
+    /// Whether `name` can mean this one: it is its id or the name people know it by, or some words of one, however they write it.
+    fn can_be(&self, name: &str) -> bool {
+        let words = |text: &str| {
+            let all = text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty());
+            all.map(str::to_lowercase).collect::<Vec<_>>()
+        };
+        let written = words(name);
+        let is_in = |own: Vec<String>| own.concat() == written.concat() || own.windows(written.len()).any(|some| some == written);
+        !written.is_empty() && [&self.id, &self.name].into_iter().any(|own| is_in(words(own)))
+    }
 }
 
 /// A monitor as the user sees it in a list.
@@ -232,29 +243,73 @@ pub enum Seen {
 }
 
 impl Seen {
-    /// `all`, their names, or `all` and the ones to leave out with a - before: `all, -DP-2`.
+    /// `all`, their names, or `all` and the ones to leave out with a - before: `all, -DP-2`. With `-all`, none.
     pub fn parse(value: &str) -> Seen {
-        /// Some editors put a longer one.
-        const DASHES: [char; 4] = ['-', '–', '—', '−'];
-        let words = || value.split(',').map(str::trim).filter(|v| !v.is_empty());
-        let out: Vec<String> = words().filter_map(|v| v.strip_prefix(DASHES)).map(|v| v.trim().to_string()).collect();
-        let names: Vec<String> = words().filter(|v| !v.starts_with(DASHES)).map(str::to_string).collect();
-        if !names.is_empty() && !names.iter().any(|id| id.eq_ignore_ascii_case("all")) {
-            Seen::Only(names)
+        Seen::read(value).0
+    }
+
+    /// The same, and the words that say nothing. If one of them may be there to leave out a screen, it sees none: nobody
+    /// would know that the screen they wanted to hide goes out.
+    pub fn read(value: &str) -> (Seen, Vec<String>) {
+        /// Editors and phones put another one in its place, also inside the names.
+        const DASHES: [char; 10] = [
+            '\u{2010}', '\u{2011}', '\u{2012}', '\u{2013}', '\u{2014}', '\u{2015}', '\u{2212}', '\u{fe58}', '\u{fe63}', '\u{ff0d}',
+        ];
+        // See `ids`.
+        let is_name = |id: &str| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+        let is_in = |ids: &[String], id: &str| ids.iter().any(|i| i.eq_ignore_ascii_case(id));
+        let (mut names, mut out, mut odd) = (vec![], vec![], vec![]);
+        let plain = value.replace(DASHES, "-");
+        for (word, written) in plain.split(',').zip(value.split(',')).map(|(w, v)| (w.trim(), v.trim())).filter(|(w, _)| !w.is_empty()) {
+            let name = word.trim_start_matches(['-', ' ']);
+            if !is_name(name) {
+                odd.push(written.to_string());
+            }
+            let list = if word.starts_with('-') { &mut out } else { &mut names };
+            list.push(name.to_string());
+        }
+        let has_all = is_in(&names, "all");
+        names.retain(|id| !id.eq_ignore_ascii_case("all"));
+        // With all of them in, the only thing left to say of a screen is that it stays out.
+        let can_hide = is_in(&out, "all") || out.iter().any(|id| !is_name(id)) || has_all && !names.is_empty();
+        if has_all {
+            odd.extend(names.drain(..).filter(|id| is_name(id)));
+        }
+        let seen = if can_hide || !names.is_empty() {
+            Seen::Only(names.into_iter().filter(|id| !is_in(&out, id)).collect())
         } else if out.is_empty() {
             Seen::All
         } else {
             Seen::But(out)
-        }
+        };
+        (seen, odd)
     }
 
     /// As it is written in the settings.
     pub fn text(&self) -> String {
         match self {
             Seen::All => "all".into(),
+            // Nothing written would be all of them.
+            Seen::Only(ids) if ids.is_empty() => "-all".into(),
             Seen::Only(ids) => ids.join(", "),
             Seen::But(ids) => ids.iter().fold("all".into(), |text, id| format!("{text}, -{id}")),
         }
+    }
+
+    /// The same, also with the ids of the monitors that are left out by something else: the name that people know one by, or
+    /// `DP2` for `DP-2`. Whoever wrote it believes that it is not seen. `monitors` are all the ones there are now.
+    pub fn by_id(&self, monitors: &[Monitor]) -> Seen {
+        let Seen::But(names) = self else { return self.clone() };
+        let is_id = |name: &str| monitors.iter().any(|m| m.id.eq_ignore_ascii_case(name));
+        let others = names.iter().filter(|name| !is_id(name));
+        let meant = others.flat_map(|name| monitors.iter().filter(|m| m.can_be(name)).map(|m| m.id.clone()));
+        Seen::But(names.iter().cloned().chain(meant).collect())
+    }
+
+    /// What is left out by a name that none of these monitors has.
+    pub fn unknown(&self, monitors: &[Monitor]) -> Vec<&str> {
+        let Seen::But(names) = self else { return vec![] };
+        names.iter().map(String::as_str).filter(|name| !monitors.iter().any(|m| m.can_be(name))).collect()
     }
 
     pub fn allows(&self, id: &str) -> bool {
@@ -517,6 +572,75 @@ mod tests {
         assert_eq!(ids(&["-1".into()]), ["screen-1"]);
     }
 
+    /// Whoever writes one of these believes that a screen is left out: it is, or the app sees none until the list is right.
+    #[test]
+    fn what_is_left_out_by_hand_is_not_seen() {
+        let sees = |value: &str| ["DP-1", "DP-2"].map(|id| Seen::parse(value).allows(id));
+        for none in ["-all", "- ALL", "\u{2014}all", "all, -all", "-all, -DP-1", "-DP-1, -all", "-all, all"] {
+            assert_eq!(sees(none), [false, false], "{none}");
+            // An empty list would be all of them.
+            assert_eq!(Seen::parse(none).text(), "-all", "{none}");
+        }
+        assert_eq!(sees("-all, DP-1"), [true, false]);
+        for dash in "-\u{2010}\u{2011}\u{2012}\u{2013}\u{2014}\u{2015}\u{2212}\u{fe58}\u{fe63}\u{ff0d}".chars() {
+            // The editor may have changed the one in the name too.
+            for list in [format!("all, {dash}DP-2"), format!("all, {dash} DP{dash}2"), format!("DP{dash}1")] {
+                assert_eq!(sees(&list), [true, false], "U+{:04X} {list}", dash as u32);
+            }
+        }
+        assert_eq!(sees("all, --DP-2"), [true, false]);
+        assert_eq!(sees("DP-1, DP-2, -DP-2"), [true, false]);
+        for (list, odd) in [
+            ("all, !DP-2", vec!["!DP-2"]),
+            ("all, not DP-2", vec!["not DP-2"]),
+            ("all but DP-2", vec!["all but DP-2"]),
+            ("all -DP-2", vec!["all -DP-2"]),
+            ("all, -Dell U2720Q", vec!["-Dell U2720Q"]),
+            ("all, -", vec!["-"]),
+            // With all of them in, there is only one thing left to say of a screen.
+            ("all, DP-2", vec!["DP-2"]),
+            ("DP-2, all", vec!["DP-2"]),
+            ("all, no-DP-2", vec!["no-DP-2"]),
+            ("all, -DP-1, DP-2", vec!["DP-2"]),
+        ] {
+            assert_eq!((sees(list), Seen::read(list).1), ([false, false], odd.iter().map(|w| w.to_string()).collect()), "{list}");
+        }
+        for good in ["", "all", "ALL,", "DP-1, hdmi-a-1", "all, -DP-2", "-all", "-all, DP-1", "DP-1, -DP-2"] {
+            assert!(Seen::read(good).1.is_empty(), "{good}");
+        }
+    }
+
+    /// The app shows two names of each monitor, and which one is for the settings is easy to miss. To let it see one, it has to be the id.
+    #[test]
+    fn what_is_left_out_by_another_name_is_not_seen_either() {
+        let named = |id: &str, name: &str| Monitor {
+            id: id.into(),
+            name: name.into(),
+            rect: Rect::new(0.0, 0.0, 100.0, 100.0),
+            width: 100,
+            height: 100,
+            scale: 1.0,
+        };
+        let all = [named("DP-1", "Dell U2720Q (DP-1)"), named("DP-12", "Dell U2720Q (DP-12)"), named("HDMI-A-1", "LG ULTRAGEAR")];
+        let sees = |value: &str| {
+            let seen = Seen::parse(value).by_id(&all);
+            all.iter().map(|m| seen.allows(&m.id)).collect::<Vec<_>>()
+        };
+        for lg in ["-LG", "-ultragear", "-LG-UltraGear", "-lgultragear", "-HDMI", "-hdmi_a_1"] {
+            assert_eq!(sees(&format!("all, {lg}")), [true, true, false], "{lg}");
+        }
+        assert_eq!(sees("all, -Dell"), [false, false, true]);
+        // The id of one is only that one.
+        assert_eq!(sees("all, -DP-1"), [false, true, true]);
+        assert_eq!(sees("all, -DP12"), [true, false, true]);
+        // One that is not plugged in, and nothing at all.
+        for other in ["-DP-3", "-BANK", "-_", "-."] {
+            assert_eq!(sees(&format!("all, {other}")), [true, true, true], "{other}");
+        }
+        assert_eq!(sees("LG"), [false, false, false]);
+        assert_eq!(sees("all"), [true, true, true]);
+    }
+
     /// Any list written by hand, of up to three words.
     #[test]
     fn a_change_leaves_a_list_written_by_hand_as_it_was() {
@@ -529,11 +653,8 @@ mod tests {
             let before = Seen::parse(&value);
             for (id, on) in ids.iter().flat_map(|id| [(*id, true), (*id, false)]) {
                 let text = before.with(id, on).text();
-                // The panel does not let the last one be left out.
-                if !text.is_empty() {
-                    let after = Seen::parse(&text);
-                    assert!(ids.iter().all(|i| after.allows(i) == if *i == id { on } else { before.allows(i) }), "{value:?} {id} {on}: {text:?}");
-                }
+                let after = Seen::parse(&text);
+                assert!(ids.iter().all(|i| after.allows(i) == if *i == id { on } else { before.allows(i) }), "{value:?} {id} {on}: {text:?}");
             }
         }
         assert!(!Seen::parse("all, –DP-2").allows("DP-2"), "with the dash of an editor");

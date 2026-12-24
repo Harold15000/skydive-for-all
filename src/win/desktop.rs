@@ -7,8 +7,9 @@ use windows::Win32::Foundation::HWND;
 
 use super::capsule::Capsule;
 use super::capture::WinFrames;
+use super::opening::TASKBARS;
 use super::{apps, monitors, uia, winlist};
-use crate::core::desktop::{AppInfo, AppLaunch, Desktop};
+use crate::core::desktop::{AppInfo, AppLaunch, Control, Desktop, with_menus};
 use crate::core::geometry::{Point, Rect};
 use crate::core::safety::{ElementRef, Pid, Target, WindowStamp};
 
@@ -32,6 +33,13 @@ impl WinDesktop {
 impl Desktop for WinDesktop {
     fn target(&self, at: Point) -> Target {
         uia::target_at(at)
+    }
+
+    fn named(&self, name: &str) -> Vec<Control> {
+        let Some(front) = self.front_window() else { return Vec::new() };
+        let is_taskbar = |id| TASKBARS.contains(&winlist::class_name(winlist::hwnd(id)).as_str());
+        let windows: Vec<HWND> = with_menus(&front, &self.windows(), is_taskbar).into_iter().map(winlist::hwnd).collect();
+        uia::named(&windows, name)
     }
 
     fn focus(&self) -> Target {

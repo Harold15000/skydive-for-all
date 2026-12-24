@@ -27,6 +27,34 @@ pub struct AppLaunch {
     pub only: Option<u64>,
 }
 
+/// A button, a menu entry, a link or anything else with a name in a window, as accessibility gives it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Control {
+    pub name: String,
+    pub bounds: Rect,
+    pub is_enabled: bool,
+    pub element: ElementRef,
+}
+
+/// A name without what surrounds it: the shortcut that a menu puts after it, the dots that say that it opens a dialog, and the
+/// case.
+pub fn plain_name(name: &str) -> String {
+    let name = name.split('\t').next().unwrap_or_default();
+    name.trim().trim_end_matches(['…', '.']).trim_end().to_lowercase()
+}
+
+/// How something with this name can be written on the screen, besides the case.
+pub fn spellings(name: &str) -> [String; 3] {
+    ["", "…", "..."].map(|end| format!("{}{end}", plain_name(name)))
+}
+
+/// Where to look for what the window in front shows, when each menu is a window of its own: in the ones that its app has over it
+/// and, the last one, in itself. The taskbar is of the same app as the folders and is always over them, but it is not theirs.
+pub fn with_menus(front: &WindowStamp, windows: &[WindowStamp], is_taskbar: impl Fn(u64) -> bool) -> Vec<u64> {
+    let over = windows.iter().take_while(|w| w.id != front.id).filter(|w| w.pid == front.pid && !is_taskbar(w.id));
+    over.map(|w| w.id).chain([front.id]).collect()
+}
+
 /// From here, a window looks like an app by its whole title, by its program or by how its title ends. Less than that can be a page
 /// that talks about something else.
 pub const SURE: u32 = 80;
@@ -42,7 +70,16 @@ pub trait Desktop: Send + Sync {
     /// A guide waits for what the user does, or may be about to: where that is not always heard (Linux), listen to it for
     /// some seconds more.
     fn expect_user(&self) {}
+    /// Whether somebody would know that the user is using the mouse or the keyboard, at least after `expect_user`.
+    fn hears_user(&self) -> bool {
+        true
+    }
     fn target(&self, at: Point) -> Target;
+    /// What has this name, or may have it, in the window in front and in the ones that its app has over it: each one after those
+    /// that contain it. A system that cannot look for it gives nothing, and there `click_when` is not offered.
+    fn named(&self, _name: &str) -> Vec<Control> {
+        Vec::new()
+    }
     fn focus(&self) -> Target;
     /// Only the identity of what has focus, cheap to query between text chunks.
     fn focused_element(&self) -> Option<ElementRef>;
@@ -250,6 +287,17 @@ mod tests {
         assert_eq!(likeliest(Some((80, "there")), Some((90, "elsewhere"))), Some((80, "there")));
         assert_eq!(likeliest(None, Some((50, "elsewhere"))), Some((50, "elsewhere")));
         assert_eq!(likeliest(Some((50, "there")), None), Some((50, "there")));
+    }
+
+    /// A folder of Windows, from front to back: the taskbar, its menu, a notice of another app, the folder and another folder.
+    #[test]
+    fn a_folder_has_its_menus_over_it_and_none_in_the_taskbar() {
+        let at = |id, pid| WindowStamp { id, pid, bounds: Rect::new(0.0, 0.0, 9.0, 9.0), is_own: false, layer: 0 };
+        let windows = [at(1, 7), at(2, 7), at(3, 8), at(4, 7), at(5, 7)];
+        let is_taskbar = |id| id == 1;
+        assert_eq!(with_menus(&windows[3], &windows, is_taskbar), [2, 4]);
+        // With the keyboard in the taskbar, it is the one to look in.
+        assert_eq!(with_menus(&windows[0], &windows, is_taskbar), [1]);
     }
 
     #[test]

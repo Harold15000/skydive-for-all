@@ -1,13 +1,14 @@
 //! Client against the fake server: no network and no cost.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use serde_json::{Value, json};
 
 use super::client::OpenAi;
 use super::fake::{Fake, reply_events};
 use super::key::Key;
+use super::socket::Timeouts;
 use super::spend::Spend;
 use crate::core::clock::{now_ms, sleep_ms};
 use crate::core::log::Log;
@@ -286,6 +287,105 @@ fn cancelling_abandons_the_reply_at_once() {
     assert!(now_ms() - started < 1500.0, "it took {} ms", now_ms() - started);
     assert_eq!(sink.0.lines, ["wait 100"]);
     assert!(reply.chain().is_none());
+}
+
+/// A client that waits 150 ms for the first word, and a reply that is accepted and takes `ms` to say it.
+fn hurried(fake: &Fake, spend: Arc<Spend>) -> Arc<OpenAi> {
+    let timeouts = Timeouts { silence: 150.0, gap: 5000.0, ..Timeouts::default() };
+    OpenAi::tuned(Key::new("not-a-real-key").unwrap(), &fake.base, "gpt-6.1-terra", spend, Log::none(), timeouts).unwrap()
+}
+
+fn silent(ms: u64, id: &str, text: &str) -> Vec<Value> {
+    let mut events = reply_events(id, text);
+    events.insert(1, json!({"type": "_wait", "ms": ms}));
+    events
+}
+
+/// Seen once: OpenAI accepted a request and took 20 s to say the first word. Its connection is closed before asking again, which
+/// is how a reply is cancelled there, so nothing of it is run, and what it would have written is not paid.
+#[test]
+fn a_reply_that_does_not_start_is_asked_for_again_without_running_or_paying_it_twice() {
+    for sockets in [true, false] {
+        let asked = AtomicUsize::new(0);
+        let fake = Fake::start(sockets, move |_| match asked.fetch_add(1, Ordering::SeqCst) {
+            0 => silent(700, "resp_1", "click 1 1"),
+            _ => reply_events("resp_2", "done"),
+        });
+        let spend = Arc::new(Spend::in_memory(0.0));
+        let client = hurried(&fake, spend.clone());
+        let (log, lines) = Log::memory();
+        let mut sink = Collect::default();
+        let r = request(vec![Message::user("Instruction: pulsa")], None);
+        client.respond(&r, &log, &AtomicBool::new(false), &ReplyBox::default(), &mut sink).unwrap();
+        // The first one would have ended by now.
+        sleep_ms(900.0);
+        assert_eq!(sink.lines, ["done"], "socket: {sockets}");
+        let seen = if sockets { &fake.seen.socket } else { &fake.seen.http };
+        assert_eq!(seen.lock().unwrap().len(), 2, "socket: {sockets}");
+        assert!((spend.total() - (1000.0 * 2e-6 + 4000.0 * 0.1e-6 + 10.0 * 10e-6)).abs() < 1e-9, "{} (socket: {sockets})", spend.total());
+        let lines = lines.lock().unwrap();
+        assert!(lines.iter().any(|l| l["event"] == "request_retried" && l["reason"] == "silence"), "socket: {sockets}");
+        assert_eq!(lines.iter().filter(|l| l["event"] == "response_done").count(), 1, "socket: {sockets}");
+    }
+}
+
+/// With OpenAI slow for everybody, asking again and again would never get to the end.
+#[test]
+fn a_reply_that_does_not_start_is_asked_for_again_only_once() {
+    for sockets in [true, false] {
+        let fake = Fake::start(sockets, |_| silent(500, "resp_1", "done"));
+        let client = hurried(&fake, Arc::new(Spend::in_memory(0.0)));
+        let (result, _, sink) = ask(&client, &request(vec![Message::user("Instruction: pulsa")], None));
+        result.unwrap();
+        assert_eq!(sink.lines, ["done"], "socket: {sockets}");
+        assert_eq!(fake.seen.socket.lock().unwrap().len() + fake.seen.http.lock().unwrap().len(), 2, "socket: {sockets}");
+    }
+}
+
+/// Its first event says that it thinks, and it can take a while: it is not a request that nobody answers.
+#[test]
+fn a_reply_that_says_that_it_thinks_is_not_asked_for_again() {
+    for sockets in [true, false] {
+        let fake = Fake::start(sockets, |_| {
+            let mut events = silent(500, "resp_1", "done");
+            events.insert(1, json!({"type": "response.output_item.added", "output_index": 0, "item": {"type": "reasoning", "id": "rs_1"}}));
+            events
+        });
+        let client = hurried(&fake, Arc::new(Spend::in_memory(0.0)));
+        let (result, _, sink) = ask(&client, &request(vec![Message::user("Instruction: pulsa")], None));
+        result.unwrap();
+        assert_eq!(sink.lines, ["done"], "socket: {sockets}");
+        assert_eq!(fake.seen.socket.lock().unwrap().len() + fake.seen.http.lock().unwrap().len(), 1, "socket: {sockets}");
+    }
+}
+
+/// Once in all: when the socket has asked again and gives up, HTTPS waits to the end.
+#[test]
+fn a_silence_over_the_socket_counts_for_https_too() {
+    let fake = Fake::start(true, |_| silent(3000, "resp_1", "done"));
+    let timeouts = Timeouts { silence: 150.0, gap: 600.0, ..Timeouts::default() };
+    let spend = Arc::new(Spend::in_memory(0.0));
+    let client = OpenAi::tuned(Key::new("not-a-real-key").unwrap(), &fake.base, "gpt-6.1-terra", spend, Log::none(), timeouts).unwrap();
+    let (result, _, _) = ask(&client, &request(vec![Message::user("Instruction: pulsa")], None));
+    assert_eq!(result.unwrap_err().code, "timeout");
+    assert_eq!((fake.seen.socket.lock().unwrap().len(), fake.seen.http.lock().unwrap().len()), (2, 1));
+}
+
+/// The standard tier puts the requests in a queue, and asking again is going back to the end. With more effort, or with a model
+/// that nobody has timed, it may think first.
+#[test]
+fn where_replies_queue_or_think_first_there_is_more_patience() {
+    let fast = Some("fast");
+    for (tier, effort, model) in [(None, "low", "gpt-6.1-terra"), (fast, "high", "gpt-6.1-terra"), (fast, "low", "another-model")] {
+        let fake = Fake::start(true, |_| silent(500, "resp_1", "done"));
+        let client = hurried(&fake, Arc::new(Spend::in_memory(0.0)));
+        let mut r = request(vec![Message::user("Instruction: pulsa")], None);
+        (r.options.tier, r.options.effort, r.options.model) = (tier.map(str::to_string), effort.to_string(), model.to_string());
+        let (result, _, sink) = ask(&client, &r);
+        result.unwrap();
+        assert_eq!(sink.lines, ["done"], "{tier:?} {effort} {model}");
+        assert_eq!(fake.seen.socket.lock().unwrap().len(), 1, "{tier:?} {effort} {model}");
+    }
 }
 
 /// An abandoned response (the task ended early) costs the same: its tokens go to the cost and the log of its task,

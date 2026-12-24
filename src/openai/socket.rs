@@ -15,12 +15,14 @@ use super::reply::{self, Reply};
 use super::ws::{Ws, WsError};
 use crate::core::clock::{now_ms, sleep_ms};
 use crate::core::log::Log;
-use crate::core::model::{Chain, ModelError, ReplySink, Request};
+use crate::core::model::{Chain, ModelError, ModelOptions, ReplySink, Request};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Timeouts {
     pub handshake: f64,
     pub first_event: f64,
+    /// From when a request is accepted until the model is at work, where replies start at once (`Timeouts::silence`).
+    pub silence: f64,
     pub gap: f64,
     /// A connection idle for a long time may be dead without notice, and the server closes each one after an hour.
     pub idle: f64,
@@ -29,13 +31,27 @@ pub struct Timeouts {
 
 impl Default for Timeouts {
     fn default() -> Timeouts {
-        Timeouts { handshake: 3000.0, first_event: 10_000.0, gap: 60_000.0, idle: 240_000.0, age: 3_300_000.0 }
+        Timeouts { handshake: 3000.0, first_event: 10_000.0, silence: 6000.0, gap: 60_000.0, idle: 240_000.0, age: 3_300_000.0 }
+    }
+}
+
+impl Timeouts {
+    /// How long an accepted request can be without a word before asking again. In the fast tier, with little to think about, the
+    /// first one took 2 s at most in 284 replies. The standard tier has a queue, of up to 19 s, and asking again is going back to
+    /// the end of it. With more effort, the model thinks before it speaks, and another model may do it always.
+    pub fn silence(&self, options: &ModelOptions) -> f64 {
+        let has_little_to_think = options.model == TIMED && matches!(options.effort.as_str(), "none" | "low");
+        if has_little_to_think && options.tier.as_deref() == Some("fast") { self.silence } else { self.gap }
     }
 }
 
 /// Images that a context may have on the server. A request that would exceed it starts over.
 pub const MAX_PICTURES: usize = 6;
 const MAX_LANES: usize = 32;
+/// Why a request that was accepted is sent again: it got no word (`Timeouts::silence`).
+pub const SILENCE: &str = "silence";
+/// The only model whose first word has been timed.
+const TIMED: &str = "gpt-6.1-terra";
 const LAST_EVENTS: [&str; 4] = ["response.completed", "response.failed", "response.incomplete", "error"];
 
 /// Why the request did not go out over the socket.
@@ -315,13 +331,14 @@ impl ResponsesSocket {
     // MARK: Requests
 
     /// Sends a request and delivers each complete line as it arrives. Returns where the next one can continue. Only
-    /// resends while no response has arrived, and at most once per reason.
+    /// resends while no response has arrived, and at most once per reason. `was_silent` says that silence was one of them.
     #[allow(clippy::too_many_arguments)]
     pub fn respond(
         self: &Arc<Self>,
         request: &Request,
         body: impl Fn(Option<&Chain>, &str) -> Value,
         tier_refused: &AtomicBool,
+        was_silent: &mut bool,
         log: &Log,
         cancel: &AtomicBool,
         sink: &mut dyn ReplySink,
@@ -342,12 +359,16 @@ impl ResponsesSocket {
                 continue;
             };
             let connect_ms = now_ms() - began;
-            match self.exchange(request, &body, tier_refused, chain.as_ref(), &lane, number, connect_ms, log, cancel, sink) {
+            // Asked again once: if OpenAI is slow for everybody, the second one has to get to its end.
+            let is_patient = *was_silent || tier_refused.load(Ordering::SeqCst);
+            let silence = if is_patient { self.timeouts.gap } else { self.timeouts.silence(&request.options) };
+            match self.exchange(request, &body, tier_refused, chain.as_ref(), &lane, number, connect_ms, silence, log, cancel, sink) {
                 Exchange::Done(result) => return result,
                 Exchange::Retry(reason, drops_link) => {
                     if drops_link {
                         self.lose(number, reason);
                     }
+                    *was_silent |= reason == SILENCE;
                     if !tried.insert(reason) {
                         return Err(SocketError::Unavailable(reason.to_string()));
                     }
@@ -419,6 +440,7 @@ impl ResponsesSocket {
         lane: &str,
         number: u64,
         connect_ms: f64,
+        silence: f64,
         log: &Log,
         cancel: &AtomicBool,
         sink: &mut dyn ReplySink,
@@ -472,7 +494,12 @@ impl ResponsesSocket {
         let mut reply = Reply::default();
         let (mut last, mut any) = (now_ms(), false);
         loop {
-            let limit = last + if any { self.timeouts.gap } else { self.timeouts.first_event };
+            let limit = last
+                + match (any, reply.has_begun) {
+                    (false, _) => self.timeouts.first_event,
+                    (true, false) => silence,
+                    (true, true) => self.timeouts.gap,
+                };
             let wait = (limit - now_ms()).clamp(0.0, 20.0);
             match guard.rx.recv_timeout(Duration::from_micros((wait * 1000.0) as u64)) {
                 Ok(Inbound::Event(fields)) => {
@@ -516,6 +543,11 @@ impl ResponsesSocket {
                         return Exchange::Done(Err(SocketError::Cancelled));
                     }
                     if now_ms() >= limit {
+                        // Closing the connection cancels the reply: nothing of it is written after that. OpenAI does not say
+                        // what it charges for having read it.
+                        if any && !reply.has_begun && silence < self.timeouts.gap {
+                            return Exchange::Retry(SILENCE, true);
+                        }
                         self.lose(number, "no_answer");
                         if reply.has_output {
                             return Exchange::Done(Err(SocketError::Model(reply::error("timeout"))));

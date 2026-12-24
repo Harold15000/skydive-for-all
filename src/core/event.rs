@@ -14,6 +14,9 @@ pub enum EventKind {
     Rejected,
     Posted,
     Stopped,
+    /// The model says that it is done and the screen answered: the user is told, and the check goes on behind them. The end of
+    /// the task comes after it.
+    Told,
     Finished,
     Failed,
     /// The model said it was done, but nothing was done for it.

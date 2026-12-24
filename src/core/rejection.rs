@@ -50,6 +50,8 @@ pub enum Rejection {
     HiddenScreen,
     /// None of the screens that the app may see is connected.
     NoScreen,
+    /// What a `click_when` was for did not come up, or it cannot be sure that it is that.
+    NotThere,
 }
 
 impl Rejection {
@@ -94,6 +96,7 @@ impl Rejection {
             Rejection::SessionLocked => "sessionLocked",
             Rejection::HiddenScreen => "hiddenScreen",
             Rejection::NoScreen => "noScreen",
+            Rejection::NotThere => "notThere",
         }
     }
 
@@ -163,6 +166,7 @@ impl Rejection {
             Rejection::SessionLocked => "The computer is locked, so nothing was clicked or typed.",
             Rejection::HiddenScreen => "The user does not let you see that screen.",
             Rejection::NoScreen => "None of the screens you may see is connected.",
+            Rejection::NotThere => "What had to come up did not.",
         }
     }
 
@@ -244,6 +248,7 @@ impl Rejection {
                 "None of the screens I may see is connected. The settings say which ones.",
                 "No está conectada ninguna de las pantallas que puedo ver. Se eligen en los ajustes.",
             ),
+            Rejection::NotThere => ("What I expected did not come up.", "No ha salido lo que esperaba."),
         };
         lang.text(en, es)
     }

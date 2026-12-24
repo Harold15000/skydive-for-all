@@ -31,7 +31,7 @@ const EXPLORER: &str = "CabinetWClass";
 /// The desktop windows, with their icons.
 const DESKTOP: [&str; 2] = ["Progman", "WorkerW"];
 /// The taskbars, the main one and those on other screens.
-const TASKBARS: [&str; 2] = ["Shell_TrayWnd", "Shell_SecondaryTrayWnd"];
+pub const TASKBARS: [&str; 2] = ["Shell_TrayWnd", "Shell_SecondaryTrayWnd"];
 /// The Explorer process, the desktop, and their menus.
 const SHELL: &str = "explorer";
 /// What is expected from Explorer via COM.

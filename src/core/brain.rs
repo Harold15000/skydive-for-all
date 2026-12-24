@@ -11,6 +11,7 @@
 //! To act while the user speaks, words arrive as `Words` with their ticket. A provisional version enters through the
 //! same `hear` with a mark, and the executor (`check_user`) decides which commands can go out meanwhile.
 
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -46,8 +47,11 @@ use super::reflect::{self, Reflector, TaskRecord};
 use super::rejection::Rejection;
 use super::safety::is_blocked_app;
 use super::screen::{capture_of, settled, still, Bgra, ClickResult, Frame, FrameSource, Pacing, VIEW_QUALITY};
-use super::screens::{OpenOn, ReadRules, Rules};
+use super::screens::{Monitor, OpenOn, ReadRules, Rules, Seen};
 use super::stage::{Acted, Choice, Stage};
+use behind::{Hands, Told};
+
+mod behind;
 
 /// Consecutive responses with no command before the task stops as unusable.
 pub const MAX_EMPTY_REPLIES: usize = 3;
@@ -56,6 +60,8 @@ pub const MAX_IDLE_SWITCHES: usize = 4;
 /// How long the end of a response whose rest was discarded can still take, in ms. WebSocket only.
 pub const REPLY_TAIL: f64 = 150.0;
 pub const MAX_PUSHBACKS: usize = 2;
+/// How many noises in the room can cut a check off, and have it asked for again.
+const MAX_CUT_LOOKS: usize = 5;
 /// A similar task that starts before this after the previous one ends repeats it: the previous one did not finish.
 pub const REPEAT_WITHIN: f64 = 60_000.0;
 /// The final check waits at least this long after the last input, then this calm (at most the cap).
@@ -107,6 +113,8 @@ pub struct BrainOptions {
     pub only_new_windows: Option<NewWindows>,
     /// With several monitors: which ones it may see, and where apps open.
     pub rules: ReadRules,
+    /// The date and the time where the user is, in words.
+    pub local_time: fn() -> Option<String>,
 }
 
 impl BrainOptions {
@@ -118,12 +126,13 @@ impl BrainOptions {
             max_turns: None,
             max_turns_with_notes: 80,
             fps: 10.0,
-            max_commands_per_turn: 6,
+            max_commands_per_turn: prompt::MOST_COMMANDS,
             max_images: 6,
             pushes_back_on_stuck: true,
             reflect_quiet_ms: reflect::QUIET_MS,
             only_new_windows: None,
             rules: Arc::new(Rules::default),
+            local_time: super::clock::local_time,
         }
     }
 }
@@ -171,6 +180,8 @@ impl Words {
 enum Ending {
     Done(Option<String>),
     Unverified(String),
+    /// The check saw that something was missing, and it was not its turn to do it.
+    Missing,
     Stuck(String),
     Asked(String),
     Answered(String, Option<Point>),
@@ -179,6 +190,8 @@ enum Ending {
 struct TurnResult {
     ending: Option<Ending>,
     cancelled: bool,
+    /// Something else came in the middle, if only a noise: it did not get to its end.
+    is_void: bool,
     pacing: Pacing,
     /// The user took control while it drew, and it ended the task: it counts if the task goes on after all.
     held: Option<Rejection>,
@@ -194,8 +207,10 @@ struct Draft {
     from: usize,
     started: f64,
     said: Vec<String>,
-    /// How many chunks of `said` have already been searched in the recipes.
-    searched: usize,
+    /// Where the last sentence begins in `said`: the rest are more words of it.
+    sentence: usize,
+    /// The recipes for all of `said` have been looked for.
+    is_searched: bool,
     given: Vec<String>,
     /// All the apps that were in front, and the one that is now.
     apps: Vec<String>,
@@ -206,7 +221,7 @@ struct Draft {
     corrected: bool,
     /// What was under each click, uncompressed: it compresses only if the task goes to reflection. From a long task,
     /// the first and last clicks remain. With several monitors, each one with the monitor it is from.
-    views: Vec<(String, Option<String>, Bgra)>,
+    views: Vec<(String, Option<Monitor>, Bgra)>,
     /// How many clicks the task saw, even if not all remain in `views`.
     clicks: usize,
 }
@@ -251,7 +266,13 @@ struct State {
     ledger: Ledger,
     unseen: Vec<Unseen>,
     verifying: bool,
+    /// The user knows that it is done, and what is left is the check.
+    told: Option<Told>,
+    /// How many times the check found something missing, and the task went on.
+    mended: usize,
     looks: usize,
+    /// How many times a noise cut the check off.
+    cut_looks: usize,
     pushbacks: usize,
     effort: String,
     last_input_at: Option<f64>,
@@ -307,6 +328,8 @@ pub struct Inner {
     speaking: AtomicBool,
     /// The running command must be cancelled (`running?.cancel()` from OVC).
     command_cancel: AtomicBool,
+    /// What the user has done with the mouse and the keyboard since they were told that a task is done.
+    hands: Hands,
     shut: AtomicBool,
     /// Model requests per task at most, 0 for unlimited: starts as the options say and changes from the capsule menu;
     /// counts from the next task.
@@ -385,6 +408,10 @@ struct Unseen {
     evidence: Evidence,
     /// The monitor where it landed, if it is known.
     on: Option<Rect>,
+    /// What the check is told of it. Nothing, if it is from before this task went on.
+    what: String,
+    /// It did something with the pointer, and nobody knows the name of what it was on.
+    is_nameless: bool,
 }
 
 /// With several monitors, an image of the one at `here` would not show everything it did. The last thing that a reply did shows
@@ -403,6 +430,11 @@ fn fixed_text(os: Os, lessons: &Lessons, memory: &Memory) -> Arc<String> {
 
 /// Of a task that is over, or that is summed up, the last messages go as they were.
 const LAST_MESSAGES: usize = 12;
+
+/// The task ends there, whatever came of it.
+fn says_done(line: &str) -> bool {
+    Step::parse(line).is_ok_and(|s| s.command == Command::Done)
+}
 
 fn short(text: &str, length: usize) -> String {
     text.trim().chars().take(length).collect()
@@ -459,7 +491,10 @@ impl Brain {
                 ledger: Ledger::default(),
                 unseen: vec![],
                 verifying: false,
+                told: None,
+                mended: 0,
                 looks: 0,
+                cut_looks: 0,
                 pushbacks: 0,
                 effort,
                 last_input_at: None,
@@ -493,6 +528,7 @@ impl Brain {
             stop_requested: AtomicBool::new(false),
             speaking: AtomicBool::new(false),
             command_cancel: AtomicBool::new(false),
+            hands: Hands::default(),
             shut: AtomicBool::new(false),
             max_turns,
             marks,
@@ -744,6 +780,8 @@ impl Inner {
         let text = words.text.clone();
         let mut s = self.lock();
         self.log.write_at("text_submitted", words.at, json!({"utterance": ticket, "live": words.said == Said::Live}));
+        // For the user that one is over: these are for something else.
+        self.end_told(&mut s);
         self.speaking.store(false, Ordering::SeqCst);
         s.pending.push(words);
         if s.task_open && !self.stopping() {
@@ -779,6 +817,7 @@ impl Inner {
         }
         let mut s = self.lock();
         self.log.write("text_submitted", json!({"utterance": ticket}));
+        self.end_told(&mut s);
         s.heard_at = s.heard_at.max(ticket);
         s.pending.push(Words { utterance: ticket, text: text.to_string(), said: Said::Whole, at: now_ms(), sent, speech_end });
         if !s.task_open {
@@ -928,6 +967,7 @@ impl Inner {
     /// The user touched the mouse or the keyboard (not Esc), and `stops` says whether that takes control. True if it does
     /// not now: a guide expected it, or a reply is still drawing what may be a step for them (see `Board::drawing`).
     pub fn user_input(&self, reason: Rejection, stops: bool) -> bool {
+        self.hands.note(reason);
         // Asked before it counts: this click can be the last one that the guide was waiting for.
         let expected = self.marks.expects_user();
         if !expected && !self.marks.is_drawing() {
@@ -1157,6 +1197,10 @@ if it is still to be done, or end the task."
         s.task_log.write("speech_released", json!({}));
         self.replan(&mut s, "speech");
         self.command_cancel.store(true, Ordering::SeqCst);
+        if s.told.is_some() {
+            // The check goes on, and what the user does still interrupts nothing.
+            self.gate.finish(ticket);
+        }
         s.run = ticket;
         self.emit(&s, Event::new(EventKind::Preparing, ticket));
     }
@@ -1175,8 +1219,23 @@ if it is still to be done, or end the task."
                 return;
             }
         }
+        if s.told.is_some() && reason == Rejection::Typing {
+            // They have not said what comes next. The check goes on, and keeps out of their way.
+            self.touched(reason);
+            return;
+        }
         if advance {
             self.gate.advance(false, true);
+        }
+        if s.told.is_some() {
+            // There is nothing left to stop.
+            self.end_told(s);
+            self.speaking.store(self.gate.is_speaking(), Ordering::SeqCst);
+            // By then their hands stop nothing, but for words that were on their way here.
+            if reason == Rejection::ListeningLost || reason.is_takeover() {
+                (self.on_event)(Event::new(EventKind::Stopped, self.gate.ticket()).reason(reason).note(reason.text()));
+            }
+            return;
         }
         // Words that arrived after a previous stop and still have no task.
         if self.stopping() {
@@ -1198,10 +1257,15 @@ if it is still to be done, or end the task."
             return;
         }
         s.task_log.write("task_stopped", json!({"reason": reason.code()}));
-        // Words that no request has used yet still belong to the task.
+        if s.task_ended {
+            // They were told that it was done, and these words were for the next one.
+            (s.ledger, s.posted, s.interrupted) = (Ledger::default(), false, None);
+        }
+        // Words that no request has used yet still belong to the task. They have just been said.
+        let time = if waiting.is_empty() { None } else { (self.options.local_time)() };
         for w in waiting {
             if s.interrupted.is_none() || w.sent.is_some() {
-                s.ledger.told(&w.text);
+                s.ledger.told(&w.text, time.clone());
             }
         }
         let keep = (reason.is_pause() || reason == Rejection::ListeningLost).then(|| reason.text().to_string());
@@ -1416,6 +1480,9 @@ if it is still to be done, or end the task."
         if !s.pending.is_empty() || self.stopping() {
             return;
         }
+        if !matches!(error, TaskError::Cancelled) && self.conclude_unchecked(&mut s) {
+            return;
+        }
         let run = s.run;
         match error {
             TaskError::Cancelled => {}
@@ -1466,8 +1533,12 @@ if it is still to be done, or end the task."
     /// The user is speaking and their words have not acted yet, or they stopped from another thread and the stop is
     /// still on its way.
     fn must_hold(&self) -> bool {
-        let heard_at = self.lock().heard_at;
+        let (heard_at, has_ended) = {
+            let s = self.lock();
+            (s.heard_at, s.task_ended)
+        };
         !self.stopping()
+            && !has_ended
             && (self.is_speaking_now() || self.gate.is_holding_speech() || self.gate.was_stopped_since(heard_at))
     }
 
@@ -1487,12 +1558,6 @@ if it is still to be done, or end the task."
         }
     }
 
-    fn calm_frame(&self, frames: &dyn FrameSource, since: f64) -> Option<Arc<Frame>> {
-        let stop = || self.shut.load(Ordering::SeqCst);
-        let _ = settled(frames, since + CHECK_DELAY, None, 600.0, &stop);
-        still(frames, CHECK_QUIET, CHECK_TIMEOUT, &stop)
-    }
-
     /// The capture of the screen that the commands act on. With one monitor, the only one there is.
     fn working_on(&self, stage: Option<&Stage>) -> Arc<dyn FrameSource> {
         stage.map_or_else(|| self.frames.clone(), |s| s.current().frames.clone())
@@ -1501,6 +1566,19 @@ if it is still to be done, or end the task."
     /// The capture that `frame` is from. If its monitor is gone, or there is only one, the usual one.
     fn capture_of(&self, frame: &Frame) -> Arc<dyn FrameSource> {
         capture_of(&self.frames, frame.geometry.display).unwrap_or_else(|| self.frames.clone())
+    }
+
+    /// A name that no monitor has can be of one that is not plugged in, or a mistake: then the app sees the one that they meant.
+    fn note_unknown_screens(&self) {
+        let seen = (self.options.rules)().seen;
+        if seen == Seen::All {
+            return;
+        }
+        let monitors: Vec<Monitor> = self.frames.listed().into_iter().map(|l| l.monitor).collect();
+        let names = seen.unknown(&monitors);
+        if !names.is_empty() {
+            self.lock().task_log.write("screens_unknown", json!({"names": names}));
+        }
     }
 
     /// The monitors for the next request, as they are now. None if there is only one: then nothing here changes.
@@ -1540,9 +1618,8 @@ if it is still to be done, or end the task."
 
     /// With several monitors, the work goes where the window in front went. True if that is another screen.
     fn follow_front(&self, stage: &mut Stage, acted: Acted) -> bool {
-        let window = self.desktop.front_window();
-        let app = self.desktop.front_app().and_then(|a| a.name);
-        stage.follow(window.as_ref(), app.as_deref(), acted)
+        let (app, window) = self.in_front();
+        stage.follow(window.as_ref(), app.and_then(|a| a.name).as_deref(), acted)
     }
 
     /// With several monitors, the image to work on, as `take` takes it (told whether the work has just moved to that one). If the
@@ -1584,6 +1661,8 @@ if it is still to be done, or end the task."
             s.unseen.clear();
             s.close_up = None;
             s.verifying = false;
+            s.told = None;
+            s.mended = 0;
             s.scrolled_from = None;
             s.earlier_screens = EarlierScreens::default();
             s.open_on = (options.rules)().open_on;
@@ -1593,7 +1672,7 @@ if it is still to be done, or end the task."
             s.effort = options.model.effort.clone();
             // Continue: what was sent earlier still needs to be seen.
             if s.posted {
-                s.unseen = vec![Unseen { action: 0, evidence: Evidence::None, on: None }];
+                s.unseen = vec![Unseen { action: 0, evidence: Evidence::None, on: None, what: String::new(), is_nameless: false }];
             }
             // A task starts from the text of previous ones, never from their images.
             s.chain = None;
@@ -1617,13 +1696,18 @@ if it is still to be done, or end the task."
             if s.posted { s.last_input_at.map(|t| t + options.settle) } else { None }
         };
         exec.forget_click();
+        self.note_unknown_screens();
         let mut click: Option<ClickResult> = None;
         let mut first = true;
         let mut outdated = 0;
+        // Once, a check said that what had been done could not be done; and once, that it did not see whether it worked.
+        let (mut was_stuck, mut was_unsure) = (false, false);
         let mut turns = 0;
         let most = Some(self.max_turns.load(Ordering::SeqCst)).filter(|t| *t > 0);
         let mut limit = most;
         let mut check_calm = false;
+        // What the user is told if the screen answers before the check.
+        let remark: RefCell<Option<String>> = RefCell::new(None);
         // With several monitors: what the model knows of them, and what its last reply did.
         let mut stage: Option<Stage> = None;
         let mut acted: Option<Acted> = None;
@@ -1643,12 +1727,14 @@ if it is still to be done, or end the task."
                     }
                 }
                 frame = None;
-                if self.stopping() {
+                if self.stopping() || self.is_over() {
                     break;
                 }
                 stage = self.set_stage(stage.take(), first)?;
                 // The window of an app that had to open on a given screen can come up at any moment.
-                if let Some(placed) = exec.place_opened() {
+                if !self.is_handed_over()
+                    && let Some(placed) = exec.place_opened()
+                {
                     self.lock().task_log.write("window_placed", json!({"how": placed.code()}));
                 }
                 let (since, turn_count) = {
@@ -1658,7 +1744,7 @@ if it is still to be done, or end the task."
                 // After switching to another app, or to another monitor, the image counts when its window stops moving.
                 let take = |frames: &dyn FrameSource, has_moved: bool| {
                     if check_calm && since.is_some() {
-                        self.calm_frame(frames, since.unwrap_or_default())
+                        self.calm_frame(frames, since.unwrap_or_default(), exec, &remark)
                     } else if has_moved || (!first && exec.has_switched_app(turn_count)) {
                         still(frames, 120.0, 800.0, &stop_waiting)
                     } else if let Some(at) = look_at {
@@ -1675,12 +1761,27 @@ if it is still to be done, or end the task."
                     break;
                 }
             }
-            check_calm = false;
+            let is_calm = std::mem::take(&mut check_calm);
+            remark.take();
             if self.stopping() {
                 break;
             }
+            if self.is_over() {
+                return Ok(());
+            }
+            {
+                let mut s = self.lock();
+                if s.verifying && s.pending.is_empty() && s.cut_looks > MAX_CUT_LOOKS {
+                    self.conclude(&mut s, Ending::Unverified(String::new()));
+                    return Ok(());
+                }
+            }
             let frames = self.working_on(stage.as_ref());
             let frame = frame.or_else(|| self.first_frame(&*frames, &stop_waiting));
+            if !is_calm && frame.as_ref().is_some_and(|frame| self.is_out_of_sight(&frame.geometry.display)) {
+                self.conclude_unchecked(&mut self.lock());
+                return Ok(());
+            }
             if self.stopping() {
                 break;
             }
@@ -1734,6 +1835,10 @@ if it is still to be done, or end the task."
             };
             let is_new = {
                 let mut s = self.lock();
+                if s.task_ended && !self.stopping() {
+                    // The words that ended it are for the next one, which has to find them.
+                    return Ok(());
+                }
                 // A stopped capture returns the old image again: that one shows nothing of what was sent.
                 let is_new = s
                     .last_input_at
@@ -1742,7 +1847,7 @@ if it is still to be done, or end the task."
                     s.unseen.clear();
                 }
                 self.take_words(&mut s, first, &frame.geometry, stage.as_ref());
-                Self::compact(&mut s, options.os);
+                self.compact(&mut s);
                 is_new
             };
             first = false;
@@ -1761,6 +1866,9 @@ if it is still to be done, or end the task."
             look_at = result.pacing.look_at(options.settle, 1000.0 / options.fps.max(1.0));
             if self.stopping() {
                 break;
+            }
+            if self.is_over() {
+                return Ok(());
             }
             if result.cancelled {
                 // Only if these are still the newest words.
@@ -1786,6 +1894,40 @@ if it is still to be done, or end the task."
                     s = self.lock();
                 }
                 if s.pending.is_empty() && !self.stopping() {
+                    // It was sent and the screen answered, and maybe the user knows that it is done. It looks once more, and if it
+                    // says the same, nobody knows.
+                    if let Ending::Stuck(why) = &ending
+                        && s.verifying
+                        && (s.told.is_some() || exec.has_answered())
+                    {
+                        if was_stuck {
+                            self.conclude(&mut s, Ending::Unverified(why.clone()));
+                            return Ok(());
+                        }
+                        was_stuck = true;
+                        s.looks += 1;
+                        s.task_log.write("done_and_stuck", json!({}));
+                        s.history.push(Message::user(behind::NOT_STUCK));
+                        continue;
+                    }
+                    if matches!(ending, Ending::Unverified(_)) && s.verifying && !was_unsure {
+                        was_unsure = true;
+                        drop(s);
+                        let is_late = self.comes_up_late(&result.frame, exec);
+                        s = self.lock();
+                        if s.task_ended && !self.stopping() {
+                            return Ok(());
+                        }
+                        if is_late && s.pending.is_empty() && !self.stopping() {
+                            s.looks += 1;
+                            let after = s.last_input_at.map(|at| (now_ms() - at).round());
+                            s.task_log.write("came_up_late", json!({"after_ms": after}));
+                            s.history.push(Message::user(behind::CAME_UP));
+                            check_calm = true;
+                            click = None;
+                            continue;
+                        }
+                    }
                     // Whoever asks for a hard task wants it tried another way before giving up.
                     if matches!(ending, Ending::Stuck(_))
                         && options.pushes_back_on_stuck
@@ -1807,8 +1949,10 @@ if it is still to be done, or end the task."
                         }
                         s = self.lock();
                     }
-                    // The screen changed while the model assumed the old one was done.
-                    let is_outdated = exec.has_changed_much(&result.frame) && !self.is_only_marks(&result.frame);
+                    // The screen changed while the model assumed the old one was done. Once the user has been told and has their
+                    // hands on the computer, or can have them, it is what they do that changes it.
+                    let is_of_the_task = s.told.as_ref().is_none_or(|told| self.is_free(told));
+                    let is_outdated = is_of_the_task && exec.has_changed_much(&result.frame) && !self.is_only_marks(&result.frame);
                     if matches!(ending, Ending::Done(_)) && is_outdated && (s.verifying || !s.acted) {
                         let count = if s.verifying {
                             s.looks += 1;
@@ -1835,16 +1979,22 @@ if it is still to be done, or end the task."
                                 return Ok(());
                             }
                             s.verifying = true;
-                            s.looks = 0;
+                            (s.looks, s.cut_looks) = (0, 0);
                             // Check after the screen has already reacted and settled (final check with calm).
                             check_calm = true;
                             click = None;
+                            // What it had to mend is seen to be done before it is told.
+                            if let Ending::Done(said) = &ending
+                                && s.acted
+                                && s.mended == 0
+                            {
+                                *remark.borrow_mut() = Some(said.clone().unwrap_or_else(|| "Done".into()));
+                            }
                             s.task_log.write("checking_result", json!({}));
-                            s.history.push(Message::user(
-                                "You wrote done before the result could be seen. The new image shows the screen after it. \
-Only look now; commands that act do not run. If it shows what was asked, write done. If it does not tell, or something is \
-missing, write finish unverified and what you see. wait and inspect are allowed.",
-                            ));
+                            let is_nameless = s.unseen.last().is_some_and(|u| u.is_nameless);
+                            s.earlier_screens.keep_last(is_nameless);
+                            let sent: Vec<String> = s.unseen.iter().map(|u| u.what.clone()).filter(|w| !w.is_empty()).collect();
+                            s.history.push(Message::user(behind::check(&sent)));
                             continue;
                         }
                     }
@@ -1863,7 +2013,8 @@ missing, write finish unverified and what you see. wait and inspect are allowed.
                 return Ok(());
             }
             if s.verifying && s.pending.is_empty() {
-                s.looks += 1;
+                let count = if result.is_void { &mut s.cut_looks } else { &mut s.looks };
+                *count += 1;
                 if s.looks > 2 {
                     self.conclude(&mut s, Ending::Unverified(String::new()));
                     return Ok(());
@@ -1884,7 +2035,7 @@ missing, write finish unverified and what you see. wait and inspect are allowed.
             if s.interrupted.is_none() {
                 s.history.push(Message::user("The user stopped this task. Do not continue it."));
             }
-        } else if s.pending.is_empty() {
+        } else if s.pending.is_empty() && !s.task_ended && !self.conclude_unchecked(&mut s) {
             Self::keep(&mut s, Some(Rejection::MaxTurns.text().into()));
             let run = s.run;
             let event = Event::new(EventKind::Failed, run).reason(Rejection::MaxTurns).note(Rejection::MaxTurns.text());
@@ -1944,6 +2095,11 @@ different way is left."
                 let note = format!("Everything was sent, but the screen does not show whether it worked.{}", quoted(Some(&why)));
                 self.end(s, run, Event::new(EventKind::FinishedUnverified, run).note(note), None);
             }
+            Ending::Missing => {
+                Self::keep(s, Some("When you looked at the result, you saw that something was missing.".into()));
+                let note = "It may not be finished: something still looked missing.";
+                self.end(s, run, Event::new(EventKind::FinishedUnverified, run).note(note), None);
+            }
             Ending::Done(_) if !s.acted && s.refusal.is_some() => {
                 let refusal = s.refusal.unwrap_or(Rejection::Invalid);
                 s.task_log.write("done_without_action", json!({"reason": refusal.code()}));
@@ -1986,7 +2142,7 @@ different way is left."
     }
 
     /// A long task keeps what came before it, its words, what was done, and the last steps; the images were never here.
-    fn compact(s: &mut State, os: Os) {
+    fn compact(&self, s: &mut State) {
         if s.history.len() <= 40 {
             return;
         }
@@ -1995,7 +2151,7 @@ different way is left."
         let mut history: Vec<Message> = s.before.iter().cloned().collect();
         s.draft.from = history.len();
         s.last_from = s.draft.from;
-        history.push(Message::user(format!("The task so far.\n{}", s.ledger.summary(os.owner_machine()))));
+        history.push(Message::user(format!("The task so far.\n{}", s.ledger.summary(self.options.os.owner_machine()))));
         history.extend(found);
         history.extend(tail);
         s.history = history;
@@ -2026,11 +2182,26 @@ have changed things since, so only the new image counts. Never repeat what was s
             // For learning: everything said, and if a new phrase arrived with the task already in progress.
             let has_words = words.text != drawing::NO_WORDS;
             if !continues && has_words {
-                if !s.draft.said.is_empty() && matches!(words.said, Said::Whole | Said::Live) {
-                    s.draft.corrected = true;
+                match words.said {
+                    Said::Whole | Said::Live => {
+                        s.draft.corrected |= !s.draft.said.is_empty();
+                        s.draft.sentence = s.draft.said.len();
+                    }
+                    Said::More => {}
+                    // It comes whole, and some of the words that were heard first may not be in it.
+                    Said::Retold => {
+                        let sentence = s.draft.sentence;
+                        s.draft.said.truncate(sentence);
+                    }
                 }
                 s.draft.said.push(words.text.clone());
+                s.draft.is_searched = false;
             }
+            // What time it is for the user, for «tomorrow» or «in ten minutes». It goes with the order: in the instructions, which
+            // are the same for all of them, OpenAI would have to read them again each minute.
+            let is_new = continues || matches!(words.said, Said::Whole | Said::Live);
+            let time = if is_new { (self.options.local_time)() } else { None };
+            s.history.extend(time.as_ref().map(|time| Message::user(format!("It is {time}."))));
             let lead = match words.said {
                 _ if continues => "The user gives control back: go on with that task.",
                 Said::Whole if opens => "Instruction: ",
@@ -2073,7 +2244,7 @@ have changed things since, so only the new image counts. Never repeat what was s
             } else {
                 s.acted = false;
                 s.refusal = None;
-                s.ledger.told(&words.text);
+                s.ledger.told(&words.text, time);
             }
             s.utterance = words.utterance;
             s.task_log.write(
@@ -2160,17 +2331,18 @@ have changed things since, so only the new image counts. Never repeat what was s
         // Until when it shows what the user did.
         let mut current_until = capture.latest().filter(|f| f.id != frame.id).map_or_else(now_ms, |f| f.captured_at);
         // What is asked of the system, without the lock.
-        let front = self.desktop.front_app();
-        let in_front = stage.as_ref().and_then(|_| self.desktop.front_window());
+        let (front, in_front) = self.in_front();
         let focus = self.desktop.focused_element();
         let windows = Arc::new(self.desktop.windows());
         let app = front.as_ref().and_then(|f| f.name.clone());
         let blocked = is_blocked_app(options.os, app.as_deref());
+        let is_check = self.lock().verifying;
+        let has_answered = is_check && exec.has_answered();
         self.lessons.context.wait_found();
 
         let mut s = self.lock();
-        // The stop can come while it looks at the screen: then nothing of it goes out.
-        if self.stopping() {
+        // The stop can come while it looks at the screen: then nothing of it goes out. Nor if other words ended the task.
+        if self.stopping() || s.task_ended {
             return Err(TaskError::Cancelled);
         }
         let mut model = options.model.clone();
@@ -2185,11 +2357,16 @@ have changed things since, so only the new image counts. Never repeat what was s
         let learned = self.memory.is_enabled();
         // Recipes for what the user asks: with the first words and with each new piece. They follow their words, not
         // the fixed block, so the prompt cache does not change.
-        if learned && s.draft.searched < s.draft.said.len() {
-            s.draft.searched = s.draft.said.len();
-            let found = self.memory.search(&s.draft.said.join(" "), app.as_deref(), &s.draft.given);
+        if learned && !s.draft.is_searched {
+            s.draft.is_searched = true;
+            let said = s.draft.said.join(" ");
+            let unfit = self.memory.unfit(&said, &s.draft.given);
+            let taken_back: Vec<&String> = unfit.iter().map(|r| &r.id).collect();
+            s.draft.given.retain(|id| !taken_back.contains(&id));
+            s.history.extend(memory::taken_back_text(&unfit).map(Message::user));
+            let found = self.memory.search(&said, app.as_deref(), &s.draft.given);
             let ids: Vec<String> = found.recipes.iter().map(|r| r.id.clone()).collect();
-            s.task_log.write("recipes_searched", json!({"micros": found.micros, "found": ids}));
+            s.task_log.write("recipes_searched", json!({"micros": found.micros, "found": ids, "taken_back": taken_back}));
             if let Some(text) = memory::given_text(&found.recipes, options.os.owner_machine()) {
                 s.draft.given.extend(ids);
                 s.history.push(Message::user(text));
@@ -2234,7 +2411,14 @@ have changed things since, so only the new image counts. Never repeat what was s
         }
         let notes = s.ledger.notes_block();
         let screen = stage.as_deref().map(Stage::number);
-        let earlier = if options.max_images > 1 { s.earlier_screens.see(&frame, app.clone(), screen, blocked) } else { vec![] };
+        let mut earlier = if options.max_images > 1 { s.earlier_screens.see(&frame, app.clone(), screen, blocked) } else { vec![] };
+        if has_answered {
+            focus_text += behind::ANSWERED;
+            // With the chain, no earlier image goes.
+            if chain.is_none() && s.earlier_screens.add_kept(&mut earlier) {
+                focus_text += behind::AS_IT_WAS;
+            }
+        }
         // A scroll that moved nothing is how the model knows it reached the end.
         if let Some(old) = s.scrolled_from.take().filter(|old| is_of(&old.geometry.display)) {
             if !old.signature.is_empty() && !frame.signature.is_empty() && !frame.differs_materially(&old) {
@@ -2346,7 +2530,9 @@ have changed things since, so only the new image counts. Never repeat what was s
         let mut invalid: Option<&'static str> = None;
         let mut switched = false;
         let mut worked = false;
-        // The last line was a wait that ended early while an app was opening. Only one key follows it.
+        // When the last line was a wait that ended early: of what comes after it, only `done` counts, and `click_when`, which
+        // looks by itself. If an app was opening, one key too.
+        let mut woke_at: Option<f64> = None;
         let mut cut_short = false;
         let mut lost: Option<ModelError> = None;
 
@@ -2357,12 +2543,19 @@ have changed things since, so only the new image counts. Never repeat what was s
                     if cancel.load(Ordering::SeqCst) || self.shut.load(Ordering::SeqCst) {
                         break;
                     }
+                    if woke_at.is_some_and(|at| now_ms() - at > REPLY_TAIL) && !cut_short {
+                        woke_up = true;
+                        break;
+                    }
                     continue;
                 }
                 Err(RecvTimeoutError::Disconnected) => break,
             };
             let (line, arrived) = match piece {
-                Piece::End(Ok(())) => break,
+                Piece::End(Ok(())) => {
+                    woke_up = woke_at.is_some() && !cut_short;
+                    break;
+                }
                 Piece::End(Err(e)) => {
                     lost = Some(e);
                     break;
@@ -2399,12 +2592,16 @@ have changed things since, so only the new image counts. Never repeat what was s
                     results.push(format!("only {drawn} drawing commands run per turn"));
                     break;
                 }
-            } else if commands - drawn >= options.max_commands_per_turn {
+            } else if commands - drawn >= options.max_commands_per_turn && !says_done(&line) {
                 results.push(format!("only {} commands run per turn", commands - drawn));
                 break;
             }
-            if cut_short {
-                if !Step::parse(&line).is_ok_and(|s| s.command.uses_keyboard()) {
+            if woke_at.take().is_some() {
+                // It sends nothing, and what came of the rest is looked at anyway. With nothing left to be seen, nobody would look
+                // at what ended the wait.
+                let ends = says_done(&line) && !self.lock().unseen.is_empty();
+                let looks = |command: &Command| matches!(command, Command::ClickWhen(_)) || cut_short && command.uses_keyboard();
+                if !ends && !Step::parse(&line).is_ok_and(|s| looks(&s.command)) {
                     woke_up = true;
                     break;
                 }
@@ -2768,9 +2965,17 @@ have changed things since, so only the new image counts. Never repeat what was s
                 _ => {}
             }
             if s.verifying && step.command.sends_input() {
-                ending = Some(Ending::Unverified(String::new()));
-                results.push(format!("{}: not run, only looking was allowed", step.name));
-                break;
+                let is_as_seen = s.told.is_none() || {
+                    drop(s);
+                    let is_as_seen = exec.is_as_seen(&frame);
+                    s = self.lock();
+                    is_as_seen
+                };
+                if !self.mend(&mut s, is_as_seen) {
+                    ending = Some(Ending::Missing);
+                    results.push(format!("{}: not run, only looking was allowed", step.name));
+                    break;
+                }
             }
             // These end the response: what follows would not know its outcome.
             if !step.command.sends_input() && step.name != "wait" {
@@ -2818,7 +3023,8 @@ have changed things since, so only the new image counts. Never repeat what was s
             self.emit(&s, event);
             let latest = capture.latest();
             let is_for_keys = matches!(step.command, Command::Type(_) | Command::Key(_) | Command::OpenApp(_));
-            let what = if is_for_keys { &line } else { &step.name };
+            let is_told_whole = is_for_keys || matches!(step.command, Command::ClickWhen(_));
+            let what = if is_told_whole { &line } else { &step.name };
             let action = (step.name != "wait").then(|| s.ledger.queue(what));
             let context = StepContext {
                 run,
@@ -2827,12 +3033,12 @@ have changed things since, so only the new image counts. Never repeat what was s
                 windows: windows.clone(),
                 front: front.as_ref().map(|f| f.pid),
                 focus: focus.clone(),
-                around: stage.as_deref().map_or_else(Around::default, |stage| Around {
+                around: Around {
                     in_front: in_front.clone(),
-                    shown: stage.images(),
-                    is_chosen: stage.is_chosen(),
-                    open_at: stage.open_at(&s.open_on),
-                }),
+                    shown: stage.as_deref().map(|stage| stage.images()).unwrap_or_default(),
+                    is_chosen: stage.as_deref().is_some_and(|stage| stage.is_chosen()),
+                    open_at: stage.as_deref().and_then(|stage| stage.open_at(&s.open_on)),
+                },
             };
             self.command_cancel.store(false, Ordering::SeqCst);
             drop(s);
@@ -2856,7 +3062,7 @@ have changed things since, so only the new image counts. Never repeat what was s
             if learned && outcome.ran() {
                 if let Some(view) = step.pressed_at().and_then(|p| frame.view_at(p.x, p.y)) {
                     s.draft.clicks += 1;
-                    let screen = stage.as_deref().map(|stage| stage.current().monitor.id.clone());
+                    let screen = stage.as_deref().map(|stage| stage.current().monitor.clone());
                     s.draft.views.push((line.clone(), screen, view));
                     if s.draft.views.len() > reflect::MAX_VIEWS {
                         s.draft.views.remove(reflect::FIRST_VIEWS);
@@ -2887,7 +3093,9 @@ have changed things since, so only the new image counts. Never repeat what was s
                     let evidence = if state == ActionState::Sent { exec.evidence.clone() } else { Evidence::None };
                     let here = frame.geometry.display;
                     let on = if is_for_keys { exec.keyboard_on().unwrap_or(here) } else { here };
-                    s.unseen.push(Unseen { action, evidence, on: Some(on) });
+                    let what = behind::sent(&line, exec.clicked.as_deref());
+                    let is_nameless = step.command.is_pointer() && exec.clicked.is_none();
+                    s.unseen.push(Unseen { action, evidence, on: Some(on), what, is_nameless });
                 }
             }
             if exec.posted.is_some() {
@@ -2904,6 +3112,7 @@ have changed things since, so only the new image counts. Never repeat what was s
                     }
                     let mut event = Event::new(EventKind::Posted, run).turn(turn);
                     event.verb = Some(step.verb().to_string());
+                    event.point = exec.found_at;
                     event.ms = Some(now_ms() - started);
                     event.changed = outcome.changed();
                     self.emit(&s, event);
@@ -2977,11 +3186,11 @@ have changed things since, so only the new image counts. Never repeat what was s
                 pacing.input = Some(now);
             }
             // A rejected command means the plan no longer fits: drop the rest and look again.
-            cut_short = woke_early && exec.is_opening_app(turn);
-            if !outcome.ran() || (woke_early && !cut_short) {
-                woke_up = woke_early;
+            if !outcome.ran() {
                 break;
             }
+            woke_at = woke_early.then(now_ms);
+            cut_short = woke_early && exec.is_opening_app(turn);
         }
 
         let mut s = self.lock();
@@ -2999,7 +3208,7 @@ have changed things since, so only the new image counts. Never repeat what was s
         // without them, it would have to look at the other ones again.
         let waits_for_rest = refused || woke_up || stage.is_some();
         if waits_for_rest && !held_up && uses_socket && lost.is_none() && ending.is_none() && !is_void(&s) {
-            let end = now_ms() + REPLY_TAIL;
+            let end = woke_at.unwrap_or_else(now_ms) + REPLY_TAIL;
             while s.streaming && reply.chain().is_none() && !reply.fell_back() && now_ms() < end && !is_void(&s) {
                 drop(s);
                 sleep_ms(5.0);
@@ -3116,13 +3325,14 @@ on the current screen, or note what you need from it first."
                 return Err(TaskError::Model(lost));
             }
         }
-        Ok(TurnResult { ending, cancelled: is_cancelled, pacing, held, frame, acted })
+        Ok(TurnResult { ending, cancelled: is_cancelled, is_void: void, pacing, held, frame, acted })
     }
 
     // MARK: Events
 
     fn emit(&self, s: &State, event: Event) {
-        if s.ended.contains(&event.run) {
+        // Of a check behind the user, they see nothing.
+        if s.ended.contains(&event.run) || s.told.is_some() {
             return;
         }
         (self.on_event)(event);
@@ -3130,11 +3340,17 @@ on the current screen, or note what you need from it first."
 
     /// Each turn has at most one final event.
     fn end(&self, s: &mut State, run: u64, mut event: Event, failure: Option<&str>) {
+        let told = s.told.take();
+        let is_unseen = told.as_ref().is_some_and(|t| t.is_dropped);
+        if let Some(told) = told {
+            told.closes(&mut event);
+        }
         let stopped = event.kind == EventKind::Stopped && !event.reason.is_some_and(Rejection::is_pause);
         if self.marks.end_task(stopped, now_ms()) {
             s.task_log.write("marks_cleared", json!({"why": Cleared::Ended.code()}));
         }
         let outcome = match event.kind {
+            EventKind::Finished if is_unseen => "unverified",
             EventKind::Finished | EventKind::Answered => "finished",
             EventKind::FinishedWithoutAction => {
                 if s.posted {
@@ -3159,7 +3375,9 @@ on the current screen, or note what you need from it first."
             _ => format!("it was stopped: {note}"),
         };
         self.close_task(s, outcome, event.reason, failure, end.trim_end_matches('.'));
-        if !s.ended.insert(run) {
+        let is_first = s.ended.insert(run);
+        s.ended.insert(event.run);
+        if !is_first {
             return;
         }
         event.posted = s.posted;
@@ -3208,6 +3426,10 @@ fn log_command(
             ClickKind::Right => "right",
             ClickKind::Double => "double",
         });
+        fields["named"] = json!(exec.clicked.is_some());
+    }
+    if let Some(at) = exec.found_at.map(|at| frame.geometry.to_image(at)) {
+        fields["at"] = json!([at.x.round(), at.y.round()]);
     }
     if let Command::OpenApp(name) = &step.command {
         fields["app_asked"] = json!(name.chars().take(40).collect::<String>());

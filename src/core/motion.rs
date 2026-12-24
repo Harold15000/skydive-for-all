@@ -248,12 +248,13 @@ impl Moving {
 
     /// Cells that changed from `old` to `new`, excluding those that move on their own.
     pub fn changed_still(&self, old: &Frame, new: &Frame) -> usize {
-        old.signature
-            .iter()
-            .zip(new.signature.iter())
-            .enumerate()
-            .filter(|(c, (a, b))| (**a as i32 - **b as i32).abs() > CELL_THRESHOLD && !self.at(*c))
-            .count()
+        self.cells_changed(old, new).count()
+    }
+
+    /// Which ones.
+    pub fn cells_changed<'a>(&'a self, old: &'a Frame, new: &'a Frame) -> impl Iterator<Item = usize> + 'a {
+        let pairs = old.signature.iter().zip(new.signature.iter()).enumerate();
+        pairs.filter(|(c, (a, b))| (**a as i32 - **b as i32).abs() > CELL_THRESHOLD && !self.at(*c)).map(|(c, _)| c)
     }
 
     /// The static part of the screen changed a lot: another page, or a dialog covering most of it.

@@ -142,6 +142,8 @@ pub fn log_late(log: &Log, response: &Value) {
 #[derive(Default)]
 pub struct Reply {
     assembler: LineAssembler,
+    /// The model is at work, even if all that it has said is that it thinks.
+    pub has_begun: bool,
     /// Part of the text has already arrived, so the request must not be sent again.
     pub has_output: bool,
     pub lines: usize,
@@ -163,7 +165,9 @@ impl Reply {
     /// True when the reply is complete. Fails if it failed or was cut off.
     pub fn take(&mut self, event: &Value, log: &Log, sink: &mut dyn ReplySink) -> Result<bool, ModelError> {
         let response = event.get("response");
-        match event["type"].as_str() {
+        let kind = event["type"].as_str();
+        self.has_begun |= !matches!(kind, Some("response.created" | "response.queued" | "response.in_progress"));
+        match kind {
             Some("response.created") => log.write("request_accepted", json!({})),
             Some("response.output_text.delta") => {
                 let next = (event["item_id"].as_str().map(str::to_string), event["content_index"].as_i64());

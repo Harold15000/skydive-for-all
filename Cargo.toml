@@ -3,7 +3,7 @@
 name = "skydive-for-all"
 version = "0.3.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 license = "MIT"
 publish = false
 description = "Talk to your desktop: a voice-driven screen assistant for Windows, macOS and Linux"
@@ -78,6 +78,8 @@ features = [
 ]
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# The time where the user is.
+libc = "0.2"
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
@@ -110,6 +112,10 @@ objc2-core-audio-types = "0.3"
 # Callbacks and drawing code read better with their types and arguments in sight.
 type_complexity = "allow"
 too_many_arguments = "allow"
+# Shorter ways of saying the same that came with Rust 1.88. What was written before them reads as well.
+collapsible_if = "allow"
+manual_is_multiple_of = "allow"
+chunks_exact_to_as_chunks = "allow"
 
 [profile.release]
 lto = true
