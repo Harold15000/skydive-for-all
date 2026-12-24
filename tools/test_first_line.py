@@ -44,17 +44,20 @@ class Server(http.server.BaseHTTPRequestHandler):
 
     protocol_version = "HTTP/1.1"
     waits, seen, status, says = {}, [], 200, "click 250 130\ndone"
+    #: What it refuses with, and which of the answers to a first line are wrong.
+    refusal, mistakes = "no more today", {}
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         line = body["input"][0]["content"][0]["text"].split("\n")[0]
         self.seen.append(line)
         if self.status != 200:
-            self.answer(self.status, b'{"error": {"message": "no more today"}}')
+            self.answer(self.status, json.dumps({"error": {"message": self.refusal, "code": "not_today"}}).encode())
             return
         time.sleep(self.waits.get(line, 0.08))
+        says = "answer What button?" if self.seen.count(line) in self.mistakes.get(line, ()) else self.says
         usage = {"input_tokens": 3100, "output_tokens": 10, "input_tokens_details": {"cached_tokens": 3000, "cache_write_tokens": 0}}
-        events = [{"type": "response.created"}, {"type": "response.output_text.delta", "delta": self.says},
+        events = [{"type": "response.created"}, {"type": "response.output_text.delta", "delta": says},
                   {"type": "response.completed", "response": {"usage": usage}}]
         self.answer(200, "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events).encode())
 
@@ -108,6 +111,7 @@ class Whole(unittest.TestCase):
         self.key = pathlib.Path(folder.name) / "key.txt"
         self.key.write_text("sk-test\n", encoding="utf-8")
         Server.waits, Server.seen, Server.status, Server.says = {}, [], 200, "click 250 130\ndone"
+        Server.refusal, Server.mistakes = "no more today", {}
 
     def run_it(self, *more):
         """What it returns and what it says."""
@@ -145,12 +149,30 @@ class Whole(unittest.TestCase):
         code, said = self.run_it("--numbers", "501", "--systems", "windows", "--write")
         self.assertEqual((code, self.prompt.read_text()), (1, SOURCE), said)
 
+    def test_a_line_with_more_mistakes_than_the_one_there_is_is_out(self):
+        for wrong in [range(100), {3, 6}, {4}]:
+            Server.waits, Server.seen, Server.mistakes = {"Edition 501.": 0.001}, [], {"Edition 501.": wrong}
+            code, said = self.run_it("--rounds", "8", "--numbers", "501", "--systems", "windows", "--write")
+            self.assertEqual((code, self.prompt.read_text()), (0, SOURCE), said)
+        # With as many as the other, it can win.
+        Server.seen, Server.mistakes = [], {"Edition 501.": {4}, "You operate windows": {2}}
+        code, said = self.run_it("--rounds", "8", "--numbers", "501", "--systems", "windows", "--write")
+        self.assertEqual((code, first_line.numbers_in(self.prompt.read_text())["windows"]), (0, 501), said)
+
     def test_it_stops_at_the_first_refusal(self):
         Server.status = 429
         code, said = self.run_it("--numbers", "501,502,503", "--write")
         self.assertEqual((code, self.prompt.read_text()), (1, SOURCE), said)
         self.assertLessEqual(len(Server.seen), 3)
-        self.assertIn("429", said)
+        self.assertIn("429 not_today", said)
+
+    def test_what_openai_says_of_a_wrong_key_is_not_shown(self):
+        # It quotes how it begins and how it ends.
+        Server.status, Server.refusal = 401, "Incorrect API key provided: sk-proj-********WXYZ. You can find your API key at x."
+        code, said = self.run_it("--numbers", "501")
+        self.assertEqual(code, 1)
+        self.assertIn("401", said)
+        self.assertNotRegex(said, "sk-|WXYZ")
 
     def test_the_key_is_never_shown(self):
         for written in ["sk-test\nanother line\n", "sk-test another", "sk-tést", "\n"]:
@@ -167,9 +189,12 @@ class Whole(unittest.TestCase):
         self.assertLess(len(Server.seen), 30)
 
     def test_it_does_not_spend_more_than_it_may(self):
-        code, said = self.run_it("--numbers", "501,502,503", "--budget", "0.002", "--write")
+        # Each request to this server costs 0.0006 USD, and there are 60 to make.
+        code, said = self.run_it("--numbers", "501,502,503", "--budget", "0.02", "--write")
         self.assertEqual((code, self.prompt.read_text()), (1, SOURCE), said)
-        self.assertLessEqual(len(Server.seen), 7)
+        self.assertGreater(len(Server.seen), 3)
+        self.assertLessEqual(len(Server.seen) * 0.0006, 0.02)
+        self.assertIn("0.02 USD that it may spend", said)
 
 
 if __name__ == "__main__":

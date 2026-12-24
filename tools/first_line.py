@@ -11,7 +11,7 @@ This takes the final text of each system from the program and asks the same with
 of them have the same network. It says which one goes in `edition`, in src/core/prompt.rs. With --write it puts it there:
 then build the program again and run its tests. The line that there is stays unless another one is clearly quicker in both
 halves of the time. A line only changes where the requests go: the model is asked to do something, and a line with which it
-does not do it is out.
+fails more than with the one that there is, is out.
 
 It takes about a minute and 0.20 USD. It ends with 1, and writes nothing, if OpenAI refuses a request or the money runs out.
 It needs Python 3.10 or later and nothing else.
@@ -131,6 +131,21 @@ def cost(usage):
     return (usage["input_tokens"] - read - written) * NEW + read * READ + written * WRITTEN + usage["output_tokens"] * OUT
 
 
+def most_of(text):
+    """What a request with this text can cost: all of it new, a picture and a long answer. A token has some four letters."""
+    return (len(text) / 3 + 500) * WRITTEN + 300 * OUT
+
+
+def code_of(answer):
+    """Why OpenAI refuses, in one word: what it says of a wrong key quotes a part of it."""
+    try:
+        error = json.loads(answer)["error"]
+        found = [error.get(name) for name in ("code", "type")]
+    except (ValueError, LookupError, TypeError, AttributeError):
+        return ""
+    return next((word for word in found if isinstance(word, str) and re.fullmatch(r"[a-z0-9_]{1,60}", word)), "")
+
+
 def ask(connection, key, text):
     """How long the first command takes to arrive, whether it is the right one, and what it costs."""
     start = time.perf_counter()
@@ -138,7 +153,7 @@ def ask(connection, key, text):
                        {"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
     answer = connection.getresponse()
     if answer.status != 200:
-        raise Stop(f"OpenAI answered {answer.status}: {answer.read(400).decode(errors='replace')}")
+        raise Stop(f"OpenAI answered {answer.status} {code_of(answer.read(10_000))}".strip())
     said, took, usage = "", None, None
     for line in answer:
         if not line.startswith(b"data: {"):
@@ -165,22 +180,25 @@ class Purse:
     """The money of all the systems, and whether they have to stop."""
 
     def __init__(self, most):
-        self.most, self.spent, self.lock, self.stopped = most, 0.0, threading.Lock(), threading.Event()
+        self.most, self.spent, self.held, self.lock, self.stopped = most, 0.0, 0.0, threading.Lock(), threading.Event()
 
-    def check(self):
+    def hold(self, usd):
+        """Before a request that can cost this much: the others have asked for something too, and it is not known yet for how much."""
         if self.stopped.is_set():
             raise Stop("")
         with self.lock:
-            if self.spent >= self.most:
-                raise Stop(f"the {self.most} USD that it may spend are gone")
+            if self.spent + self.held + usd > self.most:
+                raise Stop(f"one more request can go over the {self.most} USD that it may spend")
+            self.held += usd
 
-    def pay(self, usd):
+    def pay(self, held, usd):
         with self.lock:
+            self.held -= held
             self.spent += usd
 
 
 def measure(key, text, lines, rounds, purse):
-    """The times of each line, and which ones the model does not get along with."""
+    """The times of each line, and which ones the model does not get along with. The first one is the one that there is."""
     times, wrong = {line: [] for line in lines}, dict.fromkeys(lines, 0)
     connection = connect()
     try:
@@ -188,9 +206,10 @@ def measure(key, text, lines, rounds, purse):
             order = list(lines)
             random.shuffle(order)
             for line in order:
-                purse.check()
-                took, right, usd = ask(connection, key, first_of(line) + text)
-                purse.pay(usd)
+                whole = first_of(line) + text
+                purse.hold(most_of(whole))
+                took, right, usd = ask(connection, key, whole)
+                purse.pay(most_of(whole), usd)
                 wrong[line] += not right
                 # The first time, the server has to read the whole text.
                 if turn:
@@ -203,7 +222,7 @@ def measure(key, text, lines, rounds, purse):
         raise Stop(f"OpenAI: {type(e).__name__}: {e}") from e
     finally:
         connection.close()
-    return times, {line for line in lines if wrong[line] > WRONG * (rounds + 1)}
+    return times, {line for line in lines if wrong[line] > min(WRONG * (rounds + 1), wrong[lines[0]])}
 
 
 def halves(times):
