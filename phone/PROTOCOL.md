@@ -15,7 +15,8 @@ They talk over HTTP/1.1 with JSON. This file is the contract: the app (`src/phon
 - Every request brings `Authorization: Bearer <token>`. Without the right one: 401, whatever it asks for, before reading the rest.
   The comparison takes the same time wherever they differ.
 - A request with an `Origin` header comes from a web page: 403.
-- At most 16 KB of headers and 64 KB of body, and 16 connections at a time.
+- At most 16 KB of headers and 64 KB of body: with more, 400 and the connection is closed. At most 16 connections at a time: one more gets
+  a 503 and is closed. Whoever has not shown the token in 10 seconds is cut off, and is the first to leave when there is no room.
 - What is typed, what is read and the token never go to a log.
 
 Any other app of a real phone can reach that port. The token is what keeps it closed.
@@ -41,6 +42,8 @@ writes another token, so the app reads the file again when the hand is not there
 - A question is answered in 2 seconds at most, and an order in 3 more than what it lasts. If the system takes longer, 504.
 - Points and rectangles are in **points of the screen as it is turned now**, from its top left corner. The hand turns them into those
   of the device. A rectangle is `[x, y, w, h]`.
+- A name that is not here, or something of another kind, is a 400: a check with a letter changed would be a check that nobody makes. In an
+  address, what is not plain goes with `%`: `name=Sign%20in`.
 - What goes wrong comes with its status and `{"error": "<code>", "message": "<for a person>"}`:
 
 | status | code | what it means |
@@ -55,6 +58,7 @@ writes another token, so the app reads the file again when the hand is not there
 | 422 | `bad_key` | there is no such key |
 | 423 | `locked` | the phone is locked: it is neither looked at nor touched |
 | 500 | `failed` | the system refused; `message` has its words |
+| 503 | `busy` | too many connections are open |
 | 504 | `timeout` | the system did not answer |
 
 ### An element
@@ -64,11 +68,13 @@ writes another token, so the app reads the file again when the hand is not there
  "enabled": true, "selected": false, "secure": false, "lines": false}
 ```
 
-- `id`: the same for as long as the element lives. It means nothing else.
+- `id`: the same for as long as the element lives. It means nothing else, and is not enough to know it by: a list that moves gives the
+  one of a row that goes to another that comes.
 - `role`: `Button`, `Hyperlink`, `MenuItem`, `CheckBox` (switches too), `RadioButton`, `TabItem`, `ListItem`, `Edit` (whatever takes
   text), `ComboBox`, `Slider`, `Key` (of the keyboard on the screen), `Keyboard`, `Document` (a web page), `List`, `Pane` (something
   that scrolls), `Text`, `Image`, `Group` (any other).
-- `label`: what it is called. For a field, never what is written in it.
+- `label`: what it is called. A row or a button without a name is called as the texts that it has inside, or as its pictures. For a field,
+  never what is written in it.
 - `secure`: it takes a password or a passcode.
 - `lines`: Return writes another line in it, and does not leave it.
 
@@ -89,6 +95,7 @@ tells whose phone it is.
 - `app`: the one in front. With a notice of the system over it, and at the home screen, `com.apple.springboard`.
 - `turn`: 1 upright, 2 upside down, 3 and 4 on its side, as `UIInterfaceOrientation`. `size` is already turned.
 - `focus`: the element that has the keyboard, or `null`.
+- `locked`: the lock screen is there. iOS says so a second and a half after the button is pressed.
 
 It is asked all the time: it takes a few milliseconds.
 
@@ -111,7 +118,8 @@ nothing.
 ### `GET /v1/controls?name=Done`
 
 `{"controls": [<element>, …]}`: what can be touched on the screen now and whose label contains that name, without looking at capitals
-or accents. Each one comes after those that contain it. Without the keys of the keyboard. Without `name`, all of them.
+or accents. A touch in the middle of its `frame` reaches it: what is covered there, or is out of the screen, is not given. Each one comes
+after those that contain it. Without the keys of the keyboard. Without `name`, all of them.
 
 ### `GET /v1/value?id=<id>`
 
@@ -125,7 +133,7 @@ iPhone they can be a few, or none.
 ## Orders
 
 One gesture at a time: the others wait for their turn. The answer, `{"ms": 285}`, comes when the system has confirmed it, a couple of
-tenths of a second after the finger is up.
+tenths of a second after the finger is up. One that is still waiting when its connection is closed is not done.
 
 ### `POST /v1/touch`
 
@@ -133,13 +141,14 @@ tenths of a second after the finger is up.
 {"fingers": [[[200, 700, 0], [200, 300, 250], [200, 300, 330]]], "on": <element>}
 ```
 
-Each finger is a list of `[x, y, ms]`: it goes down at the first, passes through the others at those times and goes up at the last. Two
-points with the same place are a finger that waits there. A finger that goes down again is another list: a double tap has two, one
-after the other.
+Each finger is a list of two or more `[x, y, ms]`: it goes down at the first, passes through the others at those times and goes up at the
+last. Two points with the same place are a finger that waits there. A finger that goes down again is another list: a double tap has two,
+one after the other. A point that is not on the screen as it is turned now is a 409, and nothing is touched.
 
 `on`, if it comes, is an element as `at` or `controls` gave it: it has to be still what a touch at the first point reaches, or what that
-is in. It is the same one if it has that `id`, or that role and that label in that place (2 points more or less): what is drawn again
-can get another id. If something else is there, 409 and nothing is touched. The hand keeps no memory of what it gave.
+is in. It is the same one if it has that role and that label, and besides that `id` or that place (2 points more or less): what is drawn
+again can get another id, and another row can get this one. If something else is there, 409 and nothing is touched. The hand keeps no
+memory of what it gave.
 
 At most 10 seconds and 10 fingers.
 
@@ -150,6 +159,9 @@ With the keyboard in a secure field, a touch on the keyboard of the screen or on
 `{"text": "Buy milk", "into": <element>}`: writes it as it is, with no corrections. `into`, if it comes, is the element that has to have
 the keyboard, compared as `on`; otherwise, 409 and nothing is written. Without the keyboard anywhere, 409 too. In a secure field,
 always 403. `\n` is the Return key. At most 200 characters: whoever has more asks several times, and can stop in between.
+
+A Return or a tab can take the keyboard somewhere else. After each one it is looked at again: in a secure field, 403, and nowhere, 409,
+and what comes after is not written.
 
 ### `POST /v1/key`
 
@@ -164,3 +176,10 @@ always 403. `\n` is the Return key. At most 200 characters: whoever has more ask
 
 `{"id": "com.apple.Preferences"}`: opens it, or brings it to the front as it was. It does not wait for it to be there: `state` tells. One
 that is not in `/v1/apps` is tried all the same, and it is the system that says that it is not there (404).
+
+## Only in a simulator
+
+### `POST /v1/simulator`
+
+`{"turn": 3}` turns the phone, with the numbers of `state`, and `{"press": "lock"}` presses its side button. They are what the person does
+to the phone, not what the hand is for: `phone/check.py` needs them to look at what comes after. On a real phone, 404.

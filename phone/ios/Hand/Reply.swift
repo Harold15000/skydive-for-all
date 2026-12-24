@@ -12,7 +12,7 @@ final class Reply<Value> {
     /// Asks for it. `read` turns what comes into what is wanted; null if it is something else.
     init(_ ask: (@escaping HandReply) -> Void, read: @escaping (Any?) -> Value?) {
         ask { value, error in
-            if let error { return self.give(.failure(Reply.refusal(for: error as NSError))) }
+            if let error { return self.give(.failure(Refusal(error as NSError))) }
             guard let value = read(value) else { return self.give(.failure(.failed("the phone gave an odd answer"))) }
             self.give(.success(value))
         }
@@ -23,7 +23,7 @@ final class Reply<Value> {
         DispatchQueue.main.async {
             // Whoever asked may have got tired of waiting for what the main thread was stuck in.
             guard !self.lock.withLock({ self.isAbandoned }) else { return }
-            do { self.give(.success(try body())) } catch { self.give(.failure(error as? Refusal ?? Reply.refusal(for: error as NSError))) }
+            do { self.give(.success(try body())) } catch { self.give(.failure(error as? Refusal ?? Refusal(error as NSError))) }
         }
     }
 
@@ -32,8 +32,6 @@ final class Reply<Value> {
             lock.withLock { isAbandoned = true }
             throw Refusal.timeout
         }
-        // For whoever takes it again.
-        arrived.signal()
         guard let result = lock.withLock({ result }) else { throw Refusal.timeout }
         return try result.get()
     }
@@ -47,10 +45,21 @@ final class Reply<Value> {
         }
         if isFirst { arrived.signal() }
     }
+}
 
-    /// The words of the system, which are for whoever looks into it: they never bring what is on the screen.
-    private static func refusal(for error: NSError) -> Refusal {
-        if error.domain == "XCTDaemonErrorDomain", error.code == 21 { return .handsFull }
-        return .failed("\(error.localizedDescription) (\(error.domain) \(error.code))")
+extension Refusal {
+    /// What an error of the system means here. Its words are for whoever looks into it: they do not bring what is on the screen.
+    init(_ error: NSError) {
+        // The one that tells what happened is often inside others that only say that something did.
+        for reason in sequence(first: error, next: { $0.underlyingErrors.first as NSError? }).prefix(8) {
+            switch (reason.domain, reason.code) {
+            case ("XCTDaemonErrorDomain", 21): self = .handsFull
+            case ("FBSOpenApplicationErrorDomain", 4): self = .noApp
+            case ("FBSOpenApplicationErrorDomain", 7): self = .locked
+            default: continue
+            }
+            return
+        }
+        self = .failed("\(error.localizedDescription) (\(error.domain) \(error.code))")
     }
 }

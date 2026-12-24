@@ -18,24 +18,29 @@ struct Element {
 
     let id: String
     let role: Role
-    let label: String
+    var label: String
     /// In the points of the screen as it is turned.
     var frame: CGRect
     let isEnabled: Bool
     let isSelected: Bool
+    /// It takes text.
+    let isField: Bool
     let isSecure: Bool
     let takesLines: Bool
 
     init(_ node: HandNode, inTabBar: Bool = false) {
         let traits = Traits(rawValue: node.traits)
+        let kind = Kind(rawValue: UInt(clamping: node.type)) ?? .any
         id = node.key
-        role = Element.role(of: node, traits, inTabBar: inTabBar)
-        isSecure = traits.contains(.secure) || node.type == Kind.secureTextField.rawValue
-        label = role == .edit || isSecure ? Element.nameOfField(node) : Element.clean(node.label)
+        isSecure = traits.contains(.secure) || kind == .secureTextField
+        // Before the type: what takes text says so also where the type is of no use, as in a page or in a view made by an app.
+        isField = isSecure || traits.contains(.takesText) || kind == .textField || kind == .searchField
+        role = isField ? (kind == .comboBox ? .combo : .edit) : Element.role(kind, traits, inTabBar: inTabBar)
+        label = isField ? Element.nameOfField(node) : Element.clean(node.label)
         frame = node.frame
         isEnabled = !traits.contains(.notEnabled)
         isSelected = traits.contains(.selected)
-        takesLines = role == .edit && !isSecure && (node.type == Kind.textView.rawValue || traits.contains(.textArea))
+        takesLines = isField && !isSecure && (kind == .textView || traits.contains(.textArea))
     }
 
     var json: Json {
@@ -43,12 +48,26 @@ struct Element {
                  ("selected", .bool(isSelected)), ("secure", .bool(isSecure)), ("lines", .bool(takesLines))])
     }
 
+    /// Only holds others, and has no name.
+    var isBare: Bool { role == .group && label.isEmpty }
+
+    /// It can be touched, and does not say what it is. Of a field it is not looked for: what it has inside is what is written in it.
+    var isNameless: Bool { role.isControl && !isField && label.isEmpty }
+
+    /// It writes or erases a letter: the keyboard of the system, or the numbers that an app draws for a passcode.
+    var writes: Bool { role == .key || role == .keyboard || (role.isControl && label.count == 1 && label.allSatisfy(\.isNumber)) }
+
+    /// Without looking at capitals or accents. Everything is called "".
+    func isCalled(_ name: String) -> Bool {
+        name.isEmpty || label.range(of: name, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+    }
+
     typealias Kind = XCUIElement.ElementType
 
-    private static func role(of node: HandNode, _ traits: Traits, inTabBar: Bool) -> Role {
-        // Before the type: what takes text says so also where the type is of no use, as in a view made by an app.
-        if traits.contains(.secure) || traits.contains(.takesText) { return node.type == Kind.comboBox.rawValue ? .combo : .edit }
-        switch Kind(rawValue: UInt(clamping: node.type)) ?? .any {
+    private static func role(_ kind: Kind, _ traits: Traits, inTabBar: Bool) -> Role {
+        // Some of the keyboard, such as the one of the capitals, say that they are buttons.
+        if traits.contains(.key) { return .key }
+        switch kind {
         case .button: return inTabBar || traits.contains(.tab) ? .tab : .button
         case .disclosureTriangle, .menuButton, .toolbarButton, .icon, .colorWell, .incrementArrow, .decrementArrow, .dockItem: return .button
         case .link: return .link
@@ -57,9 +76,6 @@ struct Element {
         case .radioButton: return .radio
         case .tab: return .tab
         case .cell, .tableRow, .outlineRow: return .item
-        case .textField, .secureTextField, .searchField: return .edit
-        // One that only shows its text has not the trait of those that take it.
-        case .textView: return .text
         case .popUpButton, .comboBox: return .combo
         case .slider, .pickerWheel, .stepper, .pageIndicator: return .slider
         case .key: return .key
@@ -67,14 +83,14 @@ struct Element {
         case .webView: return .document
         case .table, .collectionView, .outline, .grid, .picker: return .list
         case .scrollView, .map: return .pane
-        case .staticText: return .text
+        // A text view that does not take text only shows it.
+        case .staticText, .textView: return .text
         case .image: return .image
         default:
             // Apps with views of their own often say only this.
             if traits.contains(.button) { return inTabBar || traits.contains(.tab) ? .tab : .button }
             if traits.contains(.link) { return .link }
             if traits.contains(.adjustable) { return .slider }
-            if traits.contains(.key) { return .key }
             if traits.contains(.text) { return .text }
             if traits.contains(.image) { return .image }
             return .group
@@ -109,6 +125,11 @@ struct Element {
     }
 }
 
+extension Element.Kind {
+    /// As the phone gives it.
+    var number: Int { Int(rawValue) }
+}
+
 /// `UIAccessibilityTraits`, with those that Apple does not document. They tell more than the type, which is 0 for many views.
 struct Traits: OptionSet {
     let rawValue: UInt64
@@ -129,6 +150,11 @@ struct Traits: OptionSet {
 
 extension CGRect {
     var json: Json { .list([.number(minX), .number(minY), .number(width), .number(height)]) }
+
+    var middle: CGPoint { CGPoint(x: midX, y: midY) }
+
+    /// It is somewhere, and can be seen: what has no place comes with nothing in it, or without end.
+    var isSound: Bool { [minX, minY, width, height].allSatisfy(\.isFinite) && width >= 1 && height >= 1 }
 
     /// The same one, 2 points more or less.
     func isAlmost(_ other: CGRect) -> Bool {
@@ -152,8 +178,11 @@ struct Expected {
         frame = CGRect(x: sides[0], y: sides[1], width: sides[2], height: sides[3])
     }
 
-    /// What is drawn again can get another id: then it is the one with the same role and label in the same place.
+    /// It is called the same, and is the same one for the phone or is in the same place. The id is not enough: a list that moves gives the one of
+    /// a row that goes to another that comes. Nor is it needed: what is drawn again can get another.
     func isSame(as element: Element) -> Bool {
-        element.id == id || (element.role.rawValue == role && element.label == label && element.frame.isAlmost(frame))
+        // The name of a field goes away while what is written in it begins as it does.
+        let isCalledTheSame = element.label == label || (element.isField && element.id == id && (element.label.isEmpty || label.isEmpty))
+        return element.role.rawValue == role && isCalledTheSame && (element.id == id || element.frame.isAlmost(frame))
     }
 }

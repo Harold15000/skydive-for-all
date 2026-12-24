@@ -1,6 +1,7 @@
-import XCTest
+import UIKit
 
 /// What is done on the phone. One thing at a time, in the order it is asked for: iOS refuses a gesture while another one is not finished.
+/// What has to be there is looked at when the turn comes, just before touching it.
 final class Gestures {
     /// How much more than what it lasts an order may take.
     private static let margin = 3.0
@@ -17,11 +18,16 @@ final class Gestures {
     func touch(_ fingers: [Finger], on expected: Expected?, for request: Request) throws -> Answer {
         let lasts = fingers.compactMap(\.last?.at).max() ?? 0
         return try inTurn(request, lasts: lasts) { limit in
-            let state = try self.phone.state(until: limit)
-            guard !state.isLocked else { throw Refusal.locked }
-            guard let first = fingers.first?.first?.point else { return }
-            if let expected {
-                let there = try self.phone.lineage(at: first, of: state, until: limit)
+            let state = try self.look(until: limit)
+            guard fingers.joined().allSatisfy({ state.turn.holds($0.point) }) else { throw Refusal.moved("there is no such point on the screen as it is now") }
+            if state.focus?.element.isSecure == true {
+                for down in fingers.compactMap(\.first) {
+                    let there = try self.phone.lineage(at: down.point, of: state, until: limit)
+                    guard !there.contains(where: \.writes) else { throw Refusal.secureField }
+                }
+            }
+            if let expected, let down = fingers.first?.first {
+                let there = try self.phone.lineage(at: down.point, of: state, until: limit)
                 guard there.contains(where: expected.isSame) else { throw Refusal.moved("something else is there now") }
             }
             let steps = fingers.map { finger in
@@ -35,34 +41,54 @@ final class Gestures {
     }
 
     func type(_ text: String, into expected: Expected?, for request: Request) throws -> Answer {
-        try inTurn(request, lasts: Double(text.count) / 500) { limit in
-            try self.checkKeyboard(expected, until: limit)
-            try self.play(until: limit) { HandType(text, $0) }
+        // It is written at some 500 letters a second, and each piece takes a quarter of a second more to be confirmed.
+        let breaks = Double(text.filter { $0 == "\n" || $0 == "\t" }.count)
+        return try inTurn(request, lasts: Double(text.count) / 500 + breaks * 0.3) { limit in
+            var rest = Substring(text)
+            while !rest.isEmpty {
+                // Each time: a page can take the keyboard to a password at any moment.
+                guard let focus = try self.look(until: limit).focus else {
+                    throw Refusal.moved(rest.count == text.count ? "nothing has the keyboard" : "the keyboard went away before all of it was written")
+                }
+                guard !focus.element.isSecure else { throw Refusal.secureField }
+                if rest.count == text.count, let expected, !expected.isSame(as: focus.element) { throw Refusal.moved("something else has the keyboard") }
+                let piece = Gestures.piece(of: rest, inLines: focus.element.takesLines)
+                try self.play(until: limit) { HandType(String(piece), $0) }
+                rest = rest[piece.endIndex...]
+            }
+        }
+    }
+
+    /// Up to what can take the keyboard somewhere else: there it is looked at again.
+    private static func piece(of text: Substring, inLines: Bool) -> Substring {
+        text.firstIndex { $0 == "\t" || ($0 == "\n" && !inLines) }.map { text[...$0] } ?? text
+    }
+
+    func press(_ press: Press, for request: Request) throws -> Answer {
+        try inTurn(request, lasts: 0) { limit in
+            guard try self.look(until: limit).focus?.element.isSecure != true else { throw Refusal.secureField }
+            try self.play(until: limit, press.play)
         }
     }
 
     func home(for request: Request) throws -> Answer {
         try inTurn(request, lasts: 0) { limit in
-            guard !self.phone.isLocked else { throw Refusal.locked }
+            guard !HandIsLocked() else { throw Refusal.locked }
             try self.play(until: limit) { HandButton(0x0C, 0x40, 0.05, $0) }
         }
     }
 
     func open(_ id: String, for request: Request) throws -> Answer {
         try inTurn(request, lasts: 0) { limit in
-            guard !self.phone.isLocked else { throw Refusal.locked }
-            guard HandApp(id) != nil else { throw Refusal.noApp }
+            guard !HandIsLocked() else { throw Refusal.locked }
             try self.play(until: limit) { HandOpen(id, $0) }
         }
     }
 
-    /// At the last moment before writing: a page can move the keyboard to a password at any time.
-    private func checkKeyboard(_ expected: Expected?, until limit: Limit) throws {
+    private func look(until limit: Limit) throws -> Phone.State {
         let state = try phone.state(until: limit)
         guard !state.isLocked else { throw Refusal.locked }
-        guard let focus = state.focus else { throw Refusal.moved("nothing has the keyboard") }
-        guard !focus.element.isSecure else { throw Refusal.secureField }
-        if let expected, !expected.isSame(as: focus.element) { throw Refusal.moved("something else has the keyboard") }
+        return state
     }
 
     private func inTurn(_ request: Request, lasts: Double, _ body: (Limit) throws -> Void) throws -> Answer {

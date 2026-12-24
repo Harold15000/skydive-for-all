@@ -34,11 +34,20 @@ NSError *_Nullable HandBegin(void);
 /// The process of SpringBoard, or 0.
 int HandSystemProcess(void);
 
+/// Whether the lock screen is there. iOS tells it a second and a half after the button is pressed.
+BOOL HandIsLocked(void);
+
 /// The element that stands for a whole app.
 id _Nullable HandApplication(int process);
 
 /// The process an element belongs to.
 int HandProcess(id element);
+
+/// The `key` of its `HandNode`, without asking the phone for anything.
+NSString *HandElementKey(id element);
+
+/// What the attributes `Frame` bring. An empty one if it is something else.
+CGRect HandRectangle(id _Nullable value);
 
 /// Some attributes of an element, by their short names. An empty dictionary if it has none of them.
 void HandFetch(id element, NSArray<NSString *> *names, HandReply reply);
@@ -46,8 +55,8 @@ void HandFetch(id element, NSArray<NSString *> *names, HandReply reply);
 /// An element with what `HandNode` tells of it, and the one that contains it: `@[HandNode, parent or NSNull]`.
 void HandDescribe(id element, HandReply reply);
 
-/// Everything in an app: an array of `HandNode`, each one after those that contain it.
-void HandTree(id application, HandReply reply);
+/// Everything in an element, which can be a whole app: an array of `HandNode` that begins with it, each one after those that contain it.
+void HandTree(id element, HandReply reply);
 
 /// What is on top at a point of the upright screen, in this app. Only on the main thread: from another one it takes a hundred times more.
 id _Nullable HandHit(id application, CGPoint point, NSError *_Nullable *_Nullable error);
@@ -76,10 +85,14 @@ void HandButton(unsigned page, unsigned usage, double seconds, HandReply reply);
 /// Opens an app, or brings it to the front as it was.
 void HandOpen(NSString *identifier, HandReply reply);
 
-/// The apps that are installed: `@{@"id", @"name", @"tags", @"closed"}`. `closed`: iOS does not let it be opened.
+/// The apps that iOS tells of: `@{@"id", @"name", @"tags", @"closed"}`. `closed`: it does not let it be opened. On a real iPhone it tells of
+/// few or none, since this program has no permission of Apple to know.
 NSArray<NSDictionary *> *HandApps(void);
 
-/// Those of one app, or null if it is not there.
-NSDictionary *_Nullable HandApp(NSString *identifier);
+#if TARGET_OS_SIMULATOR
+/// What a person does to the phone with their hands, for the checks. On the main thread.
+NSError *_Nullable HandSimulateTurn(NSInteger turn);
+NSError *_Nullable HandSimulateLock(void);
+#endif
 
 NS_ASSUME_NONNULL_END

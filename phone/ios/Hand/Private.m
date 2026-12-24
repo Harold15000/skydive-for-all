@@ -1,4 +1,5 @@
 #import "Private.h"
+#import <notify.h>
 @import XCTest;
 
 // MARK: What is declared nowhere
@@ -67,6 +68,7 @@
 
 @interface XCUIDevice (Hand)
 @property (readonly) id<HandAccessibility> accessibilityInterface;
+- (void)pressLockButton;
 @end
 
 @interface XCUIScreen (Hand)
@@ -112,7 +114,14 @@ static NSString *text(id value) {
     return @"";
 }
 
-static CGRect rectangle(id value) {
+NSString *HandElementKey(id element) {
+    // The process too: two apps can have an element at the same address.
+    return careful(^id {
+        return [NSString stringWithFormat:@"%d.%@.%@", [element processIdentifier], [element valueForKey:@"elementOrHash"], [element valueForKey:@"elementID"]];
+    }, NULL) ?: @"";
+}
+
+CGRect HandRectangle(id value) {
     CGRect frame = CGRectZero;
     if ([value isKindOfClass:NSDictionary.class]) CGRectMakeWithDictionaryRepresentation((CFDictionaryRef)value, &frame);
     else if ([value isKindOfClass:NSValue.class] && !strcmp([value objCType], @encode(CGRect))) frame = [value CGRectValue];
@@ -127,8 +136,7 @@ static CGRect rectangle(id value) {
                            hint:(id)hint frame:(CGRect)frame parent:(NSInteger)parent {
     self = [super init];
     _element = element;
-    // The pid too: two apps can have an element at the same address.
-    _key = [NSString stringWithFormat:@"%d.%@.%@", [element processIdentifier], [element valueForKey:@"elementOrHash"], [element valueForKey:@"elementID"]];
+    _key = HandElementKey(element);
     _type = type;
     _traits = traits;
     _label = [text(label) copy];
@@ -147,7 +155,7 @@ static HandNode *nodeFromAttributes(id element, NSDictionary *all) {
     NSInteger type = [snapshot elementTypeForAccessibilityElement:element usingAXAttributes_iOS:all useLegacyElementType:NO];
     return [[HandNode alloc] initWithElement:element type:type traits:[attribute(all, @"Traits") unsignedLongLongValue] label:attribute(all, @"Label")
                                        value:attribute(all, @"Value") hint:attribute(all, @"PlaceholderValue")
-                                       frame:rectangle(attribute(all, @"Frame")) parent:-1];
+                                       frame:HandRectangle(attribute(all, @"Frame")) parent:-1];
 }
 
 /// Those of a tree, each one after those that contain it. No screen has so many: it is so that a broken one ends.
@@ -180,6 +188,16 @@ NSError *HandBegin(void) {
 
 int HandSystemProcess(void) {
     return [careful(^id { return @([[XCUIDevice.sharedDevice.accessibilityInterface systemApplication] processIdentifier]); }, NULL) intValue];
+}
+
+BOOL HandIsLocked(void) {
+    static int token = NOTIFY_TOKEN_INVALID;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        if (notify_register_check("com.apple.springboard.lockstate", &token) != NOTIFY_STATUS_OK) token = NOTIFY_TOKEN_INVALID;
+    });
+    uint64_t state = 0;
+    return token != NOTIFY_TOKEN_INVALID && notify_get_state(token, &state) == NOTIFY_STATUS_OK && state != 0;
 }
 
 id HandApplication(int process) {
@@ -215,14 +233,14 @@ void HandDescribe(id element, HandReply reply) {
     });
 }
 
-void HandTree(id application, HandReply reply) {
+void HandTree(id element, HandReply reply) {
     attempt(reply, ^(XCTRunnerDaemonSession *session) {
         NSSet *paths = [NSSet setWithArray:@[@"elementType", @"label", @"value", @"placeholderValue", @"frame", @"traits"]];
         id names = [(id)NSClassFromString(@"XCElementSnapshot") axAttributesForElementSnapshotKeyPaths:paths isMacOS:NO];
         if ([names isKindOfClass:NSSet.class]) names = [names allObjects];
         NSNumber *most = @(INT_MAX);
         NSDictionary *whole = @{@"traverseFromParentsToChildren": @1, @"maxArrayCount": most, @"maxDepth": most, @"maxChildren": most};
-        [session fetchSnapshotForElement:application attributes:names parameters:whole reply:^(id found, NSError *error) {
+        [session fetchSnapshotForElement:element attributes:names parameters:whole reply:^(id found, NSError *error) {
             NSError *odd = error;
             NSArray *nodes = error ? nil : careful(^id { return nodesFromSnapshot([found valueForKey:@"rootElementSnapshot"]); }, &odd);
             reply(nodes, odd);
@@ -338,6 +356,29 @@ void HandOpen(NSString *identifier, HandReply reply) {
     });
 }
 
+#if TARGET_OS_SIMULATOR
+
+NSError *HandSimulateTurn(NSInteger turn) {
+    NSError *odd = nil;
+    careful(^id {
+        // The same numbers for the phone as for what is on its screen, from 1 to 4.
+        XCUIDevice.sharedDevice.orientation = (UIDeviceOrientation)turn;
+        return nil;
+    }, &odd);
+    return odd;
+}
+
+NSError *HandSimulateLock(void) {
+    NSError *odd = nil;
+    careful(^id {
+        [XCUIDevice.sharedDevice pressLockButton];
+        return nil;
+    }, &odd);
+    return odd;
+}
+
+#endif
+
 // MARK: The apps
 
 static NSDictionary *describeApp(id app) {
@@ -358,9 +399,4 @@ NSArray<NSDictionary *> *HandApps(void) {
         }
         return apps;
     }, NULL) ?: @[];
-}
-
-NSDictionary *HandApp(NSString *identifier) {
-    for (NSDictionary *app in HandApps()) if ([app[@"id"] isEqual:identifier]) return app;
-    return nil;
 }

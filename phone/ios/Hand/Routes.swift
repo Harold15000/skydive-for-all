@@ -1,11 +1,11 @@
-import CryptoKit
 import UIKit
 
 /// What can be asked, as `phone/PROTOCOL.md` says.
 final class Routes {
-    /// How long a question may take.
+    /// How long a question may take, in seconds.
     private static let patience = 2.0
-    private static let longestGesture = 10_000.0
+    /// In milliseconds.
+    private static let longestTouch = 10_000.0
     private static let mostFingers = 10
     private static let mostLetters = 200
 
@@ -39,11 +39,18 @@ final class Routes {
         case ("GET", "/v1/state"): return Answer(phone.json(try phone.state(until: limit)))
         case ("GET", "/v1/screen"): return try screen(request, until: limit)
         case ("GET", "/v1/at"): return try at(request, until: limit)
+        case ("GET", "/v1/controls"): return try controls(request, until: limit)
+        case ("GET", "/v1/value"): return try value(request, until: limit)
+        case ("GET", "/v1/apps"):
+            return Answer(.object([("apps", .list(Apps.all().map { .object([("id", .text($0.id)), ("name", .text($0.name))]) }))]))
         case ("POST", "/v1/touch"): return try touch(request)
         case ("POST", "/v1/type"): return try type(request)
+        case ("POST", "/v1/key"): return try key(request)
         case ("POST", "/v1/button"): return try button(request)
-        case ("POST", "/v1/open"):
-            return try gestures.open(try Fields(Json(request.body), in: "the body", only: ["id"]).text("id"), for: request)
+        case ("POST", "/v1/open"): return try open(request)
+        #if targetEnvironment(simulator)
+        case ("POST", "/v1/simulator"): return try simulator(request)
+        #endif
         default: throw Refusal.notFound
         }
     }
@@ -53,21 +60,35 @@ final class Routes {
     private func screen(_ request: Request, until limit: Limit) throws -> Answer {
         let quality = try number("quality", in: request, or: 60)
         guard (1...100).contains(quality) else { throw Refusal.badRequest("\"quality\" goes from 1 to 100") }
-        let state = try phone.state(until: limit)
-        guard !state.isLocked else { throw Refusal.locked }
         let picture = try phone.picture(quality: quality / 100, until: limit)
-        let hash = SHA256.hash(data: picture).prefix(16).map { String(format: "%02x", $0) }.joined()
-        let size = state.turn.size
-        let headers = [("X-Hash", hash), ("X-Turn", "\(state.turn.number)"), ("X-Size", "\(Int(size.width))x\(Int(size.height))"), ("X-App", state.front.id)]
-        if request.query["seen"] == hash { return Answer(status: 304, headers: headers, type: "", body: Data()) }
-        return Answer(status: 200, headers: headers, type: "image/jpeg", body: picture)
+        if request.query["seen"] == picture.hash { return Answer(status: 304, headers: picture.headers, type: "", body: Data()) }
+        return Answer(status: 200, headers: picture.headers, type: "image/jpeg", body: picture.jpeg)
     }
 
     private func at(_ request: Request, until limit: Limit) throws -> Answer {
         let point = CGPoint(x: try number("x", in: request), y: try number("y", in: request))
+        return Answer(.object([("lineage", .list(try phone.lineage(at: point, of: try look(until: limit), until: limit).map(\.json)))]))
+    }
+
+    private func controls(_ request: Request, until limit: Limit) throws -> Answer {
+        let name = Element.clean(request.query["name"] ?? "")
+        return Answer(.object([("controls", .list(try phone.controls(named: name, of: try look(until: limit), until: limit).map(\.json)))]))
+    }
+
+    private func value(_ request: Request, until limit: Limit) throws -> Answer {
+        guard let id = request.query["id"] else { throw Refusal.badRequest("\"id\" is missing") }
+        guard let focus = try look(until: limit).focus else { throw Refusal.moved("nothing has the keyboard") }
+        // Before looking if it is the one that was asked for: with the keyboard in a password, nothing is read.
+        guard !focus.element.isSecure else { throw Refusal.secureField }
+        guard focus.element.id == id else { throw Refusal.moved("something else has the keyboard") }
+        return Answer(.object([("value", .text(focus.text))]))
+    }
+
+    /// Nothing of a locked phone is told.
+    private func look(until limit: Limit) throws -> Phone.State {
         let state = try phone.state(until: limit)
         guard !state.isLocked else { throw Refusal.locked }
-        return Answer(.object([("lineage", .list(try phone.lineage(at: point, of: state, until: limit).map(\.json)))]))
+        return state
     }
 
     private func number(_ name: String, in request: Request, or usual: Double? = nil) throws -> Double {
@@ -81,37 +102,57 @@ final class Routes {
 
     // MARK: Orders
 
+    private func body(_ request: Request, _ names: Set<String>) throws -> Fields {
+        try Fields(Json(request.body), in: "the body", only: names)
+    }
+
     private func touch(_ request: Request) throws -> Answer {
-        let fields = try Fields(Json(request.body), in: "the body", only: ["fingers", "on"])
+        let fields = try body(request, ["fingers", "on"])
         let fingers = try fields.list("fingers").map(Routes.finger)
         guard (1...Routes.mostFingers).contains(fingers.count) else { throw Refusal.badRequest("from 1 to \(Routes.mostFingers) fingers") }
         return try gestures.touch(fingers, on: try fields.optional("on").map { try Expected($0, in: "on") }, for: request)
     }
 
     private static func finger(_ json: Json) throws -> Gestures.Finger {
-        guard case .list(let steps) = json, steps.count > 1 else { throw Refusal.badRequest("a finger is a list of two or more [x, y, ms]") }
+        let shape = Refusal.badRequest("a finger is a list of two or more [x, y, ms]")
+        guard case .list(let steps) = json, steps.count > 1 else { throw shape }
         var last = 0.0
         return try steps.map { step in
-            guard let numbers = Fields.numbers(step, 3) else { throw Refusal.badRequest("a finger is a list of two or more [x, y, ms]") }
+            guard let numbers = Fields.numbers(step, 3) else { throw shape }
             let at = numbers[2]
-            guard at >= last, at <= longestGesture else { throw Refusal.badRequest("the times of a finger go up, from 0 to \(Int(longestGesture)) ms") }
+            guard at >= last, at <= longestTouch else { throw Refusal.badRequest("the times of a finger go up, from 0 to \(Int(longestTouch)) ms") }
             last = at
             return (CGPoint(x: numbers[0], y: numbers[1]), at / 1000)
         }
     }
 
     private func type(_ request: Request) throws -> Answer {
-        let fields = try Fields(Json(request.body), in: "the body", only: ["text", "into"])
-        let text = try fields.text("text")
+        let fields = try body(request, ["text", "into"])
+        let text = try fields.text("text").replacingOccurrences(of: "\r\n", with: "\n")
         guard (1...Routes.mostLetters).contains(text.count) else { throw Refusal.badRequest("from 1 to \(Routes.mostLetters) characters") }
+        guard !Press.isHidden(text) else { throw Refusal.badRequest("the text brings keys: those go in /v1/key") }
         return try gestures.type(text, into: try fields.optional("into").map { try Expected($0, in: "into") }, for: request)
     }
 
-    private func button(_ request: Request) throws -> Answer {
-        switch try Fields(Json(request.body), in: "the body", only: ["button"]).text("button") {
-        case "home": return try gestures.home(for: request)
-        default: throw Refusal.badRequest("there is no such button")
+    private func key(_ request: Request) throws -> Answer {
+        let fields = try body(request, ["key", "modifiers"])
+        let modifiers = try fields.optional("modifiers") == nil ? [] : fields.list("modifiers").map { json -> String in
+            guard case .text(let name) = json else { throw Refusal.badRequest("\"modifiers\" has to be a list of texts") }
+            return name
         }
+        return try gestures.press(try Press(try fields.text("key"), modifiers), for: request)
+    }
+
+    private func button(_ request: Request) throws -> Answer {
+        guard try body(request, ["button"]).text("button") == "home" else { throw Refusal.badRequest("there is no such button") }
+        return try gestures.home(for: request)
+    }
+
+    private func open(_ request: Request) throws -> Answer {
+        let id = try body(request, ["id"]).text("id")
+        // This program is not for people, and opening it again could end it.
+        guard id != Apps.own else { throw Refusal.noApp }
+        return try gestures.open(id, for: request)
     }
 
     private static var machine: String {
@@ -120,3 +161,22 @@ final class Routes {
         return withUnsafeBytes(of: &system.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
     }
 }
+
+#if targetEnvironment(simulator)
+private extension Routes {
+    /// What a person does to the phone itself, which is not of the hand: only so that `phone/check.py` can look at what comes after.
+    func simulator(_ request: Request) throws -> Answer {
+        let fields = try Fields(Json(request.body), in: "the body", only: ["turn", "press"])
+        let done: Reply<Bool>
+        if case .number(let turn)? = fields.optional("turn"), [1, 2, 3, 4].contains(turn) {
+            done = Reply(onMain: { if let error = HandSimulateTurn(Int(turn)) { throw error } else { return true } })
+        } else if case .text("lock")? = fields.optional("press") {
+            done = Reply(onMain: { if let error = HandSimulateLock() { throw error } else { return true } })
+        } else {
+            throw Refusal.badRequest("either \"turn\", from 1 to 4, or \"press\": \"lock\"")
+        }
+        _ = try done.take(until: .now() + 10)
+        return Answer(.object([]))
+    }
+}
+#endif

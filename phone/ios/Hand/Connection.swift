@@ -45,7 +45,8 @@ final class Connection {
         while true {
             do {
                 guard let request = try next() else { return }
-                guard write(answer(request).bytes(isLast: false)) else { return }
+                // What the system gives stays in the thread until it ends, and this one can last for days: each time it is let go.
+                guard autoreleasepool(invoking: { write(answer(request).bytes(isLast: false)) }) else { return }
             } catch {
                 // What came after is not known to be a request: this connection ends here.
                 refuse(error as? Refusal ?? .badRequest("it cannot be read"), patience: 0.5)
