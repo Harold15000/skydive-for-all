@@ -11,8 +11,10 @@ use crate::core::screen::Bgra;
 
 /// The most that it waits for the screen to change.
 const WAIT_MS: f64 = 2_000.0;
-/// Accessibility can be a moment behind what is painted: if it does not find it, it is asked once more after this.
+/// Accessibility can be a moment behind what is painted: if it does not find it, it is asked again after this.
 const ASK_AGAIN_MS: f64 = 120.0;
+/// On a Mac it is asked for this long, since Safari can say only once a second where what is new is.
+const BEHIND_ON_A_MAC_MS: f64 = 1_200.0;
 /// How alike what can be read in a control and a place of another image have to be for it to be the same one, from 0 to 1. Its left
 /// half and its right one, each on its own: many words have half of another. Measured with the letters of a browser, in 24 kinds of
 /// buttons, four sizes of letter and two of screen. Of the other words, 2 in 1,000 are as alike as this. Of the same ones, moved or
@@ -308,10 +310,15 @@ impl Executor {
             self.wait((deadline - now_ms()).max(0.0) as u32, &since, ctx.around.in_front.as_ref())?;
             let mut found = self.came_up(name, seen, then, ctx);
             let is_missing = |found: &Result<Found, Refusal>| found.as_ref().is_err_and(|refusal| refusal.code == NOT_THERE);
-            if self.woke_early && is_missing(&found) {
+            let behind = now_ms() + if self.os == Os::Mac { BEHIND_ON_A_MAC_MS } else { ASK_AGAIN_MS };
+            while self.woke_early && is_missing(&found) && now_ms() < behind {
                 sleep_ms(ASK_AGAIN_MS);
                 self.user()?;
                 found = self.came_up(name, seen, then, ctx);
+                // Only the button has lit up so far: there is nothing new to know of.
+                if self.is_only_lit() {
+                    break;
+                }
             }
             // What was clicked lights up at once, and what it brings can take a while.
             let is_to_come = self.woke_early && is_missing(&found) && self.is_only_lit();
@@ -962,6 +969,29 @@ mod tests {
         let start = now_ms();
         assert_eq!(page.does("click_when Continue").code(), Some("not_there"));
         assert!(now_ms() - start < 900.0, "{} ms", now_ms() - start);
+    }
+
+    /// Safari paints a button, and up to a second later accessibility says where it is.
+    #[test]
+    fn on_a_mac_it_waits_for_a_tree_that_is_behind_the_image() {
+        let told = [Os::Mac, Os::Windows].map(|os| {
+            let mut page = Page::new();
+            page.exec.os = os;
+            assert!(page.does("click 40 10").ran());
+            let (desktop, frames) = (page.desktop.clone(), page.frames.clone());
+            let button = std::thread::spawn(move || {
+                paint(&desktop, &frames, &[Rect::new(0.0, 5.0, 400.0, 13.0)]);
+                sleep_ms(350.0);
+                open(&FakeDesktop::notepad(7), &frames, &["December"]);
+                sleep_ms(900.0);
+                desktop.puts("MenuItem", "December", entry(0));
+            });
+            let outcome = page.does("click_when December");
+            let clicks = page.clicks();
+            button.join().unwrap();
+            (outcome.code().map(str::to_string), clicks)
+        });
+        assert_eq!(told, [(None, vec![BUTTON, FIRST]), (Some("not_there".into()), vec![BUTTON])]);
     }
 
     #[test]
