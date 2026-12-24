@@ -1,8 +1,10 @@
 //! Input accounts that do not touch the system and are tested on any platform: model key names to Windows virtual
-//! keys, absolute SendInput coordinates, wheel, and text. The Windows part comes from `keys.rs` in the Freefall
-//! Windows client (MIT).
+//! keys, absolute SendInput coordinates, wheel, and text: how it is cut for Windows and for a Mac, and the pause between
+//! letters. The Windows part comes from `keys.rs` in the Freefall Windows client (MIT), and the Mac's, from OVC's
+//! `EventSink` (MIT).
 
 use crate::core::commands::Modifier;
+use crate::core::executor::clusters;
 use crate::core::os::Os;
 
 /// The mark of the app in `dwExtraInfo` of each event sent ("OPER"). The watcher does not take what carries this mark
@@ -40,8 +42,8 @@ fn own_type_gap(os: Os) -> f64 {
         // Notepad of Windows 11 loses or repeats characters that arrive in a burst; one per call with 15 ms between them was exact
         // in 30 of 30 Freefall tests. Nobody has seen yet whether they all arrive with less.
         Os::Windows => 15.0,
-        // Nobody has looked for a shorter one. It hardly matters: the text goes eight characters to an event, and the pause is only
-        // between two events of the same piece, which takes emojis of several characters.
+        // Nobody has looked for a shorter one. It hardly matters: a piece of text from the executor goes in one event, and the pause
+        // is only between two events of a piece.
         Os::Mac => 15.0,
         // Every letter arrived, at rest and with the computer busy, in a browser and in a terminal, alone and with an input method in
         // between, and in X11 windows: accents, line breaks, emojis of up to seven characters, and so many different ones in a row
@@ -229,6 +231,57 @@ pub fn typed(text: &str) -> Vec<Vec<KeyRecord>> {
     out
 }
 
+/// What one keyboard event carries on a Mac: some characters of the text, or the key of a line break or of a tab.
+#[derive(Debug, PartialEq, Eq)]
+pub enum MacPiece {
+    Text(Vec<u16>),
+    Key(u16),
+}
+
+/// Up to 8 characters to an event, as in OVC, and never more than 20 UTF-16 units: macOS drops the rest.
+const MAC_CHARS: usize = 8;
+const MAC_UNITS: usize = 20;
+
+/// The text in events for a Mac. No character that fits in an event is cut in two, however many code points it has. And no event
+/// begins with a space that fits at the end of the one before, even if that makes nine: macOS puts a full stop in place of the first
+/// of two spaces, and in an app that is behind, an older space may still be the last thing typed. That is the likely reason for the
+/// only full stop that nobody had typed in 35,000 letters. The executor sends the text already in pieces, and where those begin is
+/// up to it.
+pub fn mac_pieces(text: &str) -> Vec<MacPiece> {
+    let mut out = Vec::new();
+    for part in text.replace("\r\n", "\n").split_inclusive(['\n', '\r', '\t']) {
+        let line = part.replace(char::is_control, "");
+        out.extend(mac_events(&line).iter().map(|event| MacPiece::Text(event.encode_utf16().collect())));
+        if part.ends_with('\t') {
+            out.push(MacPiece::Key(48));
+        } else if part.ends_with(['\n', '\r']) {
+            out.push(MacPiece::Key(36));
+        }
+    }
+    out
+}
+
+fn mac_events(line: &str) -> Vec<String> {
+    let units = |text: &str| text.encode_utf16().count();
+    // Each character with the spaces behind it. One that does not fit even in an event of its own goes by code points.
+    let mut together: Vec<String> = Vec::new();
+    for character in clusters(line) {
+        match together.last_mut() {
+            Some(last) if character == " " && units(last) < MAC_UNITS => last.push(' '),
+            _ if units(&character) > MAC_UNITS => together.extend(character.chars().map(String::from)),
+            _ => together.push(character),
+        }
+    }
+    let mut out: Vec<String> = Vec::new();
+    for part in together {
+        match out.last_mut() {
+            Some(last) if clusters(last).len() < MAC_CHARS && units(last) + units(&part) <= MAC_UNITS => last.push_str(&part),
+            _ => out.push(part),
+        }
+    }
+    out
+}
+
 /// A pixel of the virtual desktop in the 0..65535 space of SendInput (`origin` and `size` from SM_XVIRTUALSCREEN and
 /// SM_CXVIRTUALSCREEN), pointing inside the pixel. None if it falls outside.
 pub fn absolute(point: f64, origin: i32, size: i32) -> Option<i32> {
@@ -259,6 +312,7 @@ pub fn wheel_events(lines: i32) -> Vec<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::executor::pieces;
 
     #[test]
     fn every_key_the_model_may_send_has_a_windows_key() {
@@ -307,6 +361,70 @@ mod tests {
         ]);
         assert_eq!(t[3].len(), 4, "an emoji is two UTF-16 units, together");
         assert_eq!(t[4][0].vk, VK_TAB);
+    }
+
+    /// As they arrive: the text of each event of a Mac, or its key.
+    fn shown(text: &str) -> Vec<String> {
+        let show = |piece| match piece {
+            MacPiece::Text(units) => String::from_utf16(&units).unwrap(),
+            MacPiece::Key(code) => format!("<{code}>"),
+        };
+        mac_pieces(text).into_iter().map(show).collect()
+    }
+
+    #[test]
+    fn a_mac_gets_short_pieces_and_no_space_begins_one() {
+        for (text, wanted) in [
+            ("hola mundo, ¿qué tal?\nadiós\t1", &["hola mun", "do, ¿qué ", "tal?", "<36>", "adiós", "<48>", "1"][..]),
+            ("El veloz murciélago", &["El veloz ", "murciéla", "go"]),
+            // As many as there are, behind a piece that is already full.
+            ("ocho más   y más", &["ocho más   ", "y más"]),
+            // What begins a text or a line has nothing before it to go with.
+            ("  hola a todos", &["  hola a ", "todos"]),
+            ("uno \r\n  dos \t tres", &["uno ", "<36>", "  dos ", "<48>", " tres"]),
+            // A character of several code points is one, and is never cut in two.
+            ("Corazón ❤️‍🔥 y otro 💙 más", &["Corazón ", "❤️‍🔥 y otro ", "💙 más"]),
+            ("👨‍👩‍👧‍👦 aquí", &["👨‍👩‍👧‍👦 aquí"]),
+            // Five thumbs fill an event, and the space takes the last one along.
+            ("👍🏽👍🏽👍🏽👍🏽👍🏽 vale", &["👍🏽👍🏽👍🏽👍🏽", "👍🏽 vale"]),
+        ] {
+            assert_eq!(shown(text), wanted, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_mac_gets_the_same_text_however_it_is_cut() {
+        // As it was, and whether some event begins with a space that is not the first thing of its line.
+        let joined = |text: &str| {
+            let (mut arrived, mut bad) = (String::new(), false);
+            for piece in shown(text) {
+                bad |= piece.starts_with(' ') && !(arrived.is_empty() || arrived.ends_with(['\n', '\t']));
+                assert!((1..=20).contains(&piece.encode_utf16().count()), "{piece:?} of {text:?}");
+                arrived += match piece.as_str() {
+                    "<36>" => "\n",
+                    "<48>" => "\t",
+                    piece => piece,
+                };
+            }
+            (arrived, bad)
+        };
+        let parts = ["a", " ", "   ", "siete de", "é", "e\u{301}", "😀", "👍🏽👍🏽👍🏽", "👨‍👩‍👧‍👦", "🇪🇸", "\n", "\t"];
+        for i in 0..parts.len().pow(3) {
+            let text: String = (0..3).map(|n| parts[i / parts.len().pow(n) % parts.len()]).collect();
+            assert_eq!(joined(&text), (text.clone(), false));
+            let mut cut = shown(&text);
+            cut.retain(|piece| !piece.starts_with('<'));
+            assert_eq!(cut.iter().map(|piece| clusters(piece).len()).sum::<usize>(), clusters(&text.replace(['\n', '\t'], "")).len(), "{cut:?}");
+            // What the executor sends goes in one event, whole.
+            for piece in pieces(&text) {
+                assert_eq!(mac_pieces(&piece).len(), 1, "{piece:?}");
+            }
+        }
+        // What does not fit in one event: a character with too many marks, and spaces enough to fill one.
+        let marks = format!("e{} y", "\u{301}".repeat(30));
+        assert_eq!(joined(&marks), (marks.clone(), false));
+        let spaces = format!("x{}y", " ".repeat(45));
+        assert_eq!(joined(&spaces), (spaces.clone(), true));
     }
 
     #[test]
