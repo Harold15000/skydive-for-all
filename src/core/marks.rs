@@ -967,6 +967,8 @@ struct State {
     gone: Vec<Mark>,
     gone_at: f64,
     next_id: u64,
+    /// When the task in progress was asked for.
+    asked_at: f64,
     guide: Option<Guide>,
     follow: Option<Rect>,
     cues: Vec<Cue>,
@@ -1579,6 +1581,7 @@ impl Board {
     /// longer valid.
     pub fn new_task(&self, now: f64) {
         let mut s = self.lock();
+        s.asked_at = now;
         if let Some(g) = s.guide.as_mut().filter(|g| g.until.is_none()) {
             g.until = Some(now);
         }
@@ -2022,10 +2025,10 @@ impl Board {
 
     fn told(&self, screens: &[(Option<usize>, Geometry)], now: f64) -> Option<String> {
         self.expect(true);
-        let (marks, follow, cues) = {
+        let (marks, follow, cues, asked_at) = {
             let mut s = self.lock();
             s.prune(now);
-            (s.marks.iter().filter(|m| m.is_the_models()).cloned().collect::<Vec<_>>(), s.follow, s.cues.len())
+            (s.marks.iter().filter(|m| m.is_the_models()).cloned().collect::<Vec<_>>(), s.follow, s.cues.len(), s.asked_at)
         };
         let kept = marks.iter().all(|m| m.kept);
         let guide = marks.iter().any(|m| m.shape.is_guide()) || follow.is_some();
@@ -2037,10 +2040,11 @@ impl Board {
             "they fade by themselves"
         };
         let mut out = String::new();
-        for (number, g) in screens {
+        // Asked for the same again, the model would take what is still there for what it is asked for now.
+        for ((number, g), is_earlier) in screens.iter().flat_map(|screen| [(screen, false), (screen, true)]) {
             let listed: Vec<String> = marks
                 .iter()
-                .filter(|m| !m.away)
+                .filter(|m| !m.away && (m.drawn_at < asked_at) == is_earlier)
                 .filter_map(|m| {
                     let text = m.placed(now).to_image(g)?.describe_named(m.name.as_deref());
                     Some(if m.kept && !kept { format!("{text} (kept until the user removes it)") } else { text })
@@ -2048,7 +2052,8 @@ impl Board {
                 .collect();
             if !listed.is_empty() {
                 let screen = number.map_or_else(|| "the screen".to_string(), |k| format!("screen {k}"));
-                out += &format!(" Your marks on {screen}, which the image does not show ({how}): {}.", listed.join("; "));
+                let of = if is_earlier { " from earlier orders, which do not count as done for this one and" } else { ", which" };
+                out += &format!(" Your marks on {screen}{of} the image does not show ({how}): {}.", listed.join("; "));
             }
         }
         // Among several, the line is on only one of them.
@@ -2402,6 +2407,37 @@ callout 40 50 «Llamar a Juan»."
         );
         board.keep(20.0);
         assert!(board.describe(&g, 20.0).unwrap().contains("(kept until the user removes them)"));
+    }
+
+    /// Asked for a house while the last one was still there, it said that it was done.
+    #[test]
+    fn what_was_drawn_for_an_earlier_order_is_told_apart() {
+        let (board, _) = board();
+        let g = geometry();
+        let circle = |x: f64| Shape::Circle { center: Point::new(x, 720.0), r: 60.0 };
+        board.new_task(5.0);
+        board.add(circle(3200.0), 10.0);
+        let mine = " Your marks on the screen, which the image does not show (they fade by themselves): circle ";
+        assert_eq!(board.describe(&g, 15.0).unwrap(), format!("{mine}640 360 30."));
+        board.new_task(20.0);
+        let earlier = " Your marks on the screen from earlier orders, which do not count as done for this one and the image does \
+not show (they fade by themselves): circle 640 360 30.";
+        assert_eq!(board.describe(&g, 30.0).unwrap(), earlier);
+        board.add(circle(3000.0), 40.0);
+        assert_eq!(board.describe(&g, 50.0).unwrap(), format!("{mine}540 360 30.{earlier}"));
+    }
+
+    #[test]
+    fn what_is_painted_covers_its_cells_of_a_capture() {
+        let display = Rect::new(1920.0, 0.0, 640.0, 400.0);
+        // The left half of an area in the middle, which has four cells across and two down.
+        let px = (0..2 * 8).flat_map(|i| [0, 0, 0, if i % 8 < 4 { 200 } else { 0 }]).collect();
+        let cover = Cover { area: Rect::new(1920.0 + 320.0, 200.0, 40.0, 20.0), px, across: 8 };
+        let cells = cover.cells(&display);
+        let painted: Vec<usize> = (0..cells.len()).filter(|c| cells[*c]).collect();
+        let first = 20 * SIGNATURE_COLUMNS + 32;
+        assert_eq!(painted, [first, first + 1, first + SIGNATURE_COLUMNS, first + SIGNATURE_COLUMNS + 1]);
+        assert!(!Cover::default().cells(&display).contains(&true));
     }
 
     #[test]
