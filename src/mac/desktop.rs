@@ -5,6 +5,7 @@
 //! names. An AX element cannot be stored in the core: its `key` is its CF hash, and the last ones read are kept here
 //! to read their text later.
 
+use std::cell::Cell;
 use std::collections::{HashSet, VecDeque};
 use std::ffi::c_void;
 use std::ptr::NonNull;
@@ -18,7 +19,9 @@ use objc2::runtime::AnyObject;
 use objc2_app_kit::{
     NSApplicationActivationPolicy, NSRunningApplication, NSScreenSaverWindowLevel, NSWorkspace, NSWorkspaceOpenConfiguration,
 };
-use objc2_application_services::{AXError, AXIsProcessTrusted, AXUIElement, AXValue, AXValueType};
+use objc2_application_services::{
+    AXCopyMultipleAttributeOptions, AXError, AXIsProcessTrusted, AXUIElement, AXValue, AXValueType,
+};
 use objc2_core_foundation::{CFArray, CFBoolean, CFHash, CFRetained, CFString, CFType, CGPoint, CGSize};
 use objc2_core_graphics::{
     CGEvent, CGWindowLevelForKey, CGWindowLevelKey, CGWindowListCopyWindowInfo, CGWindowListOption, kCGNullWindowID,
@@ -29,14 +32,19 @@ use super::Sendable;
 use super::capture::MacFrames;
 use super::monitors::rooms;
 use crate::core::clock::{now_ms, sleep_ms};
-use crate::core::desktop::{AppInfo, AppLaunch, Desktop};
+use crate::core::desktop::{AppInfo, AppLaunch, Control, Desktop};
 use crate::core::geometry::{Point, Rect};
+use crate::core::named::{Node, Tree, Unread, is_same_place, named, with_keyboard};
 use crate::core::rejection::Rejection;
 use crate::core::safety::{ElementRef, Pid, Target, WindowStamp};
 use crate::core::screens::{holding, moved};
 
 /// What the app expects from an AX query: a hung app cannot stop the loop (OVC).
 const AX_TIMEOUT_S: f32 = 0.25;
+/// The most that it looks for a control by its name. What comes after it is one more query like the ones above.
+const LOOK_MS: f64 = 500.0;
+/// What is asked of each element to find that control, all of it in one query: the time goes in asking, not in what is asked.
+const ASKED: [&str; 7] = ["AXRole", "AXTitle", "AXDescription", "AXEnabled", "AXPosition", "AXSize", "AXChildren"];
 /// Read elements kept to read their text later.
 const KEPT_ELEMENTS: usize = 64;
 /// The maximum length read from a field to verify what was written.
@@ -75,7 +83,7 @@ fn trusted() -> bool {
 }
 
 fn system() -> CFRetained<AXUIElement> {
-    // SAFETY: the system-wide element; the wait cap applies to queries made with it.
+    // SAFETY: the system-wide element; its wait cap is that of all the elements that have none of their own.
     unsafe {
         let element = AXUIElement::new_system_wide();
         element.set_messaging_timeout(AX_TIMEOUT_S);
@@ -92,15 +100,19 @@ fn application(pid: Pid) -> CFRetained<AXUIElement> {
     }
 }
 
-fn value(element: &AXUIElement, name: &str) -> Option<CFRetained<CFType>> {
+fn copy(element: &AXUIElement, name: &str) -> Result<CFRetained<CFType>, AXError> {
     let mut out: *const CFType = std::ptr::null();
     // SAFETY: the output pointer lives for the duration of the call; what it returns is ours (Copy rule).
     let error = unsafe { element.copy_attribute_value(&CFString::from_str(name), NonNull::from(&mut out)) };
     if error != AXError::Success {
-        return None;
+        return Err(error);
     }
     // SAFETY: on success, `out` is a retained object for us.
-    NonNull::new(out.cast_mut()).map(|p| unsafe { CFRetained::from_raw(p) })
+    NonNull::new(out.cast_mut()).map(|p| unsafe { CFRetained::from_raw(p) }).ok_or(AXError::NoValue)
+}
+
+fn value(element: &AXUIElement, name: &str) -> Option<CFRetained<CFType>> {
+    copy(element, name).ok()
 }
 
 fn string(element: &AXUIElement, name: &str) -> Option<String> {
@@ -152,15 +164,20 @@ const SIZE: (&str, AXValueType) = ("AXSize", AXValueType::CGSize);
 
 /// Where a window is.
 fn frame(window: &AXUIElement) -> Option<Rect> {
-    let (mut at, mut size) = (CGPoint::ZERO, CGSize::ZERO);
-    let read = |(name, kind): (&str, AXValueType), out: NonNull<c_void>| {
-        let value = value(window, name)?.downcast::<AXValue>().ok()?;
+    place(value(window, PLACE.0)?, value(window, SIZE.0)?)
+}
+
+/// The place that these two values say.
+fn place(at: CFRetained<CFType>, size: CFRetained<CFType>) -> Option<Rect> {
+    let (mut to, mut wide) = (CGPoint::ZERO, CGSize::ZERO);
+    let read = |value: CFRetained<CFType>, kind: AXValueType, out: NonNull<c_void>| {
+        let value = value.downcast::<AXValue>().ok()?;
         // SAFETY: `out` is a structure of that kind; if the value is of another one, it is left as it was.
         unsafe { value.value(kind, out) }.then_some(())
     };
-    read(PLACE, NonNull::from(&mut at).cast())?;
-    read(SIZE, NonNull::from(&mut size).cast())?;
-    Some(Rect::new(at.x, at.y, size.width, size.height))
+    read(at, PLACE.1, NonNull::from(&mut to).cast())?;
+    read(size, SIZE.1, NonNull::from(&mut wide).cast())?;
+    Some(Rect::new(to.x, to.y, wide.width, wide.height))
 }
 
 /// Asks a window to be there. Some have a fixed size: only its place is a must.
@@ -182,21 +199,20 @@ fn set_frame(window: &AXUIElement, to: Rect) -> Result<(), String> {
 
 /// The windows of an app.
 fn ax_windows(app: &AXUIElement) -> Vec<CFRetained<AXUIElement>> {
-    let Some(list) = value(app, "AXWindows").and_then(|v| v.downcast::<CFArray>().ok()) else { return Vec::new() };
+    value(app, "AXWindows").map(elements).unwrap_or_default()
+}
+
+fn elements(list: CFRetained<CFType>) -> Vec<CFRetained<AXUIElement>> {
+    let Ok(list) = list.downcast::<CFArray>() else { return Vec::new() };
     // SAFETY: the system gives a list of elements.
     unsafe { list.cast_unchecked::<AXUIElement>() }.to_vec()
 }
 
-/// But for what is lost in rounding.
-fn is_same_place(a: &Rect, b: &Rect) -> bool {
-    [a.x - b.x, a.y - b.y, a.w - b.w, a.h - b.h].iter().all(|d| d.abs() <= 1.0)
-}
-
 /// A window of the list of the system, for accessibility, which does not know its number, only where it is. If two are in the
 /// same place, the one that has the focus.
-fn ax_window(window: &WindowInfo) -> Option<CFRetained<AXUIElement>> {
-    let is_it = |w: &CFRetained<AXUIElement>| frame(w).is_some_and(|f| is_same_place(&f, &window.bounds));
-    let app = application(window.pid);
+fn ax_window(pid: Pid, bounds: &Rect) -> Option<CFRetained<AXUIElement>> {
+    let is_it = |w: &CFRetained<AXUIElement>| frame(w).is_some_and(|f| is_same_place(&f, bounds));
+    let app = application(pid);
     child(&app, "AXFocusedWindow").filter(is_it).or_else(|| ax_windows(&app).into_iter().find(is_it))
 }
 
@@ -208,18 +224,105 @@ fn raise(window: &AXUIElement) {
 }
 
 /// What is at a point: whoever gets the click.
-fn element_at(at: Point) -> Option<CFRetained<AXUIElement>> {
+fn element_at(at: Point) -> Result<CFRetained<AXUIElement>, AXError> {
     let mut found: *const AXUIElement = std::ptr::null();
     // SAFETY: valid output pointer.
     let error = unsafe { system().copy_element_at_position(at.x as f32, at.y as f32, NonNull::from(&mut found)) };
-    let found = (error == AXError::Success).then_some(found)?;
+    if error != AXError::Success {
+        return Err(error);
+    }
     // SAFETY: on success, `found` is a retained object for us.
-    NonNull::new(found.cast_mut()).map(|p| unsafe { CFRetained::from_raw(p) })
+    NonNull::new(found.cast_mut()).map(|p| unsafe { CFRetained::from_raw(p) }).ok_or(AXError::NoValue)
+}
+
+/// Who an element is, to know it again: the same one has the same hash however it was reached.
+fn key_of(element: &CFRetained<AXUIElement>) -> String {
+    let as_type: &CFType = element;
+    format!("{:x}", CFHash(Some(as_type)))
+}
+
+/// The elements, for the search by name of `core::named`.
+struct Elements {
+    asked: CFRetained<CFArray<CFString>>,
+    /// There is a page among those that have been read.
+    has_page: Cell<bool>,
+}
+
+impl Elements {
+    fn new() -> Elements {
+        Elements { asked: CFArray::from_retained_objects(&ASKED.map(CFString::from_str)), has_page: Cell::new(false) }
+    }
+}
+
+/// What an error says of the whole search. Of an app that fails in any other way too, not everything is known.
+fn unread(error: AXError) -> Unread {
+    if error == AXError::InvalidUIElement { Unread::Gone } else { Unread::Silent }
+}
+
+impl Tree for Elements {
+    type Element = CFRetained<AXUIElement>;
+
+    fn read(&self, element: &CFRetained<AXUIElement>) -> Result<Node<CFRetained<AXUIElement>>, Unread> {
+        let mut out: *const CFArray = std::ptr::null();
+        // SAFETY: a list of names, and a valid output pointer. Without options, what an element does not have comes as an error in
+        // its place.
+        let error = unsafe {
+            let every = AXCopyMultipleAttributeOptions::empty();
+            element.copy_multiple_attribute_values(self.asked.as_ref(), every, NonNull::from(&mut out))
+        };
+        if error != AXError::Success {
+            return Err(unread(error));
+        }
+        // SAFETY: on success, `out` is a retained list for us, with one object for each name.
+        let values = unsafe { CFRetained::from_raw(NonNull::new(out.cast_mut()).ok_or(Unread::Silent)?).cast_unchecked::<CFType>().to_vec() };
+        let Ok([role, title, description, is_enabled, at, size, children]) = <[_; ASKED.len()]>::try_from(values) else {
+            return Err(Unread::Silent);
+        };
+        let text = |value: CFRetained<CFType>| value.downcast::<CFString>().map(|s| s.to_string()).unwrap_or_default();
+        let role = text(role);
+        self.has_page.set(self.has_page.get() || role == "AXWebArea");
+        Ok(Node {
+            role,
+            names: [text(title), text(description)],
+            // A row of a list does not say it.
+            is_enabled: is_enabled.downcast::<CFBoolean>().map_or(true, |v| v.as_bool()),
+            place: place(at, size),
+            children: elements(children),
+        })
+    }
+
+    fn text(&self, element: &CFRetained<AXUIElement>) -> Result<String, Unread> {
+        match copy(element, "AXValue") {
+            Ok(value) => Ok(value.downcast::<CFString>().map(|s| s.to_string()).unwrap_or_default()),
+            Err(error @ (AXError::InvalidUIElement | AXError::CannotComplete | AXError::APIDisabled)) => Err(unread(error)),
+            Err(_) => Ok(String::new()),
+        }
+    }
+
+    fn parent(&self, element: &CFRetained<AXUIElement>) -> Option<CFRetained<AXUIElement>> {
+        child(element, "AXParent")
+    }
+
+    fn at(&self, at: Point) -> Result<Option<CFRetained<AXUIElement>>, Unread> {
+        match element_at(at) {
+            Ok(element) => Ok(Some(element)),
+            Err(error @ (AXError::CannotComplete | AXError::APIDisabled)) => Err(unread(error)),
+            Err(_) => Ok(None),
+        }
+    }
+
+    fn window(&self, window: &WindowStamp) -> Option<CFRetained<AXUIElement>> {
+        ax_window(window.pid, &window.bounds)
+    }
+
+    fn refer(&self, element: &CFRetained<AXUIElement>, role: &str) -> ElementRef {
+        ElementRef { pid: pid_of(element).unwrap_or(0), role: role.to_string(), key: key_of(element) }
+    }
 }
 
 /// The window of what is at a point, or that thing itself if it is in none.
 fn window_at(at: Point) -> Option<CFRetained<AXUIElement>> {
-    let element = element_at(at)?;
+    let element = element_at(at).ok()?;
     child(&element, "AXWindow").or(Some(element))
 }
 
@@ -266,6 +369,15 @@ fn ns(text: &str) -> Retained<NSString> {
 /// The app ships the Chromium Embedded Framework, like Spotify (OVC).
 fn is_chromium_embedded(bundle: &str) -> bool {
     std::path::Path::new(bundle).join("Contents/Frameworks/Chromium Embedded Framework.framework").exists()
+}
+
+/// A browser made with Chromium, such as Chrome or Edge: its framework, which has its own name in each one, has the program that
+/// draws the pages.
+fn is_chromium(bundle: &str) -> bool {
+    let entries = |folder: std::path::PathBuf| std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path());
+    let is_renderer = |path: std::path::PathBuf| path.to_string_lossy().ends_with(" Helper (Renderer).app");
+    let frameworks = entries(std::path::Path::new(bundle).join("Contents/Frameworks"));
+    frameworks.flat_map(|framework| entries(framework.join("Versions/Current/Helpers"))).any(is_renderer)
 }
 
 fn running(pid: Pid) -> Option<Retained<NSRunningApplication>> {
@@ -327,8 +439,7 @@ impl MacDesktop {
     fn element_ref(&self, element: &CFRetained<AXUIElement>) -> ElementRef {
         let pid = pid_of(element).unwrap_or(0);
         let role = string(element, "AXRole").unwrap_or_default();
-        let as_type: &CFType = element;
-        let key = format!("{:x}", CFHash(Some(as_type)));
+        let key = key_of(element);
         let mut kept = self.elements.lock().unwrap_or_else(|e| e.into_inner());
         if !kept.iter().any(|(k, _)| *k == key) {
             kept.push_back((key.clone(), Sendable(element.clone())));
@@ -546,13 +657,29 @@ impl Desktop for MacDesktop {
         if !trusted() || !at.x.is_finite() || !at.y.is_finite() {
             return Target::default();
         }
-        let Some(element) = element_at(at) else { return Target::default() };
+        let Ok(element) = element_at(at) else { return Target::default() };
         let target = self.describe(&element);
         // A click usually precedes typing: the tree starts building before the field is read.
         if let Some(pid) = target.pid {
             self.expose_tree(pid);
         }
         target
+    }
+
+    fn named(&self, name: &str) -> Vec<Control> {
+        let Some(front) = self.front_window().filter(|_| trusted()) else { return Vec::new() };
+        self.expose_tree(front.pid);
+        // This sets how long each element can take to answer.
+        system();
+        let elements = Elements::new();
+        let found = named(&elements, &front, &self.window_list(), name, LOOK_MS);
+        // A browser gives its page only to who asks for it. Looking for what is under the pointer should do, as before each click.
+        // If it did not, this does, but it takes some seconds: for the next time.
+        let has_chromium = || running(front.pid).and_then(|app| bundle_path(&app)).is_some_and(|path| is_chromium(&path));
+        if found.is_empty() && !elements.has_page.get() && has_chromium() {
+            self.wake_accessibility(front.pid);
+        }
+        found
     }
 
     fn focus(&self) -> Target {
@@ -614,6 +741,15 @@ impl Desktop for MacDesktop {
 
     fn windows(&self) -> Vec<WindowStamp> {
         self.window_list()
+    }
+
+    /// The one with the keyboard is asked for only if there are several: the app can take its time to answer.
+    fn front_window(&self) -> Option<WindowStamp> {
+        let front = self.front()?.processIdentifier() as Pid;
+        let is_its = |w: &WindowStamp| w.pid == front && w.layer == 0 && !w.is_own && !w.bounds.is_empty();
+        let its: Vec<WindowStamp> = self.window_list().into_iter().filter(is_its).collect();
+        let is_known = its.len() < 2 || !trusted();
+        with_keyboard(&its, if is_known { None } else { child(&application(front), "AXFocusedWindow").and_then(|w| frame(&w)) })
     }
 
     fn secure_input(&self) -> bool {
@@ -696,7 +832,7 @@ impl Desktop for MacDesktop {
 
     fn move_window(&self, window: u64, display: Rect) -> Result<(), String> {
         let info = window_infos().into_iter().find(|w| w.id == window).ok_or("the window is gone")?;
-        let element = ax_window(&info).ok_or("accessibility does not know the window")?;
+        let element = ax_window(info.pid, &info.bounds).ok_or("accessibility does not know the window")?;
         let displays = self.frames.places();
         let from = holding(&displays, &info.bounds).map_or(display, |at| displays[at]);
         let [from, to] = rooms([from, display]);
@@ -707,7 +843,7 @@ impl Desktop for MacDesktop {
 
     fn launch(&self, app: &AppLaunch) -> Result<(), String> {
         let window = app.window.and_then(|id| window_infos().into_iter().find(|w| w.id == id));
-        if let Some(element) = window.as_ref().and_then(ax_window) {
+        if let Some(element) = window.as_ref().and_then(|w| ax_window(w.pid, &w.bounds)) {
             raise(&element);
         }
         let url = NSURL::fileURLWithPath(&ns(&app.launch));
