@@ -41,8 +41,11 @@ const CLICK_WAIT_MS: f64 = 2_000.0;
 const CLICK_CHANGE: f64 = 0.000_2;
 /// The part of a target that has to change for it to be gone. When the pointer is on a button, it changes less than that.
 const REPLACED: f64 = 0.08;
-/// How often a target is looked at among the marks, at most, and how many of its points.
-const TARGET_EVERY_MS: f64 = 100.0;
+/// How often the screen is looked at while a step is awaited and nothing says that it was done. Whoever looks makes the capture read
+/// all of it, also for each step of a mark that moves. What changes besides the marks it reads by itself.
+pub const SELDOM_MS: f64 = 500.0;
+/// When a target seems to be gone, how long until it is looked at again, at least, and how many of its points are.
+const TARGET_AGAIN_MS: f64 = 100.0;
 const TARGET_POINTS: f64 = 10_000.0;
 /// What a mark paints takes a while to come out in a capture, and nobody says how long: one that moves can be there as it was at
 /// any of these moments before it.
@@ -445,7 +448,7 @@ impl Instead {
         }
         (self.looked, self.gone_at) = (Some(look), is_gone.then(|| self.gone_at.unwrap_or(now)));
         // A big one takes its time, and this is not all that there is to do.
-        self.next = now + ((now_ms() - began) * 5.0).max(TARGET_EVERY_MS);
+        self.next = now + ((now_ms() - began) * 5.0).max(if is_gone { TARGET_AGAIN_MS } else { SELDOM_MS });
     }
 }
 
@@ -456,29 +459,41 @@ pub fn calm(frames: &dyn FrameSource, stop: &dyn Fn() -> bool) {
 
 /// The clicks whose place the system does not say: the expected area changing tells they were there.
 #[derive(Default)]
-struct Clicks(BeforeClick);
+struct Clicks {
+    before: BeforeClick,
+    /// From when on the screen is looked at again, if there is no click.
+    next: f64,
+}
 
 impl Clicks {
     fn look(&mut self, board: &Board, frames: &Arc<dyn FrameSource>, now: f64) {
         let mut areas = board.click_areas();
         if areas.is_empty() {
-            self.0 = BeforeClick::default();
+            *self = Clicks::default();
             return;
         }
+        let clicked = board.unseen_click();
+        if clicked.is_none() && now < self.next {
+            return;
+        }
+        self.next = now + SELDOM_MS;
         // Among several monitors, the one where the click is expected.
         let place = areas.iter().flatten().next().copied().or_else(|| board.asked_from());
         let Some(frame) = watched(frames, place).and_then(|f| f.latest()) else { return };
         areas.retain(|area| area.is_none_or(|a| a.intersection(&frame.geometry.display).is_some()));
-        let Some(t) = board.unseen_click() else {
-            self.0.keep(frame);
+        let Some(t) = clicked else {
+            self.before.keep(frame);
             return;
         };
         if now - t > CLICK_WAIT_MS {
             board.forget_click();
             return;
         }
-        if frame.captured_at > t && self.0.changed(&frame, &board.occupied(now, frame.geometry.display)) {
-            self.0 = BeforeClick::default();
+        if frame.captured_at <= t {
+            // Nobody had looked at this one: the page may have changed a moment before the click.
+            self.before.keep(frame);
+        } else if self.before.changed(&frame, &board.occupied(now, frame.geometry.display)) {
+            self.before = BeforeClick::default();
             for area in areas {
                 board.confirm_click(area, now);
             }
@@ -652,7 +667,7 @@ pub(crate) fn test_band(w: usize, h: usize, x: f64) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
     use super::*;
     use crate::core::commands::{Command, Step};
@@ -865,6 +880,93 @@ mod tests {
         board.end_walk();
     }
 
+    /// A screen as the captures give it, with another image only when something changes, and how many times it was looked at.
+    struct Looked {
+        frame: Mutex<Arc<Frame>>,
+        looks: AtomicU32,
+    }
+
+    impl FrameSource for Looked {
+        fn latest(&self) -> Option<Arc<Frame>> {
+            self.looks.fetch_add(1, Ordering::SeqCst);
+            Some(self.frame.lock().unwrap().clone())
+        }
+
+        fn checked_at(&self) -> f64 {
+            0.0
+        }
+    }
+
+    /// A step on that screen, where the system does not say where a click was.
+    struct Somewhere {
+        board: Arc<Board>,
+        screen: Arc<Looked>,
+        clicks: Clicks,
+        now: f64,
+    }
+
+    impl Somewhere {
+        fn new() -> Somewhere {
+            let board = Board::new();
+            board.await_user(UserStep::Click(Some(Rect::new(100.0, 10.0, 80.0, 20.0))), 0.0, 0.0);
+            let screen = Arc::new(Looked { frame: Mutex::new(page(&[])), looks: 0.into() });
+            Somewhere { board, screen, clicks: Clicks::default(), now: 0.0 }
+        }
+
+        /// Now there is this on it.
+        fn shows(&self, spots: &[(usize, usize, usize, usize)]) {
+            *self.screen.frame.lock().unwrap() = page_at(spots, self.now + 1.0);
+        }
+
+        fn is_clicked(&self) {
+            assert!(self.board.user_clicked(None, self.now + 2.0));
+        }
+
+        /// The watcher goes round for a while. Returns how the step is then.
+        fn after(&mut self, ms: f64) -> Option<Progress> {
+            let (frames, until): (Arc<dyn FrameSource>, _) = (self.screen.clone(), self.now + ms);
+            while self.now < until {
+                self.now += 20.0;
+                self.clicks.look(&self.board, &frames, self.now);
+            }
+            self.board.user_done(self.now)
+        }
+    }
+
+    /// Whoever looks makes the capture read the whole screen, and a mark can beat for as long as the step lasts.
+    #[test]
+    fn until_they_do_something_a_guide_hardly_looks_at_the_screen() {
+        let mut step = Somewhere::new();
+        step.after(4.0 * SELDOM_MS);
+        let looks = step.screen.looks.load(Ordering::SeqCst);
+        assert!((1..=5).contains(&looks), "{looks}");
+    }
+
+    /// They turn the wheel until the button is there, and click on it.
+    #[test]
+    fn what_changed_right_before_a_click_is_not_what_it_did() {
+        let mut step = Somewhere::new();
+        step.after(100.0);
+        step.shows(&[(100, 10, 80, 20)]);
+        step.is_clicked();
+        step.after(100.0);
+        // The button was already there in the last image from before it. A menu was not.
+        step.shows(&[(100, 10, 80, 20)]);
+        assert_eq!(step.after(100.0), Some(Progress::Pending));
+        step.shows(&[(100, 10, 80, 20), (200, 10, 60, 20)]);
+        assert_eq!(step.after(40.0), Some(Progress::Clicked));
+    }
+
+    #[test]
+    fn a_click_that_changes_nothing_is_forgotten() {
+        let mut step = Somewhere::new();
+        step.after(100.0);
+        step.is_clicked();
+        step.after(CLICK_WAIT_MS + 40.0);
+        step.shows(&[(200, 10, 60, 20)]);
+        assert_eq!((step.after(100.0), step.board.unseen_click()), (Some(Progress::Pending), None));
+    }
+
     #[test]
     fn without_the_pointer_a_click_is_looked_for_on_the_monitor_of_its_area() {
         let board = Board::new();
@@ -942,6 +1044,10 @@ mod tests {
 
     /// A white screen with `spots` of black: x, y, width and height.
     fn page(spots: &[(usize, usize, usize, usize)]) -> Arc<Frame> {
+        page_at(spots, 0.0)
+    }
+
+    fn page_at(spots: &[(usize, usize, usize, usize)], at: f64) -> Arc<Frame> {
         let mut data = vec![255u8; W * H * 4];
         for &(x0, y0, w, h) in spots {
             for y in y0..y0 + h {
@@ -950,7 +1056,7 @@ mod tests {
                 }
             }
         }
-        Arc::new(Frame::from_image(Bgra::new(W as u32, H as u32, data), Rect::new(0.0, 0.0, W as f64, H as f64), 0.0))
+        Arc::new(Frame::from_image(Bgra::new(W as u32, H as u32, data), monitor(), at))
     }
 
     #[test]
@@ -973,6 +1079,8 @@ mod tests {
         fonts: Fonts,
         has_button: AtomicBool,
         last: Mutex<Option<Arc<Frame>>>,
+        /// How many times it was looked at.
+        looks: AtomicU32,
     }
 
     const PAGE: Rect = Rect::new(0.0, 0.0, 160.0, 80.0);
@@ -1003,11 +1111,12 @@ mod tests {
 
     impl FrameSource for Page {
         fn latest(&self) -> Option<Arc<Frame>> {
+            self.looks.fetch_add(1, Ordering::SeqCst);
             self.last.lock().unwrap().clone()
         }
 
         fn checked_at(&self) -> f64 {
-            self.latest().map_or(0.0, |f| f.captured_at)
+            self.last.lock().unwrap().as_ref().map_or(0.0, |f| f.captured_at)
         }
     }
 
@@ -1045,7 +1154,7 @@ mod tests {
     impl Marked {
         /// When it is taken as done, if it is before `until`. None if this computer has no letters.
         fn done(self, until: f64) -> Option<Option<f64>> {
-            let page = Arc::new(Page { fonts: Fonts::load().ok()?, has_button: true.into(), last: Mutex::default() });
+            let page = Arc::new(Page { fonts: Fonts::load().ok()?, has_button: true.into(), last: Mutex::default(), looks: 0.into() });
             let frames: Arc<dyn FrameSource> = page.clone();
             let board = Board::new();
             board.set_view(page.clone());
@@ -1083,6 +1192,9 @@ mod tests {
                 }
                 (last, now) = (now, now + 107.0);
             }
+            // With the button there, nobody needs every image: this can last for minutes.
+            let looks = page.looks.load(Ordering::SeqCst);
+            assert!(f64::from(looks) <= until / SELDOM_MS + 2.0, "{looks}");
             Some(None)
         }
     }
