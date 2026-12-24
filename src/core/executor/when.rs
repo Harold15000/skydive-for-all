@@ -397,7 +397,13 @@ impl Executor {
         let was_there = |w: &WindowStamp| ctx.windows.iter().any(|b| b.id == w.id);
         let is_menu = |w: &WindowStamp| w.layer > 0 || control.element.role == "MenuItem" && !was_there(w);
         let is_there = over.is_some_and(|w| w.id == window.id || w.pid == window.pid && is_menu(w));
-        let is_on_top = || self.desktop.target(at).lineage.iter().any(|e| is_same(control, e));
+        // Of what is there, from the inside out, it has to be the first thing that can be clicked: an open folder has others in it, and
+        // so can a card. What is written in it is part of it.
+        let is_another = |e: &ElementRef| is_clickable(&e.role) && !e.role.ends_with("Text");
+        let is_on_top = || {
+            let under = self.desktop.target(at).lineage;
+            under.iter().find(|e| is_same(control, e) || is_another(e)).is_some_and(|first| is_same(control, first))
+        };
         if !is_there || !frame.geometry.display.contains(at) || !is_on_top() {
             return Err(doubt("covered", "it is out of sight or something covers it; look at the new image"));
         }
@@ -926,6 +932,35 @@ mod tests {
         for page in [off, heading, covered, away] {
             assert!(page.clicks().is_empty());
         }
+    }
+
+    /// An open folder of a tree takes up all that is in it, and the card of a list, its buttons: in the middle there can be another
+    /// one, with another name.
+    #[test]
+    fn it_does_not_click_another_control_that_is_in_the_middle() {
+        let (folder, card) = (("TreeItem", "Photos", Rect::new(20.0, 60.0, 120.0, 68.0)), ("ListItem", "Report", Rect::new(20.0, 60.0, 200.0, 40.0)));
+        let middle = Rect::new(90.0, 70.0, 60.0, 20.0);
+        let mut wrong = vec![];
+        for ((role, name, place), inner, is_clicked) in [
+            (folder, vec![("TreeItem", "Summer", Rect::new(30.0, 84.0, 110.0, 20.0)), ("TreeItem", "Winter", Rect::new(30.0, 108.0, 110.0, 20.0))], false),
+            (card, vec![("Button", "Delete", middle)], false),
+            (card, vec![("Button", "Delete", Rect::new(180.0, 62.0, 36.0, 12.0))], true),
+            // What is written in it is part of it.
+            (card, vec![("Text", "Today", middle)], true),
+            (card, vec![("AXStaticText", "Today", middle)], true),
+        ] {
+            let mut page = Page::new();
+            assert!(page.does("click 40 10").ran());
+            page.desktop.puts(role, name, place);
+            inner.iter().for_each(|(role, name, place)| page.desktop.puts(role, name, *place));
+            paint(&page.desktop, &page.frames, &[]);
+            let outcome = page.does(&format!("click_when {name}"));
+            let expected = if is_clicked { vec![BUTTON, centre(&place)] } else { vec![BUTTON] };
+            if outcome.code() != (!is_clicked).then_some("covered") || page.clicks() != expected {
+                wrong.push(format!("{name} with {inner:?}: {outcome:?}, and it clicked {:?}", page.exec.clicked));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     #[test]
