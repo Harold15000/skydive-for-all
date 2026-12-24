@@ -326,7 +326,7 @@ fn a_password_is_neither_written_nor_read_nor_shown() {
     assert_eq!((key.status, &key.json()["error"]), (403, &json!("secure_field")), "nor with the keys on the screen");
     // The letters are in its picture: covering them is for the app.
     let shot = line.ask("/v1/screen");
-    assert_eq!(shot.header("X-Cover"), Some("12,176,378,52;0,504,402,370"));
+    assert_eq!(shot.header("X-Cover"), Some("12,176,378,52;0,488,402,386"));
     let picture = Picture::read(&shot.body);
     let letters = |colours: &[[u8; 3]]| colours.iter().filter(|c| is_alike(**c, SECRET)).count();
     assert!(letters(&picture.part([16.0, 180.0, 370.0, 44.0])) > 0);
@@ -334,6 +334,33 @@ fn a_password_is_neither_written_nor_read_nor_shown() {
     assert_eq!(line.tap(340.0, 80.0, &Value::Null).status, 200, "the rest can be touched");
     fake.phone().hide_keyboard();
     assert_eq!(line.ask("/v1/screen").header("X-Cover"), None);
+}
+
+#[test]
+fn with_the_picture_it_says_where_the_keyboard_is() {
+    let fake = form();
+    let mut line = Line::with(&fake);
+    let without = line.ask("/v1/screen");
+    assert_eq!(without.header("X-Keyboard"), None);
+    fake.phone().keyboard_to("Name");
+    let shot = line.ask("/v1/screen");
+    assert_eq!((shot.header("X-Keyboard"), shot.header("X-Cover")), (Some("0,568,402,306"), None), "it is no secret");
+    let again = line.ask(&format!("/v1/screen?seen={}", shot.header("X-Hash").unwrap()));
+    assert_eq!((again.status, again.header("X-Keyboard")), (304, Some("0,568,402,306")));
+    // It is what has come over the page: what is above it is as it was. Right at its edge, a JPEG mixes a bit of both.
+    let [before, now] = [&without, &shot].map(|shot| Picture::read(&shot.body));
+    let differs = |part: [f64; 4]| before.part(part).iter().zip(now.part(part)).filter(|(a, b)| !is_alike(**a, *b)).count();
+    assert!(differs([0.0, 568.0, 402.0, 306.0]) > 100_000);
+    assert_eq!(differs([0.0, 230.0, 402.0, 322.0]), 0);
+
+    {
+        let mut phone = fake.phone();
+        phone.keyboard_to("Password");
+        phone.turn_to(3);
+    }
+    assert_eq!(line.ask("/v1/screen").header("X-Keyboard"), Some("0,261,874,141"), "in the points of the screen as it is turned");
+    fake.phone().hide_keyboard();
+    assert_eq!(line.ask("/v1/screen").header("X-Keyboard"), None);
 }
 
 #[test]

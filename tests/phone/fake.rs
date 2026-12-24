@@ -76,7 +76,7 @@ const RESTS_MS: f64 = 50.0;
 
 const KEYBOARD: &str = "keyboard";
 /// How far out of the keyboard the letter of a key of its first row comes, and how much of what is around a field is covered with it.
-const KEY_POPS: f64 = 64.0;
+const KEY_POPS: f64 = 80.0;
 const FIELD_EDGE: f64 = 4.0;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -892,8 +892,20 @@ impl Phone {
         let [x, y, w, h] = field.frame;
         let around = [x - FIELD_EDGE, y - FIELD_EDGE, w + 2.0 * FIELD_EDGE, h + 2.0 * FIELD_EDGE];
         let keyboard = self.keyboard.map(|[_, top, ..]| [0.0, top - KEY_POPS, wide, high]);
-        let whole = |[x, y, w, h]: [f64; 4]| [x.floor(), y.floor(), (x + w).ceil() - x.floor(), (y + h).ceil() - y.floor()];
-        [Some(around), keyboard].into_iter().flatten().filter_map(|part| overlap(whole(part), [0.0, 0.0, wide, high])).collect()
+        [Some(around), keyboard].into_iter().flatten().filter_map(|part| self.in_points(part)).collect()
+    }
+
+    /// Where the keyboard is on the screen, if it is there: whatever it is that it writes in.
+    fn keyboard_at(&self) -> Option<[f64; 4]> {
+        self.focused()?;
+        self.in_points(self.keyboard?)
+    }
+
+    /// The part of it that is on the screen, in whole points: none of it is left out.
+    fn in_points(&self, [x, y, w, h]: [f64; 4]) -> Option<[f64; 4]> {
+        let [wide, high] = self.turned();
+        let whole = [x.floor(), y.floor(), (x + w).ceil() - x.floor(), (y + h).ceil() - y.floor()];
+        overlap(whole, [0.0, 0.0, wide, high])
     }
 
     fn view(&self, quality: u8) -> View {
@@ -1534,10 +1546,12 @@ impl Hand {
             let phone = self.phone();
             let [w, h] = phone.turned();
             let mut headers = vec![("X-Turn", phone.turn.to_string()), ("X-Size", format!("{w}x{h}")), ("X-App", phone.told().id.clone())];
-            let cover: Vec<String> = phone.cover().iter().map(|[x, y, w, h]| format!("{x},{y},{w},{h}")).collect();
+            let told = |[x, y, w, h]: [f64; 4]| format!("{x},{y},{w},{h}");
+            let cover: Vec<String> = phone.cover().into_iter().map(told).collect();
             if !cover.is_empty() {
                 headers.push(("X-Cover", cover.join(";")));
             }
+            headers.extend(phone.keyboard_at().map(|place| ("X-Keyboard", told(place))));
             (phone.view(quality as u8), headers)
         };
         // Drawing it takes a while, and the phone goes on meanwhile.
