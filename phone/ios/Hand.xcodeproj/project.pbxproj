@@ -1,0 +1,70 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+		5C0000000000000000000001 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = Hand.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		5C0000000000000000000002 = {isa = PBXFileSystemSynchronizedRootGroup; path = Hand; sourceTree = "<group>"; };
+		5C0000000000000000000003 = {isa = PBXGroup; children = (5C0000000000000000000002, 5C0000000000000000000004); sourceTree = "<group>"; };
+		5C0000000000000000000004 = {isa = PBXGroup; children = (5C0000000000000000000001); name = Products; sourceTree = "<group>"; };
+		5C0000000000000000000005 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		5C0000000000000000000006 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		5C0000000000000000000007 = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 5C000000000000000000000A;
+			buildPhases = (5C0000000000000000000005, 5C0000000000000000000006);
+			buildRules = ();
+			dependencies = ();
+			fileSystemSynchronizedGroups = (5C0000000000000000000002);
+			name = Hand;
+			productName = Hand;
+			productReference = 5C0000000000000000000001;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+		5C0000000000000000000008 = {
+			isa = PBXProject;
+			attributes = {BuildIndependentTargetsInParallel = 1; LastUpgradeCheck = 2700; };
+			buildConfigurationList = 5C0000000000000000000009;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (en, Base);
+			mainGroup = 5C0000000000000000000003;
+			productRefGroup = 5C0000000000000000000004;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (5C0000000000000000000007);
+		};
+		5C0000000000000000000009 = {isa = XCConfigurationList; buildConfigurations = (5C000000000000000000000B); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		5C000000000000000000000A = {isa = XCConfigurationList; buildConfigurations = (5C000000000000000000000C); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		5C000000000000000000000B = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		5C000000000000000000000C = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_TESTING_SEARCH_PATHS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = skydive.hand;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_OBJC_BRIDGING_HEADER = Hand/Private.h;
+				USES_XCTRUNNER = YES;
+			};
+			name = Release;
+		};
+	};
+	rootObject = 5C0000000000000000000008;
+}
