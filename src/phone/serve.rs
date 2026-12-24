@@ -7,7 +7,7 @@ use std::sync::Arc;
 use serde_json::json;
 
 use super::link::Address;
-use crate::app::{NoVoice, Shell};
+use crate::app::Shell;
 use crate::config::{Config, data_dir, data_path};
 use crate::core::brain::BrainOptions;
 use crate::core::desktop::Desktop;
@@ -20,7 +20,7 @@ use crate::core::screen::FrameSource;
 use crate::entry::{Entry, Looks};
 #[cfg(target_os = "linux")]
 use crate::linux::{app::single_instance, key};
-use crate::live::parts::Maker;
+use crate::live::parts::{Maker, no_voice};
 use crate::live::switch::Switch;
 #[cfg(target_os = "macos")]
 use crate::mac::{app::single_instance, key};
@@ -71,7 +71,7 @@ fn session(data: &Path, address: Address) -> Result<(), String> {
     let switch = Switch::new(maker.model(&config, key.as_ref())?);
 
     let frames = phone.frames.clone();
-    let shell = Shell::new(Box::new(|_| {}), Box::new(move || frames.wake()), Some(NoVoice::Simulated), config.talk_key.label());
+    let shell = Shell::new(Box::new(|_| {}), Box::new(move || frames.wake()), no_voice(&config, key.as_ref()), config.talk_key.label());
     shell.set_max_turns(config.max_turns);
 
     let mut options = BrainOptions::new(Os::Mac);
