@@ -45,11 +45,32 @@ const MAX_BUFFERS: usize = 3;
 struct Wanted {
     marks: Vec<Shown>,
     changed: bool,
-    /// Someone is waiting for a capture without the marks.
-    hide: bool,
-    /// Since when they have not been visible, for the one waiting. Set by the thread of the layers.
+    /// How many captures are being taken without the marks. They come back after the last one.
+    captures: usize,
+    /// Since when they have not been visible, for the ones waiting. Set by the thread of the layers.
     hidden_since: Option<f64>,
     quit: bool,
+}
+
+/// Whether the layers are out of the way of the captures.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Aside {
+    #[default]
+    No,
+    /// They were asked to go at that time, and the compositor has not said yet that it has composed without them.
+    Leaving(f64),
+    /// Nobody has seen them since then.
+    Gone(f64),
+}
+
+impl Wanted {
+    /// Whether the layers have to be out of the way. A capture that begins before they come back is told since when they are.
+    fn is_hiding(&mut self, aside: Aside) -> bool {
+        if let (1.., Aside::Gone(since)) = (self.captures, aside) {
+            self.hidden_since = Some(since);
+        }
+        self.captures > 0
+    }
 }
 
 struct Shared {
@@ -168,8 +189,7 @@ impl MarksView for Overlay {
     fn hidden(&self, take: &mut dyn FnMut(f64)) {
         let since = {
             let mut w = self.shared.lock();
-            w.hide = true;
-            w.hidden_since = None;
+            w.captures += 1;
             self.shared.poke();
             let deadline = now_ms() + HIDE_WAIT_MS + 50.0;
             while w.hidden_since.is_none() {
@@ -184,8 +204,10 @@ impl MarksView for Overlay {
         take(since);
         {
             let mut w = self.shared.lock();
-            w.hide = false;
-            w.hidden_since = None;
+            w.captures -= 1;
+            if w.captures == 0 {
+                w.hidden_since = None;
+            }
         }
         self.shared.poke();
     }
@@ -609,7 +631,7 @@ impl Layer {
         // Whoever waits for them to step aside does not wait for a long frame.
         let is_over = || {
             let wanted = shared.lock();
-            wanted.hide || wanted.quit
+            wanted.captures > 0 || wanted.quit
         };
         if !drawing.repaint(&before, &mut canvas, fonts, origin, scale, &is_over) {
             self.dirty = true;
@@ -664,9 +686,7 @@ struct Ui {
     monitors: Vec<Monitor>,
     /// When a layer that the compositor closed can open again.
     reopen_at: Option<f64>,
-    /// Moved aside for a capture: when it was requested, and whether the compositor already composed without them.
-    hiding: Option<f64>,
-    hidden: bool,
+    aside: Aside,
 }
 
 impl Ui {
@@ -701,8 +721,7 @@ impl Ui {
             fresh: false,
             monitors: Vec::new(),
             reopen_at: None,
-            hiding: None,
-            hidden: false,
+            aside: Aside::No,
         })
     }
 
@@ -717,13 +736,13 @@ impl Ui {
             self.marks = w.marks.clone();
             self.fresh = true;
         }
-        let hide = w.hide;
+        let is_hiding = w.is_hiding(self.aside);
         drop(w);
-        if hide && self.hiding.is_none() && !self.hidden {
+        self.shared.signal.notify_all();
+        if is_hiding && !self.is_aside() {
             self.begin_hide();
-        } else if !hide && (self.hidden || self.hiding.is_some()) {
-            self.hiding = None;
-            self.hidden = false;
+        } else if !is_hiding && self.is_aside() {
+            self.aside = Aside::No;
             for layer in &mut self.layers {
                 layer.come_back();
             }
@@ -742,17 +761,16 @@ impl Ui {
             }
         }
         if is_waiting {
-            self.hiding = Some(now);
+            self.aside = Aside::Leaving(now);
         } else {
             // Nothing is visible: done.
-            self.hidden = true;
             self.mark_hidden(now);
         }
     }
 
     /// They are not visible once the compositor has composed all their monitors, or when it takes too long to say it.
     fn end_hide(&mut self, now: f64) {
-        let Some(asked) = self.hiding else { return };
+        let Aside::Leaving(asked) = self.aside else { return };
         let said = &self.state.layers;
         let is_waiting = self.layers.iter().any(|l| l.is_leaving && said.get(&l.number).is_some_and(|s| !s.frame_done));
         if is_waiting && now - asked < HIDE_WAIT_MS {
@@ -761,17 +779,13 @@ impl Ui {
         if is_waiting {
             self.shared.hide_timeouts.fetch_add(1, Ordering::Relaxed);
         }
-        self.hiding = None;
-        self.hidden = true;
         self.mark_hidden(now_ms());
     }
 
-    fn mark_hidden(&self, at: f64) {
-        let mut w = self.shared.lock();
-        if w.hide {
-            w.hidden_since = Some(at);
-            self.shared.signal.notify_all();
-        }
+    fn mark_hidden(&mut self, at: f64) {
+        self.aside = Aside::Gone(at);
+        self.shared.lock().is_hiding(self.aside);
+        self.shared.signal.notify_all();
     }
 
     fn close_layers(&mut self, is_over: impl Fn(&Layer, &Said) -> bool) {
@@ -828,12 +842,13 @@ impl Ui {
     }
 
     fn is_aside(&self) -> bool {
-        self.hidden || self.hiding.is_some()
+        self.aside != Aside::No
     }
 
     fn next_timeout_ms(&self) -> Option<i32> {
         let now = now_ms();
-        let mut next = self.hiding.map_or(f64::INFINITY, |asked| asked + HIDE_WAIT_MS).min(self.reopen_at.unwrap_or(f64::INFINITY));
+        let leaving = if let Aside::Leaving(asked) = self.aside { asked + HIDE_WAIT_MS } else { f64::INFINITY };
+        let mut next = leaving.min(self.reopen_at.unwrap_or(f64::INFINITY));
         for layer in self.layers.iter().filter(|_| !self.is_aside()) {
             let change = if layer.dirty { now + FRAME_MS } else { layer.next_frame() };
             next = next.min(change).min(layer.empty_since.map_or(f64::INFINITY, |since| since + CLOSE_AFTER_MS));
@@ -884,5 +899,74 @@ impl Ui {
                 let _ = rustix::io::read(&self.shared.wake, &mut buf);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::clock::sleep_ms;
+
+    /// What the thread of the layers does with the captures, with a compositor that takes 20 ms to compose without them.
+    fn layers(shared: &Shared, is_seen: &AtomicBool) {
+        let mut aside = Aside::No;
+        loop {
+            let mut w = shared.lock();
+            if w.quit {
+                return;
+            }
+            let is_hiding = w.is_hiding(aside);
+            drop(w);
+            shared.signal.notify_all();
+            match aside {
+                Aside::No if is_hiding => aside = Aside::Leaving(now_ms()),
+                Aside::Leaving(at) if is_hiding && now_ms() - at >= 20.0 => {
+                    is_seen.store(false, Ordering::SeqCst);
+                    aside = Aside::Gone(now_ms());
+                }
+                Aside::Leaving(_) | Aside::Gone(_) if !is_hiding => {
+                    is_seen.store(true, Ordering::SeqCst);
+                    aside = Aside::No;
+                }
+                _ => sleep_ms(1.0),
+            }
+        }
+    }
+
+    /// The one of a request to the model, and the one of a magnifier that another program asks for.
+    #[test]
+    fn two_captures_at_once_do_not_have_the_marks() {
+        let Ok(fonts) = Fonts::load() else { return };
+        let wake = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).unwrap();
+        let count = || AtomicU64::new(0);
+        let (wanted, signal) = (Mutex::default(), Condvar::new());
+        let shared = Arc::new(Shared { wanted, signal, wake, frames: count(), hides: count(), hide_timeouts: count() });
+        let is_seen = Arc::new(AtomicBool::new(true));
+        let thread = std::thread::spawn({
+            let (shared, is_seen) = (shared.clone(), is_seen.clone());
+            move || layers(&shared, &is_seen)
+        });
+        let overlay = Overlay { shared, fonts, thread: Mutex::new(Some(thread)) };
+        // How long it waits for the marks to go, and whether they come back before its image.
+        let capture = |takes: f64| {
+            let (asked, mut told) = (now_ms(), None);
+            overlay.hidden(&mut |since| {
+                let waited = now_ms() - asked;
+                sleep_ms(takes);
+                told = Some((waited < 200.0 && since <= now_ms(), is_seen.load(Ordering::SeqCst)));
+            });
+            told.unwrap()
+        };
+        for (later, first, second) in [(5.0, 60.0, 60.0), (40.0, 60.0, 60.0), (40.0, 100.0, 10.0), (75.0, 60.0, 60.0)] {
+            let (a, b) = std::thread::scope(|s| {
+                let a = s.spawn(|| capture(first));
+                sleep_ms(later);
+                (capture(second), a.join().unwrap())
+            });
+            assert_eq!((a, b), ((true, false), (true, false)), "the second one {later} ms later");
+            // One right after another does not wait either.
+            assert_eq!(capture(1.0), (true, false));
+        }
+        overlay.close();
     }
 }
