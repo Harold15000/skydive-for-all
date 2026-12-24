@@ -2,8 +2,8 @@ Skydive for All
 Copyright (c) 2026 Skydive for All contributors
 Licensed under the MIT License (see LICENSE).
 
-Skydive for All is a port of Open Voice Cursor to Windows, Linux and macOS in Rust. It adapts code and design from
-the projects below, whose notices are reproduced here as their licenses require.
+Parts of Skydive for All are adapted from the projects below, whose notices are reproduced here as their licenses
+require.
 
 -------------------------------------------------------------------------------
 Open Voice Cursor
