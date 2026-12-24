@@ -282,12 +282,54 @@ pub const CALCULATOR_WINDOW: u64 = 20;
 /// A control as it looks, with letters that are not those of another name.
 pub fn paint_control(image: &mut Bgra, name: &str, place: Rect) {
     image.fill_rect(place, 230, 230, 230);
+    paint_name(image, name, Point::new(place.x + 4.0, place.y + 4.0), 30);
+}
+
+fn paint_name(image: &mut Bgra, name: &str, at: Point, ink: u8) {
     for (index, letter) in name.bytes().enumerate() {
-        let (x, y) = (place.x + 4.0 + 6.0 * index as f64, place.y + 4.0);
+        let x = at.x + 6.0 * index as f64;
         for bit in (0..6).filter(|bit| letter >> bit & 1 == 1) {
-            image.fill_rect(Rect::new(x + f64::from(bit % 2) * 2.0, y + f64::from(bit / 2) * 4.0, 2.0, 3.0), 30, 30, 30);
+            image.fill_rect(Rect::new(x + f64::from(bit % 2) * 2.0, at.y + f64::from(bit / 2) * 4.0, 2.0, 3.0), ink, ink, ink);
         }
     }
+}
+
+/// How a page draws its buttons, in greys.
+#[derive(Clone, Copy, Debug)]
+pub struct Style {
+    pub fill: u8,
+    pub ink: u8,
+    /// How wide its edge is, and its shade.
+    pub edge: (f64, u8),
+    /// Its ends are half a circle, and beside them the page is seen.
+    pub is_round: bool,
+    /// A line inside it, all around: it has the keyboard.
+    pub has_ring: bool,
+    /// The same drawing before every name.
+    pub has_icon: bool,
+}
+
+/// A button with its name in the middle.
+pub fn paint_button(image: &mut Bgra, name: &str, place: Rect, style: Style) {
+    let round = if style.is_round { place.h / 2.0 } else { 0.0 };
+    for (x, y) in (0..place.h as usize).flat_map(|y| (0..place.w as usize).map(move |x| (x as f64, y as f64))) {
+        // How far from the edge it is: outside of a round end, less than nothing.
+        let (across, down) = ((x + 0.5).min(place.w - x - 0.5), (y + 0.5).min(place.h - y - 0.5));
+        let depth = if across < round { round - (round - across).hypot(round - down) } else { across.min(down) };
+        let shade = match depth {
+            d if d < 0.0 => continue,
+            d if d < style.edge.0 => style.edge.1,
+            d if style.has_ring && (3.0..4.0).contains(&d) => style.ink,
+            _ => style.fill,
+        };
+        image.fill_rect(Rect::new(place.x + x, place.y + y, 1.0, 1.0), shade, shade, shade);
+    }
+    let icon = if style.has_icon { 16.0 } else { 0.0 };
+    let (left, top) = (place.x + ((place.w - icon - 6.0 * name.len() as f64) / 2.0).floor() + icon, place.y + (place.h / 2.0).floor() - 5.0);
+    if style.has_icon {
+        image.fill_rect(Rect::new(left - icon, top, 10.0, 10.0), style.ink, style.ink, style.ink);
+    }
+    paint_name(image, name, Point::new(left, top), style.ink);
 }
 
 impl FakeDesktop {

@@ -2,28 +2,35 @@
 //! name, and accessibility says where. Nothing that only looks like it will do: it has to be one single control with exactly that
 //! name, which was not there before, in the window that the model saw.
 
+use std::ops::Range;
+
 use super::*;
 use crate::core::desktop::{Control, plain_name};
 use crate::core::named;
+use crate::core::screen::Bgra;
 
 /// The most that it waits for the screen to change.
 const WAIT_MS: f64 = 2_000.0;
 /// Accessibility can be a moment behind what is painted: if it does not find it, it is asked once more after this.
 const ASK_AGAIN_MS: f64 = 120.0;
-/// How alike the picture of a control and a place of another image have to be for it to be the same one, from 0 to 1. Measured
-/// with letters: one that moves gives 0.81 or more, also when it falls between two pixels, and something else, 0.53 or less.
+/// How alike what can be read in a control and a place of another image have to be for it to be the same one, from 0 to 1. Its left
+/// half and its right one, each on its own: many words have half of another. Measured with the letters of a browser, in 24 kinds of
+/// buttons, four sizes of letter and two of screen. Of the other words, 2 in 1,000 are as alike as this. Of the same ones, moved or
+/// lit up, 1 in 1,000 is less: nearly all are links, with the line that they get under the pointer.
 const SAME_PICTURE: f64 = 0.7;
 /// How many of its pixels are compared, at most. They are more than those of a button.
 const COMPARED: usize = 4_000;
-/// The least contrast of something that can be read.
+/// The least contrast of something that can be seen.
 const LEAST_CONTRAST: f64 = 3.0;
-/// To look for it in a whole image, first with this many of its pixels, that have to be this much alike: millions of places are
+/// To look for it in a whole screen, first with this many of its pixels, that have to be this much alike: millions of places are
 /// left out in some milliseconds, and in the few that remain all of it is compared.
 const GLANCED: usize = 32;
 const GLANCE: f32 = 0.5;
-/// The edge of a control, and how different from what is behind it something that can be read is.
-const EDGE: f64 = 3.0;
+/// How much what is behind the letters changes from one pixel to the next, at most, and how different from it they are.
+const SMOOTH: f64 = 4.0;
 const READABLE: f64 = 24.0;
+/// This near it is the same place, in pixels of the image that the model sees.
+const NEAR: f64 = 2.0;
 /// What is there to be clicked, as Windows calls it. A Mac has its own names for them (`named::CLICKABLE`). A text or an image with
 /// that name can be anything.
 const CLICKABLE: [&str; 9] =
@@ -50,88 +57,197 @@ fn centre(place: &Rect) -> Point {
     Point::new(place.x + place.w / 2.0, place.y + place.h / 2.0)
 }
 
-/// What a control looks like.
-struct Picture {
-    /// The size of the image that it is in.
-    width: i64,
-    height: i64,
-    /// Where each one is, from the corner of the control, and how much brighter than the mean of all.
+/// The screen as it was captured, and how many of its pixels there are in each one of the image that the model sees. In that one a
+/// letter that moves by a pixel of the screen is drawn with other greys, and then it is no more alike than another letter.
+fn screen(frame: &Frame) -> (&Bgra, f64) {
+    let screen = frame.original.as_deref().unwrap_or(&frame.image);
+    (screen, f64::from(screen.width) / f64::from(frame.image.width))
+}
+
+fn size(screen: &Bgra) -> (i64, i64) {
+    (i64::from(screen.width), i64::from(screen.height))
+}
+
+fn brightness(screen: &Bgra, x: i64, y: i64) -> f64 {
+    let i = (y as usize * screen.width as usize + x as usize) * 4;
+    f64::from(screen.data[i..i + 3].iter().map(|c| u32::from(*c)).sum::<u32>()) / 3.0
+}
+
+/// Where what can be read in a control is: what stands out from the colour behind it. Its edge, its round ends and the ring of the
+/// one that has the keyboard are left out, since they are the same in all the buttons of a page and weigh more than the letters.
+fn label(screen: &Bgra, columns: &Range<i64>, rows: &Range<i64>) -> Option<(Range<i64>, Range<i64>)> {
+    let (wide, high) = ((columns.end - columns.start) as usize, (rows.end - rows.start) as usize);
+    let levels: Vec<f64> = rows.clone().flat_map(|y| columns.clone().map(move |x| brightness(screen, x, y))).collect();
+    // How far from the line that goes along its middle: 1 is its edge, if it has round ends as so many buttons. There and beyond there
+    // can be its shadow, and a ring inside it is never in the inner half.
+    let round = wide.min(high) as f64 / 2.0;
+    let from_middle = |i: usize| {
+        let missing = |at: usize, long: usize| (round - (at as f64 + 0.5).min((long - at) as f64 - 0.5)).max(0.0);
+        missing(i % wide, wide).hypot(missing(i / wide, high)) / round
+    };
+    let is_inner = |i: usize| from_middle(i) <= 0.5;
+    // Behind the letters there is one colour, or one that changes little by little. Of all the patches like that, it is the one that
+    // takes most of the middle.
+    let mut patches = vec![0; levels.len()];
+    let mut behind = (0, 0);
+    for first in (0..levels.len()).filter(|i| is_inner(*i)) {
+        if patches[first] > 0 {
+            continue;
+        }
+        let patch = first + 1;
+        let (mut inner, mut next) = (0, vec![first]);
+        patches[first] = patch;
+        while let Some(i) = next.pop() {
+            inner += usize::from(is_inner(i));
+            let (x, y) = (i % wide, i / wide);
+            let beside = [(x > 0).then(|| i - 1), (x + 1 < wide).then(|| i + 1), (y > 0).then(|| i - wide), (y + 1 < high).then(|| i + wide)];
+            for other in beside.into_iter().flatten() {
+                if patches[other] == 0 && (levels[other] - levels[i]).abs() <= SMOOTH {
+                    patches[other] = patch;
+                    next.push(other);
+                }
+            }
+        }
+        behind = behind.max((inner, patch));
+    }
+    let is_behind = |i: &usize| patches[*i] == behind.1;
+    let colour = (0..levels.len()).filter(is_behind).map(|i| levels[i]).sum::<f64>() / (0..levels.len()).filter(is_behind).count() as f64;
+    let (mut left, mut top, mut right, mut bottom) = (wide, high, 0, 0);
+    for y in 0..high {
+        // The letters have that colour on both sides, but in a link there is no room beside them.
+        let row = y * wide..(y + 1) * wide;
+        let (first, last) = (row.clone().find(is_behind), row.clone().rfind(is_behind));
+        let is_between = |i: usize| first.is_some_and(|first| first < i) && last.is_some_and(|last| i < last);
+        let is_letter = |i: &usize| {
+            let stands_out = !is_behind(i) && (levels[*i] - colour).abs() > READABLE;
+            stands_out && (is_inner(*i) || is_between(*i) && from_middle(*i) <= 0.9)
+        };
+        for i in row.filter(is_letter) {
+            (left, top, right, bottom) = (left.min(i % wide), top.min(y), right.max(i % wide + 1), bottom.max(y + 1));
+        }
+    }
+    let there = |from: i64, start: usize, end: usize| from + start as i64..from + end as i64;
+    (left < right).then(|| (there(columns.start, left, right), there(rows.start, top, bottom)))
+}
+
+/// Some of the pixels of a control.
+struct Part {
+    /// Where each one is, from the corner, and how much brighter than the mean of all.
     pixels: Vec<(i64, i64, f64)>,
     /// The sum of the squares of those differences.
     spread: f64,
-    corner: (i64, i64),
 }
 
-fn brightness(frame: &Frame, x: i64, y: i64) -> f64 {
-    let i = (y as usize * frame.image.width as usize + x as usize) * 4;
-    f64::from(frame.image.data[i..i + 3].iter().map(|c| u32::from(*c)).sum::<u32>()) / 3.0
-}
-
-impl Picture {
-    /// None if there is nothing to be seen there.
-    fn of(frame: &Frame, place: Rect) -> Option<Picture> {
-        let (width, height) = (i64::from(frame.image.width), i64::from(frame.image.height));
-        let (left, top) = (place.x.round().max(0.0) as i64, place.y.round().max(0.0) as i64);
-        let (right, bottom) = ((place.max_x().round() as i64).min(width), (place.max_y().round() as i64).min(height));
-        let all = ((right - left).max(0) * (bottom - top).max(0)) as usize;
-        let step = (1..).find(|s| all / (s * s) <= COMPARED).unwrap_or(1);
-        let rows = (top..bottom).step_by(step);
-        let mut pixels: Vec<(i64, i64, f64)> =
-            rows.flat_map(|y| (left..right).step_by(step).map(move |x| (x - left, y - top, brightness(frame, x, y)))).collect();
+impl Part {
+    /// None if there is nothing to be seen in them.
+    fn of(mut pixels: Vec<(i64, i64, f64)>) -> Option<Part> {
         let mean = pixels.iter().map(|p| p.2).sum::<f64>() / pixels.len().max(1) as f64;
         pixels.iter_mut().for_each(|p| p.2 -= mean);
         let spread = pixels.iter().map(|p| p.2 * p.2).sum::<f64>();
         let is_plain = spread <= LEAST_CONTRAST * LEAST_CONTRAST * pixels.len() as f64;
-        (!is_plain).then_some(Picture { width, height, pixels, spread, corner: (left, top) })
+        (!is_plain).then_some(Part { pixels, spread })
+    }
+
+    /// How alike that place is, up to 1. Less than 0 is the same with the light parts dark.
+    fn alike(&self, screen: &Bgra, left: i64, top: i64) -> f64 {
+        let (mut sum, mut squares, mut product) = (0.0, 0.0, 0.0);
+        for (x, y, difference) in &self.pixels {
+            let there = brightness(screen, left + x, top + y);
+            sum += there;
+            squares += there * there;
+            product += there * difference;
+        }
+        let spread = squares - sum * sum / self.pixels.len() as f64;
+        if spread > 0.0 { product / (spread * self.spread).sqrt() } else { 0.0 }
+    }
+}
+
+/// What tells a control from the others: what can be read in it.
+struct Picture {
+    /// The size of the screen that it is in, and its own.
+    screen: (i64, i64),
+    size: (i64, i64),
+    corner: (i64, i64),
+    /// How many pixels of the screen there are in one of the image that the model sees.
+    scale: f64,
+    /// Its left half and its right one. If one has nothing in it, only the other.
+    halves: Vec<Part>,
+    /// Some of all its shades, to look for it.
+    glanced: Vec<(usize, usize, f32)>,
+}
+
+impl Picture {
+    /// What can be read in a control or, if there is nothing to read, all of it. None if there is nothing to be seen there.
+    fn of(frame: &Frame, place: Rect) -> Option<Picture> {
+        let (screen, scale) = screen(frame);
+        let (width, height) = size(screen);
+        let within = |from: f64, to: f64, end: i64| ((from * scale).round() as i64).max(0)..((to * scale).round() as i64).min(end);
+        let (columns, rows) = (within(place.x, place.max_x(), width), within(place.y, place.max_y(), height));
+        if columns.is_empty() || rows.is_empty() {
+            return None;
+        }
+        let name = label(screen, &columns, &rows).and_then(|(columns, rows)| Picture::cut(screen, scale, columns, rows));
+        name.or_else(|| Picture::cut(screen, scale, columns, rows))
+    }
+
+    fn cut(screen: &Bgra, scale: f64, columns: Range<i64>, rows: Range<i64>) -> Option<Picture> {
+        let (corner, wide, high) = ((columns.start, rows.start), columns.end - columns.start, rows.end - rows.start);
+        let step = (1..).find(|s| (wide * high) as usize / (s * s) <= COMPARED).unwrap_or(1);
+        let row = |y| columns.clone().step_by(step).map(move |x| (x - corner.0, y - corner.1, brightness(screen, x, y)));
+        let pixels: Vec<(i64, i64, f64)> = rows.step_by(step).flat_map(row).collect();
+        let (left, right) = pixels.iter().partition(|p| 2 * p.0 < wide);
+        let all = Part::of(pixels)?;
+        // As many of the letters as of what is behind them, however little they fill.
+        let some = |is_light: bool| {
+            let shade: Vec<_> = all.pixels.iter().filter(|p| (p.2 > 0.0) == is_light).collect();
+            let step = shade.len().div_ceil(GLANCED / 2).max(1);
+            shade.into_iter().step_by(step).map(|p| (p.0 as usize, p.1 as usize, p.2 as f32))
+        };
+        let glanced = some(true).chain(some(false)).collect();
+        let mut halves: Vec<Part> = [left, right].into_iter().filter_map(Part::of).collect();
+        if halves.is_empty() {
+            halves.push(all);
+        }
+        Some(Picture { screen: size(screen), size: (wide, high), corner, scale, halves, glanced })
     }
 
     /// Whether another image has it, there or anywhere in its row or its column: a page that makes room for something moves the
-    /// rest. The colours do not count, since a button lights up.
+    /// rest.
     fn is_in(&self, other: &Frame) -> bool {
-        if (i64::from(other.image.width), i64::from(other.image.height)) != (self.width, self.height) {
-            return false;
-        }
-        let (left, top) = self.corner;
-        let near = -2..=2;
-        let down = near.clone().flat_map(|d| (0..self.height).map(move |y| (left + d, y)));
-        let along = near.flat_map(|d| (0..self.width).map(move |x| (x, top + d)));
-        down.chain(along).any(|(x, y)| self.is_at(other, x, y))
+        let near = |at: i64| at - self.near()..at + self.near() + 1;
+        let is_there = |columns, rows| !self.places_in(other, columns, rows).is_empty();
+        is_there(near(self.corner.0), 0..self.screen.1) || is_there(0..self.screen.0, near(self.corner.1))
     }
 
-    /// Only what can be read in it: a control that gets wider has its name in the middle.
-    fn label(frame: &Frame, place: Rect) -> Option<Picture> {
-        let (left, top) = ((place.x + EDGE).round().max(0.0) as i64, (place.y + EDGE).round().max(0.0) as i64);
-        let right = ((place.max_x() - EDGE).round() as i64).min(i64::from(frame.image.width));
-        let bottom = ((place.max_y() - EDGE).round() as i64).min(i64::from(frame.image.height));
-        let all = || (top..bottom).flat_map(|y| (left..right).map(move |x| (x, y, brightness(frame, x, y))));
-        let mut levels = [0; 256];
-        all().for_each(|(_, _, b)| levels[b as usize] += 1);
-        let behind = (0..levels.len()).max_by_key(|&level| levels[level])? as f64;
-        let edges = |(x0, y0, x1, y1): (i64, i64, i64, i64), (x, y, _)| (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1));
-        let nothing = (i64::MAX, i64::MAX, 0, 0);
-        let (x0, y0, x1, y1) = all().filter(|(_, _, b)| (b - behind).abs() > READABLE).fold(nothing, edges);
-        (x1 > x0).then(|| Rect::new(x0 as f64, y0 as f64, (x1 - x0) as f64, (y1 - y0) as f64)).and_then(|r| Picture::of(frame, r))
+    fn near(&self) -> i64 {
+        (NEAR * self.scale).round() as i64
     }
 
-    /// All the places of another image that have it.
-    fn places_in(&self, other: &Frame) -> Vec<(i64, i64)> {
-        if (i64::from(other.image.width), i64::from(other.image.height)) != (self.width, self.height) {
+    /// The places of another image that have it, with its corner in these columns and these rows.
+    fn places_in(&self, other: &Frame, columns: Range<i64>, rows: Range<i64>) -> Vec<(i64, i64)> {
+        let (other, _) = screen(other);
+        let columns = columns.start.max(0)..columns.end.min(self.screen.0 - self.size.0 + 1);
+        let rows = rows.start.max(0)..rows.end.min(self.screen.1 - self.size.1 + 1);
+        if size(other) != self.screen || columns.is_empty() || rows.is_empty() {
             return vec![];
         }
-        let some: Vec<&(i64, i64, f64)> = self.pixels.iter().step_by(self.pixels.len().div_ceil(GLANCED).max(1)).collect();
-        let count = some.len() as f32;
-        let mean = some.iter().map(|p| p.2 as f32).sum::<f32>() / count;
-        let own = some.iter().map(|p| (p.2 as f32 - mean).powi(2)).sum::<f32>();
-        let (wide, high) = self.pixels.iter().fold((0, 0), |(x, y), p| (x.max(p.0), y.max(p.1)));
-        let grey: Vec<f32> = (0..self.height).flat_map(|y| (0..self.width).map(move |x| brightness(other, x, y) as f32)).collect();
-        let across = (self.width - wide) as usize;
+        let across = (columns.end - columns.start) as usize;
+        let wide = across + self.size.0 as usize - 1;
+        let mut grey = Vec::with_capacity(wide * (rows.end - rows.start + self.size.1) as usize);
+        for y in rows.start..rows.end + self.size.1 - 1 {
+            let from = (y * self.screen.0 + columns.start) as usize * 4;
+            grey.extend(other.data[from..from + wide * 4].chunks_exact(4).map(|p| f32::from(u16::from(p[0]) + u16::from(p[1]) + u16::from(p[2]))));
+        }
+        let count = self.glanced.len() as f32;
+        let mean = self.glanced.iter().map(|p| p.2).sum::<f32>() / count;
+        let own = self.glanced.iter().map(|p| (p.2 - mean).powi(2)).sum::<f32>();
         let mut found = vec![];
-        for top in 0..self.height - high {
+        for (row, top) in rows.enumerate() {
             // Of each place of this row: the sum of its pixels, that of their squares, and that of their products with these ones.
             let (mut sums, mut squares, mut products) = (vec![0.0_f32; across], vec![0.0_f32; across], vec![0.0_f32; across]);
-            for (x, y, difference) in &some {
-                let from = ((top + y) * self.width + x) as usize;
-                let difference = *difference as f32 - mean;
+            for (x, y, difference) in &self.glanced {
+                let from = (row + y) * wide + x;
+                let difference = difference - mean;
                 let sums = sums.iter_mut().zip(&mut squares).zip(&mut products);
                 for (((sum, square), product), there) in sums.zip(&grey[from..from + across]) {
                     *sum += there;
@@ -139,11 +255,11 @@ impl Picture {
                     *product += there * difference;
                 }
             }
-            for (left, ((sum, square), product)) in sums.iter().zip(&squares).zip(&products).enumerate() {
+            for (left, ((sum, square), product)) in (columns.start..).zip(sums.iter().zip(&squares).zip(&products)) {
                 let spread = square - sum * sum / count;
                 let is_alike = spread > 0.0 && product * product >= GLANCE * GLANCE * spread * own;
-                if is_alike && self.is_at(other, left as i64, top) {
-                    found.push((left as i64, top));
+                if is_alike && self.is_at(other, left, top) {
+                    found.push((left, top));
                 }
             }
         }
@@ -152,28 +268,27 @@ impl Picture {
 
     /// Whether the page brought it here from another place of an earlier image, or it was here with other edges. If what was in that
     /// place goes on there, this is another one with the same name. So it is if that was clicked: it is what brought this one.
-    fn has_moved(&self, earlier: &Frame, now: &Frame, was_clicked: &dyn Fn(i64, i64) -> bool) -> bool {
-        self.places_in(earlier).into_iter().any(|(x, y)| {
-            let is_here = (x - self.corner.0).abs() <= 2 && (y - self.corner.1).abs() <= 2;
-            is_here || !(self.is_at(now, x, y) || was_clicked(x, y))
+    /// `was_clicked` is told how far that place is, in the image that the model sees.
+    fn has_moved(&self, earlier: &Frame, now: &Frame, was_clicked: &dyn Fn(f64, f64) -> bool) -> bool {
+        // A big one, among several.
+        let hands = if self.screen.0 * self.screen.1 >= 1 << 20 { 4 } else { 1 };
+        let part = (self.screen.1 + hands - 1) / hands;
+        let places: Vec<(i64, i64)> = std::thread::scope(|scope| {
+            let look = |i: i64| scope.spawn(move || self.places_in(earlier, 0..self.screen.0, i * part..(i + 1) * part));
+            let looking: Vec<_> = (0..hands).map(look).collect();
+            looking.into_iter().flat_map(|hand| hand.join().unwrap()).collect()
+        });
+        places.into_iter().any(|(x, y)| {
+            let (right, down) = (x - self.corner.0, y - self.corner.1);
+            let is_here = right.abs() <= self.near() && down.abs() <= self.near();
+            is_here || !(self.is_at(screen(now).0, x, y) || was_clicked(right as f64 / self.scale, down as f64 / self.scale))
         })
     }
 
-    fn is_at(&self, other: &Frame, left: i64, top: i64) -> bool {
-        let (Some(first), Some(last)) = (self.pixels.first(), self.pixels.last()) else { return false };
-        if left + first.0 < 0 || top + first.1 < 0 || left + last.0 >= self.width || top + last.1 >= self.height {
-            return false;
-        }
-        let (mut sum, mut squares, mut product) = (0.0, 0.0, 0.0);
-        for (x, y, difference) in &self.pixels {
-            let there = brightness(other, left + x, top + y);
-            sum += there;
-            squares += there * there;
-            product += there * difference;
-        }
-        let count = self.pixels.len() as f64;
-        let spread = squares - sum * sum / count;
-        spread > LEAST_CONTRAST * LEAST_CONTRAST * count && product.abs() >= SAME_PICTURE * (spread * self.spread).sqrt()
+    /// Both halves have to be alike, and in the same way. The colours do not count, since a button lights up.
+    fn is_at(&self, screen: &Bgra, left: i64, top: i64) -> bool {
+        let mut alike = self.halves.iter().map(|half| half.alike(screen, left, top));
+        alike.next().is_some_and(|first| first.abs() >= SAME_PICTURE && alike.all(|other| other * first.signum() >= SAME_PICTURE))
     }
 }
 
@@ -221,7 +336,8 @@ impl Executor {
         if let Some(app) = self.blocked_name(window.pid) {
             return Err(refuse("blocked_app", "this app is off limits", Rejection::BlockedApp).with_app(Some(app)));
         }
-        let Some(frame) = self.latest(seen).filter(|f| f.geometry == seen.geometry) else {
+        let is_the_same_screen = |f: &Arc<Frame>| f.geometry == seen.geometry && size(screen(f).0) == size(screen(seen).0);
+        let Some(frame) = self.latest(seen).filter(is_the_same_screen) else {
             return Err(Rejection::StreamStalled.into());
         };
         let wanted = plain_name(name);
@@ -257,13 +373,13 @@ impl Executor {
             _ => return Err(doubt("not_alone", "several things have that name; look at the new image")),
         };
         let place = in_image(control);
-        let has_moved = |label: Picture| {
-            label.has_moved(seen, &frame, &|x, y| {
-                let there = Rect::new(place.x + (x - label.corner.0) as f64, place.y + (y - label.corner.1) as f64, place.w, place.h);
+        let has_moved = |picture: Picture| {
+            picture.has_moved(seen, &frame, &|right, down| {
+                let there = Rect::new(place.x + right, place.y + down, place.w, place.h);
                 self.clicks.iter().any(|(turn, at)| *turn == ctx.turn && there.contains(frame.geometry.to_image(*at)))
             })
         };
-        if Picture::label(&frame, place).is_some_and(has_moved) {
+        if Picture::of(&frame, place).is_some_and(has_moved) {
             return Err(doubt(NOT_THERE, "what has that name was there already; look at the new image"));
         }
         let at = centre(&control.bounds);
@@ -294,8 +410,7 @@ mod tests {
     use std::sync::atomic::Ordering;
 
     use super::*;
-    use crate::core::screen::Bgra;
-    use crate::core::testkit::{DISPLAY, FakeDesktop, Frames, Recorder, paint_control};
+    use crate::core::testkit::{DISPLAY, FakeDesktop, Frames, Recorder, Style, paint_button, paint_control};
 
     /// The window of an app (pid 7), and a model that sees it empty.
     struct Page {
@@ -553,6 +668,98 @@ mod tests {
             *page.frames.0.lock().unwrap() = Some(shown(now));
             assert_eq!(page.does("click_when Save").code(), Some("not_there"), "{now:?}");
             assert_eq!(page.clicks(), [BUTTON], "{now:?}");
+        }
+    }
+
+    const PLAIN: Style = Style { fill: 245, ink: 40, edge: (1.0, 150), is_round: false, has_ring: false, has_icon: false };
+    const STYLES: [Style; 7] = [
+        PLAIN,
+        Style { edge: (4.0, 20), ..PLAIN },
+        Style { edge: (1.0, 90), is_round: true, ..PLAIN },
+        // White letters on a colour, with no edge, and a dark page.
+        Style { fill: 90, ink: 255, edge: (0.0, 0), is_round: true, ..PLAIN },
+        Style { fill: 20, ink: 235, edge: (1.0, 70), ..PLAIN },
+        Style { has_icon: true, ..PLAIN },
+        Style { fill: 90, ink: 255, edge: (0.0, 0), is_round: true, has_icon: true, ..PLAIN },
+    ];
+
+    impl Page {
+        /// The page shows these buttons, and only these.
+        fn shows(&mut self, buttons: &[(&str, Rect, Style)]) {
+            let mut image = Bgra::filled(400, 200, 200, 200, 200);
+            self.desktop.controls.lock().unwrap().clear();
+            for (name, place, style) in buttons {
+                self.desktop.puts("Button", name, *place);
+                paint_button(&mut image, name, *place, *style);
+            }
+            *self.frames.0.lock().unwrap() = Some(Arc::new(Frame::from_image(image, DISPLAY, now_ms())));
+        }
+
+        /// Where it finds something new with this name, when the page showed `before` and now shows other buttons.
+        fn finds(name: &str, before: &[(&str, Rect, Style)], now: &[(&str, Rect, Style)]) -> Result<Point, String> {
+            let mut page = Page::new();
+            page.shows(before);
+            page.ctx.frame = page.frames.frame();
+            page.shows(now);
+            let in_front = page.ctx.around.in_front.as_ref().map(|w| w.id);
+            page.exec.came_up(name, &page.ctx.frame, in_front, &page.ctx).map(|found| found.at).map_err(|refusal| refusal.code)
+        }
+    }
+
+    const LEFT: Rect = Rect::new(20.0, 20.0, 100.0, 24.0);
+    const RIGHT: Rect = Rect::new(140.0, 20.0, 100.0, 24.0);
+
+    /// A notice pushes the page down and has another button like those of the page. Only the word is different.
+    #[test]
+    fn a_button_like_the_others_with_another_word_is_new() {
+        let down = |place: Rect| Rect { y: place.y + 45.0, ..place };
+        for style in STYLES {
+            for (name, other) in [("Continue", "Repeated"), ("Sign up", "Sign in"), ("Save as", "Save")] {
+                for place in [LEFT, RIGHT] {
+                    let found = Page::finds(name, &[(other, place, style)], &[(name, LEFT, style), (other, down(place), style)]);
+                    assert_eq!(found, Ok(centre(&LEFT)), "{name} where {other} was, or in its row: {place:?} {style:?}");
+                }
+            }
+        }
+    }
+
+    /// The page moves it, and it lights up, gets the keyboard or starts to work in the meantime.
+    #[test]
+    fn a_button_that_moves_is_the_same_whatever_it_looks_like() {
+        let places = [LEFT, RIGHT, Rect::new(20.0, 90.0, 100.0, 24.0), Rect::new(33.0, 61.0, 100.0, 24.0), Rect::new(150.0, 90.0, 140.0, 30.0)];
+        for style in STYLES {
+            let towards = |from: u8, to: u8| ((u16::from(from) * 2 + u16::from(to)) / 3) as u8;
+            let lit = Style { fill: towards(style.fill, style.ink), ..style };
+            let off = Style { ink: towards(style.fill, style.ink), ..style };
+            for (before, now) in [(style, style), (style, lit), (lit, style), (off, style), (style, Style { has_ring: true, ..style })] {
+                for (name, place) in ["Continue", "OK"].into_iter().flat_map(|name| places.map(|place| (name, place))) {
+                    let found = Page::finds(name, &[(name, LEFT, before)], &[(name, place, now)]);
+                    assert_eq!(found, Err("not_there".into()), "{name} {place:?} {before:?} {now:?}");
+                }
+            }
+        }
+    }
+
+    /// The model sees the screen smaller, and there a letter that moves by one pixel of the screen is drawn with other greys.
+    #[test]
+    fn one_pixel_of_the_screen_does_not_make_it_another_one() {
+        let shown = |place: Rect| {
+            let mut screen = Bgra::filled(600, 300, 200, 200, 200);
+            paint_button(&mut screen, "Continue", place, PLAIN);
+            sleep_ms(2.0);
+            let mut frame = Frame::from_image(screen.scaled(400, 200), DISPLAY, now_ms());
+            frame.original = Some(Arc::new(screen));
+            Arc::new(frame)
+        };
+        let place = |right: f64, down: f64| Rect::new(60.0 + right, 60.0 + down, 90.0, 24.0);
+        for (right, down) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0), (100.0, 0.0), (0.0, 100.0), (100.0, 100.0)] {
+            let mut page = Page::new();
+            page.ctx.frame = shown(place(0.0, 0.0));
+            let now = place(right, down);
+            page.desktop.puts("Button", "Continue", Rect::new(now.x / 1.5, now.y / 1.5, now.w / 1.5, now.h / 1.5));
+            *page.frames.0.lock().unwrap() = Some(shown(now));
+            assert_eq!(page.does("click_when Continue").code(), Some("not_there"), "{right} {down}");
+            assert!(page.clicks().is_empty(), "{right} {down}");
         }
     }
 
