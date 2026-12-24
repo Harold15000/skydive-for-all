@@ -223,9 +223,12 @@ impl Executor {
             if self.desktop.windows().iter().any(|w| w.id == window && self.is_on(w, display)) {
                 return true;
             }
+            if now_ms() >= until {
+                return false;
+            }
             sleep_ms(if has_listened { 10.0 } else { ASK_AGAIN_MS });
             // Right before asking again: they can take the mouse while it waits.
-            if now_ms() >= until || self.is_called_off() {
+            if self.is_called_off() {
                 return false;
             }
         }
