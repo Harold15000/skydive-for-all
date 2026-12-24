@@ -872,7 +872,7 @@ mod tests {
         // One by one too, and what it leaves out is never seen.
         let screens = Config::parse("screens = all, -DP-1, !DP-2, DP-3\n");
         assert_eq!(screens.unknown, ["screens: !DP-2", "screens: DP-3"]);
-        assert!(["DP-1", "DP-2", "DP-4"].iter().all(|id| !screens.rules().seen.allows(id)));
+        assert!(["DP-1", "DP-2", "DP-3", "DP-4"].iter().all(|id| !screens.rules().seen.allows(id)));
 
         // Without the option there is no list; with it, programs without «.exe» and in lower case, and paths from the data.
         assert_eq!(Config::default().new_windows_gate(Path::new("/d")), None);

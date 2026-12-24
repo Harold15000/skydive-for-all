@@ -258,12 +258,14 @@ impl Seen {
             list.push(name.to_string());
         }
         let has_all = is_in(&names, "all");
-        let can_hide = is_in(&out, "all") || out.iter().chain(names.iter().filter(|_| has_all)).any(|id| !is_name(id));
+        names.retain(|id| !id.eq_ignore_ascii_case("all"));
+        // With all of them in, the only thing left to say of a screen is that it stays out.
+        let can_hide = is_in(&out, "all") || out.iter().any(|id| !is_name(id)) || has_all && !names.is_empty();
         if has_all {
-            odd.extend(names.iter().filter(|id| is_name(id) && !id.eq_ignore_ascii_case("all")).cloned());
+            odd.extend(names.drain(..).filter(|id| is_name(id)));
         }
-        let seen = if can_hide || !(has_all || names.is_empty()) {
-            Seen::Only(names.into_iter().filter(|id| !id.eq_ignore_ascii_case("all") && !is_in(&out, id)).collect())
+        let seen = if can_hide || !names.is_empty() {
+            Seen::Only(names.into_iter().filter(|id| !is_in(&out, id)).collect())
         } else if out.is_empty() {
             Seen::All
         } else {
@@ -568,11 +570,14 @@ mod tests {
             ("all -DP-2", vec!["all -DP-2"]),
             ("all, -Dell U2720Q", vec!["-Dell U2720Q"]),
             ("all, -", vec!["-"]),
+            // With all of them in, there is only one thing left to say of a screen.
+            ("all, DP-2", vec!["DP-2"]),
+            ("DP-2, all", vec!["DP-2"]),
+            ("all, no-DP-2", vec!["no-DP-2"]),
+            ("all, -DP-1, DP-2", vec!["DP-2"]),
         ] {
             assert_eq!((sees(list), Seen::read(list).1), ([false, false], odd.iter().map(|w| w.to_string()).collect()), "{list}");
         }
-        // It says nothing next to `all`: maybe its dash is missing.
-        assert_eq!((sees("all, DP-2"), Seen::read("all, DP-2").1), ([true, true], vec!["DP-2".to_string()]));
         for good in ["", "all", "ALL,", "DP-1, hdmi-a-1", "all, -DP-2", "-all", "-all, DP-1", "DP-1, -DP-2"] {
             assert!(Seen::read(good).1.is_empty(), "{good}");
         }

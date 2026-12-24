@@ -277,6 +277,9 @@ impl Live {
 
     fn take(&self, text: String) {
         let config = Arc::new(Config::parse(&text));
+        if !config.unknown.is_empty() {
+            self.log.write("config_unknown", json!({"keys": config.unknown}));
+        }
         config::set_current(config.clone());
         {
             let mut s = self.lock();
