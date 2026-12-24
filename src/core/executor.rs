@@ -180,6 +180,8 @@ pub struct Executor {
     last_click: Option<Click>,
     /// The menus that the last Esc or click found open, and when it went out.
     closing: Option<(Vec<u64>, f64)>,
+    /// The windows in the layer of the menus that did not go when they should: an app can have there one that is always on top.
+    staying: Vec<u64>,
     keyboard: Option<Keyboard>,
     /// With several monitors, the turn of the last command and the window it wrote in. No window if it did something else, like
     /// a click: the keyboard is then wherever that took it.
@@ -332,6 +334,7 @@ impl Executor {
             sent: None,
             last_click: None,
             closing: None,
+            staying: Vec::new(),
             keyboard: None,
             wrote_in: None,
             windows_then: Vec::new(),
@@ -562,7 +565,9 @@ impl Executor {
         };
         if let Some(there) = there {
             let menus: Vec<u64> = there.iter().filter(|w| w.layer == MENU_LAYER).map(|w| w.id).collect();
-            self.closing = (!menus.is_empty()).then_some((menus, now_ms()));
+            self.staying.retain(|id| menus.contains(id));
+            let closing: Vec<u64> = menus.into_iter().filter(|id| !self.staying.contains(id)).collect();
+            self.closing = (!closing.is_empty()).then_some((closing, now_ms()));
         }
         if !matches!(command, Command::Wait { .. }) {
             self.early_wakes = 0;
@@ -1016,16 +1021,22 @@ where it should be",
     /// macOS closes a menu in its own time, and a click that arrives before goes with it: nobody hears of that click. One that is
     /// for another menu, which has opened from that one, has nothing to wait for.
     fn wait_for_menus(&mut self, to: Option<Point>) -> Result<(), Refusal> {
-        let Some((menus, at)) = self.closing.take() else { return Ok(()) };
-        let is_new = |w: &WindowStamp| w.layer == MENU_LAYER && !menus.contains(&w.id) && to.is_some_and(|to| w.bounds.contains(to));
+        let Some((menus, at)) = self.closing.take().filter(|(_, at)| now_ms() < at + MENU_CLOSES_MS) else { return Ok(()) };
+        let is_new = |w: &WindowStamp| {
+            w.layer == MENU_LAYER
+                && !menus.contains(&w.id)
+                && !self.staying.contains(&w.id)
+                && to.is_some_and(|to| w.bounds.contains(to))
+        };
         while now_ms() < at + MENU_CLOSES_MS {
             let now = self.desktop.windows();
             if now.iter().any(is_new) || !now.iter().any(|w| menus.contains(&w.id)) {
-                break;
+                return Ok(());
             }
             sleep_ms(10.0);
             self.user()?;
         }
+        self.staying.extend(menus);
         Ok(())
     }
 
@@ -2073,6 +2084,35 @@ mod tests {
             assert_eq!(*sink.swallowed.lock().unwrap(), is_there, "{lines:?} {closes_in:?}");
             assert!(took.contains(&ms), "{lines:?} {closes_in:?}: {ms:.0} ms");
         }
+    }
+
+    /// An app can have a window in the layer of the menus that is always on top. No click closes it: only the first one waits for it.
+    #[test]
+    fn what_no_click_closes_is_waited_for_only_once() {
+        let menu = |id| WindowStamp { id, pid: 8, bounds: Rect::new(0.0, 0.0, 100.0, 100.0), is_own: false, layer: MENU_LAYER };
+        let (mut exec, _, desktop, mut ctx) = one_monitor();
+        let mut clicks = |times: usize| {
+            looks(&mut ctx, &desktop);
+            let start = now_ms();
+            for _ in 0..times {
+                let done = exec.perform(&Step::parse("click 300 150").unwrap(), &ctx);
+                assert!(done.ran(), "{done:?}");
+            }
+            now_ms() - start
+        };
+        desktop.windows.lock().unwrap().insert(0, menu(9));
+        let ms = clicks(3);
+        assert!((MENU_CLOSES_MS..MENU_CLOSES_MS + 250.0).contains(&ms), "{ms:.0} ms");
+        // A menu that opens beside it does close, and the next click waits for that one.
+        desktop.windows.lock().unwrap().insert(0, menu(10));
+        let its = desktop.clone();
+        let closes = std::thread::spawn(move || {
+            sleep_ms(150.0);
+            its.windows.lock().unwrap().retain(|w| w.id != 10);
+        });
+        let ms = clicks(2);
+        closes.join().unwrap();
+        assert!((130.0..400.0).contains(&ms), "{ms:.0} ms");
     }
 
     /// Regression test: a double click by the model in the test folder could open a PDF, which on that PC opens with
