@@ -47,6 +47,9 @@ const PRESENT_MS: f64 = 100.0;
 const STRETCH: f64 = 2.0;
 /// More pieces than these are not worth looking at one by one. An arrow across the screen has five hundred.
 const MOST_PIECES: usize = 2_000;
+/// Some compositors say each time that all of the monitor has changed. Then one row of this many is compared, and the next time the
+/// next one.
+const ROWS_APART: usize = 4;
 
 /// What the compositor reports about the current frame.
 #[derive(Default)]
@@ -157,6 +160,8 @@ struct Session {
     taken_at: f64,
     /// The marks are no longer where they are in the last image. The rest is.
     is_behind: bool,
+    /// How many times that has been seen.
+    turn: usize,
 }
 
 impl Session {
@@ -192,6 +197,7 @@ impl Session {
             answered_at: 0.0,
             taken_at: 0.0,
             is_behind: false,
+            turn: 0,
         })
     }
 
@@ -288,9 +294,9 @@ impl Session {
         let is_upright = !self.state.frame.y_invert && self.transform == Some(wl_output::Transform::Normal);
         if waits && is_upright && now_ms() < look_at && shared.is_only_glanced() && let Some(last) = &self.previous {
             let ours = on_panel(&repainted(since), shared.monitor.rect, (width, height));
-            let is_same = |piece: &Rect| is_same(target.shm.bytes(), stride, swap, last, piece);
-            if is_only_ours(&self.state.frame.damage, &ours, (width, height), is_same) {
-                self.is_behind = true;
+            let is_same = |piece: &Rect, rows| is_same(target.shm.bytes(), stride, swap, last, piece, rows);
+            if is_only_ours(&self.state.frame.damage, &ours, (width, height), self.turn, is_same) {
+                (self.is_behind, self.turn) = (true, self.turn + 1);
                 return Ok(None);
             }
         }
@@ -351,18 +357,29 @@ fn on_panel(pieces: &[Rect], monitor: Rect, (width, height): (u32, u32)) -> Vec<
     pieces.iter().map(place).collect()
 }
 
+/// Which rows of a piece: the first one, counted from the top of the image, and how many from each one to the next.
+type Rows = (usize, usize);
+
 /// Whether nothing but what the app has painted, `ours`, has changed in a copy of that size. `damage` is where the compositor says
-/// that it has. Some always say that everywhere: what is not ours is only believed after comparing it, with `is_same`.
-fn is_only_ours(damage: &[Rect], ours: &[Rect], (width, height): (u32, u32), is_same: impl FnMut(&Rect) -> bool) -> bool {
+/// that it has. Some always say that everywhere: what is not ours is only believed after comparing it, with `is_same`, and in that
+/// case some of its rows in each `turn`.
+fn is_only_ours(
+    damage: &[Rect],
+    ours: &[Rect],
+    (width, height): (u32, u32),
+    turn: usize,
+    mut is_same: impl FnMut(&Rect, Rows) -> bool,
+) -> bool {
     let whole = Rect::new(0.0, 0.0, f64::from(width), f64::from(height));
     let mut left: Vec<Rect> = if damage.is_empty() { vec![whole] } else { damage.iter().filter_map(|d| d.intersection(&whole)).collect() };
+    let rows = if left.contains(&whole) { (turn % ROWS_APART, ROWS_APART) } else { (0, 1) };
     for hole in ours {
         left = left.iter().flat_map(|piece| around(piece, hole)).collect();
         if left.len() > MOST_PIECES {
             return false;
         }
     }
-    left.iter().all(is_same)
+    left.iter().all(|piece| is_same(piece, rows))
 }
 
 /// What is left of a piece without a hole.
@@ -379,11 +396,11 @@ fn around(piece: &Rect, hole: &Rect) -> impl Iterator<Item = Rect> + use<> {
     sides.into_iter().filter(|side| !side.is_empty())
 }
 
-/// Whether a piece of the copy of the compositor is as in the last image.
-fn is_same(bytes: &[u8], stride: u32, swap: bool, last: &Bgra, piece: &Rect) -> bool {
+/// Whether those rows of a piece of the copy of the compositor are as in the last image.
+fn is_same(bytes: &[u8], stride: u32, swap: bool, last: &Bgra, piece: &Rect, (first, apart): Rows) -> bool {
     let [x, y, w, h] = [piece.x, piece.y, piece.w, piece.h].map(|v| v as usize);
     let (stride, row) = (stride as usize, last.width as usize * 4);
-    (y..y + h).all(|y| {
+    (y + (first + apart - y % apart) % apart..y + h).step_by(apart).all(|y| {
         let now = bytes[y * stride + x * 4..][..w * 4].chunks_exact(4);
         let both = now.zip(last.data[y * row + x * 4..][..w * 4].chunks_exact(4));
         // All of the row, without stopping at the first one: the processor does several pixels at once.
@@ -631,9 +648,10 @@ mod tests {
             Copy { bytes: image.data.chunks_exact(400 * 4).enumerate().flat_map(row).collect(), swap }
         }
 
-        /// Whether it only brings what the app has painted, after `last`.
-        fn is_ours(&self, last: &Bgra, damage: &[Rect], ours: &[Rect]) -> bool {
-            is_only_ours(damage, ours, (400, 300), |piece| is_same(&self.bytes, STRIDE, self.swap, last, piece))
+        /// In how many of four turns it is seen that it brings more than what the app has painted, after `last`.
+        fn tells(&self, last: &Bgra, damage: &[Rect], ours: &[Rect]) -> usize {
+            let is_same = |piece: &Rect, rows| is_same(&self.bytes, STRIDE, self.swap, last, piece, rows);
+            (6..10).filter(|turn| !is_only_ours(damage, ours, (400, 300), *turn, is_same)).count()
         }
     }
 
@@ -668,11 +686,11 @@ mod tests {
         let (last, painted) = (with_box(0.0), [bars(0.0), bars(3.0)].concat());
         for swap in [false, true] {
             let beat = Copy::of(&with_box(3.0), swap);
-            assert!(beat.is_ours(&last, &painted, &painted), "a compositor that says where");
+            assert_eq!(beat.tells(&last, &painted, &painted), 0, "a compositor that says where");
             // Some always say that everything has changed, and nothing says that a copy without it is the same.
-            assert!(beat.is_ours(&last, &EVERYWHERE, &painted), "one that does not");
-            assert!(beat.is_ours(&last, &[], &painted), "and one that says nothing");
-            assert!(!beat.is_ours(&last, &EVERYWHERE, &[]), "if it was not the app, it is something else");
+            assert_eq!(beat.tells(&last, &EVERYWHERE, &painted), 0, "one that does not");
+            assert_eq!(beat.tells(&last, &[], &painted), 0, "and one that says nothing");
+            assert_eq!(beat.tells(&last, &EVERYWHERE, &[]), 4, "if it was not the app, it is something else");
         }
     }
 
@@ -690,8 +708,10 @@ mod tests {
             let mut now = with_box(3.0);
             now.fill_rect(*place, 0, 0, 0);
             let (copy, damage) = (Copy::of(&now, swap), [&painted[..], &[*place]].concat());
-            assert!(!copy.is_ours(&last, &damage, &painted), "{place:?}");
-            assert!(!copy.is_ours(&last, &EVERYWHERE, &painted), "{place:?}");
+            assert_eq!(copy.tells(&last, &damage, &painted), 4, "{place:?}");
+            // To compare all of a big monitor in each beat takes long: what is less than four rows tall waits for its turn.
+            assert_eq!(copy.tells(&last, &EVERYWHERE, &painted), if place.h < 4.0 { 1 } else { 4 }, "{place:?}");
+            assert_eq!(copy.tells(&last, &[], &painted), if place.h < 4.0 { 1 } else { 4 }, "{place:?}");
         }
     }
 
@@ -701,7 +721,7 @@ mod tests {
         let row = |i: usize| Rect::new(i as f64 / 4.0, (i % 300) as f64, 12.0, 1.0);
         let damage: Vec<Rect> = (0..1200).map(row).map(|r| Rect::new(r.x.floor(), r.y, r.w, r.h)).collect();
         let ours: Vec<Rect> = (0..600).map(|i| row(2 * i).union(row(2 * i + 1)).inset(-1.0)).collect();
-        assert!(is_only_ours(&damage, &ours, (400, 300), |piece| panic!("{piece:?} is ours")));
+        assert!(is_only_ours(&damage, &ours, (400, 300), 0, |piece, _| panic!("{piece:?} is ours")));
     }
 
     #[test]
@@ -768,7 +788,9 @@ mod tests {
             for swap in [false, true] {
                 let last = to_bgra(&raw[0], w, h, w * 4, swap, false, Vec::new());
                 let whole = Rect::new(0.0, 0.0, f64::from(w), f64::from(h));
-                ms("to compare it where it is", &mut |_| assert!(is_same(std::hint::black_box(&raw[0]), w * 4, swap, &last, &whole)));
+                for (name, apart) in [("to compare it where it is", 1), ("some of its rows", ROWS_APART)] {
+                    ms(name, &mut |i| assert!(is_same(std::hint::black_box(&raw[0]), w * 4, swap, &last, &whole, (i % apart, apart))));
+                }
             }
             let rect = Rect::new(0.0, 0.0, f64::from(w), f64::from(h));
             ms("to make a frame", &mut |i| drop(Frame::from_capture(images[i % 2].clone(), rect, i as f64)));
