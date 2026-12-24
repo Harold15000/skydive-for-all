@@ -291,6 +291,14 @@ fn occurrences(text: &str, field: &str) -> usize {
     if text.is_empty() { 0 } else { field.matches(text).count() }
 }
 
+/// The place of a window in this image, and one pixel more: where the image is smaller than the screen, its edge is mixed with what is
+/// next to it.
+fn place_in(image: &Frame, window: &Rect) -> Rect {
+    let at = |x, y| image.geometry.to_image(Point::new(x, y));
+    let (first, last) = (at(window.x, window.y), at(window.max_x(), window.max_y()));
+    Rect::new(first.x - 1.0, first.y - 1.0, last.x - first.x + 2.0, last.y - first.y + 2.0)
+}
+
 /// Characters as a person sees them: a letter with its marks, an emoji with its joins, and «\r\n» together.
 pub fn clusters(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -1143,6 +1151,9 @@ where it should be",
         // The image excludes the app's windows, so the model saw what was underneath.
         let then = self.windows_with(ctx, &ctx.frame).unwrap_or(&ctx.windows);
         let seen: Vec<WindowStamp> = then.iter().filter(|w| !w.is_own).cloned().collect();
+        // Where it does not, what they cover says nothing of the page: the capsule gets bigger or smaller with what it says.
+        let is_captured = (self.drawn)(ctx.frame.geometry.display).is_some();
+        let own: Vec<Rect> = then.iter().chain(&now).filter(|w| is_captured && w.is_own).map(|w| w.bounds).collect();
         let latest = self.latest(&ctx.frame);
         let moving = self.moving_since(&ctx.frame);
         self.moving_cells = Some(moving.count());
@@ -1163,8 +1174,11 @@ where it should be",
                     Rejection::WindowChanged,
                 ));
             }
-            let verdict =
-                quick_check(&ctx.frame, latest.as_ref(), p, window_top(point, &seen), found.top.as_ref(), &moving);
+            // If one of them was over the point itself, the model has not seen what is there.
+            let is_covered = own.iter().any(|w| w.contains(point));
+            let hidden: Vec<Rect> = own.iter().filter(|_| !is_covered).map(|w| place_in(&ctx.frame, w)).collect();
+            let top = window_top(point, &seen);
+            let verdict = quick_check(&ctx.frame, latest.as_ref(), p, top, found.top.as_ref(), &moving, &hidden);
             match verdict {
                 Verdict::Clear(f) => worst = worst.max(f),
                 Verdict::Moving(f) if other_page => {
@@ -1180,7 +1194,7 @@ where it should be",
                     if self.patch_split.is_none() {
                         self.patch_split = latest
                             .as_ref()
-                            .and_then(|l| crate::core::motion::patch(&ctx.frame, l, p, &moving))
+                            .and_then(|l| crate::core::motion::patch(&ctx.frame, l, p, &moving, &hidden))
                             .map(|s| (s.still_share, s.still));
                     }
                 }
@@ -2265,6 +2279,36 @@ mod tests {
         assert_eq!(outcome.code(), Some("stale"));
         assert!(rec.0.lock().unwrap().is_empty());
         assert_eq!(outcome.for_model(), "not done: the screen changed at the target; look at the new image");
+    }
+
+    /// Where it comes out in the captures, the capsule gets bigger next to what is clicked, as it says something else. That is no change
+    /// in the page. What the page changes is, and so is what the capsule had over it.
+    #[test]
+    fn the_capsule_next_to_the_target_does_not_make_it_stale() {
+        const SMALL: Rect = Rect::new(140.0, 60.0, 120.0, 20.0);
+        const BIG: Rect = Rect::new(140.0, 60.0, 120.0, 30.0);
+        const OVER: Rect = Rect::new(140.0, 80.0, 120.0, 30.0);
+        const NOWHERE: Rect = Rect::new(0.0, 0.0, 0.0, 0.0);
+        const BUTTON: Rect = Rect::new(185.0, 94.0, 30.0, 12.0);
+        for (then, now, page, is_captured, code) in [
+            (SMALL, BIG, NOWHERE, true, None),
+            (BIG, SMALL, NOWHERE, true, None),
+            (SMALL, BIG, BUTTON, true, Some("stale")),
+            (SMALL, BIG, NOWHERE, false, Some("stale")),
+            (OVER, SMALL, NOWHERE, true, Some("stale")),
+        ] {
+            let (mut exec, _, frames, mut ctx, desktop) = setup_with(7, &[]);
+            if is_captured {
+                exec.drawn = Box::new(|_| Some(vec![]));
+            }
+            desktop.windows.lock().unwrap().insert(0, capsule(then));
+            show(&frames, then);
+            (ctx.frame, ctx.windows) = (frames.latest().unwrap(), Arc::new(desktop.windows()));
+            desktop.windows.lock().unwrap()[0] = capsule(now);
+            show_all(&frames, &[now, page]);
+            let outcome = exec.perform(&Step::parse("click 200 100").unwrap(), &ctx);
+            assert_eq!(outcome.code(), code, "{then:?} {now:?} {page:?} {is_captured}: {outcome:?}");
+        }
     }
 
     /// The test screen with a «video» in the left half and the page on the right.

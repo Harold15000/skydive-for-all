@@ -134,7 +134,7 @@ pub enum Verdict {
 const MIN_STILL_SHARE: f64 = 0.25;
 
 /// Quick check before the click against the newest frame already in memory. Never waits. `moving`: what was moving on
-/// its own when the model looked.
+/// its own when the model looked. `hidden`: the places of the image that are not of the page.
 pub fn quick_check(
     seen: &Frame,
     latest: Option<&Arc<Frame>>,
@@ -142,6 +142,7 @@ pub fn quick_check(
     window_then: Option<&WindowStamp>,
     window_now: Option<&WindowStamp>,
     moving: &Moving,
+    hidden: &[Rect],
 ) -> Verdict {
     if window_now.is_some_and(|w| w.is_own) {
         return Verdict::OwnWindow;
@@ -153,7 +154,7 @@ pub fn quick_check(
     if latest.geometry != seen.geometry {
         return Verdict::WindowChanged;
     }
-    match patch(seen, latest, pixel, moving) {
+    match patch(seen, latest, pixel, moving, hidden) {
         None => Verdict::Clear(0.0),
         Some(p) if p.all <= MAX_CHANGED_FRACTION => Verdict::Clear(p.all),
         Some(p) if p.still_share >= MIN_STILL_SHARE && p.still > MAX_CHANGED_FRACTION => Verdict::Stale(p.all),

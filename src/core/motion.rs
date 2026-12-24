@@ -280,8 +280,8 @@ pub struct Patch {
     pub still_share: f64,
 }
 
-/// Like `changed_fraction`, with the static part separate.
-pub fn patch(old: &Frame, new: &Frame, pixel: Point, moving: &Moving) -> Option<Patch> {
+/// Like `changed_fraction`, with the static part separate. What is `hidden`, in pixels of the image, is no part of the patch.
+pub fn patch(old: &Frame, new: &Frame, pixel: Point, moving: &Moving, hidden: &[Rect]) -> Option<Patch> {
     let (w, h) = (old.image.width as i64, old.image.height as i64);
     if w != new.image.width as i64 || h != new.image.height as i64 || w == 0 || h == 0 {
         return None;
@@ -297,19 +297,26 @@ pub fn patch(old: &Frame, new: &Frame, pixel: Point, moving: &Moving) -> Option<
         return None;
     }
     let (a, b) = (&old.image.data, &new.image.data);
-    let (mut changed, mut still, mut still_changed) = (0u64, 0u64, 0u64);
+    let (mut seen, mut changed, mut still, mut still_changed) = (0u64, 0u64, 0u64, 0u64);
     for y in y0..y1 {
-        let mut i = ((y * w + x0) * 4) as usize;
         for x in x0..x1 {
+            if hidden.iter().any(|r| r.contains(Point::new(x as f64, y as f64))) {
+                continue;
+            }
+            let i = ((y * w + x) * 4) as usize;
             let differs = (0..3).any(|k| (a[i + k] as i32 - b[i + k] as i32).abs() > CHANNEL_THRESHOLD);
             let quiet = !moving.at(cell_at(x as usize, y as usize, w as usize, h as usize));
+            seen += 1;
             changed += differs as u64;
             still += quiet as u64;
             still_changed += (differs && quiet) as u64;
-            i += 4;
         }
     }
-    let total = ((x1 - x0) * (y1 - y0)) as f64;
+    if seen == 0 {
+        // Nobody knows, so it is not the same.
+        return Some(Patch { all: 1.0, still: 1.0, still_share: 1.0 });
+    }
+    let total = seen as f64;
     Some(Patch {
         all: changed as f64 / total,
         still: if still == 0 { 0.0 } else { still_changed as f64 / still as f64 },
@@ -413,7 +420,7 @@ mod tests {
         let cell = cell_of(650, 360);
         assert!((seen.signature[cell] as i32 - now.signature[cell] as i32).abs() <= CELL_THRESHOLD);
         // And the patch of a click there no longer sees anything static changed.
-        let p = patch(&seen, &now, Point::new(652.0, 360.0), &moving).unwrap();
+        let p = patch(&seen, &now, Point::new(652.0, 360.0), &moving, &[]).unwrap();
         assert_eq!(p.still, 0.0, "{p:?}");
     }
 
@@ -527,15 +534,19 @@ mod tests {
         let moving = motion.moving(&seen, 3000.0, &[]);
         let now = frame(3000.0, 160, 230);
         // In the middle of the video: everything changed, nothing still.
-        let p = patch(&seen, &now, Point::new(320.0, 360.0), &moving).unwrap();
+        let p = patch(&seen, &now, Point::new(320.0, 360.0), &moving, &[]).unwrap();
         assert!(p.all > MAX_CHANGED_FRACTION && p.still_share == 0.0, "{p:?}");
         // At the edge: the part of the page did not change.
-        let p = patch(&seen, &now, Point::new(640.0, 360.0), &moving).unwrap();
+        let p = patch(&seen, &now, Point::new(640.0, 360.0), &moving, &[]).unwrap();
         assert!(p.all > MAX_CHANGED_FRACTION && p.still == 0.0 && p.still_share > 0.25, "{p:?}");
         // Without movement, the patch is the usual one.
-        let p = patch(&seen, &now, Point::new(320.0, 360.0), &Moving::none()).unwrap();
+        let p = patch(&seen, &now, Point::new(320.0, 360.0), &Moving::none(), &[]).unwrap();
         assert_eq!(p.all, p.still);
         assert_eq!(p.still_share, 1.0);
+        // What is hidden is no part of it. If all of it is, nobody can say that it is the same.
+        for (x, all) in [(640.0, 0.0), (320.0, 1.0)] {
+            assert_eq!(patch(&seen, &now, Point::new(x, 360.0), &Moving::none(), &[VIDEO]).unwrap().all, all, "{x}");
+        }
     }
 
     #[test]
