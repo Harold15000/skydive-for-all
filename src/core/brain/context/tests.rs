@@ -144,6 +144,7 @@ fn session_with(folder: PathBuf, settings: &str, model: ScriptedModel, memory: M
     let s = Session { brain, events, model, lines, memory, folder };
     // The app is open long before the first order.
     s.until("the warm-up", || !s.model.primed.lock().unwrap().is_empty());
+    s.settle();
     s
 }
 
@@ -177,6 +178,19 @@ impl Session {
 
     fn logged(&self, event: &str) -> Vec<Value> {
         self.lines.lock().unwrap().iter().filter(|l| l["event"] == event).cloned().collect()
+    }
+
+    /// Waits for what goes with the orders: with a busy computer it takes longer than an order or a warm-up can wait. Some of it
+    /// never comes.
+    fn settle(&self) {
+        let is_coming = || {
+            let s = self.brain.lessons.context.lock();
+            s.asking.is_some() || s.files.iter().any(|f| f.since.is_some())
+        };
+        let started = now_ms();
+        while is_coming() && now_ms() - started < 500.0 {
+            sleep_ms(2.0);
+        }
     }
 
     /// Asks again for what goes with the orders, as the talk key does.
@@ -398,6 +412,8 @@ fn a_service_gives_its_texts_and_what_it_can_do() {
     let folder = folder("service");
     std::fs::write(folder.join(KEY_FILE), "a-long-key\n").unwrap();
     let s = session(folder, &format!("context_service = {}", fake.url), done);
+    // The first warm-up can go before the service answers.
+    s.press();
     let text = messages(&s.order("open the shop")[0], "developer")[1].clone();
     assert!(text.contains("<file name=\"people\">\nAlma is the sister.\n</file>"), "{text}");
     assert!(text.contains("look_up <words>") && text.contains("the notes and the calendar"), "{text}");
@@ -457,6 +473,7 @@ fn a_change_in_the_service_is_in_the_next_order() {
     assert!(messages(&s.order("open the shop")[0], "developer")[1].contains("\none\n"));
     *text.lock().unwrap() = "two";
     s.press();
+    s.settle();
     assert!(messages(&s.order("open the shop")[0], "developer")[1].contains("\ntwo\n"));
 }
 
