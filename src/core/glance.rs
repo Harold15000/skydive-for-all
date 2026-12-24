@@ -2,8 +2,8 @@
 //! the app out of the images still send another one each time that something moves in them: all the same, and to read the whole of a
 //! big monitor sixty times a second takes more than half a processor.
 //!
-//! The first look is at a small copy, made where the image is. What is too small to be seen in it is found in a whole one, at most
-//! `SURE_MS` later. And the small copies are only believed while they are what the whole images say.
+//! The first look is at a small copy, made where the image is, or at some of its rows. What is too small to be seen there is found in
+//! a whole one, at most `SURE_MS` later. And the small copies are only believed while they are what the whole images say.
 
 use std::sync::Arc;
 
@@ -14,6 +14,8 @@ use super::screen::Bgra;
 const SMALL_EDGE: u32 = 480;
 /// If only the small copies have said for this long that nothing changes, a whole one is read.
 const SURE_MS: f64 = 1_000.0;
+/// Where there is no small copy but the image can be compared where it is, one row of this many is.
+const ROWS_APART: usize = 8;
 /// How many places of a whole image are compared with its small copy, across and down.
 const PLACES: (usize, usize) = (24, 14);
 /// What rounding can make of the colour of a plain place.
@@ -28,8 +30,8 @@ pub fn halvings(width: u32, height: u32) -> u32 {
 pub trait Arrived {
     /// Across and down.
     fn size(&self) -> (u32, u32);
-    /// Puts in `last` its small copy, `halvings` times half as big, and says if there was another one there. None: here it cannot be
-    /// made.
+    /// Puts in `last` its small copy, `halvings` times half as big, or some of its rows, and says if there was another one there.
+    /// None: here it cannot be made, or that is not enough.
     fn small(&mut self, last: &mut Vec<u8>) -> Option<bool>;
     /// Whether it is `other`, byte by byte, where that can be known without reading it apart. False: nobody knows.
     fn is(&mut self, _other: &Bgra) -> bool {
@@ -60,7 +62,12 @@ impl Glance {
             self.small.clear();
             return self.read(image);
         }
-        if self.is_blind || image.small(&mut self.small).unwrap_or(true) {
+        let is_new = if self.is_blind { None } else { image.small(&mut self.small) };
+        if is_new != Some(false) {
+            if is_new.is_none() {
+                // The one that is there is of another image: the next one cannot be compared with it.
+                self.small.clear();
+            }
             return self.read(image);
         }
         self.unsure_since.get_or_insert(now);
@@ -70,6 +77,16 @@ impl Glance {
     /// No other image has come since `image`. It, if it is time to be sure and there was something new in it.
     pub fn settle(&mut self, image: &mut impl Arrived, now: f64) -> Result<Option<Arc<Bgra>>, String> {
         if self.unsure_since.is_some_and(|since| now - since >= SURE_MS) { self.read(image) } else { Ok(None) }
+    }
+
+    /// Nothing says yet that the last image does not bring anything small.
+    pub fn is_unsure(&self) -> bool {
+        self.unsure_since.is_some()
+    }
+
+    /// No other one is going to come after `image` for now, and there is no need to wait to be sure.
+    pub fn finish(&mut self, image: &mut impl Arrived) -> Result<Option<Arc<Bgra>>, String> {
+        if self.is_unsure() { self.read(image) } else { Ok(None) }
     }
 
     fn read(&mut self, image: &mut impl Arrived) -> Result<Option<Arc<Bgra>>, String> {
@@ -120,6 +137,20 @@ pub fn are_same_rows(last: &[u8], row: usize, pitch: usize, bytes: &[u8]) -> boo
     row > 0 && last.chunks_exact(row).enumerate().all(|(y, there)| bytes.get(y * pitch..y * pitch + row) == Some(there))
 }
 
+/// Puts some rows in `last`, and says if there were other ones there.
+pub fn renew_rows(last: &mut Vec<u8>, row: usize, pitch: usize, bytes: &[u8], rows: usize) -> bool {
+    let is_new = last.len() != row * rows || !are_same_rows(last, row, pitch, bytes);
+    if is_new {
+        *last = copy_rows(std::mem::take(last), row, pitch, bytes, rows);
+    }
+    is_new
+}
+
+/// The same with one row of each `ROWS_APART` of an image that the processor has at hand: whatever is as tall as a letter is in them.
+pub fn renew_some_rows(last: &mut Vec<u8>, row: usize, pitch: usize, bytes: &[u8], rows: usize) -> bool {
+    renew_rows(last, row, pitch * ROWS_APART, bytes, rows.div_ceil(ROWS_APART))
+}
+
 /// The same rows with no gaps, over the memory of something else.
 pub fn copy_rows(mut memory: Vec<u8>, row: usize, pitch: usize, bytes: &[u8], rows: usize) -> Vec<u8> {
     // Without filling it first with anything, which for a new one takes as long as the copy.
@@ -155,8 +186,6 @@ pub mod tests {
     struct Card {
         image: Bgra,
         small: Option<Vec<u8>>,
-        /// It is in the memory of the computer.
-        is_near: bool,
         reads: usize,
     }
 
@@ -168,10 +197,6 @@ pub mod tests {
         fn small(&mut self, last: &mut Vec<u8>) -> Option<bool> {
             let small = self.small.clone()?;
             Some(std::mem::replace(last, small) != *last)
-        }
-
-        fn is(&mut self, other: &Bgra) -> bool {
-            self.is_near && self.image == *other
         }
 
         fn whole(&mut self, memory: Vec<u8>) -> Result<Bgra, String> {
@@ -201,7 +226,7 @@ pub mod tests {
 
     fn card(image: Bgra) -> Card {
         let small = halved(&image, halvings(image.width, image.height)).data;
-        Card { image, small: Some(small), is_near: false, reads: 0 }
+        Card { image, small: Some(small), reads: 0 }
     }
 
     /// What has seen the page, and its small copy.
@@ -328,20 +353,115 @@ pub mod tests {
         }
     }
 
-    /// As on a Mac: there is no small copy, and the image can be compared where it is.
+    /// As on a Mac: an image in the memory of the computer, of which some rows may be enough for now.
+    struct Near {
+        image: Bgra,
+        is_glanced: bool,
+        /// How many times all of it has been compared, and copied.
+        compared: usize,
+        copied: usize,
+    }
+
+    impl Near {
+        fn row(&self) -> usize {
+            self.image.width as usize * 4
+        }
+    }
+
+    impl Arrived for Near {
+        fn size(&self) -> (u32, u32) {
+            (self.image.width, self.image.height)
+        }
+
+        fn small(&mut self, last: &mut Vec<u8>) -> Option<bool> {
+            self.is_glanced.then(|| renew_some_rows(last, self.row(), self.row(), &self.image.data, self.image.height as usize))
+        }
+
+        fn is(&mut self, other: &Bgra) -> bool {
+            self.compared += 1;
+            self.image == *other
+        }
+
+        fn whole(&mut self, memory: Vec<u8>) -> Result<Bgra, String> {
+            self.copied += 1;
+            Ok(Bgra::new(self.image.width, self.image.height, copy_rows(memory, self.row(), self.row(), &self.image.data, self.image.height as usize)))
+        }
+    }
+
+    fn near(image: Bgra, is_glanced: bool) -> Near {
+        Near { image, is_glanced, compared: 0, copied: 0 }
+    }
+
+    /// The page with one pixel that is one level darker, in a row that is not one of the some.
+    fn almost_the_page() -> Bgra {
+        let mut image = page();
+        image.fill_rect(Rect::new(1501.0, 1031.0, 1.0, 1.0), 254, 255, 255);
+        image
+    }
+
     #[test]
     fn one_in_the_memory_of_the_computer_is_compared_there() {
-        let near = |image: Bgra| Card { is_near: true, small: None, ..card(image) };
-        let (mut glance, mut same) = (Glance::default(), near(page()));
+        let (mut glance, mut same) = (Glance::default(), near(page(), false));
         assert!(glance.look(&mut same, 0.0).unwrap().is_some());
         for i in 1..=100 {
             assert!(glance.look(&mut same, f64::from(i) * 33.0).unwrap().is_none());
+            assert!(!glance.is_unsure());
         }
-        assert_eq!(same.reads, 1);
-        let mut image = page();
-        image.fill_rect(Rect::new(1501.0, 1031.0, 1.0, 1.0), 254, 255, 255);
-        let mut next = near(image);
+        assert_eq!((same.compared, same.copied), (100, 1));
+        let mut next = near(almost_the_page(), false);
         assert_eq!(glance.look(&mut next, 3_400.0).unwrap().as_deref(), Some(&next.image));
+    }
+
+    #[test]
+    fn while_nobody_looks_some_rows_are_enough() {
+        let (mut glance, mut same) = (Glance::default(), near(page(), true));
+        assert!(glance.look(&mut same, 0.0).unwrap().is_some());
+        // Ten seconds, thirty images each.
+        for i in 1..=300 {
+            assert!(glance.look(&mut same, f64::from(i) * 1000.0 / 30.0).unwrap().is_none());
+        }
+        assert!(same.compared <= 11 && same.copied == 1, "{} and {}", same.compared, same.copied);
+        // What is as tall as a letter is seen at once.
+        let mut image = page();
+        image.fill_rect(Rect::new(1203.0, 500.0, 1.0, 8.0), 250, 250, 250);
+        let mut next = near(image, true);
+        assert_eq!(glance.look(&mut next, 10_033.0).unwrap().as_deref(), Some(&next.image));
+    }
+
+    #[test]
+    fn what_the_rows_do_not_say_is_found_when_somebody_looks_or_nothing_else_comes() {
+        let known = || {
+            let (mut glance, mut same) = (Glance::default(), near(page(), true));
+            // The first one, its rows, and the same again.
+            let seen = [0.0, 33.0, 66.0].map(|at| glance.look(&mut same, at).unwrap().is_some());
+            assert_eq!(seen, [true, false, false]);
+            glance
+        };
+        let mut next = near(almost_the_page(), true);
+        let mut glance = known();
+        assert!(glance.look(&mut next, 100.0).unwrap().is_none());
+        assert!(glance.is_unsure());
+        assert_eq!(glance.finish(&mut next).unwrap().as_deref(), Some(&next.image));
+        assert!(!glance.is_unsure());
+        assert!(glance.finish(&mut next).unwrap().is_none(), "it is known");
+
+        let mut glance = known();
+        assert!(glance.look(&mut next, 100.0).unwrap().is_none());
+        let mut looked = near(almost_the_page(), false);
+        assert_eq!(glance.look(&mut looked, 133.0).unwrap().as_deref(), Some(&looked.image));
+        assert!(!glance.is_unsure());
+    }
+
+    /// Between two images of which only some rows are compared, one that was compared whole: the rows are not of the last one.
+    #[test]
+    fn what_goes_back_to_how_it_was_is_something_new_too() {
+        let mut glance = Glance::default();
+        let mut another = page();
+        another.fill_rect(Rect::new(900.0, 500.0, 300.0, 200.0), 0, 0, 200);
+        for (at, image, is_glanced) in [(0.0, page(), true), (33.0, page(), true), (66.0, another, false), (100.0, page(), true)] {
+            let seen = glance.look(&mut near(image, is_glanced), at).unwrap();
+            assert_eq!(seen.is_some(), at != 33.0, "at {at}");
+        }
     }
 
     #[test]

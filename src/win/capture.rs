@@ -37,7 +37,7 @@ use crate::core::capture::{Capture, Shared, Trouble};
 use crate::core::captures::{Captures, Displays};
 use crate::core::clock::{now_ms, sleep_ms};
 use crate::core::geometry::Rect;
-use crate::core::glance::{Arrived, Glance, are_same_rows, copy_rows, halvings};
+use crate::core::glance::{Arrived, Glance, copy_rows, halvings, renew_rows};
 use crate::core::screen::{Bgra, FrameSource};
 use crate::core::screens::Monitor;
 
@@ -217,13 +217,7 @@ impl Arrived for InCard<'_> {
             context.CopySubresourceRegion(&levels.small, 0, 0, 0, 0, &levels.texture, levels.level, None);
         }
         let (row, rows) = (levels.size.0 as usize * 4, levels.size.1 as usize);
-        let is_new = d3d.read(&levels.small, levels.size, |pitch, bytes| {
-            let is_new = last.len() != row * rows || !are_same_rows(last, row, pitch, bytes);
-            if is_new {
-                *last = copy_rows(std::mem::take(last), row, pitch, bytes, rows);
-            }
-            is_new
-        });
+        let is_new = d3d.read(&levels.small, levels.size, |pitch, bytes| renew_rows(last, row, pitch, bytes, rows));
         if is_new.is_err() {
             self.copies.levels = OnceCell::from(None);
         }
