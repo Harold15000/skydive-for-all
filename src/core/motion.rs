@@ -233,6 +233,11 @@ impl Moving {
         Moving { cells }
     }
 
+    /// The same, and also the cells that `other` says.
+    pub fn and(&self, other: impl Fn(usize) -> bool) -> Moving {
+        Moving { cells: (0..SIGNATURE_CELLS).map(|c| self.at(c) || other(c)).collect() }
+    }
+
     pub fn count(&self) -> usize {
         self.cells.iter().filter(|m| **m).count()
     }

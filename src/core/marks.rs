@@ -9,7 +9,7 @@ use super::geometry::{Geometry, Point, Rect};
 use super::ink::Turn;
 use super::pen::{Pen, PenChange, PenKeeper};
 use super::rejection::Rejection;
-use super::screen::Bgra;
+use super::screen::{Bgra, SIGNATURE_CELLS, SIGNATURE_COLUMNS, SIGNATURE_ROWS};
 use super::style::{Anim, Glide, REST_MS, Stick, Style};
 
 /// How long it takes to fade, once its time is over (`Pen::seconds`, from when it is drawn or the user finishes speaking).
@@ -698,6 +698,24 @@ impl Cover {
         let here = alpha(x, y);
         let is_even = [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)].iter().all(|(dx, dy)| alpha(x + dx, y + dy).abs_diff(here) <= 4);
         is_even.then(|| 1.0 - f64::from(here) / 255.0)
+    }
+
+    /// The cells of the signature of a capture of `display` that have something painted on them.
+    pub fn cells(&self, display: &Rect) -> Vec<bool> {
+        let mut out = vec![false; SIGNATURE_CELLS];
+        let rows = self.px.len() / 4 / self.across.max(1);
+        if rows == 0 {
+            return out;
+        }
+        let (w, h) = (display.w / SIGNATURE_COLUMNS as f64, display.h / SIGNATURE_ROWS as f64);
+        for i in (0..rows * self.across).filter(|i| self.px[i * 4 + 3] > 0) {
+            let x = self.area.x + ((i % self.across) as f64 + 0.5) * self.area.w / self.across as f64 - display.x;
+            let y = self.area.y + ((i / self.across) as f64 + 0.5) * self.area.h / rows as f64 - display.y;
+            if x >= 0.0 && y >= 0.0 && x < display.w && y < display.h {
+                out[(y / h) as usize * SIGNATURE_COLUMNS + (x / w) as usize] = true;
+            }
+        }
+        out
     }
 }
 

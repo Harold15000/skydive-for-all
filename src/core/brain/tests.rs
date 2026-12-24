@@ -1028,7 +1028,59 @@ fn new_words_while_it_runs_count_as_a_correction() {
 
 // MARK: On-screen marks
 
-use crate::core::marks::Shape;
+use crate::core::marks::{Cover, MarksView, Shape, Shown};
+
+/// The marks come out in the captures, as on Linux: a spotlight leaves the rest of the screen dark.
+struct Dark {
+    frames: Arc<Frames>,
+    /// The shade of the page since then, in the light.
+    page: u8,
+}
+
+impl Dark {
+    fn lit(marks: &[Shown]) -> Option<Rect> {
+        marks.iter().find_map(|m| if let Shape::Spotlight(lit) = m.mark.shape { Some(lit) } else { None })
+    }
+}
+
+impl MarksView for Dark {
+    fn show(&self, marks: Vec<Shown>) {
+        let Some(lit) = Dark::lit(&marks) else { return };
+        let mut image = Bgra::filled(400, 200, 60, 60, 60);
+        image.fill_rect(lit, self.page, self.page, self.page);
+        *self.frames.0.lock().unwrap() = Some(Arc::new(Frame::from_image(image, DISPLAY, now_ms())));
+    }
+
+    fn in_captures(&self) -> bool {
+        true
+    }
+
+    fn cover(&self, marks: &[Shown], area: Rect, _: Rect, _: f64, _: f64) -> Option<Cover> {
+        let lit = Dark::lit(marks)?;
+        let (w, h) = (area.w as usize, area.h as usize);
+        let is_lit = |i: usize| lit.contains(Point::new(area.x + (i % w) as f64, area.y + (i / w) as f64));
+        let px = (0..w * h).flat_map(|i| [0, 0, 0, if is_lit(i) { 0 } else { 170 }]).collect();
+        Some(Cover { area, px, across: w })
+    }
+}
+
+/// With most of the screen dark, it was asked three times more if it was done, and it ended as if nothing had been done.
+#[test]
+fn a_spotlight_is_not_another_screen() {
+    for (page, asked) in [(200, 1), (20, 2)] {
+        let model = ScriptedModel::new(|r| {
+            let is_check = last_user(r).contains("You wrote done before the result could be seen");
+            if is_check { vec!["done".into()] } else { vec!["spotlight 0 0 200 200".into(), "done".into()] }
+        });
+        let s = session_on(model, Arc::new(Lessons::in_memory()));
+        s.brain.inner.marks.set_view(Arc::new(Dark { frames: s.frames.clone(), page }));
+        s.brain.submit("darken everything but the left half");
+        assert_eq!(s.ending().kind, EventKind::Finished, "{page}: {:?}", s.kinds());
+        // Another page in the light is another screen.
+        assert_eq!(s.model.requests.lock().unwrap().len(), asked, "{page}");
+        s.brain.shutdown();
+    }
+}
 
 #[test]
 fn a_circle_is_drawn_at_once_and_a_task_that_only_draws_ends_done() {

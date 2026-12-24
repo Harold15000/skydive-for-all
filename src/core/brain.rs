@@ -1808,7 +1808,7 @@ if it is still to be done, or end the task."
                         s = self.lock();
                     }
                     // The screen changed while the model assumed the old one was done.
-                    let is_outdated = exec.has_changed_much(&result.frame);
+                    let is_outdated = exec.has_changed_much(&result.frame) && !self.is_only_marks(&result.frame);
                     if matches!(ending, Ending::Done(_)) && is_outdated && (s.verifying || !s.acted) {
                         let count = if s.verifying {
                             s.looks += 1;

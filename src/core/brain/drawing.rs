@@ -12,10 +12,14 @@ use crate::core::ink::{self, Ink};
 use crate::core::ledger::{ActionState, Ledger};
 use crate::core::log::Log;
 use crate::core::marks::{Action, Cover, Extra, Picture, Seen, Shape, Trigger};
+use crate::core::motion::Moving;
 use crate::core::pen::PenChange;
-use crate::core::screen::Frame;
+use crate::core::screen::{Frame, capture_of};
 use crate::core::screens::Monitor;
 use crate::core::stage::Stage;
+
+/// How finely it is looked at what the marks cover of a whole monitor: these many pixels in its longest side.
+const COVER_PX: f64 = 640.0;
 
 /// What a mark has besides its shape, which comes in image pixels.
 pub(super) fn extra(step: &Step, frame: &Frame) -> Extra {
@@ -186,6 +190,18 @@ impl Inner {
             Some(ink) => format!("{pointer}\n{ink}"),
             None => pointer,
         })
+    }
+
+    /// Whether what has changed so much since `seen` is what the app itself has drawn: where the marks come out in the captures, a
+    /// spotlight is most of the screen.
+    pub(super) fn is_only_marks(&self, seen: &Frame) -> bool {
+        let display = seen.geometry.display;
+        let Some(capture) = capture_of(&self.frames, display) else { return false };
+        let Some(latest) = capture.latest() else { return false };
+        let Some(cover) = self.marks.cover_in(latest.captured_at, display, display, COVER_PX) else { return false };
+        let ours = cover.cells(&display);
+        let moving = capture.motion().map_or_else(Moving::none, |m| m.moving(seen, now_ms(), &[]));
+        !moving.and(|cell| ours[cell]).changed_much(seen, &latest)
     }
 
     /// `glide` and `pen`. What the model has to know of it comes back, or why it was not done. `order`: the words of the user that
