@@ -44,12 +44,16 @@ struct Found {
     under: Option<ElementRef>,
     frame: Arc<Frame>,
     windows: Vec<WindowStamp>,
+    role: String,
+    /// It was there when the `click_when` before this one clicked, and that one can bring another one.
+    is_doubtful: bool,
 }
 
 /// The last `click_when` that clicked.
 pub(super) struct Clicked {
     turn: usize,
     name: String,
+    role: String,
     /// The image it was in.
     frame: Arc<Frame>,
 }
@@ -310,14 +314,15 @@ impl Executor {
                 found = self.came_up(name, seen, then, ctx);
             }
             // What was clicked lights up at once, and what it brings can take a while.
-            let is_to_come = self.woke_early && is_missing(&found) && self.is_only_lit() && now_ms() < deadline;
-            match self.latest(seen).filter(|_| is_to_come) {
+            let is_to_come = self.woke_early && is_missing(&found) && self.is_only_lit();
+            let can_wait = is_to_come || found.as_ref().is_ok_and(|found| found.is_doubtful);
+            match self.latest(seen).filter(|_| can_wait && now_ms() < deadline) {
                 Some(latest) => since = latest,
                 None => break found,
             }
         };
         (self.woke_early, self.early_wakes) = (false, 0);
-        let Found { at, under, frame, windows } = found?;
+        let Found { at, under, frame, windows, role, .. } = found?;
         // From here on it is a click like any other one, with all its checks, by a model that has seen this image.
         let Point { x, y } = frame.geometry.to_image(at);
         let click = Step { name: "click".into(), command: Command::Click { x, y, kind: ClickKind::Left }, ..step.clone() };
@@ -332,7 +337,7 @@ impl Executor {
             (keyboard.frame, keyboard.windows) = (seen.clone(), known);
         }
         (self.found_at, self.unseen_click) = (Some(at), Some(ctx.turn));
-        self.came_up = Some(Clicked { turn: ctx.turn, name: plain_name(name), frame });
+        self.came_up = Some(Clicked { turn: ctx.turn, name: plain_name(name), role, frame });
         Ok(outcome)
     }
 
@@ -363,8 +368,10 @@ impl Executor {
         // A menu can hang from two windows, and each of its entries is then found twice in the same place, maybe as two of them.
         let is_same = |c: &Control, element: &ElementRef| named.iter().any(|twin| twin.bounds == c.bounds && twin.element == *element);
         // What was there already is not what it waits for, wherever it is now: neither what the model saw nor what this reply has
-        // clicked, or what that is in. It can still be there while the next thing comes, and the page can take it anywhere.
-        let earlier = self.came_up.as_ref().filter(|c| c.turn == ctx.turn && c.name == wanted).map(|c| &*c.frame);
+        // clicked, or what that is in. It can still be there while the next thing comes, and the page can take it anywhere. Nor the
+        // other entries of a menu when one has been clicked: that one brings something else.
+        let before = self.came_up.as_ref().filter(|c| c.turn == ctx.turn);
+        let earlier = before.filter(|c| c.name == wanted || c.role.ends_with("MenuItem")).map(|c| &*c.frame);
         let clicks = || self.clicks.iter().filter(|(turn, ..)| *turn == ctx.turn);
         let was_clicked = |c: &Control| clicks().any(|(_, at, under)| c.bounds.contains(*at) || under.iter().any(|e| is_same(c, e)));
         let in_image = |c: &Control| {
@@ -416,7 +423,10 @@ impl Executor {
         if !first.is_some_and(|first| is_same(control, first)) {
             return Err(doubt("covered", "it is out of sight or something covers it; look at the new image"));
         }
-        Ok(Found { at, under: under.element, frame, windows })
+        // A box or an option leaves the rest as it was. A button of the same dialog too, or it brings another dialog.
+        let brings = |c: &&Clicked| !["CheckBox", "RadioButton"].iter().any(|role| c.role.ends_with(role));
+        let is_doubtful = before.filter(brings).is_some_and(|c| Picture::of(&frame, place).is_some_and(|p| p.is_in(&c.frame)));
+        Ok(Found { at, under: under.element, role: control.element.role.clone(), is_doubtful, frame, windows })
     }
 }
 
@@ -880,15 +890,53 @@ mod tests {
         }
     }
 
-    /// Two things of the same dialog, which came up together.
+    /// Two things of the same dialog, which came up together and stay there. A button can bring something else, so it waits for that as
+    /// long as it can.
     #[test]
     fn one_after_the_other() {
-        let mut page = Page::new();
-        assert!(page.does("click 40 10").ran());
-        open(&page.desktop, &page.frames, &["As a copy", "Save"]);
-        assert!(page.does("click_when As a copy").ran());
-        assert!(page.does("click_when Save").ran());
-        assert_eq!(page.clicks(), [BUTTON, FIRST, SECOND]);
+        for (role, waits) in [("CheckBox", false), ("RadioButton", false), ("Button", true)] {
+            let mut page = Page::new();
+            assert!(page.does("click 40 10").ran());
+            page.desktop.puts(role, "Bold", entry(0));
+            page.desktop.puts(role, "Italic", entry(1));
+            paint(&page.desktop, &page.frames, &[]);
+            assert!(page.does("click_when Bold").ran());
+            let start = now_ms();
+            let outcome = page.does("click_when Italic");
+            let took = now_ms() - start;
+            assert!(outcome.ran(), "{role}: {outcome:?}");
+            assert_eq!(page.clicks(), [BUTTON, FIRST, SECOND], "{role}");
+            assert_eq!(took >= 0.9 * WAIT_MS, waits, "{role}: {took:.0} ms");
+        }
+    }
+
+    /// Beside Save as there is a Save, over the original. What Save as brings has another one, and it can take a while.
+    #[test]
+    fn an_entry_of_the_menu_before_is_not_that_of_the_next_one() {
+        let next = Rect::new(200.0, 130.0, 120.0, 20.0);
+        let after = |role: &'static str, comes_up: bool| {
+            let mut page = Page::new();
+            assert!(page.does("click 40 10").ran());
+            page.desktop.puts(role, "Save as", entry(0));
+            page.desktop.puts(role, "Save", entry(1));
+            paint(&page.desktop, &page.frames, &[]);
+            assert!(page.does("click_when Save as").ran());
+            let (desktop, frames) = (page.desktop.clone(), page.frames.clone());
+            let coming = std::thread::spawn(move || {
+                sleep_ms(400.0);
+                if comes_up {
+                    desktop.puts(role, "Save", next);
+                    paint(&desktop, &frames, &[]);
+                }
+            });
+            let outcome = page.does("click_when Save");
+            coming.join().unwrap();
+            (outcome.code().map(str::to_string), page.clicks()[2..].to_vec())
+        };
+        // One entry of a menu brings something else than the others. With a button it cannot tell which one it is.
+        let told = [("MenuItem", true), ("MenuItem", false), ("Button", true)].map(|(role, comes_up)| after(role, comes_up));
+        let refused = |code: &str| (Some(code.to_string()), vec![]);
+        assert_eq!(told, [(None, vec![centre(&next)]), refused("not_there"), refused("not_alone")]);
     }
 
     /// The button lights up at once, or the whole row of a list, and what it brings takes its time.
