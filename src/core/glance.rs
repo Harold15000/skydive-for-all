@@ -122,8 +122,10 @@ pub fn are_same_rows(last: &[u8], row: usize, pitch: usize, bytes: &[u8]) -> boo
 
 /// The same rows with no gaps, over the memory of something else.
 pub fn copy_rows(mut memory: Vec<u8>, row: usize, pitch: usize, bytes: &[u8], rows: usize) -> Vec<u8> {
-    memory.resize(row * rows, 0);
-    memory.chunks_exact_mut(row.max(1)).enumerate().for_each(|(y, to)| to.copy_from_slice(&bytes[y * pitch..y * pitch + row]));
+    // Without filling it first with anything, which for a new one takes as long as the copy.
+    memory.clear();
+    memory.reserve_exact(row * rows);
+    (0..rows).for_each(|y| memory.extend_from_slice(&bytes[y * pitch..y * pitch + row]));
     memory
 }
 
