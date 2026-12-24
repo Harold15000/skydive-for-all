@@ -9,6 +9,7 @@ use crate::core::gate::InputAction;
 use crate::core::model::ScriptedModel;
 use crate::core::testkit::{DISPLAY, FakeDesktop, Frames, Recorder};
 
+mod answers;
 mod behind;
 mod several;
 mod when;

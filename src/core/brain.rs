@@ -581,6 +581,8 @@ impl Brain {
             }
             Ok(())
         });
+        let marks = inner.marks.clone();
+        executor.drawn = Box::new(move |display| marks.in_captures().then(|| marks.occupied(now_ms(), display)));
         // Reflection asks if something is running without taking its own lock; to cut it immediately, the brain warns
         // it when opening a task or when the user starts speaking.
         let weak = Arc::downgrade(&inner);

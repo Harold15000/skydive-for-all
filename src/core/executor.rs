@@ -143,6 +143,8 @@ struct Inspection {
 }
 
 pub type UserCheck = Box<dyn Fn() -> Result<(), Refusal> + Send>;
+/// What the app draws on the monitor that is there. None if it does not come out in the captures of this system.
+pub type Drawn = Box<dyn Fn(Rect) -> Option<Vec<Rect>> + Send>;
 
 pub struct Executor {
     pub sink: Arc<dyn InputSink>,
@@ -152,6 +154,7 @@ pub struct Executor {
     pub os: Os,
     /// Fails when the user stopped, took control, or a new instruction arrived.
     pub check_user: UserCheck,
+    pub drawn: Drawn,
     /// How long the last quick guard took.
     pub guard_ms: Option<f64>,
     /// Actual input sent by the last command, even if it was partially rejected: (first, count).
@@ -320,6 +323,7 @@ impl Executor {
             frames,
             os,
             check_user: Box::new(|| Ok(())),
+            drawn: Box::new(|_| None),
             guard_ms: None,
             posted: None,
             before_click: None,
@@ -565,7 +569,7 @@ impl Executor {
         }
         self.inject(command, &points, &target, &seen, ctx)?;
         if command.sends_input() {
-            self.note_sent(step, latest.clone(), own);
+            self.note_sent(step, &ctx.frame, latest.clone(), own);
         }
         // Both close the menus that are open, whatever is clicked.
         let there = match command {
@@ -2635,6 +2639,65 @@ mod tests {
         show(&frames, WORKING);
         assert!(!exec.has_answered());
         assert!(exec.is_as_seen(&ctx.frame), "the user has done nothing either");
+    }
+
+    /// Something that the app draws, on a system where it comes out in the captures, and something that changes in the page.
+    const MARK: Rect = Rect::new(280.0, 120.0, 60.0, 40.0);
+    const PAGE: Rect = Rect::new(280.0, 20.0, 60.0, 40.0);
+
+    /// All but the hole of a spotlight.
+    const DARK: [Rect; 4] = [
+        Rect::new(0.0, 0.0, 400.0, 120.0),
+        Rect::new(0.0, 160.0, 400.0, 40.0),
+        Rect::new(0.0, 120.0, 40.0, 40.0),
+        Rect::new(100.0, 120.0, 300.0, 40.0),
+    ];
+
+    /// It clicks where the app draws this. Then the page changes there.
+    fn with_drawn(drawn: &[Rect], page: Rect) -> (Executor, Arc<Frames>, StepContext, Arc<Mutex<Vec<Rect>>>) {
+        let (mut exec, _, frames, ctx) = setup(7);
+        let board: Arc<Mutex<Vec<Rect>>> = Arc::default();
+        let on_board = board.clone();
+        exec.drawn = Box::new(move |_| Some(on_board.lock().unwrap().clone()));
+        assert!(exec.perform(&Step::parse("click 100 50").unwrap(), &ctx).ran());
+        board.lock().unwrap().extend(drawn);
+        show(&frames, page);
+        (exec, frames, ctx, board)
+    }
+
+    #[test]
+    fn a_mark_is_no_answer() {
+        let (exec, frames, _, board) = with_drawn(&[MARK], MARK);
+        assert!(!exec.has_answered());
+        board.lock().unwrap().clear();
+        show(&frames, MARK);
+        assert!(!exec.has_answered(), "it has just been erased, and there is still an image with it");
+        show_all(&frames, &[MARK, PAGE]);
+        assert!(exec.has_answered(), "the page, next to it");
+        let (exec, ..) = with_drawn(&DARK, PAGE);
+        assert!(!exec.has_answered(), "nobody knows what the page does in the dark");
+    }
+
+    /// The marks are erased before anything is sent, and the newest image can still have them then. The one of the model never does.
+    #[test]
+    fn a_mark_that_goes_away_is_no_answer() {
+        let (mut exec, _, frames, ctx) = setup(7);
+        exec.drawn = Box::new(|_| Some(vec![]));
+        show(&frames, MARK);
+        assert!(exec.perform(&Step::parse("click 100 50").unwrap(), &ctx).ran());
+        show(&frames, Rect::default());
+        assert!(!exec.has_answered());
+        show(&frames, PAGE);
+        assert!(exec.has_answered());
+        // A menu goes away too, and the model has not seen it either. It came after a click, and by then there were no marks.
+        let (mut exec, _, frames, ctx) = setup(7);
+        exec.drawn = Box::new(|_| Some(vec![]));
+        assert!(exec.perform(&Step::parse("click 100 50").unwrap(), &ctx).ran());
+        show(&frames, MARK);
+        assert!(exec.has_answered());
+        assert!(exec.perform(&Step::parse("key enter").unwrap(), &ctx).ran());
+        show(&frames, Rect::default());
+        assert!(exec.has_answered(), "the menu has closed");
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Whether the screen has answered to the last thing that was sent, before the model looks at it. It is not a check: it is what
 //! a person sees when they click and something happens.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use super::*;
 use crate::core::screen::{SIGNATURE_COLUMNS, SIGNATURE_ROWS};
@@ -21,8 +21,12 @@ pub(super) struct Sent {
     under: Option<Rect>,
     /// The answer to a text is to see it written.
     is_text: bool,
-    /// Where the windows of the app have been, on the desktop: the image from before it can show them there.
+    /// Where the windows of the app have been, on the desktop: an image can be from before they changed.
     own: Vec<Rect>,
+    /// The same of what it draws, where that comes out in the captures.
+    drawn: RefCell<Vec<Rect>>,
+    /// The image of the model, when the one from before it can have marks that are gone: they go before anything is sent.
+    seen: Option<Arc<Frame>>,
     /// The last image that was compared, and whether it had an answer.
     looked: Cell<(u64, bool)>,
 }
@@ -34,15 +38,24 @@ fn cell_of(frame: &Frame, p: Point) -> Point {
     Point::new(column.floor(), row.floor())
 }
 
+fn is_in(places: &[Rect], cell: usize) -> bool {
+    let place = Point::new((cell % SIGNATURE_COLUMNS) as f64, (cell / SIGNATURE_COLUMNS) as f64);
+    places.iter().any(|r| r.contains(place))
+}
+
 impl Executor {
-    /// `step` has just been sent. `before` is the newest image from before it, and `own`, where that one can have the windows of the
-    /// app.
-    pub(super) fn note_sent(&mut self, step: &Step, before: Option<Arc<Frame>>, mut own: Vec<Rect>) {
+    /// `step` has just been sent, by what the model saw in `seen`. `before` is the newest image from before it, and `own`, where that
+    /// one can have the windows of the app.
+    pub(super) fn note_sent(&mut self, step: &Step, seen: &Arc<Frame>, before: Option<Arc<Frame>>, mut own: Vec<Rect>) {
         let at = self.posted.map_or_else(now_ms, |(at, _)| at);
         let earlier = self.sent.take();
         let Some(before) = before else { return };
         let earlier = earlier.filter(|s| before.geometry == s.before.geometry);
         let mut under = earlier.as_ref().and_then(|s| s.under);
+        // After another command of the same reply, there were no marks any more.
+        let is_after_another = earlier.as_ref().is_some_and(|s| s.at > seen.captured_at && before.captured_at > s.at);
+        let can_have_marks = !is_after_another && (self.drawn)(before.geometry.display).is_some();
+        let seen = (can_have_marks && seen.geometry == before.geometry).then(|| seen.clone());
         let may_not_show = |s: &Sent| before.captured_at < s.at + ECHO_MS;
         let mut echoes = match earlier.filter(may_not_show) {
             Some(earlier) => {
@@ -69,11 +82,12 @@ impl Executor {
             _ => {}
         }
         let is_text = matches!(step.command, Command::Type(_));
-        self.sent = Some(Sent { before, at, echoes, under, is_text, own, looked: Cell::default() });
+        self.sent = Some(Sent { before, at, echoes, under, is_text, own, drawn: RefCell::default(), seen, looked: Cell::default() });
     }
 
     /// If the screen shows something new since the last thing that was sent, however little, that is not there whatever came
-    /// of it. What moves on its own answers nothing, nor do the windows of the app, which show in the captures of some systems.
+    /// of it. What moves on its own answers nothing, nor do the windows of the app and what it draws, which show in the captures of
+    /// some systems.
     pub fn has_answered(&self) -> bool {
         let Some(sent) = &self.sent else { return false };
         let is_new = |f: &Arc<Frame>| f.captured_at > sent.at && f.geometry == sent.before.geometry;
@@ -82,12 +96,20 @@ impl Executor {
         if looked == now.id {
             return was_answer;
         }
+        let moving = self.moving_since(&sent.before);
+        // Where there was a mark, the screen goes back to how the model saw it.
+        let new_to_model = sent.seen.as_ref().map(|seen| moving.cells_changed(seen, &now).collect::<Vec<_>>());
+        let is_answer = |hidden: &[Rect]| {
+            let changed = Self::cells_but(&moving, &sent.before, &now, hidden);
+            changed.filter(|c| new_to_model.as_ref().is_none_or(|new| new.binary_search(c).is_ok())).count() >= ANSWER_CELLS
+        };
         let mut hidden = if sent.is_text { vec![] } else { sent.echoes.clone() };
-        let mut is_answer = self.cells_changed(&sent.before, &now, &hidden) >= ANSWER_CELLS;
-        if is_answer {
+        // The app is only asked where it is when something has changed: this is called over and over.
+        let is_answer = is_answer(&hidden) && {
             hidden.extend(self.own_places(&now));
-            is_answer = self.cells_changed(&sent.before, &now, &hidden) >= ANSWER_CELLS;
-        }
+            hidden.extend(self.drawn_places(&now));
+            is_answer(&hidden)
+        };
         sent.looked.set((now.id, is_answer));
         is_answer
     }
@@ -112,7 +134,7 @@ impl Executor {
     /// comes up where a menu was can be the third change of that place.
     pub fn has_news(&self, seen: &Frame) -> bool {
         let Some(now) = self.latest(seen).filter(|now| now.id != seen.id) else { return false };
-        Self::cells_but(&self.moving_by(seen, seen.captured_at), seen, &now, &self.own_places(&now)) >= MATERIAL_CELLS
+        Self::cells_but(&self.moving_by(seen, seen.captured_at), seen, &now, &self.own_places(&now)).count() >= MATERIAL_CELLS
     }
 
     pub(super) fn own_windows(&self) -> Vec<Rect> {
@@ -125,6 +147,18 @@ impl Executor {
         then.chain(self.own_windows()).map(|w| Self::cells_under(frame, &w)).collect()
     }
 
+    /// What the app draws covers this in this image, as it is now and as it has been since the last thing that was sent.
+    fn drawn_places(&self, frame: &Frame) -> Vec<Rect> {
+        let mut drawn = (self.drawn)(frame.geometry.display).unwrap_or_default();
+        if let Some(sent) = &self.sent {
+            let mut so_far = sent.drawn.borrow_mut();
+            drawn.retain(|mark| !so_far.contains(mark));
+            so_far.append(&mut drawn);
+            drawn = so_far.clone();
+        }
+        drawn.iter().map(|mark| Self::cells_under(frame, mark)).collect()
+    }
+
     /// The cells that a window covers, and the ones around it, for its shadow.
     fn cells_under(frame: &Frame, window: &Rect) -> Rect {
         let first = cell_of(frame, frame.geometry.to_image(Point::new(window.x, window.y)));
@@ -134,14 +168,10 @@ impl Executor {
 
     /// How many cells are different between two images, out of these places and of what moves on its own.
     fn cells_changed(&self, before: &Frame, now: &Frame, places: &[Rect]) -> usize {
-        Self::cells_but(&self.moving_since(before), before, now, places)
+        Self::cells_but(&self.moving_since(before), before, now, places).count()
     }
 
-    fn cells_but(moving: &Moving, before: &Frame, now: &Frame, places: &[Rect]) -> usize {
-        let is_in = |cell: usize| {
-            let place = Point::new((cell % SIGNATURE_COLUMNS) as f64, (cell / SIGNATURE_COLUMNS) as f64);
-            places.iter().any(|r| r.contains(place))
-        };
-        moving.cells_changed(before, now).filter(|c| !is_in(*c)).count()
+    fn cells_but<'a>(moving: &'a Moving, before: &'a Frame, now: &'a Frame, places: &'a [Rect]) -> impl Iterator<Item = usize> + 'a {
+        moving.cells_changed(before, now).filter(|c| !is_in(places, *c))
     }
 }
