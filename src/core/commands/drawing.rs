@@ -49,7 +49,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec("zoom", "Show this area bigger beside it, like a magnifying glass, to read or see something small.", with(area(), vec![maybe(number("times"))])),
         spec("countdown", "Count down seconds in a ring centred at x y, with an optional text below it.", with(xy(), vec![number("seconds"), maybe(rest("text"))])),
         spec("glide", "Move the mark with that id through the points, x y of each one, in time= seconds; with repeat=yes, again and again.", vec![rest("id"), rest("points")]),
-        spec("pen", "Change how everything is drawn from now on, also what is on the screen, and keep it for the next days: color=, width= (2 to 11, thicker or thinner), size= of the letters (bigger, smaller or a number, 1 is usual), seconds= that drawings stay (or longer, shorter) and follow=yes|no (drawings move with the page). pen undo goes back to how it was before the last change; pen reset, to how it comes. Only when the user asks for it.", vec![rest("changes")]),
+        spec("pen", "Change how everything is drawn from now on, also what is on the screen, and keep it for the next days: color=, width= (2 to 11, thicker or thinner), size= of the letters (bigger, smaller or a number, 1 is usual), seconds= that drawings stay (or longer, shorter) and follow=yes|no (drawings move with the page). pen undo, when the user wants them back the way they were, undoes the last change; pen reset leaves everything as the app came when it was new. Only when the user asks for it.", vec![rest("changes")]),
     ]
 }
 
