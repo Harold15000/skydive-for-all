@@ -2478,6 +2478,17 @@ mod tests {
         assert!(exec.has_news(&seen));
     }
 
+    /// What is sent next can be a key, and nobody is told that it pressed the button.
+    #[test]
+    fn only_a_click_has_the_name_of_what_it_clicked() {
+        let (mut exec, _, _, ctx, desktop) = setup_with(7, &[]);
+        desktop.under.lock().unwrap().label = "Help".into();
+        assert!(exec.perform(&Step::parse("click 100 50").unwrap(), &ctx).ran());
+        assert_eq!(exec.clicked.as_deref(), Some("Help"));
+        assert!(exec.perform(&Step::parse("key enter").unwrap(), &ctx).ran());
+        assert_eq!(exec.clicked, None);
+    }
+
     /// On Linux the captures show the capsule, which says something new each time.
     #[test]
     fn the_windows_of_the_app_answer_nothing() {

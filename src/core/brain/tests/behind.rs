@@ -267,6 +267,27 @@ fn if_the_screen_did_not_change_it_can_be_impossible() {
     s.brain.shutdown();
 }
 
+/// Only what was said to be done is looked at again. Half way it can be impossible, or not to be seen, whatever the screen does.
+#[test]
+fn half_way_nothing_is_taken_for_a_check() {
+    const GONE: &[&str] = &["finish stuck there is no such file"];
+    // It is asked to try another way, as always.
+    const STUCK: &[&[&str]] = &[&["click 100 50"], GONE, GONE, GONE];
+    const NOT_SEEN: &[&[&str]] = &[&["click 100 50"], UNSURE];
+    for (replies, end) in [(STUCK, EventKind::Failed), (NOT_SEEN, EventKind::FinishedUnverified)] {
+        let (s, screen) = quiet(slowly(300.0, replies));
+        s.brain.submit("abre el informe");
+        until("the click", || !s.sent().is_empty());
+        screen.show(Screen::with(60));
+        until("the second look", || s.model.requests.lock().unwrap().len() == 2);
+        screen.show(with_a_box(60));
+        assert_eq!(s.ending().kind, end, "{:?}", s.kinds());
+        assert_eq!(s.model.requests.lock().unwrap().len(), replies.len());
+        assert!(!s.asked("finish stuck is not an answer") && !s.asked("The screen changed after what you sent"));
+        s.brain.shutdown();
+    }
+}
+
 /// What cannot be done is what they ask for now, and not what was being checked.
 #[test]
 fn another_order_while_it_is_checked_can_be_impossible() {
