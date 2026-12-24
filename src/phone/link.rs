@@ -433,7 +433,8 @@ impl Connection {
         }
         answer.body = self.got[end + 4..whole].to_vec();
         self.got.drain(..whole);
-        Ok(answer)
+        // The hand has no room for one more connection, and closes this one.
+        if answer.status == 503 { Err(ErrorKind::ConnectionAborted.into()) } else { Ok(answer) }
     }
 
     fn more(&mut self, until: Instant) -> io::Result<()> {
@@ -953,6 +954,16 @@ mod tests {
         let (link, asked) = one_that_says(vec![String::new(), ok("{\"ms\": 285}")]);
         assert_eq!(link.order(&Order::Home), Err(Trouble::Gone("the connection was cut off".into())));
         assert_eq!(asked.load(Ordering::SeqCst), 1);
+
+        // One connection too many for the hand.
+        let busy = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string();
+        let (link, asked) = one_that_says(vec![busy.clone(), ok("{\"value\": \"milk\"}")]);
+        assert_eq!((link.value("7"), asked.load(Ordering::SeqCst)), (Ok("milk".into()), 2));
+        let (link, asked) = one_that_says(vec![busy.clone(), ok("{\"ms\": 285}")]);
+        assert_eq!(link.order(&Order::Home), Err(Trouble::Gone("the connection was cut off".into())));
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        let (link, _) = one_that_says(vec![busy.clone(), busy]);
+        assert_eq!(link.value("7"), Err(Trouble::Gone("the connection was cut off".into())));
 
         // Also with a hand that does it and does not live to tell.
         let fake = Fake::start();
