@@ -614,6 +614,8 @@ impl Mark {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shown {
     pub mark: Mark,
+    /// The place that decides which monitor it is on: the one where it was drawn, however much it has grown since.
+    pub home: Point,
     /// When it starts to fade (None: it does not fade now).
     pub fade_at: Option<f64>,
     /// What it is drawn with.
@@ -623,7 +625,7 @@ pub struct Shown {
 impl Shown {
     /// One with nothing special, which does not fade.
     pub fn plain(shape: Shape, drawn_at: f64) -> Shown {
-        Shown { mark: Mark::plain(1, shape, drawn_at), fade_at: None, pen: Pen::default() }
+        Shown { home: shape.home(), mark: Mark::plain(1, shape, drawn_at), fade_at: None, pen: Pen::default() }
     }
 
     /// How opaque it looks in `now`: it appears, stays, and fades.
@@ -668,7 +670,7 @@ pub fn out_of_date(marks: &[Shown], painted: f64) -> f64 {
 /// The marks of a monitor, for the systems that draw each one apart. A mark is of the one where it was drawn: when the page takes
 /// it out of there, it does not come out in the next one.
 pub fn on_monitor(marks: &[Shown], monitor: Rect) -> Vec<Shown> {
-    marks.iter().filter(|m| monitor.contains(m.mark.shape.home())).cloned().collect()
+    marks.iter().filter(|m| monitor.contains(m.home)).cloned().collect()
 }
 
 /// Which part of an area the marks cover, where they come out in the captures: that is not what the screen has there.
@@ -1178,7 +1180,8 @@ impl State {
     fn snapshot(&self) -> Vec<Shown> {
         // Whoever paints them only has to put each one in its place.
         let sized = |m: &Mark| Mark { shape: m.shape.grown(m.grown), grown: 1.0, ..m.clone() };
-        self.marks.iter().map(|m| Shown { mark: sized(m), fade_at: self.fade_at(m), pen: m.style.pen(self.pen) }).collect()
+        let shown = |m: &Mark| Shown { mark: sized(m), home: m.shape.home(), fade_at: self.fade_at(m), pen: m.style.pen(self.pen) };
+        self.marks.iter().map(shown).collect()
     }
 }
 
@@ -1384,11 +1387,11 @@ impl Board {
     }
 
     /// What the user has gone round with the pointer while they said `words`, drawn back to them: that is what was understood.
-    /// What they went round with other words is over.
+    /// What they went round with other words is over, unless they asked to keep it.
     pub fn ink(&self, turns: &[Turn], words: u64, now: f64) {
         let these = format!("{INK}{words} ");
         if !turns.is_empty() {
-            self.lock().marks.retain(|m| !m.is_ink() || m.name.as_ref().is_some_and(|n| n.starts_with(&these)));
+            self.lock().marks.retain(|m| !m.is_ink() || m.kept || m.name.as_ref().is_some_and(|n| n.starts_with(&these)));
         }
         for (i, turn) in turns.iter().enumerate() {
             let shape = Shape::Stroke { pts: turn.pts.clone(), join: Join::Path };
@@ -1437,6 +1440,18 @@ impl Board {
         if any {
             self.show(now);
         }
+    }
+
+    /// The monitor of these ones is not as it was: from now on, they are of the place where they are. One that was out of view is over:
+    /// nobody would know when to show it.
+    pub fn settle(&self, marks: &[Went], now: f64) {
+        {
+            let mut s = self.lock();
+            let is_one = |m: &Mark| marks.iter().any(|w| (w.id, w.drawn_at) == (m.id, m.drawn_at));
+            s.marks.retain(|m| !(m.away && is_one(m)));
+            s.marks.iter_mut().filter(|m| is_one(m)).for_each(|m| *m = m.clone().drawn_again(m.drawn_at));
+        }
+        self.show(now);
     }
 
     /// `erase name`. True if there was one.
@@ -2995,5 +3010,32 @@ which the image does not show (they fade by themselves): circle 640 360 30."
         board.follow(Rect::new(0.0, 0.0, 100.0, 20.0), 0.0);
         assert!(board.clear(1.0));
         assert!(!board.clear(2.0));
+    }
+
+    /// What it goes round comes closer, beside the edge: the mark is still of the monitor where it was drawn.
+    #[test]
+    fn a_mark_that_grows_stays_on_its_monitor() {
+        let (board, _) = board();
+        let (left, right) = (Rect::new(0.0, 0.0, 1920.0, 1080.0), Rect::new(1920.0, 0.0, 1920.0, 1080.0));
+        let id = board.add(Shape::Box(Rect::new(1800.0, 500.0, 100.0, 60.0)), 0.0);
+        board.went(&[Went { id, drawn_at: 0.0, moved: Point::new(0.0, 0.0), grown: 3.0, is_away: false }], 10.0);
+        let marks = board.snapshot(20.0);
+        assert!(marks[0].mark.shape.subject().middle().x > 1920.0, "{:?}", marks[0].mark.shape);
+        assert_eq!((on_monitor(&marks, left).len(), on_monitor(&marks, right).len()), (1, 0));
+    }
+
+    /// They asked to keep what they had gone round, and later they go round something else.
+    #[test]
+    fn what_the_user_asked_to_keep_of_their_ink_stays() {
+        let (board, _) = board();
+        let turn = |x: f64| {
+            let area = Rect::new(x, 260.0, 120.0, 80.0);
+            Turn { pts: vec![Point::new(x, 260.0), Point::new(x + 120.0, 340.0)], area }
+        };
+        board.ink(&[turn(2000.0)], 7, 0.0);
+        board.ink(&[turn(2200.0)], 8, 50.0);
+        assert_eq!((board.visible(60.0).len(), board.keep(100.0)), (1, 1));
+        board.ink(&[turn(2500.0)], 9, 60_000.0);
+        assert_eq!(board.visible(60_010.0).len(), 2);
     }
 }

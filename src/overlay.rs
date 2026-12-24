@@ -265,7 +265,7 @@ pub fn plan(marks: &[Shown], fonts: &Fonts, now: f64, place: impl Fn(Point) -> W
         if opacity <= 0.0 {
             continue;
         }
-        let w = place(mark.shape.home());
+        let w = place(shown.home);
         if let Some(area) = lit_area(shown, now) {
             match darks.iter_mut().find(|d| d.0 == w) {
                 Some(dark) => {

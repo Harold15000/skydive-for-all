@@ -248,6 +248,16 @@ impl Chase {
         self.lost.is_some()
     }
 
+    /// It has just been looked for in a part of the image.
+    pub fn rests(&self, now: f64) -> bool {
+        self.is_lost() && now - self.looked_at < LOOK_AGAIN_MS
+    }
+
+    /// How many times it has to be looked for in an image to have looked in all of it.
+    pub fn turns(&self, image: &Bgra) -> usize {
+        places(self.middle, self.window(), image).len().saturating_sub(HERE).div_ceil(WINDOWS - HERE).max(1)
+    }
+
     /// It is not known where it is: it has to be looked for.
     pub fn lose(&mut self) {
         self.lost = Some(0);
@@ -297,7 +307,7 @@ impl Chase {
             }
             return true;
         };
-        if at - self.looked_at < LOOK_AGAIN_MS {
+        if self.rests(at) {
             return false;
         }
         self.looked_at = at;

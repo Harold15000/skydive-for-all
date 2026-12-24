@@ -175,15 +175,28 @@ impl Hunt {
         self.again = self.see(look, covers);
     }
 
+    /// There is something to follow: it is neither too small nor too plain.
+    pub fn is_on(&self) -> bool {
+        self.chase.is_some()
+    }
+
     /// The last image did not say where the thing is, and there may be no other one: it is looked at again.
     pub fn is_unsure(&self) -> bool {
         self.again > 0
     }
 
-    /// The same image, with what the marks cover now: they have had time to be where they were asked to.
-    pub fn look_again(&mut self, last: Option<&Look>, covers: Covers) {
+    /// The last image is still on the screen, with what the marks cover now: they have had time to be where they were asked to, and
+    /// there may be parts of it where the thing has not been looked for.
+    pub fn look_again(&mut self, last: Option<&Look>, now: f64, covers: Covers) {
+        let Some(last) = last else {
+            self.again = 0;
+            return;
+        };
+        if self.chase.as_ref().is_some_and(|c| c.rests(now)) {
+            return;
+        }
         self.again -= 1;
-        if last.is_none_or(|look| self.see(look, covers) == 0) {
+        if self.see(&Look { display: last.display, image: last.image.clone(), at: now }, covers) == 0 {
             self.again = 0;
         }
     }
@@ -219,7 +232,7 @@ impl Hunt {
             self.glance = glance(&look.image, &area.inset(-area.w.max(area.h) / 2.0), &veil);
         }
         if !is_seen {
-            return 0;
+            return chase.turns(&look.image);
         }
         let (to, grown) = (on_desktop(&chase.area(), self.display, self.scale).middle(), chase.grown());
         if was_lost {

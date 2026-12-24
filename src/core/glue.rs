@@ -27,7 +27,7 @@ const STAY_OPEN_MS: f64 = 4_000.0;
 /// If something is nowhere for this long, it is no longer in view. Less if it was moving: it has gone out.
 const GRACE_MS: f64 = 150.0;
 const GRACE_MOVING_MS: f64 = 40.0;
-/// It was moving if it did this long ago.
+/// It was moving if it did this long ago, and until then it is taken to go on as fast.
 const MOVING_MS: f64 = 200.0;
 /// What is in its place still changes if it did this long ago. If it goes on for longer than `VIDEO_MS`, and it has changed more
 /// than a page does while it loads, it is a video: there it stays where it was drawn.
@@ -223,6 +223,17 @@ fn run(glue: &Glue, board: &Weak<Board>, frames: &Arc<dyn FrameSource>) {
         if glue.expects(now) {
             news.iter().for_each(|look| memory.keep(look));
         }
+        // What was known in a monitor that is not as it was does not count: its marks come again, from where they are.
+        for new in news.iter().map(Look::monitor) {
+            let of_held = held.iter().filter(|h| is_replaced(h.monitor(), new)).map(Held::news);
+            let old: Vec<Went> = of_held.chain(hunts.iter().filter(|h| is_replaced(h.monitor(), new)).map(Hunt::news)).collect();
+            if !old.is_empty() {
+                board.settle(&old, now);
+            }
+            held.retain(|h| !is_replaced(h.monitor(), new));
+            hunts.retain(|h| !is_replaced(h.monitor(), new));
+            last.retain(|l| !is_replaced(l.monitor(), new));
+        }
         let stuck = board.stuck(now);
         if stuck.is_empty() {
             glue.is_on.store(false, Ordering::SeqCst);
@@ -233,12 +244,6 @@ fn run(glue: &Glue, board: &Weak<Board>, frames: &Arc<dyn FrameSource>) {
             continue;
         }
         glue.is_on.store(true, Ordering::SeqCst);
-        // What was known in a monitor that is not as it was does not count: its marks come again.
-        for new in news.iter().map(Look::monitor) {
-            held.retain(|h| !is_replaced(h.monitor(), new));
-            hunts.retain(|h| !is_replaced(h.monitor(), new));
-            last.retain(|l| !is_replaced(l.monitor(), new));
-        }
         held.retain(|h| stuck.iter().any(|s| h.is_of(s)));
         hunts.retain(|h| stuck.iter().any(|s| h.is_of(s)));
         come.retain(|c| stuck.iter().any(|s| c.is_as(s)));
@@ -251,7 +256,8 @@ fn run(glue: &Glue, board: &Weak<Board>, frames: &Arc<dyn FrameSource>) {
         }
         if now - asked >= STAY_OPEN_MS {
             asked = now;
-            for area in held.iter().map(|h| h.place).chain(hunts.iter().map(Hunt::place)).chain(come.iter().map(|s| s.subject)) {
+            let known = held.iter().map(|h| h.display).chain(hunts.iter().map(|h| h.display));
+            for area in known.chain(come.iter().map(|s| s.subject)) {
                 if let Some(capture) = capture_at(frames, grown(area)) {
                     capture.wake();
                 }
@@ -259,7 +265,7 @@ fn run(glue: &Glue, board: &Weak<Board>, frames: &Arc<dyn FrameSource>) {
         }
         for hunt in hunts.iter_mut().filter(|h| h.is_unsure() && !news.iter().any(|look| look.display == h.display)) {
             let (at, display) = (now, hunt.display);
-            hunt.look_again(last.iter().find(|l| l.display == display), &|area, most| board.cover_in(at, display, area, most));
+            hunt.look_again(last.iter().find(|l| l.display == display), at, &|area, most| board.cover_in(at, display, area, most));
         }
         for look in news {
             // What the app moves covers another part of the screen in each image.
@@ -310,11 +316,11 @@ fn run(glue: &Glue, board: &Weak<Board>, frames: &Arc<dyn FrameSource>) {
             }
         }
         let now = now_ms();
-        if !glue.expects(now) && come.is_empty() {
+        if !glue.expects(now) && come.iter().all(|c| now - c.drawn_at >= SOON_MS) {
             memory.forget();
         }
         held.iter_mut().for_each(|h| h.decide(now, late));
-        if !hunts.is_empty() || held.iter().any(|h| h.is_in_doubt() || now - h.moved_at < RECENT_MS) {
+        if hunts.iter().any(Hunt::is_on) || held.iter().any(|h| h.is_in_doubt() || now - h.moved_at < RECENT_MS) {
             glue.busy_until.store((now + RECENT_MS).to_bits(), Ordering::SeqCst);
         }
         board.went(&held.iter().map(Held::news).chain(hunts.iter().map(Hunt::news)).collect::<Vec<_>>(), now);
@@ -329,9 +335,12 @@ fn grown(area: Rect) -> Rect {
 /// The screen as it is now where a mark is. None if there is still no image of it: the one of a capture that was closed is old.
 fn newest<'a>(last: &'a mut Vec<Look>, mark: &Stuck, frames: &Arc<dyn FrameSource>, now: f64) -> Option<&'a Look> {
     let middle = mark.subject.middle();
+    let capture = capture_at(frames, grown(mark.subject));
+    let is_now = |at: f64| at >= now - FRESH_MS;
+    let is_open = capture.as_ref().is_some_and(|c| is_now(c.checked_at()));
+    last.retain(|l| !l.display.contains(middle) || is_open || is_now(l.at));
     if !last.iter().any(|l| l.display.contains(middle)) {
-        let capture = capture_at(frames, grown(mark.subject))?;
-        let frame = capture.latest().filter(|_| capture.checked_at() >= now - FRESH_MS)?;
+        let frame = capture.filter(|_| is_open)?.latest()?;
         last.push(Look { display: frame.geometry.display, image: frame.original.clone()?, at: frame.captured_at });
     }
     last.iter().find(|l| l.display.contains(middle))
@@ -356,7 +365,9 @@ fn see(held: &mut [Held], look: &Look) {
             continue;
         }
         let known = |g: &Guide| held.iter().find(|h| (h.id, h.drawn_at) == g.of).map(|h| (h.by, h.is_away));
-        let guide = held[i].guide.filter(|g| known(g).is_some()).or_else(|| Guide::of(&held[i], held));
+        // If it was out of view with one that is gone, nobody knows when it is back.
+        let another = || if held[i].is_away { None } else { Guide::of(&held[i], held) };
+        let guide = held[i].guide.filter(|g| known(g).is_some()).or_else(another);
         if let Some((by, is_away)) = guide.as_ref().and_then(known) {
             let to = guide.map_or(by, |g| (by.0 + g.apart.0, by.1 + g.apart.1));
             (held[i].by, held[i].is_away) = (to, is_away);
@@ -516,7 +527,7 @@ impl Held {
         if place.by != self.by {
             let ms = at - self.seen_at;
             let went = |to: i32, from: i32| f64::from(to - from) / ms;
-            let is_known = self.lost.is_none() && ms > 0.0 && ms < 100.0;
+            let is_known = self.lost.is_none() && ms > 0.0 && ms < MOVING_MS;
             self.speed = if is_known { (went(place.by.0, self.by.0), went(place.by.1, self.by.1)) } else { (0.0, 0.0) };
             (self.by, self.moved_at) = (place.by, at);
         } else if at - self.moved_at > 50.0 {
@@ -528,7 +539,7 @@ impl Held {
             self.usual = if place.like > self.usual { place.like } else { self.usual * 0.9 + place.like * 0.1 };
             self.sure_at = at;
         }
-        self.lost = None;
+        (self.lost, self.is_on_video) = (None, false);
         self.is_hidden = match self.print.as_ref().and_then(|p| p.core_at(&look.image, self.by)) {
             Some(core) if core < HIDDEN => self.by != self.bare_at,
             Some(_) => {
@@ -543,9 +554,10 @@ impl Held {
     fn look(&mut self, look: &Look, ways: &[By], can_search: &mut bool) {
         // With the app itself over all of it, nobody knows: it stays.
         let Some(print) = self.print.as_ref().filter(|p| !p.is_blind()) else { return };
-        let ahead = (look.at - self.seen_at).clamp(0.0, 100.0);
+        let ahead = (look.at - self.seen_at).clamp(0.0, MOVING_MS);
         let guess = (self.by.0 + (self.speed.0 * ahead).round() as i32, self.by.1 + (self.speed.1 * ahead).round() as i32);
-        let can_all = *can_search && self.lost.is_some() && look.at - self.searched_at >= SEARCH_MS;
+        // In the first image too: there may be no other one.
+        let can_all = *can_search && look.at - self.searched_at >= SEARCH_MS;
         let mut may_search = can_all;
         let place = find(print, &look.image, self.by, guess, ways, self.usual, &mut may_search);
         if can_all && !may_search {
@@ -822,6 +834,109 @@ mod tests {
         assert!(!held[0].is_away && !held[0].is_in_doubt());
     }
 
+    #[test]
+    fn once_the_video_is_over_it_hides_with_its_page_again() {
+        let mut held = still(8.0);
+        let mut show = |image: &Arc<Bgra>, at: f64| {
+            see(&mut held, &Look { display: DISPLAY, image: image.clone(), at });
+            held[0].decide(at + 8.0, 8.0);
+            (held[0].is_on_video, held[0].is_away)
+        };
+        let video = others(8);
+        let last = video.iter().cycle().take(48).enumerate().map(|(i, image)| show(image, 1_000.0 + 33.0 * i as f64)).last();
+        assert_eq!(last, Some((true, false)));
+        // It closes, and there is the page. Later, the user goes to another one.
+        assert_eq!(show(&Arc::new(page(1280, 720, 0, 1)), 2_700.0), (false, false));
+        show(&video[0], 3_300.0);
+        held[0].decide(4_000.0, 8.0);
+        assert!(held[0].is_away);
+    }
+
+    const DESK: Rect = Rect::new(0.0, 0.0, 1600.0, 900.0);
+
+    /// A window over another one, with its corner there.
+    fn desk(x: f64, y: f64) -> Bgra {
+        let mut image = page(1600, 900, 0, 9);
+        let window = Rect::new(x, y, 700.0, 500.0);
+        image.fill_rect(window.inset(-2.0), 40, 40, 40);
+        super::print::tests::paint(&mut image, window, (x as i32, y as i32), 3);
+        image
+    }
+
+    /// A mark on that window, when its corner is at (100, 80).
+    fn on_a_window() -> [Held; 1] {
+        let subject = Rect::new(300.0, 200.0, 80.0, 24.0);
+        let mark = Stuck { id: 1, drawn_at: 0.0, subject, anchor: subject.middle(), stick: Stick::Page, seen: None };
+        [Held::new(mark, &Look { display: DESK, image: Arc::new(desk(100.0, 80.0)), at: 0.0 }, None, &[])]
+    }
+
+    /// Without an animation, there is only one image, and nobody sends another one.
+    #[test]
+    fn a_window_that_jumps_takes_its_mark_in_the_first_image() {
+        let mut held = on_a_window();
+        see(&mut held, &Look { display: DESK, image: Arc::new(desk(803.0, 377.0)), at: 500.0 });
+        assert_eq!((held[0].by, held[0].lost.is_none()), ((703, 297), true));
+    }
+
+    #[test]
+    fn the_mark_of_a_window_that_is_dragged_does_not_blink() {
+        for (every, late) in [(33.0, 8.0), (60.0, 55.0), (110.0, 100.0), (150.0, 140.0), (260.0, 250.0)] {
+            let mut held = on_a_window();
+            // A second and a half, starting and stopping softly.
+            let times = (0..).map(|i| every * f64::from(i)).take_while(|t| *t < 1_500.0 + every);
+            for t in times {
+                let part = (t / 1_500.0f64).min(1.0);
+                let part = part * part * (3.0 - 2.0 * part);
+                let image = Arc::new(desk(100.0 + (600.0 * part).round(), 80.0 + (300.0 * part).round()));
+                see(&mut held, &Look { display: DESK, image, at: 1_000.0 + t });
+                // The next image is not known until then.
+                held[0].decide(1_000.0 + t + every + late, late);
+                assert!(!held[0].is_away, "an image each {every} ms, after {t} ms");
+            }
+            assert_eq!((held[0].by, held[0].lost.is_none()), ((600, 300), true));
+        }
+    }
+
+    /// Nobody can say what there is in its place if the one it went with is not there any more.
+    #[test]
+    fn one_that_went_with_another_one_does_not_come_out_over_another_page() {
+        let mut held: Vec<Held> = still(8.0).into_iter().collect();
+        let blank = Look { display: DISPLAY, image: Arc::new(Bgra::filled(1280, 720, 250, 250, 250)), at: 550.0 };
+        held.push(Held::new(plain(2, held[0].since), &blank, None, &held));
+        let other = |at: f64| Look { display: DISPLAY, image: Arc::new(page(1280, 720, 0, 5)), at };
+        see(&mut held, &other(1_200.0));
+        held.iter_mut().for_each(|h| h.decide(1_900.0, 8.0));
+        see(&mut held, &other(2_000.0));
+        assert!(held[0].is_away && held[1].is_away);
+        // It is erased, and there is a new one on the page that is there now.
+        let mark = Stuck { id: 3, drawn_at: 2_200.0, seen: None, stick: Stick::Page, subject: held[0].place, anchor: held[0].place.middle() };
+        held[0] = Held::new(mark, &other(2_200.0), None, &[]);
+        see(&mut held, &other(2_300.0));
+        assert!(!held[0].is_away && held[1].is_away);
+    }
+
+    /// The user has gone on with something else there, and nobody saw it.
+    #[test]
+    fn the_last_image_of_a_capture_that_was_closed_is_not_the_screen() {
+        struct Closed(Arc<Frame>);
+        impl FrameSource for Closed {
+            fn latest(&self) -> Option<Arc<Frame>> {
+                Some(self.0.clone())
+            }
+            fn checked_at(&self) -> f64 {
+                self.0.captured_at
+            }
+        }
+        let now = now_ms();
+        let is_known = |at: f64| {
+            let frame = Arc::new(Frame::from_capture(page(1280, 720, 0, 7), DISPLAY, at));
+            let mut last = vec![Look { display: DISPLAY, image: frame.original.clone().unwrap(), at }];
+            let frames: Arc<dyn FrameSource> = Arc::new(Closed(frame));
+            newest(&mut last, &plain(1, now), &frames, now).is_some()
+        };
+        assert_eq!([now - 100.0, now - 5_000.0].map(is_known), [true, false]);
+    }
+
     /// A mark on a plain part of the page.
     fn plain(id: u64, at: f64) -> Stuck {
         let subject = Rect::new(800.0, 300.0, 60.0, 60.0);
@@ -893,8 +1008,42 @@ mod tests {
         sleep_ms(60.0);
         show(1060);
         assert_eq!(after_a_while(&board, id, |by, _| by.y == -60.0), (Point::new(0.0, -60.0), false));
-        // The one from before goes with what there is now where it was drawn.
+        // The one from before goes with what there is now where it was.
         assert_eq!(after_a_while(&board, first, |by, _| by.y == -60.0), (Point::new(0.0, -60.0), false));
+        assert_eq!(board.visible(now_ms())[0].shape, Shape::Circle { center: Point::new(460.0, 305.0), r: 40.0 });
+        // One that was out of view is over: nobody can know when to show it.
+        show(5_000);
+        assert!(after_a_while(&board, first, |_, is_away| is_away).1);
+        screen.show(page(1280, 720, 5_000, 1));
+        until_gone(&board, first);
+    }
+
+    fn until_gone(board: &Board, id: u64) {
+        let limit = now_ms() + 10_000.0;
+        while board.visible(now_ms()).iter().any(|m| m.id == id) {
+            assert!(now_ms() < limit, "it is still there");
+            sleep_ms(2.0);
+        }
+    }
+
+    #[test]
+    fn a_thing_is_followed_from_where_it_was_when_the_monitor_changes() {
+        let (board, screen) = begin();
+        let thing = |i: u32| (120.0 + 5.0 * f64::from(i), 130.0, 50.0);
+        screen.show(scene(480, 270, Some(thing(0))));
+        let id = box_on(&board, screen.seen(), thing(0), &[]);
+        for i in 1..=20 {
+            screen.show(scene(480, 270, Some(thing(i))));
+            sleep_ms(33.0);
+        }
+        until(&board, id, |m| is_around(m, thing(20))).unwrap();
+        // The same, with other pixels.
+        let small = scene(480, 270, Some(thing(20)));
+        for _ in 0..3 {
+            screen.show(small.scaled(320, 180));
+            sleep_ms(33.0);
+        }
+        until(&board, id, |m| m.moved.x.abs() < 20.0 && is_around(m, thing(20))).unwrap();
     }
 
     #[test]
@@ -995,7 +1144,7 @@ mod tests {
         let again = |hunt: &mut Hunt, last: &Look| {
             let mut times = 0;
             while hunt.is_unsure() && times < 20 {
-                hunt.look_again(Some(last), &covers);
+                hunt.look_again(Some(last), last.at, &covers);
                 times += 1;
             }
             times
@@ -1013,6 +1162,44 @@ mod tests {
         hunt.look(&last, &covers);
         assert!((1..=3).contains(&again(&mut hunt, &last)));
         assert!((hunt.news().moved.x - 8.0 * k).abs() < 5.0, "{:?}", hunt.news());
+    }
+
+    /// What was behind something comes out in the last image, or a video stops right after a cut.
+    #[test]
+    fn a_thing_that_is_back_in_the_last_image_is_found() {
+        let thing = (330.0, 190.0, 50.0);
+        let image = |thing: Option<(f64, f64, f64)>| Arc::new(scene(480, 270, thing));
+        let (first, without, last) = (image(Some((150.0, 130.0, 50.0))), image(None), image(Some(thing)));
+        let look = |image: &Arc<Bgra>, at: f64| Look { display: DISPLAY, image: image.clone(), at };
+        for more in 0..6 {
+            let mut hunt = Hunt::new(on_a_thing((150.0, 130.0, 50.0)), &look(&first, 0.0), &Memory::default(), &|_, _| None);
+            (1..=10).for_each(|i| hunt.look(&look(&first, 33.0 * f64::from(i)), &|_, _| None));
+            let mut at = 330.0;
+            let mut left = more;
+            while !hunt.news().is_away || left > 0 {
+                left -= u32::from(hunt.news().is_away);
+                at += 33.0;
+                hunt.look(&look(&without, at), &|_, _| None);
+            }
+            at += 33.0;
+            let back = look(&last, at);
+            hunt.look(&back, &|_, _| None);
+            let mut looks = 0;
+            while hunt.is_unsure() {
+                (at, looks) = (at + 30.0, looks + 1);
+                assert!(looks < 400, "it does not stop looking");
+                hunt.look_again(Some(&back), at, &|_, _| None);
+            }
+            assert!(!hunt.news().is_away, "{more} images later");
+        }
+        // What is not there is not looked for forever.
+        let mut hunt = Hunt::new(on_a_thing((150.0, 130.0, 50.0)), &look(&first, 0.0), &Memory::default(), &|_, _| None);
+        (1..=20).for_each(|i| hunt.look(&look(&without, 33.0 * f64::from(i)), &|_, _| None));
+        let looks = (1..).take_while(|i| {
+            hunt.look_again(Some(&look(&without, 660.0)), 660.0 + 30.0 * f64::from(*i), &|_, _| None);
+            hunt.is_unsure()
+        });
+        assert!(looks.take(400).count() < 400);
     }
 
     /// A system where what is drawn comes out in the captures.
@@ -1099,7 +1286,7 @@ mod tests {
                 return Ok(());
             }
             if now_ms() > limit {
-                return Err(format!("{:?} away: {} grown: {}", mark.placed(0.0), mark.away, mark.grown));
+                return Err(format!("{:?} away: {} grown: {} moved: {:?}", mark.placed(0.0), mark.away, mark.grown, mark.moved));
             }
             sleep_ms(2.0);
         }
