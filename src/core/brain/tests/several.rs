@@ -1227,6 +1227,22 @@ fn a_task_stopped_while_it_prepares_a_request_does_nothing_else() {
     assert!(late.iter().all(|(_, b, a)| b.is_none_or(|b| b.0 == a.0)), "requests after the stop: {late:?}");
 }
 
+/// The stop can come when the request is ready and is on its way out: connecting takes its time.
+#[test]
+fn a_request_that_has_not_gone_out_when_the_task_is_stopped_stays_here() {
+    let mut model = turns(&[&["click 100 50"], &["done"]]);
+    model.send_ms = 200.0;
+    let s = session_on(model, Arc::new(Lessons::in_memory()));
+    s.brain.submit("pulsa");
+    until("the request", || s.kinds().contains(&EventKind::Request));
+    s.brain.stop_task(Rejection::AppPaused, true, None);
+    assert_eq!(s.ending().kind, EventKind::Stopped);
+    sleep_ms(400.0);
+    assert!(s.model.requests.lock().unwrap().is_empty());
+    assert!(s.recorder.0.lock().unwrap().is_empty());
+    s.brain.shutdown();
+}
+
 /// They go round something on a monitor that the app may not see: the model cannot be told of it, so there is nothing new to ask.
 #[test]
 fn what_is_gone_round_where_the_app_may_not_look_is_nothing_new() {

@@ -7,7 +7,9 @@ use serde_json::{Value, json};
 
 use super::client::OpenAi;
 use super::fake::{Fake, reply_events};
+use super::http;
 use super::key::Key;
+use super::net::Url;
 use super::socket::Timeouts;
 use super::spend::Spend;
 use crate::core::clock::{now_ms, sleep_ms};
@@ -282,11 +284,35 @@ fn cancelling_abandons_the_reply_at_once() {
     let cancel = Arc::new(AtomicBool::new(false));
     let reply = ReplyBox::default();
     let mut sink = LeaveAtLine(Collect::default(), cancel.clone());
-    let started = now_ms();
     client.respond(&request(vec![Message::user("Instruction: x")], None), &Log::none(), &cancel, &reply, &mut sink).unwrap();
-    assert!(now_ms() - started < 1500.0, "it took {} ms", now_ms() - started);
+    // From the line on: with the computer loaded, getting there takes its time.
+    let took = now_ms() - sink.0.first.unwrap();
+    assert!(took < 1500.0, "it took {took} ms");
     assert_eq!(sink.0.lines, ["wait 100"]);
     assert!(reply.chain().is_none());
+}
+
+/// The task can be stopped when its request is ready and has not gone out: then the screen does not leave the computer.
+#[test]
+fn a_request_cancelled_before_it_goes_out_is_not_sent() {
+    let is_cancelled = AtomicBool::new(true);
+    for sockets in [true, false] {
+        let fake = Fake::start(sockets, |_| reply_events("r", "done"));
+        let sent = || (fake.seen.socket.lock().unwrap().len(), fake.seen.http.lock().unwrap().len());
+        let client = client(&fake, Arc::new(Spend::in_memory(0.0)));
+        // With the connection open, which is the shortest way out.
+        assert!(ask(&client, &request(vec![Message::user("Instruction: x")], None)).0.is_ok());
+        let before = sent();
+        assert_eq!(before, if sockets { (1, 0) } else { (0, 1) });
+        let mut sink = Collect::default();
+        let next = request(vec![Message::user("Instruction: y")], None);
+        client.respond(&next, &Log::none(), &is_cancelled, &ReplyBox::default(), &mut sink).unwrap();
+        // It is cancelled while it connects.
+        let url = Url::parse(&format!("{}/responses", fake.base)).unwrap();
+        assert!(http::post_unless(&is_cancelled, &url, &[], b"{}", 1000, 1000).is_err());
+        sleep_ms(100.0);
+        assert_eq!((sent(), sink.lines), (before, vec![]));
+    }
 }
 
 /// A client that waits 150 ms for the first word, and a reply that is accepted and takes `ms` to say it.

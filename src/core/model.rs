@@ -348,6 +348,8 @@ impl TextRequest {
 /// spending (mode `model = simulado`).
 pub struct ScriptedModel {
     pub script: Box<dyn Fn(&Request) -> Vec<String> + Send + Sync>,
+    /// How long a request takes to go out. One that is cancelled meanwhile does not, as with the real client.
+    pub send_ms: f64,
     /// How long it takes to give the first output and between lines.
     pub first_ms: f64,
     pub line_ms: f64,
@@ -370,6 +372,7 @@ impl ScriptedModel {
     pub fn new(script: impl Fn(&Request) -> Vec<String> + Send + Sync + 'static) -> ScriptedModel {
         ScriptedModel {
             script: Box::new(script),
+            send_ms: 0.0,
             first_ms: 0.0,
             line_ms: 0.0,
             tail_ms: 0.0,
@@ -393,7 +396,14 @@ impl Model for ScriptedModel {
         sink: &mut dyn ReplySink,
     ) -> Result<(), ModelError> {
         let body = request.body(request.chain.as_ref(), false);
-        self.requests.lock().unwrap().push(body);
+        super::clock::sleep_ms(self.send_ms);
+        {
+            let mut requests = self.requests.lock().unwrap();
+            if cancel.load(Ordering::SeqCst) {
+                return Ok(());
+            }
+            requests.push(body);
+        }
         let mut lines = (self.script)(request);
         // «!lost» acts as a server that no longer has the response this request goes on from: it goes again, whole.
         if lines.first().is_some_and(|l| l == "!lost") {
