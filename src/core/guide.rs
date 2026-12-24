@@ -291,9 +291,11 @@ impl BeforeClick {
     }
 }
 
-/// `area` no longer shows what it did: the button of a step went away, or moved with the page.
-pub fn replaced(before: &Frame, after: &Frame, area: Rect) -> bool {
-    let (Some((a, ..)), Some((b, ..))) = (crop(before, area), crop(after, area)) else { return true };
+/// What there was in the first area is not in the other one, where it should be by now: the button of a step went away.
+pub fn replaced((before, was): (&Frame, Rect), (after, is): (&Frame, Rect)) -> bool {
+    // As big as it was: it goes with a mark, whose place is not a whole number of pixels.
+    let is = Rect::new(is.x, is.y, was.w, was.h);
+    let (Some((a, ..)), Some((b, ..))) = (crop(before, was), crop(after, is)) else { return true };
     if (a.width, a.height) != (b.width, b.height) {
         return true;
     }
@@ -805,10 +807,15 @@ mod tests {
     fn a_target_is_gone_when_its_place_shows_something_else() {
         let button = Rect::new(100.0, 8.0, 60.0, 24.0);
         let (face, label) = ((100, 8, 60, 24), (120, 16, 10, 4));
-        assert!(!replaced(&page(&[label]), &page(&[label]), button));
+        let is_gone = |before: &Frame, after: &Frame| replaced((before, button), (after, button));
+        assert!(!is_gone(&page(&[label]), &page(&[label])));
         // The pointer passes over it, and something opens beside it.
-        assert!(!replaced(&page(&[label]), &page(&[label, (100, 31, 60, 1), (200, 0, 100, 40)]), button));
-        assert!(replaced(&page(&[face]), &page(&[]), button));
+        assert!(!is_gone(&page(&[label]), &page(&[label, (100, 31, 60, 1), (200, 0, 100, 40)])));
+        assert!(is_gone(&page(&[face]), &page(&[])));
+        // The page has taken it somewhere else, and nobody has touched it.
+        let there = Rect::new(40.0, 10.0, 60.4, 24.0);
+        assert!(!replaced((&page(&[face]), button), (&page(&[(40, 10, 60, 24)]), there)));
+        assert!(replaced((&page(&[face]), button), (&page(&[]), there)));
     }
 
     /// Each word lights when the line reaches it. The line plays on `display`.

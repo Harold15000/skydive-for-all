@@ -1726,3 +1726,38 @@ fn a_declared_walk_advances_by_clicks_after_the_task_ended() {
     assert!(!s.brain.inner.user_input(Rejection::TakeoverClick, true), "after the walk, the click is theirs again");
     s.brain.shutdown();
 }
+
+/// They look for the button of the step with the wheel, and its mark goes with it.
+#[test]
+fn a_step_goes_on_after_its_page_moves() {
+    use crate::core::marks::{WORKED_PAUSE_MS, Went};
+    let turn = AtomicUsize::new(0);
+    let s = session(
+        move |_| match turn.fetch_add(1, Ordering::SeqCst) {
+            0 => vec!["box 100 100 60 24".into(), "wait_user 100 100 60 24".into()],
+            _ => vec!["done".into()],
+        },
+        Arc::new(Lessons::in_memory()),
+    );
+    let show = |y: Option<f64>| {
+        let mut image = Bgra::filled(400, 200, 200, 200, 200);
+        y.into_iter().for_each(|y| image.fill_rect(Rect::new(100.0, y, 60.0, 24.0), 200, 90, 20));
+        *s.frames.0.lock().unwrap() = Some(Arc::new(Frame::from_image(image, DISPLAY, now_ms())));
+    };
+    show(Some(100.0));
+    s.brain.submit("show me how to save");
+    waiting(&s, 1);
+    sleep_ms(60.0);
+    let board = &s.brain.inner.marks;
+    let mark = board.visible(now_ms()).pop().unwrap();
+    s.brain.inner.user_input(Rejection::TakeoverScroll, true);
+    show(Some(40.0));
+    board.went(&[Went { id: mark.id, drawn_at: mark.drawn_at, moved: Point::new(0.0, -60.0), grown: 1.0, is_away: false }], now_ms());
+    sleep_ms(WORKED_PAUSE_MS + 200.0);
+    assert!(s.logged("user_waited").is_empty(), "nobody has clicked, and the button is still marked");
+    // And if it is not there any more, they did something with it.
+    show(None);
+    assert_eq!(s.ending().kind, EventKind::Finished);
+    assert_eq!(s.logged("user_waited")[0]["outcome"], "typed");
+    s.brain.shutdown();
+}

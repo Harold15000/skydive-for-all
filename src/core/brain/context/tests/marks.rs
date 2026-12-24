@@ -325,6 +325,68 @@ fn what_the_app_has_drawn_is_not_taken_for_the_screen() {
     assert_eq!(big.image.data[0], 255);
 }
 
+/// The screen as Linux captures it: a step on it, unless the marks have stepped aside.
+struct WithStep {
+    is_hidden: Arc<std::sync::atomic::AtomicBool>,
+    late: f64,
+}
+
+impl FrameSource for WithStep {
+    fn latest(&self) -> Option<Arc<Frame>> {
+        let mut image = Bgra::filled(400, 200, 200, 200, 200);
+        if !self.is_hidden.load(std::sync::atomic::Ordering::SeqCst) {
+            image.fill_rect(Rect::new(80.0, 30.0, 40.0, 40.0), 255, 220, 60);
+        }
+        Some(Arc::new(Frame::from_capture(image, DISPLAY, now_ms())))
+    }
+
+    fn checked_at(&self) -> f64 {
+        now_ms() - self.late
+    }
+}
+
+/// Another program magnifies something while a guide waits for the user, who has moved the wheel and nothing has changed.
+#[test]
+fn a_capture_without_the_marks_does_not_end_a_step() {
+    let paper = Arc::new(Paper::default());
+    let on_screen = |late: f64| WithStep { is_hidden: paper.is_hidden.clone(), late };
+    let (events, (log, lines)) = (Arc::new(Mutex::new(vec![])), Log::memory());
+    let sink = events.clone();
+    let brain = Brain::new(
+        BrainOptions::new(Os::Linux),
+        Arc::new(ScriptedModel::new(|_| vec!["highlight@step 80 30 40 40".into(), "wait_user 80 30 40 40".into()])),
+        Arc::new(on_screen(0.0)),
+        Arc::new(FakeDesktop::notepad(7)),
+        Arc::new(Recorder::default()),
+        Arc::new(Gate::new()),
+        Arc::new(Lessons::in_memory()),
+        Arc::new(Memory::in_memory(Os::Linux)),
+        Board::new(),
+        log,
+        move |e: Event| sink.lock().unwrap().push(e),
+    );
+    brain.marks.set_view(paper.clone());
+    brain.start();
+    brain.submit("show me where it is");
+    let start = now_ms();
+    while !events.lock().unwrap().iter().any(|e| e.kind == EventKind::Waiting) {
+        assert!(now_ms() - start < 5_000.0, "the wait: {:?}", events.lock().unwrap());
+        sleep_ms(10.0);
+    }
+    sleep_ms(400.0);
+    brain.marks.user_worked(false, now_ms());
+    sleep_ms(crate::core::marks::WORKED_PAUSE_MS + 100.0);
+    for n in 0..3 {
+        // Each one takes a while to have an image from then.
+        let (_, reply) = draw(Some(&brain.marks), &on_screen(60.0), &json!({"lines": [format!("zoom@z{n} 300 100 40 20")]}));
+        assert_eq!(reply["drawn"], 1);
+        sleep_ms(30.0);
+    }
+    let ended = lines.lock().unwrap().iter().filter(|l| l["event"] == "user_waited").map(|l| l["outcome"].clone()).collect::<Vec<_>>();
+    brain.shutdown();
+    assert_eq!(ended, Vec::<Value>::new(), "nobody has taken the step");
+}
+
 /// The pause comes while the lines of another program are on their way.
 #[test]
 fn nothing_is_drawn_on_hold() {

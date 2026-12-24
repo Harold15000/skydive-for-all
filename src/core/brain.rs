@@ -995,8 +995,8 @@ impl Inner {
             UserStep::Keys => None,
         };
         let frames = self.capture_of(seen.0);
-        // The target as it was before the user did anything. Where the captures have the marks, it has to have them too.
-        let mut shown = (!self.marks.in_captures()).then(|| seen.0.clone());
+        // The target as it was before the user did anything, and where. Where the captures have the marks, it has to have them too.
+        let mut shown = target.filter(|_| !self.marks.in_captures()).map(|area| (seen.0.clone(), area));
         let mut compared = 0;
         let interrupted = || {
             let s = self.lock();
@@ -1040,18 +1040,22 @@ impl Inner {
                 Some(Progress::Pending) => {
                     // Asked before taking the image, which is at least as new. On a still screen, no newer one comes.
                     let current = frames.checked_at();
-                    if let Some(frame) = frames.latest() {
+                    // Without the marks, for the time that a capture takes, nothing is as it was.
+                    let is_whole = |frame: &Arc<Frame>| !self.marks.were_aside(current.max(frame.captured_at));
+                    if let Some(frame) = frames.latest().filter(is_whole) {
+                        // The page can take it somewhere else, with its mark.
+                        let area = target.and_then(|_| self.marks.awaited_area());
                         if shown.is_none() && current.max(frame.captured_at) > self.marks.drawn_by() + MARKS_SETTLE_MS {
-                            shown = Some(frame.clone());
+                            shown = area.map(|area| (frame.clone(), area));
                         }
                         // Return instead of the button, or the wheel: what was marked is no longer there. A page can take
                         // its time, so every new image is looked at.
-                        if let (Some(area), Some(first)) = (target, &shown)
+                        if let (Some(area), Some((first, was))) = (area, &shown)
                             && frame.id != compared
                             && self.marks.worked_instead(now)
                         {
                             compared = frame.id;
-                            if guide::replaced(first, &frame, area) {
+                            if guide::replaced((first, *was), (&frame, area)) {
                                 break "typed";
                             }
                         }

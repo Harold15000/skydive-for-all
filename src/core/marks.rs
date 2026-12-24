@@ -50,6 +50,9 @@ const RING_STEPS: f64 = 400.0;
 /// A mark that looks another way this soon is moving.
 const SOON_MS: f64 = 250.0;
 
+/// From the end of a capture without the marks until the images have them again.
+const BACK_MS: f64 = 150.0;
+
 /// How the points of a line are joined.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Join {
@@ -960,6 +963,9 @@ struct State {
     /// A reply is drawing, and it has sent no input since.
     drawing: Option<Drawing>,
     did: Did,
+    /// How many captures are being taken without the marks, and when the last one ended.
+    aside: usize,
+    aside_until: f64,
 }
 
 impl State {
@@ -1734,6 +1740,14 @@ impl Board {
         out
     }
 
+    /// Where the click of the awaited step is expected now: the page may have moved since the model asked for it.
+    pub fn awaited_area(&self) -> Option<Rect> {
+        match self.lock().waiting.map(|w| w.step) {
+            Some(UserStep::Click(area)) => area,
+            _ => None,
+        }
+    }
+
     /// The time of the unlocated click that has not been confirmed yet.
     pub fn unseen_click(&self) -> Option<f64> {
         self.lock().unseen_click
@@ -2046,12 +2060,22 @@ impl Board {
         }
         let mut take = Some(take);
         let mut out = None;
+        self.lock().aside += 1;
         view.hidden(&mut |since| {
             if let Some(t) = take.take() {
                 out = Some(t(since));
             }
         });
+        let mut s = self.lock();
+        (s.aside, s.aside_until) = (s.aside - 1, super::clock::now_ms());
         out
+    }
+
+    /// An image that was on the screen at that time may not have the marks, although they are there: they had stepped aside for a
+    /// capture, or they were coming back.
+    pub fn were_aside(&self, at: f64) -> bool {
+        let s = self.lock();
+        s.aside > 0 || at < s.aside_until + BACK_MS
     }
 
     /// The marks appear in this system's captures.
