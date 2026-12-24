@@ -10,7 +10,7 @@ use super::geometry::{Geometry, Point, Rect};
 use super::ink::Turn;
 use super::pen::{Pen, PenChange, PenKeeper};
 use super::rejection::Rejection;
-use super::screen::{Bgra, SIGNATURE_CELLS, SIGNATURE_COLUMNS, SIGNATURE_ROWS};
+use super::screen::{Bgra, Frame, SIGNATURE_CELLS, SIGNATURE_COLUMNS, SIGNATURE_ROWS};
 use super::style::{Anim, Glide, REST_MS, Stick, Style, dash};
 
 /// How long it takes to fade, once its time is over (`Pen::seconds`, from when it is drawn or the user finishes speaking).
@@ -763,13 +763,6 @@ impl Cover {
         std::array::from_fn(|c| (u32::from(paint[c]) + u32::from(page[c]) * left / 255).min(255) as u8)
     }
 
-    /// The other way round: what is at `at` if it is seen like this. Only good where something of it is seen.
-    pub fn under(&self, at: Point, seen: [u8; 3]) -> [u8; 3] {
-        let paint = self.paint(at);
-        let left = 255 - u32::from(paint[3]).min(254);
-        std::array::from_fn(|c| (u32::from(seen[c].saturating_sub(paint[c])) * 255 / left).min(255) as u8)
-    }
-
     fn paint(&self, at: Point) -> [u8; 4] {
         let (x, y) = ((at.x - self.area.x).floor(), (at.y - self.area.y).floor());
         if x < 0.0 || y < 0.0 || x >= self.across as f64 {
@@ -1122,16 +1115,13 @@ impl UserWait {
 }
 
 /// What a step waits for a click on, for whoever looks whether it is still there.
-#[derive(Clone, Debug)]
 pub struct Target {
     /// Which step it is of.
     pub since: f64,
     /// Where it is now, on the desktop.
     pub area: Rect,
-    /// The image where the model saw it, and where it was there. None if the reply that asks for the step drew nothing.
-    pub seen: Option<Arc<(Seen, Rect)>>,
-    /// The user typed or moved the wheel instead of clicking, and paused, and it has not gone out of view with its page.
-    pub is_worked: bool,
+    /// The image where the model saw it, and where it was there: from before the user did anything, whenever they did it.
+    pub seen: (Arc<Frame>, Rect),
 }
 
 /// A reply is drawing, and nobody knows yet whether it is a step for the user.
@@ -1234,10 +1224,10 @@ struct State {
     unseen_click: Option<f64>,
     /// A reply is drawing, and it has sent no input since.
     drawing: Option<Drawing>,
-    /// The image where the model chose the place of the last mark, and when it was drawn. And the one of the awaited step, with the
-    /// place where it asked for the click. Only where the captures have the marks.
-    chosen: Option<(f64, Seen)>,
-    asked_on: Option<Arc<(Seen, Rect)>>,
+    /// The image that the model asks for the next step from. And the one of the awaited step, with the place where it asked for the
+    /// click. Only where the captures have the marks.
+    asks_on: Option<Arc<Frame>>,
+    asked_on: Option<(Arc<Frame>, Rect)>,
     did: Did,
     /// How many captures are being taken without the marks, and when the last one ended.
     aside: usize,
@@ -1416,7 +1406,7 @@ impl State {
         self.waiting = None;
         self.unseen_click = None;
         self.drawing = None;
-        (self.chosen, self.asked_on) = (None, None);
+        (self.asks_on, self.asked_on) = (None, None);
         self.did = Did::default();
     }
 
@@ -1755,13 +1745,9 @@ impl Board {
 
     /// Like `add_named`, with what it has of its own.
     pub fn draw(&self, name: Option<&str>, shape: Shape, extra: Extra, now: f64) -> u64 {
-        let chosen = extra.seen.clone().filter(|_| self.in_captures());
         let id = {
             let mut s = self.lock();
             s.prune(now);
-            if let Some(seen) = chosen {
-                s.chosen = Some((now, seen));
-            }
             s.insert(name.map(str::to_string), shape, extra, now)
         };
         self.changed(now);
@@ -2076,10 +2062,9 @@ impl Board {
             s.prune(now);
             s.walking = true;
             let since = s.drawing.take().map(|d| d.since);
-            // The marks of another monitor were chosen on another image.
-            let chosen = s.chosen.take().filter(|(at, _)| since.is_some_and(|t| *at >= t)).map(|(_, seen)| seen);
+            let image = s.asks_on.take();
             s.asked_on = match step {
-                UserStep::Click(Some(zone)) => chosen.filter(|c| c.display.contains(zone.middle())).map(|c| Arc::new((c, zone))),
+                UserStep::Click(Some(zone)) => image.map(|image| (image, zone)),
                 _ => None,
             };
             let step = if let UserStep::Click(Some(zone)) = step { UserStep::Click(Some(s.zone_now(zone, since))) } else { step };
@@ -2098,9 +2083,11 @@ impl Board {
         self.changed(now);
     }
 
-    /// The model asks for the next step from an image of this monitor. If it says no zone, what the user does is looked for on it.
-    pub fn ask_from(&self, display: Rect) {
-        self.lock().asked_from = Some(display);
+    /// The model asks for the next step from this image. If it says no zone, what the user does is looked for on its monitor.
+    pub fn ask_from(&self, image: &Arc<Frame>) {
+        let seen = self.in_captures().then(|| image.clone());
+        let mut s = self.lock();
+        (s.asked_from, s.asks_on) = (Some(image.geometry.display), seen);
     }
 
     pub fn asked_from(&self) -> Option<Rect> {
@@ -2144,15 +2131,12 @@ impl Board {
         !self.in_captures() && self.lock().has_worked_instead(now)
     }
 
-    /// What the awaited step waits for a click on, where the captures have the marks.
+    /// The same where the captures have the marks: what the click was awaited on.
     pub fn target(&self, now: f64) -> Option<Target> {
-        if !self.in_captures() {
-            return None;
-        }
         let s = self.lock();
-        let w = s.waiting.filter(|w| !w.clicked)?;
+        let w = s.waiting.filter(|w| !w.clicked && s.has_worked_instead(now))?;
         let UserStep::Click(Some(area)) = w.step else { return None };
-        Some(Target { since: w.since, area, seen: s.asked_on.clone(), is_worked: s.has_worked_instead(now) })
+        Some(Target { since: w.since, area, seen: s.asked_on.clone()? })
     }
 
     /// The target of the step awaited since `since` is not there any more, after the user typed or moved the wheel.

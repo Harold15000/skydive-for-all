@@ -387,6 +387,54 @@ fn a_capture_without_the_marks_does_not_end_a_step() {
     assert_eq!(ended, Vec::<Value>::new(), "nobody has taken the step");
 }
 
+/// They know the way: they press Return while the model still thinks, and its reply only asks for that step.
+#[test]
+fn a_step_done_before_a_reply_that_draws_nothing_asks_for_it_is_noticed() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (board, is_gone, asked) = (Board::new(), Arc::new(std::sync::atomic::AtomicBool::new(false)), AtomicUsize::new(0));
+    let (events, (log, lines)) = (Arc::new(Mutex::new(vec![])), Log::memory());
+    let (hands, goes, sink) = (board.clone(), is_gone.clone(), events.clone());
+    let model = ScriptedModel::new(move |_| match asked.fetch_add(1, Ordering::SeqCst) {
+        0 => vec!["wait_user 300 100 40 20".into()],
+        1 => {
+            hands.user_worked(true, now_ms());
+            goes.store(true, Ordering::SeqCst);
+            vec!["wait_user 80 30 40 40".into()]
+        }
+        _ => vec!["done".into()],
+    });
+    let brain = Brain::new(
+        BrainOptions::new(Os::Linux),
+        Arc::new(model),
+        Arc::new(WithStep { is_hidden: is_gone, late: 0.0 }),
+        Arc::new(FakeDesktop::notepad(7)),
+        Arc::new(Recorder::default()),
+        Arc::new(Gate::new()),
+        Arc::new(Lessons::in_memory()),
+        Arc::new(Memory::in_memory(Os::Linux)),
+        board.clone(),
+        log,
+        move |e: Event| sink.lock().unwrap().push(e),
+    );
+    board.set_view(Arc::new(Paper::default()));
+    brain.start();
+    brain.submit("show me the way");
+    let outcomes = || -> Vec<Value> {
+        lines.lock().unwrap().iter().filter(|l| l["event"] == "user_waited").map(|l| l["outcome"].clone()).collect()
+    };
+    let until = |is_it: &dyn Fn() -> bool| {
+        let start = now_ms();
+        while !is_it() && now_ms() - start < 15_000.0 {
+            sleep_ms(10.0);
+        }
+    };
+    until(&|| events.lock().unwrap().iter().any(|e| e.kind == EventKind::Waiting));
+    board.user_clicked(Some(Point::new(310.0, 110.0)), now_ms());
+    until(&|| outcomes().len() == 2);
+    brain.shutdown();
+    assert_eq!(outcomes(), ["done", "typed"]);
+}
+
 /// The pause comes while the lines of another program are on their way.
 #[test]
 fn nothing_is_drawn_on_hold() {

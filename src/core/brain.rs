@@ -1073,7 +1073,7 @@ impl Inner {
                 || self.is_speaking_now()
                 || !self.gate.is_current(run)
         };
-        self.marks.ask_from(seen.0.geometry.display);
+        self.marks.ask_from(seen.0);
         self.marks.await_user(step, seen.1, now_ms());
         self.start_guide();
         {

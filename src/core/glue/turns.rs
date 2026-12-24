@@ -159,7 +159,7 @@ impl Desk {
 
     /// Somebody has to look if what the step waits for a click on is still in its place.
     fn has_to_look(&self) -> bool {
-        self.board.worked_instead(self.now) || self.board.target(self.now).is_some_and(|t| t.is_worked)
+        self.board.worked_instead(self.now) || self.board.target(self.now).is_some()
     }
 
     /// How far a mark is from where it was drawn. None if it is not seen.
@@ -668,6 +668,7 @@ fn what_is_missing_from_its_page_has_gone() {
 fn awaits_a_click(page: Bgra, mark: &Shape, lag: Option<usize>, keys: bool) -> Option<Desk> {
     let mut desk = lag.map_or_else(|| Some(Desk::bare(page.clone())), |lag| Desk::painted(page.clone(), lag))?;
     desk.draw("step", mark.clone(), "");
+    desk.board.ask_from(&Arc::new(Frame::from_capture(page, DISPLAY, desk.now)));
     desk.board.await_user(UserStep::Click(Some(mark.subject())), desk.now, desk.now);
     desk.run(1_000.0);
     desk.board.user_worked(keys, desk.now);

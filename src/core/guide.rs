@@ -10,7 +10,7 @@ use std::sync::Arc;
 use super::clock::{now_ms, sleep_ms};
 use super::geometry::{Point, Rect};
 use super::marks::{Board, Cover};
-use super::screen::{Bgra, Frame, FrameSource, capture_at, still};
+use super::screen::{Frame, FrameSource, capture_at, still};
 
 /// A pixel changed if any channel moved more than this.
 const CHANGED: u8 = 28;
@@ -309,13 +309,13 @@ impl BeforeClick {
 }
 
 /// What there was in the first area is not in the other one, where it should be by now: the button of a step went away.
-pub fn replaced((before, was): (&Frame, Rect), after: (&Frame, Rect)) -> bool {
-    is_gone(was, |at| color_at(before, at), after, &[])
+pub fn replaced(before: (&Frame, Rect), after: (&Frame, Rect)) -> bool {
+    is_gone(before, after, &[])
 }
 
-/// The same where the captures have the marks: only what is seen among them, and through them, counts. `page` says how the page was at
-/// a point of the first area, if anybody knows. What is `painted` is on the second image.
-fn is_gone(was: Rect, page: impl Fn(Point) -> Option<[u8; 3]>, (after, is): (&Frame, Rect), painted: &[Cover]) -> bool {
+/// The same where the captures have the marks: only what is seen among them, and through them, counts. The first image has none, and
+/// what is `painted` is on the second one.
+fn is_gone((before, was): (&Frame, Rect), (after, is): (&Frame, Rect), painted: &[Cover]) -> bool {
     let apart = (was.w * was.h / TARGET_POINTS).sqrt().max(1.0);
     let along = |most: f64| (0..(most / apart).round() as u32).map(move |i| (i, (f64::from(i) + 0.5) * apart));
     let is_seen = |at: Point| painted.iter().all(|c| c.seen(at).is_some_and(|part| part >= LEAST_SEEN));
@@ -325,7 +325,8 @@ fn is_gone(was: Rect, page: impl Fn(Point) -> Option<[u8; 3]>, (after, is): (&Fr
         for (column, x) in along(was.w) {
             let at = Point::new(is.x + x, is.y + y);
             all += 1;
-            row.extend(page(Point::new(was.x + x, was.y + y)).filter(|_| is_seen(at)).map(|page| Spot { column, at, page }));
+            let page = color_at(before, Point::new(was.x + x, was.y + y)).filter(|_| is_seen(at));
+            row.extend(page.map(|page| Spot { column, at, page }));
         }
         rows.push(row);
     }
@@ -383,34 +384,9 @@ fn is_rewritten(rows: &[Vec<Spot>], pixel: f64, shows: impl Fn(Point, [u8; 3]) -
     })
 }
 
-/// What a step waits for a click on, as it was before the user did anything.
-struct Before {
-    image: Arc<Bgra>,
-    display: Rect,
-    area: Rect,
-    /// What the marks can have painted on it in that image. If they had been still for a while (`is_still`), it is just that.
-    painted: Vec<Cover>,
-    is_still: bool,
-}
-
-impl Before {
-    /// What was at a point. None if what is painted there does not let anybody know.
-    fn page(&self, at: Point) -> Option<[u8; 3]> {
-        let color = color_in(&self.image, &self.display, at)?;
-        match &self.painted[..] {
-            [paint] if self.is_still => paint.seen(at).filter(|part| *part >= LEAST_SEEN).map(|_| paint.under(at, color)),
-            all => all.iter().all(|c| c.seen(at) == Some(1.0)).then_some(color),
-        }
-    }
-}
-
 /// The blue, green and red that a capture has at a point of the desktop.
 fn color_at(frame: &Frame, at: Point) -> Option<[u8; 3]> {
-    color_in(frame.original.as_deref().unwrap_or(&frame.image), &frame.geometry.display, at)
-}
-
-/// The same in an image of a monitor.
-fn color_in(image: &Bgra, display: &Rect, at: Point) -> Option<[u8; 3]> {
+    let (image, display) = (frame.original.as_deref().unwrap_or(&frame.image), frame.geometry.display);
     if !display.contains(at) {
         return None;
     }
@@ -432,8 +408,6 @@ fn painted_on(board: &Board, frame: &Frame, area: Rect) -> Vec<Cover> {
 /// the marks, one that beats, that advances or that is still being drawn is never twice the same: that is not the button.
 #[derive(Default)]
 struct Instead {
-    /// Which step is awaited, and what it waits for a click on.
-    step: Option<(f64, Before)>,
     /// What was looked at last, since when it seems to be gone, and from when on it can be looked at again.
     looked: Option<(u64, Rect)>,
     gone_at: Option<f64>,
@@ -442,13 +416,12 @@ struct Instead {
 
 impl Instead {
     fn look(&mut self, board: &Board, frames: &Arc<dyn FrameSource>, now: f64) {
+        // Whoever looks at the screen makes the capture work, and until they do something there is nothing to see.
         let Some(target) = board.target(now) else {
             *self = Instead::default();
             return;
         };
-        let is_new = self.step.as_ref().is_none_or(|(since, _)| *since != target.since);
-        // Whoever looks at the screen makes the capture work, and until they do something there is nothing to see.
-        if !is_new && !(target.is_worked && now >= self.next) {
+        if now < self.next {
             return;
         }
         let Some(frames) = watched(frames, Some(target.area)) else { return };
@@ -456,39 +429,17 @@ impl Instead {
         // as it was.
         let current = frames.checked_at();
         let Some(frame) = frames.latest().filter(|f| !board.were_aside(current.max(f.captured_at))) else { return };
-        if is_new {
-            let before = match target.seen.as_deref() {
-                // They may have done it before it was asked for, or while its mark is being drawn: this one is from before all that.
-                Some((seen, area)) => Before {
-                    image: seen.image.clone(),
-                    display: seen.display,
-                    area: *area,
-                    painted: seen.cover.iter().cloned().collect(),
-                    is_still: false,
-                },
-                None => {
-                    let painted = painted_on(board, &frame, target.area);
-                    Before {
-                        image: frame.original.clone().unwrap_or_else(|| Arc::new(frame.image.clone())),
-                        display: frame.geometry.display,
-                        area: target.area,
-                        is_still: painted.len() == 1,
-                        painted,
-                    }
-                }
-            };
-            *self = Instead { step: Some((target.since, before)), ..Instead::default() };
-        }
         let look = (frame.id, target.area);
-        let is_known = self.looked == Some(look) && self.gone_at.is_none();
-        let Some((since, before)) = self.step.as_ref().filter(|_| target.is_worked && !is_known) else { return };
+        if self.looked == Some(look) && self.gone_at.is_none() {
+            return;
+        }
         let began = now_ms();
-        let painted = painted_on(board, &frame, target.area);
-        let is_gone = is_gone(before.area, |at| before.page(at), (&frame, target.area), &painted);
+        let before = (&*target.seen.0, target.seen.1);
+        let is_gone = is_gone(before, (&frame, target.area), &painted_on(board, &frame, target.area));
         // Twice, and the second time on the screen of after the first one: a mark that has just been taken away can still be in a
         // capture, and the next one can take a while.
         if is_gone && self.gone_at.is_some_and(|at| current.max(frame.captured_at) > at) {
-            board.target_gone(*since);
+            board.target_gone(target.since);
         }
         (self.looked, self.gone_at) = (Some(look), is_gone.then(|| self.gone_at.unwrap_or(now)));
         // A big one takes its time, and this is not all that there is to do.
@@ -716,7 +667,7 @@ mod tests {
     use super::*;
     use crate::core::commands::{Command, Step};
     use crate::core::marks::{COPIED_MS, Extra, Lit, MarksView, Progress, Shape, Shown, UserStep, WORKED_PAUSE_MS, Went};
-    use crate::core::screen::Screen;
+    use crate::core::screen::{Bgra, Screen};
     use crate::core::screens::Monitor;
     use crate::overlay::{Canvas, Fonts, Where};
 
@@ -1246,8 +1197,6 @@ mod tests {
         mark: &'static str,
         /// When the model asks for the click.
         asked: f64,
-        /// The board has the image that the model saw.
-        is_seen: bool,
         /// When the user turns the wheel, and when they press Return, which takes the button away a moment later.
         wheel: Option<f64>,
         key: Option<f64>,
@@ -1277,10 +1226,9 @@ mod tests {
             board.set_view(page.clone());
             let line = Step::parse(self.mark).unwrap();
             let Command::Mark(shape) = line.command else { panic!("{}", self.mark) };
-            let seen = crate::core::marks::Seen { image: Arc::new(page.bare()), at: -900.0, display: PAGE, cover: None };
+            let seen = Arc::new(Frame::from_image(page.bare(), PAGE, -900.0));
             board.drawing(0.0);
-            let extra = Extra { style: line.style, seen: self.is_seen.then_some(seen), ..Extra::default() };
-            let id = board.draw(Some("it"), shape, extra, 0.0);
+            let id = board.draw(Some("it"), shape, Extra { style: line.style, ..Extra::default() }, 0.0);
             let is_away = |is_away: bool| Went { id, drawn_at: 0.0, moved: Point::new(0.0, 0.0), grown: 1.0, is_away };
             let mut instead = Instead::default();
             let (mut last, mut now) = (f64::NEG_INFINITY, 0.0);
@@ -1296,6 +1244,7 @@ mod tests {
                     page.has_button.store(false, Ordering::SeqCst);
                 }
                 if is_time(Some(self.asked)) {
+                    board.ask_from(&seen);
                     board.await_user(UserStep::Click(Some(BUTTON)), -900.0, now);
                 }
                 if is_time(self.erased) {
@@ -1328,34 +1277,30 @@ mod tests {
     #[test]
     fn a_mark_that_moves_neither_does_its_step_nor_hides_that_it_is_done() {
         let marks = [
-            ("box 50 30 60 20", true),
-            ("box 50 30 60 20 anim=pulse", true),
-            ("box 50 30 60 20 anim=march", true),
-            ("circle 80 40 14 anim=march", true),
-            // The whole button is under it: only who has the image that the model saw knows how it was.
-            ("highlight 50 30 60 20 anim=pulse", false),
+            "box 50 30 60 20",
+            "box 50 30 60 20 anim=pulse",
+            "box 50 30 60 20 anim=march",
+            "circle 80 40 14 anim=march",
+            // The whole button is under it.
+            "highlight 50 30 60 20 anim=pulse",
         ];
-        for (mark, is_enough) in marks {
-            for (is_seen, is_row) in [(true, false), (false, false), (true, true), (false, true)] {
-                let looking = Marked { mark, asked: 40.0, is_seen, is_row, wheel: Some(200.0), ..Marked::default() };
-                let Some(done) = looking.done(3_000.0) else { return };
-                assert_eq!(done, None, "{mark}, {is_seen}, {is_row}: nobody has done it");
-                let done = Marked { key: Some(1_000.0), ..looking }.done(4_000.0).unwrap();
-                assert_eq!(done.is_some(), is_seen || is_enough, "{mark}, {is_seen}, {is_row}");
-                assert!(done.is_none_or(|at| at >= 1_000.0 + WORKED_PAUSE_MS), "{mark}, {is_seen}, {is_row}: they may not have finished");
-            }
+        for (mark, is_row) in marks.iter().flat_map(|mark| [(*mark, false), (*mark, true)]) {
+            let looking = Marked { mark, asked: 40.0, is_row, wheel: Some(200.0), ..Marked::default() };
+            let Some(done) = looking.done(3_000.0) else { return };
+            assert_eq!(done, None, "{mark}, {is_row}: nobody has done it");
+            let done = Marked { key: Some(1_000.0), ..looking }.done(4_000.0).unwrap().expect(mark);
+            assert!(done >= 1_000.0 + WORKED_PAUSE_MS, "{mark}, {is_row}: they may not have finished");
         }
     }
 
     #[test]
     fn a_step_done_while_its_mark_is_still_being_drawn_or_before_it_is_asked_for_is_noticed() {
         let mark = "box 50 30 60 20 anim=draw time=5";
-        let slow = Marked { mark, asked: 40.0, is_seen: true, key: Some(300.0), ..Marked::default() };
+        let slow = Marked { mark, asked: 40.0, key: Some(300.0), ..Marked::default() };
         let Some(done) = slow.done(4_000.0) else { return };
         assert!(done.is_some(), "it does not wait for the mark to be finished");
-        assert!(Marked { is_seen: false, ..slow }.done(4_000.0).unwrap().is_some());
         // The line that asks for it comes when the button is not there any more.
-        let early = Marked { mark: "box 50 30 60 20", asked: 700.0, is_seen: true, key: Some(200.0), ..Marked::default() };
+        let early = Marked { mark: "box 50 30 60 20", asked: 700.0, key: Some(200.0), ..Marked::default() };
         assert!(early.done(4_000.0).unwrap().is_some());
     }
 
@@ -1364,7 +1309,7 @@ mod tests {
     fn a_mark_that_has_just_been_taken_away_does_not_do_its_step() {
         let mark = "highlight 50 30 60 20";
         let erased = Some(200.0 + WORKED_PAUSE_MS);
-        let looking = Marked { mark, asked: 40.0, is_seen: true, wheel: Some(200.0), erased, ..Marked::default() };
+        let looking = Marked { mark, asked: 40.0, wheel: Some(200.0), erased, ..Marked::default() };
         let Some(done) = looking.done(4_000.0) else { return };
         assert_eq!(done, None, "nobody has done it");
         assert!(Marked { key: Some(2_500.0), ..looking }.done(5_000.0).unwrap().is_some());
@@ -1376,20 +1321,11 @@ mod tests {
     fn a_mark_that_comes_back_on_a_still_screen_does_not_do_its_step() {
         for mark in ["highlight 50 30 60 20", "box 50 30 60 20"] {
             let (away, is_still) = (Some((900.0, 1_500.0)), true);
-            let looking = Marked { mark, asked: 40.0, is_seen: true, wheel: Some(900.0), away, is_still, ..Marked::default() };
+            let looking = Marked { mark, asked: 40.0, wheel: Some(900.0), away, is_still, ..Marked::default() };
             let Some(done) = looking.done(4_000.0) else { return };
             assert_eq!(done, None, "{mark}: nobody has done it");
             assert!(Marked { key: Some(2_500.0), ..looking }.done(5_000.0).unwrap().is_some(), "{mark}");
         }
-    }
-
-    /// They talk in the middle of a guide, and the model asks for the same step again without drawing anything.
-    #[test]
-    fn what_is_under_a_mark_that_was_there_already_is_known() {
-        let looking = Marked { mark: "highlight 50 30 60 20", asked: 900.0, wheel: Some(1_000.0), ..Marked::default() };
-        let Some(done) = looking.done(4_000.0) else { return };
-        assert_eq!(done, None, "nobody has done it");
-        assert!(Marked { key: Some(1_200.0), ..looking }.done(4_500.0).unwrap().is_some());
     }
 
     /// Each word lights when the line reaches it. The line plays on `display`.
