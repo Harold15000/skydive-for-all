@@ -1243,10 +1243,11 @@ if it is still to be done, or end the task."
             // They were told that it was done, and these words were for the next one.
             (s.ledger, s.posted, s.interrupted) = (Ledger::default(), false, None);
         }
-        // Words that no request has used yet still belong to the task.
+        // Words that no request has used yet still belong to the task. They have just been said.
+        let time = if waiting.is_empty() { None } else { (self.options.local_time)() };
         for w in waiting {
             if s.interrupted.is_none() || w.sent.is_some() {
-                s.ledger.told(&w.text, None);
+                s.ledger.told(&w.text, time.clone());
             }
         }
         let keep = (reason.is_pause() || reason == Rejection::ListeningLost).then(|| reason.text().to_string());
@@ -1549,7 +1550,6 @@ if it is still to be done, or end the task."
         capture_of(&self.frames, frame.geometry.display).unwrap_or_else(|| self.frames.clone())
     }
 
-    /// The monitors for the next request, as they are now. None if there is only one: then nothing here changes.
     /// A name that no monitor has can be of one that is not plugged in, or a mistake: then the app sees the one that they meant.
     fn note_unknown_screens(&self) {
         let seen = (self.options.rules)().seen;
@@ -1563,6 +1563,7 @@ if it is still to be done, or end the task."
         }
     }
 
+    /// The monitors for the next request, as they are now. None if there is only one: then nothing here changes.
     fn set_stage(&self, stage: Option<Stage>, is_first: bool) -> Result<Option<Stage>, TaskError> {
         let screens = self.frames.screens();
         if screens.is_empty() {
@@ -1677,8 +1678,8 @@ if it is still to be done, or end the task."
             if s.posted { s.last_input_at.map(|t| t + options.settle) } else { None }
         };
         exec.forget_click();
-        let mut click: Option<ClickResult> = None;
         self.note_unknown_screens();
+        let mut click: Option<ClickResult> = None;
         let mut first = true;
         let mut outdated = 0;
         let mut turns = 0;
@@ -1748,6 +1749,13 @@ if it is still to be done, or end the task."
             if self.is_over() {
                 return Ok(());
             }
+            {
+                let mut s = self.lock();
+                if s.verifying && s.pending.is_empty() && s.cut_looks > MAX_CUT_LOOKS {
+                    self.conclude(&mut s, Ending::Unverified(String::new()));
+                    return Ok(());
+                }
+            }
             let frames = self.working_on(stage.as_ref());
             let frame = frame.or_else(|| self.first_frame(&*frames, &stop_waiting));
             if !is_calm && frame.as_ref().is_some_and(|frame| self.is_out_of_sight(&frame.geometry.display)) {
@@ -1763,13 +1771,6 @@ if it is still to be done, or end the task."
                 return Err(TaskError::Rejection(Rejection::StreamStalled));
             };
             // Input that cannot be sent does not deserve a request or a capture.
-            {
-                let mut s = self.lock();
-                if s.verifying && s.pending.is_empty() && s.cut_looks > MAX_CUT_LOOKS {
-                    self.conclude(&mut s, Ending::Unverified(String::new()));
-                    return Ok(());
-                }
-            }
             if self.sink.check_listening().is_err() {
                 self.stop_task(Rejection::ListeningLost, true, None);
                 break;

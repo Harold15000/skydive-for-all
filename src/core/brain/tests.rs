@@ -1042,6 +1042,26 @@ fn a_task_that_is_summed_up_keeps_what_was_asked_before() {
     s.brain.shutdown();
 }
 
+/// The user touches the mouse before any request has used the words, and gives control back half an hour later.
+#[test]
+fn words_that_waited_when_the_task_stopped_keep_their_time() {
+    static NOW: Mutex<&str> = Mutex::new("Thursday, 10:00");
+    let model = ScriptedModel::new(|_| vec!["wait 400".into()]);
+    let s = session_tuned(model, Arc::new(Lessons::in_memory()), Arc::new(Memory::in_memory(Os::Windows)), |o| {
+        o.local_time = || Some(NOW.lock().unwrap().to_string());
+    });
+    s.brain.submit("open the reminders");
+    until("the first request", || !s.model.requests.lock().unwrap().is_empty());
+    s.brain.submit("remind me in ten minutes");
+    s.brain.stop_task(Rejection::TakeoverMove, true, None);
+    until("closed", || !s.brain.is_task_open());
+    *NOW.lock().unwrap() = "Thursday, 10:35";
+    s.brain.continue_task();
+    until("the request after it", || s.asked("gives control back"));
+    assert!(s.asked("(Thursday, 10:00) remind me in ten minutes"), "{:?}", told(&s).pop());
+    s.brain.shutdown();
+}
+
 /// «In ten minutes» counts from when it was said, also when the task is summed up long after.
 #[test]
 fn a_task_that_is_summed_up_keeps_the_time_of_the_order() {

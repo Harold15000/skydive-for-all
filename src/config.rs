@@ -337,15 +337,14 @@ fn list(value: &str) -> Vec<String> {
 impl Config {
     pub fn parse(text: &str) -> Config {
         let mut c = Config::default();
-        for line in text.trim_start_matches(BOM).lines() {
-            let line = line.split('#').next().unwrap_or("").trim();
-            let Some((key, value)) = line.split_once('=') else {
-                if !line.is_empty() {
-                    c.unknown.push(line.to_string());
+        for (index, line) in text.lines().enumerate() {
+            let Some((key, value)) = setting(line) else {
+                if !line.trim_start_matches(BOM).split('#').next().unwrap_or("").trim().is_empty() {
+                    c.unknown.push(format!("line {}", index + 1));
                 }
                 continue;
             };
-            let (key, value) = (key.trim().to_lowercase(), value.trim());
+            let key = key.to_lowercase();
             if !c.set(&key, value) {
                 c.unknown.push(key);
             }
@@ -537,7 +536,9 @@ const BOM: char = '\u{feff}';
 
 /// `key = value` of a line, without its comment.
 fn setting(line: &str) -> Option<(&str, &str)> {
-    let (key, value) = line.trim_start_matches(BOM).split('#').next()?.split_once('=')?;
+    let line = line.trim_start_matches(BOM).split('#').next()?;
+    // Many files of settings are written with a colon.
+    let (key, value) = line.split_once('=').or_else(|| line.split_once(':'))?;
     Some((key.trim(), value.trim()))
 }
 
@@ -854,6 +855,23 @@ mod tests {
         assert_eq!(Config::parse("blocked_apps = chrome, WhatsApp.exe ,,\n").blocked_apps, ["chrome", "WhatsApp.exe"]);
         assert_eq!(Config::parse("max_steps = 40\n").turn_limit(), Some(40));
         assert_eq!(Config::default().turn_limit(), None);
+    }
+
+    /// Somebody can paste a key there by mistake, and all that is not understood goes to the log.
+    #[test]
+    fn a_line_that_is_not_a_setting_is_told_by_its_number() {
+        assert_eq!(Config::parse("# notes\nsk-not-a-real-key\nmemory = no\nmy notes\n").unknown, ["line 2", "line 4"]);
+    }
+
+    /// Whoever writes it this way believes that the screen is left out.
+    #[test]
+    fn a_colon_does_as_well() {
+        let text = "screens: all, -DP-2\ntest_voice = C:\\Temp\\sentence.wav\n";
+        let c = Config::parse(text);
+        assert!(c.unknown.is_empty() && !c.rules().seen.allows("DP-2") && c.rules().seen.allows("DP-1"));
+        assert_eq!(c.test_voice.as_deref(), Some("C:\\Temp\\sentence.wav"));
+        assert_eq!(raw(text, "screens").as_deref(), Some("all, -DP-2"));
+        assert!(with_value(text, "screens", "all").starts_with("screens = all\n"));
     }
 
     #[test]
