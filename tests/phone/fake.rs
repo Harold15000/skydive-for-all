@@ -17,7 +17,7 @@
 //!
 //! By itself, a field that is touched takes the keyboard, an icon of the home screen opens its app, a switch changes, a button of a notice
 //! takes it away, the keys of the keyboard write, and what is taller than its place moves with the finger. The rest is what the test says:
-//! `when_touched` and the others like it, and `later`.
+//! `when_touched` and the others like it, `later`, and `before_the_next_order` for what changes at the last moment.
 //!
 //! It uses nothing of the app, since two use it: the tests of the pieces, in `src/phone`, and the ones of the whole app, in
 //! `tests/phone.rs`.
@@ -27,11 +27,11 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::hash::{BuildHasher, Hasher, RandomState};
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -56,6 +56,8 @@ const MOST_FINGERS: usize = 10;
 const LONGEST_MS: f64 = 10_000.0;
 const MOST_LETTERS: usize = 200;
 const MOST_LINEAGE: usize = 12;
+/// The parts of an element, as they come back in `on` and `into`.
+const PARTS: [&str; 8] = ["id", "role", "label", "frame", "enabled", "selected", "secure", "lines"];
 const NAMED_KEYS: [&str; 10] = ["return", "tab", "space", "backspace", "delete", "escape", "left", "right", "up", "down"];
 const MODIFIERS: [&str; 4] = ["cmd", "shift", "option", "control"];
 /// What a finger does something to by touching it.
@@ -218,6 +220,8 @@ pub struct App {
     pub id: String,
     pub name: String,
     pub pid: u32,
+    /// It is among those that a person can open. One that is not can be opened too, by its identifier.
+    pub is_listed: bool,
     /// What it shows, or will show when it comes to the front. What is in another one comes after it, and the last one is over the rest.
     pub items: Vec<Item>,
 }
@@ -230,6 +234,8 @@ enum Deed {
     Held,
     /// It was held, and let go somewhere else.
     Dropped,
+    Swiped,
+    Written,
     Returned,
 }
 
@@ -255,6 +261,8 @@ pub struct Phone {
     pub lands_ms: f64,
     /// From when a gesture ends until the phone says that it is done. In a real one, 235.
     pub confirms_ms: f64,
+    /// How long it takes to write each letter. In a real one, 2.
+    pub letter_ms: f64,
     /// How long an app that is opened takes to be in front, and the home screen.
     pub opens_ms: f64,
     /// How long the answer to a question is on its way.
@@ -268,6 +276,7 @@ pub struct Phone {
     later: Vec<(Instant, Box<dyn FnOnce(&mut Phone) + Send>)>,
     reactions: Vec<(Deed, String, Reaction)>,
     refusals: VecDeque<(u16, String)>,
+    surprises: VecDeque<Box<dyn FnOnce(&mut Phone) + Send>>,
     made: u64,
 }
 
@@ -279,12 +288,13 @@ impl Phone {
             scale: 1.0,
             turn: 1,
             is_locked: false,
-            apps: vec![App { id: HOME.into(), name: "Home Screen".into(), pid: 41, items: Vec::new() }],
+            apps: vec![App { id: HOME.into(), name: "Home Screen".into(), pid: 41, is_listed: false, items: Vec::new() }],
             over: Vec::new(),
             focus: None,
             keyboard: Some([0.0, 568.0, 402.0, 306.0]),
             lands_ms: 2.0,
             confirms_ms: 10.0,
+            letter_ms: 0.0,
             opens_ms: 10.0,
             answers_ms: 0.0,
             front: HOME.into(),
@@ -294,6 +304,7 @@ impl Phone {
             later: Vec::new(),
             reactions: Vec::new(),
             refusals: VecDeque::new(),
+            surprises: VecDeque::new(),
             made: 0,
         };
         for (id, name) in [(SETTINGS, "Settings"), (SAFARI, "Safari"), (NOTES, "Notes"), (REMINDERS, "Reminders"), (PASSWORDS, "Passwords")] {
@@ -304,7 +315,7 @@ impl Phone {
 
     /// The times of a real one.
     pub fn slow_as_a_real_one(&mut self) {
-        (self.lands_ms, self.confirms_ms, self.opens_ms) = (80.0, 235.0, 300.0);
+        (self.lands_ms, self.confirms_ms, self.letter_ms, self.opens_ms) = (80.0, 235.0, 2.0, 300.0);
     }
 
     /// One more app, with its icon in the home screen. It shows its name until it is told something else.
@@ -314,7 +325,14 @@ impl Phone {
         let icon = self.with_id(Item::button(name, place));
         self.apps[0].items.push(icon);
         let title = self.with_id(Item::text(name, [16.0, 70.0, 370.0, 40.0]));
-        self.apps.push(App { id: id.into(), name: name.into(), pid: 900 + n as u32, items: vec![title] });
+        self.apps.push(App { id: id.into(), name: name.into(), pid: 900 + n as u32, is_listed: true, items: vec![title] });
+    }
+
+    /// One more app, that is in no list and has no icon: a real iPhone does not tell all that it has.
+    pub fn install_untold(&mut self, id: &str, name: &str) {
+        self.install(id, name);
+        self.apps[0].items.pop();
+        self.apps.iter_mut().filter(|a| a.id == id).for_each(|a| a.is_listed = false);
     }
 
     fn with_id(&mut self, item: Item) -> Item {
@@ -434,6 +452,10 @@ impl Phone {
         self.over = over;
     }
 
+    pub fn dismiss(&mut self) {
+        self.over.clear();
+    }
+
     /// Turns it, and what is on the screen is laid out again: each thing keeps its part of the width and of the height.
     pub fn turn_to(&mut self, turn: u8) {
         let before = self.turned();
@@ -455,6 +477,12 @@ impl Phone {
     /// Something that happens by itself, after this long.
     pub fn later(&mut self, after_ms: f64, happens: impl FnOnce(&mut Phone) + Send + 'static) {
         self.later.push((Instant::now() + ms(after_ms), Box::new(happens)));
+    }
+
+    /// Something that happens at the last moment: when the finger is about to go down for the next order, and before it is seen what is
+    /// under it. For two orders, it is said twice.
+    pub fn before_the_next_order(&mut self, happens: impl FnOnce(&mut Phone) + Send + 'static) {
+        self.surprises.push_back(Box::new(happens));
     }
 
     /// The screen moves for this long, and no two pictures of it are the same.
@@ -483,6 +511,16 @@ impl Phone {
     /// When this is held and let go somewhere else: where.
     pub fn when_dropped(&mut self, name: &str, happens: impl Fn(&mut Phone, [f64; 2]) + Send + Sync + 'static) {
         self.when(Deed::Dropped, name, happens);
+    }
+
+    /// When a finger passes over this, in the place of moving what scrolls: where it went up.
+    pub fn when_swiped(&mut self, name: &str, happens: impl Fn(&mut Phone, [f64; 2]) + Send + Sync + 'static) {
+        self.when(Deed::Swiped, name, happens);
+    }
+
+    /// Each time that something has been written in this field.
+    pub fn when_written(&mut self, name: &str, happens: impl Fn(&mut Phone) + Send + Sync + 'static) {
+        self.when(Deed::Written, name, move |phone, _| happens(phone));
     }
 
     /// When Return is pressed in this field, which takes one line.
@@ -609,14 +647,9 @@ impl Phone {
                 Some(_) => None,
             },
             What::Key { .. } if self.is_secure() => secure(),
-            What::Open(id) if !self.is_listed(id) => Some(refusal(404, "no_app", "there is no such app")),
+            What::Open(id) if self.apps.iter().all(|a| a.id != *id) => Some(refusal(404, "no_app", "there is no app with that id")),
             _ => None,
         }
-    }
-
-    /// Whether it is one of the apps that a person can open.
-    fn is_listed(&self, id: &str) -> bool {
-        self.apps.iter().skip(1).any(|a| a.id == id)
     }
 
     /// `reached`: what the first finger came down on, and what that is in.
@@ -631,11 +664,16 @@ impl Phone {
                     Gesture::Double => (0..2).for_each(|_| self.touched(reached, to)),
                     Gesture::Hold => _ = self.react(Deed::Held, reached, to),
                     Gesture::Drag => _ = self.react(Deed::Dropped, reached, to),
+                    Gesture::Swipe if self.react(Deed::Swiped, reached, to) => {}
                     Gesture::Swipe => self.swiped(reached, from[1] - to[1], !rests(&fingers[0])),
                     Gesture::Other => {}
                 }
             }
-            What::Type { text, .. } => self.write(text),
+            What::Type { text, .. } => {
+                let field = self.focused().cloned();
+                self.write(text);
+                field.into_iter().for_each(|field| _ = self.react(Deed::Written, &[field], [0.0, 0.0]));
+            }
             What::Key { key, modifiers } => self.press(key, modifiers.iter().any(|m| m == "cmd")),
             What::Home => self.later(self.opens_ms, |phone| phone.open(HOME)),
             What::Open(id) => {
@@ -668,7 +706,7 @@ impl Phone {
         for item in reached {
             match item.role.as_str() {
                 "Key" => return self.press(&item.label, false),
-                "Button" if self.over.iter().any(|i| i.id == item.id) => return self.over.clear(),
+                "Button" if self.over.iter().any(|i| i.id == item.id) => return self.dismiss(),
                 "Button" if self.front == HOME => {
                     let id = self.apps.iter().find(|a| a.name == item.label).map(|a| a.id.clone());
                     return id.into_iter().for_each(|id| self.open(&id));
@@ -696,7 +734,7 @@ impl Phone {
     }
 
     /// What this has inside goes up this much, or as far as it can.
-    fn scroll(&mut self, name: &str, up: f64) {
+    pub fn scroll(&mut self, name: &str, up: f64) {
         let Some(list) = self.find(name).cloned() else { return };
         let to = (list.offset + up).clamp(0.0, (list.inside - list.frame[3]).max(0.0));
         let items = &mut self.app_mut().items;
@@ -826,17 +864,17 @@ fn number(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, b| (hash ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3))
 }
 
-/// The colour of something, by its name: neither white nor black, so that it is told from what it is on.
+/// The colour of something, by its name: dark, so that it is told from the paper that it is on.
 pub fn colour(name: &str) -> [u8; 3] {
     let n = number(name.as_bytes());
-    [n >> 8, n >> 24, n >> 40].map(|part| 50 + (part % 150) as u8)
+    [n >> 8, n >> 24, n >> 40].map(|part| 40 + (part % 100) as u8)
 }
 
 impl View {
     /// In the pixels of the phone upright, whatever its turn: red, green and blue.
     fn paint(&self) -> (usize, usize, Vec<u8>) {
         let [w, h] = self.size.map(|side| (side * self.scale).round() as usize);
-        let paper = colour(&self.app).map(|part| 200 + part / 5);
+        let paper = colour(&self.app).map(|part| 205 + part / 4);
         let mut picture: Vec<u8> = paper.iter().copied().cycle().take(w * h * 3).collect();
         let mut fill = |frame: [f64; 4], colour: [u8; 3]| {
             let [x, y, wide, high] = self.upright(frame).map(|side| side * self.scale);
@@ -860,24 +898,28 @@ impl View {
     }
 
     fn draw(&self, item: &Item, fill: &mut impl FnMut([f64; 4], [u8; 3])) {
-        const INK: [u8; 3] = [30, 30, 30];
+        const WHITE: [u8; 3] = [250, 250, 250];
+        const BLACK: [u8; 3] = [30, 30, 30];
         let [x, y, w, h] = item.frame;
         let is_last_key = item.role == "Key" && self.last_key.as_ref() == Some(&item.label);
-        match item.role.as_str() {
-            "Text" => {}
+        let ink = match item.role.as_str() {
+            "Text" => BLACK,
             "Edit" | "ComboBox" => {
                 fill(item.frame, colour(&item.label));
-                fill([x + 2.0, y + 2.0, w - 4.0, h - 4.0], [250, 250, 250]);
+                fill([x + 2.0, y + 2.0, w - 4.0, h - 4.0], WHITE);
+                BLACK
             }
-            _ if is_last_key => fill(item.frame, SECRET),
-            _ if item.is_selected => fill(item.frame, colour(&item.label).map(|part| part / 2)),
-            _ => fill(item.frame, colour(&item.label)),
-        }
+            _ => {
+                let own = colour(&item.label);
+                fill(item.frame, if is_last_key { SECRET } else if item.is_selected { own.map(|part| part / 2) } else { own });
+                WHITE
+            }
+        };
         // One stroke for each letter: with another text there is another picture.
         let (text, ink) = match (item.value.is_empty(), item.is_secure) {
-            (true, _) => (&item.label, INK),
+            (true, _) => (&item.label, ink),
             (false, true) => (&item.value, SECRET),
-            (false, false) => (&item.value, INK),
+            (false, false) => (&item.value, ink),
         };
         for (n, letter) in text.chars().enumerate().filter(|(_, c)| !c.is_whitespace()) {
             let tall = 6.0 + f64::from(u32::from(letter) % 8);
@@ -923,10 +965,13 @@ pub enum What {
 }
 
 impl What {
-    /// Until the last finger is up.
-    fn lasts_ms(&self) -> f64 {
-        let What::Touch { fingers, .. } = self else { return 0.0 };
-        fingers.iter().flatten().map(|[.., at]| *at).fold(0.0, f64::max)
+    /// Until the last finger is up, or the last letter written.
+    fn lasts_ms(&self, letter_ms: f64) -> f64 {
+        match self {
+            What::Touch { fingers, .. } => fingers.iter().flatten().map(|[.., at]| *at).fold(0.0, f64::max),
+            What::Type { text, .. } => letter_ms * text.chars().count() as f64,
+            _ => 0.0,
+        }
     }
 }
 
@@ -1009,29 +1054,50 @@ pub fn gesture(fingers: &[Vec<[f64; 3]>]) -> Gesture {
     }
 }
 
+/// The parts of an object, if it has no others: one with another name would be a check that nobody makes.
+fn parts<'a>(given: &'a Value, names: &[&str]) -> Result<&'a serde_json::Map<String, Value>, Answer> {
+    let parts = given.as_object().ok_or_else(|| bad("it has to be a JSON object"))?;
+    match parts.keys().find(|name| !names.contains(&name.as_str())) {
+        Some(odd) => Err(bad(&format!("there is nothing called {odd}"))),
+        None => Ok(parts),
+    }
+}
+
 /// An element that comes with an order. An error if it is not one.
 fn element(body: &Value, name: &str) -> Result<Option<Value>, Answer> {
     let given = &body[name];
-    match given {
-        Value::Null => Ok(None),
-        _ if given["id"].is_string() && given["role"].is_string() => Ok(Some(given.clone())),
-        _ => Err(bad(&format!("{name} is not an element"))),
+    if given.is_null() {
+        return Ok(None);
     }
+    parts(given, &PARTS)?;
+    let has_place = given["frame"].as_array().is_some_and(|sides| sides.len() == 4 && sides.iter().all(Value::is_number));
+    let is_one = has_place && ["id", "role", "label"].iter().all(|part| given[part].is_string());
+    if is_one { Ok(Some(given.clone())) } else { Err(bad(&format!("{name} is not an element"))) }
 }
 
 /// What a body asks for. An error if it cannot be read.
 fn read_order(path: &str, body: &[u8]) -> Result<What, Answer> {
+    let names: &[&str] = match path {
+        "/v1/touch" => &["fingers", "on"],
+        "/v1/type" => &["text", "into"],
+        "/v1/key" => &["key", "modifiers"],
+        "/v1/button" => &["button"],
+        "/v1/open" => &["id"],
+        _ => return Err(not_found()),
+    };
     let body: Value = serde_json::from_slice(body).map_err(|e| bad(&format!("the body is not JSON: {e}")))?;
-    let text = |name: &str| body[name].as_str().map(str::to_string).ok_or_else(|| bad(&format!("{name} is missing")));
+    parts(&body, names)?;
+    let text = |name: &str| body[name].as_str().map(str::to_string).ok_or_else(|| bad(&format!("{name} has to be a text")));
     match path {
         "/v1/touch" => {
             let fingers: Vec<Vec<[f64; 3]>> = serde_json::from_value(body["fingers"].clone()).map_err(|e| bad(&format!("fingers: {e}")))?;
-            let goes_on = |f: &Vec<[f64; 3]>| !f.is_empty() && f[0][2] >= 0.0 && f.windows(2).all(|two| two[0][2] <= two[1][2]);
+            // It goes down in one place and goes up in another, even if it is the same one.
+            let goes_on = |f: &Vec<[f64; 3]>| f.len() > 1 && f[0][2] >= 0.0 && f.windows(2).all(|two| two[0][2] <= two[1][2]);
             if fingers.is_empty() || fingers.len() > MOST_FINGERS || !fingers.iter().all(goes_on) {
                 return Err(bad("the fingers do not make a gesture"));
             }
             let what = What::Touch { fingers, on: element(&body, "on")? };
-            if what.lasts_ms() > LONGEST_MS { Err(bad("the gesture is too long")) } else { Ok(what) }
+            if what.lasts_ms(0.0) > LONGEST_MS { Err(bad("the gesture is too long")) } else { Ok(what) }
         }
         "/v1/type" => {
             let text = text("text")?;
@@ -1049,9 +1115,8 @@ fn read_order(path: &str, body: &[u8]) -> Result<What, Answer> {
             if is_known { Ok(What::Key { key, modifiers }) } else { Err(refusal(422, "bad_key", "there is no such key")) }
         }
         "/v1/button" if text("button")? == "home" => Ok(What::Home),
-        "/v1/button" => Err(refusal(422, "bad_key", "there is no such button")),
-        "/v1/open" => Ok(What::Open(text("id")?)),
-        _ => Err(not_found()),
+        "/v1/button" => Err(bad("there is no such button")),
+        _ => Ok(What::Open(text("id")?)),
     }
 }
 
@@ -1064,35 +1129,38 @@ struct Request {
     headers: Vec<(String, String)>,
 }
 
-/// `%20` and the like. A `+` is a `+`.
-fn decoded(text: &str) -> String {
+/// `%20` and the like. A `+` is a `+`. None if it is not well written.
+fn decoded(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
     let (mut out, mut at) = (Vec::new(), 0);
     while at < bytes.len() {
-        let code = text.get(at + 1..at + 3).filter(|_| bytes[at] == b'%').and_then(|two| u8::from_str_radix(two, 16).ok());
-        out.push(code.unwrap_or(bytes[at]));
-        at += if code.is_some() { 3 } else { 1 };
+        let is_code = bytes[at] == b'%';
+        out.push(if is_code { u8::from_str_radix(text.get(at + 1..at + 3)?, 16).ok()? } else { bytes[at] });
+        at += if is_code { 3 } else { 1 };
     }
-    String::from_utf8_lossy(&out).into_owned()
+    String::from_utf8(out).ok()
 }
 
 impl Request {
-    fn read(head: &str) -> Option<Request> {
-        let mut lines = head.split("\r\n");
-        let mut first = lines.next()?.split(' ');
-        let (method, url) = (first.next()?, first.next()?);
-        if !first.next()?.starts_with("HTTP/1.") {
-            return None;
+    /// Its headers are looked at before anything else: who has no token is told nothing about the rest.
+    fn read(head: &str, token: &str) -> Result<Request, Answer> {
+        let (first, headers) = head.split_once("\r\n").unwrap_or((head, ""));
+        let headers = headers.split("\r\n").filter_map(|line| line.split_once(':'));
+        let headers: Vec<_> = headers.map(|(name, value)| (name.to_lowercase(), value.trim().to_string())).collect();
+        let mut request = Request { method: String::new(), path: String::new(), query: Vec::new(), headers };
+        if request.header("authorization").and_then(|v| v.strip_prefix("Bearer ")) != Some(token) {
+            return Err(refusal(401, "no_token", "the token is missing or is not the right one"));
         }
+        if request.header("origin").is_some() {
+            return Err(refusal(403, "from_a_page", "web pages are not listened to"));
+        }
+        let [method, url, "HTTP/1.1"] = first.split(' ').collect::<Vec<_>>()[..] else { return Err(bad("it is not HTTP/1.1")) };
         let (path, query) = url.split_once('?').unwrap_or((url, ""));
-        let pairs = query.split('&').filter_map(|pair| pair.split_once('='));
-        let headers = lines.map(|line| line.split_once(':').map(|(name, value)| (name.to_lowercase(), value.trim().to_string())));
-        Some(Request {
-            method: method.into(),
-            path: path.into(),
-            query: pairs.map(|(name, value)| (name.to_string(), decoded(value))).collect(),
-            headers: headers.collect::<Option<_>>()?,
-        })
+        let pairs = query.split('&').filter(|pair| !pair.is_empty()).map(|pair| pair.split_once('=').unwrap_or((pair, "")));
+        let query = pairs.map(|(name, value)| Some((decoded(name)?, decoded(value)?))).collect::<Option<_>>();
+        (request.method, request.path) = (method.into(), path.into());
+        request.query = query.ok_or_else(|| bad("the address cannot be read"))?;
+        Ok(request)
     }
 
     fn header(&self, name: &str) -> Option<&str> {
@@ -1140,13 +1208,27 @@ impl Answer {
         for (name, value) in &self.headers {
             out.push_str(&format!("{name}: {value}\r\n"));
         }
-        // One without a body does not say how long it is: some would wait for it.
-        if self.status != 304 {
-            out.push_str(&format!("Content-Length: {}\r\n", self.body.len()));
-        }
+        // Also with a 304, which never has one.
+        out.push_str(&format!("Content-Length: {}\r\n", self.body.len()));
         out.push_str(if is_last { "Connection: close\r\n\r\n" } else { "\r\n" });
         [out.into_bytes(), self.body.clone()].concat()
     }
+}
+
+/// A connection, for whoever cuts it.
+struct Open {
+    number: u64,
+    stream: TcpStream,
+    /// It has shown the token.
+    is_known: bool,
+}
+
+/// Whether nobody waits at the other side any more.
+fn has_left(stream: &TcpStream) -> bool {
+    let _ = stream.set_nonblocking(true);
+    let found = stream.peek(&mut [0]);
+    let _ = stream.set_nonblocking(false);
+    found.map_or_else(|e| e.kind() != ErrorKind::WouldBlock, |n| n == 0)
 }
 
 /// What comes through a connection.
@@ -1210,8 +1292,8 @@ struct Hand {
     turn: Mutex<usize>,
     turned: Condvar,
     asked: Mutex<HashMap<String, usize>>,
-    /// The connections that there are, by number, and how many there have been.
-    open: Mutex<(HashMap<u64, TcpStream>, u64)>,
+    open: Mutex<Vec<Open>>,
+    opened: AtomicU64,
     is_plugged: AtomicBool,
     is_mute: AtomicBool,
     last: Mutex<Option<(View, Arc<Picture>)>>,
@@ -1224,37 +1306,39 @@ impl Hand {
         phone
     }
 
-    /// The number of this connection. None if there are too many already.
+    /// The number of this connection. None if there is no place for it. Who has not shown the token gives its place up.
     fn let_in(&self, stream: &TcpStream) -> Option<u64> {
-        let (open, many) = &mut *lock(&self.open);
+        let mut open = lock(&self.open);
         if open.len() >= MOST_CONNECTIONS {
-            return None;
+            let stranger = open.iter().position(|o| !o.is_known)?;
+            let _ = open.remove(stranger).stream.shutdown(Shutdown::Both);
         }
-        *many += 1;
-        open.insert(*many, stream.try_clone().ok()?);
-        Some(*many)
+        let number = self.opened.fetch_add(1, Ordering::SeqCst);
+        open.push(Open { number, stream: stream.try_clone().ok()?, is_known: false });
+        Some(number)
     }
 
+    /// Answers until the other side leaves.
     fn attend(&self, stream: TcpStream) {
-        let mut incoming = Incoming { stream, got: Vec::new() };
+        let Some(number) = self.let_in(&stream) else {
+            return Incoming { stream, got: Vec::new() }.finish(&refusal(503, "busy", "too many connections are open"));
+        };
+        self.converse(number, Incoming { stream, got: Vec::new() });
+        lock(&self.open).retain(|o| o.number != number);
+    }
+
+    fn converse(&self, number: u64, mut incoming: Incoming) {
         while let Some(head) = incoming.head() {
-            let request = match head.map(|head| Request::read(&head)) {
-                Ok(Some(request)) => request,
-                Ok(None) => return incoming.finish(&bad("it is not a request")),
+            let request = match head.and_then(|head| Request::read(&head, &self.token)) {
+                Ok(request) => request,
                 Err(answer) => return incoming.finish(&answer),
             };
-            // Before reading the rest.
-            if request.header("authorization").and_then(|v| v.strip_prefix("Bearer ")) != Some(self.token.as_str()) {
-                return incoming.finish(&refusal(401, "no_token", "the token is missing"));
-            }
-            if request.header("origin").is_some() {
-                return incoming.finish(&refusal(403, "from_a_page", "it does not answer web pages"));
-            }
+            lock(&self.open).iter_mut().filter(|o| o.number == number).for_each(|o| o.is_known = true);
             let body = match incoming.body(&request) {
                 Ok(body) => body,
                 Err(answer) => return incoming.finish(&answer),
             };
-            let answer = self.answer(&request, &body);
+            let answer = self.answer(&request, &body, &incoming.stream);
             while self.is_mute.load(Ordering::SeqCst) && self.is_plugged.load(Ordering::SeqCst) {
                 sleep(2.0);
             }
@@ -1264,7 +1348,7 @@ impl Hand {
         }
     }
 
-    fn answer(&self, request: &Request, body: &[u8]) -> Answer {
+    fn answer(&self, request: &Request, body: &[u8], from: &TcpStream) -> Answer {
         match request.method.as_str() {
             "GET" => {
                 *lock(&self.asked).entry(request.path.clone()).or_default() += 1;
@@ -1273,7 +1357,7 @@ impl Hand {
                 self.question(request)
             }
             "POST" => match read_order(&request.path, body) {
-                Ok(what) => self.order(what),
+                Ok(what) => self.order(what, from),
                 Err(answer) => answer,
             },
             _ => not_found(),
@@ -1287,7 +1371,7 @@ impl Hand {
             "/v1/hello" => said(200, &json!({"hand": 1, "system": "iOS 27.0", "model": "iPhone18,1", "simulator": true})),
             "/v1/state" => said(200, &phone.state()),
             "/v1/apps" => {
-                let apps: Vec<_> = phone.apps.iter().skip(1).map(|a| json!({"id": a.id, "name": a.name})).collect();
+                let apps: Vec<_> = phone.apps.iter().filter(|a| a.is_listed).map(|a| json!({"id": a.id, "name": a.name})).collect();
                 said(200, &json!({"apps": apps}))
             }
             "/v1/screen" | "/v1/at" | "/v1/controls" | "/v1/value" if phone.is_locked => locked(),
@@ -1311,8 +1395,8 @@ impl Hand {
     }
 
     fn screen(&self, request: &Request) -> Answer {
-        let quality = request.asked("quality").map_or(Some(60), |q| q.parse::<u8>().ok()).filter(|q| (1..=100).contains(q));
-        let Some(quality) = quality else { return bad("quality goes from 1 to 100") };
+        let quality = if request.asked("quality").is_some() { request.number("quality") } else { Some(60.0) };
+        let Some(quality) = quality.filter(|q| (1.0..=100.0).contains(q)) else { return bad("quality goes from 1 to 100") };
         let (view, headers) = {
             let phone = self.phone();
             let [w, h] = phone.turned();
@@ -1321,7 +1405,7 @@ impl Hand {
             if !cover.is_empty() {
                 headers.push(("X-Cover", cover.join(";")));
             }
-            (phone.view(quality), headers)
+            (phone.view(quality as u8), headers)
         };
         // Drawing it takes a while, and the phone goes on meanwhile.
         let kept = lock(&self.last).as_ref().filter(|(of, _)| *of == view).map(|(_, picture)| picture.clone());
@@ -1336,7 +1420,7 @@ impl Hand {
         Answer { status: 200, headers, body: shot.jpeg.clone() }
     }
 
-    fn order(&self, what: What) -> Answer {
+    fn order(&self, what: What, from: &TcpStream) -> Answer {
         let n = {
             let words = self.phone().words(&what);
             let mut orders = lock(&self.orders);
@@ -1349,7 +1433,8 @@ impl Hand {
             turn = self.turned.wait(turn).unwrap_or_else(|e| e.into_inner());
         }
         drop(turn);
-        let answer = self.obey(n, &what);
+        // Who asked for it may have gone while it waited: then it does not begin.
+        let answer = if has_left(from) { refusal(504, "timeout", "nobody waits for it") } else { self.obey(n, &what) };
         {
             let mut orders = lock(&self.orders);
             (orders[n].ended, orders[n].status) = (Some(Instant::now()), Some(answer.status));
@@ -1361,8 +1446,11 @@ impl Hand {
 
     fn obey(&self, n: usize, what: &What) -> Answer {
         let began = Instant::now();
-        let (reached, lands_ms, confirms_ms) = {
+        let (reached, lasts_ms, lands_ms, confirms_ms) = {
             let mut phone = self.phone();
+            if let Some(happens) = phone.surprises.pop_front() {
+                happens(&mut phone);
+            }
             // It can have been waiting: what is under the finger is what there is now.
             lock(&self.orders)[n].words = phone.words(what);
             if let Some(refusal) = phone.objection(what) {
@@ -1370,9 +1458,9 @@ impl Hand {
             }
             lock(&self.orders)[n].began = Some(began);
             let reached = if let What::Touch { fingers, .. } = what { phone.at(fingers[0][0][0], fingers[0][0][1]) } else { Vec::new() };
-            (reached, phone.lands_ms, phone.confirms_ms)
+            (reached, what.lasts_ms(phone.letter_ms), phone.lands_ms, phone.confirms_ms)
         };
-        sleep(what.lasts_ms() + lands_ms);
+        sleep(lasts_ms + lands_ms);
         self.phone().happen(what, &reached);
         sleep(confirms_ms - lands_ms);
         said(200, &json!({"ms": began.elapsed().as_millis() as u64}))
@@ -1402,6 +1490,7 @@ impl Fake {
             turned: Condvar::new(),
             asked: Mutex::default(),
             open: Mutex::default(),
+            opened: AtomicU64::new(0),
             is_plugged: AtomicBool::new(false),
             is_mute: AtomicBool::new(false),
             last: Mutex::default(),
@@ -1421,17 +1510,38 @@ impl Fake {
 
     /// Writes in this folder the file for `phone --link`, as `phone/ios/start` does, and says where it is.
     pub fn link(&self, folder: &Path) -> PathBuf {
+        self.write_link(folder, json!({"place": "local", "port": self.port, "token": self.token()}))
+    }
+
+    /// The same, as with a real iPhone: the Mac says in it which apps there are, by identifier and name.
+    pub fn link_with_apps(&self, folder: &Path, apps: &[(&str, &str)]) -> PathBuf {
+        let apps: Vec<_> = apps.iter().map(|(id, name)| json!({"id": id, "name": name})).collect();
+        self.write_link(folder, json!({"place": "local", "port": self.port, "token": self.token(), "apps": apps}))
+    }
+
+    fn write_link(&self, folder: &Path, link: Value) -> PathBuf {
         let file = folder.join("link.json");
         std::fs::create_dir_all(folder).expect("the folder of the test can be written");
-        std::fs::write(&file, json!({"place": "local", "port": self.port, "token": self.token()}).to_string()).expect("it fits");
+        std::fs::write(&file, link.to_string()).expect("it fits");
         #[cfg(unix)]
         std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o600)).expect("it is of this user");
         file
     }
 
-    /// The phone as it is now, to look at it and to change it.
+    /// The phone as it is now, to look at it and to change it. Who has it twice in the same line would wait for itself for ever: after a
+    /// while, that is a failure.
     pub fn phone(&self) -> MutexGuard<'_, Phone> {
-        self.hand.phone()
+        let until = Instant::now() + Duration::from_secs(10);
+        let mut phone = loop {
+            match self.hand.phone.try_lock() {
+                Ok(phone) => break phone,
+                Err(TryLockError::Poisoned(e)) => break e.into_inner(),
+                Err(TryLockError::WouldBlock) if Instant::now() > until => panic!("the made-up phone is not free: is it twice in a line?"),
+                Err(TryLockError::WouldBlock) => sleep(1.0),
+            }
+        };
+        phone.catch_up();
+        phone
     }
 
     /// What it has been asked to do, in order: also what was refused, and what has not been done yet.
@@ -1447,6 +1557,11 @@ impl Fake {
     /// How many times it has been asked this: `/v1/state`.
     pub fn asked(&self, path: &str) -> usize {
         lock(&self.hand.asked).get(path).copied().unwrap_or(0)
+    }
+
+    /// How many connections there are.
+    pub fn connections(&self) -> usize {
+        lock(&self.hand.open).len()
     }
 
     /// Waits until the phone is so, 5 seconds at most. False if it is not.
@@ -1477,8 +1592,8 @@ impl Fake {
         // It is waiting for somebody to come.
         let _ = TcpStream::connect((Ipv4Addr::LOCALHOST, self.port));
         let _ = door.join();
-        for stream in lock(&self.hand.open).0.values() {
-            let _ = stream.shutdown(Shutdown::Both);
+        for open in lock(&self.hand.open).iter() {
+            let _ = open.stream.shutdown(Shutdown::Both);
         }
     }
 
@@ -1513,12 +1628,8 @@ impl Fake {
                 }
                 let Ok(stream) = stream else { continue };
                 let _ = stream.set_nodelay(true);
-                let Some(n) = hand.let_in(&stream) else { continue };
                 let hand = hand.clone();
-                std::thread::spawn(move || {
-                    hand.attend(stream);
-                    lock(&hand.open).0.remove(&n);
-                });
+                std::thread::spawn(move || hand.attend(stream));
             }
         };
         *lock(&self.door) = Some(std::thread::spawn(door));
