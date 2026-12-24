@@ -3370,6 +3370,7 @@ fn log_command(
             ClickKind::Right => "right",
             ClickKind::Double => "double",
         });
+        fields["named"] = json!(exec.clicked.is_some());
     }
     if let Some(at) = exec.found_at.map(|at| frame.geometry.to_image(at)) {
         fields["at"] = json!([at.x.round(), at.y.round()]);

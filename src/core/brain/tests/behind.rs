@@ -215,6 +215,10 @@ fn the_name_of_a_click_is_not_that_of_the_one_before() {
     s.brain.submit("pulsa los dos botones");
     assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
     assert!(s.asked("You had already sent: click 100 50, on “Ayuda”; click 300 150. If it shows"));
+    // The log says whether there was a name, and not which one: that is of the user's screen.
+    let clicks = s.logged("command_executed");
+    assert_eq!(clicks.iter().map(|e| e["named"].as_bool()).collect::<Vec<_>>(), [Some(true), Some(false)]);
+    assert!(!s.lines.lock().unwrap().iter().any(|line| line.to_string().contains("Ayuda")));
     // The last one is what the screen has to answer to.
     assert!(s.asked(BEFORE));
     s.brain.shutdown();
