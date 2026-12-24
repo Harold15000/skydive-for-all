@@ -1178,3 +1178,85 @@ fn a_task_stopped_while_it_prepares_a_request_does_nothing_else() {
     assert!(late.iter().all(|(_, b, a)| b.is_none_or(|b| b.1 == a.1)), "input after the stop: {late:?}");
     assert!(late.iter().all(|(_, b, a)| b.is_none_or(|b| b.0 == a.0)), "requests after the stop: {late:?}");
 }
+
+/// Told that it is done, the user goes to a window of theirs on another monitor. What the check says there, and the monitors that
+/// it looks at.
+fn checked_from_another_monitor(is_deaf: bool, found: &'static [&'static str]) -> (Session, Arc<Mutex<Vec<Rect>>>) {
+    let several = Several::three();
+    for screen in several.all.lock().unwrap().iter() {
+        screen.is_timed.store(true, Ordering::SeqCst);
+    }
+    let looked: Arc<Mutex<Vec<Rect>>> = Arc::default();
+    let (seen, is_first) = (looked.clone(), AtomicBool::new(true));
+    let mut model = ScriptedModel::new(move |r| {
+        if is_first.swap(false, Ordering::SeqCst) {
+            return vec!["click 100 50".into(), "done".into()];
+        }
+        let mut seen = seen.lock().unwrap();
+        seen.push(r.frame.geometry.display);
+        if seen.len() == 1 { found.iter().map(|l| l.to_string()).collect() } else { vec!["done".into()] }
+    });
+    model.line_ms = 5.0;
+    let s = over(&several, model);
+    s.desktop.is_deaf.store(is_deaf, Ordering::SeqCst);
+    s.brain.submit("pulsa el botón");
+    until("the click", || !s.sent().is_empty());
+    several.one("main").paint(0.5, 1.0, 60);
+    until("told", || s.kinds().contains(&EventKind::Told));
+    if !is_deaf {
+        s.brain.user_input(Rejection::TakeoverClick, true);
+    }
+    s.desktop.bring(77, 12, "chat", Rect::new(-400.0, -40.0, 400.0, 240.0));
+    *several.here.lock().unwrap() = "left".into();
+    (s, looked)
+}
+
+#[test]
+fn the_check_stays_on_the_monitor_of_the_task() {
+    for (is_deaf, found) in [(true, &["done"]), (false, &["done"]), (true, &["wait 100"]), (false, &["wait 100"])] {
+        let (s, looked) = checked_from_another_monitor(is_deaf, found);
+        assert_eq!(s.ending().kind, EventKind::Finished, "{is_deaf} {found:?}: {:?}", s.kinds());
+        let looks = if found[0] == "done" { 1 } else { 2 };
+        assert_eq!(*looked.lock().unwrap(), vec![DISPLAY; looks], "{is_deaf} {found:?}");
+        s.brain.shutdown();
+    }
+}
+
+#[test]
+fn the_check_does_nothing_on_the_monitor_of_the_user() {
+    for is_deaf in [true, false] {
+        let (s, _) = checked_from_another_monitor(is_deaf, &["click 300 200", "key enter", "done"]);
+        assert_eq!(s.ending().kind, EventKind::FinishedUnverified, "{is_deaf}: {:?}", s.kinds());
+        assert_eq!(s.sent().len(), 1, "{is_deaf}: {:?}", s.sent());
+        s.brain.shutdown();
+    }
+}
+
+/// A window that comes up late goes to the monitor that the user asked for, and it gets the keyboard. Not if they have been told
+/// that it is done and are at something else.
+#[test]
+fn a_late_window_is_not_put_in_front_of_the_user() {
+    for is_there in [true, false] {
+        let several = Several::three();
+        for screen in several.all.lock().unwrap().iter() {
+            screen.is_timed.store(true, Ordering::SeqCst);
+        }
+        let mut model = turns(&[&["screen 3", "open_app Calculator"], &["click 30 60", "done"], &["wait 300"]]);
+        model.line_ms = 5.0;
+        let s = over(&several, model);
+        *s.desktop.opens_at.lock().unwrap() = Some(Rect::new(400.0, 0.0, 200.0, 150.0));
+        s.brain.submit("ábreme la calculadora en la pantalla de la derecha y púlsale el botón");
+        until("the click", || !s.sent().is_empty());
+        several.one("right").paint(0.5, 1.0, 60);
+        until("told", || s.kinds().contains(&EventKind::Told));
+        if is_there {
+            s.brain.user_input(Rejection::TakeoverMove, true);
+        }
+        s.desktop.bring(31, CALCULATOR, "calculatorapp", Rect::new(0.0, 0.0, 200.0, 150.0));
+        s.ending();
+        let right = several.one("right").monitor.rect;
+        let moved: &[(u64, Rect)] = if is_there { &[] } else { &[(31, right)] };
+        assert_eq!(*s.desktop.moved.lock().unwrap(), moved, "{is_there}");
+        s.brain.shutdown();
+    }
+}

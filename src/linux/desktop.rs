@@ -154,6 +154,10 @@ impl Desktop for LinDesktop {
         }
     }
 
+    fn hears_user(&self) -> bool {
+        self.watch.get().is_some_and(|watch| watch.hears_user())
+    }
+
     fn target(&self, _at: Point) -> Target {
         Target::default()
     }

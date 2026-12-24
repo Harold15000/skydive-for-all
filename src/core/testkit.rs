@@ -16,9 +16,9 @@ use super::screens::{Listed, Monitor, places};
 
 pub const DISPLAY: Rect = Rect::new(0.0, 0.0, 400.0, 200.0);
 
-/// What was sent. The second field acts as a pressed talk key.
+/// What was sent. The second field acts as a pressed talk key, and the third one, as a watcher of the user that is lost.
 #[derive(Default)]
-pub struct Recorder(pub Mutex<Vec<InputAction>>, pub std::sync::atomic::AtomicBool);
+pub struct Recorder(pub Mutex<Vec<InputAction>>, pub AtomicBool, pub AtomicBool);
 
 impl Recorder {
     pub fn hold_keys(&self, held: bool) {
@@ -34,6 +34,10 @@ impl InputSink for Recorder {
 
     fn keys_held(&self) -> bool {
         self.1.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn check_listening(&self) -> Result<(), Rejection> {
+        if self.2.load(Ordering::SeqCst) { Err(Rejection::ListeningLost) } else { Ok(()) }
     }
 }
 
@@ -256,6 +260,10 @@ pub struct FakeDesktop {
     pub controls: Mutex<Vec<Control>>,
     /// The window with the keyboard, when it is not the first one of its app: Windows says which one it is.
     pub keyboard_on: Mutex<Option<u64>>,
+    /// Nobody tells what the user does with their hands, as on some Linux.
+    pub is_deaf: AtomicBool,
+    /// How many times it was asked to listen to the user.
+    pub expected: AtomicUsize,
 }
 
 /// The process of the calculator, and the first window it opens.
@@ -299,6 +307,8 @@ impl FakeDesktop {
             moved: Mutex::default(),
             controls: Mutex::default(),
             keyboard_on: Mutex::new(None),
+            is_deaf: AtomicBool::new(false),
+            expected: AtomicUsize::new(0),
         }
     }
 
@@ -332,6 +342,14 @@ impl FakeDesktop {
 }
 
 impl Desktop for FakeDesktop {
+    fn expect_user(&self) {
+        self.expected.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn hears_user(&self) -> bool {
+        !self.is_deaf.load(Ordering::SeqCst)
+    }
+
     fn target(&self, at: Point) -> Target {
         let controls = self.controls.lock().unwrap();
         let mut under = controls.iter().rev().filter(|c| c.bounds.contains(at));

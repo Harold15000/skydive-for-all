@@ -1621,7 +1621,10 @@ it is for that one",
             let now = now_ms();
             if (self.early_wakes < 2 || self.placing.is_some()) && now - asked_front >= FRONT_EVERY_MS {
                 asked_front = now;
-                self.placed = self.place_opened().or(self.placed);
+                // Not once the user has been told that it is done: the computer can be theirs.
+                if self.gate.is_working() {
+                    self.placed = self.place_opened().or(self.placed);
+                }
                 if self.early_wakes < 2 && self.came_up_elsewhere(seen, in_front) {
                     self.early_wakes += 1;
                     self.woke_early = true;
@@ -2358,6 +2361,21 @@ mod tests {
         // What was asked before the next click is not its answer.
         assert!(exec.perform(&Step::parse("click 100 50").unwrap(), &ctx).ran());
         assert!(!exec.has_answered());
+    }
+
+    /// The button of the reply before, which the pointer had lit up, goes back to normal when the pointer leaves it.
+    #[test]
+    fn the_button_that_the_pointer_leaves_is_no_answer() {
+        let (mut exec, _, frames, mut ctx) = setup(7);
+        assert!(exec.perform(&Step::parse("click 100 50").unwrap(), &ctx).ran());
+        sleep_ms(1_050.0);
+        show(&frames, Rect::new(85.0, 45.0, 30.0, 9.0));
+        (ctx.turn, ctx.frame) = (2, frames.latest().unwrap());
+        assert!(exec.perform(&Step::parse("click 300 150").unwrap(), &ctx).ran());
+        show(&frames, Rect::new(285.0, 145.0, 30.0, 9.0));
+        assert!(!exec.has_answered(), "only the two buttons");
+        show(&frames, Rect::new(200.0, 20.0, 60.0, 10.0));
+        assert!(exec.has_answered());
     }
 
     #[test]

@@ -63,6 +63,10 @@ pub trait Desktop: Send + Sync {
     /// A guide waits for what the user does, or may be about to: where that is not always heard (Linux), listen to it for
     /// some seconds more.
     fn expect_user(&self) {}
+    /// Whether somebody would know that the user is using the mouse or the keyboard, at least after `expect_user`.
+    fn hears_user(&self) -> bool {
+        true
+    }
     fn target(&self, at: Point) -> Target;
     /// What has this name, or may have it, in the window in front and in the ones that its app has over it: each one after those
     /// that contain it. A system that cannot look for it gives nothing, and there `click_when` is not offered.

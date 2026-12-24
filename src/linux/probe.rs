@@ -297,7 +297,8 @@ fn activity(seconds: f64) -> Result<String, String> {
     let compositor = Compositor::detect();
     let until = now_ms() + seconds * 1000.0;
     let mut pointer = compositor.cursor();
-    super::idle::listen(&|| now_ms() < until, &mut |began| {
+    let at_rest = || println!("{:.0} at rest: from here on it tells", now_ms());
+    super::idle::listen(&|| now_ms() < until, &at_rest, &mut |began| {
         let at = compositor.cursor();
         let moved = std::mem::replace(&mut pointer, at) != at;
         println!("{:.0} since {began:.0}, the pointer {}", now_ms(), if moved { "moved" } else { "did not move" });
@@ -317,10 +318,14 @@ fn watcher(seconds: f64) -> Result<String, String> {
         },
     )?;
     println!("source={}", w.source().name());
+    let mut heard = false;
     let until = now_ms() + seconds * 1000.0;
     while now_ms() < until {
         // As while a guide waits for the user: it also says when they type.
         w.guiding();
+        if std::mem::replace(&mut heard, w.hears_user()) != heard {
+            println!("{:.0} {}", now_ms(), if heard { "it hears the user" } else { "it does not hear the user" });
+        }
         sleep_ms(200.0);
     }
     Ok("end".into())
