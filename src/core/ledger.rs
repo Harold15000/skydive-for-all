@@ -87,6 +87,8 @@ pub enum NoteResult {
 #[derive(Clone, Debug, Default)]
 pub struct Ledger {
     pub instructions: Vec<String>,
+    /// What time it was with each of them, for «tomorrow» or «in ten minutes».
+    times: Vec<Option<String>>,
     pub actions: Vec<ActionRecord>,
     /// What the model noted about screens it no longer sees. Task content: memory only, never logged.
     pub notes: Vec<String>,
@@ -141,14 +143,16 @@ impl Ledger {
         Some(text)
     }
 
-    pub fn told(&mut self, text: &str) {
+    pub fn told(&mut self, text: &str, time: Option<String>) {
         self.instructions.push(text.to_string());
+        self.times.push(time);
     }
 
     /// The same phrase, transcribed again: replaces the last instruction.
     pub fn told_again(&mut self, text: &str) {
         self.instructions.pop();
-        self.told(text);
+        let time = self.times.pop().flatten();
+        self.told(text, time);
     }
 
     /// More words from the same phrase: follows the last instruction.
@@ -158,7 +162,7 @@ impl Ledger {
                 last.push(' ');
                 last.push_str(text);
             }
-            None => self.told(text),
+            None => self.told(text, None),
         }
     }
 
@@ -214,7 +218,9 @@ impl Ledger {
             if found.is_empty() { "nothing".to_string() } else { found.join(", ") }
         };
         // The first words say what it is about: they always go whole, as they came. Of the ones that followed, the newest.
-        let words = match self.instructions.split_first() {
+        let with_time = |(words, time): (&String, &Option<String>)| time.as_ref().map_or(words.clone(), |t| format!("({t}) {words}"));
+        let instructions: Vec<String> = self.instructions.iter().zip(&self.times).map(with_time).collect();
+        let words = match instructions.split_first() {
             Some((first, rest)) if !rest.is_empty() => format!("{first}\nThen: {}", newest(rest, "\nThen: ", INSTRUCTIONS_LIMIT)),
             first => first.map(|(first, _)| first.clone()).unwrap_or_default(),
         };
@@ -310,7 +316,7 @@ mod tests {
     #[test]
     fn notes_and_summary() {
         let mut l = Ledger::default();
-        l.told("open notepad");
+        l.told("open notepad", None);
         let a = l.queue("open_app notepad");
         l.settle(a, ActionState::Sent);
         let b = l.queue("type Ana");
@@ -341,9 +347,9 @@ mod tests {
     fn what_a_task_is_about_is_not_lost_among_the_words_that_follow() {
         let mut l = Ledger::default();
         let list = format!("write these guests:\n{}", "Ana Ruiz\n".repeat(900));
-        l.told(&list);
+        l.told(&list, None);
         for i in 0..300 {
-            l.told(&format!("next, number {i}"));
+            l.told(&format!("next, number {i}"), None);
         }
         let text = l.summary("PC");
         assert!(text.starts_with(&format!("Instruction: {list}\nThen: …\nThen: next, number ")), "{text}");
@@ -356,6 +362,19 @@ mod tests {
         assert_eq!(newest(&[], " / ", 6), "");
         assert_eq!(one_line("one\n\n  two   three\n"), "one / two three");
         assert_eq!(cut("one\n two  three", 9), "one / tw…");
+    }
+
+    /// «In ten minutes» counts from when it was said.
+    #[test]
+    fn each_instruction_keeps_its_time() {
+        let mut l = Ledger::default();
+        l.told("remind me in", Some("Thursday, 10:00".into()));
+        l.told_again("remind me in ten minutes");
+        l.told("and call Ana", Some("Thursday, 10:05".into()));
+        l.told_more("in one hour");
+        let text = l.summary("PC");
+        let said = "Instruction: (Thursday, 10:00) remind me in ten minutes\nThen: (Thursday, 10:05) and call Ana in one hour\n";
+        assert!(text.starts_with(said), "{text}");
     }
 
     #[test]

@@ -1225,7 +1225,7 @@ if it is still to be done, or end the task."
         // Words that no request has used yet still belong to the task.
         for w in waiting {
             if s.interrupted.is_none() || w.sent.is_some() {
-                s.ledger.told(&w.text);
+                s.ledger.told(&w.text, None);
             }
         }
         let keep = (reason.is_pause() || reason == Rejection::ListeningLost).then(|| reason.text().to_string());
@@ -2029,12 +2029,6 @@ different way is left."
         true
     }
 
-    /// What time it is for the user, for «tomorrow» or «in ten minutes». It goes with the order: in the instructions, which are the
-    /// same for all of them, OpenAI would have to read them again each minute.
-    fn tell_time(&self, history: &mut Vec<Message>) {
-        history.extend((self.options.local_time)().map(|time| Message::user(format!("It is {time}."))));
-    }
-
     /// A long task keeps what came before it, its words, what was done, and the last steps; the images were never here.
     fn compact(&self, s: &mut State) {
         if s.history.len() <= 40 {
@@ -2045,7 +2039,6 @@ different way is left."
         let mut history: Vec<Message> = s.before.iter().cloned().collect();
         s.draft.from = history.len();
         s.last_from = s.draft.from;
-        self.tell_time(&mut history);
         history.push(Message::user(format!("The task so far.\n{}", s.ledger.summary(self.options.os.owner_machine()))));
         history.extend(found);
         history.extend(tail);
@@ -2091,9 +2084,11 @@ have changed things since, so only the new image counts. Never repeat what was s
                 s.draft.said.push(words.text.clone());
                 s.draft.is_searched = false;
             }
-            if continues || matches!(words.said, Said::Whole | Said::Live) {
-                self.tell_time(&mut s.history);
-            }
+            // What time it is for the user, for «tomorrow» or «in ten minutes». It goes with the order: in the instructions, which
+            // are the same for all of them, OpenAI would have to read them again each minute.
+            let is_new = continues || matches!(words.said, Said::Whole | Said::Live);
+            let time = if is_new { (self.options.local_time)() } else { None };
+            s.history.extend(time.as_ref().map(|time| Message::user(format!("It is {time}."))));
             let lead = match words.said {
                 _ if continues => "The user gives control back: go on with that task.",
                 Said::Whole if opens => "Instruction: ",
@@ -2133,7 +2128,7 @@ have changed things since, so only the new image counts. Never repeat what was s
             } else {
                 s.acted = false;
                 s.refusal = None;
-                s.ledger.told(&words.text);
+                s.ledger.told(&words.text, time);
             }
             s.utterance = words.utterance;
             s.task_log.write(

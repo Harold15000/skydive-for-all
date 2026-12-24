@@ -1042,6 +1042,25 @@ fn a_task_that_is_summed_up_keeps_what_was_asked_before() {
     s.brain.shutdown();
 }
 
+/// «In ten minutes» counts from when it was said, also when the task is summed up long after.
+#[test]
+fn a_task_that_is_summed_up_keeps_the_time_of_the_order() {
+    static MINUTE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let turn = std::sync::atomic::AtomicUsize::new(0);
+    let model = ScriptedModel::new(move |_| match turn.fetch_add(1, Ordering::SeqCst) {
+        i if i < 40 => vec![format!("type word{i}")],
+        _ => vec!["done".into()],
+    });
+    let s = session_tuned(model, Arc::new(Lessons::in_memory()), Arc::new(Memory::in_memory(Os::Windows)), |o| {
+        o.local_time = || Some(format!("Thursday, 10:{:02}", MINUTE.fetch_add(1, Ordering::SeqCst)));
+    });
+    s.brain.submit("remind me in ten minutes");
+    s.ending();
+    let last = told(&s).pop().unwrap();
+    assert!(last[0].starts_with("The task so far.\nInstruction: (Thursday, 10:00) remind me in ten minutes\n"), "{}", last[0]);
+    s.brain.shutdown();
+}
+
 #[test]
 fn a_task_that_was_paused_and_goes_on_is_told_once() {
     let s = slow_session(150.0, |r| if last_user(r).contains("go on") { vec!["done".into()] } else { vec!["ask_user which one?".into()] });
