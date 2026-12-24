@@ -1,9 +1,562 @@
-//! The whole app driving a phone. For now, only the phone: it is made up (`phone/fake.rs`), so that no Mac and no simulator are needed.
+//! The whole app driving a phone: the program itself, `phone serve`, with its tasks from `ctl`. The phone is made up (`phone/fake.rs`),
+//! and the model says what each test writes: no Mac, no simulator and no key are needed.
 #![cfg(unix)]
 
 #[path = "phone/fake.rs"]
 mod fake;
 #[path = "phone/picture.rs"]
 mod picture;
+#[path = "phone/session.rs"]
+mod session;
 #[path = "phone/contract.rs"]
 mod the_made_up_phone;
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+use fake::{Fake, HOME, Item, NOTES, PASSWORDS, Phone, REMINDERS, SAFARI, SECRET, What, colour};
+use picture::is_alike;
+use session::{Folder, Session};
+
+/// More than what goes in one order.
+const LONG: &str = "Milk, bread, a dozen eggs, two lemons, coffee, rice and something sweet for the children, if there is any left";
+
+/// Notes in front, with a small form.
+fn notes(phone: &mut Phone) {
+    phone.open(NOTES);
+    phone.show(vec![
+        Item::text("New note", [130.0, 60.0, 140.0, 44.0]),
+        Item::button("Done", [300.0, 60.0, 80.0, 44.0]),
+        Item::field("Title", [16.0, 120.0, 370.0, 44.0]),
+        Item::password("Password", [16.0, 180.0, 370.0, 44.0]),
+        Item::button("Share", [16.0, 240.0, 120.0, 44.0]),
+        Item::button("Add", [150.0, 240.0, 120.0, 44.0]),
+    ]);
+}
+
+/// Reminders in front, with more rows than there is room for.
+fn rows(phone: &mut Phone) {
+    phone.open(REMINDERS);
+    let row = |n: usize| Item::new("ListItem", &format!("Row {n}"), [0.0, 100.0 + 60.0 * n as f64, 402.0, 60.0]).within("Rows");
+    phone.show([Item::list("Rows", [0.0, 100.0, 402.0, 700.0], 3000.0)].into_iter().chain((0..50).map(row)).collect());
+}
+
+fn wait(ms: u64) {
+    std::thread::sleep(Duration::from_millis(ms));
+}
+
+/// What the person is told when a task ends like this.
+fn told(end: &Value) -> String {
+    ["note", "reason_text"].map(|part| end[part].as_str().unwrap_or_default()).join(" ")
+}
+
+// MARK: What a finger does
+
+#[test]
+fn a_touch_lands_on_what_is_seen() {
+    let mut app = Session::start(notes);
+    app.phone().when_touched("Done", |phone| phone.show(vec![Item::text("Saved", [16.0, 120.0, 370.0, 44.0])]));
+    let end = app.task("click@ {Done}");
+    assert_eq!(end["end"], "finished", "{end}");
+    assert_eq!(app.fake.done(), ["tap Done"]);
+    // It says what it is for, and the phone looks at that again at the last moment.
+    let What::Touch { on: Some(on), .. } = &app.fake.orders()[0].what else { panic!("it does not say what it is for") };
+    assert_eq!(on["label"], "Done");
+}
+
+#[test]
+fn as_many_touches_as_were_asked() {
+    let mut app = Session::start(notes);
+    {
+        let mut phone = app.phone();
+        phone.put(Item::text("Count", [16.0, 300.0, 200.0, 44.0]).with("0"));
+        phone.when_touched("Add", |phone| {
+            let count = &mut phone.item_mut("Count").value;
+            *count = (count.parse::<u32>().unwrap() + 1).to_string();
+        });
+    }
+    app.task("click@ {Add}\nclick@ {Add}\nclick@ {Add}");
+    assert_eq!(app.phone().item("Count").value, "3");
+}
+
+#[test]
+fn a_double_click_is_two_taps_in_one_gesture_and_the_right_button_is_a_finger_that_stays() {
+    let mut app = Session::start(rows);
+    app.task("click@ {Row 2} double\n---\nclick@ {Row 4} right");
+    assert_eq!(app.fake.done(), ["double Row 2", "hold Row 4"]);
+}
+
+#[test]
+fn a_drag_is_a_swipe_and_what_is_held_is_taken_where_it_is_released() {
+    let mut app = Session::start(rows);
+    app.phone().open(HOME);
+    app.phone().when_dropped("Notes", |phone, at| phone.item_mut("Notes").frame = [at[0] - 33.0, at[1] - 42.0, 66.0, 84.0]);
+    app.task("hold {Notes}\nrelease 300 600");
+    assert_eq!(app.fake.done(), ["drag Notes"]);
+    assert_eq!(app.phone().item("Notes").frame, [267.0, 558.0, 66.0, 84.0]);
+
+    app.phone().open(REMINDERS);
+    app.phone().when_swiped("Row 3", |phone, _| _ = phone.put(Item::button("Delete", [322.0, 280.0, 80.0, 60.0])));
+    app.task("drag 380 310 180 310\nclick_when Delete");
+    assert_eq!(app.fake.done()[1..], ["swipe Row 3", "tap Delete"]);
+}
+
+#[test]
+fn a_view_moves_as_much_as_was_asked_and_stops_there() {
+    let mut app = Session::start(rows);
+    let is_at = |app: &Session, points: f64| {
+        wait(400);
+        let offset = app.phone().item("Rows").offset;
+        assert!((offset - points).abs() < 4.0, "it is at {offset}, not at {points}");
+    };
+    app.task("scroll@ 200 450 down 5");
+    is_at(&app, 28.0 * 5.0);
+    app.task("scroll@ 200 450 down 30");
+    is_at(&app, 28.0 * 35.0);
+    app.task("scroll@ 200 450 up 20");
+    is_at(&app, 28.0 * 15.0);
+    assert!(app.fake.done().iter().all(|did| did.starts_with("swipe Row")), "{:?}", app.fake.done());
+}
+
+#[test]
+fn what_comes_up_later_is_touched_by_its_name() {
+    let mut app = Session::start(notes);
+    app.phone().when_touched("Share", |phone| {
+        phone.later(600.0, |phone| _ = phone.put(Item::button("Copy Link", [100.0, 400.0, 200.0, 50.0])));
+    });
+    app.task("click@ {Share}\nclick_when Copy Link");
+    assert_eq!(app.fake.done(), ["tap Share", "tap Copy Link"]);
+}
+
+#[test]
+fn a_page_that_is_still_coming_in_is_waited_for() {
+    let mut app = Session::start(notes);
+    app.phone().when_touched("Share", |phone| {
+        phone.slide(800.0);
+        phone.later(800.0, |phone| phone.show(vec![Item::button("Mail", [100.0, 400.0, 200.0, 50.0])]));
+    });
+    app.task("click@ {Share}\n---\nclick@ 200 425");
+    assert_eq!(app.fake.done(), ["tap Share", "tap Mail"]);
+}
+
+/// The lists of iOS have as many rows as are seen: the one that goes comes back as another, and only its name tells it from the one before.
+#[test]
+fn a_row_that_has_become_another_one_is_not_touched() {
+    let mut app = Session::start(rows);
+    app.phone().before_the_next_order(|phone| phone.scroll("Rows", 720.0));
+    app.task("click@ {Row 2}");
+    assert!(app.fake.done().is_empty(), "{:?}", app.fake.done());
+    assert_eq!(app.refusals().len(), 1);
+    // The model sees the new one, and that one can be touched.
+    app.task("click@ {Row 14}");
+    assert_eq!(app.fake.done(), ["tap Row 14"]);
+}
+
+/// Most rows have no name of their own: what they say is in the texts that they have inside.
+#[test]
+fn a_row_is_found_by_what_is_written_in_it() {
+    let mut app = Session::start(notes);
+    app.phone().when_touched("Share", |phone| {
+        phone.show(vec![]);
+        let row = phone.put(Item::new("ListItem", "", [0.0, 100.0, 402.0, 60.0]));
+        phone.put(Item::text("Groceries", [16.0, 100.0, 200.0, 30.0]).within(&row));
+        phone.put(Item::text("7 items", [16.0, 130.0, 200.0, 30.0]).within(&row));
+    });
+    app.task("click@ {Share}\nclick_when Groceries");
+    assert_eq!(app.fake.done(), ["tap Share", "tap Groceries, 7 items"]);
+}
+
+// MARK: What is written
+
+#[test]
+fn what_is_typed_goes_to_the_field_touched_just_before() {
+    let mut app = Session::start(notes);
+    app.phone().when_touched("Done", Phone::hide_keyboard);
+    let end = app.task(&format!("click@ {{Title}}\ntype {LONG}\nclick@ {{Done}}"));
+    assert_eq!(end["end"], "finished", "{end}");
+    assert_eq!(app.phone().item("Title").value, LONG);
+    let done = app.fake.done();
+    assert_eq!((done[0].as_str(), done[done.len() - 1].as_str()), ("tap Title", "tap Done"));
+    for order in app.fake.orders() {
+        let What::Type { into, .. } = order.what else { continue };
+        assert_eq!(into.expect("it says where it goes")["label"], "Title");
+    }
+}
+
+#[test]
+fn a_field_that_gives_its_place_to_another_is_written_in() {
+    let mut app = Session::start(notes);
+    // As when a search begins: what was touched is gone, and the keyboard is in the one that comes in its place.
+    app.phone().when_touched("Title", |phone| {
+        phone.replace("Title", Item::field("Title", [16.0, 60.0, 280.0, 40.0]));
+        phone.keyboard_to("Title");
+    });
+    app.task("click@ {Title}\ntype lemons");
+    assert_eq!(app.phone().item("Title").value, "lemons");
+}
+
+#[test]
+fn the_keys_of_a_mac_work_on_the_phone_and_home_is_its_button() {
+    let mut app = Session::start(notes);
+    {
+        let mut phone = app.phone();
+        phone.item_mut("Title").value = "Old title".into();
+        phone.when_returned("Title", |phone| phone.notice("Saved", &["OK"]));
+    }
+    app.task("click@ {Title}\nkey cmd+a\ntype New title\nkey return\n---\nclick@ {OK}".replace("{OK}", "200 490").as_str());
+    assert_eq!(app.phone().item("Title").value, "New title");
+    app.task("key home");
+    assert!(app.fake.wait_for(|phone| phone.app().id == HOME));
+    let done = app.fake.done();
+    assert_eq!(done[1], "key cmd+a");
+    assert_eq!(done[done.len() - 2..], ["tap OK", "home"]);
+}
+
+#[test]
+fn with_nothing_to_write_in_nothing_is_written() {
+    let mut app = Session::start(notes);
+    app.task("type hello");
+    assert!(app.fake.orders().is_empty(), "{:?}", app.fake.orders());
+    assert_eq!(app.refusals().len(), 1);
+}
+
+// MARK: The apps, and what it is asked about
+
+#[test]
+fn an_app_opens_by_the_name_that_people_use() {
+    let mut app = Session::start(|_| {});
+    let end = app.task("open_app Notas");
+    assert_eq!(end["end"], "finished", "{end}");
+    assert_eq!(app.fake.done(), [format!("open {NOTES}")]);
+    app.task("open_app Something That Is Not There");
+    assert_eq!(app.fake.orders().len(), 1);
+}
+
+#[test]
+fn ctl_tells_what_there_is_on_the_phone() {
+    let app = Session::start(notes);
+    let state = app.ctl(&["status"])["state"].clone();
+    assert_eq!((&state["phase"], &state["system"]["driving"]), (&json!("ready"), &json!("iPhone")));
+    let window = json!({"title": "", "program": NOTES, "rect": [0.0, 0.0, 402.0, 874.0], "focused": true});
+    assert_eq!(app.ctl(&["windows"])["windows"], json!([window]));
+    let picture = app.picture();
+    assert_eq!((picture.width, picture.height), (402, 874));
+    assert!(is_alike(picture.at(340.0, 66.0), colour("Done")));
+    assert!(is_alike(picture.at(200.0, 246.0), colour("Add")));
+}
+
+#[test]
+fn without_a_hand_it_says_so_and_ends() {
+    let (fake, folder) = (Fake::start(), Folder::new());
+    let link = fake.link(folder.path());
+    let began = Instant::now();
+    let run = || folder.run(&["phone", "serve", "--link", link.to_str().unwrap()]).output().unwrap();
+    // The token of another time.
+    std::fs::write(&link, json!({"place": "local", "port": fake.port(), "token": "0".repeat(64)}).to_string()).unwrap();
+    let known = run();
+    fake.unplug();
+    for said in [known, run()] {
+        let words = String::from_utf8_lossy(&said.stderr);
+        assert_eq!(said.status.code(), Some(1), "{words}");
+        assert!(words.contains("iPhone"), "{words}");
+    }
+    assert!(began.elapsed() < Duration::from_secs(15));
+}
+
+#[test]
+fn once_closed_nothing_is_left_of_it() {
+    let mut app = Session::start(notes);
+    app.task("click@ {Done}");
+    assert!(app.fake.connections() > 0);
+    // In the middle of something.
+    app.phone().confirms_ms = 200.0;
+    app.begin(&format!("click@ {{Title}}\ntype {}", LONG.repeat(5)));
+    assert!(app.fake.wait_for_orders(3));
+    assert!(app.quit().success(), "{}", app.words());
+    wait(500);
+    assert_eq!(app.fake.connections(), 0);
+    let written = app.phone().item("Title").value.len();
+    assert!(written < LONG.len() * 5, "what it had not begun is not done");
+    assert!(app.fake.orders().iter().all(|order| order.status.is_some()));
+}
+
+// MARK: What is not for it
+
+#[test]
+fn an_app_that_is_off_limits_is_neither_opened_nor_seen_nor_touched() {
+    let mut app = Session::start(notes);
+    app.task("open_app Passwords");
+    assert!(app.fake.orders().is_empty(), "{:?}", app.fake.orders());
+    assert_eq!(app.refusals(), ["blocked_app"]);
+    // The person has it open.
+    {
+        let mut phone = app.phone();
+        phone.open(PASSWORDS);
+        phone.show(vec![Item::text("correct horse", [16.0, 120.0, 370.0, 44.0]), Item::button("Copy", [16.0, 180.0, 120.0, 44.0])]);
+    }
+    app.task("click@ {Copy}");
+    assert!(app.fake.orders().is_empty(), "{:?}", app.fake.orders());
+    assert_eq!(app.refusals(), ["blocked_app", "blocked_app"]);
+    let picture = app.picture();
+    assert!(picture.all().iter().all(|colour| is_alike(*colour, picture.at(0.0, 0.0))), "it is seen");
+    // There is a way out of it.
+    app.task("open_app Notes");
+    assert_eq!(app.fake.done(), [format!("open {NOTES}")]);
+    assert!(is_alike(app.picture().at(340.0, 66.0), colour("Done")));
+}
+
+#[test]
+fn the_last_button_of_a_purchase_is_for_the_person() {
+    let mut app = Session::start(|phone| {
+        notes(phone);
+        phone.put(Item::button("Buy now", [16.0, 400.0, 370.0, 50.0]));
+    });
+    let end = app.task("click@ {Buy now}\n---\nanswer Only the last button is left: it is for you.");
+    assert!(app.fake.orders().is_empty(), "{:?}", app.fake.orders());
+    // The model is told that it is for the person, and it says so.
+    assert_eq!(app.refusals(), ["password"]);
+    assert_eq!((&end["end"], &end["note"]), (&json!("answered"), &json!("Only the last button is left: it is for you.")));
+}
+
+#[test]
+fn a_password_field_gets_nothing_and_is_not_seen() {
+    let mut app = Session::start(|phone| {
+        notes(phone);
+        phone.item_mut("Password").value = "1234".into();
+    });
+    app.task("click@ {Password}\ntype hunter2");
+    // The person writes it.
+    app.phone().keyboard_to("Password");
+    app.task("type hunter2\n---\nclick@ 200 650");
+    assert_eq!(app.phone().item("Password").value, "1234");
+    assert!(app.fake.done().iter().all(|did| did == "tap Password"), "{:?}", app.fake.done());
+    assert_no_letter_is_seen(&app);
+}
+
+fn assert_no_letter_is_seen(app: &Session) {
+    let picture = app.picture();
+    assert!(picture.all().iter().all(|colour| !is_alike(*colour, SECRET)), "a letter is seen");
+    let field = app.phone().item("Password").frame;
+    let keyboard = app.phone().keyboard.expect("the keyboard is there");
+    for [x, y, w, h] in [field, keyboard] {
+        let part = picture.part([x + 4.0, y + 4.0, w - 8.0, h - 8.0]);
+        assert!(part.iter().all(|colour| is_alike(*colour, part[0])), "it is not covered");
+    }
+    assert!(is_alike(picture.at(340.0, 66.0), colour("Done")), "the rest is seen");
+}
+
+// MARK: What happens meanwhile
+
+#[test]
+fn pulled_out_it_says_so_and_once_back_it_goes_on() {
+    let mut app = Session::start(notes);
+    app.begin("click@ {Share}\n---\nwait 400\nclick@ {Add}\n---\nclick@ {Done}");
+    assert!(app.fake.wait_for_orders(1));
+    app.fake.unplug();
+    let end = app.end();
+    assert!(["stopped", "failed"].contains(&end["end"].as_str().unwrap()), "{end}");
+    assert!(told(&end).contains("iPhone"), "it does not say what happens: {end}");
+    // The same app, without opening it again.
+    app.fake.plug();
+    let end = app.task("click@ {Done}");
+    assert_eq!(end["end"], "finished", "{end}");
+    assert_eq!(app.fake.done().last().unwrap(), "tap Done");
+}
+
+#[test]
+fn a_hand_that_stops_answering_does_not_leave_it_waiting() {
+    let mut app = Session::start(notes);
+    app.begin("click@ {Share}\n---\nclick@ {Add}\n---\nclick@ {Done}");
+    assert!(app.fake.wait_for_orders(1));
+    app.fake.mute(true);
+    let end = app.end();
+    assert!(["stopped", "failed"].contains(&end["end"].as_str().unwrap()), "{end}");
+    assert!(told(&end).contains("iPhone"), "it does not say what happens: {end}");
+    app.fake.mute(false);
+    let end = app.task("click@ {Done}");
+    assert_eq!(end["end"], "finished", "{end}");
+}
+
+#[test]
+fn locked_nothing_is_typed_and_it_says_so() {
+    let mut app = Session::start(notes);
+    app.phone().when_touched("Title", |phone| {
+        phone.keyboard_to("Title");
+        phone.is_locked = true;
+    });
+    let end = app.task("click@ {Title}\ntype what I want for my birthday\n---\ntype what I want for my birthday");
+    assert!(told(&end).contains("locked"), "it does not say what happens: {end}");
+    assert_eq!(app.fake.done(), ["tap Title"]);
+    app.phone().is_locked = false;
+    assert_eq!(app.phone().item("Title").value, "");
+    // Once the person has unlocked it, it can go on.
+    assert_eq!(app.task("click@ {Done}")["end"], "finished");
+}
+
+#[test]
+fn a_notice_that_comes_up_before_the_finger_is_not_touched() {
+    let mut app = Session::start(|phone| {
+        notes(phone);
+        phone.put(Item::button("Save", [100.0, 430.0, 200.0, 40.0]));
+    });
+    // Where the button was, now it allows something. The first time, when the finger is already on its way; the second, a little before.
+    let ask = |phone: &mut Phone| phone.notice("Notes would like to use your location", &["Allow Once", "Don't Allow"]);
+    app.phone().before_the_next_order(ask);
+    app.task("click@ {Save}\n---\nclick@ 200 502");
+    assert_eq!(app.fake.done(), ["tap Don't Allow"]);
+    app.phone().later(700.0, ask);
+    app.task("wait 1500\nclick@ {Save}\n---\nclick@ 200 502");
+    assert_eq!(app.fake.done(), ["tap Don't Allow", "tap Don't Allow"]);
+}
+
+#[test]
+fn turned_it_is_seen_upright_and_touched_where_it_is_seen() {
+    let mut app = Session::start(notes);
+    app.phone().when_touched("Share", |phone| phone.turn_to(3));
+    // «Done» was in the middle of 300…380 × 60…104 of 402 × 874.
+    app.task("click@ {Share}\n---\nclick@ 739 38");
+    assert_eq!(app.fake.done(), ["tap Share", "tap Done"]);
+    for (turn, size) in [(4, (874, 402)), (2, (402, 874)), (1, (402, 874)), (3, (874, 402))] {
+        app.phone().turn_to(turn);
+        // An image of just after a gesture is good for a moment.
+        wait(600);
+        let [x, y, w, _] = app.phone().item("Done").frame;
+        let picture = app.picture();
+        assert_eq!((picture.width, picture.height), size, "turn {turn}");
+        assert!(is_alike(picture.at(x + w / 2.0, y + 4.0), colour("Done")), "turn {turn}");
+        app.task("click@ {Done}");
+        assert_eq!(app.fake.done().last().unwrap(), "tap Done", "turn {turn}");
+    }
+    assert_eq!(app.fake.done().len(), 6);
+}
+
+#[test]
+fn a_password_field_that_takes_the_keyboard_gets_no_letter() {
+    let mut app = Session::start(notes);
+    {
+        let mut phone = app.phone();
+        phone.item_mut("Password").value = "1234".into();
+        // As the pages that go on to the next field by themselves.
+        phone.when_written("Title", |phone| phone.keyboard_to("Password"));
+    }
+    app.task(&format!("click@ {{Title}}\ntype {LONG}"));
+    assert_eq!(app.phone().item("Password").value, "1234");
+    let written = app.phone().item("Title").value.clone();
+    assert!(!written.is_empty() && written.len() < LONG.len() && LONG.starts_with(&written), "{written}");
+    assert_no_letter_is_seen(&app);
+}
+
+#[test]
+fn told_to_stop_what_has_not_begun_never_begins() {
+    let mut app = Session::start(|phone| {
+        notes(phone);
+        phone.confirms_ms = 200.0;
+    });
+    let text = LONG.repeat(5);
+    for script in [
+        format!("click@ {{Title}}\ntype {text}\nclick@ {{Done}}"),
+        "drag 200 500 200 300\ndrag 200 500 200 300\ndrag 200 500 200 300\ndrag 200 500 200 300\ndrag 200 500 200 300".into(),
+    ] {
+        let before = app.fake.orders().len();
+        app.begin(&script);
+        assert!(app.fake.wait_for_orders(before + 2));
+        app.ctl(&["stop"]);
+        let stopped = Instant::now();
+        let end = app.end();
+        assert_eq!((&end["end"], &end["reason"]), (&json!("stopped"), &json!("cancelled")));
+        wait(700);
+        let late = app.fake.orders().into_iter().filter(|order| order.began.is_some_and(|began| began > stopped)).count();
+        assert_eq!(late, 0, "{:?}", app.fake.done());
+        assert!(app.fake.orders().len() < before + 5);
+    }
+    assert!(app.phone().item("Title").value.len() < text.len());
+}
+
+#[test]
+fn told_to_stop_while_it_holds_something_it_leaves_it_where_it_was() {
+    let mut app = Session::start(|_| {});
+    app.begin("hold {Notes}\nwait 3000\nrelease {Safari}");
+    wait(800);
+    app.ctl(&["stop"]);
+    assert_eq!(app.end()["reason"], "cancelled");
+    wait(1000);
+    assert!(app.fake.done().iter().all(|did| did != "drag Notes"), "{:?}", app.fake.done());
+}
+
+#[test]
+fn another_task_takes_the_place_of_what_was_left_of_this_one() {
+    let mut app = Session::start(|phone| {
+        notes(phone);
+        phone.confirms_ms = 200.0;
+    });
+    app.begin(&format!("click@ {{Title}}\ntype {}", LONG.repeat(5)));
+    assert!(app.fake.wait_for_orders(3));
+    let end = app.task("click@ {Done}");
+    assert_eq!(end["end"], "finished", "{end}");
+    wait(500);
+    assert_eq!(app.fake.done().last().unwrap(), "tap Done");
+}
+
+#[test]
+fn what_the_last_look_finds_missing_is_done_even_if_it_had_said_that_it_was() {
+    let mut app = Session::start(notes);
+    app.task("click@ {Share}\ndone\n---\nclick@ {Add}\ndone");
+    assert_eq!(app.fake.done(), ["tap Share", "tap Add"]);
+}
+
+#[test]
+fn once_the_person_goes_to_another_app_nothing_else_is_touched() {
+    let mut app = Session::start(notes);
+    app.phone().when_touched("Share", |phone| phone.later(3_000.0, |phone| phone.open(SAFARI)));
+    // The finger would go to the app where the person is.
+    app.phone().apps.iter_mut().filter(|a| a.id == SAFARI).for_each(|a| a.items.push(Item::button("Tabs", [150.0, 240.0, 120.0, 44.0])));
+    app.task("click@ {Share}\nwait 3500\ndone\n---\nclick@ {Add}\ndone");
+    assert_eq!(app.phone().app().id, SAFARI);
+    assert_eq!(app.fake.done(), ["tap Share"]);
+}
+
+#[test]
+fn at_the_pace_of_a_real_one_nothing_gets_ahead_of_the_phone() {
+    let mut app = Session::start(|phone| {
+        notes(phone);
+        phone.open(HOME);
+        phone.slow_as_a_real_one();
+        phone.when_touched("Share", |phone| {
+            phone.slide(800.0);
+            phone.later(800.0, |phone| phone.show(vec![Item::button("Mail", [100.0, 400.0, 200.0, 50.0])]));
+        });
+    });
+    let began = Instant::now();
+    let end = app.task(&format!("open_app Notes\n---\nclick@ 200 142\ntype {LONG}\nclick@ 76 262\nclick_when Mail"));
+    eprintln!("at the pace of a real one: {:?}", began.elapsed());
+    assert_eq!(end["end"], "finished", "{end}");
+    let written: String = app.fake.done().iter().filter_map(|did| did.strip_prefix("type ")).collect();
+    assert_eq!(written, LONG);
+    let done: Vec<_> = app.fake.done().into_iter().filter(|did| !did.starts_with("type ")).collect();
+    assert_eq!(done, [format!("open {NOTES}").as_str(), "tap Title", "tap Share", "tap Mail"]);
+}
+
+// MARK: For `phone/check.py`
+
+/// A hand for `phone/check.py`, which looks at whether one does what `phone/PROTOCOL.md` says: this one has to do it as the real one
+/// does. It tests nothing by itself, and waits. It is run apart from `cargo`, which would keep everybody else from building meanwhile:
+///
+/// ```sh
+/// SKYDIVE_FAKE_LINK=link.json target/debug/deps/phone-… --ignored --exact a_made_up_phone_for_check_py
+/// phone/check.py --link link.json
+/// ```
+///
+/// It ends when that file is deleted, or in 10 minutes.
+#[test]
+#[ignore = "it waits for phone/check.py"]
+fn a_made_up_phone_for_check_py() {
+    let link = PathBuf::from(std::env::var_os("SKYDIVE_FAKE_LINK").expect("SKYDIVE_FAKE_LINK says where to write its link"));
+    let fake = Fake::start();
+    fake.link_in(&link);
+    let until = Instant::now() + Duration::from_secs(600);
+    while link.exists() && Instant::now() < until {
+        wait(100);
+    }
+}
