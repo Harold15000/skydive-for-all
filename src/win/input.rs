@@ -24,7 +24,7 @@ use crate::core::gate::{InputAction, InputSink};
 use crate::core::geometry::Point;
 use crate::core::rejection::Rejection;
 use crate::keys::{
-    self, EXTRA_INFO, KeyRecord, TEST_INFO, MODIFIER_VKS, WinKey, absolute, chord_records, layout_modifiers, type_gap_ms,
+    self, EXTRA_INFO, KeyRecord, TEST_INFO, MODIFIER_VKS, WinKey, absolute, chord_records, layout_modifiers, type_gap_ms_in,
     us_punctuation, wheel_events,
 };
 
@@ -180,9 +180,10 @@ fn gesture_as_user(gesture: &UserGesture, seen: &mut Seen) -> Result<(), Rejecti
         }
         UserGesture::Key(c) => send_untagged(chord(c)?.iter().map(key).collect())?,
         UserGesture::Text(t) => {
+            let gap = type_gap_here();
             for records in keys::typed(t) {
                 send_untagged(records.iter().map(key).collect())?;
-                sleep_ms(type_gap_ms());
+                sleep_ms(gap);
             }
         }
         UserGesture::Talk(ms) => {
@@ -312,6 +313,11 @@ fn keyboard_owner() -> (HWND, HWND) {
     }
 }
 
+/// The pause between letters in the window that has the keyboard now. It is looked at once per text, not once per letter.
+fn type_gap_here() -> f64 {
+    type_gap_ms_in(&winlist::class_name(keyboard_owner().1))
+}
+
 /// The keyboard is on the clicked window or on something inside it.
 fn holds_keyboard(focus: HWND, clicked: HWND) -> bool {
     // SAFETY: reads over handles that may have died (fails safely).
@@ -397,12 +403,12 @@ impl WinInput {
         Ok(())
     }
 
-    /// One character per call, with its pause. If the user takes over midway, stop there.
+    /// One character per call, with the pause of the window that gets them. If the user takes over midway, stop there.
     fn text(&self, text: &str) -> Result<(), Rejection> {
         self.modifiers_up()?;
         self.settle_click();
         let seen = self.hooks.takeovers();
-        let gap = type_gap_ms();
+        let gap = type_gap_here();
         let characters = keys::typed(text);
         for (i, records) in characters.iter().enumerate() {
             if i > 0 {

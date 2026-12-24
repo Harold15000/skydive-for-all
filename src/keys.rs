@@ -36,11 +36,13 @@ pub const VK_RWIN: u16 = 0x5C;
 pub const MODIFIER_VKS: [u16; 8] = [VK_LSHIFT, VK_RSHIFT, VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN];
 
 /// The pause between one character and the next when typing, on each system: the shortest with which every letter is known to
-/// arrive.
-fn own_type_gap(os: Os) -> f64 {
+/// arrive. On Windows it depends on who gets them: `window` is the class of the window that has the keyboard.
+fn own_type_gap(os: Os, window: &str) -> f64 {
     match os {
+        // 8,580 letters arrived, at rest and with the PC busy, in an edit box, in a rich text one and in the pages of a browser.
+        Os::Windows if keeps_up(window) => 5.0,
         // Notepad of Windows 11 loses or repeats characters that arrive in a burst; one per call with 15 ms between them was exact
-        // in 30 of 30 Freefall tests. Nobody has seen yet whether they all arrive with less.
+        // in 30 of 30 Freefall tests. Nobody has tried less in it, nor in any other window.
         Os::Windows => 15.0,
         // 23,296 letters arrived, at rest and with the computer busy, in the pages of a browser and in a text box of the system. It
         // hardly matters: a piece of text from the executor goes in one event, and the pause is only between two events of a piece.
@@ -52,16 +54,29 @@ fn own_type_gap(os: Os) -> f64 {
     }
 }
 
+/// The classes of the windows in which every letter has been seen to arrive with the short pause: the two text boxes of Windows, and
+/// whatever is made with Chromium, which has the same window in all of them (Chrome, Edge, and the apps that are a page inside).
+/// Capitals do not count in the name of a class, and Windows gives it as whoever registered it wrote it.
+fn keeps_up(window: &str) -> bool {
+    let window = window.to_ascii_lowercase();
+    matches!(window.as_str(), "edit" | "richedit50w" | "chrome_renderwidgethosthwnd") || window.starts_with("chrome_widgetwin_")
+}
+
 /// The one to type with. `SKYDIVE_TYPE_GAP_MS` puts another in its place, and that is how a shorter one is tested without compiling.
 /// It only says how long to wait: whether the user has taken over is looked at between characters all the same.
 pub fn type_gap_ms() -> f64 {
-    type_gap(Os::current(), std::env::var("SKYDIVE_TYPE_GAP_MS").ok().as_deref())
+    type_gap_ms_in("")
+}
+
+/// The one to type with in a window, by its class: empty if it is not known.
+pub fn type_gap_ms_in(window: &str) -> f64 {
+    type_gap(Os::current(), window, std::env::var("SKYDIVE_TYPE_GAP_MS").ok().as_deref())
 }
 
 /// What is not a pause, or is one that nobody would test, is not listened to.
-fn type_gap(os: Os, asked: Option<&str>) -> f64 {
+fn type_gap(os: Os, window: &str, asked: Option<&str>) -> f64 {
     let asked = asked.and_then(|text| text.trim().parse().ok());
-    asked.filter(|ms| (0.0..=100.0).contains(ms)).unwrap_or_else(|| own_type_gap(os))
+    asked.filter(|ms| (0.0..=100.0).contains(ms)).unwrap_or_else(|| own_type_gap(os, window))
 }
 
 /// A Windows key: its virtual code, or the character it types (punctuation depends on the keyboard layout, and is
@@ -428,18 +443,39 @@ mod tests {
     }
 
     #[test]
+    fn windows_types_fast_only_where_every_letter_was_seen_to_arrive() {
+        for window in [
+            "Edit", "RICHEDIT50W", "Chrome_WidgetWin_0", "Chrome_WidgetWin_1", "Chrome_RenderWidgetHostHWND",
+            // The same, as somebody else may have registered them.
+            "EDIT", "RichEdit50W",
+        ] {
+            assert_eq!(type_gap(Os::Windows, window, None), 5.0, "{window}");
+        }
+        // The box of Notepad in Windows 11, the two terminals, Word, Firefox, a box of .NET, an older rich text box, and nobody known.
+        for window in [
+            "RichEditD2DPT", "CASCADIA_HOSTING_WINDOW_CLASS", "ConsoleWindowClass", "_WwG", "MozillaWindowClass",
+            "WindowsForms10.EDIT.app.0.1", "RichEdit20W", "Chrome", "",
+        ] {
+            assert_eq!(type_gap(Os::Windows, window, None), 15.0, "{window}");
+        }
+    }
+
+    #[test]
     fn the_mac_and_linux_type_fast_everywhere() {
-        assert_eq!([Os::Mac, Os::Linux].map(|os| type_gap(os, None)), [5.0, 5.0]);
+        for window in ["", "Edit", "RichEditD2DPT"] {
+            assert_eq!([Os::Mac, Os::Linux].map(|os| type_gap(os, window, None)), [5.0, 5.0]);
+        }
     }
 
     #[test]
     fn a_test_can_ask_for_another_pause_and_what_makes_no_sense_changes_nothing() {
-        for os in [Os::Windows, Os::Mac, Os::Linux] {
-            assert_eq!(type_gap(os, Some("5")), 5.0);
-            assert_eq!(type_gap(os, Some(" 0.5 ")), 0.5);
-            assert_eq!(type_gap(os, Some("0")), 0.0);
+        for (os, window) in [(Os::Windows, "Edit"), (Os::Windows, "RichEditD2DPT"), (Os::Mac, ""), (Os::Linux, "")] {
+            assert_eq!(type_gap(os, window, Some("15")), 15.0);
+            assert_eq!(type_gap(os, window, Some("5")), 5.0);
+            assert_eq!(type_gap(os, window, Some(" 0.5 ")), 0.5);
+            assert_eq!(type_gap(os, window, Some("0")), 0.0);
             for odd in ["", "fast", "5 ms", "-1", "NaN", "inf", "100.1", "1e9"] {
-                assert_eq!(type_gap(os, Some(odd)), type_gap(os, None), "{odd:?}");
+                assert_eq!(type_gap(os, window, Some(odd)), type_gap(os, window, None), "{odd:?}");
             }
         }
     }
