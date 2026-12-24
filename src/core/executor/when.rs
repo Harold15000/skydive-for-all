@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::core::desktop::{Control, plain_name};
+use crate::core::named;
 
 /// The most that it waits for the screen to change.
 const WAIT_MS: f64 = 2_000.0;
@@ -23,7 +24,8 @@ const GLANCE: f32 = 0.5;
 /// The edge of a control, and how different from what is behind it something that can be read is.
 const EDGE: f64 = 3.0;
 const READABLE: f64 = 24.0;
-/// What is there to be clicked, as Windows calls it. A text or an image with that name can be anything.
+/// What is there to be clicked, as Windows calls it. A Mac has its own names for them (`named::CLICKABLE`). A text or an image with
+/// that name can be anything.
 const CLICKABLE: [&str; 9] =
     ["Button", "MenuItem", "Hyperlink", "SplitButton", "CheckBox", "RadioButton", "TabItem", "ListItem", "TreeItem"];
 
@@ -223,8 +225,9 @@ impl Executor {
             return Err(Rejection::StreamStalled.into());
         };
         let wanted = plain_name(name);
+        let is_clickable = |role: &str| CLICKABLE.contains(&role) || named::CLICKABLE.contains(&role);
         let is_it = |c: &Control| {
-            plain_name(&c.name) == wanted && c.is_enabled && CLICKABLE.contains(&c.element.role.as_str()) && !c.bounds.is_empty()
+            plain_name(&c.name) == wanted && c.is_enabled && is_clickable(&c.element.role) && !c.bounds.is_empty()
         };
         let mut named = if wanted.is_empty() { Vec::new() } else { self.desktop.named(name) };
         named.retain(is_it);
@@ -266,8 +269,11 @@ impl Executor {
         let at = centre(&control.bounds);
         // It is in that window or in a menu that it opened, and nothing covers it. Windows knows some menus by the kind of their
         // window. The others are windows that were not there, with entries of a menu in them: a notice has buttons.
+        // On a Mac the menus have their own layer, and what is in the other ones can be seen through: the Dock can take up the
+        // whole screen. If it does cover it, what is at the point says so below.
         let windows = self.desktop.windows();
-        let over = windows.iter().find(|w| !w.is_own && w.bounds.contains(at));
+        let is_see_through = |w: &WindowStamp| self.os == Os::Mac && w.layer > 0 && w.layer != MENU_LAYER;
+        let over = windows.iter().find(|w| !w.is_own && !is_see_through(w) && w.bounds.contains(at));
         let was_there = |w: &WindowStamp| ctx.windows.iter().any(|b| b.id == w.id);
         let is_menu = |w: &WindowStamp| w.layer > 0 || control.element.role == "MenuItem" && !was_there(w);
         let is_there = over.is_some_and(|w| w.id == window.id || w.pid == window.pid && is_menu(w));
@@ -714,6 +720,40 @@ mod tests {
 
         for page in [notice, other] {
             assert!(page.clicks().is_empty());
+        }
+    }
+
+    /// On a Mac some windows of the system are over everything and can be seen through: the one of the Dock can take up the whole
+    /// screen. What really is at a point is told there by accessibility.
+    #[test]
+    fn what_can_be_seen_through_does_not_cover_it_on_a_mac() {
+        // What comes up, the windows over the one of the app (whose they are and in which layer) and what is at the point.
+        for (role, over, on_top, is_clicked) in [
+            ("AXButton", vec![(9, 20)], None, true),
+            ("AXMenuItem", vec![(9, 20), (7, MENU_LAYER)], None, true),
+            // The Dock itself, or a panel that the app has over its window.
+            ("AXButton", vec![(9, 20)], Some("AXDockItem"), false),
+            ("AXButton", vec![(7, 3)], Some("AXGroup"), false),
+            // A window or a menu of another app, and another window of this one.
+            ("AXButton", vec![(8, 0)], None, false),
+            ("AXButton", vec![(8, MENU_LAYER)], None, false),
+            ("AXButton", vec![(7, 0)], None, false),
+        ] {
+            let mut page = Page::new();
+            page.exec.os = Os::Mac;
+            page.desktop.puts(role, "Rename", entry(0));
+            paint(&page.desktop, &page.frames, &[]);
+            for (index, (pid, layer)) in over.iter().enumerate() {
+                let window = WindowStamp { id: 5 + index as u64, pid: *pid, bounds: DISPLAY, is_own: false, layer: *layer };
+                page.desktop.windows.lock().unwrap().insert(0, window);
+            }
+            *page.desktop.keyboard_on.lock().unwrap() = Some(1);
+            if let Some(role) = on_top {
+                page.desktop.puts(role, "", Rect::new(60.0, 40.0, 200.0, 100.0));
+            }
+            let outcome = page.does("click_when Rename");
+            assert_eq!(outcome.code(), (!is_clicked).then_some("covered"), "{role} {over:?} {on_top:?}: {outcome:?}");
+            assert_eq!(page.clicks(), if is_clicked { vec![FIRST] } else { vec![] }, "{role} {over:?} {on_top:?}");
         }
     }
 
