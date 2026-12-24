@@ -771,6 +771,28 @@ mod tests {
         }
     }
 
+    /// Its letters are so faint that nothing stands out: all of it is looked at.
+    #[test]
+    fn a_button_with_nothing_to_read_is_compared_whole() {
+        let faint = Style { ink: PLAIN.fill - 15, ..PLAIN };
+        let now = [("Continue", LEFT, faint)];
+        assert_eq!(Page::finds("Continue", &[], &now), Ok(centre(&LEFT)));
+        for was in [LEFT, RIGHT, Rect::new(33.0, 61.0, 100.0, 24.0)] {
+            assert_eq!(Page::finds("Continue", &[("Continue", was, faint)], &now), Err("not_there".into()), "{was:?}");
+        }
+    }
+
+    /// A list gets one more row, or a bar one more button. It can be any of them, and the last one was there before.
+    #[test]
+    fn one_more_like_those_that_were_there_is_not_told_apart() {
+        let row = |index: usize| Rect::new(200.0, 20.0 + 30.0 * index as f64, 60.0, 20.0);
+        let in_a_bar = |index: usize| Rect::new(20.0 + 80.0 * index as f64, 20.0, 60.0, 20.0);
+        for place in [row as fn(usize) -> Rect, in_a_bar] {
+            let these = |count: usize| (0..count).map(|index| ("Delete", place(index), PLAIN)).collect::<Vec<_>>();
+            assert_eq!(Page::finds("Delete", &these(3), &these(4)), Err("not_there".into()), "{:?}", place(3));
+        }
+    }
+
     /// The model sees the screen smaller, and there a letter that moves by one pixel of the screen is drawn with other greys.
     #[test]
     fn one_pixel_of_the_screen_does_not_make_it_another_one() {
@@ -794,18 +816,84 @@ mod tests {
         }
     }
 
-    /// Delete, in a menu that closes, and the button of the dialog that asks whether to do it.
+    /// Delete, in a menu that closes or in the page, and the button of the dialog that asks whether to do it.
     #[test]
     fn what_was_clicked_can_bring_another_one_with_its_name() {
+        for (role, closes) in [("MenuItem", true), ("Button", false)] {
+            let mut page = Page::new();
+            page.desktop.puts(role, "Delete", entry(0));
+            page.is_seen();
+            assert!(page.does("click 80 70").ran());
+            if closes {
+                page.desktop.controls.lock().unwrap().clear();
+            }
+            page.desktop.puts("Button", "Delete", Rect::new(200.0, 140.0, 80.0, 24.0));
+            paint(&page.desktop, &page.frames, &[]);
+            let outcome = page.does("click_when Delete");
+            assert!(outcome.ran(), "{role}: {outcome:?}");
+            assert_eq!(page.clicks(), [FIRST, Point::new(240.0, 152.0)], "{role}");
+        }
+    }
+
+    /// Many pages make their buttons again whenever something changes. For the system it is another one, and it is the one that was
+    /// clicked: in the same place, with a bar that says how far it has got, or a little further down.
+    #[test]
+    fn a_button_that_the_page_makes_again_was_clicked_already() {
+        let is_made_again = |page: &Page, now: Rect, over: &[Rect]| {
+            page.desktop.controls.lock().unwrap().clear();
+            page.desktop.puts("Text", "Page 2", Rect::new(300.0, 10.0, 60.0, 20.0));
+            page.desktop.puts("Button", "Next", now);
+            paint(&page.desktop, &page.frames, over);
+        };
+        let mut at_work = Page::new();
+        at_work.desktop.puts("Button", "Next", entry(0));
+        at_work.is_seen();
+        assert!(at_work.does("click 80 70").ran());
+        is_made_again(&at_work, entry(0), &[Rect::new(90.0, 62.0, 40.0, 16.0)]);
+
+        let mut further_down = Page::new();
+        assert!(further_down.does("click 40 10").ran());
+        further_down.desktop.puts("Button", "Next", entry(0));
+        paint(&further_down.desktop, &further_down.frames, &[]);
+        assert!(further_down.does("click_when Next").ran());
+        is_made_again(&further_down, entry(2), &[]);
+
+        for (mut page, before) in [(at_work, vec![FIRST]), (further_down, vec![BUTTON, FIRST])] {
+            assert_eq!(page.does("click_when Next").code(), Some("not_there"), "{before:?}");
+            assert_eq!(page.clicks(), before);
+        }
+    }
+
+    /// What one reply clicked in a menu says nothing of the next one, that opens it again for another entry.
+    #[test]
+    fn a_menu_that_opens_again_has_the_same_entries() {
         let mut page = Page::new();
-        page.desktop.puts("MenuItem", "Delete", entry(0));
+        for line in ["click_when Copy", "click_when Paste"] {
+            page.desktop.controls.lock().unwrap().clear();
+            page.is_seen();
+            page.ctx.turn += 1;
+            assert!(page.does("click 40 10").ran());
+            open(&page.desktop, &page.frames, &["Copy", "Paste"]);
+            let outcome = page.does(line);
+            assert!(outcome.ran(), "{line}: {outcome:?}");
+        }
+        assert_eq!(page.clicks(), [BUTTON, FIRST, BUTTON, SECOND]);
+    }
+
+    /// The monitor changes its resolution in the meantime. The images cannot be compared any more, and all of it would look new.
+    #[test]
+    fn nothing_is_clicked_on_a_screen_of_another_size() {
+        let mut page = Page::new();
+        page.desktop.puts("Button", "Save", entry(0));
         page.is_seen();
-        assert!(page.does("click 80 70").ran());
-        page.desktop.controls.lock().unwrap().clear();
-        page.desktop.puts("Button", "Delete", Rect::new(200.0, 140.0, 80.0, 24.0));
-        paint(&page.desktop, &page.frames, &[]);
-        assert!(page.does("click_when Delete").ran());
-        assert_eq!(page.clicks(), [FIRST, Point::new(240.0, 152.0)]);
+        let seen = page.frames.frame().image.clone();
+        sleep_ms(2.0);
+        let mut now = Frame::from_image(seen.clone(), DISPLAY, now_ms());
+        now.original = Some(Arc::new(seen.scaled(300, 150)));
+        *page.frames.0.lock().unwrap() = Some(Arc::new(now));
+        let outcome = page.does("click_when Save");
+        assert!(page.clicks().is_empty(), "{outcome:?}");
+        assert_eq!(outcome.code(), Some("streamStalled"));
     }
 
     /// Send is clicked, and what comes is an error: a notice on top pushes the page down, and the scroll bar, to the left. It is the
@@ -1010,7 +1098,10 @@ mod tests {
         covered.desktop.puts("Pane", "Cookies", Rect::new(60.0, 40.0, 200.0, 100.0));
         assert_eq!(covered.does("click_when Next").code(), Some("covered"));
 
+        // On the monitor below, that the model has not seen: the window takes up both.
         let mut away = Page::new();
+        away.desktop.windows.lock().unwrap()[0].bounds = Rect::new(0.0, 0.0, 400.0, 600.0);
+        (away.ctx.windows, away.ctx.around.in_front) = (Arc::new(away.desktop.windows()), away.desktop.front_window());
         away.desktop.puts("Button", "Next", Rect::new(20.0, 400.0, 120.0, 20.0));
         paint(&away.desktop, &away.frames, &[entry(0)]);
         assert_eq!(away.does("click_when Next").code(), Some("covered"));
@@ -1018,6 +1109,24 @@ mod tests {
         for page in [off, heading, covered, away] {
             assert!(page.clicks().is_empty());
         }
+        // One that has no place is not another one with that name.
+        let mut nowhere = Page::new();
+        nowhere.desktop.puts("Button", "Next", Rect::new(-1.0, -1.0, 0.0, 0.0));
+        open(&nowhere.desktop, &nowhere.frames, &["Next"]);
+        assert!(nowhere.does("click_when Next").ran());
+        assert_eq!(nowhere.clicks(), [FIRST]);
+    }
+
+    /// The capsule steps aside, as for any other click.
+    #[test]
+    fn the_capsule_does_not_cover_it() {
+        let page = Page::new();
+        open(&page.desktop, &page.frames, &["Next"]);
+        let over = WindowStamp { id: 9, pid: 1, bounds: entry(0), is_own: true, layer: 1 };
+        page.desktop.windows.lock().unwrap().insert(0, over);
+        let in_front = page.ctx.around.in_front.as_ref().map(|w| w.id);
+        let found = page.exec.came_up("Next", &page.ctx.frame, in_front, &page.ctx).map(|found| found.at);
+        assert!(found.as_ref().is_ok_and(|at| *at == FIRST), "{found:?}");
     }
 
     /// An open folder of a tree takes up all that is in it, and the card of a list, its buttons: in the middle there can be another
@@ -1240,7 +1349,10 @@ mod tests {
         page.desktop.bring(1, 9, "keepassxc", DISPLAY);
         (page.ctx.front, page.ctx.windows) = (Some(9), Arc::new(page.desktop.windows()));
         open(&page.desktop, &page.frames, &["Copy password"]);
-        assert_eq!(page.does("click_when Copy password").code(), Some("blocked_app"));
+        // Nor does it say whether there is something with that name.
+        for name in ["Copy password", "Delete"] {
+            assert_eq!(page.does(&format!("click_when {name}")).code(), Some("blocked_app"), "{name}");
+        }
         assert!(page.clicks().is_empty());
     }
 }

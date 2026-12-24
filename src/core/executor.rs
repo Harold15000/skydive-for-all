@@ -2114,6 +2114,8 @@ mod tests {
             (vec!["click 300 150", "click 300 150"], Some(150.0), None, vec![true, false], 150.0..400.0),
             // One menu opens another one, and that is where the next click goes.
             (vec!["click 50 50", "click 150 50"], None, Some(menu(10, 100.0)), vec![true, true], 0.0..200.0),
+            // Or somewhere else, and then both have to close.
+            (vec!["click 50 50", "click 300 150"], Some(150.0), Some(menu(10, 100.0)), vec![true, false], 150.0..400.0),
         ] {
             let (_, _, desktop, mut ctx) = one_monitor();
             desktop.windows.lock().unwrap().insert(0, menu(9, 0.0));
@@ -2136,33 +2138,66 @@ mod tests {
         }
     }
 
+    /// What the menu covered is not what the model saw there. The click does not go to it, nor to the menu, which is closing.
+    #[test]
+    fn a_click_on_what_a_menu_covered_waits_for_another_image() {
+        let menu = WindowStamp { id: 9, pid: 7, bounds: Rect::new(0.0, 0.0, 100.0, 100.0), is_own: false, layer: MENU_LAYER };
+        let (_, _, desktop, mut ctx) = one_monitor();
+        desktop.windows.lock().unwrap().insert(0, menu);
+        ctx.windows = Arc::new(desktop.windows());
+        let gate = Arc::new(Gate::new());
+        ctx.run = gate.advance(false, false);
+        gate.accept(ctx.run);
+        let sink = Arc::new(MenuSink { desktop: desktop.clone(), closes_in: Some(150.0), opens: None, swallowed: Mutex::default() });
+        let frames = Arc::new(Frames(Mutex::new(Some(ctx.frame.clone())), Arc::default()));
+        let mut exec = Executor::new(sink.clone(), gate, desktop, frames, Os::Mac);
+        assert!(exec.perform(&Step::parse("key escape").unwrap(), &ctx).ran());
+        assert_eq!(exec.perform(&Step::parse("click 50 50").unwrap(), &ctx).code(), Some("window_changed"));
+        assert!(sink.swallowed.lock().unwrap().is_empty());
+    }
+
     /// An app can have a window in the layer of the menus that is always on top. No click closes it: only the first one waits for it.
     #[test]
     fn what_no_click_closes_is_waited_for_only_once() {
-        let menu = |id| WindowStamp { id, pid: 8, bounds: Rect::new(0.0, 0.0, 100.0, 100.0), is_own: false, layer: MENU_LAYER };
-        let (mut exec, _, desktop, mut ctx) = one_monitor();
-        let mut clicks = |times: usize| {
-            looks(&mut ctx, &desktop);
-            let start = now_ms();
-            for _ in 0..times {
-                let done = exec.perform(&Step::parse("click 300 150").unwrap(), &ctx);
-                assert!(done.ran(), "{done:?}");
-            }
-            now_ms() - start
-        };
-        desktop.windows.lock().unwrap().insert(0, menu(9));
-        let ms = clicks(3);
-        assert!((MENU_CLOSES_MS..MENU_CLOSES_MS + 250.0).contains(&ms), "{ms:.0} ms");
-        // A menu that opens beside it does close, and the next click waits for that one.
-        desktop.windows.lock().unwrap().insert(0, menu(10));
-        let its = desktop.clone();
-        let closes = std::thread::spawn(move || {
-            sleep_ms(150.0);
-            its.windows.lock().unwrap().retain(|w| w.id != 10);
-        });
-        let ms = clicks(2);
-        closes.join().unwrap();
-        assert!((130.0..400.0).contains(&ms), "{ms:.0} ms");
+        let menu = |id, x| WindowStamp { id, pid: 8, bounds: Rect::new(x, 0.0, 100.0, 100.0), is_own: false, layer: MENU_LAYER };
+        // Beside it and on it.
+        for place in ["300 150", "50 50"] {
+            let (mut exec, _, desktop, mut ctx) = one_monitor();
+            let mut clicks = |place: &str, times: usize| {
+                looks(&mut ctx, &desktop);
+                let start = now_ms();
+                for _ in 0..times {
+                    let done = exec.perform(&Step::parse(&format!("click {place}")).unwrap(), &ctx);
+                    assert!(done.ran(), "{place}: {done:?}");
+                }
+                now_ms() - start
+            };
+            let opens = |id, x| desktop.windows.lock().unwrap().insert(0, menu(id, x));
+            let closes = |id| {
+                let its = desktop.clone();
+                std::thread::spawn(move || {
+                    sleep_ms(150.0);
+                    its.windows.lock().unwrap().retain(|w| w.id != id);
+                })
+            };
+            opens(9, 0.0);
+            let ms = clicks(place, 3);
+            assert!((MENU_CLOSES_MS..MENU_CLOSES_MS + 250.0).contains(&ms), "{place}: {ms:.0} ms");
+            // A menu that opens beside it does close, and the next click waits for that one.
+            opens(10, 150.0);
+            let closing = closes(10);
+            let ms = clicks(place, 2);
+            closing.join().unwrap();
+            assert!((130.0..400.0).contains(&ms), "{place}: {ms:.0} ms");
+            // It goes away and it comes back, and this time a click closes it.
+            closes(9).join().unwrap();
+            clicks("300 150", 1);
+            opens(9, 0.0);
+            let closing = closes(9);
+            let ms = clicks("300 150", 2);
+            closing.join().unwrap();
+            assert!((130.0..400.0).contains(&ms), "{place}, again: {ms:.0} ms");
+        }
     }
 
     /// Regression test: a double click by the model in the test folder could open a PDF, which on that PC opens with
@@ -2584,6 +2619,13 @@ mod tests {
         assert!(!exec.has_answered());
         show(&frames, Rect::new(100.0, 50.0, 30.0, 8.0));
         assert!(exec.has_answered());
+        // Also in the field that was clicked.
+        let (mut exec, _, frames, ctx) = setup(7);
+        for line in ["click 100 50", "type hello"] {
+            assert!(exec.perform(&Step::parse(line).unwrap(), &ctx).ran(), "{line}");
+        }
+        show(&frames, Rect::new(90.0, 46.0, 30.0, 8.0));
+        assert!(exec.has_answered());
     }
 
     /// `click`, `type`, `key enter`: the text shows up a moment later, and that says nothing of what the key did.
@@ -2595,6 +2637,8 @@ mod tests {
         }
         show(&frames, Rect::new(90.0, 45.0, 180.0, 9.0));
         assert!(!exec.has_answered());
+        show(&frames, Rect::new(10.0, 45.0, 50.0, 9.0));
+        assert!(!exec.has_answered(), "the field begins far from where it was clicked");
         show(&frames, Rect::new(90.0, 150.0, 180.0, 9.0));
         assert!(exec.has_answered());
     }
@@ -2664,8 +2708,11 @@ mod tests {
         assert!(exec.perform(&Step::parse("key enter").unwrap(), &ctx).ran());
         show(&frames, Rect::new(160.0, 8.0, 80.0, 12.0));
         assert!(!exec.has_answered());
+        show(&frames, Rect::new(145.0, 0.0, 110.0, 34.0));
+        assert!(!exec.has_answered(), "with its shadow");
+        assert!(!exec.has_news(&ctx.frame), "nor is it something that comes up");
         show(&frames, Rect::new(160.0, 100.0, 80.0, 12.0));
-        assert!(exec.has_answered());
+        assert!(exec.has_answered() && exec.has_news(&ctx.frame));
     }
 
     /// Where a click has to go, it steps aside, to the other end of the screen. The newest image by then is the one from before that,
@@ -2697,6 +2744,7 @@ mod tests {
     fn the_capsule_that_changes_size_is_no_answer() {
         const THINKING: Rect = Rect::new(100.0, 4.0, 200.0, 24.0);
         const WORKING: Rect = Rect::new(170.0, 4.0, 60.0, 14.0);
+        const BELOW: Rect = Rect::new(100.0, 170.0, 200.0, 24.0);
         let (mut exec, _, frames, mut ctx, desktop) = setup_with(7, &[]);
         desktop.windows.lock().unwrap().insert(0, capsule(THINKING));
         show(&frames, THINKING);
@@ -2706,6 +2754,23 @@ mod tests {
         show(&frames, WORKING);
         assert!(!exec.has_answered());
         assert!(exec.is_as_seen(&ctx.frame), "the user has done nothing either");
+        // It was below by then, whatever there was in the image of the model and wherever it is now.
+        let (mut exec, _, frames, ctx, desktop) = setup_with(7, &[]);
+        desktop.windows.lock().unwrap().insert(0, capsule(BELOW));
+        assert!(exec.perform(&Step::parse("key enter").unwrap(), &ctx).ran());
+        desktop.windows.lock().unwrap()[0] = capsule(WORKING);
+        show(&frames, BELOW);
+        assert!(!exec.has_answered());
+    }
+
+    /// Where the image is smaller than the screen, the edge of a window can take only a part of a pixel.
+    #[test]
+    fn a_window_takes_every_pixel_that_it_is_in() {
+        let image = Frame::from_image(Bgra::filled(400, 200, 200, 200, 200), Rect::new(0.0, 0.0, 800.0, 400.0), now_ms());
+        let place = place_in(&image, &Rect::new(101.0, 51.0, 100.0, 50.0));
+        for (x, y, is_in) in [(50.0, 25.0, true), (100.0, 50.0, true), (48.0, 25.0, false), (102.0, 50.0, false)] {
+            assert_eq!(place.contains(Point::new(x, y)), is_in, "{x} {y}");
+        }
     }
 
     /// Something that the app draws, on a system where it comes out in the captures, and something that changes in the page.
@@ -2765,6 +2830,33 @@ mod tests {
         assert!(exec.perform(&Step::parse("key enter").unwrap(), &ctx).ran());
         show(&frames, Rect::default());
         assert!(exec.has_answered(), "the menu has closed");
+        // And a notice that came up on its own, where what the app draws does not come out in the captures.
+        let (mut exec, _, frames, ctx) = setup(7);
+        show(&frames, MARK);
+        assert!(exec.perform(&Step::parse("click 100 50").unwrap(), &ctx).ran());
+        show(&frames, Rect::default());
+        assert!(exec.has_answered(), "the notice has closed");
+    }
+
+    /// There can have been marks whatever was sent before: in an earlier reply, or in this one if the newest image is from before that.
+    #[test]
+    fn a_mark_that_goes_away_after_another_command_is_no_answer() {
+        for is_another_reply in [true, false] {
+            let (mut exec, _, frames, mut ctx) = setup(7);
+            exec.drawn = Box::new(|_| Some(vec![]));
+            if is_another_reply {
+                assert!(exec.perform(&Step::parse("click 100 150").unwrap(), &ctx).ran());
+                show(&frames, Rect::default());
+                (ctx.turn, ctx.frame) = (2, frames.latest().unwrap());
+            }
+            show(&frames, MARK);
+            if !is_another_reply {
+                assert!(exec.perform(&Step::parse("click 100 150").unwrap(), &ctx).ran());
+            }
+            assert!(exec.perform(&Step::parse("click 100 50").unwrap(), &ctx).ran());
+            show(&frames, Rect::default());
+            assert!(!exec.has_reacted(), "{is_another_reply}");
+        }
     }
 
     #[test]
@@ -2833,12 +2925,19 @@ mod tests {
         let (heading, notice) = (on_a_big_one(200.0, 150.0, 300.0, 40.0), on_a_big_one(1500.0, 980.0, 320.0, 56.0));
         // A line that the page writes at one side of the button, or some way below it.
         let (beside, below) = (on_a_big_one(1030.0, 528.0, 300.0, 24.0), on_a_big_one(860.0, 650.0, 200.0, 28.0));
-        for what in [menu, heading, notice, beside, below] {
+        // A notice right under it that goes on to one end of the page.
+        let (to_the_left, to_the_right) = (on_a_big_one(0.0, 600.0, 1000.0, 30.0), on_a_big_one(920.0, 600.0, 1000.0, 30.0));
+        for what in [menu, heading, notice, beside, below, to_the_left, to_the_right] {
             let (mut exec, _, frames, ctx) = setup(7);
             assert!(exec.perform(&Step::parse("click 200 100").unwrap(), &ctx).ran());
             show(&frames, what);
             assert!(exec.has_answered(), "{what:?}");
         }
+        // The button lights up too, and there is a gap between them.
+        let (mut exec, _, frames, ctx) = setup(7);
+        assert!(exec.perform(&Step::parse("click 200 100").unwrap(), &ctx).ran());
+        show_all(&frames, &[on_a_big_one(910.0, 521.0, 100.0, 38.0), on_a_big_one(1120.0, 528.0, 250.0, 24.0)]);
+        assert!(exec.has_answered());
     }
 
     /// Far from what the tests below click.
@@ -2911,6 +3010,16 @@ mod tests {
         show(&frames, Rect::default());
         assert!(exec.has_answered());
 
+        // With a key between them, that came up of one of the two, and the other one has still to show something.
+        let (mut exec, _, frames, ctx) = setup(7);
+        for line in ["click 100 50", "key ctrl+a"] {
+            assert!(exec.perform(&Step::parse(line).unwrap(), &ctx).ran(), "{line}");
+        }
+        show(&frames, NOTICE);
+        assert!(exec.perform(&Step::parse("click 300 150").unwrap(), &ctx).ran());
+        show(&frames, Rect::default());
+        assert!(!exec.has_answered());
+
         let (mut exec, _, frames, mut ctx) = setup(7);
         assert!(exec.perform(&Step::parse("click 100 50").unwrap(), &ctx).ran());
         ctx.turn += 1;
@@ -2922,7 +3031,8 @@ mod tests {
     /// `click_when` clicks what the command before it brought, so that one has its answer, also when it is no bigger than a label.
     #[test]
     fn what_click_when_finds_is_the_answer_to_the_one_before() {
-        for (first, is_known) in [(&["click 100 50"][..], true), (&["click 300 150", "click 100 50"], false)] {
+        let with_a_key = &["click 100 50", "key ctrl+a"][..];
+        for (first, is_known) in [(&["click 100 50"][..], true), (with_a_key, true), (&["click 300 150", "click 100 50"], false)] {
             let (mut exec, _, desktop, mut ctx, frames) = one_monitor_with();
             ctx.around.in_front = desktop.front_window();
             for line in first {
