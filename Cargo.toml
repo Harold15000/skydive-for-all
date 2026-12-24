@@ -112,6 +112,10 @@ objc2-core-audio-types = "0.3"
 # Callbacks and drawing code read better with their types and arguments in sight.
 type_complexity = "allow"
 too_many_arguments = "allow"
+# Shorter ways of saying the same that came with Rust 1.88. What was written before them reads as well.
+collapsible_if = "allow"
+manual_is_multiple_of = "allow"
+chunks_exact_to_as_chunks = "allow"
 
 [profile.release]
 lto = true
