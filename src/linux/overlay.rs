@@ -187,11 +187,13 @@ impl MarksView for Overlay {
     }
 
     fn hidden(&self, take: &mut dyn FnMut(f64)) {
+        // However long they have been away for another capture, this one has to have what is on the screen from now on.
+        let asked = now_ms();
         let since = {
             let mut w = self.shared.lock();
             w.captures += 1;
             self.shared.poke();
-            let deadline = now_ms() + HIDE_WAIT_MS + 50.0;
+            let deadline = asked + HIDE_WAIT_MS + 50.0;
             while w.hidden_since.is_none() {
                 let left = deadline - now_ms();
                 if left <= 0.0 {
@@ -199,15 +201,13 @@ impl MarksView for Overlay {
                 }
                 w = self.shared.signal.wait_timeout(w, Duration::from_micros((left * 1000.0) as u64)).unwrap_or_else(|e| e.into_inner()).0;
             }
-            w.hidden_since.unwrap_or_else(now_ms)
+            w.hidden_since.map_or_else(now_ms, |since| since.max(asked))
         };
         take(since);
         {
             let mut w = self.shared.lock();
             w.captures -= 1;
-            if w.captures == 0 {
-                w.hidden_since = None;
-            }
+            w.hidden_since = None;
         }
         self.shared.poke();
     }
@@ -947,13 +947,13 @@ mod tests {
             move || layers(&shared, &is_seen)
         });
         let overlay = Overlay { shared, fonts, thread: Mutex::new(Some(thread)) };
-        // How long it waits for the marks to go, and whether they come back before its image.
+        // Whether it is told soon, and of its own time, and whether the marks come back before its image.
         let capture = |takes: f64| {
             let (asked, mut told) = (now_ms(), None);
             overlay.hidden(&mut |since| {
-                let waited = now_ms() - asked;
+                let is_right = now_ms() - asked < 200.0 && since >= asked && since <= now_ms();
                 sleep_ms(takes);
-                told = Some((waited < 200.0 && since <= now_ms(), is_seen.load(Ordering::SeqCst)));
+                told = Some((is_right, is_seen.load(Ordering::SeqCst)));
             });
             told.unwrap()
         };
