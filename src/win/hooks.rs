@@ -49,7 +49,7 @@ use crate::core::geometry::Point;
 use crate::core::rejection::Rejection;
 use crate::core::talk::{TalkGesture, TalkKey};
 use crate::keys::{EXTRA_INFO, TEST_INFO, VK_ESCAPE};
-use crate::run::watch::{HookAction, HookKey, Raw, Reaction, TalkHold, TalkSetup, Watch, hook_key};
+use crate::run::watch::{HookAction, HookKey, Raw, Reaction, TalkHold, TalkSetup, Watch, hook_key, is_unseen};
 
 /// If nothing is seen in this time, check that the hook is still alive before acting.
 const QUIET_MS: f64 = 2_000.0;
@@ -93,6 +93,12 @@ const LLKHF_EXTENDED_BIT: u32 = 0x01;
 /// How long the user has not touched mouse or keyboard; what the app and the test gestures send does not count.
 pub fn user_idle_ms() -> f64 {
     now_ms() - f64::from_bits(LAST_USER.load(Ordering::SeqCst))
+}
+
+/// Whether what the user does now passes through the hooks: it does not if there has been something since that they have not seen.
+pub fn hears_user() -> bool {
+    let seen_ago = now_ms() - f64::from_bits(LAST_SEEN.load(Ordering::SeqCst));
+    !LOST.load(Ordering::SeqCst) && !super::idle_ms().is_some_and(|input_ago| is_unseen(input_ago as f64, seen_ago))
 }
 
 /// The wall-clock time (ms) of the last physical input.

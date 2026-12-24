@@ -31,6 +31,10 @@ impl WinDesktop {
 }
 
 impl Desktop for WinDesktop {
+    fn hears_user(&self) -> bool {
+        super::hooks::hears_user()
+    }
+
     fn target(&self, at: Point) -> Target {
         uia::target_at(at)
     }
