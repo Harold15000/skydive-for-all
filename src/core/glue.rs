@@ -3,7 +3,8 @@
 //! place was chosen (`print`).
 //!
 //! It costs nothing with nothing to follow: its thread sleeps, and the images are not even looked at. While there is something,
-//! the capture stays open, and it only sends an image when the screen changes.
+//! the capture stays open, and it only sends an image when the screen changes. While the model answers there may be something soon:
+//! a small copy of some of the images is kept, for what has moved by then.
 
 mod hunt;
 mod object;
@@ -59,6 +60,8 @@ const ANSWER_MS: f64 = 20_000.0;
 const NO_IMAGE_MS: f64 = 500.0;
 /// However slow the computer is, it is taken to look at an image in this long.
 const LATE_MS: f64 = 300.0;
+/// The first image of a monitor that was not being looked at comes in less than this, if it comes.
+const SOON_MS: f64 = 2_000.0;
 
 /// The newest image of a monitor.
 struct Look {
@@ -66,6 +69,20 @@ struct Look {
     image: Arc<Bgra>,
     /// When it was on the screen.
     at: f64,
+}
+
+/// A monitor as its images have it: where it is on the desktop, and how many pixels it has.
+type Monitor = (Rect, (u32, u32));
+
+impl Look {
+    fn monitor(&self) -> Monitor {
+        (self.display, (self.image.width, self.image.height))
+    }
+}
+
+/// `was` is a monitor that `now` has taken the place of: it has another size, or it is somewhere else.
+fn is_replaced(was: Monitor, now: Monitor) -> bool {
+    was != now && was.0.intersection(&now.0).is_some()
 }
 
 #[derive(Default)]
@@ -89,8 +106,12 @@ pub struct Glue {
 }
 
 impl Glue {
+    fn expects_until(&self) -> f64 {
+        f64::from_bits(self.expects_until.load(Ordering::SeqCst))
+    }
+
     fn expects(&self, now: f64) -> bool {
-        now < f64::from_bits(self.expects_until.load(Ordering::SeqCst))
+        now < self.expects_until()
     }
 
     fn lock(&self) -> MutexGuard<'_, Inbox> {
@@ -184,9 +205,17 @@ fn run(glue: &Glue, board: &Weak<Board>, frames: &Arc<dyn FrameSource>) {
     // How long after being on the screen the images are looked at, the slow ones above all.
     let mut late = 0.0;
     loop {
-        let is_waiting = !come.is_empty() || held.iter().any(Held::is_in_doubt);
-        let is_idle = held.is_empty() && hunts.is_empty();
-        let wait = if is_waiting { Some(30.0) } else { (!is_idle).then_some(1_000.0) };
+        let now = now_ms();
+        // An image that does not come in a while is not about to: it says so when it does.
+        let is_waiting = come.iter().any(|c| now - c.drawn_at < SOON_MS) || held.iter().any(Held::is_in_doubt);
+        let is_idle = held.is_empty() && hunts.is_empty() && come.is_empty();
+        let wait = match () {
+            () if is_waiting => Some(30.0),
+            () if !is_idle => Some(1_000.0),
+            // Nobody may say that the order is over.
+            () if !memory.is_empty() => Some((glue.expects_until() - now).max(0.0) + 1.0),
+            () => None,
+        };
         let (news, mut is_changed) = glue.wait(wait);
         let Some(board) = board.upgrade() else { return };
         let now = now_ms();
@@ -203,6 +232,12 @@ fn run(glue: &Glue, board: &Weak<Board>, frames: &Arc<dyn FrameSource>) {
             continue;
         }
         glue.is_on.store(true, Ordering::SeqCst);
+        // What was known in a monitor that is not as it was does not count: its marks come again.
+        for new in news.iter().map(Look::monitor) {
+            held.retain(|h| !is_replaced(h.monitor(), new));
+            hunts.retain(|h| !is_replaced(h.monitor(), new));
+            last.retain(|l| !is_replaced(l.monitor(), new));
+        }
         held.retain(|h| stuck.iter().any(|s| h.is_of(s)));
         hunts.retain(|h| stuck.iter().any(|s| h.is_of(s)));
         come.retain(|c| stuck.iter().any(|s| c.is_as(s)));
@@ -228,7 +263,7 @@ fn run(glue: &Glue, board: &Weak<Board>, frames: &Arc<dyn FrameSource>) {
             {
                 held.iter_mut().filter(|h| h.display == look.display).for_each(|h| h.cover(&cover));
             }
-            last.retain(|l| l.display != look.display);
+            last.retain(|l| l.display.intersection(&look.display).is_none());
             see(&mut held, &look);
             for hunt in hunts.iter_mut().filter(|h| h.display == look.display) {
                 hunt.look(&look, &|area, most| board.cover_in(look.at, look.display, area, most));
@@ -270,6 +305,9 @@ fn run(glue: &Glue, board: &Weak<Board>, frames: &Arc<dyn FrameSource>) {
             }
         }
         let now = now_ms();
+        if !glue.expects(now) && come.is_empty() {
+            memory.forget();
+        }
         held.iter_mut().for_each(|h| h.decide(now, late));
         if !hunts.is_empty() || held.iter().any(|h| h.is_in_doubt() || now - h.moved_at < RECENT_MS) {
             glue.busy_until.store((now + RECENT_MS).to_bits(), Ordering::SeqCst);
@@ -285,7 +323,7 @@ fn grown(area: Rect) -> Rect {
 
 /// The screen as it is now where a mark is. None if there is still no image of it: the one of a capture that was closed is old.
 fn newest<'a>(last: &'a mut Vec<Look>, mark: &Stuck, frames: &Arc<dyn FrameSource>, now: f64) -> Option<&'a Look> {
-    let middle = Point::new(mark.subject.x + mark.subject.w / 2.0, mark.subject.y + mark.subject.h / 2.0);
+    let middle = mark.subject.middle();
     if !last.iter().any(|l| l.display.contains(middle)) {
         let capture = capture_at(frames, grown(mark.subject))?;
         let frame = capture.latest().filter(|_| capture.checked_at() >= now - FRESH_MS)?;
@@ -307,16 +345,38 @@ fn see(held: &mut [Held], look: &Look) {
             ways.push(h.by);
         }
     }
-    // The ones without anything to know them by go with the closest one that has.
+    // The ones without anything to know them by go with another one that has it.
     for i in 0..held.len() {
         if held[i].print.is_some() || held[i].display != look.display {
             continue;
         }
-        let far = |h: &Held| (h.place.x - held[i].place.x).abs() + (h.place.y - held[i].place.y).abs();
-        let guide = held.iter().filter(|h| h.print.is_some() && h.display == look.display).min_by(|a, b| far(a).total_cmp(&far(b)));
-        if let Some((by, is_away)) = guide.map(|h| (h.by, h.is_away)) {
-            (held[i].by, held[i].is_away) = (by, is_away);
+        let known = |g: &Guide| held.iter().find(|h| (h.id, h.drawn_at) == g.of).map(|h| (h.by, h.is_away));
+        let guide = held[i].guide.filter(|g| known(g).is_some()).or_else(|| Guide::of(&held[i], held));
+        if let Some((by, is_away)) = guide.as_ref().and_then(known) {
+            let to = guide.map_or(by, |g| (by.0 + g.apart.0, by.1 + g.apart.1));
+            (held[i].by, held[i].is_away) = (to, is_away);
         }
+        held[i].guide = guide;
+    }
+}
+
+/// Which mark another one goes with, and how much further than it that one is.
+#[derive(Clone, Copy)]
+struct Guide {
+    of: (u64, f64),
+    apart: By,
+}
+
+impl Guide {
+    /// The closest one, better one of those that were drawn on the same image: they have been together from the start, also if they
+    /// are out of view by now. What the others did before does not count.
+    fn of(one: &Held, held: &[Held]) -> Option<Guide> {
+        let is_with = |h: &Held| h.since == one.since && one.by == (0, 0);
+        let far = |h: &Held| (h.place.x - one.place.x).abs() + (h.place.y - one.place.y).abs();
+        let is_known = |h: &&Held| h.print.is_some() && h.display == one.display && (is_with(h) || h.lost.is_none() && !h.is_away);
+        let best = held.iter().filter(is_known).min_by(|a, b| is_with(b).cmp(&is_with(a)).then(far(a).total_cmp(&far(b))))?;
+        let apart = if is_with(best) { (0, 0) } else { (one.by.0 - best.by.0, one.by.1 - best.by.1) };
+        Some(Guide { of: (best.id, best.drawn_at), apart })
     }
 }
 
@@ -335,6 +395,12 @@ struct Held {
     id: u64,
     drawn_at: f64,
     display: Rect,
+    /// How many pixels the images of its monitor have.
+    pixels: (u32, u32),
+    /// When the image was on the screen where it was chosen: what it has gone counts from there.
+    since: f64,
+    /// With nothing to know it by, who it goes with.
+    guide: Option<Guide>,
     /// What it is about, where it was, on the desktop.
     place: Rect,
     /// Pixels of the image in a unit of the desktop.
@@ -377,6 +443,9 @@ impl Held {
             id: mark.id,
             drawn_at: mark.drawn_at,
             display,
+            pixels: look.monitor().1,
+            since: look.at,
+            guide: None,
             place: s,
             scale,
             print: None,
@@ -394,19 +463,29 @@ impl Held {
             is_on_video: false,
         };
         // Where it was chosen, and where it is now: the page may have moved while the model answered.
-        let is_same_size = |image: &Bgra| (image.width, image.height) == (look.image.width, look.image.height);
+        let is_same_size = |image: &Bgra| (image.width, image.height) == held.pixels;
+        let mut plain_since = None;
         if let Some(seen) = mark.seen.filter(|s| s.display == display && is_same_size(&s.image)) {
             held.print = Print::take(&seen.image, core, sharp, &|x, y| is_hidden(x, y) || is_drawn(seen.cover.as_ref(), x, y));
             let ways: Vec<By> = others.iter().filter(|h| h.display == display && h.lost.is_none()).map(|h| h.by).collect();
             let place = held.print.as_ref().and_then(|p| find(p, &look.image, (0, 0), (0, 0), &ways, 0.0, &mut true));
             if let Some(place) = place.filter(|p| p.like >= SURE) {
+                held.since = seen.at;
                 held.found(place, look);
                 return held;
             }
+            plain_since = held.print.is_none().then_some(seen.at);
         }
         // The screen is another one already: it stays with what there is.
         held.print = Print::take(&look.image, core, sharp, &|x, y| is_drawn(cover, x, y));
+        if let (None, Some(at)) = (&held.print, plain_since) {
+            held.since = at;
+        }
         held
+    }
+
+    fn monitor(&self) -> Monitor {
+        (self.display, self.pixels)
     }
 
     /// The marks have changed, and with them how much is seen of the screen.
@@ -424,7 +503,7 @@ impl Held {
 
     /// Whether it is still to be decided if it is in view.
     fn is_in_doubt(&self) -> bool {
-        self.lost.is_some() && !self.is_away
+        self.lost.is_some() && !self.is_away && !self.is_on_video
     }
 
     fn found(&mut self, place: Place, look: &Look) {
@@ -724,6 +803,151 @@ mod tests {
             let gone = gone.unwrap_or_else(|| panic!("an image each {every} ms: it is still there"));
             assert!(gone <= 300.0 + 5.0 * late, "an image each {every} ms: {gone:.0} ms");
         }
+    }
+
+    #[test]
+    fn it_may_sleep_once_it_is_known_to_be_a_video() {
+        let mut held = still(8.0);
+        let mut at = 1_000.0;
+        for image in others(8).iter().cycle().take(48) {
+            see(&mut held, &Look { display: DISPLAY, image: image.clone(), at });
+            held[0].decide(at + 8.0, 8.0);
+            at += 33.0;
+        }
+        assert!(!held[0].is_away && !held[0].is_in_doubt());
+    }
+
+    /// A mark on a plain part of the page.
+    fn plain(id: u64, at: f64) -> Stuck {
+        let subject = Rect::new(800.0, 300.0, 60.0, 60.0);
+        let image = Arc::new(Bgra::filled(1280, 720, 250, 250, 250));
+        let seen = Seen { image, at, display: DISPLAY, cover: None };
+        Stuck { id, drawn_at: at, subject, anchor: Point::new(800.0, 300.0), stick: Stick::Page, seen: Some(seen) }
+    }
+
+    #[test]
+    fn one_with_nothing_to_know_it_by_goes_with_another_one_from_where_it_was() {
+        let blank = |at: f64| Look { display: DISPLAY, image: Arc::new(Bgra::filled(1280, 720, 250, 250, 250)), at };
+        let mut held: Vec<Held> = still(8.0).into_iter().collect();
+        let scrolled = |by: i32, at: f64| Look { display: DISPLAY, image: Arc::new(page(1280, 720, by, 1)), at };
+        see(&mut held, &scrolled(100, 600.0));
+        assert_eq!(held[0].by, (0, -100));
+        // What the other one did before this one was drawn does not count.
+        let late = Held::new(plain(2, 650.0), &blank(700.0), None, &held);
+        assert!(late.print.is_none());
+        held.push(late);
+        see(&mut held, &scrolled(100, 750.0));
+        assert_eq!(held[1].by, (0, 0));
+        see(&mut held, &scrolled(130, 800.0));
+        assert_eq!((held[0].by, held[1].by), ((0, -130), (0, -30)));
+        // If they were drawn on the same image, it does.
+        let with = Held::new(plain(3, held[0].since), &blank(850.0), None, &held);
+        held.push(with);
+        see(&mut held, &scrolled(130, 850.0));
+        assert_eq!((held[1].by, held[2].by), ((0, -30), (0, -130)));
+        // Its companion is gone: it stays where it is, and then it goes with the next one.
+        let first = held.remove(0);
+        see(&mut held, &scrolled(200, 900.0));
+        assert_eq!((held[0].by, held[1].by), ((0, -30), (0, -130)));
+        held.push(first);
+        see(&mut held, &scrolled(210, 950.0));
+        see(&mut held, &scrolled(230, 1_000.0));
+        assert_eq!((held[0].by, held[1].by), ((0, -50), (0, -150)));
+    }
+
+    #[test]
+    fn one_on_an_empty_page_is_seen_although_the_others_are_out_of_view() {
+        let mut held: Vec<Held> = still(8.0).into_iter().collect();
+        let blank = |at: f64| Look { display: DISPLAY, image: Arc::new(Bgra::filled(1280, 720, 250, 250, 250)), at };
+        see(&mut held, &blank(600.0));
+        held[0].decide(2_000.0, 8.0);
+        assert!(held[0].is_away);
+        held.push(Held::new(plain(2, 2_100.0), &blank(2_100.0), None, &held));
+        see(&mut held, &blank(2_200.0));
+        assert!(!held[1].is_away);
+    }
+
+    #[test]
+    fn after_the_monitor_changes_the_marks_still_go_with_the_page() {
+        let (board, screen) = begin();
+        screen.show(page(1280, 720, 1000, 1));
+        let first = circle(&board, &screen, Style::default());
+        screen.show(page(1280, 720, 1010, 1));
+        after_a_while(&board, first, |by, _| by.y == -10.0);
+        // The same monitor, bigger.
+        let big = Rect::new(0.0, 0.0, 1600.0, 900.0);
+        let show = |from: i32| {
+            let frame = Arc::new(Frame::from_capture(page(1600, 900, from, 1), big, now_ms()));
+            *screen.latest.lock().unwrap() = Some(frame.clone());
+            let eye = screen.eye.lock().unwrap().clone().and_then(|e| e.upgrade()).unwrap();
+            eye.see(frame.original.as_ref().unwrap(), big, frame.captured_at);
+            Seen { image: frame.original.clone().unwrap(), at: frame.captured_at, display: big, cover: None }
+        };
+        let shape = Shape::Circle { center: Point::new(860.0, 415.0), r: 40.0 };
+        let id = board.draw(None, shape, Extra { seen: Some(show(1000)), ..Extra::default() }, now_ms());
+        sleep_ms(60.0);
+        show(1060);
+        assert_eq!(after_a_while(&board, id, |by, _| by.y == -60.0), (Point::new(0.0, -60.0), false));
+        // The one from before goes with what there is now where it was drawn.
+        assert_eq!(after_a_while(&board, first, |by, _| by.y == -60.0), (Point::new(0.0, -60.0), false));
+    }
+
+    #[test]
+    fn a_smaller_image_of_the_same_monitor_does_not_stop_it() {
+        let thing = (150.0, 180.0, 50.0);
+        let ring = |area: Rect, _: f64| {
+            let (across, down) = ((area.w as usize).max(1), (area.h as usize).max(1));
+            let mut px = vec![0u8; across * down * 4];
+            px[..across * 4].fill(255);
+            Some(Cover { area, px, across })
+        };
+        struct Ring<F>(F);
+        impl<F: Fn(Rect, f64) -> Option<Cover> + Send + Sync> MarksView for Ring<F> {
+            fn show(&self, _: Vec<Shown>) {}
+            fn in_captures(&self) -> bool {
+                true
+            }
+            fn occupied(&self, _: &[Shown], monitor: Rect) -> Vec<Rect> {
+                vec![monitor]
+            }
+            fn cover(&self, _: &[Shown], area: Rect, _: Rect, per: f64, _: f64) -> Option<Cover> {
+                (self.0)(area, per)
+            }
+        }
+        let (board, screen) = begin();
+        board.set_view(Arc::new(Ring(ring)));
+        screen.show(scene(480, 270, Some(thing)));
+        let r = around(thing);
+        let k = DISPLAY.w / 480.0;
+        let style = Style { stick: Some(Stick::Object), ..Style::default() };
+        let shape = Shape::Box(Rect::new(r.x * k, r.y * k, r.w * k, r.h * k));
+        let first = board.draw(None, shape, Extra { style, seen: Some(screen.seen()), ..Extra::default() }, now_ms());
+        for i in 1..=5 {
+            sleep_ms(40.0);
+            screen.show(scene(480, 270, Some((thing.0 + 3.0 * f64::from(i), thing.1, thing.2))));
+        }
+        assert!(after_a_while(&board, first, |by, _| by.x > 20.0).0.x > 20.0);
+        screen.show(scene(240, 135, Some((75.0, 90.0, 25.0))));
+        sleep_ms(60.0);
+        board.clear(now_ms());
+        // It is still there for the next one.
+        screen.show(page(1280, 720, 1000, 1));
+        let next = circle(&board, &screen, Style::default());
+        sleep_ms(60.0);
+        screen.show(page(1280, 720, 1060, 1));
+        assert_eq!(after_a_while(&board, next, |by, _| by.y == -60.0), (Point::new(0.0, -60.0), false));
+    }
+
+    #[test]
+    fn a_thing_half_out_of_the_screen_leaves_its_mark_where_it_was_drawn() {
+        let (thing, display) = ((10.0, 130.0, 60.0), Rect::new(0.0, 0.0, 480.0, 270.0));
+        let mark = Stuck { id: 1, drawn_at: 0.0, subject: around(thing), anchor: Point::new(10.0, 130.0), stick: Stick::Object, seen: None };
+        let image = Arc::new(scene(480, 270, Some(thing)));
+        let look = |at: f64| Look { display, image: image.clone(), at };
+        let mut hunt = Hunt::new(mark, &look(0.0), &Memory::default(), &|_, _| None);
+        assert!(hunt.news().moved.x.abs() < 0.01, "{:?}", hunt.news());
+        (1..=5).for_each(|i| hunt.look(&look(33.0 * f64::from(i)), &|_, _| None));
+        assert!(hunt.news().moved.x.abs() < 4.0, "{:?}", hunt.news());
     }
 
     /// A system where what is drawn comes out in the captures.

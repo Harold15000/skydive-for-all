@@ -33,6 +33,10 @@ impl Rect {
         self.y + self.h
     }
 
+    pub fn middle(&self) -> Point {
+        Point::new(self.x + self.w / 2.0, self.y + self.h / 2.0)
+    }
+
     pub fn contains(&self, p: Point) -> bool {
         p.x >= self.x && p.x < self.max_x() && p.y >= self.y && p.y < self.max_y()
     }

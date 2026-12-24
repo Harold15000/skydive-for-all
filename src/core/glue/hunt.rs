@@ -5,7 +5,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use super::Look;
+use super::{Look, Monitor};
 use super::object::{Chase, Veil};
 use crate::core::geometry::{Point, Rect};
 use crate::core::marks::{Cover, Stuck, Went};
@@ -49,6 +49,10 @@ impl Memory {
         self.0 = VecDeque::new();
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     fn after(&self, display: Rect, from: f64) -> impl Iterator<Item = (f64, &Bgra)> {
         self.0.iter().filter(move |(d, at, _)| *d == display && *at > from).map(|(_, at, image)| (*at, image))
     }
@@ -68,6 +72,8 @@ pub struct Hunt {
     id: u64,
     drawn_at: f64,
     pub display: Rect,
+    /// How many pixels the images of its monitor have.
+    pixels: (u32, u32),
     /// Pixels of the image in a unit of the desktop.
     scale: f64,
     /// Where the mark was drawn, and what it was drawn around.
@@ -91,20 +97,24 @@ impl Hunt {
         let s = mark.subject;
         let (dx, dy) = if s.w.max(s.h) < 8.0 { (least / 2.0, least / 2.0) } else { (0.0, 0.0) };
         let thing = Rect::new(s.x - dx, s.y - dy, s.w + 2.0 * dx, s.h + 2.0 * dy);
+        // Only what is on the screen of it can be known.
+        let thing = thing.intersection(&display).unwrap_or(thing);
+        let pixels = look.monitor().1;
         let mut hunt = Hunt {
             id: mark.id,
             drawn_at: mark.drawn_at,
             display,
+            pixels,
             scale,
             anchor: mark.anchor,
             thing,
             chase: None,
             covers: VecDeque::new(),
             glance: Vec::new(),
-            middle: middle(&thing),
+            middle: thing.middle(),
             grown: 1.0,
         };
-        let seen = mark.seen.filter(|s| s.display == display && (s.image.width, s.image.height) == (look.image.width, look.image.height));
+        let seen = mark.seen.filter(|s| s.display == display && (s.image.width, s.image.height) == pixels);
         let Some(seen) = seen else {
             hunt.start(look, covers);
             return hunt;
@@ -132,7 +142,7 @@ impl Hunt {
         hunt.look(look, covers);
         // Where it is, at once.
         if let Some(chase) = hunt.chase.as_ref().filter(|c| !c.is_lost()) {
-            (hunt.middle, hunt.grown) = (middle(&on_desktop(&chase.area(), display, scale)), chase.grown());
+            (hunt.middle, hunt.grown) = (on_desktop(&chase.area(), display, scale).middle(), chase.grown());
         }
         hunt
     }
@@ -146,6 +156,10 @@ impl Hunt {
 
     pub fn is_of(&self, mark: &Stuck) -> bool {
         (self.id, self.drawn_at) == (mark.id, mark.drawn_at)
+    }
+
+    pub fn monitor(&self) -> Monitor {
+        (self.display, self.pixels)
     }
 
     /// Where the thing is, on the desktop.
@@ -185,7 +199,7 @@ impl Hunt {
         if !is_seen {
             return;
         }
-        let (to, grown) = (middle(&on_desktop(&chase.area(), self.display, self.scale)), chase.grown());
+        let (to, grown) = (on_desktop(&chase.area(), self.display, self.scale).middle(), chase.grown());
         if was_lost {
             (self.middle, self.grown) = (to, grown);
             return;
@@ -197,7 +211,7 @@ impl Hunt {
     }
 
     pub fn news(&self) -> Went {
-        let c = middle(&self.thing);
+        let c = self.thing.middle();
         // What it was drawn around has gone from one place to the other and has grown: so has the mark, from its own place.
         let to = |c: f64, now: f64, a: f64| now + (a - c) * self.grown - a;
         Went {
@@ -209,10 +223,6 @@ impl Hunt {
             is_away: self.chase.as_ref().is_some_and(Chase::is_lost),
         }
     }
-}
-
-fn middle(r: &Rect) -> Point {
-    Point::new(r.x + r.w / 2.0, r.y + r.h / 2.0)
 }
 
 fn in_image(r: &Rect, display: Rect, k: f64) -> Rect {

@@ -684,7 +684,8 @@ fn cells(seen: &Sampled) -> Vec<f32> {
     // Among what there is around, not by itself: the same thing in the shade has fainter edges.
     let mut much = vec![0.0f32; CELLS];
     edges.chunks_exact(CELLS).for_each(|c| much.iter_mut().zip(c).for_each(|(m, v)| *m += v * v));
-    let around = blurred(&much, N, 2);
+    // Where there are none, what is left of adding and taking away can be a bit less than nothing.
+    let around: Vec<f32> = blurred(&much, N, 2).into_iter().map(|v| v.max(0.0)).collect();
     let less: Vec<f32> = around.iter().map(|v| 1.0 / (v.sqrt() * 2.0 + 0.04)).collect();
     for (plane, c) in planes.chunks_exact_mut(CELLS).zip(edges.chunks_exact(CELLS)) {
         plane.iter_mut().zip(c).zip(&less).for_each(|((p, v), k)| *p = (v * k).min(0.5));
