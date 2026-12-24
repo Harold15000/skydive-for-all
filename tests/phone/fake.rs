@@ -1,1 +1,1532 @@
-//! A made-up phone that speaks `phone/PROTOCOL.md`, for the tests: nothing here needs a Mac or a simulator.
+//! A made-up phone that speaks `phone/PROTOCOL.md`, for the tests: nothing here needs a Mac or a simulator. It has a small world (its
+//! apps, what is on the screen, who has the keyboard) that a test lays out and changes, and it answers as the hand of a real one.
+//!
+//! ```ignore
+//! let fake = Fake::start();
+//! {
+//!     // Nobody else sees the phone while a test has it: keep it for some lines, and never while waiting for the app.
+//!     let mut phone = fake.phone();
+//!     phone.open(NOTES);
+//!     phone.show(vec![Item::field("Title", [16.0, 120.0, 370.0, 44.0]), Item::button("Done", [300.0, 60.0, 80.0, 44.0])]);
+//!     phone.when_touched("Done", |phone| phone.notice("Saved", &["OK"]));
+//! }
+//! // … what is tested, with `fake.port()` and `fake.token()`, or with the file that `fake.link(folder)` writes …
+//! assert_eq!(fake.done(), ["tap Title", "type Buy milk", "tap Done"]);
+//! assert_eq!(fake.phone().item("Title").value, "Buy milk");
+//! ```
+//!
+//! By itself, a field that is touched takes the keyboard, an icon of the home screen opens its app, a switch changes, a button of a notice
+//! takes it away, the keys of the keyboard write, and what is taller than its place moves with the finger. The rest is what the test says:
+//! `when_touched` and the others like it, and `later`.
+//!
+//! It uses nothing of the app, since two use it: the tests of the pieces, in `src/phone`, and the ones of the whole app, in
+//! `tests/phone.rs`.
+
+// Each of the two leaves something without use.
+#![allow(dead_code)]
+
+use std::collections::{HashMap, VecDeque};
+use std::hash::{BuildHasher, Hasher, RandomState};
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+pub const HOME: &str = "com.apple.springboard";
+pub const SETTINGS: &str = "com.apple.Preferences";
+pub const SAFARI: &str = "com.apple.mobilesafari";
+pub const NOTES: &str = "com.apple.mobilenotes";
+pub const REMINDERS: &str = "com.apple.reminders";
+pub const PASSWORDS: &str = "com.apple.Passwords";
+
+/// The colour, as red, green and blue, of what is written in a password field and of the key that has just been touched for it. Nothing
+/// else has it: a picture where it is seen has leaked a letter.
+pub const SECRET: [u8; 3] = [255, 0, 255];
+
+/// What the contract says.
+const MOST_HEAD: usize = 16 * 1024;
+const MOST_BODY: usize = 64 * 1024;
+const MOST_CONNECTIONS: usize = 16;
+const MOST_FINGERS: usize = 10;
+const LONGEST_MS: f64 = 10_000.0;
+const MOST_LETTERS: usize = 200;
+const MOST_LINEAGE: usize = 12;
+const NAMED_KEYS: [&str; 10] = ["return", "tab", "space", "backspace", "delete", "escape", "left", "right", "up", "down"];
+const MODIFIERS: [&str; 4] = ["cmd", "shift", "option", "control"];
+/// What a finger does something to by touching it.
+const CONTROLS: [&str; 10] =
+    ["Button", "Hyperlink", "MenuItem", "CheckBox", "RadioButton", "TabItem", "ListItem", "Edit", "ComboBox", "Slider"];
+
+/// How iOS tells one gesture from another: a finger that strays more than this moves, and one that waits this long holds.
+const STRAYS: f64 = 10.0;
+const HOLDS_MS: f64 = 500.0;
+/// The most between the two taps of a double one.
+const TWICE_MS: f64 = 350.0;
+/// A finger that is still for less than this before it goes up leaves what it moved sliding.
+const RESTS_MS: f64 = 50.0;
+
+const KEYBOARD: &str = "keyboard";
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn ms(time: f64) -> Duration {
+    Duration::from_secs_f64(time.max(0.0) / 1000.0)
+}
+
+fn sleep(time: f64) {
+    if time > 0.0 {
+        std::thread::sleep(ms(time));
+    }
+}
+
+// MARK: What is on the screen
+
+/// Something on the screen. Rectangles are `[x, y, w, h]`, in points of the screen as it is turned.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Item {
+    /// It gets one when it is put on the screen, and another one when it is drawn again.
+    pub id: String,
+    /// The id of what it is in.
+    pub parent: Option<String>,
+    pub role: String,
+    pub label: String,
+    pub frame: [f64; 4],
+    pub is_enabled: bool,
+    pub is_selected: bool,
+    pub is_secure: bool,
+    /// Return writes another line in it.
+    pub takes_lines: bool,
+    /// What is written in it.
+    pub value: String,
+    /// How tall what it has inside is. If it is taller than its place, a finger moves it.
+    pub inside: f64,
+    /// How much of what it has inside is over its top edge.
+    pub offset: f64,
+}
+
+impl Item {
+    pub fn new(role: &str, label: &str, frame: [f64; 4]) -> Item {
+        Item {
+            id: String::new(),
+            parent: None,
+            role: role.into(),
+            label: label.into(),
+            frame,
+            is_enabled: true,
+            is_selected: false,
+            is_secure: false,
+            takes_lines: false,
+            value: String::new(),
+            inside: 0.0,
+            offset: 0.0,
+        }
+    }
+
+    pub fn button(label: &str, frame: [f64; 4]) -> Item {
+        Item::new("Button", label, frame)
+    }
+
+    pub fn text(label: &str, frame: [f64; 4]) -> Item {
+        Item::new("Text", label, frame)
+    }
+
+    pub fn field(label: &str, frame: [f64; 4]) -> Item {
+        Item::new("Edit", label, frame)
+    }
+
+    pub fn password(label: &str, frame: [f64; 4]) -> Item {
+        Item { is_secure: true, ..Item::field(label, frame) }
+    }
+
+    /// Something that scrolls, with this much inside.
+    pub fn list(label: &str, frame: [f64; 4], inside: f64) -> Item {
+        Item { inside, ..Item::new("List", label, frame) }
+    }
+
+    /// In this other one, by its label or its id, which has to be on the screen before.
+    pub fn within(self, parent: &str) -> Item {
+        Item { parent: Some(parent.into()), ..self }
+    }
+
+    pub fn with(self, value: &str) -> Item {
+        Item { value: value.into(), ..self }
+    }
+
+    pub fn with_lines(self) -> Item {
+        Item { takes_lines: true, ..self }
+    }
+
+    pub fn off(self) -> Item {
+        Item { is_enabled: false, ..self }
+    }
+
+    fn is_called(&self, name: &str) -> bool {
+        self.id == name || self.label == name
+    }
+
+    fn json(&self) -> Value {
+        json!({
+            "id": self.id, "role": self.role, "label": self.label, "frame": self.frame, "enabled": self.is_enabled,
+            "selected": self.is_selected, "secure": self.is_secure, "lines": self.takes_lines,
+        })
+    }
+
+    /// Whether it is the one that was given before: it has that id, or that role and that label in that place.
+    fn is_the(&self, given: &Value) -> bool {
+        let place: Option<Vec<f64>> = given["frame"].as_array().map(|n| n.iter().filter_map(Value::as_f64).collect());
+        let is_there = place.is_some_and(|p| p.len() == 4 && p.iter().zip(self.frame).all(|(then, now)| (then - now).abs() <= 2.0));
+        given["id"] == self.id.as_str() || (given["role"] == self.role.as_str() && given["label"] == self.label.as_str() && is_there)
+    }
+
+    fn is_key(&self) -> bool {
+        self.role == "Key" || self.role == "Keyboard"
+    }
+
+    /// A key of the ones that a passcode is written with, of the keyboard or of the app.
+    fn has_a_digit(&self) -> bool {
+        self.label.len() == 1 && self.label.bytes().all(|b| b.is_ascii_digit())
+    }
+}
+
+fn overlap(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 4]> {
+    let (x, y) = (a[0].max(b[0]), a[1].max(b[1]));
+    let (w, h) = ((a[0] + a[2]).min(b[0] + b[2]) - x, (a[1] + a[3]).min(b[1] + b[3]) - y);
+    (w > 0.0 && h > 0.0).then_some([x, y, w, h])
+}
+
+fn has(frame: [f64; 4], x: f64, y: f64) -> bool {
+    x >= frame[0] && x < frame[0] + frame[2] && y >= frame[1] && y < frame[1] + frame[3]
+}
+
+/// Without capitals or accents.
+fn plain(text: &str) -> String {
+    const ACCENTS: [(&str, char); 7] =
+        [("áàâäãå", 'a'), ("éèêë", 'e'), ("íìîï", 'i'), ("óòôöõ", 'o'), ("úùûü", 'u'), ("ñ", 'n'), ("ç", 'c')];
+    let bare = |c: char| ACCENTS.iter().find(|(with, _)| with.contains(c)).map_or(c, |(_, without)| *without);
+    text.to_lowercase().chars().map(bare).collect()
+}
+
+#[derive(Clone, Debug)]
+pub struct App {
+    pub id: String,
+    pub name: String,
+    pub pid: u32,
+    /// What it shows, or will show when it comes to the front. What is in another one comes after it, and the last one is over the rest.
+    pub items: Vec<Item>,
+}
+
+/// What a finger, or Return, does to something.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Deed {
+    Touched,
+    TouchedTwice,
+    Held,
+    /// It was held, and let go somewhere else.
+    Dropped,
+    Returned,
+}
+
+type Reaction = Arc<dyn Fn(&mut Phone, [f64; 2]) + Send + Sync>;
+
+/// The phone, as it is now.
+pub struct Phone {
+    /// Upright, in points.
+    pub size: [f64; 2],
+    /// Pixels in each point. A real one has 3. Here there is 1, because a test draws and reads nine times fewer in the time it has.
+    pub scale: f64,
+    /// As `UIInterfaceOrientation`. With `turn_to`, what is on the screen is laid out again.
+    pub turn: u8,
+    pub is_locked: bool,
+    pub apps: Vec<App>,
+    /// What the system shows over the app in front: a notice.
+    pub over: Vec<Item>,
+    /// The id of what has the keyboard.
+    pub focus: Option<String>,
+    /// Where the keyboard comes up when something takes it. None: it does not, as with one that is plugged in.
+    pub keyboard: Option<[f64; 4]>,
+    /// From when a gesture ends until the app takes it. In a real one, some 80.
+    pub lands_ms: f64,
+    /// From when a gesture ends until the phone says that it is done. In a real one, 235.
+    pub confirms_ms: f64,
+    /// How long an app that is opened takes to be in front, and the home screen.
+    pub opens_ms: f64,
+    /// How long the answer to a question is on its way.
+    pub answers_ms: f64,
+    /// The identifier of the app in front, whatever the system shows over it.
+    front: String,
+    is_all_selected: bool,
+    /// What was touched last on the keyboard: it is seen for a moment.
+    last_key: Option<String>,
+    slides_until: Option<Instant>,
+    later: Vec<(Instant, Box<dyn FnOnce(&mut Phone) + Send>)>,
+    reactions: Vec<(Deed, String, Reaction)>,
+    refusals: VecDeque<(u16, String)>,
+    made: u64,
+}
+
+impl Phone {
+    /// Some apps, and the home screen in front.
+    fn new() -> Phone {
+        let mut phone = Phone {
+            size: [402.0, 874.0],
+            scale: 1.0,
+            turn: 1,
+            is_locked: false,
+            apps: vec![App { id: HOME.into(), name: "Home Screen".into(), pid: 41, items: Vec::new() }],
+            over: Vec::new(),
+            focus: None,
+            keyboard: Some([0.0, 568.0, 402.0, 306.0]),
+            lands_ms: 2.0,
+            confirms_ms: 10.0,
+            opens_ms: 10.0,
+            answers_ms: 0.0,
+            front: HOME.into(),
+            is_all_selected: false,
+            last_key: None,
+            slides_until: None,
+            later: Vec::new(),
+            reactions: Vec::new(),
+            refusals: VecDeque::new(),
+            made: 0,
+        };
+        for (id, name) in [(SETTINGS, "Settings"), (SAFARI, "Safari"), (NOTES, "Notes"), (REMINDERS, "Reminders"), (PASSWORDS, "Passwords")] {
+            phone.install(id, name);
+        }
+        phone
+    }
+
+    /// The times of a real one.
+    pub fn slow_as_a_real_one(&mut self) {
+        (self.lands_ms, self.confirms_ms, self.opens_ms) = (80.0, 235.0, 300.0);
+    }
+
+    /// One more app, with its icon in the home screen. It shows its name until it is told something else.
+    pub fn install(&mut self, id: &str, name: &str) {
+        let n = self.apps.len() - 1;
+        let place = [27.0 + 94.0 * (n % 4) as f64, 90.0 + 100.0 * (n / 4) as f64, 66.0, 84.0];
+        let icon = self.with_id(Item::button(name, place));
+        self.apps[0].items.push(icon);
+        let title = self.with_id(Item::text(name, [16.0, 70.0, 370.0, 40.0]));
+        self.apps.push(App { id: id.into(), name: name.into(), pid: 900 + n as u32, items: vec![title] });
+    }
+
+    fn with_id(&mut self, item: Item) -> Item {
+        self.made += 1;
+        if item.id.is_empty() { Item { id: format!("4389091072.{}", self.made), ..item } } else { item }
+    }
+
+    /// The app in front, whatever the system shows over it.
+    pub fn app(&self) -> &App {
+        self.apps.iter().find(|a| a.id == self.front).expect("the app in front is one of the installed ones")
+    }
+
+    fn app_mut(&mut self) -> &mut App {
+        self.apps.iter_mut().find(|a| a.id == self.front).expect("the app in front is one of the installed ones")
+    }
+
+    /// The app in front, or the system: the one that has a notice up, and the one of the lock screen.
+    fn told(&self) -> &App {
+        if self.is_locked || !self.over.is_empty() { &self.apps[0] } else { self.app() }
+    }
+
+    /// What the app in front shows from now on, in the place of what it showed.
+    pub fn show(&mut self, items: Vec<Item>) {
+        self.app_mut().items.clear();
+        for item in items {
+            self.put(item);
+        }
+    }
+
+    /// One thing more on the screen, over the rest. Gives its id.
+    pub fn put(&mut self, item: Item) -> String {
+        let parent = item.parent.as_ref().map(|name| self.item(name).id.clone());
+        let item = self.with_id(Item { parent, ..item });
+        let id = item.id.clone();
+        self.app_mut().items.push(item);
+        id
+    }
+
+    pub fn remove(&mut self, name: &str) {
+        let id = self.item(name).id.clone();
+        self.app_mut().items.retain(|i| i.id != id && i.parent.as_ref() != Some(&id));
+    }
+
+    /// Another one in the place of this one, which is no more. The keyboard goes with the one that leaves.
+    pub fn replace(&mut self, name: &str, item: Item) {
+        let old = self.item(name).id.clone();
+        let item = self.with_id(item);
+        let items = &mut self.app_mut().items;
+        items.iter_mut().filter(|i| i.parent.as_ref() == Some(&old)).for_each(|i| i.parent = Some(item.id.clone()));
+        let at = items.iter().position(|i| i.id == old).expect("it is of the app in front");
+        items[at] = Item { parent: items[at].parent.clone(), ..item };
+    }
+
+    /// The same one, drawn again: only its id is another.
+    pub fn redraw(&mut self, name: &str) {
+        let again = Item { id: String::new(), ..self.item(name).clone() };
+        let had_keyboard = self.focus == Some(self.item(name).id.clone());
+        let place = self.app().items.iter().position(|i| i.is_called(name));
+        self.replace(name, again);
+        if had_keyboard {
+            self.focus = place.map(|at| self.app().items[at].id.clone());
+        }
+    }
+
+    /// What is on the screen with this label or this id.
+    pub fn find(&self, name: &str) -> Option<&Item> {
+        let mut all = self.app().items.iter().chain(&self.over);
+        all.clone().find(|i| i.id == name).or_else(|| all.find(|i| i.label == name))
+    }
+
+    pub fn item(&self, name: &str) -> &Item {
+        self.find(name).unwrap_or_else(|| panic!("«{name}» is not on the screen of the made-up phone"))
+    }
+
+    pub fn item_mut(&mut self, name: &str) -> &mut Item {
+        let id = self.item(name).id.clone();
+        let front = self.apps.iter().position(|a| a.id == self.front).expect("the app in front is one of the installed ones");
+        self.apps[front].items.iter_mut().chain(&mut self.over).find(|i| i.id == id).expect("it was just there")
+    }
+
+    pub fn keyboard_to(&mut self, name: &str) {
+        self.focus = Some(self.item(name).id.clone());
+        self.is_all_selected = false;
+        self.last_key = None;
+    }
+
+    /// Nothing has the keyboard any more.
+    pub fn hide_keyboard(&mut self) {
+        (self.focus, self.is_all_selected, self.last_key) = (None, false, None);
+    }
+
+    /// The app with this identifier comes to the front, as it was.
+    pub fn open(&mut self, id: &str) {
+        assert!(self.apps.iter().any(|a| a.id == id), "{id} is not installed in the made-up phone");
+        if self.front != id {
+            self.hide_keyboard();
+        }
+        self.front = id.into();
+        // The home screen is always upright.
+        if id == HOME {
+            self.turn_to(1);
+        }
+    }
+
+    /// The system puts this over the app, whatever it is doing. Touching any of the buttons takes it away.
+    pub fn notice(&mut self, text: &str, buttons: &[&str]) {
+        let [w, h] = self.turned();
+        let tall = 80.0 + 50.0 * buttons.len() as f64;
+        let place = [w / 2.0 - 135.0, h / 2.0 - tall / 2.0, 270.0, tall];
+        let whole = self.with_id(Item::new("Group", text, place));
+        let mut over = vec![self.with_id(Item::text(text, [place[0] + 16.0, place[1] + 16.0, 238.0, 48.0]).within(&whole.id))];
+        for (n, button) in buttons.iter().enumerate() {
+            let place = [place[0], place[1] + 80.0 + 50.0 * n as f64, 270.0, 50.0];
+            over.push(self.with_id(Item::button(button, place).within(&whole.id)));
+        }
+        over.insert(0, whole);
+        self.over = over;
+    }
+
+    /// Turns it, and what is on the screen is laid out again: each thing keeps its part of the width and of the height.
+    pub fn turn_to(&mut self, turn: u8) {
+        let before = self.turned();
+        self.turn = turn;
+        let after = self.turned();
+        let (x, y) = (after[0] / before[0], after[1] / before[1]);
+        let again = |frame: &mut [f64; 4]| *frame = [frame[0] * x, frame[1] * y, frame[2] * x, frame[3] * y];
+        self.apps.iter_mut().flat_map(|a| &mut a.items).chain(&mut self.over).for_each(|i| again(&mut i.frame));
+        if let Some(keyboard) = &mut self.keyboard {
+            again(keyboard);
+        }
+    }
+
+    /// The size of the screen as it is turned.
+    pub fn turned(&self) -> [f64; 2] {
+        if self.turn > 2 { [self.size[1], self.size[0]] } else { self.size }
+    }
+
+    /// Something that happens by itself, after this long.
+    pub fn later(&mut self, after_ms: f64, happens: impl FnOnce(&mut Phone) + Send + 'static) {
+        self.later.push((Instant::now() + ms(after_ms), Box::new(happens)));
+    }
+
+    /// The screen moves for this long, and no two pictures of it are the same.
+    pub fn slide(&mut self, for_ms: f64) {
+        self.slides_until = Some(Instant::now() + ms(for_ms));
+    }
+
+    /// The next order is refused with this status, as if the system had not wanted it.
+    pub fn refuse_next(&mut self, status: u16, code: &str) {
+        self.refusals.push_back((status, code.into()));
+    }
+
+    /// When this is touched, by its label or its id, this happens in the place of what would happen by itself.
+    pub fn when_touched(&mut self, name: &str, happens: impl Fn(&mut Phone) + Send + Sync + 'static) {
+        self.when(Deed::Touched, name, move |phone, _| happens(phone));
+    }
+
+    pub fn when_touched_twice(&mut self, name: &str, happens: impl Fn(&mut Phone) + Send + Sync + 'static) {
+        self.when(Deed::TouchedTwice, name, move |phone, _| happens(phone));
+    }
+
+    pub fn when_held(&mut self, name: &str, happens: impl Fn(&mut Phone) + Send + Sync + 'static) {
+        self.when(Deed::Held, name, move |phone, _| happens(phone));
+    }
+
+    /// When this is held and let go somewhere else: where.
+    pub fn when_dropped(&mut self, name: &str, happens: impl Fn(&mut Phone, [f64; 2]) + Send + Sync + 'static) {
+        self.when(Deed::Dropped, name, happens);
+    }
+
+    /// When Return is pressed in this field, which takes one line.
+    pub fn when_returned(&mut self, name: &str, happens: impl Fn(&mut Phone) + Send + Sync + 'static) {
+        self.when(Deed::Returned, name, move |phone, _| happens(phone));
+    }
+
+    fn when(&mut self, deed: Deed, name: &str, happens: impl Fn(&mut Phone, [f64; 2]) + Send + Sync + 'static) {
+        self.reactions.retain(|(d, n, _)| (*d, n.as_str()) != (deed, name));
+        self.reactions.push((deed, name.into(), Arc::new(happens)));
+    }
+
+    /// What had to have happened by now.
+    fn catch_up(&mut self) {
+        loop {
+            let now = Instant::now();
+            let due = self.later.iter().enumerate().filter(|(_, (at, _))| *at <= now).min_by_key(|(_, (at, _))| *at).map(|(n, _)| n);
+            let Some(n) = due else { return };
+            let (_, happens) = self.later.remove(n);
+            happens(self);
+        }
+    }
+
+    // MARK: What it is asked
+
+    /// What has the keyboard, for whoever is in front.
+    pub fn focused(&self) -> Option<&Item> {
+        let id = self.focus.as_ref().filter(|_| !self.is_locked && self.over.is_empty())?;
+        self.app().items.iter().find(|i| i.id == *id)
+    }
+
+    fn is_secure(&self) -> bool {
+        self.focused().is_some_and(|i| i.is_secure)
+    }
+
+    /// The keyboard on the screen, with its keys.
+    fn keys(&self) -> Vec<Item> {
+        const ROWS: [&[&str]; 5] = [
+            &["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"],
+            &["q", "w", "e", "r", "t", "y", "u", "i", "o", "p"],
+            &["a", "s", "d", "f", "g", "h", "j", "k", "l"],
+            &["z", "x", "c", "v", "b", "n", "m"],
+            &["delete", "space", "return"],
+        ];
+        let (Some(at), Some(_)) = (self.keyboard, self.focused()) else { return Vec::new() };
+        let mut all = vec![Item { id: KEYBOARD.into(), ..Item::new("Keyboard", "", at) }];
+        let high = at[3] / ROWS.len() as f64;
+        for (row, names) in ROWS.iter().enumerate() {
+            let wide = at[2] / names.len() as f64;
+            for (n, name) in names.iter().enumerate() {
+                let place = [at[0] + wide * n as f64, at[1] + high * row as f64, wide, high];
+                all.push(Item { id: format!("key {name}"), parent: Some(KEYBOARD.into()), ..Item::new("Key", name, place) });
+            }
+        }
+        all
+    }
+
+    /// What there is for a finger, the last one over the rest. With a notice of the system, nothing else.
+    fn within_reach(&self) -> Vec<Item> {
+        if !self.over.is_empty() { self.over.clone() } else { [self.app().items.clone(), self.keys()].concat() }
+    }
+
+    /// The part of it that is seen: what scrolls cuts what is in it.
+    fn seen(&self, item: &Item, all: &[Item]) -> Option<[f64; 4]> {
+        let [w, h] = self.turned();
+        let mut seen = overlap(item.frame, [0.0, 0.0, w, h])?;
+        for around in lineage(item, all).iter().skip(1).filter(|i| i.inside > 0.0) {
+            seen = overlap(seen, around.frame)?;
+        }
+        Some(seen)
+    }
+
+    /// What a finger there would reach, and what that is in, from the inside out.
+    pub fn at(&self, x: f64, y: f64) -> Vec<Item> {
+        let all = self.within_reach();
+        let front = all.iter().rev().find(|i| self.seen(i, &all).is_some_and(|seen| has(seen, x, y)));
+        front.map(|i| lineage(i, &all)).unwrap_or_default()
+    }
+
+    fn controls(&self, name: &str) -> Vec<Item> {
+        let (all, name) = (self.within_reach(), plain(name));
+        let is_wanted = |i: &&Item| CONTROLS.contains(&i.role.as_str()) && plain(&i.label).contains(&name);
+        let is_reached = |i: &&Item| {
+            let middle = self.seen(i, &all).map(|[x, y, w, h]| self.at(x + w / 2.0, y + h / 2.0));
+            middle.is_some_and(|there| there.iter().any(|t| t.id == i.id))
+        };
+        all.iter().filter(is_wanted).filter(is_reached).cloned().collect()
+    }
+
+    fn state(&self) -> Value {
+        let app = self.told();
+        json!({
+            "app": {"id": app.id, "name": app.name, "pid": app.pid}, "size": self.turned(), "scale": self.scale, "turn": self.turn,
+            "locked": self.is_locked, "focus": self.focused().map(Item::json),
+        })
+    }
+
+    // MARK: What it is told to do
+
+    /// Why this cannot be done now, if it cannot. It is seen at the last moment.
+    fn objection(&mut self, what: &What) -> Option<Answer> {
+        if self.is_locked {
+            return Some(locked());
+        }
+        if let Some((status, code)) = self.refusals.pop_front() {
+            return Some(refusal(status, &code, "the test said so"));
+        }
+        let secure = || Some(refusal(403, "secure_field", "the keyboard is in a password field"));
+        let moved = |message| Some(refusal(409, "moved", message));
+        match what {
+            What::Touch { fingers, on } => {
+                let writes = |[x, y, _]: [f64; 3]| self.at(x, y).iter().any(|i| i.is_key() || i.has_a_digit());
+                if self.is_secure() && fingers.iter().any(|f| writes(f[0])) {
+                    return secure();
+                }
+                let there = self.at(fingers[0][0][0], fingers[0][0][1]);
+                let is_there = on.as_ref().is_none_or(|on| there.iter().any(|i| i.is_the(on)));
+                if is_there { None } else { moved("something else is there") }
+            }
+            What::Type { into, .. } => match self.focused() {
+                Some(field) if field.is_secure => secure(),
+                None => moved("nothing has the keyboard"),
+                Some(field) if into.as_ref().is_some_and(|into| !field.is_the(into)) => moved("something else has the keyboard"),
+                Some(_) => None,
+            },
+            What::Key { .. } if self.is_secure() => secure(),
+            What::Open(id) if !self.is_listed(id) => Some(refusal(404, "no_app", "there is no such app")),
+            _ => None,
+        }
+    }
+
+    /// Whether it is one of the apps that a person can open.
+    fn is_listed(&self, id: &str) -> bool {
+        self.apps.iter().skip(1).any(|a| a.id == id)
+    }
+
+    /// `reached`: what the first finger came down on, and what that is in.
+    fn happen(&mut self, what: &What, reached: &[Item]) {
+        match what {
+            What::Touch { fingers, .. } => {
+                let (from, to) = ends(&fingers[0]);
+                match gesture(fingers) {
+                    Gesture::Tap => self.touched(reached, to),
+                    // Whatever does nothing special with two takes them as one and one.
+                    Gesture::Double if self.react(Deed::TouchedTwice, reached, to) => {}
+                    Gesture::Double => (0..2).for_each(|_| self.touched(reached, to)),
+                    Gesture::Hold => _ = self.react(Deed::Held, reached, to),
+                    Gesture::Drag => _ = self.react(Deed::Dropped, reached, to),
+                    Gesture::Swipe => self.swiped(reached, from[1] - to[1], !rests(&fingers[0])),
+                    Gesture::Other => {}
+                }
+            }
+            What::Type { text, .. } => self.write(text),
+            What::Key { key, modifiers } => self.press(key, modifiers.iter().any(|m| m == "cmd")),
+            What::Home => self.later(self.opens_ms, |phone| phone.open(HOME)),
+            What::Open(id) => {
+                let id = id.clone();
+                self.later(self.opens_ms, move |phone| phone.open(&id));
+            }
+        }
+    }
+
+    /// What the test said that happens. The innermost one that has something to do does it, as on a real one, and one that is off
+    /// does nothing. True if there is nothing else to do.
+    fn react(&mut self, deed: Deed, reached: &[Item], at: [f64; 2]) -> bool {
+        for item in reached {
+            if !item.is_enabled {
+                return true;
+            }
+            let found = self.reactions.iter().find(|(d, name, _)| *d == deed && item.is_called(name)).map(|(.., happens)| happens.clone());
+            if let Some(happens) = found {
+                happens(self, at);
+                return true;
+            }
+        }
+        false
+    }
+
+    fn touched(&mut self, reached: &[Item], at: [f64; 2]) {
+        if self.react(Deed::Touched, reached, at) {
+            return;
+        }
+        for item in reached {
+            match item.role.as_str() {
+                "Key" => return self.press(&item.label, false),
+                "Button" if self.over.iter().any(|i| i.id == item.id) => return self.over.clear(),
+                "Button" if self.front == HOME => {
+                    let id = self.apps.iter().find(|a| a.name == item.label).map(|a| a.id.clone());
+                    return id.into_iter().for_each(|id| self.open(&id));
+                }
+                "Edit" | "ComboBox" => return self.keyboard_to(&item.id),
+                "CheckBox" => {
+                    if let Some(now) = self.app_mut().items.iter_mut().find(|i| i.id == item.id) {
+                        now.is_selected = !now.is_selected;
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The finger went up this much. One that does not stop before it lifts leaves the list going on by itself.
+    fn swiped(&mut self, reached: &[Item], up: f64, is_flung: bool) {
+        let Some(list) = reached.iter().find(|i| i.inside > i.frame[3]).map(|i| i.id.clone()) else { return };
+        self.scroll(&list, up);
+        if is_flung {
+            self.slide(300.0);
+            self.later(300.0, move |phone| phone.scroll(&list, up / 2.0));
+        }
+    }
+
+    /// What this has inside goes up this much, or as far as it can.
+    fn scroll(&mut self, name: &str, up: f64) {
+        let Some(list) = self.find(name).cloned() else { return };
+        let to = (list.offset + up).clamp(0.0, (list.inside - list.frame[3]).max(0.0));
+        let items = &mut self.app_mut().items;
+        let inside: Vec<bool> = items.iter().map(|i| i.id != list.id && lineage(i, items).iter().any(|a| a.id == list.id)).collect();
+        for (item, is_inside) in items.iter_mut().zip(inside) {
+            if is_inside {
+                item.frame[1] -= to - list.offset;
+            } else if item.id == list.id {
+                item.offset = to;
+            }
+        }
+    }
+
+    fn press(&mut self, key: &str, with_cmd: bool) {
+        match key {
+            "a" if with_cmd => self.is_all_selected = true,
+            _ if with_cmd => {}
+            "return" => self.write("\n"),
+            "space" => self.write(" "),
+            "backspace" | "delete" => {
+                let is_all = std::mem::take(&mut self.is_all_selected);
+                if let Some(field) = self.field() {
+                    if is_all { field.value.clear() } else { _ = field.value.pop() }
+                }
+            }
+            _ if key.chars().count() == 1 => self.write(key),
+            _ => self.is_all_selected = false,
+        }
+        self.last_key = Some(key.into());
+    }
+
+    /// What has the keyboard, to write in it.
+    fn field(&mut self) -> Option<&mut Item> {
+        let id = self.focused()?.id.clone();
+        self.app_mut().items.iter_mut().find(|i| i.id == id)
+    }
+
+    /// Each letter goes to what has the keyboard at that moment: Return can take it somewhere else.
+    fn write(&mut self, text: &str) {
+        for c in text.chars() {
+            let is_all = std::mem::take(&mut self.is_all_selected);
+            let Some(field) = self.field() else { return };
+            if c == '\n' && !field.takes_lines {
+                let field = field.clone();
+                self.react(Deed::Returned, &[field], [0.0, 0.0]);
+                continue;
+            }
+            if is_all {
+                field.value.clear();
+            }
+            field.value.push(c);
+        }
+    }
+
+    /// What this order does, in words, for the tests to read.
+    fn words(&self, what: &What) -> String {
+        match what {
+            What::Touch { fingers, .. } => {
+                let [x, y, _] = fingers[0][0];
+                let there = self.at(x, y);
+                let name = there.iter().map(|i| i.label.as_str()).find(|l| !l.is_empty()).map(str::to_string);
+                format!("{} {}", gesture(fingers).name(), name.unwrap_or_else(|| format!("{x},{y}")))
+            }
+            What::Type { text, .. } => format!("type {text}"),
+            What::Key { key, modifiers } => format!("key {}", modifiers.iter().chain([key]).cloned().collect::<Vec<_>>().join("+")),
+            What::Home => "home".into(),
+            What::Open(id) => format!("open {id}"),
+        }
+    }
+
+    // MARK: Its picture
+
+    /// What must not be seen in the picture: the field, and the keyboard, where the last letter is seen for a moment.
+    fn cover(&self) -> Vec<[f64; 4]> {
+        let field = self.focused().filter(|i| i.is_secure);
+        field.map(|i| [Some(i.frame), self.keyboard].into_iter().flatten().collect()).unwrap_or_default()
+    }
+
+    fn view(&self, quality: u8) -> View {
+        const STEP_MS: u128 = 10;
+        let left = self.slides_until.and_then(|until| until.checked_duration_since(Instant::now()));
+        let all = [self.app().items.clone(), self.keys()].concat();
+        let seen = |all: &[Item]| all.iter().filter_map(|i| Some(Item { frame: self.seen(i, all)?, ..i.clone() })).collect();
+        View {
+            size: self.size,
+            scale: self.scale,
+            turn: self.turn,
+            app: self.front.clone(),
+            items: seen(&all),
+            over: seen(&self.over),
+            last_key: self.last_key.clone().filter(|_| self.is_secure()),
+            step: left.map(|left| left.as_millis() / STEP_MS),
+            quality,
+        }
+    }
+}
+
+/// This one and what it is in, from the inside out.
+fn lineage(item: &Item, all: &[Item]) -> Vec<Item> {
+    let mut found = vec![item.clone()];
+    while found.len() < MOST_LINEAGE {
+        let Some(parent) = found[found.len() - 1].parent.as_ref().and_then(|id| all.iter().find(|i| i.id == *id)) else { break };
+        found.push(parent.clone());
+    }
+    found
+}
+
+// MARK: Its picture
+
+/// All that its picture depends on: the same one gives the same picture.
+#[derive(Clone, Debug, PartialEq)]
+struct View {
+    size: [f64; 2],
+    scale: f64,
+    turn: u8,
+    app: String,
+    items: Vec<Item>,
+    over: Vec<Item>,
+    last_key: Option<String>,
+    /// While it slides, how far it has got.
+    step: Option<u128>,
+    quality: u8,
+}
+
+/// A number for a text, always the same one.
+fn number(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, b| (hash ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3))
+}
+
+/// The colour of something, by its name: neither white nor black, so that it is told from what it is on.
+pub fn colour(name: &str) -> [u8; 3] {
+    let n = number(name.as_bytes());
+    [n >> 8, n >> 24, n >> 40].map(|part| 50 + (part % 150) as u8)
+}
+
+impl View {
+    /// In the pixels of the phone upright, whatever its turn: red, green and blue.
+    fn paint(&self) -> (usize, usize, Vec<u8>) {
+        let [w, h] = self.size.map(|side| (side * self.scale).round() as usize);
+        let paper = colour(&self.app).map(|part| 200 + part / 5);
+        let mut picture: Vec<u8> = paper.iter().copied().cycle().take(w * h * 3).collect();
+        let mut fill = |frame: [f64; 4], colour: [u8; 3]| {
+            let [x, y, wide, high] = self.upright(frame).map(|side| side * self.scale);
+            let across = |v: f64, most: usize| (v.round().max(0.0) as usize).min(most);
+            let (from, to) = (across(x, w), across(x + wide, w));
+            for row in across(y, h)..across(y + high, h) {
+                picture[(row * w + from) * 3..(row * w + to) * 3].as_chunks_mut::<3>().0.fill(colour);
+            }
+        };
+        for item in &self.items {
+            self.draw(item, &mut fill);
+        }
+        if let Some(step) = self.step {
+            let [wide, high] = if self.turn > 2 { [self.size[1], self.size[0]] } else { self.size };
+            fill([(step * 7 % 300) as f64 / 300.0 * wide, high * 0.2, wide * 0.2, high * 0.6], [20, 20, 20]);
+        }
+        for item in &self.over {
+            self.draw(item, &mut fill);
+        }
+        (w, h, picture)
+    }
+
+    fn draw(&self, item: &Item, fill: &mut impl FnMut([f64; 4], [u8; 3])) {
+        const INK: [u8; 3] = [30, 30, 30];
+        let [x, y, w, h] = item.frame;
+        let is_last_key = item.role == "Key" && self.last_key.as_ref() == Some(&item.label);
+        match item.role.as_str() {
+            "Text" => {}
+            "Edit" | "ComboBox" => {
+                fill(item.frame, colour(&item.label));
+                fill([x + 2.0, y + 2.0, w - 4.0, h - 4.0], [250, 250, 250]);
+            }
+            _ if is_last_key => fill(item.frame, SECRET),
+            _ if item.is_selected => fill(item.frame, colour(&item.label).map(|part| part / 2)),
+            _ => fill(item.frame, colour(&item.label)),
+        }
+        // One stroke for each letter: with another text there is another picture.
+        let (text, ink) = match (item.value.is_empty(), item.is_secure) {
+            (true, _) => (&item.label, INK),
+            (false, true) => (&item.value, SECRET),
+            (false, false) => (&item.value, INK),
+        };
+        for (n, letter) in text.chars().enumerate().filter(|(_, c)| !c.is_whitespace()) {
+            let tall = 6.0 + f64::from(u32::from(letter) % 8);
+            let stroke = [x + 8.0 + 8.0 * n as f64, y + h / 2.0 - tall / 2.0, 6.0, tall];
+            overlap(stroke, item.frame).into_iter().for_each(|stroke| fill(stroke, ink));
+        }
+    }
+
+    /// Where this is with the phone upright.
+    fn upright(&self, [x, y, w, h]: [f64; 4]) -> [f64; 4] {
+        let [wide, high] = self.size;
+        match self.turn {
+            2 => [wide - x - w, high - y - h, w, h],
+            3 => [wide - y - h, x, h, w],
+            4 => [y, high - x - w, h, w],
+            _ => [x, y, w, h],
+        }
+    }
+}
+
+struct Picture {
+    jpeg: Vec<u8>,
+    hash: String,
+}
+
+fn picture(view: &View) -> Picture {
+    let (w, h, pixels) = view.paint();
+    let mut jpeg = Vec::new();
+    let encoder = jpeg_encoder::Encoder::new(&mut jpeg, view.quality);
+    encoder.encode(&pixels, w as u16, h as u16, jpeg_encoder::ColorType::Rgb).expect("the screen of a phone fits in a JPEG");
+    Picture { hash: format!("{:016x}", number(&jpeg)), jpeg }
+}
+
+// MARK: What it is asked to do
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum What {
+    Touch { fingers: Vec<Vec<[f64; 3]>>, on: Option<Value> },
+    Type { text: String, into: Option<Value> },
+    Key { key: String, modifiers: Vec<String> },
+    Home,
+    Open(String),
+}
+
+impl What {
+    /// Until the last finger is up.
+    fn lasts_ms(&self) -> f64 {
+        let What::Touch { fingers, .. } = self else { return 0.0 };
+        fingers.iter().flatten().map(|[.., at]| *at).fold(0.0, f64::max)
+    }
+}
+
+/// One order, from when it came until it was answered.
+#[derive(Clone, Debug)]
+pub struct Order {
+    pub what: What,
+    /// The same in words: `tap Add`, `double Add`, `hold Mail`, `drag Mail`, `swipe Messages`, `type Buy milk`, `key cmd+a`, `home`,
+    /// `open com.apple.Preferences`. A touch has the name of what was under the finger or, without one, the point.
+    pub words: String,
+    pub came: Instant,
+    /// When it began to be done. None: it is still waiting for its turn, or it was refused.
+    pub began: Option<Instant>,
+    /// When it was answered.
+    pub ended: Option<Instant>,
+    /// What it was answered: 200, or why it was not done.
+    pub status: Option<u16>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Gesture {
+    Tap,
+    Double,
+    Hold,
+    Swipe,
+    /// It holds before it moves, as to take an icon somewhere else.
+    Drag,
+    Other,
+}
+
+impl Gesture {
+    fn name(self) -> &'static str {
+        match self {
+            Gesture::Tap => "tap",
+            Gesture::Double => "double",
+            Gesture::Hold => "hold",
+            Gesture::Swipe => "swipe",
+            Gesture::Drag => "drag",
+            Gesture::Other => "gesture",
+        }
+    }
+}
+
+fn strays([x, y, _]: [f64; 3], from: [f64; 3]) -> bool {
+    (x - from[0]).hypot(y - from[1]) > STRAYS
+}
+
+/// Where a finger comes down and where it goes up.
+fn ends(finger: &[[f64; 3]]) -> ([f64; 2], [f64; 2]) {
+    let place = |[x, y, _]: [f64; 3]| [x, y];
+    (place(finger[0]), place(finger[finger.len() - 1]))
+}
+
+/// Whether the finger is still for a while before it goes up.
+fn rests(finger: &[[f64; 3]]) -> bool {
+    let last = finger[finger.len() - 1];
+    let since = finger.iter().rev().take_while(|p| (p[0], p[1]) == (last[0], last[1])).last();
+    since.is_some_and(|since| last[2] - since[2] >= RESTS_MS)
+}
+
+/// What iOS would take it for.
+pub fn gesture(fingers: &[Vec<[f64; 3]>]) -> Gesture {
+    let moves = |finger: &[[f64; 3]]| finger.iter().any(|p| strays(*p, finger[0]));
+    let lasts = |finger: &[[f64; 3]]| finger[finger.len() - 1][2] - finger[0][2];
+    match fingers {
+        [finger] if moves(finger) => {
+            // The last moment in which it had not left yet.
+            let waited = finger.iter().take_while(|p| !strays(**p, finger[0])).last().map_or(0.0, |p| p[2] - finger[0][2]);
+            if waited >= HOLDS_MS { Gesture::Drag } else { Gesture::Swipe }
+        }
+        [finger] if lasts(finger) >= HOLDS_MS => Gesture::Hold,
+        [_] => Gesture::Tap,
+        [one, two] => {
+            let between = two[0][2] - one[one.len() - 1][2];
+            let is_tap = |finger: &[[f64; 3]]| !moves(finger) && lasts(finger) < HOLDS_MS;
+            let is_double = is_tap(one) && is_tap(two) && (0.0..=TWICE_MS).contains(&between) && !strays(two[0], one[0]);
+            if is_double { Gesture::Double } else { Gesture::Other }
+        }
+        _ => Gesture::Other,
+    }
+}
+
+/// An element that comes with an order. An error if it is not one.
+fn element(body: &Value, name: &str) -> Result<Option<Value>, Answer> {
+    let given = &body[name];
+    match given {
+        Value::Null => Ok(None),
+        _ if given["id"].is_string() && given["role"].is_string() => Ok(Some(given.clone())),
+        _ => Err(bad(&format!("{name} is not an element"))),
+    }
+}
+
+/// What a body asks for. An error if it cannot be read.
+fn read_order(path: &str, body: &[u8]) -> Result<What, Answer> {
+    let body: Value = serde_json::from_slice(body).map_err(|e| bad(&format!("the body is not JSON: {e}")))?;
+    let text = |name: &str| body[name].as_str().map(str::to_string).ok_or_else(|| bad(&format!("{name} is missing")));
+    match path {
+        "/v1/touch" => {
+            let fingers: Vec<Vec<[f64; 3]>> = serde_json::from_value(body["fingers"].clone()).map_err(|e| bad(&format!("fingers: {e}")))?;
+            let goes_on = |f: &Vec<[f64; 3]>| !f.is_empty() && f[0][2] >= 0.0 && f.windows(2).all(|two| two[0][2] <= two[1][2]);
+            if fingers.is_empty() || fingers.len() > MOST_FINGERS || !fingers.iter().all(goes_on) {
+                return Err(bad("the fingers do not make a gesture"));
+            }
+            let what = What::Touch { fingers, on: element(&body, "on")? };
+            if what.lasts_ms() > LONGEST_MS { Err(bad("the gesture is too long")) } else { Ok(what) }
+        }
+        "/v1/type" => {
+            let text = text("text")?;
+            if text.is_empty() || text.chars().count() > MOST_LETTERS {
+                return Err(bad("there has to be some text, and 200 letters at most"));
+            }
+            Ok(What::Type { text, into: element(&body, "into")? })
+        }
+        "/v1/key" => {
+            let key = text("key")?;
+            let modifiers = if body["modifiers"].is_null() { json!([]) } else { body["modifiers"].clone() };
+            let modifiers: Vec<String> = serde_json::from_value(modifiers).map_err(|e| bad(&format!("modifiers: {e}")))?;
+            let is_key = key.chars().count() == 1 || NAMED_KEYS.contains(&key.as_str());
+            let is_known = is_key && modifiers.iter().all(|m| MODIFIERS.contains(&m.as_str()));
+            if is_known { Ok(What::Key { key, modifiers }) } else { Err(refusal(422, "bad_key", "there is no such key")) }
+        }
+        "/v1/button" if text("button")? == "home" => Ok(What::Home),
+        "/v1/button" => Err(refusal(422, "bad_key", "there is no such button")),
+        "/v1/open" => Ok(What::Open(text("id")?)),
+        _ => Err(not_found()),
+    }
+}
+
+// MARK: How it is spoken to
+
+struct Request {
+    method: String,
+    path: String,
+    query: Vec<(String, String)>,
+    headers: Vec<(String, String)>,
+}
+
+/// `%20` and the like. A `+` is a `+`.
+fn decoded(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let (mut out, mut at) = (Vec::new(), 0);
+    while at < bytes.len() {
+        let code = text.get(at + 1..at + 3).filter(|_| bytes[at] == b'%').and_then(|two| u8::from_str_radix(two, 16).ok());
+        out.push(code.unwrap_or(bytes[at]));
+        at += if code.is_some() { 3 } else { 1 };
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+impl Request {
+    fn read(head: &str) -> Option<Request> {
+        let mut lines = head.split("\r\n");
+        let mut first = lines.next()?.split(' ');
+        let (method, url) = (first.next()?, first.next()?);
+        if !first.next()?.starts_with("HTTP/1.") {
+            return None;
+        }
+        let (path, query) = url.split_once('?').unwrap_or((url, ""));
+        let pairs = query.split('&').filter_map(|pair| pair.split_once('='));
+        let headers = lines.map(|line| line.split_once(':').map(|(name, value)| (name.to_lowercase(), value.trim().to_string())));
+        Some(Request {
+            method: method.into(),
+            path: path.into(),
+            query: pairs.map(|(name, value)| (name.to_string(), decoded(value))).collect(),
+            headers: headers.collect::<Option<_>>()?,
+        })
+    }
+
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(n, _)| n == name).map(|(_, value)| value.as_str())
+    }
+
+    fn asked(&self, name: &str) -> Option<&str> {
+        self.query.iter().find(|(n, _)| n == name).map(|(_, value)| value.as_str())
+    }
+
+    fn number(&self, name: &str) -> Option<f64> {
+        self.asked(name)?.parse().ok().filter(|n: &f64| n.is_finite())
+    }
+}
+
+struct Answer {
+    status: u16,
+    headers: Vec<(&'static str, String)>,
+    body: Vec<u8>,
+}
+
+fn said(status: u16, body: &Value) -> Answer {
+    Answer { status, headers: vec![("Content-Type", "application/json".into())], body: body.to_string().into_bytes() }
+}
+
+fn refusal(status: u16, code: &str, message: &str) -> Answer {
+    said(status, &json!({"error": code, "message": message}))
+}
+
+fn bad(message: &str) -> Answer {
+    refusal(400, "bad_request", message)
+}
+
+fn not_found() -> Answer {
+    refusal(404, "not_found", "there is no such question")
+}
+
+fn locked() -> Answer {
+    refusal(423, "locked", "the phone is locked")
+}
+
+impl Answer {
+    fn bytes(&self, is_last: bool) -> Vec<u8> {
+        let mut out = format!("HTTP/1.1 {} {}\r\n", self.status, if self.status == 200 { "OK" } else { "Other" });
+        for (name, value) in &self.headers {
+            out.push_str(&format!("{name}: {value}\r\n"));
+        }
+        // One without a body does not say how long it is: some would wait for it.
+        if self.status != 304 {
+            out.push_str(&format!("Content-Length: {}\r\n", self.body.len()));
+        }
+        out.push_str(if is_last { "Connection: close\r\n\r\n" } else { "\r\n" });
+        [out.into_bytes(), self.body.clone()].concat()
+    }
+}
+
+/// What comes through a connection.
+struct Incoming {
+    stream: TcpStream,
+    got: Vec<u8>,
+}
+
+impl Incoming {
+    fn more(&mut self) -> bool {
+        let mut piece = [0; 16 * 1024];
+        let n = self.stream.read(&mut piece).unwrap_or(0);
+        self.got.extend_from_slice(&piece[..n]);
+        n > 0
+    }
+
+    /// The first line and the headers of the next request. None if nobody asks anything else; an error if it is too long.
+    fn head(&mut self) -> Option<Result<String, Answer>> {
+        loop {
+            if let Some(end) = self.got.windows(4).position(|four| four == b"\r\n\r\n").filter(|end| *end <= MOST_HEAD) {
+                let head = String::from_utf8_lossy(&self.got[..end]).into_owned();
+                self.got.drain(..end + 4);
+                return Some(Ok(head));
+            }
+            if self.got.len() > MOST_HEAD {
+                return Some(Err(bad("the headers are too long")));
+            }
+            if !self.more() {
+                return None;
+            }
+        }
+    }
+
+    fn body(&mut self, request: &Request) -> Result<Vec<u8>, Answer> {
+        let length = request.header("content-length").unwrap_or("0").parse::<usize>().ok();
+        let length = length.filter(|n| *n <= MOST_BODY && request.header("transfer-encoding").is_none());
+        let length = length.ok_or_else(|| bad("the body is too long, or does not say how long it is"))?;
+        while self.got.len() < length {
+            if !self.more() {
+                return Err(bad("the body is not all here"));
+            }
+        }
+        Ok(self.got.drain(..length).collect())
+    }
+
+    /// The last thing that is said here. What is left unread would make the system throw the answer away, so it is read for a while.
+    fn finish(mut self, answer: &Answer) {
+        let _ = self.stream.write_all(&answer.bytes(true)).and_then(|()| self.stream.shutdown(Shutdown::Write));
+        let _ = self.stream.set_read_timeout(Some(Duration::from_millis(200)));
+        while self.got.len() < 4 * MOST_BODY && self.more() {}
+    }
+}
+
+// MARK: The hand
+
+struct Hand {
+    token: String,
+    phone: Mutex<Phone>,
+    orders: Mutex<Vec<Order>>,
+    /// Which one of them has its turn: one gesture at a time.
+    turn: Mutex<usize>,
+    turned: Condvar,
+    asked: Mutex<HashMap<String, usize>>,
+    /// The connections that there are, by number, and how many there have been.
+    open: Mutex<(HashMap<u64, TcpStream>, u64)>,
+    is_plugged: AtomicBool,
+    is_mute: AtomicBool,
+    last: Mutex<Option<(View, Arc<Picture>)>>,
+}
+
+impl Hand {
+    fn phone(&self) -> MutexGuard<'_, Phone> {
+        let mut phone = lock(&self.phone);
+        phone.catch_up();
+        phone
+    }
+
+    /// The number of this connection. None if there are too many already.
+    fn let_in(&self, stream: &TcpStream) -> Option<u64> {
+        let (open, many) = &mut *lock(&self.open);
+        if open.len() >= MOST_CONNECTIONS {
+            return None;
+        }
+        *many += 1;
+        open.insert(*many, stream.try_clone().ok()?);
+        Some(*many)
+    }
+
+    fn attend(&self, stream: TcpStream) {
+        let mut incoming = Incoming { stream, got: Vec::new() };
+        while let Some(head) = incoming.head() {
+            let request = match head.map(|head| Request::read(&head)) {
+                Ok(Some(request)) => request,
+                Ok(None) => return incoming.finish(&bad("it is not a request")),
+                Err(answer) => return incoming.finish(&answer),
+            };
+            // Before reading the rest.
+            if request.header("authorization").and_then(|v| v.strip_prefix("Bearer ")) != Some(self.token.as_str()) {
+                return incoming.finish(&refusal(401, "no_token", "the token is missing"));
+            }
+            if request.header("origin").is_some() {
+                return incoming.finish(&refusal(403, "from_a_page", "it does not answer web pages"));
+            }
+            let body = match incoming.body(&request) {
+                Ok(body) => body,
+                Err(answer) => return incoming.finish(&answer),
+            };
+            let answer = self.answer(&request, &body);
+            while self.is_mute.load(Ordering::SeqCst) && self.is_plugged.load(Ordering::SeqCst) {
+                sleep(2.0);
+            }
+            if incoming.stream.write_all(&answer.bytes(false)).is_err() {
+                return;
+            }
+        }
+    }
+
+    fn answer(&self, request: &Request, body: &[u8]) -> Answer {
+        match request.method.as_str() {
+            "GET" => {
+                *lock(&self.asked).entry(request.path.clone()).or_default() += 1;
+                let on_its_way = self.phone().answers_ms;
+                sleep(on_its_way);
+                self.question(request)
+            }
+            "POST" => match read_order(&request.path, body) {
+                Ok(what) => self.order(what),
+                Err(answer) => answer,
+            },
+            _ => not_found(),
+        }
+    }
+
+    fn question(&self, request: &Request) -> Answer {
+        let phone = self.phone();
+        let elements = |name: &str, all: Vec<Item>| said(200, &json!({name: all.iter().map(Item::json).collect::<Vec<_>>()}));
+        match request.path.as_str() {
+            "/v1/hello" => said(200, &json!({"hand": 1, "system": "iOS 27.0", "model": "iPhone18,1", "simulator": true})),
+            "/v1/state" => said(200, &phone.state()),
+            "/v1/apps" => {
+                let apps: Vec<_> = phone.apps.iter().skip(1).map(|a| json!({"id": a.id, "name": a.name})).collect();
+                said(200, &json!({"apps": apps}))
+            }
+            "/v1/screen" | "/v1/at" | "/v1/controls" | "/v1/value" if phone.is_locked => locked(),
+            "/v1/screen" => {
+                drop(phone);
+                self.screen(request)
+            }
+            "/v1/at" => match (request.number("x"), request.number("y")) {
+                (Some(x), Some(y)) => elements("lineage", phone.at(x, y)),
+                _ => bad("x and y are missing"),
+            },
+            "/v1/controls" => elements("controls", phone.controls(request.asked("name").unwrap_or(""))),
+            "/v1/value" => match (request.asked("id"), phone.focused()) {
+                (None, _) => bad("id is missing"),
+                (Some(id), Some(field)) if field.id == id && field.is_secure => refusal(403, "secure_field", "it is a password field"),
+                (Some(id), Some(field)) if field.id == id => said(200, &json!({"value": field.value})),
+                _ => refusal(409, "moved", "it does not have the keyboard"),
+            },
+            _ => not_found(),
+        }
+    }
+
+    fn screen(&self, request: &Request) -> Answer {
+        let quality = request.asked("quality").map_or(Some(60), |q| q.parse::<u8>().ok()).filter(|q| (1..=100).contains(q));
+        let Some(quality) = quality else { return bad("quality goes from 1 to 100") };
+        let (view, headers) = {
+            let phone = self.phone();
+            let [w, h] = phone.turned();
+            let mut headers = vec![("X-Turn", phone.turn.to_string()), ("X-Size", format!("{w}x{h}")), ("X-App", phone.told().id.clone())];
+            let cover: Vec<String> = phone.cover().iter().map(|[x, y, w, h]| format!("{x},{y},{w},{h}")).collect();
+            if !cover.is_empty() {
+                headers.push(("X-Cover", cover.join(";")));
+            }
+            (phone.view(quality), headers)
+        };
+        // Drawing it takes a while, and the phone goes on meanwhile.
+        let kept = lock(&self.last).as_ref().filter(|(of, _)| *of == view).map(|(_, picture)| picture.clone());
+        let shot = kept.unwrap_or_else(|| Arc::new(picture(&view)));
+        *lock(&self.last) = Some((view, shot.clone()));
+        let is_known = request.asked("seen") == Some(shot.hash.as_str());
+        let headers = headers.into_iter().chain([("X-Hash", shot.hash.clone())]);
+        if is_known {
+            return Answer { status: 304, headers: headers.collect(), body: Vec::new() };
+        }
+        let headers = headers.chain([("Content-Type", "image/jpeg".to_string())]).collect();
+        Answer { status: 200, headers, body: shot.jpeg.clone() }
+    }
+
+    fn order(&self, what: What) -> Answer {
+        let n = {
+            let words = self.phone().words(&what);
+            let mut orders = lock(&self.orders);
+            orders.push(Order { what: what.clone(), words, came: Instant::now(), began: None, ended: None, status: None });
+            orders.len() - 1
+        };
+        // The others wait for their turn.
+        let mut turn = lock(&self.turn);
+        while *turn != n {
+            turn = self.turned.wait(turn).unwrap_or_else(|e| e.into_inner());
+        }
+        drop(turn);
+        let answer = self.obey(n, &what);
+        {
+            let mut orders = lock(&self.orders);
+            (orders[n].ended, orders[n].status) = (Some(Instant::now()), Some(answer.status));
+        }
+        *lock(&self.turn) += 1;
+        self.turned.notify_all();
+        answer
+    }
+
+    fn obey(&self, n: usize, what: &What) -> Answer {
+        let began = Instant::now();
+        let (reached, lands_ms, confirms_ms) = {
+            let mut phone = self.phone();
+            // It can have been waiting: what is under the finger is what there is now.
+            lock(&self.orders)[n].words = phone.words(what);
+            if let Some(refusal) = phone.objection(what) {
+                return refusal;
+            }
+            lock(&self.orders)[n].began = Some(began);
+            let reached = if let What::Touch { fingers, .. } = what { phone.at(fingers[0][0][0], fingers[0][0][1]) } else { Vec::new() };
+            (reached, phone.lands_ms, phone.confirms_ms)
+        };
+        sleep(what.lasts_ms() + lands_ms);
+        self.phone().happen(what, &reached);
+        sleep(confirms_ms - lands_ms);
+        said(200, &json!({"ms": began.elapsed().as_millis() as u64}))
+    }
+}
+
+/// The made-up phone, with its hand listening. When it is dropped, it goes, and with it its connections.
+pub struct Fake {
+    hand: Arc<Hand>,
+    port: u16,
+    /// Who takes the connections, while it is plugged in.
+    door: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl Fake {
+    /// In a free port of 127.0.0.1, with a token of its own and the home screen in front.
+    pub fn start() -> Arc<Fake> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("there is a free port");
+        let port = listener.local_addr().expect("it has just been given").port();
+        // Each one is born with other numbers.
+        let token = (0..3).map(|_| format!("{:016x}", RandomState::new().build_hasher().finish())).collect();
+        let hand = Arc::new(Hand {
+            token,
+            phone: Mutex::new(Phone::new()),
+            orders: Mutex::default(),
+            turn: Mutex::default(),
+            turned: Condvar::new(),
+            asked: Mutex::default(),
+            open: Mutex::default(),
+            is_plugged: AtomicBool::new(false),
+            is_mute: AtomicBool::new(false),
+            last: Mutex::default(),
+        });
+        let fake = Fake { hand, port, door: Mutex::default() };
+        fake.listen(listener);
+        Arc::new(fake)
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    pub fn token(&self) -> &str {
+        &self.hand.token
+    }
+
+    /// Writes in this folder the file for `phone --link`, as `phone/ios/start` does, and says where it is.
+    pub fn link(&self, folder: &Path) -> PathBuf {
+        let file = folder.join("link.json");
+        std::fs::create_dir_all(folder).expect("the folder of the test can be written");
+        std::fs::write(&file, json!({"place": "local", "port": self.port, "token": self.token()}).to_string()).expect("it fits");
+        #[cfg(unix)]
+        std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o600)).expect("it is of this user");
+        file
+    }
+
+    /// The phone as it is now, to look at it and to change it.
+    pub fn phone(&self) -> MutexGuard<'_, Phone> {
+        self.hand.phone()
+    }
+
+    /// What it has been asked to do, in order: also what was refused, and what has not been done yet.
+    pub fn orders(&self) -> Vec<Order> {
+        lock(&self.hand.orders).clone()
+    }
+
+    /// What it has done, in words.
+    pub fn done(&self) -> Vec<String> {
+        self.orders().into_iter().filter(|o| o.status == Some(200)).map(|o| o.words).collect()
+    }
+
+    /// How many times it has been asked this: `/v1/state`.
+    pub fn asked(&self, path: &str) -> usize {
+        lock(&self.hand.asked).get(path).copied().unwrap_or(0)
+    }
+
+    /// Waits until the phone is so, 5 seconds at most. False if it is not.
+    pub fn wait_for(&self, is_so: impl Fn(&Phone) -> bool) -> bool {
+        self.wait(|| is_so(&self.phone()))
+    }
+
+    /// Waits until it has been asked to do this many things, 5 seconds at most. False if it has not.
+    pub fn wait_for_orders(&self, many: usize) -> bool {
+        self.wait(|| lock(&self.hand.orders).len() >= many)
+    }
+
+    fn wait(&self, is_so: impl Fn() -> bool) -> bool {
+        let until = Instant::now() + Duration::from_secs(5);
+        while !is_so() {
+            if Instant::now() > until {
+                return false;
+            }
+            sleep(2.0);
+        }
+        true
+    }
+
+    /// Cuts every connection, and nobody else comes in. What the finger is doing, it goes on doing.
+    pub fn unplug(&self) {
+        let Some(door) = lock(&self.door).take() else { return };
+        self.hand.is_plugged.store(false, Ordering::SeqCst);
+        // It is waiting for somebody to come.
+        let _ = TcpStream::connect((Ipv4Addr::LOCALHOST, self.port));
+        let _ = door.join();
+        for stream in lock(&self.hand.open).0.values() {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+    }
+
+    /// In the same port, with the same token, and the phone as it is by now.
+    pub fn plug(&self) {
+        if lock(&self.door).is_some() {
+            return;
+        }
+        let until = Instant::now() + Duration::from_secs(5);
+        let listener = loop {
+            match TcpListener::bind((Ipv4Addr::LOCALHOST, self.port)) {
+                Ok(listener) => break listener,
+                Err(e) if Instant::now() > until => panic!("the port of the made-up phone was taken: {e}"),
+                Err(_) => sleep(10.0),
+            }
+        };
+        self.listen(listener);
+    }
+
+    /// With `true`, it takes what it is asked and says nothing, as if something on the way had stopped.
+    pub fn mute(&self, on: bool) {
+        self.hand.is_mute.store(on, Ordering::SeqCst);
+    }
+
+    fn listen(&self, listener: TcpListener) {
+        self.hand.is_plugged.store(true, Ordering::SeqCst);
+        let hand = self.hand.clone();
+        let door = move || {
+            for stream in listener.incoming() {
+                if !hand.is_plugged.load(Ordering::SeqCst) {
+                    return;
+                }
+                let Ok(stream) = stream else { continue };
+                let _ = stream.set_nodelay(true);
+                let Some(n) = hand.let_in(&stream) else { continue };
+                let hand = hand.clone();
+                std::thread::spawn(move || {
+                    hand.attend(stream);
+                    lock(&hand.open).0.remove(&n);
+                });
+            }
+        };
+        *lock(&self.door) = Some(std::thread::spawn(door));
+    }
+}
+
+impl Drop for Fake {
+    fn drop(&mut self) {
+        self.unplug();
+    }
+}
