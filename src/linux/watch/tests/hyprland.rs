@@ -48,6 +48,8 @@ struct Hyprland {
     options: Mutex<String>,
     /// How a request begins, and how many of them are answered in time before the one that is not.
     late: Mutex<Option<(&'static str, usize)>>,
+    /// Where the pointer is, whoever moves it.
+    pointer: Mutex<Point>,
     socket: PathBuf,
 }
 
@@ -109,6 +111,10 @@ impl Hyprland {
             "binds" => self.put.lock().unwrap().iter().map(|p| self.shown(p)).collect(),
             "j/getoption input:kb_options" => json!({"option": "input:kb_options", "str": *self.options.lock().unwrap()}).to_string(),
             "j/devices" => json!({"keyboards": [{"name": "at-translated-set-2-keyboard"}]}).to_string(),
+            "j/cursorpos" => {
+                let at = self.pointer.lock().unwrap();
+                json!({"x": at.x, "y": at.y}).to_string()
+            }
             _ if request.starts_with("keyword ") && self.version == Version::Lua56 => {
                 "keyword can't work with non-legacy parsers. Use eval.".into()
             }
@@ -168,6 +174,7 @@ fn watcher(version: Version, talk: Option<(TalkKey, bool)>) -> (Arc<Hyprland>, U
         put: Mutex::new(Vec::new()),
         options: Mutex::new("compose:caps".into()),
         late: Mutex::new(None),
+        pointer: Mutex::new(Point::new(100.0, 500.0)),
         socket: socket.clone(),
     });
     let serves = Arc::downgrade(&hyprland);
@@ -357,6 +364,41 @@ fn what_the_app_types_is_not_heard_as_the_talk_key() {
         }
         assert_ne!(watch.shortcuts(), made_with);
         assert!(hyprland.typed(&keymap_in(&free, &watch.compositor), text).is_empty(), "{version:?}");
+    }
+}
+
+/// LAN Mouse: a mouse that is in no device of this computer. The one that is here is told by its device, and only by it: twice, it
+/// would stop a task with half the way.
+#[test]
+fn a_mouse_from_another_computer_is_heard_where_the_devices_are_read() {
+    for is_here in [false, true] {
+        let (hyprland, watch) = watcher(Version::Lua57, None);
+        let shared = watch.shared.clone();
+        shared.acting_until.store(f64::INFINITY.to_bits(), Ordering::SeqCst);
+        // Where the devices have it, which is not a place of the screen.
+        *shared.hand.lock().unwrap() = Point::new(7.0, 7.0);
+        let device_at = if is_here { f64::INFINITY } else { f64::NEG_INFINITY };
+        shared.device_moved_at.store(device_at.to_bits(), Ordering::SeqCst);
+        let (tx, rx) = channel();
+        let compositor = watch.compositor.clone();
+        let looking = std::thread::spawn(move || cursor_loop(compositor, Source::Evdev, tx, shared));
+        for _ in 0..12 {
+            sleep_ms(CURSOR_POLL_MS);
+            hyprland.pointer.lock().unwrap().x += 20.0;
+        }
+        sleep_ms(4.0 * CURSOR_POLL_MS);
+        watch.shared.quit.store(true, Ordering::SeqCst);
+        looking.join().unwrap();
+        let told: Vec<Raw> = rx.iter().collect();
+        let (mut watcher, now) = (Watch::new(None, KEY_ESC, false), now_ms());
+        let reactions: Vec<Reaction> = told.iter().flat_map(|raw| watcher.take(*raw, now)).collect();
+        if is_here {
+            assert_eq!(told, []);
+        } else {
+            assert_eq!(told.first(), Some(&Raw::Move { at: Point::new(7.0, 7.0), own: false }));
+            assert_eq!(told.last(), Some(&Raw::Move { at: *watch.shared.hand(), own: false }), "a device would go on from there");
+            assert!(reactions.contains(&Reaction::Stop(Rejection::TakeoverMove)), "{told:?}");
+        }
     }
 }
 

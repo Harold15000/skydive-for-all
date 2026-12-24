@@ -210,6 +210,8 @@ impl Inner {
         exec: &Executor,
         remark: &RefCell<Option<String>>,
     ) -> Option<Arc<Frame>> {
+        // Some Linux takes a moment to be able to tell of the user, and by the time that they are told it has to be.
+        self.desktop.expect_user();
         let untouched: RefCell<Option<Arc<Frame>>> = RefCell::new(None);
         let (is_theirs, asked) = (Cell::new(false), Cell::new(0.0));
         let look = || {

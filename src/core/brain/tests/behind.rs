@@ -582,6 +582,36 @@ fn a_window_that_comes_up_on_its_own_is_of_the_task() {
     s.brain.shutdown();
 }
 
+/// Some Linux needs a moment, from when it is asked, before it would tell that the user does something.
+#[test]
+fn by_the_time_that_the_user_is_told_they_can_be_heard() {
+    const STARTS_MS: f64 = 120.0;
+    let (model, looked) = looking(&["done"]);
+    let (s, screen) = quiet(model);
+    s.desktop.is_deaf.store(true, Ordering::SeqCst);
+    let watcher = Arc::downgrade(&s.desktop);
+    std::thread::spawn(move || {
+        while let Some(desktop) = watcher.upgrade() {
+            if desktop.expected.load(Ordering::SeqCst) > 0 {
+                sleep_ms(STARTS_MS);
+                return desktop.is_deaf.store(false, Ordering::SeqCst);
+            }
+            drop(desktop);
+            sleep_ms(2.0);
+        }
+    });
+    s.brain.submit("pulsa el botón");
+    until("the click", || !s.sent().is_empty());
+    sleep_ms(2.0 * STARTS_MS);
+    screen.show(Screen::with(60));
+    until("told", || s.has(EventKind::Told));
+    goes_elsewhere(&s, &screen);
+    assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
+    let (first, last, _) = looked.lock().unwrap()[0].clone();
+    assert_eq!((first, last), (5, 5), "nobody touched anything, so it is of the task");
+    s.brain.shutdown();
+}
+
 /// Esc right when they are told: it was noted a moment before, and by the time that it wants to stop something, there is nothing.
 #[test]
 fn what_the_user_does_as_they_are_told_counts() {
@@ -619,10 +649,11 @@ fn the_user_is_listened_to_for_as_long_as_it_is_checked() {
     let s = answering(model);
     s.brain.submit("pulsa el botón");
     until("told", || s.has(EventKind::Told));
-    assert_eq!(s.desktop.expected.load(Ordering::SeqCst), 1);
+    let by_then = s.desktop.expected.load(Ordering::SeqCst);
+    assert!(by_then > 0);
     s.ending();
     assert_eq!(looked.lock().unwrap().len(), 2);
-    assert!(s.desktop.expected.load(Ordering::SeqCst) >= 3);
+    assert!(s.desktop.expected.load(Ordering::SeqCst) >= by_then + 2);
     s.brain.shutdown();
 }
 
