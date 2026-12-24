@@ -1686,8 +1686,8 @@ if it is still to be done, or end the task."
         let mut click: Option<ClickResult> = None;
         let mut first = true;
         let mut outdated = 0;
-        // Once, a check said that what had been done could not be done.
-        let mut was_stuck = false;
+        // Once, a check said that what had been done could not be done; and once, that it did not see whether it worked.
+        let (mut was_stuck, mut was_unsure) = (false, false);
         let mut turns = 0;
         let most = Some(self.max_turns.load(Ordering::SeqCst)).filter(|t| *t > 0);
         let mut limit = most;
@@ -1895,6 +1895,24 @@ if it is still to be done, or end the task."
                         s.task_log.write("done_and_stuck", json!({}));
                         s.history.push(Message::user(behind::NOT_STUCK));
                         continue;
+                    }
+                    if matches!(ending, Ending::Unverified(_)) && s.verifying && !was_unsure {
+                        was_unsure = true;
+                        drop(s);
+                        let is_late = self.comes_up_late(&result.frame, exec);
+                        s = self.lock();
+                        if s.task_ended && !self.stopping() {
+                            return Ok(());
+                        }
+                        if is_late && s.pending.is_empty() && !self.stopping() {
+                            s.looks += 1;
+                            let after = s.last_input_at.map(|at| (now_ms() - at).round());
+                            s.task_log.write("came_up_late", json!({"after_ms": after}));
+                            s.history.push(Message::user(behind::CAME_UP));
+                            check_calm = true;
+                            click = None;
+                            continue;
+                        }
                     }
                     // Whoever asks for a hard task wants it tried another way before giving up.
                     if matches!(ending, Ending::Stuck(_))

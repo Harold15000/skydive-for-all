@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde_json::json;
 
 use super::{CHECK_DELAY, CHECK_QUIET, CHECK_TIMEOUT, Ending, Inner, State};
-use crate::core::clock::now_ms;
+use crate::core::clock::{now_ms, sleep_ms};
 use crate::core::desktop::AppInfo;
 use crate::core::event::{Event, EventKind};
 use crate::core::executor::Executor;
@@ -51,6 +51,13 @@ pub(super) const NOT_STUCK: &str = "It was already sent and the screen changed a
 at the new image. If it shows what was asked, write done: what was clicked can be off, marked or gone because the click worked. \
 If something is missing, go on with only that, and never send, submit, buy or delete again what may have gone already. If it \
 went wrong, or it does not tell, write finish unverified and what you see.";
+
+/// It does not see whether it worked, and something has come up since the image that it looked at.
+pub(super) const CAME_UP: &str = "Something came up on the screen after that image. Look at the new one. If it shows what was asked, \
+write done. If it went wrong, or it still does not tell, write finish unverified and what you see.";
+/// How long that is given to come up, once nobody is waiting for the check.
+const LATE_MS: f64 = 2_000.0;
+const LOOK_EVERY_MS: f64 = 20.0;
 
 /// The most that is repeated of a line, and of the name of what it clicked.
 const LINE_LIMIT: usize = 80;
@@ -310,6 +317,24 @@ impl Inner {
         s.mended += 1;
         s.verifying = false;
         true
+    }
+
+    /// Whether something comes up that the check has not seen, and that can say what it does not: a download, or a notice, takes
+    /// longer than the screen to be still. If the user is waiting, only what is there already counts. If they have been told and
+    /// have their hands on the computer, or can have them there, it can be of theirs.
+    pub(super) fn comes_up_late(&self, seen: &Frame, exec: &Executor) -> bool {
+        let until = now_ms() + if self.has_told() { LATE_MS } else { 0.0 };
+        loop {
+            // The screen first: what they do is known before anything can show it.
+            let is_new = exec.has_news(seen);
+            if self.is_handed_over() || self.is_over() || self.stopping() || self.shut.load(Ordering::SeqCst) {
+                return false;
+            }
+            if is_new || now_ms() >= until {
+                return is_new;
+            }
+            sleep_ms(LOOK_EVERY_MS);
+        }
     }
 
     /// The check cannot be made, or it never ends: the user is told that nobody knows.

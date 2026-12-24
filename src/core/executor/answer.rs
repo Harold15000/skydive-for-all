@@ -105,6 +105,11 @@ impl Executor {
         self.cells_changed(seen, &now, &own) < MATERIAL_CELLS
     }
 
+    /// Something has come up on that screen since the image.
+    pub fn has_news(&self, seen: &Frame) -> bool {
+        self.latest(seen).is_some_and(|now| now.id != seen.id) && !self.is_as_seen(seen)
+    }
+
     pub(super) fn own_windows(&self) -> Vec<Rect> {
         self.desktop.windows().iter().filter(|w| w.is_own).map(|w| w.bounds).collect()
     }

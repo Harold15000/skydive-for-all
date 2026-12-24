@@ -792,9 +792,18 @@ fn with_a_box(shade: u8) -> Arc<Frame> {
 
 /// What it writes in each request, in order.
 fn in_turns(replies: &'static [&'static [&'static str]]) -> ScriptedModel {
+    slowly(0.0, replies)
+}
+
+/// The same, and from the second one on it thinks for this long.
+fn slowly(ms: f64, replies: &'static [&'static [&'static str]]) -> ScriptedModel {
     let turn = AtomicUsize::new(0);
     let mut model = ScriptedModel::new(move |_| {
-        let reply = replies.get(turn.fetch_add(1, Ordering::SeqCst)).copied().unwrap_or(&["done"]);
+        let turn = turn.fetch_add(1, Ordering::SeqCst);
+        if turn > 0 {
+            sleep_ms(ms);
+        }
+        let reply = replies.get(turn).copied().unwrap_or(&["done"]);
         reply.iter().map(|line| line.to_string()).collect()
     });
     model.line_ms = 5.0;
@@ -845,6 +854,98 @@ fn a_page_that_comes_while_it_is_checked_is_looked_at() {
     assert_eq!(s.ending().kind, EventKind::FinishedUnverified, "{:?}", s.kinds());
     assert!(s.has(EventKind::Told));
     s.brain.shutdown();
+}
+
+const UNSURE: &[&str] = &["finish unverified the download is not to be seen"];
+
+/// The menu goes at once, and the browser shows the download a moment later, when the check has already said that it does not see it.
+#[test]
+fn what_comes_up_late_is_looked_at_before_nobody_knows() {
+    let (s, screen) = quiet(in_turns(&[PRESSED, UNSURE, &["done"]]));
+    s.brain.submit("descarga el documento");
+    until("the click", || !s.sent().is_empty());
+    screen.show(Screen::with(60));
+    until("the check", || s.model.requests.lock().unwrap().len() == 2);
+    sleep_ms(400.0);
+    screen.show(with_a_box(60));
+    assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
+    let requests = s.model.requests.lock().unwrap().clone();
+    assert!(requests.len() == 3 && s.has(EventKind::Told));
+    let last = &requests[2];
+    assert!(texts_of(last).pop().unwrap().starts_with("Something came up on the screen after that image"), "{:?}", texts_of(last));
+    assert!(last.to_string().contains(&with_a_box(60).data_url()));
+    assert_eq!(s.logged("came_up_late").len(), 1);
+    s.brain.shutdown();
+}
+
+/// Once is enough: a page can change for ever.
+#[test]
+fn what_comes_up_late_is_looked_at_once() {
+    let (s, screen) = quiet(in_turns(&[PRESSED, UNSURE, UNSURE]));
+    s.brain.submit("descarga el documento");
+    until("the click", || !s.sent().is_empty());
+    screen.show(Screen::with(60));
+    for (request, shown) in [(2, with_a_box(60)), (3, with_a_box(120))] {
+        until("the check", || s.model.requests.lock().unwrap().len() == request);
+        sleep_ms(200.0);
+        screen.show(shown);
+    }
+    let end = s.ending();
+    assert_eq!(end.kind, EventKind::FinishedUnverified, "{:?}", s.kinds());
+    assert!(end.note.unwrap().contains("the download is not to be seen"));
+    assert_eq!(s.model.requests.lock().unwrap().len(), 3);
+    s.brain.shutdown();
+}
+
+/// Told that it is done, the user goes on with something: what comes up is of theirs, and it ends at once.
+#[test]
+fn what_the_user_brings_up_is_not_looked_at() {
+    let (s, screen) = quiet(slowly(300.0, &[PRESSED, UNSURE, &["done"]]));
+    s.brain.submit("descarga el documento");
+    until("the click", || !s.sent().is_empty());
+    screen.show(Screen::with(60));
+    until("the check", || s.model.requests.lock().unwrap().len() == 2);
+    s.brain.user_input(Rejection::TakeoverMove, true);
+    screen.show(with_a_box(60));
+    assert_eq!(s.ending().kind, EventKind::FinishedUnverified, "{:?}", s.kinds());
+    assert!(s.has(EventKind::Told));
+    assert_eq!(s.model.requests.lock().unwrap().len(), 2);
+    s.brain.shutdown();
+}
+
+/// It is giving something a moment to come up, and what the user asks for goes first.
+#[test]
+fn another_order_does_not_wait_for_what_comes_up_late() {
+    let s = with_a_button(in_turns(&[PRESSED, UNSURE]));
+    s.brain.submit("descarga el documento");
+    until("the check", || s.model.requests.lock().unwrap().len() == 2);
+    sleep_ms(300.0);
+    assert!(s.logged("task_ended").is_empty(), "{:?}", s.kinds());
+    let asked = now_ms();
+    s.brain.submit("abre el correo");
+    until("its request", || s.asked("Instruction: abre el correo"));
+    assert!(now_ms() - asked < 1_000.0, "{} ms", now_ms() - asked);
+    assert!(s.outcomes()[0] == "unverified" && !s.has(EventKind::FinishedUnverified), "{:?}", s.kinds());
+    s.brain.shutdown();
+}
+
+/// The user, who has not been told, is waiting. What has come up by then is looked at, and nothing else is waited for.
+#[test]
+fn in_front_of_the_user_nothing_else_is_waited_for() {
+    for has_come_up in [true, false] {
+        let (s, screen) = quiet(slowly(300.0, &[PRESSED, UNSURE, &["done"]]));
+        s.brain.submit("descarga el documento");
+        until("the check", || s.model.requests.lock().unwrap().len() == 2);
+        let asked = now_ms();
+        if has_come_up {
+            screen.show(with_a_box(200));
+        }
+        let end = if has_come_up { EventKind::Finished } else { EventKind::FinishedUnverified };
+        assert_eq!(s.ending().kind, end, "{:?}", s.kinds());
+        assert!(now_ms() - asked < 1_800.0 && !s.has(EventKind::Told), "{} ms, {:?}", now_ms() - asked, s.kinds());
+        assert_eq!(s.model.requests.lock().unwrap().len(), if has_come_up { 3 } else { 2 });
+        s.brain.shutdown();
+    }
 }
 
 /// Six commands and `done`: it was the seventh line, so it was thrown away, and another request went to hear it again.
