@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use super::clock::now_ms;
 use super::desktop::{AppInfo, AppLaunch, Desktop};
@@ -11,7 +11,7 @@ use super::geometry::{Point, Rect};
 use super::motion::Motion;
 use super::rejection::Rejection;
 use super::safety::{ElementRef, Pid, Target, WindowStamp};
-use super::screen::{Bgra, Frame, FrameSource, Screen};
+use super::screen::{Bgra, Eye, Frame, FrameSource, Screen};
 use super::screens::{Listed, Monitor, places};
 
 pub const DISPLAY: Rect = Rect::new(0.0, 0.0, 400.0, 200.0);
@@ -71,6 +71,8 @@ pub struct OneScreen {
     pub is_stuck: AtomicBool,
     /// It looks as time goes by, so waiting for it takes what it takes. Otherwise it is always up to date.
     pub is_timed: AtomicBool,
+    /// Whoever sees each image.
+    pub eye: Mutex<Option<Weak<dyn Eye>>>,
 }
 
 impl OneScreen {
@@ -86,6 +88,7 @@ impl OneScreen {
             asleep: Mutex::default(),
             is_stuck: AtomicBool::new(false),
             is_timed: AtomicBool::new(false),
+            eye: Mutex::default(),
         })
     }
 
@@ -122,6 +125,10 @@ impl FrameSource for OneScreen {
         if !self.is_stuck.load(Ordering::SeqCst) {
             *self.asleep.lock().unwrap() = None;
         }
+    }
+
+    fn follow(&self, eye: &Arc<dyn Eye>) {
+        *self.eye.lock().unwrap() = Some(Arc::downgrade(eye));
     }
 
     fn motion(&self) -> Option<Arc<Motion>> {

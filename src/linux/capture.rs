@@ -420,6 +420,7 @@ fn run(shared: &Shared, misses_changes: bool) {
             if spent < POLL_MS {
                 sleep_ms(POLL_MS - spent);
             }
+            shared.pause(looked);
         }
     }
 }
@@ -520,11 +521,11 @@ mod tests {
         use crate::core::motion::Motion;
         use crate::core::screen::Frame;
         for (w, h) in [(1920u32, 1080u32), (3840, 2160)] {
-            let page = |by: u32| -> Vec<u8> { (0..w * h).flat_map(|i| [((i + by * w) * 2_654_435_761 >> 24) as u8, (i >> 9) as u8, 90, 0]).collect() };
+            let page = |by: u32| -> Vec<u8> { (0..w * h).flat_map(|i| [(((i + by * w) * 2_654_435_761) >> 24) as u8, (i >> 9) as u8, 90, 0]).collect() };
             let raw = [page(0), page(7)];
             let ms = |name: &str, run: &mut dyn FnMut(usize)| {
                 let start = std::time::Instant::now();
-                (0..20).for_each(|i| run(i));
+                (0..20).for_each(run);
                 println!("{w}x{h} {name}: {:.2} ms", start.elapsed().as_secs_f64() * 50.0);
             };
             let mut memory = Vec::new();

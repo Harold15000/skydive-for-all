@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
-use super::clock::now_ms;
+use super::clock::{now_ms, sleep_ms};
 use super::motion::Motion;
 use super::screen::{Bgra, Eye, Frame, FrameSource};
 use super::screens::Monitor;
@@ -60,14 +60,31 @@ impl Shared {
     /// A new image, of when it was composed. The screen is known to be like this until `checked`.
     pub fn show(&self, image: impl Into<Arc<Bgra>>, composed: f64, checked: f64) {
         let image = image.into();
-        let eye = lock(&self.eye).as_ref().and_then(Weak::upgrade);
-        if let Some(eye) = eye {
+        let eye = self.eye();
+        if let Some(eye) = &eye {
             eye.see(&image, self.monitor.rect, composed);
         }
         let frame = Arc::new(Frame::from_capture(image, self.monitor.rect, composed));
         self.motion.observe(&frame);
+        if let Some(eye) = eye {
+            self.motion.leave_out(&frame, &eye.own(self.monitor.rect, composed));
+        }
         *lock(&self.latest) = Some(frame);
         self.checked(checked);
+    }
+
+    fn eye(&self) -> Option<Arc<dyn Eye>> {
+        lock(&self.eye).as_ref().and_then(Weak::upgrade)
+    }
+
+    /// Waits until the next image is of use to somebody, if the last one was asked for at `asked`: while only what the app draws
+    /// moves, nobody needs to see each step of it. Whoever looks at the screen ends the wait.
+    pub fn pause(&self, asked: f64) {
+        const STEP_MS: f64 = 4.0;
+        let until = asked + self.eye().map_or(0.0, |eye| eye.pause(self.monitor.rect, now_ms()));
+        while now_ms() < until && self.is_wanted() && !self.wants_news() {
+            sleep_ms((until - now_ms()).clamp(0.0, STEP_MS));
+        }
     }
 
     /// Nothing has changed until then.
@@ -173,7 +190,6 @@ impl FrameSource for Capture {
 
     fn follow(&self, eye: &Arc<dyn Eye>) {
         *lock(&self.shared.eye) = Some(Arc::downgrade(eye));
-        self.keep(true);
     }
 
     fn motion(&self) -> Option<Arc<Motion>> {
@@ -186,7 +202,6 @@ mod tests {
     use std::sync::mpsc::{Receiver, Sender, channel};
 
     use super::*;
-    use crate::core::clock::sleep_ms;
     use crate::core::geometry::Rect;
 
     fn monitor() -> Monitor {
@@ -342,6 +357,53 @@ mod tests {
         drop(open);
         assert_eq!(next(&told), Some("closed"));
         assert_eq!(next(&told), Some("over"));
+    }
+
+    /// Someone who has drawn something that moves on the screen.
+    struct Drawing;
+
+    impl Eye for Drawing {
+        fn see(&self, _: &Arc<Bgra>, _: Rect, _: f64) {}
+
+        fn pause(&self, _: Rect, _: f64) -> f64 {
+            60.0
+        }
+    }
+
+    #[test]
+    fn what_only_the_app_moves_is_looked_at_less_unless_somebody_wants_the_screen() {
+        let (tell, told) = channel();
+        let capture = Capture::start(monitor(), Trouble::default(), 5_000.0, move |shared| {
+            while shared.rest() {
+                while shared.is_wanted() {
+                    let asked = now_ms();
+                    shared.show(image(90), asked, asked);
+                    let _ = tell.send(asked);
+                    sleep_ms(2.0);
+                    shared.pause(asked);
+                }
+            }
+        });
+        let waits = |told: &Receiver<f64>| {
+            let times: Vec<f64> = (0..4).filter_map(|_| told.recv_timeout(Duration::from_millis(1500)).ok()).collect();
+            assert_eq!(times.len(), 4);
+            (times[3] - times[0]) / 3.0
+        };
+        capture.wake();
+        assert!(waits(&told) < 30.0, "nothing of the app moves");
+        let eye: Arc<dyn Eye> = Arc::new(Drawing);
+        capture.follow(&eye);
+        let _ = waits(&told);
+        assert!(waits(&told) >= 59.0);
+        // Somebody waits for the screen after a click: the next image comes at once.
+        told.recv_timeout(Duration::from_millis(1500)).unwrap();
+        let looked = now_ms();
+        capture.latest();
+        let next = told.recv_timeout(Duration::from_millis(1500)).unwrap();
+        assert!(next - looked < 30.0, "{:.0} ms", next - looked);
+        drop(eye);
+        let _ = waits(&told);
+        assert!(waits(&told) < 30.0, "it is no longer there");
     }
 
     #[test]

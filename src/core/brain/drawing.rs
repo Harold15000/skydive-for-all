@@ -49,7 +49,7 @@ pub(super) fn cue_on_screen(on: &CueOn, inner: &Step, frame: &Frame, now: f64) -
         CueOn::After(ms) => Trigger::At(now + ms),
     };
     let action = match &inner.command {
-        Command::Mark(shape) => Action::Add(inner.id.clone(), shape.to_desktop(g)?, extra(inner, frame)),
+        Command::Mark(shape) => Action::Add(inner.id.clone(), shape.to_desktop(g)?, Box::new(extra(inner, frame))),
         Command::Erase(id) => Action::Erase(id.clone()),
         Command::Strike(id) => Action::Strike(id.clone()),
         Command::Glide { id, path, ms, repeats } => Action::Glide(id.clone(), path_on_screen(path, g)?, *ms, *repeats),

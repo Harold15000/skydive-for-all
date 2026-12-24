@@ -137,7 +137,7 @@ impl Bgra {
                 // To multiply is faster than to divide, and there are only two amounts of pixels: a column more or less.
                 let parts = [narrow, narrow + 1].map(|wide| (1u64 << 32) / ((yb - ya) * wide) as u64 + 1);
                 for ((px, acc), &(a, b)) in line.chunks_exact_mut(4).zip(&acc).zip(&xs) {
-                    let mean = |c: usize| (u64::from(acc[c]) * parts[b - a - narrow] >> 32) as u8;
+                    let mean = |c: usize| ((u64::from(acc[c]) * parts[b - a - narrow]) >> 32) as u8;
                     px.copy_from_slice(&[mean(0), mean(1), mean(2), 255]);
                 }
             }
@@ -378,6 +378,14 @@ impl Detail {
 pub trait Eye: Send + Sync {
     /// `at`: when it was composed. It must not take long: the capture waits.
     fn see(&self, image: &Arc<Bgra>, display: Rect, at: f64);
+    /// Where the app itself is moving something in the images of that monitor: that it changes says nothing of what is there.
+    fn own(&self, _display: Rect, _at: f64) -> Vec<Rect> {
+        Vec::new()
+    }
+    /// How long the next image of that monitor can wait if nobody else asks for it, in milliseconds since the last one.
+    fn pause(&self, _display: Rect, _now: f64) -> f64 {
+        0.0
+    }
 }
 
 /// Where the frames come from.
@@ -389,10 +397,8 @@ pub trait FrameSource: Send + Sync {
     fn wake(&self) {}
     /// The app is on hold, or goes on. On hold, what is open closes at once, and nobody opens it.
     fn hold(&self, _on: bool) {}
-    /// Like `wake`, and from now on `eye` sees each image as soon as it comes.
-    fn follow(&self, _eye: &Arc<dyn Eye>) {
-        self.wake();
-    }
+    /// From now on `eye` sees each image as soon as it comes. It does not open anything.
+    fn follow(&self, _eye: &Arc<dyn Eye>) {}
     /// What moves on its own in the captured area, if the capture tracks it.
     fn motion(&self) -> Option<Arc<super::motion::Motion>> {
         None

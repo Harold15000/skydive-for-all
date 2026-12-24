@@ -44,6 +44,10 @@ const SHOWS_MS: f64 = 500.0;
 pub const REST_MS: f64 = 60_000.0;
 /// A countdown shows its zero this long.
 pub const ZERO_MS: f64 = 500.0;
+/// In how many steps its ring empties: more are not seen.
+const RING_STEPS: f64 = 400.0;
+/// A mark that looks another way this soon is moving.
+const SOON_MS: f64 = 250.0;
 
 /// How the points of a line are joined.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -495,18 +499,22 @@ impl Mark {
         self.shape.moved(self.offset(now))
     }
 
-    /// Until when it moves, as far as is known now. A thing that never stops rests after `REST_MS`.
+    /// Until when it moves without a pause, as far as is known now. A thing that never stops rests after `REST_MS`.
     fn moves_until(&self) -> f64 {
         let drawn = self.drawn_at + self.anim_ms().max(APPEAR_MS);
         let endless = if self.style.is_endless() || self.glide.as_ref().is_some_and(|g| g.repeats) { self.drawn_at + REST_MS } else { drawn };
-        let counted = match self.shape {
-            Shape::Countdown { seconds, .. } => self.drawn_at + seconds * 1000.0,
-            _ => drawn,
-        };
         let arrived = self.glide.as_ref().filter(|g| !g.repeats).map_or(drawn, |g| g.from + g.ms);
         let lit = if let Lit::Now(at) = self.lit { at + LIT_MS } else { drawn };
         let struck = self.struck_at.map_or(drawn, |at| at + STRIKE_MS);
-        [endless, counted, arrived, lit, struck].into_iter().fold(drawn, f64::max)
+        [endless, arrived, lit, struck].into_iter().fold(drawn, f64::max)
+    }
+
+    /// When a countdown looks another way: the ring of a long one goes slowly, but the number changes when it has to.
+    fn next_count(&self, now: f64) -> Option<f64> {
+        let Shape::Countdown { seconds, .. } = self.shape else { return None };
+        let left = Some(self.drawn_at + seconds * 1000.0 - now).filter(|left| *left > 0.0)?;
+        let number = Some(left % 1000.0).filter(|ms| *ms > 0.0).map_or(1000.0, |ms| ms.max(1.0));
+        Some(now + number.min((seconds * 1000.0 / RING_STEPS).clamp(16.0, 250.0)))
     }
 
     /// How much is drawn, from 0 to 1, at the typing pace.
@@ -558,15 +566,15 @@ impl Shown {
 
     /// When it stops looking as in a frame painted at `now`, or None if it stays like that until the marks change.
     pub fn next_change(&self, now: f64) -> Option<f64> {
-        // One that is not in view does not cost frames.
-        if now < self.mark.moves_until() && !self.mark.away {
-            return Some(now);
-        }
-        match self.fade_at {
+        // One that is not in view does not cost frames, and one that has gone, never again.
+        let moves = !self.mark.away && !self.gone(now);
+        let moving = moves.then(|| if now < self.mark.moves_until() { Some(now) } else { self.mark.next_count(now) }).flatten();
+        let fading = match self.fade_at {
             Some(at) if now < at => Some(at),
             Some(at) if now < at + FADE_MS => Some(now),
             _ => None,
-        }
+        };
+        [moving, fading].into_iter().flatten().reduce(f64::min)
     }
 }
 
@@ -676,8 +684,8 @@ pub trait MarksView: Send + Sync {
     fn occupied(&self, _marks: &[Shown], _monitor: Rect) -> Vec<Rect> {
         Vec::new()
     }
-    /// The same, exactly, in an `area` of the `monitor`.
-    fn cover(&self, _marks: &[Shown], _area: Rect, _monitor: Rect) -> Option<Cover> {
+    /// The same, exactly, in an `area` of the `monitor`, as they are at `now`.
+    fn cover(&self, _marks: &[Shown], _area: Rect, _monitor: Rect, _now: f64) -> Option<Cover> {
         None
     }
 }
@@ -723,7 +731,7 @@ pub enum Trigger {
 /// What a signal does. Only draws: never sends input.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
-    Add(Option<String>, Shape, Extra),
+    Add(Option<String>, Shape, Box<Extra>),
     Erase(String),
     Strike(String),
     /// Moves the mark with that name along a path, in these milliseconds, once or without end.
@@ -965,7 +973,7 @@ impl State {
     fn run(&mut self, action: Action, now: f64) {
         match action {
             Action::Add(name, shape, extra) => {
-                self.insert(name, shape, extra, now);
+                self.insert(name, shape, *extra, now);
             }
             Action::Glide(name, path, ms, repeats) => {
                 self.glide(&name, &path, ms, repeats, now);
@@ -1082,7 +1090,16 @@ impl Board {
         };
         // Whole units: the samples are the ones of the desktop.
         let (x, y) = (all.x.floor(), all.y.floor());
-        view.cover(&marks, Rect::new(x, y, all.max_x().ceil() - x, all.max_y().ceil() - y), monitor)
+        view.cover(&marks, Rect::new(x, y, all.max_x().ceil() - x, all.max_y().ceil() - y), monitor, now)
+    }
+
+    /// What the marks that are moving by themselves occupy in the captures of the `monitor`. Nothing where they do not come out in
+    /// them.
+    pub fn moving(&self, now: f64, monitor: Rect) -> Vec<Rect> {
+        let Some(view) = self.view().filter(|v| v.in_captures()) else { return Vec::new() };
+        let mut marks = on_monitor(&self.snapshot(now), monitor);
+        marks.retain(|m| m.next_change(now).is_some_and(|at| at <= now + SOON_MS));
+        if marks.is_empty() { Vec::new() } else { view.occupied(&marks, monitor) }
     }
 
     /// Sends the current state to the system and to whoever follows it, without the lock taken.
@@ -1999,6 +2016,38 @@ mod tests {
     }
 
     #[test]
+    fn what_has_gone_asks_for_no_more_frames() {
+        let (board, _) = board();
+        let beats = Style { anim: Some(crate::core::style::Anim::Pulse), ..Style::default() };
+        board.draw(None, circle(), Extra { style: beats, ..Extra::default() }, 0.0);
+        board.draw(None, Shape::Countdown { at: Point::new(9.0, 9.0), seconds: 60.0, text: None }, Extra::default(), 0.0);
+        let mut shown = board.snapshot(0.0);
+        assert!(shown.iter().all(|m| m.next_change(3_000.0).is_some_and(|at| at < 3_300.0)));
+        // Taken away long before they would stop.
+        shown.iter_mut().for_each(|m| m.fade_at = Some(4_000.0));
+        assert_eq!(out_of_date(&shown, 4_000.0 + FADE_MS), f64::INFINITY);
+    }
+
+    #[test]
+    fn a_countdown_is_drawn_again_when_it_looks_another_way() {
+        let next = |seconds: f64, now: f64| {
+            let shown = Shown::plain(Shape::Countdown { at: Point::new(9.0, 9.0), seconds, text: None }, 0.0);
+            shown.next_change(now).unwrap() - now
+        };
+        // While it appears, as everything.
+        assert_eq!(next(60.0, 50.0), 0.0);
+        // The ring of a minute moves slowly, but the number changes when it has to, and the last frame is the one of the zero.
+        assert!((100.0..=250.0).contains(&next(60.0, 10_100.0)));
+        assert_eq!(next(60.0, 10_950.0), 50.0);
+        assert!((100.0..=250.0).contains(&next(60.0, 11_000.0)));
+        assert_eq!(next(60.0, 59_970.0), 30.0);
+        // The one of three seconds, as anything that moves.
+        assert!(next(3.0, 1_100.0) <= 17.0);
+        let over = Shown::plain(Shape::Countdown { at: Point::new(9.0, 9.0), seconds: 60.0, text: None }, 0.0);
+        assert_eq!(over.next_change(60_000.0), None);
+    }
+
+    #[test]
     fn marks_fade_eight_seconds_after_drawing_unless_kept() {
         let (board, seen) = board();
         board.add(circle(), 1000.0);
@@ -2269,7 +2318,7 @@ which the image does not show (they fade by themselves): circle 640 360 30."
         board.follow(Rect::new(1950.0, 400.0, 400.0, 60.0), 0.0);
         board.add(word(2000.0, "Hold"), 0.0);
         board.add(word(2100.0, "on"), 0.0);
-        board.cue(Trigger::Line(2000.0), Action::Add(Some("n".into()), now_pill(), Extra::default()), 0.0);
+        board.cue(Trigger::Line(2000.0), Action::Add(Some("n".into()), now_pill(), Box::default()), 0.0);
         assert!(board.guide_state(0.0).is_some_and(|g| g.follow == Some(Rect::new(1950.0, 400.0, 400.0, 60.0))));
         // The line crosses 2000: the word lights up and the «NOW» appears.
         assert_eq!(board.crossed(1960.0, 2005.0, 100.0), [2000.0, 2000.0]);
@@ -2288,7 +2337,7 @@ which the image does not show (they fade by themselves): circle 640 360 30."
     #[test]
     fn timed_cues_fire_once_at_their_time() {
         let (board, _) = board();
-        board.cue(Trigger::At(500.0), Action::Add(Some("t".into()), card("x"), Extra::default()), 0.0);
+        board.cue(Trigger::At(500.0), Action::Add(Some("t".into()), card("x"), Box::default()), 0.0);
         board.cue(Trigger::At(900.0), Action::Erase("t".into()), 0.0);
         assert_eq!(board.next_timed(), Some(500.0));
         assert_eq!(board.tick(499.0), 0);
@@ -2305,7 +2354,7 @@ which the image does not show (they fade by themselves): circle 640 360 30."
     fn clearing_stops_the_guide() {
         let (board, _) = board();
         board.follow(Rect::new(0.0, 0.0, 100.0, 20.0), 0.0);
-        board.cue(Trigger::Line(50.0), Action::Add(None, now_pill(), Extra::default()), 0.0);
+        board.cue(Trigger::Line(50.0), Action::Add(None, now_pill(), Box::default()), 0.0);
         board.add(word(2000.0, "Hold"), 0.0);
         let before = board.guide_state(1.0).unwrap().generation;
         assert!(board.clear(10.0));
@@ -2321,7 +2370,7 @@ which the image does not show (they fade by themselves): circle 640 360 30."
         let first = Rect::new(2000.0, 100.0, 100.0, 40.0);
         let second = Rect::new(2000.0, 300.0, 100.0, 40.0);
         board.add_named(Some("s"), Shape::Step { at: Point::new(1980.0, 120.0), n: 1, text: None }, 0.0);
-        board.cue(Trigger::Click(first), Action::Add(Some("s".into()), Shape::Step { at: Point::new(1980.0, 320.0), n: 2, text: None }, Extra::default()), 0.0);
+        board.cue(Trigger::Click(first), Action::Add(Some("s".into()), Shape::Step { at: Point::new(1980.0, 320.0), n: 2, text: None }, Box::default()), 0.0);
         board.cue(Trigger::Click(second), Action::Strike("s".into()), 0.0);
         assert!(board.expects_user());
         // Outside the armed zone (even if it is the second one): the click was expected, but it does not advance.
@@ -2444,7 +2493,7 @@ which the image does not show (they fade by themselves): circle 640 360 30."
         board.user_clicked(inside, 50_100.0);
         let next = Rect::new(2400.0, 500.0, 40.0, 20.0);
         assert!(board.cue(Trigger::Click(area), Action::Erase("one".into()), 50_200.0));
-        assert!(board.cue(Trigger::Click(area), Action::Add(Some("two".into()), Shape::Box(next), Extra::default()), 50_300.0));
+        assert!(board.cue(Trigger::Click(area), Action::Add(Some("two".into()), Shape::Box(next), Box::default()), 50_300.0));
         assert!(board.cue(Trigger::Click(next), Action::Erase("two".into()), 50_400.0));
         let names: Vec<_> = board.visible(50_500.0).into_iter().map(|m| m.name.unwrap()).collect();
         assert_eq!(names, ["two"]);

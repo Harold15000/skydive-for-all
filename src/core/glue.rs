@@ -7,7 +7,7 @@
 
 pub mod print;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
@@ -43,6 +43,12 @@ const ELSEWHERE: f64 = 0.7;
 const UNSURE_MS: f64 = 300.0;
 /// What it is about is hidden if less than this of it is seen.
 const HIDDEN: f64 = 0.2;
+/// While what moves is only what the app draws, an image each time this passes is enough to see that something else does.
+const GLANCE_MS: f64 = 33.0;
+/// Unless something of what is followed moved this long ago.
+const RECENT_MS: f64 = 500.0;
+/// What moves by itself in a drawing can go this much out of where it is at rest.
+const BEAT: f64 = 8.0;
 
 /// The newest image of a monitor.
 struct Look {
@@ -65,6 +71,9 @@ pub struct Glue {
     signal: Condvar,
     /// There is something to follow.
     is_on: AtomicBool,
+    /// Until when each image counts: something that is followed is moving, or it is not known where it is.
+    busy_until: AtomicU64,
+    board: Weak<Board>,
 }
 
 impl Glue {
@@ -99,6 +108,16 @@ impl Eye for Glue {
         drop(inbox);
         self.signal.notify_all();
     }
+
+    fn own(&self, display: Rect, at: f64) -> Vec<Rect> {
+        self.board.upgrade().map_or_else(Vec::new, |b| b.moving(at, display).iter().map(|r| r.inset(-BEAT)).collect())
+    }
+
+    fn pause(&self, display: Rect, now: f64) -> f64 {
+        let is_busy = now < f64::from_bits(self.busy_until.load(Ordering::SeqCst));
+        let is_ours = || self.board.upgrade().is_some_and(|b| !b.moving(now, display).is_empty());
+        if !is_busy && is_ours() { GLANCE_MS } else { 0.0 }
+    }
 }
 
 impl Follower for Glue {
@@ -110,16 +129,23 @@ impl Follower for Glue {
 
 /// From now on, the marks of `board` stay with what they are about.
 pub fn start(board: &Arc<Board>, frames: Arc<dyn FrameSource>) {
-    let glue = Arc::new(Glue { inbox: Mutex::default(), signal: Condvar::new(), is_on: AtomicBool::new(false) });
+    let glue = Arc::new(Glue {
+        inbox: Mutex::default(),
+        signal: Condvar::new(),
+        is_on: AtomicBool::new(false),
+        busy_until: AtomicU64::new(0f64.to_bits()),
+        board: Arc::downgrade(board),
+    });
     board.set_follower(glue.clone());
+    let eye: Arc<dyn Eye> = glue.clone();
+    frames.follow(&eye);
     let board = Arc::downgrade(board);
     if let Err(e) = std::thread::Builder::new().name("glue".into()).spawn(move || run(&glue, &board, &frames)) {
         eprintln!("glue: {e}");
     }
 }
 
-fn run(glue: &Arc<Glue>, board: &Weak<Board>, frames: &Arc<dyn FrameSource>) {
-    let eye: Arc<dyn Eye> = glue.clone();
+fn run(glue: &Glue, board: &Weak<Board>, frames: &Arc<dyn FrameSource>) {
     let mut held: Vec<Held> = Vec::new();
     // The ones that have come and still wait for an image of their monitor.
     let mut come: Vec<Stuck> = Vec::new();
@@ -151,11 +177,17 @@ fn run(glue: &Arc<Glue>, board: &Weak<Board>, frames: &Arc<dyn FrameSource>) {
             asked = now;
             for area in held.iter().map(|h| h.place).chain(come.iter().map(|s| s.subject)) {
                 if let Some(capture) = capture_at(frames, grown(area)) {
-                    capture.follow(&eye);
+                    capture.wake();
                 }
             }
         }
         for look in news {
+            // What the app moves covers another part of the screen in each image.
+            if !board.moving(look.at, look.display).is_empty()
+                && let Some(cover) = board.cover(look.at, look.display)
+            {
+                held.iter_mut().filter(|h| h.display == look.display).for_each(|h| h.cover(&cover));
+            }
             last.retain(|l| l.display != look.display);
             see(&mut held, &look);
             last.push(look);
@@ -186,6 +218,9 @@ fn run(glue: &Arc<Glue>, board: &Weak<Board>, frames: &Arc<dyn FrameSource>) {
         }
         let now = now_ms();
         held.iter_mut().for_each(|h| h.decide(now));
+        if held.iter().any(|h| h.is_in_doubt() || now - h.moved_at < RECENT_MS) {
+            glue.busy_until.store((now + RECENT_MS).to_bits(), Ordering::SeqCst);
+        }
         board.went(&held.iter().map(Held::news).collect::<Vec<_>>(), now);
     }
 }
@@ -458,9 +493,10 @@ mod tests {
     use super::print::tests::page;
     use super::*;
     use crate::core::clock::sleep_ms;
-    use crate::core::marks::{Extra, Seen, Shape};
+    use crate::core::marks::{Extra, MarksView, Seen, Shape, Shown};
     use crate::core::screen::Frame;
-    use crate::core::style::{Stick, Style};
+    use crate::core::style::{Fill, Stick, Style};
+    use crate::overlay::{self, Canvas, Fonts, Where, mark_bounds, plan};
 
     const DISPLAY: Rect = Rect::new(0.0, 0.0, 1280.0, 720.0);
 
@@ -594,6 +630,72 @@ mod tests {
         // It stops: it was not a page.
         sleep_ms(500.0);
         assert_eq!(after_a_while(&board, id, |_, _| true), (Point::new(0.0, 0.0), false));
+    }
+
+    /// A system where what is drawn comes out in the captures.
+    struct Paper(Fonts);
+
+    impl Paper {
+        const PLACE: Where = Where { monitor: DISPLAY, pt: 1.0 };
+
+        /// `page`, with the marks over it as they are at `now`.
+        fn over(&self, mut page: Bgra, marks: &[Shown], now: f64) -> Bgra {
+            let mut canvas = Canvas::over(1280, 720, &mut page.data[..]);
+            plan(marks, &self.0, now, |_| Paper::PLACE).paint(&mut canvas, &self.0, Point::new(0.0, 0.0), 1.0);
+            page
+        }
+    }
+
+    impl MarksView for Paper {
+        fn show(&self, _: Vec<Shown>) {}
+
+        fn in_captures(&self) -> bool {
+            true
+        }
+
+        fn occupied(&self, marks: &[Shown], monitor: Rect) -> Vec<Rect> {
+            mark_bounds(marks, &self.0, Where { monitor, pt: 1.0 })
+        }
+
+        fn cover(&self, marks: &[Shown], area: Rect, monitor: Rect, now: f64) -> Option<Cover> {
+            Some(overlay::cover(marks, &self.0, Where { monitor, pt: 1.0 }, area, now))
+        }
+    }
+
+    #[test]
+    fn what_beats_or_goes_along_a_path_is_not_the_page() {
+        let Ok(fonts) = Fonts::load() else { return };
+        let (board, screen) = begin();
+        let paper = Arc::new(Paper(fonts));
+        board.set_view(paper.clone());
+        let eye = screen.eye.lock().unwrap().clone().and_then(|e| e.upgrade()).unwrap();
+        screen.show(page(1280, 720, 1000, 1));
+        assert_eq!(eye.pause(DISPLAY, now_ms()), 0.0, "nothing is drawn");
+        let mut beats = Style::default();
+        ["anim=pulse", "fill=soft", "time=0.4", "width=8"].iter().for_each(|w| beats.read(w));
+        let id = circle(&board, &screen, beats);
+        // Another one that goes by, so big that it hides the same words.
+        let dot = Shape::Circle { center: Point::new(300.0, 315.0), r: 75.0 };
+        board.draw(Some("dot"), dot, Extra { style: Style { fill: Some(Fill::Solid), stick: Some(Stick::Screen), ..Style::default() }, ..Extra::default() }, now_ms());
+        board.glide("dot", &[Point::new(300.0, 315.0), Point::new(620.0, 315.0)], 500.0, true, now_ms());
+        let pages: Vec<Bgra> = (0..12).map(|i| page(1280, 720, 1000 + 9 * i, 1)).collect();
+        let show = |i: usize| {
+            let now = now_ms();
+            screen.show(paper.over(pages[i].clone(), &board.snapshot(now), now));
+        };
+        for _ in 0..40 {
+            show(0);
+            sleep_ms(12.0);
+            assert_eq!(after_a_while(&board, id, |_, _| true), (Point::new(0.0, 0.0), false));
+        }
+        assert!(eye.pause(DISPLAY, now_ms()) > 0.0, "only what the app draws moves");
+        assert!(eye.own(DISPLAY, now_ms()).iter().any(|r| r.contains(Point::new(460.0, 315.0))));
+        for i in 1..12 {
+            show(i);
+            let y = -9.0 * i as f64;
+            assert_eq!(after_a_while(&board, id, |by, _| by.y == y), (Point::new(0.0, y), false));
+        }
+        assert_eq!(eye.pause(DISPLAY, now_ms()), 0.0, "the page moves");
     }
 
     #[test]

@@ -6,7 +6,7 @@
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
-use super::geometry::{Geometry, Point};
+use super::geometry::{Geometry, Point, Rect};
 use super::screen::{CHANNEL_THRESHOLD, Frame, PATCH_H, PATCH_W, SIGNATURE_CELLS, SIGNATURE_COLUMNS, SIGNATURE_ROWS};
 
 /// Each cell's changes are grouped into intervals of this duration.
@@ -119,6 +119,26 @@ impl Motion {
         }
         while record.buckets.front().is_some_and(|b| b.start < frame.captured_at - HISTORY_MS) {
             record.buckets.pop_front();
+        }
+    }
+
+    /// What the app itself moves in `frame`, which has just been observed, is not something that moves there. `own`: where, in
+    /// desktop pixels.
+    pub fn leave_out(&self, frame: &Frame, own: &[Rect]) {
+        if own.is_empty() {
+            return;
+        }
+        let mut record = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let start = bucket_of(frame.captured_at);
+        let Some(bucket) = record.buckets.iter_mut().rev().find(|b| b.start == start) else { return };
+        let display = frame.geometry.display;
+        let (w, h) = (display.w / SIGNATURE_COLUMNS as f64, display.h / SIGNATURE_ROWS as f64);
+        for c in 0..SIGNATURE_CELLS {
+            let (column, row) = ((c % SIGNATURE_COLUMNS) as f64, (c / SIGNATURE_COLUMNS) as f64);
+            let cell = Rect::new(display.x + column * w, display.y + row * h, w, h);
+            if own.iter().any(|r| r.intersection(&cell).is_some()) {
+                bucket.cells[c / 64] &= !(1 << (c % 64));
+            }
         }
     }
 
@@ -294,7 +314,6 @@ pub fn patch(old: &Frame, new: &Frame, pixel: Point, moving: &Moving) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::geometry::Rect;
     use crate::core::screen::{Bgra, MAX_CHANGED_FRACTION};
 
     const DISPLAY: Rect = Rect::new(0.0, 0.0, 1280.0, 720.0);
@@ -338,6 +357,28 @@ mod tests {
         let other_page = frame(3000.0, 160, 20);
         assert_eq!(moving.changed_still(&seen, &other_page), SIGNATURE_CELLS / 2);
         assert!(moving.changed_much(&seen, &other_page), "another page still counts");
+    }
+
+    #[test]
+    fn what_the_app_moves_itself_does_not_move_there() {
+        let motion = Motion::default();
+        // A mark that beats over a button, next to the video.
+        let own = [Rect::new(900.0, 300.0, 120.0, 100.0)];
+        let image = |t: f64, level: u8| {
+            let mut img = Bgra::filled(1280, 720, 230, 230, 230);
+            img.fill_rect(VIDEO, level, level, level);
+            img.fill_rect(own[0], level, level, level);
+            Frame::from_image(img, DISPLAY, t)
+        };
+        for i in 0..30u8 {
+            let frame = image(f64::from(i) * 100.0, if i % 2 == 0 { 40 } else { 160 });
+            motion.observe(&frame);
+            motion.leave_out(&frame, &own);
+        }
+        let moving = motion.moving(&image(2000.0, 40), 3000.0, &[]);
+        assert!(moving.at(cell_of(320, 360)), "the video moves");
+        assert!(!moving.at(cell_of(960, 350)), "the button does not: if it changes, a click there has to know it");
+        assert_eq!(moving.count(), SIGNATURE_CELLS / 2);
     }
 
     /// Regression test: the pause button, in the corner of the player, came out «static» and changed. Its cell had a

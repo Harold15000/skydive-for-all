@@ -2,7 +2,7 @@
 //! the changes are followed (one that is plugged in, moves or goes) and the ones the user does not let the app see are left out:
 //! those are never opened.
 
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use super::geometry::{Point, Rect};
 use super::motion::Motion;
@@ -36,6 +36,8 @@ struct State {
     kept: Vec<(Monitor, Arc<dyn FrameSource>)>,
     /// Where the user was the last time somebody asked for the screen.
     here: Option<String>,
+    /// Whoever sees each image of all of them, also of the ones that are still to come.
+    eye: Option<Weak<dyn Eye>>,
 }
 
 impl Captures {
@@ -62,7 +64,12 @@ impl Captures {
             .into_iter()
             .map(|monitor| {
                 let kept = || state.kept.iter().find(|(m, _)| m.is_as(&monitor)).map(|(_, frames)| frames.clone());
-                let frames = seen.allows(&monitor.id).then(|| kept().unwrap_or_else(|| self.displays.capture(&monitor)));
+                let new = || {
+                    let frames = self.displays.capture(&monitor);
+                    state.eye.iter().filter_map(Weak::upgrade).for_each(|eye| frames.follow(&eye));
+                    frames
+                };
+                let frames = seen.allows(&monitor.id).then(|| kept().unwrap_or_else(new));
                 Screen { monitor, frames }
             })
             .collect();
@@ -130,6 +137,7 @@ impl FrameSource for Captures {
     }
 
     fn follow(&self, eye: &Arc<dyn Eye>) {
+        self.lock().eye = Some(Arc::downgrade(eye));
         for frames in self.now().into_iter().filter_map(|s| s.frames) {
             frames.follow(eye);
         }
@@ -172,7 +180,6 @@ impl FrameSource for Captures {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Weak;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
@@ -333,6 +340,26 @@ mod tests {
         desk.plugged.lock().unwrap().push(monitor("right", 1920.0));
         assert_eq!(seen(&captures.screens()), [("left", true), ("right", true)]);
         assert_eq!(desk.ids().iter().filter(|id| *id == "left").count(), 1, "the other one stays as it was");
+    }
+
+    #[test]
+    fn whoever_sees_the_images_sees_also_the_ones_of_a_monitor_that_comes_later() {
+        struct Watcher;
+        impl Eye for Watcher {
+            fn see(&self, _: &Arc<crate::core::screen::Bgra>, _: Rect, _: f64) {}
+        }
+        let desk = Desk::two();
+        let right = desk.plugged.lock().unwrap().remove(0);
+        let captures = captures(&desk);
+        captures.wake();
+        let eye: Arc<dyn Eye> = Arc::new(Watcher);
+        captures.follow(&eye);
+        desk.plugged.lock().unwrap().push(right);
+        captures.screens();
+        for id in ["left", "right"] {
+            assert!(desk.capture_of(id).unwrap().eye.lock().unwrap().is_some(), "{id}");
+        }
+        assert!(!desk.is_awake("right"), "to look at the images does not open anything");
     }
 
     #[test]

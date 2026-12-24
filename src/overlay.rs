@@ -17,7 +17,7 @@ use layout::{Taken, layer, layout};
 use prim::{Prim, merged};
 
 use crate::core::geometry::{Point, Rect};
-use crate::core::marks::{APPEAR_MS, Cover, Shape, Shown};
+use crate::core::marks::{APPEAR_MS, Cover, Mark, Shape, Shown};
 
 pub struct Fonts {
     regular: FontVec,
@@ -157,8 +157,9 @@ pub fn mark_bounds(marks: &[Shown], fonts: &Fonts, place: Where) -> Vec<Rect> {
             let mark = &shown.mark;
             let done = mark.drawn_at + mark.anim_ms() + 1.0;
             let prims = taken.place(&mark.shape, layout(shown, fonts, &place, done), &place);
-            let by = mark.moved;
-            prims.iter().map(Prim::bounds).reduce(Rect::union).map(|b| Rect::new(b.x + by.x, b.y + by.y, b.w, b.h))
+            let still = prims.iter().map(Prim::bounds).reduce(Rect::union)?;
+            // One that goes along a path takes up all of it, wherever it is now.
+            ways(mark).into_iter().map(|by| Rect::new(still.x + by.x, still.y + by.y, still.w, still.h)).reduce(Rect::union)
         })
         .collect();
     // Of a spotlight, the dark: what it lets see can be looked at.
@@ -173,14 +174,23 @@ pub fn mark_bounds(marks: &[Shown], fonts: &Fonts, place: Where) -> Vec<Rect> {
     out
 }
 
-/// What some marks cover of an `area` once they are drawn, a sample for each unit of the desktop.
-pub fn cover(marks: &[Shown], fonts: &Fonts, place: Where, area: Rect) -> Cover {
+/// How far from where it was drawn a mark is at each corner of its path. Without a path, how far the page has taken it.
+fn ways(mark: &Mark) -> Vec<Point> {
+    let (from, moved) = (mark.shape.anchor(), mark.moved);
+    match &mark.glide {
+        Some(glide) => glide.path.iter().map(|p| Point::new(moved.x + p.x - from.x, moved.y + p.y - from.y)).collect(),
+        None => vec![moved],
+    }
+}
+
+/// What some marks cover of an `area` at `now`, or once they are drawn if they are not yet: a sample for each unit of the desktop.
+pub fn cover(marks: &[Shown], fonts: &Fonts, place: Where, area: Rect, now: f64) -> Cover {
     let (across, down) = (area.w.ceil().max(0.0) as usize, area.h.ceil().max(0.0) as usize);
     let mut canvas = Canvas::new(across, down);
     for shown in marks {
         let one = Shown { fade_at: None, ..shown.clone() };
-        let done = one.mark.drawn_at + one.mark.anim_ms().max(APPEAR_MS) + 1.0;
-        plan(&[one], fonts, done, |_| place).paint(&mut canvas, fonts, Point::new(area.x, area.y), 1.0);
+        let at = now.max(one.mark.drawn_at + one.mark.anim_ms().max(APPEAR_MS) + 1.0);
+        plan(&[one], fonts, at, |_| place).paint(&mut canvas, fonts, Point::new(area.x, area.y), 1.0);
     }
     Cover { area, alpha: canvas.px.chunks_exact(4).map(|p| p[3]).collect(), across }
 }
@@ -553,6 +563,23 @@ mod tests {
         assert_eq!(b, vec![full]);
     }
 
+    #[test]
+    fn what_goes_along_a_path_covers_where_it_is_and_takes_up_all_of_it() {
+        let Some(fonts) = fonts() else { return };
+        let mut dot = shown(Shape::Circle { center: Point::new(100.0, 100.0), r: 20.0 });
+        let path = vec![Point::new(100.0, 100.0), Point::new(500.0, 100.0), Point::new(500.0, 400.0)];
+        dot.mark.glide = Some(crate::core::style::Glide { path, from: 1_000.0, ms: 2_000.0, repeats: false });
+        dot.mark.moved = Point::new(0.0, 10.0);
+        let marks = [dot];
+        let all = mark_bounds(&marks, &fonts, monitor())[0];
+        assert!(all.x < 81.0 && all.y < 91.0 && all.max_x() > 519.0 && all.max_y() > 429.0, "{all:?}");
+        let area = Rect::new(0.0, 0.0, 800.0, 600.0);
+        let is_covered = |now: f64, x: f64, y: f64| cover(&marks, &fonts, monitor(), area, now).seen(Point::new(x, y)) != Some(1.0);
+        // The ring, before it goes and once it has arrived.
+        assert!(is_covered(1_000.0, 120.0, 110.0) && !is_covered(1_000.0, 520.0, 410.0));
+        assert!(is_covered(3_000.0, 520.0, 410.0) && !is_covered(3_000.0, 120.0, 110.0));
+    }
+
     fn fonts() -> Option<Fonts> {
         Fonts::load().ok()
     }
@@ -739,7 +766,7 @@ mod tests {
             words.split(' ').for_each(|w| one.mark.style.read(w));
             one
         };
-        let mut marks = vec![
+        let mut marks = [
             one(1, Shape::Arrow { from: at(150.0, 400.0), to: at(600.0, 120.0) }, "anim=march"),
             one(2, Shape::Circle { center: at(300.0, 200.0), r: 50.0 }, "anim=pulse fill=soft"),
             one(3, Shape::Card { at: at(420.0, 260.0), text: "Title\none line\nand another".into() }, ""),

@@ -287,9 +287,9 @@ impl<P: AsRef<[u8]> + AsMut<[u8]>> Canvas<P> {
             }
             let (top, bottom, way) = if p.y < q.y { (p, q, 1) } else { (q, p, -1) };
             let line_of = |y: f64| ((y - y0 as f64) * SUBROWS as f64 - 0.5).ceil().max(0.0) as usize;
-            for line in line_of(top.y)..line_of(bottom.y).min(lines) {
+            for (line, crossed) in crossings.iter_mut().enumerate().take(line_of(bottom.y)).skip(line_of(top.y)) {
                 let y = y0 as f64 + (line as f64 + 0.5) / SUBROWS as f64;
-                crossings[line].push((top.x + (bottom.x - top.x) * (y - top.y) / (bottom.y - top.y), way));
+                crossed.push((top.x + (bottom.x - top.x) * (y - top.y) / (bottom.y - top.y), way));
             }
         }
         // What each stretch adds to its pixels, as the change from each one to the next.

@@ -466,6 +466,8 @@ fn each_setting_counts_at_once() {
     assert_eq!((&s["pen"]["color"], &s["pen"]["rgb"]), (&json!("green"), &json!("#19b35b")));
     assert_eq!(r.changed(&key, "mark_width", json!(6.5))["pen"]["width"], 6.5);
     assert_eq!((live.config().pen.color, live.config().pen.width), ([25, 179, 91], 6.5));
+    assert_eq!(r.changed(&key, "mark_follow", json!(false))["pen"]["follows"], false);
+    assert!(!live.config().pen.follows);
     // The memory, the limit and the rest.
     assert_eq!(r.changed(&key, "memory", json!(false))["memory"]["on"], false);
     assert!(!a.memory.is_enabled());
@@ -492,7 +494,7 @@ fn each_setting_counts_at_once() {
 
     let text = a.text();
     assert!(text.starts_with("# mine\nvoice_languages = auto\nwords = Pixel, Agora    # my phone\nmystery = 7\nbudget_usd = 7.5\n"), "{text}");
-    for line in [&format!("talk_key = {}", OTHER_KEY.0), "mark_color = green", "mark_width = 6.5", "memory = yes", "companion = still", "max_steps = 40"] {
+    for line in [&format!("talk_key = {}", OTHER_KEY.0), "mark_color = green", "mark_width = 6.5", "mark_follow = no", "memory = yes", "companion = still", "max_steps = 40"] {
         assert_eq!(text.lines().filter(|l| *l == line).count(), 1, "{line}\n{text}");
     }
 }

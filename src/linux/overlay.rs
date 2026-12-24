@@ -163,8 +163,8 @@ impl MarksView for Overlay {
         mark_bounds(marks, &self.fonts, Where { monitor, pt: 1.0 })
     }
 
-    fn cover(&self, marks: &[Shown], area: Rect, monitor: Rect) -> Option<Cover> {
-        Some(cover(marks, &self.fonts, Where { monitor, pt: 1.0 }, area))
+    fn cover(&self, marks: &[Shown], area: Rect, monitor: Rect, now: f64) -> Option<Cover> {
+        Some(cover(marks, &self.fonts, Where { monitor, pt: 1.0 }, area, now))
     }
 
     fn hidden(&self, take: &mut dyn FnMut(f64)) {
