@@ -1296,6 +1296,31 @@ fn the_check_stays_on_the_monitor_of_the_task() {
     }
 }
 
+/// Where nobody knows the name of what is clicked, the check gets the image from before. The last one of the task can be of another
+/// monitor, and then it shows nothing of that.
+#[test]
+fn the_image_from_before_is_of_the_monitor_that_was_clicked() {
+    // On the left it is the image of its own request that is needed; in front, the task starts and ends there.
+    for (lines, clicked) in [(&["screen 1", "click 400 240", "done"], "left"), (&["screen 2", "click 100 50", "done"], "main")] {
+        let several = Several::three();
+        for screen in several.all.lock().unwrap().iter() {
+            screen.is_timed.store(true, Ordering::SeqCst);
+        }
+        let before = image_of(&several, clicked);
+        let mut model = turns(&[lines]);
+        model.line_ms = 5.0;
+        let s = over(&several, model);
+        s.brain.submit("pulsa el botón");
+        until("the click", || !s.sent().is_empty());
+        several.one(clicked).paint(0.5, 1.0, 60);
+        s.ending();
+        let check = s.requests()[1].to_string();
+        assert_eq!(check.contains("The last earlier screen shows how it was before."), check.contains(&before), "{clicked}");
+        assert!(check.contains(&before), "{clicked}");
+        s.brain.shutdown();
+    }
+}
+
 /// It did something on two monitors, so its check sees all of them: but not once the user has gone to one.
 #[test]
 fn the_check_of_several_monitors_does_not_show_where_the_user_went() {

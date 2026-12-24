@@ -2028,8 +2028,10 @@ if it is still to be done, or end the task."
                                 *remark.borrow_mut() = Some(said.clone().unwrap_or_else(|| "Done".into()));
                             }
                             s.task_log.write("checking_result", json!({}));
-                            let is_nameless = s.unseen.last().is_some_and(|u| u.is_nameless);
-                            s.earlier_screens.keep_last(is_nameless);
+                            // The image that it clicked on. After that one, it can have looked at another monitor.
+                            let clicked = s.unseen.last().filter(|u| u.is_nameless).and_then(|u| u.on);
+                            let as_it_was = Some(&*result.frame).filter(|f| clicked == Some(f.geometry.display));
+                            s.earlier_screens.keep(as_it_was.map(|f| (f, stage.as_ref().map(Stage::number))));
                             let gone: Vec<Gone> = s.unseen.iter().filter_map(|u| u.gone.clone()).collect();
                             s.gone.extend(gone);
                             let sent: Vec<String> = s.unseen.iter().map(|u| u.what.clone()).filter(|w| !w.is_empty()).collect();
