@@ -2,11 +2,11 @@
 //! per token, of the fast tier of GPT-6.1 Terra; for other tiers they are an upper bound. The transcription is estimated
 //! by seconds of audio when the server gives no tokens.
 
-use std::fs::OpenOptions;
-use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
-use std::sync::Mutex;
+use std::fs::{File, OpenOptions};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
@@ -40,29 +40,58 @@ pub struct Spend {
     path: Option<PathBuf>,
     /// In dollars, as the bits of an `f64`: it can change while the app runs. 0 means no cap.
     cap: AtomicU64,
-    total: Mutex<f64>,
+    count: Mutex<Count>,
+}
+
+struct Count {
+    total: f64,
+    /// The file is there and could not be read yet: `total` is only what has been spent since.
+    is_partial: bool,
+}
+
+/// What `path` says that has been spent. With no file, nothing yet; one that is there and cannot be read is an error.
+fn read(path: &Path) -> std::io::Result<f64> {
+    let file = match File::open(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(0.0),
+        file => file?,
+    };
+    let mut total = 0.0;
+    for line in BufReader::new(file).split(b'\n') {
+        // A power loss can leave one half written: it says nothing, and the others count.
+        if let Ok(entry) = serde_json::from_slice::<Value>(&line?) {
+            total += entry["usd"].as_f64().unwrap_or(0.0);
+        }
+    }
+    Ok(total)
 }
 
 impl Spend {
-    /// Reads the amount spent so far in `path`.
+    /// Reads the amount spent so far in `path`. While it cannot, it tries again each time that somebody asks.
     pub fn open(path: PathBuf, cap: f64) -> Spend {
-        let mut total = 0.0;
-        if let Ok(file) = std::fs::File::open(&path) {
-            for line in BufReader::new(file).lines().map_while(Result::ok) {
-                if let Ok(entry) = serde_json::from_str::<Value>(&line) {
-                    total += entry["usd"].as_f64().unwrap_or(0.0);
-                }
-            }
-        }
-        Spend { path: Some(path), cap: AtomicU64::new(cap.to_bits()), total: Mutex::new(total) }
+        let count = Mutex::new(Count { total: 0.0, is_partial: true });
+        let spend = Spend { path: Some(path), cap: AtomicU64::new(cap.to_bits()), count };
+        // Now, and not when the first request goes out.
+        drop(spend.count());
+        spend
     }
 
     pub fn in_memory(cap: f64) -> Spend {
-        Spend { path: None, cap: AtomicU64::new(cap.to_bits()), total: Mutex::new(0.0) }
+        Spend { path: None, cap: AtomicU64::new(cap.to_bits()), count: Mutex::new(Count { total: 0.0, is_partial: false }) }
+    }
+
+    fn count(&self) -> MutexGuard<'_, Count> {
+        let mut count = self.count.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(path) = self.path.as_ref().filter(|_| count.is_partial) {
+            // What has been spent since is in the file too.
+            if let Ok(total) = read(path) {
+                *count = Count { total, is_partial: false };
+            }
+        }
+        count
     }
 
     pub fn total(&self) -> f64 {
-        *self.total.lock().unwrap_or_else(|e| e.into_inner())
+        self.count().total
     }
 
     pub fn cap(&self) -> f64 {
@@ -74,28 +103,32 @@ impl Spend {
         self.cap.store(cap.to_bits(), Ordering::Relaxed);
     }
 
-    /// Whether more can be sent.
+    /// Whether more can be sent. Without knowing what has been spent there is no saying that the cap has not been reached.
     pub fn allow(&self) -> Result<(), ModelError> {
         let cap = self.cap();
-        if cap > 0.0 && self.total() >= cap {
-            return Err(error("budget_spent"));
+        if cap <= 0.0 {
+            return Ok(());
         }
-        Ok(())
+        let count = self.count();
+        if count.is_partial {
+            return Err(error("spend_unreadable"));
+        }
+        if count.total >= cap { Err(error("budget_spent")) } else { Ok(()) }
     }
 
     fn append(&self, mut entry: Value, usd: f64) -> f64 {
-        let mut total = self.total.lock().unwrap_or_else(|e| e.into_inner());
-        *total += usd;
+        let mut count = self.count();
+        count.total += usd;
         let at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
         entry["at_ms"] = json!(at);
         entry["usd"] = json!((usd * 1e6).round() / 1e6);
-        entry["total_usd"] = json!((*total * 1e6).round() / 1e6);
+        entry["total_usd"] = json!((count.total * 1e6).round() / 1e6);
         if let Some(path) = &self.path {
             if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
                 let _ = writeln!(file, "{entry}");
             }
         }
-        *total
+        count.total
     }
 
     /// A model response. `kind` is `turn` or `warmup`.
@@ -175,5 +208,42 @@ mod tests {
         assert!(Spend::open(path.clone(), 0.0).allow().is_ok());
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_dir(&dir);
+    }
+
+    /// Another program has it, or it belongs to someone else. Nobody knows then how much of the limit is left: nothing is asked for,
+    /// and it is said, until it can be read.
+    #[test]
+    fn what_cannot_be_read_does_not_start_from_zero() {
+        let dir = std::env::temp_dir().join(format!("skydive-unread-{}", std::process::id()));
+        let path = dir.join("spend.jsonl");
+        // A folder in its place is there and cannot be read, on any system.
+        std::fs::create_dir_all(&path).unwrap();
+        let spend = Spend::open(path.clone(), 0.02);
+        let refused = spend.allow().unwrap_err();
+        assert_eq!(refused.code, "spend_unreadable");
+        assert!(refused.hint.contains("spend.jsonl"), "{}", refused.hint);
+        assert_ne!(crate::locale::Locale::Es.message(&refused.hint), refused.hint, "in Spanish too");
+        // With no limit there is none to keep.
+        spend.set_cap(0.0);
+        assert!(spend.allow().is_ok());
+        spend.set_cap(0.02);
+        // It counts as soon as it can be read, with what has been spent since.
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, "{\"usd\": 0.015}\n").unwrap();
+        assert!((spend.add("turn", "gpt-6.1-terra", &Usage { input: 1000, ..Default::default() }) - 0.017).abs() < 1e-9);
+        assert!(spend.allow().is_ok());
+        spend.set_cap(0.016);
+        assert_eq!(spend.allow().unwrap_err().code, "budget_spent");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_line_that_was_cut_does_not_hide_the_ones_after_it() {
+        let dir = std::env::temp_dir().join(format!("skydive-cut-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("spend.jsonl");
+        std::fs::write(&path, b"{\"usd\": 0.01}\n{\"usd\": 0.\xff\xfe\n{\"usd\": 0.02}\n").unwrap();
+        assert!((Spend::open(path, 0.0).total() - 0.03).abs() < 1e-9);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

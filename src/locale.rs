@@ -124,6 +124,10 @@ const SPANISH: &[(&str, &str)] = &[
     ("Connection lost. Check your network and try again.", "Se cortó la conexión. Revisa la red y prueba otra vez."),
     ("OpenAI answered with a redirect, which is not followed.", "OpenAI contestó con una redirección, que no se sigue."),
     ("Spending limit reached. Raise it in Settings.", "Se llegó al tope de gasto. Súbelo en Ajustes."),
+    (
+        "What was spent cannot be read (spend.jsonl), so the limit cannot be kept. Try again in a moment.",
+        "No se puede leer lo gastado (spend.jsonl), y sin eso no hay tope. Prueba otra vez en un momento.",
+    ),
     ("The app is paused.", "La app está en pausa."),
     ("The window of the settings could not be opened.", "No se pudo abrir la ventana de los ajustes."),
     ("Could not read the model's answer.", "La respuesta del modelo no se pudo leer."),

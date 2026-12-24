@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::reply::{self, Reply};
+use super::reply::{self, LAST_EVENTS, Reply};
 use super::ws::{Ws, WsError};
 use crate::core::clock::{now_ms, sleep_ms};
 use crate::core::log::Log;
@@ -52,7 +52,6 @@ const MAX_LANES: usize = 32;
 pub const SILENCE: &str = "silence";
 /// The only model whose first word has been timed.
 const TIMED: &str = "gpt-6.1-terra";
-const LAST_EVENTS: [&str; 4] = ["response.completed", "response.failed", "response.incomplete", "error"];
 
 /// Why the request did not go out over the socket.
 #[derive(Debug, PartialEq)]
@@ -106,13 +105,13 @@ struct Shared {
 }
 
 pub type Connect = Box<dyn Fn() -> Result<Ws, WsError> + Send + Sync>;
-/// Receives every complete response that arrives on the connection, including one from an abandoned lane: it costs
-/// the same.
-pub type OnCompleted = Box<dyn Fn(&Value) + Send + Sync>;
+/// Receives the last event of every response on the connection, complete or not, including one from an abandoned lane: it
+/// costs the same.
+pub type OnLast = Box<dyn Fn(&Value) + Send + Sync>;
 
 pub struct ResponsesSocket {
     connect: Connect,
-    on_completed: OnCompleted,
+    on_last: OnLast,
     timeouts: Timeouts,
     log: Log,
     shared: Mutex<Shared>,
@@ -160,12 +159,12 @@ impl Drop for InboxGuard<'_> {
 }
 
 impl ResponsesSocket {
-    pub fn new(timeouts: Timeouts, log: Log, connect: Connect, on_completed: OnCompleted) -> Arc<ResponsesSocket> {
+    pub fn new(timeouts: Timeouts, log: Log, connect: Connect, on_last: OnLast) -> Arc<ResponsesSocket> {
         // With another key there is another client in the middle of a conversation, and what that one left in a connection of
         // the client before is not in any of this one: they cannot have the same number.
         static CLIENTS: AtomicU64 = AtomicU64::new(0);
         let shared = Shared { count: CLIENTS.fetch_add(1, Ordering::Relaxed) << 32, ..Shared::default() };
-        Arc::new(ResponsesSocket { connect, on_completed, timeouts, log, shared: Mutex::new(shared) })
+        Arc::new(ResponsesSocket { connect, on_last, timeouts, log, shared: Mutex::new(shared) })
     }
 
     fn lock(&self) -> MutexGuard<'_, Shared> {
@@ -299,10 +298,10 @@ impl ResponsesSocket {
     fn route(&self, text: &str, number: u64) {
         let Ok(fields) = serde_json::from_str::<Value>(text) else { return };
         let Some(kind) = fields["type"].as_str() else { return };
-        if kind == "response.completed" {
-            (self.on_completed)(&fields["response"]);
-        }
         let is_last = LAST_EVENTS.contains(&kind);
+        if is_last {
+            (self.on_last)(&fields);
+        }
         let lane = fields["stream_id"].as_str();
         let mut s = self.lock();
         let Some(link) = s.links.get_mut(&number) else { return };

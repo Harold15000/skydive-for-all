@@ -8,6 +8,9 @@ use crate::core::commands::LineAssembler;
 use crate::core::log::Log;
 use crate::core::model::{ModelError, ReplySink};
 
+/// What ends a reply, for good or not. With it comes what the reply cost, if it cost anything.
+pub const LAST_EVENTS: [&str; 4] = ["response.completed", "response.failed", "response.incomplete", "error"];
+
 /// Tokens in a reply.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Usage {
@@ -21,8 +24,9 @@ pub struct Usage {
 }
 
 impl Usage {
+    /// None too if it is null, as in a reply that failed before it began.
     pub fn of(response: &Value) -> Option<Usage> {
-        let usage = response.get("usage")?;
+        let usage = response.get("usage").filter(|u| u.is_object())?;
         let details = usage.get("input_tokens_details").or_else(|| usage.get("input_token_details"));
         let number = |v: Option<&Value>| v.and_then(Value::as_u64).unwrap_or(0);
         let writes = details.and_then(|d| d.get("cache_write_tokens_details"));
@@ -65,6 +69,7 @@ pub fn error(code: &str) -> ModelError {
         "network" | "stream_ended" => "Connection lost. Check your network and try again.",
         "redirect_refused" => "OpenAI answered with a redirect, which is not followed.",
         "budget_spent" => "Spending limit reached. Raise it in Settings.",
+        "spend_unreadable" => "What was spent cannot be read (spend.jsonl), so the limit cannot be kept. Try again in a moment.",
         "paused" => "The app is paused.",
         _ => "Could not read the model's answer.",
     };
@@ -261,6 +266,8 @@ mod tests {
         let plain = json!({"usage": {"input_tokens": 3000, "output_tokens": 5,
             "input_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 1500}}});
         assert_eq!(Usage::of(&plain).unwrap().written, 1500);
+        // One that failed before it began cost nothing, and there is nothing to write down.
+        assert_eq!(Usage::of(&json!({"usage": null})), None);
     }
 
     #[test]

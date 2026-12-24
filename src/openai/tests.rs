@@ -13,7 +13,7 @@ use super::spend::Spend;
 use crate::core::clock::{now_ms, sleep_ms};
 use crate::core::log::Log;
 use crate::core::conversation::Told;
-use crate::core::model::{Chain, Message, Model, ModelOptions, ReplyBox, ReplySink, Request};
+use crate::core::model::{Chain, Message, Model, ModelOptions, ReplyBox, ReplySink, Request, TextRequest};
 use crate::core::screen::synthetic_frame;
 
 /// Return the response as soon as its first line arrives: under load, with a timer, it was being dropped before it
@@ -423,6 +423,61 @@ fn an_abandoned_reply_still_counts_its_tokens() {
         assert_eq!(late["task"], 7);
         assert_eq!(late["input_tokens"], 5000);
         assert!(spend.total() > 0.0, "no spending (socket: {sockets})");
+    }
+}
+
+/// One that is cut or that fails half way is paid too: what it says that it cost counts, also when nobody reads it any more.
+#[test]
+fn a_reply_that_ends_badly_counts_its_tokens() {
+    let broken = |kind: &'static str| {
+        move |_: &Value| {
+            vec![
+                json!({"type": "response.created", "response": {"id": "r"}}),
+                json!({"type": "response.output_text.delta", "item_id": "m1", "content_index": 0, "delta": "answer 56\n"}),
+                json!({"type": "_wait", "ms": 200}),
+                // What there is of the message closes first.
+                json!({"type": "response.output_item.done", "item": {"type": "message", "id": "m1", "status": "incomplete"}}),
+                json!({"type": kind, "response": {"id": "r",
+                    "usage": {"input_tokens": 5000, "input_tokens_details": {"cached_tokens": 4000}, "output_tokens": 10}}}),
+            ]
+        }
+    };
+    let paid = 1000.0 * 2e-6 + 4000.0 * 0.1e-6 + 10.0 * 10e-6;
+    let counts = |spend: &Spend, usd: f64, which: String| {
+        let started = now_ms();
+        while spend.total() == 0.0 && now_ms() - started < 2000.0 {
+            sleep_ms(10.0);
+        }
+        assert!((spend.total() - usd).abs() < 1e-9, "{which}: {}", spend.total());
+    };
+    for kind in ["response.incomplete", "response.failed"] {
+        for (sockets, is_left) in [(true, false), (true, true), (false, false), (false, true)] {
+            let fake = Fake::start(sockets, broken(kind));
+            let spend = Arc::new(Spend::in_memory(0.0));
+            let client = client(&fake, spend.clone());
+            let cancel = Arc::new(AtomicBool::new(false));
+            let mut sink = LeaveAtLine(Collect::default(), if is_left { cancel.clone() } else { Arc::default() });
+            let r = request(vec![Message::user("Instruction: x")], None);
+            let result = client.respond(&r, &Log::none(), &cancel, &ReplyBox::default(), &mut sink);
+            assert_eq!(result.is_ok(), is_left, "{result:?}");
+            counts(&spend, paid, format!("{kind} (socket: {sockets}, left: {is_left})"));
+        }
+        // The reflection goes at the normal tier, which costs half.
+        for is_left in [false, true] {
+            let fake = Fake::start(false, broken(kind));
+            let spend = Arc::new(Spend::in_memory(0.0));
+            let client = client(&fake, spend.clone());
+            let cancel = Arc::new(AtomicBool::new(false));
+            let stop = cancel.clone();
+            std::thread::spawn(move || {
+                sleep_ms(100.0);
+                stop.store(is_left, Ordering::SeqCst);
+            });
+            let options = ModelOptions { tier: None, ..ModelOptions::default() };
+            let r = TextRequest { options, instructions: "i".into(), input: "x".into(), images: vec![], max_output: 100 };
+            assert!(client.reflect(&r, &Log::none(), &cancel).is_err());
+            counts(&spend, paid / 2.0, format!("{kind} (reflection, left: {is_left})"));
+        }
     }
 }
 
