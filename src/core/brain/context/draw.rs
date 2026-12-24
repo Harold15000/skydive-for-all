@@ -12,7 +12,7 @@ use super::{Board, now_ms};
 use crate::core::commands::{Command, Step};
 use crate::core::geometry::{Geometry, Point, Rect};
 use crate::core::ledger::cut;
-use crate::core::marks::{Extra, Mark, OUTSIDE, Shape};
+use crate::core::marks::{Extra, MOST_SIZE, Mark, OUTSIDE, Shape};
 use crate::core::screen::{Frame, FrameSource, settled};
 
 const MOST_LINES: usize = 60;
@@ -91,7 +91,8 @@ fn described(body: &Value) -> Option<(Option<(u32, u32)>, Option<Rect>)> {
     match (&image[..], &region[..]) {
         ([], []) => Some((None, None)),
         (&[w, h], []) if w >= 1.0 && h >= 1.0 => Some((Some((w as u32, h as u32)), None)),
-        (&[w, h], &[x, y, rw, rh]) if w >= 1.0 && h >= 1.0 && rw > 0.0 && rh > 0.0 => {
+        // Something as big as it says is drawn on it: what no desktop has would take all the memory.
+        (&[w, h], &[x, y, rw, rh]) if w >= 1.0 && h >= 1.0 && rw > 0.0 && rh > 0.0 && rw.max(rh) <= MOST_SIZE => {
             Some((Some((w as u32, h as u32)), Some(Rect::new(x, y, rw, rh))))
         }
         _ => None,
@@ -113,7 +114,7 @@ fn put(
     match &step.command {
         Command::Mark(shape) => {
             let shape = shape.to_desktop(geometry).ok_or("it is outside the image")?;
-            if !is_shown(shape.anchor()) {
+            if !is_shown(shape.home()) {
                 return Err("it is on no screen that the app may see".into());
             }
             let picture = match &shape {

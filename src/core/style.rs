@@ -5,6 +5,10 @@
 use super::geometry::{Geometry, Point};
 use super::pen::{Pen, any_color};
 
+/// What moves by itself is still after this long, however it was asked for: nobody needs it to call them any more, and each image
+/// of it costs.
+pub const REST_MS: f64 = 60_000.0;
+
 /// What is inside a closed shape.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Fill {
@@ -114,7 +118,7 @@ impl Style {
                     _ => self.anim,
                 }
             }
-            "time" => self.time = seconds().or(self.time),
+            "time" => self.time = seconds().map(|t| t.min(REST_MS)).or(self.time),
             "stay" => self.stay = seconds().or(self.stay),
             "stick" => {
                 self.stick = match value.as_str() {
@@ -178,17 +182,18 @@ pub struct Glide {
 }
 
 impl Glide {
+    /// When it stops. One that goes again and again, after a while too.
+    pub fn until(&self) -> f64 {
+        self.from + if self.repeats { REST_MS } else { self.ms }
+    }
+
     /// Where it is at `now`, always at the same speed.
     pub fn at(&self, now: f64) -> Point {
-        let gone = ((now - self.from) / self.ms.max(1.0)).max(0.0);
+        let gone = ((now.min(self.until()) - self.from) / self.ms.max(1.0)).max(0.0);
         let t = if self.repeats { gone.fract() } else { gone.min(1.0) };
         // Starting and stopping softly, unless it goes round and round.
         let t = if self.repeats { t } else { t * t * (3.0 - 2.0 * t) };
         along(&self.path, t)
-    }
-
-    pub fn is_over(&self, now: f64) -> bool {
-        !self.repeats && now >= self.from + self.ms
     }
 }
 
@@ -245,9 +250,11 @@ mod tests {
         let once = Glide { path: path.clone(), from: 1000.0, ms: 2000.0, repeats: false };
         assert_eq!(once.at(0.0), Point::new(0.0, 0.0));
         assert_eq!(once.at(2000.0), Point::new(100.0, 0.0));
-        assert_eq!((once.at(9000.0), once.is_over(9000.0)), (Point::new(100.0, 100.0), true));
+        assert_eq!((once.at(9000.0), once.until()), (Point::new(100.0, 100.0), 3000.0));
         let round = Glide { path, from: 1000.0, ms: 2000.0, repeats: true };
-        assert_eq!((round.at(3500.0), round.is_over(9000.0)), (Point::new(50.0, 0.0), false));
+        assert_eq!(round.at(3500.0), Point::new(50.0, 0.0));
+        // After a while it rests, wherever it is.
+        assert_eq!((round.at(1000.0 + REST_MS + 500.0), round.at(1000.0 + REST_MS + 900.0)), (round.at(1000.0 + REST_MS), round.at(1000.0 + REST_MS)));
         assert_eq!(along(&[Point::new(7.0, 7.0)], 0.5), Point::new(7.0, 7.0));
         assert_eq!(along(&[], 0.5), Point::new(0.0, 0.0));
     }

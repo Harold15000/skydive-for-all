@@ -161,6 +161,9 @@ fn what_falls_on_no_screen_is_not_drawn() {
     assert_eq!(draw_at(20.0, 20.0), (200, json!(1), Value::Null));
     let nowhere = (200, json!(0), json!("it is on no screen that the app may see"));
     assert_eq!([draw_at(90_000.0, 0.0), draw_at(DISPLAY.max_x() + 20.0, 20.0)], [nowhere.clone(), nowhere]);
+    // Bigger than any desktop, what is drawn on it would be too.
+    let body = json!({"lines": ["circle 50 50 20"], "image": [100, 100], "region": [0, 0, 1e9, 1e9]});
+    assert_eq!(draw(Some(&board), &Two(Frames::grey()), &body).0, 400);
     assert_eq!(board.visible(now_ms()).len(), 1);
 }
 

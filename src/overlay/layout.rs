@@ -5,9 +5,9 @@ use super::canvas::{Rgb, px_scale};
 use super::prim::{Hole, Pixels, Prim, halo, stroked};
 use super::{Fonts, ellipsize, measure, wrap};
 use crate::core::geometry::{Point, Rect};
-use crate::core::marks::{Join, LIT_MS, Lit, Mark, REST_MS, STRIKE_MS, Shape, Shown};
+use crate::core::marks::{Join, LIT_MS, Lit, Mark, STRIKE_MS, Shape, Shown};
 use crate::core::pen::{Pen, is_light};
-use crate::core::style::{Anim, Fill, Style};
+use crate::core::style::{Anim, Fill, REST_MS, Style};
 use ab_glyph::{Font, ScaleFont};
 
 /// Vivid red, with a thin dark border: visible on light and dark backgrounds. A cross is always of this colour; the rest, of

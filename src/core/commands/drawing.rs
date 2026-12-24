@@ -9,7 +9,7 @@ use super::{
 use crate::core::geometry::{Point, Rect};
 use crate::core::marks::{Join, Shape};
 use crate::core::pen::{PenChange, parse_option};
-use crate::core::style::{Style, is_option};
+use crate::core::style::{REST_MS, Style, is_option};
 
 /// The ones that are read here.
 pub const OWN: [&str; 10] = ["line", "path", "polygon", "ellipse", "text", "spotlight", "zoom", "countdown", "glide", "pen"];
@@ -178,7 +178,7 @@ fn glide(rest: &str) -> Result<Option<Command>, CommandError> {
         match word.split_once('=') {
             Some(("time" | "seconds" | "anim_time", value)) => {
                 if let Some(s) = value.trim_end_matches('s').parse::<f64>().ok().filter(|s| *s > 0.0) {
-                    ms = (s * 1000.0).clamp(100.0, 600_000.0);
+                    ms = (s * 1000.0).clamp(100.0, REST_MS);
                 }
             }
             Some(("repeat", value)) => repeats = matches!(value, "yes" | "true" | "on" | "forever"),
@@ -186,7 +186,7 @@ fn glide(rest: &str) -> Result<Option<Command>, CommandError> {
             None => plain.push(word),
         }
     }
-    if plain.first().is_none_or(|w| as_number(w).is_none()) {
+    if !plain.first().is_some_and(|w| is_numbers(w)) {
         return Ok(None);
     }
     let Some(id) = mark_id(id) else { return Ok(None) };
@@ -288,6 +288,10 @@ mod tests {
     fn a_mark_goes_along_a_path_also_in_a_cue() {
         let glide = |path: Vec<Point>, ms: f64, repeats: bool| Command::Glide { id: "bola".into(), path, ms, repeats };
         assert_eq!(parsed("glide bola 1 2 3 4 time=3 repeat=yes").command, glide(vec![p(1.0, 2.0), p(3.0, 4.0)], 3000.0, true));
+        // One point can come in a single word.
+        for line in ["glide bola 10,20 30,40", "glide bola (10,20) (30,40)", "glide bola 10, 20, 30, 40"] {
+            assert_eq!(parsed(line).command, glide(vec![p(10.0, 20.0), p(30.0, 40.0)], 2000.0, false), "{line}");
+        }
         assert_eq!(parsed("glide bola 5 6").command, glide(vec![p(5.0, 6.0)], 2000.0, false));
         let Command::Cue(_, inner) = parsed("after_ms 500 glide bola 5 6").command else { panic!() };
         assert_eq!(inner.command, glide(vec![p(5.0, 6.0)], 2000.0, false));

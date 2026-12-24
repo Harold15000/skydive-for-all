@@ -10,7 +10,7 @@ use super::ink::Turn;
 use super::pen::{Pen, PenChange, PenKeeper};
 use super::rejection::Rejection;
 use super::screen::Bgra;
-use super::style::{Anim, Glide, Stick, Style};
+use super::style::{Anim, Glide, REST_MS, Stick, Style};
 
 /// How long it takes to fade, once its time is over (`Pen::seconds`, from when it is drawn or the user finishes speaking).
 pub const FADE_MS: f64 = 600.0;
@@ -20,6 +20,9 @@ pub const HOLD_MS: f64 = 8_000.0;
 pub const APPEAR_MS: f64 = 150.0;
 /// At most this many at once: a new one removes the oldest. A guide with its text word by word takes up space.
 pub const MAX_MARKS: usize = 40;
+/// Nothing is drawn bigger than this, in units of the desktop: all the screens together are not. What is painted, and what it
+/// takes, grows with the size, also where nobody sees it.
+pub const MOST_SIZE: f64 = 40_000.0;
 /// `keep_marks` brings back those that left less than this long ago.
 pub const REVIVE_MS: f64 = 30_000.0;
 /// The «NOW» says «now»: it goes away on its own.
@@ -40,8 +43,6 @@ const CLICK_MARGIN: f64 = 8.0;
 pub const WORKED_PAUSE_MS: f64 = 1_500.0;
 /// What a click or a key does can take this long to show: an image from just after it may not have it.
 const SHOWS_MS: f64 = 500.0;
-/// Something that beats or advances without end is still after this long: nobody needs it to call them any more.
-pub const REST_MS: f64 = 60_000.0;
 /// A countdown shows its zero this long.
 pub const ZERO_MS: f64 = 500.0;
 /// In how many steps its ring empties: more are not seen.
@@ -182,7 +183,12 @@ impl Shape {
         }
     }
 
-    /// The place it refers to: the one that decides which monitor it is on.
+    /// The place that decides which monitor it is on, for as long as it lasts: what it is about can be half out of the screen.
+    pub fn home(&self) -> Point {
+        self.subject().middle()
+    }
+
+    /// The place it refers to: the one that goes along a path.
     pub fn anchor(&self) -> Point {
         match self {
             Shape::Point { at, .. }
@@ -284,9 +290,10 @@ impl Shape {
         self.map(|p| Some(to(p)), k, k, rect).unwrap_or_else(|| self.clone())
     }
 
-    /// The same shape with each point changed to `f` and the sizes to `sx`, `sy`. None if `f` does not know one.
+    /// The same shape with each point changed to `f` and the sizes to `sx`, `sy`. None if `f` does not know one, or if a size
+    /// is not one that can be drawn.
     fn map(&self, f: impl Fn(Point) -> Option<Point>, sx: f64, sy: f64, rect: impl Fn(&Rect) -> Option<Rect>) -> Option<Shape> {
-        let is_size = |v: f64| v.is_finite() && v > 0.0;
+        let size = |v: f64, by: f64| Some(v * by).filter(|v| *v > 0.0 && *v <= MOST_SIZE);
         Some(match self {
             Shape::Stroke { pts, join } => {
                 let pts: Vec<Point> = pts.iter().map(|p| f(*p)).collect::<Option<_>>()?;
@@ -295,21 +302,13 @@ impl Shape {
                 }
                 Shape::Stroke { pts, join: *join }
             }
-            Shape::Ellipse { center, rx, ry } if is_size(*rx) && is_size(*ry) => {
-                Shape::Ellipse { center: f(*center)?, rx: rx * sx, ry: ry * sy }
-            }
-            Shape::Ellipse { .. } => return None,
+            Shape::Ellipse { center, rx, ry } => Shape::Ellipse { center: f(*center)?, rx: size(*rx, sx)?, ry: size(*ry, sy)? },
             Shape::Text { at, text } => Shape::Text { at: f(*at)?, text: text.clone() },
             Shape::Spotlight(r) => Shape::Spotlight(rect(r)?),
             Shape::Zoom { area, by } => Shape::Zoom { area: rect(area)?, by: *by },
             Shape::Countdown { at, seconds, text } => Shape::Countdown { at: f(*at)?, seconds: *seconds, text: text.clone() },
             Shape::Point { at, label } => Shape::Point { at: f(*at)?, label: label.clone() },
-            Shape::Circle { center, r } => {
-                if !r.is_finite() || *r <= 0.0 {
-                    return None;
-                }
-                Shape::Circle { center: f(*center)?, r: r * (sx + sy) / 2.0 }
-            }
+            Shape::Circle { center, r } => Shape::Circle { center: f(*center)?, r: size(*r, (sx + sy) / 2.0)? },
             Shape::Box(r) => Shape::Box(rect(r)?),
             Shape::Highlight(r) => Shape::Highlight(rect(r)?),
             Shape::Arrow { from, to } => Shape::Arrow { from: f(*from)?, to: f(*to)? },
@@ -567,11 +566,25 @@ impl Mark {
         self.shape.grown(self.grown).moved(self.offset(now))
     }
 
+    /// What it is about where the page has taken it, without the way that it goes by itself.
+    fn subject(&self) -> Rect {
+        let r = self.shape.grown(self.grown).subject();
+        Rect::new(r.x + self.moved.x, r.y + self.moved.y, r.w, r.h)
+    }
+
+    /// Drawn again at `now` where it was last seen: what it has moved is part of its shape.
+    fn drawn_again(self, now: f64) -> Mark {
+        let by = self.moved;
+        let shifted = |p: &Point| Point::new(p.x + by.x, p.y + by.y);
+        let glide = self.glide.map(|g| Glide { path: g.path.iter().map(shifted).collect(), ..g });
+        Mark { shape: self.shape.grown(self.grown).moved(by), glide, moved: Point::new(0.0, 0.0), grown: 1.0, drawn_at: now, ..self }
+    }
+
     /// Until when it moves without a pause, as far as is known now. A thing that never stops rests after `REST_MS`.
     fn moves_until(&self) -> f64 {
         let drawn = self.drawn_at + self.anim_ms().max(APPEAR_MS);
-        let endless = if self.style.is_endless() || self.glide.as_ref().is_some_and(|g| g.repeats) { self.drawn_at + REST_MS } else { drawn };
-        let arrived = self.glide.as_ref().filter(|g| !g.repeats).map_or(drawn, |g| g.from + g.ms);
+        let endless = if self.style.is_endless() { self.drawn_at + REST_MS } else { drawn };
+        let arrived = self.glide.as_ref().map_or(drawn, Glide::until);
         let lit = if let Lit::Now(at) = self.lit { at + LIT_MS } else { drawn };
         let struck = self.struck_at.map_or(drawn, |at| at + STRIKE_MS);
         [endless, arrived, lit, struck].into_iter().fold(drawn, f64::max)
@@ -652,11 +665,10 @@ pub fn out_of_date(marks: &[Shown], painted: f64) -> f64 {
     marks.iter().filter_map(|m| m.next_change(painted)).fold(f64::INFINITY, f64::min)
 }
 
-/// The marks of a monitor, for the systems that draw each one apart: the place a mark refers to says which one it is on, and
-/// it goes from one to another with it.
+/// The marks of a monitor, for the systems that draw each one apart. A mark is of the one where it was drawn: when the page takes
+/// it out of there, it does not come out in the next one.
 pub fn on_monitor(marks: &[Shown], monitor: Rect) -> Vec<Shown> {
-    let at = |m: &Mark| Point::new(m.shape.anchor().x + m.moved.x, m.shape.anchor().y + m.moved.y);
-    marks.iter().filter(|m| monitor.contains(at(&m.mark))).cloned().collect()
+    marks.iter().filter(|m| monitor.contains(m.mark.shape.home())).cloned().collect()
 }
 
 /// Which part of an area the marks cover, where they come out in the captures: that is not what the screen has there.
@@ -876,6 +888,21 @@ fn hit(area: Option<Rect>, at: Point) -> bool {
     area.is_none_or(|a| a.inset(-CLICK_MARGIN).contains(at))
 }
 
+/// Where a zone is after what the marks are about has gone from one place to another: it goes with the mark that is on it.
+fn goes_with(zone: &Rect, marks: impl Iterator<Item = (Rect, Rect)>) -> Rect {
+    let size = |r: &Rect| r.w * r.h;
+    // How much of the two is of both.
+    let shared = |was: &Rect| {
+        let (a, b) = (was.inset(-CLICK_MARGIN), zone.inset(-CLICK_MARGIN));
+        a.intersection(&b).map(|both| size(&both) / (size(&a) + size(&b) - size(&both)))
+    };
+    let on_it = marks.filter_map(|(was, is)| Some((shared(&was)?, was, is))).max_by(|a, b| a.0.total_cmp(&b.0));
+    let Some((_, was, is)) = on_it else { return *zone };
+    let k = if was.w > 0.0 { is.w / was.w } else { 1.0 };
+    let (from, to) = (was.middle(), is.middle());
+    Rect::new(to.x + (zone.x - from.x) * k, to.y + (zone.y - from.y) * k, zone.w * k, zone.h * k)
+}
+
 /// What the guide watcher has to look at.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GuideState {
@@ -985,6 +1012,12 @@ impl State {
         }
     }
 
+    /// The ones that do not go with anything any more are seen where they are: nobody will say that what they are about is back.
+    fn loosen(&mut self) {
+        let loose: Vec<u64> = self.marks.iter().filter(|m| m.away && self.sticks(m).is_none()).map(|m| m.id).collect();
+        self.marks.iter_mut().filter(|m| loose.contains(&m.id)).for_each(|m| m.away = false);
+    }
+
     /// Draws, or replaces the one with the same name in its place. Returns its number.
     fn insert(&mut self, name: Option<String>, shape: Shape, extra: Extra, now: f64) -> u64 {
         let seen = extra.seen.filter(|_| self.is_followed);
@@ -1085,6 +1118,27 @@ impl State {
         })
     }
 
+    /// Where the user is expected to click, now or in the next steps.
+    fn zones(&mut self) -> impl Iterator<Item = &mut Rect> {
+        let waiting = self.waiting.as_mut().and_then(|w| match &mut w.step {
+            UserStep::Click(area) => area.as_mut(),
+            UserStep::Keys => None,
+        });
+        let steps = self.cues.iter_mut().filter(|c| !c.fired).filter_map(|c| match &mut c.trigger {
+            Trigger::Click(area) => Some(area),
+            Trigger::Line(_) | Trigger::At(_) => None,
+        });
+        waiting.into_iter().chain(steps)
+    }
+
+    /// A zone of a reply that began at `since`, where it is now: the model gave it in the image where it drew its marks, and the
+    /// page may have moved since then.
+    fn zone_now(&self, zone: Rect, since: Option<f64>) -> Rect {
+        let is_of_it = |m: &&Mark| m.is_the_models() && since.is_some_and(|t| m.drawn_at >= t);
+        let drawn = self.marks.iter().filter(is_of_it).map(|m| (m.shape.subject(), m.subject()));
+        goes_with(&zone, drawn)
+    }
+
     /// The user clicked in the armed zone: its signals run.
     fn click_cues(&mut self, area: Rect, now: f64) -> usize {
         let mut due = Vec::new();
@@ -1113,7 +1167,8 @@ impl State {
         }
         self.marks = stay;
         // The «NOW» does not return with `keep_marks`: it was for a moment, like a countdown. Nor does what another program drew.
-        went.retain(|m| !matches!(m.shape, Shape::Now { .. } | Shape::Countdown { .. }) && !m.is_outside());
+        // Nor a sample of the pen, what the user went round, or what went out of view and nobody knows where it is.
+        went.retain(|m| !matches!(m.shape, Shape::Now { .. } | Shape::Countdown { .. }) && m.is_the_models() && !m.away);
         if !went.is_empty() {
             self.gone = went;
             self.gone_at = now;
@@ -1132,6 +1187,8 @@ impl State {
 pub struct Board {
     state: Mutex<State>,
     view: Mutex<Option<Arc<dyn MarksView>>>,
+    /// Taken while the marks are handed over to the system.
+    showing: Mutex<()>,
     /// There is a guide watcher in progress.
     watched: std::sync::atomic::AtomicBool,
     /// Whoever saves what the user changes of the pen.
@@ -1219,6 +1276,8 @@ impl Board {
 
     /// The same, only to the system. True if there is somebody to follow what the marks are about.
     fn show(&self, now: f64) -> bool {
+        // One after another: the last that the system is given is how they are.
+        let _turn = self.showing.lock().unwrap_or_else(|e| e.into_inner());
         let (snapshot, is_followed) = {
             let mut s = self.lock();
             s.prune(now);
@@ -1282,6 +1341,7 @@ impl Board {
             if s.marks.is_empty() {
                 return;
             }
+            s.loosen();
         }
         self.changed(now);
     }
@@ -1355,13 +1415,22 @@ impl Board {
         let any = {
             let mut s = self.lock();
             let mut any = false;
+            // Where what each mark is about was, and where it is.
+            let mut gone: Vec<(Rect, Rect)> = Vec::new();
             for m in s.marks.iter_mut() {
+                let was = m.subject();
                 if let Some(new) = news.iter().find(|n| (n.id, n.drawn_at) == (m.id, m.drawn_at))
                     && (m.moved, m.grown, m.away) != (new.moved, new.grown, new.is_away)
                 {
                     (m.moved, m.grown, m.away) = (new.moved, new.grown, new.is_away);
                     any = true;
                 }
+                if m.is_the_models() {
+                    gone.push((was, m.subject()));
+                }
+            }
+            if any {
+                s.zones().for_each(|zone| *zone = goes_with(zone, gone.iter().copied()));
             }
             any
         };
@@ -1435,6 +1504,7 @@ impl Board {
             s.follow = Some(area);
             s.generation += 1;
             s.touch_guide(now);
+            s.loosen();
         }
         self.changed(now);
     }
@@ -1446,6 +1516,8 @@ impl Board {
             if s.cues.len() >= MAX_CUES {
                 return false;
             }
+            let since = s.drawing.map(|d| d.since);
+            let trigger = if let Trigger::Click(zone) = trigger { Trigger::Click(s.zone_now(zone, since)) } else { trigger };
             s.cues.push(Cue { trigger, action, fired: false });
             s.touch_guide(now);
             // They already clicked there, on what the first lines of this reply drew.
@@ -1537,7 +1609,8 @@ impl Board {
             let mut s = self.lock();
             s.prune(now);
             s.walking = true;
-            s.drawing = None;
+            let since = s.drawing.take().map(|d| d.since);
+            let step = if let UserStep::Click(Some(zone)) = step { UserStep::Click(Some(s.zone_now(zone, since))) } else { step };
             let after = seen - SHOWS_MS;
             let mut wait = UserWait { step, clicked: false, worked_at: s.did.typed_at.filter(|t| *t > after) };
             if let Some((at, _)) = s.did.click.filter(|c| c.1 > after) {
@@ -1832,17 +1905,16 @@ impl Board {
         let count = {
             let mut s = self.lock();
             s.prune(now);
-            if s.marks.iter().all(Mark::is_outside) && !s.gone.is_empty() && now - s.gone_at < REVIVE_MS {
-                let mut back = std::mem::take(&mut s.gone);
-                for m in &mut back {
-                    m.drawn_at = now;
-                }
-                s.marks.extend(back);
+            if !s.marks.iter().any(Mark::is_the_models) && now - s.gone_at < REVIVE_MS {
+                let back = std::mem::take(&mut s.gone);
+                s.marks.extend(back.into_iter().map(|m| m.drawn_again(now)));
             }
-            for m in &mut s.marks {
+            // What the user has gone round is usually to say it: it only stays if there is nothing else.
+            let is_ink_left = !s.marks.iter().any(Mark::is_the_models);
+            for m in s.marks.iter_mut().filter(|m| !m.is_sample() && (is_ink_left || !m.is_ink())) {
                 m.kept = true;
             }
-            s.marks.len()
+            s.marks.iter().filter(|m| m.kept).count()
         };
         self.changed(now);
         count
@@ -2134,6 +2206,13 @@ mod tests {
         assert_eq!(Shape::Box(Rect::new(10.0, 10.0, 0.0, 20.0)).to_desktop(&g), None);
         assert_eq!(Shape::Arrow { from: Point::new(1.0, 1.0), to: Point::new(1290.0, 1.0) }.to_desktop(&g), None);
         assert_eq!(Shape::Circle { center: Point::new(1.0, 1.0), r: f64::NAN }.to_desktop(&g), None);
+        // A size that no screen has would take all the memory.
+        for r in [1e9, 1e300, f64::INFINITY, 30_000.0, -3.0, 0.0] {
+            assert_eq!(Shape::Ellipse { center: Point::new(1.0, 1.0), rx: r, ry: 40.0 }.to_desktop(&g), None, "{r}");
+            assert_eq!(Shape::Ellipse { center: Point::new(1.0, 1.0), rx: 40.0, ry: r }.to_desktop(&g), None, "{r}");
+            assert_eq!(Shape::Circle { center: Point::new(1.0, 1.0), r }.to_desktop(&g), None, "{r}");
+        }
+        assert!(Shape::Circle { center: Point::new(1.0, 1.0), r: 5_000.0 }.to_desktop(&g).is_some());
         // On another monitor, it does not count.
         assert_eq!(Shape::Point { at: Point::new(100.0, 100.0), label: None }.to_image(&g), None);
         let long = "a very long label that goes on and on and never ends";
@@ -2780,6 +2859,131 @@ which the image does not show (they fade by themselves): circle 640 360 30."
         assert!(board.end_task(true, 20_100.0) && !board.end_task(true, 20_200.0));
         assert_eq!(board.visible(1e9).len(), 1);
         assert!(board.clear(1e9) && board.visible(1e9).is_empty());
+    }
+
+    /// What the mark is about goes `by`, or out of view.
+    fn goes(board: &Board, id: u64, by: (f64, f64), is_away: bool, now: f64) {
+        let drawn_at = board.visible(now).iter().find(|m| m.id == id).unwrap().drawn_at;
+        board.went(&[Went { id, drawn_at, moved: Point::new(by.0, by.1), grown: 1.0, is_away }], now);
+    }
+
+    #[test]
+    fn the_place_of_a_step_goes_with_the_mark_that_shows_it() {
+        let area = Rect::new(2000.0, 500.0, 100.0, 40.0);
+        let (there, here) = (Point::new(2050.0, 520.0), Point::new(2050.0, 320.0));
+        for is_drawn_moved in [false, true] {
+            let (board, _) = board();
+            board.drawing(0.0);
+            // Another mark that stays.
+            board.add(Shape::Box(Rect::new(2150.0, 500.0, 60.0, 40.0)), 0.0);
+            let id = board.add_named(Some("one"), Shape::Box(area), 0.0);
+            // The page can move before the model gets to say what it waits for, or after.
+            if is_drawn_moved {
+                goes(&board, id, (0.0, -150.0), false, 5.0);
+            }
+            assert!(board.cue(Trigger::Click(area), Action::Strike("one".into()), 6.0));
+            board.await_user(click_in(area), 0.0, 10.0);
+            goes(&board, id, (0.0, -200.0), false, 20.0);
+            assert!(board.user_clicked(Some(there), 30.0));
+            assert_eq!(board.user_done(30.0), Some(Progress::Pending), "there is nothing there any more");
+            assert!(board.user_clicked(Some(here), 40.0));
+            assert_eq!(board.user_done(40.0), Some(Progress::Clicked));
+            assert!(board.visible(40.0).iter().any(|m| m.id == id && m.struck_at.is_some()), "the step of the walk too");
+        }
+    }
+
+    #[test]
+    fn a_step_on_a_mark_of_another_reply_is_where_the_model_sees_it() {
+        let (board, _) = board();
+        let id = board.add(Shape::Box(Rect::new(2000.0, 500.0, 100.0, 40.0)), 0.0);
+        goes(&board, id, (0.0, -200.0), false, 10.0);
+        // The next image has it already where it is.
+        board.drawing(20.0);
+        board.await_user(click_in(Rect::new(2000.0, 300.0, 100.0, 40.0)), 15.0, 30.0);
+        goes(&board, id, (0.0, -260.0), false, 40.0);
+        assert!(board.user_clicked(Some(Point::new(2050.0, 262.0)), 50.0));
+        assert_eq!(board.user_done(50.0), Some(Progress::Clicked));
+    }
+
+    #[test]
+    fn what_comes_back_is_what_was_drawn_and_where_it_was_last() {
+        let display = Rect::new(1920.0, 0.0, 2560.0, 1440.0);
+        let gone = HOLD_MS + FADE_MS + 10.0;
+        let turn = || Turn { pts: vec![Point::new(1950.0, 250.0), Point::new(2050.0, 250.0), Point::new(2050.0, 350.0)], area: Rect::new(1950.0, 250.0, 100.0, 100.0) };
+        // Meanwhile, a sample of the pen, also once it has gone, or what the user goes round to say it.
+        for (what, at) in [("sample", 1_200.0), ("sample", 6_000.0), ("ink", 1_200.0), ("", 1_200.0)] {
+            let (board, _) = board();
+            let id = board.add(circle(), 0.0);
+            goes(&board, id, (0.0, -90.0), false, 10.0);
+            assert!(board.visible(gone).is_empty());
+            match what {
+                "sample" => board.sample(&display, gone + 100.0),
+                "ink" => board.ink(&[turn()], 7, gone + 100.0),
+                _ => {}
+            }
+            board.visible(gone + at - 1.0);
+            assert_eq!(board.keep(gone + at), 1, "{what} {at}");
+            let left: Vec<_> = board.visible(120_000.0).into_iter().map(|m| (m.name, m.shape, m.moved)).collect();
+            assert_eq!(left, [(None, circle().moved(Point::new(0.0, -90.0)), Point::new(0.0, 0.0))], "{what} {at}");
+        }
+        // With nothing else, what they went round is what stays. What nobody knows where it is does not come back.
+        let (board, _) = board();
+        let id = board.add(circle(), 0.0);
+        goes(&board, id, (0.0, -90.0), true, 10.0);
+        assert!(board.visible(gone).is_empty());
+        board.ink(&[turn()], 7, gone + 100.0);
+        assert_eq!(board.keep(gone + 200.0), 1);
+        assert!(board.visible(120_000.0).iter().all(Mark::is_ink));
+    }
+
+    #[test]
+    fn what_goes_along_its_way_again_and_again_is_painted_until_it_rests() {
+        let (board, _) = board();
+        board.add_named(Some("ball"), circle(), 0.0);
+        board.keep(10.0);
+        // It was there for long.
+        let from = 100_000.0;
+        assert!(board.glide("ball", &[Point::new(2400.0, 300.0)], 2_000.0, true, from));
+        let shown = &board.snapshot(from)[0];
+        assert!(shown.next_change(from + 100.0).is_some() && shown.next_change(from + REST_MS + 1.0).is_none());
+        let at = |now: f64| shown.mark.placed(now).anchor();
+        assert_ne!(at(from + 100.0), at(from + 600.0));
+        assert_eq!(at(from + REST_MS + 100.0), at(from + REST_MS + 600.0), "where it is painted is where it is told to be");
+    }
+
+    #[test]
+    fn a_mark_that_does_not_follow_any_more_is_seen() {
+        let follows_not = Pen { follows: false, ..Pen::default() };
+        for stops in [&(|b: &Board| b.set_pen(follows_not, 30.0)) as &dyn Fn(&Board), &|b| b.follow(Rect::new(0.0, 0.0, 100.0, 20.0), 30.0)] {
+            let (board, _) = board();
+            let id = board.add(circle(), 0.0);
+            goes(&board, id, (0.0, -200.0), true, 20.0);
+            stops(&board);
+            assert!(board.stuck(40.0).is_empty() && !board.visible(40.0)[0].away);
+        }
+    }
+
+    #[test]
+    fn the_system_ends_with_what_there_is() {
+        let mut wrong = 0;
+        for round in 0..3_000_u32 {
+            let (board, seen) = board();
+            let id = board.add(circle(), 0.0);
+            let start = std::sync::Barrier::new(2);
+            std::thread::scope(|s| {
+                s.spawn(|| {
+                    start.wait();
+                    for i in 1..30 {
+                        board.went(&[Went { id, drawn_at: 0.0, moved: Point::new(f64::from(i), 0.0), grown: 1.0, is_away: false }], 1.0);
+                    }
+                });
+                start.wait();
+                (0..round % 400).for_each(|_| std::hint::spin_loop());
+                board.clear(2.0);
+            });
+            wrong += usize::from(!seen.shows.lock().unwrap().last().unwrap().is_empty());
+        }
+        assert_eq!(wrong, 0, "times that a cleared mark was left");
     }
 
     #[test]
