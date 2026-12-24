@@ -84,6 +84,8 @@ pub struct Hunt {
     covers: VecDeque<Cover>,
     /// What there was in some places around it in the last image that was looked at: which byte, and its colour.
     glance: Vec<(usize, [u8; 3])>,
+    /// How many times the last image can still be looked at again.
+    again: usize,
     /// Where the mark is, and how much it has grown.
     middle: Point,
     grown: f64,
@@ -111,6 +113,7 @@ impl Hunt {
             chase: None,
             covers: VecDeque::new(),
             glance: Vec::new(),
+            again: 0,
             middle: thing.middle(),
             grown: 1.0,
         };
@@ -169,13 +172,31 @@ impl Hunt {
 
     /// A new image of its monitor.
     pub fn look(&mut self, look: &Look, covers: Covers) {
+        self.again = self.see(look, covers);
+    }
+
+    /// The last image did not say where the thing is, and there may be no other one: it is looked at again.
+    pub fn is_unsure(&self) -> bool {
+        self.again > 0
+    }
+
+    /// The same image, with what the marks cover now: they have had time to be where they were asked to.
+    pub fn look_again(&mut self, last: Option<&Look>, covers: Covers) {
+        self.again -= 1;
+        if last.is_none_or(|look| self.see(look, covers) == 0) {
+            self.again = 0;
+        }
+    }
+
+    /// How many more times this image can say something.
+    fn see(&mut self, look: &Look, covers: Covers) -> usize {
         let place = self.place();
         self.covers.extend(covers(place.inset(-place.w.max(place.h)), FINE));
         while self.covers.len() > LATE {
             self.covers.pop_front();
         }
         let veil = veil(&self.covers, self.display, self.scale);
-        let Some(chase) = &mut self.chase else { return };
+        let Some(chase) = &mut self.chase else { return 0 };
         let was_lost = chase.is_lost();
         if !was_lost {
             // Only the mark has moved, after what it follows. Two in a row are looked at, in case what is new is too faint.
@@ -185,10 +206,10 @@ impl Hunt {
             };
             if !self.glance.is_empty() && self.glance.iter().all(is_echo) {
                 self.glance.clear();
-                return;
+                return 1;
             }
             if veil.hides(&chase.area()) > BLIND {
-                return;
+                return LATE;
             }
         }
         let is_seen = chase.follow(&look.image, look.at, &veil);
@@ -197,17 +218,18 @@ impl Hunt {
             self.glance = glance(&look.image, &area.inset(-area.w.max(area.h) / 2.0), &veil);
         }
         if !is_seen {
-            return;
+            return 0;
         }
         let (to, grown) = (on_desktop(&chase.area(), self.display, self.scale).middle(), chase.grown());
         if was_lost {
             (self.middle, self.grown) = (to, grown);
-            return;
+            return 0;
         }
         let far = (to.x - self.middle.x).hypot(to.y - self.middle.y);
         let k = (far / WHOLE).clamp(CALM, 1.0);
         self.middle = Point::new(self.middle.x + (to.x - self.middle.x) * k, self.middle.y + (to.y - self.middle.y) * k);
         self.grown += (grown - self.grown) * CALM_SIZE;
+        0
     }
 
     pub fn news(&self) -> Went {

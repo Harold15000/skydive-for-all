@@ -207,7 +207,8 @@ fn run(glue: &Glue, board: &Weak<Board>, frames: &Arc<dyn FrameSource>) {
     loop {
         let now = now_ms();
         // An image that does not come in a while is not about to: it says so when it does.
-        let is_waiting = come.iter().any(|c| now - c.drawn_at < SOON_MS) || held.iter().any(Held::is_in_doubt);
+        let is_waiting =
+            come.iter().any(|c| now - c.drawn_at < SOON_MS) || held.iter().any(Held::is_in_doubt) || hunts.iter().any(Hunt::is_unsure);
         let is_idle = held.is_empty() && hunts.is_empty() && come.is_empty();
         let wait = match () {
             () if is_waiting => Some(30.0),
@@ -255,6 +256,10 @@ fn run(glue: &Glue, board: &Weak<Board>, frames: &Arc<dyn FrameSource>) {
                     capture.wake();
                 }
             }
+        }
+        for hunt in hunts.iter_mut().filter(|h| h.is_unsure() && !news.iter().any(|look| look.display == h.display)) {
+            let (at, display) = (now, hunt.display);
+            hunt.look_again(last.iter().find(|l| l.display == display), &|area, most| board.cover_in(at, display, area, most));
         }
         for look in news {
             // What the app moves covers another part of the screen in each image.
@@ -948,6 +953,40 @@ mod tests {
         assert!(hunt.news().moved.x.abs() < 0.01, "{:?}", hunt.news());
         (1..=5).for_each(|i| hunt.look(&look(33.0 * f64::from(i)), &|_, _| None));
         assert!(hunt.news().moved.x.abs() < 4.0, "{:?}", hunt.news());
+    }
+
+    /// What the marks hid in the last image may be the last thing that moves: nobody sends another one.
+    #[test]
+    fn what_the_marks_hid_is_looked_at_again_once_they_are_still() {
+        let thing = |x: f64| (x, 135.0, 50.0);
+        let look = |x: f64, at: f64| Look { display: DISPLAY, image: Arc::new(scene(480, 270, Some(thing(x)))), at };
+        let hides = std::cell::Cell::new(false);
+        let covers = |area: Rect, _: f64| Some(Cover { area, px: vec![if hides.get() { 255 } else { 0 }; 16 * 16 * 4], across: 16 });
+        let (k, r) = (DISPLAY.w / 480.0, around(thing(150.0)));
+        let subject = Rect::new(r.x * k, r.y * k, r.w * k, r.h * k);
+        let mark = Stuck { id: 1, drawn_at: 0.0, subject, anchor: subject.middle(), stick: Stick::Object, seen: None };
+        let mut hunt = Hunt::new(mark, &look(150.0, 0.0), &Memory::default(), &covers);
+        let again = |hunt: &mut Hunt, last: &Look| {
+            let mut times = 0;
+            while hunt.is_unsure() && times < 20 {
+                hunt.look_again(Some(last), &covers);
+                times += 1;
+            }
+            times
+        };
+        hides.set(true);
+        let last = look(158.0, 33.0);
+        hunt.look(&last, &covers);
+        assert!(hunt.news().moved.x.abs() < 1.0);
+        hides.set(false);
+        assert!(again(&mut hunt, &last) <= 3);
+        assert!((hunt.news().moved.x - 8.0 * k).abs() < 5.0, "{:?}", hunt.news());
+        // What they always hide is not looked at for ever.
+        hides.set(true);
+        let last = look(166.0, 66.0);
+        hunt.look(&last, &covers);
+        assert!((1..=3).contains(&again(&mut hunt, &last)));
+        assert!((hunt.news().moved.x - 8.0 * k).abs() < 5.0, "{:?}", hunt.news());
     }
 
     /// A system where what is drawn comes out in the captures.
