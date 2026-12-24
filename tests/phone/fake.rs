@@ -838,7 +838,7 @@ impl Phone {
             let Some(field) = self.field() else { return };
             if !field.takes_lines && (c == '\n' || c == '\t') {
                 let field = field.clone();
-                if c == '\t' { self.to_the_next_field() } else { _ = self.react(Deed::Returned, &[field], [0.0, 0.0]) }
+                if c == '\t' { self.pass_to_next_field() } else { _ = self.react(Deed::Returned, &[field], [0.0, 0.0]) }
                 continue;
             }
             if is_all {
@@ -849,7 +849,7 @@ impl Phone {
     }
 
     /// As the tab does in a page.
-    fn to_the_next_field(&mut self) {
+    fn pass_to_next_field(&mut self) {
         let items = &self.app().items;
         let after = items.iter().position(|i| Some(&i.id) == self.focus.as_ref()).map_or(0, |at| at + 1);
         let next = items[after..].iter().find(|i| i.takes_text() && i.is_enabled).map(|i| i.id.clone());
@@ -1650,22 +1650,29 @@ impl Fake {
 
     /// Writes in this folder the file for `phone --link`, as `phone/ios/start` does, and says where it is.
     pub fn link(&self, folder: &Path) -> PathBuf {
-        self.write_link(folder, json!({"place": "local", "port": self.port, "token": self.token()}))
+        self.link_in(&folder.join("link.json"))
+    }
+
+    /// The same, in this file.
+    pub fn link_in(&self, file: &Path) -> PathBuf {
+        self.write_link(file, json!({"place": "local", "port": self.port, "token": self.token()}))
     }
 
     /// The same, as with a real iPhone: the Mac says in it which apps there are, by identifier and name.
     pub fn link_with_apps(&self, folder: &Path, apps: &[(&str, &str)]) -> PathBuf {
         let apps: Vec<_> = apps.iter().map(|(id, name)| json!({"id": id, "name": name})).collect();
-        self.write_link(folder, json!({"place": "local", "port": self.port, "token": self.token(), "apps": apps}))
+        self.write_link(&folder.join("link.json"), json!({"place": "local", "port": self.port, "token": self.token(), "apps": apps}))
     }
 
-    fn write_link(&self, folder: &Path, link: Value) -> PathBuf {
-        let file = folder.join("link.json");
-        std::fs::create_dir_all(folder).expect("the folder of the test can be written");
-        std::fs::write(&file, link.to_string()).expect("it fits");
+    fn write_link(&self, file: &Path, link: Value) -> PathBuf {
+        file.parent().map_or(Ok(()), std::fs::create_dir_all).expect("the folder of the test can be written");
+        // Whoever waits for the file finds it whole.
+        let half = file.with_extension("half");
+        std::fs::write(&half, link.to_string()).expect("it fits");
         #[cfg(unix)]
-        std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o600)).expect("it is of this user");
-        file
+        std::fs::set_permissions(&half, std::os::unix::fs::PermissionsExt::from_mode(0o600)).expect("it is of this user");
+        std::fs::rename(&half, file).expect("it is in the same folder");
+        file.to_path_buf()
     }
 
     /// The phone as it is now, to look at it and to change it. Who has it twice in the same line would wait for itself for ever: after a
