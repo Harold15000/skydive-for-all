@@ -16,6 +16,13 @@ const SAME_PICTURE: f64 = 0.7;
 const COMPARED: usize = 4_000;
 /// The least contrast of something that can be read.
 const LEAST_CONTRAST: f64 = 3.0;
+/// To look for it in a whole image, first with this many of its pixels, that have to be this much alike: millions of places are
+/// left out in some milliseconds, and in the few that remain all of it is compared.
+const GLANCED: usize = 32;
+const GLANCE: f32 = 0.5;
+/// The edge of a control, and how different from what is behind it something that can be read is.
+const EDGE: f64 = 3.0;
+const READABLE: f64 = 24.0;
 /// What is there to be clicked, as Windows calls it. A text or an image with that name can be anything.
 const CLICKABLE: [&str; 9] =
     ["Button", "MenuItem", "Hyperlink", "SplitButton", "CheckBox", "RadioButton", "TabItem", "ListItem", "TreeItem"];
@@ -92,6 +99,67 @@ impl Picture {
         let down = near.clone().flat_map(|d| (0..self.height).map(move |y| (left + d, y)));
         let along = near.flat_map(|d| (0..self.width).map(move |x| (x, top + d)));
         down.chain(along).any(|(x, y)| self.is_at(other, x, y))
+    }
+
+    /// Only what can be read in it: a control that gets wider has its name in the middle.
+    fn label(frame: &Frame, place: Rect) -> Option<Picture> {
+        let (left, top) = ((place.x + EDGE).round().max(0.0) as i64, (place.y + EDGE).round().max(0.0) as i64);
+        let right = ((place.max_x() - EDGE).round() as i64).min(i64::from(frame.image.width));
+        let bottom = ((place.max_y() - EDGE).round() as i64).min(i64::from(frame.image.height));
+        let all = || (top..bottom).flat_map(|y| (left..right).map(move |x| (x, y, brightness(frame, x, y))));
+        let mut levels = [0; 256];
+        all().for_each(|(_, _, b)| levels[b as usize] += 1);
+        let behind = (0..levels.len()).max_by_key(|&level| levels[level])? as f64;
+        let edges = |(x0, y0, x1, y1): (i64, i64, i64, i64), (x, y, _)| (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1));
+        let nothing = (i64::MAX, i64::MAX, 0, 0);
+        let (x0, y0, x1, y1) = all().filter(|(_, _, b)| (b - behind).abs() > READABLE).fold(nothing, edges);
+        (x1 > x0).then(|| Rect::new(x0 as f64, y0 as f64, (x1 - x0) as f64, (y1 - y0) as f64)).and_then(|r| Picture::of(frame, r))
+    }
+
+    /// All the places of another image that have it.
+    fn places_in(&self, other: &Frame) -> Vec<(i64, i64)> {
+        if (i64::from(other.image.width), i64::from(other.image.height)) != (self.width, self.height) {
+            return vec![];
+        }
+        let some: Vec<&(i64, i64, f64)> = self.pixels.iter().step_by(self.pixels.len().div_ceil(GLANCED).max(1)).collect();
+        let count = some.len() as f32;
+        let mean = some.iter().map(|p| p.2 as f32).sum::<f32>() / count;
+        let own = some.iter().map(|p| (p.2 as f32 - mean).powi(2)).sum::<f32>();
+        let (wide, high) = self.pixels.iter().fold((0, 0), |(x, y), p| (x.max(p.0), y.max(p.1)));
+        let grey: Vec<f32> = (0..self.height).flat_map(|y| (0..self.width).map(move |x| brightness(other, x, y) as f32)).collect();
+        let across = (self.width - wide) as usize;
+        let mut found = vec![];
+        for top in 0..self.height - high {
+            // Of each place of this row: the sum of its pixels, that of their squares, and that of their products with these ones.
+            let (mut sums, mut squares, mut products) = (vec![0.0_f32; across], vec![0.0_f32; across], vec![0.0_f32; across]);
+            for (x, y, difference) in &some {
+                let from = ((top + y) * self.width + x) as usize;
+                let difference = *difference as f32 - mean;
+                let sums = sums.iter_mut().zip(&mut squares).zip(&mut products);
+                for (((sum, square), product), there) in sums.zip(&grey[from..from + across]) {
+                    *sum += there;
+                    *square += there * there;
+                    *product += there * difference;
+                }
+            }
+            for (left, ((sum, square), product)) in sums.iter().zip(&squares).zip(&products).enumerate() {
+                let spread = square - sum * sum / count;
+                let is_alike = spread > 0.0 && product * product >= GLANCE * GLANCE * spread * own;
+                if is_alike && self.is_at(other, left as i64, top) {
+                    found.push((left as i64, top));
+                }
+            }
+        }
+        found
+    }
+
+    /// Whether the page brought it here from another place of an earlier image, or it was here with other edges. If what was in that
+    /// place goes on there, this is another one with the same name. So it is if that was clicked: it is what brought this one.
+    fn has_moved(&self, earlier: &Frame, now: &Frame, was_clicked: &dyn Fn(i64, i64) -> bool) -> bool {
+        self.places_in(earlier).into_iter().any(|(x, y)| {
+            let is_here = (x - self.corner.0).abs() <= 2 && (y - self.corner.1).abs() <= 2;
+            is_here || !(self.is_at(now, x, y) || was_clicked(x, y))
+        })
     }
 
     fn is_at(&self, other: &Frame, left: i64, top: i64) -> bool {
@@ -172,10 +240,13 @@ impl Executor {
         // clicked, which can still be there while the next thing comes.
         let earlier = self.came_up.as_ref().filter(|c| c.turn == ctx.turn && c.name == wanted).map(|c| &*c.frame);
         let was_clicked = |c: &Control| self.clicks.iter().any(|(turn, at)| *turn == ctx.turn && c.bounds.contains(*at));
-        let is_new = |c: &&Control| {
+        let in_image = |c: &Control| {
             let (from, to) = (Point::new(c.bounds.x, c.bounds.y), Point::new(c.bounds.max_x(), c.bounds.max_y()));
             let (from, to) = (frame.geometry.to_image(from), frame.geometry.to_image(to));
-            match Picture::of(&frame, Rect::new(from.x, from.y, to.x - from.x, to.y - from.y)) {
+            Rect::new(from.x, from.y, to.x - from.x, to.y - from.y)
+        };
+        let is_new = |c: &&Control| {
+            match Picture::of(&frame, in_image(c)) {
                 Some(p) => !was_clicked(c) && !p.is_in(seen) && earlier.is_none_or(|e| !p.is_in(e)),
                 // It is not painted yet. If it is out of the screen, that is told below.
                 None => !frame.geometry.display.contains(centre(&c.bounds)),
@@ -187,6 +258,16 @@ impl Executor {
             [] => return Err(doubt(NOT_THERE, "nothing with exactly that name came up; look at the new image")),
             _ => return Err(doubt("not_alone", "several things have that name; look at the new image")),
         };
+        let place = in_image(control);
+        let has_moved = |label: Picture| {
+            label.has_moved(seen, &frame, &|x, y| {
+                let there = Rect::new(place.x + (x - label.corner.0) as f64, place.y + (y - label.corner.1) as f64, place.w, place.h);
+                self.clicks.iter().any(|(turn, at)| *turn == ctx.turn && there.contains(frame.geometry.to_image(*at)))
+            })
+        };
+        if Picture::label(&frame, place).is_some_and(has_moved) {
+            return Err(doubt(NOT_THERE, "what has that name was there already; look at the new image"));
+        }
         let at = centre(&control.bounds);
         // It is in that window or in a menu that it opened, and nothing covers it. Windows knows some menus by the kind of their
         // window. The others are windows that were not there, with entries of a menu in them: a notice has buttons.
@@ -398,6 +479,62 @@ mod tests {
         open(&page.desktop, &page.frames, &["Save"]);
         assert!(page.does("click_when Save").ran());
         assert_eq!(page.clicks(), [FIRST]);
+    }
+
+    /// A panel on the left and a notice on top push the page down and to the right at once.
+    #[test]
+    fn what_the_page_moves_has_not_come_up() {
+        for now in [Rect::new(180.0, 132.0, 120.0, 20.0), Rect::new(60.0, 100.0, 120.0, 20.0), Rect::new(25.0, 65.0, 120.0, 20.0)] {
+            let mut page = Page::new();
+            page.desktop.puts("Button", "Save", entry(0));
+            page.is_seen();
+            assert!(page.does("click 40 10").ran());
+            page.desktop.controls.lock().unwrap()[0].bounds = now;
+            paint(&page.desktop, &page.frames, &[Rect::new(300.0, 160.0, 60.0, 30.0)]);
+            assert_eq!(page.does("click_when Save").code(), Some("not_there"), "{now:?}");
+            assert_eq!(page.clicks(), [BUTTON], "{now:?}");
+        }
+    }
+
+    /// With an edge, and its name in the middle, as buttons have it.
+    #[test]
+    fn what_gets_bigger_has_not_come_up() {
+        let shown = |place: Rect| {
+            let mut image = Bgra::filled(400, 200, 200, 200, 200);
+            image.fill_rect(place, 90, 90, 90);
+            image.fill_rect(Rect::new(place.x + 2.0, place.y + 2.0, place.w - 4.0, place.h - 4.0), 230, 230, 230);
+            let middle = centre(&place);
+            paint_control(&mut image, "Save", Rect::new(middle.x - 14.0, middle.y - 8.0, 28.0, 16.0));
+            sleep_ms(2.0);
+            Arc::new(Frame::from_image(image, DISPLAY, now_ms()))
+        };
+        // In the third one its name does not move.
+        for (x, y, w, h) in [(20.0, 60.0, 260.0, 20.0), (20.0, 60.0, 120.0, 32.0), (0.0, 54.0, 160.0, 32.0), (100.0, 130.0, 260.0, 40.0)] {
+            let mut page = Page::new();
+            page.desktop.puts("Button", "Save", entry(0));
+            page.ctx.frame = shown(entry(0));
+            *page.frames.0.lock().unwrap() = Some(page.ctx.frame.clone());
+            assert!(page.does("click 40 10").ran());
+            let now = Rect::new(x, y, w, h);
+            page.desktop.controls.lock().unwrap()[0].bounds = now;
+            *page.frames.0.lock().unwrap() = Some(shown(now));
+            assert_eq!(page.does("click_when Save").code(), Some("not_there"), "{now:?}");
+            assert_eq!(page.clicks(), [BUTTON], "{now:?}");
+        }
+    }
+
+    /// Delete, in a menu that closes, and the button of the dialog that asks whether to do it.
+    #[test]
+    fn what_was_clicked_can_bring_another_one_with_its_name() {
+        let mut page = Page::new();
+        page.desktop.puts("MenuItem", "Delete", entry(0));
+        page.is_seen();
+        assert!(page.does("click 80 70").ran());
+        page.desktop.controls.lock().unwrap().clear();
+        page.desktop.puts("Button", "Delete", Rect::new(200.0, 140.0, 80.0, 24.0));
+        paint(&page.desktop, &page.frames, &[]);
+        assert!(page.does("click_when Delete").ran());
+        assert_eq!(page.clicks(), [FIRST, Point::new(240.0, 152.0)]);
     }
 
     /// Accessibility is ahead of what is painted.
