@@ -1281,6 +1281,18 @@ fn kept_marks_stay_and_escape_clears_them() {
 
 // MARK: Any figure, and how everything is drawn
 
+/// Whoever asked for it has to know that nothing has changed.
+#[test]
+fn what_could_not_be_drawn_does_not_end_as_done() {
+    for line in ["pen color=green", "glide ball 100 50 time=2", "erase ball", "strike ball"] {
+        // Without a keeper there is nowhere to keep the pen, and there is no mark with that name.
+        let s = session(move |_| vec![line.into(), "done".into()], Arc::new(Lessons::in_memory()));
+        s.brain.submit("the lines in green");
+        assert_ne!(s.ending().kind, EventKind::Finished, "{line}");
+        s.brain.shutdown();
+    }
+}
+
 /// Keeps nothing on the disk; what it was asked for stays here.
 #[derive(Default)]
 struct PenBook(Mutex<Vec<(crate::core::pen::PenChange, u64)>>);

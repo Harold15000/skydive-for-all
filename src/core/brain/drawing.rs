@@ -82,6 +82,9 @@ pub(super) fn cue_numbers(trigger: &Trigger, action: &Action, now: f64) -> serde
 pub(super) type Points = Vec<(Rect, f64)>;
 
 /// How many things have been begun for the user: also what is being done now.
+/// What goes in the place of the words when there is only something new about the pointer.
+pub(super) const NO_WORDS: &str = "…";
+
 fn begun(ledger: &Ledger) -> usize {
     ledger.actions.iter().filter(|a| !matches!(a.state, ActionState::Refused | ActionState::Cancelled)).count()
 }
@@ -159,15 +162,15 @@ impl Inner {
             return false;
         }
         let Some(sentence) = s.ledger.instructions.last().cloned() else { return false };
-        let (text, said) = if is_used { ("…".into(), Said::More) } else { (sentence, Said::Retold) };
+        let (text, said) = if is_used { (NO_WORDS.into(), Said::More) } else { (sentence, Said::Retold) };
         s.pending.push(Words { utterance: ticket, text, said, at: now_ms(), sent: None, speech_end });
         !is_used
     }
 
-    /// What goes with the words of `ticket` about the pointer, with what they went round.
-    pub(super) fn with_ink(&self, pointer: Option<String>, s: &State, ticket: u64, stage: Option<&Stage>, g: &Geometry) -> Option<String> {
+    /// What goes with some words about the pointer, with what they went round.
+    pub(super) fn with_ink(&self, pointer: Option<String>, s: &State, words: &Words, stage: Option<&Stage>, g: &Geometry) -> Option<String> {
         let pointer = pointer?;
-        let turns = self.ink().tell(ticket, begun(&s.ledger));
+        let turns = self.ink().tell(words.utterance, begun(&s.ledger), words.said == Said::More);
         let screens = match stage {
             Some(stage) => stage.geometries().into_iter().map(|(number, g)| (Some(number), g)).collect(),
             None => vec![(None, *g)],
@@ -178,35 +181,29 @@ impl Inner {
         })
     }
 
-    /// `glide` and `pen`. What goes wrong, or what the model has to know of it, comes back. `order`: the words of the user that
-    /// this answers, whatever it takes to answer them. `backs`: how many times this reply has gone back to how things were drawn.
-    pub(super) fn draw_more(&self, step: &Step, frame: &Frame, order: u64, backs: &mut usize, log: &Log) -> Option<String> {
+    /// `glide` and `pen`. What the model has to know of it comes back, or why it was not done. `order`: the words of the user that
+    /// this answers, whatever it takes to answer them. `backs`: how many times this reply has gone back to how things were drawn,
+    /// this one included.
+    pub(super) fn draw_more(&self, step: &Step, frame: &Frame, order: u64, backs: usize, log: &Log) -> Result<Option<String>, String> {
         match &step.command {
             Command::Glide { id, path, ms, repeats } => {
                 let Some(path) = path_on_screen(path, &frame.geometry) else {
-                    return Some("glide: not done, it is outside the image".into());
+                    return Err("glide: not done, it is outside the image".into());
                 };
                 let found = self.marks.glide(id, &path, *ms, *repeats, now_ms());
                 log.write("mark_changed", json!({"name": "glide", "found": found, "points": path.len(), "ms": ms, "repeats": repeats}));
-                (!found).then(|| "glide: there is no mark with that id".into())
+                if found { Ok(None) } else { Err("glide: there is no mark with that id".into()) }
             }
             Command::Pen(change) => {
-                let further = matches!(change, PenChange::Undo(_)).then(|| {
-                    *backs += 1;
-                    PenChange::Undo(*backs)
-                });
+                let further = matches!(change, PenChange::Undo(_)).then_some(PenChange::Undo(backs));
                 let result = self.marks.ask_pen(further.as_ref().unwrap_or(change), order, now_ms());
                 log.write("pen_changed", json!({"asked": change.name(), "confirmed": result.is_ok()}));
-                Some(match result {
-                    Ok(pen) => {
-                        // With nothing on the screen, a stroke shows how it looks now.
-                        self.marks.sample(&frame.geometry.display, now_ms());
-                        format!("pen: done and kept; now {}", pen.describe())
-                    }
-                    Err(why) => format!("pen: not done, {why}"),
-                })
+                let pen = result.map_err(|why| format!("pen: not done, {why}"))?;
+                // With nothing on the screen, a stroke shows how it looks now.
+                self.marks.sample(&frame.geometry.display, now_ms());
+                Ok(Some(format!("pen: done and kept; now {}", pen.describe())))
             }
-            _ => None,
+            _ => Ok(None),
         }
     }
 }

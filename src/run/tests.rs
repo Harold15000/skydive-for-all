@@ -434,3 +434,33 @@ fn hands_free_ends_with_the_voice_and_never_comes_back_alone() {
     }
     s.run.shutdown();
 }
+
+/// Without a key and without live words, a sentence of more than some seconds stops holding what is going on, and it holds again
+/// when its words come: what they went round meanwhile goes with them.
+#[test]
+fn a_long_sentence_says_what_the_pointer_did() {
+    use crate::core::geometry::Point;
+    let model = Arc::new(ScriptedModel::new(|_| vec!["answer that".into()]));
+    let s = Session::over(model.clone(), None, Arc::new(Memory::in_memory(Os::Windows)));
+    let point_at = |turn: f64| {
+        let a = turn * std::f64::consts::TAU;
+        *s.desktop.pointer.lock().unwrap() = Some(Point::new(150.0 + 60.0 * a.cos(), 90.0 + 30.0 * a.sin()));
+    };
+    point_at(0.0);
+    let held = s.run.bridge.hold_for_speech(true);
+    for i in 0..=50 {
+        point_at(f64::from(i) / 50.0);
+        sleep_ms(14.0);
+    }
+    s.run.bridge.heard_nothing(held, true);
+    sleep_ms(50.0);
+    let again = s.run.bridge.hold_again(held, true);
+    assert!(again.is_some() && again != held);
+    assert!(s.run.bridge.submit("Translate this.", again, true, None));
+    s.wait_for(EventKind::Answered);
+    let asked: String = model.requests.lock().unwrap().iter().map(|r| r.to_string()).collect();
+    s.run.shutdown();
+    for told in ["Meanwhile they went round", "(The user's pointer while saying it: "] {
+        assert!(asked.contains(told), "{told}");
+    }
+}

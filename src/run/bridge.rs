@@ -201,7 +201,12 @@ impl Bridge {
     }
 
     pub fn hold_again(&self, ticket: Option<u64>, by_key: bool) -> Option<u64> {
-        self.hold(by_key, |gate| ticket.and_then(|t| gate.hold_again(t)))
+        let next = self.hold(by_key, |gate| ticket.and_then(|t| gate.hold_again(t)))?;
+        // They are the same words, with what the pointer did meanwhile.
+        if let Some(ticket) = ticket {
+            self.brain(|b| b.said_as(ticket, next));
+        }
+        Some(next)
     }
 
     fn hold(&self, by_key: bool, step: impl FnOnce(&Gate) -> Option<u64>) -> Option<u64> {

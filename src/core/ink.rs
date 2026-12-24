@@ -106,18 +106,20 @@ impl Ink {
         Some((sentence.first, new))
     }
 
-    /// What was gone round while that was said, to tell the model. Not what is still being gone round: a line that comes from
-    /// outside closes a piece of it before the rest. `begun`: how many things have been begun for the user.
-    pub fn tell(&mut self, ticket: u64, begun: usize) -> Vec<Turn> {
+    /// What was gone round while that was said, to tell the model: only what is new if these are `more` words of a sentence that it
+    /// has begun to get. Not what is still being gone round: a line that comes from outside closes a piece of it before the rest.
+    /// `begun`: how many things have been begun for the user.
+    pub fn tell(&mut self, ticket: u64, begun: usize, more: bool) -> Vec<Turn> {
         let is_over = self.sentences.back().is_some_and(|last| last.ticket != ticket);
         // The words can come before the first position of the pointer.
         let sentence = self.begin(ticket);
         if is_over {
             sentence.keep();
         }
+        let from = if more { sentence.told } else { 0 };
         sentence.told = sentence.turns.len();
         sentence.begun.get_or_insert(begun);
-        sentence.turns.clone()
+        sentence.turns[from..].to_vec()
     }
 
     /// Whether some of it has ended since the model was told.
@@ -335,7 +337,7 @@ mod tests {
         fn turns(&mut self) -> Vec<Rect> {
             self.ink.end(1);
             self.see();
-            self.ink.tell(1, 0).iter().map(|t| t.area).collect()
+            self.ink.tell(1, 0, false).iter().map(|t| t.area).collect()
         }
     }
 
@@ -480,9 +482,9 @@ mod tests {
         assert_eq!(seen.len(), 2, "{seen:?}");
         assert!(is_like(&seen[0], one, 14.0) && is_like(&seen[1], two, 14.0), "{seen:?}");
         // The next sentence starts with nothing.
-        assert!(hand.ink.tell(2, 0).is_empty());
+        assert!(hand.ink.tell(2, 0, false).is_empty());
         hand.ink.add(2, hand.now + 20.0, hand.at, 1.0);
-        assert!(hand.ink.tell(2, 0).is_empty() && hand.ink.take_unpainted(2).is_none());
+        assert!(hand.ink.tell(2, 0, false).is_empty() && hand.ink.take_unpainted(2).is_none());
     }
 
     #[test]
@@ -491,17 +493,17 @@ mod tests {
         // They go on talking just after closing it: nothing says yet that it is whole.
         hand.round(Rect::new(300.0, 300.0, 100.0, 70.0), 0.0, 1.0, 800.0);
         assert!(hand.seen.is_empty());
-        assert!(hand.ink.tell(1, 0).is_empty(), "nor for the model");
+        assert!(hand.ink.tell(1, 0, false).is_empty(), "nor for the model");
         hand.ink.add(2, hand.now + 20.0, hand.at, 1.0);
         // Its words come later, and with another number.
         hand.ink.rename(1, 7);
-        assert_eq!((hand.ink.tell(7, 0).len(), hand.ink.tell(2, 0).len()), (1, 0));
+        assert_eq!((hand.ink.tell(7, 0, false).len(), hand.ink.tell(2, 0, false).len()), (1, 0));
         // What is painted goes with the number it began with.
         assert!(hand.ink.take_unpainted(7).is_some_and(|(first, turns)| first == 1 && turns.len() == 1));
         assert!(hand.ink.take_unpainted(7).is_none(), "once");
         // Only the last ones are remembered.
         (10..20).for_each(|ticket| hand.ink.add(ticket, hand.now, hand.at, 1.0));
-        assert_eq!((hand.ink.tell(7, 0).len(), hand.ink.sentences.len()), (0, SENTENCES));
+        assert_eq!((hand.ink.tell(7, 0, false).len(), hand.ink.sentences.len()), (0, SENTENCES));
     }
 
     #[test]
@@ -522,7 +524,7 @@ mod tests {
             // The hand comes from below, through where it is going round, and halfway the words are taken.
             let mut hand = Hand::at(560.0, 700.0);
             hand.round(area, 0.75, part, 800.0 * part);
-            assert!(hand.ink.tell(1, 0).is_empty() && hand.seen.is_empty(), "{part}: {:?}", hand.seen);
+            assert!(hand.ink.tell(1, 0, false).is_empty() && hand.seen.is_empty(), "{part}: {:?}", hand.seen);
             hand.round(area, 0.75 + part, 1.05 - part, 800.0 * (1.05 - part));
             hand.rest(200.0);
             let seen = hand.turns();
@@ -539,22 +541,26 @@ mod tests {
         let mut hand = Hand::at(100.0, 100.0);
         hand.go(320.0, 300.0, 900.0);
         assert!(!hand.ink.is_used(1, 5), "the model has no words yet");
-        assert!(hand.ink.tell(1, 0).is_empty() && !hand.ink.is_untold(1));
+        assert!(hand.ink.tell(1, 0, false).is_empty() && !hand.ink.is_untold(1));
         hand.round(one, 0.0, 1.0, 800.0);
         hand.rest(200.0);
         assert!(hand.ink.is_untold(1));
-        assert_eq!(hand.ink.tell(1, 0).len(), 1);
+        assert_eq!(hand.ink.tell(1, 0, false).len(), 1);
         assert!(!hand.ink.is_untold(1) && !hand.ink.is_used(1, 0));
         // More words come once the first ones have been obeyed: they still are the same sentence.
-        assert_eq!(hand.ink.tell(1, 1).len(), 1);
+        assert_eq!(hand.ink.tell(1, 1, false).len(), 1);
         hand.round(two, 0.5, 1.0, 900.0);
         hand.rest(200.0);
         assert!(hand.ink.is_untold(1) && hand.ink.is_used(1, 1));
-        assert_eq!(hand.ink.tell(1, 1).len(), 2);
+        // The first one has been told already with the words before, unless all of them are told again.
+        let areas = |turns: Vec<Turn>| turns.iter().map(|t| t.area.x.round()).collect::<Vec<_>>();
+        assert!(matches!(areas(hand.ink.tell(1, 1, true))[..], [x] if (x - two.x).abs() < 10.0));
+        assert_eq!(hand.ink.tell(1, 1, true), []);
+        assert_eq!(hand.ink.tell(1, 1, false).len(), 2);
         // Of other words there is nothing.
         assert!(!hand.ink.is_untold(2) && !hand.ink.is_used(2, 1));
         // What had been begun is known also if the words come before the pointer has been looked at.
-        assert!(hand.ink.tell(3, 4).is_empty() && hand.ink.is_used(3, 5));
+        assert!(hand.ink.tell(3, 4, false).is_empty() && hand.ink.is_used(3, 5));
     }
 
     #[test]
@@ -565,7 +571,7 @@ mod tests {
             ink.add(1, f64::from(i) * 20.0, small(f64::from(i) / 8.0), 2.0);
         }
         ink.end(1);
-        assert!(ink.tell(1, 0).is_empty(), "eleven points across are not a word");
+        assert!(ink.tell(1, 0, false).is_empty(), "eleven points across are not a word");
     }
 
     #[test]

@@ -40,6 +40,7 @@ use super::marks::{Board, Cleared, Progress, Shape, Trail, UserStep, area_to_des
 use super::memory::{self, Memory, RECIPES_LEAD};
 use super::model::{efforts, Chain, Message, Model, ModelError, ModelOptions, ReplyBox, ReplySink, Request, Scene};
 use super::os::Os;
+use super::pen::PenChange;
 use super::prompt;
 use super::reflect::{self, Reflector, TaskRecord};
 use super::rejection::Rejection;
@@ -2023,7 +2024,8 @@ have changed things since, so only the new image counts. Never repeat what was s
             s.verifying = false;
             let opens = first && index == 0 && s.interrupted.is_none();
             // For learning: everything said, and if a new phrase arrived with the task already in progress.
-            if !continues {
+            let has_words = words.text != drawing::NO_WORDS;
+            if !continues && has_words {
                 if !s.draft.said.is_empty() && matches!(words.said, Said::Whole | Said::Live) {
                     s.draft.corrected = true;
                 }
@@ -2044,7 +2046,7 @@ have changed things since, so only the new image counts. Never repeat what was s
                 Some(stage) => Trail::describe_on(&points, &stage.geometries()),
                 None => Trail::describe(&points, geometry),
             };
-            let pointer = self.with_ink(pointer, s, words.utterance, stage, geometry);
+            let pointer = self.with_ink(pointer, s, words, stage, geometry);
             match pointer {
                 Some(pointer) => {
                     s.history.push(Message::user(format!("{lead}{}\n{pointer}", words.text)));
@@ -2062,6 +2064,8 @@ have changed things since, so only the new image counts. Never repeat what was s
             if continues {
                 s.acted = s.posted;
                 s.refusal = None;
+            } else if !has_words {
+                // They are the same words.
             } else if words.said == Said::More {
                 s.ledger.told_more(&words.text);
             } else if words.said == Said::Retold {
@@ -2332,7 +2336,8 @@ have changed things since, so only the new image counts. Never repeat what was s
         let mut refused = false;
         // How many of the commands only draw, and the step that the user has to take.
         let mut drawn = 0;
-        // How many of them go back to how things were drawn.
+        // How many of them go back to how things were drawn. The same words can be answered twice: it is not counted from one reply to
+        // the next one.
         let mut backs = 0;
         let mut await_user: Option<UserStep> = None;
         let mut woke_up = false;
@@ -2621,10 +2626,17 @@ have changed things since, so only the new image counts. Never repeat what was s
                 Command::Glide { .. } | Command::Pen(_) => {
                     commands += 1;
                     drawn += 1;
-                    s.acted = true;
+                    backs += usize::from(matches!(step.command, Command::Pen(PenChange::Undo(_))));
                     // The settings go to the disk, which can take its time.
                     drop(s);
-                    results.extend(self.draw_more(&step, &frame, utterance, &mut backs, &log));
+                    match self.draw_more(&step, &frame, utterance, backs, &log) {
+                        Ok(news) => {
+                            results.extend(news);
+                            let mut s = self.lock();
+                            s.acted |= s.run == run;
+                        }
+                        Err(why) => results.push(why),
+                    }
                     continue;
                 }
                 // Live guides: the model declares them and the app paints them, which never sends input for them.
