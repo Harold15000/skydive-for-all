@@ -41,6 +41,8 @@ pub const MAX_CUES: usize = 40;
 const CLICK_MARGIN: f64 = 8.0;
 /// Without a key for this long, the user has finished typing what a step asked for.
 pub const WORKED_PAUSE_MS: f64 = 1_500.0;
+/// The mouse has been still for this long: the hand that was going round something with it has finished.
+pub const HAND_RESTS_MS: f64 = 500.0;
 /// What a click or a key does can take this long to show: an image from just after it may not have it.
 const SHOWS_MS: f64 = 500.0;
 /// A countdown shows its zero this long.
@@ -978,6 +980,8 @@ struct State {
     speaking: bool,
     /// When the user last stopped talking.
     spoke_at: f64,
+    /// When they last moved the pointer while they talked.
+    pointed_at: Option<f64>,
     /// The last ones that faded, and when, for `keep_marks`.
     gone: Vec<Mark>,
     gone_at: f64,
@@ -1151,6 +1155,11 @@ impl State {
     /// There is a guide waiting for the user.
     fn expects_user(&self) -> bool {
         self.walking || self.waiting.is_some() || self.armed_click().is_some()
+    }
+
+    /// What the user does now can be a step, also one that nobody has asked for yet.
+    fn can_be_step(&self) -> bool {
+        self.expects_user() || self.drawing.is_some()
     }
 
     /// The armed click zone: the one from the first unfulfilled click signal.
@@ -1619,13 +1628,21 @@ impl Board {
         self.lock().drawing.take().and_then(|d| d.held)
     }
 
+    /// Something is being drawn, and what the user does now may be part of it: a reply draws what may be a step for them, or it is
+    /// their own hand, that goes round something while they talk.
     pub fn is_drawing(&self) -> bool {
-        self.lock().drawing.is_some()
+        let s = self.lock();
+        s.drawing.is_some() || s.speaking
     }
 
-    /// The user did something that takes control. False if it does right away: no reply is drawing and no step awaited.
+    /// The user did something that takes control. False if it does right away: no reply is drawing and no step awaited. While they
+    /// talk, moving the mouse never does: what they go round with it goes with their words.
     pub fn hold_takeover(&self, reason: Rejection) -> bool {
         let mut s = self.lock();
+        if s.speaking && reason == Rejection::TakeoverMove {
+            s.pointed_at = Some(super::clock::now_ms());
+            return true;
+        }
         if s.expects_user() {
             return true;
         }
@@ -1636,6 +1653,12 @@ impl Board {
             }
             None => false,
         }
+    }
+
+    /// They are moving the mouse while they talk: what has to be clicked for them waits until that hand rests.
+    pub fn is_pointing(&self, now: f64) -> bool {
+        let s = self.lock();
+        s.speaking && s.pointed_at.is_some_and(|at| now - at < HAND_RESTS_MS)
     }
 
     /// The walk ended (the task, or it is about to send input): the user's input takes control back.
@@ -1708,7 +1731,7 @@ impl Board {
     /// The user pressed a key, or holds one down (`keys`), or moved the wheel, which is not typing.
     pub fn user_worked(&self, keys: bool, now: f64) {
         let mut s = self.lock();
-        if keys {
+        if keys && s.can_be_step() {
             s.did.typed_at = Some(now);
         }
         if let Some(w) = s.waiting.as_mut().filter(|w| keys || w.step != UserStep::Keys) {
@@ -1743,7 +1766,9 @@ impl Board {
             let expected = s.expects_user();
             let mut changed = 0;
             if let Some(at) = at {
-                s.did.click = Some((at, now));
+                if s.can_be_step() {
+                    s.did.click = Some((at, now));
+                }
                 if let Some(w) = s.waiting.as_mut() {
                     w.click(at);
                 }
@@ -2966,6 +2991,41 @@ which the image does not show (they fade by themselves): circle 640 360 30."
         board.await_user(UserStep::Click(None), 2.0, 3.0);
         assert!(board.hold_takeover(Rejection::TakeoverMove));
         assert_eq!(board.reply_over(), None);
+    }
+
+    #[test]
+    fn what_they_go_round_while_they_talk_does_not_take_control() {
+        use Rejection::{TakeoverClick, TakeoverKey, TakeoverMove, TakeoverScroll};
+        let (board, _) = board();
+        board.speaking(true, 0.0);
+        // Nothing is drawn for them: only the mouse goes with their words.
+        assert!(board.is_drawing() && board.hold_takeover(TakeoverMove));
+        assert!(![TakeoverClick, TakeoverScroll, TakeoverKey].into_iter().any(|what| board.hold_takeover(what)));
+        // A reply draws before they finish: that they move it does not count at its end, and a click does.
+        board.drawing(10.0);
+        assert!(board.hold_takeover(TakeoverMove));
+        assert_eq!(board.reply_over(), None);
+        board.drawing(20.0);
+        assert!(board.hold_takeover(TakeoverMove) && board.hold_takeover(TakeoverClick));
+        assert_eq!(board.reply_over(), Some(TakeoverClick));
+        // Their hand is on the mouse until it has been still for a while, or they are silent.
+        let now = crate::core::clock::now_ms();
+        assert!(board.is_pointing(now) && !board.is_pointing(now + HAND_RESTS_MS + 1.0));
+        board.speaking(false, 30.0);
+        assert!(!board.is_pointing(now) && !board.is_drawing() && !board.hold_takeover(TakeoverMove));
+    }
+
+    #[test]
+    fn what_they_click_or_type_while_they_ask_for_something_is_not_a_step_of_it() {
+        let area = Rect::new(2000.0, 100.0, 40.0, 20.0);
+        let (board, _) = board();
+        board.speaking(true, 0.0);
+        assert!(!board.user_clicked(Some(Point::new(2010.0, 110.0)), 1_000.0));
+        board.user_worked(true, 1_000.0);
+        for step in [click_in(area), UserStep::Keys] {
+            board.await_user(step, 900.0, 5_000.0);
+            assert_eq!(board.user_done(9_000.0), Some(Progress::Pending), "{step:?}");
+        }
     }
 
     #[test]
