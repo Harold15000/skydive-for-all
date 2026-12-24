@@ -87,7 +87,8 @@ struct Link {
     requests: usize,
     lanes: usize,
     free: Vec<String>,
-    inboxes: HashMap<String, mpsc::Sender<Inbound>>,
+    /// Where each lane delivers, with the number of the request that is in it.
+    inboxes: HashMap<String, (usize, mpsc::Sender<Inbound>)>,
     /// The log of each request abandoned before its last event: its tokens are recorded there as they arrive.
     late: HashMap<String, Log>,
 }
@@ -123,6 +124,7 @@ struct InboxGuard<'a> {
     socket: &'a ResponsesSocket,
     number: u64,
     lane: String,
+    request: usize,
     rx: mpsc::Receiver<Inbound>,
     log: Log,
 }
@@ -133,9 +135,13 @@ impl Drop for InboxGuard<'_> {
         {
             let mut s = self.socket.lock();
             let Some(link) = s.links.get_mut(&self.number) else { return };
-            link.inboxes.remove(&self.lane);
+            // Its last event frees the lane, and another request can be in it already.
+            let is_taken = link.inboxes.get(&self.lane).is_some_and(|(request, _)| *request != self.request);
+            if !is_taken {
+                link.inboxes.remove(&self.lane);
+            }
             // With no mailbox, nothing more arrives; what arrived and was not read is checked here.
-            let mut ended = link.free.contains(&self.lane);
+            let mut ended = is_taken || link.free.contains(&self.lane);
             while let Ok(Inbound::Event(fields)) = self.rx.try_recv() {
                 let kind = fields["type"].as_str().unwrap_or_default();
                 ended |= LAST_EVENTS.contains(&kind);
@@ -285,7 +291,7 @@ impl ResponsesSocket {
         if let Some(ws) = &link.ws {
             ws.close();
         }
-        for inbox in link.inboxes.values() {
+        for (_, inbox) in link.inboxes.values() {
             let _ = inbox.send(Inbound::Lost);
         }
     }
@@ -318,7 +324,7 @@ impl ResponsesSocket {
             if lane.is_some() && is_last && !link.free.contains(&target) {
                 link.free.push(target.clone());
             }
-            if let Some(inbox) = link.inboxes.get(&target) {
+            if let Some((_, inbox)) = link.inboxes.get(&target) {
                 let _ = inbox.send(Inbound::Event(fields.clone()));
             }
         }
@@ -455,11 +461,11 @@ impl ResponsesSocket {
             let over = is_over(s.closed);
             match s.links.get_mut(&number) {
                 Some(link) if link.state == LinkState::Open && !over => {
-                    link.inboxes.insert(lane.to_string(), tx);
-                    link.late.remove(lane);
                     link.requests += 1;
+                    link.inboxes.insert(lane.to_string(), (link.requests, tx));
+                    link.late.remove(lane);
                     link.used_at = encoded;
-                    link.ws.clone().map(|ws| (ws, link.requests > 1))
+                    link.ws.clone().map(|ws| (ws, link.requests))
                 }
                 Some(link) => {
                     link.free.push(lane.to_string());
@@ -468,17 +474,17 @@ impl ResponsesSocket {
                 None => None,
             }
         };
-        let Some((ws, reused)) = link else {
+        let Some((ws, in_link)) = link else {
             if is_over(self.lock().closed) {
                 return Exchange::Done(Err(SocketError::Cancelled));
             }
             return Exchange::Retry("connection_lost", true);
         };
         // From here, nothing that arrives late on this lane reaches anyone.
-        let guard = InboxGuard { socket: self, number, lane: lane.to_string(), rx, log: log.clone() };
+        let guard = InboxGuard { socket: self, number, lane: lane.to_string(), request: in_link, rx, log: log.clone() };
         log.write(
             "request_sent",
-            json!({"transport": "ws", "host": "api.openai.com", "reused": reused, "chained": chain.is_some(),
+            json!({"transport": "ws", "host": "api.openai.com", "reused": in_link > 1, "chained": chain.is_some(),
                 "connect_ms": connect_ms, "encode_ms": encoded - encoding, "body_bytes": message.len(),
                 "effort": request.options.effort, "earlier_screens": if chain.is_none() { request.earlier.len() } else { 0 }}),
         );

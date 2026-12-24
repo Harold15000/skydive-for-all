@@ -473,6 +473,43 @@ fn the_warm_up_goes_once_and_costs_like_a_turn() {
     assert!(spend.total() > 0.0);
 }
 
+/// The reply that the user interrupts can end by itself just when the next request goes out, which then goes in the lane that it has
+/// left free. When who was reading it leaves, that lane is no longer theirs: the next one would seem lost, and it would be asked for,
+/// and paid, twice.
+#[test]
+fn a_reply_that_is_left_late_does_not_take_the_lane_of_the_next_one() {
+    struct Slow(Arc<AtomicBool>);
+    impl ReplySink for Slow {
+        fn first(&mut self, _at: f64) {}
+        fn line(&mut self, _text: String, _at: f64) {
+            self.0.store(true, Ordering::SeqCst);
+            sleep_ms(400.0);
+        }
+    }
+    let fake = Fake::start(true, |body| {
+        let mut events = reply_events("resp", "done\n");
+        if body.to_string().contains("Instruction: next") {
+            events.insert(1, json!({"type": "_wait", "ms": 1000}));
+        }
+        events
+    });
+    let spend = Arc::new(Spend::in_memory(0.0));
+    let client = client(&fake, spend.clone());
+    let (cancel, is_reading) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    let (first, stop, reads) = (client.clone(), cancel.clone(), is_reading.clone());
+    let left = std::thread::spawn(move || {
+        first.respond(&request(vec![Message::user("Instruction: first")], None), &Log::none(), &stop, &ReplyBox::default(), &mut Slow(reads))
+    });
+    while !is_reading.load(Ordering::SeqCst) || spend.total() == 0.0 {
+        sleep_ms(1.0);
+    }
+    cancel.store(true, Ordering::SeqCst);
+    let (result, _, sink) = ask(&client, &request(vec![Message::user("Instruction: next")], None));
+    assert!(left.join().unwrap().is_ok());
+    assert!(result.is_ok() && sink.lines == ["done"], "{result:?} {:?}", sink.lines);
+    assert_eq!(fake.seen.socket.lock().unwrap().len(), 2, "each one is asked for once");
+}
+
 #[test]
 fn nothing_is_sent_past_the_cap() {
     let fake = Fake::start(true, |_| reply_events("r", "done"));
