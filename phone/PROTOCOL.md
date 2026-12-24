@@ -171,7 +171,8 @@ and what comes after is not written.
 ### `POST /v1/key`
 
 `{"key": "a", "modifiers": ["cmd"]}`: a character, or `return`, `tab`, `space`, `backspace`, `delete`, `escape`, `left`, `right`, `up`,
-`down`. The modifiers are `cmd`, `shift`, `option` and `control`. In a secure field, 403.
+`down`. The modifiers are `cmd`, `shift`, `option` and `control`. In a secure field, 403. With another key held, iOS does nothing with
+`backspace` and `delete`: 422.
 
 ### `POST /v1/button`
 
