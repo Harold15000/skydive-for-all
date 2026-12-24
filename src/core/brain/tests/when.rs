@@ -68,6 +68,22 @@ fn a_menu_and_its_entry_take_one_request() {
     s.brain.shutdown();
 }
 
+/// It chooses Send in a menu, the screen answers and the user is told. The check takes it for not sent, and clicks where it was.
+#[test]
+fn what_click_when_has_sent_is_not_sent_again() {
+    let s = with_menu(
+        ScriptedModel::new(|r| {
+            let lines: &[&str] = if is_check(r) { &["click 80 70", "done"] } else { &["click 40 10", "click_when Send", "done"] };
+            lines.iter().map(|l| l.to_string()).collect()
+        }),
+        &["Send", "Save"],
+    );
+    s.brain.submit("envíalo");
+    assert_eq!(s.ending().kind, EventKind::FinishedUnverified, "{:?}", s.kinds());
+    assert_eq!(s.sent(), [InputAction::Click(BUTTON, 1), InputAction::Click(FIRST, 1)]);
+    s.brain.shutdown();
+}
+
 #[test]
 fn what_does_not_come_up_ends_the_reply() {
     let s = with_menu(

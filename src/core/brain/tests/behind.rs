@@ -2,6 +2,7 @@
 //! if it finds something.
 
 use super::*;
+use crate::core::brain::behind::Gone;
 use crate::core::geometry::Rect;
 use crate::core::screen::{Bgra, SIGNATURE_CELLS};
 
@@ -560,9 +561,15 @@ fn the_check_does_not_look_again_at_what_the_user_does_in_the_same_window() {
 }
 
 /// On Linux what is drawn shows in the captures, so it is taken away for the image of the check. What there was until the user
-/// went to their mail has it, and what there is without it is the mail.
+/// went to their mail has it, and what there is without it is the mail. Or another tab of the same window.
 #[test]
 fn with_a_mark_the_check_does_not_look_at_where_the_user_went_either() {
+    for goes_to in ["another window", "another tab"] {
+        with_a_mark_the_user_goes_to(goes_to);
+    }
+}
+
+fn with_a_mark_the_user_goes_to(goes_to: &str) {
     let looked = Arc::new(Mutex::new(vec![]));
     let seen = looked.clone();
     let mut model = ScriptedModel::new(move |r| {
@@ -575,14 +582,19 @@ fn with_a_mark_the_check_does_not_look_at_where_the_user_went_either() {
     model.line_ms = 5.0;
     let (s, screen) = quiet(model);
     s.drawn.captured.store(true, Ordering::SeqCst);
-    s.desktop.is_deaf.store(true, Ordering::SeqCst);
+    s.desktop.is_deaf.store(goes_to == "another window", Ordering::SeqCst);
     s.brain.submit("pulsa el botón y rodéame el otro");
     until("the click", || !s.sent().is_empty());
     screen.show(Screen::with(60));
     until("told", || s.has(EventKind::Told));
-    goes_elsewhere(&s, &screen);
-    assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
-    assert_eq!(*looked.lock().unwrap(), [(200, 60)]);
+    if goes_to == "another window" {
+        goes_elsewhere(&s, &screen);
+    } else {
+        s.brain.user_input(Rejection::TakeoverClick, true);
+        screen.show(Arc::new(Frame::from_image(Bgra::filled(400, 200, 5, 5, 5), DISPLAY, now_ms())));
+    }
+    assert_eq!(s.ending().kind, EventKind::Finished, "{goes_to}: {:?}", s.kinds());
+    assert_eq!(*looked.lock().unwrap(), [(200, 60)], "{goes_to}");
     s.brain.shutdown();
 }
 
@@ -749,6 +761,19 @@ fn what_the_check_puts_right_gives_way_when_the_user_comes_back() {
     }
 }
 
+/// What was missing is done by then, and nobody has looked at it yet: that is what they are told.
+#[test]
+fn what_was_put_right_and_not_seen_is_not_said_to_be_missing() {
+    let (s, _) = told_of(slowly(100.0, &[PRESSED, &["key tab", "done"]]));
+    until("the check of what it put right", || s.logged("checking_result").len() == 2);
+    s.brain.user_input(Rejection::TakeoverKey, false);
+    let end = s.ending();
+    assert_eq!(s.model.requests.lock().unwrap().len(), 2, "what there is now is of the user");
+    let note = "Everything was sent, but the screen does not show whether it worked.";
+    assert_eq!((end.kind, end.note.as_deref()), (EventKind::FinishedUnverified, Some(note)));
+    s.brain.shutdown();
+}
+
 /// In the middle of a text, the rest of it does not go in among what they write.
 #[test]
 fn what_it_writes_to_put_something_right_is_cut_when_the_user_comes_back() {
@@ -827,6 +852,31 @@ fn what_one_try_has_sent_is_not_sent_again_by_the_next() {
     s.brain.shutdown();
 }
 
+/// Almost the same place is so in the image of the model, which has one pixel for each two or three of a big screen. What is beside
+/// it or under it is something else, and a right click sends nothing. With names, they decide.
+#[test]
+fn only_what_was_sent_is_sent_again() {
+    let (s, _) = quiet(in_turns(&[]));
+    let are_again = |gone: Gone, scale: f64, lines: &[&str]| {
+        let display = Rect::new(0.0, 0.0, 400.0 * scale, 200.0 * scale);
+        let frame = Frame::from_image(Bgra::filled(400, 200, 200, 200, 200), display, now_ms());
+        let is_again = |line: &&str| s.brain.inner.is_sent_again(std::slice::from_ref(&gone), &Step::parse(line).unwrap(), line, &frame);
+        lines.iter().map(is_again).collect::<Vec<bool>>()
+    };
+    let sent = |scale: f64, name: Option<&str>| Gone::Click(Point::new(100.0 * scale, 50.0 * scale), name.map(str::to_string));
+    for scale in [1.0, 3.0] {
+        let told = are_again(sent(scale, None), scale, &["click 100 50", "click 112 60 double", "click 130 50", "click 100 80", "click 100 50 right"]);
+        assert_eq!(told, [true, true, false, false, false], "{scale}");
+    }
+    let lines = ["key enter", "key ctrl+enter", "type hola\\n", "click 100 50"];
+    assert_eq!(are_again(Gone::Line("key enter".into()), 1.0, &lines), [true, false, false, false]);
+    // Another button where that one was, and that one in another place.
+    s.desktop.puts("Button", "Cancelar", Rect::new(80.0, 40.0, 40.0, 20.0));
+    s.desktop.puts("Button", "Enviar…", Rect::new(280.0, 140.0, 40.0, 20.0));
+    assert_eq!(are_again(sent(1.0, Some("enviar")), 1.0, &["click 100 50", "click 300 150", "click 200 100"]), [false, true, false]);
+    s.brain.shutdown();
+}
+
 /// Where nothing answered, the click may not have got there: the first one on a window can do no more than bring it to the front. The
 /// user is still waiting for it.
 #[test]
@@ -846,6 +896,19 @@ fn what_is_asked_for_again_is_sent_again() {
     s.brain.submit("púlsalo otra vez");
     assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
     assert_eq!(s.sent(), [click(100.0, 50.0), key("tab"), click(100.0, 50.0)]);
+    s.brain.shutdown();
+}
+
+/// What the order before sent says nothing of this one, that can need the same button on its way.
+#[test]
+fn another_order_can_need_what_the_one_before_sent() {
+    let (s, screen) = told_of(slowly(100.0, &[PRESSED, &["key tab", "wait 1000"], &["click 300 150", "done"], PRESSED]));
+    until("it puts something right", || s.sent().contains(&key("tab")));
+    s.brain.submit("y ahora guárdalo");
+    until("the other order", || s.sent().contains(&click(300.0, 150.0)));
+    screen.show(Screen::with(120));
+    assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
+    assert_eq!(s.sent(), [click(100.0, 50.0), key("tab"), click(300.0, 150.0), click(100.0, 50.0)]);
     s.brain.shutdown();
 }
 

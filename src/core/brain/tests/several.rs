@@ -1299,12 +1299,15 @@ fn the_check_stays_on_the_monitor_of_the_task() {
     }
 }
 
-/// Where nobody knows the name of what is clicked, the check gets the image from before. The last one of the task can be of another
-/// monitor, and then it shows nothing of that.
+/// Where nobody knows the name of what is clicked, the check gets the image from before, with the number of its monitor. The last one
+/// of the task can be of another monitor, and then it shows nothing of that.
 #[test]
 fn the_image_from_before_is_of_the_monitor_that_was_clicked() {
     // On the left it is the image of its own request that is needed; in front, the task starts and ends there.
-    for (lines, clicked) in [(&["screen 1", "click 400 240", "done"], "left"), (&["screen 2", "click 100 50", "done"], "main")] {
+    let on_the_left: &[&str] = &["screen 1", "click 400 240", "done"];
+    let in_front: &[&str] = &["screen 2", "click 100 50", "done"];
+    let ends_elsewhere: &[&str] = &["screen 1", "click 400 240", "screen 2", "done"];
+    for (lines, clicked, number) in [(on_the_left, "left", Some(1)), (in_front, "main", Some(2)), (ends_elsewhere, "left", None)] {
         let several = Several::three();
         for screen in several.all.lock().unwrap().iter() {
             screen.is_timed.store(true, Ordering::SeqCst);
@@ -1318,8 +1321,12 @@ fn the_image_from_before_is_of_the_monitor_that_was_clicked() {
         several.one(clicked).paint(0.5, 1.0, 60);
         s.ending();
         let check = s.requests()[1].to_string();
-        assert_eq!(check.contains("The last earlier screen shows how it was before."), check.contains(&before), "{clicked}");
-        assert!(check.contains(&before), "{clicked}");
+        assert_eq!(check.contains("The last earlier screen shows how it was before."), number.is_some(), "{lines:?}");
+        assert_eq!(check.contains(&before), number.is_some(), "{lines:?}");
+        if let Some(number) = number {
+            let (_, last) = check.rsplit_once("oldest first, of screen ").unwrap();
+            assert!(last.starts_with(&number.to_string()), "{lines:?}");
+        }
         s.brain.shutdown();
     }
 }

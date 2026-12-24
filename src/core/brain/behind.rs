@@ -475,4 +475,27 @@ mod tests {
         // A task that goes on from before: nobody knows what of it is still to be seen.
         assert!(check(&[]).contains("after it. If it shows what was asked"));
     }
+
+    fn step(line: &str) -> Step {
+        Step::parse(line).unwrap()
+    }
+
+    #[test]
+    fn what_cannot_be_taken_back_is_what_presses_or_sends() {
+        let is_gone = |line: &&str| Gone::by(&step(line), line, Some(Point::new(1.0, 2.0)), None).is_some();
+        let sends = ["click 1 2", "click 1 2 double", "click_when Send", "key enter", "type hello\\n"];
+        // The menu of the right button does nothing by itself.
+        let others = ["click 1 2 right", "key tab", "type hello", "scroll 1 2 down 3", "wait 100", "circle 1 2 3"];
+        assert_eq!((sends.iter().all(is_gone), others.iter().any(is_gone)), (true, false));
+        // A click that nobody knows where it went.
+        assert!(Gone::by(&step("click 1 2"), "click 1 2", None, None).is_none());
+    }
+
+    #[test]
+    fn what_the_user_would_find_in_their_way() {
+        let is_in_their_way = |line: &&str| is_felt(&step(line).command);
+        let felt = ["click 1 2", "key tab", "type hello", "circle 1 2 3", "wait_user 1 2 3 4", "wait_keys"];
+        let others = ["wait 100", "clear_marks", "inspect 1 2 3 4", "done"];
+        assert_eq!((felt.iter().all(is_in_their_way), others.iter().any(is_in_their_way)), (true, false));
+    }
 }
