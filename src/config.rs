@@ -87,7 +87,8 @@ pub struct Config {
     /// `swallow_talk_key`: apps do not see the talk key while it is in use, and a click can go out while the user speaks.
     /// With `no` they see it, and with Right Ctrl every input waits until it is released.
     pub swallow_talk_key: bool,
-    /// `mark_color` and `mark_width`: what the marks on the screen are drawn with.
+    /// `mark_color`, `mark_width`, `mark_text`, `mark_seconds` and `mark_follow`: how the marks on the screen are drawn. The
+    /// user can also change them by asking for it.
     pub pen: crate::core::pen::Pen,
     /// Keys that were not understood, to report them.
     pub unknown: Vec<String>,
@@ -268,6 +269,13 @@ const TEMPLATE: &[(&str, &str, &str)] = &[
         "lo que pinta en la pantalla: red, yellow, green, blue, orange, o seis cifras como ff3b30",
     ),
     ("mark_width = 3.5", "thickness of its lines, from 2 to 11", "grosor de sus líneas, de 2 a 11"),
+    ("mark_text = 1", "size of its letters, from 0.7 to 3", "tamaño de sus letras, de 0.7 a 3"),
+    ("mark_seconds = 8", "how long what it draws stays, from 2 to 600", "cuánto dura lo que pinta, de 2 a 600"),
+    (
+        "mark_follow = yes",
+        "what it draws moves with the page or the window; no: it stays where it was",
+        "lo que pinta se mueve con la página o la ventana; no: se queda donde estaba",
+    ),
     (
         "capsule_in_captures = no",
         "yes: screenshots and recordings show the capsule, and the model sees it too (Windows only)",
@@ -449,6 +457,9 @@ impl Config {
             "swallow_talk_key" => flag(&mut self.swallow_talk_key),
             "mark_color" => crate::core::pen::Pen::parse_color(value).map(|c| self.pen.color = c).is_some(),
             "mark_width" => crate::core::pen::Pen::parse_width(value).map(|w| self.pen.width = w).is_some(),
+            "mark_text" => crate::core::pen::Pen::parse_text(value).map(|t| self.pen.text = t).is_some(),
+            "mark_seconds" => crate::core::pen::Pen::parse_seconds(value).map(|s| self.pen.seconds = s).is_some(),
+            "mark_follow" => flag(&mut self.pen.follows),
             _ => false,
         }
     }

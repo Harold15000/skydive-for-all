@@ -145,6 +145,7 @@ impl Panel {
                 let width = value.as_f64().and_then(|w| Pen::parse_width(&w.to_string())).ok_or_else(not_understood)?;
                 keep("mark_width", &width.to_string())?;
             }
+            "mark_follow" => keep("mark_follow", yes(is_on(value)?))?,
             "memory" => {
                 let on = is_on(value)?;
                 keep("memory", yes(on))?;

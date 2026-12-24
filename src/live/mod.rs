@@ -3,6 +3,7 @@
 //! ones that differ. With nothing to change it sleeps, and costs nothing.
 
 pub mod parts;
+mod pen;
 pub mod switch;
 
 use std::path::{Path, PathBuf};
@@ -161,6 +162,8 @@ impl Live {
             .spawn(move || me.work(was))
             .map_err(|e| format!("settings: {e}"))?;
         *live.thread.lock().unwrap_or_else(|e| e.into_inner()) = Some(thread);
+        live.run.marks.set_keeper(Arc::new(pen::Keeper::new(&live)));
+        live.run.marks.set_pen(live.config().pen, now_ms());
         shell.connect(&live);
         if shell.is_paused() {
             // The user did not wait for the app to finish starting.
@@ -253,10 +256,26 @@ impl Live {
 
     /// The same for one that this version may not know: whoever calls has looked at the value.
     pub fn write(&self, key: &str, value: &str) -> Result<(), String> {
+        self.write_all(&[(key, value.to_string())])
+    }
+
+    /// Several of them, which come in together.
+    fn write_all(&self, settings: &[(&str, String)]) -> Result<(), String> {
         let _changing = self.changing.lock().unwrap_or_else(|e| e.into_inner());
-        let text = Config::remember(&self.data, key, value)?;
-        self.log.write("setting_changed", json!({"key": key}));
-        self.take(text);
+        let mut written = Ok(None);
+        for (key, value) in settings {
+            match Config::remember(&self.data, key, value) {
+                Ok(text) => written = Ok(Some(text)),
+                Err(e) => {
+                    written = Err(e);
+                    break;
+                }
+            }
+            self.log.write("setting_changed", json!({"key": key}));
+        }
+        if let Some(text) = written? {
+            self.take(text);
+        }
         Ok(())
     }
 
@@ -278,6 +297,7 @@ impl Live {
     fn take(&self, text: String) {
         let config = Arc::new(Config::parse(&text));
         config::set_current(config.clone());
+        self.run.marks.set_pen(config.pen, now_ms());
         {
             let mut s = self.lock();
             (s.config, s.text) = (config, text);

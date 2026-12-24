@@ -91,6 +91,9 @@ const TEXTS: &[(&str, &str, &str)] = &[
     ("blue", "Blue", "Azul"),
     ("orange", "Orange", "Naranja"),
     ("width", "Thickness", "Grosor"),
+    ("mark_follow", "Follow what it points at", "Seguir lo que señala"),
+    ("mark_follow_about", "The drawing moves with the window or the page.", "La marca se mueve con la ventana o la página."),
+    ("drawing_by_voice", "Also by voice: “lines in green and thicker”.", "También por voz: «líneas en verde y más gruesas»."),
     ("sample_button", "Export", "Exportar"),
     ("sample_mark", "Press here", "Pulsa aquí"),
     // Memory.

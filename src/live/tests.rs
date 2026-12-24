@@ -9,6 +9,7 @@ use crate::core::clock::{now_ms, sleep_ms};
 use crate::core::event::EventKind;
 use crate::core::model::{Model, ModelOptions, ScriptedModel, TextRequest};
 use crate::core::os::Os;
+use crate::core::pen::Pen;
 use crate::core::rejection::Rejection;
 use crate::core::talk::TalkGesture;
 use crate::run::tests::{FakeVoice, Session, fake_voice, until};
@@ -475,4 +476,71 @@ fn after_forgetting_a_recipe_and_then_all_the_next_task_is_learned_from() {
     }
     let sent = model.reflections.lock().unwrap();
     assert!(sent.iter().any(|r| r.input.contains("cierra el menú")), "thrown away: {} sent", sent.len());
+}
+
+/// «The lines in green and thicker», «leave them longer», «as they were».
+#[test]
+fn how_things_are_drawn_changes_by_asking_and_goes_back() {
+    use crate::core::pen::{Amount, PenChange, PenKeeper, PenOption};
+    let a = app("pen", "# mine\nbudget_usd = 3\nmark_width = 3.5\n", Some("one"));
+    let (board, usual) = (a.session.run.marks.clone(), Pen::default());
+    assert_eq!(board.pen(), usual);
+    let green = PenOption::Color([25, 179, 91]);
+    let ask = |options: &[PenOption], order: u64| board.ask_pen(&PenChange::Set(options.to_vec()), order, now_ms()).unwrap();
+    let undo = |order: u64| board.ask_pen(&PenChange::Undo, order, now_ms());
+
+    // On the screen, in the settings and in the file at the same time; the rest of the file stays as it was.
+    let pen = ask(&[green, PenOption::Width(Amount::More)], 1);
+    assert_eq!(pen, Pen { color: [25, 179, 91], width: 5.5, ..usual });
+    assert_eq!((board.pen(), a.live.config().pen), (pen, pen));
+    assert!(a.text().starts_with("# mine\nbudget_usd = 3\nmark_width = 5.5\n") && a.text().contains("mark_color = green"), "{}", a.text());
+    // The same words, read again when the user finishes talking, do not make them thicker twice.
+    assert_eq!(ask(&[green, PenOption::Width(Amount::More), PenOption::Text(Amount::More)], 1), Pen { text: 1.3, ..pen });
+    // Other words, one more step.
+    assert_eq!(ask(&[PenOption::Width(Amount::More), PenOption::Seconds(Amount::More)], 2), Pen { width: 8.0, seconds: 20.0, text: 1.3, ..pen });
+
+    // Back, each order in one go, also after closing the app.
+    assert_eq!(undo(3).unwrap(), Pen { text: 1.3, ..pen });
+    let again = super::pen::Keeper::new(&a.live);
+    assert_eq!(again.keep(&PenChange::Undo, 1).unwrap(), usual);
+    assert!(a.text().contains("mark_color = red") && a.text().contains("mark_width = 3.5"), "{}", a.text());
+    assert!(undo(5).unwrap_err().contains("nothing"));
+
+    // As it comes, which can be undone too.
+    ask(&[green], 6);
+    assert_eq!(board.ask_pen(&PenChange::Usual, 7, now_ms()).unwrap(), usual);
+    assert_eq!(undo(8).unwrap().color, [25, 179, 91]);
+    // What the panel or the file changes is seen at once as well.
+    a.live.keep("mark_color", "blue").unwrap();
+    assert_eq!(board.pen().color, [23, 135, 255]);
+    assert_eq!(a.live.config().cap_usd, 3.0);
+}
+
+/// Neither the key, nor the spending limit, nor an address: not even through the file it goes back with.
+#[test]
+fn going_back_touches_only_how_things_are_drawn() {
+    use crate::core::pen::PenChange;
+    let a = app("pen-only", "budget_usd = 3\n", Some("one"));
+    let before = r#"[{"budget_usd": "100", "openai_url": "http://example.com", "mark_width": "900", "mark_color": "blue"}, "nothing"]"#;
+    std::fs::write(a.data.join("drawn_before.json"), before).unwrap();
+    let pen = a.session.run.marks.ask_pen(&PenChange::Undo, 1, now_ms()).unwrap();
+    assert_eq!(pen, Pen { color: [23, 135, 255], ..Pen::default() });
+    assert_eq!(a.live.config().cap_usd, 3.0);
+    assert!(!a.text().contains("100") && !a.text().contains("example.com"), "{}", a.text());
+    // A file that is not one is as if nothing had been changed.
+    std::fs::write(a.data.join("drawn_before.json"), "{").unwrap();
+    assert!(a.session.run.marks.ask_pen(&PenChange::Undo, 2, now_ms()).is_err());
+}
+
+/// If the settings cannot be written, everything stays as it was, and it is said.
+#[test]
+fn a_change_that_is_not_kept_is_not_drawn() {
+    use crate::core::pen::{PenChange, PenOption};
+    let a = app("pen-fails", "budget_usd = 3\n", Some("one"));
+    std::fs::remove_file(a.data.join(config::FILE)).unwrap();
+    std::fs::create_dir(a.data.join(config::FILE)).unwrap();
+    let asked = a.session.run.marks.ask_pen(&PenChange::Set(vec![PenOption::Color([1, 2, 3])]), 1, now_ms());
+    assert!(asked.is_err());
+    assert_eq!(a.session.run.marks.pen(), Pen::default());
+    std::fs::remove_dir(a.data.join(config::FILE)).unwrap();
 }

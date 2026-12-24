@@ -511,7 +511,9 @@ function drawing() {
     }
     if (!waiting.mark_color) for (const one of colors.children) one.checked = one.value === pen.color;
   });
-  return [...head(t('drawing_title'), t('drawing_about')), sample, color, thick];
+  const follow = toggle('mark_follow', t('mark_follow'), t('mark_follow_about'), s => s.pen.follows);
+  const said = el('p', {className: 'about', textContent: t('drawing_by_voice')});
+  return [...head(t('drawing_title'), t('drawing_about')), sample, color, thick, follow, said];
 }
 
 function memory() {

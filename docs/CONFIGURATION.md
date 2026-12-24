@@ -73,7 +73,13 @@ Yes/no settings accept `yes`, `no`, `on`, `off`, `true` and `false`. Lists are s
 | `cursor` | `no` | Windows only: a second cursor that flies to every click, to follow what it does. |
 | `mark_color` | `red` | What it draws on the screen when you ask it to show you something: `red`, `yellow`, `green`, `blue`, `orange`, or any colour as six digits, such as `ff3b30`. |
 | `mark_width` | `3.5` | Thickness of those lines, from 2 to 11. |
+| `mark_text` | `1` | Size of the letters it draws, from 0.7 to 3. |
+| `mark_seconds` | `8` | How long what it draws stays, in seconds, from 2 to 600. |
+| `mark_follow` | `yes` | What it draws moves with the page or the window that it is on. With `no`, it stays where it was drawn. |
 | `capsule_in_captures` | `no` | Windows only: let screenshots and recordings show the capsule. The model will see it too. |
+
+The five that start with `mark_` also change by asking for it: "the lines in green and thicker", "leave them longer", "as they
+were before". Nothing else in this file does.
 
 ## Local control
 

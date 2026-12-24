@@ -108,6 +108,7 @@ pub struct Run {
     me: Weak<Run>,
     brain: Brain,
     pub bridge: Arc<Bridge>,
+    pub marks: Arc<crate::core::marks::Board>,
     frames: Arc<dyn FrameSource>,
     log: Log,
     /// It can change, or go away, while the app runs.
@@ -123,6 +124,7 @@ impl Run {
     pub fn start(parts: Parts) -> Arc<Run> {
         let on_event = parts.on_event.clone();
         let frames = parts.frames.clone();
+        let marks = parts.marks.clone();
         let brain = Brain::new(
             parts.options,
             parts.model,
@@ -143,6 +145,7 @@ impl Run {
             me: me.clone(),
             brain,
             bridge,
+            marks,
             frames,
             log: parts.log,
             voice: Mutex::new(voice),

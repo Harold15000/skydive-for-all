@@ -71,6 +71,7 @@ impl Panel {
                 "color": config.pen.color_word(),
                 "rgb": pen::hex(config.pen.color),
                 "width": config.pen.width,
+                "follows": config.pen.follows,
                 "colors": pen::COLORS.map(|(name, color)| json!([name, pen::hex(color)])),
             },
             "memory": {"on": self.memory.is_enabled(), "mark": mark(&live)},
