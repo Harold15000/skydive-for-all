@@ -1504,8 +1504,7 @@ mod tests {
         let way = |i: u32| (150.0 + 5.0 * f64::from(i), 130.0, 50.0);
         screen.show(Bgra::filled(480, 270, 255, 255, 255));
         let id = box_on(&board, screen.seen(), way(0), &[]);
-        sleep_ms(120.0);
-        assert!(!board.visible(now_ms())[0].away);
+        until(&board, id, |m| !m.away).unwrap();
         for i in 0..=30 {
             screen.show(scene(480, 270, Some(way(i))));
             sleep_ms(33.0);
