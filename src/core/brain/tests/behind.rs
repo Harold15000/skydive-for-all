@@ -403,6 +403,19 @@ fn what_the_check_sees_missing_and_cannot_do_is_said() {
     s.brain.shutdown();
 }
 
+/// A model that is never happy with it would press the same key until it runs out of requests.
+#[test]
+fn what_never_looks_right_is_not_done_for_ever() {
+    let mut model = ScriptedModel::new(|r| vec![if is_check(r) { "key enter" } else { "click 100 50" }.into(), "done".into()]);
+    model.line_ms = 5.0;
+    let s = answering(model);
+    s.brain.submit("pulsa el botón");
+    let end = s.ending();
+    assert_eq!(s.sent(), [InputAction::Click(Point::new(100.0, 50.0), 1), key("return"), key("return")]);
+    assert_eq!((end.kind, end.note.as_deref()), (EventKind::FinishedUnverified, Some("It may not be finished: something still looked missing.")));
+    s.brain.shutdown();
+}
+
 /// They are told, ask for something else and take the mouse, all before the thread of the tasks is back.
 #[test]
 fn a_finished_order_does_not_come_back_with_the_next_one() {
@@ -446,6 +459,23 @@ fn a_task_that_was_told_leaves_nothing_half_way() {
     s.recorder.2.store(true, Ordering::SeqCst);
     until("rest", || !s.brain.is_task_open());
     assert_eq!(s.brain.inner.lock().interrupted.as_ref().map(|(_, why)| why.clone()), None, "{:?}", s.kinds());
+    s.brain.shutdown();
+}
+
+/// What they are saying may go on with it.
+#[test]
+fn nobody_is_told_that_it_is_done_while_they_speak() {
+    let (s, screen) = quiet(checking(&["done"]));
+    s.brain.submit("pulsa el botón");
+    until("the click", || !s.sent().is_empty());
+    let held = s.brain.gate.advance(true, false);
+    s.brain.inner.hold_for_speech(held);
+    screen.show(Screen::with(60));
+    sleep_ms(300.0);
+    assert!(!s.has(EventKind::Told), "{:?}", s.kinds());
+    let released = s.brain.gate.release_holding(held).unwrap();
+    s.brain.resume_after_noise(released);
+    assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
     s.brain.shutdown();
 }
 
