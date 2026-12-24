@@ -87,6 +87,9 @@ impl Target {
     }
 }
 
+/// The layer of the menus of macOS (`NSPopUpMenuWindowLevel`). The other systems have none there.
+pub const MENU_LAYER: i32 = 101;
+
 /// A window on screen, front to back. `layer` 0 are the normal ones; menus, panels, notifications, and layers above.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WindowStamp {

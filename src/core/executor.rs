@@ -14,8 +14,8 @@ use super::motion::{ECHO_MS, Moving, WINDOW_MS};
 use super::os::Os;
 use super::rejection::Rejection;
 use super::safety::{
-    copies_every_screen, edits, hit, is_blocked_app, is_blocked_chord, keeps_focus, quick_check, window_top, ElementRef, Hit, Pid, Target,
-    Verdict, WindowStamp,
+    copies_every_screen, edits, hit, is_blocked_app, is_blocked_chord, keeps_focus, quick_check, window_top, ElementRef, Hit, MENU_LAYER,
+    Pid, Target, Verdict, WindowStamp,
 };
 use super::screen::{Frame, FrameSource, MATERIAL_CELLS, PATCH_H, PATCH_W, Screen, capture_of, settled, still};
 use super::screens::{OpenAt, holding};
@@ -178,7 +178,7 @@ pub struct Executor {
     early_wakes: usize,
     sent: Option<Sent>,
     last_click: Option<Click>,
-    /// The menus that the last Esc found open, and when it went out.
+    /// The menus that the last Esc or click found open, and when it went out.
     closing: Option<(Vec<u64>, f64)>,
     keyboard: Option<Keyboard>,
     /// With several monitors, the turn of the last command and the window it wrote in. No window if it did something else, like
@@ -231,9 +231,7 @@ const KEYS_HELD_MS: f64 = 10_000.0;
 /// What the keyboard can take to come back to the field that was checked, before writing in it.
 const FIELD_BACK_MS: f64 = 200.0;
 const ACTED_MS: f64 = WINDOW_MS + ECHO_MS + 2_000.0;
-/// The layer of the menus of macOS (`NSPopUpMenuWindowLevel`). The other systems have none there.
-const MENU_LAYER: i32 = 101;
-/// What a menu can take to close after Esc. It was measured in 230 ms.
+/// What a menu can take to close after Esc or a click. It was measured in 230 ms after Esc.
 const MENU_CLOSES_MS: f64 = 500.0;
 /// A wait is over when nothing else has changed for this part of the time asked for, within these limits. A page loads in
 /// steps, with nothing new for up to half a second between two of them, and who waits for one asks for more time than who
@@ -485,7 +483,7 @@ impl Executor {
         let mut changed = None;
         let mut moved = Vec::new();
         if command.is_pointer() && !holding {
-            self.wait_for_menus()?;
+            self.wait_for_menus(points.first().copied())?;
             let (worst, at) = self.guard_point(step, ctx)?;
             changed = Some(worst);
             moved = at;
@@ -510,6 +508,7 @@ impl Executor {
             self.check_keyboard(ctx, target.element.as_ref()).map_err(|refusal| self.said_of_its_screen(refusal, ctx))?;
         }
         // Something may have opened over the target since the last query: a menu, a notice, a dropdown.
+        let mut over = Vec::new();
         if !points.is_empty() && !holding {
             let now = self.desktop.windows();
             for (point, before) in points.iter().zip(fronts.iter()) {
@@ -521,6 +520,7 @@ impl Executor {
                     ));
                 }
             }
+            over = now;
         }
         let started = now_ms();
         let latest = self.latest(&on);
@@ -554,8 +554,14 @@ impl Executor {
         if command.sends_input() {
             self.note_sent(step, latest.clone(), own);
         }
-        if matches!(command, Command::Key(chord) if chord.key == "escape") {
-            let menus: Vec<u64> = windows.iter().filter(|w| w.layer == MENU_LAYER).map(|w| w.id).collect();
+        // Both close the menus that are open, whatever is clicked.
+        let there = match command {
+            Command::Key(chord) if chord.key == "escape" => Some(&*windows),
+            Command::Click { .. } => Some(&over),
+            _ => None,
+        };
+        if let Some(there) = there {
+            let menus: Vec<u64> = there.iter().filter(|w| w.layer == MENU_LAYER).map(|w| w.id).collect();
             self.closing = (!menus.is_empty()).then_some((menus, now_ms()));
         }
         if !matches!(command, Command::Wait { .. }) {
@@ -1007,10 +1013,16 @@ where it should be",
         Ok(())
     }
 
-    /// macOS closes a menu in its own time, and a click that arrives before goes with it: nobody hears of that click.
-    fn wait_for_menus(&mut self) -> Result<(), Refusal> {
+    /// macOS closes a menu in its own time, and a click that arrives before goes with it: nobody hears of that click. One that is
+    /// for another menu, which has opened from that one, has nothing to wait for.
+    fn wait_for_menus(&mut self, to: Option<Point>) -> Result<(), Refusal> {
         let Some((menus, at)) = self.closing.take() else { return Ok(()) };
-        while now_ms() < at + MENU_CLOSES_MS && self.desktop.windows().iter().any(|w| menus.contains(&w.id)) {
+        let is_new = |w: &WindowStamp| w.layer == MENU_LAYER && !menus.contains(&w.id) && to.is_some_and(|to| w.bounds.contains(to));
+        while now_ms() < at + MENU_CLOSES_MS {
+            let now = self.desktop.windows();
+            if now.iter().any(is_new) || !now.iter().any(|w| menus.contains(&w.id)) {
+                break;
+            }
             sleep_ms(10.0);
             self.user()?;
         }
@@ -1994,27 +2006,32 @@ mod tests {
         assert!(run("type hi", &ctx).ran());
     }
 
-    /// Esc closes the menu that is open after `closes_in` ms, or never. It notes which clicks found it still there.
+    /// Esc or a click closes the menu that is open after `closes_in` ms, or never. It notes which clicks found it still there.
     struct MenuSink {
         desktop: Arc<testkit::FakeDesktop>,
         closes_in: Option<f64>,
+        /// The first click opens another menu from an entry of the one that there is.
+        opens: Option<WindowStamp>,
         swallowed: Mutex<Vec<bool>>,
     }
 
     impl InputSink for MenuSink {
         fn perform(&self, action: &InputAction) -> Result<(), Rejection> {
             let is_menu = |w: &WindowStamp| w.layer == MENU_LAYER;
-            match action {
-                InputAction::Key(_) => {
-                    let (desktop, closes_in) = (self.desktop.clone(), self.closes_in);
-                    std::thread::spawn(move || {
-                        sleep_ms(closes_in?);
-                        desktop.windows.lock().unwrap().retain(|w| !is_menu(w));
-                        Some(())
-                    });
-                }
-                InputAction::Click(..) => self.swallowed.lock().unwrap().push(self.desktop.windows().iter().any(is_menu)),
-                _ => {}
+            let mut swallowed = self.swallowed.lock().unwrap();
+            if matches!(action, InputAction::Click(..)) {
+                swallowed.push(self.desktop.windows().iter().any(is_menu));
+            }
+            if let Some(menu) = self.opens.clone().filter(|_| swallowed.len() == 1) {
+                self.desktop.windows.lock().unwrap().insert(0, menu);
+            }
+            if matches!(action, InputAction::Key(_)) || swallowed.len() == 1 {
+                let (desktop, closes_in) = (self.desktop.clone(), self.closes_in);
+                std::thread::spawn(move || {
+                    sleep_ms(closes_in?);
+                    desktop.windows.lock().unwrap().retain(|w| !is_menu(w));
+                    Some(())
+                });
             }
             Ok(())
         }
@@ -2022,32 +2039,38 @@ mod tests {
 
     /// macOS takes a quarter of a second to close a menu, and the click that arrives before goes with it.
     #[test]
-    fn a_click_after_escape_waits_for_the_menu_to_close() {
-        // The lines, when Esc closes the menu, whether the click finds it there, and how long all of it can take.
-        for (lines, closes_in, is_there, took) in [
-            (vec!["key escape", "click 300 150"], Some(150.0), false, 150.0..400.0),
+    fn a_click_waits_for_the_menu_before_it_to_close() {
+        let menu = |id, x| WindowStamp { id, pid: 7, bounds: Rect::new(x, 0.0, 100.0, 100.0), is_own: false, layer: MENU_LAYER };
+        // The lines, when the menu closes, the menu that the first click opens, which clicks find one there, and how long all of it
+        // can take.
+        for (lines, closes_in, opens, is_there, took) in [
+            (vec!["key escape", "click 300 150"], Some(150.0), None, vec![false], 150.0..400.0),
             // It is not a menu that Esc closes, or it hangs: the click goes all the same.
-            (vec!["key escape", "click 300 150"], None, true, MENU_CLOSES_MS..MENU_CLOSES_MS + 250.0),
-            // This one is for the menu, or to close it.
-            (vec!["click 300 150"], None, true, 0.0..100.0),
+            (vec!["key escape", "click 300 150"], None, None, vec![true], MENU_CLOSES_MS..MENU_CLOSES_MS + 250.0),
+            // This one is for the menu, or to close it. The one after it has to wait too.
+            (vec!["click 300 150"], None, None, vec![true], 0.0..100.0),
+            (vec!["click 50 50", "click 300 150"], Some(150.0), None, vec![true, false], 150.0..400.0),
+            (vec!["click 300 150", "click 300 150"], Some(150.0), None, vec![true, false], 150.0..400.0),
+            // One menu opens another one, and that is where the next click goes.
+            (vec!["click 50 50", "click 150 50"], None, Some(menu(10, 100.0)), vec![true, true], 0.0..200.0),
         ] {
             let (_, _, desktop, mut ctx) = one_monitor();
-            let menu = WindowStamp { id: 9, pid: 7, bounds: Rect::new(0.0, 0.0, 100.0, 100.0), is_own: false, layer: MENU_LAYER };
-            desktop.windows.lock().unwrap().insert(0, menu);
-            ctx.windows = Arc::new(desktop.windows());
+            desktop.windows.lock().unwrap().insert(0, menu(9, 0.0));
             let gate = Arc::new(Gate::new());
             ctx.run = gate.advance(false, false);
             gate.accept(ctx.run);
-            let sink = Arc::new(MenuSink { desktop: desktop.clone(), closes_in, swallowed: Mutex::default() });
+            let sink = Arc::new(MenuSink { desktop: desktop.clone(), closes_in, opens, swallowed: Mutex::default() });
             let frames = Arc::new(Frames(Mutex::new(Some(ctx.frame.clone())), Arc::default()));
-            let mut exec = Executor::new(sink.clone(), gate, desktop, frames, Os::Mac);
+            let mut exec = Executor::new(sink.clone(), gate, desktop.clone(), frames, Os::Mac);
             let start = now_ms();
             for line in &lines {
+                // A `click_when` knows the menu that has just opened.
+                ctx.windows = Arc::new(desktop.windows());
                 let done = exec.perform(&Step::parse(line).unwrap(), &ctx);
                 assert!(done.ran(), "{line}: {done:?}");
             }
             let ms = now_ms() - start;
-            assert_eq!(*sink.swallowed.lock().unwrap(), [is_there], "{lines:?} {closes_in:?}");
+            assert_eq!(*sink.swallowed.lock().unwrap(), is_there, "{lines:?} {closes_in:?}");
             assert!(took.contains(&ms), "{lines:?} {closes_in:?}: {ms:.0} ms");
         }
     }
