@@ -260,6 +260,10 @@ def options(words):
 def main(words=None):
     asked = options(words)
     key = asked.key_file.read_text(encoding="utf-8").strip()
+    if not key.isascii() or len(key.split()) != 1:
+        # As a header it would fail, and the error shows it.
+        print("the file has to have the key of OpenAI and nothing else")
+        return 1
     source = PROMPT.read_text(encoding="utf-8")
     now = numbers_in(source)
     tried = asked.numbers or random.sample(range(1000, 10000), 5)
@@ -277,18 +281,22 @@ def main(words=None):
 
     chosen, problems = {}, []
     with concurrent.futures.ThreadPoolExecutor(len(texts)) as pool:
-        for system, lane_of in [(s, pool.submit(lane, s)) for s in texts]:
-            try:
-                times, out = lane_of.result()
-            except Stop as e:
-                problems.append(f"{system}: {e}" if str(e) else "")
-                continue
-            if now[system] in out:
-                problems.append(f"{system}: the model does not do what it is asked with the line that there is")
-                print(table(system, times, out, None), "\n")
-                continue
-            chosen[system] = choice({line: t for line, t in times.items() if line not in out}, now[system])
-            print(table(system, times, out, chosen[system]), "\n")
+        try:
+            for system, lane_of in [(s, pool.submit(lane, s)) for s in texts]:
+                try:
+                    times, out = lane_of.result()
+                except Stop as e:
+                    problems.append(f"{system}: {e}" if str(e) else "")
+                    continue
+                if now[system] in out:
+                    problems.append(f"{system}: the model does not do what it is asked with the line that there is")
+                    print(table(system, times, out, None), "\n")
+                    continue
+                chosen[system] = choice({line: t for line, t in times.items() if line not in out}, now[system])
+                print(table(system, times, out, chosen[system]), "\n")
+        finally:
+            # After Ctrl+C the lanes would go on to the end, and pay for it.
+            purse.stopped.set()
     print(f"{purse.spent:.2f} USD spent")
     if problems:
         print("\n".join(p for p in problems if p), "\nnothing is written")

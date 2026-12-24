@@ -8,7 +8,9 @@ import http.client
 import http.server
 import io
 import json
+import os
 import pathlib
+import signal
 import sys
 import tempfile
 import threading
@@ -149,6 +151,20 @@ class Whole(unittest.TestCase):
         self.assertEqual((code, self.prompt.read_text()), (1, SOURCE), said)
         self.assertLessEqual(len(Server.seen), 3)
         self.assertIn("429", said)
+
+    def test_the_key_is_never_shown(self):
+        for written in ["sk-test\nanother line\n", "sk-test another", "sk-tést", "\n"]:
+            self.key.write_text(written, encoding="utf-8")
+            code, said = self.run_it("--numbers", "501", "--write")
+            self.assertEqual((code, Server.seen), (1, []), said)
+            self.assertNotIn("sk-", said)
+
+    def test_ctrl_c_stops_the_spending(self):
+        threading.Timer(0.3, os.kill, (os.getpid(), signal.SIGINT)).start()
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_it("--numbers", "501,502,503,504")
+        # It was going to make 75, three at a time.
+        self.assertLess(len(Server.seen), 30)
 
     def test_it_does_not_spend_more_than_it_may(self):
         code, said = self.run_it("--numbers", "501,502,503", "--budget", "0.002", "--write")
