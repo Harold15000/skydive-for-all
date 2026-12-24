@@ -3,6 +3,8 @@
 //! and makes the gestures it is asked for. `phone/PROTOCOL.md` is how it is spoken to.
 
 mod apps;
+#[cfg(test)]
+mod bench;
 mod capture;
 mod desktop;
 #[cfg(test)]

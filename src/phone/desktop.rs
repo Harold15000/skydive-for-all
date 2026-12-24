@@ -37,11 +37,19 @@ pub struct PhoneDesktop {
     seen: Mutex<Seen>,
 }
 
+/// What there was at a point.
+struct Place {
+    at: Point,
+    /// From the inside out, or why that is not known.
+    lineage: Result<Vec<Element>, Rejection>,
+    /// It has come there while the phone was writing, after the core compared the screen with what the model saw.
+    is_unseen: bool,
+}
+
 /// What the phone said the last times that it was asked.
 #[derive(Default)]
 struct Seen {
-    /// What there was at each point, from the inside out, or why that is not known.
-    places: VecDeque<(Point, Result<Vec<Element>, Rejection>)>,
+    places: VecDeque<Place>,
     /// What has the keyboard, and how the core calls it.
     focus: Option<(String, Element)>,
     /// The apps that have been in front.
@@ -58,8 +66,16 @@ impl PhoneDesktop {
     /// What was at this point the last time it was looked at, if anything, and what that was in: the phone checks that it is still there
     /// before it touches it. Where the phone could not say what there is, nothing is touched: it could be the button that pays.
     pub fn seen_at(&self, p: Point) -> Result<Vec<Element>, Rejection> {
-        let seen = self.seen();
-        seen.places.iter().rev().find(|(at, _)| *at == p).map_or(Err(Rejection::UnknownTarget), |(_, lineage)| lineage.clone())
+        self.place(p, |place| place.lineage.clone().and_then(|all| if place.is_unseen { Err(Rejection::StaleTarget) } else { Ok(all) }))
+    }
+
+    /// The same, for a finger that only passes there: it does not matter if the model had not seen it.
+    pub fn passed_at(&self, p: Point) -> Result<Vec<Element>, Rejection> {
+        self.place(p, |place| place.lineage.clone())
+    }
+
+    fn place(&self, p: Point, told: impl FnOnce(&Place) -> Result<Vec<Element>, Rejection>) -> Result<Vec<Element>, Rejection> {
+        self.seen().places.iter().rev().find(|place| place.at == p).map_or(Err(Rejection::UnknownTarget), told)
     }
 
     /// What had the keyboard the last time it was looked at: the phone checks it before it writes.
@@ -115,7 +131,7 @@ impl PhoneDesktop {
     fn is_coming_to(&self, field: Option<&Element>) -> bool {
         let is_recent = self.hands.last().is_some_and(|last| last.done.is_none_or(|done| now_ms() < done + KEYBOARD_MS));
         let seen = self.seen();
-        let Some((_, Ok(touched))) = seen.places.back() else { return false };
+        let Some(Place { lineage: Ok(touched), .. }) = seen.places.back() else { return false };
         let is_there = |field: &Element| touched.iter().any(|e| is_same(e, field) || takes_the_place_of(field, e));
         is_recent && touched.iter().any(takes_text) && !field.is_some_and(is_there)
     }
@@ -135,6 +151,14 @@ fn is_same(one: &Element, other: &Element) -> bool {
     let has_its_id = one.id == other.id;
     let has_lost_its_name = has_its_id && takes_text(one) && (one.label.is_empty() || other.label.is_empty());
     one.role == other.role && (one.label == other.label || has_lost_its_name) && (has_its_id || is_near)
+}
+
+/// Whether a touch at a point would do the same with this under it as with this other one.
+fn reach_the_same(one: &[Element], other: &[Element]) -> bool {
+    match (one.first(), other.first()) {
+        (Some(one), Some(other)) => is_same(one, other),
+        (one, other) => one.is_none() && other.is_none(),
+    }
 }
 
 /// Why nothing is known of what is there.
@@ -228,15 +252,27 @@ impl Desktop for PhoneDesktop {
         last.done.is_none_or(|done| since.is_some_and(|since| since < done + OURS_MS))
     }
 
+    /// The core has just compared the screen with what the model saw, but there can be a text on its way that brings something else here:
+    /// what a search proposes, or the button that sends. So it is looked at before and after.
     fn target(&self, at: Point) -> Target {
+        let before = (!self.hands.rest(false, 0.0)).then(|| self.link.at(at));
         self.hands.rest(false, PATIENCE_MS);
         let state = self.state();
         let lineage = self.link.at(at).map_err(|trouble| unseen(&trouble));
-        let target = state.map_or_else(Target::default, |state| {
-            target(lineage.as_deref().unwrap_or_default(), state.focus.as_ref(), state.app.pid)
-        });
-        keep(&mut self.seen().places, (at, lineage));
+        let now = lineage.as_deref().unwrap_or_default();
+        let is_unseen = before.is_some_and(|before| !before.is_ok_and(|before| reach_the_same(&before, now)));
+        let target = state.map_or_else(Target::default, |state| target(now, state.focus.as_ref(), state.app.pid));
+        keep(&mut self.seen().places, Place { at, lineage, is_unseen });
         target
+    }
+
+    /// There is none. The core asks for it before it compares the screen with what the model saw, if it is going to touch something: it is
+    /// the moment to wait until what was done last is on the screen.
+    fn capsule_window(&self) -> Option<u64> {
+        while self.hands.rest(false, 0.0) && self.hands.is_settling() {
+            sleep_ms(5.0);
+        }
+        None
     }
 
     fn named(&self, name: &str) -> Vec<Control> {
@@ -263,7 +299,7 @@ impl Desktop for PhoneDesktop {
         }
         let Some(field) = &state.focus else { return Target::with(now, vec![], false, String::new()) };
         let mut lineage = vec![now.clone()];
-        if let Some((_, Ok(touched))) = self.seen().places.back() {
+        if let Some(Place { lineage: Ok(touched), .. }) = self.seen().places.back() {
             let is_it = |e: &&Element| is_same(e, field) || takes_the_place_of(field, e);
             lineage.extend(touched.iter().filter(is_it).map(|e| reference(e, state.app.pid)));
         }
@@ -465,5 +501,123 @@ mod tests {
         let many = told((0..50).map(|n| app(&format!("com.example.app{n:02}"), &format!("App {n:02}"))).collect());
         assert_eq!((many.len(), many[0].as_str()), (MOST_APPS, "App 00"));
         assert_eq!(many[MOST_APPS - 1], "and 11 more, that open_app finds too");
+    }
+}
+
+/// With a phone that does what it is asked for, and the core in between.
+#[cfg(test)]
+mod with_a_phone {
+    use super::super::bench::{DONE, TITLE, bench, bench_with};
+    use super::super::fake::{Item, REMINDERS, SETTINGS};
+    use super::*;
+
+    const LOW: [f64; 4] = [16.0, 700.0, 370.0, 44.0];
+
+    /// The phone says that the finger is up before the keyboard is there.
+    #[test]
+    fn what_is_written_waits_for_the_keyboard_of_the_field_that_has_just_been_touched() {
+        let mut bench = bench_with(|phone| {
+            phone.slow_as_a_real_one();
+            let late = 300.0 - phone.lands_ms;
+            phone.when_touched("Title", move |phone| phone.later(late, |phone| phone.keyboard_to("Title")));
+        });
+        bench.does("click 200 142");
+        bench.does("type Milk");
+        assert_eq!(bench.done(), ["tap Title", "type Milk"]);
+        assert_eq!(bench.fake.phone().item("Title").value, "Milk");
+        // One that never comes is not waited for long.
+        bench.fake.phone().hide_keyboard();
+        bench.fake.phone().when_touched("Title", |_| {});
+        bench.looks();
+        bench.does("click 200 142");
+        let from = now_ms();
+        assert_eq!(bench.run("type Bread").reason(), Some(Rejection::FocusChanged));
+        assert!(now_ms() - from < 1_500.0, "{}", now_ms() - from);
+        assert_eq!(bench.done().len(), 3);
+    }
+
+    /// It could be the button that pays.
+    #[test]
+    fn a_place_that_the_phone_says_nothing_about_is_not_touched() {
+        let mut bench = bench();
+        bench.fake.phone().unanswered = vec!["/v1/at"];
+        for line in ["click 340 82", "click 340 82 right", "drag 340 82 100 82", "scroll 200 500 down 5"] {
+            assert_eq!(bench.run(line).reason(), Some(Rejection::UnknownTarget), "{line}");
+        }
+        assert!(bench.fake.orders().is_empty());
+        // That there is nothing is another thing.
+        bench.fake.phone().unanswered.clear();
+        bench.does("click 100 82");
+        assert_eq!(bench.fake.orders().len(), 1);
+    }
+
+    /// Nobody hears the finger of the person: the phone is theirs if something comes that was not asked for.
+    #[test]
+    fn an_app_that_comes_long_after_the_last_order_was_opened_by_the_person() {
+        let mut bench = bench_with(|phone| phone.when_touched("Done", |phone| phone.later(300.0, |phone| phone.open(REMINDERS))));
+        bench.does("click 340 82");
+        bench.looks();
+        let desktop = bench.phone.desktop.clone();
+        let is_in_front = |id: &str| desktop.front_app().unwrap().name == Some(id.to_lowercase());
+        assert!(is_in_front(REMINDERS) && desktop.hears_user());
+        sleep_ms(OURS_MS);
+        assert!(is_in_front(REMINDERS) && desktop.hears_user(), "the same one is still there");
+        bench.fake.phone().open(SETTINGS);
+        sleep_ms(30.0);
+        assert!(is_in_front(SETTINGS) && !desktop.hears_user());
+        // Once the model has seen it and goes on, it is where it has to be.
+        bench.looks();
+        bench.does("click 200 90");
+        assert!(desktop.hears_user());
+    }
+
+    #[test]
+    fn a_notice_of_the_system_is_another_window() {
+        let mut bench = bench();
+        let window = || bench.phone.desktop.front_window().unwrap();
+        let before = window();
+        bench.fake.phone().notice("Notes would like to use your location", &["Allow", "Don't Allow"]);
+        // What the phone has just said is good for some milliseconds.
+        sleep_ms(30.0);
+        let notice = window();
+        assert!(notice.id != before.id && notice.pid != before.pid);
+        assert_eq!((notice.layer, notice.is_own, notice.bounds), (0, false, before.bounds));
+        // «Done» is seen behind it, as it was, and what was for the app does not get to it.
+        assert_eq!(bench.run("click 340 82").reason(), Some(Rejection::WindowChanged));
+        assert_eq!(bench.run("click 200 502").reason(), Some(Rejection::WindowChanged));
+        bench.fake.phone().dismiss();
+        sleep_ms(30.0);
+        bench.does("click 340 82");
+        assert_eq!(bench.done(), ["tap Done"]);
+    }
+
+    /// The core has compared the screen with the image of the model before the phone writes.
+    #[test]
+    fn what_a_text_brings_under_the_finger_is_not_touched() {
+        let mut bench = bench_with(|phone| {
+            phone.slow_as_a_real_one();
+            phone.keyboard_to("Title");
+            phone.when_written("Title", |phone| _ = phone.put(Item::button("Madrid, Spain", [0.0, 200.0, 402.0, 60.0])));
+        });
+        bench.does("type Madrid");
+        assert_eq!(bench.run("click 200 230").reason(), Some(Rejection::StaleTarget));
+        assert_eq!(bench.done(), ["type Madrid"]);
+        // Once the model has seen it, it can be touched. And what is the same as before is touched at once.
+        bench.looks();
+        bench.does("type , Spain");
+        bench.does("click 340 82");
+        assert_eq!(bench.done(), ["type Madrid", "type , Spain", "tap Done"]);
+    }
+
+    #[test]
+    fn a_keyboard_that_comes_up_under_the_finger_is_not_touched() {
+        let mut bench = bench_with(|phone| {
+            phone.slow_as_a_real_one();
+            phone.show(vec![Item::field("Title", TITLE), Item::button("Done", DONE), Item::button("Add", LOW)]);
+        });
+        bench.does("click 200 142");
+        assert!(!bench.run("click 200 722").ran());
+        assert_eq!(bench.done(), ["tap Title"]);
+        assert_eq!(bench.fake.phone().item("Title").value, "");
     }
 }

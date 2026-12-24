@@ -763,8 +763,8 @@ mod tests {
         bench.until(|b| b.frames.checked_at() >= asked);
         let waited = now_ms() - asked;
         assert!((MOVES_MS..MOVES_MS + 600.0).contains(&waited), "{waited}");
-        // And from then on, each picture is one of now.
-        assert!(bench.image_in(300.0).is_some());
+        // And from then on, each picture is one of now: it is not waited for again.
+        assert!(bench.image_in(MOVES_MS - 300.0).is_some());
     }
 
     #[test]

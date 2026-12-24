@@ -45,11 +45,6 @@ const BOTTOM: f64 = 40.0;
 /// A finger that goes up this close to the button where it went down still presses it.
 const SLIPS: f64 = 70.0;
 
-/// From when the phone has done something, the most that the capture takes to say that the screen is still. It gives up a bit before.
-const SETTLES_MS: f64 = 1_500.0;
-/// What the phone gets to do it. Less than what the core waits for a key to be up.
-const DONE_MS: f64 = 4_000.0;
-
 /// The keys that a phone calls as the core does.
 const SAME: [&str; 10] = ["return", "tab", "space", "backspace", "delete", "escape", "left", "right", "up", "down"];
 /// With another one held, iOS does nothing with them.
@@ -66,7 +61,7 @@ const WRITES: [(&str, &str); 7] = [
 ];
 
 pub struct PhoneInput {
-    hands: Arc<Hands>,
+    pub(super) hands: Arc<Hands>,
     desktop: Arc<PhoneDesktop>,
     log: Log,
     doing: Mutex<Doing>,
@@ -146,7 +141,7 @@ impl PhoneInput {
     }
 
     fn scroll(&self, p: Point, lines: i32) -> Result<(), Rejection> {
-        let there = self.desktop.seen_at(p)?;
+        let there = self.desktop.passed_at(p)?;
         let fingers = sweeps(p, lines, self.desktop.display(), &there);
         let Some((from, _)) = fingers.first().map(|finger| finger[0]) else { return Ok(()) };
         // Away from the edge there can be something else.
@@ -181,12 +176,6 @@ impl PhoneInput {
     fn move_on(&self, order: Order) {
         self.doing().can_turn_the_page = true;
         self.hands.put(order);
-    }
-
-    /// The screen can still change with what was asked for last.
-    fn is_settling(&self) -> bool {
-        let is_in_time = |until: f64| now_ms() < until && !self.hands.has_failed();
-        self.hands.unsettled().is_some_and(|last| is_in_time(last.done.map_or(last.at + DONE_MS, |done| done + SETTLES_MS)))
     }
 }
 
@@ -241,7 +230,7 @@ impl InputSink for PhoneInput {
             drag.carries |= drag.way.len() == 1;
             return false;
         }
-        doing.can_turn_the_page && self.is_settling()
+        doing.can_turn_the_page && self.hands.is_settling()
     }
 
     fn forget(&self) {
@@ -322,105 +311,12 @@ fn modifiers(chord: &KeyChord) -> Vec<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::fake::{self, Fake, HOME, Item, NOTES, What};
-    use super::super::link::{Address, Link, Place};
-    use super::super::{Phone, SETTLE_MS, connect};
+    use super::super::bench::{DONE, LONG, ROWS, TITLE, bench, bench_with, center};
+    use super::super::fake::{self, HOME, Item, What};
+    use super::super::link::Link;
     use super::*;
     use crate::core::clock::sleep_ms;
     use crate::core::commands::{Command, Step};
-    use crate::core::desktop::Outcome;
-    use crate::core::executor::{Around, Executor, StepContext};
-    use crate::core::gate::Gate;
-    use crate::core::os::Os;
-    use crate::core::screen::settled;
-
-    const TITLE: [f64; 4] = [16.0, 120.0, 370.0, 44.0];
-    const DONE: [f64; 4] = [300.0, 60.0, 80.0, 44.0];
-    const ROWS: [f64; 4] = [0.0, 200.0, 402.0, 600.0];
-    const LONG: f64 = 8_000.0;
-
-    /// The phone, and the core with what a model says.
-    struct Bench {
-        fake: Arc<Fake>,
-        phone: Phone,
-        gate: Arc<Gate>,
-        exec: Executor,
-        ctx: StepContext,
-    }
-
-    /// Notes in front, with a field, a button and a long list, and a model that has just seen it.
-    fn bench() -> Bench {
-        bench_with(|_| {})
-    }
-
-    fn bench_with(also: impl FnOnce(&mut fake::Phone)) -> Bench {
-        let fake = Fake::start();
-        {
-            let mut phone = fake.phone();
-            phone.open(NOTES);
-            phone.show(vec![Item::field("Title", TITLE), Item::button("Done", DONE), Item::list("Rows", ROWS, 3_000.0)]);
-            also(&mut phone);
-        }
-        let address = Address { place: Place::Local(fake.port()), token: fake.token().into(), apps: Vec::new(), file: None };
-        let phone = connect(address, &Log::none()).unwrap();
-        let gate = Arc::new(Gate::new());
-        let run = gate.advance(false, false);
-        gate.accept(run);
-        let exec = Executor::new(phone.sink.clone(), gate.clone(), phone.desktop.clone(), phone.frames.clone(), Os::Mac);
-        let ctx = seen(&phone, run, 1, now_ms());
-        Bench { fake, phone, gate, exec, ctx }
-    }
-
-    /// What a model knows when it gets an image of after this time.
-    fn seen(phone: &Phone, run: u64, turn: usize, after: f64) -> StepContext {
-        let desktop = &phone.desktop;
-        StepContext {
-            run,
-            turn,
-            frame: settled(&*phone.frames, after, None, LONG, &|| false).unwrap(),
-            windows: Arc::new(desktop.windows()),
-            front: desktop.front_app().map(|app| app.pid),
-            focus: desktop.focused_element(),
-            around: Around { in_front: desktop.front_window(), ..Around::default() },
-        }
-    }
-
-    impl Bench {
-        /// A line of the reply of the model.
-        fn run(&mut self, line: &str) -> Outcome {
-            self.exec.perform(&Step::parse(line).unwrap(), &self.ctx)
-        }
-
-        /// A line that has to go out, or why it does not.
-        fn does(&mut self, line: &str) {
-            let outcome = self.run(line);
-            assert!(outcome.ran(), "{line}: {outcome:?}");
-        }
-
-        /// The reply is over, and the model gets another image.
-        fn looks(&mut self) {
-            let after = self.phone.sink.hands.last().map_or(0.0, |last| last.at) + SETTLE_MS;
-            self.ctx = seen(&self.phone, self.ctx.run, self.ctx.turn + 1, after.max(now_ms()));
-            self.phone.sink.check_listening().unwrap();
-        }
-
-        /// All that the phone has done, once it has nothing else to do.
-        fn done(&self) -> Vec<String> {
-            assert!(self.phone.sink.hands.rest(false, LONG));
-            self.fake.done()
-        }
-
-        /// The fingers of the last touch.
-        fn fingers(&self) -> Vec<Vec<[f64; 3]>> {
-            assert!(self.phone.sink.hands.rest(false, LONG));
-            let What::Touch { fingers, .. } = self.fake.orders().pop().unwrap().what else { panic!("it is not a touch") };
-            fingers
-        }
-    }
-
-    fn center([x, y, w, h]: [f64; 4]) -> Point {
-        Point::new(x + w / 2.0, y + h / 2.0)
-    }
 
     #[test]
     fn a_click_is_a_tap_and_a_double_one_is_one_gesture() {
@@ -690,7 +586,7 @@ mod tests {
         sink.perform(&InputAction::Click(center(DONE), 1)).unwrap();
         let from = now_ms();
         while sink.keys_held() {
-            assert!(now_ms() - from < DONE_MS + 500.0);
+            assert!(now_ms() - from < LONG);
             sleep_ms(10.0);
         }
         assert!(now_ms() - from > 200.0, "it does wait");

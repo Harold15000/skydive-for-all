@@ -18,6 +18,10 @@ const OTHER_TAP_MS: f64 = 12.0;
 /// The most letters in an order. Nothing stops one that has begun, and each one takes the phone a quarter of a second more than its
 /// letters.
 const MOST_LETTERS: usize = 64;
+/// From when the phone has done something, the most that the capture takes to say that the screen is still. It gives up a bit before.
+const SETTLES_MS: f64 = 1_500.0;
+/// What the phone gets to do it. Less than what the core waits for a key to be up.
+const DONE_MS: f64 = 4_000.0;
 
 /// The last thing that was asked for, of what has begun or will: what was forgotten before it began was not.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -224,9 +228,10 @@ impl Hands {
         self.last().filter(|last| !self.has_settled(last))
     }
 
-    /// Whether there is something that was not done, and nobody has been told.
-    pub fn has_failed(&self) -> bool {
-        self.shared.queue().failed.is_some()
+    /// Whether the screen can still change with it. If it was not done, there is nothing to wait for.
+    pub fn is_settling(&self) -> bool {
+        let is_in_time = |until: f64| now_ms() < until && self.shared.queue().failed.is_none();
+        self.unsettled().is_some_and(|last| is_in_time(last.done.map_or(last.at + DONE_MS, |done| done + SETTLES_MS)))
     }
 
     /// The last thing that was not done, once.
