@@ -202,6 +202,12 @@ fn done(_: &Request) -> Vec<String> {
     vec!["done".into()]
 }
 
+/// Whether the model has what was found for the order. With a busy computer the search takes longer than an order waits, and what
+/// it finds goes with a later image.
+fn has_found(r: &Request) -> bool {
+    r.history.iter().any(|m| m.content.starts_with(FOUND_LEAD))
+}
+
 #[test]
 fn with_nothing_set_the_request_is_the_one_of_always() {
     let frame = Arc::new(Frame::from_image(Bgra::filled(400, 200, 200, 200, 200), DISPLAY, now_ms()));
@@ -592,15 +598,18 @@ fn what_is_found_goes_with_the_words_and_cannot_pass_for_them() {
 fn a_long_order_keeps_what_was_found_for_it() {
     let fake = Fake::start(|path, _| full(path, json!([{"text": "Alma: 5 Lirio street", "from": "contacts"}])));
     let step = AtomicUsize::new(0);
-    let s = session(folder("long-order"), &format!("context_service = {}", fake.url), move |_| {
+    let s = session(folder("long-order"), &format!("context_service = {}", fake.url), move |r| {
+        if step.load(Ordering::SeqCst) == 0 && !has_found(r) {
+            return vec!["wait 20".into()];
+        }
         let n = step.fetch_add(1, Ordering::SeqCst);
         if n < 24 { vec![format!("click {} 50", 20 + n * 10)] } else { vec!["done".into()] }
     });
     let requests = s.order("write the address of Alma in each row");
-    // The ones that go whole: the first one, and the one after it is shortened.
+    // The ones that go whole: the first one, which can go before the search ends, and the one after it is shortened.
     let whole: Vec<String> = requests.iter().filter(|r| r.get("previous_response_id").is_none()).map(Value::to_string).collect();
     assert!(whole.len() > 1 && whole.last().unwrap().contains("The task so far."), "{}", whole.len());
-    assert!(whole.iter().all(|r| r.matches("5 Lirio street").count() == 1));
+    assert_eq!(whole.last().unwrap().matches("5 Lirio street").count(), 1);
 }
 
 #[test]
@@ -673,7 +682,11 @@ fn the_words_that_come_while_an_order_ends_are_searched_for_their_own() {
         full(path, if body["words"].as_str().unwrap_or("").contains("dentist") { json!([{"text": "Dentist, 17:30"}]) } else { json!([]) })
     });
     let s = session(folder("ending"), &format!("context_service = {}", fake.url), |r| {
-        if r.history.iter().any(|m| m.content.contains("Instruction: when")) { vec!["wait 60".into(), "done".into()] } else { vec!["wait 300".into(), "done".into()] }
+        if has_found(r) {
+            return done(r);
+        }
+        let is_second = r.history.iter().any(|m| m.content.contains("Instruction: when"));
+        if is_second { vec!["wait 20".into()] } else { vec!["wait 300".into(), "done".into()] }
     });
     s.brain.submit("open the shop");
     s.until("a request", || !s.model.requests.lock().unwrap().is_empty());
@@ -692,7 +705,11 @@ fn an_order_that_goes_on_keeps_what_was_found_for_it() {
         full(path, if body["words"].as_str().unwrap_or("").contains("sister") { json!([{"text": "Alma: 5 Lirio street"}]) } else { json!([]) })
     });
     let s = session(folder("goes-on"), &format!("context_service = {}", fake.url), |r| {
-        if r.history.iter().any(|m| m.content.contains("was interrupted")) { vec!["wait 60".into(), "done".into()] } else { vec!["wait 400".into(), "done".into()] }
+        match r.history.iter().any(|m| m.content.contains("was interrupted")) {
+            true if has_found(r) => done(r),
+            true => vec!["wait 20".into()],
+            false => vec!["wait 400".into(), "done".into()],
+        }
     });
     s.brain.submit("write the address of my sister");
     s.until("the search", || !s.logged("context_searched").is_empty());
@@ -877,7 +894,8 @@ fn what_could_not_be_told_goes_with_the_next_one() {
     let fake = Fake::start(move |path, _| if path == "/done" && !is_up.load(Ordering::SeqCst) { (500, json!({})) } else { full(path, json!([])) });
     let s = session(folder("told-later"), &format!("context_service = {}", fake.url), done);
     s.order("open the shop");
-    s.until("the failure", || !fake.asked("/done").is_empty());
+    // The second order can end before the first one is known to have failed, and then both wait for a third one.
+    s.until("the failure", || !fake.asked("/done").is_empty() && !s.brain.lessons.context.lock().telling);
     up.store(true, Ordering::SeqCst);
     s.order("open the door");
     s.until("both", || fake.asked("/done").len() >= 3);
