@@ -621,7 +621,8 @@ fn the_user_is_listened_to_for_as_long_as_it_is_checked() {
     until("told", || s.has(EventKind::Told));
     assert_eq!(s.desktop.expected.load(Ordering::SeqCst), 1);
     s.ending();
-    assert_eq!((looked.lock().unwrap().len(), s.desktop.expected.load(Ordering::SeqCst)), (2, 3));
+    assert_eq!(looked.lock().unwrap().len(), 2);
+    assert!(s.desktop.expected.load(Ordering::SeqCst) >= 3);
     s.brain.shutdown();
 }
 
@@ -643,13 +644,171 @@ fn what_the_check_sees_missing_and_cannot_do_is_said() {
 /// A model that is never happy with it would press the same key until it runs out of requests.
 #[test]
 fn what_never_looks_right_is_not_done_for_ever() {
-    let mut model = ScriptedModel::new(|r| vec![if is_check(r) { "key enter" } else { "click 100 50" }.into(), "done".into()]);
+    let mut model = ScriptedModel::new(|r| vec![if is_check(r) { "key tab" } else { "click 100 50" }.into(), "done".into()]);
     model.line_ms = 5.0;
     let s = answering(model);
     s.brain.submit("pulsa el botón");
     let end = s.ending();
-    assert_eq!(s.sent(), [InputAction::Click(Point::new(100.0, 50.0), 1), key("return"), key("return")]);
-    assert_eq!((end.kind, end.note.as_deref()), (EventKind::FinishedUnverified, Some("It may not be finished: something still looked missing.")));
+    assert_eq!(s.sent(), [click(100.0, 50.0), key("tab"), key("tab")]);
+    assert_eq!((end.kind, end.note.as_deref()), STILL_MISSING);
+    s.brain.shutdown();
+}
+
+const STILL_MISSING: (EventKind, Option<&str>) =
+    (EventKind::FinishedUnverified, Some("It may not be finished: something still looked missing."));
+
+fn click(x: f64, y: f64) -> InputAction {
+    InputAction::Click(Point::new(x, y), 1)
+}
+
+/// It presses the button, the screen answers and the user is told; the check goes on from there.
+fn told_of(model: ScriptedModel) -> (Session, Arc<Screen>) {
+    let (s, screen) = quiet(model);
+    s.brain.submit("pulsa el botón y saluda");
+    until("the click", || !s.sent().is_empty());
+    screen.show(Screen::with(60));
+    until("told", || s.has(EventKind::Told));
+    (s, screen)
+}
+
+/// The check puts something right with nobody at the computer, and then the user goes on with their things: they were told that it
+/// was done. Where only Esc stops a task, or nobody hears the keys (some Linux), nothing else would stop it.
+#[test]
+fn what_the_check_puts_right_gives_way_when_the_user_comes_back() {
+    const MORE: &[&[&str]] = &[PRESSED, &["key tab", "wait 300", "type hola", "done"]];
+    // The next request would take an image of what they do.
+    const LOOKS: &[&[&str]] = &[PRESSED, &["key tab", "wait 300"]];
+    let (key_down, moves) = (Some(Rejection::TakeoverKey), Some(Rejection::TakeoverMove));
+    // None: nobody would tell any more.
+    for (replies, comes_back) in [(MORE, key_down), (MORE, moves), (MORE, None), (LOOKS, key_down)] {
+        let (s, _) = told_of(slowly(100.0, replies));
+        until("it puts something right", || s.sent().contains(&key("tab")));
+        match comes_back {
+            Some(what) => _ = s.brain.user_input(what, false),
+            None => s.desktop.is_deaf.store(true, Ordering::SeqCst),
+        }
+        let end = s.ending();
+        let case = format!("{comes_back:?} {:?}", replies[1]);
+        assert_eq!(s.sent(), [click(100.0, 50.0), key("tab")], "{case}");
+        assert_eq!((end.kind, end.note.as_deref()), STILL_MISSING, "{case}");
+        assert_eq!(s.model.requests.lock().unwrap().len(), 2, "{case}");
+        s.brain.shutdown();
+    }
+}
+
+/// In the middle of a text, the rest of it does not go in among what they write.
+#[test]
+fn what_it_writes_to_put_something_right_is_cut_when_the_user_comes_back() {
+    let turn = AtomicUsize::new(0);
+    let mut model = ScriptedModel::new(move |_| match turn.fetch_add(1, Ordering::SeqCst) {
+        0 => PRESSED.iter().map(|line| line.to_string()).collect(),
+        _ => vec![format!("type {}", "hola ".repeat(390)), "done".into()],
+    });
+    model.line_ms = 5.0;
+    let (s, _) = told_of(model);
+    until("it writes", || s.sent().len() > 3);
+    s.brain.user_input(Rejection::TakeoverKey, false);
+    let end = s.ending();
+    assert!(s.sent().len() < 150, "{} of 244 pieces", s.sent().len());
+    assert_eq!((end.kind, end.note.as_deref()), STILL_MISSING);
+    s.brain.shutdown();
+}
+
+/// They ask for more while it puts something right: they know that it is at work, wherever their hands are.
+#[test]
+fn what_is_asked_for_while_something_is_put_right_is_done() {
+    let (s, _) = told_of(slowly(100.0, &[PRESSED, &["key tab", "wait 1000"], &["key escape", "done"]]));
+    until("it puts something right", || s.sent().contains(&key("tab")));
+    s.brain.user_input(Rejection::TakeoverMove, false);
+    s.brain.submit("y cierra el aviso");
+    assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
+    assert_eq!(s.sent(), [click(100.0, 50.0), key("tab"), key("escape")]);
+    s.brain.shutdown();
+}
+
+/// A guide that said `done` too soon.
+const GUIDE: &[&str] = &["circle 100 50 20", "wait_user 80 30 40 40"];
+
+/// The check goes on with it: they are told that it waits for them, and what they do then is that step.
+#[test]
+fn a_guide_that_was_not_over_goes_on() {
+    let (s, _) = told_of(slowly(100.0, &[PRESSED, GUIDE, &["key tab", "done"]]));
+    waiting(&s, 1);
+    *s.desktop.pointer.lock().unwrap() = Some(Point::new(100.0, 50.0));
+    assert!(s.brain.inner.user_input(Rejection::TakeoverClick, true));
+    assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
+    assert_eq!(s.sent(), [click(100.0, 50.0), key("tab")]);
+    s.brain.shutdown();
+}
+
+/// With the user at something else, nothing comes up over it, and nobody waits for them without a word.
+#[test]
+fn a_guide_that_was_not_over_does_not_get_in_the_way() {
+    let (s, _) = told_of(slowly(300.0, &[PRESSED, GUIDE]));
+    until("the check", || s.model.requests.lock().unwrap().len() == 2);
+    s.brain.user_input(Rejection::TakeoverMove, true);
+    let end = s.ending();
+    assert_eq!((end.kind, end.note.as_deref()), STILL_MISSING, "{:?}", s.kinds());
+    assert!(s.logged("mark").is_empty() && s.logged("user_wait").is_empty());
+    s.brain.shutdown();
+}
+
+/// The check tidies up. That is nothing that was missing, so the user hears nothing of it, wherever their hands are.
+#[test]
+fn a_mark_that_the_check_takes_away_is_nothing_to_tell() {
+    const ROUND_IT: &[&str] = &["click 100 50", "circle 60 140 20", "done"];
+    let (s, _) = told_of(slowly(300.0, &[ROUND_IT, &["clear_marks", "done"]]));
+    until("the check", || s.model.requests.lock().unwrap().len() == 2);
+    s.brain.user_input(Rejection::TakeoverMove, true);
+    assert_eq!(s.ending().kind, EventKind::Finished);
+    let after: Vec<EventKind> = s.kinds().into_iter().skip_while(|k| *k != EventKind::Told).collect();
+    assert_eq!(after, [EventKind::Told, EventKind::Finished]);
+    s.brain.shutdown();
+}
+
+/// Some Linux only listens to the user for some seconds each time that it is asked for, and a reply can take longer. They write
+/// meanwhile, and by the time that something is put right they are reading what they have written.
+#[test]
+fn what_the_user_does_while_a_long_reply_comes_is_heard() {
+    const LISTENS_MS: f64 = 2_000.0;
+    let turn = AtomicUsize::new(0);
+    let mut model = ScriptedModel::new(move |_| {
+        let (ms, reply): (f64, &[&str]) = match turn.fetch_add(1, Ordering::SeqCst) {
+            0 => (0.0, PRESSED),
+            1 => (3_400.0, &["wait 100"]),
+            _ => (300.0, &["click 300 150", "done"]),
+        };
+        sleep_ms(ms);
+        reply.iter().map(|line| line.to_string()).collect()
+    });
+    model.line_ms = 5.0;
+    let (s, screen) = quiet(model);
+    let watcher = Arc::downgrade(&s.desktop);
+    std::thread::spawn(move || {
+        let (mut asked, mut at) = (0, f64::NEG_INFINITY);
+        while let Some(desktop) = watcher.upgrade() {
+            let times = desktop.expected.load(Ordering::SeqCst);
+            if times != asked {
+                (asked, at) = (times, now_ms());
+            }
+            desktop.is_deaf.store(now_ms() - at > LISTENS_MS, Ordering::SeqCst);
+            drop(desktop);
+            sleep_ms(5.0);
+        }
+    });
+    s.brain.submit("pulsa el botón");
+    until("the click", || !s.sent().is_empty());
+    screen.show(Screen::with(60));
+    until("the check", || s.model.requests.lock().unwrap().len() == 2);
+    sleep_ms(2_800.0);
+    let is_heard = s.desktop.hears_user();
+    if is_heard {
+        s.brain.user_input(Rejection::TakeoverKey, false);
+    }
+    screen.show(with_a_box(60));
+    assert_eq!(s.ending().kind, EventKind::FinishedUnverified, "{:?}", s.kinds());
+    assert!(is_heard);
+    assert_eq!(s.sent(), [click(100.0, 50.0)]);
     s.brain.shutdown();
 }
 

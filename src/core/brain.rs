@@ -571,6 +571,10 @@ impl Brain {
             if check.speaking.load(Ordering::SeqCst) {
                 return Err(Refusal::new("speaking", "the user started speaking", Rejection::Superseded));
             }
+            check.keep_listening();
+            if check.has_come_back() {
+                return Err(Refusal::new("cancelled", "the user has gone on with something else", Rejection::Cancelled));
+            }
             Ok(())
         });
         // Reflection asks if something is running without taking its own lock; to cut it immediately, the brain warns
@@ -1053,6 +1057,7 @@ impl Inner {
         self.start_guide();
         {
             let s = self.lock();
+            self.hands.are_awaited();
             self.emit(&s, Event::new(EventKind::Waiting, run).turn(turn));
         }
         let mut wait = target.map_or_else(|| json!({}), |a| Shape::Box(a).numbers());
@@ -1662,6 +1667,7 @@ if it is still to be done, or end the task."
             s.close_up = None;
             s.verifying = false;
             s.told = None;
+            self.hands.are_awaited();
             s.mended = 0;
             s.scrolled_from = None;
             s.earlier_screens = EarlierScreens::default();
@@ -1724,6 +1730,7 @@ if it is still to be done, or end the task."
             loop {
                 while self.must_hold() {
                     sleep_ms(10.0);
+                    self.keep_listening();
                     if self.shut.load(Ordering::SeqCst) {
                         return Err(TaskError::Cancelled);
                     }
@@ -1790,6 +1797,14 @@ if it is still to be done, or end the task."
             if !is_calm && frame.as_ref().is_some_and(|frame| self.is_out_of_sight(&frame.geometry.display)) {
                 self.conclude_unchecked(&mut self.lock());
                 return Ok(());
+            }
+            if self.has_come_back() {
+                let mut s = self.lock();
+                if s.pending.is_empty() && !self.stopping() {
+                    let ending = if s.verifying { Ending::Unverified(String::new()) } else { Ending::Missing };
+                    self.conclude(&mut s, ending);
+                    return Ok(());
+                }
             }
             if self.stopping() {
                 break;
@@ -1967,8 +1982,8 @@ if it is still to be done, or end the task."
                     }
                     // The screen changed while the model assumed the old one was done. Once the user has been told and has their
                     // hands on the computer, or can have them, it is what they do that changes it.
-                    let is_of_the_task = s.told.as_ref().is_none_or(|told| self.is_free(told));
-                    let is_outdated = is_of_the_task && exec.has_changed_much(&result.frame) && !self.is_only_marks(&result.frame);
+                    let is_outdated =
+                        self.is_of_the_task(&s) && exec.has_changed_much(&result.frame) && !self.is_only_marks(&result.frame);
                     if matches!(ending, Ending::Done(_)) && is_outdated && (s.verifying || !s.acted) {
                         let count = if s.verifying {
                             s.looks += 1;
@@ -2189,6 +2204,7 @@ have changed things since, so only the new image counts. Never repeat what was s
         if !s.pending.is_empty() {
             s.earlier_screens = EarlierScreens::default();
             s.idle_switches = 0;
+            self.hands.are_awaited();
         }
         let pending = merge_more(std::mem::take(&mut s.pending));
         for (index, words) in pending.iter().enumerate() {
@@ -2563,6 +2579,7 @@ have changed things since, so only the new image counts. Never repeat what was s
                         woke_up = true;
                         break;
                     }
+                    self.keep_listening();
                     continue;
                 }
                 Err(RecvTimeoutError::Disconnected) => break,
@@ -2738,6 +2755,27 @@ have changed things since, so only the new image counts. Never repeat what was s
                 stage.has_acted();
             }
             let mut s = self.lock();
+            // The check only looks, until it finds that something is missing. Once the user has been told, that goes for what comes up
+            // on their screen too, and what is put right gives way to them.
+            let is_felt = behind::is_felt(&step.command);
+            if is_felt && (s.told.is_some() || s.verifying && step.command.sends_input()) {
+                let is_as_seen = s.told.is_none() || {
+                    drop(s);
+                    let is_as_seen = exec.is_as_seen(&frame);
+                    s = self.lock();
+                    is_as_seen
+                };
+                if !self.mend(&mut s, is_as_seen) {
+                    ending = Some(Ending::Missing);
+                    results.push(format!("{}: not run, only looking was allowed", step.name));
+                    break;
+                }
+            }
+            if is_felt && self.has_come_back() {
+                ending = Some(Ending::Missing);
+                results.push(format!("{}: not run, the user has gone on with something else", step.name));
+                break;
+            }
             match &step.command {
                 Command::CancelCurrentTask => {
                     // The newest words decide.
@@ -2979,19 +3017,6 @@ have changed things since, so only the new image counts. Never repeat what was s
                     results.push("inspect: see the new image".into());
                 }
                 _ => {}
-            }
-            if s.verifying && step.command.sends_input() {
-                let is_as_seen = s.told.is_none() || {
-                    drop(s);
-                    let is_as_seen = exec.is_as_seen(&frame);
-                    s = self.lock();
-                    is_as_seen
-                };
-                if !self.mend(&mut s, is_as_seen) {
-                    ending = Some(Ending::Missing);
-                    results.push(format!("{}: not run, only looking was allowed", step.name));
-                    break;
-                }
             }
             // These end the response: what follows would not know its outcome.
             if !step.command.sends_input() && step.name != "wait" {
@@ -3352,6 +3377,7 @@ on the current screen, or note what you need from it first."
     /// Each turn has at most one final event.
     fn end(&self, s: &mut State, run: u64, mut event: Event, failure: Option<&str>) {
         let told = s.told.take();
+        self.hands.are_awaited();
         let is_unseen = told.as_ref().is_some_and(|t| t.is_dropped);
         if let Some(told) = told {
             told.closes(&mut event);
