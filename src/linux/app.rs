@@ -219,6 +219,8 @@ fn session(data: &Path, show: bool) -> Result<(), String> {
     desktop.set_capsule(capsule.clone());
 
     let (talker, stopper, helper) = (shell.clone(), shell.clone(), shell.clone());
+    // What is done with this mouse is not done on the phone.
+    let on_computer = phone.is_none();
     let watch = UserWatch::start(
         compositor.clone(),
         // Who uses this computer does not get in the way of the phone.
@@ -227,7 +229,11 @@ fn session(data: &Path, show: bool) -> Result<(), String> {
         Handlers {
             talk: Box::new(move |g| talker.talk(g)),
             stop: Box::new(move |r| stopper.takeover(r)),
-            input: Box::new(move |what| helper.user_input(what)),
+            input: Box::new(move |what| {
+                if on_computer {
+                    helper.user_input(what);
+                }
+            }),
         },
     )?;
     log.write("watch_started", json!({"source": watch.source().name()}));

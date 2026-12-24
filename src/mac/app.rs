@@ -228,6 +228,8 @@ fn session(data: &Path, show: bool) -> Result<(), String> {
     *desktop.capsule.lock().unwrap_or_else(|e| e.into_inner()) = capsule.window();
 
     let (talker, stopper, helper) = (shell.clone(), shell.clone(), shell.clone());
+    // What is done with this mouse is not done on the phone.
+    let on_computer = phone.is_none();
     super::hooks::set_talk_key(Some(config.talk_key));
     let hooks = Hooks::start(
         // Who uses this Mac does not get in the way of the phone.
@@ -235,7 +237,11 @@ fn session(data: &Path, show: bool) -> Result<(), String> {
         Handlers {
             talk: Box::new(move |g| talker.talk(g)),
             stop: Box::new(move |r| stopper.takeover(r)),
-            input: Box::new(move |what| helper.user_input(what)),
+            input: Box::new(move |what| {
+                if on_computer {
+                    helper.user_input(what);
+                }
+            }),
         },
     )?;
     let sink: Arc<dyn InputSink> = match &phone {
