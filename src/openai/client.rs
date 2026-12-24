@@ -10,7 +10,7 @@ use super::http;
 use super::key::Key;
 use super::net::{self, Url};
 use super::reply::{self, Reply, Usage};
-use super::socket::{ResponsesSocket, SocketError, Timeouts};
+use super::socket::{ResponsesSocket, SILENCE, SocketError, Timeouts};
 use super::spend::Spend;
 use super::ws::Ws;
 use crate::core::clock::now_ms;
@@ -39,6 +39,7 @@ pub struct OpenAi {
     /// `https://api.openai.com/v1` or that of a fake server.
     base: Url,
     socket: Arc<ResponsesSocket>,
+    timeouts: Timeouts,
     spend: Arc<Spend>,
     /// The server does not accept `service_tier` for this model: do not send it anymore.
     tier_refused: Arc<AtomicBool>,
@@ -52,10 +53,14 @@ pub struct OpenAi {
 
 impl OpenAi {
     pub fn new(key: Key, base: &str, model: &str, spend: Arc<Spend>, log: Log) -> Result<Arc<OpenAi>, String> {
+        OpenAi::tuned(key, base, model, spend, log, Timeouts::default())
+    }
+
+    /// The same, with other time limits.
+    pub fn tuned(key: Key, base: &str, model: &str, spend: Arc<Spend>, log: Log, timeouts: Timeouts) -> Result<Arc<OpenAi>, String> {
         let base = Url::parse(base)?;
         let socket_url = Url { tls: base.tls, host: base.host.clone(), port: base.port, path: format!("{}/responses", base.path.trim_end_matches('/')) };
         let connect_key = key.clone();
-        let timeouts = Timeouts::default();
         let connect = Box::new(move || {
             let auth = connect_key.bearer();
             Ws::connect(&socket_url, &[("Authorization", auth.as_str())], timeouts.handshake as u64)
@@ -72,6 +77,7 @@ impl OpenAi {
             key,
             base,
             socket,
+            timeouts,
             spend,
             tier_refused: Arc::new(AtomicBool::new(false)),
             last_request: Mutex::new(None),
@@ -103,8 +109,29 @@ impl OpenAi {
         }
     }
 
-    /// The full context over HTTPS, with the response in streaming.
-    fn read_http(&self, request: &Request, log: &Log, cancel: &AtomicBool, sink: &mut dyn ReplySink) -> Result<(), ModelError> {
+    /// The full context over HTTPS. As over the socket, what gets no word in `silence` is asked for again, once.
+    fn ask_http(&self, request: &Request, log: &Log, cancel: &AtomicBool, sink: &mut dyn ReplySink) -> Result<(), ModelError> {
+        let is_slow = self.tier_refused.load(Ordering::SeqCst);
+        let silence = if is_slow { self.timeouts.gap } else { self.timeouts.silence(&request.options) };
+        match self.read_http(request, silence, log, cancel, sink) {
+            Err(e) if e.code == SILENCE => {
+                log.write("request_retried", json!({"reason": SILENCE}));
+                self.read_http(request, self.timeouts.gap, log, cancel, sink)
+            }
+            result => result,
+        }
+    }
+
+    /// The full context over HTTPS, with the response in streaming. The error is `SILENCE` if it did not start in that time,
+    /// when that is less than what a reply can be stopped (`Timeouts::gap`).
+    fn read_http(
+        &self,
+        request: &Request,
+        silence: f64,
+        log: &Log,
+        cancel: &AtomicBool,
+        sink: &mut dyn ReplySink,
+    ) -> Result<(), ModelError> {
         let mut body = request.body(None, true);
         self.strip_tier(&mut body);
         let bytes = body.to_string();
@@ -123,13 +150,14 @@ impl OpenAi {
             }
             if response.status == 400 && text.contains("service_tier") && !self.tier_refused.swap(true, Ordering::SeqCst) {
                 log.write("request_retried", json!({"reason": "tier_refused"}));
-                return self.read_http(request, log, cancel, sink);
+                return self.read_http(request, self.timeouts.gap, log, cancel, sink);
             }
             return Err(reply::from_status(response.status, &text));
         }
         let mut reply = Reply::default();
         loop {
-            match response.line(cancel, 60_000.0) {
+            let limit = if reply.has_output { self.timeouts.gap } else { silence };
+            match response.line(cancel, limit) {
                 Ok(Some(line)) => {
                     let Some(data) = line.strip_prefix("data:") else { continue };
                     let Ok(event) = serde_json::from_str::<Value>(data.trim()) else { continue };
@@ -147,6 +175,8 @@ impl OpenAi {
                     self.finish_unread(response, &request.options.model, log, "turn", false);
                     return Ok(());
                 }
+                // Its connection closes here, which cancels it.
+                Err(e) if net::is_later(&e) && limit < self.timeouts.gap => return Err(ModelError::new(SILENCE, "")),
                 Err(e) => return Err(reply::error(if net::is_later(&e) { "timeout" } else { "stream_ended" })),
             }
         }
@@ -219,7 +249,7 @@ impl OpenAi {
             let started = now_ms();
             let mut first = First(None);
             let quiet = Log::none();
-            let result = me.read_http(&request, &quiet, &me.retired, &mut first);
+            let result = me.read_http(&request, me.timeouts.gap, &quiet, &me.retired, &mut first);
             let mut fields = json!({"ok": result.is_ok() && !me.retired.load(Ordering::SeqCst)});
             if let Some(at) = first.0 {
                 fields["first_output_ms"] = json!(((at - started) * 10.0).round() / 10.0);
@@ -276,7 +306,7 @@ impl Model for OpenAi {
                     return Ok(());
                 }
                 goes_whole();
-                self.read_http(request, log, cancel, sink)
+                self.ask_http(request, log, cancel, sink)
             }
         }
     }
