@@ -2,9 +2,13 @@
 //! f343f64), with two new commands for cross-session memory: `learn` and `lessons_rewrite`, and the marks on
 //! the screen. Coordinates are pixels in the image the model saw.
 
+mod drawing;
+
 use super::geometry::{Point, Rect};
 use super::marks::Shape;
 use super::os::Os;
+use super::pen::PenChange;
+use super::style::Style;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClickKind {
@@ -201,6 +205,10 @@ pub enum Command {
     Follow(Rect),
     /// Something to draw when an event occurs. Only draws: never sends input.
     Cue(CueOn, Box<Step>),
+    /// Move the mark with that name along these points, in these milliseconds.
+    Glide { id: String, path: Vec<Point>, ms: f64, repeats: bool },
+    /// What the user asks to change of how everything is drawn.
+    Pen(PenChange),
     /// Wait for the user to take the step, with a click in the zone if given.
     WaitUser(Option<Rect>),
     /// The same for a step done with the keyboard.
@@ -274,6 +282,8 @@ impl Command {
                 | Command::Strike(_)
                 | Command::Follow(_)
                 | Command::Cue(..)
+                | Command::Glide { .. }
+                | Command::Pen(_)
         )
     }
 
@@ -300,6 +310,8 @@ pub struct Step {
     pub command: Command,
     /// The name the model gives to what it draws (`card@lyrics`), to change it or remove it.
     pub id: Option<String>,
+    /// What a drawing has that is not as usual: its colour, its size, how it moves.
+    pub style: Style,
 }
 
 /// `message` returns to the model; only `code`, a fixed name, goes to the log.
@@ -516,7 +528,7 @@ impl CommandSpec {
         ];
         // The marks, before the ones that end the task.
         let at = all.iter().position(|s| s.name == "answer").unwrap_or(all.len());
-        all.splice(at..at, marks);
+        all.splice(at..at, marks.into_iter().chain(drawing::specs()));
         all
     }
 
@@ -540,7 +552,7 @@ impl CommandSpec {
     }
 }
 
-pub const COMMAND_NAMES: [&str; 45] = [
+pub const COMMAND_NAMES: [&str; 55] = [
     "click",
     "drag",
     "scroll",
@@ -580,6 +592,16 @@ pub const COMMAND_NAMES: [&str; 45] = [
     "strike",
     "wait_user",
     "wait_keys",
+    "line",
+    "path",
+    "polygon",
+    "ellipse",
+    "text",
+    "spotlight",
+    "zoom",
+    "countdown",
+    "glide",
+    "pen",
     "answer",
     "ask_user",
     "done",
@@ -831,7 +853,7 @@ fn split_id(head: &str) -> Option<(&str, Option<String>)> {
     match head.split_once('@') {
         None => Some((head, None)),
         Some((name, id)) => {
-            if !DRAWINGS.contains(&name) {
+            if !DRAWINGS.contains(&name) && !drawing::can_be_named(name) {
                 return None;
             }
             Some((name, Some(mark_id(id)?)))
@@ -856,7 +878,7 @@ fn cue(name: &str, rest: &str) -> Result<Command, CommandError> {
             .ok_or_else(|| err(format!("{name}: a number is missing"), BAD_NUMBER))?;
     }
     let inner = Step::parse(skip_words(rest, count).trim_start_matches(' '))?;
-    let allowed = matches!(inner.command, Command::Mark(_) | Command::Erase(_) | Command::Strike(_));
+    let allowed = matches!(inner.command, Command::Mark(_) | Command::Erase(_) | Command::Strike(_) | Command::Glide { .. });
     if !allowed {
         return Err(err(format!("{name}: it can only draw, erase or strike"), UNSUPPORTED_VALUE));
     }
@@ -898,6 +920,15 @@ impl Step {
             return Err(prose());
         }
         let rest: &str = if line.len() > head.len() { &line[head.len() + 1..] } else { "" };
+        if drawing::OWN.contains(&name.as_str()) {
+            return drawing::read(&name, rest, id)?.ok_or_else(prose);
+        }
+        // The options of a drawing go apart: what is left is read as always.
+        let (plain, style) = if DRAWINGS.contains(&name.as_str()) { drawing::options(rest) } else { Default::default() };
+        let rest = if DRAWINGS.contains(&name.as_str()) { plain.as_str() } else { rest };
+        if let Some(shape) = drawing::bent_arrow(rest).filter(|_| name == "arrow") {
+            return Ok(Step { name, command: Command::Mark(shape), id, style });
+        }
         let first = rest.split(' ').find(|s| !s.is_empty()).unwrap_or("");
         if PROSE_LIKE.contains(&name.as_str()) && first.trim_matches(|c| ",();".contains(c)).parse::<f64>().is_err() {
             return Err(prose());
@@ -907,7 +938,7 @@ impl Step {
         }
         if matches!(name.as_str(), "on_line" | "after_ms" | "on_click") {
             let command = cue(&name, rest)?;
-            return Ok(Step { name, command, id: None });
+            return Ok(Step { name, command, id: None, style });
         }
         let params = params_of(&name);
         let mut args: Args = Vec::new();
@@ -966,7 +997,7 @@ impl Step {
             }
         }
         let command = build(&name, &args)?;
-        Ok(Step { name, command, id })
+        Ok(Step { name, command, id, style })
     }
 
     /// The verb shown in the capsule and the timings.
@@ -1006,7 +1037,7 @@ impl Step {
         match &self.command {
             Command::Inspect(r) => r.is_some(),
             Command::Answer(_, p) => p.is_some(),
-            Command::Mark(_) | Command::Follow(_) | Command::Cue(..) => true,
+            Command::Mark(_) | Command::Follow(_) | Command::Cue(..) | Command::Glide { .. } => true,
             Command::WaitUser(r) => r.is_some(),
             _ => !self.coordinates().is_empty(),
         }

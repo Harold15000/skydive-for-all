@@ -7,12 +7,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Value, json};
 
+use super::super::drawing;
 use super::{Board, now_ms};
 use crate::core::commands::{Command, Step};
 use crate::core::geometry::{Geometry, Point, Rect};
 use crate::core::ledger::cut;
-use crate::core::marks::OUTSIDE;
-use crate::core::screen::{FrameSource, settled};
+use crate::core::marks::{Extra, OUTSIDE, Shape};
+use crate::core::screen::{Frame, FrameSource, settled};
 
 const MOST_LINES: usize = 60;
 
@@ -45,8 +46,10 @@ pub fn draw(board: Option<&Board>, frames: &dyn FrameSource, body: &Value) -> (u
     let is_shown = |at: Point| screens.is_empty() || screens.iter().any(|s| s.is_seen && s.monitor.rect.contains(at));
     let mut drawn = 0;
     let mut not_drawn = vec![];
+    // What a magnifier shows comes from the image of now, if it is of the same screen.
+    let image = frames.latest().filter(|f| f.geometry.display == geometry.display);
     for line in lines {
-        match put(board, line, &geometry, &is_shown) {
+        match put(board, line, &geometry, image.as_deref(), &is_shown) {
             Ok(()) => drawn += 1,
             Err(why) => not_drawn.push(json!({"line": cut(line, 200), "why": why})),
         }
@@ -74,7 +77,13 @@ fn described(body: &Value) -> Option<(Option<(u32, u32)>, Option<Rect>)> {
     }
 }
 
-fn put(board: &Board, line: &str, geometry: &Geometry, is_shown: &dyn Fn(Point) -> bool) -> Result<(), String> {
+fn put(
+    board: &Board,
+    line: &str,
+    geometry: &Geometry,
+    image: Option<&Frame>,
+    is_shown: &dyn Fn(Point) -> bool,
+) -> Result<(), String> {
     /// Those without a name have one that nobody can write, with a space.
     static NAMELESS: AtomicU64 = AtomicU64::new(0);
     let step = Step::parse(line).map_err(|e| e.message)?;
@@ -86,9 +95,18 @@ fn put(board: &Board, line: &str, geometry: &Geometry, is_shown: &dyn Fn(Point) 
             if !is_shown(shape.anchor()) {
                 return Err("it is on no screen that the app may see".into());
             }
+            let picture = match &shape {
+                Shape::Zoom { area, .. } => Some(image.and_then(|f| drawing::picture(area, f)).ok_or("there is no image of that place")?),
+                _ => None,
+            };
+            let extra = Extra { style: step.style.to_desktop(geometry), picture };
             let id = step.id.unwrap_or_else(|| format!(" {}", NAMELESS.fetch_add(1, Ordering::Relaxed)));
-            board.add_named(Some(&named(&id)), shape, now_ms());
+            board.draw(Some(&named(&id)), shape, extra, now_ms());
             Ok(())
+        }
+        Command::Glide { id, path, ms, repeats } => {
+            let path = drawing::path_on_screen(path, geometry).ok_or("it is outside the image")?;
+            is_there(board.glide(&named(id), &path, *ms, *repeats, now_ms()))
         }
         Command::Erase(id) => is_there(board.erase(&named(id), now_ms())),
         Command::Strike(id) => is_there(board.strike(&named(id), now_ms())),

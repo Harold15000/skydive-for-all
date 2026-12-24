@@ -6,12 +6,16 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use super::geometry::{Geometry, Point, Rect};
+use super::pen::{Pen, PenChange, PenKeeper};
 use super::rejection::Rejection;
+use super::screen::Bgra;
+use super::style::{Glide, Stick, Style};
 
-/// A mark fades 8 s after it is drawn, or after the user finishes speaking.
-pub const HOLD_MS: f64 = 8_000.0;
-/// How long it takes to fade.
+/// How long it takes to fade, once its time is over (`Pen::seconds`, from when it is drawn or the user finishes speaking).
 pub const FADE_MS: f64 = 600.0;
+/// Its time, if the user has not chosen another.
+#[cfg(test)]
+pub const HOLD_MS: f64 = 8_000.0;
 /// How long it takes to appear.
 pub const APPEAR_MS: f64 = 150.0;
 /// At most this many at once: a new one removes the oldest. A guide with its text word by word takes up space.
@@ -36,10 +40,38 @@ const CLICK_MARGIN: f64 = 8.0;
 pub const WORKED_PAUSE_MS: f64 = 1_500.0;
 /// What a click or a key does can take this long to show: an image from just after it may not have it.
 const SHOWS_MS: f64 = 500.0;
+/// Something that beats or advances without end is still after this long: nobody needs it to call them any more.
+pub const REST_MS: f64 = 60_000.0;
+/// A countdown shows its zero this long.
+pub const ZERO_MS: f64 = 500.0;
+
+/// How the points of a line are joined.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Join {
+    /// Straight, from one to the next.
+    Line,
+    /// A stroke as by hand, which goes through all of them.
+    Path,
+    /// Straight, and from the last one to the first.
+    Polygon,
+    /// Like a stroke, with the head of an arrow at the end.
+    Arrow,
+}
 
 /// A mark, in image pixels (what the model writes) or desktop pixels (what is drawn).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Shape {
+    /// Several points joined.
+    Stroke { pts: Vec<Point>, join: Join },
+    Ellipse { center: Point, rx: f64, ry: f64 },
+    /// Letters alone, with no box: their top left corner.
+    Text { at: Point, text: String },
+    /// Everything goes dark but this area.
+    Spotlight(Rect),
+    /// This area, `by` times bigger, beside it.
+    Zoom { area: Rect, by: f64 },
+    /// A ring that empties around the seconds that are left.
+    Countdown { at: Point, seconds: f64, text: Option<String> },
     Point { at: Point, label: Option<String> },
     Circle { center: Point, r: f64 },
     Box(Rect),
@@ -73,10 +105,35 @@ fn short(text: &str) -> String {
     if chars.len() <= 40 { one } else { format!("{}…", chars[..39].iter().collect::<String>()) }
 }
 
+/// The points of a line for the model, as many as say where it goes.
+fn listed(pts: &[Point]) -> String {
+    const MOST: usize = 6;
+    let some: Vec<String> = pts.iter().take(MOST).map(|p| format!("{} {}", n(p.x), n(p.y))).collect();
+    format!("{}{}", some.join(" "), if pts.len() > MOST { " …" } else { "" })
+}
+
+/// The rectangle around some points.
+fn around(pts: &[Point]) -> Rect {
+    let (mut x0, mut y0, mut x1, mut y1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for p in pts {
+        (x0, y0, x1, y1) = (x0.min(p.x), y0.min(p.y), x1.max(p.x), y1.max(p.y));
+    }
+    if pts.is_empty() { Rect::new(0.0, 0.0, 0.0, 0.0) } else { Rect::new(x0, y0, x1 - x0, y1 - y0) }
+}
+
 impl Shape {
     /// The name of its command.
     pub fn kind(&self) -> &'static str {
         match self {
+            Shape::Stroke { join: Join::Line, .. } => "line",
+            Shape::Stroke { join: Join::Path, .. } => "path",
+            Shape::Stroke { join: Join::Polygon, .. } => "polygon",
+            Shape::Stroke { join: Join::Arrow, .. } => "arrow",
+            Shape::Ellipse { .. } => "ellipse",
+            Shape::Text { .. } => "text",
+            Shape::Spotlight(_) => "spotlight",
+            Shape::Zoom { .. } => "zoom",
+            Shape::Countdown { .. } => "countdown",
             Shape::Point { .. } => "point",
             Shape::Circle { .. } => "circle",
             Shape::Box(_) => "box",
@@ -102,7 +159,12 @@ impl Shape {
     pub fn anim_ms(&self) -> f64 {
         match self {
             Shape::Point { .. } | Shape::Circle { .. } | Shape::Box(_) | Shape::Arrow { .. } | Shape::Highlight(_) => 320.0,
-            Shape::Callout { .. } => 320.0,
+            Shape::Callout { .. } | Shape::Ellipse { .. } => 320.0,
+            Shape::Stroke { pts, .. } => (240.0 + 40.0 * pts.len() as f64).min(700.0),
+            Shape::Text { text, .. } => (text.chars().count() as f64 * 12.0).clamp(160.0, 500.0),
+            Shape::Spotlight(_) => 200.0,
+            Shape::Zoom { .. } => 260.0,
+            Shape::Countdown { .. } => 160.0,
             Shape::Card { text, .. } => (text.chars().count() as f64 * 12.0).clamp(200.0, 700.0),
             Shape::Pill { .. } | Shape::Now { .. } | Shape::Word { .. } => 160.0,
             Shape::Step { .. } => 220.0,
@@ -121,16 +183,69 @@ impl Shape {
             | Shape::Step { at, .. }
             | Shape::Check { at }
             | Shape::Cross { at }
-            | Shape::Word { at, .. } => *at,
-            Shape::Circle { center, .. } => *center,
-            Shape::Box(r) | Shape::Highlight(r) => Point::new(r.x, r.y),
+            | Shape::Word { at, .. }
+            | Shape::Text { at, .. }
+            | Shape::Countdown { at, .. } => *at,
+            Shape::Circle { center, .. } | Shape::Ellipse { center, .. } => *center,
+            Shape::Box(r) | Shape::Highlight(r) | Shape::Spotlight(r) | Shape::Zoom { area: r, .. } => Point::new(r.x, r.y),
             Shape::Arrow { to, .. } => *to,
+            Shape::Stroke { pts, join: Join::Arrow } => pts.last().copied().unwrap_or(Point::new(0.0, 0.0)),
+            Shape::Stroke { pts, .. } => {
+                let r = around(pts);
+                Point::new(r.x + r.w / 2.0, r.y + r.h / 2.0)
+            }
         }
+    }
+
+    /// What it is about: what it goes around, covers or points at. Without what is around it, such as its text.
+    pub fn subject(&self) -> Rect {
+        let spot = |at: &Point| Rect::new(at.x, at.y, 0.0, 0.0);
+        match self {
+            Shape::Point { at, .. }
+            | Shape::Callout { at, .. }
+            | Shape::Card { at, .. }
+            | Shape::Pill { at, .. }
+            | Shape::Now { at, .. }
+            | Shape::Step { at, .. }
+            | Shape::Check { at }
+            | Shape::Cross { at }
+            | Shape::Word { at, .. }
+            | Shape::Text { at, .. }
+            | Shape::Countdown { at, .. } => spot(at),
+            Shape::Circle { center, r } => Rect::new(center.x - r, center.y - r, 2.0 * r, 2.0 * r),
+            Shape::Ellipse { center, rx, ry } => Rect::new(center.x - rx, center.y - ry, 2.0 * rx, 2.0 * ry),
+            Shape::Box(r) | Shape::Highlight(r) | Shape::Spotlight(r) | Shape::Zoom { area: r, .. } => *r,
+            Shape::Arrow { to, .. } => spot(to),
+            Shape::Stroke { pts, join: Join::Arrow } => pts.last().map_or(Rect::new(0.0, 0.0, 0.0, 0.0), spot),
+            Shape::Stroke { pts, .. } => around(pts),
+        }
+    }
+
+    /// The same shape, further along.
+    pub fn moved(&self, by: Point) -> Shape {
+        let rect = |r: &Rect| Some(Rect::new(r.x + by.x, r.y + by.y, r.w, r.h));
+        self.map(|p| Some(Point::new(p.x + by.x, p.y + by.y)), 1.0, 1.0, rect).unwrap_or_else(|| self.clone())
     }
 
     /// The same shape with each point changed to `f` and the sizes to `sx`, `sy`. None if `f` does not know one.
     fn map(&self, f: impl Fn(Point) -> Option<Point>, sx: f64, sy: f64, rect: impl Fn(&Rect) -> Option<Rect>) -> Option<Shape> {
+        let is_size = |v: f64| v.is_finite() && v > 0.0;
         Some(match self {
+            Shape::Stroke { pts, join } => {
+                let pts: Vec<Point> = pts.iter().map(|p| f(*p)).collect::<Option<_>>()?;
+                if pts.len() < if *join == Join::Polygon { 3 } else { 2 } {
+                    return None;
+                }
+                Shape::Stroke { pts, join: *join }
+            }
+            Shape::Ellipse { center, rx, ry } if is_size(*rx) && is_size(*ry) => {
+                Shape::Ellipse { center: f(*center)?, rx: rx * sx, ry: ry * sy }
+            }
+            Shape::Ellipse { .. } => return None,
+            Shape::Text { at, text } => Shape::Text { at: f(*at)?, text: text.clone() },
+            Shape::Spotlight(r) => Shape::Spotlight(rect(r)?),
+            Shape::Zoom { area, by } => Shape::Zoom { area: rect(area)?, by: *by },
+            Shape::Countdown { at, seconds, text } => Shape::Countdown { at: f(*at)?, seconds: *seconds, text: text.clone() },
             Shape::Point { at, label } => Shape::Point { at: f(*at)?, label: label.clone() },
             Shape::Circle { center, r } => {
                 if !r.is_finite() || *r <= 0.0 {
@@ -152,10 +267,22 @@ impl Shape {
         })
     }
 
-    /// From the image to the desktop. None if a point falls outside the image; a rectangle that goes out is clipped.
+    /// From the image to the desktop. None if a point falls outside the image; a rectangle that goes out is clipped, and a line
+    /// that goes out stays at the edge.
     pub fn to_desktop(&self, g: &Geometry) -> Option<Shape> {
         let (sx, sy) = (g.scale_x(), g.scale_y());
-        self.map(|p| g.point(p.x, p.y), sx, sy, |r| area_to_desktop(r, g))
+        if let Shape::Stroke { pts, .. } = self
+            && !pts.iter().any(|p| g.point(p.x, p.y).is_some())
+        {
+            return None;
+        }
+        let is_line = matches!(self, Shape::Stroke { .. });
+        let (right, bottom) = ((g.width as f64 - 1.0).max(0.0), (g.height as f64 - 1.0).max(0.0));
+        let point = |p: Point| {
+            let inside = is_line && p.x.is_finite() && p.y.is_finite();
+            if inside { g.point(p.x.clamp(0.0, right), p.y.clamp(0.0, bottom)) } else { g.point(p.x, p.y) }
+        };
+        self.map(point, sx, sy, |r| area_to_desktop(r, g))
     }
 
     /// From the desktop to the current image. None if its place is not in it (another monitor).
@@ -178,7 +305,17 @@ impl Shape {
                 json!({"kind": "point", "x": r(at.x), "y": r(at.y), "label_length": label.as_ref().map_or(0, |l| len(l))})
             }
             Shape::Circle { center, r: radius } => json!({"kind": "circle", "x": r(center.x), "y": r(center.y), "r": r(*radius)}),
-            Shape::Box(b) | Shape::Highlight(b) => {
+            Shape::Stroke { pts, .. } => {
+                let b = around(pts);
+                json!({"kind": self.kind(), "points": pts.len(), "x": r(b.x), "y": r(b.y), "w": r(b.w), "h": r(b.h)})
+            }
+            Shape::Ellipse { center, rx, ry } => json!({"kind": "ellipse", "x": r(center.x), "y": r(center.y), "rx": r(*rx), "ry": r(*ry)}),
+            Shape::Text { at, text } => json!({"kind": "text", "x": r(at.x), "y": r(at.y), "text_length": len(text)}),
+            Shape::Zoom { area: b, by } => json!({"kind": "zoom", "x": r(b.x), "y": r(b.y), "w": r(b.w), "h": r(b.h), "by": by}),
+            Shape::Countdown { at, seconds, text } => {
+                json!({"kind": "countdown", "x": r(at.x), "y": r(at.y), "seconds": seconds, "text_length": text.as_ref().map_or(0, |t| len(t))})
+            }
+            Shape::Box(b) | Shape::Highlight(b) | Shape::Spotlight(b) => {
                 json!({"kind": self.kind(), "x": r(b.x), "y": r(b.y), "w": r(b.w), "h": r(b.h)})
             }
             Shape::Arrow { from, to } => {
@@ -214,9 +351,15 @@ impl Shape {
             }
             Shape::Point { at, label: Some(l) } => format!("{kind} {} {} «{}»", n(at.x), n(at.y), short(l)),
             Shape::Circle { center, r } => format!("{kind} {} {} {}", n(center.x), n(center.y), n(*r)),
-            Shape::Box(r) | Shape::Highlight(r) => format!("{kind} {} {} {} {}", n(r.x), n(r.y), n(r.w), n(r.h)),
+            Shape::Ellipse { center, rx, ry } => format!("{kind} {} {} {} {}", n(center.x), n(center.y), n(*rx), n(*ry)),
+            Shape::Box(r) | Shape::Highlight(r) | Shape::Spotlight(r) | Shape::Zoom { area: r, .. } => {
+                format!("{kind} {} {} {} {}", n(r.x), n(r.y), n(r.w), n(r.h))
+            }
             Shape::Arrow { from, to } => format!("{kind} {} {} {} {}", n(from.x), n(from.y), n(to.x), n(to.y)),
-            Shape::Callout { at, text }
+            Shape::Stroke { pts, .. } => format!("{kind} {}", listed(pts)),
+            Shape::Countdown { at, seconds, .. } => format!("{kind} {} {} {}", n(at.x), n(at.y), n(*seconds)),
+            Shape::Text { at, text }
+            | Shape::Callout { at, text }
             | Shape::Card { at, text }
             | Shape::Pill { at, text }
             | Shape::Now { at, text }
@@ -260,6 +403,25 @@ pub enum Lit {
 /// changes what the other drew.
 pub const OUTSIDE: char = '/';
 
+/// How the names of the sample of the pen start, which the model cannot write either.
+const SAMPLE: char = '~';
+/// How long that sample stays.
+const SAMPLE_MS: f64 = 2_500.0;
+
+/// What a `zoom` shows bigger: a piece of a capture without marks.
+#[derive(Clone, Debug)]
+pub struct Picture {
+    pub image: Arc<Bgra>,
+    /// The part of it that is shown, in its pixels.
+    pub from: Rect,
+}
+
+impl PartialEq for Picture {
+    fn eq(&self, other: &Picture) -> bool {
+        Arc::ptr_eq(&self.image, &other.image) && self.from == other.from
+    }
+}
+
 /// A drawn mark, in desktop pixels.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mark {
@@ -272,11 +434,37 @@ pub struct Mark {
     pub struck_at: Option<f64>,
     /// The user asked to leave it there: it does not fade, and it outlives the task.
     pub kept: bool,
+    pub style: Style,
+    pub picture: Option<Picture>,
+    /// How far what it is about has gone since it was drawn: the page scrolled, or its window moved.
+    pub moved: Point,
+    /// What it is about is not in view: neither is the mark, until it comes back.
+    pub away: bool,
+    pub glide: Option<Glide>,
 }
 
 impl Mark {
-    fn new(id: u64, shape: Shape, drawn_at: f64, name: Option<String>) -> Mark {
-        Mark { id, shape, drawn_at, name, lit: Lit::Off, struck_at: None, kept: false }
+    /// One with nothing special.
+    pub fn plain(id: u64, shape: Shape, drawn_at: f64) -> Mark {
+        Mark {
+            id,
+            shape,
+            drawn_at,
+            name: None,
+            lit: Lit::Off,
+            struck_at: None,
+            kept: false,
+            style: Style::default(),
+            picture: None,
+            moved: Point::new(0.0, 0.0),
+            away: false,
+            glide: None,
+        }
+    }
+
+    /// It only shows how things are drawn now: the model did not draw it.
+    fn is_sample(&self) -> bool {
+        self.name.as_deref().is_some_and(|n| n.starts_with(SAMPLE))
     }
 
     /// Another program drew it, not the model.
@@ -284,9 +472,40 @@ impl Mark {
         self.name.as_deref().is_some_and(|n| n.starts_with(OUTSIDE))
     }
 
+    /// How long it takes to draw itself.
+    pub fn anim_ms(&self) -> f64 {
+        self.style.draws_in().unwrap_or_else(|| self.shape.anim_ms())
+    }
+
+    /// How far it is painted at `now` from where it was drawn.
+    pub fn offset(&self, now: f64) -> Point {
+        let Some(glide) = &self.glide else { return self.moved };
+        let (at, from) = (glide.at(now), self.shape.anchor());
+        Point::new(self.moved.x + at.x - from.x, self.moved.y + at.y - from.y)
+    }
+
+    /// Its shape where it is now.
+    pub fn placed(&self, now: f64) -> Shape {
+        self.shape.moved(self.offset(now))
+    }
+
+    /// Until when it moves, as far as is known now. A thing that never stops rests after `REST_MS`.
+    fn moves_until(&self) -> f64 {
+        let drawn = self.drawn_at + self.anim_ms().max(APPEAR_MS);
+        let endless = if self.style.is_endless() || self.glide.as_ref().is_some_and(|g| g.repeats) { self.drawn_at + REST_MS } else { drawn };
+        let counted = match self.shape {
+            Shape::Countdown { seconds, .. } => self.drawn_at + seconds * 1000.0,
+            _ => drawn,
+        };
+        let arrived = self.glide.as_ref().filter(|g| !g.repeats).map_or(drawn, |g| g.from + g.ms);
+        let lit = if let Lit::Now(at) = self.lit { at + LIT_MS } else { drawn };
+        let struck = self.struck_at.map_or(drawn, |at| at + STRIKE_MS);
+        [endless, counted, arrived, lit, struck].into_iter().fold(drawn, f64::max)
+    }
+
     /// How much is drawn, from 0 to 1, at the typing pace.
     pub fn typed(&self, now: f64) -> f64 {
-        ((now - self.drawn_at) / self.shape.anim_ms()).clamp(0.0, 1.0)
+        ((now - self.drawn_at) / self.anim_ms()).clamp(0.0, 1.0)
     }
 
     /// The same for a stroke, slowing down at the end.
@@ -296,16 +515,27 @@ impl Mark {
     }
 }
 
-/// What a system draws: each mark, and when it starts to fade (None: it does not fade now).
+/// What a system draws: each mark, with everything that whoever paints it has to know, on a screen or on a table.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shown {
     pub mark: Mark,
+    /// When it starts to fade (None: it does not fade now).
     pub fade_at: Option<f64>,
+    /// What it is drawn with.
+    pub pen: Pen,
 }
 
 impl Shown {
+    /// One with nothing special, which does not fade.
+    pub fn plain(shape: Shape, drawn_at: f64) -> Shown {
+        Shown { mark: Mark::plain(1, shape, drawn_at), fade_at: None, pen: Pen::default() }
+    }
+
     /// How opaque it looks in `now`: it appears, stays, and fades.
     pub fn opacity(&self, now: f64) -> f64 {
+        if self.mark.away {
+            return 0.0;
+        }
         // The «NOW» pops up: it says «now».
         let appear = match self.mark.shape {
             Shape::Now { .. } => 1.0,
@@ -322,11 +552,8 @@ impl Shown {
 
     /// When it stops looking as in a frame painted at `now`, or None if it stays like that until the marks change.
     pub fn next_change(&self, now: f64) -> Option<f64> {
-        let m = &self.mark;
-        let moving = now < m.drawn_at + m.shape.anim_ms().max(APPEAR_MS)
-            || matches!(m.lit, Lit::Now(at) if now < at + LIT_MS)
-            || m.struck_at.is_some_and(|at| now < at + STRIKE_MS);
-        if moving {
+        // One that is not in view does not cost frames.
+        if now < self.mark.moves_until() && !self.mark.away {
             return Some(now);
         }
         match self.fade_at {
@@ -343,9 +570,11 @@ pub fn out_of_date(marks: &[Shown], painted: f64) -> f64 {
     marks.iter().filter_map(|m| m.next_change(painted)).fold(f64::INFINITY, f64::min)
 }
 
-/// The marks of a monitor, for the systems that draw each one apart: the place a mark refers to says which one it is on.
+/// The marks of a monitor, for the systems that draw each one apart: the place a mark refers to says which one it is on, and
+/// it goes from one to another with it.
 pub fn on_monitor(marks: &[Shown], monitor: Rect) -> Vec<Shown> {
-    marks.iter().filter(|m| monitor.contains(m.mark.shape.anchor())).cloned().collect()
+    let at = |m: &Mark| Point::new(m.shape.anchor().x + m.moved.x, m.shape.anchor().y + m.moved.y);
+    marks.iter().filter(|m| monitor.contains(at(&m.mark))).cloned().collect()
 }
 
 /// How marks are drawn in a system.
@@ -407,9 +636,11 @@ pub enum Trigger {
 /// What a signal does. Only draws: never sends input.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
-    Add(Option<String>, Shape),
+    Add(Option<String>, Shape, Extra),
     Erase(String),
     Strike(String),
+    /// Moves the mark with that name along a path, in these milliseconds, once or without end.
+    Glide(String, Vec<Point>, f64, bool),
 }
 
 #[derive(Clone, Debug)]
@@ -493,9 +724,18 @@ struct Guide {
     touched: f64,
 }
 
+/// What a mark has besides its shape and its name, in desktop pixels.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Extra {
+    pub style: Style,
+    pub picture: Option<Picture>,
+}
+
 #[derive(Default)]
 struct State {
     marks: Vec<Mark>,
+    /// What everything is drawn with where a drawing does not say otherwise.
+    pen: Pen,
     speaking: bool,
     /// When the user last stopped talking.
     spoke_at: f64,
@@ -521,24 +761,33 @@ struct State {
 
 impl State {
     fn fade_at(&self, mark: &Mark) -> Option<f64> {
-        if matches!(mark.shape, Shape::Now { .. }) {
-            return Some(mark.drawn_at + NOW_MS);
+        match mark.shape {
+            Shape::Now { .. } => return Some(mark.drawn_at + NOW_MS),
+            Shape::Countdown { seconds, .. } => return Some(mark.drawn_at + seconds * 1000.0 + ZERO_MS),
+            _ => {}
         }
         // While a step is awaited, what is on the screen is that step, whichever task drew it.
         if mark.kept || self.speaking || self.waiting.is_some() {
             return None;
         }
+        // One that is still on its way gets there.
+        let arrives = mark.glide.as_ref().filter(|g| !g.repeats).map_or(mark.drawn_at, |g| g.from + g.ms);
+        let last = mark.drawn_at.max(self.spoke_at);
+        if let Some(stay) = mark.style.stay {
+            return Some(last.max(arrives) + stay);
+        }
+        let hold = self.pen.seconds * 1000.0;
         if mark.is_outside() {
             // Each on its own: a card of another program is not part of the guide of the model.
-            let stays = if mark.shape.is_guide() { GUIDE_IDLE_MS } else { HOLD_MS };
-            return Some(mark.drawn_at.max(self.spoke_at) + stays);
+            let stays = if mark.shape.is_guide() { GUIDE_IDLE_MS } else { hold };
+            return Some(last + stays);
         }
         let guided = self
             .guide
             .filter(|g| mark.drawn_at >= g.from && g.until.is_none_or(|u| mark.drawn_at < u));
         Some(match guided {
             Some(g) => g.touched.max(self.spoke_at) + GUIDE_IDLE_MS,
-            None => mark.drawn_at.max(self.spoke_at) + HOLD_MS,
+            None => last.max(arrives) + hold,
         })
     }
 
@@ -551,8 +800,8 @@ impl State {
     }
 
     /// Draws, or replaces the one with the same name in its place. Returns its number.
-    fn insert(&mut self, name: Option<String>, shape: Shape, now: f64) -> u64 {
-        let mark = Mark::new(self.next_id + 1, shape, now, name.clone());
+    fn insert(&mut self, name: Option<String>, shape: Shape, extra: Extra, now: f64) -> u64 {
+        let mark = Mark { name: name.clone(), style: extra.style, picture: extra.picture, ..Mark::plain(self.next_id + 1, shape, now) };
         let is_outside = mark.is_outside();
         if mark.shape.is_guide() && !is_outside {
             self.touch_guide(now);
@@ -589,10 +838,28 @@ impl State {
         any
     }
 
+    /// The mark with that name goes along `path`, from where it is.
+    fn glide(&mut self, name: &str, path: &[Point], ms: f64, repeats: bool, now: f64) -> bool {
+        let mut any = false;
+        for m in self.marks.iter_mut().filter(|m| m.name.as_deref() == Some(name)) {
+            let at = m.placed(now).anchor();
+            // What it moves with the page is on top of its way.
+            let from = Point::new(at.x - m.moved.x, at.y - m.moved.y);
+            let mut way = vec![from];
+            way.extend(path.iter().map(|p| Point::new(p.x - m.moved.x, p.y - m.moved.y)));
+            m.glide = Some(Glide { path: way, from: now, ms: ms.max(1.0), repeats });
+            any = true;
+        }
+        any
+    }
+
     fn run(&mut self, action: Action, now: f64) {
         match action {
-            Action::Add(name, shape) => {
-                self.insert(name, shape, now);
+            Action::Add(name, shape, extra) => {
+                self.insert(name, shape, extra, now);
+            }
+            Action::Glide(name, path, ms, repeats) => {
+                self.glide(&name, &path, ms, repeats, now);
             }
             Action::Erase(name) => {
                 self.remove(&name);
@@ -643,8 +910,8 @@ impl State {
             }
         }
         self.marks = stay;
-        // The «NOW» does not return with `keep_marks`: it was for a moment. Nor does what another program drew.
-        went.retain(|m| !matches!(m.shape, Shape::Now { .. }) && !m.is_outside());
+        // The «NOW» does not return with `keep_marks`: it was for a moment, like a countdown. Nor does what another program drew.
+        went.retain(|m| !matches!(m.shape, Shape::Now { .. } | Shape::Countdown { .. }) && !m.is_outside());
         if !went.is_empty() {
             self.gone = went;
             self.gone_at = now;
@@ -652,7 +919,7 @@ impl State {
     }
 
     fn snapshot(&self) -> Vec<Shown> {
-        self.marks.iter().map(|m| Shown { mark: m.clone(), fade_at: self.fade_at(m) }).collect()
+        self.marks.iter().map(|m| Shown { mark: m.clone(), fade_at: self.fade_at(m), pen: m.style.pen(self.pen) }).collect()
     }
 }
 
@@ -663,6 +930,8 @@ pub struct Board {
     view: Mutex<Option<Arc<dyn MarksView>>>,
     /// There is a guide watcher in progress.
     watched: std::sync::atomic::AtomicBool,
+    /// Whoever saves what the user changes of the pen.
+    keeper: Mutex<Option<Arc<dyn PenKeeper>>>,
 }
 
 impl Board {
@@ -712,13 +981,104 @@ impl Board {
 
     /// Like `add`; with a name, it replaces the one that already had it.
     pub fn add_named(&self, name: Option<&str>, shape: Shape, now: f64) -> u64 {
+        self.draw(name, shape, Extra::default(), now)
+    }
+
+    /// Like `add_named`, with what it has of its own.
+    pub fn draw(&self, name: Option<&str>, shape: Shape, extra: Extra, now: f64) -> u64 {
         let id = {
             let mut s = self.lock();
             s.prune(now);
-            s.insert(name.map(str::to_string), shape, now)
+            s.insert(name.map(str::to_string), shape, extra, now)
         };
         self.changed(now);
         id
+    }
+
+    /// What everything is drawn with from now on, also what is on the screen already.
+    pub fn set_pen(&self, pen: Pen, now: f64) {
+        {
+            let mut s = self.lock();
+            if s.pen == pen {
+                return;
+            }
+            s.prune(now);
+            s.pen = pen;
+            if s.marks.is_empty() {
+                return;
+            }
+        }
+        self.changed(now);
+    }
+
+    pub fn pen(&self) -> Pen {
+        self.lock().pen
+    }
+
+    pub fn set_keeper(&self, keeper: Arc<dyn PenKeeper>) {
+        *self.keeper.lock().unwrap_or_else(|e| e.into_inner()) = Some(keeper);
+    }
+
+    /// What the user asks to change of how everything is drawn, also what is on the screen. If it cannot be saved, everything
+    /// stays as it was. `order`: the words that it comes from.
+    pub fn ask_pen(&self, change: &PenChange, order: u64, now: f64) -> Result<Pen, String> {
+        let keeper = self.keeper.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let pen = keeper.ok_or("this computer has nowhere to keep it")?.keep(change, order)?;
+        self.set_pen(pen, now);
+        Ok(pen)
+    }
+
+    /// With nothing on the screen, a stroke and two letters say for a moment how things are drawn now.
+    pub fn sample(&self, display: &Rect, now: f64) {
+        {
+            let mut s = self.lock();
+            s.prune(now);
+            if s.marks.iter().any(|m| !m.is_sample()) || self.view().is_none() {
+                return;
+            }
+            let (u, c) = (display.h / 100.0, Point::new(display.x + display.w / 2.0, display.y + display.h * 0.42));
+            let pts = (0..7).map(|i| Point::new(c.x + (f64::from(i) * 4.0 - 16.0) * u, c.y + if i % 2 == 0 { 2.5 } else { -2.5 } * u));
+            let stroke = Shape::Stroke { pts: pts.collect(), join: Join::Path };
+            let letters = Shape::Text { at: Point::new(c.x + 11.0 * u, c.y - 2.5 * u), text: "Aa".into() };
+            let style = Style { stay: Some(SAMPLE_MS), stick: Some(Stick::Screen), ..Style::default() };
+            for (name, shape) in [("line", stroke), ("letters", letters)] {
+                s.insert(Some(format!("{SAMPLE}{name}")), shape, Extra { style: style.clone(), picture: None }, now);
+            }
+        }
+        self.changed(now);
+    }
+
+    /// `glide name …`: that mark goes along a path. True if there was one.
+    pub fn glide(&self, name: &str, path: &[Point], ms: f64, repeats: bool, now: f64) -> bool {
+        let had = {
+            let mut s = self.lock();
+            s.prune(now);
+            s.glide(name, path, ms, repeats, now)
+        };
+        if had {
+            self.changed(now);
+        }
+        had
+    }
+
+    /// What some marks are about has moved, or has gone out of view. By number: how far, and whether it cannot be seen.
+    pub fn went(&self, news: &[(u64, Point, bool)], now: f64) {
+        let any = {
+            let mut s = self.lock();
+            let mut any = false;
+            for m in s.marks.iter_mut() {
+                if let Some((_, moved, away)) = news.iter().find(|(id, _, _)| *id == m.id)
+                    && (m.moved, m.away) != (*moved, *away)
+                {
+                    (m.moved, m.away) = (*moved, *away);
+                    any = true;
+                }
+            }
+            any
+        };
+        if any {
+            self.changed(now);
+        }
     }
 
     /// `erase name`. True if there was one.
@@ -949,7 +1309,7 @@ impl Board {
 
     /// When the last of the marks is wholly drawn. What another program draws does not count: it can do it all the time.
     pub fn drawn_by(&self) -> f64 {
-        self.lock().marks.iter().filter(|m| !m.is_outside()).map(|m| m.drawn_at + m.shape.anim_ms()).fold(0.0, f64::max)
+        self.lock().marks.iter().filter(|m| !m.is_outside()).map(|m| m.drawn_at + m.anim_ms()).fold(0.0, f64::max)
     }
 
     /// There is a guide waiting for the user: their mouse and keys are part of it, they do not take control.
@@ -1208,7 +1568,7 @@ impl Board {
         self.changed(now);
     }
 
-    /// The user starts or stops talking: while talking, none fade; when done, each gets another `HOLD_MS`.
+    /// The user starts or stops talking: while talking, none fade; when done, the time of each one starts again.
     pub fn speaking(&self, on: bool, now: f64) {
         let any = {
             let mut s = self.lock();
@@ -1255,7 +1615,7 @@ impl Board {
         let (marks, follow, cues) = {
             let mut s = self.lock();
             s.prune(now);
-            (s.marks.iter().filter(|m| !m.is_outside()).cloned().collect::<Vec<_>>(), s.follow, s.cues.len())
+            (s.marks.iter().filter(|m| !m.is_outside() && !m.is_sample()).cloned().collect::<Vec<_>>(), s.follow, s.cues.len())
         };
         let kept = marks.iter().all(|m| m.kept);
         let guide = marks.iter().any(|m| m.shape.is_guide()) || follow.is_some();
@@ -1270,8 +1630,9 @@ impl Board {
         for (number, g) in screens {
             let listed: Vec<String> = marks
                 .iter()
+                .filter(|m| !m.away)
                 .filter_map(|m| {
-                    let text = m.shape.to_image(g)?.describe_named(m.name.as_deref());
+                    let text = m.placed(now).to_image(g)?.describe_named(m.name.as_deref());
                     Some(if m.kept && !kept { format!("{text} (kept until the user removes it)") } else { text })
                 })
                 .collect();
@@ -1565,18 +1926,7 @@ callout 40 50 «Llamar a Juan»."
 
     #[test]
     fn each_monitor_draws_only_its_marks() {
-        let at = |x: f64| Shown {
-            mark: Mark {
-                id: 1,
-                shape: Shape::Check { at: Point::new(x, 300.0) },
-                drawn_at: 0.0,
-                name: None,
-                lit: Lit::Off,
-                struck_at: None,
-                kept: false,
-            },
-            fade_at: None,
-        };
+        let at = |x: f64| Shown::plain(Shape::Check { at: Point::new(x, 300.0) }, 0.0);
         let (left, right) = (Rect::new(-1280.0, 0.0, 1280.0, 720.0), Rect::new(0.0, 0.0, 1920.0, 1080.0));
         let marks = [at(-10.0), at(0.0), at(500.0), at(5_000.0)];
         assert_eq!(on_monitor(&marks, left), [at(-10.0)]);
@@ -1766,7 +2116,7 @@ which the image does not show (they fade by themselves): circle 640 360 30."
         board.follow(Rect::new(1950.0, 400.0, 400.0, 60.0), 0.0);
         board.add(word(2000.0, "Hold"), 0.0);
         board.add(word(2100.0, "on"), 0.0);
-        board.cue(Trigger::Line(2000.0), Action::Add(Some("n".into()), now_pill()), 0.0);
+        board.cue(Trigger::Line(2000.0), Action::Add(Some("n".into()), now_pill(), Extra::default()), 0.0);
         assert!(board.guide_state(0.0).is_some_and(|g| g.follow == Some(Rect::new(1950.0, 400.0, 400.0, 60.0))));
         // The line crosses 2000: the word lights up and the «NOW» appears.
         assert_eq!(board.crossed(1960.0, 2005.0, 100.0), [2000.0, 2000.0]);
@@ -1785,7 +2135,7 @@ which the image does not show (they fade by themselves): circle 640 360 30."
     #[test]
     fn timed_cues_fire_once_at_their_time() {
         let (board, _) = board();
-        board.cue(Trigger::At(500.0), Action::Add(Some("t".into()), card("x")), 0.0);
+        board.cue(Trigger::At(500.0), Action::Add(Some("t".into()), card("x"), Extra::default()), 0.0);
         board.cue(Trigger::At(900.0), Action::Erase("t".into()), 0.0);
         assert_eq!(board.next_timed(), Some(500.0));
         assert_eq!(board.tick(499.0), 0);
@@ -1802,7 +2152,7 @@ which the image does not show (they fade by themselves): circle 640 360 30."
     fn clearing_stops_the_guide() {
         let (board, _) = board();
         board.follow(Rect::new(0.0, 0.0, 100.0, 20.0), 0.0);
-        board.cue(Trigger::Line(50.0), Action::Add(None, now_pill()), 0.0);
+        board.cue(Trigger::Line(50.0), Action::Add(None, now_pill(), Extra::default()), 0.0);
         board.add(word(2000.0, "Hold"), 0.0);
         let before = board.guide_state(1.0).unwrap().generation;
         assert!(board.clear(10.0));
@@ -1818,7 +2168,7 @@ which the image does not show (they fade by themselves): circle 640 360 30."
         let first = Rect::new(2000.0, 100.0, 100.0, 40.0);
         let second = Rect::new(2000.0, 300.0, 100.0, 40.0);
         board.add_named(Some("s"), Shape::Step { at: Point::new(1980.0, 120.0), n: 1, text: None }, 0.0);
-        board.cue(Trigger::Click(first), Action::Add(Some("s".into()), Shape::Step { at: Point::new(1980.0, 320.0), n: 2, text: None }), 0.0);
+        board.cue(Trigger::Click(first), Action::Add(Some("s".into()), Shape::Step { at: Point::new(1980.0, 320.0), n: 2, text: None }, Extra::default()), 0.0);
         board.cue(Trigger::Click(second), Action::Strike("s".into()), 0.0);
         assert!(board.expects_user());
         // Outside the armed zone (even if it is the second one): the click was expected, but it does not advance.
@@ -1941,7 +2291,7 @@ which the image does not show (they fade by themselves): circle 640 360 30."
         board.user_clicked(inside, 50_100.0);
         let next = Rect::new(2400.0, 500.0, 40.0, 20.0);
         assert!(board.cue(Trigger::Click(area), Action::Erase("one".into()), 50_200.0));
-        assert!(board.cue(Trigger::Click(area), Action::Add(Some("two".into()), Shape::Box(next)), 50_300.0));
+        assert!(board.cue(Trigger::Click(area), Action::Add(Some("two".into()), Shape::Box(next), Extra::default()), 50_300.0));
         assert!(board.cue(Trigger::Click(next), Action::Erase("two".into()), 50_400.0));
         let names: Vec<_> = board.visible(50_500.0).into_iter().map(|m| m.name.unwrap()).collect();
         assert_eq!(names, ["two"]);

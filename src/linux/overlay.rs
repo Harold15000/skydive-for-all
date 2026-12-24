@@ -28,7 +28,7 @@ use crate::core::clock::now_ms;
 use crate::core::geometry::{Point, Rect};
 use crate::core::marks::{MarksView, Shown, on_monitor, out_of_date};
 use crate::core::screens::Monitor;
-use crate::overlay::{Canvas, Fonts, Where, mark_bounds, plan};
+use crate::overlay::{Canvas, Drawing, Fonts, Where, mark_bounds, pixels, plan};
 
 /// The layer name: the desktop skips it when listing what is on screen, like the other private ones.
 pub const NAMESPACE: &str = concat!(tech_name!(), "-marks");
@@ -360,23 +360,13 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, u32> for State {
 /// A rectangle in buffer pixels.
 type Px = (usize, usize, usize, usize);
 
-fn union(a: Option<Px>, b: Option<Px>) -> Option<Px> {
-    match (a, b) {
-        (Some(a), Some(b)) => {
-            let (x, y) = (a.0.min(b.0), a.1.min(b.1));
-            Some((x, y, (a.0 + a.2).max(b.0 + b.2) - x, (a.1 + a.3).max(b.1 + b.3) - y))
-        }
-        (a, b) => a.or(b),
-    }
-}
-
 struct Buf {
     buffer: wl_buffer::WlBuffer,
     shm: Shm,
     released: Arc<AtomicBool>,
     size: (usize, usize),
     /// What is painted in it: the rest is transparent.
-    painted: Option<Px>,
+    painted: Arc<Drawing>,
 }
 
 impl Buf {
@@ -388,31 +378,11 @@ impl Buf {
         let released = Arc::new(AtomicBool::new(true));
         let buffer = pool.create_buffer(0, w as i32, h as i32, stride as i32, wl_shm::Format::Argb8888, qh, released.clone());
         pool.destroy();
-        Ok(Buf { buffer, shm, released, size: (w, h), painted: None })
+        Ok(Buf { buffer, shm, released, size: (w, h), painted: Arc::default() })
     }
 
     fn free(&self) -> bool {
         self.released.load(Ordering::SeqCst)
-    }
-
-    fn clear(&mut self, r: Px) {
-        let stride = self.size.0 * 4;
-        let bytes = self.shm.bytes_mut();
-        for y in r.1..(r.1 + r.3).min(self.size.1) {
-            let row = y * stride;
-            bytes[row + r.0 * 4..row + (r.0 + r.2).min(self.size.0) * 4].fill(0);
-        }
-    }
-
-    fn blit(&mut self, canvas: &Canvas, at: (usize, usize)) {
-        let stride = self.size.0 * 4;
-        let w = canvas.w.min(self.size.0.saturating_sub(at.0));
-        let bytes = self.shm.bytes_mut();
-        for y in 0..canvas.h.min(self.size.1.saturating_sub(at.1)) {
-            let to = (at.1 + y) * stride + at.0 * 4;
-            let from = y * canvas.w * 4;
-            bytes[to..to + w * 4].copy_from_slice(&canvas.px[from..from + w * 4]);
-        }
     }
 }
 
@@ -448,8 +418,8 @@ struct Layer {
     painted_at: f64,
     /// Since when it has no marks.
     empty_since: Option<f64>,
-    /// What is painted in the visible buffer.
-    shown: Option<Px>,
+    /// What is painted in the visible buffer, if there is anything.
+    shown: Option<Arc<Drawing>>,
     /// Mark the whole layer as changed next time (after moving it aside).
     whole: bool,
     /// It was moved aside, and it is waiting for the compositor to compose without it.
@@ -595,16 +565,8 @@ impl Layer {
         let scale = self.scale(said);
         let (bw, bh) = ((f64::from(lw) * scale).round().max(1.0) as usize, (f64::from(lh) * scale).round().max(1.0) as usize);
         let monitor = self.monitor.rect;
-        let drawing = plan(&self.marks, fonts, now, |_| Where { monitor, pt: 1.0 });
-        // What they occupy, in buffer pixels.
-        let wanted = drawing.bounds.and_then(|b| b.intersection(&monitor)).and_then(|b| {
-            let x0 = ((b.x - monitor.x) * scale).floor().max(0.0) as usize;
-            let y0 = ((b.y - monitor.y) * scale).floor().max(0.0) as usize;
-            let x1 = (((b.max_x() - monitor.x) * scale).ceil().max(0.0) as usize).min(bw);
-            let y1 = (((b.max_y() - monitor.y) * scale).ceil().max(0.0) as usize).min(bh);
-            (x1 > x0 && y1 > y0).then_some((x0, y0, x1 - x0, y1 - y0))
-        });
-        if wanted.is_none() && self.shown.is_none() && !self.whole {
+        let drawing = Arc::new(plan(&self.marks, fonts, now, |_| Where { monitor, pt: 1.0 }));
+        if drawing.is_empty() && self.shown.is_none() && !self.whole {
             return Ok(false);
         }
         // A buffer the compositor already released and the size of now; if none, a new one.
@@ -628,22 +590,21 @@ impl Layer {
                 return Ok(false);
             }
         };
+        // What it had, from two or three frames ago, is mostly what it has to have now.
         let buf = &mut self.buffers[index];
-        if let Some(old) = buf.painted.take() {
-            buf.clear(old);
-        }
-        if let Some((x0, y0, w, h)) = wanted {
-            let mut canvas = Canvas::new(w, h);
-            let origin = Point::new(monitor.x + x0 as f64 / scale, monitor.y + y0 as f64 / scale);
-            drawing.paint(&mut canvas, fonts, origin, scale);
-            buf.blit(&canvas, (x0, y0));
-            buf.painted = wanted;
-        }
+        let origin = Point::new(monitor.x, monitor.y);
+        drawing.repaint(&buf.painted, &mut Canvas::over(bw, bh, buf.shm.bytes_mut()), fonts, origin, scale);
+        buf.painted = drawing.clone();
         self.surface.attach(Some(&buf.buffer), 0, 0);
         buf.released.store(false, Ordering::SeqCst);
         self.stretch(scale, (lw, lh));
-        let damage = if self.whole { Some((0, 0, bw, bh)) } else { union(self.shown, wanted) };
-        if let Some((x, y, w, h)) = damage {
+        let damage: Vec<Px> = if self.whole {
+            vec![(0, 0, bw, bh)]
+        } else {
+            let changed = drawing.changes(self.shown.as_deref().unwrap_or(&Drawing::default()));
+            changed.iter().filter_map(|r| pixels(r, origin, scale, (bw, bh))).collect()
+        };
+        for (x, y, w, h) in damage {
             if self.surface.version() >= 4 {
                 self.surface.damage_buffer(x as i32, y as i32, w as i32, h as i32);
             } else {
@@ -658,7 +619,7 @@ impl Layer {
             }
         }
         self.surface.commit();
-        self.shown = wanted;
+        self.shown = (!drawing.is_empty()).then_some(drawing);
         self.whole = false;
         Ok(true)
     }

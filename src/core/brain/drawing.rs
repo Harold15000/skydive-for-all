@@ -1,0 +1,99 @@
+//! What the model draws, beyond its shape: the picture of a magnified area, the marks that move along a path, and what the user
+//! asks to change of how everything is drawn. The rest of the brain only says that such a line has come.
+
+use std::sync::Arc;
+
+use serde_json::json;
+
+use super::{Inner, area_to_desktop, guide, now_ms};
+use crate::core::commands::{Command, CueOn, Step};
+use crate::core::geometry::{Geometry, Point, Rect};
+use crate::core::log::Log;
+use crate::core::marks::{Action, Extra, Picture, Shape, Trigger};
+use crate::core::screen::Frame;
+
+/// What a mark has besides its shape, which comes in image pixels.
+pub(super) fn extra(step: &Step, frame: &Frame) -> Extra {
+    let picture = match &step.command {
+        Command::Mark(Shape::Zoom { area, .. }) => area_to_desktop(area, &frame.geometry).and_then(|a| picture(&a, frame)),
+        _ => None,
+    };
+    Extra { style: step.style.to_desktop(&frame.geometry), picture }
+}
+
+/// A piece of the desktop as an image has it, with all the pixels that the screen had.
+pub(super) fn picture(area: &Rect, frame: &Frame) -> Option<Picture> {
+    let (image, ..) = guide::crop(frame, *area)?;
+    let from = Rect::new(0.0, 0.0, f64::from(image.width), f64::from(image.height));
+    Some(Picture { image: Arc::new(image), from })
+}
+
+/// The points of a path, on the desktop: the ones that are outside the image stay at its edge.
+pub(super) fn path_on_screen(path: &[Point], g: &Geometry) -> Option<Vec<Point>> {
+    let (right, bottom) = ((g.width as f64 - 1.0).max(0.0), (g.height as f64 - 1.0).max(0.0));
+    path.iter().map(|p| g.point(p.x.clamp(0.0, right), p.y.clamp(0.0, bottom))).collect()
+}
+
+/// `on_line`, `after_ms` and `on_click`, passed from the image to the screen. None if something falls outside it.
+pub(super) fn cue_on_screen(on: &CueOn, inner: &Step, frame: &Frame, now: f64) -> Option<(Trigger, Action)> {
+    let g = &frame.geometry;
+    let trigger = match on {
+        CueOn::Line(x) => Trigger::Line(g.point(*x, 0.0)?.x),
+        CueOn::Click(area) => Trigger::Click(area_to_desktop(area, g)?),
+        CueOn::After(ms) => Trigger::At(now + ms),
+    };
+    let action = match &inner.command {
+        Command::Mark(shape) => Action::Add(inner.id.clone(), shape.to_desktop(g)?, extra(inner, frame)),
+        Command::Erase(id) => Action::Erase(id.clone()),
+        Command::Strike(id) => Action::Strike(id.clone()),
+        Command::Glide { id, path, ms, repeats } => Action::Glide(id.clone(), path_on_screen(path, g)?, *ms, *repeats),
+        _ => return None,
+    };
+    Some((trigger, action))
+}
+
+/// For the log: when a signal runs and what it draws, in numbers (no text).
+pub(super) fn cue_numbers(trigger: &Trigger, action: &Action, now: f64) -> serde_json::Value {
+    let when = match trigger {
+        Trigger::Line(x) => json!({"line_x": x.round()}),
+        Trigger::At(at) => json!({"after_ms": (at - now).round()}),
+        Trigger::Click(area) => json!({"click": Shape::Box(*area).numbers()}),
+    };
+    let mark = match action {
+        Action::Add(_, shape, _) => shape.numbers(),
+        Action::Erase(_) => json!("erase"),
+        Action::Strike(_) => json!("strike"),
+        Action::Glide(..) => json!("glide"),
+    };
+    json!({"when": when, "mark": mark})
+}
+
+impl Inner {
+    /// `glide` and `pen`. What goes wrong, or what the model has to know of it, comes back. `order`: the words of the user that
+    /// this answers, whatever it takes to answer them.
+    pub(super) fn draw_more(&self, step: &Step, frame: &Frame, order: u64, log: &Log) -> Option<String> {
+        match &step.command {
+            Command::Glide { id, path, ms, repeats } => {
+                let Some(path) = path_on_screen(path, &frame.geometry) else {
+                    return Some("glide: not done, it is outside the image".into());
+                };
+                let found = self.marks.glide(id, &path, *ms, *repeats, now_ms());
+                log.write("mark_changed", json!({"name": "glide", "found": found, "points": path.len(), "ms": ms, "repeats": repeats}));
+                (!found).then(|| "glide: there is no mark with that id".into())
+            }
+            Command::Pen(change) => {
+                let result = self.marks.ask_pen(change, order, now_ms());
+                log.write("pen_changed", json!({"asked": change.name(), "confirmed": result.is_ok()}));
+                Some(match result {
+                    Ok(pen) => {
+                        // With nothing on the screen, a stroke shows how it looks now.
+                        self.marks.sample(&frame.geometry.display, now_ms());
+                        format!("pen: done and kept; now {}", pen.describe())
+                    }
+                    Err(why) => format!("pen: not done, {why}"),
+                })
+            }
+            _ => None,
+        }
+    }
+}

@@ -412,12 +412,10 @@ fn measure(times: u32) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::marks::{Lit, Mark, Shape};
+    use crate::core::marks::Shape;
 
     fn circle(x: f64, y: f64) -> Shown {
-        let shape = Shape::Circle { center: Point::new(x, y), r: 40.0 };
-        let mark = Mark { id: 1, shape, drawn_at: -10_000.0, name: None, lit: Lit::Off, struck_at: None, kept: false };
-        Shown { mark, fade_at: None }
+        Shown::plain(Shape::Circle { center: Point::new(x, y), r: 40.0 }, -10_000.0)
     }
 
     #[test]

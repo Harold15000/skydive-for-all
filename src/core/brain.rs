@@ -23,7 +23,7 @@ use serde_json::json;
 use super::clock::{now_ms, sleep_ms, wall_ms};
 pub use super::allow::NewWindows;
 use super::commands::{
-    capped_scroll, chosen_screen, known_name, reads_as_text, ClickKind, Command, CueOn, FinishKind, Step, NOT_A_COMMAND,
+    capped_scroll, chosen_screen, known_name, reads_as_text, ClickKind, Command, FinishKind, Step, NOT_A_COMMAND,
 };
 use super::desktop::{Desktop, Outcome, Refusal};
 use super::event::{Event, EventKind};
@@ -35,7 +35,7 @@ use super::ledger::{ActionState, EarlierScreens, Ledger, NoteResult, NOTES_LIMIT
 use super::lessons::{Learned, Lessons, LESSONS_LIMIT, LESSONS_WARNING, LESSON_LIMIT};
 use super::log::Log;
 use super::guide;
-use super::marks::{Action, Board, Cleared, Progress, Shape, Trail, Trigger, UserStep, area_to_desktop};
+use super::marks::{Board, Cleared, Progress, Shape, Trail, UserStep, area_to_desktop};
 use super::memory::{self, Memory, RECIPES_LEAD};
 use super::model::{efforts, Chain, Message, Model, ModelError, ModelOptions, ReplyBox, ReplySink, Request, Scene};
 use super::os::Os;
@@ -2591,7 +2591,7 @@ have changed things since, so only the new image counts. Never repeat what was s
                         results.push(format!("{}: not drawn, this computer cannot draw on the screen", step.name));
                     } else if let Some(on_screen) = shape.to_desktop(&frame.geometry) {
                         self.drawing();
-                        let id = self.marks.add_named(step.id.as_deref(), on_screen.clone(), now_ms());
+                        let id = self.marks.draw(step.id.as_deref(), on_screen.clone(), drawing::extra(&step, &frame), now_ms());
                         s.acted = true;
                         let mut numbers = on_screen.numbers();
                         numbers["id"] = json!(id);
@@ -2599,6 +2599,15 @@ have changed things since, so only the new image counts. Never repeat what was s
                     } else {
                         results.push(format!("{}: not drawn, it is outside the image", step.name));
                     }
+                    continue;
+                }
+                Command::Glide { .. } | Command::Pen(_) => {
+                    commands += 1;
+                    drawn += 1;
+                    s.acted = true;
+                    // The settings go to the disk, which can take its time.
+                    drop(s);
+                    results.extend(self.draw_more(&step, &frame, utterance, &log));
                     continue;
                 }
                 // Live guides: the model declares them and the app paints them, which never sends input for them.
@@ -2640,8 +2649,8 @@ have changed things since, so only the new image counts. Never repeat what was s
                     drawn += 1;
                     if !self.marks.available() {
                         results.push(format!("{}: not done, this computer cannot draw on the screen", step.name));
-                    } else if let Some((trigger, action)) = cue_on_screen(on, inner, &frame.geometry, now_ms()) {
-                        let numbers = cue_numbers(&trigger, &action, now_ms());
+                    } else if let Some((trigger, action)) = drawing::cue_on_screen(on, inner, &frame, now_ms()) {
+                        let numbers = drawing::cue_numbers(&trigger, &action, now_ms());
                         self.drawing();
                         if self.marks.cue(trigger, action, now_ms()) {
                             s.acted = true;
@@ -3216,37 +3225,7 @@ fn log_command(
     }
 }
 
-/// `on_line`, `after_ms` and `on_click`, passed from the image to the screen. None if something falls outside it.
-fn cue_on_screen(on: &CueOn, inner: &Step, g: &Geometry, now: f64) -> Option<(Trigger, Action)> {
-    let trigger = match on {
-        CueOn::Line(x) => Trigger::Line(g.point(*x, 0.0)?.x),
-        CueOn::Click(area) => Trigger::Click(area_to_desktop(area, g)?),
-        CueOn::After(ms) => Trigger::At(now + ms),
-    };
-    let action = match &inner.command {
-        Command::Mark(shape) => Action::Add(inner.id.clone(), shape.to_desktop(g)?),
-        Command::Erase(id) => Action::Erase(id.clone()),
-        Command::Strike(id) => Action::Strike(id.clone()),
-        _ => return None,
-    };
-    Some((trigger, action))
-}
-
-/// For the log: when a signal runs and what it draws, in numbers (no text).
-fn cue_numbers(trigger: &Trigger, action: &Action, now: f64) -> serde_json::Value {
-    let when = match trigger {
-        Trigger::Line(x) => json!({"line_x": x.round()}),
-        Trigger::At(at) => json!({"after_ms": (at - now).round()}),
-        Trigger::Click(area) => json!({"click": Shape::Box(*area).numbers()}),
-    };
-    let mark = match action {
-        Action::Add(_, shape) => shape.numbers(),
-        Action::Erase(_) => json!("erase"),
-        Action::Strike(_) => json!("strike"),
-    };
-    json!({"when": when, "mark": mark})
-}
-
 pub mod context;
+mod drawing;
 #[cfg(test)]
 mod tests;

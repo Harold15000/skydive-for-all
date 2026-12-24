@@ -208,7 +208,7 @@ fn changed_columns(before: &[u8], after: &[u8], w: usize, h: usize, ignore: &[Re
 
 /// The `area` (of the desktop) cropped from the capture, how many capture pixels make up one desktop unit, and the
 /// desktop x of its column 0.
-fn crop(frame: &Frame, area: Rect) -> Option<(super::screen::Bgra, f64, f64, f64)> {
+pub(super) fn crop(frame: &Frame, area: Rect) -> Option<(super::screen::Bgra, f64, f64, f64)> {
     let source = frame.original.as_deref().unwrap_or(&frame.image);
     let display = frame.geometry.display;
     let inside = area.intersection(&display)?;

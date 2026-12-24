@@ -4,18 +4,33 @@
 //! Everything is placed in desktop units (physical pixels on Windows, logical ones on Linux, points on macOS) and painted in canvas pixels.
 //! Sizes are in points: `pt` says how many desktop units one measures on the mark's monitor.
 
-use ab_glyph::{Font, FontVec, PxScale, ScaleFont, point};
+mod canvas;
+mod layout;
+mod prim;
+
+use ab_glyph::{Font, FontVec, ScaleFont};
+
+pub use canvas::Canvas;
+use canvas::{Glyphs, px_scale};
+pub use layout::Where;
+use layout::{Taken, layer, layout};
+use prim::{Prim, merged, union};
 
 use crate::core::geometry::{Point, Rect};
-use crate::core::marks::{LIT_MS, Lit, Mark, STRIKE_MS, Shape, Shown};
-use crate::core::pen::Pen;
+use crate::core::marks::{Shape, Shown};
 
 pub struct Fonts {
     regular: FontVec,
     bold: FontVec,
+    /// The letters that have already been worked out.
+    glyphs: Glyphs,
 }
 
 impl Fonts {
+    fn new(regular: FontVec, bold: FontVec) -> Fonts {
+        Fonts { regular, bold, glyphs: Glyphs::default() }
+    }
+
     #[cfg(target_os = "linux")]
     pub fn load() -> Result<Fonts, String> {
         use crate::linux::capsule::find_font;
@@ -34,7 +49,7 @@ impl Fonts {
             Some(f) => f,
             None => find_font("sans-serif", &REGULAR).ok_or("marks: no font found")?,
         };
-        Ok(Fonts { regular, bold })
+        Ok(Fonts::new(regular, bold))
     }
 
     /// Segoe UI, the Windows font; if missing, Arial.
@@ -49,7 +64,7 @@ impl Fonts {
             Some(f) => f,
             None => read(&["segoeui.ttf", "arial.ttf"]).ok_or("marks: neither Segoe UI nor Arial is there")?,
         };
-        Ok(Fonts { regular, bold })
+        Ok(Fonts::new(regular, bold))
     }
 
     /// San Francisco, the letter of macOS, with its weight axis for the bold; if it is not there, Arial.
@@ -66,18 +81,12 @@ impl Fonts {
         let missing = "marks: neither San Francisco nor Arial is there";
         let regular = weight(400.0).or_else(|| read(&format!("{ARIAL}.ttf"))).ok_or(missing)?;
         let bold = weight(700.0).or_else(|| read(&format!("{ARIAL} Bold.ttf"))).or_else(|| read(&format!("{ARIAL}.ttf"))).ok_or(missing)?;
-        Ok(Fonts { regular, bold })
+        Ok(Fonts::new(regular, bold))
     }
 
     fn font(&self, bold: bool) -> &FontVec {
         if bold { &self.bold } else { &self.regular }
     }
-}
-
-/// The ab_glyph size so the letter measures `em` pixels of body, like a Windows font.
-fn px_scale(font: &FontVec, em: f32) -> PxScale {
-    let units = font.units_per_em().unwrap_or(1000.0);
-    PxScale::from(em * font.height_unscaled() / units)
 }
 
 fn measure(font: &FontVec, em: f64, text: &str) -> f64 {
@@ -138,682 +147,105 @@ fn wrap(font: &FontVec, em: f64, text: &str, width: f64, max: usize) -> Vec<Stri
     lines.into_iter().map(|l| ellipsize(font, em, &l, width)).collect()
 }
 
-type Rgb = [u8; 3];
-
-/// Vivid red, with a thin dark border: visible on light and dark backgrounds. A cross is always of this colour; the rest, of
-/// the one of the pen, which is this one until the user chooses another.
-const ACCENT: Rgb = [255, 59, 48];
-const HALO: Rgb = [0, 0, 0];
-const HALO_ALPHA: f64 = 0.45;
-/// The highlighter.
-const MARKER: Rgb = [255, 214, 10];
-const MARKER_ALPHA: f64 = 0.42;
-/// Text boxes, in the capsule color.
-const PANEL: Rgb = [28, 28, 30];
-const PANEL_ALPHA: f64 = 0.94;
-const TEXT: Rgb = [245, 245, 247];
-/// Guides: near-black cards and pills, the «now» in green, and words in cyan.
-const CARD: Rgb = [14, 14, 16];
-const CARD_ALPHA: f64 = 0.95;
-const SOFT_TEXT: Rgb = [214, 214, 220];
-const GREEN: Rgb = [48, 209, 100];
-const CYAN: Rgb = [64, 200, 240];
-const INK: Rgb = [8, 22, 30];
-/// What has passed or is struck through appears dimmer.
-const DIM: f64 = 0.55;
-
-// Sizes, in points.
-const STROKE: f64 = 3.5;
-const HALO_W: f64 = 1.5;
-const RING: f64 = 16.0;
-const DOT: f64 = 3.5;
-const POINTER_LEN: f64 = 30.0;
-const HEAD_LEN: f64 = 14.0;
-const HEAD_W: f64 = 13.0;
-const LABEL_EM: f64 = 14.0;
-const LABEL_MAX_W: f64 = 280.0;
-const CALLOUT_EM: f64 = 15.0;
-const CALLOUT_W: f64 = 320.0;
-const CALLOUT_LINES: usize = 6;
-const PAD_X: f64 = 10.0;
-const PAD_Y: f64 = 6.0;
-const RADIUS: f64 = 9.0;
-const GAP: f64 = 10.0;
-const LINE_H: f64 = 1.3;
-const BORDER: f64 = 1.5;
-const CARD_TITLE_EM: f64 = 17.0;
-const CARD_EM: f64 = 15.0;
-const CARD_MAX_W: f64 = 380.0;
-const CARD_LINES: usize = 12;
-const CARD_PAD_X: f64 = 14.0;
-const CARD_PAD_Y: f64 = 10.0;
-const CARD_RADIUS: f64 = 14.0;
-const PILL_EM: f64 = 15.0;
-const PILL_PAD_X: f64 = 14.0;
-const PILL_PAD_Y: f64 = 6.0;
-const STEP_R: f64 = 14.0;
-const TICK_H: f64 = 11.0;
-const WORD_EM: f64 = 16.0;
-const SIGN: f64 = 11.0;
-
-/// What is painted, in desktop units.
-#[derive(Clone, Debug)]
-enum Prim {
-    Ring { c: Point, r: f64, w: f64, color: Rgb, alpha: f64 },
-    Disc { c: Point, r: f64, color: Rgb, alpha: f64 },
-    Line { a: Point, b: Point, w: f64, color: Rgb, alpha: f64 },
-    /// A continuous stroke, without joints being painted twice: what is being drawn.
-    Path { pts: Vec<Point>, w: f64, color: Rgb, alpha: f64 },
-    /// Convex.
-    Poly { pts: Vec<Point>, color: Rgb, alpha: f64 },
-    Panel { r: Rect, radius: f64, color: Rgb, alpha: f64 },
-    Frame { r: Rect, radius: f64, w: f64, color: Rgb, alpha: f64 },
-    /// From the left of its baseline.
-    Text { at: Point, em: f64, text: String, bold: bool, width: f64, color: Rgb, alpha: f64 },
-}
-
-fn union(a: Rect, b: Rect) -> Rect {
-    let (x, y) = (a.x.min(b.x), a.y.min(b.y));
-    Rect::new(x, y, a.max_x().max(b.max_x()) - x, a.max_y().max(b.max_y()) - y)
-}
-
-fn around(c: Point, r: f64) -> Rect {
-    Rect::new(c.x - r, c.y - r, 2.0 * r, 2.0 * r)
-}
-
-fn points_bounds(pts: &[Point], pad: f64) -> Rect {
-    let x = pts.iter().map(|p| p.x).fold(f64::INFINITY, f64::min) - pad;
-    let y = pts.iter().map(|p| p.y).fold(f64::INFINITY, f64::min) - pad;
-    let mx = pts.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max) + pad;
-    let my = pts.iter().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max) + pad;
-    Rect::new(x, y, mx - x, my - y)
-}
-
-impl Prim {
-    /// What it occupies, with one extra pixel for smoothing.
-    fn bounds(&self) -> Rect {
-        match self {
-            Prim::Ring { c, r, w, .. } => around(*c, r + w / 2.0 + 1.0),
-            Prim::Disc { c, r, .. } => around(*c, r + 1.0),
-            Prim::Line { a, b, w, .. } => points_bounds(&[*a, *b], w / 2.0 + 1.0),
-            Prim::Path { pts, w, .. } => points_bounds(pts, w / 2.0 + 1.0),
-            Prim::Poly { pts, .. } => points_bounds(pts, 1.0),
-            Prim::Panel { r, .. } => r.inset(-1.0),
-            Prim::Frame { r, w, .. } => r.inset(-(w / 2.0 + 1.0)),
-            Prim::Text { at, em, width, .. } => Rect::new(at.x - 1.0, at.y - em * 1.1, width + 2.0, em * 1.5),
-        }
-    }
-
-    /// The same, `dy` lower.
-    fn shifted(mut self, dy: f64) -> Prim {
-        match &mut self {
-            Prim::Ring { c, .. } | Prim::Disc { c, .. } => c.y += dy,
-            Prim::Line { a, b, .. } => {
-                a.y += dy;
-                b.y += dy;
-            }
-            Prim::Path { pts, .. } | Prim::Poly { pts, .. } => pts.iter_mut().for_each(|p| p.y += dy),
-            Prim::Panel { r, .. } | Prim::Frame { r, .. } => r.y += dy,
-            Prim::Text { at, .. } => at.y += dy,
-        }
-        self
-    }
-
-    /// The opacity painted, by `k`.
-    fn faded(mut self, k: f64) -> Prim {
-        match &mut self {
-            Prim::Ring { alpha, .. }
-            | Prim::Disc { alpha, .. }
-            | Prim::Line { alpha, .. }
-            | Prim::Path { alpha, .. }
-            | Prim::Poly { alpha, .. }
-            | Prim::Panel { alpha, .. }
-            | Prim::Frame { alpha, .. }
-            | Prim::Text { alpha, .. } => *alpha *= k,
-        }
-        self
-    }
-}
-
-/// A stroke with a dark outline underneath.
-fn stroked(out: &mut Vec<Prim>, main: Prim, pt: f64) {
-    let halo = match &main {
-        Prim::Ring { c, r, w, .. } => Prim::Ring { c: *c, r: *r, w: w + 2.0 * HALO_W * pt, color: HALO, alpha: HALO_ALPHA },
-        Prim::Disc { c, r, .. } => Prim::Disc { c: *c, r: r + HALO_W * pt, color: HALO, alpha: HALO_ALPHA },
-        Prim::Line { a, b, w, .. } => Prim::Line { a: *a, b: *b, w: w + 2.0 * HALO_W * pt, color: HALO, alpha: HALO_ALPHA },
-        Prim::Path { pts, w, .. } => Prim::Path { pts: pts.clone(), w: w + 2.0 * HALO_W * pt, color: HALO, alpha: HALO_ALPHA },
-        Prim::Poly { pts, .. } => Prim::Poly { pts: grow(pts, HALO_W * pt), color: HALO, alpha: HALO_ALPHA },
-        Prim::Frame { r, radius, w, .. } => {
-            Prim::Frame { r: *r, radius: *radius, w: w + 2.0 * HALO_W * pt, color: HALO, alpha: HALO_ALPHA }
-        }
-        other => other.clone(),
-    };
-    out.push(halo);
-    out.push(main);
-}
-
-/// A convex polygon, scaled up by `d` from its center.
-fn grow(pts: &[Point], d: f64) -> Vec<Point> {
-    let n = pts.len().max(1) as f64;
-    let c = Point::new(pts.iter().map(|p| p.x).sum::<f64>() / n, pts.iter().map(|p| p.y).sum::<f64>() / n);
-    pts.iter()
-        .map(|p| {
-            let (dx, dy) = (p.x - c.x, p.y - c.y);
-            let len = dx.hypot(dy).max(1e-6);
-            Point::new(p.x + dx / len * d * 1.6, p.y + dy / len * d * 1.6)
-        })
-        .collect()
-}
-
-/// The start of a stroke, up to fraction `p` of its length.
-fn partial(pts: &[Point], p: f64) -> Vec<Point> {
-    let total: f64 = pts.windows(2).map(|s| (s[1].x - s[0].x).hypot(s[1].y - s[0].y)).sum();
-    let mut left = total * p.clamp(0.0, 1.0);
-    let mut out = vec![pts[0]];
-    for s in pts.windows(2) {
-        let len = (s[1].x - s[0].x).hypot(s[1].y - s[0].y);
-        if len >= left {
-            let k = if len > 0.0 { left / len } else { 0.0 };
-            out.push(Point::new(s[0].x + (s[1].x - s[0].x) * k, s[0].y + (s[1].y - s[0].y) * k));
-            break;
-        }
-        left -= len;
-        out.push(s[1]);
-    }
-    out
-}
-
-fn arc(c: Point, r: f64, sweep: f64) -> Vec<Point> {
-    let steps = ((r * sweep).abs() / 6.0).ceil().clamp(8.0, 96.0) as usize;
-    (0..=steps)
-        .map(|i| {
-            let a = -std::f64::consts::FRAC_PI_2 + sweep * i as f64 / steps as f64;
-            Point::new(c.x + r * a.cos(), c.y + r * a.sin())
-        })
-        .collect()
-}
-
-/// The outline of a rounded rectangle, from top-left clockwise.
-fn outline(r: Rect, radius: f64) -> Vec<Point> {
-    let mut pts = Vec::new();
-    let corners = [
-        (r.max_x() - radius, r.y + radius, -90.0_f64),
-        (r.max_x() - radius, r.max_y() - radius, 0.0),
-        (r.x + radius, r.max_y() - radius, 90.0),
-        (r.x + radius, r.y + radius, 180.0),
-    ];
-    pts.push(Point::new(r.x + radius, r.y));
-    for (cx, cy, from) in corners {
-        for i in 0..=6 {
-            let a = (from + 15.0 * f64::from(i)).to_radians();
-            pts.push(Point::new(cx + radius * a.cos(), cy + radius * a.sin()));
-        }
-    }
-    pts.push(Point::new(r.x + radius, r.y));
-    pts
-}
-
-/// What a mark is drawn with on its monitor, in desktop units: the colour and the thickness that the user chose, and the sizes
-/// that go with them. With the usual thickness they are the ones of above; with a thick one, an arrow still has its head.
-struct Ink {
-    color: Rgb,
-    /// What is written on top of the colour.
-    text: Rgb,
-    w: f64,
-    /// How much further out a thick line goes, so that it does not cover what it surrounds.
-    out: f64,
-    ring: f64,
-    dot: f64,
-    pointer: f64,
-    head_len: f64,
-    head_w: f64,
-    pt: f64,
-}
-
-impl Ink {
-    fn new(pen: Pen, pt: f64) -> Ink {
-        let w = pen.width;
-        let head_len = HEAD_LEN.max(3.2 * w);
-        Ink {
-            color: pen.color,
-            text: if pen.is_light() { INK } else { TEXT },
-            w: w * pt,
-            out: (w - STROKE).max(0.0) / 2.0 * pt,
-            ring: RING.max(2.5 * w) * pt,
-            dot: DOT.max(w) * pt,
-            pointer: POINTER_LEN.max(head_len + 3.0 * w) * pt,
-            head_len: head_len * pt,
-            head_w: HEAD_W.max(3.0 * w) * pt,
-            pt,
-        }
-    }
-}
-
-/// A ring that closes in.
-fn ring(out: &mut Vec<Prim>, c: Point, r: f64, p: f64, ink: &Ink) {
-    if p >= 1.0 {
-        stroked(out, Prim::Ring { c, r, w: ink.w, color: ink.color, alpha: 1.0 }, ink.pt);
-    } else {
-        let pts = arc(c, r, std::f64::consts::TAU * p);
-        stroked(out, Prim::Path { pts, w: ink.w, color: ink.color, alpha: 1.0 }, ink.pt);
-    }
-}
-
-/// An arrow from `from` to `to`: the shaft and the head, drawn up to fraction `p`.
-fn arrow(out: &mut Vec<Prim>, from: Point, to: Point, p: f64, ink: &Ink) {
-    let (dx, dy) = (to.x - from.x, to.y - from.y);
-    let len = dx.hypot(dy);
-    if len < 1.0 {
-        return;
-    }
-    let (ux, uy) = (dx / len, dy / len);
-    let head = ink.head_len.min(len);
-    let base = Point::new(to.x - ux * head, to.y - uy * head);
-    let half = ink.head_w / 2.0;
-    if len > head + 1.0 {
-        // The shaft ends inside the head to avoid a gap.
-        let end = Point::new(base.x + ux * head * 0.3, base.y + uy * head * 0.3);
-        let k = (p / 0.75).min(1.0);
-        let end = Point::new(from.x + (end.x - from.x) * k, from.y + (end.y - from.y) * k);
-        stroked(out, Prim::Line { a: from, b: end, w: ink.w, color: ink.color, alpha: 1.0 }, ink.pt);
-    }
-    if p >= 0.75 {
-        let left = Point::new(base.x - uy * half, base.y + ux * half);
-        let right = Point::new(base.x + uy * half, base.y - ux * half);
-        stroked(out, Prim::Poly { pts: vec![to, left, right], color: ink.color, alpha: 1.0 }, ink.pt);
-    }
-}
-
-/// The baseline of a line with height `line_h` starting at `top`.
-fn baseline(font: &FontVec, em: f64, top: f64, line_h: f64) -> f64 {
-    let scaled = font.as_scaled(px_scale(font, em as f32));
-    let (ascent, descent) = (f64::from(scaled.ascent()), f64::from(scaled.descent()));
-    top + (line_h - (ascent - descent)) / 2.0 + ascent
-}
-
-#[allow(clippy::too_many_arguments)]
-fn text(out: &mut Vec<Prim>, at: Point, em: f64, line: &str, bold: bool, color: Rgb, fonts: &Fonts) {
-    let width = measure(fonts.font(bold), em, line);
-    out.push(Prim::Text { at, em, text: line.to_string(), bold, width, color, alpha: 1.0 });
-}
-
-/// A dark text box with a border of the colour of the pen: its rectangle, background, border, and lines.
-fn panel(out: &mut Vec<Prim>, r: Rect, lines: &[String], em: f64, bold: bool, fonts: &Fonts, ink: &Ink) {
-    let pt = ink.pt;
-    let radius = (RADIUS * pt).min(r.h / 2.0);
-    out.push(Prim::Panel { r, radius, color: PANEL, alpha: PANEL_ALPHA });
-    out.push(Prim::Frame { r, radius, w: BORDER * pt, color: ink.color, alpha: 1.0 });
-    let line_h = em * LINE_H;
-    let first = baseline(fonts.font(bold), em, r.y + PAD_Y * pt, line_h);
-    for (i, line) in lines.iter().enumerate() {
-        let at = Point::new(r.x + PAD_X * pt, first + i as f64 * line_h);
-        text(out, at, em, line, bold, TEXT, fonts);
-    }
-}
-
-/// The first `n` characters.
-fn take(line: &str, n: usize) -> String {
-    line.chars().take(n).collect()
-}
-
-/// Where a `bw`×`bh` box fits, with its corner at `at`.
-fn fit(at: Point, bw: f64, bh: f64, m: Rect) -> Rect {
-    let x = at.x.min(m.max_x() - bw).max(m.x);
-    let y = at.y.min(m.max_y() - bh).max(m.y);
-    Rect::new(x, y, bw, bh)
-}
-
-/// A card: the title and its lines, being written, with a dot at the end meanwhile.
-fn card(out: &mut Vec<Prim>, at: Point, content: &str, p: f64, fonts: &Fonts, w: &Where) {
-    let pt = w.pt;
-    let mut lines: Vec<(String, bool)> = Vec::new();
-    for (i, raw) in content.lines().enumerate() {
-        let (em, bold) = if i == 0 { (CARD_TITLE_EM, true) } else { (CARD_EM, false) };
-        if raw.trim().is_empty() {
-            lines.push((String::new(), bold));
-            continue;
-        }
-        let room = CARD_LINES.saturating_sub(lines.len());
-        if room == 0 {
-            break;
-        }
-        lines.extend(wrap(fonts.font(bold), em * pt, raw, CARD_MAX_W * pt, room).into_iter().map(|l| (l, bold)));
-    }
-    if lines.is_empty() {
-        return;
-    }
-    let size = |bold: bool| if bold { CARD_TITLE_EM * pt } else { CARD_EM * pt };
-    let width = lines.iter().map(|(l, b)| measure(fonts.font(*b), size(*b), l)).fold(0.0, f64::max);
-    let height: f64 = lines.iter().map(|(_, b)| size(*b) * LINE_H).sum();
-    let r = fit(at, width + 2.0 * CARD_PAD_X * pt, height + 2.0 * CARD_PAD_Y * pt, w.monitor);
-    out.push(Prim::Panel { r, radius: (CARD_RADIUS * pt).min(r.h / 2.0), color: CARD, alpha: CARD_ALPHA });
-    let total: usize = lines.iter().map(|(l, _)| l.chars().count()).sum();
-    let mut left = (p * total as f64).round() as usize;
-    let mut top = r.y + CARD_PAD_Y * pt;
-    for (line, bold) in &lines {
-        let em = size(*bold);
-        let line_h = em * LINE_H;
-        let shown = take(line, left);
-        let x = r.x + CARD_PAD_X * pt;
-        let y = baseline(fonts.font(*bold), em, top, line_h);
-        if !shown.is_empty() {
-            text(out, Point::new(x, y), em, &shown, *bold, if *bold { TEXT } else { SOFT_TEXT }, fonts);
-        }
-        let typed = shown.chars().count();
-        if p < 1.0 && typed < line.chars().count() {
-            let end = x + measure(fonts.font(*bold), em, &shown);
-            out.push(Prim::Disc { c: Point::new(end + 5.0 * pt, top + line_h / 2.0), r: 3.5 * pt, color: TEXT, alpha: 1.0 });
-            break;
-        }
-        left -= typed;
-        top += line_h;
-    }
-}
-
-/// A single-line pill with its corner at `at`. Returns where it ended up.
-fn pill(out: &mut Vec<Prim>, at: Point, content: &str, color: Rgb, fonts: &Fonts, w: &Where) -> Rect {
-    let pt = w.pt;
-    let em = PILL_EM * pt;
-    let line = ellipsize(&fonts.bold, em, &content.split_whitespace().collect::<Vec<_>>().join(" "), CARD_MAX_W * pt);
-    let (bw, bh) = (measure(&fonts.bold, em, &line) + 2.0 * PILL_PAD_X * pt, em * LINE_H + 2.0 * PILL_PAD_Y * pt);
-    let r = fit(at, bw, bh, w.monitor);
-    out.push(Prim::Panel { r, radius: r.h / 2.0, color: CARD, alpha: CARD_ALPHA });
-    let y = baseline(&fonts.bold, em, r.y + PILL_PAD_Y * pt, em * LINE_H);
-    text(out, Point::new(r.x + PILL_PAD_X * pt, y), em, &line, true, color, fonts);
-    r
-}
-
-/// A checkmark (✓) centered at `c`, drawn up to fraction `p`.
-fn tick_sign(out: &mut Vec<Prim>, c: Point, size: f64, p: f64, color: Rgb, pt: f64) {
-    let pts = [
-        Point::new(c.x - size, c.y),
-        Point::new(c.x - size * 0.3, c.y + size * 0.7),
-        Point::new(c.x + size, c.y - size * 0.7),
-    ];
-    stroked(out, Prim::Path { pts: partial(&pts, p), w: STROKE * 1.2 * pt, color, alpha: 1.0 }, pt);
-}
-
-/// A word with its tick right where the line lights it up.
-fn word(out: &mut Vec<Prim>, mark: &Mark, at: Point, content: &str, now: f64, fonts: &Fonts, pt: f64) {
-    let em = WORD_EM * pt;
-    let line = ellipsize(&fonts.bold, em, &content.split_whitespace().collect::<Vec<_>>().join(" "), LABEL_MAX_W * pt);
-    let (tw, line_h) = (measure(&fonts.bold, em, &line), em * LINE_H);
-    let lit = matches!(mark.lit, Lit::Now(_));
-    let grow = match mark.lit {
-        Lit::Now(since) => ((now - since) / LIT_MS).clamp(0.0, 1.0) * 2.0 * pt,
-        _ => 0.0,
-    };
-    let back = Rect::new(at.x - 6.0 * pt, at.y, tw + 12.0 * pt, line_h + 2.0 * pt).inset(-grow);
-    let tick = Point::new(at.x, at.y - TICK_H * pt);
-    stroked(out, Prim::Line { a: tick, b: Point::new(at.x, at.y - 2.0 * pt), w: 2.0 * pt, color: CYAN, alpha: 1.0 }, pt);
-    let (fill, fill_alpha, ink) = match mark.lit {
-        Lit::Now(_) => (CYAN, 1.0, INK),
-        _ => (CARD, 0.82, CYAN),
-    };
-    out.push(Prim::Panel { r: back, radius: back.h / 2.0, color: fill, alpha: fill_alpha });
-    let y = baseline(&fonts.bold, em, at.y + pt, line_h);
-    text(out, Point::new(at.x, y), em, &line, true, ink, fonts);
-    if mark.lit == Lit::Past && !lit {
-        // What already happened, dimmed.
-        for prim in out.iter_mut() {
-            *prim = prim.clone().faded(DIM);
-        }
-    }
-}
-
-/// Where a mark is: the monitor that contains it (so the text fits) and how many units a point measures.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Where {
-    pub monitor: Rect,
-    pub pt: f64,
-}
-
-/// What gets painted for a mark at `now`.
-fn layout(pen: Pen, mark: &Mark, fonts: &Fonts, w: &Where, now: f64) -> Vec<Prim> {
-    let pt = w.pt;
-    let ink = &Ink::new(pen, pt);
-    let m = w.monitor;
-    let p = mark.progress(now);
-    let typed = mark.typed(now);
-    let mut out = Vec::new();
-    match &mark.shape {
-        Shape::Point { at, label } => {
-            let at = *at;
-            ring(&mut out, at, ink.ring, p, ink);
-            stroked(&mut out, Prim::Disc { c: at, r: ink.dot, color: ink.color, alpha: 1.0 }, pt);
-            // The arrow comes from the top left, or from wherever there is room.
-            let room = ink.ring + ink.pointer + 20.0 * pt;
-            let sx = if at.x - m.x >= room { -1.0 } else { 1.0 };
-            let sy = if at.y - m.y >= room { -1.0 } else { 1.0 };
-            let d = std::f64::consts::FRAC_1_SQRT_2;
-            let away = ink.ring + ink.out + 5.0 * pt;
-            let tip = Point::new(at.x + sx * d * away, at.y + sy * d * away);
-            let tail = Point::new(tip.x + sx * d * ink.pointer, tip.y + sy * d * ink.pointer);
-            arrow(&mut out, tail, tip, p, ink);
-            if let Some(label) = label.as_deref().filter(|l| !l.trim().is_empty()) {
-                let em = LABEL_EM * pt;
-                let text = ellipsize(&fonts.bold, em, &label.split_whitespace().collect::<Vec<_>>().join(" "), LABEL_MAX_W * pt);
-                let tw = measure(&fonts.bold, em, &text);
-                let (bw, bh) = (tw + 2.0 * PAD_X * pt, em * LINE_H + 2.0 * PAD_Y * pt);
-                // To the right of the ring, on the side opposite the arrow; if it does not fit, the other side.
-                let aside = ink.ring + ink.out + GAP * pt;
-                let right = at.x + aside;
-                let x = if right + bw <= m.max_x() { right } else { at.x - aside - bw };
-                let y = (at.y - bh / 2.0).clamp(m.y, (m.max_y() - bh).max(m.y));
-                panel(&mut out, Rect::new(x, y, bw, bh), &[text], em, true, fonts, ink);
-            }
-        }
-        Shape::Circle { center, r } => ring(&mut out, *center, r + ink.out, p, ink),
-        Shape::Box(r) => {
-            let r = r.inset(-ink.out);
-            let radius = (6.0 * pt + ink.out).min(r.w / 2.0).min(r.h / 2.0);
-            if p >= 1.0 {
-                stroked(&mut out, Prim::Frame { r, radius, w: ink.w, color: ink.color, alpha: 1.0 }, pt);
-            } else {
-                let pts = partial(&outline(r, radius), p);
-                stroked(&mut out, Prim::Path { pts, w: ink.w, color: ink.color, alpha: 1.0 }, pt);
-            }
-        }
-        Shape::Highlight(r) => {
-            let radius = (3.0 * pt).min(r.w / 2.0).min(r.h / 2.0);
-            let grown = Rect::new(r.x, r.y, (r.w * p).max(2.0 * radius), r.h);
-            out.push(Prim::Panel { r: grown, radius, color: MARKER, alpha: MARKER_ALPHA });
-        }
-        Shape::Arrow { from, to } => arrow(&mut out, *from, *to, p, ink),
-        Shape::Callout { at, text: content } => {
-            let at = *at;
-            let em = CALLOUT_EM * pt;
-            let lines = wrap(&fonts.regular, em, content, CALLOUT_W * pt, CALLOUT_LINES);
-            let tw = lines.iter().map(|l| measure(&fonts.regular, em, l)).fold(0.0, f64::max);
-            let (bw, bh) = (tw + 2.0 * PAD_X * pt, lines.len() as f64 * em * LINE_H + 2.0 * PAD_Y * pt);
-            // Top right of the spot; if it does not fit, bottom or left.
-            let off = 14.0 * pt;
-            let x = if at.x + off + bw <= m.max_x() { at.x + off } else { (at.x - off - bw).max(m.x) };
-            let y = if at.y - off - bh >= m.y { at.y - off - bh } else { (at.y + off).min((m.max_y() - bh).max(m.y)) };
-            let r = Rect::new(x, y, bw, bh);
-            // A line from the spot to the nearest corner of the box.
-            let cx = if (at.x - r.x).abs() < (at.x - r.max_x()).abs() { r.x + RADIUS * pt * 0.6 } else { r.max_x() - RADIUS * pt * 0.6 };
-            let cy = if (at.y - r.y).abs() < (at.y - r.max_y()).abs() { r.y + RADIUS * pt * 0.6 } else { r.max_y() - RADIUS * pt * 0.6 };
-            stroked(&mut out, Prim::Line { a: at, b: Point::new(cx, cy), w: (2.0 * pt).max(ink.w / 2.0), color: ink.color, alpha: 1.0 }, pt);
-            stroked(&mut out, Prim::Disc { c: at, r: ink.dot + 0.5 * pt, color: ink.color, alpha: 1.0 }, pt);
-            let total: usize = lines.iter().map(|l| l.chars().count()).sum();
-            let mut left = (typed * total as f64).round() as usize;
-            let written: Vec<String> = lines
-                .iter()
-                .map(|l| {
-                    let t = take(l, left);
-                    left -= t.chars().count();
-                    t
-                })
-                .collect();
-            panel(&mut out, r, &written, em, false, fonts, ink);
-        }
-        Shape::Card { at, text: content } => card(&mut out, *at, content, typed, fonts, w),
-        Shape::Pill { at, text: content } => {
-            pill(&mut out, *at, content, TEXT, fonts, w);
-        }
-        Shape::Now { at, text: content } => {
-            // Grows slightly on exit.
-            let r = pill(&mut out, *at, content, GREEN, fonts, w);
-            let pop = 1.0 - ((now - mark.drawn_at) / LIT_MS).clamp(0.0, 1.0);
-            if pop > 0.0 {
-                out.push(Prim::Frame { r: r.inset(-4.0 * pt * (1.0 + pop)), radius: r.h, w: 2.0 * pt, color: GREEN, alpha: pop });
-            }
-        }
-        Shape::Step { at, n, text: content } => {
-            let at = *at;
-            stroked(&mut out, Prim::Disc { c: at, r: STEP_R * pt, color: ink.color, alpha: 1.0 }, pt);
-            let em = 16.0 * pt;
-            let number = n.to_string();
-            let tw = measure(&fonts.bold, em, &number);
-            let y = baseline(&fonts.bold, em, at.y - em * LINE_H / 2.0, em * LINE_H);
-            text(&mut out, Point::new(at.x - tw / 2.0, y), em, &number, true, ink.text, fonts);
-            if let Some(content) = content.as_deref().filter(|c| !c.trim().is_empty()) {
-                let h = PILL_EM * pt * LINE_H + 2.0 * PILL_PAD_Y * pt;
-                let x = at.x + (STEP_R + GAP) * pt;
-                let fits = x + measure(&fonts.bold, PILL_EM * pt, content) + 2.0 * PILL_PAD_X * pt <= m.max_x();
-                let x = if fits {
-                    x
-                } else {
-                    at.x - (STEP_R + GAP) * pt - measure(&fonts.bold, PILL_EM * pt, content) - 2.0 * PILL_PAD_X * pt
-                };
-                pill(&mut out, Point::new(x, at.y - h / 2.0), content, TEXT, fonts, w);
-            }
-        }
-        Shape::Check { at } => tick_sign(&mut out, *at, SIGN * pt, p, GREEN, pt),
-        Shape::Cross { at } => {
-            let s = SIGN * pt * 0.8;
-            for (k, (a, b)) in [((-s, -s), (s, s)), ((s, -s), (-s, s))].into_iter().enumerate() {
-                let q = ((p - 0.5 * k as f64) * 2.0).clamp(0.0, 1.0);
-                if q > 0.0 {
-                    let from = Point::new(at.x + a.0, at.y + a.1);
-                    let to = Point::new(at.x + a.0 + (b.0 - a.0) * q, at.y + a.1 + (b.1 - a.1) * q);
-                    stroked(&mut out, Prim::Line { a: from, b: to, w: STROKE * 1.2 * pt, color: ACCENT, alpha: 1.0 }, pt);
-                }
-            }
-        }
-        Shape::Word { at, text: content } => word(&mut out, mark, *at, content, now, fonts, pt),
-    }
-    // Struck through: dimmed, with its slash and a check in front.
-    if let Some(since) = mark.struck_at
-        && let Some(b) = out.iter().map(Prim::bounds).reduce(union)
-    {
-        let q = ((now - since) / STRIKE_MS).clamp(0.0, 1.0);
-        out = out.into_iter().map(|prim| prim.faded(DIM)).collect();
-        let y = b.y + b.h / 2.0;
-        let a = Point::new(b.x + 6.0 * pt, y);
-        let end = Point::new(b.x + 6.0 * pt + (b.w - 12.0 * pt).max(0.0) * q, y);
-        stroked(&mut out, Prim::Line { a, b: end, w: 2.5 * pt, color: GREEN, alpha: 1.0 }, pt);
-        let c = fit(Point::new(b.x - 2.6 * SIGN * pt, y - SIGN * pt), 2.0 * SIGN * pt, 2.0 * SIGN * pt, m);
-        tick_sign(&mut out, Point::new(c.x + SIGN * pt, c.y + SIGN * pt), SIGN * pt * 0.8, q, GREEN, pt);
-    }
-    out
-}
-
-/// The order in which they are painted: the highlighter, the strokes, the text boxes and, on top, checks and crosses.
-fn layer(shape: &Shape) -> u8 {
-    match shape {
-        Shape::Highlight(_) => 0,
-        Shape::Circle { .. } | Shape::Box(_) | Shape::Arrow { .. } | Shape::Point { .. } => 1,
-        Shape::Card { .. }
-        | Shape::Pill { .. }
-        | Shape::Now { .. }
-        | Shape::Word { .. }
-        | Shape::Step { .. }
-        | Shape::Callout { .. } => 2,
-        Shape::Check { .. } | Shape::Cross { .. } => 3,
-    }
-}
-
-/// The boxes already placed: the cards and loose pills move away from them vertically, so they do not overlap (the
-/// model's «NOW» often lands on another pill).
-#[derive(Default)]
-struct Taken(Vec<Rect>);
-
-impl Taken {
-    fn place(&mut self, shape: &Shape, mut prims: Vec<Prim>, w: &Where) -> Vec<Prim> {
-        // The highlighter goes on top of the text on purpose: it does not count.
-        if matches!(shape, Shape::Highlight(_)) {
-            return prims;
-        }
-        let panel = |prims: &[Prim]| {
-            prims.iter().filter_map(|p| if let Prim::Panel { r, .. } = p { Some(*r) } else { None }).reduce(union)
-        };
-        let Some(mut r) = panel(&prims) else { return prims };
-        if matches!(shape, Shape::Card { .. } | Shape::Pill { .. } | Shape::Now { .. }) {
-            let gap = 6.0 * w.pt;
-            let free = |q: Rect| self.0.iter().all(|t| q.inset(-gap / 2.0).intersection(t).is_none());
-            if !free(r) {
-                // Right below or above something that gets in the way: the nearest free spot.
-                let dy = self
-                    .0
-                    .iter()
-                    .flat_map(|t| [t.max_y() + gap - r.y, t.y - gap - r.max_y()])
-                    .filter(|dy| {
-                        let q = Rect::new(r.x, r.y + dy, r.w, r.h);
-                        q.y >= w.monitor.y && q.max_y() <= w.monitor.max_y() && free(q)
-                    })
-                    .min_by(|a, b| a.abs().total_cmp(&b.abs()));
-                if let Some(dy) = dy {
-                    prims = prims.into_iter().map(|p| p.shifted(dy)).collect();
-                    r.y += dy;
-                }
-            }
-        }
-        self.0.push(r);
-        prims
-    }
-}
-
-/// What each whole mark occupies on the desktop: what the guide watcher ignores.
+/// What the marks occupy on the desktop, whole: what the guide watcher ignores.
 pub fn mark_bounds(marks: &[Shown], fonts: &Fonts, place: Where) -> Vec<Rect> {
-    bounds_with(crate::config::current().pen, marks, fonts, place)
+    let mut taken = Taken::default();
+    let mut out: Vec<Rect> = marks
+        .iter()
+        .filter(|shown| !shown.mark.away)
+        .filter_map(|shown| {
+            let mark = &shown.mark;
+            let done = mark.drawn_at + mark.anim_ms() + 1.0;
+            let prims = taken.place(&mark.shape, layout(shown, fonts, &place, done), &place);
+            let by = mark.moved;
+            prims.iter().map(Prim::bounds).reduce(union).map(|b| Rect::new(b.x + by.x, b.y + by.y, b.w, b.h))
+        })
+        .collect();
+    // Of a spotlight, the dark: what it lets see can be looked at.
+    let holes: Vec<Rect> = marks.iter().filter(|s| !s.mark.away).filter_map(|s| lit_area(s, 0.0)).collect();
+    if let Some(all) = holes.into_iter().reduce(union) {
+        let (m, a) = (place.monitor, all.inset(-6.0 * place.pt));
+        out.push(Rect::new(m.x, m.y, m.w, (a.y - m.y).max(0.0)));
+        out.push(Rect::new(m.x, a.max_y(), m.w, (m.max_y() - a.max_y()).max(0.0)));
+        out.push(Rect::new(m.x, m.y, (a.x - m.x).max(0.0), m.h));
+        out.push(Rect::new(a.max_x(), m.y, (m.max_x() - a.max_x()).max(0.0), m.h));
+    }
+    out
 }
 
-fn bounds_with(pen: Pen, marks: &[Shown], fonts: &Fonts, place: Where) -> Vec<Rect> {
-    let mut taken = Taken::default();
-    marks
-        .iter()
-        .filter_map(|shown| {
-            let done = shown.mark.drawn_at + shown.mark.shape.anim_ms() + 1.0;
-            let prims = taken.place(&shown.mark.shape, layout(pen, &shown.mark, fonts, &place, done), &place);
-            prims.iter().map(Prim::bounds).reduce(union)
-        })
-        .collect()
+/// The area of a spotlight, where it is now.
+fn lit_area(shown: &Shown, now: f64) -> Option<Rect> {
+    match shown.mark.placed(now) {
+        Shape::Spotlight(r) => Some(r),
+        _ => None,
+    }
+}
+
+/// The whole pixels that `r`, a piece of the desktop, touches in a canvas of `size` whose pixel (0, 0) is `origin`: where they
+/// start, and how many. None if it does not touch any.
+pub fn pixels(r: &Rect, origin: Point, ppu: f64, size: (usize, usize)) -> Option<(usize, usize, usize, usize)> {
+    let from = |v: f64, most: usize| (v.floor().max(0.0) as usize).min(most);
+    let to = |v: f64, most: usize| (v.ceil().max(0.0) as usize).min(most);
+    let (x0, y0) = (from((r.x - origin.x) * ppu, size.0), from((r.y - origin.y) * ppu, size.1));
+    let (x1, y1) = (to((r.max_x() - origin.x) * ppu, size.0), to((r.max_y() - origin.y) * ppu, size.1));
+    (x1 > x0 && y1 > y0).then_some((x0, y0, x1 - x0, y1 - y0))
+}
+
+/// A mark, placed.
+#[derive(Clone, Debug)]
+struct Placed {
+    id: u64,
+    layer: u8,
+    prims: Vec<Prim>,
+    opacity: f64,
 }
 
 /// The marks of a moment, placed: what is painted for each, with its opacity, and what they occupy together.
+#[derive(Clone, Debug, Default)]
 pub struct Drawing {
-    marks: Vec<(Vec<Prim>, f64)>,
+    marks: Vec<Placed>,
     pub bounds: Option<Rect>,
 }
 
-/// Places the marks visible in `now`, with the pen of the settings of this moment. `place` gives, for each one's position, its
-/// monitor and scale.
+/// Places the marks visible in `now`. `place` gives, for each one's position, its monitor and scale.
 pub fn plan(marks: &[Shown], fonts: &Fonts, now: f64, place: impl Fn(Point) -> Where) -> Drawing {
-    plan_with(crate::config::current().pen, marks, fonts, now, place)
-}
-
-fn plan_with(pen: Pen, marks: &[Shown], fonts: &Fonts, now: f64, place: impl Fn(Point) -> Where) -> Drawing {
-    let mut out = Vec::new();
-    let mut bounds: Option<Rect> = None;
+    let mut out: Vec<Placed> = Vec::new();
     let mut taken = Taken::default();
+    // The spotlights of each monitor make a single dark, with a hole for each one.
+    let mut darks: Vec<(Where, u64, f64, Vec<(Rect, f64)>)> = Vec::new();
     for shown in marks {
+        let mark = &shown.mark;
         let opacity = shown.opacity(now);
         if opacity <= 0.0 {
             continue;
         }
-        let w = place(shown.mark.shape.anchor());
-        let prims = taken.place(&shown.mark.shape, layout(pen, &shown.mark, fonts, &w, now), &w);
-        for p in &prims {
-            let b = p.bounds();
-            bounds = Some(bounds.map_or(b, |a| union(a, b)));
+        let w = place(mark.shape.anchor());
+        if let Some(area) = lit_area(shown, now) {
+            match darks.iter_mut().find(|d| d.0 == w) {
+                Some(dark) => {
+                    dark.2 = dark.2.max(opacity);
+                    dark.3.push((area, opacity));
+                }
+                None => darks.push((w, mark.id, opacity, vec![(area, opacity)])),
+            }
+            continue;
         }
-        out.push((layer(&shown.mark.shape), prims, opacity));
+        let mut prims = taken.place(&mark.shape, layout(shown, fonts, &w, now), &w);
+        // Where it goes with the page, once everything is in its place: the boxes do not jump around while it moves.
+        let by = mark.offset(now);
+        if by != Point::new(0.0, 0.0) {
+            prims = prims.into_iter().map(|p| p.shifted(by)).collect();
+        }
+        out.push(Placed { id: mark.id, layer: layer(&mark.shape), prims, opacity });
+    }
+    for (w, id, opacity, areas) in darks {
+        let holes = areas.into_iter().map(|(area, own)| layout::hole(area, own / opacity, w.pt)).collect();
+        out.push(Placed { id, layer: 0, prims: vec![layout::shade(holes, &w)], opacity });
     }
     // Strokes below and text boxes above, so an arrow does not strike through a word; within each layer, in order.
-    out.sort_by_key(|m| m.0);
-    Drawing { marks: out.into_iter().map(|m| (m.1, m.2)).collect(), bounds }
+    out.sort_by_key(|m| m.layer);
+    let bounds = out.iter().flat_map(|m| &m.prims).map(Prim::bounds).reduce(union);
+    Drawing { marks: out, bounds }
 }
 
 impl Drawing {
@@ -823,228 +255,66 @@ impl Drawing {
 
     /// Paints on `canvas`, whose pixel (0, 0) is the desktop `origin` and which has `ppu` pixels per unit. Only
     /// touches what the marks occupy: the rest of the canvas stays as it was.
-    pub fn paint(&self, canvas: &mut Canvas, fonts: &Fonts, origin: Point, ppu: f64) {
-        let to = |p: Point| Point::new((p.x - origin.x) * ppu, (p.y - origin.y) * ppu);
-        for (prims, opacity) in &self.marks {
-            for prim in prims {
-                match prim {
-                    Prim::Ring { c, r, w, color, alpha } => canvas.ring(to(*c), r * ppu, w * ppu, *color, alpha * opacity),
-                    Prim::Disc { c, r, color, alpha } => canvas.disc(to(*c), r * ppu, *color, alpha * opacity),
-                    Prim::Line { a, b, w, color, alpha } => canvas.line(to(*a), to(*b), w * ppu, *color, alpha * opacity),
-                    Prim::Path { pts, w, color, alpha } => {
-                        let pts: Vec<Point> = pts.iter().map(|p| to(*p)).collect();
-                        canvas.path(&pts, w * ppu, *color, alpha * opacity);
-                    }
-                    Prim::Poly { pts, color, alpha } => {
-                        let pts: Vec<Point> = pts.iter().map(|p| to(*p)).collect();
-                        canvas.poly(&pts, *color, alpha * opacity);
-                    }
-                    Prim::Panel { r, radius, color, alpha } => {
-                        let at = to(Point::new(r.x, r.y));
-                        canvas.panel(Rect::new(at.x, at.y, r.w * ppu, r.h * ppu), radius * ppu, None, *color, alpha * opacity);
-                    }
-                    Prim::Frame { r, radius, w, color, alpha } => {
-                        let at = to(Point::new(r.x, r.y));
-                        canvas.panel(Rect::new(at.x, at.y, r.w * ppu, r.h * ppu), radius * ppu, Some(w * ppu), *color, alpha * opacity);
-                    }
-                    Prim::Text { at, em, text, bold, color, alpha, .. } => {
-                        canvas.text(fonts.font(*bold), em * ppu, to(*at), text, *color, alpha * opacity);
-                    }
-                }
+    pub fn paint<P: AsRef<[u8]> + AsMut<[u8]>>(&self, canvas: &mut Canvas<P>, fonts: &Fonts, origin: Point, ppu: f64) {
+        for mark in &self.marks {
+            for prim in &mark.prims {
+                prim.paint(canvas, fonts, origin, ppu, mark.opacity);
             }
         }
     }
-}
 
-/// Premultiplied BGRA pixels, top to bottom: what `UpdateLayeredWindow` and `wl_shm` (ARGB8888) want.
-pub struct Canvas {
-    pub w: usize,
-    pub h: usize,
-    pub px: Vec<u8>,
-}
-
-impl Canvas {
-    pub fn new(w: usize, h: usize) -> Canvas {
-        Canvas { w, h, px: vec![0; w * h * 4] }
-    }
-
-    /// Transparent again in `r` (canvas pixels).
-    pub fn clear(&mut self, r: Rect) {
-        let Some((x0, y0, x1, y1)) = self.span(r) else { return };
-        for y in y0..y1 {
-            let row = (y * self.w + x0) * 4..(y * self.w + x1) * 4;
-            self.px[row].fill(0);
-        }
-    }
-
-    /// The whole pixels that `r` touches, clipped to the canvas.
-    fn span(&self, r: Rect) -> Option<(usize, usize, usize, usize)> {
-        let x0 = r.x.floor().max(0.0) as usize;
-        let y0 = r.y.floor().max(0.0) as usize;
-        let x1 = (r.max_x().ceil().max(0.0) as usize).min(self.w);
-        let y1 = (r.max_y().ceil().max(0.0) as usize).min(self.h);
-        (x1 > x0 && y1 > y0).then_some((x0, y0, x1, y1))
-    }
-
-    fn blend(&mut self, x: usize, y: usize, color: Rgb, a: f64) {
-        if a <= 0.0 {
+    /// The same over pixels that have `before` painted: only what is not as in it is painted again.
+    pub fn repaint<P: AsRef<[u8]> + AsMut<[u8]>>(&self, before: &Drawing, canvas: &mut Canvas<P>, fonts: &Fonts, origin: Point, ppu: f64) {
+        let size = (canvas.w, canvas.h);
+        let changes = self.changes(before);
+        if changes.is_empty() {
             return;
         }
-        let a = a.min(1.0);
-        let i = (y * self.w + x) * 4;
-        let keep = 1.0 - a;
-        let px = &mut self.px[i..i + 4];
-        px[0] = (f64::from(color[2]) * a + f64::from(px[0]) * keep).round().min(255.0) as u8;
-        px[1] = (f64::from(color[1]) * a + f64::from(px[1]) * keep).round().min(255.0) as u8;
-        px[2] = (f64::from(color[0]) * a + f64::from(px[2]) * keep).round().min(255.0) as u8;
-        px[3] = (255.0 * a + f64::from(px[3]) * keep).round().min(255.0) as u8;
+        // A line that advances is hundreds of pieces, and few of them are in each place that changes.
+        let pieces: Vec<(Rect, &Prim, f64)> =
+            self.marks.iter().flat_map(|m| m.prims.iter().map(|p| (p.bounds(), p, m.opacity))).collect();
+        for r in changes {
+            let Some(place) = pixels(&r, origin, ppu, size) else { continue };
+            canvas.clip_to(place);
+            canvas.clear();
+            // As big as the whole pixels that it touches.
+            let r = r.inset(-1.0 / ppu);
+            for (_, prim, opacity) in pieces.iter().filter(|(b, ..)| b.intersection(&r).is_some()) {
+                prim.paint(canvas, fonts, origin, ppu, *opacity);
+            }
+        }
     }
 
-    /// Paints `cover(x, y)` (from 0 to 1, at the center of each pixel) inside `r`.
-    fn fill(&mut self, r: Rect, color: Rgb, alpha: f64, cover: impl Fn(f64, f64) -> f64) {
-        if alpha <= 0.0 {
-            return;
-        }
-        let Some((x0, y0, x1, y1)) = self.span(r) else { return };
-        for y in y0..y1 {
-            for x in x0..x1 {
-                let c = cover(x as f64 + 0.5, y as f64 + 0.5);
-                if c > 0.0 {
-                    self.blend(x, y, color, c.min(1.0) * alpha);
+    /// Where this one and `before` are not painted the same: with only that painted again, `before` becomes this one.
+    pub fn changes(&self, before: &Drawing) -> Vec<Rect> {
+        let mut out = Vec::new();
+        let ids = |d: &Drawing, other: &Drawing| -> Vec<u64> {
+            d.marks.iter().map(|m| m.id).filter(|id| other.marks.iter().any(|o| o.id == *id)).collect()
+        };
+        // If the ones that are in both are in another order, so is what covers what.
+        let is_same_order = ids(self, before) == ids(before, self);
+        let old = |id: u64| before.marks.iter().find(|m| m.id == id).filter(|_| is_same_order);
+        for mark in &self.marks {
+            match old(mark.id).filter(|o| o.opacity == mark.opacity) {
+                Some(o) => {
+                    for i in 0..mark.prims.len().max(o.prims.len()) {
+                        match (mark.prims.get(i), o.prims.get(i)) {
+                            (Some(a), Some(b)) => a.changes(b, &mut out),
+                            (Some(only), None) | (None, Some(only)) => only.everything(&mut out),
+                            (None, None) => {}
+                        }
+                    }
                 }
+                None => mark.prims.iter().for_each(|p| p.everything(&mut out)),
             }
         }
-    }
-
-    fn ring(&mut self, c: Point, r: f64, w: f64, color: Rgb, alpha: f64) {
-        let pad = r + w / 2.0 + 1.0;
-        self.fill(around(c, pad), color, alpha, |x, y| (w / 2.0 + 0.5 - ((x - c.x).hypot(y - c.y) - r).abs()).clamp(0.0, 1.0));
-    }
-
-    fn disc(&mut self, c: Point, r: f64, color: Rgb, alpha: f64) {
-        self.fill(around(c, r + 1.0), color, alpha, |x, y| (r + 0.5 - (x - c.x).hypot(y - c.y)).clamp(0.0, 1.0));
-    }
-
-    fn line(&mut self, a: Point, b: Point, w: f64, color: Rgb, alpha: f64) {
-        let bounds = Prim::Line { a, b, w, color, alpha }.bounds();
-        let (dx, dy) = (b.x - a.x, b.y - a.y);
-        let len2 = (dx * dx + dy * dy).max(1e-9);
-        self.fill(bounds, color, alpha, |x, y| {
-            let t = (((x - a.x) * dx + (y - a.y) * dy) / len2).clamp(0.0, 1.0);
-            let d = (x - (a.x + t * dx)).hypot(y - (a.y + t * dy));
-            (w / 2.0 + 0.5 - d).clamp(0.0, 1.0)
-        });
-    }
-
-    /// A continuous stroke: each pixel, once, with whatever covers it most.
-    fn path(&mut self, pts: &[Point], w: f64, color: Rgb, alpha: f64) {
-        if pts.len() < 2 || alpha <= 0.0 {
-            return;
-        }
-        let bounds = points_bounds(pts, w / 2.0 + 1.0);
-        let Some((x0, y0, x1, y1)) = self.span(bounds) else { return };
-        let (bw, bh) = (x1 - x0, y1 - y0);
-        let mut cover = vec![0.0f32; bw * bh];
-        for s in pts.windows(2) {
-            let Some((sx0, sy0, sx1, sy1)) = self.span(points_bounds(s, w / 2.0 + 1.0)) else { continue };
-            let (a, b) = (s[0], s[1]);
-            let (dx, dy) = (b.x - a.x, b.y - a.y);
-            let len2 = (dx * dx + dy * dy).max(1e-9);
-            for y in sy0.max(y0)..sy1.min(y1) {
-                for x in sx0.max(x0)..sx1.min(x1) {
-                    let (px, py) = (x as f64 + 0.5, y as f64 + 0.5);
-                    let t = (((px - a.x) * dx + (py - a.y) * dy) / len2).clamp(0.0, 1.0);
-                    let d = (px - (a.x + t * dx)).hypot(py - (a.y + t * dy));
-                    let c = (w / 2.0 + 0.5 - d).clamp(0.0, 1.0) as f32;
-                    let cell = &mut cover[(y - y0) * bw + x - x0];
-                    *cell = cell.max(c);
-                }
+        for o in &before.marks {
+            let is_kept = is_same_order && self.marks.iter().any(|m| m.id == o.id && m.opacity == o.opacity);
+            if !is_kept {
+                o.prims.iter().for_each(|p| p.everything(&mut out));
             }
         }
-        for y in 0..bh {
-            for x in 0..bw {
-                let c = cover[y * bw + x];
-                if c > 0.0 {
-                    self.blend(x0 + x, y0 + y, color, f64::from(c) * alpha);
-                }
-            }
-        }
-    }
-
-    /// A convex polygon, in any direction.
-    fn poly(&mut self, pts: &[Point], color: Rgb, alpha: f64) {
-        if pts.len() < 3 {
-            return;
-        }
-        let area: f64 = (0..pts.len()).map(|i| {
-            let (p, q) = (pts[i], pts[(i + 1) % pts.len()]);
-            p.x * q.y - q.x * p.y
-        }).sum();
-        let sign = if area >= 0.0 { 1.0 } else { -1.0 };
-        let bounds = Prim::Poly { pts: pts.to_vec(), color, alpha }.bounds();
-        self.fill(bounds, color, alpha, |x, y| {
-            let mut outside = f64::NEG_INFINITY;
-            for i in 0..pts.len() {
-                let (p, q) = (pts[i], pts[(i + 1) % pts.len()]);
-                let (ex, ey) = (q.x - p.x, q.y - p.y);
-                let len = ex.hypot(ey).max(1e-9);
-                // Positive outside: to the right of the edge if the polygon goes counter-clockwise.
-                let d = -sign * (ex * (y - p.y) - ey * (x - p.x)) / len;
-                outside = outside.max(d);
-            }
-            (0.5 - outside).clamp(0.0, 1.0)
-        });
-    }
-
-    /// A rounded rectangle: filled, or with `stroke` only its edge of that thickness.
-    fn panel(&mut self, r: Rect, radius: f64, stroke: Option<f64>, color: Rgb, alpha: f64) {
-        let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
-        let (hx, hy) = (r.w / 2.0 - radius, r.h / 2.0 - radius);
-        let pad = stroke.map_or(1.0, |w| w / 2.0 + 1.0);
-        self.fill(r.inset(-pad), color, alpha, |x, y| {
-            let (qx, qy) = ((x - cx).abs() - hx, (y - cy).abs() - hy);
-            let d = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - radius;
-            match stroke {
-                Some(w) => (w / 2.0 + 0.5 - d.abs()).clamp(0.0, 1.0),
-                None => (0.5 - d).clamp(0.0, 1.0),
-            }
-        });
-    }
-
-    fn text(&mut self, font: &FontVec, em: f64, at: Point, text: &str, color: Rgb, alpha: f64) {
-        let scale = px_scale(font, em as f32);
-        let scaled = font.as_scaled(scale);
-        let mut x = at.x as f32;
-        let mut prev = None;
-        for c in text.chars() {
-            let id = scaled.glyph_id(c);
-            if let Some(p) = prev {
-                x += scaled.kern(p, id);
-            }
-            let glyph = id.with_scale_and_position(scale, point(x, at.y as f32));
-            x += scaled.h_advance(id);
-            prev = Some(id);
-            let Some(outline) = font.outline_glyph(glyph) else { continue };
-            let b = outline.px_bounds();
-            outline.draw(|gx, gy, cover| {
-                let (px, py) = (b.min.x as i64 + i64::from(gx), b.min.y as i64 + i64::from(gy));
-                if px >= 0 && py >= 0 && (px as usize) < self.w && (py as usize) < self.h {
-                    self.blend(px as usize, py as usize, color, f64::from(cover) * alpha);
-                }
-            });
-        }
-    }
-
-    /// The color and opacity of a pixel, without premultiplying: for the tests.
-    #[cfg(test)]
-    fn at(&self, x: usize, y: usize) -> (Rgb, u8) {
-        let i = (y * self.w + x) * 4;
-        let a = self.px[i + 3];
-        if a == 0 {
-            return ([0, 0, 0], 0);
-        }
-        let un = |v: u8| ((f64::from(v) * 255.0 / f64::from(a)).round().min(255.0)) as u8;
-        ([un(self.px[i + 2]), un(self.px[i + 1]), un(self.px[i])], a)
+        merged(out)
     }
 }
 
@@ -1082,9 +352,7 @@ pub fn red_center(frame: &crate::core::screen::Bgra, before: &crate::core::scree
 pub fn probe_mark(display: Rect) -> (Vec<Shown>, Point) {
     let center = Point::new(display.x + display.w * 0.3, display.y + display.h * 0.4);
     let shape = Shape::Circle { center, r: (display.h / 6.0).max(60.0) };
-    let drawn_at = crate::core::clock::now_ms() - 10_000.0;
-    let mark = Mark { id: 1, shape, drawn_at, name: None, lit: Lit::Off, struck_at: None, kept: false };
-    (vec![Shown { mark, fade_at: None }], center)
+    (vec![Shown::plain(shape, crate::core::clock::now_ms() - 10_000.0)], center)
 }
 
 /// How far the red is from where the app thinks the mark is, in image pixels, with one decimal.
@@ -1101,20 +369,15 @@ pub fn offsets(list: &[Option<[f64; 2]>]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::canvas::Rgb;
+    use super::layout::*;
+    use super::prim::{HALO, HALO_W};
     use super::*;
-    use crate::core::marks::Mark;
+    use crate::core::marks::{Join, Lit};
+    use crate::core::pen::Pen;
 
     fn shown(shape: Shape) -> Shown {
-        Shown { mark: Mark { id: 1, shape, drawn_at: 0.0, name: None, lit: Lit::Off, struck_at: None, kept: false }, fade_at: None }
-    }
-
-    /// With the usual pen: the settings of this moment are the ones of whatever other test runs meanwhile.
-    fn plan(marks: &[Shown], fonts: &Fonts, now: f64, place: impl Fn(Point) -> Where) -> Drawing {
-        plan_with(Pen::default(), marks, fonts, now, place)
-    }
-
-    fn mark_bounds(marks: &[Shown], fonts: &Fonts, place: Where) -> Vec<Rect> {
-        bounds_with(Pen::default(), marks, fonts, place)
+        Shown::plain(shape, 0.0)
     }
 
     /// The mark painted in `now` on a 1280×720 canvas with the whole monitor.
@@ -1123,7 +386,7 @@ mod tests {
     }
 
     fn with_pen(pen: Pen, mark: Shown, now: f64, fonts: &Fonts) -> Canvas {
-        let d = plan_with(pen, &[mark], fonts, now, |_| monitor());
+        let d = plan(&[Shown { pen, ..mark }], fonts, now, |_| monitor());
         let mut c = Canvas::new(1280, 720);
         d.paint(&mut c, fonts, Point::new(0.0, 0.0), 1.0);
         c
@@ -1132,7 +395,7 @@ mod tests {
     #[test]
     fn the_pen_of_the_settings_draws_and_never_covers_what_it_surrounds() {
         let Some(fonts) = fonts() else { return };
-        let blue = Pen { color: [23, 135, 255], width: 9.0 };
+        let blue = Pen { color: [23, 135, 255], width: 9.0, ..Pen::default() };
         let circle = shown(Shape::Circle { center: Point::new(200.0, 200.0), r: 40.0 });
         let frame = shown(Shape::Box(Rect::new(100.0, 100.0, 80.0, 40.0)));
         for (mark, inside, on, beyond) in [(circle, 237, 243, 250), (frame, 177, 183, 190)] {
@@ -1166,7 +429,7 @@ mod tests {
     #[test]
     fn a_cross_is_always_red_a_check_green_and_a_number_can_be_read() {
         let Some(fonts) = fonts() else { return };
-        let yellow = Pen { color: [255, 196, 0], width: 6.0 };
+        let yellow = Pen { color: [255, 196, 0], width: 6.0, ..Pen::default() };
         let at = Point::new(300.0, 100.0);
         assert_eq!(with_pen(yellow, shown(Shape::Cross { at }), 10_000.0, &fonts).at(300, 100).0, ACCENT);
         let check = with_pen(yellow, shown(Shape::Check { at }), 10_000.0, &fonts);
@@ -1381,6 +644,121 @@ mod tests {
         // It does not fit above: it goes below, and long text wraps to multiple lines.
         assert!(b.y >= 0.0 && b.max_y() > 20.0 + 14.0 + 2.0 * CALLOUT_EM * LINE_H, "{b:?}");
         assert!(b.w <= CALLOUT_W + 2.0 * PAD_X + 60.0, "{b:?}");
+    }
+
+    /// What a frame costs on a 4K monitor, for each kind of thing: at 60 per second there are 16.7 ms for everything. Run it
+    /// with `cargo test --release what_a_frame_costs -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "it measures, it does not check"]
+    fn what_a_frame_costs() {
+        let Some(fonts) = fonts() else { return };
+        let display = Rect::new(0.0, 0.0, 3840.0, 2160.0);
+        let at = |x: f64, y: f64| Point::new(x, y);
+        let with = |shape: Shape, words: &str| {
+            let mut one = shown(shape);
+            words.split(' ').for_each(|w| one.mark.style.read(w));
+            one
+        };
+        let wave: Vec<Point> = (0..60).map(|i| at(200.0 + 58.0 * f64::from(i), 1080.0 + 700.0 * (f64::from(i) / 4.0).sin())).collect();
+        let photo = crate::core::screen::Bgra::new(640, 400, vec![90; 640 * 400 * 4]);
+        let mut zoom = shown(Shape::Zoom { area: Rect::new(1000.0, 800.0, 640.0, 400.0), by: 2.5 });
+        zoom.mark.picture = Some(crate::core::marks::Picture { image: std::sync::Arc::new(photo), from: Rect::new(0.0, 0.0, 640.0, 400.0) });
+        let scenes: Vec<(&str, Vec<Shown>)> = vec![
+            ("a circle on a button", vec![shown(Shape::Circle { center: at(900.0, 700.0), r: 60.0 })]),
+            ("a circle of half the screen", vec![shown(Shape::Circle { center: at(1900.0, 1080.0), r: 1000.0 })]),
+            ("a box around the screen", vec![shown(Shape::Box(Rect::new(40.0, 40.0, 3760.0, 2080.0)))]),
+            ("an arrow across the screen", vec![shown(Shape::Arrow { from: at(100.0, 2000.0), to: at(3700.0, 100.0) })]),
+            ("a card", vec![shown(Shape::Card { at: at(100.0, 100.0), text: "Title\none line of text\nand another line of text".into() })]),
+            (
+                "a guide of forty words",
+                (0..40).map(|i| shown(Shape::Word { at: at(200.0 + 80.0 * f64::from(i), 1500.0), text: "word".into() })).collect(),
+            ),
+            ("a wave all along the screen", vec![shown(Shape::Stroke { pts: wave.clone(), join: Join::Path })]),
+            ("an arrow whose line advances", vec![with(Shape::Arrow { from: at(100.0, 2000.0), to: at(3700.0, 100.0) }, "anim=march")]),
+            ("a circle that beats", vec![with(Shape::Circle { center: at(900.0, 700.0), r: 60.0 }, "anim=pulse fill=soft")]),
+            ("a big filled figure", vec![with(Shape::Stroke { pts: wave, join: Join::Polygon }, "fill=soft")]),
+            ("a spotlight", vec![shown(Shape::Spotlight(Rect::new(1000.0, 800.0, 900.0, 500.0)))]),
+            ("a magnifier", vec![zoom]),
+            ("a countdown", vec![shown(Shape::Countdown { at: at(1900.0, 1000.0), seconds: 60.0, text: None })]),
+        ];
+        let middle = |mut spent: Vec<f64>| {
+            spent.sort_by(f64::total_cmp);
+            spent[spent.len() / 2]
+        };
+        for (name, marks) in scenes {
+            let mut marks = marks;
+            marks.iter_mut().zip(1..).for_each(|(m, id)| m.mark.id = id);
+            let (mut whole, mut changed, mut area) = (Vec::new(), Vec::new(), 0.0);
+            let mut paper = Canvas::new(3840, 2160);
+            let mut before = Drawing::default();
+            for i in 0..12 {
+                let place = |_: Point| Where { monitor: display, pt: 2.0 };
+                let start = std::time::Instant::now();
+                let d = plan(&marks, &fonts, 10_000.0 + 16.0 * f64::from(i), place);
+                let b = d.bounds.unwrap();
+                let (x0, y0) = (b.x.floor().max(0.0), b.y.floor().max(0.0));
+                let mut c = Canvas::new((b.max_x().ceil() - x0) as usize, (b.max_y().ceil() - y0) as usize);
+                d.paint(&mut c, &fonts, Point::new(x0, y0), 1.0);
+                std::hint::black_box(&c.px);
+                whole.push(start.elapsed().as_secs_f64() * 1000.0);
+                // Only what is not as in the frame before, over the same pixels.
+                let start = std::time::Instant::now();
+                let d = plan(&marks, &fonts, 10_000.0 + 16.0 * f64::from(i), place);
+                d.repaint(&before, &mut paper, &fonts, Point::new(0.0, 0.0), 1.0);
+                if i > 0 {
+                    changed.push(start.elapsed().as_secs_f64() * 1000.0);
+                    area = d.changes(&before).iter().map(|r| r.w * r.h).sum::<f64>() / 1e6;
+                }
+                before = d;
+            }
+            println!("{name}: {:.2} ms; the next frame, {:.2} ms and {area:.2} Mpx", middle(whole), middle(changed));
+        }
+    }
+
+    /// Over what was painted two or three frames ago, painting only what is not the same leaves the pixels of painting it all.
+    #[test]
+    fn painting_only_what_changes_is_as_painting_it_all() {
+        let Some(fonts) = fonts() else { return };
+        let display = Rect::new(100.0, 50.0, 640.0, 400.0);
+        let at = |x: f64, y: f64| Point::new(x, y);
+        let one = |id: u64, shape: Shape, words: &str| {
+            let mut one = shown(shape);
+            (one.mark.id, one.mark.drawn_at) = (id, 100.0 * id as f64);
+            words.split(' ').for_each(|w| one.mark.style.read(w));
+            one
+        };
+        let mut marks = vec![
+            one(1, Shape::Arrow { from: at(150.0, 400.0), to: at(600.0, 120.0) }, "anim=march"),
+            one(2, Shape::Circle { center: at(300.0, 200.0), r: 50.0 }, "anim=pulse fill=soft"),
+            one(3, Shape::Card { at: at(420.0, 260.0), text: "Title\none line\nand another".into() }, ""),
+            one(4, Shape::Stroke { pts: vec![at(130.0, 90.0), at(250.0, 160.0), at(340.0, 80.0), at(500.0, 140.0)], join: Join::Path }, "anim=draw"),
+            one(5, Shape::Countdown { at: at(200.0, 330.0), seconds: 3.0, text: Some("Ya".into()) }, ""),
+            one(6, Shape::Text { at: at(560.0, 90.0), text: "Hola".into() }, "size=30 color=blue"),
+            one(7, Shape::Spotlight(Rect::new(250.0, 150.0, 120.0, 90.0)), ""),
+        ];
+        marks[2].fade_at = Some(1_500.0);
+        marks[5].mark.glide = Some(crate::core::style::Glide { path: vec![at(560.0, 90.0), at(300.0, 300.0)], from: 700.0, ms: 900.0, repeats: false });
+        for ppu in [1.0, 1.5] {
+            let size = ((display.w * ppu) as usize, (display.h * ppu) as usize);
+            let origin = at(display.x, display.y);
+            // Three papers that take turns, as the buffers of a compositor.
+            let mut papers: Vec<(Canvas, Drawing)> = (0..3).map(|_| (Canvas::new(size.0, size.1), Drawing::default())).collect();
+            for i in 0..150 {
+                let now = 60.0 + 17.0 * f64::from(i);
+                // One goes away half way, and another comes back on top of the rest.
+                let there: Vec<Shown> = marks.iter().filter(|m| m.mark.id != 2 || !(60..90).contains(&i)).cloned().collect();
+                let d = plan(&there, &fonts, now, |_| Where { monitor: display, pt: 1.0 });
+                let (paper, before) = &mut papers[i as usize % 3];
+                d.repaint(before, paper, &fonts, origin, ppu);
+                *before = d.clone();
+                if i % 10 == 9 {
+                    let mut whole = Canvas::new(size.0, size.1);
+                    d.paint(&mut whole, &fonts, origin, ppu);
+                    let wrong = paper.px.iter().zip(&whole.px).position(|(a, b)| a.abs_diff(*b) > 1);
+                    assert_eq!(wrong.map(|i| (i / 4 % size.0, i / 4 / size.0)), None, "frame {i}, at {ppu} pixels per unit");
+                }
+            }
+        }
     }
 
     /// The layer test count: the red of the test circle, painted as the layer paints it (a canvas of its footprint,

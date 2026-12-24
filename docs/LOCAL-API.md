@@ -106,12 +106,17 @@ nothing.
 
 | Field | |
 | --- | --- |
-| `lines` | From 1 to 60, with a command in each: `point X Y [TEXT]`, `circle X Y RADIUS`, `box X Y WIDTH HEIGHT`, `arrow X1 Y1 X2 Y2`, `highlight X Y WIDTH HEIGHT`, `callout X Y TEXT`, `card X Y TITLE\nTEXT`, `pill X Y TEXT`, `step X Y NUMBER [TEXT]`, `check X Y`, `cross X Y`, `keep_marks` and `clear_marks`. With a name (`card@steps`), the same name again changes it, and `erase steps` or `strike steps` ends it |
+| `lines` | From 1 to 60, with a command in each: `point X Y [TEXT]`, `circle X Y RADIUS`, `box X Y WIDTH HEIGHT`, `arrow X1 Y1 X2 Y2`, `highlight X Y WIDTH HEIGHT`, `callout X Y TEXT`, `card X Y TITLE\nTEXT`, `pill X Y TEXT`, `step X Y NUMBER [TEXT]`, `check X Y`, `cross X Y`, `keep_marks` and `clear_marks`. Also any figure: `line X Y X Y…`, `path X Y X Y…` (a smooth stroke), `polygon X Y X Y X Y…`, `ellipse X Y RX RY`, `text X Y TEXT`, `spotlight X Y WIDTH HEIGHT`, `zoom X Y WIDTH HEIGHT [TIMES]` and `countdown X Y SECONDS [TEXT]`. With a name (`card@steps`), the same name again changes it, `glide steps X Y X Y… time=3 repeat=yes` moves it, and `erase steps` or `strike steps` ends it |
 | `image`, `region` | The image that the points are of: its size, `[width, height]`, and the part of the desktop that it shows, `[x, y, width, height]`. That part is `region` in the header of `GET /screen`, or `display` if it was a whole screen. Without them, the points are those of the screen where the user is |
+
+Before its text, a drawing takes options: `color=` (a name or six digits), `width=` (points), `fill=yes`, `fill=soft` or
+`fill=` a colour, `size=` (height of the letters), `anim=draw`, `pulse` or `march`, `time=` (seconds of the animation), `stay=`
+(seconds on the screen) and `stick=page`, `screen` or `object` (what it moves with). For example,
+`circle@save 420 300 40 color=green fill=soft anim=pulse stay=30`.
 
 What it drew is apart from what a task draws: here `keep_marks`, `clear_marks`, `erase` and `strike` only change what came this
 way. But when the user asks to keep what is on the screen, or to take it away, that counts for these marks too. Each one goes
-away after 8 seconds, and a card, a pill or a step after 10 minutes, unless `keep_marks` leaves it there. The newest 40 stay.
+away after 8 seconds (or what the settings or its `stay=` say), and a card, a pill or a step after 10 minutes, unless `keep_marks` leaves it there. The newest 40 stay.
 All of them go with Esc, and when a task uses the mouse or the keyboard, because the screen changes. What would fall on no
 screen, or on one that the app may not see, is not drawn.
 

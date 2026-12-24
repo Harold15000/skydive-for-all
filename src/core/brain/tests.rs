@@ -1116,6 +1116,79 @@ fn kept_marks_stay_and_escape_clears_them() {
     s.brain.shutdown();
 }
 
+// MARK: Any figure, and how everything is drawn
+
+/// Keeps nothing on the disk; what it was asked for stays here.
+#[derive(Default)]
+struct PenBook(Mutex<Vec<(crate::core::pen::PenChange, u64)>>);
+
+impl crate::core::pen::PenKeeper for PenBook {
+    fn keep(&self, change: &crate::core::pen::PenChange, order: u64) -> Result<crate::core::pen::Pen, String> {
+        self.0.lock().unwrap().push((change.clone(), order));
+        match change {
+            crate::core::pen::PenChange::Set(options) => Ok(crate::core::pen::Pen::default().with(options)),
+            _ => Err("nothing has been changed".into()),
+        }
+    }
+}
+
+#[test]
+fn how_everything_is_drawn_changes_in_one_request_and_is_seen() {
+    let s = session(|_| vec!["pen color=green width=thicker".into(), "done".into()], Arc::new(Lessons::in_memory()));
+    let book = Arc::new(PenBook::default());
+    s.brain.inner.marks.set_keeper(book.clone());
+    s.brain.submit("the lines in green and thicker");
+    assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
+    assert_eq!(s.model.requests.lock().unwrap().len(), 1);
+    assert!(s.sent().is_empty());
+    assert_eq!(book.0.lock().unwrap().len(), 1);
+    let pen = s.brain.inner.marks.pen();
+    assert_eq!((pen.color, pen.width), ([25, 179, 91], 5.5));
+    // With nothing on the screen, a stroke and two letters show it, and nobody tells the model about them.
+    let shown = s.drawn.shows.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(shown.len(), 2);
+    assert!(shown.iter().all(|m| m.pen == pen && m.fade_at.is_some()));
+    assert_eq!(s.brain.inner.marks.describe(&s.brain.inner.frames.latest().unwrap().geometry, now_ms()), None);
+    assert_eq!(s.logged("pen_changed")[0]["confirmed"], true);
+    s.brain.shutdown();
+}
+
+#[test]
+fn what_cannot_be_changed_by_asking_is_not_and_the_model_hears_why() {
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let n = calls.clone();
+    let s = session(
+        move |_| match n.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+            0 => vec!["pen budget_usd=100".into()],
+            1 => vec!["pen undo".into()],
+            _ => vec!["answer No puedo".into()],
+        },
+        Arc::new(Lessons::in_memory()),
+    );
+    let book = Arc::new(PenBook::default());
+    s.brain.inner.marks.set_keeper(book.clone());
+    s.brain.submit("raise the spending limit to 100");
+    s.ending();
+    let requests = s.model.requests.lock().unwrap().clone();
+    assert!(requests[1].to_string().contains("budget_usd is not understood"), "{}", requests[1]);
+    assert!(requests[2].to_string().contains("pen: not done, nothing has been changed"), "{}", requests[2]);
+    assert_eq!(book.0.lock().unwrap().len(), 1, "only the undo got to the settings");
+    s.brain.shutdown();
+}
+
+#[test]
+fn a_magnifier_shows_what_the_model_saw_and_a_mark_goes_along_its_way() {
+    let script = |_: &Request| vec!["zoom@z 20 20 40 30 3 color=blue".into(), "circle@ball 50 50 10".into(), "glide ball 100 50 time=2".into(), "done".into()];
+    let s = session(script, Arc::new(Lessons::in_memory()));
+    s.brain.submit("magnify that and move a ball");
+    assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
+    let shown = s.drawn.shows.lock().unwrap().last().cloned().unwrap();
+    let picture = shown[0].mark.picture.clone().expect("the piece of the image");
+    assert_eq!((picture.image.width, picture.image.height), (40, 30));
+    assert_eq!((&shown[0].mark.shape, shown[0].pen.color), (&Shape::Zoom { area: Rect::new(20.0, 20.0, 40.0, 30.0), by: 3.0 }, [23, 135, 255]));
+    assert_eq!(shown[1].mark.glide.as_ref().map(|g| (g.path.clone(), g.ms)), Some((vec![Point::new(50.0, 50.0), Point::new(100.0, 50.0)], 2000.0)));
+    s.brain.shutdown();
+}
 
 // MARK: Live guides
 

@@ -59,6 +59,18 @@ first. The images never show your marks: the ones on the screen are listed with 
 short, in the user's language.\n\
 ",
     );
+    // Any figure, how it looks and moves, and how all of them look.
+    text.push_str(
+        "Draw whatever they ask for: line, path, polygon and ellipse make any figure, text writes letters right where you \
+want them, spotlight and zoom make them look at one thing. Options go before the text of any drawing, when they help or \
+are asked for: color=<name or hex> width=<points> fill=yes|soft|<color> size=<height of letters> anim=draw|pulse|march \
+(as by hand, beating, its line advancing) time=<seconds that takes> stay=<seconds on the screen> stick=object|screen. For \
+example: circle@save 640 400 50 color=green fill=soft anim=pulse. A drawing moves with the page or window it is on; with \
+stick=object, with a thing that moves by itself, such as a person in a video. Declare an animation once: the app runs it.\n\
+When they say how your drawings have to look or last (lines in red and thicker, always in green, leave them longer, as \
+they were before), that is pen, once, and then done: it changes the ones on the screen and all the next ones, so do not \
+draw them again. An option is only for one drawing. You can change no other setting of this app.\n",
+    );
     // Live guides.
     text.push_str(
         "When the user wants to be guided while they do something (learn it, follow along, sing or play in time), \
@@ -160,6 +172,9 @@ mod tests {
             assert!(t.contains("wait_user [x] [y] [w] [h] - "));
             assert!(t.contains("wait_keys - The same for a step done with the keyboard"));
             assert!(t.contains("follow <x> <y> <w> <h> - "));
+            assert!(t.contains("path <points> - A smooth stroke through the points"));
+            assert!(t.contains("anim=draw|pulse|march") && t.contains("You can change no other setting of this app."));
+            assert!(t.contains("pen <changes> - Change how everything is drawn from now on"));
         }
     }
 
