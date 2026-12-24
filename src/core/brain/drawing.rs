@@ -5,10 +5,11 @@ use std::sync::Arc;
 
 use serde_json::json;
 
-use super::{Inner, area_to_desktop, guide, now_ms};
+use super::{Inner, Said, State, Words, area_to_desktop, guide, now_ms};
 use crate::core::commands::{Command, CueOn, Step};
 use crate::core::geometry::{Geometry, Point, Rect};
 use crate::core::ink;
+use crate::core::ledger::{ActionState, Ledger};
 use crate::core::log::Log;
 use crate::core::marks::{Action, Cover, Extra, Picture, Seen, Shape, Trigger};
 use crate::core::screen::Frame;
@@ -79,6 +80,11 @@ pub(super) fn cue_numbers(trigger: &Trigger, action: &Action, now: f64) -> serde
 /// How much of the desktop a point is on each monitor: where the system counts physical pixels, several.
 pub(super) type Points = Vec<(Rect, f64)>;
 
+/// How many things have been done for the user.
+fn sent(ledger: &Ledger) -> usize {
+    ledger.actions.iter().filter(|a| matches!(a.state, ActionState::Sent | ActionState::Partial | ActionState::Verified)).count()
+}
+
 impl Inner {
     pub(super) fn points(&self) -> Points {
         let each = self.frames.listed().into_iter().map(|l| l.monitor);
@@ -88,22 +94,31 @@ impl Inner {
     /// Where the pointer is while the user says `ticket`: whether they go round something with it.
     pub(super) fn follow_ink(&self, ticket: u64, p: Point, points: &Points) {
         let point = points.iter().find(|(r, _)| r.contains(p)).map_or(1.0, |(_, point)| *point);
-        let turn = self.ink.lock().unwrap_or_else(|e| e.into_inner()).add(ticket, now_ms(), p, point);
-        if let Some(turn) = turn {
-            self.marks.ink(&turn, now_ms());
+        let turns = self.ink.lock().unwrap_or_else(|e| e.into_inner()).add(ticket, now_ms(), p, point);
+        self.marks.ink(&turns, ticket, now_ms());
+    }
+
+    /// They have stopped talking: a turn that was still being made is as good as it gets.
+    pub(super) fn end_ink(&self, ticket: u64) {
+        let turns = self.ink.lock().unwrap_or_else(|e| e.into_inner()).end(ticket);
+        self.marks.ink(&turns, ticket, now_ms());
+    }
+
+    /// The sentence is over, and the model has all its words: what they went round after it was given them is news too. It gets
+    /// the sentence again, with that, unless it has already done something with it.
+    pub(super) fn add_late_ink(&self, s: &mut State, ticket: u64, speech_end: Option<f64>) {
+        self.end_ink(ticket);
+        let is_untold = self.ink.lock().unwrap_or_else(|e| e.into_inner()).is_untold(ticket, sent(&s.ledger));
+        if let Some(text) = s.ledger.instructions.last().filter(|_| is_untold && s.pending.is_empty() && s.utterance == ticket) {
+            let text = text.clone();
+            s.pending.push(Words { utterance: ticket, text, said: Said::Retold, at: now_ms(), sent: None, speech_end });
         }
     }
 
     /// What goes with the words of `ticket` about the pointer, with what they went round.
-    pub(super) fn with_ink(&self, pointer: Option<String>, ticket: u64, stage: Option<&Stage>, g: &Geometry) -> Option<String> {
+    pub(super) fn with_ink(&self, pointer: Option<String>, s: &State, ticket: u64, stage: Option<&Stage>, g: &Geometry) -> Option<String> {
         let pointer = pointer?;
-        let (last, turns) = {
-            let mut ink = self.ink.lock().unwrap_or_else(|e| e.into_inner());
-            (ink.end(ticket), ink.of(ticket))
-        };
-        if let Some(last) = last {
-            self.marks.ink(&last, now_ms());
-        }
+        let turns = self.ink.lock().unwrap_or_else(|e| e.into_inner()).tell(ticket, sent(&s.ledger));
         let screens = match stage {
             Some(stage) => stage.geometries().into_iter().map(|(number, g)| (Some(number), g)).collect(),
             None => vec![(None, *g)],

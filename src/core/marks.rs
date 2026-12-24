@@ -14,8 +14,7 @@ use super::style::{Anim, Glide, Stick, Style};
 
 /// How long it takes to fade, once its time is over (`Pen::seconds`, from when it is drawn or the user finishes speaking).
 pub const FADE_MS: f64 = 600.0;
-/// Its time, if the user has not chosen another.
-#[cfg(test)]
+/// Its time, if the user has not chosen another. What they go round themselves always has this one.
 pub const HOLD_MS: f64 = 8_000.0;
 /// How long it takes to appear.
 pub const APPEAR_MS: f64 = 150.0;
@@ -229,6 +228,37 @@ impl Shape {
             Shape::Arrow { to, .. } => spot(to),
             Shape::Stroke { pts, join: Join::Arrow } => pts.last().map_or(Rect::new(0.0, 0.0, 0.0, 0.0), spot),
             Shape::Stroke { pts, .. } => around(pts),
+        }
+    }
+
+    /// Whether the other one is this same figure in the same place, whatever they look like.
+    fn is_again(&self, other: &Shape) -> bool {
+        // The model writes it in the pixels of its image, which are bigger than those of the screen.
+        const NEAR: f64 = 6.0;
+        let points = |s: &Shape| match s {
+            Shape::Stroke { pts, .. } => pts.clone(),
+            Shape::Arrow { from, to } => vec![*from, *to],
+            _ => {
+                let r = s.subject();
+                vec![Point::new(r.x, r.y), Point::new(r.max_x(), r.max_y())]
+            }
+        };
+        let (a, b) = (points(self), points(other));
+        let is_near = |(a, b): (&Point, &Point)| (a.x - b.x).hypot(a.y - b.y) <= NEAR;
+        self.kind() == other.kind() && self.letters() == other.letters() && a.len() == b.len() && a.iter().zip(&b).all(is_near)
+    }
+
+    /// What it says, if it says something.
+    fn letters(&self) -> Option<&str> {
+        match self {
+            Shape::Text { text, .. }
+            | Shape::Callout { text, .. }
+            | Shape::Card { text, .. }
+            | Shape::Pill { text, .. }
+            | Shape::Now { text, .. }
+            | Shape::Word { text, .. } => Some(text),
+            Shape::Point { label: text, .. } | Shape::Countdown { text, .. } | Shape::Step { text, .. } => text.as_deref(),
+            _ => None,
         }
     }
 
@@ -973,9 +1003,14 @@ impl State {
         if mark.shape.is_guide() && !is_outside {
             self.touch_guide(now);
         }
-        if let Some(old) = name.as_deref().and_then(|id| self.marks.iter_mut().find(|m| m.name.as_deref() == Some(id))) {
-            let (id, kept) = (old.id, old.kept);
-            *old = Mark { id, kept, ..mark };
+        let same_name = |m: &Mark| name.is_some() && m.name == name;
+        // Drawn again in the same place, to look another way: «in green», when it was already there.
+        let can_be_again = |m: &Mark| mark.is_the_models() && m.is_the_models() && (name.is_none() || m.name.is_none());
+        let again = |m: &Mark| can_be_again(m) && m.placed(now).is_again(&mark.shape);
+        if let Some(i) = self.marks.iter().position(same_name).or_else(|| self.marks.iter().position(again)) {
+            let old = &mut self.marks[i];
+            let (id, kept, name) = (old.id, old.kept, mark.name.clone().or_else(|| old.name.take()));
+            *old = Mark { id, kept, name, ..mark };
             return id;
         }
         self.next_id += 1;
@@ -1288,11 +1323,18 @@ impl Board {
         self.changed(now);
     }
 
-    /// What the user has gone round with the pointer, drawn back to them: that is what was understood.
-    pub fn ink(&self, turn: &Turn, now: f64) {
-        let shape = Shape::Stroke { pts: turn.pts.clone(), join: Join::Path };
-        let style = Style { anim: Some(Anim::Draw), time: Some(INK_MS), ..Style::default() };
-        self.draw(Some(&format!("{INK}{}", now as u64)), shape, Extra { style, ..Extra::default() }, now);
+    /// What the user has gone round with the pointer while they said `words`, drawn back to them: that is what was understood.
+    /// What they went round with other words is over.
+    pub fn ink(&self, turns: &[Turn], words: u64, now: f64) {
+        let these = format!("{INK}{words} ");
+        if !turns.is_empty() {
+            self.lock().marks.retain(|m| !m.is_ink() || m.name.as_ref().is_some_and(|n| n.starts_with(&these)));
+        }
+        for (i, turn) in turns.iter().enumerate() {
+            let shape = Shape::Stroke { pts: turn.pts.clone(), join: Join::Path };
+            let style = Style { anim: Some(Anim::Draw), time: Some(INK_MS), stay: Some(HOLD_MS), ..Style::default() };
+            self.draw(Some(&format!("{these}{} {i}", now as u64)), shape, Extra { style, ..Extra::default() }, now);
+        }
     }
 
     /// `glide name …`: that mark goes along a path. True if there was one.
@@ -2195,11 +2237,11 @@ mod tests {
     fn at_most_twelve_and_a_new_one_takes_the_oldest() {
         let (board, _) = board();
         for i in 0..(MAX_MARKS + 2) {
-            board.add(Shape::Circle { center: Point::new(2000.0 + i as f64, 300.0), r: 10.0 }, i as f64);
+            board.add(Shape::Circle { center: Point::new(2000.0 + 20.0 * i as f64, 300.0), r: 10.0 }, i as f64);
         }
         let marks = board.visible(20.0);
         assert_eq!(marks.len(), MAX_MARKS);
-        assert_eq!(marks[0].shape.anchor().x, 2002.0);
+        assert_eq!(marks[0].shape.anchor().x, 2040.0);
     }
 
     #[test]
@@ -2381,6 +2423,68 @@ which the image does not show (they fade by themselves): circle 640 360 30."
         assert!(board.erase("lyrics", 50.0));
         assert!(!board.erase("lyrics", 60.0));
         assert_eq!(board.visible(60.0).len(), 1);
+    }
+
+    fn looking(words: &[&str]) -> Extra {
+        let mut style = Style::default();
+        words.iter().for_each(|w| style.read(w));
+        Extra { style, ..Extra::default() }
+    }
+
+    #[test]
+    fn what_is_drawn_again_in_the_same_place_takes_the_place_of_the_old_one() {
+        let (board, _) = board();
+        let line = |y: f64| Shape::Highlight(Rect::new(2000.0, y, 400.0, 22.0));
+        let green = || looking(&["color=green"]);
+        let first = board.add(line(300.0), 0.0);
+        // The next line of the text is another thing.
+        board.add(line(318.0), 1.0);
+        assert_eq!(board.draw(None, line(301.5), green(), 10.0), first);
+        let v = board.visible(20.0);
+        assert_eq!((v.len(), v[0].style.color, v[1].style.color), (2, green().style.color, None));
+        // It has gone with the page since.
+        board.went(&[Went { id: first, drawn_at: 10.0, moved: Point::new(0.0, -120.0), grown: 1.0, is_away: false }], 30.0);
+        assert_eq!(board.draw(None, line(181.0), looking(&["color=blue"]), 40.0), first);
+        assert_eq!(board.visible(50.0).len(), 2);
+        // It keeps its name, and two with other names are two.
+        let named = board.add_named(Some("a"), circle(), 60.0);
+        assert_eq!(board.draw(None, circle(), green(), 70.0), named);
+        assert_eq!(board.visible(80.0)[2].name.as_deref(), Some("a"));
+        assert_ne!(board.add_named(Some("b"), circle(), 90.0), named);
+    }
+
+    #[test]
+    fn two_figures_on_the_same_area_are_two() {
+        let (board, _) = board();
+        let line = |a: (f64, f64), b: (f64, f64)| Shape::Stroke { pts: vec![Point::new(a.0, a.1), Point::new(b.0, b.1)], join: Join::Line };
+        board.add(line((2000.0, 100.0), (2100.0, 200.0)), 0.0);
+        // The other half of a cross.
+        board.add(line((2100.0, 100.0), (2000.0, 200.0)), 0.0);
+        board.add(Shape::Circle { center: Point::new(2050.0, 150.0), r: 50.0 }, 0.0);
+        board.add(Shape::Circle { center: Point::new(2050.0, 150.0), r: 30.0 }, 0.0);
+        board.add(Shape::Text { at: Point::new(2050.0, 150.0), text: "one".into() }, 0.0);
+        board.add(Shape::Text { at: Point::new(2050.0, 150.0), text: "two".into() }, 0.0);
+        assert_eq!(board.visible(10.0).len(), 6);
+    }
+
+    #[test]
+    fn what_the_user_went_round_stays_with_its_words() {
+        let (board, _) = board();
+        let turn = |x: f64| {
+            let pts = vec![Point::new(x, 300.0), Point::new(x + 60.0, 340.0), Point::new(x, 300.0)];
+            Turn { area: around(&pts), pts }
+        };
+        board.set_pen(Pen { seconds: 600.0, ..Pen::default() }, 0.0);
+        board.ink(&[turn(1900.0), turn(2100.0)], 1, 0.0);
+        board.ink(&[turn(2300.0)], 1, 500.0);
+        board.ink(&[], 2, 550.0);
+        assert_eq!(board.visible(600.0).len(), 3);
+        // They go round another thing, for other words.
+        board.ink(&[turn(2600.0)], 2, 1_000.0);
+        let v = board.visible(1_100.0);
+        assert_eq!((v.len(), v[0].shape.subject().x), (1, 2600.0));
+        // It says what was understood: it is not a drawing that they want to stay.
+        assert!(board.visible(1_000.0 + HOLD_MS + FADE_MS).is_empty());
     }
 
     #[test]

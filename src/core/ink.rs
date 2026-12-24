@@ -2,10 +2,12 @@
 //! anything. It is seen here in the positions of the pointer, with no more help, so it has to be a turn that nobody makes by
 //! chance: in one go, closed, and with room inside.
 
+use std::f64::consts::{PI, TAU};
+
 use super::geometry::{Geometry, Point, Rect};
 
 /// A pointer that rests this long has ended its stroke.
-const REST_MS: f64 = 300.0;
+const REST_MS: f64 = 200.0;
 /// Less than this, in points, is the hand trembling.
 const TREMBLE: f64 = 3.0;
 /// How long a turn takes, at least and at most.
@@ -15,15 +17,17 @@ const LEAST: (f64, f64) = (18.0, 12.0);
 /// Its ends are at most this far, in parts of its bigger side; and always if they are closer than this, in points.
 const GAP: f64 = 0.3;
 const CLOSE: f64 = 12.0;
-/// How much of the rectangle around it has to be inside. In a circle it is 0.79, and in a triangle, half.
-const ROOM: f64 = 0.45;
+/// How much of the rectangle around it has to be inside. In a circle it is 0.79. In a triangle, half: going from one thing to
+/// another and to a third one is not going round anything.
+const ROOM: f64 = 0.6;
 /// How far it goes round its centre, in radians. A flat one with its ends in the middle of a long side does not see all of it.
-const ROUND: f64 = 1.3 * std::f64::consts::PI;
-/// Once closed, it still gets better for at least this long, or for as long as it took: the end goes over the start, or the line
-/// that came from outside had closed a piece of it.
-const SETTLE_MS: f64 = 300.0;
-/// That piece is at least this much of it.
-const PIECE: f64 = 0.2;
+const ROUND: f64 = 1.3 * PI;
+/// Once closed, and if the hand goes on, it can still get better for this long: what had closed may be a piece of it. Halfway
+/// round a line of text the ends are as near as the line is high, and the line that came from outside can cross the one that is
+/// being drawn.
+const SETTLE_MS: f64 = 3_000.0;
+/// By less than this, one is not better than another.
+const BETTER: f64 = 1.02;
 /// Another turn over the same is not another one.
 const SAME: f64 = 0.4;
 /// How many are counted in a sentence.
@@ -40,27 +44,11 @@ pub struct Turn {
 /// A turn that is closed already.
 struct Closing {
     turn: Turn,
-    /// How far its ends are.
-    gap: f64,
-    since: f64,
-    /// When it closed as it is now, and how long that took.
+    /// When it starts and when it ends.
+    from: f64,
     until: f64,
-    took: f64,
-}
-
-impl Closing {
-    /// The whole one has more inside, and its ends meet.
-    fn worth(&self) -> f64 {
-        let area = &self.turn.area;
-        area.w * area.h / (1.0 + 3.0 * self.gap / area.w.min(area.h))
-    }
-
-    /// Whether the other one is this same one, or has it inside.
-    fn is_in(&self, new: &Closing) -> bool {
-        let (a, b) = (self.turn.area, new.turn.area);
-        let both = a.intersection(&b).map_or(0.0, |i| i.w * i.h);
-        both >= 0.5 * (a.w * a.h).min(b.w * b.h) && both >= PIECE * (b.w * b.h)
-    }
+    /// How good it is, to choose between two that share some of the path.
+    worth: f64,
 }
 
 /// The positions of the pointer in a sentence.
@@ -72,66 +60,76 @@ pub struct Ink {
     stroke: Vec<(f64, Point)>,
     /// Where it stopped trembling, to know if it rests.
     moved: Option<(f64, Point)>,
-    closing: Option<Closing>,
+    /// What has closed in that stroke, one after the other, while a better one can still come.
+    closing: Vec<Closing>,
     turns: Vec<Turn>,
+    /// How many the model has been told, and what had been done by then.
+    told: usize,
+    done: usize,
 }
 
 impl Ink {
-    /// A position of the pointer. `point`: how much of the desktop a point is there. Returns the turn that has just ended, if it
-    /// is another one.
-    pub fn add(&mut self, ticket: u64, at: f64, p: Point, point: f64) -> Option<Turn> {
+    /// A position of the pointer. `point`: how much of the desktop a point is there. Returns the turns that have just ended.
+    pub fn add(&mut self, ticket: u64, at: f64, p: Point, point: f64) -> Vec<Turn> {
         if self.ticket != ticket {
             *self = Ink { ticket, ..Ink::default() };
         }
-        let is_still = self.moved.is_some_and(|(_, m)| far(m, p) < TREMBLE * point);
-        if is_still {
-            // It has stopped: the turn does not get any better.
-            let rests = self.moved.map_or(0.0, |(since, _)| at - since);
-            let ended = if rests >= REST_MS / 3.0 { self.closing.take() } else { None };
-            if rests >= REST_MS || ended.is_some() {
+        if let Some((since, still)) = self.moved
+            && far(still, p) < TREMBLE * point
+        {
+            // It has stopped: what has closed does not get any better.
+            if at - since >= REST_MS || (at - since >= REST_MS / 2.0 && !self.closing.is_empty()) {
                 self.stroke.clear();
+                return self.keep();
             }
-            return self.keep(ended?.turn);
+            return Vec::new();
         }
         self.moved = Some((at, p));
         self.stroke.push((at, p));
         self.stroke.retain(|(t, _)| at - t <= TURN_MS.1);
-        let mut done = None;
         if let Some(new) = closed(&self.stroke, point) {
-            match &mut self.closing {
-                None => self.closing = Some(new),
-                Some(old) if !old.is_in(&new) => done = self.closing.replace(new),
-                Some(old) if new.worth() > old.worth() => *old = Closing { since: old.since, ..new },
-                Some(_) => {}
+            // With some of the path of others, it takes their place if it is better than them: they were a piece of it.
+            let apart = self.closing.partition_point(|old| old.until <= new.from);
+            if self.closing[apart..].iter().all(|old| new.worth > BETTER * old.worth) {
+                self.closing.truncate(apart);
+                self.closing.push(new);
             }
         }
-        if self.closing.as_ref().is_some_and(|c| at - c.since >= c.took.max(SETTLE_MS)) {
-            done = self.closing.take();
-        }
-        let done = done?;
+        let Some(last) = self.closing.last().map(|c| c.until).filter(|until| at - until >= SETTLE_MS) else { return Vec::new() };
         // What comes after it may be going round something else already.
-        self.stroke.retain(|(t, _)| *t > done.until);
-        self.keep(done.turn)
+        self.stroke.retain(|(t, _)| *t > last);
+        self.keep()
     }
 
-    fn keep(&mut self, turn: Turn) -> Option<Turn> {
-        let is_known = self.turns.iter().any(|t| shared(&t.area, &turn.area) >= SAME);
-        if is_known || self.turns.len() >= MOST {
-            return None;
+    /// What has closed is as good as it gets. Returns the ones that are other ones.
+    fn keep(&mut self) -> Vec<Turn> {
+        let before = self.turns.len();
+        for Closing { turn, .. } in std::mem::take(&mut self.closing) {
+            if self.turns.len() < MOST && !self.turns.iter().any(|t| shared(&t.area, &turn.area) >= SAME) {
+                self.turns.push(turn);
+            }
         }
-        self.turns.push(turn.clone());
-        Some(turn)
+        self.turns[before..].to_vec()
     }
 
-    /// Those words are over: the turn that was still ending is as good as it gets. Returns it if it is another one.
-    pub fn end(&mut self, ticket: u64) -> Option<Turn> {
-        let last = self.closing.take_if(|_| self.ticket == ticket)?;
-        self.keep(last.turn)
+    /// Those words are over, and nothing gets any better. Returns the turns that end with them.
+    pub fn end(&mut self, ticket: u64) -> Vec<Turn> {
+        if self.ticket == ticket { self.keep() } else { Vec::new() }
     }
 
-    /// What was gone round while that was said.
-    pub fn of(&self, ticket: u64) -> Vec<Turn> {
-        if self.ticket == ticket { self.turns.clone() } else { Vec::new() }
+    /// What was gone round while that was said, to tell the model. Not what is still being gone round: a line that comes from
+    /// outside closes a piece of it before the rest. `done`: how many things have been done for the user.
+    pub fn tell(&mut self, ticket: u64, done: usize) -> Vec<Turn> {
+        if self.ticket != ticket {
+            return Vec::new();
+        }
+        (self.told, self.done) = (self.turns.len(), done);
+        self.turns.clone()
+    }
+
+    /// Whether some of it has ended since the model was told, and it still matters: nothing has been done since with those words.
+    pub fn is_untold(&self, ticket: u64, done: usize) -> bool {
+        self.ticket == ticket && self.turns.len() > self.told && done == self.done
     }
 }
 
@@ -160,25 +158,27 @@ fn shared(a: &Rect, b: &Rect) -> f64 {
     a.intersection(b).map_or(0.0, |i| i.w * i.h / (a.w * a.h).max(b.w * b.h).max(1.0))
 }
 
-/// The turn that ends where the stroke does, wherever it started: the one that is worth most of all that could be.
+/// The turn that ends where the stroke does, wherever it started: the best of all that could be.
 fn closed(stroke: &[(f64, Point)], point: f64) -> Option<Closing> {
-    let (end, last) = *stroke.last()?;
+    let (until, last) = *stroke.last()?;
     let mut best: Option<(usize, Closing)> = None;
-    // From the shortest stretch to the longest, with what is inside of each one: twice the area between it and the origin.
+    // From the shortest stretch to the longest, with the area between it and the origin, twice.
     let (mut area, mut inside) = (Rect::new(last.x, last.y, 0.0, 0.0), 0.0);
     for i in (0..stroke.len() - 1).rev() {
-        let ((at, p), next) = (stroke[i], stroke[i + 1].1);
+        let ((from, p), next) = (stroke[i], stroke[i + 1].1);
         area = area.union(Rect::new(p.x, p.y, 0.0, 0.0));
         inside += cross(p, next);
         let (long, short, gap) = (area.w.max(area.h), area.w.min(area.h), far(p, last));
-        let is_big = end - at >= TURN_MS.0 && long >= LEAST.0 * point && short >= LEAST.1 * point;
-        if !is_big || gap > (GAP * long).max(CLOSE * point) || (inside + cross(last, p)).abs() < 2.0 * ROOM * area.w * area.h {
+        let is_big = until - from >= TURN_MS.0 && long >= LEAST.0 * point && short >= LEAST.1 * point;
+        if !is_big || gap > (GAP * long).max(CLOSE * point) {
             continue;
         }
-        let new = Closing { turn: Turn { pts: Vec::new(), area }, gap, since: end, until: end, took: end - at };
+        let room = ((inside + cross(last, p)).abs() / (2.0 * area.w * area.h)).min(1.0);
+        // The line that came from outside leaves a corner of the rectangle empty.
+        let worth = area.w * area.h * room * room / (1.0 + 3.0 * gap / long);
         // Two things one after the other have their middle outside of both.
-        if best.as_ref().is_none_or(|(_, b)| new.worth() > 1.02 * b.worth()) && goes_round(&stroke[i..], &area) {
-            best = Some((i, new));
+        if room >= ROOM && best.as_ref().is_none_or(|(_, b)| worth > BETTER * b.worth) && goes_round(&stroke[i..], &area) {
+            best = Some((i, Closing { turn: Turn { pts: Vec::new(), area }, from, until, worth }));
         }
     }
     let (from, mut best) = best?;
@@ -201,7 +201,6 @@ fn goes_round(path: &[(f64, Point)], area: &Rect) -> bool {
 
 /// An angle as a turn to one side or the other, whichever is shorter.
 fn turn(angle: f64) -> f64 {
-    use std::f64::consts::{PI, TAU};
     (angle + PI).rem_euclid(TAU) - PI
 }
 
@@ -272,7 +271,15 @@ mod tests {
 
         fn turns(&mut self) -> Vec<Rect> {
             self.seen.extend(self.ink.end(1));
-            self.ink.of(1).iter().map(|t| t.area).collect()
+            self.ink.turns.iter().map(|t| t.area).collect()
+        }
+    }
+
+    /// Any number between two, always the same ones.
+    fn dice(mut seed: u64) -> impl FnMut(f64, f64) -> f64 {
+        move |from, to| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            from + (to - from) * (seed >> 33) as f64 / f64::from(1_u32 << 31)
         }
     }
 
@@ -307,6 +314,87 @@ mod tests {
     }
 
     #[test]
+    fn half_a_flat_turn_is_not_a_turn_yet() {
+        // A line of text from the middle of its long side: halfway, the ends are as near as the line is high.
+        let area = Rect::new(300.0, 300.0, 390.0, 52.0);
+        for (from, way) in [(0.25, 0.5), (0.75, 0.5), (0.25, -0.5), (0.75, -0.5)] {
+            for slower in [1.0, 1.3, 1.8] {
+                let mut hand = Hand::at(700.0, 700.0);
+                hand.round(area, from, way, 600.0);
+                hand.round(area, from + way, 1.08 * way, 600.0 * slower);
+                hand.rest(200.0);
+                let seen = hand.turns();
+                assert!(seen.len() == 1 && is_like(&seen[0], area, 14.0), "from {from}, {way}, {slower} times slower: {seen:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn however_it_is_gone_round_it_is_one_turn() {
+        let mut any = dice(7);
+        let (mut good, mut bad) = (0, Vec::new());
+        for i in 0..2_000 {
+            let area = Rect::new(any(200.0, 900.0), any(200.0, 600.0), any(40.0, 700.0), any(24.0, 400.0));
+            let (from, turns, ms) = (any(0.0, 1.0), any(0.93, 1.15) * if i % 2 == 0 { 1.0 } else { -1.0 }, any(500.0, 2_500.0));
+            // Not at the same pace, nor quite on the line.
+            let (haste, when, wobble, phase) = (any(0.0, 0.6), any(0.0, 6.3), any(0.0, 0.07), any(0.0, 6.3));
+            let on = |t: f64| {
+                let t = t + haste * ((t * std::f64::consts::TAU + when).sin() - when.sin()) / std::f64::consts::TAU;
+                let a = (from + turns * t) * std::f64::consts::TAU;
+                let r = 1.0 + wobble * (3.0 * a + phase).sin();
+                Point::new(area.x + area.w / 2.0 * (1.0 + r * a.cos()), area.y + area.h / 2.0 * (1.0 + r * a.sin()))
+            };
+            let (start, way, speed) = (on(0.0), any(0.0, 6.3), any(500.0, 1_500.0));
+            let far = any(60.0, 500.0);
+            let mut hand = Hand::at(start.x + far * way.cos(), start.y + far * way.sin());
+            hand.go(start.x, start.y, speed);
+            let steps = (ms / 20.0) as usize;
+            for k in 1..=steps {
+                hand.at = on(k as f64 / steps as f64);
+                hand.look();
+            }
+            if i % 3 == 0 {
+                hand.go(any(0.0, 1_900.0), any(0.0, 1_000.0), any(700.0, 1_500.0));
+            }
+            hand.rest(200.0);
+            let seen = hand.turns();
+            let by = (0.16 * area.w.max(area.h)).max(16.0);
+            if seen.len() == 1 && is_like(&seen[0], area, by) {
+                good += 1;
+            } else {
+                bad.push((i, area, from, turns, ms, seen));
+            }
+        }
+        assert!(good >= 1_980, "{good} of 2000, and not {:?}", bad.first());
+    }
+
+    #[test]
+    fn going_from_one_thing_to_another_is_no_turn() {
+        let mut any = dice(11);
+        let mut bad = Vec::new();
+        for i in 0..2_000 {
+            let mut hand = Hand::at(any(100.0, 1_800.0), any(100.0, 1_000.0));
+            for _ in 0..any(2.0, 6.0) as usize {
+                let (to, bend, ms) = (Point::new(any(100.0, 1_800.0), any(100.0, 1_000.0)), any(-0.25, 0.25), any(250.0, 900.0));
+                let (from, steps) = (hand.at, (ms / 20.0) as usize);
+                for k in 1..=steps {
+                    let t = k as f64 / steps as f64;
+                    let side = 4.0 * bend * t * (1.0 - t);
+                    hand.at = Point::new(from.x + (to.x - from.x) * t - (to.y - from.y) * side, from.y + (to.y - from.y) * t + (to.x - from.x) * side);
+                    hand.look();
+                }
+                hand.rest(any(100.0, 700.0));
+            }
+            let seen = hand.turns();
+            if !seen.is_empty() {
+                bad.push((i, seen));
+            }
+        }
+        // Without stopping, and back to where they were or across their own way, it can look like one.
+        assert!(bad.len() <= 60, "{} of 2000, such as {:?}", bad.len(), bad.first());
+    }
+
+    #[test]
     fn going_on_after_the_turn_does_not_lose_it() {
         let area = Rect::new(400.0, 300.0, 120.0, 90.0);
         let mut hand = Hand::at(420.0, 700.0);
@@ -328,9 +416,9 @@ mod tests {
         assert_eq!(seen.len(), 2, "{seen:?}");
         assert!(is_like(&seen[0], one, 14.0) && is_like(&seen[1], two, 14.0), "{seen:?}");
         // The next sentence starts with nothing.
-        assert!(hand.ink.of(2).is_empty());
-        assert_eq!(hand.ink.add(2, hand.now + 20.0, hand.at, 1.0), None);
-        assert!(hand.ink.of(1).is_empty() && hand.ink.of(2).is_empty());
+        assert!(hand.ink.tell(2, 0).is_empty());
+        assert_eq!(hand.ink.add(2, hand.now + 20.0, hand.at, 1.0), []);
+        assert!(hand.ink.tell(1, 0).is_empty() && hand.ink.tell(2, 0).is_empty());
     }
 
     #[test]
@@ -345,13 +433,53 @@ mod tests {
     }
 
     #[test]
+    fn a_turn_is_told_when_it_is_whole_wherever_the_words_are_taken() {
+        let area = Rect::new(400.0, 300.0, 300.0, 40.0);
+        for part in [0.5, 0.6, 0.85, 0.95] {
+            // The hand comes from below, through where it is going round, and halfway the words are taken.
+            let mut hand = Hand::at(560.0, 700.0);
+            hand.round(area, 0.75, part, 800.0 * part);
+            assert!(hand.ink.tell(1, 0).is_empty() && hand.seen.is_empty(), "{part}: {:?}", hand.seen);
+            hand.round(area, 0.75 + part, 1.05 - part, 800.0 * (1.05 - part));
+            hand.rest(200.0);
+            let seen = hand.turns();
+            assert!(seen.len() == 1 && is_like(&seen[0], area, 14.0), "{part}: {seen:?}");
+            // Nothing of the way there: no point is well inside.
+            let inside = area.inset(12.0);
+            assert!(!hand.seen[0].pts.iter().any(|p| inside.contains(*p)), "{part}: {:?}", hand.seen[0].pts);
+            assert!(hand.ink.is_untold(1, 0));
+        }
+    }
+
+    #[test]
+    fn what_is_gone_round_after_the_words_is_still_to_be_told() {
+        let (one, two) = (Rect::new(300.0, 300.0, 100.0, 70.0), Rect::new(800.0, 280.0, 140.0, 40.0));
+        let mut hand = Hand::at(100.0, 100.0);
+        hand.go(320.0, 300.0, 900.0);
+        assert!(hand.ink.tell(1, 0).is_empty() && !hand.ink.is_untold(1, 0));
+        hand.round(one, 0.0, 1.0, 800.0);
+        hand.rest(200.0);
+        assert!(hand.ink.is_untold(1, 0));
+        assert_eq!(hand.ink.tell(1, 0).len(), 1);
+        assert!(!hand.ink.is_untold(1, 0));
+        hand.round(two, 0.5, 1.0, 900.0);
+        hand.rest(200.0);
+        assert!(hand.ink.is_untold(1, 0));
+        // The words have already been obeyed.
+        assert!(!hand.ink.is_untold(1, 1));
+        assert_eq!(hand.ink.tell(1, 0).len(), 2);
+        // Of other words there is nothing.
+        assert!(!hand.ink.is_untold(2, 0));
+    }
+
+    #[test]
     fn on_a_sharper_screen_everything_is_as_much_bigger() {
         let mut ink = Ink::default();
         let small = |k: f64| Point::new(500.0 + 11.0 * k.cos(), 500.0 + 11.0 * k.sin());
         for i in 0..60 {
             ink.add(1, f64::from(i) * 20.0, small(f64::from(i) / 8.0), 2.0);
         }
-        assert!(ink.end(1).is_none() && ink.of(1).is_empty(), "eleven points across are not a word");
+        assert!(ink.end(1).is_empty() && ink.tell(1, 0).is_empty(), "eleven points across are not a word");
     }
 
     #[test]

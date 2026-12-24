@@ -716,6 +716,7 @@ impl Inner {
         if let Some((text, said)) = words.filter(|(t, _)| !t.trim().is_empty()) {
             s.pending.push(Words { utterance: ticket, text: text.trim().to_string(), said, at: now_ms(), sent: None, speech_end });
         }
+        self.add_late_ink(&mut s, ticket, speech_end);
         let unseen = !s.pending.is_empty();
         // If the gate has already passed to something else, a stop or a new phrase decides.
         let Some(next) = self.gate.end_live(ticket, unseen) else { return };
@@ -907,6 +908,7 @@ impl Inner {
                     if !talking || b.shut.load(Ordering::SeqCst) || now_ms() - start > POINTER_MOST_MS {
                         *sampling = None;
                         drop(sampling);
+                        b.end_ink(ticket);
                         b.marks.speaking(false, now_ms());
                         return;
                     }
@@ -2037,7 +2039,7 @@ have changed things since, so only the new image counts. Never repeat what was s
                 Some(stage) => Trail::describe_on(&points, &stage.geometries()),
                 None => Trail::describe(&points, geometry),
             };
-            let pointer = self.with_ink(pointer, words.utterance, stage, geometry);
+            let pointer = self.with_ink(pointer, s, words.utterance, stage, geometry);
             match pointer {
                 Some(pointer) => {
                     s.history.push(Message::user(format!("{lead}{}\n{pointer}", words.text)));

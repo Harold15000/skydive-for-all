@@ -1130,6 +1130,58 @@ fn what_the_user_goes_round_while_talking_is_told_and_drawn() {
 }
 
 #[test]
+fn what_is_gone_round_once_the_words_were_taken_is_told_at_the_end() {
+    let asked = std::sync::atomic::AtomicUsize::new(0);
+    let s = session(
+        move |_| if asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 { vec!["wait 5000".into()] } else { vec!["answer that".into()] },
+        Arc::new(Lessons::in_memory()),
+    );
+    let at = |turn: f64| {
+        let a = turn * std::f64::consts::TAU;
+        *s.desktop.pointer.lock().unwrap() = Some(Point::new(150.0 + 60.0 * a.cos(), 90.0 + 30.0 * a.sin()));
+    };
+    at(0.0);
+    let held = s.speak("what is this");
+    until("the first request", || s.asked("what is this"));
+    for i in 0..=50 {
+        at(f64::from(i) / 50.0);
+        sleep_ms(14.0);
+    }
+    s.brain.end_live(held, None, None);
+    assert_eq!(s.ending().kind, EventKind::Answered);
+    let requests = s.model.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2);
+    assert!(!texts_of(&requests[0]).iter().any(|t| t.contains("went round")), "it had not begun");
+    let last = texts_of(&requests[1]);
+    assert!(last.iter().any(|t| t.contains("what is this") && t.contains("(Meanwhile they went round this area with it: ")), "{last:?}");
+    assert!(s.drawn.shows.lock().unwrap().last().is_some_and(|m| m.iter().any(|m| m.mark.is_ink())));
+    s.brain.shutdown();
+}
+
+#[test]
+fn what_is_gone_round_after_the_order_was_done_does_not_do_it_again() {
+    let asked = std::sync::atomic::AtomicUsize::new(0);
+    let s = session(
+        move |_| if asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 { vec!["click 150 90".into()] } else { vec!["done".into()] },
+        Arc::new(Lessons::in_memory()),
+    );
+    let held = s.speak("click here");
+    until("the click", || !s.sent().is_empty());
+    for i in 0..=50 {
+        let a = f64::from(i) / 50.0 * std::f64::consts::TAU;
+        *s.desktop.pointer.lock().unwrap() = Some(Point::new(150.0 + 60.0 * a.cos(), 90.0 + 30.0 * a.sin()));
+        sleep_ms(14.0);
+    }
+    s.brain.end_live(held, None, None);
+    assert_eq!(s.ending().kind, EventKind::Finished);
+    assert_eq!(s.logged("speech_ended")[0]["new_words"], false);
+    let requests = s.model.requests.lock().unwrap().clone();
+    assert!(!requests.iter().flat_map(texts_of).any(|t| t.contains("went round") || t.contains("transcribed again")));
+    assert_eq!(s.sent().len(), 1);
+    s.brain.shutdown();
+}
+
+#[test]
 fn kept_marks_stay_and_escape_clears_them() {
     let s = session(|_| vec!["point 50 60 \"Here\"".into(), "keep_marks".into(), "done".into()], Arc::new(Lessons::in_memory()));
     s.brain.submit("point at the menu and leave it there");

@@ -652,13 +652,12 @@ mod tests {
     fn it_does_not_follow_what_it_was_not_asked_to() {
         let (board, screen) = begin();
         screen.show(page(1280, 720, 1000, 1));
-        let still = circle(&board, &screen, Style { stick: Some(Stick::Screen), ..Style::default() });
-        let card = board.draw(
-            None,
-            Shape::Card { at: Point::new(200.0, 200.0), text: "A card\\nof the app".into() },
-            Extra { seen: Some(screen.seen()), ..Extra::default() },
-            now_ms(),
-        );
+        let draw = |shape: Shape, stick: Option<Stick>| {
+            let style = Style { stick, ..Style::default() };
+            board.draw(None, shape, Extra { style, seen: Some(screen.seen()), ..Extra::default() }, now_ms())
+        };
+        let still = draw(Shape::Box(Rect::new(420.0, 275.0, 80.0, 80.0)), Some(Stick::Screen));
+        let card = draw(Shape::Card { at: Point::new(200.0, 200.0), text: "A card\\nof the app".into() }, None);
         let goes = circle(&board, &screen, Style::default());
         screen.show(page(1280, 720, 1090, 1));
         assert_eq!(after_a_while(&board, goes, |by, _| by.y == -90.0).0, Point::new(0.0, -90.0));
