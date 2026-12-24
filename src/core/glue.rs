@@ -826,6 +826,27 @@ mod tests {
     }
 
     #[test]
+    fn with_nothing_to_follow_it_stays_where_it_was_drawn() {
+        let (board, screen) = begin();
+        // An empty page, and something that goes by near the mark.
+        let page = |at: usize| {
+            let mut data = [250, 250, 250, 255].repeat(480 * 270);
+            for y in 84..92 {
+                data[(y * 480 + at) * 4..(y * 480 + at + 12) * 4].fill(40);
+            }
+            Bgra::new(480, 270, data)
+        };
+        screen.show(page(180));
+        let id = box_on(&board, screen.seen(), (240.0, 130.0, 60.0), &[]);
+        for at in 0..12 {
+            screen.show(page(190 + 8 * at));
+            sleep_ms(30.0);
+        }
+        let (by, away) = after_a_while(&board, id, |_, away| !away);
+        assert!(!away && by.x.abs() < 1.0 && by.y.abs() < 1.0, "{by:?} {away}");
+    }
+
+    #[test]
     fn a_mark_goes_with_a_thing_that_moves_by_itself() {
         let (board, screen) = begin();
         let way = |i: u32| (150.0 + 5.0 * f64::from(i), 130.0 + 20.0 * (f64::from(i) / 8.0).sin(), 48.0 + 0.3 * f64::from(i));

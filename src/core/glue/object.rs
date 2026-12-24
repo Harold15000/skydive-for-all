@@ -200,7 +200,7 @@ struct Sampled {
 }
 
 impl Chase {
-    /// What there is in `area` of an image that was on the screen at that time. None if it is too small, or out of it.
+    /// What there is in `area` of an image that was on the screen at that time. None if it is too small, plain, or out of it.
     pub fn new(image: &Bgra, area: Rect, at: f64, veil: &Veil) -> Option<Chase> {
         let whole = Rect::new(0.0, 0.0, f64::from(image.width), f64::from(image.height));
         let seen = area.intersection(&whole)?;
@@ -231,7 +231,8 @@ impl Chase {
         chase.learn((image, veil), &now, &spectra(&new), window, None);
         chase.kept[0] = Some(chase.knows.clone());
         chase.looked = new;
-        Some(chase)
+        // A plain area does not even look like itself: it has no edges to know it by.
+        (chase.likeness(&chase.looked) > IS_IT + 1.0).then_some(chase)
     }
 
     pub fn area(&self) -> Rect {
@@ -1017,7 +1018,9 @@ pub mod tests {
     }
 
     #[test]
-    fn what_is_too_small_or_outside_is_not_followed() {
+    fn what_is_too_small_or_plain_or_outside_is_not_followed() {
+        let plain = Bgra::new(480, 270, [90, 120, 150, 255].repeat(480 * 270));
+        assert!(Chase::new(&plain, Rect::new(200.0, 100.0, 60.0, 50.0), 0.0, &Veil::default()).is_none());
         let image = scene(200, 100, None);
         for area in [Rect::new(10.0, 10.0, 6.0, 40.0), Rect::new(300.0, 10.0, 40.0, 40.0), Rect::new(195.0, 10.0, 40.0, 40.0)] {
             assert!(Chase::new(&image, area, 0.0, &Veil::default()).is_none(), "{area:?}");

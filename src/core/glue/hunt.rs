@@ -205,7 +205,7 @@ impl Hunt {
             drawn_at: self.drawn_at,
             moved: Point::new(to(c.x, self.middle.x, self.anchor.x), to(c.y, self.middle.y, self.anchor.y)),
             grown: self.grown,
-            // Something so small that nobody can follow it stays where it was drawn.
+            // Something so small or so plain that nobody can follow it stays where it was drawn.
             is_away: self.chase.as_ref().is_some_and(Chase::is_lost),
         }
     }
