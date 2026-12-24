@@ -320,7 +320,7 @@ fn run(glue: &Glue, board: &Weak<Board>, frames: &Arc<dyn FrameSource>) {
             memory.forget();
         }
         held.iter_mut().for_each(|h| h.decide(now, late));
-        if hunts.iter().any(Hunt::is_on) || held.iter().any(|h| h.is_in_doubt() || now - h.moved_at < RECENT_MS) {
+        if hunts.iter().any(|h| h.is_on(now)) || held.iter().any(|h| h.is_in_doubt() || now - h.moved_at < RECENT_MS) {
             glue.busy_until.store((now + RECENT_MS).to_bits(), Ordering::SeqCst);
         }
         board.went(&held.iter().map(Held::news).chain(hunts.iter().map(Hunt::news)).collect::<Vec<_>>(), now);
@@ -641,6 +641,8 @@ fn find(print: &Print, image: &Bgra, last: By, guess: By, ways: &[By], usual: f6
 
 #[cfg(test)]
 mod tests {
+    use std::collections::VecDeque;
+
     use super::object::tests::{around, scene};
     use super::print::tests::page;
     use super::*;
@@ -1235,6 +1237,32 @@ mod tests {
         }
     }
 
+    /// Where the marks come out in the captures, the first thing that comes out there is the mark.
+    #[test]
+    fn a_mark_on_nothing_does_not_follow_itself() {
+        let Ok(fonts) = Fonts::load() else { return };
+        let (board, screen) = begin();
+        let paper = Arc::new(Paper(fonts));
+        board.set_view(paper.clone());
+        let blank = Bgra::filled(1280, 720, 250, 246, 240);
+        for options in [&["color=red"][..], &["fill=soft", "width=8"], &["anim=pulse", "color=yellow"]] {
+            screen.show(blank.clone());
+            let id = box_on(&board, Seen { at: now_ms(), ..screen.seen() }, (240.0, 135.0, 60.0), options);
+            until(&board, id, |m| !m.away).unwrap();
+            // Each image has the marks as they were one or two before.
+            let mut painted = VecDeque::from([board.snapshot(now_ms()), board.snapshot(now_ms())]);
+            for _ in 0..45 {
+                let now = now_ms();
+                painted.push_back(board.snapshot(now));
+                screen.show(paper.over(blank.clone(), &painted.pop_front().unwrap(), now - 20.0));
+                sleep_ms(16.0);
+                let mark = board.visible(now_ms()).into_iter().find(|m| m.id == id).unwrap();
+                assert!(!mark.away && mark.moved == Point::new(0.0, 0.0) && mark.grown == 1.0, "{options:?} {:?} {}", mark.moved, mark.away);
+            }
+            board.clear(now_ms());
+        }
+    }
+
     /// Each move of a mark is one more image, and in it another one can move: with nothing that moves below, all of them stop.
     #[test]
     fn several_marks_on_still_things_stop_moving() {
@@ -1356,6 +1384,48 @@ mod tests {
         }
         let (by, away) = after_a_while(&board, id, |_, away| !away);
         assert!(!away && by.x.abs() < 1.0 && by.y.abs() < 1.0, "{by:?} {away}");
+    }
+
+    /// Whoever asks for the mark may do it before what it is for is on the screen: the image of then has nothing there.
+    #[test]
+    fn what_comes_out_a_moment_after_its_mark_is_followed_too() {
+        let (board, screen) = begin();
+        let way = |i: u32| (150.0 + 5.0 * f64::from(i), 130.0, 50.0);
+        screen.show(Bgra::filled(480, 270, 255, 255, 255));
+        let id = box_on(&board, screen.seen(), way(0), &[]);
+        sleep_ms(120.0);
+        assert!(!board.visible(now_ms())[0].away);
+        for i in 0..=30 {
+            screen.show(scene(480, 270, Some(way(i))));
+            sleep_ms(33.0);
+        }
+        until(&board, id, |m| is_around(m, way(30))).unwrap();
+        // It is that thing, and not whatever there is there: without it, there is no mark.
+        for _ in 0..30 {
+            screen.show(scene(480, 270, None));
+            sleep_ms(33.0);
+        }
+        until(&board, id, |m| m.away).unwrap();
+    }
+
+    /// If nothing comes out, it is not waited for: what goes by there later is not what was marked.
+    #[test]
+    fn a_mark_on_nothing_does_not_go_with_what_passes_by_later() {
+        let blank = Arc::new(Bgra::filled(480, 270, 255, 255, 255));
+        let thing = |x: f64| (x, 135.0, 50.0);
+        let look = |image: &Arc<Bgra>, at: f64| Look { display: DISPLAY, image: image.clone(), at };
+        let mut hunt = Hunt::new(on_a_thing(thing(150.0)), &look(&blank, 0.0), &Memory::default(), &|_, _| None);
+        let mut at = 0.0;
+        while at < 5_000.0 {
+            at += 100.0;
+            hunt.look(&look(&blank, at), &|_, _| None);
+        }
+        for i in 0..20 {
+            at += 33.0;
+            hunt.look(&look(&Arc::new(scene(480, 270, Some(thing(100.0 + 8.0 * f64::from(i))))), at), &|_, _| None);
+        }
+        let news = hunt.news();
+        assert!(!news.is_away && news.moved == Point::new(0.0, 0.0), "{news:?}");
     }
 
     #[test]

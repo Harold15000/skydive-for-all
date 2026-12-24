@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use super::{Look, Monitor};
-use super::object::{Chase, Veil};
+use super::object::{Chase, Veil, is_plain};
 use crate::core::geometry::{Point, Rect};
 use crate::core::marks::{Cover, Stuck, Went};
 use crate::core::screen::Bgra;
@@ -31,6 +31,9 @@ const CALM_SIZE: f64 = 0.2;
 /// By less than this, in points, it does not move: where the marks come out in the captures, each move is one more image to look at,
 /// for all of them.
 const STILL: f64 = 0.5;
+/// Whoever asks for a mark may do it before what it is for is on the screen: this long after it is drawn, in milliseconds, what comes
+/// out where there was nothing is what it is about.
+const COMES_OUT_MS: f64 = 2_000.0;
 /// Places that are compared to know whether an image brings something new, in each direction, and how much each one has to change.
 const PLACES: usize = 24;
 const CHANGE: u8 = 6;
@@ -128,7 +131,11 @@ impl Hunt {
         // How it looks, from the image that the model had. Where it is by now, from the small ones, one after another.
         let drawn: VecDeque<Cover> = seen.cover.into_iter().collect();
         hunt.chase = Chase::new(&seen.image, in_image(&thing, display, scale), seen.at, &veil(&drawn, display, scale));
-        let Some(chase) = &mut hunt.chase else { return hunt };
+        let Some(chase) = &mut hunt.chase else {
+            // There was nothing there yet.
+            hunt.look(look, covers);
+            return hunt;
+        };
         let mut way = memory.after(display, seen.at).filter(|(at, _)| *at < look.at).peekable();
         if way.peek().is_some() {
             let image = small(&seen.image);
@@ -155,9 +162,18 @@ impl Hunt {
 
     /// With nothing but the screen as it is now.
     fn start(&mut self, look: &Look, covers: Covers) {
-        self.covers.extend(covers(self.thing.inset(-self.thing.w.max(self.thing.h)), FINE));
-        let veil = veil(&self.covers, self.display, self.scale);
+        let veil = self.veil(covers);
         self.chase = Chase::new(&look.image, in_image(&self.thing, self.display, self.scale), look.at, &veil);
+    }
+
+    /// What the marks cover now around the thing, and what they covered in the last images.
+    fn veil(&mut self, covers: Covers) -> Veil {
+        let place = self.place();
+        self.covers.extend(covers(place.inset(-place.w.max(place.h)), FINE));
+        while self.covers.len() > LATE {
+            self.covers.pop_front();
+        }
+        veil(&self.covers, self.display, self.scale)
     }
 
     pub fn is_of(&self, mark: &Stuck) -> bool {
@@ -178,9 +194,14 @@ impl Hunt {
         self.again = self.see(look, covers);
     }
 
-    /// There is something to follow: it is neither too small nor too plain.
-    pub fn is_on(&self) -> bool {
-        self.chase.is_some()
+    /// There is something to follow, or there may be soon: what is too small or too plain is not followed.
+    pub fn is_on(&self, now: f64) -> bool {
+        self.chase.is_some() || self.is_coming(now)
+    }
+
+    /// There is nothing where it was drawn, but it was not long ago.
+    fn is_coming(&self, now: f64) -> bool {
+        self.chase.is_none() && now - self.drawn_at < COMES_OUT_MS
     }
 
     /// The last image did not say where the thing is, and there may be no other one: it is looked at again.
@@ -206,12 +227,14 @@ impl Hunt {
 
     /// How many more times this image can say something.
     fn see(&mut self, look: &Look, covers: Covers) -> usize {
-        let place = self.place();
-        self.covers.extend(covers(place.inset(-place.w.max(place.h)), FINE));
-        while self.covers.len() > LATE {
-            self.covers.pop_front();
+        let veil = self.veil(covers);
+        if self.is_coming(look.at) {
+            let area = in_image(&self.thing, self.display, self.scale);
+            if !is_plain(&look.image, area, &veil) {
+                self.chase = Chase::new(&look.image, area, look.at, &veil);
+            }
+            return 0;
         }
-        let veil = veil(&self.covers, self.display, self.scale);
         let Some(chase) = &mut self.chase else { return 0 };
         let was_lost = chase.is_lost();
         if !was_lost {

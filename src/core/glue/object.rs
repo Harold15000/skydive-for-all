@@ -62,6 +62,10 @@ const KEEP_MS: f64 = 700.0;
 const WINDOWS: usize = 10;
 const HERE: usize = 3;
 const LOOK_AGAIN_MS: f64 = 90.0;
+/// How much the light changes from a sample to the next one at an edge that is seen, and fewer of those than these, of all the ones
+/// of a thing, are nothing.
+const EDGE: f32 = 0.05;
+const FEW_EDGES: usize = 20;
 /// It has never been smaller than this, in pixels, nor changed its size more than this.
 const LEAST_SIDE: f64 = 8.0;
 const MOST_CHANGE: f64 = 5.0;
@@ -525,6 +529,16 @@ impl Chase {
         let best = (0..SIZES).max_by(|a, b| answer.re[*a].total_cmp(&answer.re[*b])).unwrap_or(SIZES / 2);
         STEP.powi(best as i32 - SIZES as i32 / 2)
     }
+}
+
+/// There is hardly anything to see in an area of an image: at most some noise, or what is left of a mark that is painted over it.
+pub fn is_plain(image: &Bgra, area: Rect, veil: &Veil) -> bool {
+    let light = sample(image, veil, (area.x + area.w / 2.0, area.y + area.h / 2.0), (area.w, area.h), N).light;
+    let is_edge = |i: &usize| {
+        let (x, y) = (i % N, i / N);
+        x + 1 < N && (light[i + 1] - light[*i]).abs() > EDGE || y + 1 < N && (light[i + N] - light[*i]).abs() > EDGE
+    };
+    (0..CELLS).filter(is_edge).count() < FEW_EDGES
 }
 
 /// The windows of an image where a thing could be, from the closest to where it was to the furthest.
