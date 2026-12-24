@@ -12,13 +12,17 @@ pub type By = (i32, i32);
 /// How much of a pixel is seen through what the app draws, from 0 to 1. None: nobody can say.
 pub type Seen<'a> = &'a dyn Fn(i32, i32) -> Option<f64>;
 
+/// Which pixels are not of the screen, because of what the app draws.
+pub type Skips<'a> = &'a dyn Fn(i32, i32) -> bool;
+
 /// A brightness that changes less than this, of 255, may be noise.
 const LEAST_STEP: i32 = 14;
 /// The edges of what it is about, and the ones around it.
 const CORE_EDGES: usize = 96;
 const RING_EDGES: usize = 80;
-/// With fewer, nobody can tell where it is.
+/// With fewer, nobody can tell where it is, and with fewer than a few inside, there is nothing there.
 const FEWEST_EDGES: usize = 20;
+const A_FEW: usize = 8;
 /// Pixels that are looked at for the edges of an area, about.
 const SAMPLES: f64 = 60_000.0;
 /// What is around it, in points: more if there is little to see.
@@ -45,7 +49,7 @@ const LEAST: f64 = 0.2;
 /// Of what is behind something that lets less than this through, nothing is known.
 const THROUGH: f64 = 0.25;
 
-trait Light {
+pub trait Light {
     fn size(&self) -> (i32, i32);
     /// The brightness of a pixel inside.
     fn at(&self, x: i32, y: i32) -> i32;
@@ -106,9 +110,9 @@ impl Light for Small {
 const ONE: i32 = 1 << 16;
 
 #[derive(Clone, Copy, Debug)]
-struct Edge {
-    x: i32,
-    y: i32,
+pub struct Edge {
+    pub x: i32,
+    pub y: i32,
     /// Where the other pixel is.
     dx: i32,
     dy: i32,
@@ -127,10 +131,52 @@ impl Edge {
         let step = if step == 0 { self.step.signum() } else { step };
         Edge { step, part: ONE / step.abs(), ..self }
     }
+
+    /// It is there, more or less as it was.
+    pub fn is_at(&self, image: &impl Light, by: By) -> bool {
+        let ((w, h), (x, y)) = (image.size(), (self.x + by.0, self.y + by.1));
+        let is_in = x >= 0 && y >= 0 && x + self.dx < w && y + self.dy < h;
+        is_in && 2 * (image.at(x + self.dx, y + self.dy) - image.at(x, y) - self.step).abs() <= self.step.abs()
+    }
+
+    /// Not only it: each pixel from one of its two to the other one is in the other image as it is in this one. An edge that is not a
+    /// thin line also looks like itself one pixel further.
+    pub fn is_exactly_at(&self, image: &Bgra, other: &Bgra, by: By) -> bool {
+        let (w, h) = Light::size(other);
+        (0..=self.dx.max(self.dy)).all(|i| {
+            let (x, y) = (self.x + i.min(self.dx), self.y + i.min(self.dy));
+            let (tx, ty) = (x + by.0, y + by.1);
+            tx >= 0 && ty >= 0 && tx < w && ty < h && (other.at(tx, ty) - image.at(x, y)).abs() < LEAST_STEP
+        })
+    }
+
+    pub fn is_of_the_app(&self, skips: Skips) -> bool {
+        skips(self.x, self.y) || skips(self.x + self.dx, self.y + self.dy)
+    }
+
+    /// The same one in an image where all is `by` further back.
+    fn back(self, by: By) -> Edge {
+        Edge { x: self.x - by.0, y: self.y - by.1, ..self }
+    }
 }
 
-/// The strongest edges of `area`, about `count`, spread over it. `skips` says what is not to be looked at.
-fn edges(image: &impl Light, area: &Rect, count: usize, reach: i32, skips: impl Fn(i32, i32) -> bool) -> Vec<Edge> {
+/// The brightness of a pixel of the image.
+#[inline(always)]
+pub fn light(image: &Bgra, x: i32, y: i32) -> i32 {
+    image.at(x, y)
+}
+
+pub fn whole(image: &Bgra) -> Rect {
+    Rect::new(0.0, 0.0, f64::from(image.width), f64::from(image.height))
+}
+
+/// How far apart the two pixels of an edge are.
+pub fn reach(scale: f64) -> i32 {
+    (2.0 * scale).round().max(2.0) as i32
+}
+
+/// The strongest edges of `area`, about `count`, spread over it, among the ones that count.
+pub fn edges(image: &impl Light, area: &Rect, count: usize, reach: i32, counts: impl Fn(&Edge) -> bool) -> Vec<Edge> {
     let (w, h) = image.size();
     let (x0, y0) = (area.x.floor().max(0.0) as i32, area.y.floor().max(0.0) as i32);
     let (x1, y1) = ((area.max_x().ceil() as i32).min(w - reach), (area.max_y().ceil() as i32).min(h - reach));
@@ -152,8 +198,11 @@ fn edges(image: &impl Light, area: &Rect, count: usize, reach: i32, skips: impl 
             for (kind, (dx, dy)) in [(reach, 0), (0, reach)].into_iter().enumerate() {
                 let step = image.at(x + dx, y + dy) - here;
                 let is_better = step.abs() >= LEAST_STEP && best[cell + kind].is_none_or(|b| b.step.abs() < step.abs());
-                if is_better && !skips(x, y) && !skips(x + dx, y + dy) {
-                    best[cell + kind] = Some(Edge { x, y, dx, dy, step, part: ONE / step.abs(), is_core: false });
+                if is_better {
+                    let edge = Edge { x, y, dx, dy, step, part: ONE / step.abs(), is_core: false };
+                    if counts(&edge) {
+                        best[cell + kind] = Some(edge);
+                    }
                 }
             }
         }
@@ -269,18 +318,38 @@ pub struct Print {
 impl Print {
     /// The one of what is in `core` and around it. `scale`: how many pixels a point has. `skips`: which pixels are not of the
     /// screen, or will not be seen, because of what the app itself draws. None if there is nothing to know it by.
-    pub fn take(image: &Bgra, core: Rect, scale: f64, skips: &dyn Fn(i32, i32) -> bool) -> Option<Print> {
-        let whole = Rect::new(0.0, 0.0, f64::from(image.width), f64::from(image.height));
+    pub fn take(image: &Bgra, core: Rect, scale: f64, skips: Skips) -> Option<Print> {
+        let small = |e: &Edge| !skips(e.x * SHRINK, e.y * SHRINK) && !skips((e.x + e.dx) * SHRINK, (e.y + e.dy) * SHRINK);
+        Print::of(image, core, scale, &|e| !e.is_of_the_app(skips), &small)
+    }
+
+    /// The one of a place that was `by` further in the image `before`, only of what is not where it was in the next one: what stays
+    /// in the screen when a page goes away is not of the page.
+    pub fn left(before: &Bgra, image: &Bgra, core: Rect, by: By, scale: f64, skips: Skips) -> Option<Print> {
+        let small = Small::of(image);
+        let is_small = |e: &Edge| !skips(e.x * SHRINK, e.y * SHRINK) && !e.is_at(&small, (0, 0));
+        let place = Rect::new(core.x + f64::from(by.0), core.y + f64::from(by.1), core.w, core.h);
+        let mut print = Print::of(before, place, scale, &|e| !e.is_of_the_app(skips) && !e.is_at(image, (0, 0)), &is_small)?;
+        let back = |edges: &mut Vec<Edge>, by: By| edges.iter_mut().for_each(|e| *e = e.back(by));
+        back(&mut print.all.own, by);
+        back(&mut print.all.small, (by.0 / SHRINK, by.1 / SHRINK));
+        back(&mut print.all.wide, by);
+        (print.now, print.core) = (print.all.clone(), core);
+        Some(print)
+    }
+
+    /// Only of the edges that count, in the image and in the small one.
+    fn of(image: &Bgra, core: Rect, scale: f64, counts: &dyn Fn(&Edge) -> bool, small: &dyn Fn(&Edge) -> bool) -> Option<Print> {
+        let (whole, reach) = (whole(image), reach(scale));
         let core = core.intersection(&whole)?;
-        let is_in = |r: &Rect, x: i32, y: i32| r.contains(Point::new(f64::from(x), f64::from(y)));
-        let reach = (2.0 * scale).round().max(2.0) as i32;
-        let mut own = edges(image, &core, CORE_EDGES, reach, skips);
+        let is_in = |r: &Rect, e: &Edge| r.contains(Point::new(f64::from(e.x), f64::from(e.y)));
+        let mut own = edges(image, &core, CORE_EDGES, reach, counts);
         own.iter_mut().for_each(|e| e.is_core = true);
         let mut around = core;
         for ring in RINGS {
             let Some(area) = core.inset(-ring * scale).intersection(&whole) else { break };
             around = area;
-            let ring = edges(image, &area, RING_EDGES, reach, |x, y| is_in(&core, x, y) || skips(x, y));
+            let ring = edges(image, &area, RING_EDGES, reach, |e| !is_in(&core, e) && counts(e));
             if own.len() + ring.len() >= 2 * FEWEST_EDGES || area == whole {
                 own.extend(ring);
                 break;
@@ -291,11 +360,16 @@ impl Print {
         }
         let n = f64::from(SHRINK);
         let area = Rect::new(around.x / n, around.y / n, around.w / n, around.h / n);
-        let small = edges(&Small::of(image), &area, CORE_EDGES, 1, |x, y| skips(x * SHRINK, y * SHRINK));
+        let small = edges(&Small::of(image), &area, CORE_EDGES, 1, small);
         let far = core.inset(-WIDE * scale).intersection(&whole).unwrap_or(whole);
-        let wide = edges(image, &far, WIDE_EDGES, reach, |x, y| is_in(&around, x, y) || skips(x, y));
+        let wide = edges(image, &far, WIDE_EDGES, reach, |e| !is_in(&around, e) && counts(e));
         let all = Edges { own: mixed(own), small: mixed(small), wide };
         Some(Print { now: all.clone(), all, is_covered: false, core, scale })
+    }
+
+    /// There is something in the place itself, and not only around it.
+    pub fn has_core(&self) -> bool {
+        self.all.own.iter().filter(|e| e.is_core).count() >= A_FEW
     }
 
     /// What the app draws over it has changed. In pixels of the image that it comes from.
@@ -324,7 +398,7 @@ impl Print {
             let core: Vec<Edge> = edges.own.iter().filter(|e| e.is_core).copied().collect();
             // What is out of the image is not seen.
             let part = core.iter().filter(inside).count() as f64 / core.len().max(1) as f64;
-            (core.len() >= 8).then(|| part * likeness(&core, image, by, 0.0).unwrap_or(0.0))
+            (core.len() >= A_FEW).then(|| part * likeness(&core, image, by, 0.0).unwrap_or(0.0))
         };
         let now = of(&self.now)?;
         Some(if self.is_covered { of(&self.all).map_or(now, |all| now.max(all)) } else { now })
@@ -355,26 +429,9 @@ impl Print {
         best
     }
 
-    /// Where it has gone: along the page first, to the sides, and then as a window does, a bit in any direction.
+    /// Where it has gone.
     pub fn near(&self, image: &Bgra, last: By, guess: By) -> Option<Place> {
-        let (w, h) = Light::size(image);
-        let mut best = Best::new(8, 3);
-        let (left, top) = (self.core.x as i32, self.core.y as i32);
-        let (right, bottom) = (self.core.max_x() as i32, self.core.max_y() as i32);
-        let mut look = |by: By| {
-            if let Some(like) = likeness(&self.now.own, image, by, LEAST.max(0.7 * best.top())) {
-                best.add(Place { by, like });
-            }
-        };
-        // The closest ones first: among several that are the same, those stay.
-        outwards(last.1, -bottom, h - top).for_each(|y| look((last.0, y)));
-        outwards(last.0, -right, w - left).for_each(|x| look((x, last.1)));
-        for center in std::iter::once(last).chain((guess != last).then_some(guess)) {
-            for y in center.1 - 24..=center.1 + 24 {
-                (center.0 - 24..=center.0 + 24).for_each(|x| look((x, y)));
-            }
-        }
-        best.choice(guess).filter(|p| self.is_likely(image, p, last, guess))
+        near(&self.now.own, &self.core, image, last, guess).filter(|p| self.is_likely(image, p, last, guess))
     }
 
     /// What is further from it has gone there too, if it is far: the same line can be somewhere else in the page.
@@ -418,8 +475,30 @@ fn outwards(from: i32, least: i32, most: i32) -> impl Iterator<Item = i32> {
     (0..=far).flat_map(sides).filter(move |v| (least..=most).contains(v))
 }
 
+/// Where the edges of a place have gone: along the page first, to the sides, and then as a window does, a bit in any direction.
+pub fn near(own: &[Edge], core: &Rect, image: &Bgra, last: By, guess: By) -> Option<Place> {
+    let (w, h) = Light::size(image);
+    let mut best = Best::new(8, 3);
+    let (left, top) = (core.x as i32, core.y as i32);
+    let (right, bottom) = (core.max_x() as i32, core.max_y() as i32);
+    let mut look = |by: By| {
+        if let Some(like) = likeness(own, image, by, LEAST.max(0.7 * best.top())) {
+            best.add(Place { by, like });
+        }
+    };
+    // The closest ones first: among several that are the same, those stay.
+    outwards(last.1, -bottom, h - top).for_each(|y| look((last.0, y)));
+    outwards(last.0, -right, w - left).for_each(|x| look((x, last.1)));
+    for center in std::iter::once(last).chain((guess != last).then_some(guess)) {
+        for y in center.1 - 24..=center.1 + 24 {
+            (center.0 - 24..=center.0 + 24).for_each(|x| look((x, y)));
+        }
+    }
+    best.choice(guess)
+}
+
 /// In an order in which the first ones are already from everywhere.
-fn mixed(mut edges: Vec<Edge>) -> Vec<Edge> {
+pub fn mixed(mut edges: Vec<Edge>) -> Vec<Edge> {
     edges.sort_by_key(|e| (e.x as u32).wrapping_mul(2_654_435_761).wrapping_add(e.y as u32).wrapping_mul(2_246_822_519) >> 7);
     edges
 }
