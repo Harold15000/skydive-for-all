@@ -14,6 +14,7 @@ use crate::core::log::Log;
 use crate::core::marks::{Action, Cover, Extra, Picture, Seen, Shape, Trigger};
 use crate::core::pen::PenChange;
 use crate::core::screen::Frame;
+use crate::core::screens::Monitor;
 use crate::core::stage::Stage;
 
 /// What a mark has besides its shape, which comes in image pixels.
@@ -78,21 +79,22 @@ pub(super) fn cue_numbers(trigger: &Trigger, action: &Action, now: f64) -> serde
     json!({"when": when, "mark": mark})
 }
 
-/// How much of the desktop a point is on each monitor: where the system counts physical pixels, several.
-pub(super) type Points = Vec<(Rect, f64)>;
+/// How much of the desktop a point is on each monitor: where the system counts physical pixels, several. And whether the app may see
+/// it.
+pub(super) type Points = Vec<(Rect, f64, bool)>;
 
-/// How many things have been begun for the user: also what is being done now.
 /// What goes in the place of the words when there is only something new about the pointer.
 pub(super) const NO_WORDS: &str = "…";
 
+/// How many things have been begun for the user: also what is being done now.
 fn begun(ledger: &Ledger) -> usize {
     ledger.actions.iter().filter(|a| !matches!(a.state, ActionState::Refused | ActionState::Cancelled)).count()
 }
 
 impl Inner {
     pub(super) fn points(&self) -> Points {
-        let each = self.frames.listed().into_iter().map(|l| l.monitor);
-        each.map(|m| (m.rect, (m.scale * m.rect.w / f64::from(m.width.max(1))).max(1.0))).collect()
+        let point = |m: &Monitor| (m.scale * m.rect.w / f64::from(m.width.max(1))).max(1.0);
+        self.frames.listed().iter().map(|l| (l.monitor.rect, point(&l.monitor), l.is_seen)).collect()
     }
 
     fn ink(&self) -> MutexGuard<'_, Ink> {
@@ -101,7 +103,12 @@ impl Inner {
 
     /// Where the pointer is while the user says `ticket`: whether they go round something with it.
     pub(super) fn follow_ink(&self, ticket: u64, p: Point, points: &Points) {
-        let point = points.iter().find(|(r, _)| r.contains(p)).map_or(1.0, |(_, point)| *point);
+        let point = match points.iter().find(|(r, ..)| r.contains(p)) {
+            // Nobody can tell the model of it.
+            Some((.., false)) => return,
+            Some((_, point, _)) => *point,
+            None => 1.0,
+        };
         self.ink().add(ticket, now_ms(), p, point);
         self.paint_ink(ticket);
     }

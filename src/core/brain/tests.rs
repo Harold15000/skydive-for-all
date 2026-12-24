@@ -1281,6 +1281,26 @@ fn kept_marks_stay_and_escape_clears_them() {
 
 // MARK: Any figure, and how everything is drawn
 
+/// The words of a sentence can come when they are already saying the next one: what they went round with it is told with both, and
+/// drawn with the reply to both.
+#[test]
+fn what_they_went_round_in_the_sentence_before_is_drawn() {
+    let s = that_replies(&["answer vale"]);
+    s.point_at(0.0);
+    let first = s.hold();
+    s.go_round();
+    let second = s.hold();
+    sleep_ms(80.0);
+    s.brain.hear_earlier("what does this mean", first, None, None);
+    let next = s.brain.gate.advance_from(second, false, false, true).unwrap();
+    s.brain.inner.said_as(second, next);
+    s.brain.hear("in English", Some(next), None, None);
+    s.ending();
+    until("the ink", || s.has_drawn_ink());
+    assert!(s.told().iter().any(|t| t.contains(WENT_ROUND)));
+    s.brain.shutdown();
+}
+
 /// Whoever asked for it has to know that nothing has changed.
 #[test]
 fn what_could_not_be_drawn_does_not_end_as_done() {

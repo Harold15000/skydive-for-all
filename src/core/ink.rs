@@ -98,9 +98,16 @@ impl Ink {
         }
     }
 
-    /// The turns that have ended and nobody has painted, with the first number of their sentence. They are painted now.
+    /// The turns that have ended and nobody has painted, with the first number of their sentence. They are painted now. If there are
+    /// none in this one, those of the last one before it that the model was told of.
     pub fn take_unpainted(&mut self, ticket: u64) -> Option<(u64, Vec<Turn>)> {
-        let sentence = self.of(ticket).filter(|s| s.turns.len() > s.painted)?;
+        let own = self.sentences.iter().position(|s| s.ticket == ticket)?;
+        let with_some = self.sentences.iter().take(own + 1).rposition(|s| !s.turns.is_empty())?;
+        let sentence = &mut self.sentences[with_some];
+        let is_known = with_some == own || sentence.told == sentence.turns.len();
+        if !is_known || sentence.turns.len() == sentence.painted {
+            return None;
+        }
         let new = sentence.turns[sentence.painted..].to_vec();
         sentence.painted = sentence.turns.len();
         Some((sentence.first, new))

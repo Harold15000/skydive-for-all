@@ -1178,3 +1178,32 @@ fn a_task_stopped_while_it_prepares_a_request_does_nothing_else() {
     assert!(late.iter().all(|(_, b, a)| b.is_none_or(|b| b.1 == a.1)), "input after the stop: {late:?}");
     assert!(late.iter().all(|(_, b, a)| b.is_none_or(|b| b.0 == a.0)), "requests after the stop: {late:?}");
 }
+
+/// They go round something on a monitor that the app may not see: the model cannot be told of it, so there is nothing new to ask.
+#[test]
+fn what_is_gone_round_where_the_app_may_not_look_is_nothing_new() {
+    for is_hidden in [true, false] {
+        let several = Several::three();
+        if is_hidden {
+            several.hide("right");
+        }
+        let s = over(&several, turns(&[&["wait 3000", "answer that"], &["answer that"]]));
+        *s.desktop.pointer.lock().unwrap() = Some(Point::new(500.0, 100.0));
+        let held = s.speak("what is this");
+        until("the first request", || s.asked("what is this"));
+        for i in 0..=50 {
+            let a = f64::from(i) / 50.0 * std::f64::consts::TAU;
+            *s.desktop.pointer.lock().unwrap() = Some(Point::new(500.0 + 60.0 * a.cos(), 100.0 + 30.0 * a.sin()));
+            sleep_ms(14.0);
+        }
+        s.brain.end_live(held, None, None);
+        if is_hidden {
+            sleep_ms(400.0);
+        } else {
+            until("another request", || s.requests().len() == 2);
+        }
+        let (asked, is_told) = (s.requests().len(), s.told().iter().any(|t| t.contains("went round")));
+        s.brain.shutdown();
+        assert_eq!((asked, is_told), if is_hidden { (1, false) } else { (2, true) });
+    }
+}
