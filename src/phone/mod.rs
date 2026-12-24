@@ -78,6 +78,12 @@ pub fn chosen(log: &Log) -> Result<Option<Phone>, String> {
     CHOSEN.get().map(|address| connect(address.clone(), log)).transpose()
 }
 
+/// The app was open already. For who opens it again that is enough, but not for who wants it with a phone.
+pub fn is_late() -> Result<(), String> {
+    let told = concat!(app_name!(), " is already running. Quit it, and start it with the phone again.");
+    if os::is_phone() { Err(told.into()) } else { Ok(()) }
+}
+
 /// Where the lessons, the recipes and what was asked before are kept, for the system that is driven.
 pub fn folder(data: &Path) -> Result<PathBuf, String> {
     if !os::is_phone() {

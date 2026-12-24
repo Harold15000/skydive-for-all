@@ -24,7 +24,7 @@ use crate::core::gate::{Gate, InputSink};
 use crate::core::lessons::Lessons;
 use crate::core::log::Log;
 use crate::core::memory::Memory;
-use crate::core::os::Os;
+use crate::core::os::{Os, is_phone};
 use crate::entry::{Entry, Looks};
 use crate::live::parts::{self, Maker};
 use crate::live::switch::Switch;
@@ -123,7 +123,8 @@ fn open_prompt(compositor: &Compositor, log: &Log) {
 
 /// `show`: with the window of the settings.
 pub fn main(show: bool) -> Result<(), String> {
-    let Some(_single) = crate::ctl::only_one(show, single_instance, data_path)? else { return Ok(()) };
+    // The one that is open shows its settings, but it does not change what it drives.
+    let Some(_single) = crate::ctl::only_one(show && !is_phone(), single_instance, data_path)? else { return crate::phone::is_late() };
     let data = data_dir()?;
     session(&data, show)
 }
