@@ -693,7 +693,7 @@ impl Phone {
     fn happen(&mut self, what: &What, reached: &[Item]) {
         match what {
             What::Touch { fingers, .. } => {
-                let (from, to) = ends(&fingers[0]);
+                let (_, to) = ends(&fingers[0]);
                 match gesture(fingers) {
                     Gesture::Tap => self.touched(reached, to),
                     // Whatever does nothing special with two takes them as one and one.
@@ -702,7 +702,12 @@ impl Phone {
                     Gesture::Hold => _ = self.react(Deed::Held, reached, to),
                     Gesture::Drag => _ = self.react(Deed::Dropped, reached, to),
                     Gesture::Swipe if self.react(Deed::Swiped, reached, to) => {}
-                    Gesture::Swipe => self.swiped(reached, from[1] - to[1], !rests(&fingers[0])),
+                    Gesture::Swipe => fingers.iter().enumerate().for_each(|(n, finger)| {
+                        let ([x, y], [_, end]) = ends(finger);
+                        // The ones that come after the first come down on what that one has brought.
+                        let there = if n == 0 { reached.to_vec() } else { self.at(x, y) };
+                        self.swiped(&there, y - end, !rests(finger));
+                    }),
                     Gesture::Other => {}
                 }
             }
@@ -1115,6 +1120,7 @@ pub enum Gesture {
     Tap,
     Double,
     Hold,
+    /// Or several, one after another: as a person goes far down a list.
     Swipe,
     /// It holds before it moves, as to take an icon somewhere else.
     Drag,
@@ -1153,23 +1159,26 @@ fn rests(finger: &[[f64; 3]]) -> bool {
 
 /// What iOS would take it for.
 pub fn gesture(fingers: &[Vec<[f64; 3]>]) -> Gesture {
-    let moves = |finger: &[[f64; 3]]| finger.iter().any(|p| strays(*p, finger[0]));
-    let lasts = |finger: &[[f64; 3]]| finger[finger.len() - 1][2] - finger[0][2];
+    let between = |one: &[[f64; 3]], other: &[[f64; 3]]| other[0][2] - one[one.len() - 1][2];
+    let are_all = |one: Gesture| fingers.iter().all(|finger| alone(finger) == one);
     match fingers {
-        [finger] if moves(finger) => {
-            // The last moment in which it had not left yet.
-            let waited = finger.iter().take_while(|p| !strays(**p, finger[0])).last().map_or(0.0, |p| p[2] - finger[0][2]);
-            if waited >= HOLDS_MS { Gesture::Drag } else { Gesture::Swipe }
-        }
-        [finger] if lasts(finger) >= HOLDS_MS => Gesture::Hold,
-        [_] => Gesture::Tap,
-        [one, two] => {
-            let between = two[0][2] - one[one.len() - 1][2];
-            let is_tap = |finger: &[[f64; 3]]| !moves(finger) && lasts(finger) < HOLDS_MS;
-            let is_double = is_tap(one) && is_tap(two) && (0.0..=TWICE_MS).contains(&between) && !strays(two[0], one[0]);
-            if is_double { Gesture::Double } else { Gesture::Other }
-        }
+        [finger] => alone(finger),
+        [one, two] if are_all(Gesture::Tap) && !strays(two[0], one[0]) && (0.0..=TWICE_MS).contains(&between(one, two)) => Gesture::Double,
+        // At the same time they would do something else, as making it bigger.
+        _ if are_all(Gesture::Swipe) && fingers.windows(2).all(|two| between(&two[0], &two[1]) >= 0.0) => Gesture::Swipe,
         _ => Gesture::Other,
+    }
+}
+
+fn alone(finger: &[[f64; 3]]) -> Gesture {
+    let since_it_came = |p: &[f64; 3]| p[2] - finger[0][2];
+    // The last moment in which it had not left yet.
+    let waited = finger.iter().take_while(|p| !strays(**p, finger[0])).last().map_or(0.0, since_it_came);
+    match (finger.iter().any(|p| strays(*p, finger[0])), waited >= HOLDS_MS) {
+        (true, true) => Gesture::Drag,
+        (true, false) => Gesture::Swipe,
+        (false, true) => Gesture::Hold,
+        (false, false) => Gesture::Tap,
     }
 }
 

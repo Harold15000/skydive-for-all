@@ -262,6 +262,27 @@ fn what_is_covered_in_its_middle_or_is_not_on_the_screen_is_not_told() {
 }
 
 #[test]
+fn a_finger_can_go_down_several_times_in_a_gesture() {
+    let fake = Fake::start();
+    let mut phone = fake.phone();
+    phone.open(NOTES);
+    phone.show(vec![Item::list("Lines", [0.0, 100.0, 402.0, 600.0], 3000.0)]);
+    drop(phone);
+    let mut line = Line::with(&fake);
+    // Each one stops before it goes up: nothing goes on by itself.
+    let up = |from: f64, way: f64| json!([[200.0, 600.0, from], [200.0, 600.0 - way, from + 20.0], [200.0, 600.0 - way, from + 80.0]]);
+    let mut moved = |fingers: Value| {
+        let before = fake.phone().item("Lines").offset;
+        assert_eq!(line.order("/v1/touch", json!({"fingers": fingers})).status, 200);
+        fake.phone().item("Lines").offset - before
+    };
+    assert_eq!(moved(json!([up(0.0, 300.0)])), 300.0);
+    assert_eq!(moved(json!([up(0.0, 300.0), up(90.0, 200.0), up(180.0, 100.0)])), 600.0);
+    assert_eq!(moved(json!([up(0.0, 300.0), up(40.0, 300.0)])), 0.0, "at the same time it is another thing");
+    assert_eq!(fake.done(), ["swipe Lines", "swipe Lines", "gesture Lines"]);
+}
+
+#[test]
 fn a_finger_does_not_leave_the_screen() {
     let fake = form();
     let mut line = Line::with(&fake);
