@@ -208,6 +208,8 @@ impl Panel {
             }
             "screen" => {
                 let (id, seen) = (text(&value["id"])?, is_on(&value["seen"])?);
+                // Somebody can have left another one out in the file since the window was opened.
+                live.reload();
                 write("screens", &self.screens_with(id, seen, live.raw("screens").as_deref().unwrap_or("all"))?)?;
             }
             "open_on" => {

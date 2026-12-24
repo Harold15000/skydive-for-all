@@ -1040,6 +1040,17 @@ fn a_screen_that_nobody_has_let_in_does_not_come_in_with_another() {
     assert!(a.text().contains("screens = all, -LG\n"), "{:?}", a.text());
 }
 
+/// Somebody leaves it out in the file while the window is open.
+#[test]
+fn a_screen_left_out_by_hand_is_not_let_in_by_a_change_in_the_window() {
+    let screens = [("DP-1", "Dell", true), ("DP-2", "LG", true), ("BANK", "BANK", true)];
+    let (a, panel, _server) = over_screens("by-hand", "screens = all\n", &screens);
+    std::fs::write(a.data.join(crate::config::FILE), "screens = all, -BANK\n").unwrap();
+    panel.change("screen", &json!({"id": "DP-2", "seen": false})).unwrap();
+    assert!(!a.live.config().rules().seen.allows("BANK"), "the file says {:?}", a.text());
+    assert!(a.text().contains("screens = all, -BANK, -DP-2\n"), "{:?}", a.text());
+}
+
 /// A screen that the user left out, and is not plugged in now, is still left out when another one is allowed.
 #[test]
 fn a_screen_left_out_stays_out_while_it_is_unplugged() {
