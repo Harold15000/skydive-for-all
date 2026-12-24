@@ -221,6 +221,39 @@ fn a_program_that_draws_when_the_capture_was_at_rest_draws_where_the_user_is_now
     }
 }
 
+/// The capture takes a moment to see that the screen has changed.
+struct Late {
+    was: Arc<Frame>,
+    is: Arc<Frame>,
+    from: f64,
+}
+
+impl FrameSource for Late {
+    fn latest(&self) -> Option<Arc<Frame>> {
+        Some(if now_ms() < self.from { &self.was } else { &self.is }.clone())
+    }
+
+    fn checked_at(&self) -> f64 {
+        if now_ms() < self.from { self.from - 1000.0 } else { now_ms() + 1000.0 }
+    }
+}
+
+#[test]
+fn what_is_drawn_goes_with_the_screen_as_it_is_now() {
+    let frame = |shade| Arc::new(Frame::from_capture(Bgra::filled(400, 200, shade, shade, shade), DISPLAY, now_ms()));
+    let (was, is) = (frame(10), frame(200));
+    for place in [json!({}), json!({"image": [400, 200]}), json!({"image": [400, 200], "region": [0, 0, 400, 200]})] {
+        let board = Board::new();
+        board.set_view(Arc::new(View));
+        let mut body = place.clone();
+        body["lines"] = json!(["zoom 100 50 40 20"]);
+        let (_, reply) = draw(Some(&board), &Late { was: was.clone(), is: is.clone(), from: now_ms() + 60.0 }, &body);
+        assert_eq!(reply["drawn"], 1);
+        let picture = board.visible(now_ms())[0].picture.clone().expect("what it shows bigger");
+        assert_eq!(picture.image.data[0], 200, "{place}: it shows what the screen had before");
+    }
+}
+
 /// The pause comes while the lines of another program are on their way.
 #[test]
 fn nothing_is_drawn_on_hold() {

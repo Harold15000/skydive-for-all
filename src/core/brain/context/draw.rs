@@ -16,6 +16,8 @@ use crate::core::marks::{Extra, Mark, OUTSIDE, Shape};
 use crate::core::screen::{Frame, FrameSource, settled};
 
 const MOST_LINES: usize = 60;
+/// How long it waits for an image that it can do without.
+const MOST_WAIT_MS: f64 = 300.0;
 
 /// `POST /marks`: `lines`, with the commands that draw. Their points are those of `/screen` as it is now or, if it was a
 /// crop or another screen, of the image that `image` (its size) and `region` (the part of the desktop that it shows)
@@ -31,8 +33,13 @@ pub fn draw(board: Option<&Board>, frames: &dyn FrameSource, body: &Value) -> (u
     };
     let geometry = match described(body) {
         None => return error(400, "image", "image is [width, height] and region, which needs it, [x, y, width, height]."),
-        // It says all: of that screen there may be no image now, because the user is on another one.
-        Some((Some((width, height)), Some(display))) => Geometry { display, width, height },
+        // It says all: of that screen there may be no image now, because the user is on another one. If there is, it has to be
+        // of now, not of before the last change: what is drawn goes with what it is on.
+        Some((Some((width, height)), Some(display))) => {
+            frames.wake();
+            settled(frames, now_ms(), None, MOST_WAIT_MS, &|| false);
+            Geometry { display, width, height }
+        }
         Some((size, _)) => {
             frames.wake();
             // As `/screen`: a capture that was at rest has no image, or that of the monitor where the user was.
