@@ -6,8 +6,9 @@ use serde_json::Value;
 use super::*;
 use crate::core::clock::sleep_ms;
 use crate::core::gate::InputAction;
+use crate::core::ink;
 use crate::core::model::ScriptedModel;
-use crate::core::testkit::{DISPLAY, FakeDesktop, Frames, Recorder};
+use crate::core::testkit::{DISPLAY, FakeDesktop, Frames, Recorder, Several};
 
 mod answers;
 mod behind;
@@ -1355,7 +1356,7 @@ fn spoken_words_carry_the_pointer_and_typed_ones_do_not() {
 
 // MARK: what the user goes round while they talk
 
-const WENT_ROUND: &str = "(Meanwhile they went round this area with it: ";
+const WENT_ROUND: &str = "(Meanwhile they went round this area with the pointer: ";
 
 /// A model that gives these replies, one after the other, and the last one for ever.
 fn that_replies(replies: &'static [&'static str]) -> Session {
@@ -1490,7 +1491,268 @@ fn what_they_went_round_is_told_though_they_are_already_saying_something_else() 
     s.brain.hear("in English", Some(next), None, None);
     s.ending();
     let told = s.told();
-    assert!(told.iter().any(|t| t.contains("what does this mean\n(The user's pointer") && t.contains(WENT_ROUND)), "{told:?}");
+    assert!(told.iter().any(|t| t.contains(&format!("what does this mean\n{WENT_ROUND}"))), "{told:?}");
+    s.brain.shutdown();
+}
+
+/// The line that they draw goes over what is beside what they go round, and the pointer stays there. With the rest of the sentence that
+/// is no place that they point at, and if it goes to another one, that is what comes after.
+#[test]
+fn where_the_line_ends_is_no_place_that_they_point_at() {
+    let s = that_replies(&["wait 5000", "wait 5000", "answer that"]);
+    s.point_at(0.0);
+    let held = s.hold();
+    s.go_round();
+    sleep_ms(300.0);
+    assert!(s.brain.gate.go_live(held));
+    s.brain.hear_live("open this one", held);
+    until("the first request", || s.asked("open this one"));
+    s.brain.hear_more("please", held);
+    until("more words", || s.asked("please"));
+    *s.desktop.pointer.lock().unwrap() = Some(Point::new(300.0, 150.0));
+    sleep_ms(100.0);
+    s.brain.hear_more("and move it here", held);
+    until("the last ones", || s.asked("and move it here"));
+    s.brain.end_live(held, None, None);
+    s.ending();
+    let told = s.told();
+    let with = |words: &str| told.iter().find(|t| t.contains(words)).unwrap().split_once(words).unwrap().1;
+    let first = with("open this one");
+    assert!(first.starts_with(&format!("\n{WENT_ROUND}")) && first.lines().count() == 2, "{first:?}");
+    assert_eq!(with("please"), "");
+    assert_eq!(with("and move it here"), "\n(After going round that, the user's pointer went to 300 150.)");
+    s.brain.shutdown();
+}
+
+/// «What does this mean?», and then another question without moving the pointer: it is still about that, and not about what is beside
+/// it. If the page has moved meanwhile, nobody knows, and the model is told of both.
+#[test]
+fn the_next_sentence_is_about_what_they_went_round_if_the_pointer_has_not_moved() {
+    for (pointer, up) in [(None, 0.0), (Some(Point::new(300.0, 150.0)), 0.0), (None, 40.0)] {
+        let s = that_replies(&["answer that"]);
+        s.turn_to(lines(0.0));
+        s.point_at(0.0);
+        let held = s.hold();
+        s.go_round();
+        sleep_ms(300.0);
+        assert!(s.brain.gate.go_live(held));
+        s.brain.hear_live("what does this mean", held);
+        s.brain.end_live(held, None, None);
+        s.ending();
+        if pointer.is_some() {
+            *s.desktop.pointer.lock().unwrap() = pointer;
+        }
+        let now = s.turn_to(lines(up));
+        let held = s.speak("who wrote this");
+        until("the other question", || s.asked("who wrote this"));
+        s.brain.end_live(held, None, None);
+        let told = s.told();
+        let area = |t: &str, before: &str, after: &str| Some(t.split_once(before)?.1.split_once(after)?.0.to_string());
+        let first = told.iter().find_map(|t| area(t, WENT_ROUND, ".)")).expect("it was told with the first question");
+        let next = told.iter().find_map(|t| t.split_once("who wrote this\n")).unwrap().1;
+        if up > 0.0 {
+            assert!(next.starts_with("(The user's pointer while saying it: 210 90.) (It has not moved since they went round "), "{next}");
+            assert_eq!(color_at(&area(next, "what is at ", " now, but the screen has").unwrap(), &now), shade(4), "{next}");
+        } else if pointer.is_some() {
+            assert_eq!(next, "(The user's pointer while saying it: 300 150.)");
+        } else {
+            assert_eq!(next, format!("(The user's pointer is still where they went round this area: {first}.)"));
+        }
+        s.brain.shutdown();
+    }
+}
+
+/// The app has a black mark here, which comes out in the captures.
+struct Black(Rect);
+
+impl MarksView for Black {
+    fn show(&self, _: Vec<Shown>) {}
+
+    fn in_captures(&self) -> bool {
+        true
+    }
+
+    fn occupied(&self, _: &[Shown], _: Rect) -> Vec<Rect> {
+        vec![self.0]
+    }
+
+    fn cover(&self, _: &[Shown], area: Rect, _: Rect, _: f64, _: f64) -> Option<Cover> {
+        Some(Cover { area, px: [0, 0, 0, 255].repeat((area.w * area.h) as usize), across: area.w as usize })
+    }
+}
+
+/// The colour of a line of `lines`.
+fn shade(line: u32) -> [u8; 3] {
+    [40 * line % 200, 90 * line % 210, 130 * line % 220].map(|c| c as u8)
+}
+
+/// A page with a line every 20 points, once it has gone up by `up`. They go round the fifth one.
+fn lines(up: f64) -> Bgra {
+    let mut image = Bgra::filled(400, 200, 240, 240, 240);
+    for (i, [b, g, r]) in (0..30).map(|i| (i, shade(i))) {
+        let line = Rect::new(110.0, 5.0 + 20.0 * f64::from(i) - up, 50.0 + f64::from(10 * (i * i % 5)), 10.0);
+        line.intersection(&DISPLAY).inspect(|line| image.fill_rect(*line, b, g, r));
+    }
+    image
+}
+
+/// What there is there in that image, by the `x y w h` that the model is told.
+fn color_at(area: &str, image: &Frame) -> [u8; 3] {
+    let n: Vec<f64> = area.split(' ').map(|n| n.parse().unwrap()).collect();
+    let at = (((n[1] + n[3] / 2.0) as u32 * image.image.width + (n[0] + n[2] / 2.0) as u32) * 4) as usize;
+    image.image.data[at..at + 3].try_into().unwrap()
+}
+
+impl Session {
+    fn turn_to(&self, image: Bgra) -> Arc<Frame> {
+        let frame = Arc::new(Frame::from_image(image, DISPLAY, now_ms()));
+        *self.frames.0.lock().unwrap() = Some(frame.clone());
+        frame
+    }
+}
+
+/// They go round a line, turn the wheel while they are still talking and end the sentence. The model gets the page as it is by
+/// then, and what it is told has to be true in that image. What the app itself had drawn over the line is not part of it.
+#[test]
+fn what_they_went_round_is_told_where_it_is_after_the_page_moves() {
+    const OURS: Rect = Rect::new(110.0, 75.0, 30.0, 30.0);
+    for (up, is_marked) in [(0.0, false), (40.0, false), (300.0, false), (40.0, true)] {
+        let s = that_replies(&["answer that"]);
+        let mut first = lines(0.0);
+        if is_marked {
+            s.brain.inner.marks.set_view(Arc::new(Black(OURS)));
+            first.fill_rect(OURS, 0, 0, 0);
+        }
+        s.turn_to(first);
+        s.point_at(0.0);
+        let held = s.hold();
+        s.go_round();
+        sleep_ms(300.0);
+        let now = s.turn_to(lines(up));
+        sleep_ms(300.0);
+        assert!(s.brain.gate.go_live(held));
+        s.brain.hear_live("delete this line", held);
+        until("the first request", || s.asked("delete this line"));
+        s.brain.end_live(held, None, None);
+        s.ending();
+        let request = s.model.requests.lock().unwrap()[0].clone();
+        assert!(request.to_string().contains(&now.data_url()), "the image that goes with it is the one of now");
+        let texts = texts_of(&request);
+        let told = texts.iter().find_map(|t| t.split_once(WENT_ROUND)).map(|(_, t)| t.split_once(".)").unwrap().0);
+        assert_eq!(told.is_some(), up < 300.0, "the page went up by {up}: {texts:?}");
+        if let Some(area) = told {
+            assert_eq!(color_at(area, &now), shade(4), "the page went up by {up}, and it was told {area}: that is another line");
+        }
+        let is_said = |what: &str| texts.iter().any(|t| t.contains(what));
+        assert_eq!((is_said(ink::MOVED), is_said(ink::GONE)), (up == 40.0, up == 300.0), "{texts:?}");
+        s.brain.shutdown();
+    }
+}
+
+/// The model gets the first words with what they went round, and by its next image the page has moved: there are more words, its click
+/// came too late, or they took control and gave it back. What it was told is not true in that image any more.
+#[test]
+fn where_what_they_went_round_is_now_goes_with_the_next_images() {
+    let ways = ["more words", "a late click", "control given back"];
+    for (how, up) in ways.into_iter().flat_map(|how| [0.0, 40.0, 300.0].map(|up| (how, up))) {
+        let has_moved = Arc::new(AtomicBool::new(false));
+        let (asked, moved) = (AtomicUsize::new(0), has_moved.clone());
+        let reply = move |_: &Request| {
+            let line = match asked.fetch_add(1, Ordering::SeqCst) {
+                0 if how == "control given back" => "wait 5000",
+                0 => {
+                    until("the page moves", || moved.load(Ordering::SeqCst));
+                    if how == "a late click" { "click 150 90" } else { "done" }
+                }
+                1 => "click 150 50",
+                2 => "wait 100",
+                _ => "done",
+            };
+            vec![line.to_string()]
+        };
+        let s = session(reply, Arc::new(Lessons::in_memory()));
+        s.turn_to(lines(0.0));
+        s.point_at(0.0);
+        let held = s.hold();
+        s.go_round();
+        sleep_ms(300.0);
+        assert!(s.brain.gate.go_live(held));
+        s.brain.hear_live("delete this line", held);
+        until("the first request", || s.asked("delete this line"));
+        if how == "control given back" {
+            s.brain.end_live(held, None, None);
+            s.brain.stop_task(Rejection::TakeoverMove, true, None);
+            until("closed", || !s.brain.is_task_open());
+        }
+        let now = s.turn_to(lines(up));
+        match how {
+            "more words" => s.brain.hear_more("please", held),
+            "control given back" => s.brain.continue_task(),
+            _ => {}
+        }
+        has_moved.store(true, Ordering::SeqCst);
+        until("the second request", || s.model.requests.lock().unwrap().len() > 1);
+        s.brain.end_live(held, None, None);
+        until("the end", || !s.brain.is_task_open());
+        let requests = s.model.requests.lock().unwrap().clone();
+        let texts: Vec<String> = requests.iter().map(screen_text).collect();
+        let case = format!("{how}, and the page went up by {up}: {texts:#?}");
+        assert!(requests.len() > 2 && texts_of(&requests[0]).iter().any(|t| t.contains(WENT_ROUND)), "{case}");
+        let said: Vec<Option<&str>> = texts.iter().map(|t| t.split_once("What they went round at ").map(|(_, said)| said)).collect();
+        assert!(said[0].is_none(), "{case}");
+        match up {
+            0.0 => assert!(said.iter().all(Option::is_none), "{case}"),
+            40.0 => {
+                for said in &said[1..] {
+                    let (then, place) = said.unwrap_or_else(|| panic!("{case}")).split_once(" is at ").unwrap();
+                    let place = place.split_once(" now").unwrap().0;
+                    assert_eq!((color_at(then, &now), color_at(place, &now)), (shade(6), shade(4)), "{case}");
+                }
+            }
+            // Once it has clicked, it may be because of that.
+            _ => {
+                assert!(said[1].is_some_and(|said| said.contains(" is not there any more")), "{case}");
+                assert!(said[2..].iter().all(Option::is_none), "{case}");
+            }
+        }
+        s.brain.shutdown();
+    }
+}
+
+/// The capture of another monitor had stopped, and it has not started again when they go round something there. In its last image there
+/// is something else, from before: that says nothing of what they see.
+#[test]
+fn what_they_go_round_is_not_what_there_was_long_before() {
+    let several = Several::three();
+    let left = several.one("left");
+    left.paint(0.2, 0.8, 40);
+    left.sleep();
+    left.is_stuck.store(true, Ordering::SeqCst);
+    left.paint(0.4, 0.5, 90);
+    let model = ScriptedModel::new(|_| vec!["answer that".into()]);
+    let (lessons, memory) = (Arc::new(Lessons::in_memory()), Arc::new(Memory::in_memory(Os::Windows)));
+    let s = session_over(model, lessons, memory, |_| {}, Some(several.clone()));
+    let point_at = |turn: f64| {
+        let a = turn * std::f64::consts::TAU;
+        *s.desktop.pointer.lock().unwrap() = Some(Point::new(-200.0 + 60.0 * a.cos(), 80.0 + 30.0 * a.sin()));
+    };
+    point_at(0.0);
+    let held = s.hold();
+    for i in 0..=50 {
+        point_at(f64::from(i) / 50.0);
+        sleep_ms(14.0);
+    }
+    sleep_ms(300.0);
+    left.is_stuck.store(false, Ordering::SeqCst);
+    left.wake();
+    assert!(s.brain.gate.go_live(held));
+    s.brain.hear_live("what is this", held);
+    until("the first request", || s.asked("what is this"));
+    s.brain.end_live(held, None, None);
+    s.ending();
+    let texts = s.told();
+    let told = texts.iter().find(|t| t.contains(WENT_ROUND)).unwrap_or_else(|| panic!("{texts:?}"));
+    assert!(told.contains(" on screen 1.)") && ![ink::MOVED, ink::CHANGED, ink::GONE].iter().any(|note| told.contains(note)), "{told}");
     s.brain.shutdown();
 }
 

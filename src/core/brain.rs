@@ -30,7 +30,7 @@ use super::desktop::{Desktop, Outcome, Refusal};
 use super::event::{Event, EventKind};
 use super::executor::{Around, Evidence, Executor, StepContext};
 use super::gate::{Gate, InputSink};
-use super::geometry::{Geometry, Point, Rect};
+use super::geometry::{Point, Rect};
 use super::conversation;
 use super::ledger::{ActionState, EarlierScreens, Ledger, NoteResult, NOTES_LIMIT, NOTES_WARNING, NOTE_LIMIT};
 use super::lessons::{Learned, Lessons, LESSONS_LIMIT, LESSONS_WARNING, LESSON_LIMIT};
@@ -1900,7 +1900,7 @@ if it is still to be done, or end the task."
                 if is_new {
                     s.unseen.clear();
                 }
-                self.take_words(&mut s, first, &frame.geometry, stage.as_ref());
+                self.take_words(&mut s, first, &frame, stage.as_ref());
                 self.compact(&mut s);
                 is_new
             };
@@ -2224,7 +2224,8 @@ different way is left."
         s.chain = None;
     }
 
-    fn take_words(&self, s: &mut State, first: bool, geometry: &Geometry, stage: Option<&Stage>) {
+    /// `here`: the image that goes with them.
+    fn take_words(&self, s: &mut State, first: bool, here: &Arc<Frame>, stage: Option<&Stage>) {
         if first {
             if let Some((ledger, reason)) = &s.interrupted {
                 let text = format!(
@@ -2283,9 +2284,9 @@ have changed things since, so only the new image counts. Never repeat what was s
             let points = if continues || words.sent.is_some() { vec![] } else { self.trail.of(words.utterance) };
             let pointer = match stage {
                 Some(stage) => Trail::describe_on(&points, &stage.geometries()),
-                None => Trail::describe(&points, geometry),
+                None => Trail::describe(&points, &here.geometry),
             };
-            let pointer = self.with_ink(pointer, s, words, stage, geometry);
+            let pointer = self.with_ink(pointer, s, words, stage, here);
             match pointer {
                 Some(pointer) => {
                     s.history.push(Message::user(format!("{lead}{}\n{pointer}", words.text)));
@@ -2501,6 +2502,7 @@ have changed things since, so only the new image counts. Never repeat what was s
         if let Some(marks) = marks {
             focus_text += &marks;
         }
+        focus_text += &self.ink_since(&s, stage.as_deref(), &frame);
         focus_text += &context::drawn_outside(&self.marks);
         // With the chain, the model still has it from the first request.
         if chain.is_none() {

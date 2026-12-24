@@ -7,6 +7,7 @@
 //! a small copy of some of the images is kept, for what has moved by then.
 
 mod hunt;
+pub mod known;
 mod object;
 mod plain;
 pub mod print;
@@ -572,6 +573,20 @@ impl Fresh {
     }
 }
 
+/// Pixels of an image of `display` in a unit of the desktop, and the scale of the letters: a monitor twice as sharp has them twice as
+/// big.
+fn scales(image: &Bgra, display: Rect) -> (f64, f64) {
+    let scale = f64::from(image.width) / display.w.max(1.0);
+    (scale, (f64::from(image.height) / 1080.0).clamp(1.0, 3.0).max(scale))
+}
+
+/// What is looked at of an area of the desktop, in pixels of the image.
+fn core_of(area: Rect, display: Rect, scale: f64) -> Rect {
+    let (dx, dy) = (((LEAST_CORE - area.w) / 2.0).max(0.0), ((LEAST_CORE - area.h) / 2.0).max(0.0));
+    let (x, y) = (area.x - dx - display.x, area.y - dy - display.y);
+    Rect::new(x * scale, y * scale, (area.w + 2.0 * dx) * scale, (area.h + 2.0 * dy) * scale)
+}
+
 /// A mark, and what it is about.
 struct Held {
     id: u64,
@@ -633,12 +648,10 @@ impl Held {
 
     /// On the image where its place was chosen, if there is one, and on this one.
     fn on(mark: Stuck, look: &Look, cover: Option<&Cover>, painted: &dyn Fn(Taken) -> Painted, others: &[Held]) -> Held {
-        let (display, scale) = (look.display, look.scale());
-        // The scale of the letters: a monitor twice as sharp has them twice as big.
-        let sharp = (f64::from(look.image.height) / 1080.0).clamp(1.0, 3.0).max(scale);
+        let display = look.display;
+        let (scale, sharp) = scales(&look.image, display);
         let s = mark.subject;
-        let (dx, dy) = (((LEAST_CORE - s.w) / 2.0).max(0.0), ((LEAST_CORE - s.h) / 2.0).max(0.0));
-        let core = Rect::new((s.x - dx - display.x) * scale, (s.y - dy - display.y) * scale, (s.w + 2.0 * dx) * scale, (s.h + 2.0 * dy) * scale);
+        let core = core_of(s, display, scale);
         let on_desktop = |x: i32, y: i32| Point::new(display.x + f64::from(x) / scale, display.y + f64::from(y) / scale);
         // The marks do not hide it now: it will be seen, if it is still there.
         let is_in_view = |x: i32, y: i32| cover.is_none_or(|c| c.seen(on_desktop(x, y)).is_some_and(|k| k >= THROUGH));

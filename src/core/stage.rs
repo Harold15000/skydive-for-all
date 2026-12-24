@@ -243,6 +243,15 @@ impl Stage {
         self.views.iter().enumerate().map(|(i, v)| (i + 1, v.geometry())).collect()
     }
 
+    /// The same, with the last image of each one that the model has once it gets the next request, and whether it is that one that
+    /// brings it. `here`: the one of the current one.
+    pub fn last_images(&self, here: &Arc<Frame>) -> Vec<(usize, Geometry, Option<(Arc<Frame>, bool)>)> {
+        let shows_all = self.shows_all();
+        let next = |i: usize| if i == self.current { Some(here.clone()) } else { self.views[i].next.clone().filter(|_| shows_all) };
+        let last = |i: usize| next(i).map(|image| (image, true)).or_else(|| self.views[i].shown.clone().map(|(image, _)| (image, false)));
+        self.geometries().into_iter().enumerate().map(|(i, (number, g))| (number, g, last(i))).collect()
+    }
+
     /// The images that the model has in mind, at most one of each, and when each one was sent.
     pub fn images(&self) -> Vec<(Arc<Frame>, f64)> {
         self.views.iter().filter_map(|v| v.shown.clone()).collect()
@@ -741,7 +750,11 @@ them. The pointer is on the left one."
         stage.look_around(now_ms() - 250.0, 300.0, &|| false);
         let here = several.one("main").frame();
         assert_eq!(stage.outgoing(&here), [Rect::new(-400.0, -40.0, 400.0, 240.0), Rect::new(0.0, 0.0, 400.0, 200.0)]);
+        let has = |stage: &Stage| stage.last_images(&here).into_iter().map(|(n, _, last)| (n, last.map(|(f, is_new)| (f.id, is_new)))).collect::<Vec<_>>();
+        let of = |id: &str, is_new: bool| Some((several.one(id).frame().id, is_new));
+        assert_eq!(has(&stage), [(1, of("left", true)), (2, of("main", true)), (3, None)]);
         let sent = stage.pictures(&here, 0.0);
+        assert_eq!(has(&stage), [(1, of("left", false)), (2, of("main", true)), (3, None)], "from now on, only the one it works on");
         assert_eq!(sent.iter().map(|p| p.0.as_str()).collect::<Vec<_>>(), ["Screen 1 (left)", "Screen 2 (middle)"]);
         assert_ne!(sent[0].1.id, old.id);
         assert_eq!(stage.outgoing(&here), [here.geometry.display]);

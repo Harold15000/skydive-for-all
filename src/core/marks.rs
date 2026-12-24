@@ -2610,8 +2610,13 @@ impl Trail {
 
     /// The ones from a phrase, from oldest to newest.
     pub fn of(&self, utterance: u64) -> Vec<Point> {
+        self.since(utterance, f64::NEG_INFINITY)
+    }
+
+    /// The ones from a phrase that came after that time.
+    pub fn since(&self, utterance: u64, time: f64) -> Vec<Point> {
         let s = self.samples.lock().unwrap_or_else(|e| e.into_inner());
-        s.iter().filter(|(u, _, _)| *u == utterance).map(|(_, _, p)| *p).collect()
+        s.iter().filter(|(u, at, _)| *u == utterance && *at > time).map(|(_, _, p)| *p).collect()
     }
 
     /// What goes with the spoken words: the last location and up to three previous ones, in the image. None without
@@ -2627,38 +2632,49 @@ impl Trail {
     }
 
     fn told(points: &[Point], screens: &[(Option<usize>, Geometry)]) -> Option<String> {
-        let last = *points.last()?;
+        points.last()?;
+        let Some(mut places) = Trail::places(points, screens) else {
+            return Some("(The user's pointer was on another screen while saying it.)".into());
+        };
+        let now = places.pop()?;
+        Some(if places.is_empty() {
+            format!("(The user's pointer while saying it: {now}.)")
+        } else {
+            format!("(The user's pointer while saying it: {now}; before that: {}.)", places.join(", "))
+        })
+    }
+
+    /// What goes with what they went round: the same places, of the ones that came after it.
+    pub fn describe_after(points: &[Point], screens: &[(Option<usize>, Geometry)]) -> Option<String> {
+        points.last()?;
+        let places = Trail::places(points, screens).map_or("another screen".into(), |places| places.join(", "));
+        Some(format!("(After going round that, the user's pointer went to {places}.)"))
+    }
+
+    /// Up to three previous locations and the last one, from oldest to newest. None if the last one is in no image.
+    fn places(points: &[Point], screens: &[(Option<usize>, Geometry)]) -> Option<Vec<String>> {
         let inside = |p: Point| {
             screens.iter().find_map(|(number, g)| {
                 let i = g.to_image(p);
                 (i.x >= 0.0 && i.y >= 0.0 && i.x < g.width as f64 && i.y < g.height as f64).then_some((*number, i))
             })
         };
-        let Some(now) = inside(last) else {
-            return Some("(The user's pointer was on another screen while saying it.)".into());
-        };
-        let mut earlier: Vec<(Option<usize>, Point)> = Vec::new();
-        let mut from = now;
+        let mut from = inside(*points.last()?)?;
+        let mut places = vec![from];
         for p in points.iter().rev().skip(1).filter_map(|p| inside(*p)) {
-            if earlier.len() == TRAIL_EARLIER {
+            if places.len() > TRAIL_EARLIER {
                 break;
             }
             if p.0 != from.0 || (p.1.x - from.1.x).hypot(p.1.y - from.1.y) >= TRAIL_GAP {
-                earlier.push(p);
+                places.push(p);
                 from = p;
             }
         }
-        earlier.reverse();
         let at = |(number, p): &(Option<usize>, Point)| {
             let screen = number.map(|k| format!(" on screen {k}")).unwrap_or_default();
             format!("{} {}{screen}", n(p.x), n(p.y))
         };
-        Some(if earlier.is_empty() {
-            format!("(The user's pointer while saying it: {}.)", at(&now))
-        } else {
-            let before: Vec<String> = earlier.iter().map(at).collect();
-            format!("(The user's pointer while saying it: {}; before that: {}.)", at(&now), before.join(", "))
-        })
+        Some(places.iter().rev().map(at).collect())
     }
 }
 
@@ -3026,6 +3042,20 @@ which the image does not show (they fade by themselves): circle 640 360 30."
             Trail::describe_on(&trail.of(9), &both).unwrap(),
             "(The user's pointer while saying it: 640 360 on screen 2; before that: 67 67 on screen 1.)"
         );
+    }
+
+    #[test]
+    fn once_they_have_gone_round_something_only_where_the_pointer_goes_next_is_told() {
+        let trail = Trail::default();
+        for (i, x) in [2000.0, 2200.0, 2400.0, 2600.0, 2800.0, 3200.0].iter().enumerate() {
+            trail.push(8, i as f64 * 150.0, Point::new(*x, 720.0));
+        }
+        trail.push(9, 900.0, Point::new(100.0, 100.0));
+        let after = |utterance, time| Trail::describe_after(&trail.since(utterance, time), &[(None, geometry())]);
+        assert_eq!(after(8, 450.0).unwrap(), "(After going round that, the user's pointer went to 440 360, 640 360.)");
+        assert_eq!(after(8, 600.0).unwrap(), "(After going round that, the user's pointer went to 640 360.)");
+        assert_eq!(after(8, 750.0), None);
+        assert_eq!(after(9, 750.0).unwrap(), "(After going round that, the user's pointer went to another screen.)");
     }
 
     #[test]

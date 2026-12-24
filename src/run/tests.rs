@@ -132,8 +132,7 @@ fn a_sentence_that_comes_whole_says_what_the_pointer_did() {
         assert!(s.run.bridge.submit("Translate this.", ticket, true, None));
         s.wait_for(EventKind::Answered);
         let asked = model.requests.lock().unwrap()[0].to_string();
-        assert!(asked.contains("Translate this.\\n(The user's pointer while saying it: "), "{asked}");
-        assert!(asked.contains("(Meanwhile they went round this area with it: "), "{asked}");
+        assert!(asked.contains("Translate this.\\n(Meanwhile they went round this area with the pointer: "), "{asked}");
         s.run.shutdown();
     }
 }
@@ -207,7 +206,7 @@ fn what_they_go_round_while_they_talk_goes_with_their_words_and_stops_nothing() 
     let end = s.events.lock().unwrap().iter().find(|e| e.kind.is_terminal()).cloned().unwrap();
     assert_eq!((end.kind, end.reason), (EventKind::Answered, None));
     let requests = model.requests.lock().unwrap().iter().map(|r| r.to_string()).collect::<Vec<_>>();
-    assert!(requests.last().unwrap().contains("they went round this area with it: "), "{requests:?}");
+    assert!(requests.last().unwrap().contains("they went round this area with the pointer: "), "{requests:?}");
     s.run.shutdown();
 }
 
@@ -626,13 +625,14 @@ fn a_long_sentence_says_what_the_pointer_did() {
     }
     s.run.bridge.heard_nothing(held, true);
     sleep_ms(50.0);
+    *s.desktop.pointer.lock().unwrap() = Some(Point::new(300.0, 150.0));
     let again = s.run.bridge.hold_again(held, true);
     assert!(again.is_some() && again != held);
     assert!(s.run.bridge.submit("Translate this.", again, true, None));
     s.wait_for(EventKind::Answered);
     let asked: String = model.requests.lock().unwrap().iter().map(|r| r.to_string()).collect();
     s.run.shutdown();
-    for told in ["Meanwhile they went round", "(The user's pointer while saying it: "] {
-        assert!(asked.contains(told), "{told}");
+    for told in ["Meanwhile they went round", "(After going round that, the user's pointer went to 300 150.)"] {
+        assert!(asked.contains(told), "{told}: {asked}");
     }
 }

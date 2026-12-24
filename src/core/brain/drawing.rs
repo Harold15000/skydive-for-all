@@ -8,18 +8,21 @@ use serde_json::json;
 use super::{Inner, Said, State, Words, area_to_desktop, guide, now_ms};
 use crate::core::commands::{Command, CueOn, Step};
 use crate::core::geometry::{Geometry, Point, Rect};
+use crate::core::glue::known;
 use crate::core::ink::{self, Ink};
 use crate::core::ledger::{ActionState, Ledger};
 use crate::core::log::Log;
-use crate::core::marks::{Action, Cover, Extra, Picture, Seen, Shape, Trigger};
+use crate::core::marks::{Action, Cover, Extra, Picture, Seen, Shape, Trail, Trigger};
 use crate::core::motion::Moving;
 use crate::core::pen::PenChange;
-use crate::core::screen::{Frame, capture_of};
+use crate::core::screen::{Frame, capture_at, capture_of};
 use crate::core::screens::Monitor;
 use crate::core::stage::Stage;
 
 /// How finely it is looked at what the marks cover of a whole monitor: these many pixels in its longest side.
 const COVER_PX: f64 = 640.0;
+/// An image that has not been looked at for longer may not be the screen any more.
+const FRESH_MS: f64 = 1_000.0;
 
 /// What a mark has besides its shape, which comes in image pixels.
 pub(super) fn extra(step: &Step, frame: &Frame) -> Extra {
@@ -95,6 +98,14 @@ fn begun(ledger: &Ledger) -> usize {
     ledger.actions.iter().filter(|a| !matches!(a.state, ActionState::Refused | ActionState::Cancelled)).count()
 }
 
+/// The monitors of a request, with the last image that the model has of each one. `here`: the one that it acts on.
+fn shown(stage: Option<&Stage>, here: &Arc<Frame>) -> Vec<ink::Shown> {
+    match stage {
+        Some(stage) => stage.last_images(here).into_iter().map(|(number, g, image)| (Some(number), g, image)).collect(),
+        None => vec![(None, here.geometry, Some((here.clone(), true)))],
+    }
+}
+
 impl Inner {
     pub(super) fn points(&self) -> Points {
         let point = |m: &Monitor| (m.scale * m.rect.w / f64::from(m.width.max(1))).max(1.0);
@@ -113,8 +124,17 @@ impl Inner {
             Some((_, point, _)) => *point,
             None => 1.0,
         };
-        self.ink().add(ticket, now_ms(), p, point);
+        self.ink().add(ticket, now_ms(), p, point, &|| self.on_screen(p));
         self.paint_ink(ticket);
+    }
+
+    /// The monitor where `p` is, as it is now: for what is there to be known again if it moves.
+    fn on_screen(&self, p: Point) -> Option<Seen> {
+        let capture = capture_at(&self.frames, Rect::new(p.x, p.y, 1.0, 1.0))?;
+        // The last image of a capture that had stopped is not the screen.
+        let frame = capture.latest().filter(|_| capture.checked_at() >= now_ms() - FRESH_MS)?;
+        let cover = self.marks.cover(frame.captured_at, frame.geometry.display);
+        Some(known::seen(&frame, cover))
     }
 
     /// They have stopped talking: a turn that was still being made is as good as it gets.
@@ -178,18 +198,30 @@ impl Inner {
         !is_used
     }
 
-    /// What goes with some words about the pointer, with what they went round.
-    pub(super) fn with_ink(&self, pointer: Option<String>, s: &State, words: &Words, stage: Option<&Stage>, g: &Geometry) -> Option<String> {
+    /// What goes with some words about the pointer, with what they went round. `here`: the image that goes with them.
+    pub(super) fn with_ink(&self, pointer: Option<String>, s: &State, words: &Words, stage: Option<&Stage>, here: &Arc<Frame>) -> Option<String> {
+        let mut ink = self.ink();
+        ink.begin_task(s.task_count, s.interrupted.is_some());
         let pointer = pointer?;
-        let turns = self.ink().tell(words.utterance, begun(&s.ledger), words.said == Said::More);
-        let screens = match stage {
-            Some(stage) => stage.geometries().into_iter().map(|(number, g)| (Some(number), g)).collect(),
-            None => vec![(None, *g)],
+        let (ticket, begun, more, screens) = (words.utterance, begun(&s.ledger), words.said == Said::More, shown(stage, here));
+        let told = ink.told(ticket, begun, more, &screens);
+        let pointer = match ink.pointer(ticket, &self.trail.of(ticket), begun, more, &screens) {
+            ink::Pointer::Itself => Some(pointer),
+            ink::Pointer::Nothing => None,
+            ink::Pointer::After(time) => {
+                let screens: Vec<_> = screens.iter().map(|(number, g, _)| (*number, *g)).collect();
+                Trail::describe_after(&self.trail.since(ticket, time), &screens)
+            }
+            ink::Pointer::Still(instead) => Some(instead),
+            ink::Pointer::ButMoved(note) => Some(format!("{pointer} {note}")),
         };
-        Some(match ink::told(&turns, &screens) {
-            Some(ink) => format!("{pointer}\n{ink}"),
-            None => pointer,
-        })
+        let told: Vec<String> = told.into_iter().chain(pointer).collect();
+        (!told.is_empty()).then(|| told.join("\n"))
+    }
+
+    /// What goes with the image `here` about what they went round, if it is not where the model was told with their words.
+    pub(super) fn ink_since(&self, s: &State, stage: Option<&Stage>, here: &Arc<Frame>) -> String {
+        self.ink().since(begun(&s.ledger), &shown(stage, here))
     }
 
     /// Whether what has changed so much since `seen` is what the app itself has drawn: where the marks come out in the captures, a

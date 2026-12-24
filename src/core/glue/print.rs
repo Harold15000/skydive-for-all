@@ -20,7 +20,7 @@ pub type Coats = [Box<dyn Fn(i32, i32) -> Option<f64>>];
 pub type Skips<'a> = &'a dyn Fn(i32, i32) -> bool;
 
 /// A brightness that changes less than this, of 255, may be noise.
-const LEAST_STEP: i32 = 14;
+pub const LEAST_STEP: i32 = 14;
 /// The edges of what it is about, and the ones around it.
 const CORE_EDGES: usize = 96;
 const RING_EDGES: usize = 80;
@@ -42,9 +42,11 @@ const AGREES: f64 = 0.30;
 const AGREES_EXACT: f64 = 0.12;
 const FAR: f64 = 60.0;
 /// The whole image is searched this many times smaller.
-const SHRINK: i32 = 4;
+pub const SHRINK: i32 = 4;
 /// The places of the small image that are looked at in the big one.
 const PEAKS: usize = 48;
+/// The rows that a list can have on the screen.
+const MANY: usize = 80;
 
 /// How much of it there has to be in a place: where it was or where it was going, and anywhere else. In another page there is
 /// almost always less than half, and where it really is, nine tenths, unless something covers it.
@@ -78,14 +80,14 @@ impl Light for Bgra {
 }
 
 /// An image `SHRINK` times smaller, only with its brightness.
-struct Small {
-    w: i32,
-    h: i32,
-    px: Vec<u8>,
+pub struct Small {
+    pub w: i32,
+    pub h: i32,
+    pub px: Vec<u8>,
 }
 
 impl Small {
-    fn of(image: &Bgra) -> Small {
+    pub fn of(image: &Bgra) -> Small {
         let (w, h) = (image.width as i32 / SHRINK, image.height as i32 / SHRINK);
         let (n, row) = (SHRINK as usize, image.width as usize * 4);
         let mut px = Vec::with_capacity((w * h) as usize);
@@ -608,7 +610,7 @@ impl Print {
     pub fn near(&self, image: &Bgra, coats: &Coats, last: By, guess: By) -> Option<Place> {
         let places = self.shades(coats, last).into_iter().flat_map(|shade| {
             let own: Vec<Edge> = self.own.iter().map(|e| e.through(shade)).collect();
-            around(&own, &self.core, image, last, guess).places
+            around(&own, &self.core, image, last, guess, 8).places
         });
         self.choice(places, image, coats, last, guess)
     }
@@ -637,29 +639,46 @@ impl Print {
         if coats.is_empty() { agrees(&self.wide) } else { coats.iter().any(|seen| agrees(&through(&self.wide, place.by, seen))) }
     }
 
+    /// The places where what it is about could be, whatever is around it: first along the page and to the sides of where it was, and
+    /// then in the whole image, which is slower. In a list there are many.
+    pub fn places<'a>(&'a self, image: &'a Bgra) -> impl Iterator<Item = By> + 'a {
+        let core: Vec<Edge> = self.own.iter().filter(|e| e.is_core).copied().collect();
+        let along = around(&core, &self.core, image, (0, 0), (0, 0), MANY).places;
+        let far = std::iter::once_with(|| self.all_over(image, &Small::of(image), 1.0, PEAKS).places).flatten();
+        along.into_iter().chain(far).map(|place| place.by)
+    }
+
+    /// How much of what is around it, also further away, is at `by`. None if there is too little to say.
+    pub fn rest_at(&self, image: &Bgra, by: By) -> Option<f64> {
+        let rest: Vec<Edge> = self.own.iter().filter(|e| !e.is_core).chain(&self.wide).copied().collect();
+        (rest.len() >= FEWEST_EDGES).then(|| likeness(&rest, image, by, 0.0)).flatten()
+    }
+
     /// Where it is in the whole image: slower.
     pub fn anywhere(&self, image: &Bgra, coats: &Coats, last: By, guess: By) -> Option<Place> {
         let small = Small::of(image);
-        let n = f64::from(SHRINK);
+        let places = self.shades(coats, last).into_iter().flat_map(|shade| self.all_over(image, &small, shade, 8).places);
+        self.choice(places, image, coats, last, guess)
+    }
+
+    /// The best places of the whole image, no more than `most`, if this much of it is seen everywhere. `small`: that image.
+    fn all_over(&self, image: &Bgra, small: &Small, shade: f64, most: usize) -> Best {
+        let of = |edges: &[Edge]| edges.iter().map(|e| e.through(shade)).collect::<Vec<_>>();
+        let (edges, own, n) = (of(&self.small), of(&self.own), f64::from(SHRINK));
         let (left, top) = ((self.core.x / n) as i32, (self.core.y / n) as i32);
         let (right, bottom) = ((self.core.max_x() / n) as i32, (self.core.max_y() / n) as i32);
-        let places = self.shades(coats, last).into_iter().flat_map(|shade| {
-            let of = |edges: &[Edge]| edges.iter().map(|e| e.through(shade)).collect::<Vec<_>>();
-            let (edges, own) = (of(&self.small), of(&self.own));
-            let mut peaks = Best::new(PEAKS, 1);
-            for y in -bottom..=small.h - top {
-                for x in -right..=small.w - left {
-                    if let Some(like) = likeness(&edges, &small, (x, y), peaks.bar().max(LEAST)) {
-                        peaks.add(Place { by: (x, y), like });
-                    }
+        let mut peaks = Best::new(PEAKS, 1);
+        for y in -bottom..=small.h - top {
+            for x in -right..=small.w - left {
+                if let Some(like) = likeness(&edges, small, (x, y), peaks.bar().max(LEAST)) {
+                    peaks.add(Place { by: (x, y), like });
                 }
             }
-            let mut best = Best::new(8, 3);
-            let there = |peak: &Place| closest(&own, image, (peak.by.0 * SHRINK, peak.by.1 * SHRINK), SHRINK + 1);
-            peaks.places.iter().filter_map(there).for_each(|place| best.add(place));
-            best.places
-        });
-        self.choice(places, image, coats, last, guess)
+        }
+        let mut best = Best::new(most, 3);
+        let there = |peak: &Place| closest(&own, image, (peak.by.0 * SHRINK, peak.by.1 * SHRINK), SHRINK + 1);
+        peaks.places.iter().filter_map(there).for_each(|place| best.add(place));
+        best
     }
 }
 
@@ -702,14 +721,15 @@ fn outwards(from: i32, least: i32, most: i32) -> impl Iterator<Item = i32> {
 /// Where the edges of a place have gone. If nobody can say it, the places where they may be, the best one first: some of them may have gone
 /// to one of those, and some to another one.
 pub fn near(own: &[Edge], core: &Rect, image: &Bgra, last: By, guess: By) -> Vec<Place> {
-    let best = around(own, core, image, last, guess);
+    let best = around(own, core, image, last, guess, 8);
     best.choice(guess).map_or(best.places, |place| vec![place])
 }
 
-/// Where they can have gone: along the page first, to the sides, and then as a window does, a bit in any direction.
-fn around(own: &[Edge], core: &Rect, image: &Bgra, last: By, guess: By) -> Best {
+/// Where they can have gone, no more than `most` places: along the page first, to the sides, and then as a window does, a bit in any
+/// direction.
+fn around(own: &[Edge], core: &Rect, image: &Bgra, last: By, guess: By, most: usize) -> Best {
     let (w, h) = Light::size(image);
-    let mut best = Best::new(8, 3);
+    let mut best = Best::new(most, 3);
     let (left, top) = (core.x as i32, core.y as i32);
     let (right, bottom) = (core.max_x() as i32, core.max_y() as i32);
     let mut look = |by: By| {
