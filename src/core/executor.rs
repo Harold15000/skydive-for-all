@@ -2729,11 +2729,13 @@ mod tests {
     fn what_the_pointer_brings_and_takes_away_is_no_answer() {
         let button = on_a_big_one(660.0, 521.0, 600.0, 38.0);
         let (above, below) = (on_a_big_one(860.0, 479.0, 200.0, 30.0), on_a_big_one(860.0, 571.0, 200.0, 30.0));
-        // The one of the system goes from the pointer to the right. The other one has two lines, where all is half as big again.
+        // The one of the system goes from the pointer to the right. The others are where all is half as big again: one has two lines, and
+        // the last one is of a button that floats over the page.
         let (of_the_system, of_two_lines) = (on_a_big_one(970.0, 555.0, 400.0, 26.0), on_a_big_one(735.0, 424.0, 450.0, 70.0));
+        let of_a_tall_one = on_a_big_one(900.0, 621.0, 120.0, 35.0);
         // To scroll, the pointer goes there too.
         for line in ["click 200 100", "scroll 200 100 down"] {
-            for what in [button, above, below, of_the_system, of_two_lines] {
+            for what in [button, above, below, of_the_system, of_two_lines, of_a_tall_one] {
                 let (mut exec, _, frames, ctx) = setup(7);
                 assert!(exec.perform(&Step::parse(line).unwrap(), &ctx).ran());
                 show(&frames, what);

@@ -13,8 +13,9 @@ const ANSWER_CELLS: usize = 2;
 /// lines it ends within 84 units of the middle of the button. Those are five rows of a screen of 1080 where all is half as big again, as
 /// in many laptops, and fewer of the other ones. A menu takes more than that.
 const LABEL: Rect = Rect::new(-8.0, -5.0, 23.0, 11.0);
-/// And how many rows from the pointer it begins, at most: it is right next to its button.
-const LABEL_BEGINS: f64 = 2.0;
+/// And how many rows from the pointer it begins, at most. It is right next to its button, and those that float over a page are the
+/// tallest, with 56 units.
+const LABEL_BEGINS: f64 = 3.0;
 
 /// What the commands of a reply had still to show when the next one was sent. If it is anything, what comes up can be theirs.
 #[derive(Clone, Copy, PartialEq)]

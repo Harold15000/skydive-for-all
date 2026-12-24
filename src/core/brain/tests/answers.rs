@@ -182,12 +182,12 @@ fn a_late_window_is_let_go_when_the_user_takes_the_mouse() {
     s.brain.shutdown();
 }
 
-/// A form with a button as wide as itself, in this shade, and maybe the label that says what it is for, right below it.
+/// A form with a button as wide as itself, in this shade, and maybe the label that says what it is for.
 fn form(shade: u8, has_label: bool) -> Arc<Frame> {
     let mut image = Bgra::filled(400, 200, 240, 240, 240);
     image.fill_rect(Rect::new(55.0, 45.0, 90.0, 10.0), shade, shade, shade);
     if has_label {
-        image.fill_rect(Rect::new(80.0, 58.0, 40.0, 6.0), 60, 60, 60);
+        image.fill_rect(Rect::new(80.0, 65.0, 40.0, 5.0), 60, 60, 60);
     }
     Arc::new(Frame::from_image(image, DISPLAY, now_ms()))
 }
