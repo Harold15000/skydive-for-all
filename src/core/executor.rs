@@ -158,6 +158,8 @@ pub struct Executor {
     pub posted: Option<(f64, usize)>,
     /// The newest image before the last command, when it is a left click.
     pub before_click: Option<Arc<Frame>>,
+    /// The name of what the last command clicked, if the system says it.
+    pub clicked: Option<String>,
     /// Accessibility could not describe what is in the target. The command runs anyway.
     pub unreadable: bool,
     pub evidence: Evidence,
@@ -319,6 +321,7 @@ impl Executor {
             guard_ms: None,
             posted: None,
             before_click: None,
+            clicked: None,
             unreadable: false,
             evidence: Evidence::None,
             held_back: 0,
@@ -367,6 +370,7 @@ impl Executor {
     pub fn perform(&mut self, step: &Step, ctx: &StepContext) -> Outcome {
         self.posted = None;
         self.before_click = None;
+        self.clicked = None;
         self.evidence = Evidence::None;
         self.unreadable = false;
         self.guard_ms = None;
@@ -570,6 +574,7 @@ impl Executor {
                 if *kind == ClickKind::Left && target.is_field() {
                     self.evidence = Evidence::Focusing;
                 }
+                self.clicked = Some(target.label.trim().to_string()).filter(|name| !name.is_empty());
                 self.last_click = Some(Click {
                     turn: ctx.turn,
                     is_in_field: target.is_field() && !(*kind == ClickKind::Double && target.opens()),

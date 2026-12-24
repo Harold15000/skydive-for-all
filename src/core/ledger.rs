@@ -262,6 +262,7 @@ impl EarlierScreen {
 pub struct EarlierScreens {
     last: Option<EarlierScreen>,
     left: Vec<EarlierScreen>,
+    kept: Option<EarlierScreen>,
 }
 
 pub const EARLIER_LIMIT: usize = 6;
@@ -273,6 +274,20 @@ fn is_another(a: &[u8], b: &[u8]) -> bool {
 }
 
 impl EarlierScreens {
+    /// The image of the last request will be needed, or none will, however little has changed since. One of a blocked app is not
+    /// kept.
+    pub fn keep_last(&mut self, is_needed: bool) {
+        self.kept = self.last.clone().filter(|_| is_needed);
+    }
+
+    /// The one that was kept goes last, without those that came after it. Whether there is one.
+    pub fn add_kept(&self, shown: &mut Vec<EarlierScreen>) -> bool {
+        let Some(kept) = &self.kept else { return false };
+        shown.retain(|s| s.id < kept.id);
+        shown.push(kept.clone());
+        true
+    }
+
     /// Takes the image from the next request and returns the previous ones worth showing with it, oldest to newest. A
     /// blocked app's screen is never stored.
     pub fn see(&mut self, frame: &Frame, app: Option<String>, monitor: Option<usize>, blocked: bool) -> Vec<EarlierScreen> {
@@ -405,5 +420,32 @@ mod tests {
         assert_eq!(shown.iter().map(|s| s.monitor).collect::<Vec<_>>(), [Some(1)]);
         // Still on it, the other one is still worth showing.
         assert_eq!(e.see(&white(), Some("a".into()), Some(2), false).len(), 1);
+    }
+
+    /// Little changes when a button is pressed, and how it was before is what tells that it was.
+    #[test]
+    fn the_image_from_before_a_click_can_be_kept() {
+        let display = Rect::new(0.0, 0.0, 320.0, 200.0);
+        let image = |shade| Frame::from_image(Bgra::filled(320, 200, shade, shade, shade), display, 1.0);
+        let ids = |shown: &[EarlierScreen]| shown.iter().map(|s| s.id).collect::<Vec<_>>();
+        let (mail, before, after, later) = (image(90), image(200), image(201), image(20));
+        let mut e = EarlierScreens::default();
+        let see = |e: &mut EarlierScreens, frame: &Frame, app: &str| {
+            let mut shown = e.see(frame, Some(app.into()), None, app == "vault");
+            (e.add_kept(&mut shown), ids(&shown))
+        };
+        see(&mut e, &mail, "mail");
+        see(&mut e, &before, "web");
+        e.keep_last(true);
+        // It goes last, and once.
+        assert_eq!(see(&mut e, &after, "web"), (true, vec![mail.id, before.id]));
+        // What came after it is not from before.
+        assert_eq!(see(&mut e, &later, "web"), (true, vec![mail.id, before.id]));
+        e.keep_last(false);
+        assert!(!see(&mut e, &later, "web").0);
+        // One of a blocked app is not kept.
+        see(&mut e, &before, "vault");
+        e.keep_last(true);
+        assert!(!see(&mut e, &after, "web").0);
     }
 }

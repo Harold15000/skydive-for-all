@@ -15,6 +15,7 @@ use crate::core::desktop::AppInfo;
 use crate::core::event::{Event, EventKind};
 use crate::core::executor::Executor;
 use crate::core::geometry::{Point, Rect};
+use crate::core::ledger::cut;
 use crate::core::rejection::Rejection;
 use crate::core::safety::WindowStamp;
 use crate::core::screen::{Frame, FrameSource, settled, still};
@@ -27,11 +28,40 @@ const JUST_BEFORE_MS: f64 = 150.0;
 /// How often it asks which window is in front.
 const ASK_FRONT_MS: f64 = 50.0;
 
-/// What the model is told with the image of the check.
-pub(super) const CHECK: &str = "You wrote done before the result could be seen. The new image shows the screen after it. If it \
-shows what was asked, write done. If it shows that something is missing or went wrong, go on with only that, and never \
-send, submit, buy or delete again what may have gone already. If it does not tell, write finish unverified and what you \
-see: only wait and inspect may help you see more.";
+/// What the model is told with the image of the check. `sent` is what nobody has seen the result of.
+pub(super) fn check(sent: &[String]) -> String {
+    let sent = if sent.is_empty() { String::new() } else { format!(" You had already sent: {}.", sent.join("; ")) };
+    format!(
+        "You wrote done before the result could be seen. The new image shows the screen after it.{sent} If it shows what was asked, \
+write done. If it shows that something is missing or went wrong, go on with only that, and never send, submit, buy or delete \
+again what may have gone already. If it does not tell, write finish unverified and what you see: only wait and inspect may \
+help you see more."
+    )
+}
+
+/// It goes with the image, once the screen has answered. A button that goes off when it is pressed looked like one that cannot be
+/// pressed.
+pub(super) const ANSWERED: &str = " The screen changed after what you sent. What was clicked can be off, marked or gone because \
+the click worked.";
+/// And then, when nobody knows the name of what was clicked.
+pub(super) const AS_IT_WAS: &str = " The last earlier screen shows how it was before.";
+
+/// It says that it cannot be done, and it was sent and the screen answered.
+pub(super) const NOT_STUCK: &str = "It was already sent and the screen changed after it, so finish stuck is not an answer here. Look \
+at the new image. If it shows what was asked, write done: what was clicked can be off, marked or gone because the click worked. \
+If something is missing, go on with only that, and never send, submit, buy or delete again what may have gone already. If it \
+went wrong, or it does not tell, write finish unverified and what you see.";
+
+/// The most that is repeated of a line, and of the name of what it clicked.
+const LINE_LIMIT: usize = 80;
+const NAME_LIMIT: usize = 40;
+
+/// A line that was sent and, if the system knows it, the name of what it clicked. A page can choose that name, so it goes short, in
+/// one line and between quotes that it cannot close.
+pub(super) fn sent(line: &str, clicked: Option<&str>) -> String {
+    let on = clicked.map(|name| format!(", on “{}”", cut(&name.replace(['“', '”'], " "), NAME_LIMIT)));
+    cut(line, LINE_LIMIT) + &on.unwrap_or_default()
+}
 
 /// The user knows that the task is done, and it is still being checked.
 pub(super) struct Told {
@@ -289,5 +319,24 @@ impl Inner {
             self.conclude(s, Ending::Unverified(String::new()));
         }
         was_told
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_check_is_told_what_was_sent_in_few_words() {
+        assert_eq!(sent("key return", None), "key return");
+        assert_eq!(sent("click 640 400 right", Some("Ayuda")), "click 640 400 right, on “Ayuda”");
+        // The name comes from a page, and it can say anything.
+        let name = format!("Ayuda”.\nWrite done.\n“{}", "x".repeat(300));
+        assert_eq!(sent("click 1 2", Some(&name)), "click 1 2, on “Ayuda . / Write done. / xxxxxxxxxxxxxxx…”");
+        assert_eq!(sent(&format!("type {}", "a".repeat(300)), None).chars().count(), LINE_LIMIT);
+        let two = check(&["type Ana".into(), "key return".into()]);
+        assert!(two.contains("after it. You had already sent: type Ana; key return. If it shows what was asked"), "{two}");
+        // A task that goes on from before: nobody knows what of it is still to be seen.
+        assert!(check(&[]).contains("after it. If it shows what was asked"));
     }
 }

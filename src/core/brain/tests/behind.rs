@@ -139,6 +139,153 @@ fn what_the_check_cannot_tell_is_said() {
     s.brain.shutdown();
 }
 
+/// The button of a page has gone off, and a small note has come up: little has changed.
+fn pressed() -> Arc<Frame> {
+    let mut image = Screen::with(200).image.clone();
+    image.fill_rect(Rect::new(80.0, 40.0, 40.0, 20.0), 230, 230, 230);
+    image.fill_rect(Rect::new(20.0, 150.0, 60.0, 30.0), 20, 20, 20);
+    Arc::new(Frame::from_image(image, DISPLAY, now_ms()))
+}
+
+/// That is what comes of the first thing that is sent.
+fn with_a_button(model: ScriptedModel) -> Session {
+    let (s, screen) = quiet(model);
+    let recorder = Arc::downgrade(&s.recorder);
+    std::thread::spawn(move || {
+        while recorder.upgrade().is_some_and(|r| r.0.lock().unwrap().is_empty()) {
+            sleep_ms(2.0);
+        }
+        sleep_ms(40.0);
+        screen.show(pressed());
+    });
+    s
+}
+
+const PRESSED: &[&str] = &["click 100 50", "done"];
+const OFF: &[&str] = &["finish stuck the button is off"];
+
+/// The help button goes off once it is pressed. The check saw it off, nobody had told it that it was pressed, and the user heard
+/// «done» and then that it could not be done.
+#[test]
+fn the_check_knows_what_was_done() {
+    let s = with_a_button(in_turns(&[PRESSED]));
+    s.desktop.puts("Button", "Ayuda", Rect::new(80.0, 40.0, 40.0, 20.0));
+    s.brain.submit("pulsa el botón de ayuda");
+    assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
+    let check = s.model.requests.lock().unwrap()[1].clone();
+    let told = texts_of(&check).pop().unwrap();
+    assert!(told.starts_with("You wrote done before the result could be seen"), "{told}");
+    assert!(told.contains("You had already sent: click 100 50, on “Ayuda”."), "{told}");
+    assert!(screen_text(&check).contains("The screen changed after what you sent"), "{}", screen_text(&check));
+    // The name says what it was: one image is enough.
+    assert_eq!(check.to_string().matches("input_image").count(), 1);
+    s.brain.shutdown();
+}
+
+const BEFORE: &str = "The last earlier screen shows how it was before.";
+
+/// On some systems nobody knows the name of what is clicked, and on none that of what is dragged. Then the check sees how it was,
+/// also when little has changed.
+#[test]
+fn without_a_name_the_check_sees_the_image_from_before() {
+    const CLICKED: &[&[&str]] = &[PRESSED, OFF];
+    const DRAGGED: &[&[&str]] = &[&["drag 100 50 300 150", "done"], OFF];
+    for replies in [CLICKED, DRAGGED] {
+        let s = with_a_button(in_turns(replies));
+        s.brain.submit("pulsa el botón de ayuda");
+        assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
+        let requests = s.model.requests.lock().unwrap().clone();
+        assert_eq!(requests.len(), 3);
+        // The one that it had when it sent that, also if it looks again.
+        let first = Screen::with(200).data_url();
+        for check in &requests[1..] {
+            let text = check.to_string();
+            assert!(text.contains(BEFORE), "{:?}", texts_of(check));
+            assert!(text.contains("Earlier screen 1 of 1") && text.contains(&first), "{:?}", texts_of(check));
+        }
+        s.brain.shutdown();
+    }
+}
+
+/// Each click has its own name, or none.
+#[test]
+fn the_name_of_a_click_is_not_that_of_the_one_before() {
+    let s = with_a_button(in_turns(&[&["click 100 50", "click 300 150", "done"]]));
+    s.desktop.puts("Button", "Ayuda", Rect::new(80.0, 40.0, 40.0, 20.0));
+    s.brain.submit("pulsa los dos botones");
+    assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
+    assert!(s.asked("You had already sent: click 100 50, on “Ayuda”; click 300 150. If it shows"));
+    // The last one is what the screen has to answer to.
+    assert!(s.asked(BEFORE));
+    s.brain.shutdown();
+}
+
+/// The screen takes its time, so the check waits. That request goes on from the one before, which had no image from before the click.
+#[test]
+fn a_check_that_waits_is_not_told_of_an_image_that_it_does_not_get() {
+    let (s, screen) = quiet(in_turns(&[PRESSED, &["wait 2000"]]));
+    s.brain.submit("pulsa el botón de ayuda");
+    until("the check", || s.model.requests.lock().unwrap().len() == 2);
+    screen.show(pressed());
+    assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
+    let requests = s.model.requests.lock().unwrap().clone();
+    let last = screen_text(&requests[2]);
+    assert!(requests[2].get("previous_response_id").is_some() && requests.len() == 3);
+    assert!(last.contains("The screen changed after what you sent") && !last.contains(BEFORE), "{last}");
+    s.brain.shutdown();
+}
+
+/// It was sent and the screen answered, so that it cannot be done is no answer: it looks again, and what it cannot tell is said.
+#[test]
+fn what_was_done_is_not_impossible() {
+    const AGREES: &[&[&str]] = &[PRESSED, OFF, &["done"]];
+    const INSISTS: &[&[&str]] = &[PRESSED, OFF, OFF];
+    for (replies, end) in [(AGREES, EventKind::Finished), (INSISTS, EventKind::FinishedUnverified)] {
+        let s = with_a_button(in_turns(replies));
+        s.brain.submit("pulsa el botón de ayuda");
+        let last = s.ending();
+        assert_eq!(last.kind, end, "{:?}", s.kinds());
+        assert!(s.has(EventKind::Told) && s.asked("finish stuck is not an answer"));
+        assert_eq!(s.logged("done_and_stuck").len(), 1);
+        assert_eq!((s.sent().len(), s.model.requests.lock().unwrap().len()), (1, 3));
+        assert_eq!(last.note.unwrap().contains("the button is off"), end == EventKind::FinishedUnverified);
+        s.brain.shutdown();
+    }
+}
+
+/// The button did nothing.
+#[test]
+fn if_the_screen_did_not_change_it_can_be_impossible() {
+    let (s, _) = quiet(in_turns(&[PRESSED, OFF]));
+    s.brain.submit("pulsa el botón de ayuda");
+    assert_eq!(s.ending().kind, EventKind::Failed, "{:?}", s.kinds());
+    assert!(!s.asked("The screen changed after what you sent") && s.model.requests.lock().unwrap().len() == 2);
+    s.brain.shutdown();
+}
+
+/// What cannot be done is what they ask for now, and not what was being checked.
+#[test]
+fn another_order_while_it_is_checked_can_be_impossible() {
+    let mut model = ScriptedModel::new(|r| {
+        if r.history.iter().any(|m| m.content.contains("borra la foto")) {
+            return vec!["finish stuck there is no photo".into()];
+        }
+        if is_check(r) {
+            sleep_ms(300.0);
+            return vec!["done".into()];
+        }
+        PRESSED.iter().map(|line| line.to_string()).collect()
+    });
+    model.line_ms = 5.0;
+    let s = with_a_button(model);
+    s.brain.submit("pulsa el botón de ayuda");
+    until("they are told", || s.has(EventKind::Told));
+    s.brain.submit("borra la foto");
+    until("the end of it", || s.has(EventKind::Failed));
+    assert!(!s.asked("finish stuck is not an answer"));
+    s.brain.shutdown();
+}
+
 /// The network fails, or the money for today is spent.
 #[test]
 fn a_check_that_cannot_be_made_is_said_and_is_not_a_failure() {

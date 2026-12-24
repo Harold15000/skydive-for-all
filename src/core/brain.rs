@@ -404,6 +404,10 @@ struct Unseen {
     evidence: Evidence,
     /// The monitor where it landed, if it is known.
     on: Option<Rect>,
+    /// What the check is told of it. Nothing, if it is from before this task went on.
+    what: String,
+    /// It did something with the pointer, and nobody knows the name of what it was on.
+    is_nameless: bool,
 }
 
 /// With several monitors, an image of the one at `here` would not show everything it did. The last thing that a reply did shows
@@ -1654,7 +1658,7 @@ if it is still to be done, or end the task."
             s.effort = options.model.effort.clone();
             // Continue: what was sent earlier still needs to be seen.
             if s.posted {
-                s.unseen = vec![Unseen { action: 0, evidence: Evidence::None, on: None }];
+                s.unseen = vec![Unseen { action: 0, evidence: Evidence::None, on: None, what: String::new(), is_nameless: false }];
             }
             // A task starts from the text of previous ones, never from their images.
             s.chain = None;
@@ -1682,6 +1686,8 @@ if it is still to be done, or end the task."
         let mut click: Option<ClickResult> = None;
         let mut first = true;
         let mut outdated = 0;
+        // Once, a check said that what had been done could not be done.
+        let mut was_stuck = false;
         let mut turns = 0;
         let most = Some(self.max_turns.load(Ordering::SeqCst)).filter(|t| *t > 0);
         let mut limit = most;
@@ -1874,6 +1880,22 @@ if it is still to be done, or end the task."
                     s = self.lock();
                 }
                 if s.pending.is_empty() && !self.stopping() {
+                    // It was sent and the screen answered, and maybe the user knows that it is done. It looks once more, and if it
+                    // says the same, nobody knows.
+                    if let Ending::Stuck(why) = &ending
+                        && s.verifying
+                        && (s.told.is_some() || exec.has_answered())
+                    {
+                        if was_stuck {
+                            self.conclude(&mut s, Ending::Unverified(why.clone()));
+                            return Ok(());
+                        }
+                        was_stuck = true;
+                        s.looks += 1;
+                        s.task_log.write("done_and_stuck", json!({}));
+                        s.history.push(Message::user(behind::NOT_STUCK));
+                        continue;
+                    }
                     // Whoever asks for a hard task wants it tried another way before giving up.
                     if matches!(ending, Ending::Stuck(_))
                         && options.pushes_back_on_stuck
@@ -1937,7 +1959,10 @@ if it is still to be done, or end the task."
                                 *remark.borrow_mut() = Some(said.clone().unwrap_or_else(|| "Done".into()));
                             }
                             s.task_log.write("checking_result", json!({}));
-                            s.history.push(Message::user(behind::CHECK));
+                            let is_nameless = s.unseen.last().is_some_and(|u| u.is_nameless);
+                            s.earlier_screens.keep_last(is_nameless);
+                            let sent: Vec<String> = s.unseen.iter().map(|u| u.what.clone()).filter(|w| !w.is_empty()).collect();
+                            s.history.push(Message::user(behind::check(&sent)));
                             continue;
                         }
                     }
@@ -2275,6 +2300,8 @@ have changed things since, so only the new image counts. Never repeat what was s
         let windows = Arc::new(self.desktop.windows());
         let app = front.as_ref().and_then(|f| f.name.clone());
         let blocked = is_blocked_app(options.os, app.as_deref());
+        let is_check = self.lock().verifying;
+        let has_answered = is_check && exec.has_answered();
         self.lessons.context.wait_found();
 
         let mut s = self.lock();
@@ -2348,7 +2375,14 @@ have changed things since, so only the new image counts. Never repeat what was s
         }
         let notes = s.ledger.notes_block();
         let screen = stage.as_deref().map(Stage::number);
-        let earlier = if options.max_images > 1 { s.earlier_screens.see(&frame, app.clone(), screen, blocked) } else { vec![] };
+        let mut earlier = if options.max_images > 1 { s.earlier_screens.see(&frame, app.clone(), screen, blocked) } else { vec![] };
+        if has_answered {
+            focus_text += behind::ANSWERED;
+            // With the chain, no earlier image goes.
+            if chain.is_none() && s.earlier_screens.add_kept(&mut earlier) {
+                focus_text += behind::AS_IT_WAS;
+            }
+        }
         // A scroll that moved nothing is how the model knows it reached the end.
         if let Some(old) = s.scrolled_from.take().filter(|old| is_of(&old.geometry.display)) {
             if !old.signature.is_empty() && !frame.signature.is_empty() && !frame.differs_materially(&old) {
@@ -3003,7 +3037,9 @@ have changed things since, so only the new image counts. Never repeat what was s
                     let evidence = if state == ActionState::Sent { exec.evidence.clone() } else { Evidence::None };
                     let here = frame.geometry.display;
                     let on = if is_for_keys { exec.keyboard_on().unwrap_or(here) } else { here };
-                    s.unseen.push(Unseen { action, evidence, on: Some(on) });
+                    let what = behind::sent(&line, exec.clicked.as_deref());
+                    let is_nameless = step.command.is_pointer() && exec.clicked.is_none();
+                    s.unseen.push(Unseen { action, evidence, on: Some(on), what, is_nameless });
                 }
             }
             if exec.posted.is_some() {
