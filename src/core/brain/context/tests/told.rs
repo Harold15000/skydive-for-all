@@ -191,8 +191,7 @@ fn a_service_that_is_out_of_the_settings_for_a_while_forgets_when_it_is_back() {
 fn what_waits_for_a_service_that_is_not_there_goes_in_its_order() {
     let fake = Fake::start(|path, _| full(path, json!([])));
     let folder = folder("told-order");
-    // Nobody listens there, and then the service does.
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let (_kept, port) = nobody();
     let s = session(folder.clone(), &format!("context_service = http://127.0.0.1:{port}"), done);
     for words in ["first", "second", "third"] {
         s.order(words);

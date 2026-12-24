@@ -394,11 +394,11 @@ fn nothing_is_drawn_on_hold() {
     let s = session(folder("marks-on-hold"), "", done);
     s.brain.marks.set_view(Arc::new(View));
     let shell = crate::app::Shell::new(Box::new(|_| {}), Box::new(|| {}), None, "Right Ctrl");
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let token = "q".repeat(48);
     let looks = crate::entry::Looks { frames: Arc::new(Frames::grey()), windows: Box::new(|| json!([])), system: Box::new(|| json!({})) };
     let mem = Arc::new(Memory::in_memory(Os::Linux));
-    let _entry = crate::entry::Entry::start(port, token.clone(), shell.clone(), s.brain.lessons.clone(), mem, Log::none(), Some(looks)).unwrap();
+    let entry = crate::entry::Entry::start(0, token.clone(), shell.clone(), s.brain.lessons.clone(), mem, Log::none(), Some(looks)).unwrap();
+    let port = entry.port();
     let mut tcp = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
     let text = r#"{"lines": ["circle 100 50 20"], "image": [400, 200], "region": [0, 0, 400, 200]}"#;
     let head = format!("Host: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\nConnection: close", text.len());

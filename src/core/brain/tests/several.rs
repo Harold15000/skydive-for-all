@@ -1144,7 +1144,7 @@ fn a_request_that_waits_on_hold_does_not_take_the_screen_left_out() {
     options.reflect_quiet_ms = 300.0;
     options.rules = Arc::new(move || Rules { seen: now.lock().unwrap().clone(), ..Rules::default() });
     let events = Arc::new(Mutex::new(Vec::<Event>::new()));
-    let sink = events.clone();
+    let (sink, holder) = (events.clone(), switch.clone());
     let brain = Brain::new(
         options,
         switch.clone(),
@@ -1156,12 +1156,17 @@ fn a_request_that_waits_on_hold_does_not_take_the_screen_left_out() {
         Arc::new(Memory::in_memory(Os::Windows)),
         crate::core::marks::Board::new(),
         Log::none(),
-        move |e| sink.lock().unwrap().push(e),
+        move |e| {
+            // From here: with a busy computer, this thread could look at the end when it has already been learned from.
+            if e.kind.is_terminal() {
+                holder.hold(true);
+            }
+            sink.lock().unwrap().push(e);
+        },
     );
     brain.start();
     brain.submit("mira mi banco en la izquierda");
     until("the end", || events.lock().unwrap().iter().any(|e| e.kind.is_terminal()));
-    switch.hold(true);
     until("it is being learned from, on hold", || brain.reflection_state().1);
     sleep_ms(200.0);
     assert!(model.reflections.lock().unwrap().is_empty());
