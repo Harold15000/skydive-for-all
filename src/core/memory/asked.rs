@@ -268,6 +268,23 @@ impl Said {
         said
     }
 
+    /// What was said up to this place, where something else begins.
+    fn until(&self, end: usize) -> Said {
+        let first = |places: &[usize]| places.iter().copied().filter(|&place| place < end).collect::<Vec<_>>();
+        let counted = first(&self.counted);
+        Said {
+            all: self.all[..end].to_vec(),
+            orders: self.orders.iter().copied().filter(|order| order.1 < counted.len()).collect(),
+            against: first(&self.against),
+            accented: first(&self.accented),
+            back: first(&self.back),
+            nicht: first(&self.nicht),
+            ends: first(&self.ends),
+            dictated: self.dictated.filter(|&place| place < end),
+            counted,
+        }
+    }
+
     /// The words that count.
     fn words(&self) -> impl Iterator<Item = &str> {
         self.counted.iter().map(|&place| self.all[place].as_str())
@@ -450,6 +467,21 @@ impl Ways {
         static NOTES: LazyLock<Vec<Not>> = LazyLock::new(|| NOTED.iter().map(|n| Not::new(n)).collect());
         let is_for_now = || !said.refuses(&self.verbs) && !NOTES.iter().any(|n| n.is_in(&said.all));
         if !asked.is_empty() && is_for_now() { asked } else { HashSet::new() }
+    }
+
+    /// Whether some of the first things that were said ask for it, and nothing after them is against it. Whoever adds something else
+    /// to do, or to be reminded of, still wants the first one.
+    pub fn first_asked(&self, said: &Said, dictated: bool) -> bool {
+        let is_other = self.not.iter().any(|n| n.anywhere && n.is_in(&said.all));
+        if is_other || said.refuses(&self.verbs) {
+            return false;
+        }
+        // Up to where an order is looked for.
+        let after = said.counted.get(LOOKED_AT).copied().unwrap_or(said.all.len());
+        said.ends.iter().take_while(|&&end| end <= after).any(|&end| {
+            let last = self.asked(&said.until(end), dictated).into_iter().max();
+            last.is_some_and(|last| !said.is_taken_back(last))
+        })
     }
 }
 

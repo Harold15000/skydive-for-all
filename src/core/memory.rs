@@ -316,7 +316,7 @@ impl Memory {
             return vec![];
         }
         let asked = self.catalog.search(words, None);
-        let is_asked = |e: &catalog::Entry| asked.iter().any(|(_, a)| a.number() == e.number());
+        let is_asked = |e: &catalog::Entry| asked.iter().any(|(_, a)| a.number() == e.number()) || e.is_still_asked_by(words);
         let is_unfit = |e: &&catalog::Entry| given.iter().any(|id| e.is_called(id)) && !is_asked(e);
         let s = self.lock();
         self.catalog.entries().iter().filter(is_unfit).map(|e| s.local.value.recipe(e)).collect()

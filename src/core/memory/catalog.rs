@@ -166,7 +166,17 @@ impl Entry {
 
     /// Where the words that ask for it are in what was said; none, if it does not.
     fn asked_by(&self, said: &Said) -> HashSet<usize> {
-        self.ways.asked(said, self.recipe.steps.iter().any(|s| s.contains("{text}")))
+        self.ways.asked(said, self.writes())
+    }
+
+    /// Whether what is dictated is part of what it does.
+    fn writes(&self) -> bool {
+        self.recipe.steps.iter().any(|s| s.contains("{text}"))
+    }
+
+    /// Whether they still want it when they go on, also if what they add is another thing to do.
+    pub fn is_still_asked_by(&self, words: &str) -> bool {
+        self.ways.first_asked(&Said::new(words), self.writes())
     }
 
     /// Whether a recipe of the user, with this «when» and this «said», is for the same task, or for a case of it.
@@ -1485,6 +1495,39 @@ mod tests {
 
     /// While the user speaks: next to what takes looking for it in all that was learned, it cannot be noticed. Not even when
     /// all of it is about the same app.
+    /// Whoever adds something else to do, or how to do it, still wants the first thing.
+    #[test]
+    fn one_that_was_given_leaves_only_when_it_is_not_wanted_any_more() {
+        let dir = Folder::new("given");
+        let m = dir.open(Os::Windows, OF_THE_APP);
+        let lines = include_str!("../../../tools/catalog/requests.txt").lines().filter(|l| !l.starts_with('#'));
+        let asked: Vec<&str> = lines.filter_map(|l| l.split_once('|')).filter(|(n, _)| *n != "-").map(|(_, words)| words).collect();
+        let given: Vec<(&str, Vec<String>)> = asked.iter().step_by(7).map(|&first| (first, ids(&m, first))).filter(|(_, ids)| !ids.is_empty()).collect();
+        let leave = |more: &str| -> Vec<String> {
+            let left = |(first, ids): &&(&str, Vec<String>)| !m.unfit(&format!("{first} {more}"), ids).is_empty();
+            given.iter().filter(left).map(|(first, _)| first.to_string()).collect()
+        };
+        for more in [
+            "y luego abre la calculadora", "y después recuérdame llamar a Ana", "y apúntalo en mi lista", "y no cierres la ventana", "gracias",
+            "and then open the calculator", "and then remind me to call Ana", "and put it on my list", "and don't touch anything else",
+        ] {
+            assert_eq!(leave(more), Vec::<String>::new(), "{more}");
+        }
+        for (first, more) in [
+            // Not to be done, or not this way.
+            ("escribe un correo a ana@example.com con Gmail", "y no lo mandes"),
+            ("escribe un correo a ana@example.com con Gmail y mándalo", "y adjunta el informe"),
+            ("text Laura on WhatsApp that I'm running late", "and then don't send it"),
+            ("escribe un correo a ana@example.com con Gmail", "y ábrelo. No, espera"),
+            // It was a reminder from the beginning.
+            ("recuérdame mandarle un WhatsApp a Laura diciendo que llego tarde", "y abre la calculadora"),
+        ] {
+            let given = ids(&m, first.trim_start_matches("recuérdame "));
+            assert!(!given.is_empty(), "{first}");
+            assert_eq!(m.unfit(&format!("{first} {more}"), &given).len(), given.len(), "{first} {more}");
+        }
+    }
+
     #[test]
     fn looking_in_the_catalog_takes_no_time_next_to_many_learned_ones() {
         let dir = Folder::new("speed");
