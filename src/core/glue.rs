@@ -57,6 +57,8 @@ const BEAT: f64 = 8.0;
 const ANSWER_MS: f64 = 20_000.0;
 /// If there is no image of the monitor for this long, a mark on something that moves is shown where it was drawn.
 const NO_IMAGE_MS: f64 = 500.0;
+/// However slow the computer is, it is taken to look at an image in this long.
+const LATE_MS: f64 = 300.0;
 
 /// The newest image of a monitor.
 struct Look {
@@ -179,6 +181,8 @@ fn run(glue: &Glue, board: &Weak<Board>, frames: &Arc<dyn FrameSource>) {
     // The last image of each monitor, for a mark that comes when nothing moves.
     let mut last: Vec<Look> = Vec::new();
     let mut asked = f64::NEG_INFINITY;
+    // How long after being on the screen the images are looked at, the slow ones above all.
+    let mut late = 0.0;
     loop {
         let is_waiting = !come.is_empty() || held.iter().any(Held::is_in_doubt);
         let is_idle = held.is_empty() && hunts.is_empty();
@@ -229,6 +233,7 @@ fn run(glue: &Glue, board: &Weak<Board>, frames: &Arc<dyn FrameSource>) {
             for hunt in hunts.iter_mut().filter(|h| h.display == look.display) {
                 hunt.look(&look, &|area, most| board.cover_in(look.at, look.display, area, most));
             }
+            late = (now_ms() - look.at).max(0.9 * late).clamp(0.0, LATE_MS);
             last.push(look);
         }
         let mut covers: Vec<(Rect, Option<Cover>)> = Vec::new();
@@ -265,7 +270,7 @@ fn run(glue: &Glue, board: &Weak<Board>, frames: &Arc<dyn FrameSource>) {
             }
         }
         let now = now_ms();
-        held.iter_mut().for_each(|h| h.decide(now));
+        held.iter_mut().for_each(|h| h.decide(now, late));
         if !hunts.is_empty() || held.iter().any(|h| h.is_in_doubt() || now - h.moved_at < RECENT_MS) {
             glue.busy_until.store((now + RECENT_MS).to_bits(), Ordering::SeqCst);
         }
@@ -483,18 +488,20 @@ impl Held {
         }
     }
 
-    /// Something that is nowhere is out of view, unless what is in its place is moving pictures.
-    fn decide(&mut self, now: f64) {
+    /// Something that is nowhere is out of view, unless what is in its place is moving pictures. `late`: how long after being on the
+    /// screen the images are looked at.
+    fn decide(&mut self, now: f64, late: f64) {
         let Some(lost) = &self.lost else { return };
         if self.is_away || self.is_on_video {
             return;
         }
-        let is_busy = lost.changes >= 2 && now - lost.changed_at < QUIET_MS;
+        // A slow computer looks at few images: it takes some of them to know.
+        let is_busy = lost.changes >= 2 && now - lost.changed_at < QUIET_MS.max(3.0 * late);
         if lost.was_moving {
             self.is_away = now - lost.since >= GRACE_MOVING_MS;
         } else if !is_busy {
-            self.is_away = now - lost.since >= GRACE_MS;
-        } else if now - lost.since >= VIDEO_MS {
+            self.is_away = now - lost.since >= GRACE_MS.max(4.0 * late);
+        } else if now - lost.since >= VIDEO_MS.max(10.0 * late) {
             self.is_on_video = lost.changes >= VIDEO_CHANGES;
             self.is_away = !self.is_on_video;
         }
@@ -599,7 +606,7 @@ mod tests {
 
     /// How far the mark is from where it was drawn once it is as expected, or after a while.
     fn after_a_while(board: &Board, id: u64, is_done: impl Fn(Point, bool) -> bool) -> (Point, bool) {
-        let until = now_ms() + 2_000.0;
+        let until = now_ms() + 10_000.0;
         loop {
             let mark = board.visible(now_ms()).into_iter().find(|m| m.id == id).unwrap();
             if is_done(mark.moved, mark.away) || now_ms() > until {
@@ -660,25 +667,64 @@ mod tests {
         }
     }
 
+    /// How often there is another image, and how long after it has been looked at: a quick computer, a loaded one, and one so slow
+    /// that it looks at few of them.
+    const COMPUTERS: [(f64, f64); 3] = [(33.0, 8.0), (60.0, 55.0), (260.0, 250.0)];
+
+    /// The same page, and a mark on it that has been looked at once.
+    fn still(late: f64) -> [Held; 1] {
+        let subject = Rect::new(420.0, 275.0, 80.0, 80.0);
+        let mark = Stuck { id: 1, drawn_at: 0.0, subject, anchor: Point::new(460.0, 315.0), stick: Stick::Page, seen: None };
+        let look = Look { display: DISPLAY, image: Arc::new(page(1280, 720, 0, 1)), at: 0.0 };
+        let mut held = [Held::new(mark, &look, None, &[])];
+        see(&mut held, &Look { at: 500.0, ..look });
+        held[0].decide(500.0 + late, late);
+        assert!(held[0].lost.is_none());
+        held
+    }
+
+    fn others(count: u32) -> Vec<Arc<Bgra>> {
+        (10..10 + count).map(|seed| Arc::new(page(1280, 720, 0, seed))).collect()
+    }
+
     #[test]
     fn on_a_video_it_stays_where_it_was_drawn() {
-        let (board, screen) = begin();
-        screen.show(page(1280, 720, 0, 1));
-        // Each image is another one.
-        let images: Vec<Bgra> = (10..18).map(|seed| page(1280, 720, 0, seed)).collect();
-        let id = circle(&board, &screen, Style::default());
-        let from = now_ms();
-        for image in images.iter().cycle() {
-            if now_ms() - from > 1_400.0 {
-                break;
+        let images = others(8);
+        for (every, late) in COMPUTERS {
+            let mut held = still(late);
+            let mut at = 1_000.0;
+            for image in images.iter().cycle().take((1_200.0 / every) as usize + 12) {
+                see(&mut held, &Look { display: DISPLAY, image: image.clone(), at });
+                held[0].decide(at + late, late);
+                assert!(!held[0].is_away, "an image each {every} ms, after {} ms", at - 1_000.0);
+                at += every;
             }
-            screen.show(image.clone());
-            sleep_ms(20.0);
-            assert!(!after_a_while(&board, id, |_, _| true).1, "after {:.0} ms", now_ms() - from);
+            // It stops: it was not a page.
+            held[0].decide(at + 5_000.0, late);
+            assert_eq!((held[0].is_away, held[0].by), (false, (0, 0)), "an image each {every} ms");
         }
-        // It stops: it was not a page.
-        sleep_ms(500.0);
-        assert_eq!(after_a_while(&board, id, |_, _| true), (Point::new(0.0, 0.0), false));
+    }
+
+    #[test]
+    fn a_page_that_changes_a_few_times_while_it_loads_is_not_a_video() {
+        let images = others(4);
+        for (every, late) in COMPUTERS {
+            let mut held = still(late);
+            let last = images.len() - 1;
+            // How long it takes to be gone once the page is whole.
+            let mut gone = None;
+            for i in 0..60 {
+                let at = 1_000.0 + every * i as f64;
+                see(&mut held, &Look { display: DISPLAY, image: images[i.min(last)].clone(), at });
+                held[0].decide(at + late, late);
+                if held[0].is_away {
+                    gone = Some(at + late - (1_000.0 + every * last as f64));
+                    break;
+                }
+            }
+            let gone = gone.unwrap_or_else(|| panic!("an image each {every} ms: it is still there"));
+            assert!(gone <= 300.0 + 5.0 * late, "an image each {every} ms: {gone:.0} ms");
+        }
     }
 
     /// A system where what is drawn comes out in the captures.
@@ -758,7 +804,7 @@ mod tests {
     }
 
     fn until(board: &Board, id: u64, is_done: impl Fn(&crate::core::marks::Mark) -> bool) -> Result<(), String> {
-        let limit = now_ms() + 3_000.0;
+        let limit = now_ms() + 15_000.0;
         loop {
             let mark = board.visible(now_ms()).into_iter().find(|m| m.id == id).unwrap();
             if is_done(&mark) {
@@ -803,7 +849,7 @@ mod tests {
         // It goes away, and comes back somewhere else.
         let shown = |thing, is_done: &dyn Fn(&crate::core::marks::Mark) -> bool| {
             let image = scene(480, 270, thing);
-            let limit = now_ms() + 3_000.0;
+            let limit = now_ms() + 15_000.0;
             while now_ms() < limit && !board.visible(now_ms()).iter().any(|m| m.id == id && is_done(m)) {
                 screen.show(image.clone());
                 sleep_ms(33.0);
