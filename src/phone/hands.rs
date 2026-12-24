@@ -36,6 +36,8 @@ pub struct Failed {
     pub trouble: Trouble,
     /// It was to write, and not to touch something.
     pub writes: bool,
+    /// There has been an image of the screen as it was left.
+    is_shown: bool,
 }
 
 /// Something that waits for its turn, or that the phone is doing.
@@ -101,7 +103,8 @@ impl Queue {
         if let Err(trouble) = told {
             // What was behind it counted on it.
             self.waiting.clear();
-            self.failed = Some(Failed { at, trouble, writes: matches!(done.order, Order::Type { .. } | Order::Key { .. }) });
+            let writes = matches!(done.order, Order::Type { .. } | Order::Key { .. });
+            self.failed = Some(Failed { at, trouble, writes, is_shown: false });
         }
     }
 }
@@ -207,6 +210,9 @@ impl Hands {
     /// The screen shows already what this did, and is still. The capture says it.
     pub fn settle(&self, done: &Asked) {
         self.settled.store(done.at.to_bits(), Ordering::SeqCst);
+        if let Some(failed) = &mut self.shared.queue().failed {
+            failed.is_shown |= done.done.is_some_and(|done| failed.at <= done);
+        }
     }
 
     pub fn has_settled(&self, asked: &Asked) -> bool {
@@ -226,6 +232,11 @@ impl Hands {
     /// The last thing that was not done, once.
     pub fn take_trouble(&self) -> Option<Failed> {
         self.shared.queue().failed.take()
+    }
+
+    /// The same, if whoever looks at the screen now sees how it was left.
+    pub fn take_shown_trouble(&self) -> Option<Failed> {
+        self.shared.queue().failed.take_if(|failed| failed.is_shown)
     }
 }
 

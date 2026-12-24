@@ -45,8 +45,6 @@ const BOTTOM: f64 = 40.0;
 /// A finger that goes up this close to the button where it went down still presses it.
 const SLIPS: f64 = 70.0;
 
-/// What failed longer ago than this has been seen in an image: it is not told as if it were of the next command.
-const RECENT_MS: f64 = 1_500.0;
 /// From when the phone has done something, the most that the capture takes to say that the screen is still. It gives up a bit before.
 const SETTLES_MS: f64 = 1_500.0;
 /// What the phone gets to do it. Less than what the core waits for a key to be up.
@@ -54,6 +52,8 @@ const DONE_MS: f64 = 4_000.0;
 
 /// The keys that a phone calls as the core does.
 const SAME: [&str; 10] = ["return", "tab", "space", "backspace", "delete", "escape", "left", "right", "up", "down"];
+/// With another one held, iOS does nothing with them.
+const ERASE: [&str; 2] = ["backspace", "delete"];
 /// What others of a computer write.
 const WRITES: [(&str, &str); 7] = [
     ("numpadenter", "return"),
@@ -77,6 +77,8 @@ struct Doing {
     drag: Option<Drag>,
     /// The last thing that was asked for can bring another page.
     can_turn_the_page: bool,
+    /// What was not done, and could be seen when the core asked whether it can go on.
+    seen: Option<Failed>,
 }
 
 /// A finger that goes from one place to another. The phone takes a gesture whole, so none of it is asked for until it is known where the
@@ -114,7 +116,8 @@ impl PhoneInput {
     /// Whether more can be asked for. What came of the last thing was not known when it was asked for: if the phone did not do it, it is
     /// told now, and what was going to come behind it does not.
     fn check(&self) -> Result<(), Rejection> {
-        if let Some(failed) = self.hands.take_trouble().filter(|failed| now_ms() - failed.at < RECENT_MS) {
+        let seen = self.doing().seen.take();
+        if let Some(failed) = seen.or_else(|| self.hands.take_trouble()) {
             let why = reason(&failed);
             self.log.write("phone_not_done", json!({"code": why.code(), "ago_ms": (now_ms() - failed.at).round()}));
             return Err(why);
@@ -168,7 +171,7 @@ impl PhoneInput {
             self.move_on(Order::Home);
             return Ok(());
         }
-        let key = key(&chord.key).ok_or(Rejection::Unavailable)?;
+        let key = key(&chord.key).filter(|key| modifiers.is_empty() || !ERASE.contains(key)).ok_or(Rejection::Unavailable)?;
         self.doing().can_turn_the_page = false;
         self.hands.put(Order::Key { key: key.into(), modifiers });
         Ok(())
@@ -219,10 +222,20 @@ impl InputSink for PhoneInput {
         }
     }
 
+    /// The core asks for it just before each input, and once before each request, with the image for the model in its hands. What the phone
+    /// did not do is seen in that one, so it is no news for what the model says next. `keys_held` tells one from the other.
+    fn check_listening(&self) -> Result<(), Rejection> {
+        if let Some(failed) = self.hands.take_shown_trouble() {
+            self.doing().seen = Some(failed);
+        }
+        Ok(())
+    }
+
     /// The core asks for it before each command, and waits. On a phone nobody holds a key, but there is something to wait for: the next
     /// touch is decided with the image that there is then, and it has to show what the last one did.
     fn keys_held(&self) -> bool {
         let mut doing = self.doing();
+        doing.seen = None;
         if let Some(drag) = &mut doing.drag {
             // A drag goes on by itself. If another command begins with the finger down, and it has not moved, it was to pick something up.
             drag.carries |= drag.way.len() == 1;
@@ -310,7 +323,7 @@ fn modifiers(chord: &KeyChord) -> Vec<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::super::fake::{self, Fake, HOME, Item, NOTES, What};
-    use super::super::link::{Address, Place};
+    use super::super::link::{Address, Link, Place};
     use super::super::{Phone, SETTLE_MS, connect};
     use super::*;
     use crate::core::clock::sleep_ms;
@@ -388,6 +401,7 @@ mod tests {
         fn looks(&mut self) {
             let after = self.phone.sink.hands.last().map_or(0.0, |last| last.at) + SETTLE_MS;
             self.ctx = seen(&self.phone, self.ctx.run, self.ctx.turn + 1, after.max(now_ms()));
+            self.phone.sink.check_listening().unwrap();
         }
 
         /// All that the phone has done, once it has nothing else to do.
@@ -521,6 +535,7 @@ mod tests {
         }
         assert_eq!(told("cmd+shift+z").as_deref(), Some("cmd+shift+z"));
         assert_eq!(told("alt+left").as_deref(), Some("option+left"));
+        assert_eq!(told("shift+numpadenter").as_deref(), Some("shift+return"));
         for keys in ["f5", "end", "pagedown", "insert", "printscreen", "menu", "win"] {
             assert_eq!(told(keys), None, "{keys}");
         }
@@ -533,7 +548,10 @@ mod tests {
         bench.does("key cmd+a");
         bench.does("type Bread");
         bench.does("key return");
-        assert_eq!(bench.run("key f5").reason(), Some(Rejection::Unavailable));
+        // It is told now what a phone does not have, or does nothing with.
+        for line in ["key f5", "key cmd+backspace", "key shift+delete"] {
+            assert_eq!(bench.run(line).reason(), Some(Rejection::Unavailable), "{line}");
+        }
         bench.does("key home");
         assert_eq!(bench.done(), ["type Buy milk", "key cmd+a", "type Bread", "key return", "home"]);
         assert!(bench.fake.wait_for(|phone| phone.app().id == HOME));
@@ -575,13 +593,56 @@ mod tests {
         assert_eq!(bench.done(), [""; 0]);
     }
 
+    /// The model has seen it in the image, and what it says now is for what there is there.
+    #[test]
+    fn what_was_not_done_before_an_image_is_no_news_after_it() {
+        let mut bench = bench();
+        bench.fake.phone().before_the_next_order(|phone| phone.notice("Notes would like to use your location", &["Allow", "Don't Allow"]));
+        bench.does("click 340 82");
+        bench.looks();
+        bench.does("click 200 502");
+        bench.looks();
+        // Nor if nothing has changed on the screen, or if something else is done first.
+        bench.fake.phone().refuse_next(409, "moved");
+        bench.does("click 340 82");
+        bench.looks();
+        bench.does("open_app Settings");
+        bench.looks();
+        bench.does("key home");
+        assert_eq!(bench.done(), ["tap Don't Allow", "open com.apple.Preferences", "home"]);
+    }
+
+    /// However long it takes, and though there has been an image since.
+    #[test]
+    fn what_was_not_done_is_told_to_what_comes_behind_it_in_the_same_reply() {
+        let mut bench = bench();
+        // The phone is doing something else for two seconds, and it does not get to this.
+        let busy = Order::Touch { fingers: vec![vec![(center(ROWS), 0.0), (center(ROWS), 2_000.0)]], on: None };
+        let link = Link::with(&bench.fake);
+        let other = std::thread::spawn(move || link.order(&busy));
+        assert!(bench.fake.wait_for_orders(1));
+        bench.fake.phone().later(200.0, |phone| phone.refuse_next(504, "timeout"));
+        let from = now_ms();
+        bench.does("click 340 82");
+        while bench.phone.sink.hands.unsettled().is_some() {
+            assert!(now_ms() - from < LONG);
+            sleep_ms(5.0);
+        }
+        assert!(now_ms() - from > 1_500.0);
+        assert_eq!(bench.run("click 200 142").reason(), Some(Rejection::InputFailed));
+        // Whatever comes after that knows it.
+        bench.does("click 200 142");
+        other.join().unwrap().unwrap();
+        assert_eq!(bench.done(), ["hold Rows", "tap Title"]);
+    }
+
     #[test]
     fn nothing_is_asked_of_a_locked_phone() {
         let mut bench = bench();
         bench.fake.phone().is_locked = true;
         assert_eq!(bench.phone.desktop.target(center(DONE)).element, None);
         assert_eq!(bench.phone.sink.perform(&InputAction::Click(center(DONE), 1)), Err(Rejection::SessionLocked));
-        assert_eq!(bench.run("click 340 82").ran(), false);
+        assert!(!bench.run("click 340 82").ran());
         assert!(bench.fake.orders().is_empty());
     }
 
