@@ -156,9 +156,11 @@ impl Executor {
         let Some(earlier) = self.sent.as_ref().filter(|s| s.turn == ctx.turn) else { return Owed::Nothing };
         // `click_when` goes by an image from after it: the one with what it brought.
         let has_come_up = ctx.frame.captured_at > earlier.at;
+        // What is done on a monitor shows on that one.
+        let is_elsewhere = earlier.before.geometry.display != now.geometry.display;
         // Holding the button, moving it and letting it go are one thing.
         let needs_answer = !was_holding && (!earlier.is_text || earlier.commits);
-        let is_due = needs_answer && !has_come_up && !self.shows_answer(earlier, now);
+        let is_due = needs_answer && !has_come_up && !is_elsewhere && !self.shows_answer(earlier, now);
         let can_be_to_write = !(is_due && earlier.commits);
         match (command, earlier.owed) {
             (_, Owed::Answer) => Owed::Answer,

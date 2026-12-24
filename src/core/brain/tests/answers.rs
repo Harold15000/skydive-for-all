@@ -222,3 +222,19 @@ fn what_an_earlier_click_brings_is_no_answer_to_the_last_one() {
     assert!(!is_told(&s), "{:?}", s.kinds());
     s.brain.shutdown();
 }
+
+/// It clicks on two monitors in one reply. What comes up on the second one is not of what was clicked on the first.
+#[test]
+fn what_is_clicked_on_another_monitor_shows_there() {
+    let several = Several::three();
+    for screen in several.all.lock().unwrap().iter() {
+        screen.is_timed.store(true, Ordering::SeqCst);
+    }
+    let s = over(&several, replying(&[&["screen 1", "click 400 240", "screen 2", "click 100 50", "done"], &["done"]]));
+    s.brain.submit("pulsa los dos botones");
+    until("the clicks", || s.sent().len() == 2);
+    several.one("main").paint(0.5, 1.0, 60);
+    until("told", || is_told(&s));
+    s.ending();
+    s.brain.shutdown();
+}
