@@ -602,6 +602,8 @@ mod tests {
     #[ignore = "it measures, it does not check"]
     fn what_a_frame_costs() {
         const TIMES: usize = 300;
+        // Without optimizations each one takes much longer, and the ones that fit in this are enough.
+        const MOST_MS: f64 = 2_000.0;
         for (card, d3d) in cards() {
             for (w, h) in [(1920u32, 1080u32), (3840, 2160)] {
                 let pages = [page(w, h, 0), page(w, h, 7)];
@@ -610,10 +612,13 @@ mod tests {
                 let motion = Motion::default();
                 let for_the_model = |image: Arc<Bgra>, i: usize| motion.observe(&Frame::from_capture(image, rect, i as f64));
                 let ms = |name: &str, run: &mut dyn FnMut(usize)| {
-                    let (used, start) = (processor_ms(), now_ms());
-                    (0..TIMES).for_each(run);
-                    let each = [processor_ms() - used, now_ms() - start].map(|ms| ms / TIMES as f64);
-                    println!("{card} {w}x{h} {name}: {:.2} ms of processor, {:.2} ms", each[0], each[1]);
+                    let (used, start, mut times) = (processor_ms(), now_ms(), 0);
+                    while times < TIMES && now_ms() - start < MOST_MS {
+                        run(times);
+                        times += 1;
+                    }
+                    let each = [processor_ms() - used, now_ms() - start].map(|ms| ms / times as f64);
+                    println!("{card} {w}x{h} {name}: {:.2} ms of processor, {:.2} ms, {times} times", each[0], each[1]);
                 };
                 let mut desc = D3D11_TEXTURE2D_DESC::default();
                 // SAFETY: a texture of our device.
