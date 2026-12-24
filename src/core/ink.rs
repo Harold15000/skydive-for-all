@@ -99,7 +99,7 @@ impl Ink {
     }
 
     /// The turns that have ended and nobody has painted, with the first number of their sentence. They are painted now.
-    pub fn to_paint(&mut self, ticket: u64) -> Option<(u64, Vec<Turn>)> {
+    pub fn take_unpainted(&mut self, ticket: u64) -> Option<(u64, Vec<Turn>)> {
         let sentence = self.of(ticket).filter(|s| s.turns.len() > s.painted)?;
         let new = sentence.turns[sentence.painted..].to_vec();
         sentence.painted = sentence.turns.len();
@@ -299,7 +299,7 @@ mod tests {
         }
 
         fn see(&mut self) {
-            self.seen.extend(self.ink.to_paint(1).into_iter().flat_map(|(_, turns)| turns));
+            self.seen.extend(self.ink.take_unpainted(1).into_iter().flat_map(|(_, turns)| turns));
         }
 
         fn rest(&mut self, ms: f64) {
@@ -482,7 +482,7 @@ mod tests {
         // The next sentence starts with nothing.
         assert!(hand.ink.tell(2, 0).is_empty());
         hand.ink.add(2, hand.now + 20.0, hand.at, 1.0);
-        assert!(hand.ink.tell(2, 0).is_empty() && hand.ink.to_paint(2).is_none());
+        assert!(hand.ink.tell(2, 0).is_empty() && hand.ink.take_unpainted(2).is_none());
     }
 
     #[test]
@@ -497,8 +497,8 @@ mod tests {
         hand.ink.rename(1, 7);
         assert_eq!((hand.ink.tell(7, 0).len(), hand.ink.tell(2, 0).len()), (1, 0));
         // What is painted goes with the number it began with.
-        assert!(hand.ink.to_paint(7).is_some_and(|(first, turns)| first == 1 && turns.len() == 1));
-        assert!(hand.ink.to_paint(7).is_none(), "once");
+        assert!(hand.ink.take_unpainted(7).is_some_and(|(first, turns)| first == 1 && turns.len() == 1));
+        assert!(hand.ink.take_unpainted(7).is_none(), "once");
         // Only the last ones are remembered.
         (10..20).for_each(|ticket| hand.ink.add(ticket, hand.now, hand.at, 1.0));
         assert_eq!((hand.ink.tell(7, 0).len(), hand.ink.sentences.len()), (0, SENTENCES));

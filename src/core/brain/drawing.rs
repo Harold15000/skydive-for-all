@@ -117,7 +117,7 @@ impl Inner {
     }
 
     fn paint_ink_now(&self, ticket: u64) {
-        let new = self.ink().to_paint(ticket);
+        let new = self.ink().take_unpainted(ticket);
         if let Some((sentence, turns)) = new {
             self.marks.ink(&turns, sentence, now_ms());
         }
@@ -127,7 +127,7 @@ impl Inner {
     /// changes the screen, and that takes the marks away.
     pub(super) fn answer_ink(&self, ticket: u64, command: &Command) {
         if command.sends_input() {
-            self.ink().to_paint(ticket);
+            self.ink().take_unpainted(ticket);
         } else if command.draws() || matches!(command, Command::Answer(..)) {
             self.paint_ink_now(ticket);
         }
