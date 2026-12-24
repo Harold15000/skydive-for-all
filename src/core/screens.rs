@@ -5,16 +5,16 @@ use std::collections::HashSet;
 use std::sync::{Arc, LazyLock};
 
 use super::geometry::{Point, Rect};
-use crate::locale::Locale;
+use crate::locale::{Locale, ui};
 
 /// What the app calls the screen of a laptop if the system has no name for it, in English and in Spanish.
-pub const BUILT_IN: [&str; 2] = ["Built-in screen", "Pantalla integrada"];
+const BUILT_IN: [&str; 2] = ["Built-in screen", "Pantalla integrada"];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Monitor {
     /// The name the system gives it, the same after restarting: it is what `screens` and `open_on` store.
     pub id: String,
-    /// The one people know it by.
+    /// The one people know it by. Empty until the system says it, that can take a moment with one that has just been plugged in.
     pub name: String,
     /// Its place on the desktop, in the coordinates of the system.
     pub rect: Rect,
@@ -32,12 +32,24 @@ impl Monitor {
     }
 
     /// Whether `name` can mean this one: it is its id or the name people know it by, or some words of one, however they write it.
+    /// Until its own name is known, it can be any.
     fn can_be(&self, name: &str) -> bool {
         let written = words(name);
         let is_in = |own: Vec<String>| own.concat() == written.concat() || own.windows(written.len()).any(|some| some == written);
         // Whoever left it out by the name it had in one language did not let it be seen in the other.
         let others = BUILT_IN.iter().filter(|_| BUILT_IN.contains(&self.name.as_str())).copied();
-        !written.is_empty() && [self.id.as_str(), &self.name].into_iter().chain(others).any(|own| is_in(words(own)))
+        let mut own = [self.id.as_str(), &self.name].into_iter().chain(others);
+        !written.is_empty() && (self.name.is_empty() || own.any(|own| is_in(words(own))))
+    }
+}
+
+/// What a monitor is called: `told` is what the system says, None if it has not said anything yet and empty if it has no name for it.
+pub fn name_of(told: Option<&str>, is_built_in: bool, id: &str) -> String {
+    match told {
+        None => String::new(),
+        Some("") if is_built_in => ui().text(BUILT_IN[0], BUILT_IN[1]).to_string(),
+        Some("") => id.to_string(),
+        Some(name) => name.to_string(),
     }
 }
 
@@ -645,22 +657,21 @@ mod tests {
         }
     }
 
+    fn named(id: &str, name: &str) -> Monitor {
+        Monitor { id: id.into(), name: name.into(), rect: Rect::new(0.0, 0.0, 100.0, 100.0), width: 100, height: 100, scale: 1.0 }
+    }
+
+    /// Which of these it sees with this in the settings.
+    fn seen_of(there: &[Monitor], value: &str) -> Vec<bool> {
+        let seen = Seen::parse(value).by_id(there);
+        there.iter().map(|m| seen.allows(&m.id)).collect()
+    }
+
     /// The app shows two names of each monitor, and which one is for the settings is easy to miss. To let it see one, it has to be the id.
     #[test]
     fn what_is_left_out_by_another_name_is_not_seen_either() {
-        let named = |id: &str, name: &str| Monitor {
-            id: id.into(),
-            name: name.into(),
-            rect: Rect::new(0.0, 0.0, 100.0, 100.0),
-            width: 100,
-            height: 100,
-            scale: 1.0,
-        };
         let all = [named("DP-1", "Dell U2720Q (DP-1)"), named("DP-12", "Dell U2720Q (DP-12)"), named("HDMI-A-1", "LG ULTRAGEAR")];
-        let sees = |value: &str| {
-            let seen = Seen::parse(value).by_id(&all);
-            all.iter().map(|m| seen.allows(&m.id)).collect::<Vec<_>>()
-        };
+        let sees = |value: &str| seen_of(&all, value);
         for lg in ["-LG", "-ultragear", "-LG-UltraGear", "-lgultragear", "-HDMI", "-hdmi_a_1"] {
             assert_eq!(sees(&format!("all, {lg}")), [true, true, false], "{lg}");
         }
@@ -680,12 +691,7 @@ mod tests {
     /// out, so none is seen, and it is told as what is not understood.
     #[test]
     fn a_place_or_a_number_does_not_say_which_one_is_left_out() {
-        let screen = |id: &str| Monitor { id: id.into(), name: "LG".into(), rect: at(0.0, 0.0), width: 1920, height: 1080, scale: 1.0 };
-        let there = [screen("DP-1"), screen("DP-2")];
-        let sees = |there: &[Monitor], value: &str| {
-            let seen = Seen::parse(value).by_id(there);
-            there.iter().map(|m| seen.allows(&m.id)).collect::<Vec<_>>()
-        };
+        let there = [named("DP-1", "LG"), named("DP-2", "LG")];
         // Every place that the app can tell, in each language.
         let desks = [
             (0..9).map(|n| at(1920.0 * f64::from(n), 0.0)).collect::<Vec<_>>(),
@@ -699,19 +705,39 @@ mod tests {
         written.extend(["arriba-derecha", "a-la-derecha", "segunda", "DERECHA", "2", "02", "17"].map(str::to_string));
         for place in &written {
             for list in [format!("all, -{place}"), format!("-{place}"), format!("all, \u{2013}{place}"), format!("all, -DP-1, -{place}")] {
-                assert_eq!(sees(&there, &list), [false, false], "{list}");
+                assert_eq!(seen_of(&there, &list), [false, false], "{list}");
                 assert!(Seen::parse(&list).unknown(&there).contains(&place.as_str()), "{list}: nobody would know");
             }
         }
         // One that is called so is that one.
-        let odd = [screen("Right"), screen("2"), screen("DP-3")];
-        assert_eq!(sees(&odd, "all, -right"), [false, true, true]);
-        assert_eq!(sees(&odd, "all, -2"), [true, false, true]);
+        let odd = [named("Right", ""), named("2", "LG"), named("DP-3", "LG")];
+        assert_eq!(seen_of(&odd, "all, -right"), [false, true, true]);
+        assert_eq!(seen_of(&odd, "all, -2"), [true, false, true]);
         assert!(Seen::parse("all, -right, -2").unknown(&odd).is_empty());
         // What looks like a name can be of one that is not plugged in: the others are seen.
         for gone in ["DP-3", "610-41024-3", "BANK", "right-one", "C27"] {
-            assert_eq!(sees(&there, &format!("all, -{gone}")), [true, true], "{gone}");
+            assert_eq!(seen_of(&there, &format!("all, -{gone}")), [true, true], "{gone}");
         }
+    }
+
+    /// The system can take a moment to say what one that has just been plugged in is called.
+    #[test]
+    fn one_without_a_name_yet_can_be_the_one_left_out() {
+        let there = [named("DP-1", "Dell"), named("DP-2", "LG"), named("DP-3", "")];
+        // It can be another LG, and also one that is not there.
+        for lg in ["all, -LG", "all, -lg", "all, \u{2013}LG", "-LG", "all, -DP-2, -LG"] {
+            assert_eq!(seen_of(&there, lg), [true, false, false], "{lg}");
+        }
+        assert_eq!(seen_of(&there, "all, -BANK"), [true, true, false]);
+        assert!(Seen::parse("all, -BANK").unknown(&there).is_empty(), "nobody knows yet");
+        // The id of one that is there is only that one, and whoever leaves out none sees them all.
+        assert_eq!(seen_of(&there, "all, -DP-2"), [true, false, true]);
+        assert_eq!(seen_of(&there, "all"), [true, true, true]);
+        // One that never has a name goes by its id. Then the ones left out are others.
+        assert_eq!([None, Some(""), Some("LG")].map(|told| name_of(told, false, "DP-3")), ["", "DP-3", "LG"]);
+        assert_eq!([None, Some("Color LCD")].map(|told| name_of(told, true, "eDP-1")), ["", "Color LCD"]);
+        assert!(BUILT_IN.contains(&name_of(Some(""), true, "eDP-1").as_str()));
+        assert_eq!(seen_of(&[named("DP-3", "DP-3")], "all, -LG"), [true]);
     }
 
     /// Any list written by hand, of up to three words.

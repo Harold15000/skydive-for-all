@@ -22,11 +22,10 @@ use windows::core::BOOL;
 
 use crate::core::clock::now_ms;
 use crate::core::geometry::Rect;
-use crate::core::screens::{BUILT_IN, Monitor, Room, id_of_interface, ids};
-use crate::locale::ui;
+use crate::core::screens::{Monitor, Room, id_of_interface, ids, name_of};
 
 /// One that has just been plugged in can take a moment to have its name: how often to ask for the ones that are missing, and for
-/// how long. Over remote desktop they never come.
+/// how long. Over remote desktop they never come. Until then, one that can be a monitor that is left out is not seen.
 const NAMES_AGAIN_MS: f64 = 2_000.0;
 const NAMES_GIVE_UP_MS: f64 = 10_000.0;
 
@@ -75,8 +74,9 @@ impl Monitors {
         let (now, is_new) = (now_ms(), known.places != places);
         if is_new || known.again_at.is_some_and(|at| now > at) {
             let since = if is_new { now } else { known.since };
-            let (monitors, is_complete) = named(&places);
-            let again_at = (!is_complete && now - since < NAMES_GIVE_UP_MS).then_some(now + NAMES_AGAIN_MS);
+            let can_come = now - since < NAMES_GIVE_UP_MS;
+            let (monitors, is_complete) = named(&places, can_come);
+            let again_at = (!is_complete && can_come).then_some(now + NAMES_AGAIN_MS);
             *known = Known { places, monitors, since, again_at };
         }
         known.places.iter().map(|p| HMONITOR(p.handle as _)).zip(known.monitors.iter().cloned()).collect()
@@ -174,26 +174,27 @@ fn text(units: &[u16]) -> String {
 }
 
 /// The monitors at these places, and whether the system said how to tell all of them apart. Over remote desktop it does not: they go
-/// by their output.
-fn named(places: &[Place]) -> (Vec<Monitor>, bool) {
+/// by their output. `can_come`: it can still say it, so what they are called is not known.
+fn named(places: &[Place], can_come: bool) -> (Vec<Monitor>, bool) {
     let names = names();
     let of = |place: &Place| names.get(&place.output);
     let interfaces: Vec<Option<String>> = places.iter().map(|p| of(p).and_then(|n| id_of_interface(&n.interface))).collect();
     let is_complete = interfaces.iter().all(Option::is_some);
     let raw: Vec<String> = places
         .iter()
-        .zip(interfaces)
-        .map(|(place, interface)| interface.unwrap_or_else(|| place.output.rsplit('\\').next().unwrap_or_default().to_string()))
+        .zip(&interfaces)
+        .map(|(place, interface)| {
+            interface.clone().unwrap_or_else(|| place.output.rsplit('\\').next().unwrap_or_default().to_string())
+        })
         .collect();
     let monitors = places
         .iter()
+        .zip(&interfaces)
         .zip(ids(&raw))
-        .map(|(place, id)| {
-            let name = match of(place) {
-                Some(names) if !names.shown.is_empty() => names.shown.clone(),
-                Some(names) if names.is_built_in => ui().text(BUILT_IN[0], BUILT_IN[1]).to_string(),
-                _ => id.clone(),
-            };
+        .map(|((place, interface), id)| {
+            let names = of(place);
+            let told = (interface.is_some() || !can_come).then(|| names.map_or("", |n| &n.shown));
+            let name = name_of(told, names.is_some_and(|n| n.is_built_in), &id);
             Monitor { id, name, rect: place.rect, width: place.rect.w as u32, height: place.rect.h as u32, scale: scale(place) }
         })
         .collect();
@@ -275,11 +276,23 @@ mod tests {
         let monitors = Monitors::default();
         let first = monitors.now();
         for (handle, monitor) in &first {
-            assert!(!monitor.id.is_empty() && !monitor.id.contains([',', '#']) && !monitor.name.is_empty(), "{monitor:?}");
+            assert!(!monitor.id.is_empty() && !monitor.id.contains([',', '#']), "{monitor:?}");
             assert_eq!(bounds(*handle), Some(monitor.rect));
             assert_eq!(monitors.handle(monitor), Some(*handle));
             assert_eq!(room_at(monitor.rect).map(|r| r.scale), Some(monitor.scale));
         }
         assert_eq!(monitors.now(), first);
+        assert!(named(&places(), false).0.iter().all(|m| !m.name.is_empty()));
+    }
+
+    /// Its id is not its own yet, so whoever has left it out by the one that it has would see it.
+    #[test]
+    fn a_monitor_that_the_system_does_not_know_yet_has_no_name() {
+        let rect = Rect::new(9_000.0, 0.0, 100.0, 100.0);
+        let new = Place { handle: 0, rect, free: rect, dpi: 96, output: r"\\.\DISPLAY99".into() };
+        for (can_come, name) in [(true, ""), (false, "DISPLAY99")] {
+            let (monitors, is_complete) = named(std::slice::from_ref(&new), can_come);
+            assert_eq!((monitors[0].id.as_str(), monitors[0].name.as_str(), is_complete), ("DISPLAY99", name, false));
+        }
     }
 }

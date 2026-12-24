@@ -169,11 +169,12 @@ impl FrameSource for Captures {
         screens
             .into_iter()
             .zip(places)
-            .map(|(s, place)| Listed {
-                has_user: user.as_ref() == Some(&s.monitor.id),
-                is_seen: s.frames.is_some(),
-                monitor: s.monitor,
-                place,
+            .map(|(s, place)| {
+                let mut monitor = s.monitor;
+                if monitor.name.is_empty() {
+                    monitor.name.clone_from(&monitor.id);
+                }
+                Listed { has_user: user.as_ref() == Some(&monitor.id), is_seen: s.frames.is_some(), monitor, place }
             })
             .collect()
     }
@@ -284,6 +285,38 @@ mod tests {
                 assert_eq!(seen(&captures.screens()), [("eDP-1", false), ("DP-1", true)], "{written}: «{name}»");
             }
             assert_eq!(desk.ids(), ["DP-1"], "{written}");
+        }
+    }
+
+    /// The system can take a moment to say what one that has just been plugged in is called. Until then it can be the one left out.
+    #[test]
+    fn one_whose_name_is_not_known_yet_is_not_captured_if_it_can_be_the_one_left_out() {
+        for (written, came, is_seen) in [
+            ("all, -LG", "LG UltraFine", false),
+            ("all, -LG", "DELL U2720Q", true),
+            // By the id of one that is not plugged in: on Windows, the new one has another id until the system tells its own.
+            ("all, -GSM5B08-5-2c3a-UID4353", "DELL U2720Q", true),
+        ] {
+            let new = Monitor { name: String::new(), ..monitor("37D8832A-2D66", 192.0) };
+            let desk = Desk::with(vec![monitor("DP-1", 0.0), new], "DP-1");
+            let captures = captures(&desk);
+            captures.obey(Arc::new(move || Rules { seen: Seen::parse(written), ..Rules::default() }));
+            captures.wake();
+            assert_eq!(seen(&captures.screens()), [("DP-1", true), ("37D8832A-2D66", false)], "{written}");
+            assert_eq!(desk.ids(), ["DP-1"], "{written}");
+            // Nobody sees one without a name.
+            assert_eq!(captures.listed()[1].monitor.name, "37D8832A-2D66");
+            desk.plugged.lock().unwrap()[1].name = came.into();
+            assert_eq!(seen(&captures.screens()), [("DP-1", true), ("37D8832A-2D66", is_seen)], "{written}: «{came}»");
+            assert_eq!(captures.listed()[1].monitor.name, came);
+        }
+        // It bothers nobody who leaves out none, or only one that is there.
+        for (written, is_first_seen) in [("all", true), ("all, -DP-1", false), ("DP-1, 37D8832A-2D66", true)] {
+            let new = Monitor { name: String::new(), ..monitor("37D8832A-2D66", 192.0) };
+            let desk = Desk::with(vec![monitor("DP-1", 0.0), new], "DP-1");
+            let captures = captures(&desk);
+            captures.obey(Arc::new(move || Rules { seen: Seen::parse(written), ..Rules::default() }));
+            assert_eq!(seen(&captures.screens()), [("DP-1", is_first_seen), ("37D8832A-2D66", true)], "{written}");
         }
     }
 
