@@ -465,8 +465,10 @@ impl Executor {
         if !is_watched && command.sends_input() && !matches!(command, Command::OpenApp(_)) {
             return Err(Rejection::StreamStalled.into());
         }
+        // The windows of the app as the newest image can still have them: they change size with what they say, and one steps aside.
+        let mut own: Vec<Rect> = ctx.windows.iter().filter(|w| w.is_own).map(|w| w.bounds).collect();
         if command.is_pointer() || command.is_scroll() {
-            self.clear_capsule(&points)?;
+            own.extend(self.clear_capsule(&points)?);
         }
         // While the button is held, the dragged item moves with the pointer: what is in front says nothing.
         let holding = self.gate.is_holding();
@@ -558,7 +560,9 @@ impl Executor {
             }
         }
         let seen = self.waits_from(ctx);
-        let own = if command.sends_input() { self.own_windows() } else { vec![] };
+        if command.sends_input() {
+            own.extend(self.own_windows());
+        }
         self.inject(command, &points, &target, &seen, ctx)?;
         if command.sends_input() {
             self.note_sent(step, latest.clone(), own);
@@ -1103,26 +1107,25 @@ where it should be",
     }
 
     /// The capsule covers a point the model wants to reach: it moves aside, and the command proceeds when the window
-    /// list no longer shows it there. If it persists after half a second, the usual checks reject the command.
-    fn clear_capsule(&self, points: &[Point]) -> Result<(), Refusal> {
+    /// list no longer shows it there. If it persists after half a second, the usual checks reject the command. It returns
+    /// where it was, if it had to move.
+    fn clear_capsule(&self, points: &[Point]) -> Result<Option<Rect>, Refusal> {
         if points.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
-        let Some(id) = self.desktop.capsule_window() else { return Ok(()) };
-        let covers = || {
-            let windows = self.desktop.windows();
-            points.iter().any(|p| windows.iter().any(|w| w.id == id && w.bounds.contains(*p)))
+        let Some(id) = self.desktop.capsule_window() else { return Ok(None) };
+        let covering = || {
+            let capsule = self.desktop.windows().into_iter().find(|w| w.id == id)?.bounds;
+            points.iter().any(|p| capsule.contains(*p)).then_some(capsule)
         };
-        if !covers() {
-            return Ok(());
-        }
+        let Some(was) = covering() else { return Ok(None) };
         self.desktop.move_capsule_aside();
         let deadline = now_ms() + 500.0;
-        while covers() && now_ms() < deadline {
+        while covering().is_some() && now_ms() < deadline {
             sleep_ms(10.0);
             self.user()?;
         }
-        Ok(())
+        Ok(Some(was))
     }
 
     /// The quick check: the newest frame in memory against what the model saw, plus the window under the point.
@@ -1884,6 +1887,14 @@ mod tests {
         /// The apps that would open a file, and how it was asked.
         opens: Vec<String>,
         asked: Mutex<Vec<Opening>>,
+        /// Where the capsule goes when it steps aside. None: there is no capsule.
+        aside: Mutex<Option<Rect>>,
+    }
+
+    const CAPSULE: u64 = 9;
+
+    fn capsule(bounds: Rect) -> WindowStamp {
+        WindowStamp { id: CAPSULE, pid: 1, bounds, is_own: true, layer: 1 }
     }
 
     const DISPLAY: Rect = Rect::new(0.0, 0.0, 400.0, 200.0);
@@ -1932,6 +1943,13 @@ mod tests {
             self.asked.lock().unwrap().push(how.clone());
             self.opens.clone()
         }
+        fn capsule_window(&self) -> Option<u64> {
+            self.aside.lock().unwrap().map(|_| CAPSULE)
+        }
+        fn move_capsule_aside(&self) {
+            let Some(there) = *self.aside.lock().unwrap() else { return };
+            self.windows.lock().unwrap().iter_mut().filter(|w| w.id == CAPSULE).for_each(|w| w.bounds = there);
+        }
     }
 
     fn setup(window_pid: Pid) -> (Executor, Arc<Recorder>, Arc<Frames>, StepContext) {
@@ -1954,6 +1972,7 @@ mod tests {
             under: Mutex::new(Target::default()),
             opens: opens.iter().map(|s| s.to_string()).collect(),
             asked: Mutex::new(Vec::new()),
+            aside: Mutex::default(),
         });
         let recorder = Arc::new(Recorder::default());
         let gate = Arc::new(Gate::new());
@@ -2427,8 +2446,12 @@ mod tests {
 
     /// From now on the screen is grey, with something dark there.
     fn show(frames: &Frames, area: Rect) {
+        show_all(frames, &[area]);
+    }
+
+    fn show_all(frames: &Frames, areas: &[Rect]) {
         let mut image = Bgra::filled(400, 200, 200, 200, 200);
-        image.fill_rect(area, 40, 40, 40);
+        areas.iter().for_each(|area| image.fill_rect(*area, 40, 40, 40));
         sleep_ms(2.0);
         *frames.0.lock().unwrap() = Some(Arc::new(Frame::from_image(image, DISPLAY, now_ms())));
     }
@@ -2566,13 +2589,52 @@ mod tests {
     #[test]
     fn the_windows_of_the_app_answer_nothing() {
         let (mut exec, _, frames, ctx, desktop) = setup_with(7, &[]);
-        let capsule = WindowStamp { id: 9, pid: 1, bounds: Rect::new(150.0, 0.0, 100.0, 30.0), is_own: true, layer: 1 };
-        desktop.windows.lock().unwrap().push(capsule);
+        desktop.windows.lock().unwrap().push(capsule(Rect::new(150.0, 0.0, 100.0, 30.0)));
         assert!(exec.perform(&Step::parse("key enter").unwrap(), &ctx).ran());
         show(&frames, Rect::new(160.0, 8.0, 80.0, 12.0));
         assert!(!exec.has_answered());
         show(&frames, Rect::new(160.0, 100.0, 80.0, 12.0));
         assert!(exec.has_answered());
+    }
+
+    /// Where a click has to go, it steps aside, to the other end of the screen. The newest image by then is the one from before that,
+    /// also for what is written right after the click.
+    #[test]
+    fn the_capsule_that_steps_aside_is_no_answer() {
+        const TOP: Rect = Rect::new(140.0, 4.0, 120.0, 14.0);
+        const BOTTOM: Rect = Rect::new(140.0, 180.0, 120.0, 14.0);
+        for lines in [&["click 200 10"][..], &["click 200 10", "type hello"]] {
+            let (mut exec, _, frames, mut ctx, desktop) = setup_with(7, &[]);
+            desktop.windows.lock().unwrap().insert(0, capsule(TOP));
+            *desktop.aside.lock().unwrap() = Some(BOTTOM);
+            show(&frames, TOP);
+            ctx.frame = frames.latest().unwrap();
+            for line in lines {
+                let outcome = exec.perform(&Step::parse(line).unwrap(), &ctx);
+                assert!(outcome.ran(), "{line}: {outcome:?}");
+            }
+            assert!(!exec.has_answered(), "nothing has been painted");
+            show(&frames, BOTTOM);
+            assert!(!exec.has_answered(), "{lines:?}: only the capsule has moved");
+            show_all(&frames, &[BOTTOM, Rect::new(150.0, 100.0, 80.0, 12.0)]);
+            assert!(exec.has_answered(), "{lines:?}");
+        }
+    }
+
+    /// It takes more or less room with what it says. The newest image when something is sent can be from when it said another thing.
+    #[test]
+    fn the_capsule_that_changes_size_is_no_answer() {
+        const THINKING: Rect = Rect::new(100.0, 4.0, 200.0, 24.0);
+        const WORKING: Rect = Rect::new(170.0, 4.0, 60.0, 14.0);
+        let (mut exec, _, frames, mut ctx, desktop) = setup_with(7, &[]);
+        desktop.windows.lock().unwrap().insert(0, capsule(THINKING));
+        show(&frames, THINKING);
+        (ctx.frame, ctx.windows) = (frames.latest().unwrap(), Arc::new(desktop.windows()));
+        desktop.windows.lock().unwrap()[0] = capsule(WORKING);
+        assert!(exec.perform(&Step::parse("key enter").unwrap(), &ctx).ran());
+        show(&frames, WORKING);
+        assert!(!exec.has_answered());
+        assert!(exec.is_as_seen(&ctx.frame), "the user has done nothing either");
     }
 
     #[test]
