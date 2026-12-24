@@ -1371,7 +1371,7 @@ where it should be",
                     if is_blocked_chord(chord) {
                         return Err(refuse("blocked_key", "that shortcut is off limits", Rejection::BlockedKey));
                     }
-                    if can_copy_any_screen(self.os, chord) &&self.frames.screens().iter().any(|s| s.frames.is_none()) {
+                    if can_copy_any_screen(self.os, chord) && self.frames.screens().iter().any(|s| s.frames.is_none()) {
                         return Err(refuse("hidden_screen", COPIES_HIDDEN, Rejection::HiddenScreen));
                     }
                 }

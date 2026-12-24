@@ -273,9 +273,9 @@ impl Picture {
         found
     }
 
-    /// Whether the page brought it here from another place of an earlier image, or it was here with other edges. If what was in that
-    /// place goes on there, this is another one with the same name. So it is if that was clicked: it is what brought this one.
-    /// `was_clicked` is told how far that place is, in the image that the model sees.
+    /// Whether the page brought it here from another place of an earlier image. If what was in that place goes on there, this is
+    /// another one with the same name. So it is if that was clicked: it is what brought this one. `was_clicked` is told how far that
+    /// place is, in the image that the model sees.
     fn has_moved(&self, earlier: &Frame, now: &Frame, was_clicked: &dyn Fn(f64, f64) -> bool) -> bool {
         // A big one, among several.
         let hands = if self.screen.0 * self.screen.1 >= 1 << 20 { 4 } else { 1 };
@@ -286,9 +286,8 @@ impl Picture {
             looking.into_iter().flat_map(|hand| hand.join().unwrap()).collect()
         });
         places.into_iter().any(|(x, y)| {
-            let (right, down) = (x - self.corner.0, y - self.corner.1);
-            let is_here = right.abs() <= self.near() && down.abs() <= self.near();
-            is_here || !(self.is_at(screen(now).0, x, y) || was_clicked(right as f64 / self.scale, down as f64 / self.scale))
+            let (right, down) = ((x - self.corner.0) as f64 / self.scale, (y - self.corner.1) as f64 / self.scale);
+            !(self.is_at(screen(now).0, x, y) || was_clicked(right, down))
         })
     }
 
