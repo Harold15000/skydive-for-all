@@ -248,6 +248,31 @@ fn what_is_clicked_for_them_waits_until_the_hand_that_goes_round_something_rests
     s.run.shutdown();
 }
 
+/// Nobody goes round anything after the sentence. From then on, their hand takes control if it goes on.
+#[test]
+fn what_is_clicked_for_them_does_not_wait_for_their_hand_once_they_have_said_it() {
+    use super::watch::Raw;
+    let is_soon = |_| {
+        // The model gets the sentence again when it is over, with what they went round.
+        let (s, mut hands, ticket) = saying(&["click 100 50\ndone", "click 100 50\ndone"]);
+        hands.go_round(|i| {
+            if i == 4 {
+                s.run.bridge.partial("Click on this.", ticket, true);
+            }
+        });
+        let moved = now_ms();
+        hands.do_this(Raw::Move { at: crate::core::geometry::Point::new(250.0, 150.0), own: false });
+        s.run.bridge.submit("Click on this.", ticket, true, None);
+        assert!(until(|| !s.sink.0.lock().unwrap().is_empty()), "{:?}", s.events.lock().unwrap());
+        let is_soon = now_ms() - moved < crate::core::marks::HAND_RESTS_MS;
+        s.wait_for(EventKind::Finished);
+        s.run.shutdown();
+        is_soon
+    };
+    // A computer with too much to do can take that long by itself, but not always.
+    assert!((0..5).any(is_soon));
+}
+
 #[test]
 fn while_they_talk_anything_else_that_they_do_takes_control() {
     use super::watch::Raw;
