@@ -9,6 +9,7 @@
 //! Something also changes for Windows when it is a window that is left out of the images, as each time that a mark moves: another
 //! frame, all the same. The graphics card says it, with a small copy of each one (`glance`).
 
+use std::cell::OnceCell;
 use std::sync::Arc;
 
 use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
@@ -170,9 +171,10 @@ impl Levels {
 
 /// What the frames of a size go through to be read.
 struct Copies {
-    size: (u32, u32),
+    desc: D3D11_TEXTURE2D_DESC,
     whole: ID3D11Texture2D,
-    levels: Option<Levels>,
+    /// Made when they are needed: the first frame does without them. None: this card cannot.
+    levels: OnceCell<Option<Levels>>,
     /// How many whole ones have been read.
     #[cfg(test)]
     reads: usize,
@@ -181,9 +183,9 @@ struct Copies {
 impl Copies {
     fn of(d3d: &D3d, desc: &D3D11_TEXTURE2D_DESC) -> Result<Copies, String> {
         Ok(Copies {
-            size: (desc.Width, desc.Height),
+            desc: *desc,
             whole: d3d.staging(desc)?,
-            levels: Levels::of(d3d, desc),
+            levels: OnceCell::new(),
             #[cfg(test)]
             reads: 0,
         })
@@ -205,16 +207,17 @@ impl Arrived for InCard<'_> {
     }
 
     fn small(&mut self, last: &mut Vec<u8>) -> Option<bool> {
-        let (levels, texture) = (self.copies.levels.as_ref()?, self.texture?);
+        let (d3d, desc, texture) = (self.d3d, &self.copies.desc, self.texture?);
+        let levels = self.copies.levels.get_or_init(|| Levels::of(d3d, desc)).as_ref()?;
         // SAFETY: textures of our device. The first level is of the size and the format of `texture`, and `small`, of its own.
         unsafe {
-            let context = &self.d3d.context;
+            let context = &d3d.context;
             context.CopySubresourceRegion(&levels.texture, 0, 0, 0, 0, texture, 0, None);
             context.GenerateMips(&levels.view);
             context.CopySubresourceRegion(&levels.small, 0, 0, 0, 0, &levels.texture, levels.level, None);
         }
         let (row, rows) = (levels.size.0 as usize * 4, levels.size.1 as usize);
-        let is_new = self.d3d.read(&levels.small, levels.size, |pitch, bytes| {
+        let is_new = d3d.read(&levels.small, levels.size, |pitch, bytes| {
             let is_new = last.len() != row * rows || !are_same_rows(last, row, pitch, bytes);
             if is_new {
                 *last = copy_rows(std::mem::take(last), row, pitch, bytes, rows);
@@ -222,7 +225,7 @@ impl Arrived for InCard<'_> {
             is_new
         });
         if is_new.is_err() {
-            self.copies.levels = None;
+            self.copies.levels = OnceCell::from(None);
         }
         is_new.ok()
     }
@@ -232,7 +235,7 @@ impl Arrived for InCard<'_> {
         (self.copies.reads += 1);
         let (context, whole) = (&self.d3d.context, &self.copies.whole);
         // SAFETY: textures of our device, all of the same size and format.
-        match (self.texture, &self.copies.levels) {
+        match (self.texture, self.copies.levels.get().and_then(Option::as_ref)) {
             (Some(texture), _) => unsafe { context.CopySubresourceRegion(whole, 0, 0, 0, 0, texture, 0, None) },
             (None, Some(levels)) => unsafe { context.CopySubresourceRegion(whole, 0, 0, 0, 0, &levels.texture, 0, None) },
             (None, None) => return Err("capture: no image".into()),
@@ -259,7 +262,7 @@ impl Reader {
         // SAFETY: a texture of our device.
         unsafe { texture.GetDesc(&mut desc) };
         let size = (desc.Width, desc.Height);
-        let copies = match self.copies.take().filter(|c| c.size == size) {
+        let copies = match self.copies.take().filter(|c| (c.desc.Width, c.desc.Height) == size) {
             Some(copies) => copies,
             None => Copies::of(d3d, &desc)?,
         };
@@ -538,9 +541,11 @@ mod tests {
             };
             let (seen, reads) = look(&page, 0.0);
             assert!(seen.as_deref() == Some(&page) && reads == 1, "{name}: the first one, as it is");
+            let (seen, reads) = look(&page, 1.0);
+            assert!(seen.is_none() && reads == 2, "{name}: the second one is to know its small copy");
             for i in 1..=40 {
                 let (seen, reads) = look(&page, 20.0 * f64::from(i));
-                assert!(seen.is_none() && reads == 1, "{name}: one like the last one");
+                assert!(seen.is_none() && reads == 2, "{name}: one like the last one");
             }
             let changes = [
                 ("a text cursor", Rect::new(1703.0, 500.0, 2.0, 24.0), 0),
@@ -551,7 +556,7 @@ mod tests {
                 let mut image = page.clone();
                 image.fill_rect(at, grey, grey, grey);
                 let (seen, reads) = look(&image, 900.0 + i as f64);
-                assert!(seen.as_deref() == Some(&image) && reads == i + 2, "{name}: {what}");
+                assert!(seen.as_deref() == Some(&image) && reads == i + 3, "{name}: {what}");
             }
         }
     }
@@ -561,7 +566,9 @@ mod tests {
         for (name, d3d) in cards() {
             let mut reader = Reader::default();
             let mut image = page(1920, 1080, 0);
-            assert!(reader.look(&d3d, &in_card(&d3d, &image), all_of(&image), 0.0).expect(name).is_some());
+            for is_first in [true, false] {
+                assert_eq!(reader.look(&d3d, &in_card(&d3d, &image), all_of(&image), 0.0).expect(name).is_some(), is_first, "{name}");
+            }
             image.fill_rect(Rect::new(1801.0, 1031.0, 1.0, 1.0), 249, 250, 250);
             assert!(reader.look(&d3d, &in_card(&d3d, &image), all_of(&image), 16.0).expect(name).is_none(), "{name}");
             // Its texture is no longer there, and no other one comes.
@@ -618,7 +625,7 @@ mod tests {
                 // SAFETY: a texture of our device.
                 unsafe { frames[0].GetDesc(&mut desc) };
                 ms("read whole each time, as before", &mut |i| {
-                    let mut copies = Copies { size: (w, h), whole: d3d.staging(&desc).expect("staging"), levels: None, reads: 0 };
+                    let mut copies = Copies::of(&d3d, &desc).expect("a texture");
                     let mut image = InCard { d3d: &d3d, copies: &mut copies, texture: Some(&frames[0]), size: (w, h) };
                     for_the_model(Arc::new(image.whole(Vec::new()).expect("whole")), i);
                 });

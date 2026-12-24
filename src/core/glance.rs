@@ -55,10 +55,12 @@ pub struct Glance {
 impl Glance {
     /// An image has come. It, if there is something new in it.
     pub fn look(&mut self, image: &mut impl Arrived, now: f64) -> Result<Option<Arc<Bgra>>, String> {
-        let is_another = self.last.as_ref().is_none_or(|l| (l.width, l.height) != image.size());
-        // Its small copy is kept in any case, for the next one.
-        let is_new = self.is_blind || image.small(&mut self.small).unwrap_or(true);
-        if is_new || is_another {
+        if self.last.as_ref().is_none_or(|last| (last.width, last.height) != image.size()) {
+            // Somebody is waiting for this one: its small copy would tell nothing, and it takes a while.
+            self.small.clear();
+            return self.read(image);
+        }
+        if self.is_blind || image.small(&mut self.small).unwrap_or(true) {
             return self.read(image);
         }
         self.unsure_since.get_or_insert(now);
@@ -200,10 +202,20 @@ pub mod tests {
         Card { image, small: Some(small), is_near: false, reads: 0 }
     }
 
+    /// What has seen the page, and its small copy.
+    fn knows_the_page() -> Glance {
+        let mut glance = Glance::default();
+        for is_first in [true, false] {
+            let mut page = card(page());
+            assert_eq!(glance.look(&mut page, 0.0).unwrap().is_some(), is_first);
+            assert_eq!(page.reads, 1);
+        }
+        glance
+    }
+
     /// That image comes after the page: if it is seen as something new, and how many times it was read.
     fn after_the_page(change: impl Fn(&mut Bgra)) -> (bool, usize) {
-        let mut glance = Glance::default();
-        assert!(glance.look(&mut card(page()), 0.0).unwrap().is_some(), "nothing is known before the first one");
+        let mut glance = knows_the_page();
         let mut image = page();
         change(&mut image);
         let mut next = card(image);
@@ -215,6 +227,24 @@ pub mod tests {
     #[test]
     fn an_image_like_the_last_one_is_not_read() {
         assert_eq!(after_the_page(|_| {}), (false, 0));
+    }
+
+    #[test]
+    fn the_first_one_is_not_made_to_wait_for_its_small_copy() {
+        struct First(Card);
+        impl Arrived for First {
+            fn size(&self) -> (u32, u32) {
+                self.0.size()
+            }
+            fn small(&mut self, _: &mut Vec<u8>) -> Option<bool> {
+                panic!("nothing is known to compare it with");
+            }
+            fn whole(&mut self, memory: Vec<u8>) -> Result<Bgra, String> {
+                self.0.whole(memory)
+            }
+        }
+        let mut glance = Glance::default();
+        assert!(glance.look(&mut First(card(page())), 0.0).unwrap().is_some());
     }
 
     #[test]
@@ -255,8 +285,7 @@ pub mod tests {
 
     #[test]
     fn what_is_too_small_is_found_later_even_if_nothing_else_comes() {
-        let mut glance = Glance::default();
-        glance.look(&mut card(page()), 0.0).unwrap();
+        let mut glance = knows_the_page();
         // One pixel, one level.
         let mut image = page();
         image.fill_rect(Rect::new(1501.0, 1031.0, 1.0, 1.0), 254, 255, 255);
@@ -273,9 +302,7 @@ pub mod tests {
 
     #[test]
     fn while_something_of_the_app_moves_one_a_second_is_read() {
-        let (mut glance, mut same) = (Glance::default(), card(page()));
-        assert!(glance.look(&mut same, 0.0).unwrap().is_some());
-        same.reads = 0;
+        let (mut glance, mut same) = (knows_the_page(), card(page()));
         // Ten seconds, sixty images each.
         for i in 1..=600 {
             assert!(glance.look(&mut same, f64::from(i) * 1000.0 / 60.0).unwrap().is_none());
@@ -339,8 +366,7 @@ pub mod tests {
                 Err("the device was lost".into())
             }
         }
-        let mut glance = Glance::default();
-        glance.look(&mut card(page()), 0.0).unwrap();
+        let mut glance = knows_the_page();
         let another = || card(Bgra::filled(1920, 1080, 9, 9, 9));
         assert!(glance.look(&mut Broken(another()), 16.0).is_err());
         assert!(glance.look(&mut another(), 33.0).unwrap().is_some());
