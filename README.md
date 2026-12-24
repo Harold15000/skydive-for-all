@@ -240,10 +240,7 @@ them, and never share your API key or the file `token`.
 
 ## Credits
 
-Skydive for All is a port to Rust, for Windows, macOS and Linux, of
-[Open Voice Cursor](https://github.com/voice-cursor/open-voice-cursor), by WithAlign AI: its task loop, its command language,
-its safety rules and its voice engine come from there. The Windows side builds on
-[Freefall](https://github.com/walidboulanouar/freefall). Thank you to both. Their notices are in [NOTICE](NOTICE).
+Skydive for All builds on ideas from other open source projects. Their licence notices are in [NOTICE](NOTICE).
 
 It is an independent project, not affiliated with OpenAI.
 
