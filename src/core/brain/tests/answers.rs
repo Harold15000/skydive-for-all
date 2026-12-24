@@ -2,11 +2,20 @@
 //! draws does not, nor what the pointer does on its own, nor what comes of an earlier command.
 
 use super::behind::{Screen, is_check, quiet};
+use super::several::{over, turns};
 use super::*;
 use crate::core::geometry::Rect;
 use crate::core::marks::{Cover, MarksView, Shown};
 use crate::core::screen::Bgra;
+use crate::core::testkit::{CALCULATOR, Several};
 use crate::overlay::{Canvas, Fonts, Where, cover, mark_bounds, plan};
+
+/// The nth request gets the nth reply, and after the last one, «done».
+fn replying(replies: &[&[&str]]) -> ScriptedModel {
+    let mut model = turns(replies);
+    model.line_ms = 5.0;
+    model
+}
 
 fn is_told(s: &Session) -> bool {
     s.kinds().contains(&EventKind::Told)
@@ -143,5 +152,32 @@ fn a_spotlight_hides_whether_it_answered() {
     view.go(Screen::with(60).image.clone());
     assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
     assert!(!is_told(&s), "{:?}", s.kinds());
+    s.brain.shutdown();
+}
+
+/// Told that it is done, a window of the task comes up late and does not listen yet. The user takes the mouse meanwhile.
+#[test]
+fn a_late_window_is_let_go_when_the_user_takes_the_mouse() {
+    let several = Several::three();
+    for screen in several.all.lock().unwrap().iter() {
+        screen.is_timed.store(true, Ordering::SeqCst);
+    }
+    let s = over(&several, replying(&[&["screen 3", "open_app Calculator"], &["click 30 60", "done"], &["wait 300"]]));
+    let bridge = crate::run::bridge::Bridge::new(s.brain.gate.clone(), Arc::downgrade(&s.brain.inner));
+    *s.desktop.opens_at.lock().unwrap() = Some(Rect::new(400.0, 0.0, 200.0, 150.0));
+    s.brain.submit("ábreme la calculadora en la pantalla de la derecha y púlsale el botón");
+    until("the click", || !s.sent().is_empty());
+    several.one("right").paint(0.5, 1.0, 60);
+    until("told", || is_told(&s));
+    s.desktop.deaf_for.store(1_000, Ordering::SeqCst);
+    s.desktop.bring(31, CALCULATOR, "calculatorapp", Rect::new(0.0, 0.0, 200.0, 150.0));
+    until("it is asked to move", || !s.desktop.moved.lock().unwrap().is_empty());
+    bridge.stop(Rejection::TakeoverMove);
+    // One that was already on its way.
+    sleep_ms(100.0);
+    let asked = s.desktop.moved.lock().unwrap().len();
+    sleep_ms(600.0);
+    assert_eq!(s.desktop.moved.lock().unwrap().len(), asked, "times it was asked to move after the user took the mouse");
+    s.ending();
     s.brain.shutdown();
 }

@@ -155,6 +155,8 @@ pub struct Executor {
     /// Fails when the user stopped, took control, or a new instruction arrived.
     pub check_user: UserCheck,
     pub drawn: Drawn,
+    /// The user knows that it is done, and has the computer in their hands or can have it. Not to be asked with the state locked.
+    pub is_handed_over: Box<dyn Fn() -> bool + Send>,
     /// How long the last quick guard took.
     pub guard_ms: Option<f64>,
     /// Actual input sent by the last command, even if it was partially rejected: (first, count).
@@ -324,6 +326,7 @@ impl Executor {
             os,
             check_user: Box::new(|| Ok(())),
             drawn: Box::new(|_| None),
+            is_handed_over: Box::new(|| false),
             guard_ms: None,
             posted: None,
             before_click: None,

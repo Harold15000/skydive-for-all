@@ -7,14 +7,14 @@ use crate::core::screens::{OpenOn, Rules, Seen};
 use crate::core::testkit::{CALCULATOR, CALCULATOR_WINDOW, OneScreen, Several};
 
 /// The nth request gets the nth reply; after the last one, «done».
-fn turns(replies: &[&[&str]]) -> ScriptedModel {
+pub(super) fn turns(replies: &[&[&str]]) -> ScriptedModel {
     let replies: Vec<Vec<String>> = replies.iter().map(|r| r.iter().map(|l| l.to_string()).collect()).collect();
     let next = std::sync::atomic::AtomicUsize::new(0);
     ScriptedModel::new(move |_| replies.get(next.fetch_add(1, Ordering::SeqCst)).cloned().unwrap_or_else(|| vec!["done".into()]))
 }
 
 /// A task on these monitors.
-fn over(several: &Arc<Several>, model: ScriptedModel) -> Session {
+pub(super) fn over(several: &Arc<Several>, model: ScriptedModel) -> Session {
     over_tuned(several, model, |_| {})
 }
 

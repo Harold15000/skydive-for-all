@@ -207,9 +207,10 @@ impl Executor {
         holding(&rects, &window.bounds).is_some_and(|at| rects[at] == display)
     }
 
-    /// The user stopped the order, or took over, since the app was asked for. New words do neither.
+    /// The user stopped the order, or took over, since the app was asked for. New words do neither. Once they know that it is done,
+    /// what they do stops nothing, but the computer is theirs again.
     fn is_called_off(&self) -> bool {
-        self.placing.as_ref().is_some_and(|placing| self.gate.was_stopped_since(placing.run))
+        self.placing.as_ref().is_some_and(|placing| self.gate.was_stopped_since(placing.run)) || (self.is_handed_over)()
     }
 
     /// False if the system does not move it, or if the user calls it off while it is asked to. New words do not leave it halfway:
@@ -222,10 +223,11 @@ impl Executor {
             if self.desktop.windows().iter().any(|w| w.id == window && self.is_on(w, display)) {
                 return true;
             }
+            sleep_ms(if has_listened { 10.0 } else { ASK_AGAIN_MS });
+            // Right before asking again: they can take the mouse while it waits.
             if now_ms() >= until || self.is_called_off() {
                 return false;
             }
-            sleep_ms(if has_listened { 10.0 } else { ASK_AGAIN_MS });
         }
     }
 }
