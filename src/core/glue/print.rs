@@ -25,8 +25,10 @@ const FEWEST_EDGES: usize = 20;
 const A_FEW: usize = 8;
 /// Pixels that are looked at for the edges of an area, about.
 const SAMPLES: f64 = 60_000.0;
-/// What is around it, in points: more if there is little to see.
+/// What is around it, in points: more if there is little to see. But with nothing up to here, a thing is known by itself: what is
+/// further may stay when it goes, as the frame of a browser and the desktop do.
 const RINGS: [f64; 5] = [60.0, 130.0, 280.0, 600.0, 20_000.0];
+const NEAR: f64 = 130.0;
 /// What is further, up to here, does not say where it is, but whether it can have gone so far: the rest of the page goes too.
 const WIDE: f64 = 420.0;
 const WIDE_EDGES: usize = 160;
@@ -320,7 +322,7 @@ impl Print {
     /// screen, or will not be seen, because of what the app itself draws. None if there is nothing to know it by.
     pub fn take(image: &Bgra, core: Rect, scale: f64, skips: Skips) -> Option<Print> {
         let small = |e: &Edge| !skips(e.x * SHRINK, e.y * SHRINK) && !skips((e.x + e.dx) * SHRINK, (e.y + e.dy) * SHRINK);
-        Print::of(image, core, scale, &|e| !e.is_of_the_app(skips), &small)
+        Print::of(image, core, scale, false, &|e| !e.is_of_the_app(skips), &small)
     }
 
     /// The one of a place that was `by` further in the image `before`, only of what is not where it was in the next one: what stays
@@ -329,7 +331,7 @@ impl Print {
         let small = Small::of(image);
         let is_small = |e: &Edge| !skips(e.x * SHRINK, e.y * SHRINK) && !e.is_at(&small, (0, 0));
         let place = Rect::new(core.x + f64::from(by.0), core.y + f64::from(by.1), core.w, core.h);
-        let mut print = Print::of(before, place, scale, &|e| !e.is_of_the_app(skips) && !e.is_at(image, (0, 0)), &is_small)?;
+        let mut print = Print::of(before, place, scale, true, &|e| !e.is_of_the_app(skips) && !e.is_at(image, (0, 0)), &is_small)?;
         let back = |edges: &mut Vec<Edge>, by: By| edges.iter_mut().for_each(|e| *e = e.back(by));
         back(&mut print.all.own, by);
         back(&mut print.all.small, (by.0 / SHRINK, by.1 / SHRINK));
@@ -338,19 +340,28 @@ impl Print {
         Some(print)
     }
 
-    /// Only of the edges that count, in the image and in the small one.
-    fn of(image: &Bgra, core: Rect, scale: f64, counts: &dyn Fn(&Edge) -> bool, small: &dyn Fn(&Edge) -> bool) -> Option<Print> {
+    /// Only of the edges that count, in the image and in the small one. `all_go`: they are all known to go together.
+    fn of(
+        image: &Bgra,
+        core: Rect,
+        scale: f64,
+        all_go: bool,
+        counts: &dyn Fn(&Edge) -> bool,
+        small: &dyn Fn(&Edge) -> bool,
+    ) -> Option<Print> {
         let (whole, reach) = (whole(image), reach(scale));
         let core = core.intersection(&whole)?;
         let is_in = |r: &Rect, e: &Edge| r.contains(Point::new(f64::from(e.x), f64::from(e.y)));
         let mut own = edges(image, &core, CORE_EDGES, reach, counts);
         own.iter_mut().for_each(|e| e.is_core = true);
-        let mut around = core;
-        for ring in RINGS {
-            let Some(area) = core.inset(-ring * scale).intersection(&whole) else { break };
+        let (mut around, mut is_alone) = (core, false);
+        for far in RINGS {
+            let Some(area) = core.inset(-far * scale).intersection(&whole) else { break };
             around = area;
             let ring = edges(image, &area, RING_EDGES, reach, |e| !is_in(&core, e) && counts(e));
-            if own.len() + ring.len() >= 2 * FEWEST_EDGES || area == whole {
+            let is_enough = own.len() + ring.len() >= 2 * FEWEST_EDGES || area == whole;
+            is_alone = !is_enough && !all_go && own.len() >= A_FEW && far >= NEAR;
+            if is_enough || is_alone {
                 own.extend(ring);
                 break;
             }
@@ -362,7 +373,7 @@ impl Print {
         let area = Rect::new(around.x / n, around.y / n, around.w / n, around.h / n);
         let small = edges(&Small::of(image), &area, CORE_EDGES, 1, small);
         let far = core.inset(-WIDE * scale).intersection(&whole).unwrap_or(whole);
-        let wide = edges(image, &far, WIDE_EDGES, reach, |e| !is_in(&around, e) && counts(e));
+        let wide = edges(image, &far, WIDE_EDGES, reach, |e| !is_alone && !is_in(&around, e) && counts(e));
         let all = Edges { own: mixed(own), small: mixed(small), wide };
         Some(Print { now: all.clone(), all, is_covered: false, core, scale })
     }

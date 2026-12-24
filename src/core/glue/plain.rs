@@ -19,6 +19,8 @@ const ANOTHER: i32 = 12;
 const REPLACED: f64 = 0.6;
 /// It is as it was if this much of it is.
 const AS_IT_WAS: f64 = 0.7;
+/// What has changed is not only a thing if it is this many times bigger.
+const AROUND: f64 = 4.0;
 /// A place is on the same paper as what goes if this much of it is written there.
 const SAME_PAPER: f64 = 0.25;
 /// What came out less than this before it went had been going from before.
@@ -67,6 +69,24 @@ impl Step {
             }
         }
         Step::Still { gone: gone.len(), come: box_of(&points(&come), 0).filter(|_| come.len() >= 2) }
+    }
+
+    /// Where what has gone went.
+    pub fn way(&self) -> Option<By> {
+        match self {
+            Step::Went(went) => Some(went.way),
+            _ => None,
+        }
+    }
+
+    /// What was in a place is not there any more, and neither is a good part of what was around it.
+    pub fn takes(&self, place: Rect) -> bool {
+        let area = match self {
+            Step::Went(went) => went.was,
+            Step::Other(area) => *area,
+            Step::Still { .. } => return false,
+        };
+        area.contains(place.middle()) && area.w * area.h >= AROUND * place.w * place.h
     }
 }
 
@@ -147,7 +167,7 @@ fn is_on_the_same(image: &Bgra, place: Rect, points: &[(i32, i32)]) -> bool {
     points.iter().filter(is_written).count() as f64 >= SAME_PAPER * points.len() as f64
 }
 
-fn moved(area: Rect, by: By) -> Rect {
+pub fn moved(area: Rect, by: By) -> Rect {
     Rect::new(area.x + f64::from(by.0), area.y + f64::from(by.1), area.w, area.h)
 }
 
@@ -403,7 +423,8 @@ mod tests {
         fn draw(&mut self, subject: Rect, seen: (&Arc<Bgra>, f64)) {
             let seen = Seen { image: seen.0.clone(), at: seen.1, display: DISPLAY, cover: None };
             let id = self.held.len() as u64 + 1;
-            let mark = Stuck { id, drawn_at: self.last.at, subject, anchor: subject.middle(), stick: Stick::Page, seen: Some(seen) };
+            let (anchor, stick) = (subject.middle(), Stick::Page);
+            let mark = Stuck { id, drawn_at: self.last.at, subject, anchor, stick, is_outside: false, seen: Some(seen) };
             let held = Held::new(mark, &self.last, None, &self.held);
             self.held.push(held);
         }

@@ -747,6 +747,8 @@ pub struct Stuck {
     pub subject: Rect,
     pub anchor: Point,
     pub stick: Stick,
+    /// Another program asked for it: it counts with the screen as it was then, and not with the image that the app had.
+    pub is_outside: bool,
     /// Only the first time.
     pub seen: Option<Seen>,
 }
@@ -1329,12 +1331,11 @@ impl Board {
         s.prune(now);
         let mut seen = std::mem::take(&mut s.seen);
         let mut take = |id: u64| seen.iter().position(|(other, _)| *other == id).map(|i| seen.swap_remove(i).1);
-        let stuck = |m: &Mark| Some((m.id, m.drawn_at, m.shape.subject(), m.shape.anchor(), s.sticks(m)?));
-        s.marks
-            .iter()
-            .filter_map(stuck)
-            .map(|(id, drawn_at, subject, anchor, stick)| Stuck { id, drawn_at, subject, anchor, stick, seen: take(id) })
-            .collect()
+        let mut stuck = |m: &Mark| {
+            let (subject, anchor, stick) = (m.shape.subject(), m.shape.anchor(), s.sticks(m)?);
+            Some(Stuck { id: m.id, drawn_at: m.drawn_at, subject, anchor, stick, is_outside: m.is_outside(), seen: take(m.id) })
+        };
+        s.marks.iter().filter_map(&mut stuck).collect()
     }
 
     /// Draws a mark (in desktop pixels) and returns its number.

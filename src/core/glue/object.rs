@@ -96,9 +96,10 @@ pub struct Chase {
     /// What was known a moment ago, and before, with how big it was, and when that was.
     kept: [Option<(Known, (f64, f64))>; 2],
     kept_at: f64,
-    /// How it looked when it was marked, by cells, and how much each one was of the thing.
+    /// How it looked when it was marked, by cells, how much each one was of the thing, and all of them.
     looked: Vec<f32>,
     own: Vec<f32>,
+    stands_out: f32,
     /// How much it looks like that now and lately, and when it was last looked at.
     like: f32,
     usual: f32,
@@ -246,6 +247,7 @@ impl Chase {
             kept_at: at,
             looked: Vec::new(),
             own: Vec::new(),
+            stands_out: 0.0,
             like: 2.0,
             usual: 2.0,
             at,
@@ -258,7 +260,7 @@ impl Chase {
         chase.learn((image, veil), &now, &spectra(&new), window, None);
         chase.kept[0] = Some((chase.knows.clone(), chase.size));
         chase.looked = new;
-        chase.own = chase.own(&now, window);
+        (chase.own, chase.stands_out) = chase.own(&now, window);
         // A plain area does not even look like itself: it has no edges to know it by.
         (chase.likeness(&chase.looked) > IS_IT + 1.0).then_some(chase)
     }
@@ -270,6 +272,16 @@ impl Chase {
     /// How big it is, in times what it was.
     pub fn grown(&self) -> f64 {
         self.size.0 / self.first.0
+    }
+
+    /// How much of what was marked has colours that what is around it does not have, from 0 to 1.
+    pub fn stands_out(&self) -> f32 {
+        self.stands_out
+    }
+
+    /// It is still where it was the last time.
+    pub fn is_in(&self, image: &Bgra, veil: &Veil) -> bool {
+        self.lost.is_none() && self.likeness(&cells(&sample(image, veil, self.middle, self.window(), S))) >= IS_IT
     }
 
     pub fn is_lost(&self) -> bool {
@@ -423,9 +435,9 @@ impl Chase {
         self.size = ((self.first.0 * k).max(LEAST_SIDE), (self.first.1 * k).max(LEAST_SIDE));
     }
 
-    /// How much each cell of what was marked is of the thing itself, by its colours. The box of whoever marks it takes a good part of
-    /// what is behind it, and that is around it as well.
-    fn own(&self, seen: &Sampled, window: (f64, f64)) -> Vec<f32> {
+    /// How much each cell of what was marked is of the thing itself, by its colours, and how much of all of it. The box of whoever marks
+    /// it takes a good part of what is behind it, and that is around it as well.
+    fn own(&self, seen: &Sampled, window: (f64, f64)) -> (Vec<f32>, f32) {
         let mut own = vec![0.0f32; CELLS];
         for (i, tone) in seen.tones.iter().enumerate() {
             let (a, b) = (self.knows.inside[*tone as usize], self.knows.around[*tone as usize]);
@@ -435,7 +447,8 @@ impl Chase {
         let own = blurred(&own, N, 1);
         let [xs, ys] = self.spans(window, 1.0).map(|s| s.start / 2..s.end.div_ceil(2));
         let (count, sum) = (xs.len() * ys.len(), ys.map(|y| own[y * N + xs.start..y * N + xs.end].iter().sum::<f32>()).sum::<f32>());
-        if sum < OWN_PART * count as f32 { vec![1.0; CELLS] } else { own }
+        let part = sum / count.max(1) as f32;
+        (if part < OWN_PART { vec![1.0; CELLS] } else { own }, part)
     }
 
     /// How much it looks like when it was marked: its edges, and all of it. Only what was marked: what is around it can be the same with

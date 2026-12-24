@@ -22,7 +22,7 @@ use super::marks::{Board, Cover, Follower, Stuck, Went};
 use super::screen::{Bgra, Eye, FrameSource, capture_at};
 use super::style::Stick;
 use hunt::{Hunt, Memory};
-use plain::{Plain, Step};
+use plain::{Plain, Step, moved};
 use print::{By, ENOUGH, Place, Print, SURE, Skips};
 
 /// How often the capture is asked to stay open.
@@ -69,6 +69,10 @@ const SOON_MS: f64 = 2_000.0;
 /// was nothing is what it is about. It is all there once it has not changed for a while.
 const COMES_OUT_MS: f64 = 2_000.0;
 const SETTLES_MS: f64 = 100.0;
+/// Another program that asks for a mark counts with what it has just put on the screen, which the app sees up to this long after.
+const ARRIVES_MS: f64 = 200.0;
+/// If it has only just begun to go, the next image says whether it goes on. It comes in less than this.
+const GOES_ON_MS: f64 = 100.0;
 /// An image has what the app draws as it was one of these times before it was taken.
 const PAINTED_MS: [f64; 3] = [0.0, 35.0, 70.0];
 
@@ -216,8 +220,9 @@ fn run(glue: &Glue, board: &Weak<Board>, frames: &Arc<dyn FrameSource>) {
     loop {
         let now = now_ms();
         // An image that does not come in a while is not about to: it says so when it does.
-        let is_waiting =
-            come.iter().any(|c| now - c.drawn_at < SOON_MS) || held.iter().any(Held::is_in_doubt) || hunts.iter().any(Hunt::is_unsure);
+        let is_waiting = come.iter().any(|c| now - c.drawn_at < SOON_MS)
+            || held.iter().any(|h| h.is_in_doubt(now))
+            || hunts.iter().any(|h| h.is_in_doubt(now));
         let is_idle = held.is_empty() && hunts.is_empty() && come.is_empty();
         let wait = match () {
             () if is_waiting => Some(30.0),
@@ -277,16 +282,19 @@ fn run(glue: &Glue, board: &Weak<Board>, frames: &Arc<dyn FrameSource>) {
             hunt.look_again(last.iter().find(|l| l.display == display), at, &|area, most| board.cover_in(at, display, area, most));
         }
         for look in news {
+            let before = last.iter().position(|l| l.display == look.display).map(|i| last.swap_remove(i));
             // What the app moves covers another part of the screen in each image.
             if !board.moving(look.at, look.display).is_empty()
                 && let Some(cover) = board.cover(look.at, look.display)
             {
                 held.iter_mut().filter(|h| h.display == look.display).for_each(|h| h.cover(&cover));
             }
-            let before = last.iter().position(|l| l.display == look.display).map(|i| last.swap_remove(i));
             last.retain(|l| l.display.intersection(&look.display).is_none());
             see(&mut held, &look, before.as_ref(), &drawn(&board, &look, before.as_ref()));
             for hunt in hunts.iter_mut().filter(|h| h.display == look.display) {
+                if let Some(before) = &before {
+                    hunt.rest(before, look.at, &|area, most| board.cover_in(before.at, look.display, area, most));
+                }
                 hunt.look(&look, &|area, most| board.cover_in(look.at, look.display, area, most));
             }
             late = (now_ms() - look.at).max(0.9 * late).clamp(0.0, LATE_MS);
@@ -318,6 +326,13 @@ fn run(glue: &Glue, board: &Weak<Board>, frames: &Arc<dyn FrameSource>) {
             held.push(Held::new(mark, look, cover.as_ref(), &held));
             is_changed = true;
         }
+        let now = now_ms();
+        for look in &last {
+            let is_there = |display: Rect| display == look.display;
+            held.iter_mut().filter(|h| is_there(h.display)).for_each(|h| h.rest(look, now - late, &drawn(&board, look, None)));
+            let covers = |area: Rect, most: f64| board.cover_in(now, look.display, area, most);
+            hunts.iter_mut().filter(|h| is_there(h.display)).for_each(|h| h.rest(look, now - late, &covers));
+        }
         if is_changed {
             for h in &mut held {
                 if let Some(cover) = covered(h.display) {
@@ -325,12 +340,11 @@ fn run(glue: &Glue, board: &Weak<Board>, frames: &Arc<dyn FrameSource>) {
                 }
             }
         }
-        let now = now_ms();
         if !glue.expects(now) && come.iter().all(|c| now - c.drawn_at >= SOON_MS) {
             memory.forget();
         }
         held.iter_mut().for_each(|h| h.decide(now, late));
-        if hunts.iter().any(|h| h.is_on(now)) || held.iter().any(|h| h.is_in_doubt() || now - h.moved_at < RECENT_MS) {
+        if hunts.iter().any(|h| h.is_on(now)) || held.iter().any(|h| h.is_in_doubt(now) || now - h.moved_at < RECENT_MS) {
             glue.busy_until.store((now + RECENT_MS).to_bits(), Ordering::SeqCst);
         }
         board.went(&held.iter().map(Held::news).chain(hunts.iter().map(Hunt::news)).collect::<Vec<_>>(), now);
@@ -370,6 +384,27 @@ fn drawn(board: &Board, look: &Look, before: Option<&Look>) -> impl Fn(i32, i32)
     }
 }
 
+/// The last image of a monitor before another one, and what has happened between the two: it is slow to know, and the same for all.
+struct Since<'a> {
+    before: &'a Look,
+    look: &'a Look,
+    step: &'a OnceCell<Step>,
+    guess: By,
+    scale: f64,
+    skips: Skips<'a>,
+}
+
+impl Since<'_> {
+    fn step(&self) -> &Step {
+        self.step.get_or_init(|| Step::between(&self.before.image, &self.look.image, self.guess, self.scale, self.skips))
+    }
+
+    /// What it was known by in the place of something that was `by` further, without what has stayed.
+    fn left(&self, core: Rect, by: By) -> Option<Print> {
+        Print::left(&self.before.image, &self.look.image, core, by, self.scale, self.skips)
+    }
+}
+
 /// Where each one is in a new image of its monitor. `before`: the last one that was looked at. `skips`: which pixels are not of the
 /// screen in one of the two.
 fn see(held: &mut [Held], look: &Look, before: Option<&Look>, skips: Skips) {
@@ -377,21 +412,22 @@ fn see(held: &mut [Held], look: &Look, before: Option<&Look>, skips: Skips) {
     let mut ways: Vec<By> = Vec::new();
     // The whole screen, once: it is the slow one.
     let mut can_search = true;
-    // What goes between the two images is the same for all of them.
     let step = OnceCell::new();
     for h in held.iter_mut().filter(|h| h.display == look.display) {
-        let was = h.by;
-        let (way, scale) = (h.way(look.at), h.sharp);
-        let since = before.filter(|b| h.plain.is_some() && b.monitor() == look.monitor());
-        let since = since.map(|b| (b, step.get_or_init(|| Step::between(&b.image, &look.image, way, scale, skips))));
-        h.look(look, since, &ways, &mut can_search, skips);
-        if h.lost.is_none() && h.by != was && !ways.contains(&h.by) {
+        if let Some(before) = before {
+            h.rest(before, look.at, skips);
+        }
+        let (was, guess, scale) = (h.by, h.way(look.at), h.sharp);
+        let before = before.filter(|b| b.monitor() == look.monitor());
+        let since = before.map(|before| Since { before, look, step: &step, guess, scale, skips });
+        h.look(look, since.as_ref(), &ways, &mut can_search, skips);
+        if h.is_known() && h.lost.is_none() && h.by != was && !ways.contains(&h.by) {
             ways.push(h.by);
         }
     }
     // If nobody knows where the ones on nothing have gone, another one that was next to them and has gone too says it.
     for i in 0..held.len() {
-        if held[i].plain.is_none() || held[i].display != look.display {
+        if held[i].plain.is_none() || !held[i].is_known() || held[i].display != look.display {
             continue;
         }
         if held[i].is_sure() {
@@ -416,8 +452,8 @@ impl Guide {
     /// The closest one that is known by itself.
     fn of(one: &Held, held: &[Held]) -> Option<Guide> {
         let far = |h: &Held| (h.place.x - one.place.x).abs() + (h.place.y - one.place.y).abs();
-        let is_known = |h: &&Held| h.plain.is_none() && h.print.is_some() && h.display == one.display && h.lost.is_none() && !h.is_away;
-        let best = held.iter().filter(is_known).min_by(|a, b| far(a).total_cmp(&far(b)))?;
+        let is_own = |h: &&Held| h.is_known() && h.plain.is_none() && h.print.is_some() && h.lost.is_none() && !h.is_away;
+        let best = held.iter().filter(|h| is_own(h) && h.display == one.display).min_by(|a, b| far(a).total_cmp(&far(b)))?;
         Some(Guide { of: (best.id, best.drawn_at), apart: (one.by.0 - best.by.0, one.by.1 - best.by.1) })
     }
 }
@@ -432,10 +468,27 @@ struct Lost {
     changes: u32,
 }
 
+/// What has happened to what a mark is about since another program asked for it, while the screen that it counted with may not have come.
+#[derive(Clone, Copy, Default)]
+struct Fresh {
+    /// In how many images it was somewhere else than in the one before.
+    steps: u32,
+    /// In one of them it was not there.
+    is_gone: bool,
+}
+
+impl Fresh {
+    /// What goes little by little was already there. What is somewhere else at once may have been put there just before.
+    fn is_going(&self) -> bool {
+        self.steps >= 2 && !self.is_gone
+    }
+}
+
 /// A mark, and what it is about.
 struct Held {
     id: u64,
     drawn_at: f64,
+    fresh: Option<Fresh>,
     display: Rect,
     /// How many pixels the images of its monitor have.
     pixels: (u32, u32),
@@ -467,6 +520,8 @@ struct Held {
     /// Where what it is about was last seen, besides what is around it. If it has gone on without it, it is behind something.
     bare_at: By,
     is_hidden: bool,
+    /// How much of what it is about was seen there in the last image: all of it, if there is too little to say.
+    whole: f64,
     lost: Option<Lost>,
     searched_at: f64,
     is_away: bool,
@@ -477,6 +532,15 @@ struct Held {
 impl Held {
     /// `cover`: what the marks cover now, where they come out in the captures.
     fn new(mark: Stuck, look: &Look, cover: Option<&Cover>, others: &[Held]) -> Held {
+        // Whoever has seen an image has chosen the place in it. The others count with the screen, and the image may be from before.
+        let counts_on_screen = mark.is_outside || mark.seen.is_none();
+        let mut held = Held::on(mark, look, cover, others);
+        held.fresh = (counts_on_screen && look.at < held.drawn_at + ARRIVES_MS).then(Fresh::default);
+        held
+    }
+
+    /// On the image where its place was chosen, if there is one, and on this one.
+    fn on(mark: Stuck, look: &Look, cover: Option<&Cover>, others: &[Held]) -> Held {
         let display = look.display;
         let scale = f64::from(look.image.width) / display.w.max(1.0);
         // The scale of the letters: a monitor twice as sharp has them twice as big.
@@ -491,6 +555,7 @@ impl Held {
         let mut held = Held {
             id: mark.id,
             drawn_at: mark.drawn_at,
+            fresh: None,
             display,
             pixels: look.monitor().1,
             since: look.at,
@@ -510,6 +575,7 @@ impl Held {
             sure_at: look.at,
             bare_at: (0, 0),
             is_hidden: false,
+            whole: 1.0,
             lost: None,
             searched_at: f64::NEG_INFINITY,
             is_away: false,
@@ -553,12 +619,43 @@ impl Held {
             plain_since = held.print.is_none().then_some(seen.at);
         }
         // The screen is another one already: it stays with what there is.
-        held.print = Print::take(&look.image, core, sharp, &|x, y| is_drawn(cover, x, y));
+        held.stays(look, &|x, y| is_drawn(cover, x, y));
         if let (None, Some(at)) = (&held.print, plain_since) {
             held.since = at;
         }
-        held.plain = held.print.as_ref().is_none_or(|p| !p.has_core()).then(|| Plain::new(&look.image, core));
         held
+    }
+
+    /// It is about what there is in its place in this image.
+    fn stays(&mut self, look: &Look, skips: Skips) {
+        self.print = Print::take(&look.image, self.core, self.sharp, skips);
+        self.plain = self.print.as_ref().is_none_or(|p| !p.has_core()).then(|| Plain::new(&look.image, self.core));
+    }
+
+    /// `last` was on the screen until then. If by then all that whoever asked for the mark counted with had come, it is about what
+    /// there is in its place, unless it has seen it go.
+    fn rest(&mut self, last: &Look, until: f64, skips: Skips) {
+        let Some(fresh) = self.fresh.filter(|_| until >= self.drawn_at + ARRIVES_MS) else { return };
+        if !fresh.is_going() && self.moved_at == last.at && until < last.at + GOES_ON_MS {
+            return;
+        }
+        self.fresh = None;
+        // What is around it does not say it: the frame of a browser and the desktop are always there.
+        let is_there = |print: &Print, least: f64| print.core_at(&last.image, (0, 0)).is_some_and(|like| like >= least);
+        let is_as_it_was = self.lost.is_none() && self.by == (0, 0) && self.print.as_ref().is_some_and(|p| is_there(p, SAME));
+        if fresh.is_going() || is_as_it_was {
+            return;
+        }
+        let was = (self.print.take(), self.plain.take());
+        (self.by, self.bare_at, self.speed, self.moved_at) = ((0, 0), (0, 0), (0.0, 0.0), f64::NEG_INFINITY);
+        (self.since, self.seen_at, self.sure_at, self.usual, self.whole) = (last.at, last.at, last.at, 1.0, 1.0);
+        (self.guide, self.lost, self.is_hidden, self.is_away, self.is_on_video) = (None, None, false, false, false);
+        self.stays(last, skips);
+        if self.plain.is_some() && was.0.as_ref().is_some_and(|p| is_there(p, SURE)) {
+            // With the mark itself over all of it, there is less to know it by than before.
+            (self.print, self.plain) = was;
+        }
+        self.came_at = self.plain.is_none().then_some(last.at);
     }
 
     /// How far it goes from its last image to this time.
@@ -600,6 +697,11 @@ impl Held {
         self.goes_along(look);
     }
 
+    /// It is known what it is about.
+    fn is_known(&self) -> bool {
+        self.fresh.is_none_or(|f| f.is_going())
+    }
+
     /// It is known where it is, or that it is out of view.
     fn is_sure(&self) -> bool {
         self.lost.is_none() && self.plain.as_ref().is_none_or(Plain::is_sure)
@@ -622,9 +724,9 @@ impl Held {
         (self.id, self.drawn_at) == (mark.id, mark.drawn_at)
     }
 
-    /// Whether it is still to be decided if it is in view.
-    fn is_in_doubt(&self) -> bool {
-        self.lost.is_some() && !self.is_away && !self.is_on_video
+    /// Whether it is still to be decided what it is about, or if it is in view.
+    fn is_in_doubt(&self, now: f64) -> bool {
+        self.fresh.is_some() && now - self.drawn_at < SOON_MS || self.lost.is_some() && !self.is_away && !self.is_on_video
     }
 
     fn found(&mut self, place: Place, look: &Look) {
@@ -645,7 +747,9 @@ impl Held {
             self.sure_at = at;
         }
         (self.lost, self.is_on_video) = (None, false);
-        self.is_hidden = match self.print.as_ref().and_then(|p| p.core_at(&look.image, self.by)) {
+        let core = self.print.as_ref().and_then(|p| p.core_at(&look.image, self.by));
+        self.whole = core.unwrap_or(1.0);
+        self.is_hidden = match core {
             Some(core) if core < HIDDEN => self.by != self.bare_at,
             Some(_) => {
                 self.bare_at = self.by;
@@ -656,15 +760,23 @@ impl Held {
         self.is_away = self.is_hidden;
     }
 
-    /// `since`: the last image that was looked at, and what has happened since then.
-    fn look(&mut self, look: &Look, since: Option<(&Look, &Step)>, ways: &[By], can_search: &mut bool, skips: Skips) {
-        if let (Some(plain), Some((before, step)), None) = (&mut self.plain, since, &self.lost) {
-            let is_there = plain.step(step, &before.image, &look.image, look.at);
-            let left = || Print::left(&before.image, &look.image, self.core, self.by, self.sharp, skips);
+    fn look(&mut self, look: &Look, since: Option<&Since>, ways: &[By], can_search: &mut bool, skips: Skips) {
+        // Nobody may have said what there was in between.
+        self.fresh = self.fresh.filter(|_| look.at < self.drawn_at + ARRIVES_MS + GOES_ON_MS);
+        let Some(Fresh { steps, is_gone }) = self.fresh else { return self.follow(look, since, ways, can_search, skips) };
+        let was = self.by;
+        self.follow(look, since, &[], &mut false, skips);
+        let is_there = self.lost.is_none() && self.whole >= SURE;
+        self.fresh = Some(Fresh { steps: steps + u32::from(self.by != was), is_gone: is_gone || !is_there });
+    }
+
+    fn follow(&mut self, look: &Look, since: Option<&Since>, ways: &[By], can_search: &mut bool, skips: Skips) {
+        if let (Some(plain), Some(since), None) = (&mut self.plain, since, &self.lost) {
+            let is_there = plain.step(since.step(), &since.before.image, &look.image, look.at);
             if is_there {
                 if plain.by() != (0, 0) && (self.by == (0, 0) || self.print.is_none()) {
                     // If it gets lost, what goes with it says where it is.
-                    self.print = left();
+                    self.print = since.left(self.core, self.by);
                 }
                 self.goes_along(look);
             }
@@ -676,7 +788,7 @@ impl Held {
                 self.plain = Some(Plain::new(&look.image, self.core));
                 return;
             }
-            if let Some(print) = Print::left(&before.image, &look.image, self.core, self.by, self.sharp, skips) {
+            if let Some(print) = since.left(self.core, self.by) {
                 (self.print, self.usual) = (Some(print), 1.0);
             } else if self.by == (0, 0) {
                 return;
@@ -692,10 +804,33 @@ impl Held {
         // In the first image too: there may be no other one.
         let can_all = *can_search && look.at - self.searched_at >= SEARCH_MS;
         let mut may_search = can_all;
-        let place = find(print, &look.image, self.by, guess, ways, self.usual, &mut may_search);
+        let mut place = find(print, &look.image, self.by, guess, ways, self.usual, &mut may_search);
         if can_all && !may_search {
             (self.searched_at, *can_search) = (look.at, false);
         }
+        // What is around it may stay when it goes, as what is always over a page does: then, what it is about says where it is. It has to
+        // have been all there in the last image, that is where it is known from: one half way to another page is of no use.
+        let is_in = |by: By, least: f64| print.core_at(&look.image, by).map(|like| like >= least);
+        if self.lost.is_none() && self.whole >= SAME && !place.is_some_and(|p| is_in(p.by, SURE) != Some(false)) {
+            let is_all_in = |by: &By| is_in(*by, SAME) == Some(true);
+            let left = || since.and_then(|s| s.left(self.core, self.by));
+            if is_all_in(&self.by) {
+                return self.found(Place { by: self.by, like: 1.0 }, look);
+            }
+            let way = since.and_then(|s| s.step().way()).map(|way| (self.by.0 + way.0, self.by.1 + way.1));
+            if let Some(by) = way.filter(is_all_in) {
+                self.print = left().or(self.print.take());
+                return self.found(Place { by, like: 1.0 }, look);
+            }
+            let has_gone = place.is_none_or(|p| p.by == self.by) && is_in(self.by, HIDDEN) == Some(false);
+            if has_gone
+                && since.is_some_and(|s| s.step().takes(moved(self.core, self.by)))
+                && let Some(print) = left()
+            {
+                (self.print, self.usual, place) = (Some(print), 1.0, None);
+            }
+        }
+        let Some(print) = &self.print else { return };
         let is_going = look.at - self.sure_at < UNSURE_MS;
         let is_it = |p: &Place| p.like >= SURE || self.lost.is_none() && (p.by == self.by || is_going);
         if let Some(place) = place.filter(is_it) {
@@ -740,8 +875,10 @@ impl Held {
     }
 
     fn news(&self) -> Went {
-        let moved = Point::new(f64::from(self.by.0) / self.scale, f64::from(self.by.1) / self.scale);
-        Went { id: self.id, drawn_at: self.drawn_at, moved, grown: 1.0, is_away: self.is_away }
+        // Until then, it stays where it was drawn.
+        let (by, is_away) = if self.is_known() { (self.by, self.is_away) } else { ((0, 0), false) };
+        let moved = Point::new(f64::from(by.0) / self.scale, f64::from(by.1) / self.scale);
+        Went { id: self.id, drawn_at: self.drawn_at, moved, grown: 1.0, is_away }
     }
 }
 
@@ -910,7 +1047,7 @@ mod tests {
     /// The same page, and a mark on it that has been looked at once.
     fn still(late: f64) -> [Held; 1] {
         let subject = Rect::new(420.0, 275.0, 80.0, 80.0);
-        let mark = Stuck { id: 1, drawn_at: 0.0, subject, anchor: Point::new(460.0, 315.0), stick: Stick::Page, seen: None };
+        let mark = Stuck { id: 1, drawn_at: 0.0, subject, anchor: Point::new(460.0, 315.0), stick: Stick::Page, is_outside: false, seen: None };
         let look = Look { display: DISPLAY, image: Arc::new(page(1280, 720, 0, 1)), at: 0.0 };
         let mut held = [Held::new(mark, &look, None, &[])];
         see(&mut held, &Look { at: 500.0, ..look });
@@ -929,11 +1066,13 @@ mod tests {
         for (every, late) in COMPUTERS {
             let mut held = still(late);
             let mut at = 1_000.0;
+            let mut last = Look { display: DISPLAY, image: Arc::new(page(1280, 720, 0, 1)), at: 0.0 };
             for image in images.iter().cycle().take((1_200.0 / every) as usize + 12) {
-                see(&mut held, &Look { display: DISPLAY, image: image.clone(), at });
+                let look = Look { display: DISPLAY, image: image.clone(), at };
+                super::see(&mut held, &look, Some(&last), &|_, _| false);
                 held[0].decide(at + late, late);
                 assert!(!held[0].is_away, "an image each {every} ms, after {} ms", at - 1_000.0);
-                at += every;
+                (at, last) = (at + every, look);
             }
             // It stops: it was not a page.
             held[0].decide(at + 5_000.0, late);
@@ -972,7 +1111,7 @@ mod tests {
             held[0].decide(at + 8.0, 8.0);
             at += 33.0;
         }
-        assert!(!held[0].is_away && !held[0].is_in_doubt());
+        assert!(!held[0].is_away && !held[0].is_in_doubt(10_000.0));
     }
 
     #[test]
@@ -993,6 +1132,263 @@ mod tests {
         assert!(held[0].is_away);
     }
 
+    /// A page in a browser: its frame, and what there is around it, stay as they are.
+    fn in_a_browser(what: &Bgra) -> Bgra {
+        let mut image = page(1280, 720, 0, 9);
+        image.fill_rect(Rect::new(72.0, 52.0, 1116.0, 616.0), 90, 90, 95);
+        for y in 60..660 {
+            let line = (y * 1280 + 80) * 4..(y * 1280 + 1180) * 4;
+            image.data[line.clone()].copy_from_slice(&what.data[line]);
+        }
+        image
+    }
+
+    /// A page with a few words and nothing else, scrolled that far.
+    fn alone(from: i32) -> Bgra {
+        let mut image = Bgra::filled(1280, 720, 250, 250, 250);
+        let place = Rect::new(430.0, 290.0 - f64::from(from), 60.0, 40.0);
+        super::print::tests::paint(&mut image, place, (390, 290 - from), 5);
+        image
+    }
+
+    /// A page with a button with nothing written on it.
+    fn a_button(from: i32) -> Bgra {
+        let mut image = Bgra::filled(1280, 720, 250, 250, 250);
+        image.fill_rect(Rect::new(430.0, 300.0 - f64::from(from), 60.0, 30.0), 200, 120, 40);
+        image
+    }
+
+    /// The same words right below what is always over the page, and next to what is always beside it. There are more of them further down.
+    fn below_a_bar(from: i32) -> Bgra {
+        let mut image = alone(from);
+        super::print::tests::paint(&mut image, Rect::new(430.0, 500.0 - f64::from(from), 300.0, 80.0), (390, -from), 6);
+        super::print::tests::paint(&mut image, Rect::new(80.0, 60.0, 1100.0, 200.0), (80, 0), 7);
+        super::print::tests::paint(&mut image, Rect::new(80.0, 260.0, 320.0, 400.0), (80, 0), 8);
+        image
+    }
+
+    /// A mark that another program asks for when the app still has the first one of `images`, and all that comes later, as `run`
+    /// does it: when each one was on the screen. Returns where it was after each one, and if it was seen.
+    fn asked_for_on(images: &[(f64, Bgra)], late: f64) -> Vec<(Point, bool)> {
+        let subject = Rect::new(420.0, 275.0, 80.0, 80.0);
+        let looks: Vec<Look> = images.iter().map(|(at, i)| Look { display: DISPLAY, image: Arc::new(i.clone()), at: *at }).collect();
+        let seen = Some(Seen { image: looks[0].image.clone(), at: looks[0].at, display: DISPLAY, cover: None });
+        let mark = Stuck { id: 1, drawn_at: 0.0, subject, anchor: subject.middle(), stick: Stick::Page, is_outside: true, seen };
+        let mut held = [Held::new(mark, &looks[0], None, &[])];
+        let mut out = Vec::new();
+        for (i, look) in looks.iter().enumerate() {
+            if i > 0 {
+                super::see(&mut held, look, Some(&looks[i - 1]), &|_, _| false);
+            }
+            // Until the next one it is asked every 30 ms.
+            let next = looks.get(i + 1).map_or(look.at + 1_000.0, |l| l.at);
+            for now in (0..).map(|n| look.at + late + 30.0 * f64::from(n)).take_while(|now| *now < next + late) {
+                held[0].rest(look, now - late, &|_, _| false);
+                held[0].decide(now, late);
+            }
+            let news = held[0].news();
+            out.push((news.moved, !news.is_away));
+        }
+        out
+    }
+
+    /// Whoever asks for a mark as soon as the page changes, or before, counts with a page that the app has not seen yet.
+    #[test]
+    fn a_mark_that_is_asked_for_as_the_page_changes_goes_with_the_new_page() {
+        let new = |from: i32| page(1280, 720, from, 1);
+        let blank = || Bgra::filled(1280, 720, 250, 250, 250);
+        let befores = [
+            ("another page", page(1280, 720, 0, 5)),
+            ("the same one, further down", new(1700)),
+            ("a bit further", new(1040)),
+            ("nothing", blank()),
+            ("a few words", alone(0)),
+        ];
+        let as_it_is = |image: &Bgra| image.clone();
+        for (name, before) in befores {
+            for (place, of) in [("alone", &as_it_is as &dyn Fn(&Bgra) -> Bgra), ("in a browser", &in_a_browser)] {
+                for (shown_at, late) in [(20.0, 55.0), (140.0, 8.0)] {
+                    let images = [(-30.0, of(&before)), (shown_at, of(&new(1000))), (700.0, of(&new(1060))), (1_400.0, of(&new(900)))];
+                    let went = asked_for_on(&images, late);
+                    let to = |y: f64| (Point::new(0.0, y), true);
+                    assert_eq!(went, [to(0.0), to(0.0), to(-60.0), to(100.0)], "{name}, {place}, on the screen after {shown_at} ms");
+                }
+            }
+        }
+    }
+
+    /// What is around a page, or always over it, does not go with it, and it may be all that there is around a thing. Scrolled 2,000, the
+    /// thing is out of the page.
+    #[test]
+    fn what_stays_does_not_hold_what_goes() {
+        type Page = fn(i32) -> Bgra;
+        let ways: [&[i32]; 3] = [&[9, 25, 60, 130, 40], &[-90, -40, 30], &[2_000, 40, 2_000, 0]];
+        for (name, of) in [("words", alone as Page), ("a button", a_button), ("words below a bar", below_a_bar)] {
+            for way in ways {
+                let look = |from: i32, at: f64| Look { display: DISPLAY, image: Arc::new(in_a_browser(&of(from))), at };
+                let mut last = look(0, 0.0);
+                let subject = Rect::new(420.0, 275.0, 80.0, 80.0);
+                let seen = Some(Seen { image: last.image.clone(), at: 0.0, display: DISPLAY, cover: None });
+                let (anchor, stick) = (subject.middle(), Stick::Page);
+                let mark = Stuck { id: 1, drawn_at: 0.0, subject, anchor, stick, is_outside: false, seen };
+                let mut held = [Held::new(mark, &last, None, &[])];
+                for from in way {
+                    let new = look(*from, last.at + 1_000.0);
+                    super::see(&mut held, &new, Some(&last), &|_, _| false);
+                    held[0].decide(new.at + 500.0, 8.0);
+                    let news = held[0].news();
+                    let is_out = *from == 2_000 || *from >= 60 && name == "words below a bar";
+                    // The side of a plain thing looks the same a pixel further.
+                    let most = if name == "a button" { 1.0 } else { 0.0 };
+                    let off = news.moved.x.abs().max((news.moved.y + f64::from(*from)).abs());
+                    assert!(news.is_away == is_out && (is_out || off <= most), "{name}, {way:?}, scrolled {from}: {news:?}");
+                    last = new;
+                }
+            }
+        }
+    }
+
+    /// One page turns into another one little by little, and the other way round: half way it is none of the two.
+    #[test]
+    fn a_page_that_fades_away_is_known_when_it_comes_back() {
+        let mixed = |a: &Bgra, b: &Bgra, part: i32| {
+            let of = |(a, b): (&u8, &u8)| (i32::from(*a) + (i32::from(*b) - i32::from(*a)) * part / 100) as u8;
+            Bgra::new(1280, 720, a.data.iter().zip(&b.data).map(of).collect())
+        };
+        let page_of = |from: i32| page(1280, 720, from, 1);
+        for (name, before, after, by) in [
+            ("words", alone(0), alone(30), 30.0),
+            ("words below a bar", below_a_bar(0), below_a_bar(0), 0.0),
+            ("a page", page_of(0), page_of(30), 30.0),
+        ] {
+            let (first, back, other) = (in_a_browser(&before), in_a_browser(&after), in_a_browser(&page(1280, 720, 0, 5)));
+            let mut images: Vec<Bgra> = [20, 40, 90, 95, 100].map(|part| mixed(&first, &other, part)).into();
+            images.extend([20, 40, 60, 80, 100].map(|part| mixed(&other, &back, part)));
+            let mut last = Look { display: DISPLAY, image: Arc::new(first), at: 0.0 };
+            let subject = Rect::new(420.0, 275.0, 80.0, 80.0);
+            let seen = Some(Seen { image: last.image.clone(), at: 0.0, display: DISPLAY, cover: None });
+            let anchor = subject.middle();
+            let mark = Stuck { id: 1, drawn_at: 0.0, subject, anchor, stick: Stick::Page, is_outside: false, seen };
+            let mut held = [Held::new(mark, &last, None, &[])];
+            let mut went = Vec::new();
+            for (i, image) in images.into_iter().enumerate() {
+                let look = Look { display: DISPLAY, image: Arc::new(image), at: 1_000.0 + 40.0 * i as f64 + if i > 4 { 1_000.0 } else { 0.0 } };
+                super::see(&mut held, &look, Some(&last), &|_, _| false);
+                held[0].decide(look.at + if i == 4 { 900.0 } else { 8.0 }, 8.0);
+                went.push((held[0].news().moved, held[0].news().is_away));
+                last = look;
+            }
+            assert!(went[4].1, "{name}: {went:?}");
+            assert_eq!(went[9], (Point::new(0.0, -by), false), "{name}: {went:?}");
+        }
+    }
+
+    #[test]
+    fn a_page_that_comes_out_in_pieces_is_the_one_it_is_about() {
+        let half = |rows: u32| {
+            let (mut image, whole) = (Bgra::filled(1280, 720, 250, 250, 250), page(1280, 720, 1000, 1));
+            let till = (rows * 1280 * 4) as usize;
+            image.data[..till].copy_from_slice(&whole.data[..till]);
+            image
+        };
+        let parts = [(60.0, half(200)), (110.0, half(330)), (190.0, half(500)), (240.0, half(720)), (900.0, page(1280, 720, 1060, 1))];
+        let as_it_is = |image: &Bgra| image.clone();
+        for of in [&as_it_is as &dyn Fn(&Bgra) -> Bgra, &in_a_browser] {
+            let images: Vec<_> = [(-30.0, page(1280, 720, 0, 5))].iter().chain(&parts).map(|(at, image)| (*at, of(image))).collect();
+            assert_eq!(asked_for_on(&images, 8.0).last(), Some(&(Point::new(0.0, -60.0), true)));
+        }
+    }
+
+    /// The page may be on its way already when it is asked for, or go right after.
+    #[test]
+    fn a_mark_on_a_page_that_is_going_goes_with_it_from_the_beginning() {
+        let dense = |from: i32| page(1280, 720, 1000 + from, 1);
+        let sparse = |from: i32| in_a_browser(&alone(from));
+        let dense: &dyn Fn(i32) -> Bgra = &dense;
+        for (from, every, of) in [(0.0, 16.0, dense), (0.0, 33.0, &sparse), (90.0, 16.0, dense), (170.0, 16.0, dense), (170.0, 16.0, &sparse)] {
+            let mut images = vec![(-10.0, of(0))];
+            images.extend((1..=20).map(|i| (from + every * f64::from(i), of(7 * i))));
+            let went = asked_for_on(&images, 8.0);
+            assert!(went.iter().all(|(_, is_seen)| *is_seen), "{went:?}");
+            assert_eq!(went.last(), Some(&(Point::new(0.0, -140.0), true)), "from {from} ms, each {every}: {went:?}");
+            assert!(went.windows(2).all(|w| w[1].0.y <= w[0].0.y), "it does not go back: {went:?}");
+        }
+    }
+
+    /// What was there goes away later: nobody meant what is there now. And it comes back with it.
+    #[test]
+    fn a_mark_that_another_program_asks_for_hides_with_what_there_was_then() {
+        let (old, new) = (page(1280, 720, 0, 5), |from: i32| page(1280, 720, from, 1));
+        let as_it_is = |image: &Bgra| image.clone();
+        let befores = [new(1000), page(1280, 720, 0, 7), Bgra::filled(1280, 720, 250, 250, 250)];
+        for (i, before) in befores.into_iter().enumerate() {
+            for of in [&as_it_is as &dyn Fn(&Bgra) -> Bgra, &in_a_browser] {
+                let images = [(-10.0, of(&before)), (60.0, of(&new(1000))), (900.0, of(&old)), (1_800.0, of(&new(1060)))];
+                let went = asked_for_on(&images, 8.0);
+                assert_eq!(went[1..], [(Point::new(0.0, 0.0), true), (Point::new(0.0, 0.0), false), (Point::new(0.0, -60.0), true)], "{i}");
+            }
+        }
+    }
+
+    /// A mark that goes after a thing, and that another program asks for when the app still has the first one of `images`. Where the
+    /// thing is, in pixels of the image, and whether it is seen, after each one of the others, each 33 ms from the first one.
+    fn hunt_asked_for_on(images: &[Bgra], first_at: f64) -> Vec<(f64, bool)> {
+        let look = |i: usize| Look { display: DISPLAY, image: Arc::new(images[i].clone()), at: if i == 0 { -30.0 } else { first_at + 33.0 * (i - 1) as f64 } };
+        let (none, mut last) = (|_: Rect, _: f64| None, look(0));
+        let seen = Some(Seen { image: last.image.clone(), at: last.at, display: DISPLAY, cover: None });
+        let mark = Stuck { is_outside: true, seen, ..on_a_thing((150.0, 135.0, 50.0)) };
+        let mut hunt = Hunt::new(mark, &last, &Memory::default(), &none);
+        let mut out = Vec::new();
+        for i in 1..images.len() {
+            let new = look(i);
+            hunt.rest(&last, new.at, &none);
+            hunt.look(&new, &none);
+            last = new;
+            let news = hunt.news();
+            out.push((150.0 + news.moved.x * 480.0 / DISPLAY.w, !news.is_away));
+        }
+        out
+    }
+
+    /// The same for one that goes after something: a car that comes out in the place of a page, of a road, of nothing, or of something
+    /// that stands out more.
+    #[test]
+    fn a_thing_that_was_asked_for_as_the_page_changes_is_followed() {
+        let x = |i: i32| 150.0 + 4.0 * f64::from((i - 12).max(0));
+        let blank = Bgra::filled(480, 270, 250, 250, 250);
+        let mut button = page(480, 270, 0, 5);
+        button.fill_rect(around((150.0, 135.0, 50.0)), 30, 30, 220);
+        for (name, before) in [("a page", page(480, 270, 0, 5)), ("a road", scene(480, 270, None)), ("nothing", blank), ("a button", button)] {
+            // The box of whoever marks it is as big as the car, or bigger.
+            for wide in [50.0, 32.0] {
+                let mut images = vec![before.clone()];
+                images.extend((0..40).map(|i| scene(480, 270, Some((x(i), 135.0, wide)))));
+                let went = hunt_asked_for_on(&images, 60.0);
+                assert!(went.iter().all(|w| w.1), "{name}, {wide}: {went:?}");
+                assert!((went[39].0 - x(39)).abs() < 5.0, "{name}, {wide}: {went:?}");
+            }
+        }
+    }
+
+    /// It was there when it was asked for, and it goes slowly: it is followed from where it was then.
+    #[test]
+    fn a_thing_that_was_going_when_it_was_asked_for_is_the_same_one() {
+        let x = |i: i32| 150.0 + 1.5 * f64::from(i);
+        let images: Vec<Bgra> = (0..30).map(|i| scene(480, 270, Some((x(i), 135.0, 50.0)))).collect();
+        let went = hunt_asked_for_on(&images, 5.0);
+        assert!(went.iter().zip(1..).all(|(w, i)| w.1 && (w.0 - x(i)).abs() < 5.0), "{went:?}");
+    }
+
+    /// It was there when it was asked for, going, and it is soon behind something: the road is not what was marked.
+    #[test]
+    fn a_thing_that_hides_right_after_it_is_asked_for_comes_back() {
+        let x = |i: i32| 150.0 + 5.0 * f64::from(i);
+        let images: Vec<Bgra> = (0..40).map(|i| scene(480, 270, (!(4..20).contains(&i)).then_some((x(i), 135.0, 50.0)))).collect();
+        let went = hunt_asked_for_on(&images, 5.0);
+        assert!(went[8..18].iter().all(|w| !w.1), "{went:?}");
+        assert!(went[38].1 && (went[38].0 - x(39)).abs() < 8.0, "{went:?}");
+    }
+
     const DESK: Rect = Rect::new(0.0, 0.0, 1600.0, 900.0);
 
     /// A window over another one, with its corner there.
@@ -1007,7 +1403,7 @@ mod tests {
     /// A mark on that window, when its corner is at (100, 80).
     fn on_a_window() -> [Held; 1] {
         let subject = Rect::new(300.0, 200.0, 80.0, 24.0);
-        let mark = Stuck { id: 1, drawn_at: 0.0, subject, anchor: subject.middle(), stick: Stick::Page, seen: None };
+        let mark = Stuck { id: 1, drawn_at: 0.0, subject, anchor: subject.middle(), stick: Stick::Page, is_outside: false, seen: None };
         [Held::new(mark, &Look { display: DESK, image: Arc::new(desk(100.0, 80.0)), at: 0.0 }, None, &[])]
     }
 
@@ -1065,7 +1461,7 @@ mod tests {
         let subject = Rect::new(800.0, 300.0, 60.0, 60.0);
         let image = Arc::new(Bgra::filled(1280, 720, 250, 250, 250));
         let seen = Seen { image, at, display: DISPLAY, cover: None };
-        Stuck { id, drawn_at: at, subject, anchor: Point::new(800.0, 300.0), stick: Stick::Page, seen: Some(seen) }
+        Stuck { id, drawn_at: at, subject, anchor: Point::new(800.0, 300.0), stick: Stick::Page, is_outside: false, seen: Some(seen) }
     }
 
     #[test]
@@ -1188,7 +1584,8 @@ mod tests {
     #[test]
     fn a_thing_half_out_of_the_screen_leaves_its_mark_where_it_was_drawn() {
         let (thing, display) = ((10.0, 130.0, 60.0), Rect::new(0.0, 0.0, 480.0, 270.0));
-        let mark = Stuck { id: 1, drawn_at: 0.0, subject: around(thing), anchor: Point::new(10.0, 130.0), stick: Stick::Object, seen: None };
+        let anchor = Point::new(10.0, 130.0);
+        let mark = Stuck { id: 1, drawn_at: 0.0, subject: around(thing), anchor, stick: Stick::Object, is_outside: false, seen: None };
         let image = Arc::new(scene(480, 270, Some(thing)));
         let look = |at: f64| Look { display, image: image.clone(), at };
         let mut hunt = Hunt::new(mark, &look(0.0), &Memory::default(), &|_, _| None);
@@ -1201,7 +1598,7 @@ mod tests {
     fn on_a_thing(thing: (f64, f64, f64)) -> Stuck {
         let (k, r) = (DISPLAY.w / 480.0, around(thing));
         let subject = Rect::new(r.x * k, r.y * k, r.w * k, r.h * k);
-        Stuck { id: 1, drawn_at: 0.0, subject, anchor: subject.middle(), stick: Stick::Object, seen: None }
+        Stuck { id: 1, drawn_at: 0.0, subject, anchor: subject.middle(), stick: Stick::Object, is_outside: false, seen: None }
     }
 
     fn covered(area: Rect, is_all: bool) -> Option<Cover> {
