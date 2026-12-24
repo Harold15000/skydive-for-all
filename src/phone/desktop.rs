@@ -1,62 +1,291 @@
 //! What is on the phone, for the core: its app in front is a window as big as the screen.
 
-use std::sync::Arc;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use super::hands::Hands;
-use super::link::{Element, Link};
-use crate::core::desktop::{AppInfo, AppLaunch, Desktop};
+use super::link::{App, Element, Front, Link, Order, State, Trouble};
+use super::{apps, guard};
+use crate::core::clock::{now_ms, sleep_ms};
+use crate::core::desktop::{AppInfo, AppLaunch, Control, Desktop};
 use crate::core::geometry::{Point, Rect};
+use crate::core::rejection::Rejection;
 use crate::core::safety::{ElementRef, Pid, Target, WindowStamp};
 
-pub struct PhoneDesktop {}
+/// The most that a question waits for what was asked of the phone before it. To move an icon takes a finger more than a second.
+const PATIENCE_MS: f64 = 4_000.0;
+/// How many of the last places, and of the last apps, are remembered. A swipe has two places.
+const REMEMBERED: usize = 8;
+/// A field that opens another one gives it the keyboard this long after the finger is up, at most.
+const KEYBOARD_MS: f64 = 700.0;
+const LOOK_EVERY_MS: f64 = 25.0;
+/// An app that comes to the front this long after the last order, or less, is there because of it.
+const OURS_MS: f64 = 2_000.0;
+/// What is drawn again is in the same place, more or less, as the hand understands it.
+const SAME_PLACE: f64 = 2.0;
+/// A text longer than this is not read again to see that what was written is there.
+const MOST_READ: usize = 10_000;
+/// How many apps the core tells the model of.
+const MOST_APPS: usize = 40;
+/// What has the keyboard when nothing has it. A phone knows that, and it is not the same as not being able to tell: so a button that
+/// opens a field is seen to have done it.
+const NOTHING: &str = "nothing";
+
+pub struct PhoneDesktop {
+    link: Arc<Link>,
+    hands: Arc<Hands>,
+    seen: Mutex<Seen>,
+}
+
+/// What the phone said the last times that it was asked.
+#[derive(Default)]
+struct Seen {
+    /// What there was at each point, from the inside out, or why that is not known.
+    places: VecDeque<(Point, Result<Vec<Element>, Rejection>)>,
+    /// What has the keyboard, and how the core calls it.
+    focus: Option<(String, Element)>,
+    /// The apps that have been in front.
+    apps: VecDeque<Front>,
+    /// The process of the one that is there now, and since when.
+    front: Option<(Pid, f64)>,
+}
 
 impl PhoneDesktop {
     pub fn new(link: Arc<Link>, hands: Arc<Hands>) -> PhoneDesktop {
-        let _ = (link, hands);
-        todo!()
+        PhoneDesktop { link, hands, seen: Mutex::default() }
     }
 
-    /// What was at this point the last time it was looked at: the phone checks that it is still there before it touches it.
-    pub fn seen_at(&self, p: Point) -> Option<Element> {
-        let _ = p;
-        todo!()
+    /// What was at this point the last time it was looked at, if anything: the phone checks that it is still there before it touches
+    /// it. Where the phone could not say what there is, nothing is touched: it could be the button that pays.
+    pub fn seen_at(&self, p: Point) -> Result<Option<Element>, Rejection> {
+        let seen = self.seen();
+        let (_, lineage) = seen.places.iter().rev().find(|(at, _)| *at == p).ok_or(Rejection::UnknownTarget)?;
+        lineage.as_ref().map(|lineage| lineage.first().cloned()).map_err(|why| *why)
     }
 
     /// What had the keyboard the last time it was looked at: the phone checks it before it writes.
     pub fn seen_focus(&self) -> Option<Element> {
-        todo!()
+        self.seen().focus.as_ref().map(|(_, field)| field.clone())
+    }
+
+    fn seen(&self) -> MutexGuard<'_, Seen> {
+        self.seen.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// How the phone is once it has done what it was asked for. Not the text that it is still writing, which leaves everything where it
+    /// is: this is asked between two pieces of it.
+    fn state(&self) -> Option<Arc<State>> {
+        self.hands.rest(true, PATIENCE_MS);
+        let state = self.link.state().ok()?;
+        self.meet(&state.app);
+        Some(state)
+    }
+
+    /// The core asks for the name of an app by its process, and compares it with those that are off limits: the ones that only this
+    /// module knows are told to it now.
+    fn meet(&self, app: &Front) {
+        let mut seen = self.seen();
+        if seen.front.is_none_or(|(pid, _)| pid != app.pid) {
+            seen.front = Some((app.pid, now_ms()));
+        }
+        if seen.apps.contains(app) {
+            return;
+        }
+        guard::is_off_limits(&app.id, &app.name);
+        seen.apps.retain(|known| known.pid != app.pid);
+        keep(&mut seen.apps, app.clone());
+    }
+
+    /// What has the keyboard, and what the next text is for.
+    fn keyboard(&self) -> Option<(Arc<State>, ElementRef)> {
+        let state = self.state()?;
+        let mut seen = self.seen();
+        seen.focus = state.focus.clone().map(|field| (known_as(&field, seen.focus.as_ref()), field));
+        let called = |(key, field): &(String, Element)| ElementRef { key: key.clone(), ..reference(field, state.app.pid) };
+        let now = seen.focus.as_ref().map_or_else(|| nothing(state.app.pid), called);
+        drop(seen);
+        Some((state, now))
+    }
+
+    /// The last thing that was touched was a field, and a moment ago: the keyboard can still be on its way there.
+    fn is_coming_to(&self, field: Option<&Element>) -> bool {
+        let is_recent = self.hands.last().is_some_and(|last| last.done.is_none_or(|done| now_ms() < done + KEYBOARD_MS));
+        let seen = self.seen();
+        let Some((_, Ok(touched))) = seen.places.back() else { return false };
+        let is_there = |field: &Element| touched.iter().any(|e| is_same(e, field) || takes_the_place_of(field, e));
+        is_recent && touched.iter().any(takes_text) && !field.is_some_and(is_there)
     }
 }
 
+/// The name that the core gave to this field, if it is still that one: what the phone draws again can get another identifier in the
+/// middle of a text.
+fn known_as(field: &Element, before: Option<&(String, Element)>) -> String {
+    before.filter(|(_, known)| is_same(known, field)).map_or_else(|| field.id.clone(), |(key, _)| key.clone())
+}
+
+fn is_same(one: &Element, other: &Element) -> bool {
+    let (a, b) = (one.frame, other.frame);
+    let is_near = [a.x - b.x, a.y - b.y, a.w - b.w, a.h - b.h].iter().all(|d| d.abs() <= SAME_PLACE);
+    one.id == other.id || (is_near && one.role == other.role && one.label == other.label)
+}
+
+/// Why nothing is known of what is there.
+fn unseen(trouble: &Trouble) -> Rejection {
+    match trouble {
+        Trouble::Refused { status: 423, .. } => Rejection::SessionLocked,
+        _ => Rejection::UnknownTarget,
+    }
+}
+
+/// Adds it, and forgets the oldest one if there are many.
+fn keep<T>(all: &mut VecDeque<T>, one: T) {
+    if all.len() == REMEMBERED {
+        all.pop_front();
+    }
+    all.push_back(one);
+}
+
+fn reference(element: &Element, pid: Pid) -> ElementRef {
+    ElementRef { pid, role: element.role.clone(), key: element.id.clone() }
+}
+
+fn nothing(pid: Pid) -> ElementRef {
+    ElementRef { pid, role: NOTHING.into(), key: NOTHING.into() }
+}
+
+fn takes_text(element: &Element) -> bool {
+    matches!(element.role.as_str(), "Edit" | "ComboBox")
+}
+
+/// A touch there would write in a password: it is one, or it is what writes in the one that has the keyboard. Many apps draw their own
+/// keys for a passcode.
+fn is_secret(lineage: &[Element], focus: Option<&Element>) -> bool {
+    let is_digit = |e: &Element| e.label.chars().count() == 1 && e.label.chars().all(|c| c.is_ascii_digit());
+    let writes = |e: &Element| matches!(e.role.as_str(), "Key" | "Keyboard") || (e.role == "Button" && is_digit(e));
+    lineage.iter().any(|e| e.is_secure) || (focus.is_some_and(|e| e.is_secure) && lineage.iter().any(writes))
+}
+
+/// What a touch would reach. Whatever only the person may press is told as a password is: the core refuses both, and says that the user
+/// must do it.
+fn target(lineage: &[Element], focus: Option<&Element>, pid: Pid) -> Target {
+    let Some(first) = lineage.first() else { return Target { pid: Some(pid), ..Target::default() } };
+    let is_refused = is_secret(lineage, focus) || guard::is_only_for_the_user(lineage);
+    // The picture of a button has no name, and the button does.
+    let label = lineage.iter().map(|e| &e.label).find(|label| !label.is_empty()).cloned().unwrap_or_default();
+    let all = lineage.iter().map(|e| reference(e, pid)).collect();
+    Target::with(reference(first, pid), all, is_refused, label)
+}
+
+/// For a person it is the field that was touched, even if the phone puts another one in its place: a search that opens goes up with its
+/// name, and the address of a page grows where it was.
+fn takes_the_place_of(field: &Element, touched: &Element) -> bool {
+    if !takes_text(touched) || !takes_text(field) {
+        return false;
+    }
+    let (now, before) = (apps::words(&field.label), apps::words(&touched.label));
+    if !now.is_empty() && !before.is_empty() {
+        return now.starts_with(&before) || before.starts_with(&now);
+    }
+    field.frame.intersection(&touched.frame).is_some_and(|both| !both.is_empty())
+}
+
+/// The names of the apps, for the model. It is told of some of them, and that there are more.
+fn told(apps: Vec<App>) -> Vec<String> {
+    let mut names: Vec<String> =
+        apps.into_iter().filter(|app| !app.name.is_empty() && !guard::is_off_limits(&app.id, &app.name)).map(|app| app.name).collect();
+    names.sort_by_cached_key(|name| apps::words(name));
+    names.dedup();
+    if names.len() > MOST_APPS {
+        let more = names.split_off(MOST_APPS - 1).len();
+        names.push(format!("and {more} more, that open_app finds too"));
+    }
+    names
+}
+
 impl Desktop for PhoneDesktop {
+    /// A finger on the phone is heard by nobody, but what it does is seen. If another app comes to the front long after the last order,
+    /// it is the person who went there, and the phone is theirs. This is asked with the brain waiting, so it goes by what was last seen.
+    fn hears_user(&self) -> bool {
+        let Some(last) = self.hands.last() else { return false };
+        let since = self.seen().front.map(|(_, since)| since);
+        last.done.is_none_or(|done| since.is_some_and(|since| since < done + OURS_MS))
+    }
+
     fn target(&self, at: Point) -> Target {
-        let _ = at;
-        todo!()
+        self.hands.rest(false, PATIENCE_MS);
+        let state = self.state();
+        let lineage = self.link.at(at).map_err(|trouble| unseen(&trouble));
+        let target = state.map_or_else(Target::default, |state| {
+            target(lineage.as_deref().unwrap_or_default(), state.focus.as_ref(), state.app.pid)
+        });
+        keep(&mut self.seen().places, (at, lineage));
+        target
+    }
+
+    fn named(&self, name: &str) -> Vec<Control> {
+        self.hands.rest(false, PATIENCE_MS);
+        let Some(state) = self.state() else { return Vec::new() };
+        let all = self.link.controls(name).unwrap_or_default();
+        let control = |e: Element| Control {
+            element: reference(&e, state.app.pid),
+            name: e.label,
+            bounds: e.frame,
+            is_enabled: e.is_enabled,
+        };
+        all.into_iter().map(control).collect()
     }
 
     fn focus(&self) -> Target {
-        todo!()
+        let Some((mut state, mut now)) = self.keyboard() else { return Target::default() };
+        // The core waits for it too, but less than the phone takes to say that the finger is up.
+        while self.is_coming_to(state.focus.as_ref()) {
+            sleep_ms(LOOK_EVERY_MS);
+            let Some(later) = self.keyboard() else { return Target::default() };
+            (state, now) = later;
+        }
+        let Some(field) = &state.focus else { return Target::with(now, vec![], false, String::new()) };
+        let mut lineage = vec![now.clone()];
+        if let Some((_, Ok(touched))) = self.seen().places.back() {
+            let is_it = |e: &&Element| is_same(e, field) || takes_the_place_of(field, e);
+            lineage.extend(touched.iter().filter(is_it).map(|e| reference(e, state.app.pid)));
+        }
+        Target::with(now, lineage, field.is_secure, field.label.clone())
     }
 
     fn focused_element(&self) -> Option<ElementRef> {
-        todo!()
+        self.keyboard().map(|(_, now)| now)
     }
 
     fn display(&self) -> Rect {
-        todo!()
+        self.link.look().map(|look| Rect::new(0.0, 0.0, look.size.0, look.size.1)).unwrap_or_default()
     }
 
     fn front_app(&self) -> Option<AppInfo> {
-        todo!()
+        self.state().map(|state| AppInfo { pid: state.app.pid, name: Some(state.app.id.to_lowercase()) })
     }
 
     fn app_name(&self, pid: Pid) -> Option<String> {
-        let _ = pid;
-        todo!()
+        let known = || self.seen().apps.iter().find(|app| app.pid == pid).map(|app| app.id.to_lowercase());
+        known().or_else(|| {
+            self.state()?;
+            known()
+        })
     }
 
+    /// A notice of the system is of another process than the app under it, so it is another window: what was for the app does not get to it.
     fn windows(&self) -> Vec<WindowStamp> {
-        todo!()
+        let window = |state: Arc<State>| WindowStamp {
+            id: u64::from(state.app.pid),
+            pid: state.app.pid,
+            bounds: Rect::new(0.0, 0.0, state.look.size.0, state.look.size.1),
+            is_own: false,
+            layer: 0,
+        };
+        self.state().map(window).into_iter().collect()
+    }
+
+    fn secure_input(&self) -> bool {
+        self.state().is_some_and(|state| state.focus.as_ref().is_some_and(|field| field.is_secure))
     }
 
     fn owns_keyboard(&self) -> bool {
@@ -64,31 +293,137 @@ impl Desktop for PhoneDesktop {
     }
 
     fn text_of(&self, field: &ElementRef) -> Option<String> {
-        let _ = field;
-        todo!()
+        if field.role == NOTHING {
+            return None;
+        }
+        self.hands.rest(false, PATIENCE_MS);
+        let (_, now) = self.keyboard()?;
+        let id = self.seen_focus().filter(|_| now == *field)?.id;
+        self.link.value(&id).ok().filter(|text| text.len() <= MOST_READ)
     }
 
+    /// Those that are installed: on a phone nobody knows which ones are open.
     fn apps(&self) -> Vec<String> {
-        todo!()
+        told(self.link.apps().unwrap_or_default())
     }
 
     fn find_app(&self, name: &str) -> Option<AppLaunch> {
-        let _ = name;
-        todo!()
+        let app = apps::find(name, &self.link.apps().unwrap_or_default())?;
+        // From here on the core knows it too, and refuses it.
+        guard::is_off_limits(&app.id, &app.name);
+        Some(AppLaunch { name: app.name, process: Some(app.id.to_lowercase()), launch: app.id, window: None, only: None })
     }
 
     fn launch(&self, app: &AppLaunch) -> Result<(), String> {
-        let _ = app;
-        todo!()
+        self.hands.put(Order::Open(app.launch.clone()));
+        Ok(())
     }
 
     fn is_in_front(&self, app: &AppLaunch) -> bool {
-        let _ = app;
-        todo!()
+        self.link.state().is_ok_and(|state| state.app.id.eq_ignore_ascii_case(&app.launch))
     }
 
     /// The numbers of the processes of the phone are of another computer: one of them can be the one that this process has here.
     fn own_pid(&self) -> Pid {
         Pid::MAX
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const APP: Pid = 501;
+
+    fn element(id: &str, role: &str, label: &str) -> Element {
+        Element {
+            id: id.into(),
+            role: role.into(),
+            label: label.into(),
+            frame: Rect::new(16.0, 100.0, 370.0, 52.0),
+            is_enabled: true,
+            is_selected: false,
+            is_secure: false,
+            takes_lines: false,
+        }
+    }
+
+    fn password() -> Element {
+        Element { is_secure: true, ..element("9", "Edit", "Password") }
+    }
+
+    #[test]
+    fn a_touch_reaches_what_is_there_and_what_that_is_in() {
+        let lineage = [element("1", "Image", ""), element("2", "Button", "Add"), element("3", "Group", "Toolbar")];
+        let target = target(&lineage, None, APP);
+        assert_eq!((target.label.as_str(), target.is_password, target.pid), ("Add", Some(false), Some(APP)));
+        assert_eq!(target.element, Some(reference(&lineage[0], APP)));
+        assert_eq!(target.lineage.iter().map(|e| e.key.as_str()).collect::<Vec<_>>(), ["1", "2", "3"]);
+    }
+
+    #[test]
+    fn where_there_is_nothing_is_not_known_and_nothing_is_refused() {
+        let target = target(&[], Some(&password()), APP);
+        assert_eq!((target.is_known(), target.is_password, target.pid), (false, None, Some(APP)));
+    }
+
+    #[test]
+    fn a_password_and_the_keys_that_write_in_it_are_only_for_the_person() {
+        let is_refused = |lineage: &[Element], focus: Option<&Element>| target(lineage, focus, APP).is_password == Some(true);
+        let (field, name) = (password(), element("1", "Edit", "Name"));
+        assert!(is_refused(std::slice::from_ref(&field), None));
+        // The keys of the system, and those that an app draws.
+        for (role, label) in [("Key", "a"), ("Keyboard", ""), ("Button", "7")] {
+            let key = [element("2", role, label)];
+            assert!(is_refused(&key, Some(&field)), "{role} {label}");
+            assert!(!is_refused(&key, Some(&name)) && !is_refused(&key, None), "{role} {label}: the keyboard is not in a password");
+        }
+        // The person can want to leave.
+        assert!(!is_refused(&[element("3", "Button", "Cancel")], Some(&field)));
+    }
+
+    #[test]
+    fn paying_is_refused_as_a_password_is() {
+        assert_eq!(target(&[element("1", "Button", "Pay €9.99")], None, APP).is_password, Some(true));
+        assert_eq!(target(&[element("1", "Button", "Add to cart")], None, APP).is_password, Some(false));
+    }
+
+    #[test]
+    fn a_field_that_opens_in_the_place_of_the_one_that_was_touched_is_the_same_for_a_person() {
+        let place = |frame: Rect, one: Element| Element { frame, ..one };
+        let bottom = Rect::new(20.0, 800.0, 360.0, 44.0);
+        let above = Rect::new(20.0, 500.0, 360.0, 44.0);
+        let (search, opened) = (place(bottom, element("1", "Edit", "Search")), place(above, element("2", "Edit", "Search")));
+        assert!(takes_the_place_of(&opened, &search), "it went up with its name");
+        let (bare, grown) = (place(bottom, element("1", "Edit", "")), place(Rect::new(0.0, 780.0, 402.0, 60.0), element("2", "Edit", "Address")));
+        assert!(takes_the_place_of(&grown, &bare), "it grew where it was");
+        // Another one of the same form, and what is no field.
+        assert!(!takes_the_place_of(&element("2", "Edit", "Email"), &element("1", "Edit", "Name")));
+        assert!(!takes_the_place_of(&place(above, element("2", "Edit", "")), &bare));
+        assert!(!takes_the_place_of(&opened, &element("1", "Button", "Search")));
+    }
+
+    #[test]
+    fn a_field_that_is_drawn_again_in_the_middle_of_a_text_keeps_its_name() {
+        let (field, again) = (element("1", "Edit", "Title"), element("2", "Edit", "Title"));
+        let before = Some(("1".to_string(), field));
+        assert_eq!(known_as(&again, before.as_ref()), "1");
+        // It moves with the page that the keyboard pushes up, and is the same for as long as it lives.
+        let moved = Element { frame: Rect::new(16.0, 40.0, 370.0, 52.0), ..element("1", "Edit", "Title") };
+        assert_eq!(known_as(&moved, before.as_ref()), "1");
+        for other in [element("2", "Edit", "Notes"), Element { id: "2".into(), ..moved }] {
+            assert_eq!(known_as(&other, before.as_ref()), "2", "another one");
+        }
+        assert_eq!(known_as(&again, None), "2");
+    }
+
+    #[test]
+    fn the_model_is_told_of_the_apps_that_it_may_use_and_that_there_are_more() {
+        let app = |id: &str, name: &str| App { id: id.into(), name: name.into() };
+        let some = [app("com.apple.Maps", "Maps"), app("com.apple.reminders", "Reminders"), app("com.example.bank", "Example Bank"), app("a.b", "")];
+        assert_eq!(told(some.to_vec()), ["Maps", "Reminders"]);
+        let many = told((0..50).map(|n| app(&format!("com.example.app{n:02}"), &format!("App {n:02}"))).collect());
+        assert_eq!((many.len(), many[0].as_str()), (MOST_APPS, "App 00"));
+        assert_eq!(many[MOST_APPS - 1], "and 11 more, that open_app finds too");
     }
 }
