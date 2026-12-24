@@ -20,6 +20,20 @@ They talk over HTTP/1.1 with JSON. This file is the contract: the app (`src/phon
 
 Any other app of a real phone can reach that port. The token is what keeps it closed.
 
+### Where it is
+
+`phone/ios/start` leaves it written for the app in `phone/link.json`, in the data folder, that only its user can read (0600). Each start
+writes another token, so the app reads the file again when the hand is not there or does not know its token:
+
+```json
+{"place": "cable", "port": 47630, "device": "00008150-000A1B2C3D4E5F60", "token": "…", "apps": [{"id": "…", "name": "…"}]}
+```
+
+- `place`: `local`, a port of 127.0.0.1 of this computer, which is a simulator or something that another program forwards; or `cable`,
+  that port of the iPhone with the identifier `device`. Without `device`, the only iPhone there is.
+- `apps`: those that a person can open, as the Mac sees them. Only with a real iPhone, where iOS does not tell the hand which ones there
+  are. The app adds to them what `/v1/apps` says.
+
 ## In general
 
 - The answers stay on the same connection (keep-alive), and the hand does not close one that is idle. One connection answers in
@@ -105,7 +119,8 @@ or accents. Each one comes after those that contain it. Without the keys of the 
 
 ### `GET /v1/apps`
 
-`{"apps": [{"id": "com.apple.reminders", "name": "Reminders"}, …]}`: the ones that a person can open.
+`{"apps": [{"id": "com.apple.reminders", "name": "Reminders"}, …]}`: the ones that a person can open and iOS tells the hand of. On a real
+iPhone they can be a few, or none.
 
 ## Orders
 
@@ -147,4 +162,5 @@ always 403. `\n` is the Return key. At most 200 characters: whoever has more ask
 
 ### `POST /v1/open`
 
-`{"id": "com.apple.Preferences"}`: opens it, or brings it to the front as it was. It does not wait for it to be there: `state` tells.
+`{"id": "com.apple.Preferences"}`: opens it, or brings it to the front as it was. It does not wait for it to be there: `state` tells. One
+that is not in `/v1/apps` is tried all the same, and it is the system that says that it is not there (404).
