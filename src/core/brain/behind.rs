@@ -11,8 +11,8 @@ use serde_json::json;
 
 use super::{CHECK_DELAY, CHECK_QUIET, CHECK_TIMEOUT, Ending, Inner, State};
 use crate::core::clock::{now_ms, sleep_ms};
-use crate::core::commands::Command;
-use crate::core::desktop::AppInfo;
+use crate::core::commands::{ClickKind, Command, Step};
+use crate::core::desktop::{AppInfo, plain_name};
 use crate::core::event::{Event, EventKind};
 use crate::core::executor::Executor;
 use crate::core::geometry::{Point, Rect};
@@ -30,6 +30,8 @@ const JUST_BEFORE_MS: f64 = 150.0;
 const ASK_FRONT_MS: f64 = 50.0;
 /// How often it asks for the user to be listened to.
 const LISTEN_EVERY_MS: f64 = 1_000.0;
+/// Two clicks no further apart than this, in pixels of the image, are on the same thing: the model aims again with each image.
+const SAME_PLACE: f64 = 16.0;
 
 /// What the model is told with the image of the check. `sent` is what nobody has seen the result of.
 pub(super) fn check(sent: &[String]) -> String {
@@ -71,6 +73,26 @@ const NAME_LIMIT: usize = 40;
 pub(super) fn sent(line: &str, clicked: Option<&str>) -> String {
     let on = clicked.map(|name| format!(", on “{}”", cut(&name.replace(['“', '”'], " "), NAME_LIMIT)));
     cut(line, LINE_LIMIT) + &on.unwrap_or_default()
+}
+
+/// Something that was sent and that cannot be taken back, as far as the app can tell.
+#[derive(Clone)]
+pub(super) enum Gone {
+    /// Where on the desktop, and what is there is called, if the system says it.
+    Click(Point, Option<String>),
+    /// The keys and the texts that send.
+    Line(String),
+}
+
+impl Gone {
+    /// `at` is where it clicked, and `clicked` the name of what was there.
+    pub(super) fn by(step: &Step, line: &str, at: Option<Point>, clicked: Option<&str>) -> Option<Gone> {
+        match &step.command {
+            Command::Click { kind: ClickKind::Right, .. } => None,
+            Command::Click { .. } | Command::ClickWhen(_) => at.map(|at| Gone::Click(at, clicked.map(plain_name))),
+            command => command.commits().then(|| Gone::Line(line.to_string())),
+        }
+    }
 }
 
 /// The user knows that the task is done, and it is still being checked.
@@ -143,7 +165,7 @@ impl Hands {
     }
 
     /// When they were told, if they still believe it.
-    fn told(&self) -> Option<f64> {
+    pub(super) fn told(&self) -> Option<f64> {
         Some(f64::from_bits(self.told.load(Ordering::SeqCst))).filter(|at| at.is_finite())
     }
 }
@@ -383,6 +405,27 @@ impl Inner {
         s.mended += 1;
         s.verifying = false;
         true
+    }
+
+    /// This went already, and the screen answered, so it got there: once more, it would be done twice. The model is told not to, and
+    /// it can still take it for not sent. What is clicked is the same if it is in the same place or, where the system says what
+    /// things are called, if it is called the same.
+    pub(super) fn is_sent_again(&self, gone: &[Gone], step: &Step, line: &str, frame: &Frame) -> bool {
+        let clicks = || gone.iter().filter_map(|g| if let Gone::Click(at, name) = g { Some((*at, name.as_deref())) } else { None });
+        match &step.command {
+            Command::Click { kind: ClickKind::Right, .. } => false,
+            Command::Click { x, y, .. } => {
+                let Some(at) = frame.geometry.point(*x, *y) else { return false };
+                let there = plain_name(&self.desktop.target(at).label);
+                let (near_x, near_y) = (SAME_PLACE * frame.geometry.scale_x(), SAME_PLACE * frame.geometry.scale_y());
+                clicks().any(|(was, name)| match name.filter(|_| !there.is_empty()) {
+                    Some(name) => name == there,
+                    None => (was.x - at.x).abs() <= near_x && (was.y - at.y).abs() <= near_y,
+                })
+            }
+            Command::ClickWhen(name) => clicks().any(|(_, its)| its == Some(plain_name(name).as_str())),
+            command => command.commits() && gone.iter().any(|g| matches!(g, Gone::Line(sent) if sent == line)),
+        }
     }
 
     /// Whether something comes up that the check has not seen, and that can say what it does not: a server that takes its time

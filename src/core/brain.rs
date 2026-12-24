@@ -49,7 +49,7 @@ use super::safety::is_blocked_app;
 use super::screen::{capture_of, settled, still, Bgra, ClickResult, Frame, FrameSource, Pacing, VIEW_QUALITY};
 use super::screens::{Monitor, OpenOn, ReadRules, Rules, Seen};
 use super::stage::{Acted, Choice, Stage};
-use behind::{Hands, Told};
+use behind::{Gone, Hands, Told};
 
 mod behind;
 
@@ -268,6 +268,8 @@ struct State {
     verifying: bool,
     /// The user knows that it is done, and what is left is the check.
     told: Option<Told>,
+    /// What had been sent for these words each time that the model said that it was done.
+    gone: Vec<Gone>,
     /// How many times the check found something missing, and the task went on.
     mended: usize,
     looks: usize,
@@ -412,6 +414,7 @@ struct Unseen {
     what: String,
     /// It did something with the pointer, and nobody knows the name of what it was on.
     is_nameless: bool,
+    gone: Option<Gone>,
 }
 
 /// With several monitors, an image of the one at `here` would not show everything it did. The last thing that a reply did shows
@@ -492,6 +495,7 @@ impl Brain {
                 unseen: vec![],
                 verifying: false,
                 told: None,
+                gone: vec![],
                 mended: 0,
                 looks: 0,
                 cut_looks: 0,
@@ -1678,8 +1682,10 @@ if it is still to be done, or end the task."
             s.effort = options.model.effort.clone();
             // Continue: what was sent earlier still needs to be seen.
             if s.posted {
-                s.unseen = vec![Unseen { action: 0, evidence: Evidence::None, on: None, what: String::new(), is_nameless: false }];
+                s.unseen =
+                    vec![Unseen { action: 0, evidence: Evidence::None, on: None, what: String::new(), is_nameless: false, gone: None }];
             }
+            s.gone.clear();
             // A task starts from the text of previous ones, never from their images.
             s.chain = None;
             s.socket_failed = false;
@@ -2024,6 +2030,8 @@ if it is still to be done, or end the task."
                             s.task_log.write("checking_result", json!({}));
                             let is_nameless = s.unseen.last().is_some_and(|u| u.is_nameless);
                             s.earlier_screens.keep_last(is_nameless);
+                            let gone: Vec<Gone> = s.unseen.iter().filter_map(|u| u.gone.clone()).collect();
+                            s.gone.extend(gone);
                             let sent: Vec<String> = s.unseen.iter().map(|u| u.what.clone()).filter(|w| !w.is_empty()).collect();
                             s.history.push(Message::user(behind::check(&sent)));
                             continue;
@@ -2205,6 +2213,7 @@ have changed things since, so only the new image counts. Never repeat what was s
             s.earlier_screens = EarlierScreens::default();
             s.idle_switches = 0;
             self.hands.are_awaited();
+            s.gone.clear();
         }
         let pending = merge_more(std::mem::take(&mut s.pending));
         for (index, words) in pending.iter().enumerate() {
@@ -2758,6 +2767,17 @@ have changed things since, so only the new image counts. Never repeat what was s
             // The check only looks, until it finds that something is missing. Once the user has been told, that goes for what comes up
             // on their screen too, and what is put right gives way to them.
             let is_felt = behind::is_felt(&step.command);
+            if !s.gone.is_empty() && self.hands.told().is_some() {
+                let gone = s.gone.clone();
+                drop(s);
+                let is_again = self.is_sent_again(&gone, &step, &line, &frame);
+                s = self.lock();
+                if is_again {
+                    ending = Some(Ending::Missing);
+                    results.push(format!("{}: not run, it was sent already and the screen answered", step.name));
+                    break;
+                }
+            }
             if is_felt && (s.told.is_some() || s.verifying && step.command.sends_input()) {
                 let is_as_seen = s.told.is_none() || {
                     drop(s);
@@ -3136,7 +3156,9 @@ have changed things since, so only the new image counts. Never repeat what was s
                     let on = if is_for_keys { exec.keyboard_on().unwrap_or(here) } else { here };
                     let what = behind::sent(&line, exec.clicked.as_deref());
                     let is_nameless = step.command.is_pointer() && exec.clicked.is_none();
-                    s.unseen.push(Unseen { action, evidence, on: Some(on), what, is_nameless });
+                    let at = exec.found_at.or(step.pressed_at().and_then(|p| frame.geometry.point(p.x, p.y)));
+                    let gone = Gone::by(&step, &line, at, exec.clicked.as_deref());
+                    s.unseen.push(Unseen { action, evidence, on: Some(on), what, is_nameless, gone });
                 }
             }
             if exec.posted.is_some() {

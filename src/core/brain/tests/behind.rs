@@ -726,6 +726,64 @@ fn what_is_asked_for_while_something_is_put_right_is_done() {
     s.brain.shutdown();
 }
 
+/// It presses Send, the screen answers and the user is told; the check takes it for not sent. Whatever it writes, what has got there
+/// does not go again: the same place, or almost; what has that name, wherever it is now; and the key that sends.
+#[test]
+fn what_has_got_there_is_not_sent_again() {
+    const IN_PLACE: &[&[&str]] = &[PRESSED, &["click 104 52", "done"]];
+    const ELSEWHERE: &[&[&str]] = &[PRESSED, &["click 300 150", "done"]];
+    const BY_NAME: &[&[&str]] = &[PRESSED, &["click_when enviar", "done"]];
+    const WITH_ENTER: &[&[&str]] = &[&["key enter", "done"], &["key enter", "done"]];
+    const IN_A_LINE: &[&[&str]] = &[&["type hola\\n", "done"], &["type hola\\n", "done"]];
+    let send = |desktop: &FakeDesktop, bounds| {
+        desktop.controls.lock().unwrap().clear();
+        desktop.puts("Button", "Enviar", bounds);
+    };
+    for replies in [IN_PLACE, ELSEWHERE, BY_NAME, WITH_ENTER, IN_A_LINE] {
+        let (s, screen) = quiet(slowly(100.0, replies));
+        // The system only says what is there in some of them.
+        let is_named = replies == ELSEWHERE || replies == BY_NAME;
+        if is_named {
+            send(&s.desktop, Rect::new(80.0, 40.0, 40.0, 20.0));
+        }
+        s.brain.submit("envía el mensaje");
+        until("it is sent", || !s.sent().is_empty());
+        let sent = s.sent();
+        if is_named {
+            // The page takes it to another place.
+            send(&s.desktop, Rect::new(280.0, 140.0, 40.0, 20.0));
+        }
+        screen.show(Screen::with(60));
+        let end = s.ending();
+        assert!(s.has(EventKind::Told), "{replies:?}");
+        assert_eq!((end.kind, end.note.as_deref()), STILL_MISSING, "{replies:?}");
+        assert_eq!(s.sent().len(), if replies == IN_A_LINE { 2 } else { sent.len() }, "{replies:?}: {:?}", s.sent());
+        s.brain.shutdown();
+    }
+}
+
+/// Where nothing answered, the click may not have got there: the first one on a window can do no more than bring it to the front. The
+/// user is still waiting for it.
+#[test]
+fn what_nothing_answered_to_can_be_done_again() {
+    let (s, _) = quiet(slowly(100.0, &[PRESSED, PRESSED]));
+    s.brain.submit("pulsa el botón");
+    assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
+    assert_eq!(s.sent(), [click(100.0, 50.0), click(100.0, 50.0)]);
+    s.brain.shutdown();
+}
+
+/// Once they ask for it again, it is sent again.
+#[test]
+fn what_is_asked_for_again_is_sent_again() {
+    let (s, _) = told_of(slowly(100.0, &[PRESSED, &["key tab", "wait 1000"], PRESSED]));
+    until("it puts something right", || s.sent().contains(&key("tab")));
+    s.brain.submit("púlsalo otra vez");
+    assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
+    assert_eq!(s.sent(), [click(100.0, 50.0), key("tab"), click(100.0, 50.0)]);
+    s.brain.shutdown();
+}
+
 /// A guide that said `done` too soon.
 const GUIDE: &[&str] = &["circle 100 50 20", "wait_user 80 30 40 40"];
 
