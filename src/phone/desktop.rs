@@ -123,10 +123,14 @@ fn known_as(field: &Element, before: Option<&(String, Element)>) -> String {
     before.filter(|(_, known)| is_same(known, field)).map_or_else(|| field.id.clone(), |(key, _)| key.clone())
 }
 
+/// As the hand understands it: it is called the same, and has its identifier or is in its place. A list that moves gives the identifier of
+/// the row that goes to the one that comes, and a field without a name of its own can lose it while it is written in.
 fn is_same(one: &Element, other: &Element) -> bool {
     let (a, b) = (one.frame, other.frame);
     let is_near = [a.x - b.x, a.y - b.y, a.w - b.w, a.h - b.h].iter().all(|d| d.abs() <= SAME_PLACE);
-    one.id == other.id || (is_near && one.role == other.role && one.label == other.label)
+    let has_its_id = one.id == other.id;
+    let has_lost_its_name = has_its_id && takes_text(one) && (one.label.is_empty() || other.label.is_empty());
+    one.role == other.role && (one.label == other.label || has_lost_its_name) && (has_its_id || is_near)
 }
 
 /// Why nothing is known of what is there.
@@ -415,6 +419,15 @@ mod tests {
             assert_eq!(known_as(&other, before.as_ref()), "2", "another one");
         }
         assert_eq!(known_as(&again, None), "2");
+    }
+
+    #[test]
+    fn a_row_that_comes_with_the_identifier_of_another_is_another() {
+        let is_it = |one: (&str, &str), other: (&str, &str)| is_same(&element("1", one.0, one.1), &element("1", other.0, other.1));
+        assert!(is_it(("Edit", "Milk"), ("Edit", "Milk")));
+        assert!(!is_it(("Edit", "Milk"), ("Edit", "Bread")) && !is_it(("Button", ""), ("Button", "Bread")));
+        // Its name was only what it shows while it is empty.
+        assert!(is_it(("Edit", "New reminder"), ("Edit", "")) && is_it(("Edit", ""), ("Edit", "New reminder")));
     }
 
     #[test]

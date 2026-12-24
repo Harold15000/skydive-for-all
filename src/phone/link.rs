@@ -692,7 +692,7 @@ impl Link {
                     // It does not even look at what comes with another token.
                     Ok(answer) if answer.status == 401 && std::mem::take(&mut can_move) && self.has_moved_since(times) => continue,
                     Ok(answer) => {
-                        wire.connection = Some(connection).filter(|_| answer.header("connection") != Some("close"));
+                        wire.connection = (answer.header("connection") != Some("close")).then_some(connection);
                         self.is_locked.fetch_or(answer.status == 423, Ordering::SeqCst);
                         return answer.wanted();
                     }
@@ -872,7 +872,8 @@ mod tests {
             phone.keyboard_to("Password");
         }
         let covered = Link::with(&fake).screen(None).unwrap().cover;
-        assert_eq!(covered, [Rect::new(16.0, 120.0, 370.0, 44.0), Rect::new(0.0, 568.0, 402.0, 306.0)]);
+        // The field with its edge, and the keyboard with the letters that come out of its first row.
+        assert_eq!(covered, [Rect::new(12.0, 116.0, 378.0, 52.0), Rect::new(0.0, 504.0, 402.0, 370.0)]);
     }
 
     #[test]

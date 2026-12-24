@@ -91,7 +91,7 @@ fn number_of(list: &Value, device: Option<&str>) -> io::Result<u64> {
         let about = &device["Properties"];
         // It also lists the ones that are only on the same network.
         let is_on_a_cable = about["ConnectionType"] == "USB";
-        Some((device["DeviceID"].as_u64()?, plain(about["SerialNumber"].as_str()?))).filter(|_| is_on_a_cable)
+        is_on_a_cable.then_some((device["DeviceID"].as_u64()?, plain(about["SerialNumber"].as_str()?)))
     };
     let all: Vec<(u64, String)> = list["DeviceList"].as_array().into_iter().flatten().filter_map(plugged).collect();
     let missing = |what: &str| Error::new(ErrorKind::NotFound, what);
