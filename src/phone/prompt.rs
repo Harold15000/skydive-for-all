@@ -116,7 +116,8 @@ fn help(name: &str) -> Option<&'static str> {
         "key" => "Press one key or chord, such as return, backspace, cmd+a, cmd+c or cmd+v. key home goes to the home screen.",
         "open_app" => "Open an app or bring it to the front. You need to see it then: only done may follow.",
         "click_when" => {
-            "Click what comes up with exactly this name, such as a row of the page that the click before it opens or an entry of a menu. \
+            "Click what comes up with exactly this name, such as a row of the page that the click before it opens, by its title, or an \
+entry of a menu. \
 It saves a new image: use it whenever you can tell the name, because the user says it or because that app always calls it so. \
 Such as click 200 640 and, in the next lines, click_when General and click_when About. If nothing with exactly that name comes \
 up, nothing is clicked and you get the new image. Never for what sends, deletes or confirms something: look at that first. \
