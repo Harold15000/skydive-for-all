@@ -61,7 +61,7 @@ pub fn alert(text: &str) {
 
 /// Only one at a time: two watchers and two capsules would conflict. The lock is released when the file is closed. None if
 /// there is already another.
-fn single_instance() -> Result<Option<OwnedFd>, String> {
+pub fn single_instance() -> Result<Option<OwnedFd>, String> {
     let dir = data_base().ok_or("HOME is not set")?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let path = dir.join(format!("{}.lock", crate::brand::TECH));

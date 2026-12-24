@@ -1,0 +1,150 @@
+# The link with the hand
+
+The **hand** is the small program that runs on the phone (`phone/ios`). It takes pictures of the screen, says what is on it and
+makes the gestures it is asked for. It decides nothing: the app on the computer does.
+
+They talk over HTTP/1.1 with JSON. This file is the contract: the app (`src/phone`), the hand and the fake hand of the tests
+(`tests/phone/fake.rs`) keep to it.
+
+## Who may ask
+
+- The hand listens **only on 127.0.0.1** of the phone, port 47630 (`SKYDIVE_PORT` changes it). From the computer it is reached over
+  the cable; in the simulator, 127.0.0.1 is that of the Mac.
+- It gets a token when it is started, in the environment variable `SKYDIVE_TOKEN`: 32 characters or more. **Without one it does
+  not listen**: it says why and ends. The token is not kept anywhere on the phone.
+- Every request brings `Authorization: Bearer <token>`. Without the right one: 401, whatever it asks for, before reading the rest.
+  The comparison takes the same time wherever they differ.
+- A request with an `Origin` header comes from a web page: 403.
+- At most 16 KB of headers and 64 KB of body, and 16 connections at a time.
+- What is typed, what is read and the token never go to a log.
+
+Any other app of a real phone can reach that port. The token is what keeps it closed.
+
+## In general
+
+- The answers stay on the same connection (keep-alive), and the hand does not close one that is idle. One connection answers in
+  order; for two things at a time, two connections.
+- A question is answered in 2 seconds at most, and an order in 3 more than what it lasts. If the system takes longer, 504.
+- Points and rectangles are in **points of the screen as it is turned now**, from its top left corner. The hand turns them into those
+  of the device. A rectangle is `[x, y, w, h]`.
+- What goes wrong comes with its status and `{"error": "<code>", "message": "<for a person>"}`:
+
+| status | code | what it means |
+|---|---|---|
+| 400 | `bad_request` | it cannot be read, or something is missing |
+| 401 | `no_token` | |
+| 403 | `from_a_page` | it brings `Origin` |
+| 403 | `secure_field` | a password or a passcode would be read or written |
+| 404 | `not_found` | there is no such question |
+| 404 | `no_app` | no app with that id |
+| 409 | `moved` | what had to be there is not: nothing was done |
+| 422 | `bad_key` | there is no such key |
+| 423 | `locked` | the phone is locked: it is neither looked at nor touched |
+| 500 | `failed` | the system refused; `message` has its words |
+| 504 | `timeout` | the system did not answer |
+
+### An element
+
+```json
+{"id": "4389091072.144", "role": "Button", "label": "Add", "frame": [16, 293.3, 370, 52],
+ "enabled": true, "selected": false, "secure": false, "lines": false}
+```
+
+- `id`: the same for as long as the element lives. It means nothing else.
+- `role`: `Button`, `Hyperlink`, `MenuItem`, `CheckBox` (switches too), `RadioButton`, `TabItem`, `ListItem`, `Edit` (whatever takes
+  text), `ComboBox`, `Slider`, `Key` (of the keyboard on the screen), `Keyboard`, `Document` (a web page), `List`, `Pane` (something
+  that scrolls), `Text`, `Image`, `Group` (any other).
+- `label`: what it is called. For a field, never what is written in it.
+- `secure`: it takes a password or a passcode.
+- `lines`: Return writes another line in it, and does not leave it.
+
+## Questions
+
+### `GET /v1/hello`
+
+`{"hand": 1, "system": "iOS 27.0", "model": "iPhone18,1", "simulator": true}`. `hand` is the version of this contract. Nothing that
+tells whose phone it is.
+
+### `GET /v1/state`
+
+```json
+{"app": {"id": "com.apple.mobilesafari", "name": "Safari", "pid": 54824},
+ "size": [402, 874], "scale": 3, "turn": 1, "locked": false, "focus": null}
+```
+
+- `app`: the one in front. With a notice of the system over it, and at the home screen, `com.apple.springboard`.
+- `turn`: 1 upright, 2 upside down, 3 and 4 on its side, as `UIInterfaceOrientation`. `size` is already turned.
+- `focus`: the element that has the keyboard, or `null`.
+
+It is asked all the time: it takes a few milliseconds.
+
+### `GET /v1/screen?quality=60&seen=<hash>`
+
+The picture, `image/jpeg`, in the pixels of the device and **never turned**: `X-Turn` says how to turn it. 304 without a body if it
+is the same as `seen`. Both bring:
+
+- `X-Hash`: of this picture. The same screen gives the same one.
+- `X-Turn`, `X-Size` (`402x874`, turned) and `X-App` (the id of the app in front).
+- `X-Cover`: `x,y,w,h;x,y,w,h`, only if there is something that must not be seen: with the keyboard in a secure field, that field and
+  the keyboard on the screen, since the phone shows the last letter for a moment. Who asks for the picture paints over them **before
+  keeping it anywhere**. It is looked at before and after taking the picture.
+
+### `GET /v1/at?x=200&y=342`
+
+`{"lineage": [<element>, …]}`: what a touch there would reach, and what it is in, from the inside out: at most 12. `[]` if there is
+nothing.
+
+### `GET /v1/controls?name=Done`
+
+`{"controls": [<element>, …]}`: what can be touched on the screen now and whose label contains that name, without looking at capitals
+or accents. Each one comes after those that contain it. Without the keys of the keyboard. Without `name`, all of them.
+
+### `GET /v1/value?id=<id>`
+
+`{"value": "…"}`: what is written in the field that has the keyboard. 409 if it is another one; 403 if it is secure.
+
+### `GET /v1/apps`
+
+`{"apps": [{"id": "com.apple.reminders", "name": "Reminders"}, …]}`: the ones that a person can open.
+
+## Orders
+
+One gesture at a time: the others wait for their turn. The answer, `{"ms": 285}`, comes when the system has confirmed it, a couple of
+tenths of a second after the finger is up.
+
+### `POST /v1/touch`
+
+```json
+{"fingers": [[[200, 700, 0], [200, 300, 250], [200, 300, 330]]], "on": <element>}
+```
+
+Each finger is a list of `[x, y, ms]`: it goes down at the first, passes through the others at those times and goes up at the last. Two
+points with the same place are a finger that waits there. A finger that goes down again is another list: a double tap has two, one
+after the other.
+
+`on`, if it comes, is an element as `at` or `controls` gave it: it has to be still what a touch at the first point reaches, or what that
+is in. It is the same one if it has that `id`, or that role and that label in that place (2 points more or less): what is drawn again
+can get another id. If something else is there, 409 and nothing is touched. The hand keeps no memory of what it gave.
+
+At most 10 seconds and 10 fingers.
+
+With the keyboard in a secure field, a touch on the keyboard of the screen or on a key with one digit is refused: 403.
+
+### `POST /v1/type`
+
+`{"text": "Buy milk", "into": <element>}`: writes it as it is, with no corrections. `into`, if it comes, is the element that has to have
+the keyboard, compared as `on`; otherwise, 409 and nothing is written. Without the keyboard anywhere, 409 too. In a secure field,
+always 403. `\n` is the Return key. At most 200 characters: whoever has more asks several times, and can stop in between.
+
+### `POST /v1/key`
+
+`{"key": "a", "modifiers": ["cmd"]}`: a character, or `return`, `tab`, `space`, `backspace`, `delete`, `escape`, `left`, `right`, `up`,
+`down`. The modifiers are `cmd`, `shift`, `option` and `control`. In a secure field, 403.
+
+### `POST /v1/button`
+
+`{"button": "home"}`.
+
+### `POST /v1/open`
+
+`{"id": "com.apple.Preferences"}`: opens it, or brings it to the front as it was. It does not wait for it to be there: `state` tells.

@@ -27,6 +27,9 @@ fn numbered(edition: Option<u32>, text: String) -> String {
 }
 
 pub fn instructions(os: Os) -> String {
+    if super::os::is_phone() {
+        return crate::phone::prompt::text();
+    }
     numbered(edition(os), text(os))
 }
 

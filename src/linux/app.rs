@@ -36,7 +36,7 @@ use crate::run::{Parts, Run};
 
 /// Only one at a time: two watchers and two capsules would get in each other's way. The lock is released when the file is
 /// closed. None if the app is already open.
-fn single_instance() -> Result<Option<OwnedFd>, String> {
+pub fn single_instance() -> Result<Option<OwnedFd>, String> {
     // Without XDG_RUNTIME_DIR there is no Wayland; even so, the folder of the data folders will do.
     let dir = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)

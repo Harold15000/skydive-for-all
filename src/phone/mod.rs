@@ -1,0 +1,175 @@
+//! An iPhone, driven from this computer. For the core it is one more system, like the ones in `linux`, `mac` and `win`: it has a screen, a
+//! window in front and a keyboard. On the phone there is only a hand (`phone/ios`), which takes pictures, tells what is on the screen
+//! and makes the gestures it is asked for. `phone/PROTOCOL.md` is how it is spoken to.
+
+mod apps;
+mod capture;
+mod desktop;
+#[cfg(test)]
+#[path = "../../tests/phone/fake.rs"]
+mod fake;
+mod guard;
+mod hands;
+mod input;
+mod jpeg;
+mod link;
+pub mod prompt;
+#[cfg(unix)]
+mod serve;
+#[cfg(unix)]
+mod usb;
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+
+use serde_json::json;
+
+use crate::config::data_dir;
+use crate::core::brain::BrainOptions;
+use crate::core::captures::Captures;
+use crate::core::log::Log;
+use crate::core::os::{self, Os};
+use desktop::PhoneDesktop;
+use hands::Hands;
+use input::PhoneInput;
+use link::{Address, Link};
+
+/// How long the brain waits after an order before it takes the next image. The capture ends the wait as soon as the screen is still: a
+/// change of page takes a phone eight tenths of a second.
+pub const SETTLE_MS: f64 = 450.0;
+
+/// What the phone keeps, in the folder of the app: what is learned on a phone is of no use on a computer.
+const FOLDER: &str = "phone";
+/// Where the hand is, as `phone/ios/start` leaves it written.
+const LINK_FILE: &str = "link.json";
+
+const USAGE: &str = "{bin} phone [--background] [--link FILE]
+                                  the app with an iPhone in the place of this computer: phone/ios/start has to be run before
+{bin} phone serve [--link FILE]    the same without a capsule or a voice, for a server: the tasks come from ctl";
+
+/// What the brain uses in the place of the screen, the windows, the mouse and the keyboard of this computer.
+pub struct Phone {
+    pub frames: Arc<Captures>,
+    pub desktop: Arc<PhoneDesktop>,
+    pub sink: Arc<PhoneInput>,
+}
+
+/// The phone that this app drives, if it does.
+static CHOSEN: OnceLock<Address> = OnceLock::new();
+
+/// Finds the hand of this address and puts it to work.
+fn connect(address: Address, log: &Log) -> Result<Phone, String> {
+    let link = Link::new(address);
+    let hello = link.hello().map_err(|trouble| trouble.for_user())?;
+    // From here on, the size of its screen is known.
+    link.state().map_err(|trouble| trouble.for_user())?;
+    log.write("phone", json!({"system": hello.system, "model": hello.model, "simulator": hello.is_simulator}));
+    let hands = Hands::start(link.clone(), log.clone());
+    let frames = capture::frames(link.clone(), hands.clone());
+    let desktop = Arc::new(PhoneDesktop::new(link, hands.clone()));
+    let sink = Arc::new(PhoneInput::new(hands, desktop.clone(), log.clone()));
+    Ok(Phone { frames, desktop, sink })
+}
+
+/// The phone that has to be used in the place of this computer, if there is one.
+pub fn chosen(log: &Log) -> Result<Option<Phone>, String> {
+    CHOSEN.get().map(|address| connect(address.clone(), log)).transpose()
+}
+
+/// Where the lessons, the recipes and what was asked before are kept, for the system that is driven.
+pub fn folder(data: &Path) -> PathBuf {
+    if os::is_phone() { data.join(FOLDER) } else { data.to_path_buf() }
+}
+
+/// What the brain does in another way with a phone.
+pub fn adapt(options: &mut BrainOptions) {
+    options.os = Os::Mac;
+    options.settle = SETTLE_MS;
+    // The settings say which monitors of the computer it may see, and the phone is none of them.
+    options.rules = Arc::new(Default::default);
+}
+
+/// The recipes that come with the app for a phone. `SKYDIVE_CATALOG`: others in their place, to try them.
+pub fn recipes() -> String {
+    let others = std::env::var_os("SKYDIVE_CATALOG").and_then(|path| std::fs::read_to_string(path).ok());
+    others.unwrap_or_else(|| include_str!("catalog.json").to_string())
+}
+
+pub fn usage() -> String {
+    crate::brand::fill(USAGE)
+}
+
+/// What comes after `phone`.
+#[derive(Debug, PartialEq)]
+struct Asked {
+    serves: bool,
+    is_quiet: bool,
+    link: Option<PathBuf>,
+}
+
+fn parse(args: &[String]) -> Option<Asked> {
+    let mut asked = Asked { serves: false, is_quiet: false, link: None };
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "serve" => asked.serves = true,
+            crate::BACKGROUND => asked.is_quiet = true,
+            "--link" => asked.link = Some(args.next()?.into()),
+            _ => return None,
+        }
+    }
+    Some(asked)
+}
+
+/// `phone …`. `open` starts the usual app, with the window of the settings or without it.
+pub fn main(args: &[String], open: impl FnOnce(bool)) -> i32 {
+    let Some(asked) = parse(args) else {
+        eprintln!("{}", usage());
+        return 2;
+    };
+    // The app of Windows still takes only its own screen.
+    if cfg!(windows) {
+        eprintln!("{}: an iPhone can be driven from macOS or Linux, not from Windows yet", crate::brand::TECH);
+        return 1;
+    }
+    let address = asked.link.map_or_else(|| Ok(data_dir()?.join(FOLDER).join(LINK_FILE)), Ok).and_then(|file| Address::load(&file));
+    let address = match address {
+        Ok(address) => address,
+        Err(e) => {
+            eprintln!("{}: {e}", crate::brand::TECH);
+            return 1;
+        }
+    };
+    os::drive_a_phone();
+    #[cfg(unix)]
+    if asked.serves {
+        return match serve::main(address) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("{}: {e}", crate::brand::TECH);
+                1
+            }
+        };
+    }
+    let _ = CHOSEN.set(address);
+    open(!asked.is_quiet);
+    0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn asked(line: &str) -> Option<Asked> {
+        parse(&line.split_whitespace().map(str::to_string).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn what_comes_after_phone() {
+        assert_eq!(asked(""), Some(Asked { serves: false, is_quiet: false, link: None }));
+        assert_eq!(asked("--background"), Some(Asked { serves: false, is_quiet: true, link: None }));
+        assert_eq!(asked("serve --link a.json"), Some(Asked { serves: true, is_quiet: false, link: Some("a.json".into()) }));
+        assert_eq!(asked("--link"), None);
+        assert_eq!(asked("sreve"), None, "a word that is not known is told, and not taken as the usual app");
+    }
+}
