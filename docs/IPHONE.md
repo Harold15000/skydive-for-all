@@ -63,9 +63,15 @@ phone/ios/start simulator
 
 ## Without a capsule or a voice
 
-`skydive-for-all phone serve` is for a server: the tasks come from [`ctl`](LOCAL-API.md), as in `skydive-for-all ctl do "open the
-calendar and tell me what I have tomorrow"`. It also runs on Linux, with a hand that is reached by a tunnel: `--link` says where it
-is, in a file like the one that `phone/ios/start` writes.
+`skydive-for-all phone serve` is for a server: the tasks come [from the command line](../README.md#use-it-from-your-programs).
+
+```sh
+skydive-for-all phone serve &
+skydive-for-all ctl task "open the calendar and tell me what I have tomorrow" --wait
+```
+
+It also runs on Linux, with a hand that is reached by a tunnel: `--link` says where it is, in a file like the one that
+`phone/ios/start` writes.
 
 ## What it never does
 
