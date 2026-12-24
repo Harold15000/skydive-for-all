@@ -120,7 +120,7 @@ impl BrainOptions {
             max_turns: None,
             max_turns_with_notes: 80,
             fps: 10.0,
-            max_commands_per_turn: 6,
+            max_commands_per_turn: prompt::MOST_COMMANDS,
             max_images: 6,
             pushes_back_on_stuck: true,
             reflect_quiet_ms: reflect::QUIET_MS,

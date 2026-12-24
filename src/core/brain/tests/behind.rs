@@ -340,6 +340,20 @@ fn done_does_not_count_for_the_limit_of_commands() {
     s.brain.shutdown();
 }
 
+/// A form with five fields is eleven commands: they were two requests, and the second one had nothing new to see.
+#[test]
+fn a_long_form_is_filled_in_with_one_reply() {
+    let mut model = ScriptedModel::new(|r| {
+        if is_check(r) { vec!["done".into()] } else { vec!["key tab".to_string(); 14] }
+    });
+    model.line_ms = 5.0;
+    let (s, _) = quiet(model);
+    s.brain.submit("rellena el formulario");
+    until("the rest is told", || s.asked("only 12 commands run per turn"));
+    assert_eq!(s.logged("command_executed").iter().filter(|e| e["request"] == 1).count(), 12);
+    s.brain.shutdown();
+}
+
 /// What comes after the wait would act on a screen that the model has not seen.
 #[test]
 fn nothing_else_after_a_wait_that_ends_early_runs() {
