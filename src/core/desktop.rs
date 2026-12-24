@@ -55,6 +55,12 @@ pub fn with_menus(front: &WindowStamp, windows: &[WindowStamp], is_taskbar: impl
     over.map(|w| w.id).chain([front.id]).collect()
 }
 
+/// All that has a name in those windows, from what each one answers. If one of them does not, nothing: there can be another one with
+/// that name in it.
+pub fn all_named<E>(answers: impl Iterator<Item = Result<Vec<Control>, E>>) -> Vec<Control> {
+    answers.collect::<Result<Vec<_>, _>>().unwrap_or_default().concat()
+}
+
 /// From here, a window looks like an app by its whole title, by its program or by how its title ends. Less than that can be a page
 /// that talks about something else.
 pub const SURE: u32 = 80;
@@ -76,7 +82,8 @@ pub trait Desktop: Send + Sync {
     }
     fn target(&self, at: Point) -> Target;
     /// What has this name, or may have it, in the window in front and in the ones that its app has over it: each one after those
-    /// that contain it. A system that cannot look for it gives nothing, and there `click_when` is not offered.
+    /// that contain it. Nothing if not all of it could be looked at. A system that cannot look for it gives nothing either, and there
+    /// `click_when` is not offered.
     fn named(&self, _name: &str) -> Vec<Control> {
         Vec::new()
     }
@@ -298,6 +305,15 @@ mod tests {
         assert_eq!(with_menus(&windows[3], &windows, is_taskbar), [2, 4]);
         // With the keyboard in the taskbar, it is the one to look in.
         assert_eq!(with_menus(&windows[0], &windows, is_taskbar), [1]);
+    }
+
+    /// The window is busy, and the menu that it opened is not.
+    #[test]
+    fn a_window_that_does_not_answer_can_have_another_one_with_that_name() {
+        let element = ElementRef { pid: 7, role: "MenuItem".into(), key: "1".into() };
+        let entry = Control { name: "Open".into(), bounds: Rect::new(0.0, 0.0, 9.0, 9.0), is_enabled: true, element };
+        assert_eq!(all_named([Ok(vec![entry.clone()]), Err("it took too long")].into_iter()), []);
+        assert_eq!(all_named([Ok::<_, &str>(vec![entry.clone()]), Ok(vec![])].into_iter()), [entry]);
     }
 
     #[test]

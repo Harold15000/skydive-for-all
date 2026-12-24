@@ -22,7 +22,7 @@ use windows::Win32::UI::Accessibility::{
 use windows::core::Interface;
 
 use super::ensure_com;
-use crate::core::desktop::{Control, plain_name, spellings};
+use crate::core::desktop::{Control, all_named, plain_name, spellings};
 use crate::core::geometry::{Point, Rect};
 use crate::core::safety::{ElementRef, Pid, Target};
 
@@ -220,9 +220,9 @@ pub fn selected_names(list: HWND, most: usize) -> Option<Vec<String>> {
     })
 }
 
-/// What has this name in these windows. One that does not answer gives nothing.
+/// What has this name in these windows. Nothing if one of them does not answer in time.
 pub fn named(windows: &[HWND], name: &str) -> Vec<Control> {
-    with_client(Vec::new(), |c| windows.iter().flat_map(|window| c.named_in(*window, name).unwrap_or_default()).collect())
+    with_client(Vec::new(), |c| all_named(windows.iter().map(|window| c.named_in(*window, name))))
 }
 
 /// Who it is. It has to come with its type and its process in the cache.
