@@ -39,6 +39,9 @@ SYSTEMS = {"windows": "Windows", "linux": "Linux", "macos": "Mac"}
 MODEL = "gpt-6.1-terra"
 #: USD for each token in the fast tier: new, read from the cache, written to it, and of the answer.
 NEW, READ, WRITTEN, OUT = 2e-6, 0.1e-6, 2.5e-6, 10e-6
+#: The tokens that an answer may have, also the ones that the model thinks: what is held for it, and what the request allows. The
+#: longest of 1,071 answers of this model to the app, with this effort, had 144.
+MOST_OUT = 300
 #: What another line has to win to be worth the change.
 LEAST_S, LEAST_SHARE = 0.02, 0.05
 #: Wrong answers with a line, of all, that put it out.
@@ -50,6 +53,10 @@ BUTTON = (200, 110, 300, 150)
 
 class Stop(Exception):
     """Nothing else is asked."""
+
+
+class Refused(Stop):
+    """OpenAI did not take the request, so it costs nothing."""
 
 
 def connect():
@@ -113,7 +120,7 @@ def body(text):
     fixed = {"type": "input_text", "text": text, "prompt_cache_breakpoint": {"mode": "explicit"}}
     return {
         "model": MODEL, "store": False, "stream": True, "service_tier": "fast", "reasoning": {"effort": "low"},
-        "prompt_cache_options": {"mode": "explicit"},
+        "max_output_tokens": MOST_OUT, "prompt_cache_options": {"mode": "explicit"},
         "input": [
             {"role": "developer", "content": [fixed]},
             {"role": "user", "content": "Instruction: Click the blue button"},
@@ -133,7 +140,7 @@ def cost(usage):
 
 def most_of(text):
     """What a request with this text can cost: all of it new, a picture and a long answer. A token has some four letters."""
-    return (len(text) / 3 + 500) * WRITTEN + 300 * OUT
+    return (len(text) / 3 + 500) * WRITTEN + MOST_OUT * OUT
 
 
 def code_of(answer):
@@ -153,7 +160,7 @@ def ask(connection, key, text):
                        {"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
     answer = connection.getresponse()
     if answer.status != 200:
-        raise Stop(f"OpenAI answered {answer.status} {code_of(answer.read(10_000))}".strip())
+        raise Refused(f"OpenAI answered {answer.status} {code_of(answer.read(10_000))}".strip())
     said, took, usage = "", None, None
     for line in answer:
         if not line.startswith(b"data: {"):
@@ -202,14 +209,22 @@ def measure(key, text, lines, rounds, purse):
     times, wrong = {line: [] for line in lines}, dict.fromkeys(lines, 0)
     connection = connect()
     try:
+        connection.connect()
         for turn in range(rounds + 1):
             order = list(lines)
             random.shuffle(order)
             for line in order:
                 whole = first_of(line) + text
-                purse.hold(most_of(whole))
-                took, right, usd = ask(connection, key, whole)
-                purse.pay(most_of(whole), usd)
+                # If it fails half way nobody says what it cost: all that it could.
+                usd = most = most_of(whole)
+                purse.hold(most)
+                try:
+                    took, right, usd = ask(connection, key, whole)
+                except Refused:
+                    usd = 0
+                    raise
+                finally:
+                    purse.pay(most, usd)
                 wrong[line] += not right
                 # The first time, the server has to read the whole text.
                 if turn:
