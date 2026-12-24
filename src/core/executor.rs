@@ -64,10 +64,10 @@ pub struct StepContext {
     pub around: Around,
 }
 
-/// With several monitors, what the model knew of the others. Nothing with one.
+/// What the model knew of what is around its image. Of the other monitors, nothing if there is only one.
 #[derive(Clone, Default)]
 pub struct Around {
-    /// The window in front, on whichever it was.
+    /// The window with the keyboard, on whichever monitor it was. It is not always the first one of its app.
     pub in_front: Option<WindowStamp>,
     /// The images it has in mind, one of each screen it saw, and when each one was sent.
     pub shown: Vec<(Arc<Frame>, f64)>,

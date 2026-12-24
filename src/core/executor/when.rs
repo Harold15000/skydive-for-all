@@ -44,11 +44,6 @@ pub(super) struct Clicked {
     frame: Arc<Frame>,
 }
 
-/// The window with the keyboard among these ones, if `front` is the app that had it.
-fn window_of(front: Option<Pid>, windows: &[WindowStamp]) -> Option<&WindowStamp> {
-    windows.iter().find(|w| Some(w.pid) == front && w.layer == 0 && !w.is_own && !w.bounds.is_empty())
-}
-
 fn centre(place: &Rect) -> Point {
     Point::new(place.x + place.w / 2.0, place.y + place.h / 2.0)
 }
@@ -183,7 +178,7 @@ impl Picture {
 impl Executor {
     /// Waits for what has this name to come up after `seen`, and clicks it.
     pub(super) fn click_when(&mut self, step: &Step, name: &str, seen: &Arc<Frame>, ctx: &StepContext) -> Result<Outcome, Refusal> {
-        let then = ctx.around.in_front.as_ref().or_else(|| window_of(ctx.front, &ctx.windows)).map(|w| w.id);
+        let then = ctx.around.in_front.as_ref().map(|w| w.id);
         let deadline = now_ms() + WAIT_MS;
         let mut since = seen.clone();
         let found = loop {
@@ -305,7 +300,8 @@ mod tests {
             let run = gate.advance(false, false);
             gate.accept(run);
             let (windows, frame) = (Arc::new(desktop.windows()), frames.frame());
-            let ctx = StepContext { run, turn: 1, frame, windows, front: Some(7), focus: None, around: Around::default() };
+            let around = Around { in_front: desktop.front_window(), ..Around::default() };
+            let ctx = StepContext { run, turn: 1, frame, windows, front: Some(7), focus: None, around };
             let exec = Executor::new(sent.clone(), gate, desktop.clone(), frames.clone(), Os::Windows);
             Page { exec, sent, desktop, frames, ctx }
         }

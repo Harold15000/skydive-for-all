@@ -3,6 +3,7 @@
 use super::behind::{Screen, is_check, quiet};
 use super::*;
 use crate::core::geometry::Rect;
+use crate::core::safety::WindowStamp;
 use crate::core::screen::Bgra;
 use crate::core::testkit::paint_control;
 
@@ -86,6 +87,26 @@ fn what_does_not_come_up_ends_the_reply() {
     assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
     assert_eq!(s.sent(), [InputAction::Click(BUTTON, 1), InputAction::Click(FIRST, 1)]);
     assert_eq!(s.model.requests.lock().unwrap().len(), 3);
+    s.brain.shutdown();
+}
+
+/// The folders of Windows are of the same program as the taskbar, which is always over them.
+#[test]
+fn another_window_of_the_app_over_the_one_with_the_keyboard_is_not_the_one_in_front() {
+    let s = with_menu(
+        ScriptedModel::new(|r| {
+            let lines: &[&str] = if is_check(r) { &["done"] } else { &["click 40 10", "click_when Rename", "done"] };
+            lines.iter().map(|l| l.to_string()).collect()
+        }),
+        &["Rename", "Properties"],
+    );
+    let taskbar = WindowStamp { id: 5, pid: 7, bounds: Rect::new(0.0, 180.0, 400.0, 20.0), is_own: false, layer: 0 };
+    s.desktop.windows.lock().unwrap().insert(0, taskbar);
+    *s.desktop.keyboard_on.lock().unwrap() = Some(1);
+    s.brain.submit("cámbiale el nombre");
+    assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
+    assert_eq!(s.logged("command_refused"), [] as [Value; 0]);
+    assert_eq!(s.sent(), [InputAction::Click(BUTTON, 1), InputAction::Click(FIRST, 1)]);
     s.brain.shutdown();
 }
 

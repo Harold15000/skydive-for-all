@@ -2270,8 +2270,7 @@ have changed things since, so only the new image counts. Never repeat what was s
         // Until when it shows what the user did.
         let mut current_until = capture.latest().filter(|f| f.id != frame.id).map_or_else(now_ms, |f| f.captured_at);
         // What is asked of the system, without the lock.
-        let (front, window) = self.in_front();
-        let in_front = window.filter(|_| stage.is_some());
+        let (front, in_front) = self.in_front();
         let focus = self.desktop.focused_element();
         let windows = Arc::new(self.desktop.windows());
         let app = front.as_ref().and_then(|f| f.name.clone());
@@ -2944,12 +2943,12 @@ have changed things since, so only the new image counts. Never repeat what was s
                 windows: windows.clone(),
                 front: front.as_ref().map(|f| f.pid),
                 focus: focus.clone(),
-                around: stage.as_deref().map_or_else(Around::default, |stage| Around {
+                around: Around {
                     in_front: in_front.clone(),
-                    shown: stage.images(),
-                    is_chosen: stage.is_chosen(),
-                    open_at: stage.open_at(&s.open_on),
-                }),
+                    shown: stage.as_deref().map(|stage| stage.images()).unwrap_or_default(),
+                    is_chosen: stage.as_deref().is_some_and(|stage| stage.is_chosen()),
+                    open_at: stage.as_deref().and_then(|stage| stage.open_at(&s.open_on)),
+                },
             };
             self.command_cancel.store(false, Ordering::SeqCst);
             drop(s);
