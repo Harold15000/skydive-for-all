@@ -14,6 +14,7 @@ use objc2_core_foundation::{CFBoolean, CFDictionary, CFString};
 use objc2_core_graphics::{CGPreflightScreenCaptureAccess, CGRequestScreenCaptureAccess};
 use objc2_foundation::{NSBundle, NSString, NSURL};
 
+use crate::core::os::is_phone;
 use crate::locale::{Locale, ui};
 
 /// The command that tells whether the screen can be seen: 0 if it can. See `Permission::granted_now`.
@@ -150,19 +151,25 @@ fn tell(text: String, go: &'static str) {
     }
 }
 
-/// Opens the app again as soon as this process ends. Started from a terminal, there is no app to open.
+/// Opens the app again as soon as this process ends, with the phone if it had one. Started from a terminal, there is no app to open.
 fn reopen() -> ! {
     let app = NSBundle::mainBundle().bundlePath().to_string();
     if app.ends_with(".app") {
-        let _ = Command::new("/bin/sh").args(["-c", "sleep 1; exec /usr/bin/open \"$0\"", &app]).spawn();
+        let with: Vec<String> = if is_phone() { std::env::args().skip(1).collect() } else { vec![] };
+        let _ = Command::new("/bin/sh").args(["-c", "sleep 1; exec /usr/bin/open \"$0\" --args \"$@\"", &app]).args(with).spawn();
     }
     std::process::exit(0);
 }
 
-/// Returns if the app has both. If not, it gets one and opens the app again. Never from the main thread, which shows the
+/// The ones that it needs. With a phone it does not look at this screen, and it still hears the keys.
+fn needed() -> &'static [Permission] {
+    if is_phone() { &[Permission::Accessibility] } else { &[Permission::Accessibility, Permission::Screen] }
+}
+
+/// Returns if the app has them all. If not, it gets one and opens the app again. Never from the main thread, which shows the
 /// notices.
 pub fn wait() {
-    let missing: Vec<Permission> = [Permission::Accessibility, Permission::Screen].into_iter().filter(|p| !p.granted()).collect();
+    let missing: Vec<Permission> = needed().iter().copied().filter(|p| !p.granted()).collect();
     let Some(&next) = missing.first() else { return };
     let lang = ui();
     tell(first_notice(&missing, lang), lang.text("Continue", "Continuar"));

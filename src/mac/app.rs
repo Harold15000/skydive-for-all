@@ -30,7 +30,8 @@ use super::window::Helper;
 use crate::app::{Choice, Screen, Shell};
 use crate::config::{Config, data_base, data_dir, data_path};
 use crate::core::brain::BrainOptions;
-use crate::core::gate::Gate;
+use crate::core::desktop::Desktop;
+use crate::core::gate::{Gate, InputSink};
 use crate::core::lessons::Lessons;
 use crate::core::log::Log;
 use crate::core::memory::Memory;
@@ -163,8 +164,11 @@ fn session(data: &Path, show: bool) -> Result<(), String> {
     if !config.unknown.is_empty() {
         log.write("config_unknown", json!({"keys": config.unknown}));
     }
-    let lessons = Arc::new(Lessons::load(data.join("lessons.md")));
-    let memory = Arc::new(Memory::load(data.join("recipes.json"), Os::Mac));
+    // With a phone, this Mac only has the capsule, the voice and the keys.
+    let phone = crate::phone::chosen(&log)?;
+    let kept = crate::phone::folder(data)?;
+    let lessons = Arc::new(Lessons::load(kept.join("lessons.md")));
+    let memory = Arc::new(Memory::load(kept.join("recipes.json"), Os::Mac));
     memory.start(config.memory);
     let spend = Arc::new(Spend::open(data.join("spend.jsonl"), config.cap_usd));
     let key = if config.is_simulated() { None } else { key::load(data) };
@@ -178,9 +182,10 @@ fn session(data: &Path, show: bool) -> Result<(), String> {
 
     let frames = MacFrames::start()?;
     frames.obey(config.read_rules());
+    let seen = phone.as_ref().map_or_else(|| frames.clone(), |phone| phone.frames.clone());
     // macOS asks whether the app may look at the screen when it first does, and again every month. Better now than over
     // the first task.
-    frames.wake();
+    seen.wake();
     let desktop = Arc::new(MacDesktop::new(frames.clone()));
 
     let capsule_slot: Arc<OnceLock<Arc<Capsule>>> = Arc::new(OnceLock::new());
@@ -193,8 +198,8 @@ fn session(data: &Path, show: bool) -> Result<(), String> {
         })
     };
     let wake = {
-        let frames = frames.clone();
-        Box::new(move || frames.wake())
+        let seen = seen.clone();
+        Box::new(move || seen.wake())
     };
     let no_voice = parts::no_voice(&config, key.as_ref());
     let shell = Shell::new(render, wake, no_voice, config.talk_key.label());
@@ -224,14 +229,18 @@ fn session(data: &Path, show: bool) -> Result<(), String> {
     let (talker, stopper, helper) = (shell.clone(), shell.clone(), shell.clone());
     super::hooks::set_talk_key(Some(config.talk_key));
     let hooks = Hooks::start(
-        config.only_escape,
+        // Who uses this Mac does not get in the way of the phone.
+        config.only_escape || phone.is_some(),
         Handlers {
             talk: Box::new(move |g| talker.talk(g)),
             stop: Box::new(move |r| stopper.takeover(r)),
             input: Box::new(move |what| helper.user_input(what)),
         },
     )?;
-    let sink = Arc::new(MacInput::new(hooks.clone(), log.clone()));
+    let sink: Arc<dyn InputSink> = match &phone {
+        Some(phone) => phone.sink.clone(),
+        None => Arc::new(MacInput::new(hooks.clone(), log.clone())),
+    };
 
     let mut options = BrainOptions::new(Os::Mac);
     options.model.model = config.model.clone();
@@ -244,21 +253,29 @@ fn session(data: &Path, show: bool) -> Result<(), String> {
     if let Some(gate) = &options.only_new_windows {
         log.write("only_new_windows", json!({"folder": gate.folder.is_some()}));
     }
+    if phone.is_some() {
+        crate::phone::adapt(&mut options);
+    }
 
     let voice = maker.voice(&config, key.as_ref(), &shell)?;
 
-    // Without its layer there are no marks, and the app goes on.
+    // Without its layer there are no marks, and the app goes on. On a phone there are none.
     let marks = crate::core::marks::Board::new();
-    match super::overlay::Overlay::start() {
-        Ok(overlay) => marks.set_view(overlay),
-        Err(e) => log.write("marks_failed", json!({"error": e})),
+    match phone.is_none().then(super::overlay::Overlay::start) {
+        Some(Ok(overlay)) => marks.set_view(overlay),
+        Some(Err(e)) => log.write("marks_failed", json!({"error": e})),
+        None => {}
     }
+    let driven: Arc<dyn Desktop> = match &phone {
+        Some(phone) => phone.desktop.clone(),
+        None => desktop.clone(),
+    };
     let events = shell.clone();
     let run = Run::start(Parts {
         options,
         model: switch.clone(),
-        frames: frames.clone(),
-        desktop: desktop.clone(),
+        frames: seen.clone(),
+        desktop: driven,
         sink,
         gate: Arc::new(Gate::new()),
         lessons: lessons.clone(),
@@ -269,7 +286,7 @@ fn session(data: &Path, show: bool) -> Result<(), String> {
         voice,
     });
     shell.attach(run.clone());
-    if let Some(e) = frames.last_error() {
+    if let Some(e) = seen.last_error() {
         shell.fail(&format!("Screen capture did not start: {e}"));
     }
 
@@ -295,9 +312,9 @@ fn session(data: &Path, show: bool) -> Result<(), String> {
 
     // Local control. Without it, the app continues: it only warns.
     let own = std::process::id();
-    let looks = Looks {
-        frames: frames.clone(),
-        windows: Box::new(move || {
+    let windows: Box<dyn Fn() -> serde_json::Value + Send + Sync> = match phone {
+        Some(phone) => crate::phone::windows(phone.desktop),
+        None => Box::new(move || {
             let infos: Vec<_> = window_infos().into_iter().filter(|w| w.layer == 0 && w.alpha > 0.0).collect();
             // The front one is the first of the app that is in front.
             let front = objc2_app_kit::NSWorkspace::sharedWorkspace()
@@ -318,6 +335,10 @@ fn session(data: &Path, show: bool) -> Result<(), String> {
                 .collect();
             json!(list)
         }),
+    };
+    let looks = Looks {
+        frames: seen,
+        windows,
         system: Box::new(|| {
             json!({
                 "idle_ms": idle_ms(),

@@ -18,6 +18,8 @@ pub mod prompt;
 mod serve;
 #[cfg(unix)]
 mod usb;
+#[cfg(unix)]
+pub use serve::windows;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -77,13 +79,23 @@ pub fn chosen(log: &Log) -> Result<Option<Phone>, String> {
 }
 
 /// Where the lessons, the recipes and what was asked before are kept, for the system that is driven.
-pub fn folder(data: &Path) -> PathBuf {
-    if os::is_phone() { data.join(FOLDER) } else { data.to_path_buf() }
+pub fn folder(data: &Path) -> Result<PathBuf, String> {
+    if !os::is_phone() {
+        return Ok(data.to_path_buf());
+    }
+    let folder = data.join(FOLDER);
+    std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    Ok(folder)
+}
+
+/// What the core takes the system that is driven for: a phone, for a Mac, whose shortcuts and names of apps it has.
+pub fn system(own: Os) -> Os {
+    if os::is_phone() { Os::Mac } else { own }
 }
 
 /// What the brain does in another way with a phone.
 pub fn adapt(options: &mut BrainOptions) {
-    options.os = Os::Mac;
+    options.os = system(options.os);
     options.settle = SETTLE_MS;
     // The settings say which monitors of the computer it may see, and the phone is none of them.
     options.rules = Arc::new(Default::default);

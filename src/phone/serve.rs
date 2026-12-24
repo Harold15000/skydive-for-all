@@ -61,8 +61,7 @@ fn session(data: &Path, address: Address) -> Result<(), String> {
     }
     let phone = super::connect(address, &log)?;
 
-    let kept = super::folder(data);
-    std::fs::create_dir_all(&kept).map_err(|e| format!("{}: {e}", kept.display()))?;
+    let kept = super::folder(data)?;
     let lessons = Arc::new(Lessons::load(kept.join("lessons.md")));
     let memory = Arc::new(Memory::load(kept.join("recipes.json"), Os::Mac));
     memory.start(config.memory);
@@ -81,6 +80,7 @@ fn session(data: &Path, address: Address) -> Result<(), String> {
     options.model.effort = config.effort.clone();
     options.model.tier = config.tier.clone();
     options.max_turns = config.turn_limit();
+    options.only_new_windows = config.new_windows_gate(data);
     let events = shell.clone();
     let run = Run::start(Parts {
         options,
