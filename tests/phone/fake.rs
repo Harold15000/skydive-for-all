@@ -1017,16 +1017,21 @@ impl View {
                 WHITE
             }
         };
-        // One stroke for each letter: with another text there is another picture.
+        // Each letter has its own dots: another text is another picture, also for who looks for it all over the screen.
         let (text, ink) = match (item.value.is_empty(), item.is_secure) {
             (true, _) => (&item.label, ink),
             (false, true) => (&item.value, SECRET),
             (false, false) => (&item.value, ink),
         };
         for (n, letter) in text.chars().enumerate().filter(|(_, c)| !c.is_whitespace()) {
-            let tall = 6.0 + f64::from(u32::from(letter) % 8);
-            let stroke = [x + 8.0 + 8.0 * n as f64, y + h / 2.0 - tall / 2.0, 6.0, tall];
-            overlap(stroke, item.frame).into_iter().for_each(|stroke| fill(stroke, ink));
+            // This number spreads the ones that come one after another, as letters do.
+            let dots = u64::from(letter).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 48;
+            // Five rows of three, of two points each.
+            for dot in (0..15).filter(|dot| dots >> dot & 1 == 1) {
+                let (right, down) = (8 + 8 * n + 2 * (dot % 3), 2 * (dot / 3));
+                let place = [x + right as f64, y + h / 2.0 - 5.0 + down as f64, 2.0, 2.0];
+                overlap(place, item.frame).into_iter().for_each(|place| fill(place, ink));
+            }
         }
     }
 
