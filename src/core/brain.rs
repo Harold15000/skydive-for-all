@@ -1976,13 +1976,13 @@ different way is left."
         true
     }
 
-    /// A long task keeps what came before it, its words, what was done, and the last steps; the images were never here.
     /// What time it is for the user, for «tomorrow» or «in ten minutes». It goes with the order: in the instructions, which are the
     /// same for all of them, OpenAI would have to read them again each minute.
     fn tell_time(&self, history: &mut Vec<Message>) {
         history.extend((self.options.local_time)().map(|time| Message::user(format!("It is {time}."))));
     }
 
+    /// A long task keeps what came before it, its words, what was done, and the last steps; the images were never here.
     fn compact(&self, s: &mut State) {
         if s.history.len() <= 40 {
             return;

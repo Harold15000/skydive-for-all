@@ -220,6 +220,14 @@ const ACTED_MS: f64 = WINDOW_MS + ECHO_MS + 2_000.0;
 const MENU_LAYER: i32 = 101;
 /// What a menu can take to close after Esc. It was measured in 230 ms.
 const MENU_CLOSES_MS: f64 = 500.0;
+/// A wait is over when nothing else has changed for this part of the time asked for, within these limits. A page loads in
+/// steps, with nothing new for up to half a second between two of them, and who waits for one asks for more time than who
+/// waits for a menu.
+const CALM_SHARE: f64 = 0.12;
+const CALM_LEAST_MS: f64 = 200.0;
+const CALM_MOST_MS: f64 = 600.0;
+/// On a screen that does not rest it is over when this part of the time asked for has gone by since its first change.
+const RESTLESS_SHARE: f64 = 0.4;
 
 fn refuse(code: &str, message: &str, reason: Rejection) -> Refusal {
     Refusal::new(code, message, reason)
@@ -1553,21 +1561,26 @@ it is for that one",
         });
     }
 
-    /// Wait for the screen to differ from `seen`, at most `ms`. A screen that never rests cannot spend all the turns:
-    /// after two early ends with no other action in between, a wait runs fully. With several monitors, a window that comes to
-    /// the front on another one, instead of `in_front`, ends it too: what it waits for may be there.
+    /// Wait for the screen to differ from `seen` and for what changed to be at rest, at most `ms`. A screen that never rests
+    /// cannot spend all the turns: after two early ends with no other action in between, a wait runs fully. With several
+    /// monitors, a window that comes to the front on another one, instead of `in_front`, ends it too: what it waits for may be
+    /// there.
     fn wait(&mut self, ms: u32, seen: &Arc<Frame>, in_front: Option<&WindowStamp>) -> Result<(), Refusal> {
         self.woke_early = false;
-        let deadline = now_ms() + ms as f64;
-        let mut checked = seen.id;
-        // A video that follows is not the page that just loaded: what moves on its own does not wake the wait.
-        let moving = self.moving_since(seen);
-        self.moving_cells = Some(moving.count());
+        let ms = ms as f64;
+        let deadline = now_ms() + ms;
+        let calm = (ms * CALM_SHARE).clamp(CALM_LEAST_MS, CALM_MOST_MS);
+        let restless = (ms * RESTLESS_SHARE).max(calm);
+        self.moving_cells = Some(self.moving_since(seen).count());
+        // The last image that brought something new; when the first one did, and since when there is nothing else.
+        let (mut last, mut checked) = (seen.clone(), seen.id);
+        let mut changing: Option<(f64, f64)> = None;
         let mut asked_front = 0.0;
         loop {
             self.user()?;
-            if (self.early_wakes < 2 || self.placing.is_some()) && now_ms() - asked_front >= FRONT_EVERY_MS {
-                asked_front = now_ms();
+            let now = now_ms();
+            if (self.early_wakes < 2 || self.placing.is_some()) && now - asked_front >= FRONT_EVERY_MS {
+                asked_front = now;
                 self.placed = self.place_opened().or(self.placed);
                 if self.early_wakes < 2 && self.came_up_elsewhere(seen, in_front) {
                     self.early_wakes += 1;
@@ -1576,22 +1589,33 @@ it is for that one",
                 }
             }
             if self.early_wakes < 2 {
-                if let Some(latest) = self.latest(seen) {
-                    if latest.id != checked {
-                        checked = latest.id;
-                        if moving.changed_still(seen, &latest) >= MATERIAL_CELLS {
+                if let Some(latest) = self.latest(seen).filter(|f| f.id != checked) {
+                    checked = latest.id;
+                    // A video that follows is not the page that just loaded: what moves on its own is not a change.
+                    if self.moving_since(&last).changed_still(&last, &latest) >= MATERIAL_CELLS {
+                        // What was sent last may not show yet.
+                        let since = self.acted.back().map_or(latest.captured_at, |sent| sent.max(latest.captured_at));
+                        changing = Some((changing.map_or(now, |(first, _)| first), since));
+                        last = latest;
+                    }
+                }
+                if let Some((first, since)) = changing {
+                    let is_at_rest = self.capture(seen).is_some_and(|c| c.checked_at() >= since + calm);
+                    if is_at_rest || now >= (first + restless).min(deadline) {
+                        if self.moving_since(seen).changed_still(seen, &last) >= MATERIAL_CELLS {
                             self.early_wakes += 1;
                             self.woke_early = true;
                             return Ok(());
                         }
+                        // It is again as the model saw it.
+                        changing = None;
                     }
                 }
             }
-            let left = deadline - now_ms();
-            if left <= 0.0 {
+            if now >= deadline {
                 break;
             }
-            sleep_ms(left.min(20.0));
+            sleep_ms((deadline - now).min(20.0));
         }
         self.early_wakes = 0;
         Ok(())
@@ -2212,6 +2236,56 @@ mod tests {
         *frames.0.lock().unwrap() = Some(screen(160, 20, now_ms()));
         assert!(exec.perform(&Step::parse("wait 300").unwrap(), &ctx).ran());
         assert!(exec.woke_early);
+    }
+
+    /// Paints the page with these shades, each one so many ms after now, and waits for `ms` meanwhile. How long it took.
+    fn wait_while_it_paints(exec: &mut Executor, frames: &Arc<Frames>, ctx: &StepContext, ms: u32, steps: &[(f64, u8)]) -> f64 {
+        let started = now_ms();
+        let (shown, steps) = (frames.clone(), steps.to_vec());
+        let painting = std::thread::spawn(move || {
+            for (at, page) in steps {
+                sleep_ms((started + at - now_ms()).max(0.0));
+                *shown.0.lock().unwrap() = Some(screen(200, page, now_ms()));
+            }
+        });
+        assert!(exec.perform(&Step::parse(&format!("wait {ms}")).unwrap(), ctx).ran());
+        let took = now_ms() - started;
+        painting.join().unwrap();
+        took
+    }
+
+    /// Regression test: a page loads in steps, and a wait ended with the first one, which most times was what the commands
+    /// before it had changed. The model got a page that was not there yet, and asked to wait again, and again.
+    #[test]
+    fn a_wait_ends_when_what_changed_is_at_rest() {
+        let (mut exec, _, frames, ctx) = setup(7);
+        *frames.0.lock().unwrap() = Some(screen(200, 100, now_ms()));
+        let took = wait_while_it_paints(&mut exec, &frames, &ctx, 2000, &[(150.0, 20), (300.0, 230)]);
+        assert!(exec.woke_early && (500.0..1_500.0).contains(&took), "{took:.0} ms");
+        // What was at rest when it began ends it at once.
+        *frames.0.lock().unwrap() = Some(screen(200, 20, now_ms() - 1_000.0));
+        let took = wait_while_it_paints(&mut exec, &frames, &ctx, 2000, &[]);
+        assert!(exec.woke_early && took < 100.0, "{took:.0} ms");
+        // And when there is no time to see it at rest, what comes after the wait does not run either.
+        exec.forget_click();
+        let took = wait_while_it_paints(&mut exec, &frames, &ctx, 100, &[(50.0, 230)]);
+        assert!(exec.woke_early && took < 200.0, "{took:.0} ms");
+    }
+
+    #[test]
+    fn a_screen_that_never_rests_does_not_make_a_wait_last_to_its_end() {
+        let (mut exec, _, frames, ctx) = setup(7);
+        let steps: Vec<(f64, u8)> = (0..40u8).map(|n| (f64::from(n) * 50.0, if n % 2 == 0 { 40 } else { 160 })).collect();
+        let took = wait_while_it_paints(&mut exec, &frames, &ctx, 2000, &steps);
+        assert!(exec.woke_early && (700.0..1_600.0).contains(&took), "{took:.0} ms");
+    }
+
+    /// A list of suggestions that opens and closes: the screen is again the one that the model saw.
+    #[test]
+    fn what_changes_and_goes_back_ends_no_wait() {
+        let (mut exec, _, frames, ctx) = setup(7);
+        let took = wait_while_it_paints(&mut exec, &frames, &ctx, 600, &[(0.0, 100), (100.0, 200)]);
+        assert!(!exec.woke_early && took >= 600.0, "{took:.0} ms");
     }
 
     #[test]
