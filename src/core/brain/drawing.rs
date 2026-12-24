@@ -8,9 +8,11 @@ use serde_json::json;
 use super::{Inner, area_to_desktop, guide, now_ms};
 use crate::core::commands::{Command, CueOn, Step};
 use crate::core::geometry::{Geometry, Point, Rect};
+use crate::core::ink;
 use crate::core::log::Log;
 use crate::core::marks::{Action, Cover, Extra, Picture, Seen, Shape, Trigger};
 use crate::core::screen::Frame;
+use crate::core::stage::Stage;
 
 /// What a mark has besides its shape, which comes in image pixels.
 pub(super) fn extra(step: &Step, frame: &Frame) -> Extra {
@@ -74,7 +76,44 @@ pub(super) fn cue_numbers(trigger: &Trigger, action: &Action, now: f64) -> serde
     json!({"when": when, "mark": mark})
 }
 
+/// How much of the desktop a point is on each monitor: where the system counts physical pixels, several.
+pub(super) type Points = Vec<(Rect, f64)>;
+
 impl Inner {
+    pub(super) fn points(&self) -> Points {
+        let each = self.frames.listed().into_iter().map(|l| l.monitor);
+        each.map(|m| (m.rect, (m.scale * m.rect.w / f64::from(m.width.max(1))).max(1.0))).collect()
+    }
+
+    /// Where the pointer is while the user says `ticket`: whether they go round something with it.
+    pub(super) fn follow_ink(&self, ticket: u64, p: Point, points: &Points) {
+        let point = points.iter().find(|(r, _)| r.contains(p)).map_or(1.0, |(_, point)| *point);
+        let turn = self.ink.lock().unwrap_or_else(|e| e.into_inner()).add(ticket, now_ms(), p, point);
+        if let Some(turn) = turn {
+            self.marks.ink(&turn, now_ms());
+        }
+    }
+
+    /// What goes with the words of `ticket` about the pointer, with what they went round.
+    pub(super) fn with_ink(&self, pointer: Option<String>, ticket: u64, stage: Option<&Stage>, g: &Geometry) -> Option<String> {
+        let pointer = pointer?;
+        let (last, turns) = {
+            let mut ink = self.ink.lock().unwrap_or_else(|e| e.into_inner());
+            (ink.end(ticket), ink.of(ticket))
+        };
+        if let Some(last) = last {
+            self.marks.ink(&last, now_ms());
+        }
+        let screens = match stage {
+            Some(stage) => stage.geometries().into_iter().map(|(number, g)| (Some(number), g)).collect(),
+            None => vec![(None, *g)],
+        };
+        Some(match ink::told(&turns, &screens) {
+            Some(ink) => format!("{pointer}\n{ink}"),
+            None => pointer,
+        })
+    }
+
     /// `glide` and `pen`. What goes wrong, or what the model has to know of it, comes back. `order`: the words of the user that
     /// this answers, whatever it takes to answer them.
     pub(super) fn draw_more(&self, step: &Step, frame: &Frame, order: u64, log: &Log) -> Option<String> {

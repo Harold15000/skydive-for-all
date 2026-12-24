@@ -6,10 +6,11 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use super::geometry::{Geometry, Point, Rect};
+use super::ink::Turn;
 use super::pen::{Pen, PenChange, PenKeeper};
 use super::rejection::Rejection;
 use super::screen::Bgra;
-use super::style::{Glide, Stick, Style};
+use super::style::{Anim, Glide, Stick, Style};
 
 /// How long it takes to fade, once its time is over (`Pen::seconds`, from when it is drawn or the user finishes speaking).
 pub const FADE_MS: f64 = 600.0;
@@ -418,6 +419,11 @@ const SAMPLE: char = '~';
 /// How long that sample stays.
 const SAMPLE_MS: f64 = 2_500.0;
 
+/// And how the names of what the user goes round with the pointer start.
+const INK: char = '^';
+/// It is drawn at once: they have just made it.
+const INK_MS: f64 = 180.0;
+
 /// What a `zoom` shows bigger: a piece of a capture without marks.
 #[derive(Clone, Debug)]
 pub struct Picture {
@@ -475,6 +481,16 @@ impl Mark {
     /// It only shows how things are drawn now: the model did not draw it.
     fn is_sample(&self) -> bool {
         self.name.as_deref().is_some_and(|n| n.starts_with(SAMPLE))
+    }
+
+    /// The user went round it.
+    pub fn is_ink(&self) -> bool {
+        self.name.as_deref().is_some_and(|n| n.starts_with(INK))
+    }
+
+    /// The model drew it, or can take it for its own.
+    fn is_the_models(&self) -> bool {
+        !self.is_outside() && !self.is_sample() && !self.is_ink()
     }
 
     /// Another program drew it, not the model.
@@ -1218,6 +1234,13 @@ impl Board {
         self.changed(now);
     }
 
+    /// What the user has gone round with the pointer, drawn back to them: that is what was understood.
+    pub fn ink(&self, turn: &Turn, now: f64) {
+        let shape = Shape::Stroke { pts: turn.pts.clone(), join: Join::Path };
+        let style = Style { anim: Some(Anim::Draw), time: Some(INK_MS), ..Style::default() };
+        self.draw(Some(&format!("{INK}{}", now as u64)), shape, Extra { style, ..Extra::default() }, now);
+    }
+
     /// `glide name …`: that mark goes along a path. True if there was one.
     pub fn glide(&self, name: &str, path: &[Point], ms: f64, repeats: bool, now: f64) -> bool {
         let had = {
@@ -1785,7 +1808,7 @@ impl Board {
         let (marks, follow, cues) = {
             let mut s = self.lock();
             s.prune(now);
-            (s.marks.iter().filter(|m| !m.is_outside() && !m.is_sample()).cloned().collect::<Vec<_>>(), s.follow, s.cues.len())
+            (s.marks.iter().filter(|m| m.is_the_models()).cloned().collect::<Vec<_>>(), s.follow, s.cues.len())
         };
         let kept = marks.iter().all(|m| m.kept);
         let guide = marks.iter().any(|m| m.shape.is_guide()) || follow.is_some();
@@ -1875,8 +1898,9 @@ pub struct Trail {
     samples: Mutex<VecDeque<(u64, f64, Point)>>,
 }
 
-/// What is stored: about 30 s looking every 150 ms.
+/// What is stored: about 30 s, one each `TRAIL_MS` and the last one.
 const TRAIL_KEPT: usize = 200;
+const TRAIL_MS: f64 = 150.0;
 /// The previous locations that are counted, separated by at least this much in the image.
 const TRAIL_EARLIER: usize = 3;
 const TRAIL_GAP: f64 = 40.0;
@@ -1884,6 +1908,10 @@ const TRAIL_GAP: f64 = 40.0;
 impl Trail {
     pub fn push(&self, utterance: u64, at: f64, p: Point) {
         let mut s = self.samples.lock().unwrap_or_else(|e| e.into_inner());
+        // The last one is where the pointer is now, however soon it comes after the one before.
+        if s.len() >= 2 && s.range(s.len() - 2..).all(|(u, ..)| *u == utterance) && s[s.len() - 1].1 - s[s.len() - 2].1 < TRAIL_MS {
+            s.pop_back();
+        }
         s.push_back((utterance, at, p));
         while s.len() > TRAIL_KEPT {
             s.pop_front();
@@ -1977,6 +2005,16 @@ mod tests {
 
     fn click_in(area: Rect) -> UserStep {
         UserStep::Click(Some(area))
+    }
+
+    #[test]
+    fn the_last_place_of_the_pointer_is_always_known() {
+        let trail = Trail::default();
+        (0..=20).for_each(|i| trail.push(1, f64::from(i) * 25.0, Point::new(f64::from(i), 0.0)));
+        let xs = |utterance| trail.of(utterance).iter().map(|p| p.x).collect::<Vec<_>>();
+        assert_eq!(xs(1), [0.0, 6.0, 12.0, 18.0, 20.0], "one each 150 ms, and the newest");
+        trail.push(2, 510.0, Point::new(7.0, 0.0));
+        assert_eq!((xs(1).len(), xs(2)), (5, vec![7.0]));
     }
 
     #[test]

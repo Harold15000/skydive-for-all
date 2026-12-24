@@ -35,6 +35,7 @@ use super::ledger::{ActionState, EarlierScreens, Ledger, NoteResult, NOTES_LIMIT
 use super::lessons::{Learned, Lessons, LESSONS_LIMIT, LESSONS_WARNING, LESSON_LIMIT};
 use super::log::Log;
 use super::guide;
+use super::ink::Ink;
 use super::marks::{Board, Cleared, Progress, Shape, Trail, UserStep, area_to_desktop};
 use super::memory::{self, Memory, RECIPES_LEAD};
 use super::model::{efforts, Chain, Message, Model, ModelError, ModelOptions, ReplyBox, ReplySink, Request, Scene};
@@ -315,10 +316,12 @@ pub struct Inner {
     /// looking).
     trail: Trail,
     sampling: Mutex<Option<u64>>,
+    /// What they went round with it.
+    ink: Mutex<Ink>,
 }
 
-/// How often to check the pointer position while the user speaks.
-const POINTER_EVERY_MS: f64 = 150.0;
+/// How often to check the pointer position while the user speaks: going round something can take half a second.
+const POINTER_EVERY_MS: f64 = 25.0;
 /// The maximum number of checks per phrase.
 const POINTER_MOST_MS: f64 = 60_000.0;
 
@@ -494,6 +497,7 @@ impl Brain {
             marks,
             trail: Trail::default(),
             sampling: Mutex::new(None),
+            ink: Mutex::default(),
         });
         Brain { inner, thread: Mutex::new(None), reflection: Mutex::new(None) }
     }
@@ -889,6 +893,7 @@ impl Inner {
         let me = Arc::downgrade(self);
         let start = now_ms();
         let spawned = std::thread::Builder::new().name("puntero".into()).spawn(move || {
+            let points = me.upgrade().map_or_else(Vec::new, |b| b.points());
             loop {
                 let Some(b) = me.upgrade() else { return };
                 {
@@ -896,6 +901,7 @@ impl Inner {
                     let Some(ticket) = *sampling else { return };
                     if let Some(p) = b.desktop.pointer() {
                         b.trail.push(ticket, now_ms(), p);
+                        b.follow_ink(ticket, p, &points);
                     }
                     let talking = b.gate.is_speaking() || b.speaking.load(Ordering::SeqCst);
                     if !talking || b.shut.load(Ordering::SeqCst) || now_ms() - start > POINTER_MOST_MS {
@@ -2031,6 +2037,7 @@ have changed things since, so only the new image counts. Never repeat what was s
                 Some(stage) => Trail::describe_on(&points, &stage.geometries()),
                 None => Trail::describe(&points, geometry),
             };
+            let pointer = self.with_ink(pointer, words.utterance, stage, geometry);
             match pointer {
                 Some(pointer) => {
                     s.history.push(Message::user(format!("{lead}{}\n{pointer}", words.text)));

@@ -1100,6 +1100,36 @@ fn spoken_words_carry_the_pointer_and_typed_ones_do_not() {
 }
 
 #[test]
+fn what_the_user_goes_round_while_talking_is_told_and_drawn() {
+    let s = session(|_| vec!["answer vale".into()], Arc::new(Lessons::in_memory()));
+    let at = |turn: f64| {
+        let a = turn * std::f64::consts::TAU;
+        *s.desktop.pointer.lock().unwrap() = Some(Point::new(150.0 + 60.0 * a.cos(), 90.0 + 30.0 * a.sin()));
+    };
+    at(0.0);
+    let held = s.brain.gate.advance(true, false);
+    s.brain.inner.hold_for_speech(held);
+    for i in 0..=50 {
+        at(f64::from(i) / 50.0);
+        sleep_ms(14.0);
+    }
+    // As soon as the hand stops, and nobody has answered yet.
+    until("it is drawn", || s.drawn.shows.lock().unwrap().last().is_some_and(|m| m.len() == 1 && m[0].mark.is_ink()));
+    assert!(s.brain.gate.go_live(held));
+    s.brain.hear_live("what does this mean", held);
+    until("the first request", || s.asked("what does this mean"));
+    s.brain.end_live(held, None, None);
+    s.ending();
+    let texts = texts_of(&s.model.requests.lock().unwrap()[0]);
+    let told = texts.iter().find_map(|t| t.split_once("(Meanwhile they went round this area with it: ")).expect("it is told").1;
+    let area: Vec<f64> = told.split_once(".)").unwrap().0.split(' ').map(|n| n.parse().unwrap()).collect();
+    assert!(area.iter().zip([90.0, 60.0, 120.0, 60.0]).all(|(a, b)| (a - b).abs() <= 8.0), "{told}");
+    // It is not one of the marks of the model.
+    assert!(!texts.iter().any(|t| t.contains("Your marks")), "{texts:?}");
+    s.brain.shutdown();
+}
+
+#[test]
 fn kept_marks_stay_and_escape_clears_them() {
     let s = session(|_| vec!["point 50 60 \"Here\"".into(), "keep_marks".into(), "done".into()], Arc::new(Lessons::in_memory()));
     s.brain.submit("point at the menu and leave it there");

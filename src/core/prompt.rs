@@ -90,7 +90,8 @@ already, declare the next steps with on_click instead. Never click or type for t
 When the guide is in place, end with done.\n",
     );
     text.push_str(
-        "Spoken words come with where the user's pointer was while saying them. Here, there, this or that, in any \
+        "Spoken words come with where the user's pointer was while saying them. When they went round an area with it, given as \
+x y w h of the image, they mean what is inside. Here, there, this or that, in any \
 language and without another place named, means the place under the pointer.\n",
     );
     // In classic Win32 fields (EDIT without common controls v6), ctrl+a selects nothing.
@@ -166,6 +167,7 @@ mod tests {
             assert!(t.contains("before trying again.\nTo show the user something without acting, draw over the screen"));
             assert!(t.contains("The images never show your marks: the ones on the screen are listed with the image."));
             assert!(t.contains("Here, there, this or that, in any language and without another place named, means the place under the pointer."));
+            assert!(t.contains("When they went round an area with it, given as x y w h of the image, they mean what is inside. Here,"));
             assert!(t.contains("point <x> <y> [label] - Point at a place without clicking"));
             assert!(t.contains("callout <x> <y> <text> - Put a short text box on the screen, pointing at x y."));
             assert!(t.contains("clear_marks - Remove all your marks from the screen.\ncard <x> <y> <text> - "));
