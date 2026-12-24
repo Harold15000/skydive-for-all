@@ -28,6 +28,9 @@ const BLIND: f64 = 0.6;
 const CALM: f64 = 0.35;
 const WHOLE: f64 = 4.0;
 const CALM_SIZE: f64 = 0.2;
+/// By less than this, in points, it does not move: where the marks come out in the captures, each move is one more image to look at,
+/// for all of them.
+const STILL: f64 = 0.5;
 /// Places that are compared to know whether an image brings something new, in each direction, and how much each one has to change.
 const PLACES: usize = 24;
 const CHANGE: u8 = 6;
@@ -240,9 +243,13 @@ impl Hunt {
             return 0;
         }
         let far = (to.x - self.middle.x).hypot(to.y - self.middle.y);
-        let k = (far / WHOLE).clamp(CALM, 1.0);
-        self.middle = Point::new(self.middle.x + (to.x - self.middle.x) * k, self.middle.y + (to.y - self.middle.y) * k);
-        self.grown += (grown - self.grown) * CALM_SIZE;
+        if far > STILL {
+            let k = (far / WHOLE).clamp(CALM, 1.0);
+            self.middle = Point::new(self.middle.x + (to.x - self.middle.x) * k, self.middle.y + (to.y - self.middle.y) * k);
+        }
+        if (grown - self.grown).abs() * self.thing.w.max(self.thing.h) / 2.0 > STILL {
+            self.grown += (grown - self.grown) * CALM_SIZE;
+        }
         0
     }
 

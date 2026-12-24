@@ -1125,10 +1125,13 @@ mod tests {
         let look = |at: f64| Look { display: DISPLAY, image: image.clone(), at };
         let edge = |area: Rect, _: f64| covered(area, false);
         let mut hunt = Hunt::new(on_a_thing(thing), &look(0.0), &Memory::default(), &edge);
-        for i in 1..=6 {
+        let mut places = Vec::new();
+        for i in 1..=30 {
             hunt.look(&look(33.0 * f64::from(i)), &edge);
             assert!(!hunt.is_unsure(), "image {i}");
+            places.push(hunt.news());
         }
+        assert!(places[10..].iter().all(|p| *p == places[10]), "{:?}", &places[10..]);
     }
 
     /// What the marks hid in the last image may be the last thing that moves: nobody sends another one.
@@ -1230,6 +1233,39 @@ mod tests {
         fn cover(&self, marks: &[Shown], area: Rect, monitor: Rect, per: f64, now: f64) -> Option<Cover> {
             Some(overlay::cover(marks, &self.0, Where { monitor, pt: 1.0 }, area, per, now))
         }
+    }
+
+    /// Each move of a mark is one more image, and in it another one can move: with nothing that moves below, all of them stop.
+    #[test]
+    fn several_marks_on_still_things_stop_moving() {
+        let Ok(fonts) = Fonts::load() else { return };
+        let (board, screen) = begin();
+        let paper = Arc::new(Paper(fonts));
+        board.set_view(paper.clone());
+        let below = page(1280, 720, 1000, 1);
+        screen.show(below.clone());
+        let seen = screen.seen();
+        for i in 0..3 {
+            let shape = Shape::Box(Rect::new(150.0 + 250.0 * f64::from(i), 240.0, 120.0, 60.0));
+            let style = Style { stick: Some(Stick::Object), ..Style::default() };
+            board.draw(None, shape, Extra { style, seen: Some(seen.clone()), ..Extra::default() }, now_ms());
+        }
+        let (mut painted, mut quiet) = (Vec::new(), 0);
+        for _ in 0..400 {
+            let now = now_ms();
+            let marks = board.snapshot(now);
+            let places: Vec<_> = marks.iter().map(|m| (m.mark.placed(now).subject(), now < m.mark.drawn_at + 500.0)).collect();
+            quiet += 1;
+            if places != painted || places.iter().any(|p| p.1) {
+                screen.show(paper.over(below.clone(), &marks, now));
+                (painted, quiet) = (places, 0);
+            }
+            if quiet == 60 {
+                return;
+            }
+            sleep_ms(16.0);
+        }
+        panic!("they never stop: {painted:?}");
     }
 
     #[test]
