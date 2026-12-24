@@ -571,15 +571,11 @@ mod tests {
         (status, json)
     }
 
-    fn free_port() -> u16 {
-        std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
-    }
-
     #[test]
     fn needs_the_token_and_no_origin() {
         let shell = Shell::new(Box::new(|_| {}), Box::new(|| {}), None, "Right Ctrl");
-        let port = free_port();
-        let _entry = Entry::start(port, "t".repeat(48), shell, Arc::new(Lessons::in_memory()), mem(), Log::none(), None).unwrap();
+        let entry = Entry::start(0, "t".repeat(48), shell, Arc::new(Lessons::in_memory()), mem(), Log::none(), None).unwrap();
+        let port = entry.port();
         assert_eq!(call(port, "wrong", "GET", "/status", "", "").0, 401);
         assert_eq!(call(port, &"t".repeat(48), "GET", "/status", "", "Origin: http://evil.example\r\n").0, 403);
         let (status, body) = call(port, &"t".repeat(48), "GET", "/status", "", "");
@@ -604,10 +600,10 @@ mod tests {
     #[test]
     fn what_stays_outside_does_not_fill_the_log() {
         let shell = Shell::new(Box::new(|_| {}), Box::new(|| {}), None, "Right Ctrl");
-        let port = free_port();
         let token = "v".repeat(48);
         let (log, lines) = Log::memory();
-        let _entry = Entry::start(port, token.clone(), shell, Arc::new(Lessons::in_memory()), mem(), log, None).unwrap();
+        let entry = Entry::start(0, token.clone(), shell, Arc::new(Lessons::in_memory()), mem(), log, None).unwrap();
+        let port = entry.port();
         let long = format!("/{}", "a".repeat(5000));
         for _ in 0..Visits::MOST_REFUSED + 20 {
             assert_eq!(call(port, "wrong", "GET", &long, "", "").0, 401);
@@ -624,9 +620,9 @@ mod tests {
     #[test]
     fn the_talk_key_is_pressed_only_with_a_test_voice() {
         let shell = Shell::new(Box::new(|_| {}), Box::new(|| {}), None, "Right Ctrl");
-        let port = free_port();
         let token = "h".repeat(48);
-        let _entry = Entry::start(port, token.clone(), shell.clone(), Arc::new(Lessons::in_memory()), mem(), Log::none(), None).unwrap();
+        let entry = Entry::start(0, token.clone(), shell.clone(), Arc::new(Lessons::in_memory()), mem(), Log::none(), None).unwrap();
+        let port = entry.port();
         assert_eq!(call(port, &token, "POST", "/talk", r#"{"ms": 500}"#, "").0, 403);
         // Hands-free too: it would open the microphone for real.
         assert_eq!(call(port, &token, "POST", "/hands-free", r#"{"on": true}"#, "").0, 403);
@@ -640,9 +636,9 @@ mod tests {
     #[test]
     fn on_hold_nobody_acts_or_looks_through_here() {
         let shell = Shell::new(Box::new(|_| {}), Box::new(|| {}), None, "Right Ctrl");
-        let port = free_port();
         let token = "q".repeat(48);
-        let _entry = Entry::start(port, token.clone(), shell.clone(), Arc::new(Lessons::in_memory()), mem(), Log::none(), None).unwrap();
+        let entry = Entry::start(0, token.clone(), shell.clone(), Arc::new(Lessons::in_memory()), mem(), Log::none(), None).unwrap();
+        let port = entry.port();
         assert_eq!(call(port, &token, "POST", "/pause", "", "").0, 200);
         assert!(shell.is_paused());
         assert_eq!(call(port, &token, "GET", "/status", "", "").1["state"]["paused"], true);
@@ -677,14 +673,14 @@ mod tests {
     fn the_screen_comes_whole_or_in_part() {
         use crate::core::testkit::Frames;
         let shell = Shell::new(Box::new(|_| {}), Box::new(|| {}), None, "Right Ctrl");
-        let port = free_port();
         let token = "p".repeat(48);
         // A 2560×1440 screen at x=-2560: the model image is 1280×720.
         let display = Rect::new(-2560.0, 0.0, 2560.0, 1440.0);
         let frame = Frame::from_capture(Bgra::filled(2560, 1440, 10, 20, 30), display, now_ms());
         let frames = Arc::new(Frames(std::sync::Mutex::new(Some(Arc::new(frame)))));
         let looks = Looks { frames, windows: Box::new(|| json!([])), system: Box::new(|| json!({"idle_ms": 5})) };
-        let _entry = Entry::start(port, token.clone(), shell, Arc::new(Lessons::in_memory()), mem(), Log::none(), Some(looks)).unwrap();
+        let entry = Entry::start(0, token.clone(), shell, Arc::new(Lessons::in_memory()), mem(), Log::none(), Some(looks)).unwrap();
+        let port = entry.port();
         let get = |path: &str| {
             let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
             let req = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n");
@@ -727,10 +723,10 @@ mod tests {
     #[test]
     fn the_screens_are_listed() {
         let shell = Shell::new(Box::new(|_| {}), Box::new(|| {}), None, "Right Ctrl");
-        let port = free_port();
         let token = "s".repeat(48);
         let looks = Looks { frames: two_of(Several::three()), windows: Box::new(|| json!([])), system: Box::new(|| json!({})) };
-        let _entry = Entry::start(port, token.clone(), shell, Arc::new(Lessons::in_memory()), mem(), Log::none(), Some(looks)).unwrap();
+        let entry = Entry::start(0, token.clone(), shell, Arc::new(Lessons::in_memory()), mem(), Log::none(), Some(looks)).unwrap();
+        let port = entry.port();
         let (status, body) = call(port, &token, "GET", "/screens", "", "");
         assert_eq!((status, &body["ok"]), (200, &json!(true)));
         let left = json!({
@@ -777,10 +773,10 @@ mod tests {
     #[test]
     fn lessons_are_read_and_written() {
         let shell = Shell::new(Box::new(|_| {}), Box::new(|| {}), None, "Right Ctrl");
-        let port = free_port();
         let lessons = Arc::new(Lessons::in_memory());
         let token = "k".repeat(48);
-        let _entry = Entry::start(port, token.clone(), shell, lessons.clone(), mem(), Log::none(), None).unwrap();
+        let entry = Entry::start(0, token.clone(), shell, lessons.clone(), mem(), Log::none(), None).unwrap();
+        let port = entry.port();
         let (_, body) = call(port, &token, "POST", "/lessons", r#"{"text": "In Calculator, Esc clears"}"#, "");
         assert_eq!(body["outcome"], "kept");
         assert_eq!(call(port, &token, "POST", "/lessons", r#"{"text": "In Calculator, Esc clears"}"#, "").1["outcome"], "known");
@@ -796,10 +792,10 @@ mod tests {
     #[test]
     fn an_assistant_teaches_and_prunes_recipes() {
         let shell = Shell::new(Box::new(|_| {}), Box::new(|| {}), None, "Right Ctrl");
-        let port = free_port();
         let token = "m".repeat(48);
         let memory = mem();
-        let _entry = Entry::start(port, token.clone(), shell, Arc::new(Lessons::in_memory()), memory.clone(), Log::none(), None).unwrap();
+        let entry = Entry::start(0, token.clone(), shell, Arc::new(Lessons::in_memory()), memory.clone(), Log::none(), None).unwrap();
+        let port = entry.port();
         let recipe = r#"{"when": "play a video about {topic} on YouTube", "said": "pon un vídeo de {tema} en YouTube", "app": "chrome",
             "steps": ["key ctrl+l", "type youtube.com/results?search_query={topic}\\n"]}"#;
         let (status, body) = call(port, &token, "POST", "/recipe", recipe, "");
@@ -863,9 +859,9 @@ mod tests {
     #[test]
     fn a_result_waits_for_a_newer_task() {
         let shell = Shell::new(Box::new(|_| {}), Box::new(|| {}), None, "Right Ctrl");
-        let port = free_port();
         let token = "r".repeat(48);
-        let _entry = Entry::start(port, token.clone(), shell.clone(), Arc::new(Lessons::in_memory()), mem(), Log::none(), None).unwrap();
+        let entry = Entry::start(0, token.clone(), shell.clone(), Arc::new(Lessons::in_memory()), mem(), Log::none(), None).unwrap();
+        let port = entry.port();
         shell.event(&Event::new(EventKind::Instruction, 4).note("old"));
         shell.event(&Event::new(EventKind::Finished, 4));
         let ender = shell.clone();
