@@ -56,11 +56,13 @@ const MOST_FINGERS: usize = 10;
 const LONGEST_MS: f64 = 10_000.0;
 const MOST_LETTERS: usize = 200;
 const MOST_LINEAGE: usize = 12;
+/// How long who has not shown the token yet can stay.
+const PATIENCE: Duration = Duration::from_secs(10);
 /// The parts of an element, as they come back in `on` and `into`.
 const PARTS: [&str; 8] = ["id", "role", "label", "frame", "enabled", "selected", "secure", "lines"];
 const NAMED_KEYS: [&str; 10] = ["return", "tab", "space", "backspace", "delete", "escape", "left", "right", "up", "down"];
 const MODIFIERS: [&str; 4] = ["cmd", "shift", "option", "control"];
-/// What a finger does something to by touching it.
+/// The roles of what can be touched.
 const CONTROLS: [&str; 10] =
     ["Button", "Hyperlink", "MenuItem", "CheckBox", "RadioButton", "TabItem", "ListItem", "Edit", "ComboBox", "Slider"];
 
@@ -73,6 +75,9 @@ const TWICE_MS: f64 = 350.0;
 const RESTS_MS: f64 = 50.0;
 
 const KEYBOARD: &str = "keyboard";
+/// How far out of the keyboard the letter of a key of its first row comes, and how much of what is around a field is covered with it.
+const KEY_POPS: f64 = 64.0;
+const FIELD_EDGE: f64 = 4.0;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
@@ -180,20 +185,31 @@ impl Item {
         })
     }
 
-    /// Whether it is the one that was given before: it has that id, or that role and that label in that place.
+    /// Whether it is the one that was given before: it is called the same, and has that id or is in that place. The id is not enough, since
+    /// a list that moves gives the one of a row that goes to another that comes; nor is it needed, since what is drawn again gets another.
     fn is_the(&self, given: &Value) -> bool {
         let place: Option<Vec<f64>> = given["frame"].as_array().map(|n| n.iter().filter_map(Value::as_f64).collect());
         let is_there = place.is_some_and(|p| p.len() == 4 && p.iter().zip(self.frame).all(|(then, now)| (then - now).abs() <= 2.0));
-        given["id"] == self.id.as_str() || (given["role"] == self.role.as_str() && given["label"] == self.label.as_str() && is_there)
+        let has_its_id = given["id"] == self.id.as_str();
+        let label = given["label"].as_str().unwrap_or_default();
+        // The name of a field goes away while what is written in it begins as it does.
+        let has_lost_it = self.takes_text() && has_its_id && (label.is_empty() || self.label.is_empty());
+        given["role"] == self.role.as_str() && (label == self.label || has_lost_it) && (has_its_id || is_there)
     }
 
-    fn is_key(&self) -> bool {
-        self.role == "Key" || self.role == "Keyboard"
+    /// A finger does something to it by touching it.
+    fn is_control(&self) -> bool {
+        CONTROLS.contains(&self.role.as_str())
     }
 
-    /// A key of the ones that a passcode is written with, of the keyboard or of the app.
-    fn has_a_digit(&self) -> bool {
-        self.label.len() == 1 && self.label.bytes().all(|b| b.is_ascii_digit())
+    fn takes_text(&self) -> bool {
+        self.role == "Edit" || self.role == "ComboBox"
+    }
+
+    /// Touching it writes a letter, or takes one away: the keyboard, or a key of the ones that an app draws for a passcode.
+    fn writes(&self) -> bool {
+        let is_digit = self.label.len() == 1 && self.label.bytes().all(|b| b.is_ascii_digit());
+        self.role == "Key" || self.role == "Keyboard" || (self.is_control() && is_digit)
     }
 }
 
@@ -265,6 +281,8 @@ pub struct Phone {
     pub letter_ms: f64,
     /// How long an app that is opened takes to be in front, and the home screen.
     pub opens_ms: f64,
+    /// From when its side button is pressed until it says that it is locked. In a real one, 1,500.
+    pub locks_ms: f64,
     /// How long the answer to a question is on its way.
     pub answers_ms: f64,
     /// The identifier of the app in front, whatever the system shows over it.
@@ -296,6 +314,7 @@ impl Phone {
             confirms_ms: 10.0,
             letter_ms: 0.0,
             opens_ms: 10.0,
+            locks_ms: 10.0,
             answers_ms: 0.0,
             front: HOME.into(),
             is_all_selected: false,
@@ -315,7 +334,8 @@ impl Phone {
 
     /// The times of a real one.
     pub fn slow_as_a_real_one(&mut self) {
-        (self.lands_ms, self.confirms_ms, self.letter_ms, self.opens_ms) = (80.0, 235.0, 2.0, 300.0);
+        (self.lands_ms, self.confirms_ms, self.letter_ms) = (80.0, 235.0, 2.0);
+        (self.opens_ms, self.locks_ms) = (300.0, 1_500.0);
     }
 
     /// One more app, with its icon in the home screen. It shows its name until it is told something else.
@@ -469,6 +489,11 @@ impl Phone {
         }
     }
 
+    /// The person presses its side button.
+    pub fn press_side_button(&mut self) {
+        self.later(self.locks_ms, |phone| phone.is_locked = !phone.is_locked);
+    }
+
     /// The size of the screen as it is turned.
     pub fn turned(&self) -> [f64; 2] {
         if self.turn > 2 { [self.size[1], self.size[0]] } else { self.size }
@@ -580,7 +605,7 @@ impl Phone {
 
     /// What there is for a finger, the last one over the rest. With a notice of the system, nothing else.
     fn within_reach(&self) -> Vec<Item> {
-        if !self.over.is_empty() { self.over.clone() } else { [self.app().items.clone(), self.keys()].concat() }
+        named(if !self.over.is_empty() { self.over.clone() } else { [self.app().items.clone(), self.keys()].concat() })
     }
 
     /// The part of it that is seen: what scrolls cuts what is in it.
@@ -595,17 +620,29 @@ impl Phone {
 
     /// What a finger there would reach, and what that is in, from the inside out.
     pub fn at(&self, x: f64, y: f64) -> Vec<Item> {
-        let all = self.within_reach();
-        let front = all.iter().rev().find(|i| self.seen(i, &all).is_some_and(|seen| has(seen, x, y)));
-        front.map(|i| lineage(i, &all)).unwrap_or_default()
+        self.reached(&self.within_reach(), x, y)
     }
 
+    fn reached(&self, all: &[Item], x: f64, y: f64) -> Vec<Item> {
+        let front = all.iter().rev().find(|i| self.seen(i, all).is_some_and(|seen| has(seen, x, y)));
+        let mut found = front.map(|i| lineage(i, all)).unwrap_or_default();
+        // What is inside a field, and cannot be touched, is what is written in it.
+        let field = found.iter().position(Item::takes_text).filter(|at| !found[..*at].iter().any(Item::is_control));
+        found.drain(..field.unwrap_or(0));
+        // What only holds others and has no name tells nothing, unless it is what is touched.
+        let first = found.first().map(|i| i.id.clone());
+        found.retain(|i| i.role != "Group" || !i.label.is_empty() || Some(&i.id) == first.as_ref());
+        found.truncate(MOST_LINEAGE);
+        found
+    }
+
+    /// What has this in its name and is reached by a touch in the middle of its place.
     fn controls(&self, name: &str) -> Vec<Item> {
         let (all, name) = (self.within_reach(), plain(name));
-        let is_wanted = |i: &&Item| CONTROLS.contains(&i.role.as_str()) && plain(&i.label).contains(&name);
+        let is_wanted = |i: &&Item| i.is_control() && plain(&i.label).contains(&name);
         let is_reached = |i: &&Item| {
-            let middle = self.seen(i, &all).map(|[x, y, w, h]| self.at(x + w / 2.0, y + h / 2.0));
-            middle.is_some_and(|there| there.iter().any(|t| t.id == i.id))
+            let [x, y, w, h] = i.frame;
+            self.reached(&all, x + w / 2.0, y + h / 2.0).iter().any(|there| there.id == i.id)
         };
         all.iter().filter(is_wanted).filter(is_reached).cloned().collect()
     }
@@ -625,15 +662,15 @@ impl Phone {
         if self.is_locked {
             return Some(locked());
         }
-        if let Some((status, code)) = self.refusals.pop_front() {
-            return Some(refusal(status, &code, "the test said so"));
-        }
         let secure = || Some(refusal(403, "secure_field", "the keyboard is in a password field"));
         let moved = |message| Some(refusal(409, "moved", message));
         match what {
             What::Touch { fingers, on } => {
-                let writes = |[x, y, _]: [f64; 3]| self.at(x, y).iter().any(|i| i.is_key() || i.has_a_digit());
-                if self.is_secure() && fingers.iter().any(|f| writes(f[0])) {
+                let [w, h] = self.turned();
+                if fingers.iter().flatten().any(|[x, y, _]| !(0.0..=w).contains(x) || !(0.0..=h).contains(y)) {
+                    return moved("there is no such point on the screen as it is now");
+                }
+                if self.is_secure() && fingers.iter().any(|f| self.at(f[0][0], f[0][1]).iter().any(Item::writes)) {
                     return secure();
                 }
                 let there = self.at(fingers[0][0][0], fingers[0][0][1]);
@@ -733,9 +770,30 @@ impl Phone {
         }
     }
 
-    /// What this has inside goes up this much, or as far as it can.
+    /// What this has inside goes up this much, or as far as it can. As in the lists of iOS, the rows that come are the ones that go, with
+    /// other things in them: they have their ids.
     pub fn scroll(&mut self, name: &str, up: f64) {
         let Some(list) = self.find(name).cloned() else { return };
+        let is_seen = |row: &Item| overlap(row.frame, list.frame).is_some();
+        let before: Vec<bool> = self.app().items.iter().map(is_seen).collect();
+        self.move_inside(&list, up);
+        let rows = self.app().items.iter().zip(before).filter(|(row, _)| row.parent.as_ref() == Some(&list.id));
+        let (mut went, mut came) = (Vec::new(), Vec::new());
+        for (row, was_seen) in rows {
+            match (was_seen, is_seen(row)) {
+                (true, false) => went.push(row.id.clone()),
+                (false, true) => came.push(row.id.clone()),
+                _ => {}
+            }
+        }
+        for (one, other) in went.iter().zip(&came) {
+            let swap = |id: &mut String| if id == one { id.clone_from(other) } else if id == other { id.clone_from(one) };
+            self.app_mut().items.iter_mut().for_each(|i| { swap(&mut i.id); i.parent.iter_mut().for_each(swap) });
+            self.focus.iter_mut().for_each(swap);
+        }
+    }
+
+    fn move_inside(&mut self, list: &Item, up: f64) {
         let to = (list.offset + up).clamp(0.0, (list.inside - list.frame[3]).max(0.0));
         let items = &mut self.app_mut().items;
         let inside: Vec<bool> = items.iter().map(|i| i.id != list.id && lineage(i, items).iter().any(|a| a.id == list.id)).collect();
@@ -753,6 +811,7 @@ impl Phone {
             "a" if with_cmd => self.is_all_selected = true,
             _ if with_cmd => {}
             "return" => self.write("\n"),
+            "tab" => self.write("\t"),
             "space" => self.write(" "),
             "backspace" | "delete" => {
                 let is_all = std::mem::take(&mut self.is_all_selected);
@@ -777,9 +836,9 @@ impl Phone {
         for c in text.chars() {
             let is_all = std::mem::take(&mut self.is_all_selected);
             let Some(field) = self.field() else { return };
-            if c == '\n' && !field.takes_lines {
+            if !field.takes_lines && (c == '\n' || c == '\t') {
                 let field = field.clone();
-                self.react(Deed::Returned, &[field], [0.0, 0.0]);
+                if c == '\t' { self.to_the_next_field() } else { _ = self.react(Deed::Returned, &[field], [0.0, 0.0]) }
                 continue;
             }
             if is_all {
@@ -787,6 +846,25 @@ impl Phone {
             }
             field.value.push(c);
         }
+    }
+
+    /// As the tab does in a page.
+    fn to_the_next_field(&mut self) {
+        let items = &self.app().items;
+        let after = items.iter().position(|i| Some(&i.id) == self.focus.as_ref()).map_or(0, |at| at + 1);
+        let next = items[after..].iter().find(|i| i.takes_text() && i.is_enabled).map(|i| i.id.clone());
+        next.into_iter().for_each(|id| self.keyboard_to(&id));
+    }
+
+    /// What is done of this before looking again at what has the keyboard, and what is left for after: a Return or a tab can take it
+    /// somewhere else.
+    fn cut(&self, what: &What) -> (What, Option<What>) {
+        let What::Type { text, into } = what else { return (what.clone(), None) };
+        let takes_lines = self.focused().is_some_and(|field| field.takes_lines);
+        let end = text.find(|c| c == '\t' || (c == '\n' && !takes_lines)).map_or(text.len(), |at| at + 1);
+        let (now, after) = text.split_at(end);
+        let after = (!after.is_empty()).then(|| What::Type { text: after.into(), into: None });
+        (What::Type { text: now.into(), into: into.clone() }, after)
     }
 
     /// What this order does, in words, for the tests to read.
@@ -807,10 +885,15 @@ impl Phone {
 
     // MARK: Its picture
 
-    /// What must not be seen in the picture: the field, and the keyboard, where the last letter is seen for a moment.
+    /// What must not be seen in the picture: the field, and the keyboard, where the last letter is seen for a moment over its key.
     fn cover(&self) -> Vec<[f64; 4]> {
-        let field = self.focused().filter(|i| i.is_secure);
-        field.map(|i| [Some(i.frame), self.keyboard].into_iter().flatten().collect()).unwrap_or_default()
+        let Some(field) = self.focused().filter(|i| i.is_secure) else { return Vec::new() };
+        let [wide, high] = self.turned();
+        let [x, y, w, h] = field.frame;
+        let around = [x - FIELD_EDGE, y - FIELD_EDGE, w + 2.0 * FIELD_EDGE, h + 2.0 * FIELD_EDGE];
+        let keyboard = self.keyboard.map(|[_, top, ..]| [0.0, top - KEY_POPS, wide, high]);
+        let whole = |[x, y, w, h]: [f64; 4]| [x.floor(), y.floor(), (x + w).ceil() - x.floor(), (y + h).ceil() - y.floor()];
+        [Some(around), keyboard].into_iter().flatten().filter_map(|part| overlap(whole(part), [0.0, 0.0, wide, high])).collect()
     }
 
     fn view(&self, quality: u8) -> View {
@@ -832,14 +915,33 @@ impl Phone {
     }
 }
 
-/// This one and what it is in, from the inside out.
+/// This one and all that it is in, from the inside out.
 fn lineage(item: &Item, all: &[Item]) -> Vec<Item> {
     let mut found = vec![item.clone()];
-    while found.len() < MOST_LINEAGE {
-        let Some(parent) = found[found.len() - 1].parent.as_ref().and_then(|id| all.iter().find(|i| i.id == *id)) else { break };
+    while let Some(parent) = found[found.len() - 1].parent.as_ref().and_then(|id| all.iter().find(|i| i.id == *id)) {
         found.push(parent.clone());
     }
     found
+}
+
+/// Rows and some buttons have no name of their own: they are called as the texts that they have inside or, without any, as their pictures.
+/// Not as what is in another one that can be touched.
+fn named(mut all: Vec<Item>) -> Vec<Item> {
+    let is_nameless = |i: &Item| i.is_control() && !i.takes_text() && i.label.is_empty();
+    for at in 0..all.len() {
+        if !is_nameless(&all[at]) {
+            continue;
+        }
+        let is_its_own = |i: &&Item| {
+            let around = lineage(i, &all).into_iter().skip(1).find(Item::is_control);
+            !i.is_control() && !i.label.is_empty() && around.is_some_and(|control| control.id == all[at].id)
+        };
+        let (texts, pictures): (Vec<&Item>, _) = all.iter().filter(is_its_own).partition(|i| i.role == "Text");
+        let mut names: Vec<&str> = if texts.is_empty() { &pictures } else { &texts }.iter().map(|i| i.label.as_str()).collect();
+        names.dedup();
+        all[at].label = names.join(", ");
+    }
+    all
 }
 
 // MARK: Its picture
@@ -1075,6 +1177,11 @@ fn element(body: &Value, name: &str) -> Result<Option<Value>, Answer> {
     if is_one { Ok(Some(given.clone())) } else { Err(bad(&format!("{name} is not an element"))) }
 }
 
+/// It is not to be read, as the arrows of Apple, which are letters that nobody sees.
+fn is_hidden(c: char) -> bool {
+    (c.is_control() && c != '\n' && c != '\t') || ('\u{f700}'..='\u{f8ff}').contains(&c)
+}
+
 /// What a body asks for. An error if it cannot be read.
 fn read_order(path: &str, body: &[u8]) -> Result<What, Answer> {
     let names: &[&str] = match path {
@@ -1100,9 +1207,12 @@ fn read_order(path: &str, body: &[u8]) -> Result<What, Answer> {
             if what.lasts_ms(0.0) > LONGEST_MS { Err(bad("the gesture is too long")) } else { Ok(what) }
         }
         "/v1/type" => {
-            let text = text("text")?;
+            let text = text("text")?.replace("\r\n", "\n");
             if text.is_empty() || text.chars().count() > MOST_LETTERS {
                 return Err(bad("there has to be some text, and 200 letters at most"));
+            }
+            if text.chars().any(is_hidden) {
+                return Err(bad("the text brings keys: those go in /v1/key"));
             }
             Ok(What::Type { text, into: element(&body, "into")? })
         }
@@ -1110,7 +1220,7 @@ fn read_order(path: &str, body: &[u8]) -> Result<What, Answer> {
             let key = text("key")?;
             let modifiers = if body["modifiers"].is_null() { json!([]) } else { body["modifiers"].clone() };
             let modifiers: Vec<String> = serde_json::from_value(modifiers).map_err(|e| bad(&format!("modifiers: {e}")))?;
-            let is_key = key.chars().count() == 1 || NAMED_KEYS.contains(&key.as_str());
+            let is_key = (key.chars().count() == 1 && !key.chars().any(is_hidden)) || NAMED_KEYS.contains(&key.as_str());
             let is_known = is_key && modifiers.iter().all(|m| MODIFIERS.contains(&m.as_str()));
             if is_known { Ok(What::Key { key, modifiers }) } else { Err(refusal(422, "bad_key", "there is no such key")) }
         }
@@ -1148,7 +1258,8 @@ impl Request {
         let headers = headers.split("\r\n").filter_map(|line| line.split_once(':'));
         let headers: Vec<_> = headers.map(|(name, value)| (name.to_lowercase(), value.trim().to_string())).collect();
         let mut request = Request { method: String::new(), path: String::new(), query: Vec::new(), headers };
-        if request.header("authorization").and_then(|v| v.strip_prefix("Bearer ")) != Some(token) {
+        let shown = request.headers.iter().filter(|(name, _)| name == "authorization").map(|(_, value)| value.split_once(' '));
+        if !matches!(shown.collect::<Vec<_>>()[..], [Some((scheme, other))] if scheme.eq_ignore_ascii_case("bearer") && other == token) {
             return Err(refusal(401, "no_token", "the token is missing or is not the right one"));
         }
         if request.header("origin").is_some() {
@@ -1323,6 +1434,7 @@ impl Hand {
         let Some(number) = self.let_in(&stream) else {
             return Incoming { stream, got: Vec::new() }.finish(&refusal(503, "busy", "too many connections are open"));
         };
+        let _ = stream.set_read_timeout(Some(PATIENCE));
         self.converse(number, Incoming { stream, got: Vec::new() });
         lock(&self.open).retain(|o| o.number != number);
     }
@@ -1334,6 +1446,8 @@ impl Hand {
                 Err(answer) => return incoming.finish(&answer),
             };
             lock(&self.open).iter_mut().filter(|o| o.number == number).for_each(|o| o.is_known = true);
+            // Once it has shown the token, it can stay for as long as it wants.
+            let _ = incoming.stream.set_read_timeout(None);
             let body = match incoming.body(&request) {
                 Ok(body) => body,
                 Err(answer) => return incoming.finish(&answer),
@@ -1356,12 +1470,25 @@ impl Hand {
                 sleep(on_its_way);
                 self.question(request)
             }
+            "POST" if request.path == "/v1/simulator" => self.simulate(body).unwrap_or_else(|answer| answer),
             "POST" => match read_order(&request.path, body) {
                 Ok(what) => self.order(what, from),
                 Err(answer) => answer,
             },
             _ => not_found(),
         }
+    }
+
+    /// What the person does to the phone itself. It is not of the hand, and waits for nothing.
+    fn simulate(&self, body: &[u8]) -> Result<Answer, Answer> {
+        let body: Value = serde_json::from_slice(body).map_err(|e| bad(&format!("the body is not JSON: {e}")))?;
+        parts(&body, &["turn", "press"])?;
+        match (body["turn"].as_u64(), body["press"].as_str()) {
+            (Some(turn @ 1..=4), _) => self.phone().turn_to(turn as u8),
+            (_, Some("lock")) => self.phone().press_side_button(),
+            _ => return Err(bad("either \"turn\", from 1 to 4, or \"press\": \"lock\"")),
+        }
+        Ok(said(200, &json!({})))
     }
 
     fn question(&self, request: &Request) -> Answer {
@@ -1386,7 +1513,8 @@ impl Hand {
             "/v1/controls" => elements("controls", phone.controls(request.asked("name").unwrap_or(""))),
             "/v1/value" => match (request.asked("id"), phone.focused()) {
                 (None, _) => bad("id is missing"),
-                (Some(id), Some(field)) if field.id == id && field.is_secure => refusal(403, "secure_field", "it is a password field"),
+                // Whichever it is asked for.
+                (_, Some(field)) if field.is_secure => refusal(403, "secure_field", "the keyboard is in a password field"),
                 (Some(id), Some(field)) if field.id == id => said(200, &json!({"value": field.value})),
                 _ => refusal(409, "moved", "it does not have the keyboard"),
             },
@@ -1446,23 +1574,35 @@ impl Hand {
 
     fn obey(&self, n: usize, what: &What) -> Answer {
         let began = Instant::now();
-        let (reached, lasts_ms, lands_ms, confirms_ms) = {
+        {
             let mut phone = self.phone();
             if let Some(happens) = phone.surprises.pop_front() {
                 happens(&mut phone);
             }
             // It can have been waiting: what is under the finger is what there is now.
             lock(&self.orders)[n].words = phone.words(what);
-            if let Some(refusal) = phone.objection(what) {
-                return refusal;
+            if let Some((status, code)) = phone.refusals.pop_front() {
+                return refusal(status, &code, "the test said so");
             }
-            lock(&self.orders)[n].began = Some(began);
-            let reached = if let What::Touch { fingers, .. } = what { phone.at(fingers[0][0][0], fingers[0][0][1]) } else { Vec::new() };
-            (reached, what.lasts_ms(phone.letter_ms), phone.lands_ms, phone.confirms_ms)
-        };
-        sleep(lasts_ms + lands_ms);
-        self.phone().happen(what, &reached);
-        sleep(confirms_ms - lands_ms);
+        }
+        let mut left = Some(what.clone());
+        while let Some(what) = left.take() {
+            let (now, reached, lasts_ms, lands_ms, confirms_ms) = {
+                let mut phone = self.phone();
+                if let Some(refusal) = phone.objection(&what) {
+                    return refusal;
+                }
+                lock(&self.orders)[n].began.get_or_insert(began);
+                let (now, after) = phone.cut(&what);
+                left = after;
+                let reached = if let What::Touch { fingers, .. } = &now { phone.at(fingers[0][0][0], fingers[0][0][1]) } else { Vec::new() };
+                let lasts_ms = now.lasts_ms(phone.letter_ms);
+                (now, reached, lasts_ms, phone.lands_ms, phone.confirms_ms)
+            };
+            sleep(lasts_ms + lands_ms);
+            self.phone().happen(&now, &reached);
+            sleep(confirms_ms - lands_ms);
+        }
         said(200, &json!({"ms": began.elapsed().as_millis() as u64}))
     }
 }
