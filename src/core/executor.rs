@@ -189,6 +189,9 @@ pub struct Executor {
     placing: Option<Placing>,
     /// The turn of the last `click_when` that clicked. The model has seen nothing of what came of it.
     unseen_click: Option<usize>,
+    came_up: Option<when::Clicked>,
+    /// Where the last reply that clicked did it, each one with its turn.
+    clicks: Vec<(usize, Point)>,
     /// Where the last command clicked, if it was a `click_when`: until then nobody knows it.
     pub found_at: Option<Point>,
     held_at: Point,
@@ -333,6 +336,8 @@ impl Executor {
             placed: None,
             placing: None,
             unseen_click: None,
+            came_up: None,
+            clicks: Vec::new(),
             found_at: None,
             held_at: Point::default(),
             acted: VecDeque::new(),
@@ -469,7 +474,7 @@ impl Executor {
             }
         }
         if let Command::ClickWhen(name) = command {
-            return self.click_when(name, &self.waits_from(ctx), ctx);
+            return self.click_when(step, name, &self.waits_from(ctx), ctx);
         }
         let mut changed = None;
         let mut moved = Vec::new();
@@ -558,6 +563,8 @@ impl Executor {
         match command {
             Command::Click { kind, .. } => {
                 self.unseen_click = None;
+                self.clicks.retain(|(turn, _)| *turn == ctx.turn);
+                self.clicks.extend(points.first().map(|at| (ctx.turn, *at)));
                 if *kind == ClickKind::Left && target.is_field() {
                     self.evidence = Evidence::Focusing;
                 }
@@ -614,6 +621,8 @@ impl Executor {
         self.held_back = 0;
         self.placing = None;
         self.unseen_click = None;
+        self.came_up = None;
+        self.clicks.clear();
     }
 
     /// Much of the screen is different: another page, or a dialog covering most of it. What moves on its own (a

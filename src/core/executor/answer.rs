@@ -87,6 +87,17 @@ impl Executor {
         let Some(now) = self.latest(seen).filter(|f| f.geometry == seen.geometry) else { return false };
         let own: Vec<Rect> = self.own_windows().iter().map(|w| Self::cells_under(&now, w)).collect();
         self.cells_changed(seen, &now, &own) < MATERIAL_CELLS
+    /// Whether all that has changed since the last thing that was sent is in line with what was clicked: a button that lights up,
+    /// or the row of a list. What a click brings takes more than that.
+    pub(super) fn is_only_lit(&self) -> bool {
+        let Some(sent) = &self.sent else { return false };
+        let Some(now) = self.latest(&sent.before).filter(|f| f.geometry == sent.before.geometry) else { return false };
+        let rows = sent.echoes.iter().map(|e| Rect::new(0.0, e.y, SIGNATURE_COLUMNS as f64, e.h));
+        let own = self.own_windows().iter().map(|w| Self::cells_under(&now, w)).collect::<Vec<_>>();
+        let hidden: Vec<Rect> = rows.chain(sent.own.iter().copied()).chain(own).collect();
+        self.cells_changed(&sent.before, &now, &hidden) < MATERIAL_CELLS
+    }
+
     }
 
     pub(super) fn own_windows(&self) -> Vec<Rect> {

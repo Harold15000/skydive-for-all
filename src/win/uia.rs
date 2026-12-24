@@ -22,7 +22,7 @@ use windows::Win32::UI::Accessibility::{
 use windows::core::Interface;
 
 use super::ensure_com;
-use crate::core::desktop::{Control, plain_name};
+use crate::core::desktop::{Control, plain_name, spellings};
 use crate::core::geometry::{Point, Rect};
 use crate::core::safety::{ElementRef, Pid, Target};
 
@@ -107,8 +107,8 @@ impl Client {
                 cache.AddProperty(id)?;
             }
             let mut wanted = self.uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_MenuItemControlTypeId.0))?;
-            for end in ["", "…", "..."] {
-                let text = VARIANT::from(format!("{name}{end}").as_str());
+            for text in spellings(name) {
+                let text = VARIANT::from(text.as_str());
                 let same = self.uia.CreatePropertyConditionEx(UIA_NamePropertyId, &text, PropertyConditionFlags_IgnoreCase)?;
                 wanted = self.uia.CreateOrCondition(&wanted, &same)?;
             }

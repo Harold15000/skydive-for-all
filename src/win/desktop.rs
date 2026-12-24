@@ -34,11 +34,11 @@ impl Desktop for WinDesktop {
         uia::target_at(at)
     }
 
-    /// The menus of an app are windows of their own.
+    /// The menus of an app are windows of their own, over the one that opens them.
     fn named(&self, name: &str) -> Vec<Control> {
         let Some(front) = self.front_window() else { return Vec::new() };
-        let menus = self.windows().into_iter().filter(|w| w.pid == front.pid && w.layer > 0);
-        let windows: Vec<HWND> = menus.map(|w| w.id).chain([front.id]).map(winlist::hwnd).collect();
+        let over = self.windows().into_iter().take_while(|w| w.id != front.id).filter(|w| w.pid == front.pid);
+        let windows: Vec<HWND> = over.map(|w| w.id).chain([front.id]).map(winlist::hwnd).collect();
         uia::named(&windows, name)
     }
 

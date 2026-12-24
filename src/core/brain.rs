@@ -2403,8 +2403,8 @@ have changed things since, so only the new image counts. Never repeat what was s
         let mut invalid: Option<&'static str> = None;
         let mut switched = false;
         let mut worked = false;
-        // When the last line was a wait that ended early: of what comes after it, only `done` counts. If an app was opening, one
-        // key too.
+        // When the last line was a wait that ended early: of what comes after it, only `done` counts, and `click_when`, which
+        // looks by itself. If an app was opening, one key too.
         let mut woke_at: Option<f64> = None;
         let mut cut_short = false;
         let mut lost: Option<ModelError> = None;
@@ -2471,7 +2471,8 @@ have changed things since, so only the new image counts. Never repeat what was s
             }
             if woke_at.take().is_some() {
                 // It sends nothing, and what came of the rest is looked at anyway.
-                if !says_done(&line) && !(cut_short && Step::parse(&line).is_ok_and(|s| s.command.uses_keyboard())) {
+                let looks = |command: &Command| matches!(command, Command::ClickWhen(_)) || cut_short && command.uses_keyboard();
+                if !says_done(&line) && !Step::parse(&line).is_ok_and(|s| looks(&s.command)) {
                     woke_up = true;
                     break;
                 }
@@ -3304,6 +3305,9 @@ fn log_command(
     }
     if let Some((share, still)) = exec.patch_split {
         fields["patch_still_share"] = json!((share * 100.0).round() / 100.0);
+    if let Some(at) = exec.found_at.map(|at| frame.geometry.to_image(at)) {
+        fields["at"] = json!([at.x.round(), at.y.round()]);
+    }
         fields["patch_still_changed"] = json!((still * 100.0).round() / 100.0);
     }
     match outcome {

@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::clock::now_ms;
-use super::desktop::{AppInfo, AppLaunch, Control, Desktop};
+use super::desktop::{AppInfo, AppLaunch, Control, Desktop, spellings};
 use super::gate::{InputAction, InputSink};
 use super::geometry::{Point, Rect};
 use super::motion::Motion;
@@ -254,11 +254,24 @@ pub struct FakeDesktop {
     pub moved: Mutex<Vec<(u64, Rect)>>,
     /// What accessibility says there is, each one after those that contain it. The last one is on top.
     pub controls: Mutex<Vec<Control>>,
+    /// The window with the keyboard, when it is not the first one of its app: Windows says which one it is.
+    pub keyboard_on: Mutex<Option<u64>>,
 }
 
 /// The process of the calculator, and the first window it opens.
 pub const CALCULATOR: Pid = 11;
 pub const CALCULATOR_WINDOW: u64 = 20;
+
+/// A control as it looks, with letters that are not those of another name.
+pub fn paint_control(image: &mut Bgra, name: &str, place: Rect) {
+    image.fill_rect(place, 230, 230, 230);
+    for (index, letter) in name.bytes().enumerate() {
+        let (x, y) = (place.x + 4.0 + 6.0 * index as f64, place.y + 4.0);
+        for bit in (0..6).filter(|bit| letter >> bit & 1 == 1) {
+            image.fill_rect(Rect::new(x + f64::from(bit % 2) * 2.0, y + f64::from(bit / 2) * 4.0, 2.0, 3.0), 30, 30, 30);
+        }
+    }
+}
 
 impl FakeDesktop {
     /// A notepad (pid 7) in full screen; pid 9 is a password manager.
@@ -285,6 +298,7 @@ impl FakeDesktop {
             busy_ms: AtomicUsize::new(0),
             moved: Mutex::default(),
             controls: Mutex::default(),
+            keyboard_on: Mutex::new(None),
         }
     }
 
@@ -327,8 +341,17 @@ impl Desktop for FakeDesktop {
         Target::with(top.element.clone(), lineage, false, top.name.clone())
     }
 
-    fn named(&self, _name: &str) -> Vec<Control> {
-        self.controls.lock().unwrap().clone()
+    /// Like Windows, which does not look at the names of the rest.
+    fn named(&self, name: &str) -> Vec<Control> {
+        let wanted = spellings(name);
+        let is_asked = |c: &&Control| c.element.role == "MenuItem" || wanted.contains(&c.name.to_lowercase());
+        self.controls.lock().unwrap().iter().filter(is_asked).cloned().collect()
+    }
+
+    fn front_window(&self) -> Option<WindowStamp> {
+        let (front, keyboard_on) = (self.front_app()?.pid, *self.keyboard_on.lock().unwrap());
+        let is_first = |w: &WindowStamp| w.pid == front && w.layer == 0 && !w.is_own && !w.bounds.is_empty();
+        self.windows().into_iter().find(|w| keyboard_on.map_or_else(|| is_first(w), |id| w.id == id))
     }
 
     fn focus(&self) -> Target {

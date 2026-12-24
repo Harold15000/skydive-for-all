@@ -524,14 +524,14 @@ impl CommandSpec {
                 vec![],
             ),
         ];
-        // The marks, before the ones that end the task.
-        let at = all.iter().position(|s| s.name == "answer").unwrap_or(all.len());
-        all.splice(at..at, marks);
         // Only where the app can look for a control by its name.
         if os == Os::Windows {
             let after = all.iter().position(|s| s.name == "wait").map_or(all.len(), |wait| wait + 1);
             all.insert(after, spec("click_when", CLICK_WHEN, vec![p("name", Kind::Rest, "Its name on the screen.")]));
         }
+        // The marks, before the ones that end the task.
+        let at = all.iter().position(|s| s.name == "answer").unwrap_or(all.len());
+        all.splice(at..at, marks);
         all
     }
 
@@ -1261,8 +1261,6 @@ mod tests {
         }
     }
 
-    // The names of the keys of a PC; those of a Mac have their own test in `safety`.
-    #[cfg(not(target_os = "macos"))]
     #[test]
     fn print_screen_has_its_names() {
         for name in ["printscreen", "Print Screen", "print_screen", "PrtSc", "prtscn", "print"] {
@@ -1283,6 +1281,8 @@ mod tests {
         assert!(is_offered(Os::Windows) && !is_offered(Os::Linux) && !is_offered(Os::Mac));
     }
 
+    // The names of the keys of a PC; those of a Mac have their own test in `safety`.
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn delete_is_the_delete_key_of_a_pc() {
         // To delete a file in the Explorer, the model sent «key delete», and the backspace key (the Mac name) came

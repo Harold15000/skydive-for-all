@@ -6,7 +6,7 @@
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
-use super::geometry::{Geometry, Point, Rect};
+use super::geometry::{Geometry, Point};
 use super::screen::{CHANNEL_THRESHOLD, Frame, PATCH_H, PATCH_W, SIGNATURE_CELLS, SIGNATURE_COLUMNS, SIGNATURE_ROWS};
 
 /// Each cell's changes are grouped into intervals of this duration.
@@ -255,66 +255,47 @@ pub struct Patch {
     pub still_share: f64,
 }
 
-/// The pixels of a place, counted.
-struct Count {
-    all: u64,
-    changed: u64,
-    /// Out of what moves on its own.
-    still: u64,
-    still_changed: u64,
-}
-
-/// None if the images are not alike or the place is out of them.
-fn count_in(old: &Frame, new: &Frame, place: Rect, moving: &Moving) -> Option<Count> {
+/// Like `changed_fraction`, with the static part separate.
+pub fn patch(old: &Frame, new: &Frame, pixel: Point, moving: &Moving) -> Option<Patch> {
     let (w, h) = (old.image.width as i64, old.image.height as i64);
     if w != new.image.width as i64 || h != new.image.height as i64 || w == 0 || h == 0 {
         return None;
     }
-    let x0 = (place.x.floor() as i64).max(0);
-    let y0 = (place.y.floor() as i64).max(0);
-    let x1 = (place.max_x().ceil() as i64).min(w);
-    let y1 = (place.max_y().ceil() as i64).min(h);
+    if old.id == new.id {
+        return Some(Patch { all: 0.0, still: 0.0, still_share: 1.0 });
+    }
+    let x0 = ((pixel.x - PATCH_W / 2.0).floor() as i64).max(0);
+    let y0 = ((pixel.y - PATCH_H / 2.0).floor() as i64).max(0);
+    let x1 = ((pixel.x + PATCH_W / 2.0).ceil() as i64).min(w);
+    let y1 = ((pixel.y + PATCH_H / 2.0).ceil() as i64).min(h);
     if x1 <= x0 || y1 <= y0 {
         return None;
     }
     let (a, b) = (&old.image.data, &new.image.data);
-    let mut count = Count { all: ((x1 - x0) * (y1 - y0)) as u64, changed: 0, still: 0, still_changed: 0 };
+    let (mut changed, mut still, mut still_changed) = (0u64, 0u64, 0u64);
     for y in y0..y1 {
         let mut i = ((y * w + x0) * 4) as usize;
         for x in x0..x1 {
             let differs = (0..3).any(|k| (a[i + k] as i32 - b[i + k] as i32).abs() > CHANNEL_THRESHOLD);
             let quiet = !moving.at(cell_at(x as usize, y as usize, w as usize, h as usize));
-            count.changed += differs as u64;
-            count.still += quiet as u64;
-            count.still_changed += (differs && quiet) as u64;
+            changed += differs as u64;
+            still += quiet as u64;
+            still_changed += (differs && quiet) as u64;
             i += 4;
         }
     }
-    Some(count)
-}
-
-/// How many pixels are different in this place of the image, out of what moves on its own.
-pub fn changed_in(old: &Frame, new: &Frame, place: Rect, moving: &Moving) -> usize {
-    count_in(old, new, place, moving).map_or(0, |count| count.still_changed as usize)
-}
-
-/// Like `changed_fraction`, with the static part separate.
-pub fn patch(old: &Frame, new: &Frame, pixel: Point, moving: &Moving) -> Option<Patch> {
-    if old.id == new.id && old.image.width > 0 && old.image.height > 0 {
-        return Some(Patch { all: 0.0, still: 0.0, still_share: 1.0 });
-    }
-    let place = Rect::new(pixel.x - PATCH_W / 2.0, pixel.y - PATCH_H / 2.0, PATCH_W, PATCH_H);
-    let count = count_in(old, new, place, moving)?;
+    let total = ((x1 - x0) * (y1 - y0)) as f64;
     Some(Patch {
-        all: count.changed as f64 / count.all as f64,
-        still: if count.still == 0 { 0.0 } else { count.still_changed as f64 / count.still as f64 },
-        still_share: count.still as f64 / count.all as f64,
+        all: changed as f64 / total,
+        still: if still == 0 { 0.0 } else { still_changed as f64 / still as f64 },
+        still_share: still as f64 / total,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::geometry::Rect;
     use crate::core::screen::{Bgra, MAX_CHANGED_FRACTION};
 
     const DISPLAY: Rect = Rect::new(0.0, 0.0, 1280.0, 720.0);
@@ -388,31 +369,6 @@ mod tests {
         // And the patch of a click there no longer sees anything static changed.
         let p = patch(&seen, &now, Point::new(652.0, 360.0), &moving).unwrap();
         assert_eq!(p.still, 0.0, "{p:?}");
-    }
-
-    /// A menu that opens over a white page brings little more than its letters.
-    #[test]
-    fn what_is_new_in_a_place_is_counted_by_its_pixels() {
-        let place = Rect::new(700.0, 100.0, 300.0, 30.0);
-        let seen = frame(0.0, 40, 230);
-        let with = |letters: Rect| {
-            let mut img = Bgra::filled(1280, 720, 230, 230, 230);
-            img.fill_rect(VIDEO, 160, 160, 160);
-            img.fill_rect(letters, 20, 20, 20);
-            Frame::from_image(img, DISPLAY, 1000.0)
-        };
-        let new_in = |now: &Frame, place: Rect| changed_in(&seen, now, place, &Moving::none());
-        assert_eq!(new_in(&with(Rect::new(710.0, 110.0, 10.0, 8.0)), place), 80);
-        assert_eq!(new_in(&with(Rect::new(710.0, 200.0, 10.0, 8.0)), place), 0, "it is somewhere else");
-        // Half of it is out of the image.
-        assert_eq!(new_in(&with(Rect::new(1270.0, 0.0, 10.0, 10.0)), Rect::new(1270.0, -20.0, 40.0, 40.0)), 100);
-        assert_eq!(new_in(&with(Rect::new(0.0, 0.0, 1.0, 1.0)), Rect::new(2000.0, 0.0, 40.0, 40.0)), 0);
-        // A video under it is not something new.
-        let motion = Motion::default();
-        play(&motion, 0.0, 3000.0);
-        let seen = frame(2000.0, 40, 230);
-        let moving = motion.moving(&seen, 3000.0, &[]);
-        assert_eq!(changed_in(&seen, &frame(3000.0, 160, 230), Rect::new(100.0, 100.0, 300.0, 30.0), &moving), 0);
     }
 
     /// The capture stops after 15 s of no use. On return, the model image is freshly awake and there was no prior
