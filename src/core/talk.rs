@@ -253,10 +253,14 @@ impl TakeoverWatch {
 
     /// Why the task stops, or None if it continues. Only states the input type: neither the key nor the location.
     pub fn take(&mut self, input: UserInput, now: f64) -> Option<Rejection> {
+        self.what(input, now).filter(|what| !self.only_escape || *what == Rejection::TakeoverEscape)
+    }
+
+    /// What the user does, also if only Esc stops the task.
+    pub fn what(&mut self, input: UserInput, now: f64) -> Option<Rejection> {
         match input {
             UserInput::Key { repeat: true, .. } => None,
             UserInput::Key { escape: true, .. } => Some(Rejection::TakeoverEscape),
-            _ if self.only_escape => None,
             // The talk key never takes control.
             UserInput::Key { talk: true, .. } => None,
             UserInput::Key { .. } => Some(Rejection::TakeoverKey),
