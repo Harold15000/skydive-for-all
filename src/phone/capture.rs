@@ -7,6 +7,7 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::hands::{Asked, Hands};
 use super::link::{Link, Look, Shot};
@@ -24,6 +25,8 @@ pub const MONITOR: &str = "phone";
 
 /// How long it goes on asking after the last time that somebody looked.
 const IDLE_CLOSE_MS: f64 = 15_000.0;
+/// How long the first one that looks after that waits for a picture. The phone gives one in less than a tenth of a second.
+const WAKE_MS: f64 = 600.0;
 /// From when a picture is asked for until the next one is: when somebody waits for it, and when nobody does.
 const SOON_MS: f64 = 40.0;
 const CALM_MS: f64 = 100.0;
@@ -47,13 +50,18 @@ const GREY: u8 = 128;
 
 /// The capture of the phone. What goes wrong with it, in words for the user, is its `last_error`.
 pub fn frames(link: Arc<Link>, hands: Arc<Hands>) -> Arc<Captures> {
-    Arc::new(Captures::new(Box::new(Phone { link, hands, error: Trouble::default() })))
+    frames_for(link, hands, IDLE_CLOSE_MS)
+}
+
+fn frames_for(link: Arc<Link>, hands: Arc<Hands>, idle_ms: f64) -> Arc<Captures> {
+    Arc::new(Captures::new(Box::new(Phone { link, hands, error: Trouble::default(), idle_ms })))
 }
 
 struct Phone {
     link: Arc<Link>,
     hands: Arc<Hands>,
     error: Trouble,
+    idle_ms: f64,
 }
 
 impl Displays for Phone {
@@ -68,8 +76,9 @@ impl Displays for Phone {
 
     fn capture(&self, monitor: &Monitor) -> Arc<dyn FrameSource> {
         let watch = Watch::new(self.link.clone(), self.hands.clone());
-        let capture = Capture::start(monitor.clone(), self.error.clone(), IDLE_CLOSE_MS, move |shared| watch.run(shared));
-        Arc::new(Screen { capture, hands: self.hands.clone() })
+        let capture = Capture::start(monitor.clone(), self.error.clone(), self.idle_ms, move |shared| watch.run(shared));
+        let (looked_at, woken_at) = (AtomicU64::default(), AtomicU64::default());
+        Arc::new(Screen { capture, hands: self.hands.clone(), idle_ms: self.idle_ms, looked_at, woken_at })
     }
 
     fn last_error(&self) -> Option<String> {
@@ -89,11 +98,28 @@ fn monitor(look: Look) -> Monitor {
 struct Screen {
     capture: Capture,
     hands: Arc<Hands>,
+    idle_ms: f64,
+    /// When the last image was asked for, and when one was asked for after nobody had done it for long: the bits of an `f64`.
+    looked_at: AtomicU64,
+    woken_at: AtomicU64,
 }
 
 impl FrameSource for Screen {
+    /// While the model thinks nobody looks, and if it takes long there are no more pictures. Its first command would find none and be
+    /// refused for that: it waits for the one that comes.
     fn latest(&self) -> Option<Arc<Frame>> {
-        self.capture.latest()
+        let now = now_ms();
+        if f64::from_bits(self.looked_at.swap(now.to_bits(), Ordering::SeqCst)) + self.idle_ms < now {
+            self.woken_at.store(now.to_bits(), Ordering::SeqCst);
+        }
+        let until = f64::from_bits(self.woken_at.load(Ordering::SeqCst)) + WAKE_MS;
+        let mut image = self.capture.latest();
+        while image.is_none() && now_ms() < until {
+            sleep_ms(5.0);
+            image = self.capture.latest();
+        }
+        self.looked_at.store(now_ms().to_bits(), Ordering::SeqCst);
+        image
     }
 
     fn checked_at(&self) -> f64 {
@@ -402,6 +428,10 @@ mod tests {
 
     /// Notes in front, with a field and a button.
     fn bench() -> Bench {
+        bench_for(IDLE_CLOSE_MS)
+    }
+
+    fn bench_for(idle_ms: f64) -> Bench {
         let fake = Fake::start();
         {
             let mut phone = fake.phone();
@@ -411,7 +441,7 @@ mod tests {
         let link = Link::with(&fake);
         link.state().unwrap();
         let hands = Hands::start(link.clone(), Log::none());
-        let frames = frames(link, hands.clone());
+        let frames = frames_for(link, hands.clone(), idle_ms);
         let album = Arc::new(Album::default());
         let eye: Arc<dyn Eye> = album.clone();
         frames.follow(&eye);
@@ -506,6 +536,28 @@ mod tests {
         bench.fake.phone().item_mut("Title").value = "Milk".into();
         assert_ne!(bench.image().id, first.id);
         assert_eq!(bench.album.0.lock().unwrap().len(), 2);
+    }
+
+    /// The model can take longer to answer than the pictures last.
+    #[test]
+    fn whoever_looks_after_a_long_time_gets_the_screen_of_now() {
+        let bench = bench_for(100.0);
+        let before = bench.image();
+        sleep_ms(300.0);
+        let asked = bench.fake.asked("/v1/screen");
+        sleep_ms(200.0);
+        assert_eq!(bench.fake.asked("/v1/screen"), asked, "nobody looks, and the phone rests");
+        bench.fake.phone().item_mut("Title").value = "Milk".into();
+        let now = now_ms();
+        let image = bench.frames.latest().expect("it waits for one");
+        assert!(image.id != before.id && image.captured_at >= now, "it is not the one of then");
+        // Without a phone there is none, and that is soon known.
+        sleep_ms(300.0);
+        bench.fake.phone().is_locked = true;
+        let now = now_ms();
+        assert!(bench.frames.latest().is_none() && now_ms() - now < WAKE_MS + 200.0);
+        let now = now_ms();
+        assert!(bench.frames.latest().is_none() && now_ms() - now < 100.0, "only the first one waits");
     }
 
     #[test]
