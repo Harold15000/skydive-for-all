@@ -2447,3 +2447,113 @@ fn a_step_goes_on_after_its_page_moves() {
     assert_eq!(s.logged("user_waited")[0]["outcome"], "typed");
     s.brain.shutdown();
 }
+
+/// A page with the button of a step, as a capture gives it: another image only when something changes. It counts who looks.
+#[derive(Default)]
+struct Asked {
+    /// Since when the pointer is over the button, which takes 300 ms to light.
+    lit: Mutex<Option<f64>>,
+    /// Since when a menu is out.
+    menu: Mutex<Option<f64>>,
+    /// Something is always moving in it, too small to count.
+    is_film: AtomicBool,
+    last: Mutex<Option<Arc<Frame>>>,
+    looks: AtomicUsize,
+}
+
+impl FrameSource for Asked {
+    fn latest(&self) -> Option<Arc<Frame>> {
+        self.looks.fetch_add(1, Ordering::SeqCst);
+        let (now, lit, menu) = (now_ms(), *self.lit.lock().unwrap(), *self.menu.lock().unwrap());
+        // When it changed for the last time.
+        let changes = [lit.map(|since| (since + 300.0).min(now)), menu, self.is_film.load(Ordering::SeqCst).then_some(now)];
+        let at = changes.into_iter().flatten().fold(1.0, f64::max);
+        let mut last = self.last.lock().unwrap();
+        if last.as_ref().is_none_or(|l| l.captured_at != at) {
+            let mut image = Bgra::filled(400, 200, 240, 240, 240);
+            let shade = (200.0 - lit.map_or(0.0, |since| 150.0 * ((now - since) / 300.0).min(1.0))) as u8;
+            image.fill_rect(Rect::new(80.0, 30.0, 40.0, 40.0), shade, shade, shade);
+            menu.inspect(|_| image.fill_rect(Rect::new(250.0, 90.0, 80.0, 60.0), 40, 40, 40));
+            *last = Some(Arc::new(Frame::from_image(image, DISPLAY, at)));
+        }
+        last.clone()
+    }
+
+    fn checked_at(&self) -> f64 {
+        now_ms()
+    }
+}
+
+impl Asked {
+    /// A step for them, to press that button. The pointer is somewhere else.
+    fn to_press(self: &Arc<Asked>) -> Session {
+        let model = ScriptedModel::new(|r| {
+            let is_told = r.history.iter().any(|m| m.content.contains("Results:"));
+            if is_told { vec!["done".into()] } else { vec!["wait_user 80 30 40 40".into()] }
+        });
+        let (lessons, memory) = (Arc::new(Lessons::in_memory()), Arc::new(Memory::in_memory(Os::Windows)));
+        let s = session_over(model, lessons, memory, |_| {}, Some(self.clone()));
+        *s.desktop.pointer.lock().unwrap() = Some(Point::new(10.0, 10.0));
+        // The images of the first moments of the program do not count.
+        sleep_ms(300.0 - now_ms());
+        s.brain.submit("show me how to save");
+        waiting(&s, 1);
+        s
+    }
+
+    /// The pointer comes to the button.
+    fn come(&self, s: &Session) {
+        *self.lit.lock().unwrap() = Some(now_ms());
+        *s.desktop.pointer.lock().unwrap() = Some(Point::new(100.0, 50.0));
+    }
+}
+
+/// Whoever looks makes the capture read the whole screen, also for each step of a mark that beats, and a guide can wait for minutes. Also
+/// with the pointer over the button: they may be reading.
+#[test]
+fn a_guide_hardly_looks_at_the_screen_while_nothing_is_done() {
+    let page = Arc::new(Asked::default());
+    let s = page.to_press();
+    let is_seldom = || {
+        let (began, before) = (now_ms(), page.looks.load(Ordering::SeqCst));
+        sleep_ms(700.0);
+        let looks = page.looks.load(Ordering::SeqCst) - before;
+        looks > 0 && looks as f64 <= (now_ms() - began) / guide::SELDOM_MS + 1.0
+    };
+    assert!((0..2).any(|_| is_seldom()), "the pointer is somewhere else");
+    page.come(&s);
+    assert!((0..5).any(|_| is_seldom()), "the pointer is still, over the button");
+    s.brain.shutdown();
+}
+
+/// Nor is it when nobody had looked since: a menu that comes out by itself just before the click, and the button that lights little by
+/// little as the pointer comes to it. What the click does at once is.
+#[test]
+fn what_a_page_does_before_a_click_is_not_what_the_click_did() {
+    type Does = fn(&Asked, &Session);
+    let menu: Does = |page, _| *page.menu.lock().unwrap() = Some(now_ms());
+    let nothing: Does = |_, _| {};
+    let cases = [("a menu comes out", menu, nothing), ("the pointer comes", Asked::come as Does, nothing), ("the click", nothing, menu)];
+    std::thread::scope(|all| {
+        for (what, before, at_once) in cases {
+            all.spawn(move || {
+                let page = Arc::new(Asked::default());
+                let s = page.to_press();
+                // Just after a look, so the next one is far away.
+                let looks = page.looks.load(Ordering::SeqCst);
+                until("two looks", || page.looks.load(Ordering::SeqCst) >= looks + 2);
+                before(&page, &s);
+                sleep_ms(guide::SELDOM_MS / 2.0);
+                at_once(&page, &s);
+                s.brain.inner.marks.user_clicked(Some(Point::new(100.0, 50.0)), now_ms());
+                until(what, || !s.logged("user_waited").is_empty());
+                // From then on there are new images, with all of that in them.
+                page.is_film.store(true, Ordering::SeqCst);
+                until(what, || !s.logged("step_shown").is_empty());
+                assert_eq!(s.logged("user_waited")[0]["outcome"], "done", "{what}");
+                assert_eq!(s.logged("step_shown")[0]["changed"], what == "the click", "{what}: is it what the click did?");
+                s.brain.shutdown();
+            });
+        }
+    });
+}

@@ -94,8 +94,6 @@ const ONE_SCREEN_LEFT: &str = "Only one screen is left, the one in the new image
 are no other screens to act on.";
 /// What `wait_user` waits for from the user.
 const USER_WAIT_MS: f64 = 300_000.0;
-/// From the time the marks of a step are wholly drawn until a capture has them like that.
-const MARKS_SETTLE_MS: f64 = 200.0;
 /// With several monitors, how often a step looks whether its own is still plugged in.
 const STILL_THERE_MS: f64 = 500.0;
 
@@ -1054,16 +1052,20 @@ impl Inner {
         log: &Log,
     ) -> Option<f64> {
         // Where the system does not say where a click was, the change it made has already told it was a step.
-        let located = self.desktop.pointer().is_some();
+        let mut pointer = self.desktop.pointer();
+        let located = pointer.is_some();
         let mut before = guide::BeforeClick::default();
         let target = match step {
             UserStep::Click(area) => area,
             UserStep::Keys => None,
         };
         let frames = self.capture_of(seen.0);
-        // The target as it was before the user did anything, and where. Where the captures have the marks, it has to have them too.
-        let mut shown = target.filter(|_| !self.marks.in_captures()).map(|area| (seen.0.clone(), area));
-        let mut compared = 0;
+        let look = || {
+            // Asked before taking the image, which is at least as new. On a still screen, no newer one comes.
+            let current = frames.checked_at();
+            // Without the marks, for the time that a capture takes, nothing is as it was.
+            frames.latest().filter(|frame| !self.marks.were_aside(current.max(frame.captured_at)))
+        };
         let interrupted = || {
             let s = self.lock();
             s.run != run
@@ -1087,9 +1089,12 @@ impl Inner {
         let started = now_ms();
         let display = seen.0.geometry.display;
         let mut found = started;
+        // From when on the screen is looked at again, the last image that was, and when the pointer moved for the last time.
+        let (mut look_at, mut compared, mut moved_at) = (started, 0, started);
+        let mut now = started;
         let outcome = loop {
             sleep_ms(15.0);
-            let now = now_ms();
+            let last = std::mem::replace(&mut now, now_ms());
             if is_one_of_several && now - found >= STILL_THERE_MS {
                 if !self.frames.listed().iter().any(|l| l.monitor.rect == display) {
                     break "unplugged";
@@ -1101,28 +1106,33 @@ impl Inner {
                 self.marks.user_worked(true, now);
             }
             match self.marks.user_done(now) {
-                Some(Progress::Clicked) => break "done",
+                Some(Progress::Clicked) => {
+                    // Nobody may have looked at the last image without the click: the page can have changed a moment before it.
+                    if let Some(frame) = look().filter(|f| !before.is_empty() && f.captured_at < last) {
+                        before.keep(frame);
+                    }
+                    break "done";
+                }
                 Some(Progress::Typed) => break "typed",
                 None => break "removed",
                 Some(Progress::Pending) => {
-                    // Asked before taking the image, which is at least as new. On a still screen, no newer one comes.
-                    let current = frames.checked_at();
-                    // Without the marks, for the time that a capture takes, nothing is as it was.
-                    let is_whole = |frame: &Arc<Frame>| !self.marks.were_aside(current.max(frame.captured_at));
-                    if let Some(frame) = frames.latest().filter(is_whole) {
-                        // The page can take it somewhere else, with its mark.
-                        let area = target.and_then(|_| self.marks.awaited_area());
-                        if shown.is_none() && current.max(frame.captured_at) > self.marks.drawn_by() + MARKS_SETTLE_MS {
-                            shown = area.map(|area| (frame.clone(), area));
-                        }
-                        // Return instead of the button, or the wheel: what was marked is no longer there. A page can take
-                        // its time, so every new image is looked at.
-                        if let (Some(area), Some((first, was))) = (area, &shown)
+                    let is_at = self.desktop.pointer();
+                    if is_at != pointer {
+                        (pointer, moved_at) = (is_at, now);
+                    }
+                    // What a page does because the pointer comes to the button, little by little, is not what the click does.
+                    let is_coming = now - moved_at < guide::COMES_MS && pointer.is_some_and(|at| self.marks.awaits_click(at));
+                    // Whoever looks makes the capture read all of the screen, also for each step of a mark that moves.
+                    if let Some(frame) = (is_coming || now >= look_at).then(look).flatten() {
+                        look_at = now + guide::SELDOM_MS;
+                        // Return instead of the button, or the wheel: what was marked is no longer there. A page can take its
+                        // time, so it is looked at for as long as it takes. The page can take it somewhere else, with its mark.
+                        if self.marks.worked_instead(now)
                             && frame.id != compared
-                            && self.marks.worked_instead(now)
+                            && let Some((was, area)) = target.zip(self.marks.awaited_area())
                         {
                             compared = frame.id;
-                            if guide::replaced((first, *was), (&frame, area)) {
+                            if guide::replaced((seen.0, was), (&frame, area)) {
                                 break "typed";
                             }
                         }

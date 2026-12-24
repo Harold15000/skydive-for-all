@@ -48,6 +48,8 @@ const LETTERS: usize = 5;
 /// How often the screen is looked at while a step is awaited and nothing says that it was done. Whoever looks makes the capture read
 /// all of it, also for each step of a mark that moves. What changes besides the marks it reads by itself.
 pub const SELDOM_MS: f64 = 500.0;
+/// When the pointer comes to something, how long the page can take to show it: a button that lights, a note that comes out.
+pub const COMES_MS: f64 = 1_000.0;
 /// When a target seems to be gone, how long until it is looked at again, at least, and how many of its points are.
 const TARGET_AGAIN_MS: f64 = 100.0;
 const TARGET_POINTS: f64 = 10_000.0;

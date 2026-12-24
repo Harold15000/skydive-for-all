@@ -114,18 +114,6 @@ fn what_left_a_moment_ago_comes_back_beside_what_another_program_drew() {
     assert_eq!(names(later), [Some("/note".to_string()), Some("own".to_string())]);
 }
 
-#[test]
-fn a_program_that_draws_all_the_time_does_not_hold_a_guide() {
-    let board = Board::new();
-    board.set_view(Arc::new(View));
-    let circle = Shape::Circle { center: Point::new(50.0, 50.0), r: 10.0 };
-    board.add_named(Some("own"), circle.clone(), 1_000.0);
-    let drawn = board.drawn_by();
-    // On Linux, a guide looks for the user's step in an image from after this time.
-    board.add_named(Some("/clock"), circle, 5_000.0);
-    assert_eq!(board.drawn_by(), drawn);
-}
-
 /// The screen of the user and, on its right, one that the app may not see.
 struct Two(Frames);
 

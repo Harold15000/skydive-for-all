@@ -2146,11 +2146,6 @@ impl Board {
         }
     }
 
-    /// When the last of the marks is wholly drawn. What another program draws does not count: it can do it all the time.
-    pub fn drawn_by(&self) -> f64 {
-        self.lock().marks.iter().filter(|m| !m.is_outside()).map(|m| m.drawn_at + m.anim_ms()).fold(0.0, f64::max)
-    }
-
     /// There is a guide waiting for the user: their mouse and keys are part of it, they do not take control.
     pub fn expects_user(&self) -> bool {
         self.lock().expects_user()
@@ -2203,6 +2198,11 @@ impl Board {
             Some(UserStep::Click(area)) => area,
             _ => None,
         }
+    }
+
+    /// A click here would be the awaited step.
+    pub fn awaits_click(&self, at: Point) -> bool {
+        matches!(self.lock().waiting.map(|w| w.step), Some(UserStep::Click(area)) if hit(area, at))
     }
 
     /// The time of the unlocated click that has not been confirmed yet.
