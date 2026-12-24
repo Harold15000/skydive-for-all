@@ -287,6 +287,8 @@ pub struct Phone {
     pub locks_ms: f64,
     /// How long the answer to a question is on its way.
     pub answers_ms: f64,
+    /// The questions that the system leaves without an answer, by their path: for them there is a 504.
+    pub unanswered: Vec<&'static str>,
     /// The identifier of the app in front, whatever the system shows over it.
     front: String,
     is_all_selected: bool,
@@ -318,6 +320,7 @@ impl Phone {
             opens_ms: 10.0,
             locks_ms: 10.0,
             answers_ms: 0.0,
+            unanswered: Vec::new(),
             front: HOME.into(),
             is_all_selected: false,
             last_key: None,
@@ -1524,6 +1527,9 @@ impl Hand {
 
     fn question(&self, request: &Request) -> Answer {
         let phone = self.phone();
+        if phone.unanswered.contains(&request.path.as_str()) {
+            return refusal(504, "timeout", "the system did not answer");
+        }
         let elements = |name: &str, all: Vec<Item>| said(200, &json!({name: all.iter().map(Item::json).collect::<Vec<_>>()}));
         match request.path.as_str() {
             "/v1/hello" => said(200, &json!({"hand": 1, "system": "iOS 27.0", "model": "iPhone18,1", "simulator": true})),
