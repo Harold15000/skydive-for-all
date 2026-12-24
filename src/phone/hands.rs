@@ -218,6 +218,11 @@ impl Hands {
         self.last().filter(|last| !self.has_settled(last))
     }
 
+    /// Whether there is something that was not done, and nobody has been told.
+    pub fn has_failed(&self) -> bool {
+        self.shared.queue().failed.is_some()
+    }
+
     /// The last thing that was not done, once.
     pub fn take_trouble(&self) -> Option<Failed> {
         self.shared.queue().failed.take()

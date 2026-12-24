@@ -55,17 +55,21 @@ impl PhoneDesktop {
         PhoneDesktop { link, hands, seen: Mutex::default() }
     }
 
-    /// What was at this point the last time it was looked at, if anything: the phone checks that it is still there before it touches
-    /// it. Where the phone could not say what there is, nothing is touched: it could be the button that pays.
-    pub fn seen_at(&self, p: Point) -> Result<Option<Element>, Rejection> {
+    /// What was at this point the last time it was looked at, if anything, and what that was in: the phone checks that it is still there
+    /// before it touches it. Where the phone could not say what there is, nothing is touched: it could be the button that pays.
+    pub fn seen_at(&self, p: Point) -> Result<Vec<Element>, Rejection> {
         let seen = self.seen();
-        let (_, lineage) = seen.places.iter().rev().find(|(at, _)| *at == p).ok_or(Rejection::UnknownTarget)?;
-        lineage.as_ref().map(|lineage| lineage.first().cloned()).map_err(|why| *why)
+        seen.places.iter().rev().find(|(at, _)| *at == p).map_or(Err(Rejection::UnknownTarget), |(_, lineage)| lineage.clone())
     }
 
     /// What had the keyboard the last time it was looked at: the phone checks it before it writes.
     pub fn seen_focus(&self) -> Option<Element> {
         self.seen().focus.as_ref().map(|(_, field)| field.clone())
+    }
+
+    /// Whether the phone was locked the last time it was heard of. It does not ask.
+    pub fn is_locked(&self) -> bool {
+        self.link.is_locked()
     }
 
     fn seen(&self) -> MutexGuard<'_, Seen> {
@@ -157,7 +161,7 @@ fn nothing(pid: Pid) -> ElementRef {
     ElementRef { pid, role: NOTHING.into(), key: NOTHING.into() }
 }
 
-fn takes_text(element: &Element) -> bool {
+pub fn takes_text(element: &Element) -> bool {
     matches!(element.role.as_str(), "Edit" | "ComboBox")
 }
 
