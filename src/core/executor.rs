@@ -1785,8 +1785,8 @@ it is for that one",
     }
 }
 
-/// Text events carry at most 8 characters and 20 UTF-16 units. Never split a character; line breaks and tabs go
-/// alone, like real keys.
+/// Text events carry at most 8 characters, without the spaces behind them, and 20 UTF-16 units. Never split a character; line breaks
+/// and tabs go alone, like real keys.
 pub fn pieces(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut current = String::new();
@@ -1801,7 +1801,8 @@ pub fn pieces(text: &str) -> Vec<String> {
             None
         };
         let size: usize = cluster.chars().map(char::len_utf16).sum();
-        if single.is_some() || count == 8 || units + size > 20 {
+        // A space goes with what is before it, for the Mac: see `keys::mac_pieces`.
+        if single.is_some() || (count >= 8 && cluster != " ") || units + size > 20 {
             if !current.is_empty() {
                 out.push(std::mem::take(&mut current));
             }
@@ -1839,6 +1840,9 @@ mod tests {
     #[test]
     fn splits_text_like_ovc() {
         assert_eq!(pieces("hola mundo, qué tal"), vec!["hola mun", "do, qué ", "tal"]);
+        // A space goes at the end of the piece before, even if that makes nine: the next one never begins with it.
+        assert_eq!(pieces("El veloz murciélago"), vec!["El veloz ", "murciéla", "go"]);
+        assert_eq!(pieces("uno dos   tres"), vec!["uno dos   ", "tres"]);
         assert_eq!(pieces("a\r\nb\tc"), vec!["a", "\n", "b", "\t", "c"]);
         assert_eq!(pieces(&"😀".repeat(11)), vec!["😀".repeat(8), "😀".repeat(3)]);
         // A thumb with a skin tone is 4 UTF-16 units and is never split.

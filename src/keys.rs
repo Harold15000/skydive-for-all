@@ -260,8 +260,7 @@ const MAC_UNITS: usize = 20;
 /// The text in events for a Mac. No character that fits in an event is cut in two, however many code points it has. And no event
 /// begins with a space that fits at the end of the one before, even if that makes nine: macOS puts a full stop in place of the first
 /// of two spaces, and in an app that is behind, an older space may still be the last thing typed. That is the likely reason for the
-/// only full stop that nobody had typed in 35,000 letters. The executor sends the text already in pieces, and where those begin is
-/// up to it.
+/// only full stop that nobody had typed in 35,000 letters. The executor, which sends the text already in pieces, cuts them the same way.
 pub fn mac_pieces(text: &str) -> Vec<MacPiece> {
     let mut out = Vec::new();
     for part in text.replace("\r\n", "\n").split_inclusive(['\n', '\r', '\t']) {
