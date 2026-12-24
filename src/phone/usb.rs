@@ -7,13 +7,16 @@
 
 use std::io::{self, Error, ErrorKind, Read, Write};
 use std::os::unix::net::UnixStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{Map, Value};
 
 /// Where it listens, on macOS and on Linux.
 const SOCKET: &str = "/var/run/usbmuxd";
+/// Another place for it, as the other programs for the iPhone take it: `UNIX:` and its path. So the cable can be in another computer, with
+/// `ssh -L` in between.
+const ELSEWHERE: &str = "USBMUXD_SOCKET_ADDRESS";
 /// It is a program of this computer, and it opens a port of the phone in some milliseconds.
 const PATIENCE: Duration = Duration::from_secs(2);
 const HEADER: usize = 16;
@@ -26,7 +29,13 @@ const DEEPEST: usize = 16;
 
 /// A connection with this port of 127.0.0.1 in the iPhone with this identifier or, without one, in the only one that is plugged in.
 pub fn connect(device: Option<&str>, port: u16) -> io::Result<UnixStream> {
-    connect_through(Path::new(SOCKET), device, port)
+    let said = std::env::var(ELSEWHERE).unwrap_or_default();
+    connect_through(&socket(&said)?, device, port)
+}
+
+fn socket(said: &str) -> io::Result<PathBuf> {
+    let odd = || Error::new(ErrorKind::InvalidInput, format!("{ELSEWHERE} has to be UNIX: and the path of a socket"));
+    if said.is_empty() { Ok(SOCKET.into()) } else { said.strip_prefix("UNIX:/").map(|path| format!("/{path}").into()).ok_or_else(odd) }
 }
 
 fn connect_through(socket: &Path, device: Option<&str>, port: u16) -> io::Result<UnixStream> {
@@ -307,6 +316,15 @@ mod tests {
         let nowhere = std::env::temp_dir().join("skydive-usb-nowhere");
         let error = connect_through(&nowhere, None, 1).unwrap_err();
         assert!(error.kind() == NotFound && error.to_string().contains("not running here"), "{error}");
+    }
+
+    #[test]
+    fn it_can_be_in_another_place() {
+        assert_eq!(socket("").unwrap(), Path::new("/var/run/usbmuxd"));
+        assert_eq!(socket("UNIX:/run/user/1000/mac").unwrap(), Path::new("/run/user/1000/mac"));
+        for odd in ["UNIX:", "UNIX:mac", "/run/user/1000/mac", "127.0.0.1:27015"] {
+            assert_eq!(socket(odd).unwrap_err().kind(), ErrorKind::InvalidInput, "{odd}");
+        }
     }
 
     #[test]

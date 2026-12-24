@@ -26,7 +26,8 @@ voice, on the computer.
 
 1. Connect the iPhone and unlock it. It asks whether to trust this computer: say yes.
 2. On the iPhone, *Settings → Privacy & Security → Developer Mode*: turn it on. It restarts and asks again.
-3. On the Mac, `phone/ios/start`. It builds the hand, signs it with your account, puts it on the phone and starts it.
+3. On the Mac, `phone/ios/start`. It builds the hand, signs it with your account, puts it on the phone and starts it. The iPhone
+   asks for your passcode: nothing can drive it without that.
 4. With a free account, the iPhone does not open it the first time: *Settings → General → VPN & Device Management*, choose your
    account and trust it. Then `phone/ios/start` again.
 
@@ -46,7 +47,11 @@ stop it first.
 
 It asks only for the permission of Accessibility, to hear the talk key: it does not look at the screen of the Mac.
 
-`phone/ios/start stop` ends the hand. On the phone, pressing both volume buttons does it too.
+While the hand is working, iOS says *Automation Running* on top of whatever there is. Only you see it: it is not in the pictures that
+the model gets. To end it, `phone/ios/start stop` or, on the phone, hold both volume buttons.
+
+An iPhone does not tell the hand which apps it has, so it is the Mac that looks at it when the hand starts. After you install a new
+app, `phone/ios/start` again.
 
 What it learns on the phone (lessons and recipes) is kept apart from what it learns on the computer, in the folder `phone` of its
 [data folder](CONFIGURATION.md).
@@ -70,8 +75,17 @@ skydive-for-all phone serve &
 skydive-for-all ctl task "open the calendar and tell me what I have tomorrow" --wait
 ```
 
-It also runs on Linux, with a hand that is reached by a tunnel: `--link` says where it is, in a file like the one that
-`phone/ios/start` writes.
+It also runs on Linux, with the iPhone on the cable of a Mac that is reached with `ssh`. What `phone/ios/start` wrote there says where the
+hand is and opens it, so keep that copy for you only:
+
+```sh
+umask 077
+scp mac:.local/share/skydive-for-all/phone/link.json link.json
+ssh -N -L "$XDG_RUNTIME_DIR/mac-usb:/var/run/usbmuxd" mac &
+USBMUXD_SOCKET_ADDRESS="UNIX:$XDG_RUNTIME_DIR/mac-usb" skydive-for-all phone serve --link link.json &
+```
+
+With the simulator of that Mac, `ssh -N -L 47630:127.0.0.1:47630 mac` is enough, without the variable.
 
 ## What it never does
 
