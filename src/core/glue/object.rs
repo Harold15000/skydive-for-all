@@ -629,8 +629,8 @@ impl Chase {
             answer.im[f] += top.re[i] * new.im[i] - top.im[i] * new.re[i];
         }
         let least = 0.01 * under.iter().sum::<f32>() / SIZES as f32;
-        for f in 0..SIZES {
-            let k = 1.0 / (under[f] + least);
+        for (f, under) in under.iter().enumerate() {
+            let k = 1.0 / (under + least);
             (answer.re[f], answer.im[f]) = (answer.re[f] * k, answer.im[f] * k);
         }
         line_fft(&mut answer.re, &mut answer.im, true);
