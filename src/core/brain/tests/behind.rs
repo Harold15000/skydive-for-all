@@ -793,6 +793,18 @@ fn what_has_got_there_is_not_sent_again() {
     }
 }
 
+/// Nor does the second try send again what the first one sent.
+#[test]
+fn what_one_try_has_sent_is_not_sent_again_by_the_next() {
+    const TRY: &[&str] = &["click 300 150", "done"];
+    let s = answering(slowly(5.0, &[PRESSED, TRY, TRY]));
+    s.brain.submit("envía el mensaje");
+    let end = s.ending();
+    assert_eq!(s.sent(), [click(100.0, 50.0), click(300.0, 150.0)], "{:?}", s.kinds());
+    assert_eq!((end.kind, end.note.as_deref()), STILL_MISSING);
+    s.brain.shutdown();
+}
+
 /// Where nothing answered, the click may not have got there: the first one on a window can do no more than bring it to the front. The
 /// user is still waiting for it.
 #[test]
