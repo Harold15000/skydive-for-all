@@ -22,7 +22,7 @@ use crate::core::gate::{InputAction, InputSink};
 use crate::core::geometry::Point;
 use crate::core::log::Log;
 use crate::core::rejection::Rejection;
-use crate::keys::TYPE_GAP_MS;
+use crate::keys::type_gap_ms;
 
 /// What is expected with the pointer over before pressing, as on Windows.
 const HOVER_MS: f64 = 8.0;
@@ -339,9 +339,10 @@ impl MacInput {
         self.modifiers_up()?;
         self.settle();
         let seen = self.hooks.takeovers();
+        let gap = type_gap_ms();
         for (i, piece) in pieces(text).iter().enumerate() {
             if i > 0 {
-                sleep_ms(TYPE_GAP_MS);
+                sleep_ms(gap);
                 if self.hooks.takeovers() != seen {
                     return Err(Rejection::PartialInput);
                 }

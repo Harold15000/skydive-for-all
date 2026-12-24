@@ -24,7 +24,7 @@ use crate::core::gate::{InputAction, InputSink};
 use crate::core::geometry::Point;
 use crate::core::rejection::Rejection;
 use crate::keys::{
-    self, EXTRA_INFO, KeyRecord, TEST_INFO, MODIFIER_VKS, TYPE_GAP_MS, WinKey, absolute, chord_records, layout_modifiers,
+    self, EXTRA_INFO, KeyRecord, TEST_INFO, MODIFIER_VKS, WinKey, absolute, chord_records, layout_modifiers, type_gap_ms,
     us_punctuation, wheel_events,
 };
 
@@ -182,7 +182,7 @@ fn gesture_as_user(gesture: &UserGesture, seen: &mut Seen) -> Result<(), Rejecti
         UserGesture::Text(t) => {
             for records in keys::typed(t) {
                 send_untagged(records.iter().map(key).collect())?;
-                sleep_ms(TYPE_GAP_MS);
+                sleep_ms(type_gap_ms());
             }
         }
         UserGesture::Talk(ms) => {
@@ -402,10 +402,11 @@ impl WinInput {
         self.modifiers_up()?;
         self.settle_click();
         let seen = self.hooks.takeovers();
+        let gap = type_gap_ms();
         let characters = keys::typed(text);
         for (i, records) in characters.iter().enumerate() {
             if i > 0 {
-                sleep_ms(TYPE_GAP_MS);
+                sleep_ms(gap);
                 if self.hooks.takeovers() != seen {
                     return Err(Rejection::PartialInput);
                 }

@@ -3,6 +3,7 @@
 //! Windows client (MIT).
 
 use crate::core::commands::Modifier;
+use crate::core::os::Os;
 
 /// The mark of the app in `dwExtraInfo` of each event sent ("OPER"). The watcher does not take what carries this mark
 /// for the user.
@@ -32,9 +33,32 @@ pub const VK_RWIN: u16 = 0x5C;
 /// The modifiers on both sides: if the user has one held down, the app's click or key would be something else.
 pub const MODIFIER_VKS: [u16; 8] = [VK_LSHIFT, VK_RSHIFT, VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN];
 
-/// The time between characters when typing: Windows 11 Notepad loses or repeats characters that arrive in a burst;
-/// one per call with 15 ms between them was exact in 30 of 30 Freefall tests.
-pub const TYPE_GAP_MS: f64 = 15.0;
+/// The pause between one character and the next when typing, on each system: the shortest with which every letter is known to
+/// arrive.
+fn own_type_gap(os: Os) -> f64 {
+    match os {
+        // Notepad of Windows 11 loses or repeats characters that arrive in a burst; one per call with 15 ms between them was exact
+        // in 30 of 30 Freefall tests. Nobody has seen yet whether they all arrive with less.
+        Os::Windows => 15.0,
+        // Nobody has looked for a shorter one. It hardly matters: the text goes eight characters to an event, and the pause is only
+        // between two events of the same piece, which takes emojis of several characters.
+        Os::Mac => 15.0,
+        // Nobody has looked for a shorter one with emojis, in a terminal or with the computer busy.
+        Os::Linux => 15.0,
+    }
+}
+
+/// The one to type with. `SKYDIVE_TYPE_GAP_MS` puts another in its place, and that is how a shorter one is tested without compiling.
+/// It only says how long to wait: whether the user has taken over is looked at between characters all the same.
+pub fn type_gap_ms() -> f64 {
+    type_gap(Os::current(), std::env::var("SKYDIVE_TYPE_GAP_MS").ok().as_deref())
+}
+
+/// What is not a pause, or is one that nobody would test, is not listened to.
+fn type_gap(os: Os, asked: Option<&str>) -> f64 {
+    let asked = asked.and_then(|text| text.trim().parse().ok());
+    asked.filter(|ms| (0.0..=100.0).contains(ms)).unwrap_or_else(|| own_type_gap(os))
+}
 
 /// A Windows key: its virtual code, or the character it types (punctuation depends on the keyboard layout, and is
 /// looked up with `VkKeyScanExW` in the layout of the front window).
@@ -281,6 +305,18 @@ mod tests {
         ]);
         assert_eq!(t[3].len(), 4, "an emoji is two UTF-16 units, together");
         assert_eq!(t[4][0].vk, VK_TAB);
+    }
+
+    #[test]
+    fn a_test_can_ask_for_another_pause_and_what_makes_no_sense_changes_nothing() {
+        for os in [Os::Windows, Os::Mac, Os::Linux] {
+            assert_eq!(type_gap(os, Some("5")), 5.0);
+            assert_eq!(type_gap(os, Some(" 0.5 ")), 0.5);
+            assert_eq!(type_gap(os, Some("0")), 0.0);
+            for odd in ["", "fast", "5 ms", "-1", "NaN", "inf", "100.1", "1e9"] {
+                assert_eq!(type_gap(os, Some(odd)), type_gap(os, None), "{odd:?}");
+            }
+        }
     }
 
     #[test]
