@@ -101,11 +101,15 @@ struct Ink {
     hand: Option<u64>,
     /// The line advances: how many of its dashes have gone by.
     march: Option<f64>,
+    /// What there is a monitor for, with some room around it: a line can be very long, and out of here nobody sees it.
+    seen: Rect,
 }
 
 impl Ink {
-    fn new(pen: Pen, mark: &Mark, now: f64, pt: f64) -> Ink {
+    fn new(pen: Pen, mark: &Mark, now: f64, monitor: Rect, pt: f64) -> Ink {
         let w = pen.width;
+        // It is painted where the page has taken it.
+        let by = mark.offset(now);
         let head_len = HEAD_LEN.max(3.2 * w);
         let style = &mark.style;
         let still = (now - mark.drawn_at).clamp(0.0, REST_MS);
@@ -127,6 +131,7 @@ impl Ink {
             }),
             hand: (style.anim == Some(Anim::Draw)).then_some(mark.id),
             march: (style.anim == Some(Anim::March)).then(|| still / style.time.unwrap_or(600.0).max(100.0)),
+            seen: Rect::new(monitor.x - by.x, monitor.y - by.y, monitor.w, monitor.h).inset(-(6.0 * w + 40.0) * pt),
         }
     }
 
@@ -236,8 +241,25 @@ fn smooth(pts: &[Point], step: f64) -> Vec<Point> {
     out
 }
 
-/// The same line as a hand draws it: it goes a little out of the way, always in the same places for the same mark.
-fn by_hand(pts: &[Point], seed: u64, pt: f64) -> Vec<Point> {
+/// Which part of the way from `a` to `b` is inside `r`, from 0 to 1.
+fn inside(a: Point, b: Point, r: Rect) -> Option<(f64, f64)> {
+    let (mut from, mut to) = (0.0f64, 1.0f64);
+    for (at, by, least, most) in [(a.x, b.x - a.x, r.x, r.max_x()), (a.y, b.y - a.y, r.y, r.max_y())] {
+        if by.abs() < 1e-9 {
+            if at < least || at > most {
+                return None;
+            }
+        } else {
+            let (one, other) = ((least - at) / by, (most - at) / by);
+            (from, to) = (from.max(one.min(other)), to.min(one.max(other)));
+        }
+    }
+    (from < to).then_some((from, to))
+}
+
+/// The same line as a hand draws it: it goes a little out of the way, always in the same places for the same mark. Where it is not
+/// `seen`, it goes straight.
+fn by_hand(pts: &[Point], seed: u64, pt: f64, seen: Rect) -> Vec<Point> {
     let total = length(pts);
     let far = (total / pt / 350.0).clamp(0.7, 2.6) * pt;
     let turn = |k: u64| (seed.wrapping_mul(2_654_435_761).wrapping_add(k * 40_503) % 6283) as f64 / 1000.0;
@@ -252,7 +274,9 @@ fn by_hand(pts: &[Point], seed: u64, pt: f64) -> Vec<Point> {
     for s in pts.windows(2) {
         let len = (s[1].x - s[0].x).hypot(s[1].y - s[0].y);
         let steps = (len / (9.0 * pt)).ceil().max(1.0) as usize;
-        for k in 1..=steps {
+        let at = |t: f64| (t * steps as f64) as usize;
+        let (first, last) = inside(s[0], s[1], seen).map_or((steps, steps), |(from, to)| (at(from).max(1), at(to)));
+        for k in (first..=last).chain((last < steps).then_some(steps)) {
             let t = k as f64 / steps as f64;
             push(Point::new(s[0].x + (s[1].x - s[0].x) * t, s[0].y + (s[1].y - s[0].y) * t), gone + len * t);
         }
@@ -267,7 +291,7 @@ fn line(out: &mut Vec<Prim>, pts: &[Point], p: f64, ink: &Ink) {
         return;
     }
     let mut pts = match ink.hand {
-        Some(seed) => by_hand(pts, seed, ink.pt),
+        Some(seed) => by_hand(pts, seed, ink.pt, ink.seen),
         None => pts.to_vec(),
     };
     if p < 1.0 {
@@ -280,14 +304,14 @@ fn line(out: &mut Vec<Prim>, pts: &[Point], p: f64, ink: &Ink) {
     };
     // The round ends of the dashes take part of the gaps.
     let (dash, gap) = ((2.4 * ink.w).max(8.0 * ink.pt), (2.6 * ink.w).max(9.0 * ink.pt));
-    let dashes: Vec<Prim> = dashes(&pts, dash, gap, gone.fract() * (dash + gap)).into_iter().map(stroke).collect();
+    let dashes: Vec<Prim> = dashes(&pts, dash, gap, gone.fract() * (dash + gap), ink.seen).into_iter().map(stroke).collect();
     // Every border first: none goes over the dash beside it.
     out.extend(dashes.iter().map(|d| halo(d, ink.pt)));
     out.extend(dashes);
 }
 
-/// The pieces of a dashed line that starts `from` further along.
-fn dashes(pts: &[Point], dash: f64, gap: f64, from: f64) -> Vec<Vec<Point>> {
+/// The pieces of a dashed line that starts `from` further along: the ones that are `seen`.
+fn dashes(pts: &[Point], dash: f64, gap: f64, from: f64, seen: Rect) -> Vec<Vec<Point>> {
     let mut out: Vec<Vec<Point>> = Vec::new();
     // Where the line goes by, in the pattern: it starts as if it had been going for a while.
     let whole = dash + gap;
@@ -295,14 +319,21 @@ fn dashes(pts: &[Point], dash: f64, gap: f64, from: f64) -> Vec<Vec<Point>> {
     let mut piece: Vec<Point> = if at < dash { vec![pts[0]] } else { Vec::new() };
     for s in pts.windows(2) {
         let len = (s[1].x - s[0].x).hypot(s[1].y - s[0].y);
-        let mut gone = 0.0;
-        while gone < len {
+        let on = |gone: f64| {
+            let t = gone / len;
+            Point::new(s[0].x + (s[1].x - s[0].x) * t, s[0].y + (s[1].y - s[0].y) * t)
+        };
+        let (mut gone, end) = inside(s[0], s[1], seen).map_or((len, len), |(from, to)| (from * len, to * len));
+        if gone > 0.0 {
+            at = (at + gone).rem_euclid(whole);
+            piece = if at < dash { vec![on(gone)] } else { Vec::new() };
+        }
+        while gone < end {
             let next = if at < dash { dash - at } else { whole - at };
-            let step = next.min(len - gone);
+            let step = next.min(end - gone);
             gone += step;
             at += step;
-            let t = gone / len;
-            let p = Point::new(s[0].x + (s[1].x - s[0].x) * t, s[0].y + (s[1].y - s[0].y) * t);
+            let p = on(gone);
             if step < next {
                 if at < dash {
                     piece.push(p);
@@ -314,6 +345,10 @@ fn dashes(pts: &[Point], dash: f64, gap: f64, from: f64) -> Vec<Vec<Point>> {
                 piece.push(p);
                 out.push(std::mem::take(&mut piece));
             }
+        }
+        if end < len {
+            at = (at + len - end).rem_euclid(whole);
+            piece = if at < dash { vec![s[1]] } else { Vec::new() };
         }
     }
     if piece.len() > 1 {
@@ -682,6 +717,10 @@ pub fn shade(holes: Vec<Hole>, w: &Where) -> Prim {
     Prim::Shade { within: w.monitor, holes, soft: SOFT_EDGE * w.pt, color: [0, 0, 0], alpha: SHADE_ALPHA }
 }
 
+/// How far a mark that beats goes out of where it is still, in points, whatever its size: a big one does not jump over the whole
+/// screen.
+pub const BEAT: f64 = 7.0;
+
 /// How much bigger a mark that beats is at this moment: it goes up at once and comes down slowly.
 fn beat(mark: &Mark, now: f64) -> f64 {
     let gone = now - mark.drawn_at - mark.shape.anim_ms();
@@ -694,8 +733,8 @@ fn beat(mark: &Mark, now: f64) -> f64 {
 pub fn layout(shown: &Shown, fonts: &Fonts, w: &Where, now: f64) -> Vec<Prim> {
     let (mark, pen) = (&shown.mark, shown.pen);
     let pt = w.pt;
-    let ink = &Ink::new(pen, mark, now, pt);
     let m = w.monitor;
+    let ink = &Ink::new(pen, mark, now, m, pt);
     let p = mark.progress(now);
     let typed = mark.typed(now);
     let style = &mark.style;
@@ -851,8 +890,7 @@ pub fn layout(shown: &Shown, fonts: &Fonts, w: &Where, now: f64) -> Vec<Prim> {
     if big > 0.0
         && let Some(b) = out.iter().map(Prim::bounds).reduce(Rect::union)
     {
-        // A few points, whatever its size: a big one does not jump over the whole screen.
-        let k = 1.0 + big * (7.0 * pt / (b.w.max(b.h) / 2.0).max(1.0)).min(0.25);
+        let k = 1.0 + big * (BEAT * pt / (b.w.max(b.h) / 2.0).max(1.0)).min(0.25);
         let c = Point::new(b.x + b.w / 2.0, b.y + b.h / 2.0);
         out = out.into_iter().map(|prim| prim.scaled(c, k)).collect();
     }
@@ -941,6 +979,8 @@ impl Taken {
 mod tests {
     use super::*;
 
+    const ALL: Rect = Rect::new(-1e6, -1e6, 2e6, 2e6);
+
     fn p(x: f64, y: f64) -> Point {
         Point::new(x, y)
     }
@@ -961,8 +1001,29 @@ mod tests {
         assert!((line[1].y - line[0].y).abs() < 0.6, "it leaves flat: {:?} {:?}", line[0], line[1]);
     }
 
+    /// Of a line that comes from far away and goes far away, what is seen is the same.
+    #[test]
+    fn what_is_out_of_sight_is_not_worked_out() {
+        let seen = Rect::new(0.0, 0.0, 800.0, 600.0);
+        let pts = [p(-3_000.0, -500.0), p(400.0, 300.0), p(410.0, 9_000.0), p(700.0, 9_000.0), p(700.0, 100.0), p(5_000.0, 90.0)];
+        let is_seen = |q: &Point| seen.inset(10.0).contains(*q);
+        for from in [0.0, 7.0, 16.0, 23.0] {
+            let whole = |pieces: Vec<Vec<Point>>| pieces.into_iter().filter(|d| d.iter().all(is_seen)).collect::<Vec<_>>();
+            let every = dashes(&pts, 15.0, 9.0, from, ALL);
+            let (some, all) = (dashes(&pts, 15.0, 9.0, from, seen), whole(every.clone()));
+            assert!(some.len() * 5 < every.len() && all.len() > 40, "{} of {}, {}", some.len(), every.len(), all.len());
+            let some = whole(some);
+            let is_as = |a: &Vec<Point>, b: &Vec<Point>| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a.x - b.x).hypot(a.y - b.y) < 1e-3);
+            assert!(some.len() == all.len() && some.iter().zip(&all).all(|(a, b)| is_as(a, b)), "{from}: {some:?} {all:?}");
+        }
+        let (some, all) = (by_hand(&pts, 7, 1.0, seen), by_hand(&pts, 7, 1.0, ALL));
+        assert!(some.len() * 5 < all.len(), "{} of {}", some.len(), all.len());
+        assert!(all.iter().filter(|q| is_seen(q)).all(|q| some.contains(q)));
+    }
+
     #[test]
     fn dashes_advance_towards_the_end_and_leave_gaps() {
+        let dashes = |pts: &[Point], dash: f64, gap: f64, from: f64| super::dashes(pts, dash, gap, from, ALL);
         let pts = [p(0.0, 0.0), p(60.0, 0.0), p(200.0, 0.0)];
         let covered = |from: f64| -> f64 { dashes(&pts, 10.0, 10.0, from).iter().map(|d| length(d)).sum() };
         assert!((covered(0.0) - 100.0).abs() < 1e-6 && (covered(7.0) - 100.0).abs() < 10.0);
@@ -975,7 +1036,7 @@ mod tests {
     #[test]
     fn by_hand_it_is_almost_the_same_line_and_always_the_same_one() {
         let pts = [p(0.0, 0.0), p(400.0, 0.0)];
-        let (one, again, other) = (by_hand(&pts, 7, 1.0), by_hand(&pts, 7, 1.0), by_hand(&pts, 8, 1.0));
+        let (one, again, other) = (by_hand(&pts, 7, 1.0, ALL), by_hand(&pts, 7, 1.0, ALL), by_hand(&pts, 8, 1.0, ALL));
         assert!(one == again && one != other);
         let far = one.iter().map(|q| q.y.abs()).fold(0.0, f64::max);
         assert!(far > 0.3 && far < 5.0, "{far}");

@@ -13,11 +13,12 @@ use ab_glyph::{Font, FontVec, ScaleFont};
 pub use canvas::Canvas;
 use canvas::{Glyphs, px_scale};
 pub use layout::Where;
-use layout::{Taken, layer, layout};
+use layout::{BEAT, Taken, layer, layout};
 use prim::{Prim, merged};
 
 use crate::core::geometry::{Point, Rect};
 use crate::core::marks::{APPEAR_MS, Cover, Mark, Shape, Shown};
+use crate::core::style::Anim;
 
 /// While something moves, there is another image of it each time this passes.
 pub const FRAME_MS: f64 = 16.0;
@@ -162,17 +163,21 @@ fn wrap(font: &FontVec, em: f64, text: &str, width: f64, max: usize) -> Vec<Stri
     lines.into_iter().map(|l| ellipsize(font, em, &l, width)).collect()
 }
 
-/// What the marks occupy on the desktop, whole: what the guide watcher ignores.
+/// What the marks occupy on the desktop, whole and in any of the moments of their animation: what the guide watcher ignores.
 pub fn mark_bounds(marks: &[Shown], fonts: &Fonts, place: Where) -> Vec<Rect> {
     let mut taken = Taken::default();
     let mut out: Vec<Rect> = marks
         .iter()
         .filter(|shown| !shown.mark.away)
         .filter_map(|shown| {
+            let mut shown = shown.clone();
+            // The dashes that advance are at any place of their line.
+            shown.mark.style.anim.take_if(|anim| *anim == Anim::March);
             let mark = &shown.mark;
             let done = mark.drawn_at + mark.anim_ms() + 1.0;
-            let prims = taken.place(&mark.shape, layout(shown, fonts, &place, done), &place);
-            let still = prims.iter().map(Prim::bounds).reduce(Rect::union)?;
+            let prims = taken.place(&mark.shape, layout(&shown, fonts, &place, done), &place);
+            let beat = if mark.style.beat().is_some() { BEAT * place.pt } else { 0.0 };
+            let still = prims.iter().map(Prim::bounds).reduce(Rect::union)?.inset(-beat);
             // One that goes along a path takes up all of it, wherever it is now.
             ways(mark).into_iter().map(|by| Rect::new(still.x + by.x, still.y + by.y, still.w, still.h)).reduce(Rect::union)
         })
@@ -211,11 +216,10 @@ fn ways(mark: &Mark) -> Vec<Point> {
 pub fn cover(marks: &[Shown], fonts: &Fonts, place: Where, area: Rect, per: f64, now: f64) -> Cover {
     let (across, down) = ((area.w * per).ceil().max(0.0) as usize, (area.h * per).ceil().max(0.0) as usize);
     let mut canvas = Canvas::new(across, down);
-    for shown in marks {
-        let one = Shown { fade_at: None, ..shown.clone() };
-        let at = now.max(one.mark.drawn_at + one.mark.anim_ms().max(APPEAR_MS) + 1.0);
-        plan(&[one], fonts, at, |_| place).paint(&mut canvas, fonts, Point::new(area.x, area.y), per);
-    }
+    let marks: Vec<Shown> = marks.iter().map(|shown| Shown { fade_at: None, ..shown.clone() }).collect();
+    // All of them together, as they are painted: one can move another one aside, and two spotlights are a single dark.
+    let drawn = |mark: &Mark| now.max(mark.drawn_at + mark.anim_ms().max(APPEAR_MS) + 1.0);
+    plan_at(&marks, fonts, drawn, |_| place).paint(&mut canvas, fonts, Point::new(area.x, area.y), per);
     Cover { area, px: canvas.px, across }
 }
 
@@ -255,12 +259,18 @@ pub struct Drawing {
 
 /// Places the marks visible in `now`. `place` gives, for each one's position, its monitor and scale.
 pub fn plan(marks: &[Shown], fonts: &Fonts, now: f64, place: impl Fn(Point) -> Where) -> Drawing {
+    plan_at(marks, fonts, |_| now, place)
+}
+
+/// The same, with the moment of each one.
+fn plan_at(marks: &[Shown], fonts: &Fonts, when: impl Fn(&Mark) -> f64, place: impl Fn(Point) -> Where) -> Drawing {
     let mut out: Vec<Placed> = Vec::new();
     let mut taken = Taken::default();
     // The spotlights of each monitor make a single dark, with a hole for each one.
     let mut darks: Vec<(Where, u64, f64, Vec<(Rect, f64)>)> = Vec::new();
     for shown in marks {
         let mark = &shown.mark;
+        let now = when(mark);
         let opacity = shown.opacity(now);
         if opacity <= 0.0 {
             continue;
@@ -601,6 +611,70 @@ mod tests {
         assert_eq!(b, vec![full]);
     }
 
+    fn with(shape: Shape, words: &str) -> Shown {
+        let mut one = shown(shape);
+        words.split_whitespace().for_each(|w| one.mark.style.read(w));
+        one.pen = one.mark.style.pen(Pen::default());
+        one
+    }
+
+    #[test]
+    fn what_beats_or_advances_never_goes_out_of_its_bounds() {
+        let Some(fonts) = fonts() else { return };
+        let at = Point::new(400.0, 300.0);
+        let shapes = [
+            Shape::Circle { center: at, r: 30.0 },
+            Shape::Box(Rect::new(320.0, 280.0, 160.0, 44.0)),
+            Shape::Point { at, label: Some("Here".into()) },
+            Shape::Stroke { pts: vec![Point::new(100.0, 100.0), Point::new(500.0, 130.0), Point::new(600.0, 400.0)], join: Join::Line },
+        ];
+        for shape in shapes {
+            for words in ["anim=pulse", "anim=pulse width=9 fill=solid", "anim=march", "anim=march width=9"] {
+                let marks = [with(shape.clone(), words)];
+                let said = mark_bounds(&marks, &fonts, monitor())[0];
+                for i in 0..40 {
+                    let b = plan(&marks, &fonts, 3_000.0 + 37.0 * f64::from(i), |_| monitor()).bounds.unwrap();
+                    assert_eq!(said.union(b), said, "{shape:?} {words}: {b:?} goes out of {said:?}");
+                }
+                let rest = mark_bounds(&[with(shape.clone(), &words.replace("anim=pulse", ""))], &fonts, monitor())[0];
+                assert!(said.w < rest.w + 20.0 && said.h < rest.h + 20.0, "{shape:?} {words}: {said:?}, still {rest:?}");
+            }
+        }
+    }
+
+    /// Where they come out in the captures, whoever follows the page has to know which pixels are not of it.
+    #[test]
+    fn what_they_cover_together_is_what_is_painted() {
+        let Some(fonts) = fonts() else { return };
+        let pill = |x, y| shown(Shape::Pill { at: Point::new(x, y), text: "Start when the line gets here".into() });
+        let light = |x| shown(Shape::Spotlight(Rect::new(x, 200.0, 150.0, 100.0)));
+        let card = shown(Shape::Card { at: Point::new(100.0, 90.0), text: "Export\nPress the button on the right".into() });
+        let scenes = [vec![pill(60.0, 100.0), pill(70.0, 108.0)], vec![card, pill(130.0, 110.0)], vec![light(100.0), light(500.0)]];
+        for mut marks in scenes {
+            // One of them has just been asked for: it counts from now on.
+            marks[1].mark.drawn_at = 9_990.0;
+            let area = Rect::new(0.0, 0.0, 800.0, 600.0);
+            let said = cover(&marks, &fonts, monitor(), area, 1.0, 10_000.0);
+            let mut real = Canvas::new(800, 600);
+            plan(&marks, &fonts, 20_000.0, |_| monitor()).paint(&mut real, &fonts, Point::new(0.0, 0.0), 1.0);
+            let wrong = said.px.iter().zip(&real.px).filter(|(a, b)| a != b).count();
+            assert_eq!(wrong, 0, "{:?}", marks.iter().map(|m| &m.mark.shape).collect::<Vec<_>>());
+        }
+    }
+
+    /// As big as the local API takes them.
+    #[test]
+    fn a_line_that_goes_far_out_of_the_monitor_costs_what_is_seen_of_it() {
+        let Some(fonts) = fonts() else { return };
+        let far = |i: i32| Point::new(if i % 2 == 0 { -20_000.0 } else { 20_000.0 }, 5.0 * f64::from(i));
+        for words in ["anim=march", "anim=draw"] {
+            let mark = with(Shape::Stroke { pts: (0..200).map(far).collect(), join: Join::Path }, words);
+            let pieces = |prim: &Prim| if let Prim::Path { pts, .. } = prim { pts.len() } else { 1 };
+            let all: usize = plan(&[mark], &fonts, 10_000.0, |_| monitor()).marks[0].prims.iter().map(pieces).sum();
+            assert!(all > 1_000 && all < 150_000, "{words}: {all}");
+        }
+    }
+
     #[test]
     fn what_goes_along_a_path_covers_where_it_is_and_takes_up_all_of_it() {
         let Some(fonts) = fonts() else { return };
@@ -661,11 +735,14 @@ mod tests {
     fn a_label_as_long_as_a_page_is_cut_at_once() {
         let Some(fonts) = fonts() else { return };
         let page = "words ".repeat(2_000);
-        let began = std::time::Instant::now();
-        for _ in 0..20 {
+        let took = (0..20).map(|_| {
+            let began = std::time::Instant::now();
             assert!(ellipsize(&fonts.regular, 14.0, &page, 300.0).ends_with('…'));
-        }
-        assert!(began.elapsed().as_millis() < 1_000, "{:?}", began.elapsed());
+            began.elapsed()
+        });
+        // The best one: the computer can be busy.
+        let best = took.min().unwrap();
+        assert!(best.as_millis() < 50, "{best:?}");
         // As it was cut before: as many letters as fit.
         let cut = ellipsize(&fonts.regular, 14.0, &page, 300.0);
         let longer = format!("{}{}…", cut.trim_end_matches('…'), &page[cut.len() - '…'.len_utf8()..][..2]);

@@ -3,7 +3,7 @@
 //! screen. It runs on its own thread and only works when the marks change or while they appear or fade.
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicIsize, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -40,6 +40,8 @@ struct Shared {
     window: AtomicIsize,
     thread: AtomicU32,
     marks: Mutex<Vec<Shown>>,
+    /// The window has been told that they have changed, and it has not looked yet: they can change faster than they are painted.
+    is_told: AtomicBool,
     frames: AtomicU64,
     /// How long the last frame took to render and reach the window, in µs.
     last_us: AtomicU64,
@@ -58,6 +60,7 @@ impl Overlay {
             window: AtomicIsize::new(0),
             thread: AtomicU32::new(0),
             marks: Mutex::new(Vec::new()),
+            is_told: AtomicBool::new(false),
             frames: AtomicU64::new(0),
             last_us: AtomicU64::new(0),
         });
@@ -71,14 +74,11 @@ impl Overlay {
         Ok(Arc::new(Overlay { shared }))
     }
 
-    fn post(&self, msg: u32, wp: usize) {
+    /// False if it could not be left there.
+    fn post(&self, msg: u32, wp: usize) -> bool {
         let h = HWND(self.shared.window.load(Ordering::SeqCst) as *mut _);
-        if !h.0.is_null() {
-            // SAFETY: a message to our own window.
-            unsafe {
-                let _ = PostMessageW(Some(h), msg, WPARAM(wp), LPARAM(0));
-            }
-        }
+        // SAFETY: a message to our own window.
+        !h.0.is_null() && unsafe { PostMessageW(Some(h), msg, WPARAM(wp), LPARAM(0)) }.is_ok()
     }
 
     /// For the test: whether the window appears in captures from now on.
@@ -108,7 +108,9 @@ impl Overlay {
 impl MarksView for Overlay {
     fn show(&self, marks: Vec<Shown>) {
         *self.shared.marks.lock().unwrap_or_else(|e| e.into_inner()) = marks;
-        self.post(CHANGED, 0);
+        if !self.shared.is_told.swap(true, Ordering::SeqCst) && !self.post(CHANGED, 0) {
+            self.shared.is_told.store(false, Ordering::SeqCst);
+        }
     }
 }
 
@@ -182,6 +184,8 @@ unsafe extern "system" fn proc_(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
     };
     match msg {
         CHANGED => {
+            // Before looking: what changes from here on is told again.
+            sh.is_told.store(false, Ordering::SeqCst);
             frame(h, sh);
             LRESULT(0)
         }
