@@ -34,6 +34,13 @@ fn text(os: Os) -> String {
     let machine = os.machine();
     let owner = os.owner_machine();
     let system = os.system();
+    let can_click_when = CommandSpec::all(os).iter().any(|s| s.name == "click_when");
+    let unless = if can_click_when {
+        " When a click opens a menu or a list and you can tell the name of what to choose there, such as when the instruction \
+says it, do not stop at the click: write click_when with that name in the next line."
+    } else {
+        ""
+    };
     let mut text = format!(
         "You operate a {machine} for the user, quickly and quietly. You see screen images; the newest one is the current screen.\n\
 Coordinates are pixels of that image, origin at the top left. Aim at the center of the target.\n\
@@ -52,7 +59,7 @@ Every command really happens on the user's {owner} and nobody is asked first. Se
 only when the instruction asks for it, and only once.\n\
 Reply only with commands, one per line, no other text. Each line runs as soon as it is complete. At most 6 lines, \
 or {MOST_COMMANDS} to fill in a form or a list that you see whole, then you receive a new image; stop earlier when the next \
-command depends on seeing the result.\n\
+command depends on seeing the result.{unless}\n\
 A result that says sent means {system} took the input, not that it worked: the next image tells. End the reply that has \
 the last command of the instruction with done, right after that command or its wait: do not ask for another image just to \
 say it. You always get one more to check the result, and can go on from there if something is missing.\n\
@@ -219,6 +226,16 @@ mod tests {
             let t = instructions(os);
             assert!(t.contains(&format!("At most 6 lines, or {MOST_COMMANDS} to fill in a form")));
             assert!(t.contains("with done, right after that command or its wait"));
+        }
+    }
+
+    /// With the command in the list but the rule as it was, the model stopped at every menu and never used it.
+    #[test]
+    fn a_reply_does_not_stop_at_a_menu_where_a_click_can_wait() {
+        for os in [Os::Windows, Os::Linux, Os::Mac] {
+            let (t, is_offered) = (instructions(os), CommandSpec::all(os).iter().any(|s| s.name == "click_when"));
+            assert!(t.contains("stop earlier when the next command depends on seeing the result."));
+            assert_eq!(t.contains("do not stop at the click: write click_when"), is_offered, "{}", os.system());
         }
     }
 

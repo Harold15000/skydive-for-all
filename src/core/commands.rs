@@ -363,10 +363,11 @@ fn xy() -> Vec<Param> {
     ]
 }
 
-const CLICK_WHEN: &str = "Click the button, menu entry or link with exactly this name as soon as it comes up: for what a command \
-before it opens in the same window, such as an entry of a menu. With click 40 12 and then click_when Save as you do not need \
-an image between them. Only when you are sure of its name, as that app writes it, and never for what sends, buys, deletes or \
-confirms something: look at that first. If it does not come up, you get a new image. After it, only wait, click_when or done.";
+const CLICK_WHEN: &str = "Click what comes up with exactly this name, such as an entry of the menu that the click before it opens, \
+or a button of the page that it brings. It saves a new image: use it whenever you can tell the name, because the user says it \
+or because that app always calls it so. Such as click 40 12 and, in the next line, click_when Save as. If nothing with exactly \
+that name comes up, nothing is clicked and you get the new image. Never for what sends, buys, deletes or confirms something: \
+look at that first. After it, only wait, click_when or done.";
 
 impl CommandSpec {
     /// Commands, each one once: this is where the prompt syntax and parser come from.
