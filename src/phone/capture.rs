@@ -7,9 +7,8 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::hands::{Asked, DONE_MS, Hands};
+use super::hands::{Asked, DONE_MS, Hands, Moment};
 use super::link::{Link, Look, Shot};
 use super::{SETTLE_MS, guard, jpeg};
 use crate::core::capture::{Capture, Shared, Trouble};
@@ -78,11 +77,12 @@ impl Displays for Phone {
     }
 
     fn capture(&self, monitor: &Monitor) -> Arc<dyn FrameSource> {
-        let known = Arc::new(Known::default());
-        let watch = Watch::new(self.link.clone(), self.hands.clone(), known.clone());
+        let lost_at = Arc::new(Moment::default());
+        lost_at.set(now_ms());
+        let watch = Watch::new(self.link.clone(), self.hands.clone(), lost_at.clone());
         let capture = Capture::start(monitor.clone(), self.error.clone(), self.idle_ms, move |shared| watch.run(shared));
         let (looked_at, asked_since) = (Moment::default(), Moment::default());
-        Arc::new(Screen { capture, hands: self.hands.clone(), known, idle_ms: self.idle_ms, looked_at, asked_since })
+        Arc::new(Screen { capture, hands: self.hands.clone(), lost_at, idle_ms: self.idle_ms, looked_at, asked_since })
     }
 
     fn last_error(&self) -> Option<String> {
@@ -98,35 +98,12 @@ fn monitor(look: Look) -> Monitor {
     Monitor { id: MONITOR.into(), name: "iPhone".into(), rect, width: pixels(w), height: pixels(h), scale: look.scale }
 }
 
-/// When something was, for more than one thread.
-#[derive(Default)]
-struct Moment(AtomicU64);
-
-impl Moment {
-    fn get(&self) -> f64 {
-        f64::from_bits(self.0.load(Ordering::SeqCst))
-    }
-
-    /// What it was before.
-    fn set(&self, at: f64) -> f64 {
-        f64::from_bits(self.0.swap(at.to_bits(), Ordering::SeqCst))
-    }
-}
-
-/// What is known of the pictures.
-#[derive(Default)]
-struct Known {
-    /// When the last one that came was asked for. The image is as it was then.
-    pictured_at: Moment,
-    /// Since when there are none, if that was later.
-    lost_at: Moment,
-}
-
 /// The capture, for someone who has just asked for something: what was known from before is not of afterwards.
 struct Screen {
     capture: Capture,
     hands: Arc<Hands>,
-    known: Arc<Known>,
+    /// Since when there are no pictures, if that was after the last one.
+    lost_at: Arc<Moment>,
     idle_ms: f64,
     /// When the last image was asked for.
     looked_at: Moment,
@@ -137,7 +114,7 @@ struct Screen {
 impl Screen {
     /// Since when there is no image of how the screen is now, and until when it is worth waiting for it. None: there is one.
     fn lacks(&self) -> Option<(f64, f64)> {
-        let (pictured, lost) = (self.known.pictured_at.get(), self.known.lost_at.get());
+        let (pictured, lost) = (self.hands.pictured_at(), self.lost_at.get());
         let is_past = |at: f64| now_ms() - at > AT_ONCE_MS;
         match self.hands.last() {
             // Half a text, or an icon half way.
@@ -155,7 +132,7 @@ impl FrameSource for Screen {
     fn latest(&self) -> Option<Arc<Frame>> {
         let now = now_ms();
         if self.looked_at.set(now) + self.idle_ms < now {
-            self.known.lost_at.set(now);
+            self.lost_at.set(now);
         }
         // This also has the pictures begin again.
         let mut image = self.capture.latest();
@@ -206,7 +183,7 @@ enum View {
 struct Watch {
     link: Arc<Link>,
     hands: Arc<Hands>,
-    known: Arc<Known>,
+    lost_at: Arc<Moment>,
     curtain: Curtain,
     /// Of the last picture that came: the same one does not come again.
     hash: Option<String>,
@@ -216,9 +193,9 @@ struct Watch {
 }
 
 impl Watch {
-    fn new(link: Arc<Link>, hands: Arc<Hands>, known: Arc<Known>) -> Watch {
+    fn new(link: Arc<Link>, hands: Arc<Hands>, lost_at: Arc<Moment>) -> Watch {
         let curtain = Curtain { link: link.clone(), hands: hands.clone(), cleared: HashSet::new(), nameless: None, hidden: None };
-        Watch { link, hands, known, curtain, hash: None, shown: None, page: Page::default() }
+        Watch { link, hands, lost_at, curtain, hash: None, shown: None, page: Page::default() }
     }
 
     fn run(mut self, shared: &Shared) {
@@ -268,7 +245,7 @@ impl Watch {
             self.shown = Some((view, at));
         }
         self.hash = Some(shot.hash);
-        self.known.pictured_at.set(at);
+        self.hands.show(at);
         if let Some(until) = self.known_until(at) {
             shared.checked(until);
         }
@@ -282,7 +259,7 @@ impl Watch {
     /// There is nothing to show.
     fn close(&mut self, shared: &Shared) {
         if self.shown.take().is_some() {
-            self.known.lost_at.set(now_ms());
+            self.lost_at.set(now_ms());
         }
         shared.forget();
     }
@@ -302,12 +279,19 @@ impl Watch {
         Some(at.max(last.done.unwrap_or(last.at) + SETTLE_MS + NOTED_MS))
     }
 
-    /// Until the next picture is of use to somebody.
+    /// Until the next picture is of use to somebody. What has just been done is looked at right away.
     fn pause(&self, shared: &Shared, asked: f64, is_well: bool) {
         const STEP_MS: f64 = 5.0;
         while shared.is_wanted() {
             let is_awaited = || shared.wants_news() || self.shown.is_none() || self.hands.unsettled().is_some();
-            let waits = if is_well && is_awaited() { SOON_MS } else { CALM_MS };
+            // Something has been done since then.
+            let is_done = || self.hands.last().is_some_and(|last| last.done.is_some_and(|done| done > asked));
+            let waits = match () {
+                () if !is_well => CALM_MS,
+                () if is_done() => 0.0,
+                () if is_awaited() => SOON_MS,
+                () => CALM_MS,
+            };
             let left = asked + waits - now_ms();
             if left <= 0.0 {
                 return;

@@ -22,6 +22,8 @@ const MOST_LETTERS: usize = 64;
 const SETTLES_MS: f64 = 1_500.0;
 /// What the phone gets to do it. Less than what the core waits for a key to be up.
 pub const DONE_MS: f64 = 4_000.0;
+/// The phone says that it has written a fifth of a second after the last letter is there. A picture of this long before that has it too.
+const WRITTEN_MS: f64 = 50.0;
 
 /// The last thing that was asked for, of what has begun or will: what was forgotten before it began was not.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -31,6 +33,8 @@ pub struct Asked {
     pub done: Option<f64>,
     /// It opens an app or goes to the home screen, which takes longer to be still.
     pub opens: bool,
+    /// It only writes, and what that changes is there as soon as it is done.
+    pub is_text: bool,
 }
 
 /// Something that the phone did not do.
@@ -55,7 +59,7 @@ struct Entry {
 
 impl Entry {
     fn asked(&self, done: Option<f64>) -> Asked {
-        Asked { at: self.at, done, opens: matches!(self.order, Order::Home | Order::Open(_)) }
+        Asked { at: self.at, done, opens: matches!(self.order, Order::Home | Order::Open(_)), is_text: self.is_text() }
     }
 
     /// It writes more in the same place, and leaves the keyboard there. Return can take it somewhere else.
@@ -131,10 +135,27 @@ impl Shared {
     }
 }
 
+/// When something was, for more than one thread.
+#[derive(Default)]
+pub struct Moment(AtomicU64);
+
+impl Moment {
+    pub fn get(&self) -> f64 {
+        f64::from_bits(self.0.load(Ordering::SeqCst))
+    }
+
+    /// What it was before.
+    pub fn set(&self, at: f64) -> f64 {
+        f64::from_bits(self.0.swap(at.to_bits(), Ordering::SeqCst))
+    }
+}
+
 pub struct Hands {
     shared: Arc<Shared>,
-    /// When the last thing after which the screen has been seen still was asked for, as bits.
-    settled: AtomicU64,
+    /// When the last thing after which the screen has been seen still was asked for.
+    settled: Moment,
+    /// When the last picture that came was asked for.
+    pictured: Moment,
 }
 
 impl Hands {
@@ -142,7 +163,7 @@ impl Hands {
         let shared = Arc::new(Shared::default());
         let its_own = shared.clone();
         let _ = std::thread::Builder::new().name("phone-hands".into()).spawn(move || work(&its_own, &link, &log));
-        Arc::new(Hands { shared, settled: AtomicU64::new(0) })
+        Arc::new(Hands { shared, settled: Moment::default(), pictured: Moment::default() })
     }
 
     /// Adds it after the rest. It does not wait.
@@ -211,16 +232,26 @@ impl Hands {
         queue.waiting.back().or(queue.doing.as_ref()).map(|entry| entry.asked(None)).or(queue.finished)
     }
 
+    /// What is shown is as it was when this picture was asked for. The capture says it.
+    pub fn show(&self, at: f64) {
+        self.pictured.set(at);
+    }
+
+    /// When the picture that is shown was asked for.
+    pub fn pictured_at(&self) -> f64 {
+        self.pictured.get()
+    }
+
     /// The screen shows already what this did, and is still. The capture says it.
     pub fn settle(&self, done: &Asked) {
-        self.settled.store(done.at.to_bits(), Ordering::SeqCst);
+        self.settled.set(done.at);
         if let Some(failed) = &mut self.shared.queue().failed {
             failed.is_shown |= done.done.is_some_and(|done| failed.at <= done);
         }
     }
 
     pub fn has_settled(&self, asked: &Asked) -> bool {
-        self.settled.load(Ordering::SeqCst) == asked.at.to_bits()
+        self.settled.get() == asked.at
     }
 
     /// The last thing that was asked for, if it is not known that the screen shows it already.
@@ -228,10 +259,15 @@ impl Hands {
         self.last().filter(|last| !self.has_settled(last))
     }
 
-    /// Whether the screen can still change with it. If it was not done, there is nothing to wait for.
+    /// Whether the screen can still change with the last thing that was asked for. If that was some text, one picture of afterwards is
+    /// enough: nobody waits for the screen to be still each time that something is written. If it was not done, there is nothing to wait
+    /// for.
     pub fn is_settling(&self) -> bool {
+        let pictured = self.pictured_at();
+        let is_seen = |last: &Asked| last.is_text && last.done.is_some_and(|done| done - WRITTEN_MS <= pictured);
         let is_in_time = |until: f64| now_ms() < until && self.shared.queue().failed.is_none();
-        self.unsettled().is_some_and(|last| is_in_time(last.done.map_or(last.at + DONE_MS, |done| done + SETTLES_MS)))
+        let last = self.unsettled().filter(|last| !is_seen(last));
+        last.is_some_and(|last| is_in_time(last.done.map_or(last.at + DONE_MS, |done| done + SETTLES_MS)))
     }
 
     /// The last thing that was not done, once.

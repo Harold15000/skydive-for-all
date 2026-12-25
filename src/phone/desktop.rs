@@ -39,19 +39,11 @@ pub struct PhoneDesktop {
     seen: Mutex<Seen>,
 }
 
-/// What there was at a point.
-struct Place {
-    at: Point,
-    /// From the inside out, or why that is not known.
-    lineage: Result<Vec<Element>, Rejection>,
-    /// It has come there while the phone was writing, after the core compared the screen with what the model saw.
-    is_unseen: bool,
-}
-
 /// What the phone said the last times that it was asked.
 #[derive(Default)]
 struct Seen {
-    places: VecDeque<Place>,
+    /// What there was at each point, from the inside out, or why that is not known.
+    places: VecDeque<(Point, Result<Vec<Element>, Rejection>)>,
     /// What has the keyboard, and how the core calls it.
     focus: Option<(String, Element)>,
     /// The apps that have been in front.
@@ -68,16 +60,7 @@ impl PhoneDesktop {
     /// What was at this point the last time it was looked at, if anything, and what that was in: the phone checks that it is still there
     /// before it touches it. Where the phone could not say what there is, nothing is touched: it could be the button that pays.
     pub fn seen_at(&self, p: Point) -> Result<Vec<Element>, Rejection> {
-        self.place(p, |place| place.lineage.clone().and_then(|all| if place.is_unseen { Err(Rejection::StaleTarget) } else { Ok(all) }))
-    }
-
-    /// The same, for a finger that only passes there: it does not matter if the model had not seen it.
-    pub fn passed_at(&self, p: Point) -> Result<Vec<Element>, Rejection> {
-        self.place(p, |place| place.lineage.clone())
-    }
-
-    fn place(&self, p: Point, told: impl FnOnce(&Place) -> Result<Vec<Element>, Rejection>) -> Result<Vec<Element>, Rejection> {
-        self.seen().places.iter().rev().find(|place| place.at == p).map_or(Err(Rejection::UnknownTarget), told)
+        self.seen().places.iter().rev().find(|(at, _)| *at == p).map_or(Err(Rejection::UnknownTarget), |(_, lineage)| lineage.clone())
     }
 
     /// What had the keyboard the last time it was looked at: the phone checks it before it writes.
@@ -133,7 +116,7 @@ impl PhoneDesktop {
     fn is_coming_to(&self, field: Option<&Element>) -> bool {
         let is_recent = self.hands.last().is_some_and(|last| last.done.is_none_or(|done| now_ms() < done + KEYBOARD_MS));
         let seen = self.seen();
-        let Some(Place { lineage: Ok(touched), .. }) = seen.places.back() else { return false };
+        let Some((_, Ok(touched))) = seen.places.back() else { return false };
         let is_there = |field: &Element| touched.iter().any(|e| is_same(e, field) || takes_the_place_of(field, e));
         let opens_it = |e: &Element| takes_text(e) || is_a_wheel(e);
         is_recent && touched.iter().any(opens_it) && !field.is_some_and(is_there)
@@ -154,14 +137,6 @@ fn is_same(one: &Element, other: &Element) -> bool {
     let has_its_id = one.id == other.id;
     let has_lost_its_name = has_its_id && takes_text(one) && (one.label.is_empty() || other.label.is_empty());
     one.role == other.role && (one.label == other.label || has_lost_its_name) && (has_its_id || is_near)
-}
-
-/// Whether a touch at a point would do the same with this under it as with this other one.
-fn reach_the_same(one: &[Element], other: &[Element]) -> bool {
-    match (one.first(), other.first()) {
-        (Some(one), Some(other)) => is_same(one, other),
-        (one, other) => one.is_none() && other.is_none(),
-    }
 }
 
 /// Why nothing is known of what is there.
@@ -264,24 +239,22 @@ impl Desktop for PhoneDesktop {
         last.done.is_none_or(|done| since.is_some_and(|since| since < done + OURS_MS))
     }
 
-    /// The core has just compared the screen with what the model saw, but there can be a text on its way that brings something else here:
-    /// what a search proposes, or the button that sends. So it is looked at before and after.
     fn target(&self, at: Point) -> Target {
-        let before = (!self.hands.rest(false, 0.0)).then(|| self.link.at(at));
         self.hands.rest(false, PATIENCE_MS);
         let state = self.state();
         let lineage = self.link.at(at).map_err(|trouble| unseen(&trouble));
-        let now = lineage.as_deref().unwrap_or_default();
-        let is_unseen = before.is_some_and(|before| !before.is_ok_and(|before| reach_the_same(&before, now)));
-        let target = state.map_or_else(Target::default, |state| target(now, state.focus.as_ref(), &state.app));
-        keep(&mut self.seen().places, Place { at, lineage, is_unseen });
+        let target = state.map_or_else(Target::default, |state| {
+            target(lineage.as_deref().unwrap_or_default(), state.focus.as_ref(), &state.app)
+        });
+        keep(&mut self.seen().places, (at, lineage));
         target
     }
 
     /// There is none. The core asks for it before it compares the screen with what the model saw, if it is going to touch something: it is
-    /// the moment to wait until what was done last is on the screen.
+    /// the moment to wait until what was done last is on the screen. The keyboard that came up for a text covers what there was at the
+    /// bottom, and what a search proposes covers the rest.
     fn capsule_window(&self) -> Option<u64> {
-        while self.hands.rest(false, 0.0) && self.hands.is_settling() {
+        while self.hands.is_settling() {
             sleep_ms(5.0);
         }
         None
@@ -312,7 +285,7 @@ impl Desktop for PhoneDesktop {
         }
         let Some(field) = &state.focus else { return Target::with(now, vec![], false, String::new()) };
         let mut lineage = vec![now.clone()];
-        if let Some(Place { lineage: Ok(touched), .. }) = self.seen().places.back() {
+        if let Some((_, Ok(touched))) = self.seen().places.back() {
             let is_it = |e: &&Element| is_same(e, field) || takes_the_place_of(field, e);
             lineage.extend(touched.iter().filter(is_it).map(|e| reference(e, state.app.pid)));
         }
@@ -661,15 +634,40 @@ mod with_a_phone {
         assert_eq!(bench.done(), ["tap General", "tap About"]);
     }
 
+    /// With a cable that is slow, or a computer that is busy, the last picture can be of long ago.
     #[test]
-    fn a_keyboard_that_comes_up_under_the_finger_is_not_touched() {
+    fn nothing_is_touched_until_what_was_done_last_has_been_seen() {
         let mut bench = bench_with(|phone| {
             phone.slow_as_a_real_one();
-            phone.show(vec![Item::field("Title", TITLE), Item::button("Done", DONE), Item::button("Add", LOW)]);
+            phone.keyboard_to("Title");
         });
-        bench.does("click 200 142");
-        assert!(!bench.run("click 200 722").ran());
-        assert_eq!(bench.done(), ["tap Title"]);
-        assert_eq!(bench.fake.phone().item("Title").value, "");
+        bench.fake.phone().pictures_ms = 2_000.0;
+        bench.does("type Milk");
+        assert_eq!(bench.run("click 340 82").reason(), Some(Rejection::StreamStalled));
+        assert_eq!(bench.done(), ["type Milk"]);
+        bench.fake.phone().pictures_ms = 50.0;
+        bench.looks();
+        bench.does("click 340 82");
+        assert_eq!(bench.done(), ["type Milk", "tap Done"]);
+    }
+
+    /// It covers what the model saw at the bottom, and a key would write one more letter.
+    #[test]
+    fn a_keyboard_that_comes_up_under_the_finger_is_not_touched() {
+        for writes in [false, true] {
+            let mut bench = bench_with(|phone| {
+                phone.slow_as_a_real_one();
+                phone.show(vec![Item::field("Title", TITLE), Item::button("Done", DONE), Item::button("Add", LOW)]);
+                phone.when_touched("Title", |phone| phone.later(200.0, |phone| phone.keyboard_to("Title")));
+            });
+            bench.does("click 200 142");
+            if writes {
+                bench.does("type Milk");
+            }
+            assert_eq!(bench.run("click 200 722").reason(), Some(Rejection::StaleTarget), "{writes}");
+            let done = bench.done();
+            assert_eq!(done, ["tap Title", "type Milk"][..done.len()]);
+            assert_eq!(bench.fake.phone().item("Title").value, if writes { "Milk" } else { "" });
+        }
     }
 }

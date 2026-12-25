@@ -141,7 +141,7 @@ impl PhoneInput {
     }
 
     fn scroll(&self, p: Point, lines: i32) -> Result<(), Rejection> {
-        let there = self.desktop.passed_at(p)?;
+        let there = self.desktop.seen_at(p)?;
         let fingers = sweeps(p, lines, self.desktop.display(), &there);
         let Some((from, _)) = fingers.first().map(|finger| finger[0]) else { return Ok(()) };
         // Away from the edge there can be something else.
