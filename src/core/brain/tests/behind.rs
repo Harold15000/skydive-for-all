@@ -108,6 +108,23 @@ fn the_user_is_told_when_the_screen_answers_and_the_check_goes_on() {
     s.brain.shutdown();
 }
 
+/// A capture can know by then that nothing else is coming, as that of a phone does, and there is nothing to wait for.
+#[test]
+fn the_user_is_told_also_when_the_screen_is_at_rest_already() {
+    let (screen, mut model) = (OneScreen::new("main", DISPLAY, 1.0), checking(&["done"]));
+    // The answer is there when it writes `done`.
+    model.line_ms = 150.0;
+    let (lessons, memory) = (Arc::new(Lessons::in_memory()), Arc::new(Memory::in_memory(Os::Windows)));
+    let s = session_over(model, lessons, memory, |_| {}, Some(screen.clone()));
+    s.brain.submit("pulsa el botón");
+    until("sent", || !s.sent().is_empty());
+    screen.paint(0.9, 1.0, 40);
+    assert_eq!(s.ending().kind, EventKind::Finished);
+    let after: Vec<EventKind> = s.kinds().into_iter().skip_while(|k| *k != EventKind::Told).collect();
+    assert_eq!(after, [EventKind::Told, EventKind::Finished]);
+    s.brain.shutdown();
+}
+
 #[test]
 fn without_an_answer_on_the_screen_the_check_goes_first() {
     let (s, _) = quiet(checking(&["done"]));

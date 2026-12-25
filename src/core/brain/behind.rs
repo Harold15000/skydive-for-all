@@ -235,6 +235,8 @@ impl Inner {
         };
         let _ = settled(frames, since + CHECK_DELAY, None, 600.0, &stop);
         let calm = still(frames, CHECK_QUIET, CHECK_TIMEOUT, &stop);
+        // Where nothing else can come, there was nothing to wait for, and nobody has been told yet.
+        stop();
         look();
         if is_theirs.get() { untouched.take().or(calm) } else { calm }
     }
