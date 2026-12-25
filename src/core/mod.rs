@@ -35,6 +35,8 @@ pub mod safety;
 pub mod screen;
 pub mod screens;
 pub mod stage;
+#[cfg(any(target_os = "macos", test))]
+pub mod stream;
 pub mod style;
 pub mod talk;
 #[cfg(test)]

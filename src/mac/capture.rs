@@ -3,7 +3,8 @@
 //! - without the pointer (otherwise every movement would be a changed screen) and without the app's windows;
 //! - an «idle» frame means nothing changed: no new frame is produced, only the time until the next check is noted;
 //! - a «complete» one may also be like the last one: Apple does not say that it is not when it is a window that is left out that
-//!   changes, as each time that a mark moves. They are compared (`glance`): some rows of them, while nobody looks.
+//!   changes, as each time that a mark moves. They are compared (`glance`): some rows of them, while nobody looks;
+//! - an image is of when the system showed it, and not of when it is read: it may have waited behind another one.
 //!
 //! Like the Windows capture, it runs only while someone uses it: requesting the screen starts it, and it stops on its
 //! own after a while (on Mac, the recording indicator is visible while it runs).
@@ -20,7 +21,7 @@ use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{AllocAnyThread, DefinedClass, define_class, msg_send};
 use objc2_core_foundation::{CFArray, CFRetained};
 use objc2_core_graphics::CGDirectDisplayID;
-use objc2_core_media::{CMSampleBuffer, CMTime};
+use objc2_core_media::{CMClock, CMSampleBuffer, CMTime};
 use objc2_core_video::{
     CVPixelBuffer, CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow, CVPixelBufferGetHeight,
     CVPixelBufferGetWidth, CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress,
@@ -29,7 +30,8 @@ use objc2_core_video::{
 use objc2_foundation::{NSArray, NSDictionary, NSError, NSNumber, NSObject, NSObjectProtocol};
 use objc2_screen_capture_kit::{
     SCCaptureResolutionType, SCContentFilter, SCFrameStatus, SCRunningApplication, SCShareableContent, SCStream,
-    SCStreamConfiguration, SCStreamDelegate, SCStreamFrameInfoStatus, SCStreamOutput, SCStreamOutputType, SCWindow,
+    SCStreamConfiguration, SCStreamDelegate, SCStreamFrameInfo, SCStreamFrameInfoDisplayTime, SCStreamFrameInfoStatus,
+    SCStreamOutput, SCStreamOutputType, SCWindow,
 };
 
 use super::Sendable;
@@ -40,6 +42,7 @@ use crate::core::clock::{now_ms, sleep_ms};
 use crate::core::glance::{Arrived, Glance, are_same_rows, copy_rows, renew_some_rows};
 use crate::core::screen::{Bgra, FrameSource};
 use crate::core::screens::Monitor;
+use crate::core::stream::composed_at;
 
 /// As in OVC.
 const FPS: i32 = 30;
@@ -62,7 +65,7 @@ struct Sink {
 #[derive(Default)]
 struct Known {
     glance: Glance,
-    /// The last one and when it came, while only some of its rows have been compared.
+    /// The last one and when it was on the screen, while only some of its rows have been compared.
     doubt: Option<(CFRetained<CVPixelBuffer>, f64)>,
 }
 
@@ -104,18 +107,30 @@ impl Output {
     }
 }
 
-/// The state of a frame: «complete» brings new image data; «idle» means nothing changed.
-fn frame_status(sample: &CMSampleBuffer) -> Option<SCFrameStatus> {
+/// A number that comes with a frame.
+fn frame_info(sample: &CMSampleBuffer, key: &SCStreamFrameInfo) -> Option<Retained<NSNumber>> {
     // SAFETY: reading the attachments of a live buffer; not creating them.
     let attachments = unsafe { sample.sample_attachments_array(false) }?;
     // SAFETY: CFArray and NSArray are the same object (zero-cost bridge); the array lives as long as `attachments`.
     let array: &NSArray<AnyObject> = unsafe { &*(&*attachments as *const CFArray).cast::<NSArray<AnyObject>>() };
     let first = array.firstObject()?;
     let info = first.downcast::<NSDictionary<AnyObject, AnyObject>>().ok()?;
+    info.objectForKey(key)?.downcast().ok()
+}
+
+/// The state of a frame: «complete» brings new image data; «idle» means nothing changed.
+fn frame_status(sample: &CMSampleBuffer) -> Option<SCFrameStatus> {
     // SAFETY: the key is a system constant.
-    let key: &AnyObject = unsafe { SCStreamFrameInfoStatus };
-    let status = info.objectForKey(key)?.downcast::<NSNumber>().ok()?;
-    Some(SCFrameStatus(status.integerValue()))
+    frame_info(sample, unsafe { SCStreamFrameInfoStatus }).map(|status| SCFrameStatus(status.integerValue()))
+}
+
+/// How long ago the system showed a frame, in milliseconds.
+fn frame_age(sample: &CMSampleBuffer) -> Option<f64> {
+    // SAFETY: the key is a system constant.
+    let shown = frame_info(sample, unsafe { SCStreamFrameInfoDisplayTime })?.unsignedLongLongValue();
+    // SAFETY: they read the clock of the system and turn its units into seconds.
+    let since = unsafe { CMClock::host_time_clock().time().seconds() - CMClock::make_host_time_from_system_units(shown).seconds() };
+    Some(since * 1000.0)
 }
 
 /// The BGRA pixels of a frame, while it is locked for reading.
@@ -172,16 +187,18 @@ fn take(sink: &Sink, sample: &CMSampleBuffer) {
     let shared = &sink.shared;
     let Some(status) = frame_status(sample) else { return };
     let (now, is_new) = (now_ms(), status == SCFrameStatus::Complete);
+    // Only when it says that nothing has changed is it talking of now.
+    let at = if is_new { composed_at(frame_age(sample), now) } else { now };
     let mut known = sink.known.lock().unwrap_or_else(|e| e.into_inner());
     let Known { glance, doubt } = &mut *known;
     if is_new {
         // SAFETY: reading the image from a live buffer.
         let Some(image) = (unsafe { sample.image_buffer() }) else { return };
-        *doubt = Some((image, now));
+        *doubt = Some((image, at));
     } else if status != SCFrameStatus::Idle {
         return;
     }
-    let captured = doubt.as_ref().map_or(now, |(_, came)| *came);
+    let captured = doubt.as_ref().map_or(at, |(_, composed)| *composed);
     let seen = match doubt {
         Some((image, _)) if is_new => locked(image, shared.is_only_glanced(), |image| glance.look(image, now)),
         // Nothing else comes for now: what is left to compare of the last one, now.
@@ -193,9 +210,9 @@ fn take(sink: &Sink, sample: &CMSampleBuffer) {
         *doubt = None;
     }
     match seen {
-        Some(Ok(Some(image))) => shared.show(image, captured, now),
+        Some(Ok(Some(image))) => shared.show(image, captured, at),
         // Like the last one, which is there. While only some rows say it, whoever looks at the screen waits for the next one.
-        Some(Ok(None)) if is_sure && shared.has_image() => shared.checked(now),
+        Some(Ok(None)) if is_sure && shared.has_image() => shared.checked(at),
         Some(Ok(None) | Err(_)) | None => {}
     }
 }
