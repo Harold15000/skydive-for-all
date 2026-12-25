@@ -182,7 +182,8 @@ enum There {
         switch self {
         case .anything: return true
         case .nothing: return !lineage.contains { $0.role.isControl || $0.role == .key }
-        case .this(let one): return lineage.contains(where: one.isSame)
+        // What it has inside and does something would be what is touched, and not it.
+        case .this(let one): return lineage.firstIndex(where: one.isSame).map { There.nothing.isSo(Array(lineage[..<$0])) } ?? false
         }
     }
 }
@@ -201,13 +202,17 @@ struct Expected {
         label = try fields.text("label")
         guard let sides = Fields.numbers(.list(try fields.list("frame")), 4) else { throw Refusal.badRequest("\"frame\" has to be [x, y, w, h]") }
         frame = CGRect(x: sides[0], y: sides[1], width: sides[2], height: sides[3])
+        // They change while it is the same one, so that they are not compared.
+        try ["enabled", "selected", "secure", "lines"].forEach(fields.mustBeFlag)
     }
 
-    /// It is called the same, and is the same one for the phone or is in the same place. The id is not enough: a list that moves gives the one of
-    /// a row that goes to another that comes. Nor is it needed: what is drawn again can get another.
+    /// It is called the same, and is the same one for the phone or has been drawn again in the same place by the same process. The id is not
+    /// enough: a list that moves gives the one of a row that goes to another that comes.
     func isSame(as element: Element) -> Bool {
+        guard element.role.rawValue == role else { return false }
         // The name of a field goes away while what is written in it begins as it does.
-        let isCalledTheSame = element.label == label || (element.isField && element.id == id && (element.label.isEmpty || label.isEmpty))
-        return element.role.rawValue == role && isCalledTheSame && (element.id == id || element.frame.isAlmost(frame))
+        if element.id == id { return element.label == label || (element.isField && (element.label.isEmpty || label.isEmpty)) }
+        let process = { (id: String) in id.prefix { $0 != "." } }
+        return element.label == label && element.frame.isAlmost(frame) && process(element.id) == process(id)
     }
 }

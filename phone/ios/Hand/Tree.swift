@@ -9,8 +9,6 @@ struct Tree {
     private var disguised: Set<Int> = []
 
     private struct Around {
-        /// What it is in, or -1.
-        var parent = -1
         var isTabBar = false
         var isKeyboard = false
         /// The nearest one that can be touched.
@@ -46,7 +44,6 @@ struct Tree {
             if role.isControl { mine.control = parent }
             if nodes[parent].type == Element.Kind.tabBar.number { mine.isTabBar = true }
         }
-        mine.parent = parent
         if node.window != (parent >= 0 ? nodes[parent].window : 0) { mine.window = node.process == app ? nil : node.window }
         if places[node.key] == nil { places[node.key] = nodes.count }
         nodes.append(node)
@@ -97,10 +94,6 @@ struct Tree {
     /// The window that it is in, if another process draws it.
     func window(of place: Int) -> UInt32? { around[place].window }
 
-    /// Whether it is that one, or is inside it.
-    func isIn(_ place: Int, _ other: Int) -> Bool {
-        var now = place
-        while now > other { now = around[now].parent }
-        return now == other
-    }
+    /// What does something when this is touched: it, or the nearest one that it is in.
+    func control(of place: Int) -> Int? { elements[place].role.isControl ? place : around[place].control }
 }

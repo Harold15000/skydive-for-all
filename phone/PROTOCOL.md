@@ -134,8 +134,9 @@ and in the rest. One that has just come out can take a second or two to say what
 ### `GET /v1/controls?name=Done`
 
 `{"controls": [<element>, …]}`: what can be touched on the screen now and whose label contains that name, without looking at capitals
-or accents. A touch in the middle of its `frame` reaches it: what is covered there, or is out of the screen, is not given. Each one comes
-after those that contain it. Neither the keys of the keyboard nor the words that it proposes are given. Without `name`, all of them.
+or accents. A touch in the middle of its `frame` is for it: what is covered there, has there something else that can be touched, or is out of the
+screen, is not given. Each one comes after those that contain it. Neither the keys of the keyboard nor the words that it proposes are given.
+Without `name`, all of them.
 
 ### `GET /v1/value?id=<id>`
 
@@ -162,9 +163,10 @@ last. Two points with the same place are a finger that waits there. A finger tha
 one after the other. A point that is not on the screen as it is turned now is a 409, and nothing is touched.
 
 `on`, if it comes, is an element as `at` or `controls` gave it: it has to be still what a touch at the first point reaches, or what that
-is in. It is the same one if it has that role and that label, and besides that `id` or that place (2 points more or less): what is drawn
-again can get another id, and another row can get this one. If something else is there, 409 and nothing is touched. The hand keeps no
-memory of what it gave.
+is in with nothing in between that can be touched: a list does not stand for the row that is there now. It is the same one if it has that role and
+that label, and besides that `id`, or that place (2 points more or less) in the same process, whose number is what an `id` has before its dot:
+what is drawn again can get another id, and another row can get this one. A field with that `id` is the same one too if one of the two has no name.
+If something else is there, 409 and nothing is touched. The hand keeps no memory of what it gave.
 
 `"on": null`, written, is for a place where there was nothing to touch. If there is now something of the first ten roles, from `Button` to
 `Slider`, or a `Key`, 409 and nothing is touched. Without `on`, it is touched whatever there is.

@@ -328,7 +328,9 @@ def unreadable(hand):
     touches += [{"fingers": [[[1, 1, start], [1, 1, end]]]} for start, end in ((50, 0), (0, 10_001), (0, "1"), (None, 1))]
     finger = [[1, 1, 0], [1, 1, 1]]
     touches += [{"fingers": [finger] * 11}, {"fingers": [finger], "in": NOBODY}, {"fingers": [finger], "on": "Done"}]
-    touches += [{"fingers": [finger], "on": on} for on in ({}, {**NOBODY, "frame": [1, 1]}, {**NOBODY, "label": 1}, {**NOBODY, "name": "a"})]
+    for odd in ({"frame": [1, 1]}, {"label": 1}, {"name": "a"}, {"enabled": 1}, {"selected": "no"}, {"secure": None}, {"lines": []}):
+        touches.append({"fingers": [finger], "on": {**NOBODY, **odd}})
+    touches.append({"fingers": [finger], "on": {}})
     bodies = {
         "/v1/touch": touches,
         "/v1/type": ["", {}, {"text": 1}, {"text": ""}, {"text": "a" * 201}, {"text": "a", "in": NOBODY}, {"text": "a", "into": "Name"}],
@@ -485,11 +487,16 @@ def controls(hand):
 
 @check(contract)
 def under_a_finger(hand):
-    """a touch in the middle of a control reaches it"""
+    """a touch in the middle of a control is for it, and it is called there the same"""
+
+    def first(point):
+        """What does something when it is touched there."""
+        return next(((e["id"], e["label"]) for e in hand.at(*point) if e["role"] in CONTROLS), None)
+
     # What moves can be somewhere else when it is asked for: it gets another go.
     for _ in range(3):
         found = hand.controls()[:8]
-        lost = [e for e in found if e["id"] not in [other["id"] for other in hand.at(*middle(e))]]
+        lost = [e for e in found if (e["id"], e["label"]) != first(middle(e))]
         if not lost:
             break
     else:
@@ -889,7 +896,14 @@ def something_else(sim):
     e = sim.find("General")
     x, y = middle(e)
     finger = [[x, y, 0], [x, y, 30]]
-    for wrong in ({**e, "label": "Camera"}, {**e, "role": "Edit"}, {**e, "id": "1.1", "frame": [1, 1, 50, 50]}, None):
+    process, lineage = e["id"].partition(".")[0], sim.hand.at(x, y)
+    # What the row is in is there too, but it is the row that would be touched.
+    holds = lineage[[other["id"] for other in lineage].index(e["id"]) + 1:]
+    if not holds:
+        raise Wrong(f"it does not say what the row is in: {short(lineage)}")
+    moved = {**e, "id": process + ".1.1", "frame": [1, 1, 50, 50]}
+    # The one in that place, called so, but of another app.
+    for wrong in ({**e, "label": "Camera"}, {**e, "role": "Edit"}, moved, {**e, "id": "1.1"}, None, *holds):
         sim.hand.refuses(409, "moved", "POST", "/v1/touch", {"fingers": [finger], "on": wrong})
     sim.rest()
     if sim.hand.controls("About"):
@@ -897,7 +911,7 @@ def something_else(sim):
     # Next to the rows, where there is nothing to touch.
     sim.touch([[4, y, 0], [4, y, 30]], on=None)
     # One that is drawn again gets another id, and is the same one if it is in the same place.
-    sim.touch(finger, on={**e, "id": "1.1"})
+    sim.touch(finger, on={**e, "id": process + ".1.1"})
     sim.find("About")
 
 

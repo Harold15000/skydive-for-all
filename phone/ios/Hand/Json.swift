@@ -116,6 +116,12 @@ struct Fields {
         return value
     }
 
+    /// If it comes.
+    func mustBeFlag(_ name: String) throws {
+        guard let value = values[name] else { return }
+        guard case .bool = value else { throw Refusal.badRequest("\"\(name)\" has to be true or false") }
+    }
+
     /// Exactly this many numbers.
     static func numbers(_ json: Json, _ count: Int) -> [Double]? {
         guard case .list(let list) = json, list.count == count else { return nil }

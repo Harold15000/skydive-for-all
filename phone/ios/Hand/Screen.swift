@@ -26,6 +26,7 @@ extension Phone {
                 elements[place].frame = try windows.onScreen(elements[place].frame, in: outer.window, until: limit) ?? elements[place].frame
             }
         }
+        nameTheSwitch(&elements)
         try nameTheNameless(&elements, nodes, in: app, until: limit)
         // What is inside a field and is no control is what is written in it.
         if let field = elements.firstIndex(where: \.isField), !elements[..<field].contains(where: \.role.isControl) {
@@ -33,6 +34,14 @@ extension Phone {
         }
         // A view that only holds others and has no name tells nothing, unless it is what is touched.
         return Array(elements.enumerated().filter { $0.offset == 0 || !$0.element.isBare }.map(\.element).prefix(12))
+    }
+
+    /// A row that is one with its switch: it is called as the row, as in a tree.
+    private func nameTheSwitch(_ elements: inout [Element]) {
+        for place in elements.indices where elements[place].role == .checkBox && elements[place].isNameless {
+            guard let row = elements[(place + 1)...].first(where: \.role.isControl), row.role == .checkBox else { continue }
+            elements[place].label = row.label
+        }
     }
 
     /// The name of a row is in the texts that it has inside, and those are not all in the lineage of a point.
@@ -45,7 +54,7 @@ extension Phone {
         }
     }
 
-    /// What can be touched now and has this in its name: a touch in the middle of it reaches it. Each one after those that contain it.
+    /// What can be touched now and has this in its name: a touch in the middle of it is for it. Each one after those that contain it.
     func controls(named name: String, of state: State, until limit: Limit) throws -> [Element] {
         let app = state.front.process
         let tree = try everything(in: app, turned: state.turn, until: limit)
@@ -73,22 +82,22 @@ extension Phone {
             }
             guard element.frame.isSound, screen.contains(element.frame.middle) else { continue }
             guard let there = try onTop([element.frame.middle], in: app, turned: state.turn, until: limit).first else { continue }
-            if try isIn(there, place, of: tree, until: limit) { found.append(element) }
+            if try control(of: there, in: tree, until: limit) == place { found.append(element) }
         }
         return found
     }
 
-    /// Whether what is on top at a point is this one of the tree, or is inside it.
-    private func isIn(_ there: Any, _ place: Int, of tree: Tree, until limit: Limit) throws -> Bool {
+    /// Which one of the tree does something when it is touched here, where this is what is on top.
+    private func control(of there: Any, in tree: Tree, until limit: Limit) throws -> Int? {
         var next: Any? = there
         for _ in 0..<60 {
-            guard let now = next else { return false }
+            guard let now = next else { return nil }
             // Almost always it is in the tree, and there is nothing else to ask.
-            if let found = tree.place(of: HandElementKey(now)) { return tree.isIn(found, place) }
-            guard let described = try unlessFailed({ try describe(now).take(until: limit) }) else { return false }
+            if let found = tree.place(of: HandElementKey(now)) { return tree.control(of: found) }
+            guard let described = try unlessFailed({ try describe(now).take(until: limit) }) else { return nil }
             next = described.parent
         }
-        return false
+        return nil
     }
 
     /// All that is in an app. Of what other processes show in it, it tells little or nothing: the sheet to share can be one more empty view for it.
