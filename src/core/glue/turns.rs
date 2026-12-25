@@ -679,3 +679,91 @@ fn a_spotlight_on_a_gap_goes_with_the_page() {
         is(format!("{lag} images late"), desk.at(id), (0, -30))
     });
 }
+
+/// Whoever asks for a mark may do it a bit before what it is for is on the screen, whatever that is: it is not over it.
+#[test]
+fn what_comes_out_soon_after_a_mark_does_not_hide_it() {
+    let with = |all: Rect, hole: f64| {
+        let mut image = lines();
+        fill(&mut image, all, [60; 3]);
+        fill(&mut image, all.inset(hole), [250; 3]);
+        image
+    };
+    let icon = with(Rect::new(630.0, 370.0, 20.0, 20.0), 5.0);
+    let mut dialog = with(Rect::new(440.0, 230.0, 400.0, 300.0), 1.0);
+    paint(&mut dialog, Rect::new(460.0, 250.0, 360.0, 50.0), (460, 250), 5);
+    let cases = [("an icon", icon), ("a dialog", dialog)];
+    each(cases.iter().flat_map(|case| [None, Some(1)].map(|lag| (case, lag))), |((name, image), lag)| {
+        let desk = lag.map_or_else(|| Some(Desk::bare(lines())), |lag| Desk::painted(lines(), lag));
+        let Some(mut desk) = desk else { return Ok(()) };
+        let id = desk.draw("a", Shape::Circle { center: Point::new(640.0, 380.0), r: 20.0 }, "");
+        desk.run(1_000.0);
+        desk.show(image.clone());
+        desk.run(200.0);
+        is(format!("{name}, painted {lag:?}"), desk.at(id), (0, 0))?;
+        desk.run(2_300.0);
+        is(format!("{name}, painted {lag:?}, later"), desk.at(id), (0, 0))?;
+        desk.show(lines());
+        desk.run(1_500.0);
+        desk.at(id).map_or(Ok(()), |at| Err(format!("{name}, painted {lag:?}, once it goes away: {at:?}")))
+    });
+}
+
+/// Something as little as an icon does not say where it goes, as there is too little of it, but it says if it is still there.
+#[test]
+fn a_mark_on_something_little_goes_away_with_it() {
+    // A square of that size on an image, and with a hole.
+    let with = |mut image: Bgra, at: Point, (w, h): (f64, f64)| {
+        fill(&mut image, Rect::new(at.x - w / 2.0, at.y - h / 2.0, w, h), [60; 3]);
+        image
+    };
+    let hole = |mut image: Bgra, size: f64| {
+        fill(&mut image, Rect::new(640.0 - size / 2.0, 380.0 - size / 2.0, size, size), [250; 3]);
+        image
+    };
+    let (middle, there, dot) = (Point::new(640.0, 380.0), Some((0, 0)), (6.0, 6.0));
+    let around = |center: Point, r: f64| Shape::Circle { center, r };
+    let (icon, none) = (with(lines(), middle, (16.0, 16.0)), lines());
+    let (empty, point) = (hole(icon.clone(), 12.0), with(lines(), middle, dot));
+    let (page, further, without) = (with(gap(0), GAP, dot), with(gap(40), Point::new(GAP.x, GAP.y - 40.0), dot), gap(40));
+    // Something else changes while it is off.
+    let off = with(lines(), Point::new(900.0, 380.0), dot);
+    let cursor = with(lines(), middle, (2.0, 24.0));
+    // What is at the border of the place may be of something else.
+    let beside = with(lines(), Point::new(622.0, 380.0), (8.0, 8.0));
+    // What there is, for how long, and where the mark is by then. It is drawn at the beginning.
+    type Scene<'a> = (&'a str, Shape, Vec<(&'a Bgra, f64, Option<(i32, i32)>)>);
+    let scenes: [Scene; 11] = [
+        ("it goes away, and comes back", around(middle, 20.0), vec![(&icon, 2_500.0, there), (&none, 1_500.0, None), (&icon, 200.0, there)]),
+        ("it comes out later", around(middle, 20.0), vec![(&none, 1_000.0, there), (&icon, 2_500.0, there), (&none, 1_500.0, None)]),
+        ("it is only there for a moment", around(middle, 20.0), vec![(&none, 500.0, there), (&icon, 500.0, there), (&none, 1_500.0, there)]),
+        ("a page takes it", around(GAP, 20.0), vec![(&page, 2_500.0, there), (&further, 500.0, Some((0, -40))), (&without, 1_500.0, None)]),
+        ("another one comes instead", around(middle, 20.0), vec![(&empty, 2_500.0, there), (&point, 1_500.0, there)]),
+        ("a light that goes on and off", around(middle, 20.0), vec![
+            (&icon, 2_500.0, there),
+            (&none, 400.0, there),
+            (&off, 200.0, there),
+            (&icon, 600.0, there),
+        ]),
+        ("what is around it is below its mark", around(middle, 13.0), vec![(&icon, 2_500.0, there), (&icon, 1_500.0, there)]),
+        ("almost all of it is below its mark", around(middle, 10.0), vec![(&empty, 2_500.0, there), (&empty, 1_500.0, there)]),
+        ("the cursor of a text", around(middle, 20.0), vec![(&cursor, 2_500.0, there), (&none, 1_500.0, there)]),
+        ("one of the things of a big place", Shape::Box(VIEW.inset(100.0)), vec![(&icon, 2_500.0, there), (&none, 1_500.0, there)]),
+        ("beside something else", around(middle, 20.0), vec![(&beside, 2_500.0, there), (&none, 1_500.0, there)]),
+    ];
+    each(scenes.iter().flat_map(|scene| [None, Some(1)].map(|lag| (scene, lag))), |((name, mark, steps), lag)| {
+        let first = steps[0].0.clone();
+        let desk = lag.map_or_else(|| Some(Desk::bare(first.clone())), |lag| Desk::painted(first.clone(), lag));
+        let Some(mut desk) = desk else { return Ok(()) };
+        let id = desk.draw("a", mark.clone(), "");
+        for (step, (image, ms, expected)) in steps.iter().enumerate() {
+            desk.show((*image).clone());
+            desk.run(*ms);
+            let at = desk.at(id);
+            if at != *expected {
+                return Err(format!("{name}, painted {lag:?}, step {step}: {at:?} and not {expected:?}"));
+            }
+        }
+        Ok(())
+    });
+}

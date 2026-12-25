@@ -31,6 +31,12 @@ const A_PART: f64 = 0.2;
 const MOST: f64 = 0.5;
 /// Something has a sheet of its own if less than this of where it is belongs to the other one.
 const ITS_OWN: f64 = 0.05;
+/// What little there is in a place is what a mark is about if it is this part of the place at least, as in a big one there are more things; if
+/// it is not this many times longer than wide, as the cursor of a text goes on and off; and if there is this much around it, in points, as
+/// what is at the border of the place is of something else.
+const LITTLE: f64 = 0.125;
+const THIN: f64 = 6.0;
+const MARGIN: f64 = 3.0;
 
 /// What has happened between two images of a monitor.
 #[derive(Debug)]
@@ -299,6 +305,10 @@ pub struct Plain {
     /// Where the last window that has come to it is now. It is one all the way, even if once its border cannot be seen below a line of
     /// the app.
     window: Option<Rect>,
+    /// What little there was in it, and since when it is not there. And if there was nothing yet when the place was chosen.
+    little: Option<Little>,
+    missing: Option<f64>,
+    is_late: bool,
     /// The brightness of some of its points the last time that nothing moved, of the ones that have been seen.
     points: Vec<Option<i32>>,
     /// When something came out, and where.
@@ -308,7 +318,11 @@ pub struct Plain {
 impl Plain {
     /// `seen`: how much is seen of each pixel of the image through what the app had painted.
     pub fn new(image: &Bgra, core: Rect, scale: f64, seen: Seen) -> Plain {
+        let little = Little::of(image, core, scale, seen);
         Plain {
+            is_late: little.is_none(),
+            little,
+            missing: None,
             core,
             scale,
             with: With::Nothing,
@@ -347,6 +361,26 @@ impl Plain {
         self.out.is_none() && self.with != With::Who
     }
 
+    /// It is soon after it was chosen: if there was nothing, what little there is now is what it is about.
+    pub fn comes_out(&mut self, image: &Bgra, seen: Seen) {
+        if self.is_late {
+            (self.little, self.missing) = (Little::of(image, self.core, self.scale, seen), None);
+        }
+    }
+
+    /// Since when what little there was in the place is not there, nor anything else.
+    pub fn missing(&self) -> Option<f64> {
+        self.missing
+    }
+
+    /// While it is covered, or out of view, it is as it was before.
+    pub fn look_for_little(&mut self, image: &Bgra, at: f64, seen: Seen) {
+        let little = self.little.as_ref().filter(|_| self.is_seen() && self.is_sure());
+        if let Some(is_gone) = little.and_then(|little| little.is_gone(image, self.by(), seen)) {
+            self.missing = is_gone.then(|| self.missing.unwrap_or(at));
+        }
+    }
+
     /// It has been found there. `view`: the part of the image where what says it is.
     pub fn found(&mut self, by: By, view: Option<Rect>, image: &Bgra, at: f64, seen: Seen) {
         // What was over it may not have all gone yet.
@@ -356,6 +390,7 @@ impl Plain {
         (self.gone, self.view, self.stayed, self.left, self.out) = (by, view.filter(|_| by != (0, 0)), 0.0, 0, None);
         (self.is_in_view, self.is_covered) = (true, self.open.is_some());
         self.uncovers(image, at, seen);
+        self.look_for_little(image, at, seen);
     }
 
     /// What it was known by, if in the last image there was already something over it, or coming out. Otherwise, that image says it better.
@@ -661,14 +696,48 @@ impl Plain {
     }
 }
 
-/// The sheet that a place is on. What is written there is not it, and there is always less of that.
+/// Something too little to say where it goes, such as an icon: its pixels, where they were, and how bright what it is on is.
+#[derive(Debug)]
+struct Little {
+    written: Vec<(i32, i32)>,
+    area: Rect,
+    paper: i32,
+}
+
+impl Little {
+    /// What there is in the middle of a place, if there is nothing else.
+    fn of(image: &Bgra, core: Rect, scale: f64, seen: Seen) -> Option<Little> {
+        let paper = paper(&lights(image, core, seen)?)?;
+        let is_written = |(x, y): &(i32, i32)| is_bare(seen(*x, *y)) && (print::light(image, *x, *y) - paper).abs() >= ANOTHER;
+        let written: Vec<_> = spread(image, core).filter(is_written).collect();
+        let area = box_of(&written, 0)?;
+        let (short, long) = (area.w.min(area.h), area.w.max(area.h));
+        let is_it = long >= LITTLE * core.w.max(core.h) && long <= THIN * short;
+        (is_it && core.inset(MARGIN * scale).intersection(&area) == Some(area)).then_some(Little { written, area, paper })
+    }
+
+    /// There is nothing now where it was, that far from there. None if the app would hide most of it.
+    fn is_gone(&self, image: &Bgra, by: By, seen: Seen) -> Option<bool> {
+        let shown = self.written.iter().filter(|(x, y)| is_bare(seen(x + by.0, y + by.1))).count();
+        let is_paper = |(x, y): (i32, i32)| (print::light(image, x, y) - self.paper).abs() < ANOTHER || !is_bare(seen(x, y));
+        (2 * shown >= self.written.len()).then(|| spread(image, moved(self.area, by)).all(is_paper))
+    }
+}
+
+/// How bright what a place is on is: there is always less of what is written there.
+fn paper(lights: &[Option<i32>]) -> Option<i32> {
+    let mut all: Vec<i32> = lights.iter().flatten().copied().collect();
+    all.sort_unstable();
+    all.get(all.len() / 2).copied()
+}
+
+/// The sheet that a place is on.
 fn sheet_at<'a>(image: &'a Bgra, place: Rect, seen: Seen<'a>) -> Sheet<'a> {
     let middle = place.middle();
     let far = |(x, y): (i32, i32)| (f64::from(x) - middle.x).hypot(f64::from(y) - middle.y);
     let lights = lights(image, place, seen).unwrap_or_default();
-    let mut all: Vec<i32> = lights.iter().flatten().copied().collect();
-    all.sort_unstable();
-    let is_of_it = |light: Option<i32>| light.is_some_and(|light| (light - all[all.len() / 2]).abs() < ANOTHER);
+    let paper = paper(&lights);
+    let is_of_it = |light: Option<i32>| light.zip(paper).is_some_and(|(light, paper)| (light - paper).abs() < ANOTHER);
     let of_it = dots(place).zip(lights).filter(|(_, light)| is_of_it(*light)).map(|(dot, _)| dot);
     Sheet::of(image, of_it.min_by(|a, b| far(*a).total_cmp(&far(*b))).unwrap_or((middle.x as i32, middle.y as i32)), seen)
 }
@@ -700,14 +769,19 @@ fn is_clear(image: &Bgra, from: Point, to: Point) -> bool {
 
 /// Nothing of what is seen of a place has changed between the two images.
 fn is_the_same(before: &Bgra, image: &Bgra, place: Rect, seen: Seen) -> bool {
-    let Some(area) = place.intersection(&print::whole(image)) else { return true };
-    let every = ((area.w * area.h / LOOKED).sqrt() as usize).max(1);
-    let (across, down) = (area.x as i32..area.max_x() as i32, area.y as i32..area.max_y() as i32);
-    let dots = down.step_by(every).flat_map(|y| across.clone().step_by(every).map(move |x| (x, y)));
     let has_changed = |(x, y): (i32, i32)| (print::light(before, x, y) - print::light(image, x, y)).abs() >= ANOTHER;
     let (mut all, mut changed) = (0, 0);
-    dots.filter(|(x, y)| is_bare(seen(*x, *y))).for_each(|dot| (all, changed) = (all + 1, changed + u32::from(has_changed(dot))));
+    let bare = spread(image, place).filter(|(x, y)| is_bare(seen(*x, *y)));
+    bare.for_each(|dot| (all, changed) = (all + 1, changed + u32::from(has_changed(dot))));
     50 * changed <= all
+}
+
+/// Some pixels of a place, all over what there is of it in the image.
+fn spread(image: &Bgra, place: Rect) -> impl Iterator<Item = (i32, i32)> {
+    let area = place.intersection(&print::whole(image)).unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0));
+    let every = ((area.w * area.h / LOOKED).sqrt() as usize).max(1);
+    let (across, down) = (area.x as i32..area.max_x() as i32, area.y as i32..area.max_y() as i32);
+    down.step_by(every).flat_map(move |y| across.clone().step_by(every).map(move |x| (x, y)))
 }
 
 #[cfg(test)]

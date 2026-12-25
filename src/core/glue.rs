@@ -34,6 +34,8 @@ const STAY_OPEN_MS: f64 = 4_000.0;
 /// If something is nowhere for this long, it is no longer in view. Less if it was moving: it has gone out.
 const GRACE_MS: f64 = 150.0;
 const GRACE_MOVING_MS: f64 = 40.0;
+/// A light that goes on and off is not off for longer.
+const OFF_MS: f64 = 1_000.0;
 /// It was moving if it did this long ago, and until then it is taken to go on as fast.
 const MOVING_MS: f64 = 200.0;
 /// What is in its place still changes if it did this long ago. If it goes on for longer than `VIDEO_MS`, and it has changed more
@@ -698,7 +700,7 @@ impl Held {
                         held.print = Print::left(&seen.image, &look.image, core, (0, 0), sharp, &left);
                     }
                     (held.since, held.plain) = (seen.at, Some(plain));
-                    held.goes_along(look);
+                    held.goes_along(look, &in_look);
                     held.comes_out(look, &in_look);
                     return held;
                 }
@@ -771,7 +773,7 @@ impl Held {
     /// Something has just come out where it was drawn, and there was nothing: it is what it is about.
     fn comes_out(&mut self, look: &Look, seen: print::Seen) -> bool {
         let is_coming = self.came_at.is_some_and(|at| look.at - at < SETTLES_MS);
-        let is_on_nothing = self.plain.as_ref().is_some_and(Plain::is_seen);
+        let is_on_nothing = self.plain.as_ref().is_some_and(Plain::is_in_view);
         if look.at - self.drawn_at >= COMES_OUT_MS || self.by != (0, 0) || !is_coming && !is_on_nothing {
             return false;
         }
@@ -781,15 +783,20 @@ impl Held {
             return false;
         }
         let print = Print::take(&look.image, self.core, self.sharp, seen);
-        let Some(print) = print.filter(Print::has_core) else { return false };
+        let Some(print) = print.filter(Print::has_core) else {
+            self.plain.iter_mut().for_each(|p| p.comes_out(&look.image, seen));
+            return false;
+        };
         (self.print, self.plain, self.came_at) = (Some(print), None, Some(look.at));
         self.found(Place { by: (0, 0), like: 1.0 }, look);
         true
     }
 
     /// It is where its place says.
-    fn goes_along(&mut self, look: &Look) {
-        let Some((by, is_seen)) = self.plain.as_ref().map(|p| (p.by(), p.is_seen())) else { return };
+    fn goes_along(&mut self, look: &Look, seen: print::Seen) {
+        let Some(plain) = &mut self.plain else { return };
+        plain.look_for_little(&look.image, look.at, seen);
+        let (by, is_seen) = (plain.by(), plain.is_seen());
         self.found(Place { by, like: 1.0 }, look);
         self.is_away = !is_seen;
     }
@@ -799,7 +806,7 @@ impl Held {
         if let Some(plain) = &mut self.plain {
             plain.found(by, view, &look.image, look.at, seen);
         }
-        self.goes_along(look);
+        self.goes_along(look, seen);
     }
 
     /// The part of the image where what it is known by is.
@@ -901,15 +908,17 @@ impl Held {
                     // If it gets lost, what goes with it says where it is.
                     self.print = since.left(self.core, self.by);
                 }
-                self.goes_along(look);
+                self.goes_along(look, seen);
             }
-            if self.comes_out(look, seen) || is_there {
+            let is_early = self.by == (0, 0) && look.at - self.drawn_at < COMES_OUT_MS;
+            let is_covered = self.plain.as_ref().is_some_and(|p| p.is_in_view() && !p.is_seen());
+            if self.comes_out(look, seen) || is_there && !(is_early && is_covered) {
                 return;
             }
-            if self.by == (0, 0) && look.at - self.drawn_at < COMES_OUT_MS {
-                // There is another page, and it was drawn for this one.
+            if is_early {
+                // There is another page, or something else over that one, and it was drawn for this.
                 self.plain = Some(Plain::new(&look.image, self.core, self.sharp, seen));
-                return;
+                return self.goes_along(look, seen);
             }
             let left = match self.plain.as_ref().and_then(|p| p.was_known_by(look.at)) {
                 Some(print) => print.and_then(|print| print.gone(&look.image, self.by, seen)),
@@ -918,7 +927,7 @@ impl Held {
             if let Some(print) = left {
                 (self.print, self.usual) = (Some(print), 1.0);
             } else if self.by == (0, 0) {
-                return self.goes_along(look);
+                return self.goes_along(look, seen);
             }
             self.is_away |= self.print.is_none();
         } else if self.comes_out(look, seen) {
@@ -990,6 +999,7 @@ impl Held {
     /// Something that is nowhere is out of view, unless what is in its place is moving pictures. `late`: how long after being on the
     /// screen the images are looked at.
     fn decide(&mut self, now: f64, late: f64) {
+        self.is_away |= self.plain.as_ref().and_then(Plain::missing).is_some_and(|since| now - since >= OFF_MS);
         let Some(lost) = &self.lost else { return };
         if self.is_away || self.is_on_video {
             return;
