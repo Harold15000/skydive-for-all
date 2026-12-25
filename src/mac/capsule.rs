@@ -1,7 +1,7 @@
 //! The Mac capsule: a borderless panel that does not activate the app, like the OVC HUD (status bar level, on all
 //! desktops and above full-screen apps), at the top center of the screen the user is on. It states what the app is doing and
-//! shows responses, like the Windows one, using the system font and menu. Click (left or right): write task,
-//! hands-free, companion, own cursor, continue, stop, exit. «Escribir tarea…» opens a system dialog; Enter submits it
+//! shows responses, like the Windows one (`crate::capsule`), using the system font, shadow and menu. Click (left or right): write
+//! task, hands-free, companion, own cursor, continue, stop, exit. «Escribir tarea…» opens a system dialog; Enter submits it
 //! and Esc closes it.
 //!
 //! It does not appear in captures: the capture excludes the app's own windows, like in OVC.
@@ -10,7 +10,7 @@
 
 use std::cell::OnceCell;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use dispatch2::{DispatchQueue, MainThreadBound};
@@ -18,95 +18,28 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol};
 use objc2::{AllocAnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSApplication, NSAttributedStringNSExtendedStringDrawing, NSBackingStoreType,
-    NSBezierPath, NSColor, NSCompositingOperation, NSControlStateValueOff, NSControlStateValueOn, NSEvent, NSFont,
-    NSFontAttributeName, NSForegroundColorAttributeName, NSImage, NSLineBreakMode, NSMenu, NSMenuItem,
-    NSMutableParagraphStyle, NSPanel, NSParagraphStyleAttributeName, NSResponder, NSStatusWindowLevel,
-    NSStringDrawingOptions, NSTextField, NSView, NSWindowCollectionBehavior, NSWindowStyleMask, NSWorkspace,
-    NSApplicationActivationOptions,
+    NSAlert, NSAlertFirstButtonReturn, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication,
+    NSApplicationActivationOptions, NSAttributedStringNSExtendedStringDrawing, NSBackingStoreType, NSBezierPath, NSColor,
+    NSCompositingOperation, NSControlStateValueOff, NSControlStateValueOn, NSEvent, NSFont, NSFontAttributeName,
+    NSFontWeightSemibold, NSForegroundColorAttributeName, NSImage, NSLineBreakMode, NSMenu, NSMenuItem, NSMutableParagraphStyle,
+    NSPanel, NSParagraphStyleAttributeName, NSResponder, NSStatusWindowLevel, NSStringDrawingOptions, NSTextField, NSTrackingArea,
+    NSTrackingAreaOptions, NSView, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask, NSWorkspace,
 };
-use objc2_foundation::{NSAttributedString, NSDictionary, NSObject, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSArray, NSAttributedString, NSDictionary, NSObject, NSPoint, NSRect, NSSize, NSString};
 
-use crate::app::{Choice, Screen, next_turns};
-use crate::companion::{self, Companion, GateState};
+use crate::app::{Choice, next_turns};
+use crate::capsule::{DETAIL_EM, DETAIL_H, DONE_MS, DOT, Ink, KEY, KEY_EM, KEY_PAD, Look, Plan, Rest, TITLE_EM, View, dot};
+use crate::companion::{self, Companion, Pose};
+use crate::core::clock::now_ms;
 use crate::core::geometry::Rect;
 use crate::locale::ui;
 use crate::run::hud::Tone;
 
-/// «Done» stays for a while, then goes back to «Ready».
-const DONE_MS: u64 = 5_000;
-const WIDTH: f64 = 460.0;
-const PAD: f64 = 12.0;
-const TITLE_H: f64 = 20.0;
-const DETAIL_LINE: f64 = 18.0;
-const MAX_DETAIL_LINES: f64 = 6.0;
-/// Where the text starts with the color dot.
-const TEXT_LEFT: f64 = 32.0;
-/// Between the companion's face and the text.
-const GATE_GAP: f64 = 8.0;
-const RADIUS: f64 = 18.0;
 /// Below the menu bar, or above the Dock when it is hidden.
 const MARGIN_TOP: f64 = 10.0;
 const MARGIN_BOTTOM: f64 = 24.0;
-const BACKGROUND: [u8; 3] = [30, 31, 34];
-const BACKGROUND_ALPHA: f64 = 242.0 / 255.0;
-const TITLE_COLOR: [u8; 3] = [245, 245, 247];
-const DETAIL_COLOR: [u8; 3] = [200, 200, 205];
-
-/// What the capsule displays (like on Windows).
-#[derive(Clone, Debug, PartialEq)]
-pub struct View {
-    pub title: String,
-    pub detail: Option<String>,
-    pub tone: Tone,
-    pub hands_free: bool,
-    pub active: bool,
-    pub resumable: bool,
-    pub gate: GateState,
-    pub companion: Companion,
-    /// The own cursor, for its menu item.
-    pub cursor: Option<bool>,
-    /// `max_steps`, for its menu option.
-    pub max_turns: usize,
-    /// The whole app is on hold.
-    pub paused: bool,
-    /// The captured monitor.
-    pub display: Rect,
-}
-
-impl View {
-    /// «Done» has been on screen long enough: back to «Ready», with its face.
-    fn back_to_ready(&mut self) {
-        if self.tone == Tone::Success {
-            self.title = ui().ready().into();
-            self.detail = None;
-            self.tone = Tone::Neutral;
-            self.gate = GateState::Idle;
-        }
-    }
-
-    pub fn of(screen: Screen, display: Rect) -> View {
-        View {
-            title: screen.title,
-            detail: screen.detail,
-            tone: screen.tone,
-            hands_free: screen.hands_free,
-            active: screen.active,
-            resumable: screen.resumable,
-            gate: screen.gate,
-            companion: screen.companion,
-            cursor: screen.cursor,
-            max_turns: screen.max_turns,
-            paused: screen.paused,
-            display,
-        }
-    }
-
-    /// Where the text starts: after the face, or after the color dot if the companion is hidden.
-    fn text_left(&self) -> f64 {
-        if self.companion.shown() { PAD + companion::SIZE + GATE_GAP } else { TEXT_LEFT }
-    }
-}
+/// How often it looks whether something has to move, while nothing does.
+const CALM_MS: f64 = 100.0;
 
 type OnChoice = Box<dyn Fn(Choice) + Send + Sync>;
 
@@ -148,15 +81,38 @@ impl Item {
     }
 }
 
+/// How it is on the screen.
+struct Face {
+    rest: Rest,
+    /// Its menu is open, and so is it.
+    menu: bool,
+    /// Whether it was open when it was placed, and where everything went.
+    open: bool,
+    plan: Plan,
+    clock: companion::Clock,
+    /// The last drop painted.
+    pose: Option<Pose>,
+}
+
+impl Face {
+    fn is_open(&self) -> bool {
+        self.menu || self.rest.is_open(now_ms())
+    }
+
+    fn is_pointed(&self) -> bool {
+        self.menu || self.rest.pointed
+    }
+}
+
 struct Shared {
     view: Mutex<View>,
     on_choice: OnChoice,
     /// Moved down, because the model wanted what was covering the top.
     bottom: AtomicBool,
-    gate: Mutex<companion::Clock>,
-    /// The companion without motion: requested by configuration or the Mac has «Reduce motion».
+    face: Mutex<Face>,
+    /// The drop without motion: requested by configuration or the Mac has «Reduce motion».
     still: AtomicBool,
-    /// How many times the face was drawn, to measure the companion cost.
+    /// How many times the drop was drawn, to measure what it costs.
     frames: AtomicU64,
     /// Increases with each new view: the «Done» of an old view does not clear the new one.
     generation: AtomicU64,
@@ -170,6 +126,33 @@ impl Shared {
         self.view.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
+    fn face(&self) -> MutexGuard<'_, Face> {
+        self.face.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// It says something else. Returns whether it does.
+    fn say(&self, change: impl FnOnce(&mut View)) -> bool {
+        let (before, view) = {
+            let mut view = self.view.lock().unwrap_or_else(|e| e.into_inner());
+            let before = view.clone();
+            change(&mut view);
+            (before, view.clone())
+        };
+        if before != view {
+            self.face().rest.view(&before, &view, now_ms());
+        }
+        before != view
+    }
+
+    /// The drop now, and how long until it has to be painted again, if it moves.
+    fn drop_now(&self) -> (Pose, Option<f64>) {
+        let view = self.view();
+        let (now, still) = (now_ms(), self.still.load(Ordering::SeqCst));
+        let mut face = self.face();
+        let next = face.clock.next(view.gate, now, if still && view.companion.shown() { Companion::Still } else { view.companion });
+        (face.clock.pose(view.gate, now, still), next)
+    }
+
     /// What is chosen in the menu, in another thread: what the app does can wait for the disk, and this is the one that draws.
     fn choose(self: &Arc<Self>, choice: Choice) {
         let shared = self.clone();
@@ -177,30 +160,36 @@ impl Shared {
     }
 }
 
-fn color(rgb: [u8; 3], alpha: f64) -> Retained<NSColor> {
+fn color((rgb, alpha): Ink) -> Retained<NSColor> {
     let c = |v: u8| f64::from(v) / 255.0;
-    NSColor::colorWithSRGBRed_green_blue_alpha(c(rgb[0]), c(rgb[1]), c(rgb[2]), alpha)
+    NSColor::colorWithSRGBRed_green_blue_alpha(c(rgb[0]), c(rgb[1]), c(rgb[2]), f64::from(alpha))
 }
 
-fn tone_color(t: Tone) -> [u8; 3] {
-    match t {
-        Tone::Neutral => [142, 142, 147],
-        Tone::Accent => [10, 132, 255],
-        Tone::Warning => [255, 159, 10],
-        Tone::Success => [48, 209, 88],
-        Tone::Danger => [255, 69, 58],
-    }
+fn rect(r: Rect) -> NSRect {
+    NSRect::new(NSPoint::new(r.x, r.y), NSSize::new(r.w, r.h))
+}
+
+fn rounded(r: Rect, round: f64) -> Retained<NSBezierPath> {
+    NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(rect(r), round, round)
+}
+
+/// The line inside an edge.
+fn edge(r: Rect, round: f64, look: Look) {
+    color(look.edge()).setStroke();
+    let line = rounded(Rect::new(r.x + 0.5, r.y + 0.5, r.w - 1.0, r.h - 1.0), round - 0.5);
+    line.setLineWidth(1.0);
+    line.stroke();
 }
 
 /// Text with its font and color; a single line is cut with «…», multiple lines break by words.
-fn styled(text: &str, font: &NSFont, rgb: [u8; 3], one_line: bool) -> Retained<NSAttributedString> {
+fn styled(text: &str, font: &NSFont, ink: Ink, one_line: bool) -> Retained<NSAttributedString> {
     let style = NSMutableParagraphStyle::new();
     style.setLineBreakMode(if one_line { NSLineBreakMode::ByTruncatingTail } else { NSLineBreakMode::ByWordWrapping });
     if !one_line {
-        style.setMinimumLineHeight(DETAIL_LINE);
-        style.setMaximumLineHeight(DETAIL_LINE);
+        style.setMinimumLineHeight(DETAIL_H);
+        style.setMaximumLineHeight(DETAIL_H);
     }
-    let fill = color(rgb, 1.0);
+    let fill = color(ink);
     // SAFETY: system keys, which do not change.
     let keys = unsafe { [NSFontAttributeName, NSForegroundColorAttributeName, NSParagraphStyleAttributeName] };
     let values: [&AnyObject; 3] = [font.as_ref(), fill.as_ref(), style.as_ref()];
@@ -209,68 +198,58 @@ fn styled(text: &str, font: &NSFont, rgb: [u8; 3], one_line: bool) -> Retained<N
     unsafe { NSAttributedString::initWithString_attributes(NSAttributedString::alloc(), &NSString::from_str(text), Some(&attributes)) }
 }
 
-fn detail_font() -> Retained<NSFont> {
-    NSFont::systemFontOfSize(13.0)
+/// How much room it takes in lines of `width`.
+fn measure(text: &NSAttributedString, width: f64) -> NSSize {
+    text.boundingRectWithSize_options_context(NSSize::new(width, f64::MAX), NSStringDrawingOptions::UsesLineFragmentOrigin, None).size
 }
 
-/// The lines the detail occupies (at most six), in the remaining width.
-fn detail_lines(view: &View) -> f64 {
-    let Some(detail) = view.detail.as_deref().filter(|d| !d.trim().is_empty()) else { return 0.0 };
-    let text = styled(detail, &detail_font(), DETAIL_COLOR, false);
-    let width = WIDTH - view.text_left() - PAD;
-    let size = text.boundingRectWithSize_options_context(
-        NSSize::new(width, f64::MAX),
-        NSStringDrawingOptions::UsesLineFragmentOrigin,
-        None,
-    );
-    (size.size.height / DETAIL_LINE).round().clamp(1.0, MAX_DETAIL_LINES)
+fn detail_text(view: &View, pointed: bool, look: Look) -> Option<Retained<NSAttributedString>> {
+    let text = view.says(pointed).filter(|d| !d.trim().is_empty())?;
+    Some(styled(text, &NSFont::systemFontOfSize(DETAIL_EM), look.soft(), false))
 }
 
-fn height(view: &View) -> f64 {
-    let lines = detail_lines(view);
-    PAD + TITLE_H + if lines > 0.0 { 4.0 + DETAIL_LINE * lines } else { 0.0 } + PAD
+fn key_text(look: Look) -> Retained<NSAttributedString> {
+    styled(KEY, &NSFont::systemFontOfSize(KEY_EM), look.soft(), true)
 }
 
-/// The companion's face in its current pose, as a tone-colored image, and where it goes (in points).
-fn gate_image(shared: &Shared, view: &View, scale: f64) -> Option<(Retained<NSImage>, NSRect)> {
-    let pose = {
-        let mut clock = shared.gate.lock().unwrap_or_else(|e| e.into_inner());
-        clock.pose(view.gate, crate::core::clock::now_ms(), shared.still.load(Ordering::SeqCst))
-    };
-    let (x, y, side) =
-        ((PAD * scale).round(), ((PAD + TITLE_H / 2.0 - companion::SIZE / 2.0) * scale).round(), companion::SIZE * scale);
-    let mask = companion::draw(&pose, x, y, side);
-    if mask.size == 0 {
-        return None;
+fn plan(view: &View, open: bool, pointed: bool) -> Plan {
+    if !open {
+        return Plan::closed(view.companion);
     }
-    let tint = companion::color(view.tone);
-    // Premultiplied, in B, G, R, A memory order.
-    let mut bytes = Vec::with_capacity(mask.size * mask.size * 4);
-    for (i, a) in mask.alpha.iter().enumerate() {
-        let [r, g, b] = mask.shade(i, tint);
-        let a = a.clamp(0.0, 1.0);
-        let p = |v: u8| (f32::from(v) * a).round() as u8;
-        bytes.extend_from_slice(&[p(b), p(g), p(r), (a * 255.0).round() as u8]);
-    }
-    let image = super::bgra_image(&bytes, mask.size, mask.size)?;
-    let points = mask.size as f64 / scale;
+    let detail = detail_text(view, pointed, Look::Day);
+    let key = view.active.then(|| measure(&key_text(Look::Day), f64::MAX).width.ceil());
+    let tall = |width: f64| detail.as_ref().map_or(0.0, |text| (measure(text, width).height / DETAIL_H).round().max(1.0) * DETAIL_H);
+    Plan::open(view.companion, key, tall)
+}
+
+/// The drop as it is now, and where it goes (in points).
+fn drop_image(shared: &Shared, sign: Rect, scale: f64) -> Option<(Retained<NSImage>, NSRect)> {
+    let (pose, _) = shared.drop_now();
+    let picture = companion::draw(&pose, (sign.x * scale).round(), (sign.y * scale).round(), sign.w * scale);
+    let image = super::bgra_image(&picture.bgra(), picture.size, picture.size)?;
+    shared.face().pose = Some(pose);
+    let points = picture.size as f64 / scale;
     let image = NSImage::initWithCGImage_size(NSImage::alloc(), &image, NSSize::new(points, points));
-    let rect = NSRect::new(NSPoint::new(f64::from(mask.left) / scale, f64::from(mask.top) / scale), NSSize::new(points, points));
-    Some((image, rect))
+    Some((image, rect(Rect::new(f64::from(picture.left) / scale, f64::from(picture.top) / scale, points, points))))
 }
 
 /// Draws the whole capsule in the view (top to bottom).
-fn paint(shared: &Shared, bounds: NSRect, scale: f64) {
+fn paint(shared: &Shared, look: Look, scale: f64) {
     let view = shared.view();
-    color(BACKGROUND, BACKGROUND_ALPHA).setFill();
-    NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(bounds, RADIUS, RADIUS).fill();
-    let left = view.text_left();
+    let (plan, pointed) = {
+        let face = shared.face();
+        (face.plan, face.is_pointed())
+    };
+    let paper = Rect::new(0.0, 0.0, plan.w, plan.h);
+    color(look.paper()).setFill();
+    rounded(paper, plan.round()).fill();
+    edge(paper, plan.round(), look);
     if view.companion.shown() {
-        if let Some((image, rect)) = gate_image(shared, &view, scale) {
+        if let Some((image, place)) = drop_image(shared, plan.sign, scale) {
             // SAFETY: draws inside `drawRect:`, no hints.
             unsafe {
                 image.drawInRect_fromRect_operation_fraction_respectFlipped_hints(
-                    rect,
+                    place,
                     NSRect::ZERO,
                     NSCompositingOperation::SourceOver,
                     1.0,
@@ -281,30 +260,35 @@ fn paint(shared: &Shared, bounds: NSRect, scale: f64) {
             shared.frames.fetch_add(1, Ordering::SeqCst);
         }
     } else {
-        color(tone_color(view.tone), 1.0).setFill();
-        let r = 5.0;
-        NSBezierPath::bezierPathWithOvalInRect(NSRect::new(
-            NSPoint::new(19.0 - r, PAD + TITLE_H / 2.0 - r),
-            NSSize::new(2.0 * r, 2.0 * r),
-        ))
-        .fill();
+        color(dot(view.tone)).setFill();
+        rounded(plan.sign, DOT / 2.0).fill();
     }
-    let title = styled(&view.title, &NSFont::boldSystemFontOfSize(15.0), TITLE_COLOR, true);
     let options = NSStringDrawingOptions::UsesLineFragmentOrigin | NSStringDrawingOptions::TruncatesLastVisibleLine;
-    title.drawWithRect_options_context(
-        NSRect::new(NSPoint::new(left, PAD), NSSize::new(WIDTH - left - PAD, TITLE_H)),
-        options,
-        None,
-    );
-    let lines = detail_lines(&view);
-    if let Some(detail) = view.detail.as_deref().filter(|_| lines > 0.0) {
-        let text = styled(detail, &detail_font(), DETAIL_COLOR, false);
-        text.drawWithRect_options_context(
-            NSRect::new(NSPoint::new(left, PAD + TITLE_H + 4.0), NSSize::new(WIDTH - left - PAD, DETAIL_LINE * lines)),
-            options,
-            None,
-        );
+    let write = |text: &NSAttributedString, r: Rect| text.drawWithRect_options_context(rect(r), options, None);
+    if let Some(r) = plan.title {
+        // SAFETY: a number of the system, which does not change.
+        let font = NSFont::systemFontOfSize_weight(TITLE_EM, unsafe { NSFontWeightSemibold });
+        write(&styled(&view.title, &font, look.ink(), true), r);
     }
+    if let Some((r, text)) = plan.detail.zip(detail_text(&view, pointed, look)) {
+        write(&text, r);
+    }
+    if let Some(r) = plan.key {
+        color(look.key()).setFill();
+        rounded(r, 8.0).fill();
+        edge(r, 8.0, look);
+        let text = key_text(look);
+        let high = measure(&text, f64::MAX).height;
+        write(&text, Rect::new(r.x + KEY_PAD, r.y + (r.h - high) / 2.0, r.w - KEY_PAD, high));
+    }
+}
+
+/// Light or dark, as the user has the Mac.
+fn look(view: &NSView) -> Look {
+    // SAFETY: names of the system, which do not change.
+    let (light, dark) = unsafe { (NSAppearanceNameAqua, NSAppearanceNameDarkAqua) };
+    let best = view.effectiveAppearance().bestMatchFromAppearancesWithNames(&NSArray::from_slice(&[light, dark]));
+    if best.is_some_and(|name| &*name == dark) { Look::Night } else { Look::Day }
 }
 
 define_class!(
@@ -333,7 +317,18 @@ define_class!(
         #[unsafe(method(drawRect:))]
         fn draw_rect(&self, _dirty: NSRect) {
             let scale = self.window().map_or(2.0, |w| w.backingScaleFactor());
-            paint(self.ivars(), self.bounds(), scale);
+            paint(self.ivars(), look(self), scale);
+        }
+
+        /// At rest, the pointer opens it.
+        #[unsafe(method(mouseEntered:))]
+        fn mouse_entered(&self, _event: &NSEvent) {
+            self.point(true);
+        }
+
+        #[unsafe(method(mouseExited:))]
+        fn mouse_exited(&self, _event: &NSEvent) {
+            self.point(false);
         }
 
         #[unsafe(method(mouseDown:))]
@@ -352,7 +347,22 @@ impl CapsuleView {
     fn new(shared: Arc<Shared>, frame: NSRect, mtm: MainThreadMarker) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(shared);
         // SAFETY: NSView init, on a freshly allocated object.
-        unsafe { msg_send![super(this), initWithFrame: frame] }
+        let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
+        let options = NSTrackingAreaOptions::MouseEnteredAndExited | NSTrackingAreaOptions::ActiveAlways | NSTrackingAreaOptions::InVisibleRect;
+        let area = NSTrackingArea::alloc();
+        // SAFETY: the view, which gets the messages, has the area and lives longer than it.
+        let area = unsafe { NSTrackingArea::initWithRect_options_owner_userInfo(area, NSRect::ZERO, options, Some(this.as_ref()), None) };
+        this.addTrackingArea(&area);
+        this
+    }
+
+    /// The pointer comes to it, or leaves.
+    fn point(&self, pointed: bool) {
+        let shared = self.ivars();
+        shared.face().rest.point(pointed, now_ms());
+        if let Some(panel) = self.window() {
+            place(&panel, self, shared, self.mtm());
+        }
     }
 }
 
@@ -453,8 +463,17 @@ fn open_menu(view: &CapsuleView) {
     let (hold, label) = if v.paused { (Item::Unpause, texts.unpause) } else { (Item::Pause, texts.pause) };
     add(hold, label, false, true);
     add(Item::Quit, texts.quit, false, true);
-    let below = NSPoint::new(PAD, view.bounds().size.height + 4.0);
+    // It stays open while its menu is.
+    let keep = |is_open: bool| {
+        shared.face().menu = is_open;
+        if let Some(panel) = view.window() {
+            place(&panel, view, &shared, mtm);
+        }
+    };
+    keep(true);
+    let below = NSPoint::new(0.0, view.bounds().size.height + 6.0);
     menu.popUpMenuPositioningItem_atLocation_inView(None, below, Some(view));
+    keep(false);
 }
 
 /// The box for typing a task: brings the app to the front while open, then returns the keyboard to the app that had
@@ -502,26 +521,40 @@ struct Ui {
     view: Retained<CapsuleView>,
 }
 
+impl Ui {
+    fn place(&self, shared: &Shared, mtm: MainThreadMarker) {
+        place(&self.panel, &self.view, shared, mtm);
+    }
+}
+
 /// Places the panel for the current view and repaints it.
-fn place(ui: &Ui, shared: &Shared, mtm: MainThreadMarker) {
+fn place(panel: &NSWindow, capsule: &CapsuleView, shared: &Shared, mtm: MainThreadMarker) {
     let view = shared.view();
-    let h = height(&view);
+    let (w, h) = {
+        let mut face = shared.face();
+        face.open = face.is_open();
+        face.plan = plan(&view, face.open, face.is_pointed());
+        (face.plan.w, face.plan.h)
+    };
     let screen = super::monitors::screen_at(view.display, mtm);
     let visible = screen.map_or(NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1440.0, 900.0)), |s| s.visibleFrame());
-    let x = (visible.origin.x + (visible.size.width - WIDTH) / 2.0).round();
+    let x = (visible.origin.x + (visible.size.width - w) / 2.0).round();
     let y = if shared.bottom.load(Ordering::SeqCst) {
         visible.origin.y + MARGIN_BOTTOM
     } else {
         visible.origin.y + visible.size.height - h - MARGIN_TOP
     };
-    ui.panel.setFrame_display(NSRect::new(NSPoint::new(x, y), NSSize::new(WIDTH, h)), true);
-    ui.view.setFrame(NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(WIDTH, h)));
-    ui.view.setNeedsDisplay(true);
-    ui.panel.orderFrontRegardless();
+    panel.setFrame_display(rect(Rect::new(x, y, w, h)), true);
+    capsule.setFrame(rect(Rect::new(0.0, 0.0, w, h)));
+    capsule.setNeedsDisplay(true);
+    panel.orderFrontRegardless();
+    // The shadow is the one of what is painted, which may have another shape now.
+    panel.displayIfNeeded();
+    panel.invalidateShadow();
 }
 
 fn open(shared: Arc<Shared>, mtm: MainThreadMarker) -> Ui {
-    let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(WIDTH, height(&shared.view())));
+    let frame = rect(Rect::new(0.0, 0.0, shared.face().plan.w, shared.face().plan.h));
     let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
         NSPanel::alloc(mtm),
         frame,
@@ -546,7 +579,7 @@ fn open(shared: Arc<Shared>, mtm: MainThreadMarker) -> Ui {
     let view = CapsuleView::new(shared.clone(), frame, mtm);
     panel.setContentView(Some(&view));
     let ui = Ui { panel, view };
-    place(&ui, &shared, mtm);
+    ui.place(&shared, mtm);
     // Already on screen: the window number is safe (without a window device it would be 0 or less).
     shared.window.store(ui.panel.windowNumber().max(0) as u64, Ordering::SeqCst);
     ui
@@ -560,11 +593,19 @@ pub struct Capsule {
 impl Capsule {
     /// Opens the capsule on the main thread, which must be running its loop (or be this one).
     pub fn start(view: View, on_choice: OnChoice) -> Result<Arc<Capsule>, String> {
+        let face = Face {
+            rest: Rest::of(&view, now_ms()),
+            menu: false,
+            open: true,
+            plan: Plan::closed(view.companion),
+            clock: companion::Clock::default(),
+            pose: None,
+        };
         let shared = Arc::new(Shared {
             view: Mutex::new(view),
             on_choice,
             bottom: AtomicBool::new(false),
-            gate: Mutex::new(companion::Clock::default()),
+            face: Mutex::new(face),
             still: AtomicBool::new(false),
             frames: AtomicU64::new(0),
             generation: AtomicU64::new(0),
@@ -579,7 +620,7 @@ impl Capsule {
         Ok(capsule)
     }
 
-    /// Repaints the face while the companion moves; when still, it costs nothing.
+    /// Repaints the drop while it moves, and closes the capsule when it is at rest; when still, it costs nothing.
     fn animate(self: &Arc<Self>) {
         let weak = Arc::downgrade(self);
         let _ = std::thread::Builder::new().name("capsule-companion".into()).spawn(move || {
@@ -588,14 +629,18 @@ impl Capsule {
                 if capsule.shared.closed.load(Ordering::SeqCst) {
                     return;
                 }
-                let view = capsule.shared.view();
-                let moving =
-                    view.companion.shown() && view.gate.moves() && !capsule.shared.still.load(Ordering::SeqCst);
-                if moving {
+                let (pose, next) = capsule.shared.drop_now();
+                let (closes, moved) = {
+                    let face = capsule.shared.face();
+                    (face.open != face.is_open(), face.pose.is_some_and(|painted| painted != pose))
+                };
+                if closes {
+                    capsule.on_main(Ui::place);
+                } else if moved {
                     capsule.on_main(|ui, _, _| ui.view.setNeedsDisplay(true));
                 }
                 drop(capsule);
-                std::thread::sleep(Duration::from_millis(if moving { companion::FRAME_MS as u64 } else { 100 }));
+                std::thread::sleep(Duration::from_millis(next.unwrap_or(CALM_MS) as u64));
             }
         });
     }
@@ -618,26 +663,22 @@ impl Capsule {
 
     pub fn show(self: &Arc<Self>, view: View) {
         let done = view.tone == Tone::Success;
-        {
-            let mut v = self.shared.view.lock().unwrap_or_else(|e| e.into_inner());
-            if *v == view {
-                return;
-            }
-            *v = view;
+        if !self.shared.say(|v| *v = view) {
+            return;
         }
         let generation = self.shared.generation.fetch_add(1, Ordering::SeqCst) + 1;
         self.update_motion();
-        self.on_main(place);
+        self.on_main(Ui::place);
         if done {
             let weak = Arc::downgrade(self);
             let _ = std::thread::Builder::new().name("capsule-done".into()).spawn(move || {
-                std::thread::sleep(Duration::from_millis(DONE_MS));
+                std::thread::sleep(Duration::from_millis(DONE_MS as u64));
                 let Some(capsule) = weak.upgrade() else { return };
                 if capsule.shared.generation.load(Ordering::SeqCst) != generation {
                     return;
                 }
-                capsule.shared.view.lock().unwrap_or_else(|e| e.into_inner()).back_to_ready();
-                capsule.on_main(place);
+                capsule.shared.say(View::back_to_ready);
+                capsule.on_main(Ui::place);
             });
         }
     }
@@ -652,7 +693,7 @@ impl Capsule {
 
     pub fn move_aside(self: &Arc<Self>) {
         self.shared.bottom.fetch_xor(true, Ordering::SeqCst);
-        self.on_main(place);
+        self.on_main(Ui::place);
     }
 
     pub fn open_task_box(self: &Arc<Self>) {

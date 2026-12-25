@@ -26,11 +26,14 @@ use crate::run::hud::{Hud, Phase, Tone};
 pub struct Screen {
     pub title: String,
     pub detail: Option<String>,
+    /// There is nothing to say: the capsule can close, and with the pointer on it, it says `hint`.
+    pub rests: bool,
+    pub hint: String,
     pub tone: Tone,
     pub hands_free: bool,
     pub active: bool,
     pub resumable: bool,
-    /// The companion's state, and how it is displayed.
+    /// What the light of the drop says, and how it is displayed.
     pub gate: GateState,
     pub companion: Companion,
     /// The native cursor: None where it does not exist (Linux), and otherwise, whether it is on.
@@ -573,6 +576,8 @@ impl Shell {
             return Screen {
                 title: lang.text("Paused", "En pausa").into(),
                 detail: Some(s.notice.as_ref().map_or(lang.on_hold().into(), |n| lang.diagnostic(n))),
+                rests: s.notice.is_none(),
+                hint: lang.on_hold().into(),
                 tone: Tone::Neutral,
                 hands_free: false,
                 active: false,
@@ -604,9 +609,13 @@ impl Shell {
             (None, None, Phase::Ready) => hint,
             _ => None,
         };
+        // Why there is no voice is always said: nobody finds out by talking.
+        let has_news = s.heard.is_some() || s.hud.detail().is_some() || s.notice.is_some() || s.no_voice.is_some();
         Screen {
             title: s.hud.title().to_string(),
             detail,
+            rests: s.hud.phase() == Phase::Ready && !has_news,
+            hint: lang.more_hint(s.talk_key),
             tone: s.hud.tone(),
             hands_free: s.hands_free,
             active: s.hud.is_active(),

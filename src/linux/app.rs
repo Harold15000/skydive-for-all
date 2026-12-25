@@ -9,7 +9,8 @@ use serde_json::json;
 
 use super::apps;
 use super::audio::LinMic;
-use super::capsule::{LinCapsule, View};
+use super::capsule::LinCapsule;
+use crate::capsule::View;
 use super::capture::LinFrames;
 use super::compositor::Compositor;
 use super::desktop::LinDesktop;
@@ -29,10 +30,9 @@ use crate::entry::{Entry, Looks};
 use crate::live::parts::{self, Maker};
 use crate::live::switch::Switch;
 use crate::live::{Live, Setup};
-use crate::locale::{system_language, ui};
+use crate::locale::system_language;
 use crate::openai::spend::Spend;
 use crate::panel::window::Window;
-use crate::run::hud::Tone;
 use crate::run::{Parts, Run};
 
 /// Only one at a time: two watchers and two capsules would get in each other's way. The lock is released when the file is
@@ -194,19 +194,7 @@ fn session(data: &Path, show: bool) -> Result<(), String> {
     shell.set_companion(config.companion, Some(data.to_path_buf()));
     shell.set_max_turns(config.max_turns);
 
-    let first = View {
-        title: ui().text("Starting", "Arrancando").into(),
-        detail: None,
-        tone: Tone::Neutral,
-        hands_free: false,
-        active: false,
-        resumable: false,
-        gate: crate::companion::GateState::Idle,
-        companion: config.companion,
-        max_turns: config.max_turns,
-        paused: false,
-        display: frames.display(),
-    };
+    let first = View::starting(config.companion, None, config.max_turns, frames.display());
     let (chooser, prompt_compositor, prompt_log) = (shell.clone(), compositor.clone(), log.clone());
     let on_choice = Box::new(move |choice: Choice| {
         if choice == Choice::Typing {

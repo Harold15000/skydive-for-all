@@ -12,7 +12,8 @@ use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, MB_ICONERROR, MB_OK, 
 use windows::core::PCWSTR;
 
 use super::audio::WinMic;
-use super::capsule::{Capsule, View};
+use super::capsule::Capsule;
+use crate::capsule::View;
 use super::capture::WinFrames;
 use super::desktop::WinDesktop;
 use super::hooks::{Handlers, Hooks};
@@ -30,10 +31,8 @@ use crate::entry::{Entry, Looks, TOKEN_FILE};
 use crate::live::parts::{self, Maker};
 use crate::live::switch::Switch;
 use crate::live::{Live, Setup};
-use crate::locale::ui;
 use crate::openai::spend::Spend;
 use crate::panel::window::Window;
-use crate::run::hud::Tone;
 use crate::run::{Parts, Run};
 
 /// A visible and blocking notice, only for what prevents startup.
@@ -150,20 +149,7 @@ fn session(show: bool) -> Result<(), String> {
     shell.set_companion(config.companion, Some(data.clone()));
     shell.set_max_turns(config.max_turns);
 
-    let first = View {
-        title: ui().text("Starting", "Arrancando").into(),
-        detail: None,
-        tone: Tone::Neutral,
-        hands_free: false,
-        active: false,
-        resumable: false,
-        gate: crate::companion::GateState::Idle,
-        companion: config.companion,
-        cursor: Some(config.cursor),
-        max_turns: config.max_turns,
-        paused: false,
-        display: frames.display(),
-    };
+    let first = View::starting(config.companion, Some(config.cursor), config.max_turns, frames.display());
     let chooser = shell.clone();
     let capsule = Capsule::start(first, Box::new(move |choice| chooser.choose(choice)), config.capsule_in_captures)?;
     let _ = capsule_slot.set(capsule.clone());

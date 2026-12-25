@@ -1,7 +1,7 @@
 //! The Linux capsule: a Wayland layer (wlr-layer-shell) above everything, centered at the top of the monitor and
 //! below reserved bars, that does not grab the keyboard. It shows what the app is doing and displays responses, like
-//! the Windows version. A click opens its menu within the same layer: write task, hands-free, continue, stop, exit.
-//! If the pointer leaves the menu, it closes shortly.
+//! the Windows version (`crate::capsule`). A click opens its menu within the same layer: write task, hands-free, continue, stop,
+//! exit. If the pointer leaves the menu, it closes shortly.
 //!
 //! Unlike Windows, it appears in captures: the model sees it (the prompt tells it to) and, if it covers where a click
 //! is intended, the core moves it down.
@@ -19,7 +19,7 @@ use ab_glyph::{Font, FontVec, PxScale, ScaleFont, point};
 use rustix::event::{EventfdFlags, PollFd, PollFlags, Timespec, eventfd, poll};
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::{
-    wl_buffer, wl_compositor, wl_output, wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_surface,
+    wl_buffer, wl_compositor, wl_output, wl_pointer, wl_region, wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_surface,
 };
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_dispatch, delegate_noop};
 use wayland_protocols::wp::cursor_shape::v1::client::{wp_cursor_shape_device_v1, wp_cursor_shape_manager_v1};
@@ -28,10 +28,14 @@ use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
 use wayland_protocols::xdg::xdg_output::zv1::client::{zxdg_output_manager_v1, zxdg_output_v1};
 use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
 
+use super::look::Watched;
 use super::outputs::{Output, Outputs};
 use super::shm::Shm;
 use crate::app::{Choice, Screen, next_turns};
-use crate::companion::{self, Companion, GateState, Pose};
+use crate::capsule::{
+    Canvas, DETAIL_EM, DETAIL_H, DONE_MS, DOT, Ink, KEY, KEY_EM, KEY_PAD, Look, PixelRect, Plan, Rest, SHADE, TITLE_EM, View, dot,
+};
+use crate::companion::{self, Companion, Pose};
 use crate::core::clock::now_ms;
 use crate::core::geometry::Rect;
 use crate::core::screens::{Monitor, holding, in_order};
@@ -40,103 +44,24 @@ use crate::run::hud::Tone;
 
 /// The layer name: how it is identified in the compositor's layer list.
 pub const NAMESPACE: &str = tech_name!();
-/// «Done» stays for a while, then goes back to «Ready».
-const DONE_MS: f64 = 5_000.0;
 /// The menu closes after this delay once the pointer leaves the capsule.
 const MENU_LEAVE_MS: f64 = 1_500.0;
 /// If the compositor closes it, it opens again when at least this long has gone by since the last time.
 const REOPEN_MS: f64 = 1_000.0;
-const WIDTH: f64 = 460.0;
-const PAD: f64 = 12.0;
-const TEXT_LEFT: f64 = 32.0;
-/// Between the companion's face and the text.
-const GATE_GAP: f64 = 8.0;
-const TITLE_H: f64 = 20.0;
-const DETAIL_LINE: f64 = 18.0;
 const MAX_DETAIL_LINES: usize = 6;
 const ITEM_H: f64 = 28.0;
+const ITEM_EM: f64 = 13.5;
 const SEPARATOR_H: f64 = 9.0;
-const RADIUS: f64 = 18.0;
-const MARGIN_TOP: i32 = 10;
-const MARGIN_BOTTOM: i32 = 24;
+/// At the sides of the menu and under it, and where its words start.
+const MENU_PAD: f64 = 10.0;
+const MENU_LEFT: f64 = 38.0;
+/// From the edge of the monitor to its layer, which starts where its shadow does.
+const MARGIN_TOP: i32 = 10 - SHADE.1 as i32;
+const MARGIN_BOTTOM: i32 = 24 - SHADE.2 as i32;
 const BTN_LEFT: u32 = 0x110;
 const BTN_RIGHT: u32 = 0x111;
 
-/// What the capsule displays (like on Windows).
-#[derive(Clone, Debug, PartialEq)]
-pub struct View {
-    pub title: String,
-    pub detail: Option<String>,
-    pub tone: Tone,
-    pub hands_free: bool,
-    pub active: bool,
-    pub resumable: bool,
-    pub gate: GateState,
-    pub companion: Companion,
-    /// `max_steps`, for its menu option.
-    pub max_turns: usize,
-    /// The whole app is on hold.
-    pub paused: bool,
-    /// The captured monitor.
-    pub display: Rect,
-}
-
-impl View {
-    /// «Done» has been on screen long enough: back to «Ready», with its face.
-    fn back_to_ready(&mut self) {
-        if self.tone == Tone::Success {
-            self.title = ui().ready().into();
-            self.detail = None;
-            self.tone = Tone::Neutral;
-            self.gate = GateState::Idle;
-        }
-    }
-
-    pub fn of(screen: Screen, display: Rect) -> View {
-        View {
-            title: screen.title,
-            detail: screen.detail,
-            tone: screen.tone,
-            hands_free: screen.hands_free,
-            active: screen.active,
-            resumable: screen.resumable,
-            gate: screen.gate,
-            companion: screen.companion,
-            max_turns: screen.max_turns,
-            paused: screen.paused,
-            display,
-        }
-    }
-
-    /// Where the text starts: after the face, or after the color dot if the companion is hidden.
-    fn text_left(&self) -> f64 {
-        if self.companion.shown() { PAD + companion::SIZE + GATE_GAP } else { TEXT_LEFT }
-    }
-}
-
-/// The face box in buffer pixels: left of the title and centered on its line, in whole pixels.
-fn gate_box(s: f64) -> (f64, f64, f64) {
-    ((PAD * s).round(), ((PAD + TITLE_H / 2.0 - companion::SIZE / 2.0) * s).round(), companion::SIZE * s)
-}
-
 type OnChoice = Box<dyn Fn(Choice) + Send + Sync>;
-
-fn tone_color(t: Tone) -> [u8; 3] {
-    match t {
-        Tone::Neutral => [142, 142, 147],
-        Tone::Accent => [10, 132, 255],
-        Tone::Warning => [255, 159, 10],
-        Tone::Success => [48, 209, 88],
-        Tone::Danger => [255, 69, 58],
-    }
-}
-
-const BACKGROUND: [u8; 3] = [30, 31, 34];
-const BACKGROUND_ALPHA: f32 = 242.0 / 255.0;
-const TITLE_COLOR: [u8; 3] = [245, 245, 247];
-const DETAIL_COLOR: [u8; 3] = [200, 200, 205];
-const DISABLED_COLOR: [u8; 3] = [110, 110, 116];
-const HOVER: [u8; 3] = [10, 132, 255];
 
 // --- Letters ------------------------------------------------------------------------------------------------------
 
@@ -181,7 +106,7 @@ impl Fonts {
             "/usr/share/fonts/noto/NotoSans-Bold.ttf",
         ];
         let regular = find_font("sans-serif", &REGULAR).ok_or("capsule: no font found")?;
-        let bold = match find_font("sans-serif:bold", &BOLD) {
+        let bold = match find_font("sans-serif:semibold", &BOLD) {
             Some(f) => f,
             None => find_font("sans-serif", &REGULAR).ok_or("capsule: no font found")?,
         };
@@ -253,124 +178,25 @@ fn wrap(font: &FontVec, em: f32, text: &str, width: f32, max: usize) -> Vec<Stri
     lines.into_iter().map(|l| ellipsize(font, em, &l, width)).collect()
 }
 
-// --- Drawing ------------------------------------------------------------------------------------------------------
-
-/// Premultiplied ARGB pixels.
-#[derive(Clone)]
-struct Canvas {
-    w: usize,
-    h: usize,
-    px: Vec<[f32; 4]>,
-}
-
-/// A pixel rectangle on the canvas: x, y, width, and height.
-type PixelRect = (usize, usize, usize, usize);
-
-impl Canvas {
-    fn new(w: usize, h: usize) -> Canvas {
-        Canvas { w, h, px: vec![[0.0; 4]; w * h] }
-    }
-
-    fn blend(&mut self, x: i32, y: i32, color: [u8; 3], alpha: f32) {
-        if x < 0 || y < 0 || x as usize >= self.w || y as usize >= self.h || alpha <= 0.0 {
-            return;
+/// Writes a line with the baseline at `baseline`, all in pixels.
+fn write(c: &mut Canvas, font: &FontVec, em: f32, (x, baseline): (f64, f64), text: &str, ink: Ink) {
+    let scale = px_scale(font, em);
+    let scaled = font.as_scaled(scale);
+    let mut pen = x as f32;
+    let mut prev = None;
+    for letter in text.chars() {
+        let id = scaled.glyph_id(letter);
+        if let Some(p) = prev {
+            pen += scaled.kern(p, id);
         }
-        let a = alpha.min(1.0);
-        let p = &mut self.px[y as usize * self.w + x as usize];
-        for (i, c) in color.iter().enumerate() {
-            p[i] = f32::from(*c) / 255.0 * a + p[i] * (1.0 - a);
-        }
-        p[3] = a + p[3] * (1.0 - a);
-    }
-
-    /// A rounded rectangle with smoothed edges.
-    fn rounded(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, color: [u8; 3], alpha: f32) {
-        let (x0, y0, x1, y1) = (x.floor() as i32, y.floor() as i32, (x + w).ceil() as i32, (y + h).ceil() as i32);
-        for py in y0..y1 {
-            for px in x0..x1 {
-                let (cx, cy) = (px as f32 + 0.5, py as f32 + 0.5);
-                // Distance to the inner rectangle (excluding corners).
-                let dx = (x + r - cx).max(cx - (x + w - r)).max(0.0);
-                let dy = (y + r - cy).max(cy - (y + h - r)).max(0.0);
-                let outside = (dx * dx + dy * dy).sqrt() - r;
-                let edge_x = (cx - x).min(x + w - cx);
-                let edge_y = (cy - y).min(y + h - cy);
-                let coverage = (0.5 - outside).clamp(0.0, 1.0) * (edge_x + 0.5).clamp(0.0, 1.0) * (edge_y + 0.5).clamp(0.0, 1.0);
-                self.blend(px, py, color, alpha * coverage);
-            }
-        }
-    }
-
-    fn circle(&mut self, cx: f32, cy: f32, r: f32, color: [u8; 3]) {
-        self.rounded(cx - r, cy - r, 2.0 * r, 2.0 * r, r, color, 1.0);
-    }
-
-    /// Writes a line with the baseline at `baseline`.
-    fn text(&mut self, font: &FontVec, em: f32, x: f32, baseline: f32, text: &str, color: [u8; 3]) {
-        let scale = px_scale(font, em);
-        let scaled = font.as_scaled(scale);
-        let mut pen = x;
-        let mut prev = None;
-        for c in text.chars() {
-            let id = scaled.glyph_id(c);
-            if let Some(p) = prev {
-                pen += scaled.kern(p, id);
-            }
-            let glyph = id.with_scale_and_position(scale, point(pen, baseline));
-            pen += scaled.h_advance(id);
-            prev = Some(id);
-            if let Some(outlined) = font.outline_glyph(glyph) {
-                let b = outlined.px_bounds();
-                outlined.draw(|gx, gy, coverage| {
-                    self.blend(b.min.x as i32 + gx as i32, b.min.y as i32 + gy as i32, color, coverage);
-                });
-            }
-        }
-    }
-
-    /// The bytes of wl_shm ARGB8888: in memory B, G, R, A.
-    fn write_to(&self, out: &mut [u8]) {
-        self.write_rect_to(out, (0, 0, self.w, self.h));
-    }
-
-    /// Like `write_to`, but only within a rectangle (the rest of `out` is untouched).
-    fn write_rect_to(&self, out: &mut [u8], (x0, y0, w, h): PixelRect) {
-        let to = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-        for y in y0..y0 + h {
-            for x in x0..x0 + w {
-                let i = y * self.w + x;
-                let p = self.px[i];
-                out[i * 4..i * 4 + 4].copy_from_slice(&[to(p[2]), to(p[1]), to(p[0]), to(p[3])]);
-            }
-        }
-    }
-
-    /// The square of the mask within the canvas.
-    fn clip(&self, m: &companion::Mask) -> PixelRect {
-        let x0 = m.left.clamp(0, self.w as i32) as usize;
-        let y0 = m.top.clamp(0, self.h as i32) as usize;
-        let x1 = (m.left + m.size as i32).clamp(0, self.w as i32) as usize;
-        let y1 = (m.top + m.size as i32).clamp(0, self.h as i32) as usize;
-        (x0, y0, x1 - x0, y1 - y0)
-    }
-
-    /// Copies the contents of `base` back into `rect`, which is the same size.
-    fn restore(&mut self, base: &Canvas, (x0, y0, w, h): PixelRect) {
-        for y in y0..y0 + h {
-            let row = y * self.w;
-            self.px[row + x0..row + x0 + w].copy_from_slice(&base.px[row + x0..row + x0 + w]);
-        }
-    }
-
-    /// The companion's face, with its color.
-    fn paint(&mut self, m: &companion::Mask, color: [u8; 3]) {
-        for j in 0..m.size {
-            for i in 0..m.size {
-                let a = m.alpha[j * m.size + i];
-                if a > 0.0 {
-                    self.blend(m.left + i as i32, m.top + j as i32, m.shade(j * m.size + i, color), a);
-                }
-            }
+        let glyph = id.with_scale_and_position(scale, point(pen, baseline.round() as f32));
+        pen += scaled.h_advance(id);
+        prev = Some(id);
+        if let Some(outlined) = font.outline_glyph(glyph) {
+            let b = outlined.px_bounds();
+            outlined.draw(|gx, gy, coverage| {
+                c.blend(b.min.x as i32 + gx as i32, b.min.y as i32 + gy as i32, (ink.0, ink.1 * coverage));
+            });
         }
     }
 }
@@ -455,26 +281,53 @@ impl Item {
     }
 }
 
-/// Where each item goes, in logical units.
+/// How it is open, besides what it says.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Held {
+    /// With letters, or only the drop.
+    open: bool,
+    /// The pointer is on it.
+    pointed: bool,
+    menu: bool,
+    /// The option of the menu under the pointer.
+    hover: Option<Item>,
+}
+
+/// Where each thing goes, in logical units from the corner of its paper.
 struct Layout {
+    plan: Plan,
     detail: Vec<String>,
-    /// Height of the top section (title and detail).
-    head: f64,
     /// Above each menu option, if open.
     items: Vec<(Item, f64)>,
+    /// How high it is, with its menu.
     height: f64,
 }
 
-fn layout(fonts: &Fonts, view: &View, menu: bool) -> Layout {
-    let detail = view
-        .detail
-        .as_deref()
-        .map(|d| wrap(&fonts.regular, 13.0, d, (WIDTH - view.text_left() - PAD) as f32, MAX_DETAIL_LINES))
-        .unwrap_or_default();
-    let head = PAD + TITLE_H + if detail.is_empty() { 0.0 } else { 4.0 + DETAIL_LINE * detail.len() as f64 } + PAD;
+impl Layout {
+    /// The size of its layer: the paper and its shadow around.
+    fn size(&self) -> (f64, f64) {
+        let (side, top, bottom) = SHADE;
+        (self.plan.w + 2.0 * side, self.height + top + bottom)
+    }
+}
+
+fn layout(fonts: &Fonts, view: &View, held: Held) -> Layout {
+    if !held.open && !held.menu {
+        let plan = Plan::closed(view.companion);
+        return Layout { plan, detail: Vec::new(), items: Vec::new(), height: plan.h };
+    }
+    let mut detail = Vec::new();
+    let key = view.active.then(|| f64::from(measure(&fonts.regular, KEY_EM as f32, KEY)));
+    let plan = Plan::open(view.companion, key, |width| {
+        detail = view
+            .says(held.pointed || held.menu)
+            .map(|d| wrap(&fonts.regular, DETAIL_EM as f32, d, width as f32, MAX_DETAIL_LINES))
+            .unwrap_or_default();
+        DETAIL_H * detail.len() as f64
+    });
     let mut items = Vec::new();
-    let mut y = head;
-    if menu {
+    let mut y = plan.h;
+    if held.menu {
         y += SEPARATOR_H;
         for item in ITEMS {
             if item == AFTER_LINE {
@@ -483,45 +336,64 @@ fn layout(fonts: &Fonts, view: &View, menu: bool) -> Layout {
             items.push((item, y));
             y += ITEM_H;
         }
-        y += 6.0;
+        y += MENU_PAD;
     }
-    Layout { detail, head, items, height: y }
+    Layout { plan, detail, items, height: y }
 }
 
-/// Draws the capsule at scale `s` (buffer pixels per logical unit), without the companion face: that is painted on
-/// top in each frame (`Ui::render`).
-fn draw(fonts: &Fonts, view: &View, menu: bool, hover: Option<Item>, s: f64) -> (Canvas, Layout) {
-    let l = layout(fonts, view, menu);
-    let (w, h) = ((WIDTH * s).round() as usize, (l.height * s).round() as usize);
-    let mut c = Canvas::new(w.max(1), h.max(1));
-    let f = |v: f64| (v * s) as f32;
-    c.rounded(0.0, 0.0, w as f32, h as f32, f(RADIUS), BACKGROUND, BACKGROUND_ALPHA);
+/// The square of the drop in its layer, in whole pixels.
+fn sign_box(plan: &Plan, s: f64) -> (f64, f64, f64) {
+    (((plan.sign.x + SHADE.0) * s).round(), ((plan.sign.y + SHADE.1) * s).round(), plan.sign.w * s)
+}
+
+/// Draws the capsule at scale `s` (buffer pixels per logical unit), without the drop: that is painted on top in each frame
+/// (`Ui::render`).
+fn draw(fonts: &Fonts, view: &View, held: Held, look: Look, s: f64) -> (Canvas, Layout) {
+    let l = layout(fonts, view, held);
+    let size = l.size();
+    let mut c = Canvas::new(((size.0 * s).round() as usize).max(1), ((size.1 * s).round() as usize).max(1));
+    let em = |v: f64| (v * s) as f32;
+    let (left, top) = ((SHADE.0 * s).round(), (SHADE.1 * s).round());
+    let at = |r: Rect| Rect::new(left + r.x * s, top + r.y * s, r.w * s, r.h * s);
+    let paper = Rect::new(left, top, (l.plan.w * s).round(), (l.height * s).round());
+    c.paper(paper, l.plan.round() * s, look, s);
     if !view.companion.shown() {
-        c.circle(f(19.0), f(PAD + TITLE_H / 2.0), f(5.0), tone_color(view.tone));
+        c.rounded(at(l.plan.sign), DOT / 2.0 * s, dot(view.tone));
     }
-    let left = view.text_left();
-    let title = ellipsize(&fonts.bold, f(15.0), &view.title, f(WIDTH - left - PAD));
-    c.text(&fonts.bold, f(15.0), f(left), f(PAD + 15.0), &title, TITLE_COLOR);
-    for (i, line) in l.detail.iter().enumerate() {
-        let baseline = PAD + TITLE_H + 4.0 + DETAIL_LINE * i as f64 + 13.0;
-        c.text(&fonts.regular, f(13.0), f(left), f(baseline), line, DETAIL_COLOR);
+    if let Some(r) = l.plan.title {
+        let title = ellipsize(&fonts.bold, em(TITLE_EM), &view.title, em(r.w));
+        write(&mut c, &fonts.bold, em(TITLE_EM), (left + r.x * s, top + (r.y + 14.2) * s), &title, look.ink());
     }
-    if menu {
-        let line_y = l.head + SEPARATOR_H / 2.0;
-        c.rounded(f(PAD), f(line_y), f(WIDTH - 2.0 * PAD), f(1.0).max(1.0), 0.0, [70, 70, 76], 1.0);
-        for &(item, top) in &l.items {
+    if let Some(r) = l.plan.detail {
+        for (i, line) in l.detail.iter().enumerate() {
+            let baseline = top + (r.y + DETAIL_H * i as f64 + 12.6) * s;
+            write(&mut c, &fonts.regular, em(DETAIL_EM), (left + r.x * s, baseline), line, look.soft());
+        }
+    }
+    if let Some(r) = l.plan.key {
+        c.rounded(at(r), 8.0 * s, look.key());
+        c.edge(at(r), 8.0 * s, look, s);
+        let place = (left + (r.x + KEY_PAD) * s, top + (r.y + r.h / 2.0 + 4.3) * s);
+        write(&mut c, &fonts.regular, em(KEY_EM), place, KEY, look.soft());
+    }
+    if held.menu {
+        let mut line = |y: f64| c.rounded(at(Rect::new(MENU_PAD, y, l.plan.w - 2.0 * MENU_PAD, 1.0)), 0.0, look.edge());
+        line(l.plan.h + SEPARATOR_H / 2.0);
+        for (item, top) in &l.items {
+            if *item == AFTER_LINE {
+                line(top - SEPARATOR_H / 2.0 - 0.5);
+            }
+        }
+        for &(item, y) in &l.items {
             let enabled = item.enabled(view);
-            if item == AFTER_LINE {
-                let y = top - SEPARATOR_H / 2.0;
-                c.rounded(f(PAD), f(y), f(WIDTH - 2.0 * PAD), f(1.0).max(1.0), 0.0, [70, 70, 76], 1.0);
+            if enabled && held.hover == Some(item) {
+                c.rounded(at(Rect::new(MENU_PAD, y, l.plan.w - 2.0 * MENU_PAD, ITEM_H)), 9.0 * s, look.key());
             }
-            if enabled && hover == Some(item) {
-                c.rounded(f(6.0), f(top), f(WIDTH - 12.0), f(ITEM_H), f(8.0), HOVER, 0.85);
-            }
-            let color = if enabled { TITLE_COLOR } else { DISABLED_COLOR };
-            c.text(&fonts.regular, f(14.0), f(TEXT_LEFT), f(top + 19.0), &item.label(view), color);
+            let ink = if enabled { look.ink() } else { look.faint() };
+            let baseline = top + (y + 18.7) * s;
+            write(&mut c, &fonts.regular, em(ITEM_EM), (left + MENU_LEFT * s, baseline), &item.label(view), ink);
             if item.checked(view) {
-                c.text(&fonts.bold, f(14.0), f(13.0), f(top + 19.0), "✓", color);
+                write(&mut c, &fonts.bold, em(ITEM_EM), (left + (MENU_PAD + 9.0) * s, baseline), "✓", ink);
             }
         }
     }
@@ -557,7 +429,7 @@ impl Shared {
 /// What it is like on the screen.
 #[derive(Clone, Copy)]
 struct Drawn {
-    height: f64,
+    size: (f64, f64),
     is_bottom: bool,
     /// The monitor it is on.
     display: Rect,
@@ -566,9 +438,9 @@ struct Drawn {
 impl Drawn {
     /// Where it is, in logical coordinates, if the compositor placed it where requested (no bars reserving space).
     fn rect(&self) -> Rect {
-        let (d, h) = (self.display, self.height);
+        let (d, (w, h)) = (self.display, self.size);
         let y = if self.is_bottom { d.max_y() - h - f64::from(MARGIN_BOTTOM) } else { d.y + f64::from(MARGIN_TOP) };
-        Rect::new(d.x + (d.w - WIDTH) / 2.0, y, WIDTH, h)
+        Rect::new(d.x + (d.w - w) / 2.0, y, w, h)
     }
 }
 
@@ -581,13 +453,21 @@ fn home(monitors: &[Monitor], now: Option<&str>, display: Rect) -> Option<String
     user.or(same).or(monitors.first()).map(|m| m.id.clone())
 }
 
-/// The capsule drawn without the face: the canvas, its bytes, and the height; and the canvas of the last frame.
+/// The capsule drawn without the drop: the canvas, its bytes, and where everything goes; and the canvas of the last frame.
 struct Base {
     canvas: Canvas,
     bytes: Vec<u8>,
-    height: f64,
+    layout: Layout,
     frame: Canvas,
+    /// Where the drop of the last frame is.
+    painted: Option<PixelRect>,
     scale: f64,
+}
+
+/// What covers both.
+fn joined(a: PixelRect, b: PixelRect) -> PixelRect {
+    let (x, y) = (a.0.min(b.0), a.1.min(b.1));
+    (x, y, (a.0 + a.2).max(b.0 + b.2) - x, (a.1 + a.3).max(b.1 + b.3) - y)
 }
 
 struct State {
@@ -605,16 +485,20 @@ struct State {
     dirty: bool,
     view: View,
     bottom: bool,
-    menu: bool,
-    hover: Option<Item>,
+    /// How it is open, and when it closes.
+    held: Held,
+    rest: Rest,
+    /// Light or dark, as the desktop.
+    look: Look,
+    watched: Watched,
+    /// The pointer, from the corner of the paper.
     pointer_at: Option<(f64, f64)>,
-    pointer_inside: bool,
     menu_close_at: Option<f64>,
     done_at: Option<f64>,
     items: Vec<(Item, f64)>,
     /// What was just drawn, until sent.
     drawn: Option<Drawn>,
-    /// The capsule without the face, to paint only the face in each frame.
+    /// The capsule without the drop, to paint only the drop in each frame.
     base: Option<Base>,
     /// The companion: its clock, the last thing drawn, when the next frame is due, and whether it needs to be drawn.
     clock: companion::Clock,
@@ -643,35 +527,46 @@ impl State {
 
     fn click(&mut self) {
         let Some((_, y)) = self.pointer_at else { return };
-        if !self.menu {
-            self.menu = true;
+        if !self.held.menu {
+            self.held.menu = true;
             self.dirty = true;
             return;
         }
         let picked = self.items.iter().find(|(_, top)| y >= *top && y < top + ITEM_H).map(|(item, _)| *item);
         match picked {
             Some(item) if item.enabled(&self.view) => {
-                self.menu = false;
-                self.hover = None;
+                (self.held.menu, self.held.hover) = (false, None);
                 self.dirty = true;
                 let choice = item.choice(&self.view);
                 self.choose(choice);
             }
             Some(_) => {}
             None => {
-                self.menu = false;
+                self.held.menu = false;
                 self.dirty = true;
             }
         }
     }
 
+    /// The pointer comes to it, or leaves.
+    fn point(&mut self, at: Option<(f64, f64)>) {
+        self.pointer_at = at.map(|(x, y)| (x - SHADE.0, y - SHADE.1));
+        if at.is_some() != self.held.pointed {
+            self.held.pointed = at.is_some();
+            self.rest.point(at.is_some(), now_ms());
+            // At rest it says something else.
+            self.dirty = true;
+        }
+        self.hover_at();
+    }
+
     fn hover_at(&mut self) {
-        let hover = match (self.menu, self.pointer_at) {
+        let hover = match (self.held.menu, self.pointer_at) {
             (true, Some((_, y))) => self.items.iter().find(|(_, top)| y >= *top && y < top + ITEM_H).map(|(i, _)| *i),
             _ => None,
         };
-        if hover != self.hover {
-            self.hover = hover;
+        if hover != self.held.hover {
+            self.held.hover = hover;
             self.dirty = true;
         }
     }
@@ -693,6 +588,7 @@ delegate_dispatch!(State: [wl_output::WlOutput: u32] => Outputs);
 delegate_dispatch!(State: [zxdg_output_v1::ZxdgOutputV1: u32] => Outputs);
 delegate_noop!(State: zxdg_output_manager_v1::ZxdgOutputManagerV1);
 delegate_noop!(State: wl_compositor::WlCompositor);
+delegate_noop!(State: wl_region::WlRegion);
 delegate_noop!(State: ignore wl_shm::WlShm);
 delegate_noop!(State: wl_shm_pool::WlShmPool);
 delegate_noop!(State: zwlr_layer_shell_v1::ZwlrLayerShellV1);
@@ -793,20 +689,15 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                     device.set_shape(serial, wp_cursor_shape_device_v1::Shape::Default);
                     device.destroy();
                 }
-                state.pointer_inside = true;
                 state.menu_close_at = None;
-                state.pointer_at = Some((surface_x, surface_y));
-                state.hover_at();
+                state.point(Some((surface_x, surface_y)));
             }
             wl_pointer::Event::Motion { surface_x, surface_y, .. } => {
-                state.pointer_at = Some((surface_x, surface_y));
-                state.hover_at();
+                state.point(Some((surface_x, surface_y)));
             }
             wl_pointer::Event::Leave { .. } => {
-                state.pointer_inside = false;
-                state.pointer_at = None;
-                state.hover_at();
-                if state.menu {
+                state.point(None);
+                if state.held.menu {
                     state.menu_close_at = Some(now_ms() + MENU_LEAVE_MS);
                 }
             }
@@ -882,12 +773,13 @@ fn open(shared: Arc<Shared>, view: View, pick: Option<String>) -> Result<Ui, Str
         configured: None,
         closed: false,
         dirty: true,
+        rest: Rest::of(&view, now_ms()),
         view,
         bottom: false,
-        menu: false,
-        hover: None,
+        held: Held { open: true, ..Held::default() },
+        look: Look::default(),
+        watched: Watched::default(),
         pointer_at: None,
-        pointer_inside: false,
         menu_close_at: None,
         done_at: None,
         items: Vec::new(),
@@ -940,7 +832,8 @@ impl Ui {
         (s.layer, s.fractional, s.configured, s.closed, s.dirty) = (number, None, None, false, true);
         s.drawn = None;
         s.entered.clear();
-        (s.menu, s.hover, s.pointer_at, s.pointer_inside) = (false, None, None, false);
+        s.point(None);
+        s.held.menu = false;
         s.shared.visible.store(false, Ordering::SeqCst);
         self.layer = Some(Layer { monitor, opened_at: now_ms(), surface, layer, fractional, viewport, asked: None });
         self.ask_size();
@@ -962,7 +855,7 @@ impl Ui {
             self.state.shared.visible.store(false, Ordering::SeqCst);
         }
         // While the user has the pointer on it, it does not move.
-        let is_held = now.is_some() && !self.state.closed && (self.state.menu || self.state.pointer_inside);
+        let is_held = now.is_some() && !self.state.closed && (self.state.held.menu || self.state.held.pointed);
         let is_there = now.is_some() && now == home && !self.state.closed;
         let is_too_soon = self.state.closed && self.reopen_at().is_some_and(|at| now_ms() < at);
         if let Some(id) = home.filter(|_| !is_held && !is_there && !is_too_soon) {
@@ -977,9 +870,10 @@ impl Ui {
 
     /// Asks the compositor for the current size and position, if they changed.
     fn ask_size(&mut self) -> bool {
-        let l = layout(&self.state.fonts, &self.state.view, self.state.menu);
-        self.state.items = l.items.clone();
-        let want = (WIDTH.round() as u32, l.height.round() as u32, self.state.bottom);
+        let l = layout(&self.state.fonts, &self.state.view, self.state.held);
+        let (w, h) = l.size();
+        self.state.items = l.items;
+        let want = (w.round() as u32, h.round() as u32, self.state.bottom);
         let Some(open) = self.layer.as_mut().filter(|open| open.asked != Some(want)) else { return false };
         open.layer.set_size(want.0, want.1);
         if want.2 {
@@ -993,21 +887,26 @@ impl Ui {
         true
     }
 
-    /// Draws and sends the capsule. With `gate_only`, only the companion face changes: the rest comes from what is
+    /// Draws and sends the capsule. With `gate_only`, only the drop changes: the rest comes from what is
     /// already drawn, and the compositor is told that only its square changed.
     fn render(&mut self, gate_only: bool) -> Result<(), String> {
         let Some(open) = &self.layer else { return Ok(()) };
         let qh = self.queue.handle();
         let s = self.state.scale();
         if !gate_only || self.state.base.is_none() {
-            let (canvas, l) = draw(&self.state.fonts, &self.state.view, self.state.menu, self.state.hover, s);
-            self.state.items = l.items;
+            let (canvas, layout) = draw(&self.state.fonts, &self.state.view, self.state.held, self.state.look, s);
             let mut bytes = vec![0u8; canvas.w * canvas.h * 4];
-            canvas.write_to(&mut bytes);
-            self.state.base = Some(Base { frame: canvas.clone(), canvas, bytes, height: l.height, scale: s });
+            canvas.write(&mut bytes, canvas.whole());
+            // Its shadow takes no clicks.
+            let region = self.compositor.create_region(&qh, ());
+            let whole = |v: f64| v.round() as i32;
+            region.add(whole(SHADE.0), whole(SHADE.1), whole(layout.plan.w), whole(layout.height));
+            open.surface.set_input_region(Some(&region));
+            region.destroy();
+            self.state.base = Some(Base { frame: canvas.clone(), canvas, bytes, layout, painted: None, scale: s });
         }
         let base = self.state.base.as_mut().expect("just drawn");
-        let (w, h, height) = (base.canvas.w, base.canvas.h, base.height);
+        let (w, h, size) = (base.canvas.w, base.canvas.h, base.layout.size());
         let stride = w * 4;
         let mut shm = Shm::new(stride * h)?;
         shm.bytes_mut().copy_from_slice(&base.bytes);
@@ -1015,13 +914,16 @@ impl Ui {
         let view = &self.state.view;
         if view.companion.shown() {
             let pose = self.state.clock.pose(view.gate, now_ms(), view.companion == Companion::Still);
-            let (x, y, side) = gate_box(s);
-            let mask = companion::draw(&pose, x, y, side);
-            let rect = base.frame.clip(&mask);
-            base.frame.restore(&base.canvas, rect);
-            base.frame.paint(&mask, companion::color(view.tone));
-            base.frame.write_rect_to(shm.bytes_mut(), rect);
-            gate_rect = Some(rect);
+            let (x, y, side) = sign_box(&base.layout.plan, s);
+            let drop = companion::draw(&pose, x, y, side);
+            let rect = base.frame.clip(&drop);
+            // The one of before could be bigger, with its waves: what is left of it goes away too.
+            let all = base.painted.map_or(rect, |before| joined(before, rect));
+            base.frame.restore(&base.canvas, all);
+            base.frame.put(&drop);
+            base.frame.write(shm.bytes_mut(), all);
+            gate_rect = Some(all);
+            base.painted = Some(rect);
             self.state.pose = Some(pose);
         }
         let pool = self.shm.create_pool(shm.fd(), shm.len() as i32, &qh, ());
@@ -1033,7 +935,7 @@ impl Ui {
         match &open.viewport {
             Some(v) => {
                 open.surface.set_buffer_scale(1);
-                v.set_destination(WIDTH.round() as i32, height.round() as i32);
+                v.set_destination(size.0.round() as i32, size.1.round() as i32);
             }
             None => open.surface.set_buffer_scale(s.round().max(1.0) as i32),
         }
@@ -1046,28 +948,36 @@ impl Ui {
         }
         open.surface.commit();
         self.state.buffers.push((buffer, shm, released));
-        self.state.drawn = Some(Drawn { height, is_bottom: self.state.bottom, display: open.monitor.rect });
+        self.state.drawn = Some(Drawn { size, is_bottom: self.state.bottom, display: open.monitor.rect });
         self.state.gate_dirty = false;
         self.state.shared.frames.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
 
-    /// The companion, while moving: one frame every `FRAME_MS`, drawn only if it looks different (without voice, the
-    /// waves are invisible and there is nothing to draw).
+    /// The drop, while it moves: one frame after another, drawn only if it looks different (without voice there are no waves and
+    /// nothing to draw).
     fn gate_frame(&mut self) {
-        let view = &self.state.view;
-        if view.companion != Companion::Moving || !view.gate.moves() {
-            self.state.next_frame = None;
-            return;
-        }
         let now = now_ms();
         if self.state.next_frame.is_some_and(|t| now < t) {
             return;
         }
-        self.state.next_frame = Some(now + companion::FRAME_MS);
-        let pose = self.state.clock.pose(view.gate, now, false);
-        if self.state.pose.as_ref() != Some(&pose) {
-            self.state.gate_dirty = true;
+        let (gate, shown) = (self.state.view.gate, self.state.view.companion);
+        self.state.next_frame = self.state.clock.next(gate, now, shown).map(|ms| now + ms);
+        if shown.shown() {
+            let pose = self.state.clock.pose(gate, now, shown == Companion::Still);
+            self.state.gate_dirty |= self.state.pose.as_ref() != Some(&pose);
+        }
+    }
+
+    /// It opens and closes by itself, and it is light or dark as the desktop: it looks when it is about to say something.
+    fn hold(&mut self) {
+        let open = self.state.rest.is_open(now_ms());
+        if open != self.state.held.open {
+            self.state.held.open = open;
+            self.state.dirty = true;
+        }
+        if self.state.dirty {
+            self.state.look = self.state.watched.now();
         }
     }
 
@@ -1078,7 +988,8 @@ impl Ui {
             return false;
         }
         if w.view != self.state.view {
-            self.state.view = w.view.clone();
+            let before = std::mem::replace(&mut self.state.view, w.view.clone());
+            self.state.rest.view(&before, &w.view, now_ms());
             self.state.done_at = (w.view.tone == Tone::Success).then(|| now_ms() + DONE_MS);
             self.state.dirty = true;
         }
@@ -1098,16 +1009,16 @@ impl Ui {
         }
         if self.state.menu_close_at.is_some_and(|t| now >= t) {
             self.state.menu_close_at = None;
-            if !self.state.pointer_inside {
-                self.state.menu = false;
-                self.state.hover = None;
+            if !self.state.held.pointed {
+                (self.state.held.menu, self.state.held.hover) = (false, None);
                 self.state.dirty = true;
             }
         }
     }
 
     fn next_timeout_ms(&self) -> Option<i32> {
-        let timers = [self.state.done_at, self.state.menu_close_at, self.state.next_frame, self.reopen_at()];
+        let closes = self.state.rest.closes_at(now_ms());
+        let timers = [self.state.done_at, self.state.menu_close_at, self.state.next_frame, closes, self.reopen_at()];
         let next = timers.into_iter().flatten().fold(None, |a: Option<f64>, t| Some(a.map_or(t, |a| a.min(t))))?;
         Some(((next - now_ms()).max(0.0).ceil() as i32).min(60_000))
     }
@@ -1120,6 +1031,7 @@ impl Ui {
                 return Ok(());
             }
             self.follow();
+            self.hold();
             // The buffers the compositor has released.
             self.state.buffers.retain(|(b, _, released)| {
                 let gone = released.load(Ordering::SeqCst);
@@ -1191,7 +1103,7 @@ impl LinCapsule {
             wanted: Mutex::new(Wanted { view: view.clone(), bottom: false, quit: false }),
             wake,
             visible: AtomicBool::new(false),
-            shown: Mutex::new(Drawn { height: PAD * 2.0 + TITLE_H, is_bottom: false, display: view.display }),
+            shown: Mutex::new(Drawn { size: (0.0, 0.0), is_bottom: false, display: view.display }),
             on_choice,
             frames: std::sync::atomic::AtomicU64::new(0),
         });
@@ -1285,40 +1197,30 @@ pub fn companion_probe(screen: Screen, seconds: f64) -> Result<(f64, u64), Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::capsule::tests::view;
+    use crate::companion::GateState;
 
-    fn view(detail: Option<&str>) -> View {
-        View {
-            title: "Pensando".into(),
-            detail: detail.map(str::to_string),
-            tone: Tone::Accent,
-            hands_free: true,
-            active: true,
-            resumable: false,
-            gate: GateState::Thinking,
-            companion: Companion::Hidden,
-            max_turns: 0,
-            paused: false,
-            display: Rect::new(0.0, 0.0, 1600.0, 900.0),
-        }
-    }
+    const OPEN: Held = Held { open: true, pointed: false, menu: false, hover: None };
 
-    /// The capsule over a grey desktop, drawn exactly as on screen: RGB bytes, width and height.
-    fn shot(fonts: &Fonts, case: &Case, still: bool, s: f64) -> Canvas {
+    /// What it looks like in a moment: title, detail, tone, state, milliseconds in it, voice level and companion mode.
+    type Case<'a> = (&'a str, &'a str, Tone, GateState, f64, f64, Companion);
+
+    /// The capsule, drawn exactly as on screen.
+    fn shot(fonts: &Fonts, case: &Case, still: bool, held: Held, look: Look, s: f64) -> Canvas {
         let (title, detail, tone, gate, t, level, shown) = *case;
         let mut v = view(if detail.is_empty() { None } else { Some(detail) });
         (v.title, v.tone, v.gate, v.companion) = (title.into(), tone, gate, shown);
-        let (mut c, _) = draw(fonts, &v, false, None, s);
+        v.active = matches!(gate, GateState::Thinking | GateState::Working);
+        v.resumable = gate == GateState::Resting;
+        let (mut c, l) = draw(fonts, &v, held, look, s);
         if shown.shown() {
-            let (x, y, side) = gate_box(s);
-            c.paint(&companion::draw(&companion::pose(gate, t, level, still), x, y, side), companion::color(tone));
+            let (x, y, side) = sign_box(&l.plan, s);
+            c.put(&companion::draw(&companion::pose(gate, t, level, still), x, y, side));
         }
         c
     }
 
-    /// Title, detail, tone, face, milliseconds in that state, voice level and companion mode.
-    type Case<'a> = (&'a str, &'a str, Tone, GateState, f64, f64, Companion);
-
-    /// To look at it: the capsule with every face, one below another, in the JPEG named by `CAPSULE_SHEET`.
+    /// To look at it: the capsule in each state, by day and by night, in the JPEG named by `CAPSULE_SHEET`.
     #[test]
     #[ignore]
     fn sample_sheet() {
@@ -1326,35 +1228,45 @@ mod tests {
         let fonts = Fonts::load().unwrap();
         let still = std::env::var("CAPSULE_STILL").is_ok();
         use Companion::{Hidden, Moving};
-        let cases: [Case; 9] = [
-            ("Ready", "Hold Right Ctrl to talk · Double-tap: hands-free · Click: menu", Tone::Neutral, GateState::Idle, 0.0, 0.0, Moving),
-            ("Listening", "“add 125 and”", Tone::Warning, GateState::Voice, 0.0, 0.8, Moving),
-            ("Thinking", "“add 125 and 375 in the calculator and tell me the result”", Tone::Accent, GateState::Thinking, 300.0, 0.0, Moving),
-            ("Checking", "Checking the screen before opening the app", Tone::Accent, GateState::Working, 180.0, 0.0, Moving),
-            ("Answer", "500", Tone::Accent, GateState::Happy, 0.0, 0.0, Moving),
-            ("Done", "", Tone::Success, GateState::Happy, 0.0, 0.0, Moving),
-            ("Failed", "Connection lost. Check your network and try again.", Tone::Danger, GateState::Worried, 0.0, 0.0, Moving),
-            ("Paused", "You moved the mouse.", Tone::Neutral, GateState::Resting, 0.0, 0.0, Moving),
-            ("Thinking", "Companion hidden: a plain dot", Tone::Accent, GateState::Thinking, 0.0, 0.0, Hidden),
+        let hint = ui().talk_hint("Right Ctrl");
+        let more = ui().more_hint("Right Ctrl");
+        let closed = Held { open: false, ..OPEN };
+        let menu = Held { menu: true, hover: Some(Item::HandsFree), ..OPEN };
+        let long = "The largest is Finance with 412 files. After it come Photos with 380, Work with 215 and Music with 97. The rest have less than ten files each, and there are three that are empty: Old, Drafts and Untitled folder. I have not opened any of them.";
+        let cases: [(Case, Held); 13] = [
+            (("Ready", "", Tone::Neutral, GateState::Idle, 0.0, 0.0, Moving), closed),
+            (("Ready", &hint, Tone::Neutral, GateState::Idle, 0.0, 0.0, Moving), OPEN),
+            (("Ready", &more, Tone::Neutral, GateState::Idle, 0.0, 0.0, Moving), OPEN),
+            (("Listening", "“open the sales report and”", Tone::Warning, GateState::Voice, 600.0, 0.6, Moving), OPEN),
+            (("Thinking", "“open the sales report and export it as a PDF”", Tone::Accent, GateState::Thinking, 1_300.0, 0.0, Moving), OPEN),
+            (("Checking", "Checking the screen before clicking", Tone::Accent, GateState::Working, 760.0, 0.0, Moving), OPEN),
+            (("Answer", long, Tone::Accent, GateState::Happy, 0.0, 0.0, Moving), OPEN),
+            (("Done", "Report exported as a PDF", Tone::Success, GateState::Happy, 0.0, 0.0, Moving), OPEN),
+            (("Failed", "Connection lost. Check your network and try again.", Tone::Danger, GateState::Worried, 0.0, 0.0, Moving), OPEN),
+            (("Paused", "It does not listen, look or spend", Tone::Neutral, GateState::Resting, 0.0, 0.0, Moving), OPEN),
+            (("Thinking", "Without the drop there is a dot", Tone::Accent, GateState::Thinking, 0.0, 0.0, Hidden), OPEN),
+            (("Ready", "", Tone::Neutral, GateState::Idle, 0.0, 0.0, Hidden), closed),
+            (("Thinking", "“open the sales report”", Tone::Accent, GateState::Thinking, 1_300.0, 0.0, Moving), menu),
         ];
-        let rows: Vec<Canvas> = cases.iter().map(|c| shot(&fonts, c, still, 2.0)).collect();
-        let gap = 12;
-        let w = rows[0].w + 2 * gap;
-        let h: usize = rows.iter().map(|c| c.h + gap).sum::<usize>() + gap;
-        let mut rgb = vec![96u8; w * h * 3];
-        let mut top = gap;
-        for c in &rows {
-            for y in 0..c.h {
-                for x in 0..c.w {
-                    let p = c.px[y * c.w + x];
-                    let o = ((top + y) * w + gap + x) * 3;
-                    for k in 0..3 {
-                        let bg = 96.0 / 255.0;
-                        rgb[o + k] = ((p[k] + bg * (1.0 - p[3])).clamp(0.0, 1.0) * 255.0).round() as u8;
+        let s = 2.0;
+        let column = ((crate::capsule::WIDE + 40.0) * s) as usize;
+        let rows: Vec<[Canvas; 2]> =
+            cases.iter().map(|(case, held)| [Look::Day, Look::Night].map(|look| shot(&fonts, case, still, *held, look, s))).collect();
+        let h: usize = rows.iter().map(|c| c[0].h + 12).sum::<usize>() + 12;
+        let w = 2 * column;
+        let mut rgb: Vec<u8> = (0..w * h).flat_map(|i| if i % w < column { [226, 232, 240] } else { [22, 27, 36] }).collect();
+        let mut top = 12;
+        for pair in &rows {
+            for (k, c) in pair.iter().enumerate() {
+                let left = k * column + (column - c.w) / 2;
+                for (i, p) in c.px.iter().enumerate() {
+                    let o = ((top + i / c.w) * w + left + i % c.w) * 3;
+                    for (v, new) in rgb[o..o + 3].iter_mut().zip(p) {
+                        *v = companion::byte(new + f32::from(*v) / 255.0 * (1.0 - p[3]));
                     }
                 }
             }
-            top += c.h + gap;
+            top += pair[0].h + 12;
         }
         jpeg_encoder::Encoder::new_file(&path, 95)
             .unwrap()
@@ -1380,7 +1292,7 @@ mod tests {
         let step = 1000.0 / 24.0;
         let mut index = 0;
         let mut put = |c: Canvas| {
-            let bytes: Vec<u8> = c.px.iter().flat_map(|p| p.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)).collect();
+            let bytes: Vec<u8> = c.px.iter().flat_map(|p| p.map(companion::byte)).collect();
             std::fs::write(format!("{dir}/{index:04}-{}x{}.rgba", c.w, c.h), bytes).unwrap();
             index += 1;
         };
@@ -1389,14 +1301,15 @@ mod tests {
             while t < ms {
                 let detail = detail(t);
                 let level = if gate == GateState::Voice { voice(t) } else { 0.0 };
-                put(shot(&fonts, &(title, &detail, tone, gate, t, level, Companion::Moving), false, 2.0));
+                let held = Held { open: !detail.is_empty(), ..OPEN };
+                put(shot(&fonts, &(title, &detail, tone, gate, t, level, Companion::Moving), false, held, Look::Day, 2.0));
                 t += step;
             }
         };
         // The times are those of a real task: the words appear while they are said, and it acts before the last one.
         use GateState::{Happy, Idle, Thinking, Voice, Working};
         let waiting = format!("While you hold {}", ui().talk_key("Right Ctrl"));
-        hold(1100.0, "Ready", Tone::Neutral, Idle, &|_| ui().talk_hint("Right Ctrl"));
+        hold(1100.0, "Ready", Tone::Neutral, Idle, &|_| String::new());
         hold(1350.0, "Listening", Tone::Warning, Voice, &|t| heard(t).unwrap_or_else(|| waiting.clone()));
         hold(500.0, "Thinking", Tone::Accent, Thinking, &|t| heard(t + 1350.0).unwrap());
         hold(350.0, "Checking", Tone::Accent, Working, &|t| heard(t + 1850.0).unwrap());
@@ -1430,62 +1343,72 @@ mod tests {
     #[test]
     fn it_is_in_the_middle_of_its_monitor_at_the_top_or_at_the_bottom() {
         let display = Rect::new(-1280.0, 180.0, 1280.0, 720.0);
-        let top = Drawn { height: 100.0, is_bottom: false, display };
-        assert_eq!(top.rect(), Rect::new(-1280.0 + 410.0, 190.0, WIDTH, 100.0));
-        assert_eq!(Drawn { is_bottom: true, ..top }.rect(), Rect::new(-1280.0 + 410.0, 900.0 - 100.0 - 24.0, WIDTH, 100.0));
+        let top = Drawn { size: (354.0, 70.0), is_bottom: false, display };
+        assert_eq!(top.rect(), Rect::new(-1280.0 + 463.0, 185.0, 354.0, 70.0));
+        assert_eq!(Drawn { is_bottom: true, ..top }.rect(), Rect::new(-1280.0 + 463.0, 900.0 - 70.0 - 15.0, 354.0, 70.0));
+    }
+
+    /// In Linux the model sees it: it must not cover more of what there is under it than the one of before, which was 460 wide, 44
+    /// high with only a title and 48 plus 18 for each line with more.
+    #[test]
+    fn the_model_does_not_see_more_of_it_than_before() {
+        let Ok(fonts) = Fonts::load() else { return };
+        let covers = |v: &View, held| {
+            let l = layout(&fonts, v, held);
+            assert!(l.size().0 <= 460.0, "{:?}", l.plan);
+            (l.plan.w * l.height, l.detail.len())
+        };
+        let words = "abre el informe de ventas del trimestre y expórtalo en PDF ";
+        for detail in ["", "abre", &words[..30], words, &words.repeat(2), &words.repeat(4), &words.repeat(40)] {
+            let v = view(Some(detail).filter(|d| !d.is_empty()));
+            let (area, lines) = covers(&v, OPEN);
+            let before = 460.0 * if lines == 0 { 44.0 } else { 48.0 + 18.0 * lines as f64 };
+            assert!(area <= before, "{lines} lines: {area} and {before}");
+        }
+        let (rest, _) = covers(&view(None), Held { open: false, ..OPEN });
+        assert!(rest < 460.0 * 66.0 / 10.0, "{rest}");
     }
 
     #[test]
-    fn after_a_while_done_goes_back_to_ready_with_its_face() {
-        let mut v = view(Some("125 + 375 = 500"));
-        (v.tone, v.gate) = (Tone::Success, GateState::Happy);
-        v.back_to_ready();
-        assert_eq!((v.title.as_str(), v.detail.as_deref(), v.gate), (ui().ready(), None, GateState::Idle));
-        // A failure stays until something else happens.
-        (v.title, v.tone, v.gate) = ("Failed".into(), Tone::Danger, GateState::Worried);
-        v.back_to_ready();
-        assert_eq!((v.title.as_str(), v.gate), ("Failed", GateState::Worried));
-    }
-
-    #[test]
-    fn the_pilot_takes_the_place_of_the_dot() {
+    fn the_drop_is_seen_on_its_paper_and_a_dot_takes_its_place() {
         let Ok(fonts) = Fonts::load() else { return };
         let s = 1.6;
         let mut v = view(Some("Abriendo la calculadora"));
         v.tone = Tone::Success;
-        let at = |c: &Canvas, x: f64, y: f64| c.px[(y * s) as usize * c.w + (x * s) as usize];
-        // Without the companion, the color dot.
-        let (dot, _) = draw(&fonts, &v, false, None, s);
-        assert!(at(&dot, 19.0, PAD + TITLE_H / 2.0)[1] > 0.7, "the green dot");
-        // With it, the capsule without face or dot: the face goes on top, with the status color.
-        v.companion = Companion::Moving;
-        let (mut c, _) = draw(&fonts, &v, false, None, s);
-        let eye = (PAD + 0.39 * companion::SIZE, PAD + TITLE_H / 2.0);
-        assert!(at(&c, eye.0, eye.1)[1] < 0.2, "nothing underneath");
-        let (x, y, side) = gate_box(s);
-        let mask = companion::draw(&Pose::idle(), x, y, side);
-        c.paint(&mask, companion::color(v.tone));
-        let p = at(&c, eye.0, eye.1);
-        let green = companion::color(Tone::Success);
-        assert!((p[1] - f32::from(green[1]) / 255.0).abs() < 0.08, "{p:?}");
-        // Between the eyes, the dark visor; the text starts after the face.
-        assert!(at(&c, PAD + companion::SIZE / 2.0, PAD + TITLE_H / 2.0)[1] < 0.2);
-        assert_eq!(v.text_left(), PAD + companion::SIZE + GATE_GAP);
-        // The face square fits in the capsule.
-        let (_, _, w, h) = c.clip(&mask);
-        assert_eq!((w, h), (mask.size, mask.size));
+        let at = |c: &Canvas, r: Rect| {
+            let (x, y) = ((r.x + r.w / 2.0 + SHADE.0) * s, (r.y + r.h / 2.0 + SHADE.1) * s);
+            c.px[y as usize * c.w + x as usize]
+        };
+        for look in [Look::Day, Look::Night] {
+            // Without the companion, the dot of the state.
+            v.companion = Companion::Hidden;
+            let (dot, l) = draw(&fonts, &v, OPEN, look, s);
+            let [r, g, b, _] = at(&dot, l.plan.sign);
+            assert!(g > 0.7 && r < 0.4 && b < 0.5, "the green dot");
+            // With it, nothing under it: it goes on top in each frame, and it fits.
+            v.companion = Companion::Moving;
+            let (mut c, l) = draw(&fonts, &v, OPEN, look, s);
+            let paper = at(&c, l.plan.sign);
+            assert!((paper[0] - paper[2]).abs() < 0.1, "{paper:?}");
+            let (x, y, side) = sign_box(&l.plan, s);
+            let loud = companion::draw(&companion::pose(GateState::Voice, 900.0, 1.0, false), x, y, side);
+            assert_eq!((c.clip(&loud).2, c.clip(&loud).3), (loud.size, loud.size));
+            c.put(&companion::draw(&Pose::idle(), x, y, side));
+            let [r, _, b, _] = at(&c, l.plan.sign);
+            assert!(b > 0.9 && r < 0.5, "{r} {b}");
+        }
     }
 
     #[test]
     fn long_answers_wrap_and_stop_at_six_lines() {
         let Ok(fonts) = Fonts::load() else { return };
         let long = "palabra ".repeat(200);
-        let l = layout(&fonts, &view(Some(&long)), false);
+        let l = layout(&fonts, &view(Some(&long)), OPEN);
         assert_eq!(l.detail.len(), MAX_DETAIL_LINES);
         assert!(l.detail.last().unwrap().ends_with('…'));
-        let short = layout(&fonts, &view(None), false);
+        let short = layout(&fonts, &view(None), OPEN);
         assert!(short.height < l.height);
-        let menu = layout(&fonts, &view(None), true);
+        let menu = layout(&fonts, &view(None), Held { menu: true, ..OPEN });
         assert_eq!(menu.items.len(), ITEMS.len());
         assert!(menu.height > short.height + ITEMS.len() as f64 * ITEM_H);
         // The steps option states what is present and moves to the next.
@@ -1507,16 +1430,21 @@ mod tests {
     }
 
     #[test]
-    fn the_drawing_has_rounded_corners_and_text() {
+    fn the_drawing_is_a_pill_with_text() {
         let Ok(fonts) = Fonts::load() else { return };
-        let (c, _) = draw(&fonts, &view(Some("Abriendo la calculadora")), false, None, 1.6);
-        assert_eq!(c.w, (WIDTH * 1.6).round() as usize);
-        // The corner is transparent and the center, opaque.
-        assert_eq!(c.px[0][3], 0.0);
+        let (c, l) = draw(&fonts, &view(Some("Abriendo la calculadora")), OPEN, Look::Day, 1.6);
+        assert_eq!((c.w, c.h), ((l.size().0 * 1.6).round() as usize, (l.size().1 * 1.6).round() as usize));
+        // Outside of its corners there is only shadow, and it is opaque in the middle.
+        assert!(c.px[(SHADE.1 * 1.6) as usize * c.w + (SHADE.0 * 1.6) as usize][3] < 0.2);
         assert!(c.px[(c.h / 2) * c.w + c.w / 2][3] > 0.9);
-        // There is clear text in the title row.
-        let row = (PAD + 10.0) * 1.6;
-        let light = (0..c.w).filter(|x| c.px[row as usize * c.w + x][0] > 0.7).count();
-        assert!(light > 10);
+        // There is dark text in the title row.
+        let title = l.plan.title.unwrap();
+        let row = ((title.y + 9.0 + SHADE.1) * 1.6) as usize;
+        let dark = (0..c.w).filter(|x| c.px[row * c.w + x][0] < 0.3 && c.px[row * c.w + x][3] > 0.9).count();
+        assert!(dark > 10, "{dark}");
+        // And the key that stops it, while there is something to stop.
+        assert!(l.plan.key.is_some());
+        let ready = View { active: false, ..view(None) };
+        assert!(layout(&fonts, &ready, OPEN).plan.key.is_none());
     }
 }

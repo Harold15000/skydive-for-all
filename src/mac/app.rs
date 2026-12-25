@@ -20,7 +20,8 @@ use objc2_foundation::{NSObject, NSString};
 use serde_json::json;
 
 use super::audio::MacMic;
-use super::capsule::{Capsule, View};
+use super::capsule::Capsule;
+use crate::capsule::View;
 use super::capture::MacFrames;
 use super::desktop::{MacDesktop, window_infos};
 use super::hooks::{Handlers, Hooks};
@@ -41,10 +42,8 @@ use crate::entry::{Entry, Looks};
 use crate::live::parts::{self, Maker};
 use crate::live::switch::Switch;
 use crate::live::{Live, Setup};
-use crate::locale::ui;
 use crate::openai::spend::Spend;
 use crate::panel::window::Window;
-use crate::run::hud::Tone;
 use crate::run::{Parts, Run};
 
 /// A visible and blocking warning, only for what prevents startup. Outside the main thread, to the error output.
@@ -208,21 +207,8 @@ fn session(data: &Path, show: bool) -> Result<(), String> {
     shell.set_companion(config.companion, Some(data.to_path_buf()));
     shell.set_max_turns(config.max_turns);
 
-    let first = View {
-        title: ui().text("Starting", "Arrancando").into(),
-        detail: None,
-        tone: Tone::Neutral,
-        hands_free: false,
-        active: false,
-        resumable: false,
-        gate: crate::companion::GateState::Idle,
-        companion: config.companion,
-        // No own cursor on macOS yet: the menu does not show it.
-        cursor: None,
-        max_turns: config.max_turns,
-        paused: false,
-        display: frames.display(),
-    };
+    // No own cursor on macOS yet: the menu does not show it.
+    let first = View::starting(config.companion, None, config.max_turns, frames.display());
     let chooser = shell.clone();
     let capsule = Capsule::start(first, Box::new(move |choice| chooser.choose(choice)))?;
     let _ = capsule_slot.set(capsule.clone());

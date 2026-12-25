@@ -1,11 +1,13 @@
-//! The custom cursor: an arrow that moves to the click target, with a ring on arrival. It is optional and disabled by
+//! The custom cursor: the drop, which goes to the click target and touches it with its corner, with a ring on arrival. It is optional and disabled by
 //! default. It only appears on Windows, where its window is excluded from captures. On Linux it would appear, and the
 //! model would see it arrive exactly where it needs to verify the click.
 //!
 //! This is the system-independent part: the path, the ring, and the drawing. It never blocks the click: the flight
 //! starts when the command is parsed, and it may arrive after the click.
 
-use crate::companion::{AMBIENT_MS, BG_PRIMARY, EASE_ENTRANCE, EASE_STATE, EXPRESSIVE_MS, FOCUS_RING, STANDARD_MS, ease, lerp};
+use crate::companion::{
+    self, AMBIENT_MS, BLUE, EASE_ENTRANCE, EASE_STATE, EXPRESSIVE_MS, Pose, STANDARD_MS, Shape, byte, ease, lerp, line, over,
+};
 use crate::core::geometry::Point;
 
 /// The flight to the target (motion/duration/expressive, with the input curve).
@@ -18,7 +20,7 @@ pub const HOLD_MS: f64 = AMBIENT_MS;
 pub const FADE_MS: f64 = STANDARD_MS;
 /// A frame of the animation.
 pub const FRAME_MS: f64 = 16.0;
-/// The square drawn in points, centered on the arrow tip.
+/// The square drawn in points, centered on the tip.
 pub const BOX: f64 = 48.0;
 
 /// The ring: from this radius to the one below, in points, and its stroke.
@@ -26,11 +28,10 @@ const RING_FROM: f64 = 4.0;
 const RING_TO: f64 = 20.0;
 const RING_WIDTH: f64 = 2.0;
 const RING_OPACITY: f64 = 0.9;
-/// The arrow, with the tip at (0, 0), in points. It is the standard pointer arrow.
-const ARROW: [(f64, f64); 7] = [(0.0, 0.0), (0.0, 17.0), (4.2, 13.2), (7.2, 19.8), (9.8, 18.7), (6.9, 12.2), (12.4, 12.2)];
-/// The dark outline of the arrow, in points.
-const OUTLINE: f64 = 1.25;
-const SAMPLES: usize = 4;
+/// How wide the drop is, in points.
+const ACROSS: f64 = 21.0;
+/// The white around it, in points: it is seen on anything, and nobody takes it for the real pointer, which jumps to the spot on click.
+const CASING: f64 = 1.5;
 
 /// A cursor trip: where it starts, where it goes (in screen pixels), when it started, and whether it clicks there.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -41,7 +42,7 @@ pub struct Flight {
     pub press: bool,
 }
 
-/// The state at a moment: where the tip is, how visible the arrow and ring are (radius in points, opacity).
+/// The state at a moment: where the tip is, how visible the drop and the ring are (radius in points, opacity).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CursorPose {
     pub at: Point,
@@ -107,92 +108,35 @@ pub fn presses(verb: &str) -> bool {
 /// `scale`: pixels per point.
 pub fn draw(pose: &CursorPose, scale: f64) -> (usize, Vec<u8>) {
     let side = (BOX * scale).round().max(1.0) as usize;
-    let mut pixels = vec![0u8; side * side * 4];
     let center = side as f64 / 2.0;
-    let step = 1.0 / SAMPLES as f64;
-    let total = (SAMPLES * SAMPLES) as f64;
-    // Sample only where something can be: the arrow box with its border, and the ring crown. One pixel of margin (in
-    // points).
-    let margin = OUTLINE + 1.0 / scale;
-    let (left, right) = ARROW.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| (a.min(p.0), b.max(p.0)));
-    let (top, bottom) = ARROW.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| (a.min(p.1), b.max(p.1)));
-    for row in 0..side {
-        for column in 0..side {
-            let (x, y) = ((column as f64 + 0.5 - center) / scale, (row as f64 + 0.5 - center) / scale);
-            let near_arrow = x >= left - margin && x <= right + margin && y >= top - margin && y <= bottom + margin;
-            let near_ring =
-                pose.ring.is_some_and(|(r, _)| ((x * x + y * y).sqrt() - r).abs() <= RING_WIDTH / 2.0 + 1.0 / scale);
-            if !near_arrow && !near_ring {
-                continue;
-            }
-            // How much of each thing covers this pixel: the arrow, its border, and the ring.
-            let (mut fill, mut edge, mut ring) = (0.0, 0.0, 0.0);
-            for sy in 0..SAMPLES {
-                for sx in 0..SAMPLES {
-                    let x = (column as f64 + (sx as f64 + 0.5) * step - center) / scale;
-                    let y = (row as f64 + (sy as f64 + 0.5) * step - center) / scale;
-                    if near_ring
-                        && let Some((radius, _)) = pose.ring
-                        && ((x * x + y * y).sqrt() - radius).abs() <= RING_WIDTH / 2.0
-                    {
-                        ring += 1.0;
-                    }
-                    if !near_arrow {
-                        continue;
-                    }
-                    if inside(x, y) {
-                        fill += 1.0;
-                    } else if distance(x, y) <= OUTLINE {
-                        edge += 1.0;
-                    }
-                }
-            }
-            let ring_alpha = pose.ring.map_or(0.0, |(_, o)| o) * ring / total;
-            let (fill, edge) = (pose.opacity * fill / total, pose.opacity * edge / total);
-            // The arrow is on top of the ring.
-            let mut color = [0.0f64; 3];
-            let mut alpha = 0.0;
-            // Blue, not white: it does not get confused with the real pointer, which jumps to the spot on click.
-            for (c, a) in [(FOCUS_RING, ring_alpha), (BG_PRIMARY, edge), (FOCUS_RING, fill)] {
-                for i in 0..3 {
-                    color[i] = f64::from(c[i]) * a + color[i] * (1.0 - a);
-                }
-                alpha = a + alpha * (1.0 - a);
-            }
-            let at = (row * side + column) * 4;
-            pixels[at] = color[2].round() as u8;
-            pixels[at + 1] = color[1].round() as u8;
-            pixels[at + 2] = color[0].round() as u8;
-            pixels[at + 3] = (alpha * 255.0).round() as u8;
+    let drop = Shape::new((ACROSS * scale) as f32);
+    // From the tip to the middle of the drop.
+    let middle = center - f64::from(drop.corner());
+    let body = companion::draw(&Pose::pointing(), middle - ACROSS * scale / 1.48, middle - ACROSS * scale / 1.48, ACROSS * scale / 0.74);
+    let blue = BLUE.map(|c| f32::from(c) / 255.0);
+    let mut pixels = vec![0u8; side * side * 4];
+    for (i, out) in pixels.chunks_exact_mut(4).enumerate() {
+        let (col, row) = (i % side, i / side);
+        let (x, y) = (col as f64 + 0.5 - center, row as f64 + 0.5 - center);
+        let mut px = [0.0f32; 4];
+        if let Some((radius, opacity)) = pose.ring {
+            over(&mut px, blue, line((x.hypot(y) - radius * scale) as f32, (RING_WIDTH * scale) as f32) * opacity as f32);
         }
+        // The drop is on top of the ring, with its white around.
+        let (from_x, from_y) = (col as i32 - body.left, row as i32 - body.top);
+        if (0..body.size as i32).contains(&from_x) && (0..body.size as i32).contains(&from_y) {
+            let mut new = body.px[from_y as usize * body.size + from_x as usize];
+            let far = drop.distance((col as f64 + 0.5 - middle) as f32, (row as f64 + 0.5 - middle) as f32);
+            let width = (CASING * scale) as f32;
+            over(&mut new, [1.0; 3], line(far - width / 2.0, width));
+            let seen = pose.opacity as f32;
+            for (v, n) in px.iter_mut().zip(new) {
+                *v = n * seen + *v * (1.0 - new[3] * seen);
+            }
+        }
+        out.copy_from_slice(&[px[2], px[1], px[0], px[3]].map(byte));
     }
     (side, pixels)
-}
-
-fn inside(x: f64, y: f64) -> bool {
-    // Even-odd: the arrow is not convex.
-    let mut odd = false;
-    for k in 0..ARROW.len() {
-        let (ax, ay) = ARROW[k];
-        let (bx, by) = ARROW[(k + 1) % ARROW.len()];
-        if (ay > y) != (by > y) && x < ax + (y - ay) * (bx - ax) / (by - ay) {
-            odd = !odd;
-        }
-    }
-    odd
-}
-
-/// The distance to the arrow border.
-fn distance(x: f64, y: f64) -> f64 {
-    let mut best = f64::INFINITY;
-    for k in 0..ARROW.len() {
-        let (ax, ay) = ARROW[k];
-        let (bx, by) = ARROW[(k + 1) % ARROW.len()];
-        let (dx, dy) = (bx - ax, by - ay);
-        let t = (((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
-        best = best.min((x - ax - t * dx).hypot(y - ay - t * dy));
-    }
-    best
 }
 
 #[cfg(test)]
@@ -255,19 +199,23 @@ mod tests {
     }
 
     #[test]
-    fn the_drawing_is_an_arrow_with_its_tip_in_the_middle() {
+    fn the_drawing_is_the_drop_with_its_corner_in_the_middle() {
         let f = flight(true);
         let (side, px) = draw(&f.pose(f.arrival() + HOLD_MS / 2.0).unwrap(), 2.0);
         assert_eq!(side, 96);
-        let alpha = |x: usize, y: usize| px[(y * side + x) * 4 + 3];
+        let at = |x: usize, y: usize| &px[(y * side + x) * 4..][..4];
         let center = side / 2;
-        // Inside the arrow (bottom right of the tip), opaque and in the focus/ring blue.
-        let body = (center + 6, center + 20);
-        assert_eq!(alpha(body.0, body.1), 255);
-        let at = (body.1 * side + body.0) * 4;
-        assert_eq!([px[at + 2], px[at + 1], px[at]], FOCUS_RING);
-        // Nothing above and to the left of the tip.
-        assert_eq!(alpha(center - 10, center - 10), 0);
+        // Inside the drop (bottom right of the tip), opaque and blue, with white around.
+        let [b, g, r, a] = at(center + 14, center + 14)[..] else { unreachable!() };
+        assert_eq!((a, b > 220, b > g && g > r), (255, true, true), "{r} {g} {b}");
+        let white = (0..center).map(|x| at(x + center, center + 22)).filter(|p| p[3] > 240).map(|p| p[2]).max();
+        assert!(white > Some(235), "{white:?}");
+        // The corner is on the target: nothing above and to the left of it but the white, and the whole drop fits.
+        assert_eq!(at(center - 5, center - 5)[3], 0);
+        assert!(at(center + 3, center + 3)[3] > 250);
+        for i in 0..side {
+            assert!(at(side - 1, i)[3] < 12 && at(i, side - 1)[3] < 12, "{i}");
+        }
         // Premultiplied: no channel exceeds its alpha.
         for p in px.chunks(4) {
             assert!(p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3]);

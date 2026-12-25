@@ -1,42 +1,50 @@
-//! Pilot, the voice and progress indicator. The helmet is sampled from the project artwork; the eyes are drawn on its
-//! visor and say what the app is doing. All backends use the same poses. Resting faces cost no timer and `Still` never
-//! animates.
+//! The sign of the app: a drop with light inside, whose corner points. It is a formula and not a picture, the hull of two circles,
+//! and everything that is painted of it depends on how far each point is from its edge. Its light says what the app is doing: all
+//! the capsules use the same poses. When it comes to rest it breathes twice and then stays still, without a timer; `Still` never
+//! moves.
 
+use std::f64::consts::TAU;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::run::hud::Tone;
 
-/// The expressions of the pilot.
+/// What the light of the drop says.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GateState {
-    /// Ready: eyes open, still on purpose.
+    /// Ready: a calm light at its foot.
     #[default]
     Idle,
+    /// The light goes round it.
     Thinking,
+    /// It presses, and a ring opens where its corner touches.
     Working,
-    /// Listening: the eyes follow the real microphone level.
+    /// Listening: it fills with the real microphone level.
     Voice,
-    /// A task ended well.
+    /// A task ended well: full of light.
     Happy,
-    /// A task failed.
+    /// A task failed: the light is out.
     Worried,
-    /// Paused or stopped by the user.
+    /// Paused or stopped by the user: grey.
     Resting,
 }
 
 impl GateState {
-    /// It moves: the capsule redraws it for as long as it lasts.
-    pub fn moves(self) -> bool {
-        matches!(self, GateState::Thinking | GateState::Working | GateState::Voice)
+    /// Whether it is different from one moment to the next, `ms` after it began.
+    fn moves(self, ms: f64) -> bool {
+        match self {
+            GateState::Thinking | GateState::Working | GateState::Voice => true,
+            GateState::Idle => ms < BREATHS * BREATH_MS,
+            GateState::Happy | GateState::Worried | GateState::Resting => ms < TURN_MS,
+        }
     }
 }
 
-/// How the companion is shown: `companion` in the configuration and in the capsule menu.
+/// How the drop is shown: `companion` in the configuration and in the capsule menu.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Companion {
     #[default]
     Moving,
-    /// No motion, as with `prefers-reduced-motion`: each state is a still face.
+    /// No motion, as with `prefers-reduced-motion`: each state is a still light.
     Still,
     Hidden,
 }
@@ -71,22 +79,25 @@ pub(crate) const EXPRESSIVE_MS: f64 = 265.0;
 pub(crate) const AMBIENT_MS: f64 = 910.0;
 pub(crate) const EASE_ENTRANCE: [f64; 4] = [0.19, 0.72, 0.28, 1.0];
 pub(crate) const EASE_STATE: [f64; 4] = [0.36, 0.0, 0.22, 1.0];
-pub(crate) const BG_PRIMARY: [u8; 3] = [7, 25, 61];
-pub(crate) const FOCUS_RING: [u8; 3] = [19, 213, 181];
-pub const SIZE: f64 = 32.0;
-pub const FRAME_MS: f64 = 42.0;
-const SIDE: usize = 128;
-const PILOT: &[u8; SIDE * SIDE * 4] = include_bytes!("../assets/pilot.rgba");
 
-pub fn color(tone: Tone) -> [u8; 3] {
-    match tone {
-        Tone::Neutral => [88, 255, 201],
-        Tone::Accent => [235, 248, 255],
-        Tone::Warning => [255, 173, 79],
-        Tone::Success => [161, 255, 137],
-        Tone::Danger => [255, 114, 106],
-    }
-}
+/// The only colour of the app: what is on, what goes on and what is pointed at.
+pub(crate) const BLUE: [u8; 3] = [31, 125, 255];
+
+/// The square of the drop in the capsule, in points. The drop takes up three quarters of it: the rest is for its shadow.
+pub const SIZE: f64 = 44.0;
+pub const FRAME_MS: f64 = 42.0;
+/// Breathing is so slow that it needs half the frames.
+const SLOW_FRAME_MS: f64 = 84.0;
+
+/// From one state to the next.
+const TURN_MS: f64 = 500.0;
+const BREATH_MS: f64 = 5_000.0;
+/// How many times it breathes when it comes to rest.
+const BREATHS: f64 = 2.0;
+/// The light goes round once in this long.
+const ROUND_MS: f64 = 2_200.0;
+/// And it presses once in this one.
+const BEAT_MS: f64 = 1_150.0;
 
 static LEVEL: AtomicU32 = AtomicU32::new(0);
 
@@ -145,149 +156,333 @@ pub(crate) fn ease([x1, y1, x2, y2]: [f64; 4], x: f64) -> f64 {
     curve(y1, y2, (lo + hi) / 2.0)
 }
 
+/// Slow at both ends.
+pub(crate) fn smooth(k: f64) -> f64 {
+    let k = k.clamp(0.0, 1.0);
+    if k < 0.5 { 4.0 * k * k * k } else { 1.0 - (2.0 - 2.0 * k).powi(3) / 2.0 }
+}
+
 pub(crate) fn lerp(a: f64, b: f64, t: f64) -> f64 {
     a + (b - a) * t
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum Eyes {
-    /// Two upright capsules, `height` tall.
-    Open,
-    /// Two arches, like a smile.
-    Smile,
-    /// Slanted, inner ends up.
-    Worry,
-    /// Two short lines, half asleep.
-    Rest,
-    /// Two round eyes, wide open: looking at the screen.
-    Look,
-}
-
-/// Logical coordinates use 0..96. Only the eyes respond to voice or change focus.
+/// What the drop looks like at a moment.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Pose {
-    eyes: Eyes,
-    glance: f64,
-    rise: f64,
-    height: f64,
+    /// How wide and soft the light at its edge is.
+    light: f64,
+    /// How much of it is also on the side where the light does not come from.
+    even: f64,
+    /// Where the light is, in degrees clockwise from the right.
+    from: f64,
+    /// How seen the light is: 0 is out.
+    glow: f64,
+    /// How much light there is all over.
+    fill: f64,
+    /// Its size.
+    scale: f64,
+    /// How open the ring at its corner is, from 0 to 1. There is none at either end.
+    ring: f64,
+    /// Its colour: 0 is grey.
+    colour: f64,
+    /// The voice that goes out of it, and how far its waves are on their way.
+    echo: f64,
+    wave: f64,
 }
 
 impl Pose {
     pub fn idle() -> Self {
-        Self { eyes: Eyes::Open, glance: 0.0, rise: 0.0, height: 8.0 }
+        Self { light: 0.72, even: 0.12, from: 45.0, glow: 1.0, fill: 0.0, scale: 1.0, ring: 0.0, colour: 1.0, echo: 0.0, wave: 0.0 }
     }
 
-    /// If a point is lit, in visor units from the centre of its eye. `x` grows outwards on both sides.
-    fn lit(&self, x: f64, y: f64) -> bool {
-        match self.eyes {
-            Eyes::Open => near(x, y, (0.0, 3.95 - self.height), (0.0, self.height - 3.95), 3.95),
-            Eyes::Smile => {
-                let (arch, foot) = (6.1, 3.4);
-                (y <= foot && (x.hypot(y - foot) - arch).abs() <= 2.35) || (x.abs() - arch).hypot(y - foot) <= 2.35
-            }
-            Eyes::Worry => near(x, y, (-4.8, -2.7), (4.8, 2.7), 2.7),
-            Eyes::Rest => near(x, y, (-5.2, 0.0), (5.2, 0.0), 2.6),
-            Eyes::Look => x.hypot(y) <= 4.9,
+    /// The one that points at something: small, so with less light.
+    pub fn pointing() -> Self {
+        Self { light: 0.3, even: 0.06, ..Self::idle() }
+    }
+
+    /// Between this one and `to`: what is seen when a state gives way to another. The light goes the shortest way.
+    fn towards(&self, to: &Pose, k: f64) -> Pose {
+        let k = smooth(k);
+        let between = |a: f64, b: f64| lerp(a, b, k);
+        let turn = (to.from - self.from + 180.0).rem_euclid(360.0) - 180.0;
+        Pose {
+            light: between(self.light, to.light),
+            even: between(self.even, to.even),
+            from: self.from + turn * k,
+            glow: between(self.glow, to.glow),
+            fill: between(self.fill, to.fill),
+            scale: between(self.scale, to.scale),
+            // A ring that is opening does not close again.
+            ring: to.ring,
+            colour: between(self.colour, to.colour),
+            echo: between(self.echo, to.echo),
+            wave: to.wave,
         }
     }
 }
 
-/// If (x, y) is within `radius` of the segment from `a` to `b`.
-fn near(x: f64, y: f64, a: (f64, f64), b: (f64, f64), radius: f64) -> bool {
-    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-    let length = dx * dx + dy * dy;
-    let along = if length > 0.0 { (((x - a.0) * dx + (y - a.1) * dy) / length).clamp(0.0, 1.0) } else { 0.0 };
-    (x - a.0 - along * dx).hypot(y - a.1 - along * dy) <= radius
-}
-
+/// The drop `t` ms after its state began.
 pub fn pose(state: GateState, t: f64, amplitude: f64, still: bool) -> Pose {
-    use std::f64::consts::TAU;
-    let t = if still { 0.0 } else { t.max(0.0) };
+    let t = t.max(0.0);
+    let rest = Pose::idle();
     match state {
-        GateState::Idle => Pose::idle(),
+        GateState::Idle if still || t >= BREATHS * BREATH_MS => rest,
+        GateState::Idle => Pose { light: rest.light + 0.07 * (TAU * t / BREATH_MS).sin(), ..rest },
         GateState::Voice => {
-            let gain = if still { 0.75 } else { amplitude.clamp(0.0, 1.0) };
-            Pose { height: 4.0 + 7.0 * gain, rise: -1.0, ..Pose::idle() }
+            let level = if still { 0.75 } else { amplitude.clamp(0.0, 1.0) };
+            let wave = if still { 0.5 } else { (t * 0.0009).fract() };
+            Pose {
+                light: 0.75 + 0.75 * level,
+                even: 0.35 + 0.65 * level,
+                scale: 1.0 + 0.025 * level,
+                echo: level,
+                // In silence there are none, and nothing new to paint.
+                wave: if level > ECHO_SEEN { wave } else { 0.0 },
+                ..rest
+            }
         }
-        GateState::Thinking => {
-            Pose { glance: 1.6 + 2.6 * (TAU * t / 1720.0).cos(), rise: -4.0, height: 6.2, ..Pose::idle() }
+        GateState::Thinking => Pose { light: 1.05, even: 0.0, from: 45.0 + if still { 180.0 } else { 360.0 * (t / ROUND_MS).fract() }, ..rest },
+        // Half way: pressed, and with its ring open.
+        GateState::Working if still => Pose { light: 1.05, scale: 0.95, ring: 0.5, ..rest },
+        GateState::Working => {
+            let k = (t / BEAT_MS).fract();
+            let press = if k > 0.42 && k < 0.66 { ((k - 0.42) / 0.24 * TAU / 2.0).sin() } else { 0.0 };
+            Pose { light: 0.85 + 0.3 * press, scale: 1.0 - 0.1 * press, ring: ((k - 0.5) / 0.5).max(0.0), ..rest }
         }
-        GateState::Working => Pose { eyes: Eyes::Look, glance: 4.2 * (TAU * t / 980.0).sin(), rise: 1.0, ..Pose::idle() },
-        GateState::Happy => Pose { eyes: Eyes::Smile, ..Pose::idle() },
-        GateState::Worried => Pose { eyes: Eyes::Worry, ..Pose::idle() },
-        GateState::Resting => Pose { eyes: Eyes::Rest, rise: 2.0, ..Pose::idle() },
+        GateState::Happy => Pose { light: 1.3, even: 0.95, fill: 0.2, ..rest },
+        GateState::Worried => Pose { light: 0.2, even: 0.0, glow: 0.3, colour: 0.55, ..rest },
+        GateState::Resting => Pose { light: 0.35, even: 0.2, colour: 0.0, ..rest },
     }
 }
 
-pub struct Mask {
+const ECHO_SEEN: f64 = 0.01;
+const DIAGONAL: f32 = std::f32::consts::FRAC_1_SQRT_2;
+
+/// A drop: a large circle, a small one at its corner, up and to the left, and what is between them.
+#[derive(Clone, Copy)]
+pub(crate) struct Shape {
+    body: f32,
+    tip: f32,
+    reach: f32,
+    off: f32,
+}
+
+impl Shape {
+    /// The one that is `across` wide, around the origin.
+    pub(crate) fn new(across: f32) -> Shape {
+        let k = across / 65.0;
+        Shape { body: 30.5 * k, tip: 8.4 * k, reach: 36.6 * k, off: 2.5 * k }
+    }
+
+    /// Where its corner is, on both axes.
+    pub(crate) fn corner(&self) -> f32 {
+        self.off - (self.reach + self.tip) * DIAGONAL
+    }
+
+    /// How far a point is from its edge: negative inside.
+    pub(crate) fn distance(&self, x: f32, y: f32) -> f32 {
+        // The slope of the straight sides, from how much smaller the corner is.
+        const SIN: f32 = (30.5 - 8.4) / 36.6;
+        const COS: f32 = 0.797_113;
+        let (x, y) = (x - self.off, y - self.off);
+        let (along, aside) = (-(x + y) * DIAGONAL, ((x - y) * DIAGONAL).abs());
+        let side = COS * along - SIN * aside;
+        if side < 0.0 {
+            aside.hypot(along) - self.body
+        } else if side > COS * self.reach {
+            aside.hypot(along - self.reach) - self.tip
+        } else {
+            aside * COS + along * SIN - self.body
+        }
+    }
+}
+
+/// How much is seen of a blurred edge, at `x` times its blur from it.
+pub(crate) fn soft(x: f32) -> f32 {
+    if x <= -4.0 {
+        0.0
+    } else if x >= 4.0 {
+        1.0
+    } else {
+        1.0 / (1.0 + (-(0.070_56 * x * x + 1.597_6) * x).exp())
+    }
+}
+
+/// What a line of `width` covers of a pixel, `off` from its middle. All in pixels.
+pub(crate) fn line(off: f32, width: f32) -> f32 {
+    (width / 2.0 + 0.5 - off.abs()).clamp(0.0, width.min(1.0))
+}
+
+type Rgb = [f32; 3];
+
+const fn rgb(hex: u32) -> Rgb {
+    [(hex >> 16 & 255) as f32 / 255.0, (hex >> 8 & 255) as f32 / 255.0, (hex & 255) as f32 / 255.0]
+}
+
+fn mix(a: Rgb, b: Rgb, k: f32) -> Rgb {
+    std::array::from_fn(|i| a[i] + (b[i] - a[i]) * k)
+}
+
+/// Paints `color` over a premultiplied pixel.
+pub(crate) fn over(px: &mut [f32; 4], color: Rgb, alpha: f32) {
+    for (v, c) in px.iter_mut().zip([color[0], color[1], color[2], 1.0]) {
+        *v = c * alpha + *v * (1.0 - alpha);
+    }
+}
+
+/// A painted square: red, green, blue and how opaque, the colours times that.
+pub struct Picture {
     pub left: i32,
     pub top: i32,
     pub size: usize,
-    pub alpha: Vec<f32>,
-    ink: Vec<[u8; 3]>,
-    eyes: Vec<f32>,
+    pub px: Vec<[f32; 4]>,
 }
-impl Mask {
-    pub fn shade(&self, index: usize, light: [u8; 3]) -> [u8; 3] {
-        let t = self.eyes[index];
-        if t == 0.0 {
-            return self.ink[index];
-        }
-        std::array::from_fn(|i| {
-            (f32::from(self.ink[index][i]) * (1.0 - t) + f32::from(light[i]) * t).round() as u8
-        })
+
+impl Picture {
+    /// As the systems want it: blue, green, red and how opaque.
+    pub fn bgra(&self) -> Vec<u8> {
+        self.px.iter().flat_map(|p| [p[2], p[1], p[0], p[3]].map(byte)).collect()
     }
 }
 
-/// Supersample the sprite for fractional display scales. Eye highlights live entirely on the opaque visor.
-pub fn draw(p: &Pose, x: f64, y: f64, side: f64) -> Mask {
-    let (left, top) = (x.floor() as i32, y.floor() as i32);
-    let size = side.ceil() as usize + 1;
-    let mut m = Mask {
-        left,
-        top,
-        size,
-        alpha: Vec::with_capacity(size * size),
-        ink: Vec::with_capacity(size * size),
-        eyes: Vec::with_capacity(size * size),
-    };
-    let norm = 96.0 / side.max(1.0);
-    const N: usize = 4;
-    for row in 0..size {
-        for col in 0..size {
-            let mut premul = [0u32; 3];
-            let (mut opacity, mut lit) = (0u32, 0u32);
-            for k in 0..N * N {
-                let u =
-                    (f64::from(left) - x + col as f64 + ((k % N) as f64 + 0.5) / N as f64) * norm;
-                let v =
-                    (f64::from(top) - y + row as f64 + ((k / N) as f64 + 0.5) / N as f64) * norm;
-                if !(0.0..96.0).contains(&u) || !(0.0..96.0).contains(&v) {
-                    continue;
-                }
-                let offset = 4
-                    * ((v * SIDE as f64 / 96.0) as usize * SIDE
-                        + (u * SIDE as f64 / 96.0) as usize);
-                let a = u32::from(PILOT[offset + 3]);
-                opacity += a;
-                for i in 0..3 {
-                    premul[i] += u32::from(PILOT[offset + i]) * a;
-                }
-                let local = u - 48.0 - p.glance;
-                if p.lit(local.abs() - 10.3, v - 49.3 - p.rise) {
-                    lit += a;
+pub(crate) fn byte(v: f32) -> u8 {
+    (v.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+/// The drop in the square of `side` pixels at `x`, `y`. What it throws around (its shadow and the voice) can go past that square.
+pub fn draw(p: &Pose, x: f64, y: f64, side: f64) -> Picture {
+    let margin = side * if p.echo > ECHO_SEEN { 0.16 } else { 0.04 };
+    let (left, top) = ((x - margin).floor() as i32, (y - margin).floor() as i32);
+    let size = (side + 2.0 * margin).ceil() as usize + 1;
+    let mut picture = Picture { left, top, size, px: vec![[0.0; 4]; size * size] };
+    // The square is 100 units across, with the drop in its middle.
+    let q = (side / 100.0) as f32;
+    let paint = Paint::new(p, q);
+    for (row, line) in picture.px.chunks_exact_mut(size).enumerate() {
+        let v = ((f64::from(top) + row as f64 + 0.5 - y) as f32) / q - 50.0;
+        for (col, px) in line.iter_mut().enumerate() {
+            let u = ((f64::from(left) + col as f64 + 0.5 - x) as f32) / q - 50.0;
+            paint.at(u, v, px);
+        }
+    }
+    picture
+}
+
+/// What is the same for all the pixels of a pose.
+struct Paint {
+    /// Pixels in a unit.
+    q: f32,
+    drop: Shape,
+    deep: Rgb,
+    mid: Rgb,
+    pale: Rgb,
+    outline: Rgb,
+    shadow: Rgb,
+    shade: f32,
+    fill: f32,
+    glow: f32,
+    even: f32,
+    /// Half the width of the light, and its blur.
+    wide: f32,
+    blur: f32,
+    towards: (f32, f32),
+    /// How far out each wave of the voice is, its width and how opaque.
+    echoes: [(f32, f32, f32); 3],
+    has_echoes: bool,
+    /// The ring: its radius, its width and how opaque.
+    ring: Option<(f32, f32, f32)>,
+}
+
+const LIT: Rgb = rgb(0x2c8aff);
+
+impl Paint {
+    fn new(p: &Pose, q: f32) -> Paint {
+        let tint = |grey: u32, full: u32| mix(rgb(grey), rgb(full), p.colour as f32);
+        let turn = p.from.to_radians();
+        let echoes = [0.0, 1.0, 2.0].map(|i| {
+            let k = (i + p.wave) / 3.0;
+            let out = 3.0 + 23.0 * k * (0.55 + 0.45 * p.echo);
+            (out as f32, (1.5 - k) as f32, (0.5 * p.echo * (1.0 - k) * (6.0 * k).min(1.0)) as f32)
+        });
+        Paint {
+            q,
+            drop: Shape::new((74.0 * p.scale) as f32),
+            deep: tint(0x8a93a1, 0x0b52ea),
+            mid: tint(0xaeb6c1, 0x2c8aff),
+            pale: tint(0xd5dae1, 0x9bd6ff),
+            outline: tint(0x9aa3b0, 0x3f8dfa),
+            shadow: tint(0x5b6472, 0x0b46c8),
+            shade: (0.24 + 0.06 * p.light) as f32,
+            fill: p.fill as f32,
+            glow: p.glow as f32,
+            even: p.even as f32,
+            wide: (5.5 + 5.5 * p.light) as f32,
+            blur: (3.0 + 1.9 * p.light) as f32,
+            towards: (turn.cos() as f32, turn.sin() as f32),
+            echoes,
+            has_echoes: p.echo > ECHO_SEEN,
+            ring: (p.ring > 0.0 && p.ring < 1.0)
+                .then(|| ((2.0 + 13.0 * smooth(p.ring)) as f32, (2.6 * (1.0 - p.ring) + 0.3) as f32, (1.0 - p.ring) as f32)),
+        }
+    }
+
+    /// The pixel whose middle is at `x`, `y`, in units from the middle of the drop.
+    fn at(&self, x: f32, y: f32, px: &mut [f32; 4]) {
+        let q = self.q;
+        let far = self.drop.distance(x, y);
+        if self.has_echoes {
+            for (out, width, alpha) in self.echoes {
+                let seen = line((far - out) * q, width * q);
+                if seen > 0.0 {
+                    over(px, LIT, seen * alpha);
                 }
             }
-            m.alpha.push(opacity as f32 / (255 * N * N) as f32);
-            m.ink
-                .push(premul.map(|value| (value / opacity.max(1)) as u8));
-            m.eyes.push(lit as f32 / opacity.max(1) as f32);
+        }
+        if let Some((radius, width, alpha)) = self.ring {
+            let corner = self.drop.corner();
+            let seen = line(((x - corner).hypot(y - corner) - radius) * q, width * q);
+            if seen > 0.0 {
+                over(px, LIT, seen * alpha);
+            }
+        }
+        let inside = (0.5 - far * q).clamp(0.0, 1.0);
+        if inside < 1.0 && far < 20.0 {
+            over(px, self.shadow, self.shade * soft(-self.drop.distance(x, y - 5.5) / 4.6));
+        }
+        if inside > 0.0 {
+            over(px, self.inner(x, y, far), inside);
+        }
+        let edge = line(far * q, 0.6 * q);
+        if edge > 0.0 {
+            over(px, self.outline, 0.38 * edge);
         }
     }
-    m
+
+    /// Its colour inside: from its corner, deep, to its foot, pale, with the white light at the edge.
+    fn inner(&self, x: f32, y: f32, far: f32) -> Rgb {
+        let down = ((x + y + 66.0) / 134.0).clamp(0.0, 1.0);
+        let mut color = if down < 0.46 { mix(self.deep, self.mid, down / 0.46) } else { mix(self.mid, self.pale, (down - 0.46) / 0.54) };
+        if self.fill > 0.0 {
+            color = mix(color, rgb(0xbfe6ff), self.fill);
+        }
+        let band = |half: f32, blur: f32| soft((far + half) / blur) - soft((far - half) / blur);
+        let light = 1.0 - (1.0 - band(self.wide, self.blur)) * (1.0 - band(1.3, 1.3));
+        if light <= 0.0 {
+            return color;
+        }
+        // From the side where the light does not come from to the other one.
+        let along = ((x * self.towards.0 + y * self.towards.1 + 28.9) / 56.1).clamp(0.0, 1.0);
+        let half_way = 0.55 + 0.45 * self.even;
+        let seen = if along < 0.48 {
+            self.even + (half_way - self.even) * along / 0.48
+        } else {
+            half_way + (1.0 - half_way) * (along - 0.48) / 0.52
+        };
+        mix(color, [1.0; 3], light * seen * self.glow)
+    }
 }
 
-/// The faces `companion …` can show.
+/// The states `companion …` can show.
 pub fn probe_state(name: &str) -> Option<(GateState, Tone, &'static str)> {
     let lang = crate::locale::ui();
     Some(match name {
@@ -309,114 +504,225 @@ pub fn fake_voice(until_ms: f64) {
         .spawn(move || {
             while crate::core::clock::now_ms() < until_ms {
                 let t = crate::core::clock::now_ms() / 1000.0;
-                set_level(0.02 + 0.1 * (t * std::f64::consts::TAU / 1.3).sin().abs());
+                set_level(0.02 + 0.1 * (t * TAU / 1.3).sin().abs());
                 crate::core::clock::sleep_ms(40.0);
             }
             set_level(0.0);
         });
 }
 
-/// What a capsule remembers about the companion between frames: when it entered its state and the voice amplitude.
+/// What a capsule remembers about the drop between frames: when its state began, what it looked like and the voice amplitude.
 #[derive(Clone, Debug, Default)]
 pub struct Clock {
     state: GateState,
     since: f64,
+    /// What it looked like when the state changed, and the last time.
+    before: Option<Pose>,
+    last: Option<Pose>,
     voice: Follower,
 }
 
 impl Clock {
-    /// The pose for `state` at `now_ms`.
-    pub fn pose(&mut self, state: GateState, now_ms: f64, still: bool) -> Pose {
+    fn enter(&mut self, state: GateState, now_ms: f64) {
         if state != self.state || self.since == 0.0 {
             self.state = state;
             self.since = now_ms;
+            self.before = self.last;
         }
-        let amplitude = self.voice.next(
-            if state == GateState::Voice {
-                amplitude()
-            } else {
-                0.0
-            },
-            now_ms,
-        );
-        pose(state, now_ms - self.since, amplitude, still)
+    }
+
+    /// The pose for `state` at `now_ms`.
+    pub fn pose(&mut self, state: GateState, now_ms: f64, still: bool) -> Pose {
+        self.enter(state, now_ms);
+        let heard = if state == GateState::Voice { amplitude() } else { 0.0 };
+        let level = self.voice.next(heard, now_ms);
+        let t = now_ms - self.since;
+        let now = pose(state, t, level, still);
+        let seen = match self.before.filter(|_| !still && t < TURN_MS) {
+            Some(before) => before.towards(&now, t / TURN_MS),
+            None => now,
+        };
+        self.last = Some(seen);
+        seen
+    }
+
+    /// When `state` has to be painted again, if it moves: how long from now.
+    pub fn next(&mut self, state: GateState, now_ms: f64, shown: Companion) -> Option<f64> {
+        self.enter(state, now_ms);
+        let t = now_ms - self.since;
+        let moves = shown == Companion::Moving && state.moves(t);
+        moves.then_some(if state == GateState::Idle && t >= TURN_MS { SLOW_FRAME_MS } else { FRAME_MS })
     }
 }
 
 #[cfg(test)]
-mod pilot_checks {
+mod tests {
     use super::*;
+    use GateState::*;
 
-    fn image(state: GateState, ms: f64, level: f64, still: bool) -> Vec<f32> {
-        draw(&pose(state, ms, level, still), 0.0, 0.0, 96.0).alpha
+    const ALL: [GateState; 7] = [Idle, Voice, Thinking, Working, Happy, Worried, Resting];
+
+    /// The colour at a point of a drop of 100 pixels, over white.
+    fn at(picture: &Picture, x: i32, y: i32) -> [f32; 3] {
+        let p = picture.px[(y - picture.top) as usize * picture.size + (x - picture.left) as usize];
+        std::array::from_fn(|i| p[i] + 1.0 - p[3])
+    }
+
+    fn drawn(state: GateState, ms: f64, level: f64) -> Picture {
+        draw(&pose(state, ms, level, false), 0.0, 0.0, 100.0)
+    }
+
+    fn brightness(picture: &Picture) -> f32 {
+        picture.px.iter().map(|p| p[0]).sum()
     }
 
     #[test]
-    fn pilot_has_a_solid_visor_and_discrete_eyes() {
-        let m = draw(&Pose::idle(), 0.0, 0.0, 96.0);
-        let at = |x: i32, y: i32| m.alpha[(y - m.top) as usize * m.size + (x - m.left) as usize];
-        assert!(at(48, 48) > 0.9, "visor is continuous, not a split logo");
-        assert_eq!(at(1, 1), 0.0);
-        assert!(at(37, 48) > 0.96 && at(59, 48) > 0.96);
+    fn a_drop_is_two_circles_and_what_is_between_them() {
+        let drop = Shape::new(65.0);
+        let far = |x: f32, y: f32| drop.distance(x, y);
+        // The middle of the large circle, its foot and the corner.
+        assert!((far(2.5, 2.5) + 30.5).abs() < 1e-3);
+        assert!(far(2.5, 2.5 + 30.5).abs() < 1e-3);
+        assert!(far(drop.corner(), drop.corner()).abs() < 1e-3, "{}", far(drop.corner(), drop.corner()));
+        assert!((far(drop.corner() - 3.0 * DIAGONAL, drop.corner() - 3.0 * DIAGONAL) - 3.0).abs() < 1e-3);
+        // Between the two, the side is straight: it is outside of both circles and inside of the drop.
+        let (x, y) = (2.5 - 18.0 * DIAGONAL - 19.0 * DIAGONAL, 2.5 - 18.0 * DIAGONAL + 19.0 * DIAGONAL);
+        assert!(far(x, y) < 0.0, "{}", far(x, y));
+        assert!((x - 2.5).hypot(y - 2.5) < 30.5 + 1.0);
+        // The same on both sides, and without steps from one part to the next.
+        for i in 0..200 {
+            let turn = i as f32 / 200.0 * std::f32::consts::TAU;
+            let (x, y) = (40.0 * turn.cos(), 40.0 * turn.sin());
+            assert!((far(x, y) - far(y, x)).abs() < 1e-3);
+            assert!((far(x, y) - far(x + 0.01, y)).abs() < 0.0101);
+        }
     }
 
     #[test]
-    fn pilot_is_static_at_rest_or_on_request_and_tracks_sound() {
-        use GateState::*;
-        for state in [Idle, Voice, Thinking, Working, Happy, Worried, Resting] {
-            assert_eq!(image(state, 0., 0., true), image(state, 330., 1., true));
-            assert_eq!(state.moves(), pose(state, 100., 0.2, false) != pose(state, 330., 0.9, false), "{state:?}");
-        }
-        assert_eq!(image(Idle, 0., 0., false), image(Idle, 180., 0., false));
-        assert_ne!(pose(Voice, 50., 0., false), pose(Voice, 50., 1., false));
-        assert_ne!(
-            pose(Thinking, 0., 0., false),
-            pose(Thinking, 420., 0., false)
-        );
-        assert_ne!(pose(Working, 0., 0., false), pose(Working, 230., 0., false));
-        // Seven faces, all different even without motion.
-        let faces: Vec<Pose> = [Idle, Voice, Thinking, Working, Happy, Worried, Resting].map(|s| pose(s, 0., 0., true)).to_vec();
-        for (i, face) in faces.iter().enumerate() {
-            assert!(!faces[..i].contains(face), "{face:?}");
+    fn it_is_deep_at_its_corner_and_pale_at_its_foot_and_nothing_is_cut() {
+        let picture = drawn(Idle, 0.0, 0.0);
+        let (corner, middle, foot) = (at(&picture, 24, 24), at(&picture, 48, 48), at(&picture, 76, 76));
+        assert!(corner[0] < 0.3 && corner[2] > 0.85, "{corner:?}");
+        assert!(middle[2] > 0.95 && middle[1] > corner[1], "{middle:?}");
+        assert!(foot.iter().all(|c| *c > 0.85), "the light: {foot:?}");
+        for (state, ms, level) in ALL.map(|s| (s, 700.0, 1.0)) {
+            let picture = drawn(state, ms, level);
+            let n = picture.size;
+            let edge = (0..n).flat_map(|i| [i, (n - 1) * n + i, i * n, i * n + n - 1]);
+            let most = edge.map(|i| picture.px[i][3]).fold(0.0, f32::max);
+            assert!(most < 0.03, "{state:?}: {most}");
         }
     }
 
-    /// The faces of the README, for `tools/pictures.py`: `PILOT_FACES` names a folder that gets one raw RGBA file of 128×128
-    /// pixels per face.
+    #[test]
+    fn each_state_has_a_light_of_its_own_also_without_motion() {
+        let still: Vec<Vec<u8>> = ALL.map(|s| draw(&pose(s, 0.0, 0.0, true), 0.0, 0.0, 44.0).bgra()).to_vec();
+        for (i, one) in still.iter().enumerate() {
+            for (j, other) in still[..i].iter().enumerate() {
+                let apart = |i: usize| one.get(i).zip(other.get(i)).map_or(0, |(a, b)| a.abs_diff(*b));
+                // They can differ in size, for the waves of the voice.
+                assert!(one.len() != other.len() || (0..one.len()).filter(|i| apart(*i) > 12).count() > 200, "{:?} and {:?}", ALL[i], ALL[j]);
+            }
+        }
+        for state in ALL {
+            assert_eq!(pose(state, 0.0, 0.0, true), pose(state, 330.0, 1.0, true));
+        }
+        // Paused is grey, and failed is not.
+        let [r, _, b] = at(&drawn(Resting, 0.0, 0.0), 48, 48);
+        assert!(b - r < 0.15, "{r} {b}");
+        let [r, _, b] = at(&drawn(Worried, 0.0, 0.0), 48, 48);
+        assert!(b - r > 0.3, "{r} {b}");
+    }
+
+    #[test]
+    fn it_fills_with_the_voice_and_the_waves_go_out_of_it() {
+        assert!(brightness(&drawn(Voice, 50.0, 1.0)) > brightness(&drawn(Voice, 50.0, 0.0)) * 1.05);
+        // Outside of the drop there is something only while somebody talks.
+        let outside = |level: f64| {
+            let p = drawn(Voice, 600.0, level);
+            p.px[(50 - p.top) as usize * p.size..][..(8 - p.left) as usize].iter().map(|p| p[3]).fold(0.0, f32::max)
+        };
+        assert!(outside(1.0) > 0.1 && outside(0.0) < 0.01, "{} {}", outside(1.0), outside(0.0));
+        // In silence it is always the same, and there is nothing to paint.
+        assert_eq!(pose(Voice, 50.0, 0.0, false), pose(Voice, 900.0, 0.0, false));
+        assert_ne!(pose(Voice, 50.0, 0.5, false), pose(Voice, 900.0, 0.5, false));
+    }
+
+    #[test]
+    fn at_rest_it_breathes_twice_and_then_costs_nothing() {
+        let mut clock = Clock::default();
+        let start = 1_000.0;
+        clock.pose(Idle, start, false);
+        assert!(clock.next(Idle, start + 2_000.0, Companion::Moving).is_some());
+        assert_ne!(clock.pose(Idle, start + 1_250.0, false), Pose::idle());
+        assert_eq!(clock.next(Idle, start + 10_000.0, Companion::Moving), None);
+        assert_eq!(clock.pose(Idle, start + 10_000.0, false), Pose::idle());
+        // It ends where it stays: nobody sees it stop.
+        assert!((pose(Idle, 9_990.0, 0.0, false).light - Pose::idle().light).abs() < 0.002);
+        for shown in [Companion::Still, Companion::Hidden] {
+            assert_eq!(clock.next(Thinking, start + 10_500.0, shown), None);
+        }
+        // What ends stays still too, and what goes on does not.
+        for (state, goes_on) in [(Happy, false), (Worried, false), (Resting, false), (Thinking, true), (Working, true), (Voice, true)] {
+            let mut clock = Clock::default();
+            assert!(clock.next(state, start, Companion::Moving).is_some(), "{state:?}");
+            assert_eq!(clock.next(state, start + 60_000.0, Companion::Moving).is_some(), goes_on, "{state:?}");
+        }
+    }
+
+    #[test]
+    fn a_state_gives_way_to_the_next_without_a_jump() {
+        let mut clock = Clock::default();
+        let thinking = clock.pose(Thinking, 1_000.0, false);
+        let mut last = clock.pose(Thinking, 2_000.0, false);
+        assert_ne!(thinking, last);
+        let mut most: f64 = 0.0;
+        for i in 0..=60 {
+            let now = clock.pose(Happy, 2_010.0 + 10.0 * f64::from(i), false);
+            most = most.max((now.light - last.light).abs()).max((now.even - last.even).abs());
+            last = now;
+        }
+        assert!(most < 0.08, "{most}");
+        assert_eq!(last, pose(Happy, 0.0, 0.0, false));
+        // The light does not go all the way round to get to its place.
+        let near = Pose { from: 350.0, ..Pose::idle() }.towards(&Pose { from: 20.0, ..Pose::idle() }, 0.5);
+        assert!((near.from - 365.0).abs() < 1e-6, "{}", near.from);
+        // Without motion there is nothing in between.
+        assert_eq!(clock.pose(Resting, 5_000.0, true), pose(Resting, 0.0, 0.0, true));
+    }
+
+    /// The states for the README, for `tools/pictures.py`: `DROP_STATES` names a folder that gets one raw RGBA file of 256×256
+    /// pixels for each one.
     #[test]
     #[ignore]
-    fn face_pictures() {
-        let Ok(dir) = std::env::var("PILOT_FACES") else { return };
-        let names = ["ready", "listening", "thinking", "checking", "done", "failed", "paused"];
-        for (i, name) in names.into_iter().enumerate() {
-            let (state, tone, _) = probe_state(if name == "checking" { "working" } else { name }).unwrap();
-            let light = color(if name == "listening" { Tone::Warning } else { tone });
-            let m = draw(&pose(state, 0., 0., true), 0., 0., 128.);
-            let mut out = Vec::new();
-            for y in 0..128 {
-                for x in 0..128 {
-                    let at = y * m.size + x;
-                    out.extend(m.shade(at, light));
-                    out.push((m.alpha[at] * 255.).round() as u8);
+    fn state_pictures() {
+        let Ok(dir) = std::env::var("DROP_STATES") else { return };
+        for (i, name) in ["ready", "listening", "thinking", "checking", "done", "failed", "paused"].into_iter().enumerate() {
+            let (state, _, _) = probe_state(if name == "checking" { "working" } else { name }).unwrap();
+            let picture = draw(&pose(state, 0.0, 0.0, true), 48.0, 48.0, 160.0);
+            let mut out = vec![0u8; 256 * 256 * 4];
+            for (at, p) in picture.px.iter().enumerate() {
+                let (x, y) = (picture.left + (at % picture.size) as i32, picture.top + (at / picture.size) as i32);
+                if (0..256).contains(&x) && (0..256).contains(&y) {
+                    let plain = |v: f32| byte(if p[3] > 0.0 { v / p[3] } else { 0.0 });
+                    out[(y as usize * 256 + x as usize) * 4..][..4].copy_from_slice(&[plain(p[0]), plain(p[1]), plain(p[2]), byte(p[3])]);
                 }
             }
             std::fs::write(format!("{dir}/{i}-{name}.rgba"), out).unwrap();
         }
     }
 
+    /// What a frame costs in the capsule, at 100 % and at 200 %.
     #[test]
-    fn every_face_has_two_mirrored_eyes_inside_the_visor() {
-        use GateState::*;
-        for state in [Idle, Working, Happy, Worried, Resting] {
-            let m = draw(&pose(state, 0., 0., false), 0., 0., 96.);
-            let lit = |x: usize, y: usize| m.eyes[y * m.size + x] > 0.5;
-            let count = |from: usize, to: usize| (0..96).flat_map(|y| (from..to).map(move |x| (x, y))).filter(|&(x, y)| lit(x, y)).count();
-            let (left, right) = (count(0, 48), count(48, 96));
-            assert!(left > 60 && left.abs_diff(right) <= 6, "{state:?}: {left} {right}");
-            for y in 0..96 {
-                for x in 0..96 {
-                    assert!(!lit(x, y) || m.alpha[y * m.size + x] > 0.99, "{state:?}: an eye outside the helmet at {x},{y}");
+    #[ignore]
+    fn what_a_frame_costs() {
+        for (state, level) in [(Idle, 0.0), (Thinking, 0.0), (Working, 0.0), (Voice, 0.8)] {
+            for scale in [1.0, 2.0] {
+                let started = std::time::Instant::now();
+                for i in 0..200 {
+                    std::hint::black_box(draw(&pose(state, 10.0 * f64::from(i), level, false), 6.0, 6.0, SIZE * scale));
                 }
+                eprintln!("{state:?} at {scale}: {:.0} µs", started.elapsed().as_micros() as f64 / 200.0);
             }
         }
     }
@@ -430,24 +736,5 @@ mod pilot_checks {
         assert_eq!(Companion::parse("Yes"), Some(Companion::Moving));
         assert_eq!(Companion::parse("off"), Some(Companion::Hidden));
         assert_eq!(Companion::parse("maybe"), None);
-    }
-}
-#[cfg(test)]
-mod raster_tests {
-    use super::*;
-    #[test]
-    fn visor_eyes_and_microphone_in_the_actual_sprite() {
-        let eyes = color(Tone::Neutral);
-        let m = draw(&Pose::idle(), 0., 0., 96.);
-        assert_eq!(m.shade(49 * m.size + 38, eyes), eyes);
-        assert_eq!(m.shade(49 * m.size + 58, eyes), eyes);
-        assert_eq!(m.shade(49 * m.size + 48, eyes), BG_PRIMARY);
-        let bright = |level| {
-            draw(&pose(GateState::Voice, 1., level, false), 0.25, 0.5, 32.)
-                .eyes
-                .iter()
-                .sum::<f32>()
-        };
-        assert!(bright(1.) > bright(0.) * 1.6);
     }
 }

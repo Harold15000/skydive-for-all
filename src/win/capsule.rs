@@ -1,45 +1,52 @@
 //! The Windows capsule: always on top, centered at the top of the captured monitor, without stealing focus and
-//! excluded from capture (`WDA_EXCLUDEFROMCAPTURE`). It shows what the app is doing and displays responses. Click
-//! (right or left): write task, hands-free, continue, stop, exit. «Escribir tarea» opens a box below; Enter sends it
-//! and Esc closes it.
+//! excluded from capture (`WDA_EXCLUDEFROMCAPTURE`). It shows what the app is doing and displays responses
+//! (`crate::capsule`). Click (right or left): write task, hands-free, continue, stop, exit. «Escribir tarea» opens a box below;
+//! Enter sends it and Esc closes it.
 //!
-//! It has its own thread with its own message loop. Other threads only store what needs to be shown and notify.
+//! It is a picture that the system composes with its own transparency. It has its own thread with its own message loop. Other
+//! threads only store what needs to be shown and notify.
 
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::channel;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
+use windows::Win32::Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, CreateFontW, CreateRoundRectRgn, CreateSolidBrush, DIB_RGB_COLORS,
-    DT_CALCRECT, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_WORDBREAK, DeleteObject, DrawTextW, Ellipse,
-    EndPaint, FillRect, GetDC, GetStockObject, HDC, HFONT, HGDIOBJ, InvalidateRect, NULL_PEN, PAINTSTRUCT, ReleaseDC,
-    SelectObject, SetBkMode, SetDIBitsToDevice, SetTextColor, SetWindowRgn, TRANSPARENT,
+    AC_SRC_ALPHA, AC_SRC_OVER, ANTIALIASED_QUALITY, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, CreateCompatibleDC,
+    CreateDIBSection, CreateFontW, DC_BRUSH, DIB_RGB_COLORS, DRAW_TEXT_FORMAT, DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
+    DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, DeleteDC, DeleteObject, DrawTextW, FillRect, FrameRect, GdiFlush,
+    GetStockObject, HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect, SelectObject, SetBkColor, SetBkMode, SetDCBrushColor, SetTextColor,
+    TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows::Win32::UI::Input::KeyboardAndMouse::{SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
-    DispatchMessageW, ES_AUTOHSCROLL,
+    DispatchMessageW, ES_AUTOHSCROLL, GetClientRect,
     GetCursorPos, GetForegroundWindow, GetMessageW, GetWindowTextLengthW, GetWindowTextW, HMENU, HWND_TOPMOST,
-    IDC_ARROW, KillTimer, LWA_ALPHA, LoadCursorW, MA_NOACTIVATE, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR,
+    IDC_ARROW, KillTimer, LoadCursorW, MA_NOACTIVATE, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR,
     MF_STRING, MSG,
     PostMessageW, RegisterClassExW, SPI_GETCLIENTAREAANIMATION, SW_HIDE, SW_SHOWNOACTIVATE, SW_SHOWNORMAL,
-    SWP_NOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW, SetForegroundWindow, SetLayeredWindowAttributes, SetTimer,
+    SWP_NOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW, SetForegroundWindow, SetTimer,
     SetWindowDisplayAffinity, SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WA_INACTIVE, WDA_EXCLUDEFROMCAPTURE,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP,
-    WM_MOUSEACTIVATE, WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_SETFONT, WM_TIMER, WNDCLASSEXW, WS_BORDER, WS_CHILD,
+    TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, ULW_ALPHA, UpdateLayeredWindow, WA_INACTIVE, WDA_EXCLUDEFROMCAPTURE,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_CTLCOLOREDIT, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NULL, WM_RBUTTONUP, WM_SETFONT, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_CHILD,
     WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
 };
 use windows::core::{BOOL, PCWSTR, w};
 
 use super::ensure_com_sta;
 use crate::app::{Choice, Screen, TURN_CHOICES};
-use crate::companion::{self, Companion, GateState, Pose};
+use crate::capsule::{
+    Canvas, DETAIL_EM, DONE_MS, DOT, Ink, KEY, KEY_EM, Look, Plan, Rest, SHADE, TITLE_EM, View, WIDE, dot,
+};
+use crate::companion::{self, Companion, Pose};
 use crate::core::clock::now_ms;
 use crate::core::geometry::Rect;
 use crate::keys::{VK_ESCAPE, VK_RETURN};
@@ -52,145 +59,41 @@ const UPDATE: u32 = WM_APP + 1;
 const OPEN_BOX: u32 = WM_APP + 2;
 /// Of the edit controls of Windows: which piece of the text is selected.
 const EM_SETSEL: u32 = 0xB1;
+/// Of its common controls: the pointer is no longer on the window.
+const WM_MOUSELEAVE: u32 = 0x02A3;
 const DONE_TIMER: usize = 1;
-/// The companion frames while it moves.
+/// The frames of the drop while it moves.
 const GATE_TIMER: usize = 2;
-/// «Done» stays for a while, then goes back to «Ready».
-const DONE_MS: u32 = 5_000;
-const WIDTH: f64 = 460.0;
-const MAX_DETAIL_LINES: i32 = 6;
-const PAD: f64 = 12.0;
-const TITLE_H: f64 = 20.0;
-/// Where the text starts with the color dot.
-const TEXT_LEFT: f64 = 32.0;
-/// Between the companion's face and the text.
-const GATE_GAP: f64 = 8.0;
-/// The capsule background: the face blends with it.
-const BACKGROUND: [u8; 3] = [30, 31, 34];
+/// At rest, when only the drop is left.
+const REST_TIMER: usize = 3;
+/// From the edge of the monitor to its paper, at the top and at the bottom.
+const MARGIN_TOP: f64 = 10.0;
+const MARGIN_BOTTOM: f64 = 56.0;
+/// The box where a task is written.
+const BOX_H: f64 = 40.0;
 
-/// What the capsule displays.
-#[derive(Clone, Debug, PartialEq)]
-pub struct View {
-    pub title: String,
-    pub detail: Option<String>,
-    pub tone: Tone,
-    pub hands_free: bool,
-    pub active: bool,
-    pub resumable: bool,
-    pub gate: GateState,
-    pub companion: Companion,
-    /// The custom cursor, for its menu slot.
-    pub cursor: Option<bool>,
-    /// `max_steps`, for its submenu.
-    pub max_turns: usize,
-    /// The whole app is on hold.
-    pub paused: bool,
-    /// The monitor where it goes.
-    pub display: Rect,
-}
-
-impl View {
-    /// «Done» has been on screen long enough: back to «Ready», with its face.
-    fn back_to_ready(&mut self) {
-        if self.tone == Tone::Success {
-            self.title = locale::ui().ready().into();
-            self.detail = None;
-            self.tone = Tone::Neutral;
-            self.gate = GateState::Idle;
-        }
-    }
-
-    pub fn of(screen: Screen, display: Rect) -> View {
-        View {
-            title: screen.title,
-            detail: screen.detail,
-            tone: screen.tone,
-            hands_free: screen.hands_free,
-            active: screen.active,
-            resumable: screen.resumable,
-            gate: screen.gate,
-            companion: screen.companion,
-            cursor: screen.cursor,
-            max_turns: screen.max_turns,
-            paused: screen.paused,
-            display,
-        }
-    }
-
-    /// Where the text starts, in points: after the face, or after the color dot if the companion is hidden.
-    fn text_left(&self) -> f64 {
-        if self.companion.shown() { PAD + companion::SIZE + GATE_GAP } else { TEXT_LEFT }
-    }
-}
-
-/// The face box in pixels: to the left of the title and centered on its line, in whole pixels.
-fn gate_box(s: f64) -> (f64, f64, f64) {
-    ((PAD * s).round(), ((PAD + TITLE_H / 2.0 - companion::SIZE / 2.0) * s).round(), companion::SIZE * s)
-}
-
-/// The companion between frames: its clock, the last thing drawn, and whether its timer is running.
+/// What is on the screen, and what it takes to paint the next frame.
 #[derive(Default)]
-struct GateDraw {
+struct Face {
+    rest: Rest,
+    /// Its menu is open, and so is it.
+    menu: bool,
+    look: Look,
     clock: companion::Clock,
+    /// The last thing painted.
     pose: Option<Pose>,
-    timer: bool,
+    base: Option<Base>,
+    /// How often its timer rings, while the drop moves.
+    every: Option<u32>,
 }
 
-/// Paints the face in `dc` with the current pose, blended with the background. `always`: also if it did not change
-/// (when repainting the entire window).
-fn draw_gate(dc: HDC, sh: &Shared, view: &View, s: f64, always: bool) {
-    let mut g = sh.gate.lock().unwrap_or_else(|e| e.into_inner());
-    let pose = g.clock.pose(view.gate, now_ms(), sh.still.load(Ordering::SeqCst));
-    if !always && g.pose.as_ref() == Some(&pose) {
-        return;
-    }
-    let (x, y, side) = gate_box(s);
-    let m = companion::draw(&pose, x, y, side);
-    let color = companion::color(view.tone);
-    // 32 bits per pixel: blue in the low byte.
-    let px: Vec<u32> = m
-        .alpha
-        .iter()
-        .enumerate()
-        .map(|(i, &a)| {
-            let color = m.shade(i, color);
-            let mix = |k: usize| (f32::from(BACKGROUND[k]) * (1.0 - a) + f32::from(color[k]) * a).round() as u32;
-            mix(2) | mix(1) << 8 | mix(0) << 16
-        })
-        .collect();
-    let side_px = m.size as i32;
-    let bmi = BITMAPINFO {
-        bmiHeader: BITMAPINFOHEADER {
-            biSize: size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: side_px,
-            // Negative: top to bottom.
-            biHeight: -side_px,
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB.0,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    // SAFETY: own pixels of the size stated in the header, in a window DC.
-    unsafe {
-        SetDIBitsToDevice(
-            dc,
-            m.left,
-            m.top,
-            m.size as u32,
-            m.size as u32,
-            0,
-            0,
-            0,
-            m.size as u32,
-            px.as_ptr() as *const core::ffi::c_void,
-            &bmi,
-            DIB_RGB_COLORS,
-        );
-    }
-    g.pose = Some(pose);
-    sh.frames.fetch_add(1, Ordering::Relaxed);
+/// The capsule without its drop.
+struct Base {
+    canvas: Canvas,
+    /// The square of the drop in it, in whole pixels.
+    sign: (f64, f64, f64),
+    /// Where it is on the screen.
+    at: POINT,
 }
 
 /// Windows has animations enabled (Settings › Accessibility › Visual effects).
@@ -208,29 +111,49 @@ fn animations_on() -> bool {
     read.is_err() || on.as_bool()
 }
 
+/// Light or dark, as the user has the apps (Settings › Personalization › Colors).
+fn look() -> Look {
+    let (mut light, mut size) = (1u32, size_of::<u32>() as u32);
+    let key = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+    let to = Some((&raw mut light).cast());
+    // SAFETY: reads a number of 4 bytes into its own place.
+    let read = unsafe { RegGetValueW(HKEY_CURRENT_USER, key, w!("AppsUseLightTheme"), RRF_RT_REG_DWORD, None, to, Some(&mut size)) };
+    if read.is_ok() && light == 0 { Look::Night } else { Look::Day }
+}
+
 type OnChoice = Box<dyn Fn(Choice) + Send + Sync>;
 
 struct Shared {
     view: Mutex<View>,
-    /// Changes with each view: the «Done» timer only clears its own.
-    seq: AtomicU64,
     bottom: AtomicBool,
     capsule: AtomicIsize,
     task_box: AtomicIsize,
     edit: AtomicIsize,
     /// The font of the box, and the scale that it is for.
     box_font: Mutex<(f64, isize)>,
+    /// Windows draws the round corners of the box, and its edge.
+    is_round: AtomicBool,
     /// The window that had keyboard focus before opening the box, to restore it.
     before_box: AtomicIsize,
     thread: AtomicU32,
     on_choice: OnChoice,
     /// Appears in captures (for testing and screen recording). Off by default: the model does not see it.
     in_captures: bool,
-    gate: Mutex<GateDraw>,
-    /// The companion, without movement: requested by configuration or Windows has animations disabled.
+    face: Mutex<Face>,
+    /// The drop, without movement: requested by configuration or Windows has animations disabled.
     still: AtomicBool,
-    /// How many times the face was drawn, to measure the companion cost.
+    /// How many times the drop was drawn, to measure what it costs.
     frames: AtomicU64,
+}
+
+impl Shared {
+    fn view(&self) -> MutexGuard<'_, View> {
+        self.view.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn face(&self) -> MutexGuard<'_, Face> {
+        self.face.lock().unwrap_or_else(|e| e.into_inner())
+    }
 }
 
 static SHARED: OnceLock<Arc<Shared>> = OnceLock::new();
@@ -243,25 +166,17 @@ fn hwnd(raw: isize) -> HWND {
     HWND(raw as *mut _)
 }
 
-fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
+fn color([r, g, b]: [u8; 3]) -> COLORREF {
     COLORREF(r as u32 | (g as u32) << 8 | (b as u32) << 16)
 }
 
-fn tone_color(t: Tone) -> COLORREF {
-    match t {
-        Tone::Neutral => rgb(142, 142, 147),
-        Tone::Accent => rgb(10, 132, 255),
-        Tone::Warning => rgb(255, 159, 10),
-        Tone::Success => rgb(48, 209, 88),
-        Tone::Danger => rgb(255, 69, 58),
-    }
-}
-
-fn font(size: f64, weight: i32) -> HFONT {
+/// The letters of Windows. The strong ones are a family of their own.
+fn font(px: f64, strong: bool) -> HFONT {
+    let (name, weight) = if strong { (w!("Segoe UI Semibold"), 600) } else { (w!("Segoe UI"), 400) };
     // SAFETY: creates a GDI object that is deleted after use.
     unsafe {
         CreateFontW(
-            -(size.round() as i32),
+            -(px.round() as i32),
             0,
             0,
             0,
@@ -272,9 +187,9 @@ fn font(size: f64, weight: i32) -> HFONT {
             Default::default(),
             Default::default(),
             Default::default(),
-            Default::default(),
+            ANTIALIASED_QUALITY,
             0,
-            w!("Segoe UI"),
+            name,
         )
     }
 }
@@ -285,84 +200,181 @@ fn scale(h: HWND) -> f64 {
     if dpi == 0 { 1.0 } else { dpi as f64 / 96.0 }
 }
 
-/// Height of the detail text, in lines measured with its font.
-fn detail_height(h: HWND, text: &str, width: i32, s: f64) -> i32 {
-    // SAFETY: a window DC that is restored; the font is deleted.
+/// Lends a black picture of `w` × `h` pixels to paint on, with its bytes: blue, green, red and how opaque, from top to bottom.
+fn with_picture<T>(w: usize, h: usize, paint: impl FnOnce(HDC, &mut [u8]) -> T) -> Option<T> {
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w as i32,
+            // Negative: top to bottom.
+            biHeight: -(h as i32),
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    // SAFETY: a DC and a bitmap of its own, which end here; the bytes are the ones of the bitmap, w × h × 4.
     unsafe {
-        let dc = GetDC(Some(h));
-        let f = font(13.0 * s, 400);
-        let old = SelectObject(dc, HGDIOBJ(f.0));
-        let mut r = RECT { left: 0, top: 0, right: width, bottom: 0 };
-        let mut buf: Vec<u16> = text.encode_utf16().collect();
-        DrawTextW(dc, &mut buf, &mut r, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
-        SelectObject(dc, old);
-        let _ = DeleteObject(HGDIOBJ(f.0));
-        ReleaseDC(Some(h), dc);
-        let line = (18.0 * s).round() as i32;
-        (r.bottom - r.top).clamp(0, line * MAX_DETAIL_LINES)
+        let dc = CreateCompatibleDC(None);
+        let mut bits = std::ptr::null_mut();
+        let done = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0).ok().filter(|_| !bits.is_null()).map(|bitmap| {
+            let old = SelectObject(dc, bitmap.into());
+            let done = paint(dc, std::slice::from_raw_parts_mut(bits as *mut u8, w * h * 4));
+            SelectObject(dc, old);
+            let _ = DeleteObject(bitmap.into());
+            done
+        });
+        let _ = DeleteDC(dc);
+        done
     }
 }
 
-/// Size and position of the capsule for the current view.
+/// Uses the letters of the system on `dc`.
+fn with_font<T>(dc: HDC, px: f64, strong: bool, paint: impl FnOnce() -> T) -> T {
+    // SAFETY: the DC is alive, and it gets back the font that it had before this one is deleted.
+    unsafe {
+        let f = font(px, strong);
+        let old = SelectObject(dc, f.into());
+        let done = paint();
+        SelectObject(dc, old);
+        let _ = DeleteObject(f.into());
+        done
+    }
+}
+
+/// How much room a text takes, in pixels, in lines of `width` at most.
+fn measure(text: &str, px: f64, width: f64) -> (f64, f64) {
+    with_picture(1, 1, |dc, _| {
+        with_font(dc, px, false, || {
+            let mut r = RECT { right: width as i32, ..Default::default() };
+            let mut letters: Vec<u16> = text.encode_utf16().collect();
+            // SAFETY: only measures.
+            unsafe { DrawTextW(dc, &mut letters, &mut r, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX) };
+            (f64::from(r.right - r.left), f64::from(r.bottom - r.top))
+        })
+    })
+    .unwrap_or_default()
+}
+
+/// Writes with the letters of the system, which know nothing of transparency: white on black in a picture of their own, and how white
+/// each pixel is says how much ink it takes.
+fn write(c: &mut Canvas, text: &str, r: Rect, (px, strong): (f64, bool), how: DRAW_TEXT_FORMAT, ink: Ink) {
+    let (left, top) = (r.x.round() as i32, r.y.round() as i32);
+    let (w, h) = (r.w.ceil().max(0.0) as usize, r.h.ceil().max(0.0) as usize);
+    with_picture(w, h, |dc, bytes| {
+        with_font(dc, px, strong, || {
+            let mut area = RECT { left: 0, top: 0, right: w as i32, bottom: h as i32 };
+            let mut letters: Vec<u16> = text.encode_utf16().collect();
+            // SAFETY: on its own picture; the system ends before its bytes are read.
+            unsafe {
+                SetBkMode(dc, TRANSPARENT);
+                SetTextColor(dc, color([255; 3]));
+                DrawTextW(dc, &mut letters, &mut area, how | DT_NOPREFIX);
+                let _ = GdiFlush();
+            }
+        });
+        for (i, p) in bytes.chunks_exact(4).enumerate() {
+            c.blend(left + (i % w) as i32, top + (i / w) as i32, (ink.0, ink.1 * f32::from(p[1]) / 255.0));
+        }
+    });
+}
+
+/// Paints what `view` says, without the drop, at `s` pixels per point.
+fn draw(view: &View, open: bool, pointed: bool, look: Look, s: f64) -> (Canvas, Plan) {
+    let detail = view.says(pointed).unwrap_or_default();
+    let plan = if open {
+        let key = view.active.then(|| measure(KEY, KEY_EM * s, 1000.0).0 / s);
+        let tall = |width: f64| if detail.is_empty() { 0.0 } else { measure(detail, DETAIL_EM * s, width * s).1 / s };
+        Plan::open(view.companion, key, tall)
+    } else {
+        Plan::closed(view.companion)
+    };
+    let (side, top, bottom) = SHADE;
+    let px = |v: f64| (v * s).round().max(1.0) as usize;
+    let mut c = Canvas::new(px(plan.w + 2.0 * side), px(plan.h + top + bottom));
+    let (left, over) = ((side * s).round(), (top * s).round());
+    let at = |r: Rect| Rect::new(left + r.x * s, over + r.y * s, r.w * s, r.h * s);
+    c.paper(Rect::new(left, over, (plan.w * s).round(), (plan.h * s).round()), plan.round() * s, look, s);
+    if !view.companion.shown() {
+        c.rounded(at(plan.sign), DOT / 2.0 * s, dot(view.tone));
+    }
+    if let Some(r) = plan.title {
+        let how = DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS;
+        write(&mut c, &view.title, at(r), (TITLE_EM * s, true), how, look.ink());
+    }
+    if let Some(r) = plan.detail {
+        write(&mut c, detail, at(r), (DETAIL_EM * s, false), DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS, look.soft());
+    }
+    if let Some(r) = plan.key {
+        c.rounded(at(r), 8.0 * s, look.key());
+        c.edge(at(r), 8.0 * s, look, s);
+        write(&mut c, KEY, at(r), (KEY_EM * s, false), DT_CENTER | DT_VCENTER | DT_SINGLELINE, look.soft());
+    }
+    (c, plan)
+}
+
+/// Paints the capsule for what it says now, and puts it in its place.
 fn layout(sh: &Shared) {
     let h = hwnd(sh.capsule.load(Ordering::SeqCst));
     if h.0.is_null() {
         return;
     }
-    let view = sh.view.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let view = sh.view().clone();
     // It may be going to a monitor with another scale.
     let s = super::monitors::room_at(view.display).map_or_else(|| scale(h), |room| room.scale);
-    let width = (WIDTH * s).round() as i32;
-    let pad = (12.0 * s).round() as i32;
-    let text_left = (view.text_left() * s).round() as i32;
-    let title = (20.0 * s).round() as i32;
-    let detail = view.detail.as_deref().map_or(0, |d| detail_height(h, d, width - text_left - pad, s));
-    let height = pad + title + if detail > 0 { (4.0 * s) as i32 + detail } else { 0 } + pad;
+    let is_bottom = sh.bottom.load(Ordering::SeqCst);
+    let now = now_ms();
+    sh.still.store(view.companion == Companion::Still || !animations_on(), Ordering::SeqCst);
+    let (side, top, bottom) = SHADE;
     let d = view.display;
-    let x = (d.x + (d.w - width as f64) / 2.0).round() as i32;
-    let y = if sh.bottom.load(Ordering::SeqCst) {
-        (d.max_y() - height as f64 - 56.0 * s).round() as i32
+    let mut face = sh.face();
+    face.look = look();
+    let (canvas, plan) = draw(&view, face.menu || face.rest.is_open(now), face.menu || face.rest.pointed, face.look, s);
+    let (w, high) = (canvas.w as i32, canvas.h as i32);
+    let x = (d.x + (d.w - f64::from(w)) / 2.0).round() as i32;
+    let y = if is_bottom {
+        (d.max_y() - f64::from(high) - (MARGIN_BOTTOM - bottom) * s).round() as i32
     } else {
-        (d.y + 10.0 * s).round() as i32
+        (d.y + (MARGIN_TOP - top) * s).round() as i32
     };
+    let sign = (((plan.sign.x + side) * s).round(), ((plan.sign.y + top) * s).round(), plan.sign.w * s);
+    face.base = Some(Base { canvas, sign, at: POINT { x, y } });
+    // Whatever was painted, it is not this.
+    face.pose = None;
+    let closes = face.rest.closes_at(now);
+    drop(face);
     // SAFETY: calls on its own window, from its thread.
     unsafe {
-        let _ = SetWindowPos(h, Some(HWND_TOPMOST), x, y, width, height, SWP_NOACTIVATE);
-        let radius = (18.0 * s).round() as i32;
-        let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, radius, radius);
-        SetWindowRgn(h, Some(region), true);
-        let _ = InvalidateRect(Some(h), None, true);
+        let _ = SetWindowPos(h, Some(HWND_TOPMOST), x, y, w, high, SWP_NOACTIVATE);
+        frame(h, sh);
         let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
-        let _ = KillTimer(Some(h), DONE_TIMER);
-        if view.tone == Tone::Success {
-            SetTimer(Some(h), DONE_TIMER, DONE_MS, None);
-        }
-        // The companion moves with its timer; if it was already running, it continues without losing pace.
-        let still = view.companion == Companion::Still || !animations_on();
-        sh.still.store(still, Ordering::SeqCst);
-        let moving = view.companion.shown() && view.gate.moves() && !still;
-        let mut g = sh.gate.lock().unwrap_or_else(|e| e.into_inner());
-        if moving && !g.timer {
-            SetTimer(Some(h), GATE_TIMER, companion::FRAME_MS as u32, None);
-        } else if !moving && g.timer {
-            let _ = KillTimer(Some(h), GATE_TIMER);
-        }
-        g.timer = moving;
+        let timer = |id, ms: Option<f64>| match ms {
+            Some(ms) => drop(SetTimer(Some(h), id, ms.max(1.0).ceil() as u32, None)),
+            None => drop(KillTimer(Some(h), id)),
+        };
+        timer(REST_TIMER, closes.map(|at| at - now));
+        timer(DONE_TIMER, (view.tone == Tone::Success).then_some(DONE_MS));
     }
     let boxed = hwnd(sh.task_box.load(Ordering::SeqCst));
     if !boxed.0.is_null() {
-        let gap = (6.0 * s).round() as i32;
-        let box_h = (40.0 * s).round() as i32;
-        let box_y = if sh.bottom.load(Ordering::SeqCst) { y - gap - box_h } else { y + height + gap };
+        let px = |v: f64| (v * s).round() as i32;
+        let (box_w, box_h, gap, pad) = (px(WIDE), px(BOX_H), px(2.0), px(6.0));
+        let box_x = (d.x + (d.w - f64::from(box_w)) / 2.0).round() as i32;
+        let box_y = if is_bottom { y - gap - box_h } else { y + high + gap };
         // SAFETY: as above.
         unsafe {
-            let _ = SetWindowPos(boxed, Some(HWND_TOPMOST), x, box_y, width, box_h, SWP_NOACTIVATE);
+            let _ = SetWindowPos(boxed, Some(HWND_TOPMOST), box_x, box_y, box_w, box_h, SWP_NOACTIVATE);
             let edit = hwnd(sh.edit.load(Ordering::SeqCst));
-            let _ = SetWindowPos(edit, None, pad / 2, pad / 2, width - pad, box_h - pad, SWP_NOACTIVATE);
+            let _ = SetWindowPos(edit, None, 2 * pad, pad + px(2.0), box_w - 4 * pad, box_h - 2 * pad - px(2.0), SWP_NOACTIVATE);
             // What is written has the size of its box, also when it goes to a monitor with another scale.
             let mut old = sh.box_font.lock().unwrap_or_else(|e| e.into_inner());
             if old.0 != s {
-                let f = font(16.0 * s, 400);
+                let f = font(15.0 * s, false);
                 SendMessageW(edit, WM_SETFONT, Some(WPARAM(f.0 as usize)), Some(LPARAM(1)));
                 let _ = DeleteObject(HGDIOBJ(old.1 as *mut _));
                 *old = (s, f.0 as isize);
@@ -371,56 +383,79 @@ fn layout(sh: &Shared) {
     }
 }
 
-fn paint(h: HWND, sh: &Shared) {
-    let view = sh.view.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    let s = scale(h);
-    let mut ps = PAINTSTRUCT::default();
-    // SAFETY: standard WM_PAINT painting; each GDI object is deleted.
+/// A frame: the drop on top of the rest, if it does not look as it did, and when the next one is due.
+fn frame(h: HWND, sh: &Shared) {
+    let (gate, shown) = {
+        let view = sh.view();
+        (view.gate, view.companion)
+    };
+    let (now, still) = (now_ms(), sh.still.load(Ordering::SeqCst));
+    let mut face = sh.face();
+    let every = face.clock.next(gate, now, if still && shown.shown() { Companion::Still } else { shown }).map(|ms| ms as u32);
+    if every != face.every {
+        // SAFETY: a timer of this window, on its thread; the same number replaces the previous one.
+        unsafe {
+            match every {
+                Some(ms) => drop(SetTimer(Some(h), GATE_TIMER, ms, None)),
+                None => drop(KillTimer(Some(h), GATE_TIMER)),
+            }
+        }
+        face.every = every;
+    }
+    let pose = face.clock.pose(gate, now, still);
+    if face.pose.as_ref() == Some(&pose) {
+        return;
+    }
+    let Some(base) = &face.base else { return };
+    let mut canvas = base.canvas.clone();
+    if shown.shown() {
+        let (x, y, side) = base.sign;
+        canvas.put(&companion::draw(&pose, x, y, side));
+    }
+    with_picture(canvas.w, canvas.h, |dc, bytes| {
+        canvas.write(bytes, canvas.whole());
+        let size = SIZE { cx: canvas.w as i32, cy: canvas.h as i32 };
+        let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+        let (at, origin) = (base.at, POINT::default());
+        // SAFETY: the window belongs to this thread, and the picture lives until it has been sent.
+        let _ = unsafe { UpdateLayeredWindow(h, None, Some(&at), Some(&size), Some(dc), Some(&origin), COLORREF(0), Some(&blend), ULW_ALPHA) };
+    });
+    face.pose = Some(pose);
+    sh.frames.fetch_add(1, Ordering::Relaxed);
+}
+
+/// The pointer comes to the capsule, or leaves it.
+fn point(h: HWND, sh: &Shared, pointed: bool) {
+    {
+        let mut face = sh.face();
+        if face.rest.pointed == pointed {
+            return;
+        }
+        face.rest.point(pointed, now_ms());
+    }
+    if pointed {
+        let mut track = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
+        // SAFETY: asks for one message, to its own window, when the pointer leaves it.
+        let _ = unsafe { TrackMouseEvent(&mut track) };
+    }
+    layout(sh);
+}
+
+/// The paper of the box, and what is written on it.
+fn box_colors(sh: &Shared) -> (COLORREF, COLORREF, COLORREF) {
+    let look = sh.face().look;
+    let paper = look.paper().0;
+    let (edge, seen) = look.edge();
+    let over: [u8; 3] = std::array::from_fn(|i| (f32::from(paper[i]) * (1.0 - seen) + f32::from(edge[i]) * seen) as u8);
+    (color(paper), color(look.ink().0), color(over))
+}
+
+/// A brush of a color, that nobody has to delete.
+fn brush(dc: HDC, color: COLORREF) -> HBRUSH {
+    // SAFETY: the brush of the DC itself, which is of the system.
     unsafe {
-        let dc = BeginPaint(h, &mut ps);
-        let mut client = RECT::default();
-        let _ = windows::Win32::UI::WindowsAndMessaging::GetClientRect(h, &mut client);
-        let bg = CreateSolidBrush(rgb(30, 31, 34));
-        FillRect(dc, &client, bg);
-        let _ = DeleteObject(HGDIOBJ(bg.0));
-        let pad = (12.0 * s).round() as i32;
-        let title_h = (20.0 * s).round() as i32;
-        if view.companion.shown() {
-            draw_gate(dc, sh, &view, s, true);
-        } else {
-            let dot = (10.0 * s).round() as i32;
-            let brush = CreateSolidBrush(tone_color(view.tone));
-            let old_brush = SelectObject(dc, HGDIOBJ(brush.0));
-            let old_pen = SelectObject(dc, GetStockObject(NULL_PEN));
-            let dot_x = (14.0 * s).round() as i32;
-            let dot_y = pad + (title_h - dot) / 2;
-            let _ = Ellipse(dc, dot_x, dot_y, dot_x + dot, dot_y + dot);
-            SelectObject(dc, old_pen);
-            SelectObject(dc, old_brush);
-            let _ = DeleteObject(HGDIOBJ(brush.0));
-        }
-        SetBkMode(dc, TRANSPARENT);
-        let left = (view.text_left() * s).round() as i32;
-        let bold = font(15.0 * s, 600);
-        let old_font = SelectObject(dc, HGDIOBJ(bold.0));
-        SetTextColor(dc, rgb(245, 245, 247));
-        let mut r = RECT { left, top: pad, right: client.right - pad, bottom: pad + title_h };
-        let mut title: Vec<u16> = view.title.encode_utf16().collect();
-        DrawTextW(dc, &mut title, &mut r, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-        SelectObject(dc, old_font);
-        let _ = DeleteObject(HGDIOBJ(bold.0));
-        if let Some(detail) = &view.detail {
-            let regular = font(13.0 * s, 400);
-            let old_font = SelectObject(dc, HGDIOBJ(regular.0));
-            SetTextColor(dc, rgb(200, 200, 205));
-            let top = pad + title_h + (4.0 * s) as i32;
-            let mut r = RECT { left, top, right: client.right - pad, bottom: client.bottom - pad };
-            let mut text: Vec<u16> = detail.encode_utf16().collect();
-            DrawTextW(dc, &mut text, &mut r, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX);
-            SelectObject(dc, old_font);
-            let _ = DeleteObject(HGDIOBJ(regular.0));
-        }
-        let _ = EndPaint(h, &ps);
+        SetDCBrushColor(dc, color);
+        HBRUSH(GetStockObject(DC_BRUSH).0)
     }
 }
 
@@ -434,7 +469,16 @@ fn choose(choice: Choice) {
 }
 
 fn menu(h: HWND, sh: &Shared) {
-    let view = sh.view.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let view = sh.view().clone();
+    // It stays open while its menu is.
+    sh.face().menu = true;
+    layout(sh);
+    pick(h, sh, &view);
+    sh.face().menu = false;
+    layout(sh);
+}
+
+fn pick(h: HWND, sh: &Shared, view: &View) {
     // SAFETY: its own menu, destroyed when done.
     unsafe {
         let Ok(m) = CreatePopupMenu() else { return };
@@ -519,6 +563,7 @@ fn open_box(sh: &Shared) {
             sh.before_box.store(front.0 as isize, Ordering::SeqCst);
         }
         layout(sh);
+        let _ = InvalidateRect(Some(boxed), None, true);
         let _ = ShowWindow(boxed, SW_SHOWNORMAL);
         let _ = SetForegroundWindow(boxed);
         let _ = SetFocus(Some(edit));
@@ -554,7 +599,7 @@ fn submit(sh: &Shared) {
     };
     let text = text.trim().to_string();
     // On hold nothing starts: what is written stays here, below the capsule, which says it, until the app goes on.
-    if !text.is_empty() && sh.view.lock().unwrap_or_else(|e| e.into_inner()).paused {
+    if !text.is_empty() && sh.view().paused {
         return;
     }
     close_box(sh);
@@ -569,17 +614,18 @@ unsafe extern "system" fn capsule_proc(h: HWND, msg: u32, wparam: WPARAM, lparam
         return unsafe { DefWindowProcW(h, msg, wparam, lparam) };
     };
     match msg {
-        WM_PAINT => {
-            paint(h, sh);
-            LRESULT(0)
-        }
         WM_ERASEBKGND => LRESULT(1),
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_RBUTTONUP | WM_LBUTTONUP => {
             menu(h, sh);
             LRESULT(0)
         }
-        UPDATE => {
+        WM_MOUSEMOVE | WM_MOUSELEAVE => {
+            point(h, sh, msg == WM_MOUSEMOVE);
+            LRESULT(0)
+        }
+        // The user may have gone from light to dark, or have turned the animations off.
+        UPDATE | WM_SETTINGCHANGE => {
             layout(sh);
             LRESULT(0)
         }
@@ -588,25 +634,21 @@ unsafe extern "system" fn capsule_proc(h: HWND, msg: u32, wparam: WPARAM, lparam
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == GATE_TIMER => {
-            let view = sh.view.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            if view.companion.shown() {
-                // SAFETY: a DC of the own window, which is returned.
-                unsafe {
-                    let dc = GetDC(Some(h));
-                    draw_gate(dc, sh, &view, scale(h), false);
-                    ReleaseDC(Some(h), dc);
-                }
-            }
+            frame(h, sh);
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == DONE_TIMER => {
-            // SAFETY: the timer belongs to this window.
-            unsafe {
-                let _ = KillTimer(Some(h), DONE_TIMER);
-            }
-            {
-                sh.view.lock().unwrap_or_else(|e| e.into_inner()).back_to_ready();
-            }
+            let (before, view) = {
+                let mut view = sh.view();
+                let before = view.clone();
+                view.back_to_ready();
+                (before, view.clone())
+            };
+            sh.face().rest.view(&before, &view, now_ms());
+            layout(sh);
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == REST_TIMER => {
             layout(sh);
             LRESULT(0)
         }
@@ -618,6 +660,31 @@ unsafe extern "system" fn capsule_proc(h: HWND, msg: u32, wparam: WPARAM, lparam
 
 unsafe extern "system" fn box_proc(h: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
+        WM_ERASEBKGND => {
+            if let Some(sh) = shared() {
+                let (dc, (paper, _, edge)) = (HDC(wparam.0 as *mut _), box_colors(sh));
+                let mut r = RECT::default();
+                // SAFETY: its own window, on the DC that the message lends.
+                unsafe {
+                    let _ = GetClientRect(h, &mut r);
+                    FillRect(dc, &r, brush(dc, paper));
+                    if !sh.is_round.load(Ordering::SeqCst) {
+                        FrameRect(dc, &r, brush(dc, edge));
+                    }
+                }
+            }
+            LRESULT(1)
+        }
+        WM_CTLCOLOREDIT => {
+            let Some(sh) = shared() else { return LRESULT(0) };
+            let (dc, (paper, ink, _)) = (HDC(wparam.0 as *mut _), box_colors(sh));
+            // SAFETY: the DC of its own control, which the message lends.
+            unsafe {
+                SetTextColor(dc, ink);
+                SetBkColor(dc, paper);
+            }
+            LRESULT(brush(dc, paper).0 as isize)
+        }
         WM_ACTIVATE if (wparam.0 & 0xFFFF) as u32 == WA_INACTIVE => {
             // Clicked outside: the box closes without sending anything, and keeps it. SAFETY: own window.
             unsafe {
@@ -666,19 +733,20 @@ impl Capsule {
     /// Opens the capsule in its thread. One per process.
     pub fn start(mut view: View, on_choice: OnChoice, in_captures: bool) -> Result<Arc<Capsule>, String> {
         view.title = locale::ui().message(&view.title).into();
+        let face = Face { rest: Rest::of(&view, now_ms()), ..Face::default() };
         let sh = Arc::new(Shared {
             in_captures,
             view: Mutex::new(view),
-            seq: AtomicU64::new(0),
             bottom: AtomicBool::new(false),
             capsule: AtomicIsize::new(0),
             task_box: AtomicIsize::new(0),
             edit: AtomicIsize::new(0),
             box_font: Mutex::new((0.0, 0)),
+            is_round: AtomicBool::new(false),
             before_box: AtomicIsize::new(0),
             thread: AtomicU32::new(0),
             on_choice,
-            gate: Mutex::new(GateDraw::default()),
+            face: Mutex::new(face),
             still: AtomicBool::new(false),
             frames: AtomicU64::new(0),
         });
@@ -693,18 +761,18 @@ impl Capsule {
     }
 
     pub fn show(&self, view: View) {
-        {
-            let mut v = self.shared.view.lock().unwrap_or_else(|e| e.into_inner());
+        let before = {
+            let mut v = self.shared.view();
             if *v == view {
                 return;
             }
-            *v = view;
-        }
-        self.shared.seq.fetch_add(1, Ordering::SeqCst);
+            std::mem::replace(&mut *v, view.clone())
+        };
+        self.shared.face().rest.view(&before, &view, now_ms());
         self.post(UPDATE);
     }
 
-    /// How many times the companion's face was painted.
+    /// How many times the drop was painted.
     pub fn frames(&self) -> u64 {
         self.shared.frames.load(Ordering::Relaxed)
     }
@@ -751,7 +819,7 @@ impl Capsule {
 }
 
 /// `companion …`: the capsule alone with `screen` for `seconds`, on the monitor of the pointer. Returns the CPU time
-/// the process used (ms) and how many times the face was painted.
+/// the process used (ms) and how many times the drop was painted.
 pub fn companion_probe(screen: Screen, seconds: f64) -> Result<(f64, u64), String> {
     super::init();
     // With the screen off, the compositor does not compose: it wakes up and waits for it to return.
@@ -798,7 +866,6 @@ fn ui(ready: std::sync::mpsc::Sender<Result<(), String>>) {
                 None,
             )
             .map_err(|e| format!("capsule: {e}"))?;
-            let _ = SetLayeredWindowAttributes(capsule, COLORREF(0), 242, LWA_ALPHA);
             // The model does not see it: it never covers what it is looking at.
             if !sh.in_captures {
                 let _ = SetWindowDisplayAffinity(capsule, WDA_EXCLUDEFROMCAPTURE);
@@ -807,7 +874,7 @@ fn ui(ready: std::sync::mpsc::Sender<Result<(), String>>) {
                 WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
                 PCWSTR(box_class.as_ptr()),
                 PCWSTR(box_title.as_ptr()),
-                WS_POPUP | WS_BORDER,
+                WS_POPUP,
                 0,
                 0,
                 460,
@@ -818,6 +885,10 @@ fn ui(ready: std::sync::mpsc::Sender<Result<(), String>>) {
                 None,
             )
             .map_err(|e| format!("task box: {e}"))?;
+            // Windows 11 rounds it, and puts an edge and a shadow around it. The ones before do not, and it says so.
+            let round = DWMWCP_ROUND;
+            let is_round = DwmSetWindowAttribute(task_box, DWMWA_WINDOW_CORNER_PREFERENCE, (&raw const round).cast(), size_of_val(&round) as u32);
+            sh.is_round.store(is_round.is_ok(), Ordering::SeqCst);
             if !sh.in_captures {
                 let _ = SetWindowDisplayAffinity(task_box, WDA_EXCLUDEFROMCAPTURE);
             }

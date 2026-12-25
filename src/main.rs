@@ -5,6 +5,8 @@
 #[macro_use]
 mod brand;
 mod app;
+// The capsule: what it looks like and when it is open, common to the three systems.
+mod capsule;
 mod companion;
 mod config;
 mod core;
@@ -116,7 +118,7 @@ fn main() {
 }
 
 /// `companion STATE SECONDS [yes|still|no] [FILE]`: the capsule alone, with the companion in one state, and what the
-/// process spends meanwhile. STATE: ready, listening (with a made-up voice that moves the eyes), thinking, working, done,
+/// process spends meanwhile. STATE: ready, listening (with a made-up voice), thinking, working, done,
 /// failed or paused. Started in the desktop session of Windows, it writes the result to FILE.
 fn companion_probe(args: &[String]) -> i32 {
     let Some((gate, tone, title)) = args.first().and_then(|s| companion::probe_state(s)) else {
@@ -131,7 +133,9 @@ fn companion_probe(args: &[String]) -> i32 {
     let mode = args.get(2).and_then(|v| companion::Companion::parse(v)).unwrap_or_default();
     let screen = app::Screen {
         title: title.into(),
-        detail: Some("Measuring the companion".into()),
+        detail: Some("Measuring the drop".into()),
+        rests: false,
+        hint: String::new(),
         tone,
         hands_free: false,
         active: false,

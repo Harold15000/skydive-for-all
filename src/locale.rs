@@ -244,12 +244,19 @@ impl Locale {
         }
     }
 
+    /// How to give a task: what the capsule says when there is nothing else to say.
     pub fn talk_hint(self, key: &str) -> String {
         let key = self.talk_key(key);
         match self {
-            Self::En => format!("Hold {key} to talk · Double-tap: hands-free · Click: menu"),
-            Self::Es => format!("Mantén {key} y habla · Dos toques: manos libres · Clic: menú"),
+            Self::En => format!("Hold {key} and talk"),
+            Self::Es => format!("Mantén {key} y habla"),
         }
+    }
+
+    /// And the rest of what it takes, for whoever has the pointer on it.
+    pub fn more_hint(self, key: &str) -> String {
+        let more = self.text("Tap it twice for hands-free. Click here for the menu.", "Dos toques: manos libres. Clic aquí: menú.");
+        format!("{}. {more}", self.talk_hint(key))
     }
 
     /// A fixed notice of the app. What is not in the table stays in English: never pass it a transcript, a typed task or
@@ -324,7 +331,7 @@ impl Locale {
         Menu {
             write: self.text("Type a task…", "Escribir tarea…"),
             hands_free: self.text("Hands-free", "Manos libres"),
-            companion: self.text("Companion", "Compañero"),
+            companion: self.text("Drop", "Gota"),
             cursor: self.text("Custom cursor", "Cursor propio"),
             steps: self.text("Steps per task", "Pasos por tarea"),
             resume: self.text("Resume", "Continuar"),
@@ -427,8 +434,9 @@ mod tests {
 
     #[test]
     fn the_talk_key_has_a_name_in_each_language() {
-        assert_eq!(Locale::En.talk_hint("Right Ctrl"), "Hold Right Ctrl to talk · Double-tap: hands-free · Click: menu");
-        assert_eq!(Locale::Es.talk_hint("Right Ctrl"), "Mantén Ctrl derecho y habla · Dos toques: manos libres · Clic: menú");
+        assert_eq!(Locale::En.talk_hint("Right Ctrl"), "Hold Right Ctrl and talk");
+        assert_eq!(Locale::Es.talk_hint("Right Ctrl"), "Mantén Ctrl derecho y habla");
+        assert_eq!(Locale::Es.more_hint("Right Ctrl"), "Mantén Ctrl derecho y habla. Dos toques: manos libres. Clic aquí: menú.");
         assert!(Locale::Es.talk_hint("Pause").contains("Pausa"));
         for lang in [Locale::En, Locale::Es] {
             assert!(lang.talk_hint("F13").contains("F13"));
