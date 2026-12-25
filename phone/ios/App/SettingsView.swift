@@ -104,7 +104,7 @@ private struct KeySection: View {
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
                         .onSubmit(save)
-                    if isAsking { ProgressView() } else { Button("Save", action: save).disabled(written.isEmpty) }
+                    if isAsking { ProgressView() } else { Button("Save", action: save).fixedSize().disabled(written.isEmpty) }
                 }
             }
         } header: {

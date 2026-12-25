@@ -4,27 +4,30 @@ import SwiftUI
 struct Home: View {
     @Environment(Engine.self) private var engine
     @Environment(\.openURL) private var openURL
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var task = ""
     @State private var isInSettings = false
     @FocusState private var isWriting: Bool
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 16) {
-                    Pilot(face: engine.doing.face, tone: engine.doing.tone)
-                        .frame(maxWidth: isWriting ? 120 : 250)
-                        .animation(.snappy, value: isWriting)
-                    said
-                    lacks
+            VStack(spacing: 0) {
+                ScrollView {
+                    VStack(spacing: 16) {
+                        Pilot(face: engine.doing.face, tone: engine.doing.tone)
+                            .frame(maxWidth: isWriting || typeSize.isAccessibilitySize ? 120 : 250)
+                            .animation(.snappy, value: isWriting)
+                        said
+                        lacks
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, 16)
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, 24)
-                .padding(.bottom, 16)
+                .scrollBounceBehavior(.basedOnSize)
+                .scrollDismissesKeyboard(.interactively)
+                controls
             }
-            .scrollBounceBehavior(.basedOnSize)
-            .scrollDismissesKeyboard(.interactively)
-            .safeAreaInset(edge: .bottom) { controls }
             .background { Sky() }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -81,6 +84,9 @@ struct Home: View {
                         side("Stop", "stop.circle", isThere: engine.doing.active) { engine.stop() }
                     }
                 }
+                .multilineTextAlignment(.center)
+                // The words under a button, which already says what it is by its picture. Larger, there would be no room for what the pilot says.
+                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
             }
             HStack(alignment: .bottom, spacing: 8) {
                 TextField("Type a task…", text: $task, axis: .vertical)
