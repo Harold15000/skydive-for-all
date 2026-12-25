@@ -17,6 +17,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::scroll::Scroll;
 use crate::core::clock::now_ms;
 use crate::core::geometry::{Point, Rect};
 use crate::core::safety::Pid;
@@ -128,6 +129,16 @@ pub struct Element {
     /// Return writes another line in it.
     #[serde(rename = "lines")]
     pub takes_lines: bool,
+}
+
+impl Element {
+    /// A finger that touches it does something, as `PROTOCOL.md` understands it.
+    pub fn is_control(&self) -> bool {
+        const CONTROLS: [&str; 11] = [
+            "Button", "Hyperlink", "MenuItem", "CheckBox", "RadioButton", "TabItem", "ListItem", "Edit", "ComboBox", "Slider", "Key",
+        ];
+        CONTROLS.contains(&self.role.as_str())
+    }
 }
 
 /// A rectangle as `[x, y, w, h]`.
@@ -260,6 +271,8 @@ pub type Finger = Vec<(Point, f64)>;
 pub enum Order {
     /// `on`: what has to be still under the first point.
     Touch { fingers: Vec<Finger>, on: Option<Element> },
+    /// Where its finger goes down is not known until its turn comes.
+    Scroll(Scroll),
     /// `into`: what has to have still the keyboard.
     Type { text: String, into: Option<Element> },
     Key { key: String, modifiers: Vec<&'static str> },
@@ -270,26 +283,27 @@ pub enum Order {
 }
 
 impl Order {
-    /// How it is asked for, and how long it lasts, in ms.
-    fn spoken(&self) -> (&'static str, Value, f64) {
+    /// How it is asked for on the phone as it is now, and how long it lasts, in ms.
+    fn spoken(&self, link: &Link) -> Result<(&'static str, Value, f64), Trouble> {
         let with = |mut body: Value, name: &str, element: &Option<Element>| {
             if let Some(element) = element {
                 body[name] = json!(element);
             }
             body
         };
-        match self {
+        Ok(match self {
             Order::Touch { fingers, on } => {
                 let finger = |f: &Finger| f.iter().map(|(p, at)| [p.x, p.y, *at]).collect::<Vec<_>>();
                 let fingers: Vec<Vec<[f64; 3]>> = fingers.iter().map(finger).collect();
                 let lasts = fingers.iter().flatten().map(|[.., at]| *at).fold(0.0, f64::max);
                 ("/v1/touch", with(json!({"fingers": fingers}), "on", on), lasts)
             }
+            Order::Scroll(scroll) => return scroll.touch(link)?.spoken(link),
             Order::Type { text, into } => ("/v1/type", with(json!({"text": text}), "into", into), text.chars().count() as f64 * LETTER_MS),
             Order::Key { key, modifiers } => ("/v1/key", json!({"key": key, "modifiers": modifiers}), 0.0),
             Order::Home => ("/v1/button", json!({"button": "home"}), 0.0),
             Order::Open(id) => ("/v1/open", json!({"id": id}), 0.0),
-        }
+        })
     }
 }
 
@@ -648,7 +662,7 @@ impl Link {
 
     /// Does it, and comes back when the phone says that it is done.
     pub fn order(&self, order: &Order) -> Result<(), Trouble> {
-        let (path, body, lasts) = order.spoken();
+        let (path, body, lasts) = order.spoken(self)?;
         let changes = || self.changed_at.store(now_ms().to_bits(), Ordering::SeqCst);
         changes();
         let told = self.exchange(&self.orders, &Request::order(path, &body), ORDER + Duration::from_secs_f64(lasts / 1000.0), false);
@@ -743,14 +757,13 @@ mod tests {
     use std::net::TcpListener;
     use std::sync::atomic::AtomicUsize;
 
+    use super::super::bench::{DONE, TITLE};
     use super::super::fake::{Fake, HOME, Item, NOTES, REMINDERS, SETTINGS};
     use super::super::jpeg;
     use super::*;
     use crate::core::clock::sleep_ms;
 
     const TOKEN: &str = "a_token_of_the_tests_of_32_or_more";
-    const DONE: [f64; 4] = [300.0, 60.0, 80.0, 44.0];
-    const TITLE: [f64; 4] = [16.0, 120.0, 370.0, 44.0];
 
     /// A folder of one test only.
     fn folder(name: &str) -> PathBuf {

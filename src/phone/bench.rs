@@ -3,14 +3,14 @@
 use std::sync::Arc;
 
 use super::fake::{self, Fake, Item, NOTES, What};
-use super::link::{Address, Place};
+use super::link::{Address, Element, Place};
 use super::{Phone, SETTLE_MS, connect};
 use crate::core::clock::now_ms;
 use crate::core::commands::Step;
 use crate::core::desktop::{Desktop, Outcome};
 use crate::core::executor::{Around, Executor, StepContext};
 use crate::core::gate::{Gate, InputSink};
-use crate::core::geometry::Point;
+use crate::core::geometry::{Point, Rect};
 use crate::core::log::Log;
 use crate::core::os::Os;
 use crate::core::screen::settled;
@@ -102,4 +102,18 @@ impl Bench {
 
 pub fn center([x, y, w, h]: [f64; 4]) -> Point {
     Point::new(x + w / 2.0, y + h / 2.0)
+}
+
+/// What the phone tells of something on its screen.
+pub fn element(role: &str, label: &str, [x, y, w, h]: [f64; 4]) -> Element {
+    Element {
+        id: "1".into(),
+        role: role.into(),
+        label: label.into(),
+        frame: Rect::new(x, y, w, h),
+        is_enabled: true,
+        is_selected: false,
+        is_secure: false,
+        takes_lines: false,
+    }
 }

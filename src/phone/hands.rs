@@ -361,6 +361,7 @@ fn work(shared: &Shared, link: &Link, log: &Log) {
 fn note(log: &Log, entry: &Entry, began: f64, told: &Result<(), Trouble>) {
     let what = match entry.order {
         Order::Touch { .. } => "touch",
+        Order::Scroll(_) => "scroll",
         Order::Type { .. } => "type",
         Order::Key { .. } => "key",
         Order::Home => "home",
@@ -381,13 +382,12 @@ fn note(log: &Log, entry: &Entry, began: f64, told: &Result<(), Trouble>) {
 mod tests {
     use std::sync::Weak;
 
+    use super::super::bench::{DONE, LONG, TITLE};
     use super::super::fake::{Fake, Item, NOTES, SETTINGS};
     use super::super::link::Element;
     use super::*;
     use crate::core::clock::sleep_ms;
     use crate::core::geometry::Point;
-
-    const LONG: f64 = 8_000.0;
 
     /// A phone with a field and a button, that takes this long to say that something is done.
     fn phone(confirms_ms: f64) -> (Arc<Fake>, Arc<Link>, Arc<Hands>) {
@@ -395,7 +395,7 @@ mod tests {
         {
             let mut phone = fake.phone();
             phone.open(NOTES);
-            phone.show(vec![Item::field("Title", [16.0, 120.0, 370.0, 44.0]), Item::button("Done", [300.0, 60.0, 80.0, 44.0])]);
+            phone.show(vec![Item::field("Title", TITLE), Item::button("Done", DONE)]);
             phone.confirms_ms = confirms_ms;
         }
         let link = Link::with(&fake);

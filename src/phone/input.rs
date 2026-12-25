@@ -7,12 +7,12 @@ use serde_json::json;
 
 use super::desktop::{PhoneDesktop, takes_text};
 use super::hands::{Failed, Hands};
-use super::link::{Element, Finger, Order, Trouble};
+use super::link::{Element, Order, Trouble};
+use super::scroll::{Scroll, along};
 use crate::core::clock::now_ms;
 use crate::core::commands::{KeyChord, Modifier, PUNCTUATION};
-use crate::core::desktop::Desktop;
 use crate::core::gate::{InputAction, InputSink};
-use crate::core::geometry::{Point, Rect};
+use crate::core::geometry::Point;
 use crate::core::log::Log;
 use crate::core::rejection::Rejection;
 
@@ -27,23 +27,6 @@ const HOLD_MS: f64 = 700.0;
 /// first, and let go once it is there.
 const SWIPE: [f64; 3] = [0.0, 220.0, 0.0];
 const CARRY: [f64; 3] = [650.0, 400.0, 120.0];
-/// A scroll stops where the finger stops: with it still for this long before it goes up, nothing goes on by itself.
-const SCROLL: [f64; 3] = [0.0, 220.0, 90.0];
-/// How long the finger is up between two sweeps of the same scroll.
-const LIFT_MS: f64 = 60.0;
-
-/// How far a line of a scroll is.
-const LINE: f64 = 28.0;
-/// The most that a finger goes in one sweep, and what it gets to move in even if what it has to start from is by the edge.
-const STRETCH: f64 = 420.0;
-const ROOM: f64 = 200.0;
-const MOST_SWEEPS: f64 = 10.0;
-/// How close to the top and to the bottom a scroll can be: beyond, the system takes the finger as one that calls its notices, or that goes
-/// to the home screen.
-const TOP: f64 = 60.0;
-const BOTTOM: f64 = 40.0;
-/// A finger that goes up this close to the button where it went down still presses it.
-const SLIPS: f64 = 70.0;
 
 /// The keys that a phone calls as the core does.
 const SAME: [&str; 10] = ["return", "tab", "space", "backspace", "delete", "escape", "left", "right", "up", "down"];
@@ -140,13 +123,11 @@ impl PhoneInput {
         Ok(())
     }
 
-    fn scroll(&self, p: Point, lines: i32) -> Result<(), Rejection> {
-        let there = self.desktop.seen_at(p)?;
-        let fingers = sweeps(p, lines, self.desktop.display(), &there);
-        let Some((from, _)) = fingers.first().map(|finger| finger[0]) else { return Ok(()) };
-        // Away from the edge there can be something else.
-        let on = there.first().filter(|_| from == p).cloned();
-        self.move_on(Order::Touch { fingers, on });
+    fn scroll(&self, at: Point, lines: i32) -> Result<(), Rejection> {
+        let there = self.desktop.seen_at(at)?;
+        if lines != 0 {
+            self.move_on(Order::Scroll(Scroll { at, lines, there }));
+        }
         Ok(())
     }
 
@@ -246,52 +227,9 @@ fn reason(failed: &Failed) -> Rejection {
         Trouble::Refused { status: 403, .. } => Rejection::SecureField,
         Trouble::Refused { status: 409, .. } if failed.writes => Rejection::FocusChanged,
         Trouble::Refused { status: 409, .. } => Rejection::WindowChanged,
+        Trouble::Refused { status: 422, .. } => Rejection::Unavailable,
         _ => Rejection::InputFailed,
     }
-}
-
-/// A finger that goes down at `from` ms at the first of these points, passes by the others and goes up at the last one.
-fn along(way: &[Point], from: f64, [waits, moves, rests]: [f64; 3]) -> Finger {
-    let steps = way.len().saturating_sub(1).max(1) as f64;
-    let at = |n: usize| from + waits + moves * n as f64 / steps;
-    let mut finger: Finger = way.iter().enumerate().map(|(n, p)| (*p, at(n))).collect();
-    if let (Some(first), Some(last)) = (way.first(), way.last()) {
-        finger.insert(0, (*first, from));
-        finger.push((*last, from + waits + moves + rests));
-    }
-    // Where it does not wait it would be twice at the same time.
-    finger.dedup();
-    finger
-}
-
-/// The sweeps of a scroll at this point, all from the same place: the finger goes up so that what is below comes. If the point is by the
-/// edge that it goes to, they begin farther from it.
-fn sweeps(p: Point, lines: i32, screen: Rect, there: &[Element]) -> Vec<Finger> {
-    if lines == 0 {
-        return Vec::new();
-    }
-    let goes_up = lines > 0;
-    let way = (f64::from(lines.unsigned_abs()) * LINE).max(way_out(p, goes_up, there));
-    let (top, bottom, least) = (screen.y + TOP, screen.max_y() - BOTTOM, way.min(ROOM));
-    let (from, room) = if goes_up {
-        let from = p.y.max(top + least).min(bottom);
-        (from, from - top)
-    } else {
-        let from = p.y.min(bottom - least).max(top);
-        (from, bottom - from)
-    };
-    let times = (way / room.min(STRETCH)).ceil().min(MOST_SWEEPS);
-    let far = (way / times).min(room);
-    let ends = [from, if goes_up { from - far } else { from + far }].map(|y| Point::new(p.x, y));
-    let every = SCROLL.iter().sum::<f64>() + LIFT_MS;
-    (0..times as usize).map(|n| along(&ends, n as f64 * every, SCROLL)).collect()
-}
-
-/// How far a finger that goes down here has to go so as not to press the button that is under it.
-fn way_out(p: Point, goes_up: bool, there: &[Element]) -> f64 {
-    let is_pressed = |e: &&Element| ["Button", "Hyperlink", "MenuItem", "CheckBox", "RadioButton", "TabItem"].contains(&e.role.as_str());
-    let out = |e: &Element| SLIPS + if goes_up { p.y - e.frame.y } else { e.frame.max_y() - p.y };
-    there.iter().filter(is_pressed).map(out).fold(0.0, f64::max).min(STRETCH)
 }
 
 /// How the phone calls this key, or what it writes. None: a phone has nothing like it.
@@ -317,6 +255,7 @@ mod tests {
     use super::*;
     use crate::core::clock::sleep_ms;
     use crate::core::commands::{Command, Step};
+    use crate::core::desktop::Desktop;
 
     #[test]
     fn a_click_is_a_tap_and_a_double_one_is_one_gesture() {
@@ -353,65 +292,6 @@ mod tests {
         bench.does("hold 340 82");
         bench.does("release 340 82");
         assert_eq!(bench.done(), ["hold Done"]);
-    }
-
-    #[test]
-    fn a_scroll_stops_where_the_finger_does() {
-        let mut bench = bench();
-        bench.does("scroll 200 500 down 10");
-        assert_eq!(bench.done(), ["swipe Rows"]);
-        bench.looks();
-        assert_eq!(bench.fake.phone().item("Rows").offset, 280.0);
-        bench.does("scroll 200 500 up 5");
-        bench.looks();
-        assert_eq!(bench.fake.phone().item("Rows").offset, 140.0);
-    }
-
-    #[test]
-    fn a_long_scroll_is_several_sweeps_away_from_the_edges() {
-        let screen = Rect::new(0.0, 0.0, 402.0, 874.0);
-        let all = |y: f64, lines: i32| -> Vec<(f64, f64)> {
-            let fingers = sweeps(Point::new(200.0, y), lines, screen, &[]);
-            for (n, finger) in fingers.iter().enumerate() {
-                assert_eq!((finger.len(), finger[0].1, finger[2].1), (3, n as f64 * 370.0, n as f64 * 370.0 + 310.0));
-                assert_eq!((finger[1].0, finger[0].0.x), (finger[2].0, 200.0), "it is still at the end");
-            }
-            fingers.iter().map(|finger| (finger[0].0.y, finger[2].0.y)).collect()
-        };
-        // The one by default, and the most that can be asked for.
-        assert_eq!(all(437.0, 5), [(437.0, 297.0)]);
-        assert_eq!(all(480.0, 30), [(480.0, 60.0); 2]);
-        assert_eq!(all(437.0, -15), [(437.0, 647.0); 2]);
-        // By the edge that the finger goes to, it begins with room to move.
-        assert_eq!(all(20.0, 3), [(144.0, 60.0)]);
-        assert_eq!(all(870.0, -30), [(634.0, 802.0); 5]);
-        assert_eq!(all(870.0, 1), [(834.0, 806.0)], "and it never goes down where the home screen is called");
-        assert_eq!(all(437.0, 0), []);
-        // On its side there is less than half of it.
-        let short = sweeps(Point::new(400.0, 200.0), 30, Rect::new(0.0, 0.0, 874.0, 402.0), &[]);
-        assert!(short.len() == 5 && short.iter().flatten().all(|(p, _)| (60.0..=362.0).contains(&p.y)), "{short:?}");
-    }
-
-    /// iOS presses a button though the finger has left it, if it goes up near it.
-    #[test]
-    fn a_short_scroll_does_not_press_the_button_that_it_begins_on() {
-        let screen = Rect::new(0.0, 0.0, 402.0, 874.0);
-        let end = |lines: i32, role: &str| {
-            let there = Element {
-                id: "1".into(),
-                role: role.into(),
-                label: "Pay".into(),
-                frame: Rect::new(16.0, 700.0, 370.0, 50.0),
-                is_enabled: true,
-                is_selected: false,
-                is_secure: false,
-                takes_lines: false,
-            };
-            sweeps(Point::new(200.0, 725.0), lines, screen, &[there])[0][2].0.y
-        };
-        assert_eq!((end(1, "Text"), end(-1, "Text")), (697.0, 753.0));
-        assert_eq!((end(1, "Button"), end(-1, "Button")), (630.0, 820.0));
-        assert_eq!(end(10, "Button"), 725.0 - 280.0, "one that goes farther is as it was asked for");
     }
 
     #[test]
