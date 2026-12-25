@@ -544,34 +544,42 @@ def what_a_person_does(hand):
 
 
 class Quiet:
-    """Two connections that say nothing from now on: one has shown the token, and the other has not."""
+    """Three connections from now on: one has shown the token and says nothing more, one says nothing, and one says a letter now and then."""
 
     def __init__(self, hand):
-        self.stranger, self.known = Line(hand), Line(hand)
+        self.known, self.silent, self.slow = Line(hand), Line(hand), Line(hand)
         self.known.ask("GET", "/v1/hello")
-        self.start, self.lasted = time.monotonic(), None
-        self.watch = threading.Thread(target=self.look, daemon=True)
-        self.watch.start()
+        self.start, self.lasted = time.monotonic(), {}
+        self.watches = [threading.Thread(target=self.look, args=(name,), daemon=True) for name in ("silent", "slow")]
+        for watch in self.watches:
+            watch.start()
 
-    def look(self):
-        if self.stranger.is_over(20):
-            self.lasted = time.monotonic() - self.start
+    def look(self, name):
+        line = getattr(self, name)
+        while time.monotonic() < self.start + 20:
+            if name == "slow":
+                line.write(b"G")
+            if select.select([line.socket], [], [], 1)[0] and line.is_over():
+                self.lasted[name] = time.monotonic() - self.start
+                return
 
 
 @check(ending)
 def quiet_ones(hand):
-    """who does not show the token is cut off in 10 seconds, and who has shown it can be idle for longer"""
-    hand.quiet.watch.join()
-    lasted = hand.quiet.lasted
-    if lasted is None or not 9 < lasted < 13:
-        raise Wrong("it is not cut off" if lasted is None else f"it is cut off after {lasted:.1f} s")
+    """who does not show the token is cut off in 10 seconds, whatever it sends, and who has shown it can be idle for longer"""
+    for watch in hand.quiet.watches:
+        watch.join()
+    for name in ("silent", "slow"):
+        lasted = hand.quiet.lasted.get(name)
+        if lasted is None or not 9 < lasted < 13:
+            raise Wrong(f"the {name} one is " + ("not cut off" if lasted is None else f"cut off after {lasted:.1f} s"))
     time.sleep(max(0, hand.quiet.start + 13 - time.monotonic()))
     hand.quiet.known.socket.settimeout(PATIENCE)
     if hand.quiet.known.ask("GET", "/v1/hello").status != 200:
         raise Wrong("the one that had shown it does not get an answer any more")
-    hand.quiet.known.close()
-    hand.quiet.stranger.close()
-    return f"{lasted:.1f} s"
+    for line in (hand.quiet.known, hand.quiet.silent, hand.quiet.slow):
+        line.close()
+    return ", ".join(f"{lasted:.1f} s" for lasted in hand.quiet.lasted.values())
 
 
 @check(ending)

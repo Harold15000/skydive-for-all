@@ -15,11 +15,12 @@ struct Request {
 final class Connection {
     private static let mostHeaders = 16 * 1024
     private static let mostBody = 64 * 1024
-    /// For whoever has not shown the token yet, and for what comes in pieces. One that has shown it can be idle for as long as it wants.
+    /// For what comes in pieces, and for all that whoever has not shown the token does. One that has shown it can be idle for as long as it wants.
     private static let patience = 10.0
 
     private let socket: Int32
     private let token: [UInt8]
+    private let came = DispatchTime.now()
     private var waiting = Data()
     private let known = OSAllocatedUnfairLock(initialState: false)
 
@@ -76,9 +77,10 @@ final class Connection {
     /// Null when the other side has left, or takes too long.
     private func next() throws -> Request? {
         let end = Data("\r\n\r\n".utf8)
-        // Idle, without a limit: only once it has shown the token.
-        if waiting.isEmpty, !fill(until: isKnown ? nil : .now() + Connection.patience) { return nil }
-        let limit = DispatchTime.now() + Connection.patience
+        // Without the token there is a single limit, which begins when it comes: to send a letter now and then does not lengthen it.
+        let stranger = isKnown ? nil : came + Connection.patience
+        if waiting.isEmpty, !fill(until: stranger) { return nil }
+        let limit = stranger ?? .now() + Connection.patience
         var head = waiting.range(of: end)
         while head == nil {
             if waiting.count > Connection.mostHeaders { break }
