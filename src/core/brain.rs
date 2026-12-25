@@ -1996,7 +1996,7 @@ if it is still to be done, or end the task."
                     // The screen changed while the model assumed the old one was done. Once the user has been told and has their
                     // hands on the computer, or can have them, it is what they do that changes it.
                     let is_outdated =
-                        self.is_of_the_task(&s) && exec.has_changed_much(&result.frame) && !self.is_only_marks(&result.frame);
+                        self.is_of_the_task(&s) && exec.is_another_screen(&result.frame) && !self.is_only_marks(&result.frame);
                     if matches!(ending, Ending::Done(_)) && is_outdated && (s.verifying || !s.acted) {
                         let count = if s.verifying {
                             s.looks += 1;

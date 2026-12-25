@@ -200,6 +200,8 @@ pub struct Executor {
     windows_then: Vec<(f64, Arc<Vec<WindowStamp>>)>,
     /// With several monitors, what was on each one when the last app was asked to open.
     before_launch: Vec<Arc<Frame>>,
+    /// When the last app was asked to open.
+    launched_at: Option<f64>,
     /// The last command opened an app that had to be on a given monitor: how that went, for the log.
     pub placed: Option<Placed>,
     placing: Option<Placing>,
@@ -363,6 +365,7 @@ impl Executor {
             wrote_in: None,
             windows_then: Vec::new(),
             before_launch: Vec::new(),
+            launched_at: None,
             placed: None,
             placing: None,
             unseen_click: None,
@@ -680,8 +683,20 @@ impl Executor {
     /// video, a GIF) does not count: with it in front, a key is only stopped by the focus, the window, the app in
     /// front, or a large change in the static parts.
     pub fn has_changed_much(&mut self, since: &Frame) -> bool {
+        self.has_changed_much_but(since, now_ms())
+    }
+
+    /// The same, for what is given for done. What goes on changing after an app is asked for can be that app, which comes up bit by
+    /// bit, and not a video: only what was already moving then does it on its own.
+    pub fn is_another_screen(&mut self, since: &Frame) -> bool {
+        let launched_at = self.launched_at.filter(|at| *at > since.captured_at);
+        self.has_changed_much_but(since, launched_at.unwrap_or_else(now_ms))
+    }
+
+    /// Without what was moving on its own by then.
+    fn has_changed_much_but(&mut self, since: &Frame, time: f64) -> bool {
         let Some(latest) = self.latest(since) else { return false };
-        let moving = self.moving_since(since);
+        let moving = self.moving_by(since, time);
         self.moving_cells = Some(moving.count());
         moving.changed_much(since, &latest)
     }
@@ -1555,6 +1570,7 @@ it is for that one",
         self.placing = (!self.frames.screens().is_empty()).then(|| Placing::new(name, app.clone(), run, at, place, &*self.desktop));
         let desktop = self.desktop.clone();
         let launch = app.clone();
+        let asked_at = now_ms();
         let started = self.gate.start(run, &*self.sink, || {
             let opened = place.map_or_else(|| desktop.launch(&launch), |display| desktop.launch_on(&launch, display));
             opened.map_err(|_| refuse("open_failed", &format!("could not open {short}"), Rejection::InputFailed))
@@ -1563,6 +1579,7 @@ it is for that one",
             self.placing = None;
         }
         started?;
+        self.launched_at = Some(asked_at);
         self.note_post();
         self.note_action();
         // However this ends, the keys are no longer for what was clicked before.
@@ -2418,6 +2435,24 @@ mod tests {
         // Another page is still another page.
         *frames.0.lock().unwrap() = Some(screen(160, 20, now_ms()));
         assert_eq!(exec.perform(&Step::parse("key k").unwrap(), &ctx).code(), Some("stale"));
+    }
+
+    /// The first order after a while. An app that takes its time to come up changes for as long as a video does, but a video was
+    /// there before the app was asked for, or it is in what the model has seen of that app.
+    #[test]
+    fn an_app_that_comes_up_bit_by_bit_is_another_screen_and_a_video_is_not() {
+        let cases = [(3_000.0, 2_000.0, 1_300.0, true), (3_000.0, 2_000.0, 3_000.0, false), (1_000.0, 4_000.0, 3_500.0, false)];
+        for (seen, asked, from, is_another) in cases {
+            let (mut exec, _, frames, _) = setup(7);
+            let now = now_ms();
+            frames.1.awake(now - seen);
+            exec.launched_at = Some(now - asked);
+            play(&frames, now - from, now);
+            *frames.0.lock().unwrap() = Some(screen(160, 230, now));
+            let seen = screen(40, 230, now - seen);
+            assert!(!exec.has_changed_much(&seen), "{asked} {from}: a key goes on");
+            assert_eq!(exec.is_another_screen(&seen), is_another, "{asked} {from}");
+        }
     }
 
     /// A click on a video: pixels do not decide. The first time there is nothing to compare the element below with,

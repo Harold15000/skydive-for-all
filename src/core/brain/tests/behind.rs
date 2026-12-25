@@ -5,6 +5,7 @@ use super::*;
 use crate::core::brain::behind::Gone;
 use crate::core::geometry::Rect;
 use crate::core::screen::{Bgra, SIGNATURE_CELLS};
+use crate::core::testkit::OneScreen;
 
 /// A screen that is looked at as time goes by.
 pub(super) struct Screen(Mutex<Arc<Frame>>);
@@ -1477,5 +1478,38 @@ fn nothing_else_after_a_wait_that_ends_early_runs() {
     s.brain.submit("pulsa el botón");
     assert_eq!(s.ending().kind, EventKind::Finished);
     assert_eq!(s.sent().len(), 1);
+    s.brain.shutdown();
+}
+
+/// The app is painted bit by bit while they finish what they are saying. In the first order after a while the capture has just
+/// started, so whatever goes on changing could be a video. Nobody has seen that app, and there was more to do in it.
+#[test]
+fn an_app_that_comes_up_bit_by_bit_is_looked_at_before_it_is_given_for_done() {
+    let screen = OneScreen::new("main", DISPLAY, 1.0);
+    let paint = |shade| {
+        screen.paint(0.0, 1.0, shade);
+        screen.motion.observe(&screen.frame());
+    };
+    paint(200);
+    screen.motion.awake(now_ms());
+    let asked = std::sync::atomic::AtomicUsize::new(0);
+    let model = ScriptedModel::new(move |_| match asked.fetch_add(1, Ordering::SeqCst) {
+        0 => vec!["open_app Calculator".into(), "done".into()],
+        1 => vec!["click 100 50".into(), "done".into()],
+        _ => vec!["done".into()],
+    });
+    let (lessons, memory) = (Arc::new(Lessons::in_memory()), Arc::new(Memory::in_memory(Os::Windows)));
+    let s = session_over(model, lessons, memory, |_| {}, Some(screen.clone()));
+    let held = s.speak("open the calculator and press five");
+    until("the app is open", || !s.logged("command_executed").is_empty());
+    // What changes in the first second is known to be of what was sent.
+    sleep_ms(1_000.0);
+    for shade in [40, 90, 40, 90, 40, 90, 40, 90, 40, 90] {
+        paint(shade);
+        sleep_ms(100.0);
+    }
+    s.brain.end_live(held, None, None);
+    assert_eq!(s.ending().kind, EventKind::Finished);
+    assert_eq!(s.sent(), [InputAction::Click(Point::new(100.0, 50.0), 1)]);
     s.brain.shutdown();
 }
