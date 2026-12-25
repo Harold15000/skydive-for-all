@@ -508,6 +508,33 @@ fn after_a_return_or_a_tab_it_looks_again_at_what_has_the_keyboard() {
 }
 
 #[test]
+fn while_an_app_gives_its_place_to_another_the_two_are_told() {
+    let fake = form();
+    (fake.phone().opens_ms, fake.phone().swaps_ms) = (200.0, 200.0);
+    let mut line = Line::with(&fake);
+    let mut told = || {
+        let (state, shot) = (line.ask("/v1/state").json(), line.ask("/v1/screen"));
+        let under = state["under"]["id"].as_str().map(str::to_string);
+        assert_eq!(state["under"]["pid"].is_number(), under.is_some(), "{state}");
+        ((state["app"]["id"].as_str().unwrap().to_string(), under), (shot.header("X-App").unwrap().to_string(), shot.header("X-Under").map(str::to_string)))
+    };
+    let is = |app: &str, under: Option<&str>| (app.to_string(), under.map(str::to_string));
+    assert_eq!(told().0, is(NOTES, None));
+    assert_eq!(Line::with(&fake).order("/v1/open", json!({"id": SAFARI})).status, 200);
+    let (mut all, until) = (Vec::new(), Instant::now() + Duration::from_millis(700));
+    while Instant::now() < until {
+        let (state, shot) = told();
+        all.extend([state, shot]);
+    }
+    all.dedup();
+    assert_eq!(all, [is(NOTES, Some(SAFARI)), is(SAFARI, Some(NOTES)), is(SAFARI, None)]);
+    // The home screen is not an app that is seen, nor is one seen with it.
+    Line::with(&fake).order("/v1/button", json!({"button": "home"}));
+    assert!(fake.wait_for(|phone| phone.app().id == HOME));
+    assert_eq!(told().0, is(HOME, None));
+}
+
+#[test]
 fn a_simulator_is_turned_and_locked_as_a_person_would() {
     let fake = form();
     let mut line = Line::with(&fake);
@@ -761,7 +788,11 @@ fn unplugged_nobody_comes_in_until_it_is_plugged_again() {
     assert_eq!(fake.connections(), 1);
     fake.unplug();
     assert_eq!(line.stream.read(&mut [0]).unwrap_or(0), 0, "it is cut");
-    assert!(TcpStream::connect(("127.0.0.1", fake.port())).is_err());
+    // A program that another test starts right then has a copy of the door for a moment.
+    let until = Instant::now() + Duration::from_secs(2);
+    while TcpStream::connect(("127.0.0.1", fake.port())).is_ok() {
+        assert!(Instant::now() < until, "somebody comes in");
+    }
     fake.plug();
     assert_eq!(Line::with(&fake).ask("/v1/hello").status, 200);
 }

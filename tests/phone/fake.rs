@@ -329,6 +329,9 @@ pub struct Phone {
     pub letter_ms: f64,
     /// How long an app that is opened takes to be in front, and the home screen.
     pub opens_ms: f64,
+    /// How long two apps are seen while one gives its place to the other: before the change it says that the one that comes is seen too, and
+    /// after it, the one that leaves. In a real one, less than a second in all.
+    pub swaps_ms: f64,
     /// From when its side button is pressed until it says that it is locked. In a real one, 1,500.
     pub locks_ms: f64,
     /// How long the answer to a question is on its way.
@@ -342,6 +345,8 @@ pub struct Phone {
     pub failing: Vec<&'static str>,
     /// The identifier of the app in front, whatever the system shows over it.
     front: String,
+    /// The other one that is seen while it takes its place, or loses it, and until when.
+    beside: Option<(String, Instant)>,
     is_all_selected: bool,
     /// What was touched last on the keyboard: it is seen for a moment.
     last_key: Option<String>,
@@ -372,12 +377,14 @@ impl Phone {
             confirms_ms: 10.0,
             letter_ms: 0.0,
             opens_ms: 10.0,
+            swaps_ms: 0.0,
             locks_ms: 10.0,
             answers_ms: 0.0,
             pictures_ms: 0.0,
             unanswered: Vec::new(),
             failing: Vec::new(),
             front: HOME.into(),
+            beside: None,
             is_all_selected: false,
             last_key: None,
             slides_until: None,
@@ -397,7 +404,7 @@ impl Phone {
     /// The times of a real one.
     pub fn slow_as_a_real_one(&mut self) {
         (self.lands_ms, self.confirms_ms, self.letter_ms) = (80.0, 235.0, 2.0);
-        (self.opens_ms, self.locks_ms, self.pictures_ms) = (300.0, 1_500.0, 50.0);
+        (self.opens_ms, self.swaps_ms, self.locks_ms, self.pictures_ms) = (300.0, 300.0, 1_500.0, 50.0);
     }
 
     /// One more app, with its icon in the home screen. It shows its name until it is told something else.
@@ -438,14 +445,17 @@ impl Phone {
         if self.is_locked || self.is_switching || !self.over.is_empty() { &self.apps[0] } else { self.app() }
     }
 
-    /// The one that is still seen behind what is of the system: its identifier, its name and its process.
+    /// The one that is seen besides the one in front, behind what is of the system or while one gives its place to the other: its
+    /// identifier, its name and its process. The home screen is none.
     fn under(&self) -> Option<(&str, &str, u32)> {
-        match () {
+        let beside = || self.beside.as_ref().filter(|(_, until)| self.front != HOME && *until > Instant::now()).map(|(id, _)| id);
+        let id = match () {
             () if self.is_locked => None,
-            () if self.is_switching => Some(("*", "", 0)),
-            () if self.over.is_empty() || self.front == HOME => None,
-            () => Some((&self.app().id, &self.app().name, self.app().pid)),
-        }
+            () if self.is_switching => return Some(("*", "", 0)),
+            () if self.over.is_empty() => beside(),
+            () => Some(&self.front),
+        };
+        self.apps.iter().find(|a| a.id != HOME && Some(&a.id) == id).map(|a| (a.id.as_str(), a.name.as_str(), a.pid))
     }
 
     /// What the app in front shows from now on, in the place of what it showed.
@@ -523,8 +533,8 @@ impl Phone {
         assert!(self.apps.iter().any(|a| a.id == id), "{id} is not installed in the made-up phone");
         if self.front != id {
             self.hide_keyboard();
+            self.beside = Some((std::mem::replace(&mut self.front, id.into()), Instant::now() + ms(self.swaps_ms)));
         }
-        self.front = id.into();
         // The home screen is always upright.
         if id == HOME {
             self.turn_to(1);
@@ -813,7 +823,8 @@ impl Phone {
             What::Key { key, modifiers, .. } => self.press(key, modifiers.iter().any(|m| m == "cmd")),
             What::Home => self.later(self.opens_ms, |phone| phone.open(HOME)),
             What::Open(id) => {
-                let id = id.clone();
+                let (id, coming) = (id.clone(), id.clone());
+                self.later(self.opens_ms - self.swaps_ms, move |phone| phone.beside = Some((coming, Instant::now() + ms(phone.swaps_ms))));
                 self.later(self.opens_ms, move |phone| phone.open(&id));
             }
         }
