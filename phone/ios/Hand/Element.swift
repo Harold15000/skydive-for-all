@@ -27,6 +27,8 @@ struct Element {
     let isField: Bool
     let isSecure: Bool
     let takesLines: Bool
+    /// The cursor is in it: what is typed goes there.
+    let hasCursor: Bool
 
     init(_ node: HandNode, inTabBar: Bool = false) {
         let traits = Traits(rawValue: node.traits)
@@ -42,13 +44,14 @@ struct Element {
         // A switch that is on says so in its value.
         isSelected = traits.contains(.selected) || ((role == .checkBox || role == .radio) && node.value == "1")
         takesLines = isField && !isSecure && (kind == .textView || traits.contains(.textArea))
+        hasCursor = traits.contains(.cursor)
     }
 
     /// Whoever has a keyboard that does not say who has it: a password for all that is known.
     init(keyboard id: String, _ frame: CGRect) {
         (self.id, self.frame) = (id, frame)
         (role, label) = (.edit, "")
-        (isEnabled, isSelected, isField, isSecure, takesLines) = (true, false, true, true, false)
+        (isEnabled, isSelected, isField, isSecure, takesLines, hasCursor) = (true, false, true, true, false, true)
     }
 
     var json: Json {
@@ -162,6 +165,7 @@ struct Traits: OptionSet {
     static let adjustable = Traits(rawValue: 1 << 12)
     static let takesText = Traits(rawValue: 1 << 18)
     static let radio = Traits(rawValue: 1 << 20)
+    static let cursor = Traits(rawValue: 1 << 21)
     static let secure = Traits(rawValue: 1 << 24)
     static let tab = Traits(rawValue: 1 << 28)
     static let textArea = Traits(rawValue: 1 << 47)

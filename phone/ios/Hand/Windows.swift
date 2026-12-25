@@ -3,7 +3,7 @@ import UIKit
 /// Where on the screen the windows are that other processes draw in an app, such as the sheet to share. What is in one says where it is in it, and
 /// the window can be anywhere. For a single question: they move.
 final class Windows {
-    private let turn: Turn
+    let turn: Turn
     private var places: [UInt32: CGAffineTransform?] = [:]
 
     init(_ turn: Turn) {

@@ -167,7 +167,7 @@ CGRect HandRectangle(id value) {
 @implementation HandNode
 
 - (instancetype)initWithElement:(id)element type:(NSInteger)type traits:(unsigned long long)traits label:(id)label value:(id)value
-                           hint:(id)hint mark:(id)mark frame:(CGRect)frame window:(unsigned)window parent:(NSInteger)parent {
+                           hint:(id)hint mark:(id)mark view:(id)view frame:(CGRect)frame window:(unsigned)window parent:(NSInteger)parent {
     self = [super init];
     _element = element;
     _key = HandElementKey(element);
@@ -178,6 +178,7 @@ CGRect HandRectangle(id value) {
     _value = [text(value) copy];
     _hint = [text(hint) copy];
     _mark = [text(mark) copy];
+    _view = [text(view) copy];
     _frame = frame;
     _window = window;
     _parent = parent;
@@ -192,7 +193,7 @@ static HandNode *nodeFromAttributes(id element, NSDictionary *all) {
     NSInteger type = [snapshot elementTypeForAccessibilityElement:element usingAXAttributes_iOS:all useLegacyElementType:NO];
     return [[HandNode alloc] initWithElement:element type:type traits:[attribute(all, @"Traits") unsignedLongLongValue] label:attribute(all, @"Label")
                                        value:attribute(all, @"Value") hint:attribute(all, @"PlaceholderValue") mark:nil
-                                       frame:HandRectangle(attribute(all, @"Frame"))
+                                        view:attribute(all, @"ElementType") frame:HandRectangle(attribute(all, @"Frame"))
                                       window:[attribute(all, @"WindowContextId") unsignedIntValue] parent:-1];
 }
 
@@ -215,8 +216,8 @@ static NSArray<HandNode *> *nodesFromSnapshot(id root) {
             window = [careful(^id { return @([(id<HandSnapshot>)now windowContextID]); }, NULL) unsignedIntValue] ?: window;
         }
         [nodes addObject:[[HandNode alloc] initWithElement:element type:now.elementType traits:[(id<HandSnapshot>)now traits] label:now.label
-                                                     value:now.value hint:now.placeholderValue mark:now.identifier frame:now.frame window:window
-                                                    parent:parent]];
+                                                     value:now.value hint:now.placeholderValue mark:now.identifier view:nil frame:now.frame
+                                                    window:window parent:parent]];
         for (id child in now.children.reverseObjectEnumerator) [waiting addObject:@[child, @(place)]];
     }
     return nodes;

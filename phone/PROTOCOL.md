@@ -100,7 +100,9 @@ tells whose phone it is.
 - `app`: the one in front. With a notice of the system over it, and at the home screen, `com.apple.springboard`.
 - `turn`: 1 upright, 2 upside down, 3 and 4 on its side, as `UIInterfaceOrientation`. `size` is already turned.
 - `focus`: the element that has the keyboard, or `null`. With a keyboard on the screen and nobody that says that it has it, as with the code
-  of Screen Time, it is a password for all that is known: an `Edit` without a name, `secure`, in the place of the keyboard.
+  of Screen Time, it is a password for all that is known: an `Edit` without a name, `secure`, in the place of the keyboard. A menu that opens
+  over the keyboard of a field does not take it away from it. What an app draws to take a code, if it says that it is a field and not that it is a
+  password, is given as what it says.
 - `locked`: the lock screen is there. iOS says so a second and a half after the button is pressed.
 
 It is asked all the time: it takes a few milliseconds.

@@ -2,7 +2,7 @@ import UIKit
 import os
 
 /// What the phone tells of itself: the app in front, how it is turned and what has the keyboard. It is asked each time, and nothing of it is
-/// kept but the names of the apps.
+/// kept but the names of the apps and which field had the keyboard last.
 final class Phone {
     /// Of the upright screen, in points.
     private let size: CGSize
@@ -12,6 +12,8 @@ final class Phone {
     private let names = OSAllocatedUnfairLock(initialState: [String: String]())
     /// The keyboard that is on the screen, if it is known that it does not say who has it.
     private let secret = OSAllocatedUnfairLock(initialState: "")
+    /// Who said last that it has the keyboard that is on the screen, and in which app. No password.
+    let lastFocus = OSAllocatedUnfairLock<(app: Int32, focus: Focus)?>(uncheckedState: nil)
     /// How long a keyboard is given to say who has it, in seconds. One that has just come out takes a little.
     private static let patience = 0.5
 
@@ -102,9 +104,11 @@ final class Phone {
             switch try keyboard(in: process, heardBy: found["ResponderElement"], turned: turn, until: limit) {
             case .free:
                 secret.withLock { $0 = "" }
+                lastFocus.withLockUnchecked { $0 = nil }
                 return (name, nil)
             case .of(let focus):
                 secret.withLock { $0 = "" }
+                lastFocus.withLockUnchecked { $0 = focus.element.isSecure ? nil : (process, focus) }
                 return (name, focus)
             case .secret(let focus):
                 // It is waited for only once, and not each time that this is asked.

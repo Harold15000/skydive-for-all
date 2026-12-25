@@ -27,6 +27,8 @@ typedef void (^HandReply)(id _Nullable value, NSError *_Nullable error);
 @property (readonly) NSString *hint;
 /// What whoever made the app calls it, the same in every language. Only in a tree, and often empty.
 @property (readonly) NSString *mark;
+/// The class of the view. Only out of a tree.
+@property (readonly) NSString *view;
 /// In the points of its window. Those of the app in front are the ones of the screen as it is seen.
 @property (readonly) CGRect frame;
 /// The number of its window, or 0 if it is not known. What is in a web page does not say it: in a tree, it has that of what it is in.

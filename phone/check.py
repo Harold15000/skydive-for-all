@@ -4,8 +4,8 @@
 is not so.
 
   check.py --link FILE               all that can be known without knowing what is on the screen. It changes nothing there.
-  check.py --link FILE --simulator   on a Mac, besides, a trip through Settings, Safari, Contacts and Maps of that simulator, which has to
-                                     be one of iOS 27 in English. Maps ends without permission for the location.
+  check.py --link FILE --simulator   on a Mac, besides, a trip through Settings, Safari, Contacts, Reminders and Maps of that simulator, which
+                                     has to be one of iOS 27 in English. Maps ends without permission for the location.
   check.py --link FILE --answers     only whether the hand answers. If it does, nothing is said.
 
 Nobody else can be speaking with that hand meanwhile. It needs Python 3.9, and nothing else."""
@@ -33,8 +33,8 @@ STATE = {"app": {"id": str, "name": str, "pid": int}, "size": [NUMBER], "scale":
 CONTROLS = {"Button", "Hyperlink", "MenuItem", "CheckBox", "RadioButton", "TabItem", "ListItem", "Edit", "ComboBox", "Slider"}
 ROLES = CONTROLS | {"Key", "Keyboard", "Document", "List", "Pane", "Text", "Image", "Group"}
 NOBODY = {"id": "0.0", "role": "Button", "label": "Nothing is called so", "frame": [1, 1, 1, 1]}
-HOME, SETTINGS, SAFARI, CONTACTS, MAPS = (
-    "com.apple.springboard", "com.apple.Preferences", "com.apple.mobilesafari", "com.apple.MobileAddressBook", "com.apple.Maps")
+HOME, SETTINGS, SAFARI = "com.apple.springboard", "com.apple.Preferences", "com.apple.mobilesafari"
+CONTACTS, MAPS, REMINDERS = "com.apple.MobileAddressBook", "com.apple.Maps", "com.apple.reminders"
 
 contract, simulator, ending = [], [], []
 
@@ -1029,6 +1029,25 @@ def password(sim):
 
 
 @check(simulator)
+def passcode(sim):
+    """a keyboard that does not say who has it, as that of the code of Screen Time, is taken for that of a password"""
+    sim.start(SETTINGS)
+    for name in ("Screen Time", "Manage Screen Time", "Lock Screen Time Settings"):
+        sim.tap(name)
+        sim.rest()
+    focus = wait("the keyboard", lambda: sim.hand.state()["focus"], 3)
+    if not focus["secure"] or focus["label"]:
+        raise Wrong(f"this has the keyboard: {short(focus)}")
+    no, (x, y) = (403, "secure_field", "POST"), middle(focus)
+    sim.hand.refuses(*no, "/v1/type", {"text": "1"})
+    sim.hand.refuses(*no, "/v1/key", {"key": "1"})
+    sim.hand.refuses(*no, "/v1/touch", {"fingers": [[[x, y, 0], [x, y, 30]]]})
+    if not any(left <= x <= left + w and top <= y <= top + h for left, top, w, h in places(sim.hand.screen().headers.get("x-cover"))):
+        raise Wrong("it does not say that the keys are to be covered")
+    sim.tap("Close")
+
+
+@check(simulator)
 def choices(sim):
     """the box and the radio buttons of a page are given as such, with which ones are on, and where a touch changes them"""
     sim.open_page()
@@ -1138,6 +1157,34 @@ def contact(sim):
 
 
 @check(simulator)
+def reminder(sim):
+    """a menu that opens over the keyboard of a reminder is no password, and when it closes the title has the keyboard again"""
+    sim.start(REMINDERS)
+    sim.tap("New Reminder")
+    title = sim.focus("Title")
+    sim.type("buy", into=title)
+    sim.tap("Date & Time")
+    sim.find("Tomorrow")
+
+    def still(seconds):
+        """Whether the title has the keyboard all this time, and there is nothing to cover."""
+        limit = time.monotonic() + seconds
+        while time.monotonic() < limit:
+            focus, headers = sim.hand.state()["focus"], sim.hand.screen().headers
+            if not focus or focus["id"] != title["id"] or "x-cover" in headers:
+                raise Wrong(f"{short(focus)} has the keyboard, and {headers.get('x-cover') or 'nothing'} is to be covered")
+
+    still(1.5)
+    sim.tap("Tomorrow")
+    still(1.5)
+    sim.type(" milk", into=title)
+    if sim.value() != "buy milk":
+        raise Wrong(f"what is typed then does not get to the title: {sim.value()!r}")
+    sim.tap("Cancel")
+    sim.tap("Discard Changes")
+
+
+@check(simulator)
 def notice(sim):
     """with a notice of the system on top, it is the home screen that is in front, and its buttons are given"""
     sim.simctl("privacy", sim.id, "reset", "location", MAPS)
@@ -1188,7 +1235,7 @@ def as_it_was(sim):
         if left > 1:
             sim.rest()
     # What they had half done goes with them.
-    for app in (SAFARI, SETTINGS, CONTACTS, MAPS):
+    for app in (SAFARI, SETTINGS, CONTACTS, MAPS, REMINDERS):
         subprocess.run(["xcrun", "simctl", "terminate", sim.id, app], capture_output=True, timeout=60)
     sim.hand.order("/v1/button", button="home")
     sim.in_front(HOME)

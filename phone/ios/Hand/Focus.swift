@@ -4,6 +4,8 @@ import UIKit
 extension Phone {
     struct Focus {
         let element: Element
+        /// How the phone finds it again.
+        let handle: Any
         /// What is written in it.
         let text: String
         /// Where the keyboard is on the screen, only for a password: `.null` if there is one and that is not known. Null also with one of metal.
@@ -51,8 +53,29 @@ extension Phone {
 
         guard let keyboard else { return .free }
         let frame = try place(keyboard, in: app, windows, until: limit)
+        if let focus = try fieldUnderAMenu(in: app, of: keyboard, at: frame, windows, until: limit) { return .of(focus) }
         let element = Element(keyboard: keyboard.key, frame.isNull ? turn.screen : frame)
-        return .secret(Focus(element: element, text: "", keyboard: frame, process: keyboard.process))
+        return .secret(Focus(element: element, handle: keyboard.element, text: "", keyboard: frame, process: keyboard.process))
+    }
+
+    /// The field that had the keyboard a moment ago, if it still does. A menu that opens from what an app puts over the keyboard, such as the bar of a
+    /// reminder, makes iOS say that nobody has it, until more than a second after the menu has gone. What is typed goes on going to the field: it
+    /// says that the cursor is in it, and over its window there are only the keyboard and that menu. What takes the keyboard without saying so, as
+    /// the code that an app asks for, either takes the cursor away from the field or comes in a window that covers it.
+    private func fieldUnderAMenu(in app: Int32, of keyboard: HandNode, at frame: CGRect, _ windows: Windows, until limit: Limit) throws -> Focus? {
+        guard let last = lastFocus.withLockUnchecked({ $0 }), last.app == app, !frame.isNull else { return nil }
+        // It may not be there any more.
+        let again = { try self.focus(last.focus.handle, of: last.focus.process, in: app, windows, until: limit) }
+        guard let focus = try unlessFailed(again) ?? nil, focus.element.hasCursor, !focus.element.isSecure else { return nil }
+        guard let window = try window(of: focus.handle, until: limit) else { return nil }
+        let places = [0.2, 0.5, 0.8].map { CGPoint(x: frame.midX, y: frame.minY * $0) }
+        let onTop = try onTop(places, in: app, turned: windows.turn, until: limit)
+        let isAlone = try onTop.allSatisfy { one in
+            try outwards(from: one, until: limit) { node in
+                (node.window != 0 && [window, keyboard.window].contains(node.window)) || node.view == "_UIContextMenuContainerView" ? true : nil
+            } ?? false
+        }
+        return isAlone && onTop.count == places.count ? focus : nil
     }
 
     /// All that comes out with the keyboard and covers what was there: also the words that it proposes, and what an app puts over it. Null if there
@@ -91,11 +114,11 @@ extension Phone {
         if element.isSecure, !isPlaced || !element.frame.isSound { element.frame = windows.turn.screen }
         let text = node.value == node.hint ? "" : node.value
         // Only when it matters: an app with a long list takes 40 ms to say that it has no keyboard, and this is asked all the time.
-        if element.isField, !element.isSecure { return Focus(element: element, text: text, keyboard: nil, process: process) }
+        if element.isField, !element.isSecure { return Focus(element: element, handle: responder, text: text, keyboard: nil, process: process) }
         let keyboard = try activeKeyboard(of: process, until: limit)
         guard element.isField || keyboard != nil else { return nil }
         let frame = try keyboard.map { try place($0, in: app, windows, until: limit) }
-        return Focus(element: element, text: text, keyboard: frame, process: process)
+        return Focus(element: element, handle: responder, text: text, keyboard: frame, process: process)
     }
 
     private func activeKeyboard(of process: Int32, until limit: Limit) throws -> HandNode? {
