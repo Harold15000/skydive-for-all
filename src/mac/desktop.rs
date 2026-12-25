@@ -26,7 +26,9 @@ use objc2_core_foundation::{CFArray, CFBoolean, CFHash, CFRetained, CFString, CF
 use objc2_core_graphics::{
     CGEvent, CGWindowLevelForKey, CGWindowLevelKey, CGWindowListCopyWindowInfo, CGWindowListOption, kCGNullWindowID,
 };
-use objc2_foundation::{NSArray, NSBundle, NSDictionary, NSError, NSFileManager, NSNumber, NSString, NSURL};
+use objc2_foundation::{
+    NSActivityOptions, NSArray, NSBundle, NSDictionary, NSError, NSFileManager, NSNumber, NSProcessInfo, NSString, NSURL,
+};
 
 use super::Sendable;
 use super::capture::MacFrames;
@@ -364,6 +366,16 @@ pub fn use_window_at(at: Point, hand_over: &dyn Fn()) -> Result<(), Rejection> {
     // A panel that hides with its app comes back with it, and can be over the window. If nothing answers, the click goes.
     let is_other = window_at(at).is_some_and(|now| now != window && is(&now, "AXRole", "AXWindow"));
     if is_other { Err(Rejection::WindowChanged) } else { Ok(()) }
+}
+
+/// macOS puts an app to sleep when nobody sees it do anything (App Nap): its waits of milliseconds take seconds, and all of them end
+/// at once when something comes in. This one can look like that while it waits for the model, above all if it does not draw its face.
+/// From here on it stays awake until it ends. The Mac can go to sleep all the same.
+pub fn stay_awake() {
+    let options = NSActivityOptions::UserInitiatedAllowingIdleSystemSleep;
+    let activity = NSProcessInfo::processInfo().beginActivityWithOptions_reason(options, &ns("It listens to the user and works for them"));
+    // It would end with it.
+    std::mem::forget(activity);
 }
 
 fn ns(text: &str) -> Retained<NSString> {
