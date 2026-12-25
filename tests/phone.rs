@@ -539,29 +539,47 @@ fn a_task_does_not_end_because_an_app_takes_too_long() {
     assert_eq!(opens_notes(8_000.0, 8_300.0, "open_app Notes\n---\nwait 4000\n---\nclick@ 340 82"), ["not_in_front"]);
 }
 
-/// The model can say that it is done as soon as it opens an app. It is told to go on with what is missing, however long that app took to
-/// come, and whatever was moving before on the screen.
+/// The model says that it is done as soon as it opens an app, which takes this long to come, as each picture does. It is told to go on with
+/// what is missing.
+fn goes_on_after_opening(comes_ms: f64, has_just_moved: bool, pictures_ms: f64) {
+    let mut app = Session::start(|phone| {
+        notes(phone);
+        phone.open(HOME);
+        // From one to the other all the screen changes, as on a real one.
+        phone.show(vec![Item::new("Image", "Wallpaper", [0.0, 0.0, 402.0, 874.0])]);
+    });
+    if has_just_moved {
+        // It looks at the screen while the person does something there.
+        app.phone().slide(1_200.0);
+        app.task("wait 1300\ndone");
+    }
+    {
+        let mut phone = app.phone();
+        (phone.answers_ms, phone.opens_ms, phone.pictures_ms) = (20.0, comes_ms, pictures_ms);
+        phone.before_the_next_order(move |phone| phone.later(comes_ms, |phone| phone.slide(700.0)));
+    }
+    let end = app.task("open_app Notes\ndone\n---\nclick@ 340 82\ndone\n---\ndone");
+    assert_eq!(app.fake.done(), [format!("open {NOTES}").as_str(), "tap Done"], "{end}");
+    assert_eq!(end["end"], "finished", "{end}");
+}
+
 #[test]
 fn a_task_that_is_given_for_done_too_soon_goes_on() {
-    for (comes_ms, has_just_moved) in [(10.0, false), (10.0, true), (2_400.0, true)] {
-        let mut app = Session::start(|phone| {
-            notes(phone);
-            phone.open(HOME);
-        });
-        if has_just_moved {
-            // It looks at the screen while the person does something there.
-            app.phone().slide(1_200.0);
-            app.task("wait 1300\ndone");
-        }
-        {
-            let mut phone = app.phone();
-            (phone.answers_ms, phone.opens_ms) = (20.0, comes_ms);
-            phone.before_the_next_order(move |phone| phone.later(comes_ms, |phone| phone.slide(700.0)));
-        }
-        let end = app.task("open_app Notes\ndone\n---\nclick@ 340 82\ndone\n---\ndone");
-        assert_eq!(app.fake.done(), [format!("open {NOTES}").as_str(), "tap Done"], "{comes_ms} {has_just_moved}: {end}");
-        assert_eq!(end["end"], "finished", "{end}");
-    }
+    goes_on_after_opening(10.0, false, 0.0);
+}
+
+/// Whatever was moving before on the screen.
+#[test]
+fn a_task_that_is_given_for_done_too_soon_goes_on_after_something_that_moved() {
+    goes_on_after_opening(10.0, true, 0.0);
+    goes_on_after_opening(2_400.0, true, 0.0);
+}
+
+/// By the time that there is one more picture, the one before is too old, and what there is on the screen is not known.
+#[test]
+fn a_task_that_is_given_for_done_too_soon_goes_on_when_pictures_are_slow() {
+    goes_on_after_opening(10.0, false, 300.0);
+    goes_on_after_opening(10.0, false, 350.0);
 }
 
 /// What a touch opens can keep the phone busy, and for a while there is no picture of it. What comes after it in the same reply is still
