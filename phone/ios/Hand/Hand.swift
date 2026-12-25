@@ -7,6 +7,8 @@ final class Hand: XCTestCase {
 
     func testHand() throws {
         continueAfterFailure = true
+        // Writing to who has left would end the program.
+        signal(SIGPIPE, SIG_IGN)
         if let why = HandKept() { return Hand.leave("what is seen on the screen would stay on the phone: \(why)") }
         let environment = ProcessInfo.processInfo.environment
         guard let token = environment["SKYDIVE_TOKEN"], token.utf8.count >= Hand.shortestToken else {

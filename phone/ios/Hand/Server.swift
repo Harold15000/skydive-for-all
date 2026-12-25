@@ -29,10 +29,11 @@ final class Server {
             guard socket >= 0 else {
                 let why = errno
                 usleep(100_000)
-                // iOS takes the socket away from an app that it had stopped: another one is made.
-                if [EBADF, EINVAL, ENOTSOCK, EOPNOTSUPP].contains(why), let other = try? listen() {
-                    close(listener)
-                    listener = other
+                // iOS takes the socket away from an app that it had stopped: another one is made, for as long as it takes. The old one is let go
+                // first, or it could still have the port.
+                if [EBADF, EINVAL, ENOTSOCK, EOPNOTSUPP, ECONNABORTED].contains(why) {
+                    if listener >= 0 { close(listener) }
+                    listener = (try? listen()) ?? -1
                 }
                 continue
             }
