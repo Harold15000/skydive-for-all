@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use super::door::{SkydiveHost, skydive_ask, skydive_free, skydive_start};
-use super::words;
+use super::{TOO_SOON, words};
 use crate::app::NoVoice;
 use crate::core::rejection::Rejection;
 use crate::locale::Locale;
@@ -337,12 +337,14 @@ fn to_open_the_app_stops_what_it_does_and_it_can_go_on() {
         app.task(&format!("wait 3000\n---\n{PRESS_DONE}"));
         app.shows("Checking");
         assert!(app.fake.wait_for(|phone| phone.app().id == NOTES));
-        std::thread::sleep(Duration::from_millis(300));
+        std::thread::sleep(2 * TOO_SOON);
         app.phone().open(OWN);
         assert_eq!(app.shows("Paused"), "You came back to the app.");
         assert_eq!(ask(json!({"what": "screen"}))["resumable"], true);
         assert_eq!(app.fake.done(), ["app of before"], "nothing is done with the app in front");
 
+        // Nobody touches the button before the app is seen.
+        assert!(app.fake.wait_for_pictures());
         app.mark();
         ask(json!({"what": "continue"}));
         app.shows("Done");
