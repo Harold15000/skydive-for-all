@@ -164,6 +164,8 @@ pub struct Front {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct State {
     pub app: Front,
+    /// The one that is still seen behind what is in front, if that is of the system.
+    pub under: Option<Front>,
     #[serde(flatten)]
     pub look: Look,
     #[serde(rename = "locked")]
@@ -200,6 +202,8 @@ pub struct Shot {
     pub look: Look,
     /// The identifier of the app in front.
     pub app: String,
+    /// The one of the app that is still seen behind it, if what is in front is of the system.
+    pub under: Option<String>,
     /// What must not be seen in it, in points: it has to be painted over before it is kept anywhere.
     pub cover: Vec<Rect>,
     /// Where the keyboard is, in points, if it is on the screen.
@@ -385,7 +389,8 @@ impl Answer {
         let keyboard = self.header("x-keyboard").and_then(rect);
         let look = Look { size: size.into(), scale, turn: self.header("x-turn")?.parse().ok()? };
         let (hash, app) = (self.header("x-hash")?.to_string(), self.header("x-app")?.to_string());
-        Some(Shot { jpeg: (self.status == 200).then_some(self.body), hash, look, app, cover, keyboard, asked_at })
+        let under = self.header("x-under").map(String::from);
+        Some(Shot { jpeg: (self.status == 200).then_some(self.body), hash, look, app, under, cover, keyboard, asked_at })
     }
 }
 

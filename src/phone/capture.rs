@@ -46,8 +46,6 @@ const NOTED_MS: f64 = 50.0;
 const LEAVES_MS: f64 = 900.0;
 /// An app that has just been opened can take a while to say its name. This much later, its identifier has to do.
 const NAMELESS_MS: f64 = 1_500.0;
-/// The home screen. With a notice of the system over an app, iOS says that it is this too.
-const HOME: &str = "com.apple.springboard";
 const GREY: u8 = 128;
 
 /// The capture of the phone. What goes wrong with it, in words for the user, is its `last_error`.
@@ -194,7 +192,7 @@ struct Watch {
 
 impl Watch {
     fn new(link: Arc<Link>, hands: Arc<Hands>, lost_at: Arc<Moment>) -> Watch {
-        let curtain = Curtain { link: link.clone(), hands: hands.clone(), cleared: HashSet::new(), nameless: None, hidden: None };
+        let curtain = Curtain { link: link.clone(), cleared: HashSet::new(), nameless: None, hidden: None };
         Watch { link, hands, lost_at, curtain, hash: None, shown: None, page: Page::default() }
     }
 
@@ -361,7 +359,6 @@ fn painted(jpeg: &[u8], shot: &Shot) -> Result<Bgra, String> {
 /// What keeps the apps that are off limits from being seen.
 struct Curtain {
     link: Arc<Link>,
-    hands: Arc<Hands>,
     /// The identifiers of those that can be seen, as their names say.
     cleared: HashSet<String>,
     /// The one in front has not said its name yet, since then.
@@ -369,10 +366,9 @@ struct Curtain {
     hidden: Option<Hidden>,
 }
 
-/// An app that is off limits is in front, or was and could still be seen.
+/// An app that is off limits is seen, or was in the last picture and could still be.
 struct Hidden {
-    since: f64,
-    /// The first picture with another one in front.
+    /// The first picture with another one.
     left: Option<f64>,
 }
 
@@ -380,16 +376,16 @@ impl Curtain {
     /// What can be shown of this picture. None: nothing for now, since it is not known what is in it.
     fn view(&mut self, shot: &Shot) -> Option<View> {
         let at = shot.asked_at;
-        if self.is_off_limits(&shot.app, at)? {
-            self.hidden.get_or_insert(Hidden { since: at, left: None }).left = None;
+        // A notice of the system lets the one behind it be seen.
+        let mut is_hidden = self.is_off_limits(&shot.app, at)?;
+        if let Some(under) = &shot.under {
+            is_hidden |= self.is_off_limits(under, at)?;
+        }
+        if is_hidden {
+            self.hidden = Some(Hidden { left: None });
             return Some(View::Grey);
         }
         if let Some(hidden) = &mut self.hidden {
-            // The notice of the system lets it be seen behind. If it is the home screen, somebody has gone there.
-            let is_sent_away = |last: Asked| last.opens && last.done.is_some_and(|done| done > hidden.since);
-            if shot.app == HOME && hidden.left.is_none() && !self.hands.last().is_some_and(is_sent_away) {
-                return Some(View::Grey);
-            }
             if at < *hidden.left.get_or_insert(at) + LEAVES_MS {
                 return None;
             }
@@ -422,7 +418,9 @@ impl Curtain {
 
     /// What it says that it is called, and what it is called in the list of apps.
     fn names(&self, id: &str) -> Vec<String> {
-        let its_own = self.link.state().ok().filter(|state| state.app.id == id).map(|state| state.app.name.clone());
+        let state = self.link.state().ok();
+        let told = state.iter().flat_map(|state| [Some(&state.app), state.under.as_ref()]).flatten();
+        let its_own = told.filter(|app| app.id == id).map(|app| app.name.clone());
         let listed = self.link.apps().unwrap_or_default().into_iter().find(|app| app.id == id).map(|app| app.name);
         its_own.into_iter().chain(listed).filter(|name| !name.is_empty()).collect()
     }
@@ -772,6 +770,37 @@ mod tests {
         assert!(!bench.has_been_seen(colour("Bank")));
     }
 
+    /// Nobody has looked yet when the notice comes up.
+    #[test]
+    fn what_is_behind_a_notice_is_hidden_from_the_first_picture_of_it() {
+        let bench = bench();
+        {
+            let mut phone = bench.fake.phone();
+            phone.open(PASSWORDS);
+            phone.show(vec![Item::button("Bank", DONE)]);
+            phone.notice("Battery low", &["OK"]);
+        }
+        assert!(is_grey(original(&bench.image())));
+        // The person goes to the home screen by hand.
+        {
+            let mut phone = bench.fake.phone();
+            phone.dismiss();
+            phone.open(HOME);
+        }
+        bench.until(|b| b.frames.latest().is_some_and(|frame| !is_grey(original(&frame))));
+        assert!(!bench.has_been_seen(colour("Bank")));
+    }
+
+    #[test]
+    fn the_apps_switcher_has_pages_of_all_of_them_and_is_not_seen() {
+        let bench = bench();
+        assert!(!is_grey(original(&bench.image())));
+        bench.fake.phone().is_switching = true;
+        bench.until(|b| b.frames.latest().is_some_and(|frame| is_grey(original(&frame))));
+        bench.fake.phone().is_switching = false;
+        bench.until(|b| b.frames.latest().is_some_and(|frame| !is_grey(original(&frame))));
+    }
+
     #[test]
     fn what_is_written_in_a_password_is_never_seen() {
         let bench = bench();
@@ -970,7 +999,7 @@ mod tests {
     fn a_picture_that_cannot_be_read_is_not_shown() {
         let look = Look { size: (40.0, 80.0), scale: 1.0, turn: 1 };
         let cover = vec![Rect::new(1.5, 2.5, 10.0, 10.0)];
-        let shot = Shot { jpeg: None, hash: "1".into(), look, app: NOTES.into(), cover, keyboard: None, asked_at: 1.0 };
+        let shot = Shot { jpeg: None, hash: "1".into(), look, app: NOTES.into(), under: None, cover, keyboard: None, asked_at: 1.0 };
         assert!(painted(b"nothing", &shot).unwrap_err().starts_with("the picture of the iPhone cannot be read"));
         let jpeg = Bgra::filled(40, 80, 200, 200, 200).jpeg(90);
         let image = painted(&jpeg, &shot).unwrap();

@@ -275,6 +275,8 @@ pub struct Phone {
     pub apps: Vec<App>,
     /// What the system shows over the app in front: a notice.
     pub over: Vec<Item>,
+    /// The apps switcher is open. It shows pages of any of them: here, what there is of the app in front.
+    pub is_switching: bool,
     /// The id of what has the keyboard.
     pub focus: Option<String>,
     /// Where the keyboard comes up when something takes it. None: it does not, as with one that is plugged in.
@@ -320,6 +322,7 @@ impl Phone {
             is_locked: false,
             apps: vec![App { id: HOME.into(), name: "Home Screen".into(), pid: 41, is_listed: false, items: Vec::new() }],
             over: Vec::new(),
+            is_switching: false,
             focus: None,
             keyboard: Some([0.0, 568.0, 402.0, 306.0]),
             lands_ms: 2.0,
@@ -384,9 +387,19 @@ impl Phone {
         self.apps.iter_mut().find(|a| a.id == self.front).expect("the app in front is one of the installed ones")
     }
 
-    /// The app in front, or the system: the one that has a notice up, and the one of the lock screen.
+    /// The app in front, or the system: the one that has a notice up, the one of the apps switcher and the one of the lock screen.
     fn told(&self) -> &App {
-        if self.is_locked || !self.over.is_empty() { &self.apps[0] } else { self.app() }
+        if self.is_locked || self.is_switching || !self.over.is_empty() { &self.apps[0] } else { self.app() }
+    }
+
+    /// The one that is still seen behind what is of the system: its identifier, its name and its process.
+    fn under(&self) -> Option<(&str, &str, u32)> {
+        match () {
+            () if self.is_locked => None,
+            () if self.is_switching => Some(("*", "", 0)),
+            () if self.over.is_empty() || self.front == HOME => None,
+            () => Some((&self.app().id, &self.app().name, self.app().pid)),
+        }
     }
 
     /// What the app in front shows from now on, in the place of what it showed.
@@ -666,6 +679,7 @@ impl Phone {
         let app = self.told();
         json!({
             "app": {"id": app.id, "name": app.name, "pid": app.pid}, "size": self.turned(), "scale": self.scale, "turn": self.turn,
+            "under": self.under().map(|(id, name, pid)| json!({"id": id, "name": name, "pid": pid})),
             "locked": self.is_locked, "focus": self.focused().map(Item::json),
         })
     }
@@ -1580,6 +1594,9 @@ impl Hand {
             let mut phone = self.phone();
             let [w, h] = phone.turned();
             let mut headers = vec![("X-Turn", phone.turn.to_string()), ("X-Size", format!("{w}x{h}")), ("X-App", phone.told().id.clone())];
+            if let Some((id, ..)) = phone.under() {
+                headers.push(("X-Under", id.to_string()));
+            }
             let told = |[x, y, w, h]: [f64; 4]| format!("{x},{y},{w},{h}");
             let cover: Vec<String> = phone.cover().into_iter().map(told).collect();
             if !cover.is_empty() {

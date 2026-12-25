@@ -81,7 +81,11 @@ impl PhoneDesktop {
     /// is: this is asked between two pieces of it.
     fn state(&self) -> Option<Arc<State>> {
         self.hands.rest(true, PATIENCE_MS);
-        let state = self.link.state().ok()?;
+        let mut state = self.link.state().ok()?;
+        // One that is off limits is still seen behind a notice of the system: the model gets it all in grey, and nothing is touched there.
+        if let Some(under) = state.under.clone().filter(|app| guard::is_off_limits(&app.id, &app.name)) {
+            Arc::make_mut(&mut state).app = under;
+        }
         self.meet(&state.app);
         Some(state)
     }

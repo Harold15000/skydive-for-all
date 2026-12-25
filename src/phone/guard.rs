@@ -21,6 +21,9 @@ static MET: RwLock<Vec<String>> = RwLock::new(Vec::new());
 const OF_THE_SYSTEM: &[&str] =
     &["com.apple.coreauthui", "com.apple.passbookuiservice", "com.apple.passbooksecureuiservice", "com.apple.passbookstub"];
 
+/// The apps switcher, which shows pages of any of them.
+const ANY: &str = "*";
+
 /// Anywhere in a word of the name or of the identifier: Bankinter, Kutxabank, com.bancomer.
 const IN_A_WORD: &[&str] = &[
     "bank", "banco", "banca", "banque", "sparkasse", "raiffeisen", "caixa", "wallet", "billetera", "keepass", "1password", "bitwarden",
@@ -39,7 +42,7 @@ pub fn is_off_limits(id: &str, name: &str) -> bool {
     if is_blocked_app(Os::Mac, Some(&id)) || is_met(&id) {
         return true;
     }
-    let is_one = KNOWN.contains(id.as_str()) || OF_THE_SYSTEM.contains(&id.as_str()) || sounds_like_one(&id, name);
+    let is_one = id == ANY || KNOWN.contains(id.as_str()) || OF_THE_SYSTEM.contains(&id.as_str()) || sounds_like_one(&id, name);
     if is_one {
         meet(id);
     }

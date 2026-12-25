@@ -306,6 +306,31 @@ fn an_app_that_is_off_limits_is_neither_opened_nor_seen_nor_touched() {
     assert!(is_alike(app.picture().at(340.0, 66.0), colour("Done")));
 }
 
+/// What is behind it is still seen, so that the model gets it all in grey: it would not know what it touches.
+#[test]
+fn a_notice_over_one_that_is_off_limits_is_neither_seen_nor_touched() {
+    let mut app = Session::start(|phone| {
+        phone.open(PASSWORDS);
+        phone.show(vec![Item::text("correct horse", [16.0, 120.0, 370.0, 44.0])]);
+        phone.notice("Battery low", &["OK"]);
+    });
+    app.task("click 200 477");
+    assert!(app.fake.orders().is_empty(), "{:?}", app.fake.orders());
+    assert_eq!(app.refusals(), ["blocked_app"]);
+    let picture = app.picture();
+    assert!(picture.all().iter().all(|colour| is_alike(*colour, picture.at(0.0, 0.0))), "it is seen");
+    // The apps switcher shows pages of any of them.
+    {
+        let mut phone = app.phone();
+        phone.dismiss();
+        phone.open(NOTES);
+        phone.is_switching = true;
+    }
+    app.task("click 200 477");
+    assert!(app.fake.orders().is_empty(), "{:?}", app.fake.orders());
+    assert_eq!(app.refusals(), ["blocked_app", "blocked_app"]);
+}
+
 #[test]
 fn the_last_button_of_a_purchase_is_for_the_person() {
     let mut app = Session::start(|phone| {
