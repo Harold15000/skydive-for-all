@@ -20,9 +20,9 @@ const OTHERS: &[([&str; 2], [&str; 2])] = &[
         ["Falta tu clave de OpenAI: haz clic aquí y ponla en Ajustes.", "Para empezar, pon tu clave de OpenAI en Ajustes."],
     ),
     (["You clicked.", "You came back to the app."], ["Hiciste clic.", "Volviste a la app."]),
-    (["Stopped: the computer is locked, and nothing is typed on the lock screen.", "The iPhone is locked."], [
+    (["Stopped: the computer is locked, and nothing is typed on the lock screen.", "The iPhone is locked, or its notices are open."], [
         "Paré: el ordenador está bloqueado, y no escribo en la pantalla de bloqueo.",
-        "El iPhone está bloqueado.",
+        "El iPhone está bloqueado, o tiene abiertos los avisos.",
     ]),
     (["before double-clicking", "before tapping twice"], ["antes de hacer doble clic", "antes de tocar dos veces"]),
     (["after double-clicking", "after tapping twice"], ["después de hacer doble clic", "después de tocar dos veces"]),

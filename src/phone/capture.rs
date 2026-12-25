@@ -1459,7 +1459,7 @@ mod tests {
         bench.fake.phone().is_locked = true;
         bench.until(|b| b.frames.latest().is_none());
         bench.until(|b| b.frames.last_error().is_some());
-        assert_eq!(bench.frames.last_error().unwrap(), "the iPhone is locked");
+        assert_eq!(bench.frames.last_error().unwrap(), crate::phone::link::LOCKED);
         assert_eq!(bench.frames.checked_at(), 0.0);
         bench.fake.phone().is_locked = false;
         assert!(is_alike(corner(&bench.image(), DONE), colour("Done")));

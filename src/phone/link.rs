@@ -44,7 +44,7 @@ const MOST_HEAD: usize = 16 * 1024;
 const MOST_BODY: usize = 16 * 1024 * 1024;
 const SHORTEST_TOKEN: usize = 32;
 
-pub const LOCKED: &str = "the iPhone is locked";
+pub const LOCKED: &str = "the iPhone is locked, or its notices are open";
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
@@ -1085,7 +1085,7 @@ mod tests {
         fake.phone().is_locked = true;
         let e = link.screen(None).unwrap_err();
         assert!(link.is_locked(), "it is known without asking again");
-        assert_eq!((link.state().unwrap().is_locked, e.for_user().as_str()), (true, "the iPhone is locked"));
+        assert_eq!((link.state().unwrap().is_locked, e.for_user().as_str()), (true, LOCKED));
         fake.phone().is_locked = false;
         link.screen(None).unwrap();
         assert!(!link.is_locked());

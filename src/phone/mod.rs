@@ -276,7 +276,7 @@ mod tests {
             let event = of_the_phone(Event::new(kind, 1).reason(reason), || Some(link::Trouble::Gone("it takes too long".into()).for_user()));
             (event.reason, event.note)
         };
-        assert_eq!(told(EventKind::Stopped, Rejection::SessionLocked), (None, Some("The iPhone is locked.".into())));
+        assert_eq!(told(EventKind::Stopped, Rejection::SessionLocked), (None, Some("The iPhone is locked, or its notices are open.".into())));
         let gone = "The iPhone does not answer: it takes too long.";
         assert_eq!(told(EventKind::Failed, Rejection::StreamStalled), (None, Some(gone.into())));
         // What does not end it, and what is of anything else, stays as it is.

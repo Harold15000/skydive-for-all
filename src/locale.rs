@@ -167,7 +167,7 @@ const SPANISH: &[(&str, &str)] = &[
         "Windows.Graphics.Capture is not available in this session",
         "Windows.Graphics.Capture no está disponible en esta sesión",
     ),
-    ("the iPhone is locked", "el iPhone está bloqueado"),
+    ("the iPhone is locked, or its notices are open", "el iPhone está bloqueado, o tiene abiertos los avisos"),
     (
         "the iPhone does not know this computer any more. Run phone/ios/start again",
         "el iPhone ya no conoce este ordenador. Ejecuta phone/ios/start otra vez",
