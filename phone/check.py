@@ -45,6 +45,10 @@ class Wrong(Exception):
     """Something is not as the contract says."""
 
 
+class Late(Wrong):
+    """The phone did not answer in time, as one that is busy opening an app may do."""
+
+
 def check(when):
     """What it is that is checked goes in the first line of what the function says of itself. It gives back what is worth telling, if any."""
     return lambda function: when.append(function) or function
@@ -152,7 +156,7 @@ class Hand:
         path += f"?{urlencode(query, quote_via=quote)}" if query else ""
         answer = self.ask("GET", path)
         if answer.status != 200:
-            raise Wrong(f"GET {path}: {told(answer)}")
+            raise (Late if answer.status == 504 else Wrong)(f"GET {path}: {told(answer)}")
         if shape is not None and not is_like(answer.json, shape):
             raise Wrong(f"GET {path}: it is not what it has to be: {short(answer.json)}")
         return answer.json
@@ -675,7 +679,10 @@ def wait(what, is_so, seconds=5.0):
     """What it gives as soon as it is something."""
     limit = time.monotonic() + seconds
     while True:
-        found = is_so()
+        try:
+            found = is_so()
+        except Late:
+            found = None
         if found:
             return found
         if time.monotonic() > limit:
@@ -787,13 +794,7 @@ class Simulator:
         self.in_front(app)
 
     def in_front(self, app, seconds=12.0):
-        """One that starts from nothing can be so busy that the phone does not answer in time."""
-
-        def is_there():
-            answer = self.hand.ask("GET", "/v1/state")
-            return answer.status == 200 and answer.json["app"]["id"] == app
-
-        wait(f"{app} in front", is_there, seconds)
+        wait(f"{app} in front", lambda: self.hand.state()["app"]["id"] == app, seconds)
         self.rest()
 
     def rest(self):
@@ -1344,12 +1345,15 @@ def notice(sim):
     sim.simctl("privacy", sim.id, "reset", "location", MAPS)
     sim.simctl("launch", "--terminate-running-process", sim.id, MAPS, "-AppleLanguages", "(en)")
     sim.find("Allow Once", 15)
-    sim.in_front(HOME)
-    names = [e["label"] for e in sim.hand.controls()]
-    if len(names) > 6:
-        raise Wrong(f"it also gives what is behind it: {names}")
-    sim.shows(MAPS)
-    sim.tap("Don\u2019t Allow")
+    try:
+        sim.in_front(HOME)
+        names = wait("the buttons of the notice", lambda: [e["label"] for e in sim.hand.controls()])
+        if len(names) > 6:
+            raise Wrong(f"it also gives what is behind it: {names}")
+        sim.shows(MAPS)
+    finally:
+        # Nothing else can be looked at while it is there.
+        sim.tap("Don\u2019t Allow")
     sim.in_front(MAPS)
     sim.shows(None)
     return ", ".join(names)
