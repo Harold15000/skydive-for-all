@@ -4,7 +4,7 @@
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -404,6 +404,25 @@ fn with_the_picture_it_says_where_the_keyboard_is() {
     assert_eq!(line.ask("/v1/screen").header("X-Keyboard"), Some("0,261,874,141"), "in the points of the screen as it is turned");
     fake.phone().hide_keyboard();
     assert_eq!(line.ask("/v1/screen").header("X-Keyboard"), None);
+}
+
+#[test]
+fn what_the_system_does_not_say_is_told_in_time() {
+    let fake = form();
+    let mut line = Line::with(&fake);
+    fake.phone().failing = vec!["/v1/state"];
+    fake.phone().unanswered = vec!["/v1/at"];
+    let mut said = |path: &str| {
+        let answer = line.ask(path);
+        (answer.status, answer.json()["error"].as_str().map(str::to_string))
+    };
+    assert_eq!(said("/v1/state"), (500, Some("failed".into())));
+    assert_eq!(said("/v1/at?x=1&y=1"), (504, Some("timeout".into())));
+    fake.phone().pictures_ms = 60_000.0;
+    let asked = Instant::now();
+    assert_eq!(said("/v1/screen"), (504, Some("timeout".into())));
+    assert!(asked.elapsed() < Duration::from_millis(2_500), "{:?}", asked.elapsed());
+    assert_eq!(said("/v1/controls"), (200, None));
 }
 
 #[test]

@@ -404,6 +404,19 @@ fn a_hand_that_stops_answering_does_not_leave_it_waiting() {
     assert_eq!(end["end"], "finished", "{end}");
 }
 
+/// An app that starts says nothing of itself for a while, and all that the hand can say then is that the system has failed.
+#[test]
+fn an_app_that_says_nothing_while_it_opens_is_asked_again() {
+    let mut app = Session::start(|phone| {
+        notes(phone);
+        phone.open(HOME);
+        phone.before_the_next_order(|phone| phone.start_for(1_000.0));
+    });
+    let end = app.task("open_app Notes\n---\nclick@ 340 82");
+    assert_eq!(end["end"], "finished", "{end}");
+    assert_eq!(app.fake.done(), [format!("open {NOTES}").as_str(), "tap Done"]);
+}
+
 #[test]
 fn locked_nothing_is_typed_and_it_says_so() {
     let mut app = Session::start(notes);

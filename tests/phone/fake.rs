@@ -58,6 +58,8 @@ const MOST_LETTERS: usize = 200;
 const MOST_LINEAGE: usize = 12;
 /// How long who has not shown the token yet can stay.
 const PATIENCE: Duration = Duration::from_secs(10);
+/// What the hand gives the system to answer a question.
+const LONGEST_QUESTION_MS: f64 = 2_000.0;
 /// The parts of an element, as they come back in `on` and `into`.
 const PARTS: [&str; 8] = ["id", "role", "label", "frame", "enabled", "selected", "secure", "lines"];
 const NAMED_KEYS: [&str; 10] = ["return", "tab", "space", "backspace", "delete", "escape", "left", "right", "up", "down"];
@@ -293,10 +295,13 @@ pub struct Phone {
     pub locks_ms: f64,
     /// How long the answer to a question is on its way.
     pub answers_ms: f64,
-    /// How long the phone takes to take a picture, of what there is when it is asked for. While an app opens, it can be busy.
+    /// How long the phone takes to take a picture, of what there is when it is asked for. While an app opens, it can be busy. With more
+    /// than what a question can take, there is a 504 by then.
     pub pictures_ms: f64,
     /// The questions that the system leaves without an answer, by their path: for them there is a 504.
     pub unanswered: Vec<&'static str>,
+    /// The ones that it fails, with a 500: all that are about the screen, for as long as an app that starts says nothing of itself.
+    pub failing: Vec<&'static str>,
     /// The identifier of the app in front, whatever the system shows over it.
     front: String,
     is_all_selected: bool,
@@ -333,6 +338,7 @@ impl Phone {
             answers_ms: 0.0,
             pictures_ms: 0.0,
             unanswered: Vec::new(),
+            failing: Vec::new(),
             front: HOME.into(),
             is_all_selected: false,
             last_key: None,
@@ -525,6 +531,12 @@ impl Phone {
     /// The size of the screen as it is turned.
     pub fn turned(&self) -> [f64; 2] {
         if self.turn > 2 { [self.size[1], self.size[0]] } else { self.size }
+    }
+
+    /// The app in front has just started: for this long, the system fails whatever is asked about the screen.
+    pub fn start_for(&mut self, for_ms: f64) {
+        self.failing = vec!["/v1/state", "/v1/screen", "/v1/at", "/v1/controls"];
+        self.later(for_ms, |phone| phone.failing.clear());
     }
 
     /// Something that happens by itself, after this long.
@@ -1558,6 +1570,9 @@ impl Hand {
         if phone.unanswered.contains(&request.path.as_str()) {
             return refusal(504, "timeout", "the system did not answer");
         }
+        if phone.failing.contains(&request.path.as_str()) {
+            return refusal(500, "failed", "there is no server of accessibility");
+        }
         let elements = |name: &str, all: Vec<Item>| said(200, &json!({name: all.iter().map(Item::json).collect::<Vec<_>>()}));
         match request.path.as_str() {
             "/v1/hello" => said(200, &json!({"hand": 1, "system": "iOS 27.0", "model": "iPhone18,1", "simulator": true})),
@@ -1605,7 +1620,10 @@ impl Hand {
             let keyboard = phone.keyboard_at().map(|place| ("X-Keyboard", told(place)));
             (phone.view(quality as u8), headers, keyboard, phone.pictures_ms)
         };
-        sleep(pictures_ms);
+        sleep(pictures_ms.min(LONGEST_QUESTION_MS));
+        if pictures_ms > LONGEST_QUESTION_MS {
+            return refusal(504, "timeout", "the system did not answer");
+        }
         // Drawing it takes a while, and the phone goes on meanwhile.
         let kept = lock(&self.pictures).iter().find(|(of, _)| *of == view).map(|(_, picture)| picture.clone());
         let shot = kept.unwrap_or_else(|| {
