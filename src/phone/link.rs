@@ -141,6 +141,14 @@ impl Element {
     }
 }
 
+/// Of all that there is at a point, what has to be there still when a finger goes down. The picture of a button has no name, and what goes
+/// in a list is not always the same. None: there is nothing to touch.
+pub fn mark(there: &[Element]) -> Option<&Element> {
+    let holds_others = |e: &Element| matches!(e.role.as_str(), "List" | "Pane" | "Document" | "Keyboard");
+    let is_told = |e: &&Element| !e.label.is_empty() && !holds_others(e);
+    there.iter().find(|e| e.is_control()).or_else(|| there.iter().find(is_told))
+}
+
 /// A rectangle as `[x, y, w, h]`.
 mod corners {
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -269,7 +277,7 @@ pub type Finger = Vec<(Point, f64)>;
 /// Something to do in the phone.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Order {
-    /// `on`: what has to be still under the first point.
+    /// `on`: what has to be still under the first point. None: nothing that can be touched.
     Touch { fingers: Vec<Finger>, on: Option<Element> },
     /// Where its finger goes down is not known until its turn comes.
     Scroll(Scroll),
@@ -285,21 +293,22 @@ pub enum Order {
 impl Order {
     /// How it is asked for on the phone as it is now, and how long it lasts, in ms.
     fn spoken(&self, link: &Link) -> Result<(&'static str, Value, f64), Trouble> {
-        let with = |mut body: Value, name: &str, element: &Option<Element>| {
-            if let Some(element) = element {
-                body[name] = json!(element);
-            }
-            body
-        };
         Ok(match self {
             Order::Touch { fingers, on } => {
                 let finger = |f: &Finger| f.iter().map(|(p, at)| [p.x, p.y, *at]).collect::<Vec<_>>();
                 let fingers: Vec<Vec<[f64; 3]>> = fingers.iter().map(finger).collect();
                 let lasts = fingers.iter().flatten().map(|[.., at]| *at).fold(0.0, f64::max);
-                ("/v1/touch", with(json!({"fingers": fingers}), "on", on), lasts)
+                // As null, it says that there was nothing.
+                ("/v1/touch", json!({"fingers": fingers, "on": on}), lasts)
             }
             Order::Scroll(scroll) => return scroll.touch(link)?.spoken(link),
-            Order::Type { text, into } => ("/v1/type", with(json!({"text": text}), "into", into), text.chars().count() as f64 * LETTER_MS),
+            Order::Type { text, into } => {
+                let mut body = json!({"text": text});
+                if let Some(into) = into {
+                    body["into"] = json!(into);
+                }
+                ("/v1/type", body, text.chars().count() as f64 * LETTER_MS)
+            }
             Order::Key { key, modifiers } => ("/v1/key", json!({"key": key, "modifiers": modifiers}), 0.0),
             Order::Home => ("/v1/button", json!({"button": "home"}), 0.0),
             Order::Open(id) => ("/v1/open", json!({"id": id}), 0.0),
@@ -757,7 +766,7 @@ mod tests {
     use std::net::TcpListener;
     use std::sync::atomic::AtomicUsize;
 
-    use super::super::bench::{DONE, TITLE};
+    use super::super::bench::{DONE, TITLE, element};
     use super::super::fake::{Fake, HOME, Item, NOTES, REMINDERS, SETTINGS};
     use super::super::jpeg;
     use super::*;
@@ -929,6 +938,21 @@ mod tests {
         assert!(matches!(&e, Trouble::Refused { status: 409, code, .. } if code == "moved"), "{e:?}");
         assert!(matches!(link.order(&Order::Open("none".into())), Err(Trouble::Refused { status: 404, .. })));
         assert_eq!(fake.done().len(), 5);
+    }
+
+    #[test]
+    fn what_has_to_be_there_still_is_what_tells_it_from_anything_else() {
+        let told = |there: &[(&str, &str)]| {
+            let there: Vec<Element> = there.iter().map(|(role, label)| element(role, label, DONE)).collect();
+            mark(&there).map(|e| format!("{} {}", e.role, e.label))
+        };
+        assert_eq!(told(&[("Image", ""), ("Button", "Reply"), ("Group", "Toolbar")]).as_deref(), Some("Button Reply"));
+        assert_eq!(told(&[("Text", "3"), ("ListItem", "Milk, 3"), ("List", "Groceries")]).as_deref(), Some("ListItem Milk, 3"));
+        // It does not say that it can be touched, and it could be.
+        assert_eq!(told(&[("Image", ""), ("Group", "A card"), ("Pane", "")]).as_deref(), Some("Group A card"));
+        for nothing in [&[][..], &[("List", "Groceries")], &[("Image", ""), ("Group", ""), ("Document", "A page")], &[("Keyboard", "")]] {
+            assert_eq!(told(nothing), None, "{nothing:?}");
+        }
     }
 
     #[test]

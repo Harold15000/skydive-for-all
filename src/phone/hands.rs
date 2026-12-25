@@ -382,7 +382,7 @@ fn note(log: &Log, entry: &Entry, began: f64, told: &Result<(), Trouble>) {
 mod tests {
     use std::sync::Weak;
 
-    use super::super::bench::{DONE, LONG, TITLE};
+    use super::super::bench::{DONE, LONG, TITLE, element};
     use super::super::fake::{Fake, Item, NOTES, SETTINGS};
     use super::super::link::Element;
     use super::*;
@@ -407,7 +407,7 @@ mod tests {
     fn touch(times: usize) -> Order {
         let place = Point::new(320.0, 80.0);
         let finger = |n| vec![(place, 120.0 * n as f64), (place, 120.0 * n as f64 + 40.0)];
-        Order::Touch { fingers: (0..times).map(finger).collect(), on: None }
+        Order::Touch { fingers: (0..times).map(finger).collect(), on: Some(element("Button", "Done", DONE)) }
     }
 
     fn text(text: &str, into: Option<&Element>) -> Order {

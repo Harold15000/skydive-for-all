@@ -7,7 +7,7 @@ use serde_json::json;
 
 use super::desktop::{PhoneDesktop, takes_text};
 use super::hands::{Failed, Hands};
-use super::link::{Element, Order, Trouble};
+use super::link::{Element, Order, Trouble, mark};
 use super::scroll::{Scroll, along};
 use crate::core::clock::now_ms;
 use crate::core::commands::{KeyChord, Modifier, PUNCTUATION};
@@ -107,7 +107,7 @@ impl PhoneInput {
         let there = self.desktop.seen_at(p)?;
         // The keyboard comes up, and what comes next is to write. The desktop waits for it.
         self.doing().can_turn_the_page = !there.iter().any(takes_text);
-        let touch = |fingers| Order::Touch { fingers, on: there.first().cloned() };
+        let touch = |fingers| Order::Touch { fingers, on: mark(&there).cloned() };
         let once = touch(vec![vec![(p, 0.0), (p, TAP_MS)]]);
         if is_again {
             self.hands.tap_again(once, touch(TWICE.map(|[down, up]| vec![(p, down), (p, up)]).to_vec()));
@@ -118,7 +118,7 @@ impl PhoneInput {
     }
 
     fn hold(&self, p: Point) -> Result<(), Rejection> {
-        let on = self.desktop.seen_at(p)?.first().cloned();
+        let on = mark(&self.desktop.seen_at(p)?).cloned();
         self.move_on(Order::Touch { fingers: vec![vec![(p, 0.0), (p, HOLD_MS)]], on });
         Ok(())
     }
@@ -171,7 +171,7 @@ impl InputSink for PhoneInput {
             // No finger is over a phone without touching it.
             InputAction::Move(_) => Ok(()),
             InputAction::DragDown(p) => {
-                let on = self.desktop.seen_at(*p)?.first().cloned();
+                let on = mark(&self.desktop.seen_at(*p)?).cloned();
                 self.doing().drag = Some(Drag { on, way: vec![*p], carries: false });
                 Ok(())
             }
@@ -267,6 +267,21 @@ mod tests {
         bench.does("click 340 82 right");
         assert_eq!(bench.done(), ["tap Done", "double Done", "hold Done"]);
         assert!(bench.fake.orders().iter().all(|order| matches!(&order.what, What::Touch { on: Some(on), .. } if on["label"] == "Done")));
+    }
+
+    /// Their pictures have no name, and are the same for whoever looks only at them.
+    #[test]
+    fn a_button_that_comes_in_the_place_of_another_is_not_touched() {
+        fn shows(phone: &mut fake::Phone, name: &str) {
+            phone.show(vec![Item::button(name, DONE), Item::new("Image", "", DONE).within(name)]);
+        }
+        let mut bench = bench_with(|phone| shows(phone, "Reply"));
+        bench.fake.phone().before_the_next_order(|phone| shows(phone, "Delete"));
+        bench.does("click 340 82");
+        assert_eq!(bench.done(), [""; 0]);
+        bench.looks();
+        bench.does("click 340 82");
+        assert_eq!(bench.done(), ["tap Delete"]);
     }
 
     /// Both come to the hands in the same way: only what the core asks in between tells one from the other.

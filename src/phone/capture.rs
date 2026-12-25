@@ -506,6 +506,7 @@ impl Curtain {
 mod tests {
     use std::sync::Mutex;
 
+    use super::super::bench::element;
     use super::super::fake::{Fake, HOME, Item, NOTES, PASSWORDS, REMINDERS, SECRET, SETTINGS, colour};
     use super::super::link::Order;
     use super::*;
@@ -636,7 +637,8 @@ mod tests {
 
     fn tap([x, y, w, h]: [f64; 4]) -> Order {
         let p = Point::new(x + w / 2.0, y + h / 2.0);
-        Order::Touch { fingers: vec![vec![(p, 0.0), (p, 50.0)]], on: None }
+        let on = ([x, y, w, h] == DONE).then(|| element("Button", "Done", DONE));
+        Order::Touch { fingers: vec![vec![(p, 0.0), (p, 50.0)]], on }
     }
 
     #[test]

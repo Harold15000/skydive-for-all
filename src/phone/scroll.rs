@@ -2,7 +2,7 @@
 //! the keyboard it would write a word, and a button that does not move with the page is pressed, or opens its menu, as soon as there is a
 //! finger on it. So what there is where it goes down is looked at when its turn comes, and it begins where it only moves the page.
 
-use super::link::{Element, Finger, Link, Order, Trouble};
+use super::link::{Element, Finger, Link, Order, Trouble, mark};
 use crate::core::geometry::Point;
 
 /// How long the finger waits before it goes, how long it takes, and how long it is still before it goes up. A scroll stops where the finger
@@ -108,7 +108,7 @@ impl Scroll {
         let to = Point::new(p.x, if self.lines > 0 { p.y - far } else { p.y + far });
         let every = SWEEP.iter().sum::<f64>() + LIFT_MS;
         let fingers = (0..times as usize).map(|n| along(&[p, to], n as f64 * every, SWEEP)).collect();
-        Order::Touch { fingers, on: there.first().cloned() }
+        Order::Touch { fingers, on: mark(there).cloned() }
     }
 }
 
@@ -171,7 +171,7 @@ pub fn along(way: &[Point], from: f64, [waits, moves, rests]: [f64; 3]) -> Finge
 mod tests {
     use std::cell::RefCell;
 
-    use super::super::bench::{self, bench, bench_with};
+    use super::super::bench::{self, ROWS, bench, bench_with};
     use super::super::fake::Item;
     use super::*;
     use crate::core::rejection::Rejection;
@@ -345,5 +345,17 @@ mod tests {
         bench.does("scroll 200 500 down 5");
         assert!(bench.done().is_empty() && bench.fake.orders().is_empty());
         assert_eq!(bench.run("scroll 200 500 down 5").reason(), Some(Rejection::Unavailable));
+    }
+
+    /// There was only a list without rows, and it is still there.
+    #[test]
+    fn what_comes_at_the_last_moment_is_not_touched() {
+        for line in ["scroll 200 500 down 5", "click 200 500", "click 200 500 right", "drag 200 500 200 300"] {
+            let mut bench = bench();
+            bench.fake.phone().before_the_next_order(|phone| _ = phone.put(Item::button("Pay", ROWS).within("Rows")));
+            bench.does(line);
+            assert!(bench.done().is_empty(), "{line}: {:?}", bench.done());
+            assert_eq!(bench.run("click 340 82").reason(), Some(Rejection::WindowChanged), "{line}");
+        }
     }
 }
