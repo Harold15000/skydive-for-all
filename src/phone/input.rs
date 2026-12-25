@@ -491,9 +491,7 @@ mod tests {
         assert_eq!(bench.run("click 200 142").code(), Some("stale"));
         assert_eq!(bench.done(), ["tap Done"]);
         // And with the field, nothing waits: it is to write there.
-        bench.looks();
-        bench.fake.phone().show(vec![Item::field("Title", TITLE)]);
-        bench.looks();
+        bench.changes(|phone| phone.show(vec![Item::field("Title", TITLE)]));
         bench.does("click 200 142");
         assert!(!bench.phone.sink.keys_held());
     }

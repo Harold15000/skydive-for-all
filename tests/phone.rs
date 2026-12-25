@@ -99,6 +99,8 @@ fn a_drag_is_a_swipe_and_what_is_held_is_taken_where_it_is_released() {
 
     app.phone().open(REMINDERS);
     app.phone().when_swiped("Row 3", |phone, _| _ = phone.put(Item::button("Delete", [322.0, 280.0, 80.0, 60.0])));
+    // It is another app now, and the model has to see it.
+    wait(300);
     app.task("drag 380 310 180 310\nclick_when Delete");
     assert_eq!(app.fake.done()[1..], ["swipe Row 3", "tap Delete"]);
 }
@@ -534,6 +536,23 @@ fn the_model_does_not_get_what_was_there_while_a_page_loaded() {
     let end = app.task("click@ {Add}\n---\nclick@ 200 425");
     assert_eq!(app.refusals(), [""; 0], "{end}");
     assert_eq!(app.fake.done(), ["tap Add", "tap Later"]);
+}
+
+/// What comes by itself while the phone is busy is in what the phone says before it is in a picture. Whoever chose to touch there had not
+/// seen it, and it could be anything: it is not touched.
+#[test]
+fn what_no_picture_has_shown_yet_is_not_touched() {
+    let mut app = Session::start(|phone| {
+        notes(phone);
+        phone.when_touched("Add", |phone| {
+            phone.later(1_000.0, |phone| phone.pictures_ms = 1_500.0);
+            phone.later(1_200.0, |phone| _ = phone.put(Item::button("Later", [100.0, 400.0, 200.0, 50.0])));
+            phone.later(4_000.0, |phone| phone.pictures_ms = 50.0);
+        });
+    });
+    let end = app.task("click@ {Add}\n---\nwait 1200\nclick@ 200 425");
+    assert_eq!(app.fake.done(), ["tap Add"], "{end}");
+    assert_eq!(app.refusals(), ["stale"], "{end}");
 }
 
 #[test]

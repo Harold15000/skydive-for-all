@@ -2,7 +2,7 @@
 //! has the gate closed and cannot wait: here it stays written, and a thread does it.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -25,6 +25,9 @@ pub const DONE_MS: f64 = 4_000.0;
 /// And then to give a picture. One that is busy with an app that starts can take seconds, or say meanwhile that it cannot. With the time to
 /// do it, less than what the core waits for a key to be up.
 pub const PICTURED_MS: f64 = 5_000.0;
+/// How long whoever asks for an image waits for it, at most. The phone gives one in less than a tenth of a second, and in a bit more than
+/// half of one when an app goes away. If it takes longer, up to `PICTURED_MS`, they have to ask again.
+pub const COMES_MS: f64 = 1_000.0;
 /// Until the screen is still, a picture of this long ago is not of now. There are several each second, but if the app is busy with what it
 /// has just opened the phone gives none meanwhile.
 pub const OLD_MS: f64 = 400.0;
@@ -188,6 +191,10 @@ pub struct Hands {
     comes_by: Moment,
     /// When it was said that nothing that was asked for was wanted any more.
     forgotten: Moment,
+    /// Since when somebody waits for a picture, to touch something.
+    wanted: Moment,
+    /// The phone is locked, or has gone away: it does not come back by itself.
+    is_gone: AtomicBool,
 }
 
 impl Hands {
@@ -195,8 +202,8 @@ impl Hands {
         let shared = Arc::new(Shared::default());
         let its_own = shared.clone();
         let _ = std::thread::Builder::new().name("phone-hands".into()).spawn(move || work(&its_own, &link, &log));
-        let [settled, pictured, comes_by, forgotten] = Default::default();
-        Arc::new(Hands { shared, settled, pictured, comes_by, forgotten })
+        let [settled, pictured, comes_by, forgotten, wanted] = Default::default();
+        Arc::new(Hands { shared, settled, pictured, comes_by, forgotten, wanted, is_gone: AtomicBool::default() })
     }
 
     /// Adds it after the rest. It does not wait.
@@ -295,6 +302,26 @@ impl Hands {
             of_afterwards.is_some_and(|done| at + OLD_MS < now_ms().min(done + SETTLES_MS))
         };
         if self.unsettled().is_some_and(is_past) { 0.0 } else { at }
+    }
+
+    /// Something is about to be touched, and a picture of how the screen is from then on is waited for. The next one is asked for right away.
+    pub fn want_picture(&self, from: f64) {
+        self.wanted.set(from);
+    }
+
+    /// Whether the picture that was asked for at `at` is too old for whoever waits for one.
+    pub fn wants_newer(&self, at: f64) -> bool {
+        self.wanted.get() > at
+    }
+
+    /// Whether the phone is locked or has gone away. The capture says it.
+    pub fn lose(&self, is_gone: bool) {
+        self.is_gone.store(is_gone, Ordering::SeqCst);
+    }
+
+    /// Until how long after there was none a picture can still come.
+    pub fn patience(&self) -> f64 {
+        if self.is_gone.load(Ordering::SeqCst) { COMES_MS } else { PICTURED_MS }
     }
 
     /// The screen shows already what this did, and is still. The capture says it.

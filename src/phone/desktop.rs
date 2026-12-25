@@ -3,8 +3,8 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use super::hands::{Hands, PICTURED_MS};
-use super::link::{App, Element, Front, Link, Order, State, Trouble};
+use super::hands::{HOME, Hands};
+use super::link::{App, Element, Front, Link, Order, State, Trouble, mark};
 use super::{apps, guard, row};
 use crate::core::clock::{now_ms, sleep_ms};
 use crate::core::desktop::{AppInfo, AppLaunch, Control, Desktop, plain_name};
@@ -50,6 +50,8 @@ struct Seen {
     apps: VecDeque<Front>,
     /// The process of the one that is there now, and since when.
     front: Option<(Pid, f64)>,
+    /// There was no picture of how the screen was when the core was about to compare it with what the model saw.
+    is_uncompared: bool,
 }
 
 impl PhoneDesktop {
@@ -128,10 +130,11 @@ impl PhoneDesktop {
         is_recent && touched.iter().any(opens_it) && !field.is_some_and(is_there)
     }
 
-    /// There is no image of how the screen is now, for whoever wants one since `from`, and there can still be: what was touched last can keep
-    /// the phone busy for seconds.
-    fn is_blind(&self, from: f64) -> bool {
-        self.frames.latest().is_none() && now_ms() < from + PICTURED_MS && !self.hands.has_forgotten_since(from)
+    /// Whoever waits for something since then has waited long enough, or nobody wants it any more. What was touched last can keep the phone
+    /// busy for seconds.
+    fn is_late(&self, from: f64) -> bool {
+        now_ms() >= from + self.hands.patience() || self.hands.has_forgotten_since(from)
+    }
     }
 }
 
@@ -265,6 +268,8 @@ impl Desktop for PhoneDesktop {
         let lineage = self.link.at(at).map_err(|trouble| unseen(&trouble));
         // Without the app, nobody can say that it is not one of those that are only for the person.
         let lineage = lineage.and_then(|all| if state.is_some() { Ok(all) } else { Err(Rejection::UnknownTarget) });
+        // Nor, if it has not been compared, that it is what the model saw.
+        let lineage = lineage.and_then(|all| if self.seen().is_uncompared { Err(Rejection::StreamStalled) } else { Ok(all) });
         let target = state.map_or_else(Target::default, |state| {
             target(lineage.as_deref().unwrap_or_default(), state.focus.as_ref(), &state.app)
         });
@@ -273,12 +278,24 @@ impl Desktop for PhoneDesktop {
     }
 
     /// There is none. The core asks for it before it compares the screen with what the model saw, if it is going to touch something: it is
-    /// the moment to wait until what was done last is on the screen. The keyboard that came up for a text covers what there was at the
-    /// bottom, and what a search proposes covers the rest.
+    /// the moment to wait until what was done last is on the screen, and for a picture of now. The keyboard that came up for a text covers
+    /// what there was at the bottom, and what a search proposes covers the rest. What comes by itself can cover anything.
     fn capsule_window(&self) -> Option<u64> {
-        while self.hands.is_settling() {
-            sleep_ms(5.0);
-        }
+        const STEP_MS: f64 = 5.0;
+        let from = now_ms();
+        self.hands.want_picture(from);
+        let is_seen = || self.frames.latest().is_some() && self.hands.pictured_at() >= from;
+        let is_uncompared = loop {
+            let is_still = !self.hands.is_settling();
+            if is_still && is_seen() {
+                break false;
+            }
+            if is_still && self.is_late(from) {
+                break true;
+            }
+            sleep_ms(STEP_MS);
+        };
+        self.seen().is_uncompared = is_uncompared;
         None
     }
 
@@ -301,7 +318,7 @@ impl Desktop for PhoneDesktop {
         let from = now_ms();
         let Some((mut state, mut now)) = self.keyboard() else { return Target::default() };
         // The core waits for it too, but less than the phone takes to say that the finger is up. And without an image it writes nothing.
-        while self.is_coming_to(state.focus.as_ref()) || self.is_blind(from) {
+        while !self.is_late(from) && (self.is_coming_to(state.focus.as_ref()) || self.frames.latest().is_none()) {
             sleep_ms(LOOK_EVERY_MS);
             let Some(later) = self.keyboard() else { return Target::default() };
             (state, now) = later;
@@ -538,7 +555,7 @@ mod tests {
 #[cfg(test)]
 mod with_a_phone {
     use super::super::bench::{DONE, TITLE, bench, bench_with, center};
-    use super::super::fake::{Item, REMINDERS, SETTINGS};
+    use super::super::fake::{self, HOME, Item, NOTES, REMINDERS, SETTINGS};
     use super::*;
     use crate::core::gate::{InputAction, InputSink};
 
@@ -761,6 +778,49 @@ mod with_a_phone {
         bench.looks();
         bench.does("click 340 82");
         assert_eq!(bench.done(), ["type Milk", "tap Done"]);
+    }
+
+    /// An app can change by itself at any moment, and the phone be busy just then.
+    #[test]
+    fn what_changed_while_there_were_no_pictures_is_not_touched() {
+        let gives_none = |phone: &mut fake::Phone| {
+            phone.failing = vec!["/v1/screen"];
+            phone.later(1_700.0, |phone| phone.failing.clear());
+        };
+        let is_slow = |phone: &mut fake::Phone| phone.pictures_ms = 1_500.0;
+        for (what, busy) in [("none", &gives_none as &dyn Fn(&mut fake::Phone)), ("slow", &is_slow)] {
+            let mut bench = bench();
+            busy(&mut bench.fake.phone());
+            sleep_ms(300.0);
+            bench.fake.phone().replace("Done", Item::button("Delete all", DONE));
+            assert_eq!(bench.run("click 340 82").reason(), Some(Rejection::StaleTarget), "{what}");
+            assert!(bench.done().is_empty(), "{what}");
+        }
+    }
+
+    /// Nobody has compared it with what the model saw.
+    #[test]
+    fn a_picture_that_comes_after_the_core_has_looked_is_of_no_use() {
+        let mut bench = bench();
+        {
+            let mut phone = bench.fake.phone();
+            phone.failing = vec!["/v1/screen"];
+            phone.answers_ms = 400.0;
+            phone.replace("Done", Item::button("Delete all", DONE));
+        }
+        let fake = bench.fake.clone();
+        let comes = std::thread::spawn(move || {
+            // While the phone says what there is under the finger.
+            while fake.asked("/v1/at") == 0 {
+                sleep_ms(2.0);
+            }
+            let mut phone = fake.phone();
+            phone.answers_ms = 0.0;
+            phone.failing.clear();
+        });
+        assert_eq!(bench.run("click 340 82").reason(), Some(Rejection::StreamStalled));
+        comes.join().unwrap();
+        assert!(bench.phone.frames.latest().is_some() && bench.done().is_empty());
     }
 
     /// It covers what the model saw at the bottom, and a key would write one more letter.

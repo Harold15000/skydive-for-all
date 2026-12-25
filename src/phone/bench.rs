@@ -5,7 +5,7 @@ use std::sync::Arc;
 use super::fake::{self, Fake, Item, NOTES, What};
 use super::link::{Address, Element, Place};
 use super::{Phone, SETTLE_MS, connect};
-use crate::core::clock::now_ms;
+use crate::core::clock::{now_ms, sleep_ms};
 use crate::core::commands::Step;
 use crate::core::desktop::{Desktop, Outcome};
 use crate::core::executor::{Around, Executor, StepContext};
@@ -13,7 +13,7 @@ use crate::core::gate::{Gate, InputSink};
 use crate::core::geometry::{Point, Rect};
 use crate::core::log::Log;
 use crate::core::os::Os;
-use crate::core::screen::settled;
+use crate::core::screen::{FrameSource, settled};
 
 pub const TITLE: [f64; 4] = [16.0, 120.0, 370.0, 44.0];
 pub const DONE: [f64; 4] = [300.0, 60.0, 80.0, 44.0];
@@ -85,6 +85,19 @@ impl Bench {
         let after = self.phone.sink.hands.last().map_or(0.0, |last| last.at) + SETTLE_MS;
         self.ctx = seen(&self.phone, self.ctx.run, self.ctx.turn + 1, after.max(now_ms()));
         self.phone.sink.check_listening().unwrap();
+    }
+
+    /// Something changes by itself, and the model gets an image of after that.
+    pub fn changes(&mut self, change: impl FnOnce(&mut fake::Phone)) {
+        change(&mut self.fake.phone());
+        let from = now_ms();
+        while self.phone.sink.hands.pictured_at() < from {
+            // It goes on for as long as somebody looks.
+            self.phone.frames.latest();
+            assert!(now_ms() - from < LONG);
+            sleep_ms(5.0);
+        }
+        self.looks();
     }
 
     /// All that the phone has done, once it has nothing else to do.

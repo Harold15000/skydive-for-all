@@ -8,9 +8,8 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::hands::{Asked, DONE_MS, HOME, Hands, Moment, PICTURED_MS};
+use super::hands::{Asked, COMES_MS, DONE_MS, HOME, Hands, Moment};
 use super::link::{Link, Look, Shot};
 use super::{SETTLE_MS, guard, jpeg};
 use crate::core::capture::{Capture, Shared, Trouble};
@@ -26,10 +25,7 @@ pub const MONITOR: &str = "phone";
 
 /// How long it goes on asking after the last time that somebody looked.
 const IDLE_CLOSE_MS: f64 = 15_000.0;
-/// How long whoever asks for an image waits for it, at most. The phone gives one in less than a tenth of a second, and in a bit more than
-/// half of one when an app goes away. If it takes longer, up to `PICTURED_MS`, they have to ask again.
-const COMES_MS: f64 = 1_000.0;
-/// The first one that asks for it then only waits this long: the core can have everything else held meanwhile, and a stop with it.
+/// The first one that asks for an image when there is none only waits this long: the core can have everything else held meanwhile, and a stop with it.
 const GLANCE_MS: f64 = 100.0;
 /// Whoever looks this soon after a gesture does not want to see what it does, but to go on: to write in the field that was touched.
 const AT_ONCE_MS: f64 = 200.0;
@@ -86,8 +82,8 @@ impl Displays for Phone {
     }
 
     fn capture(&self, monitor: &Monitor) -> Arc<dyn FrameSource> {
-        let lost = Arc::new(Lost::default());
-        lost.at.set(now_ms());
+        let lost = Arc::new(Moment::default());
+        lost.set(now_ms());
         let watch = Watch::new(self.link.clone(), self.hands.clone(), lost.clone());
         let capture = Capture::start(monitor.clone(), self.error.clone(), self.idle_ms, move |shared| watch.run(shared));
         let (looked_at, asked_since) = (Moment::default(), Moment::default());
@@ -107,20 +103,12 @@ fn monitor(look: Look) -> Monitor {
     Monitor { id: MONITOR.into(), name: "iPhone".into(), rect, width: pixels(w), height: pixels(h), scale: look.scale }
 }
 
-/// There are no pictures.
-#[derive(Default)]
-struct Lost {
-    /// Since when, if that was after the last one.
-    at: Moment,
-    /// The phone is locked, or has gone away: it does not come back by itself.
-    is_for_good: AtomicBool,
-}
-
 /// The capture, for someone who has just asked for something: what was known from before is not of afterwards.
 struct Screen {
     capture: Capture,
     hands: Arc<Hands>,
-    lost: Arc<Lost>,
+    /// Since when there are no pictures, if that was after the last one.
+    lost: Arc<Moment>,
     idle_ms: f64,
     /// When the last image was asked for.
     looked_at: Moment,
@@ -131,9 +119,8 @@ struct Screen {
 impl Screen {
     /// Since when there is no image of how the screen is now, and until when it is worth waiting for it. None: there is one.
     fn lacks(&self) -> Option<(f64, f64)> {
-        let (pictured, lost) = (self.hands.pictured_at(), self.lost.at.get());
+        let (pictured, lost, patience) = (self.hands.pictured_at(), self.lost.get(), self.hands.patience());
         let is_past = |at: f64| now_ms() - at > AT_ONCE_MS;
-        let patience = if self.lost.is_for_good.load(Ordering::SeqCst) { COMES_MS } else { PICTURED_MS };
         let last = self.hands.last();
         let since = last.as_ref().and_then(|last| last.done).unwrap_or_default().max(lost);
         match last {
@@ -153,7 +140,7 @@ impl FrameSource for Screen {
     fn latest(&self) -> Option<Arc<Frame>> {
         let now = now_ms();
         if self.looked_at.set(now) + self.idle_ms < now {
-            self.lost.at.set(now);
+            self.lost.set(now);
         }
         // This also has the pictures begin again.
         let mut image = self.capture.latest();
@@ -205,7 +192,7 @@ enum View {
 struct Watch {
     link: Arc<Link>,
     hands: Arc<Hands>,
-    lost: Arc<Lost>,
+    lost: Arc<Moment>,
     curtain: Curtain,
     /// Of the last picture that came: the same one does not come again.
     hash: Option<String>,
@@ -216,7 +203,7 @@ struct Watch {
 }
 
 impl Watch {
-    fn new(link: Arc<Link>, hands: Arc<Hands>, lost: Arc<Lost>) -> Watch {
+    fn new(link: Arc<Link>, hands: Arc<Hands>, lost: Arc<Moment>) -> Watch {
         let curtain = Curtain { link: link.clone(), cleared: HashSet::new(), nameless: None, hidden: None };
         Watch { link, hands, lost, curtain, hash: None, shown: None, page: Page::default(), front: Front::default() }
     }
@@ -244,7 +231,7 @@ impl Watch {
     fn look(&mut self, shared: &Shared) -> Result<(), String> {
         let (shot, view) = loop {
             let told = self.link.screen(self.hash.as_deref());
-            self.lost.is_for_good.store(told.as_ref().is_err_and(|trouble| !trouble.is_passing()), Ordering::SeqCst);
+            self.hands.lose(told.as_ref().is_err_and(|trouble| !trouble.is_passing()));
             let shot = told.map_err(|trouble| trouble.for_user())?;
             // Of another size, it is for the capture that there will be of the phone as it is turned now.
             let view = if monitor(shot.look).is_as(&shared.monitor) { self.curtain.view(&shot) } else { None };
@@ -288,7 +275,7 @@ impl Watch {
     /// There is nothing to show.
     fn close(&mut self, shared: &Shared) {
         if self.shown.take().is_some() {
-            self.lost.at.set(now_ms());
+            self.lost.set(now_ms());
         }
         shared.forget();
     }
@@ -324,7 +311,8 @@ impl Watch {
     }
 
     /// Until the next picture is of use to somebody. What has just been done is looked at right away, but for an app that opens: the phone
-    /// says that it has done it before the app comes, and what there would be is still the one of before.
+    /// says that it has done it before the app comes, and what there would be is still the one of before. And so is what is about to be
+    /// touched.
     fn pause(&self, shared: &Shared, asked: f64, is_well: bool) {
         const STEP_MS: f64 = 5.0;
         while shared.is_wanted() {
@@ -332,7 +320,7 @@ impl Watch {
             let is_done = || self.hands.last().is_some_and(|last| last.opens.is_none() && last.done.is_some_and(|done| done > asked));
             let waits = match () {
                 () if !is_well => CALM_MS,
-                () if is_done() => 0.0,
+                () if is_done() || self.hands.wants_newer(asked) => 0.0,
                 () if is_awaited() => SOON_MS,
                 () => CALM_MS,
             };
