@@ -229,9 +229,14 @@ impl Conversation {
         }
     }
 
-    /// Whether the user made it forget since the last time this was asked.
-    pub fn take_wiped(&self) -> bool {
-        std::mem::take(&mut self.lock().wiped)
+    /// Whether the user made it forget since the last time this was asked. If so, `forget` takes out what others have of it, and
+    /// `is_wiped` says so until it ends: whoever sends it looks there first, and would send it if that went out of step.
+    pub fn take_wiped(&self, forget: impl FnOnce()) -> bool {
+        let mut s = self.lock();
+        if s.wiped {
+            forget();
+        }
+        std::mem::take(&mut s.wiped)
     }
 
     /// The same, without telling that it was asked. Nothing is forgotten for looking at it: the file can come back, if
@@ -287,6 +292,9 @@ refer to. Only what is in quotes after a dash are the words of the user; the res
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     use super::*;
 
     const MIN: f64 = 60_000.0;
@@ -397,13 +405,36 @@ mod tests {
         assert!(file().contains("Marta") && !file().contains("secret"));
 
         // Without the file, nothing is left, and it is said once.
-        assert!(!c.take_wiped());
+        assert!(!c.take_wiped(|| ()));
         std::fs::remove_file(&path).unwrap();
         assert_eq!(c.text(2.6 * DAY, true), None);
-        assert!(c.take_wiped() && !c.take_wiped());
+        assert!(c.take_wiped(|| ()) && !c.take_wiped(|| ()));
         c.add(entry(2.6 * DAY, "new", "done"), true);
         c.clear();
-        assert!(c.take_wiped() && file().is_empty() && c.text(2.6 * DAY, true).is_none());
+        assert!(c.take_wiped(|| ()) && file().is_empty() && c.text(2.6 * DAY, true).is_none());
+    }
+
+    /// Who sends what was asked looks at this first.
+    #[test]
+    fn nobody_sees_it_as_settled_while_it_is_still_being_forgotten() {
+        let c = Arc::new(Conversation::in_memory());
+        c.clear();
+        let is_forgotten = Arc::new(AtomicBool::new(false));
+        let sees = std::thread::spawn({
+            let (c, is_forgotten) = (c.clone(), is_forgotten.clone());
+            move || {
+                while c.is_wiped() {
+                    sleep_ms(1.0);
+                }
+                is_forgotten.load(Ordering::SeqCst)
+            }
+        });
+        let forget = || {
+            sleep_ms(50.0);
+            is_forgotten.store(true, Ordering::SeqCst);
+        };
+        assert!(c.take_wiped(forget) && sees.join().unwrap());
+        assert!(!c.take_wiped(|| panic!("there is nothing new to forget")));
     }
 
     #[test]

@@ -1,8 +1,6 @@
 //! What is in the target and what is blocked. Port of `Safety.swift` and `SafetyPolicy.swift` from OVC (MIT, commit
 //! f343f64), with the Windows and Linux app and shortcut lists.
 
-use std::sync::Arc;
-
 use super::commands::{parse_chord, Command, KeyChord, Modifier};
 use super::geometry::{Point, Rect};
 use super::motion::{Moving, patch};
@@ -29,6 +27,40 @@ const DOCUMENT_ROLES: [&str; 2] = ["Document", "document text"];
 /// What lists, trees and tables are made of, as Windows and macOS call it. For them, the name of a file in a list is a field.
 const ITEM_ROLES: [&str; 6] = ["ListItem", "TreeItem", "DataItem", "AXRow", "AXCell", "AXList"];
 
+/// What does something with one click, as Windows and macOS call it. What a list has in it is not here: programs give it any name.
+const BUTTON_ROLES: [&str; 13] = [
+    "Button", "SplitButton", "MenuItem", "Hyperlink", "CheckBox", "RadioButton", "AXButton", "AXMenuButton", "AXPopUpButton",
+    "AXMenuItem", "AXLink", "AXCheckBox", "AXRadioButton",
+];
+
+/// What is at a point is called like the button that it is in, whatever is written or drawn in it: a browser says at first that
+/// there is a button, and then what it has in it. Without one, it is called like the first thing with a name, from the inside out.
+#[derive(Default)]
+pub struct Label {
+    name: String,
+    is_of_a_button: bool,
+}
+
+impl Label {
+    /// The next thing, from the inside out. Its name is only asked for if it counts.
+    pub fn add(&mut self, role: &str, name: impl FnOnce() -> String) {
+        let is_button = BUTTON_ROLES.contains(&role);
+        if self.is_of_a_button || !is_button && !self.name.is_empty() {
+            return;
+        }
+        let name = name();
+        if !name.is_empty() {
+            self.name = name;
+        }
+        // A button without a name is called like what is in it.
+        self.is_of_a_button = is_button && !self.name.is_empty();
+    }
+
+    pub fn into_name(self) -> String {
+        self.name
+    }
+}
+
 /// What the accessibility of the site where a command would act says. `element == None`: could not be determined, and
 /// the command runs anyway (the log records it).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -39,12 +71,15 @@ pub struct Target {
     pub element: Option<ElementRef>,
     /// The element and some ancestors, to relate a click with the focus that produced it.
     pub lineage: Vec<ElementRef>,
+    /// It is of a browser, which answers before its page does: this can be what is under a dialog.
+    pub is_of_a_browser: bool,
 }
 
 impl Target {
     pub fn with(element: ElementRef, lineage: Vec<ElementRef>, is_password: bool, label: String) -> Target {
         let lineage = if lineage.is_empty() { vec![element.clone()] } else { lineage };
-        Target { label, is_password: Some(is_password), pid: Some(element.pid), element: Some(element), lineage }
+        let (is_password, pid) = (Some(is_password), Some(element.pid));
+        Target { label, is_password, pid, element: Some(element), lineage, is_of_a_browser: false }
     }
 
     pub fn is_known(&self) -> bool {
@@ -86,6 +121,9 @@ impl Target {
         }
     }
 }
+
+/// The layer of the menus of macOS (`NSPopUpMenuWindowLevel`). The other systems have none there.
+pub const MENU_LAYER: i32 = 101;
 
 /// A window on screen, front to back. `layer` 0 are the normal ones; menus, panels, notifications, and layers above.
 #[derive(Clone, Debug, PartialEq)]
@@ -131,14 +169,15 @@ pub enum Verdict {
 const MIN_STILL_SHARE: f64 = 0.25;
 
 /// Quick check before the click against the newest frame already in memory. Never waits. `moving`: what was moving on
-/// its own when the model looked.
+/// its own when the model looked. `hidden`: the places of the image that are not of the page.
 pub fn quick_check(
     seen: &Frame,
-    latest: Option<&Arc<Frame>>,
+    latest: &Frame,
     pixel: Point,
     window_then: Option<&WindowStamp>,
     window_now: Option<&WindowStamp>,
     moving: &Moving,
+    hidden: &[Rect],
 ) -> Verdict {
     if window_now.is_some_and(|w| w.is_own) {
         return Verdict::OwnWindow;
@@ -146,11 +185,10 @@ pub fn quick_check(
     if window_then != window_now {
         return Verdict::WindowChanged;
     }
-    let Some(latest) = latest else { return Verdict::Clear(0.0) };
     if latest.geometry != seen.geometry {
         return Verdict::WindowChanged;
     }
-    match patch(seen, latest, pixel, moving) {
+    match patch(seen, latest, pixel, moving, hidden) {
         None => Verdict::Clear(0.0),
         Some(p) if p.all <= MAX_CHANGED_FRACTION => Verdict::Clear(p.all),
         Some(p) if p.still_share >= MIN_STILL_SHARE && p.still > MAX_CHANGED_FRACTION => Verdict::Stale(p.all),
@@ -343,11 +381,13 @@ pub fn is_blocked_chord(chord: &KeyChord) -> bool {
         || ALSO_BLOCKED_KEYS.read().unwrap_or_else(|e| e.into_inner()).iter().any(|b| b.blocks(chord))
 }
 
-/// Print Screen, or what the Mac has for it: the copy has all the screens. With `alt`, only the window in front.
-pub fn copies_every_screen(os: Os, chord: &KeyChord) -> bool {
+/// Print Screen, or what the Mac has for it, and the shortcuts to choose what to copy. With `alt`, Windows copies the window in
+/// front, but the desktop is one too, and it goes over all the screens.
+pub fn can_copy_any_screen(os: Os, chord: &KeyChord) -> bool {
+    let has_both = chord.has(Modifier::Win) && chord.has(Modifier::Shift);
     match os {
-        Os::Mac => chord.key == "3" && chord.has(Modifier::Win) && chord.has(Modifier::Shift),
-        _ => chord.key == "printscreen" && !chord.has(Modifier::Alt),
+        Os::Mac => has_both && matches!(chord.key.as_str(), "3" | "4" | "5"),
+        _ => chord.key == "printscreen" || has_both && chord.key == "s",
     }
 }
 
@@ -357,14 +397,49 @@ mod tests {
     use crate::core::commands::parse_chord;
 
     #[test]
-    fn what_copies_every_screen() {
-        let copies = |os, keys: &str| copies_every_screen(os, &parse_chord(keys).unwrap());
-        for keys in ["printscreen", "win+printscreen", "ctrl+printscreen"] {
+    fn a_click_is_called_like_the_button_and_not_like_what_is_in_it() {
+        let called = |things: &[(&str, &str)]| {
+            let mut label = Label::default();
+            things.iter().for_each(|(role, name)| label.add(role, || name.to_string()));
+            label.into_name()
+        };
+        for (things, name) in [
+            // The two answers of a browser.
+            (&[("Button", "Send")][..], "Send"),
+            (&[("Text", ">>"), ("Button", "Send")], "Send"),
+            (&[("AXStaticText", ">>"), ("AXButton", "Send")], "Send"),
+            (&[("Image", "arrow"), ("Hyperlink", "Next"), ("Button", "Outer")], "Next"),
+            // Without a name, what is in it.
+            (&[("Text", "Send"), ("Button", ""), ("Hyperlink", "Card")], "Send"),
+            (&[("Button", ""), ("ListItem", "Report")], "Report"),
+            // A list can call all that it has the same.
+            (&[("Text", "Report"), ("ListItem", "App.Models.File")], "Report"),
+            (&[("AXStaticText", "Report"), ("AXGroup", "")], "Report"),
+            (&[], ""),
+        ] {
+            assert_eq!(called(things), name, "{things:?}");
+        }
+        let mut label = Label::default();
+        label.add("Button", || "Send".into());
+        label.add("Button", || panic!("it was known already"));
+    }
+
+    #[test]
+    fn what_can_copy_any_screen() {
+        let copies = |os, keys: &str| can_copy_any_screen(os, &parse_chord(keys).unwrap());
+        for keys in ["printscreen", "win+printscreen", "ctrl+printscreen", "alt+printscreen", "win+shift+s"] {
             assert!(copies(Os::Windows, keys) && copies(Os::Linux, keys), "{keys}");
         }
-        assert!(!copies(Os::Windows, "alt+printscreen") && !copies(Os::Windows, "win+shift+3"));
-        // The one with the logo is the Cmd of the Mac.
-        assert!(copies(Os::Mac, "win+shift+3") && copies(Os::Mac, "ctrl+win+shift+3") && !copies(Os::Mac, "win+3"));
+        for keys in ["win+shift+3", "ctrl+shift+s", "win+s"] {
+            assert!(!copies(Os::Windows, keys) && !copies(Os::Linux, keys), "{keys}");
+        }
+        // The one with the logo is the Cmd of the Mac, and there that one saves a file.
+        for keys in ["win+shift+3", "ctrl+win+shift+3", "win+shift+4", "win+shift+5"] {
+            assert!(copies(Os::Mac, keys), "{keys}");
+        }
+        for keys in ["win+3", "shift+4", "win+shift+s"] {
+            assert!(!copies(Os::Mac, keys), "{keys}");
+        }
     }
 
     #[test]

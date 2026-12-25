@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::reply::{self, Reply};
+use super::reply::{self, LAST_EVENTS, Reply};
 use super::ws::{Ws, WsError};
 use crate::core::clock::{now_ms, sleep_ms};
 use crate::core::log::Log;
@@ -52,7 +52,6 @@ const MAX_LANES: usize = 32;
 pub const SILENCE: &str = "silence";
 /// The only model whose first word has been timed.
 const TIMED: &str = "gpt-6.1-terra";
-const LAST_EVENTS: [&str; 4] = ["response.completed", "response.failed", "response.incomplete", "error"];
 
 /// Why the request did not go out over the socket.
 #[derive(Debug, PartialEq)]
@@ -87,9 +86,25 @@ struct Link {
     requests: usize,
     lanes: usize,
     free: Vec<String>,
-    inboxes: HashMap<String, mpsc::Sender<Inbound>>,
-    /// The log of each request abandoned before its last event: its tokens are recorded there as they arrive.
-    late: HashMap<String, Log>,
+    /// Where each lane delivers, with the number of the request that is in it.
+    inboxes: HashMap<String, (usize, mpsc::Sender<Inbound>)>,
+    /// In each lane, the request that was abandoned before its last event.
+    late: HashMap<String, Late>,
+}
+
+struct Late {
+    /// Its tokens are recorded there as they arrive.
+    log: Log,
+    model: String,
+    /// The most that it can write, in tokens, and what it has sent since nobody reads it.
+    most: usize,
+    events: usize,
+}
+
+impl Late {
+    fn is_endless(&self) -> bool {
+        reply::is_endless(self.events, self.most)
+    }
 }
 
 #[derive(Default)]
@@ -105,13 +120,16 @@ struct Shared {
 }
 
 pub type Connect = Box<dyn Fn() -> Result<Ws, WsError> + Send + Sync>;
-/// Receives every complete response that arrives on the connection, including one from an abandoned lane: it costs
-/// the same.
-pub type OnCompleted = Box<dyn Fn(&Value) + Send + Sync>;
+/// Receives the last event of every response on the connection, complete or not, including one from an abandoned lane: it
+/// costs the same.
+pub type OnLast = Box<dyn Fn(&Value) + Send + Sync>;
+/// Receives the model and the most tokens of a response that was cut because it did not end: it has no last event.
+pub type OnCut = Box<dyn Fn(&str, usize) + Send + Sync>;
 
 pub struct ResponsesSocket {
     connect: Connect,
-    on_completed: OnCompleted,
+    on_last: OnLast,
+    on_cut: OnCut,
     timeouts: Timeouts,
     log: Log,
     shared: Mutex<Shared>,
@@ -123,8 +141,10 @@ struct InboxGuard<'a> {
     socket: &'a ResponsesSocket,
     number: u64,
     lane: String,
+    request: usize,
     rx: mpsc::Receiver<Inbound>,
     log: Log,
+    options: &'a ModelOptions,
 }
 
 impl Drop for InboxGuard<'_> {
@@ -133,9 +153,13 @@ impl Drop for InboxGuard<'_> {
         {
             let mut s = self.socket.lock();
             let Some(link) = s.links.get_mut(&self.number) else { return };
-            link.inboxes.remove(&self.lane);
+            // Its last event frees the lane, and another request can be in it already.
+            let is_taken = link.inboxes.get(&self.lane).is_some_and(|(request, _)| *request != self.request);
+            if !is_taken {
+                link.inboxes.remove(&self.lane);
+            }
             // With no mailbox, nothing more arrives; what arrived and was not read is checked here.
-            let mut ended = link.free.contains(&self.lane);
+            let mut ended = is_taken || link.free.contains(&self.lane);
             while let Ok(Inbound::Event(fields)) = self.rx.try_recv() {
                 let kind = fields["type"].as_str().unwrap_or_default();
                 ended |= LAST_EVENTS.contains(&kind);
@@ -144,7 +168,8 @@ impl Drop for InboxGuard<'_> {
                 }
             }
             if !ended {
-                link.late.insert(self.lane.clone(), self.log.clone());
+                let late = Late { log: self.log.clone(), model: self.options.model.clone(), most: self.options.most_output(), events: 0 };
+                link.late.insert(self.lane.clone(), late);
             }
         }
         for fields in unread {
@@ -154,12 +179,12 @@ impl Drop for InboxGuard<'_> {
 }
 
 impl ResponsesSocket {
-    pub fn new(timeouts: Timeouts, log: Log, connect: Connect, on_completed: OnCompleted) -> Arc<ResponsesSocket> {
+    pub fn new(timeouts: Timeouts, log: Log, connect: Connect, on_last: OnLast, on_cut: OnCut) -> Arc<ResponsesSocket> {
         // With another key there is another client in the middle of a conversation, and what that one left in a connection of
         // the client before is not in any of this one: they cannot have the same number.
         static CLIENTS: AtomicU64 = AtomicU64::new(0);
         let shared = Shared { count: CLIENTS.fetch_add(1, Ordering::Relaxed) << 32, ..Shared::default() };
-        Arc::new(ResponsesSocket { connect, on_completed, timeouts, log, shared: Mutex::new(shared) })
+        Arc::new(ResponsesSocket { connect, on_last, on_cut, timeouts, log, shared: Mutex::new(shared) })
     }
 
     fn lock(&self) -> MutexGuard<'_, Shared> {
@@ -240,16 +265,21 @@ impl ResponsesSocket {
         }
     }
 
-    /// Closes a connection where nothing more is asked and nothing is expected.
+    /// Closes a connection where nothing more is asked and nothing is expected, and one where what was abandoned does not end: it is
+    /// paid for as long as it goes on, and there is no other way to stop it. Another request that is in it ends first.
     fn close_if_done(&self, number: u64) {
-        let done = {
-            let s = self.lock();
-            let link = s.links.get(&number).filter(|_| s.closed);
-            link.is_some_and(|l| (l.inboxes.is_empty() && l.late.is_empty()) || now_ms() - l.used_at > self.timeouts.gap)
+        let s = self.lock();
+        let Some(link) = s.links.get(&number) else { return };
+        let is_quiet = link.inboxes.is_empty();
+        let reason = if is_quiet && link.late.values().any(Late::is_endless) {
+            "endless_reply"
+        } else if s.closed && (is_quiet && link.late.is_empty() || now_ms() - link.used_at > self.timeouts.gap) {
+            "session_ended"
+        } else {
+            return;
         };
-        if done {
-            self.lose(number, "session_ended");
-        }
+        // Without letting go of it: a request that came in between would be lost with it.
+        self.drop_link(s, number, reason);
     }
 
     fn mark_open(&self, number: u64, ws: Arc<Ws>) -> bool {
@@ -267,17 +297,19 @@ impl ResponsesSocket {
 
     /// `reason` is a fixed name. Only the first one counts: closing also ends the read.
     fn lose(&self, number: u64, reason: &str) {
-        let (link, now) = {
-            let mut s = self.lock();
-            let Some(link) = s.links.remove(&number) else { return };
-            if link.state == LinkState::Opening {
-                s.handshake_failed = true;
-            }
-            if s.current == Some(number) {
-                s.current = None;
-            }
-            (link, now_ms())
-        };
+        self.drop_link(self.lock(), number, reason);
+    }
+
+    fn drop_link(&self, mut s: MutexGuard<'_, Shared>, number: u64, reason: &str) {
+        let Some(link) = s.links.remove(&number) else { return };
+        if link.state == LinkState::Opening {
+            s.handshake_failed = true;
+        }
+        if s.current == Some(number) {
+            s.current = None;
+        }
+        drop(s);
+        let now = now_ms();
         self.log.write(
             "socket_closed",
             json!({"reason": reason, "alive_ms": now - link.made_at, "idle_ms": now - link.used_at, "requests": link.requests}),
@@ -285,18 +317,22 @@ impl ResponsesSocket {
         if let Some(ws) = &link.ws {
             ws.close();
         }
-        for inbox in link.inboxes.values() {
+        for (_, inbox) in link.inboxes.values() {
             let _ = inbox.send(Inbound::Lost);
+        }
+        for late in link.late.values().filter(|late| late.is_endless()) {
+            late.log.write("reply_cut", json!({"most_tokens": late.most}));
+            (self.on_cut)(&late.model, late.most);
         }
     }
 
     fn route(&self, text: &str, number: u64) {
         let Ok(fields) = serde_json::from_str::<Value>(text) else { return };
         let Some(kind) = fields["type"].as_str() else { return };
-        if kind == "response.completed" {
-            (self.on_completed)(&fields["response"]);
-        }
         let is_last = LAST_EVENTS.contains(&kind);
+        if is_last {
+            (self.on_last)(&fields);
+        }
         let lane = fields["stream_id"].as_str();
         let mut s = self.lock();
         let Some(link) = s.links.get_mut(&number) else { return };
@@ -305,6 +341,9 @@ impl ResponsesSocket {
             Some(lane) if is_last && !link.inboxes.contains_key(lane) => link.late.remove(lane),
             _ => None,
         };
+        if let Some(late) = lane.and_then(|lane| link.late.get_mut(lane)) {
+            late.events += 1;
+        }
         let targets: Vec<String> = match lane {
             Some(lane) => vec![lane.to_string()],
             None => {
@@ -318,13 +357,13 @@ impl ResponsesSocket {
             if lane.is_some() && is_last && !link.free.contains(&target) {
                 link.free.push(target.clone());
             }
-            if let Some(inbox) = link.inboxes.get(&target) {
+            if let Some((_, inbox)) = link.inboxes.get(&target) {
                 let _ = inbox.send(Inbound::Event(fields.clone()));
             }
         }
         drop(s);
-        if let Some(log) = late.filter(|_| kind == "response.completed") {
-            reply::log_late(&log, &fields["response"]);
+        if let Some(late) = late.filter(|_| kind == "response.completed") {
+            reply::log_late(&late.log, &fields["response"]);
         }
     }
 
@@ -455,11 +494,11 @@ impl ResponsesSocket {
             let over = is_over(s.closed);
             match s.links.get_mut(&number) {
                 Some(link) if link.state == LinkState::Open && !over => {
-                    link.inboxes.insert(lane.to_string(), tx);
-                    link.late.remove(lane);
                     link.requests += 1;
+                    link.inboxes.insert(lane.to_string(), (link.requests, tx));
+                    link.late.remove(lane);
                     link.used_at = encoded;
-                    link.ws.clone().map(|ws| (ws, link.requests > 1))
+                    link.ws.clone().map(|ws| (ws, link.requests))
                 }
                 Some(link) => {
                     link.free.push(lane.to_string());
@@ -468,17 +507,18 @@ impl ResponsesSocket {
                 None => None,
             }
         };
-        let Some((ws, reused)) = link else {
+        let Some((ws, in_link)) = link else {
             if is_over(self.lock().closed) {
                 return Exchange::Done(Err(SocketError::Cancelled));
             }
             return Exchange::Retry("connection_lost", true);
         };
         // From here, nothing that arrives late on this lane reaches anyone.
-        let guard = InboxGuard { socket: self, number, lane: lane.to_string(), rx, log: log.clone() };
+        let (lane_name, options) = (lane.to_string(), &request.options);
+        let guard = InboxGuard { socket: self, number, lane: lane_name, request: in_link, rx, log: log.clone(), options };
         log.write(
             "request_sent",
-            json!({"transport": "ws", "host": "api.openai.com", "reused": reused, "chained": chain.is_some(),
+            json!({"transport": "ws", "host": "api.openai.com", "reused": in_link > 1, "chained": chain.is_some(),
                 "connect_ms": connect_ms, "encode_ms": encoded - encoding, "body_bytes": message.len(),
                 "effort": request.options.effort, "earlier_screens": if chain.is_none() { request.earlier.len() } else { 0 }}),
         );

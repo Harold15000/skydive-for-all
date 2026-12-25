@@ -5,13 +5,14 @@
 
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use serde_json::json;
 
 use super::{CHECK_DELAY, CHECK_QUIET, CHECK_TIMEOUT, Ending, Inner, State};
 use crate::core::clock::{now_ms, sleep_ms};
-use crate::core::desktop::AppInfo;
+use crate::core::commands::{ClickKind, Command, Step};
+use crate::core::desktop::{AppInfo, plain_name};
 use crate::core::event::{Event, EventKind};
 use crate::core::executor::Executor;
 use crate::core::geometry::{Point, Rect};
@@ -27,6 +28,10 @@ const MAX_MENDS: usize = 2;
 const JUST_BEFORE_MS: f64 = 150.0;
 /// How often it asks which window is in front.
 const ASK_FRONT_MS: f64 = 50.0;
+/// How often it asks for the user to be listened to.
+const LISTEN_EVERY_MS: f64 = 1_000.0;
+/// Two clicks no further apart than this, in pixels of the image, are on the same thing: the model aims again with each image.
+const SAME_PLACE: f64 = 16.0;
 
 /// What the model is told with the image of the check. `sent` is what nobody has seen the result of.
 pub(super) fn check(sent: &[String]) -> String {
@@ -70,6 +75,26 @@ pub(super) fn sent(line: &str, clicked: Option<&str>) -> String {
     cut(line, LINE_LIMIT) + &on.unwrap_or_default()
 }
 
+/// Something that was sent and that cannot be taken back, as far as the app can tell.
+#[derive(Clone)]
+pub(super) enum Gone {
+    /// Where on the desktop, and what is there is called, if the system says it.
+    Click(Point, Option<String>),
+    /// The keys and the texts that send.
+    Line(String),
+}
+
+impl Gone {
+    /// `at` is where it clicked, and `clicked` the name of what was there.
+    pub(super) fn by(step: &Step, line: &str, at: Option<Point>, clicked: Option<&str>) -> Option<Gone> {
+        match &step.command {
+            Command::Click { kind: ClickKind::Right, .. } => None,
+            Command::Click { .. } | Command::ClickWhen(_) => at.map(|at| Gone::Click(at, clicked.map(plain_name))),
+            command => command.commits().then(|| Gone::Line(line.to_string())),
+        }
+    }
+}
+
 /// The user knows that the task is done, and it is still being checked.
 pub(super) struct Told {
     /// The number the user knows the task by: a noise in between gives it another one.
@@ -97,13 +122,18 @@ impl Told {
 pub(super) struct Hands {
     moved: AtomicU64,
     touched: AtomicU64,
+    /// When they were told that the task was done, for as long as they believe it: also while what was missing is put right.
+    told: AtomicU64,
+    is_mending: AtomicBool,
+    /// When they were last asked to be listened to.
+    listened: AtomicU64,
 }
 
 impl Default for Hands {
     /// The clock starts with the app: zero would be a moment ago.
     fn default() -> Self {
         let never = || AtomicU64::new(f64::NEG_INFINITY.to_bits());
-        Hands { moved: never(), touched: never() }
+        Hands { moved: never(), touched: never(), told: never(), is_mending: AtomicBool::new(false), listened: never() }
     }
 }
 
@@ -115,18 +145,36 @@ impl Hands {
     }
 
     /// The mouse is theirs, even if they have only moved it.
-    fn are_on(&self, told: &Told) -> bool {
+    fn are_on(&self, told: f64) -> bool {
         self.have_touched(told) || Self::is_since(&self.moved, told)
     }
 
     /// The screen can show something of theirs.
-    fn have_touched(&self, told: &Told) -> bool {
+    fn have_touched(&self, told: f64) -> bool {
         Self::is_since(&self.touched, told)
     }
 
-    fn is_since(last: &AtomicU64, told: &Told) -> bool {
-        f64::from_bits(last.load(Ordering::SeqCst)) > told.at - JUST_BEFORE_MS
+    fn is_since(last: &AtomicU64, told: f64) -> bool {
+        f64::from_bits(last.load(Ordering::SeqCst)) > told - JUST_BEFORE_MS
     }
+
+    /// They no longer believe that it is done: it ended, they asked for more, or they have been told that it waits for them.
+    pub(super) fn are_awaited(&self) {
+        self.is_mending.store(false, Ordering::SeqCst);
+        self.told.store(f64::NEG_INFINITY.to_bits(), Ordering::SeqCst);
+    }
+
+    /// When they were told, if they still believe it.
+    pub(super) fn told(&self) -> Option<f64> {
+        Some(f64::from_bits(self.told.load(Ordering::SeqCst))).filter(|at| at.is_finite())
+    }
+}
+
+/// The user would find it in their way: it moves something, brings something up on their screen, or waits for them. Taking a mark away
+/// does not.
+pub(super) fn is_felt(command: &Command) -> bool {
+    let brings_up = matches!(command, Command::Mark(_) | Command::Follow(_) | Command::Cue(..) | Command::Glide { .. });
+    command.sends_input() || brings_up || matches!(command, Command::WaitUser(_) | Command::WaitKeys)
 }
 
 /// What has happened since the user was told, as far as anybody knows.
@@ -162,6 +210,8 @@ impl Inner {
         exec: &Executor,
         remark: &RefCell<Option<String>>,
     ) -> Option<Arc<Frame>> {
+        // Some Linux takes a moment to be able to tell of the user, and by the time that they are told it has to be.
+        self.desktop.expect_user();
         let untouched: RefCell<Option<Arc<Frame>>> = RefCell::new(None);
         let (is_theirs, asked) = (Cell::new(false), Cell::new(0.0));
         let look = || {
@@ -185,12 +235,32 @@ impl Inner {
         };
         let _ = settled(frames, since + CHECK_DELAY, None, 600.0, &stop);
         let calm = still(frames, CHECK_QUIET, CHECK_TIMEOUT, &stop);
+        // Where nothing else can come, there was nothing to wait for, and nobody has been told yet.
+        stop();
         look();
         if is_theirs.get() { untouched.take().or(calm) } else { calm }
     }
 
     fn is_touched(&self) -> bool {
-        self.lock().told.as_ref().is_some_and(|told| self.hands.have_touched(told))
+        self.lock().told.as_ref().is_some_and(|told| self.hands.have_touched(told.at))
+    }
+
+    /// What the user does is listened to for some seconds each time that it is asked for (some Linux), and the check, with what it
+    /// puts right, can take longer. It waits for nothing.
+    pub(super) fn keep_listening(&self) {
+        let now = now_ms();
+        let last = f64::from_bits(self.hands.listened.load(Ordering::SeqCst));
+        if self.hands.told().is_some() && now - last >= LISTEN_EVERY_MS {
+            self.hands.listened.store(now.to_bits(), Ordering::SeqCst);
+            self.desktop.expect_user();
+        }
+    }
+
+    /// Something that was missing is being put right, and the user has had their hands on the computer since they were told that it
+    /// was done, or can have them there. It waits for nothing.
+    pub(super) fn has_come_back(&self) -> bool {
+        let told = self.hands.told().filter(|_| self.hands.is_mending.load(Ordering::SeqCst));
+        told.is_some_and(|told| !self.is_free(told))
     }
 
     /// And the window in front.
@@ -207,19 +277,31 @@ impl Inner {
     fn since(&self, told: &Told, now: Option<&WindowStamp>) -> Since {
         let is_another = now.is_some_and(|now| told.window.as_ref().is_none_or(|then| then.id != now.id));
         match is_another {
-            true if self.is_free(told) => Since::AnotherWindow,
+            true if self.is_free(told.at) => Since::AnotherWindow,
             true => Since::Gone,
-            false if self.hands.have_touched(told) => Since::Touched,
+            false if self.hands.have_touched(told.at) => Since::Touched,
             false => Since::Nothing,
         }
     }
 
-    /// On this monitor there is now what the user went to, and not what the task did.
+    /// The user has got to something of theirs since they were told: a new image of the screens would show it.
+    pub(super) fn is_theirs(&self) -> bool {
+        self.has_come_back() || matches!(self.since_told().0, Since::Touched | Since::Gone)
+    }
+
+    /// On this monitor there is now what the user does, or there can be, and not what the task did: the check does not look at it
+    /// again.
     pub(super) fn is_out_of_sight(&self, display: &Rect) -> bool {
         let (since, now) = self.since_told();
-        // By its middle: the edges of a maximized window can be on the monitor next to it.
+        let is_theirs = match since {
+            Since::Touched | Since::Gone => true,
+            Since::AnotherWindow => false,
+            // They have had time to go on with something, and nobody would know.
+            Since::Nothing => self.has_told() && !self.desktop.hears_user(),
+        };
+        // By its middle: the edges of a maximized window can be on the monitor next to it. Without a window, it can be any.
         let middle = now.map(|w| Point::new(w.bounds.x + w.bounds.w / 2.0, w.bounds.y + w.bounds.h / 2.0));
-        since == Since::Gone && middle.is_some_and(|middle| display.contains(middle))
+        is_theirs && middle.is_none_or(|middle| display.contains(middle))
     }
 
     /// The app in front and its window, for the task: once the user has been told that it is done, the one that they go to is not
@@ -238,11 +320,16 @@ impl Inner {
 
     /// The user has been told, and their hands are on the computer, or can be: nothing is put in front of them.
     pub(super) fn is_handed_over(&self) -> bool {
-        self.lock().told.as_ref().is_some_and(|told| !self.is_free(told))
+        self.lock().told.as_ref().is_some_and(|told| !self.is_free(told.at))
+    }
+
+    /// What changes on the screen now is not the user's: they have not been told, or nobody has touched the computer since.
+    pub(super) fn is_of_the_task(&self, s: &State) -> bool {
+        !self.has_come_back() && s.told.as_ref().is_none_or(|told| self.is_free(told.at))
     }
 
     /// Nobody has touched the computer since the user was told, and it would be known.
-    pub(super) fn is_free(&self, told: &Told) -> bool {
+    fn is_free(&self, told: f64) -> bool {
         self.desktop.hears_user() && !self.hands.are_on(told)
     }
 
@@ -272,9 +359,11 @@ impl Inner {
         let note = remark.take()?;
         self.emit(&s, Event::new(EventKind::Told, run).note(note.clone()));
         s.task_log.write("told_done", json!({}));
-        s.told = Some(Told { run, note, at: now_ms(), app, window, is_dropped: false });
+        let at = now_ms();
+        s.told = Some(Told { run, note, at, app, window, is_dropped: false });
+        self.hands.told.store(at.to_bits(), Ordering::SeqCst);
         drop(s);
-        self.desktop.expect_user();
+        self.keep_listening();
         answer
     }
 
@@ -303,15 +392,18 @@ impl Inner {
             return false;
         }
         if let Some(told) = &s.told {
-            if !is_as_seen || !self.is_free(told) || !self.gate.go_on(s.run, s.heard_at) {
+            let at = told.at;
+            if !is_as_seen || !self.is_free(at) || !self.gate.go_on(s.run, s.heard_at) {
                 return false;
             }
             // Whatever they did until it could be stopped again found nothing to stop.
-            if !self.is_free(told) {
+            if !self.is_free(at) {
                 self.gate.finish(s.run);
                 return false;
             }
+            // They still believe it, so it gives way to them until it is done.
             s.told = None;
+            self.hands.is_mending.store(true, Ordering::SeqCst);
             s.task_log.write("told_too_soon", json!({}));
         }
         s.mended += 1;
@@ -319,9 +411,30 @@ impl Inner {
         true
     }
 
-    /// Whether something comes up that the check has not seen, and that can say what it does not: a download, or a notice, takes
-    /// longer than the screen to be still. If the user is waiting, only what is there already counts. If they have been told and
-    /// have their hands on the computer, or can have them there, it can be of theirs.
+    /// This went already, and the screen answered, so it got there: once more, it would be done twice. The model is told not to, and
+    /// it can still take it for not sent. What is clicked is the same if it is in the same place or, where the system says what
+    /// things are called, if it is called the same.
+    pub(super) fn is_sent_again(&self, gone: &[Gone], step: &Step, line: &str, frame: &Frame) -> bool {
+        let clicks = || gone.iter().filter_map(|g| if let Gone::Click(at, name) = g { Some((*at, name.as_deref())) } else { None });
+        match &step.command {
+            Command::Click { kind: ClickKind::Right, .. } => false,
+            Command::Click { x, y, .. } => {
+                let Some(at) = frame.geometry.point(*x, *y) else { return false };
+                let there = plain_name(&self.desktop.target_with_its_name(at).label);
+                let (near_x, near_y) = (SAME_PLACE * frame.geometry.scale_x(), SAME_PLACE * frame.geometry.scale_y());
+                clicks().any(|(was, name)| match name.filter(|_| !there.is_empty()) {
+                    Some(name) => name == there,
+                    None => (was.x - at.x).abs() <= near_x && (was.y - at.y).abs() <= near_y,
+                })
+            }
+            Command::ClickWhen(name) => clicks().any(|(_, its)| its == Some(plain_name(name).as_str())),
+            command => command.commits() && gone.iter().any(|g| matches!(g, Gone::Line(sent) if sent == line)),
+        }
+    }
+
+    /// Whether something comes up that the check has not seen, and that can say what it does not: a server that takes its time
+    /// answers when the screen was already still. If the user is waiting, only what is there already counts. If they have been told
+    /// and have their hands on the computer, or can have them there, it can be of theirs.
     pub(super) fn comes_up_late(&self, seen: &Frame, exec: &Executor) -> bool {
         let until = now_ms() + if self.has_told() { LATE_MS } else { 0.0 };
         loop {
@@ -363,5 +476,28 @@ mod tests {
         assert!(two.contains("after it. You had already sent: type Ana; key return. If it shows what was asked"), "{two}");
         // A task that goes on from before: nobody knows what of it is still to be seen.
         assert!(check(&[]).contains("after it. If it shows what was asked"));
+    }
+
+    fn step(line: &str) -> Step {
+        Step::parse(line).unwrap()
+    }
+
+    #[test]
+    fn what_cannot_be_taken_back_is_what_presses_or_sends() {
+        let is_gone = |line: &&str| Gone::by(&step(line), line, Some(Point::new(1.0, 2.0)), None).is_some();
+        let sends = ["click 1 2", "click 1 2 double", "click_when Send", "key enter", "type hello\\n"];
+        // The menu of the right button does nothing by itself.
+        let others = ["click 1 2 right", "key tab", "type hello", "scroll 1 2 down 3", "wait 100", "circle 1 2 3"];
+        assert_eq!((sends.iter().all(is_gone), others.iter().any(is_gone)), (true, false));
+        // A click that nobody knows where it went.
+        assert!(Gone::by(&step("click 1 2"), "click 1 2", None, None).is_none());
+    }
+
+    #[test]
+    fn what_the_user_would_find_in_their_way() {
+        let is_in_their_way = |line: &&str| is_felt(&step(line).command);
+        let felt = ["click 1 2", "key tab", "type hello", "circle 1 2 3", "wait_user 1 2 3 4", "wait_keys"];
+        let others = ["wait 100", "clear_marks", "inspect 1 2 3 4", "done"];
+        assert_eq!((felt.iter().all(is_in_their_way), others.iter().any(is_in_their_way)), (true, false));
     }
 }

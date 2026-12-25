@@ -235,27 +235,24 @@ fn a_file_that_another_program_takes_away_for_a_moment_is_not_a_deleted_one() {
 
 #[test]
 fn a_file_that_is_not_there_when_an_order_starts_but_comes_back_was_not_deleted() {
-    let fake = Fake::start(|path, _| full(path, json!([])));
-    let folder = folder("way-instant");
-    let memory = Memory::load(folder.join("recipes.json"), Os::Linux);
-    memory.start(true);
-    let s = session_with(folder.clone(), &format!("context_service = {}", fake.url), ScriptedModel::new(done), memory);
-    s.order("open the shop");
-    let (file, aside) = (folder.join("conversation.json"), folder.join("aside"));
-    s.until("the file", || file.exists());
-    std::fs::rename(&file, &aside).unwrap();
-    let back = std::thread::spawn({
-        let file = file.clone();
-        move || {
-            sleep_ms(20.0);
-            std::fs::rename(&aside, &file).unwrap();
+    let is_tried = |n: usize| {
+        let fake = Fake::start(|path, _| full(path, json!([])));
+        let folder = folder(&format!("way-instant-{n}"));
+        let memory = Memory::load(folder.join("recipes.json"), Os::Linux);
+        memory.start(true);
+        let s = session_with(folder.clone(), &format!("context_service = {}", fake.url), ScriptedModel::new(done), memory);
+        s.order("open the shop");
+        let file = folder.join("conversation.json");
+        s.until("the first line", || file.exists() && fake.asked("/done").len() == 1);
+        if !away_for_a_moment(&file, || drop(s.order("open the door"))) {
+            return false;
         }
-    });
-    s.order("open the door");
-    back.join().unwrap();
-    s.until("the line", || fake.asked("/done").len() == 2);
-    assert!(fake.asked("/forget").is_empty());
-    assert!(std::fs::read_to_string(&file).unwrap().contains("open the shop"));
+        s.until("the line", || fake.asked("/done").len() == 2);
+        assert!(fake.asked("/forget").is_empty());
+        assert!(std::fs::read_to_string(&file).unwrap().contains("open the shop"));
+        true
+    };
+    assert!((0..20).any(is_tried), "the moment is always too long");
 }
 
 #[test]

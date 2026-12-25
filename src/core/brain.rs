@@ -49,7 +49,7 @@ use super::safety::is_blocked_app;
 use super::screen::{capture_of, settled, still, Bgra, ClickResult, Frame, FrameSource, Pacing, VIEW_QUALITY};
 use super::screens::{Monitor, OpenOn, ReadRules, Rules, Seen};
 use super::stage::{Acted, Choice, Stage};
-use behind::{Hands, Told};
+use behind::{Gone, Hands, Told};
 
 mod behind;
 
@@ -59,6 +59,11 @@ pub const MAX_EMPTY_REPLIES: usize = 3;
 pub const MAX_IDLE_SWITCHES: usize = 4;
 /// How long the end of a response whose rest was discarded can still take, in ms. WebSocket only.
 pub const REPLY_TAIL: f64 = 150.0;
+/// How often somebody looks at the screen while the model thinks. Its capture closes if nobody does for a while, and then what the
+/// model answers has to wait for it to open again.
+const LOOK_EVERY_MS: f64 = 1_000.0;
+/// A wait of a few milliseconds that takes this long is no wait: the system had put the app to sleep.
+const ASLEEP_MS: f64 = 500.0;
 pub const MAX_PUSHBACKS: usize = 2;
 /// How many noises in the room can cut a check off, and have it asked for again.
 const MAX_CUT_LOOKS: usize = 5;
@@ -193,7 +198,7 @@ struct TurnResult {
     /// Something else came in the middle, if only a noise: it did not get to its end.
     is_void: bool,
     pacing: Pacing,
-    /// The user took control while it drew, and it ended the task: it counts if the task goes on after all.
+    /// It only drew, with no step for the user, and they took control meanwhile: it counts if the task goes on.
     held: Option<Rejection>,
     /// The image that its last commands were for, and what they did.
     frame: Arc<Frame>,
@@ -268,6 +273,8 @@ struct State {
     verifying: bool,
     /// The user knows that it is done, and what is left is the check.
     told: Option<Told>,
+    /// What had been sent for these words each time that the model said that it was done.
+    gone: Vec<Gone>,
     /// How many times the check found something missing, and the task went on.
     mended: usize,
     looks: usize,
@@ -412,6 +419,7 @@ struct Unseen {
     what: String,
     /// It did something with the pointer, and nobody knows the name of what it was on.
     is_nameless: bool,
+    gone: Option<Gone>,
 }
 
 /// With several monitors, an image of the one at `here` would not show everything it did. The last thing that a reply did shows
@@ -492,6 +500,7 @@ impl Brain {
                 unseen: vec![],
                 verifying: false,
                 told: None,
+                gone: vec![],
                 mended: 0,
                 looks: 0,
                 cut_looks: 0,
@@ -571,8 +580,16 @@ impl Brain {
             if check.speaking.load(Ordering::SeqCst) {
                 return Err(Refusal::new("speaking", "the user started speaking", Rejection::Superseded));
             }
+            check.keep_listening();
+            if check.has_come_back() {
+                return Err(Refusal::new("cancelled", "the user has gone on with something else", Rejection::Cancelled));
+            }
             Ok(())
         });
+        let marks = inner.marks.clone();
+        executor.drawn = Box::new(move |display| marks.in_captures().then(|| marks.occupied(now_ms(), display)));
+        let user = inner.clone();
+        executor.is_handed_over = Box::new(move || user.is_handed_over());
         // Reflection asks if something is running without taking its own lock; to cut it immediately, the brain warns
         // it when opening a task or when the user starts speaking.
         let weak = Arc::downgrade(&inner);
@@ -642,9 +659,12 @@ impl Inner {
 
     /// The user made it forget what they had asked: neither the last messages nor unfinished work are left.
     fn forget_if_asked(&self, s: &mut State) -> bool {
-        let wiped = self.memory.conversation.take_wiped() || s.forgotten;
+        let is_new = self.memory.conversation.take_wiped(|| self.lessons.context.forget());
+        let wiped = is_new || s.forgotten;
         if wiped {
-            self.lessons.context.forget();
+            if !is_new {
+                self.lessons.context.forget();
+            }
             self.reflector.forget();
             // While a task ends, its last reply can still come: it goes when the next one opens.
             s.forgotten = s.task_open;
@@ -700,41 +720,46 @@ impl Inner {
     }
 
     /// Words that start a task or correct the open one. `ticket` is one the caller already took from the gate; if the
-    /// gate has already passed it, something newer happened and the words are dropped.
+    /// gate has already passed it, something newer happened: a stop drops the words, and another phrase counts with them.
     pub fn hear(&self, raw: &str, ticket: Option<u64>, sent: Option<Sent>, speech_end: Option<f64>) {
         let text = raw.trim();
         if text.is_empty() {
             return;
         }
         let ticket = ticket.unwrap_or_else(|| self.gate.advance(false, false));
+        // The gate is asked with the brain in hand, here and in the ones below. A stop that came between the two would find
+        // nothing to stop, and the task of these words would stay open behind it, waiting for it.
+        let mut s = self.lock();
         if !self.gate.accept(ticket) {
-            return;
+            drop(s);
+            return self.hear_earlier(text, ticket, sent, speech_end);
         }
-        self.take_in(Words { utterance: ticket, text: text.to_string(), said: Said::Whole, at: now_ms(), sent, speech_end });
+        self.take_in(&mut s, Words { utterance: ticket, text: text.to_string(), said: Said::Whole, at: now_ms(), sent, speech_end });
     }
 
     /// The first words of a phrase the user is still saying. `ticket` is the one for the phrase, which the gate has
     /// already let act. They start a task or correct the open one, like any new words.
     pub fn hear_live(&self, raw: &str, ticket: u64) {
         let text = raw.trim();
+        let mut s = self.lock();
         if text.is_empty() || !self.gate.is_live(ticket) {
             return;
         }
-        self.take_in(Words { utterance: ticket, text: text.to_string(), said: Said::Live, at: now_ms(), sent: None, speech_end: None });
+        let words = Words { utterance: ticket, text: text.to_string(), said: Said::Live, at: now_ms(), sent: None, speech_end: None };
+        self.take_in(&mut s, words);
     }
 
     /// More words from the phrase that is already acting. They enter the next turn: what is running is not cut off.
     pub fn hear_more(&self, raw: &str, ticket: u64) {
         let text = raw.trim();
+        let mut s = self.lock();
         if text.is_empty() || !self.gate.is_live(ticket) {
             return;
         }
-        let mut s = self.lock();
         let words = Words { utterance: ticket, text: text.to_string(), said: Said::More, at: now_ms(), sent: None, speech_end: None };
         if !s.task_open || self.stopping() {
             // The task ended for another reason: what follows starts a new one.
-            drop(s);
-            return self.take_in(Words { said: Said::Live, ..words });
+            return self.take_in(&mut s, Words { said: Said::Live, ..words });
         }
         s.task_log.write_at("words_more", words.at, json!({"utterance": ticket}));
         s.pending.push(words);
@@ -746,10 +771,10 @@ impl Inner {
     /// turn, what is running is canceled and re-planned with them: nothing that commits goes out without the model
     /// seeing them.
     pub fn end_live(&self, ticket: u64, words: Option<(String, Said)>, speech_end: Option<f64>) {
+        let mut s = self.lock();
         if !self.gate.is_live(ticket) {
             return;
         }
-        let mut s = self.lock();
         if let Some((text, said)) = words.filter(|(t, _)| !t.trim().is_empty()) {
             s.pending.push(Words { utterance: ticket, text: text.trim().to_string(), said, at: now_ms(), sent: None, speech_end });
         }
@@ -775,29 +800,28 @@ impl Inner {
         self.search_own(&s);
     }
 
-    fn take_in(&self, words: Words) {
+    fn take_in(&self, s: &mut State, words: Words) {
         let ticket = words.utterance;
         let text = words.text.clone();
-        let mut s = self.lock();
         self.log.write_at("text_submitted", words.at, json!({"utterance": ticket, "live": words.said == Said::Live}));
         // For the user that one is over: these are for something else.
-        self.end_told(&mut s);
+        self.end_told(s);
         self.speaking.store(false, Ordering::SeqCst);
         s.pending.push(words);
         if s.task_open && !self.stopping() {
-            self.replan(&mut s, "words");
+            self.replan(s, "words");
             self.command_cancel.store(true, Ordering::SeqCst);
         }
         s.run = ticket;
         s.heard_at = ticket;
         s.empty_replies = 0;
         let run = s.run;
-        self.emit(&s, Event::new(EventKind::Instruction, run).note(text));
+        self.emit(s, Event::new(EventKind::Instruction, run).note(text));
         if !s.task_open {
-            self.open_task(&mut s);
-            self.signal(&mut s);
+            self.open_task(s);
+            self.signal(s);
         }
-        self.search_own(&s);
+        self.search_own(s);
     }
 
     /// The end of a phrase that a newer one has already interrupted. It is part of the request, but nothing runs
@@ -807,15 +831,16 @@ impl Inner {
         if text.is_empty() {
             return;
         }
+        let mut s = self.lock();
         if self.gate.is_discarded(ticket) {
             return self.log_dropped(sent, Rejection::Superseded);
         }
         // What interrupted it had no words and has already ended, so there will be no others to start it.
         if let Some(next) = self.gate.ticket_for_earlier_words() {
+            drop(s);
             self.said_as(ticket, next);
             return self.hear(text, Some(next), sent, speech_end);
         }
-        let mut s = self.lock();
         self.log.write("text_submitted", json!({"utterance": ticket}));
         self.end_told(&mut s);
         s.heard_at = s.heard_at.max(ticket);
@@ -1053,6 +1078,7 @@ impl Inner {
         self.start_guide();
         {
             let s = self.lock();
+            self.hands.are_awaited();
             self.emit(&s, Event::new(EventKind::Waiting, run).turn(turn));
         }
         let mut wait = target.map_or_else(|| json!({}), |a| Shape::Box(a).numbers());
@@ -1662,6 +1688,7 @@ if it is still to be done, or end the task."
             s.close_up = None;
             s.verifying = false;
             s.told = None;
+            self.hands.are_awaited();
             s.mended = 0;
             s.scrolled_from = None;
             s.earlier_screens = EarlierScreens::default();
@@ -1672,8 +1699,10 @@ if it is still to be done, or end the task."
             s.effort = options.model.effort.clone();
             // Continue: what was sent earlier still needs to be seen.
             if s.posted {
-                s.unseen = vec![Unseen { action: 0, evidence: Evidence::None, on: None, what: String::new(), is_nameless: false }];
+                s.unseen =
+                    vec![Unseen { action: 0, evidence: Evidence::None, on: None, what: String::new(), is_nameless: false, gone: None }];
             }
+            s.gone.clear();
             // A task starts from the text of previous ones, never from their images.
             s.chain = None;
             s.socket_failed = false;
@@ -1711,6 +1740,8 @@ if it is still to be done, or end the task."
         // With several monitors: what the model knows of them, and what its last reply did.
         let mut stage: Option<Stage> = None;
         let mut acted: Option<Acted> = None;
+        // The user took control while the last reply drew.
+        let mut held: Option<Rejection> = None;
         let stop_waiting = || self.shut.load(Ordering::SeqCst);
         while limit.is_none_or(|l| turns < l) {
             turns += 1;
@@ -1722,8 +1753,16 @@ if it is still to be done, or end the task."
             loop {
                 while self.must_hold() {
                     sleep_ms(10.0);
+                    self.keep_listening();
                     if self.shut.load(Ordering::SeqCst) {
                         return Err(TaskError::Cancelled);
+                    }
+                }
+                // The task goes on after that reply, so it counts now. Not if they have said something since: that is what they want.
+                if let Some(reason) = held.take() {
+                    let has_words = !self.lock().pending.is_empty();
+                    if !has_words {
+                        self.take_over(reason);
                     }
                 }
                 frame = None;
@@ -1782,6 +1821,14 @@ if it is still to be done, or end the task."
                 self.conclude_unchecked(&mut self.lock());
                 return Ok(());
             }
+            if self.has_come_back() {
+                let mut s = self.lock();
+                if s.pending.is_empty() && !self.stopping() {
+                    let ending = if s.verifying { Ending::Unverified(String::new()) } else { Ending::Missing };
+                    self.conclude(&mut s, ending);
+                    return Ok(());
+                }
+            }
             if self.stopping() {
                 break;
             }
@@ -1809,21 +1856,28 @@ if it is still to be done, or end the task."
                     stage.show_all();
                 }
             }
-            let mut shows_all = stage.as_mut().filter(|s| s.shows_all());
+            // Once the user is at something of theirs, the check only gets the image that it already had.
+            let is_theirs = || self.is_theirs();
+            let stop_looking = || stop_waiting() || is_theirs();
+            let mut shows_all = stage.as_mut().filter(|s| s.shows_all() && !is_theirs());
             // Where the marks appear in captures (Linux), the model receives one without them.
             let asked = now_ms();
-            let hidden = self.marks.without_marks(asked, |since| {
-                let clean = settled(&*frames, since, None, 400.0, &stop_waiting);
-                if let Some(stage) = &mut shows_all {
-                    stage.look_around(since, 400.0, &stop_waiting);
-                }
-                clean
-            });
+            let hidden = if is_theirs() {
+                None
+            } else {
+                self.marks.without_marks(asked, |since| {
+                    let clean = settled(&*frames, since, None, 400.0, &stop_looking);
+                    if let Some(stage) = &mut shows_all {
+                        stage.look_around(since, 400.0, &stop_looking);
+                    }
+                    clean
+                })
+            };
             if let Some(stage) = shows_all.filter(|_| hidden.is_none()) {
-                stage.look_around(recent, LOOK_AROUND_MS, &stop_waiting);
+                stage.look_around(recent, LOOK_AROUND_MS, &stop_looking);
             }
             let frame = match hidden {
-                Some(Some(clean)) => {
+                Some(Some(clean)) if !is_theirs() => {
                     let s = self.lock();
                     s.task_log.write(
                         "marks_hidden",
@@ -1853,6 +1907,7 @@ if it is still to be done, or end the task."
             first = false;
             let result = self.turn(exec, frame, stage.as_mut())?;
             acted = Some(result.acted);
+            held = result.held;
             {
                 let s = self.lock();
                 // Reading something long takes one turn per screen.
@@ -1893,12 +1948,23 @@ if it is still to be done, or end the task."
                     self.wait_while_live();
                     s = self.lock();
                 }
+                // The screen changed while the model assumed the old one was done. Once the user has been told and has their hands on
+                // the computer, or can have them, it is what they do that changes it.
+                let mut is_another = false;
+                if matches!(ending, Ending::Done(_)) && s.pending.is_empty() && !self.stopping() && self.is_of_the_task(&s) {
+                    drop(s);
+                    is_another = exec.is_another_screen(&result.frame);
+                    s = self.lock();
+                    if s.task_ended && !self.stopping() {
+                        return Ok(());
+                    }
+                }
                 if s.pending.is_empty() && !self.stopping() {
-                    // It was sent and the screen answered, and maybe the user knows that it is done. It looks once more, and if it
-                    // says the same, nobody knows.
+                    // It was sent and the screen answered, whichever command that was of, and maybe the user knows that it is done. It
+                    // looks once more, and if it says the same, nobody knows.
                     if let Ending::Stuck(why) = &ending
                         && s.verifying
-                        && (s.told.is_some() || exec.has_answered())
+                        && (s.told.is_some() || exec.has_reacted())
                     {
                         if was_stuck {
                             self.conclude(&mut s, Ending::Unverified(why.clone()));
@@ -1936,23 +2002,19 @@ if it is still to be done, or end the task."
                     {
                         drop(s);
                         if !self.must_hold() {
-                            if let Some(reason) = result.held {
-                                self.take_over(reason);
-                                break;
-                            }
-                            self.push_back();
-                            // The other way may be on another monitor.
-                            if let Some(stage) = &mut stage {
-                                stage.show_all();
+                            // With the user in control, there is no other way to try.
+                            if held.is_none() {
+                                self.push_back();
+                                // The other way may be on another monitor.
+                                if let Some(stage) = &mut stage {
+                                    stage.show_all();
+                                }
                             }
                             continue;
                         }
                         s = self.lock();
                     }
-                    // The screen changed while the model assumed the old one was done. Once the user has been told and has their
-                    // hands on the computer, or can have them, it is what they do that changes it.
-                    let is_of_the_task = s.told.as_ref().is_none_or(|told| self.is_free(told));
-                    let is_outdated = is_of_the_task && exec.has_changed_much(&result.frame) && !self.is_only_marks(&result.frame);
+                    let is_outdated = is_another && self.is_of_the_task(&s) && !self.is_only_marks(&result.frame);
                     if matches!(ending, Ending::Done(_)) && is_outdated && (s.verifying || !s.acted) {
                         let count = if s.verifying {
                             s.looks += 1;
@@ -1991,8 +2053,12 @@ if it is still to be done, or end the task."
                                 *remark.borrow_mut() = Some(said.clone().unwrap_or_else(|| "Done".into()));
                             }
                             s.task_log.write("checking_result", json!({}));
-                            let is_nameless = s.unseen.last().is_some_and(|u| u.is_nameless);
-                            s.earlier_screens.keep_last(is_nameless);
+                            // The image that it clicked on. After that one, it can have looked at another monitor.
+                            let clicked = s.unseen.last().filter(|u| u.is_nameless).and_then(|u| u.on);
+                            let as_it_was = Some(&*result.frame).filter(|f| clicked == Some(f.geometry.display));
+                            s.earlier_screens.keep(as_it_was.map(|f| (f, stage.as_ref().map(Stage::number))));
+                            let gone: Vec<Gone> = s.unseen.iter().filter_map(|u| u.gone.clone()).collect();
+                            s.gone.extend(gone);
                             let sent: Vec<String> = s.unseen.iter().map(|u| u.what.clone()).filter(|w| !w.is_empty()).collect();
                             s.history.push(Message::user(behind::check(&sent)));
                             continue;
@@ -2173,6 +2239,8 @@ have changed things since, so only the new image counts. Never repeat what was s
         if !s.pending.is_empty() {
             s.earlier_screens = EarlierScreens::default();
             s.idle_switches = 0;
+            self.hands.are_awaited();
+            s.gone.clear();
         }
         let pending = merge_more(std::mem::take(&mut s.pending));
         for (index, words) in pending.iter().enumerate() {
@@ -2337,7 +2405,7 @@ have changed things since, so only the new image counts. Never repeat what was s
         let app = front.as_ref().and_then(|f| f.name.clone());
         let blocked = is_blocked_app(options.os, app.as_deref());
         let is_check = self.lock().verifying;
-        let has_answered = is_check && exec.has_answered();
+        let has_reacted = is_check && exec.has_reacted();
         self.lessons.context.wait_found();
 
         let mut s = self.lock();
@@ -2412,7 +2480,7 @@ have changed things since, so only the new image counts. Never repeat what was s
         let notes = s.ledger.notes_block();
         let screen = stage.as_deref().map(Stage::number);
         let mut earlier = if options.max_images > 1 { s.earlier_screens.see(&frame, app.clone(), screen, blocked) } else { vec![] };
-        if has_answered {
+        if has_reacted {
             focus_text += behind::ANSWERED;
             // With the chain, no earlier image goes.
             if chain.is_none() && s.earlier_screens.add_kept(&mut earlier) {
@@ -2535,9 +2603,21 @@ have changed things since, so only the new image counts. Never repeat what was s
         let mut woke_at: Option<f64> = None;
         let mut cut_short = false;
         let mut lost: Option<ModelError> = None;
+        let mut looked_at = now_ms();
 
         loop {
-            let piece = match rx.recv_timeout(Duration::from_millis(5)) {
+            let asked_at = now_ms();
+            let next = rx.recv_timeout(Duration::from_millis(5));
+            let now = now_ms();
+            if now - asked_at > ASLEEP_MS {
+                log.write("app_slept", json!({"ms": (now - asked_at).round()}));
+                exec.has_slept();
+            }
+            if now - looked_at >= LOOK_EVERY_MS {
+                looked_at = now;
+                capture.checked_at();
+            }
+            let piece = match next {
                 Ok(p) => p,
                 Err(RecvTimeoutError::Timeout) => {
                     if cancel.load(Ordering::SeqCst) || self.shut.load(Ordering::SeqCst) {
@@ -2547,6 +2627,7 @@ have changed things since, so only the new image counts. Never repeat what was s
                         woke_up = true;
                         break;
                     }
+                    self.keep_listening();
                     continue;
                 }
                 Err(RecvTimeoutError::Disconnected) => break,
@@ -2722,6 +2803,38 @@ have changed things since, so only the new image counts. Never repeat what was s
                 stage.has_acted();
             }
             let mut s = self.lock();
+            // The check only looks, until it finds that something is missing. Once the user has been told, that goes for what comes up
+            // on their screen too, and what is put right gives way to them.
+            let is_felt = behind::is_felt(&step.command);
+            if !s.gone.is_empty() && self.hands.told().is_some() {
+                let gone = s.gone.clone();
+                drop(s);
+                let is_again = self.is_sent_again(&gone, &step, &line, &frame);
+                s = self.lock();
+                if is_again {
+                    ending = Some(Ending::Missing);
+                    results.push(format!("{}: not run, it was sent already and the screen answered", step.name));
+                    break;
+                }
+            }
+            if is_felt && (s.told.is_some() || s.verifying && step.command.sends_input()) {
+                let is_as_seen = s.told.is_none() || {
+                    drop(s);
+                    let is_as_seen = exec.is_as_seen(&frame);
+                    s = self.lock();
+                    is_as_seen
+                };
+                if !self.mend(&mut s, is_as_seen) {
+                    ending = Some(Ending::Missing);
+                    results.push(format!("{}: not run, only looking was allowed", step.name));
+                    break;
+                }
+            }
+            if is_felt && self.has_come_back() {
+                ending = Some(Ending::Missing);
+                results.push(format!("{}: not run, the user has gone on with something else", step.name));
+                break;
+            }
             match &step.command {
                 Command::CancelCurrentTask => {
                     // The newest words decide.
@@ -2964,19 +3077,6 @@ have changed things since, so only the new image counts. Never repeat what was s
                 }
                 _ => {}
             }
-            if s.verifying && step.command.sends_input() {
-                let is_as_seen = s.told.is_none() || {
-                    drop(s);
-                    let is_as_seen = exec.is_as_seen(&frame);
-                    s = self.lock();
-                    is_as_seen
-                };
-                if !self.mend(&mut s, is_as_seen) {
-                    ending = Some(Ending::Missing);
-                    results.push(format!("{}: not run, only looking was allowed", step.name));
-                    break;
-                }
-            }
             // These end the response: what follows would not know its outcome.
             if !step.command.sends_input() && step.name != "wait" {
                 break;
@@ -3095,7 +3195,9 @@ have changed things since, so only the new image counts. Never repeat what was s
                     let on = if is_for_keys { exec.keyboard_on().unwrap_or(here) } else { here };
                     let what = behind::sent(&line, exec.clicked.as_deref());
                     let is_nameless = step.command.is_pointer() && exec.clicked.is_none();
-                    s.unseen.push(Unseen { action, evidence, on: Some(on), what, is_nameless });
+                    let at = exec.found_at.or(step.pressed_at().and_then(|p| frame.geometry.point(p.x, p.y)));
+                    let gone = Gone::by(&step, &line, at, exec.clicked.as_deref());
+                    s.unseen.push(Unseen { action, evidence, on: Some(on), what, is_nameless, gone });
                 }
             }
             if exec.posted.is_some() {
@@ -3311,13 +3413,8 @@ on the current screen, or note what you need from it first."
             if let Some(at) = self.await_user(step, (&frame, current_until), stage.is_some(), run, turn, &log) {
                 pacing = Pacing { input: Some(at), wait: None, click: None };
             }
-        } else if let Some(reason) = self.marks.reply_over().filter(|_| !void) {
-            // It only drew, with no step for the user, and they took control meanwhile.
-            if goes_on {
-                self.take_over(reason);
-            } else if ending.is_some() {
-                held = Some(reason);
-            }
+        } else {
+            held = self.marks.reply_over();
         }
         // Speech cancelled this request, so its end is not a task failure.
         if let Some(lost) = lost {
@@ -3341,6 +3438,7 @@ on the current screen, or note what you need from it first."
     /// Each turn has at most one final event.
     fn end(&self, s: &mut State, run: u64, mut event: Event, failure: Option<&str>) {
         let told = s.told.take();
+        self.hands.are_awaited();
         let is_unseen = told.as_ref().is_some_and(|t| t.is_dropped);
         if let Some(told) = told {
             told.closes(&mut event);
@@ -3452,8 +3550,17 @@ fn log_command(
     if let Some(cells) = exec.moving_cells.filter(|c| *c > 0) {
         fields["moving_cells"] = json!(cells);
     }
+    if let Some((ms, has_ended)) = exec.silence {
+        fields["silence"] = json!({"ms": ms.round(), "ended": has_ended});
+    }
+    if let Some(refusal) = &exec.looked_again {
+        fields["looked_again"] = json!({"reason": refusal.code, "patch_changed": refusal.changed});
+    }
     if exec.second_look {
         fields["second_look"] = json!(true);
+    }
+    if exec.started_again {
+        fields["started_again"] = json!(true);
     }
     if let Some((share, still)) = exec.patch_split {
         fields["patch_still_share"] = json!((share * 100.0).round() / 100.0);

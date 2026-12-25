@@ -1,6 +1,6 @@
 //! The model's fixed instructions. The text is from `LivePrompt.instructions` in OVC (commit f343f64), with
-//! «Mac»/«macOS» replaced by the system, plus a paragraph and two commands for lessons. Lessons go at the end of the
-//! same `instructions` field, so they enter the prompt cache.
+//! «Mac»/«macOS» replaced by the system, plus a paragraph and two commands for lessons. The lessons go at the end, behind the
+//! point up to which the prompt cache keeps the rest, so a new one does not change what everybody has.
 
 use super::commands::CommandSpec;
 use super::os::Os;
@@ -8,14 +8,15 @@ use super::os::Os;
 /// How many commands of a reply run, at most.
 pub const MOST_COMMANDS: usize = 12;
 
-/// The number of the first line of the instructions, if they have one. It tells the model nothing. The first words of a
-/// request seem to decide which server of OpenAI answers it, and some take twice as long as others: any change to them can
-/// make every request slower. `tools/first_line.py` measures the final text with several numbers and says which one to put.
+/// The number of the first line of the instructions, if they have one. It tells the model nothing. What a request begins with,
+/// up to the first point of the cache, seems to decide which server of OpenAI answers it, and some take twice as long as others:
+/// any change to these instructions, wherever it is, can make every request slower. `tools/first_line.py` measures the final text
+/// with several numbers and says which one to put.
 fn edition(os: Os) -> Option<u32> {
     match os {
-        Os::Windows => None,
+        Os::Windows => Some(5140),
         Os::Linux => None,
-        Os::Mac => None,
+        Os::Mac => Some(101),
     }
 }
 
@@ -150,21 +151,22 @@ status display, not part of any app: ignore it. If you click where it is, it mov
     text
 }
 
-/// The instructions with the lessons block at the end.
+/// How the lessons begin. No lesson has an empty line.
+const LESSONS: &str = "\n\nLessons from earlier tasks on this ";
+
+/// The instructions with the lessons at the end.
 pub fn with_lessons(os: Os, lessons: &str) -> String {
-    let mut text = instructions(os);
-    let lessons = lessons.trim();
+    let (text, owner, lessons) = (instructions(os), os.owner_machine(), lessons.trim());
     if lessons.is_empty() {
-        text.push_str("\n\nLessons from earlier tasks on this ");
-        text.push_str(os.owner_machine());
-        text.push_str(": none yet.");
+        format!("{text}{LESSONS}{owner}: none yet.")
     } else {
-        text.push_str("\n\nLessons from earlier tasks on this ");
-        text.push_str(os.owner_machine());
-        text.push_str(":\n");
-        text.push_str(lessons);
+        format!("{text}{LESSONS}{owner}:\n{lessons}")
     }
-    text
+}
+
+/// The instructions in two: what everybody has, and the lessons.
+pub fn parts(text: &str) -> (&str, &str) {
+    text.split_at(text.rfind(LESSONS).unwrap_or(text.len()))
 }
 
 #[cfg(test)]

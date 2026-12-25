@@ -23,7 +23,7 @@ use crate::core::geometry::{Point, Rect};
 use crate::core::log::Log;
 use crate::core::rejection::Rejection;
 use crate::core::screens::outline;
-use crate::keys::TYPE_GAP_MS;
+use crate::keys::type_gap_ms;
 
 /// After moving the pointer, before pressing: ensure the app sees the pointer over it.
 const HOVER_MS: f64 = 8.0;
@@ -355,10 +355,11 @@ impl LinInput {
     fn text(&self, text: &str) -> Result<(), Rejection> {
         self.modifiers_up()?;
         let seen = self.watch.takeovers();
+        let gap = type_gap_ms();
         let chars: Vec<char> = text.chars().filter(|c| *c != '\r').collect();
         for (i, &c) in chars.iter().enumerate() {
             if i > 0 {
-                sleep_ms(TYPE_GAP_MS);
+                sleep_ms(gap);
                 if self.watch.takeovers() != seen {
                     return Err(Rejection::PartialInput);
                 }

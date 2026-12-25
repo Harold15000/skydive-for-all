@@ -54,7 +54,7 @@ Yes/no settings accept `yes`, `no`, `on`, `off`, `true` and `false`. Lists are s
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `screens` | `all` | The monitors it may see and use: `all`, or their names separated by commas. To leave some out and see the rest, also the ones you plug in later, put a `-` before their names: `all, -DP-2`. With `-all` it sees none, and neither does it when it cannot tell which ones you leave out, as in `all, DP-2`. `skydive-for-all ctl screens` lists them, and says which ones it sees. The ones you leave out are never captured, and it never clicks or types on them: if the app you ask for is there, it opens another window on one that it sees or, when it cannot, it tells you. |
+| `screens` | `all` | The monitors it may see and use: `all`, or their names separated by commas. To leave some out and see the rest, also the ones you plug in later, put a `-` before their names: `all, -DP-2`. With `-all` it sees none, and neither does it when it cannot tell which ones you leave out, as in `all, DP-2`, or in `all, -right` and `all, -2`, because the place and the number of a screen can change when you plug in another one. `skydive-for-all ctl screens` lists them, and says which ones it sees. The ones you leave out are never captured, and it never clicks or types on them: if the app you ask for is there, it opens another window on one that it sees or, when it cannot, it tells you. |
 | `open_on` | `usual` | Where the apps it opens go when you do not say. `usual` leaves each one where it opens by itself, `pointer` takes them to the monitor where the pointer is (on Linux, the one with the focus), and the name of a monitor, to that one. If you name a monitor when you ask for the app, it goes there. |
 
 ## Safety
@@ -121,5 +121,5 @@ things open, without sending any of that to the model.
 | `recipes.json` | Learned recipes and facts about apps. You can edit it too. |
 | `catalog.json` | How the recipes that come with the app did on this computer: uses, successes, the ones you deleted and the ones that a recipe of yours corrects. Delete it with the app closed, and they are all as they came. The recipes themselves go inside the executable. |
 | `conversation.json` | What you asked in the last two days, what the app sent, how each task ended and its notes, so that a new order can go on from there. Only your user can read it. Delete it, or use `skydive-for-all ctl forget`, and it is forgotten, also while the app is open. |
-| `spend.jsonl` | What each request cost, by the estimate of the app. Delete it to start the budget again. |
+| `spend.jsonl` | What each request cost, by the estimate of the app. Delete it to start the budget again. While it cannot be read, nothing is asked for, unless `budget_usd` is 0. |
 | `logs/` | Technical logs: times, sizes, fixed names and positions on the screen. They never contain what you say, type or see. |

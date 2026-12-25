@@ -8,6 +8,18 @@ use crate::core::commands::LineAssembler;
 use crate::core::log::Log;
 use crate::core::model::{ModelError, ReplySink};
 
+/// What ends a reply, for good or not. With it comes what the reply cost, if it cost anything.
+pub const LAST_EVENTS: [&str; 4] = ["response.completed", "response.failed", "response.incomplete", "error"];
+
+/// Events without a word that a reply can have between two of them. A whole one has about ten in all.
+const MOST_WITHOUT_A_WORD: usize = 1_000;
+
+/// Whether a reply of at most `most` tokens has sent more events than it can have: almost each one brings one of them. It does not
+/// keep to its limit, so it is not going to end, and only closing its connection stops it.
+pub fn is_endless(events: usize, most: usize) -> bool {
+    events > most + MOST_WITHOUT_A_WORD
+}
+
 /// Tokens in a reply.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Usage {
@@ -21,8 +33,9 @@ pub struct Usage {
 }
 
 impl Usage {
+    /// None too if it is null, as in a reply that failed before it began.
     pub fn of(response: &Value) -> Option<Usage> {
-        let usage = response.get("usage")?;
+        let usage = response.get("usage").filter(|u| u.is_object())?;
         let details = usage.get("input_tokens_details").or_else(|| usage.get("input_token_details"));
         let number = |v: Option<&Value>| v.and_then(Value::as_u64).unwrap_or(0);
         let writes = details.and_then(|d| d.get("cache_write_tokens_details"));
@@ -65,6 +78,8 @@ pub fn error(code: &str) -> ModelError {
         "network" | "stream_ended" => "Connection lost. Check your network and try again.",
         "redirect_refused" => "OpenAI answered with a redirect, which is not followed.",
         "budget_spent" => "Spending limit reached. Raise it in Settings.",
+        "spend_unreadable" => "What was spent cannot be read (spend.jsonl), so the limit cannot be kept. Try again in a moment.",
+        "endless_reply" => "OpenAI's answer did not end. Try again.",
         "paused" => "The app is paused.",
         _ => "Could not read the model's answer.",
     };
@@ -152,6 +167,10 @@ pub struct Reply {
     /// The message and the part of it to which the last text belongs, and whether the server sent it in full.
     source: (Option<String>, Option<i64>),
     is_whole: bool,
+    /// The server closed a message before its end. Why, only the end of the reply says.
+    is_cut: bool,
+    /// Events since the last word.
+    wordless: usize,
 }
 
 impl Reply {
@@ -166,9 +185,13 @@ impl Reply {
     pub fn take(&mut self, event: &Value, log: &Log, sink: &mut dyn ReplySink) -> Result<bool, ModelError> {
         let response = event.get("response");
         let kind = event["type"].as_str();
+        let has_words = kind == Some("response.output_text.delta") && event["delta"].as_str().is_some_and(|text| !text.trim().is_empty());
+        self.wordless = if has_words { 0 } else { self.wordless + 1 };
         self.has_begun |= !matches!(kind, Some("response.created" | "response.queued" | "response.in_progress"));
         match kind {
             Some("response.created") => log.write("request_accepted", json!({})),
+            // Nothing runs after a message that was cut.
+            Some("response.output_text.delta" | "response.completed") if self.is_cut => return Err(error("stream_ended")),
             Some("response.output_text.delta") => {
                 let next = (event["item_id"].as_str().map(str::to_string), event["content_index"].as_i64());
                 if next != self.source {
@@ -192,9 +215,7 @@ impl Reply {
             Some("response.output_item.done") => {
                 let item = &event["item"];
                 if item["type"] == "message" {
-                    if item["status"] == "incomplete" {
-                        return Err(error("stream_ended"));
-                    }
+                    self.is_cut |= item["status"] == "incomplete";
                     self.is_whole = item["status"] == "completed" && item["id"].as_str() == self.source.0.as_deref();
                 }
             }
@@ -206,12 +227,16 @@ impl Reply {
                 log.write("response_done", done_fields(response));
                 return Ok(true);
             }
+            Some("response.incomplete") if event["response"]["incomplete_details"]["reason"] == "max_output_tokens" => {
+                return Err(error("endless_reply"));
+            }
             Some("response.failed" | "response.incomplete" | "error") => {
                 return Err(failure(error_code(event).as_deref()));
             }
             _ => {}
         }
-        Ok(false)
+        // It says nothing, and each event would put the clock of whoever waits for it back to zero.
+        if self.wordless > MOST_WITHOUT_A_WORD { Err(error("endless_reply")) } else { Ok(false) }
     }
 }
 
@@ -261,6 +286,8 @@ mod tests {
         let plain = json!({"usage": {"input_tokens": 3000, "output_tokens": 5,
             "input_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 1500}}});
         assert_eq!(Usage::of(&plain).unwrap().written, 1500);
+        // One that failed before it began cost nothing, and there is nothing to write down.
+        assert_eq!(Usage::of(&json!({"usage": null})), None);
     }
 
     #[test]
@@ -271,6 +298,34 @@ mod tests {
         reply.take(&delta("click 1"), &log, &mut sink).unwrap();
         let other = json!({"type": "response.output_text.delta", "item_id": "m2", "content_index": 0, "delta": "0 20\n"});
         assert_eq!(reply.take(&other, &log, &mut sink).unwrap_err().code, "invalid_response");
+    }
+
+    /// There can be half a command in a message that the server did not finish, and what comes behind is not what it was going to be.
+    #[test]
+    fn nothing_runs_after_a_message_that_was_cut() {
+        let cut = json!({"type": "response.output_item.done", "item": {"type": "message", "id": "m1", "status": "incomplete"}});
+        let other = json!({"type": "response.output_text.delta", "item_id": "m2", "content_index": 0, "delta": "done\n"});
+        for next in [delta("0 20\n"), other, json!({"type": "response.completed", "response": {"id": "r"}})] {
+            let (log, _) = Log::memory();
+            let (mut reply, mut sink) = (Reply::default(), Lines::default());
+            reply.take(&delta("click 1"), &log, &mut sink).unwrap();
+            assert!(!reply.take(&cut, &log, &mut sink).unwrap());
+            assert_eq!(reply.take(&next, &log, &mut sink).unwrap_err().code, "stream_ended", "{next}");
+            assert!(sink.0.is_empty(), "{:?}", sink.0);
+        }
+    }
+
+    /// Only one that says nothing is not waited for. With words, it goes on up to its limit, and it has some events more than tokens.
+    #[test]
+    fn a_long_reply_is_not_one_that_does_not_end() {
+        let (log, _) = Log::memory();
+        let (mut reply, mut sink) = (Reply::default(), Lines::default());
+        let lines = 2 * MOST_WITHOUT_A_WORD;
+        for _ in 0..lines {
+            reply.take(&delta("wait 10\n"), &log, &mut sink).unwrap();
+        }
+        assert_eq!(sink.0.len(), lines);
+        assert!(!is_endless(lines + 20, lines));
     }
 
     #[test]
@@ -288,5 +343,8 @@ mod tests {
         assert_eq!(Reply::default().take(&empty, &log, &mut sink).unwrap_err().code, "quota_exceeded");
         assert_eq!(failure(error_code(&empty).as_deref()).code, "quota_exceeded");
         assert_eq!(from_status(429, &empty["error"].to_string()).code, "quota_exceeded");
+        // A reply can be cut for something else than its limit.
+        let filtered = json!({"type": "response.incomplete", "response": {"incomplete_details": {"reason": "content_filter"}}});
+        assert_eq!(Reply::default().take(&filtered, &log, &mut sink).unwrap_err().code, "invalid_response");
     }
 }

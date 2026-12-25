@@ -271,6 +271,7 @@ fn session(show: bool) -> Result<(), String> {
             json!({
                 "idle_ms": idle_ms(),
                 "user_idle_ms": super::hooks::user_idle_ms().round(),
+                "hears_user": super::hooks::hears_user(),
                 "last_physical_input_ms": super::hooks::physical_wall_ms().round(),
                 "session": session_id(),
             })

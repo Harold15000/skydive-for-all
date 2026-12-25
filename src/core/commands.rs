@@ -537,7 +537,7 @@ impl CommandSpec {
             ),
         ];
         // Only where the app can look for a control by its name.
-        if os == Os::Windows {
+        if os != Os::Linux {
             let after = all.iter().position(|s| s.name == "wait").map_or(all.len(), |wait| wait + 1);
             all.insert(after, spec("click_when", CLICK_WHEN, vec![p("name", Kind::Rest, "Its name on the screen.")]));
         }
@@ -1309,7 +1309,7 @@ mod tests {
         assert!(step("click_when OK").sends_input() && !step("click_when OK").uses_keyboard());
         assert!(Step::parse("click_when").is_err());
         let is_offered = |os| CommandSpec::all(os).iter().any(|s| s.name == "click_when");
-        assert!(is_offered(Os::Windows) && !is_offered(Os::Linux) && !is_offered(Os::Mac));
+        assert!(is_offered(Os::Windows) && is_offered(Os::Mac) && !is_offered(Os::Linux));
     }
 
     // The names of the keys of a PC; those of a Mac have their own test in `safety`.

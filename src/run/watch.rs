@@ -119,6 +119,16 @@ pub fn hook_key(
     }
 }
 
+/// How long an input takes to get from the system to the hooks, at the very most.
+const ON_ITS_WAY_MS: f64 = 300.0;
+
+/// A finger on the screen and what is done in a window of an administrator do not pass through the hooks, and the system counts them
+/// like the rest. So there has been something that they did not see if the last input of all, `input_ago`, is later than the last one
+/// that they saw, `seen_ago`.
+pub fn is_unseen(input_ago: f64, seen_ago: f64) -> bool {
+    input_ago + ON_ITS_WAY_MS < seen_ago
+}
+
 pub struct Watch {
     /// None: there is no talk key, and the one it was is like any other.
     talk: Option<u32>,
@@ -249,6 +259,19 @@ mod tests {
         for hold in [Up, Swallowed, Shared, TalkHold::Away] {
             assert_eq!(TalkHold::from_code(hold.code()), hold);
         }
+    }
+
+    #[test]
+    fn what_the_hooks_do_not_see_is_known_by_the_system() {
+        // A finger on the screen half a second ago, and the last thing that the hooks saw was the app, two seconds before.
+        assert!(is_unseen(500.0, 2_500.0));
+        // The same event, that one counts in ticks of 16 ms and the other sees a moment before.
+        assert!(!is_unseen(500.0, 512.0));
+        assert!(!is_unseen(512.0, 500.0));
+        // The system is loaded, and it is still on its way through the hooks of other programs.
+        assert!(!is_unseen(0.0, 250.0));
+        // Nothing has been touched since the hooks were set.
+        assert!(!is_unseen(60_000.0, 3_000.0));
     }
 
     #[test]

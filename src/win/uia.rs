@@ -16,15 +16,16 @@ use windows::Win32::UI::Accessibility::{
     CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest, IUIAutomationElement,
     IUIAutomationTextPattern, IUIAutomationTreeWalker, IUIAutomationValuePattern, PropertyConditionFlags_IgnoreCase,
     TreeScope_Children, TreeScope_Descendants, UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId,
-    UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId, UIA_MenuItemControlTypeId, UIA_NamePropertyId,
+    UIA_FrameworkIdPropertyId, UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId,
+    UIA_MenuItemControlTypeId, UIA_NamePropertyId,
     UIA_ProcessIdPropertyId, UIA_SelectionItemIsSelectedPropertyId, UIA_TextPatternId, UIA_ValuePatternId,
 };
 use windows::core::Interface;
 
 use super::ensure_com;
-use crate::core::desktop::{Control, plain_name, spellings};
+use crate::core::desktop::{Control, all_named, plain_name, spellings};
 use crate::core::geometry::{Point, Rect};
-use crate::core::safety::{ElementRef, Pid, Target};
+use crate::core::safety::{ElementRef, Label, Pid, Target};
 
 /// A longer field is not read to check what was typed.
 const MAX_TEXT: i32 = 20_000;
@@ -39,6 +40,9 @@ const CONTROL_TYPES: [&str; 41] = [
     "ToolBar", "ToolTip", "Tree", "TreeItem", "Custom", "Group", "Thumb", "DataGrid", "DataItem", "Document",
     "SplitButton", "Window", "Pane", "Header", "HeaderItem", "Table", "TitleBar", "Separator", "SemanticZoom", "AppBar",
 ];
+
+/// What Chrome, Edge and the apps that are made with them say that they are (Chromium, `ax_platform_node_win.h`).
+const CHROMIUM: &str = "Chrome";
 
 /// Controls whose name describes what a click does.
 const LABELLED: [&str; 12] = [
@@ -69,7 +73,10 @@ impl Client {
                 let _ = uia2.SetTransactionTimeout(400);
             }
             let cache = uia.CreateCacheRequest()?;
-            for id in [UIA_ControlTypePropertyId, UIA_IsPasswordPropertyId, UIA_ProcessIdPropertyId, UIA_NamePropertyId] {
+            for id in [
+                UIA_ControlTypePropertyId, UIA_IsPasswordPropertyId, UIA_ProcessIdPropertyId, UIA_NamePropertyId,
+                UIA_FrameworkIdPropertyId,
+            ] {
                 cache.AddProperty(id)?;
             }
             let walker = uia.ControlViewWalker()?;
@@ -133,7 +140,9 @@ impl Client {
     /// The element and a few ancestors: if any is a password, the control name.
     fn describe(&mut self, start: IUIAutomationElement) -> Target {
         let Some(first) = self.reference(&start) else { return Target::default() };
-        let (mut lineage, mut label, mut is_password) = (vec![first.clone()], String::new(), false);
+        // SAFETY: a read from the cache of an element of this client.
+        let is_of_a_browser = unsafe { start.CachedFrameworkId() }.is_ok_and(|id| id == CHROMIUM);
+        let (mut lineage, mut label, mut is_password) = (vec![first.clone()], Label::default(), false);
         let mut current = Some(start);
         for depth in 0..LINEAGE {
             let Some(element) = current.take() else { break };
@@ -142,9 +151,9 @@ impl Client {
                 if element.CachedIsPassword().is_ok_and(|b| b.as_bool()) {
                     is_password = true;
                 }
-                let control = element.CachedControlType().map(|c| c.0).unwrap_or(0);
-                if label.is_empty() && LABELLED.contains(&role(control).as_str()) {
-                    label = element.CachedName().map(|n| n.to_string()).unwrap_or_default();
+                let role = role(element.CachedControlType().map(|c| c.0).unwrap_or(0));
+                if LABELLED.contains(&role.as_str()) {
+                    label.add(&role, || element.CachedName().map(|n| n.to_string()).unwrap_or_default());
                 }
             }
             if depth > 0 {
@@ -156,8 +165,8 @@ impl Client {
             // SAFETY: a walk up the control view, with the same cache.
             current = unsafe { self.walker.GetParentElementBuildCache(&element, &self.cache) }.ok();
         }
-        let label: String = label.chars().take(120).collect();
-        Target::with(first, lineage, is_password, label)
+        let label: String = label.into_name().chars().take(120).collect();
+        Target { is_of_a_browser, ..Target::with(first, lineage, is_password, label) }
     }
 
     /// The name and process of the first element of one of these types that contains this one (a file in a list, a
@@ -220,9 +229,9 @@ pub fn selected_names(list: HWND, most: usize) -> Option<Vec<String>> {
     })
 }
 
-/// What has this name in these windows. One that does not answer gives nothing.
+/// What has this name in these windows. Nothing if one of them does not answer in time.
 pub fn named(windows: &[HWND], name: &str) -> Vec<Control> {
-    with_client(Vec::new(), |c| windows.iter().flat_map(|window| c.named_in(*window, name).unwrap_or_default()).collect())
+    with_client(Vec::new(), |c| all_named(windows.iter().map(|window| c.named_in(*window, name))))
 }
 
 /// Who it is. It has to come with its type and its process in the cache.

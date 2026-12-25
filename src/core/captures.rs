@@ -169,11 +169,12 @@ impl FrameSource for Captures {
         screens
             .into_iter()
             .zip(places)
-            .map(|(s, place)| Listed {
-                has_user: user.as_ref() == Some(&s.monitor.id),
-                is_seen: s.frames.is_some(),
-                monitor: s.monitor,
-                place,
+            .map(|(s, place)| {
+                let mut monitor = s.monitor;
+                if monitor.name.is_empty() {
+                    monitor.name.clone_from(&monitor.id);
+                }
+                Listed { has_user: user.as_ref() == Some(&monitor.id), is_seen: s.frames.is_some(), monitor, place }
             })
             .collect()
     }
@@ -267,6 +268,71 @@ mod tests {
             captures.wake();
             assert_eq!(seen(&captures.screens()), [("DP-1", true), ("HDMI-A-1", false)], "{written}");
             assert_eq!(desk.ids(), ["DP-1"], "{written}");
+        }
+    }
+
+    /// The app calls the one of a laptop in its own language, that the user can change after leaving it out.
+    #[test]
+    fn the_one_of_a_laptop_that_is_left_out_stays_out_in_another_language() {
+        for written in ["all, -built-in", "all, -Built-in-screen", "all, -integrada", "all, -pantalla_integrada"] {
+            let own = Monitor { name: "Built-in screen".into(), ..monitor("eDP-1", 0.0) };
+            let desk = Desk::with(vec![own, monitor("DP-1", 192.0)], "DP-1");
+            let captures = captures(&desk);
+            captures.obey(Arc::new(move || Rules { seen: Seen::parse(written), ..Rules::default() }));
+            for name in ["Built-in screen", "Pantalla integrada"] {
+                desk.plugged.lock().unwrap()[0].name = name.into();
+                captures.wake();
+                assert_eq!(seen(&captures.screens()), [("eDP-1", false), ("DP-1", true)], "{written}: «{name}»");
+            }
+            assert_eq!(desk.ids(), ["DP-1"], "{written}");
+        }
+    }
+
+    /// The system can take a moment to say what one that has just been plugged in is called. Until then it can be the one left out.
+    #[test]
+    fn one_whose_name_is_not_known_yet_is_not_captured_if_it_can_be_the_one_left_out() {
+        for (written, came, is_seen) in [
+            ("all, -LG", "LG UltraFine", false),
+            ("all, -LG", "DELL U2720Q", true),
+            // By the id of one that is not plugged in: on Windows, the new one has another id until the system tells its own.
+            ("all, -GSM5B08-5-2c3a-UID4353", "DELL U2720Q", true),
+        ] {
+            let new = Monitor { name: String::new(), ..monitor("37D8832A-2D66", 192.0) };
+            let desk = Desk::with(vec![monitor("DP-1", 0.0), new], "DP-1");
+            let captures = captures(&desk);
+            captures.obey(Arc::new(move || Rules { seen: Seen::parse(written), ..Rules::default() }));
+            captures.wake();
+            assert_eq!(seen(&captures.screens()), [("DP-1", true), ("37D8832A-2D66", false)], "{written}");
+            assert_eq!(desk.ids(), ["DP-1"], "{written}");
+            // Nobody sees one without a name.
+            assert_eq!(captures.listed()[1].monitor.name, "37D8832A-2D66");
+            desk.plugged.lock().unwrap()[1].name = came.into();
+            assert_eq!(seen(&captures.screens()), [("DP-1", true), ("37D8832A-2D66", is_seen)], "{written}: «{came}»");
+            assert_eq!(captures.listed()[1].monitor.name, came);
+        }
+        // It bothers nobody who leaves out none, or only one that is there.
+        for (written, is_first_seen) in [("all", true), ("all, -DP-1", false), ("DP-1, 37D8832A-2D66", true)] {
+            let new = Monitor { name: String::new(), ..monitor("37D8832A-2D66", 192.0) };
+            let desk = Desk::with(vec![monitor("DP-1", 0.0), new], "DP-1");
+            let captures = captures(&desk);
+            captures.obey(Arc::new(move || Rules { seen: Seen::parse(written), ..Rules::default() }));
+            assert_eq!(seen(&captures.screens()), [("DP-1", is_first_seen), ("37D8832A-2D66", true)], "{written}");
+        }
+    }
+
+    /// The settings show each monitor by its place and `ctl screens` tells it too, and the app numbers them from left to right. Any
+    /// of that can be another one when the next one is plugged in, so it does not say which one to leave out.
+    #[test]
+    fn one_that_is_left_out_by_its_place_or_its_number_is_not_captured() {
+        for written in ["all, -right", "all, -Derecha", "-right", "all, -2"] {
+            // The second one is DP-1, and 2 is a word of the other one.
+            let desk = Desk::with(vec![monitor("DP-1", 192.0), monitor("DP-2", 0.0)], "DP-2");
+            let captures = captures(&desk);
+            assert_eq!((captures.listed()[1].place.as_str(), captures.listed()[1].monitor.id.as_str()), ("right", "DP-1"));
+            captures.obey(Arc::new(move || Rules { seen: Seen::parse(written), ..Rules::default() }));
+            captures.wake();
+            assert_eq!(seen(&captures.screens()), [("DP-2", false), ("DP-1", false)], "{written}");
+            assert!(captures.latest().is_none(), "{written}");
         }
     }
 

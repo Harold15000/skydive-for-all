@@ -1,7 +1,8 @@
 //! Mac input: Quartz events with the app's mark. Port of OVC's `EventSink` (MIT, commit f343f64):
 //! - the same key codes (US layout) and the same flags a real keyboard sets: «plus» is Shift+equals, the numpad marks
 //!   its keys, and the function row and Delete carry the fn flag;
-//! - text goes in chunks of at most 8 characters, with its Unicode string (no newlines: those are Enter).
+//! - text goes in chunks of at most 8 characters, with its Unicode string (no newlines: those are Enter). How it is cut is in
+//!   `keys.rs`.
 //!
 //! Names match the core: «delete» is Delete (on Mac, «forward delete») and «backspace» is the usual backspace. As on
 //! Windows, nothing is sent if the watcher is not listening or if a secure field (password) has keyboard focus.
@@ -22,15 +23,12 @@ use crate::core::gate::{InputAction, InputSink};
 use crate::core::geometry::Point;
 use crate::core::log::Log;
 use crate::core::rejection::Rejection;
-use crate::keys::TYPE_GAP_MS;
+use crate::keys::{MacPiece, mac_pieces, type_gap_ms};
 
 /// What is expected with the pointer over before pressing, as on Windows.
 const HOVER_MS: f64 = 8.0;
 /// The maximum time to wait for the user to release a modifier.
 const MODIFIER_WAIT_MS: f64 = 1_000.0;
-/// The text, in chunks like OVC's.
-const CHUNK_CHARS: usize = 8;
-const CHUNK_UNITS: usize = 20;
 
 #[link(name = "Carbon", kind = "framework")]
 unsafe extern "C" {
@@ -217,48 +215,6 @@ pub fn move_to(p: Point) -> Result<(), Rejection> {
     Ok(())
 }
 
-/// Text in chunks: normal characters together (at most 8), and each newline or tab, its key.
-enum Piece {
-    Text(Vec<u16>),
-    Key(u16),
-}
-
-fn pieces(text: &str) -> Vec<Piece> {
-    let mut out = Vec::new();
-    let mut chunk: Vec<u16> = Vec::new();
-    let mut chars = 0;
-    let flush = |chunk: &mut Vec<u16>, chars: &mut usize, out: &mut Vec<Piece>| {
-        if !chunk.is_empty() {
-            out.push(Piece::Text(std::mem::take(chunk)));
-            *chars = 0;
-        }
-    };
-    let mut buf = [0u16; 2];
-    for ch in text.replace("\r\n", "\n").chars() {
-        match ch {
-            '\n' | '\r' => {
-                flush(&mut chunk, &mut chars, &mut out);
-                out.push(Piece::Key(36));
-            }
-            '\t' => {
-                flush(&mut chunk, &mut chars, &mut out);
-                out.push(Piece::Key(48));
-            }
-            c if c.is_control() => {}
-            c => {
-                let units = c.encode_utf16(&mut buf);
-                if chars >= CHUNK_CHARS || chunk.len() + units.len() > CHUNK_UNITS {
-                    flush(&mut chunk, &mut chars, &mut out);
-                }
-                chunk.extend_from_slice(units);
-                chars += 1;
-            }
-        }
-    }
-    flush(&mut chunk, &mut chars, &mut out);
-    out
-}
-
 pub struct MacInput {
     hooks: Arc<Hooks>,
     log: Log,
@@ -358,16 +314,17 @@ impl MacInput {
         self.modifiers_up()?;
         self.settle();
         let seen = self.hooks.takeovers();
-        for (i, piece) in pieces(text).iter().enumerate() {
+        let gap = type_gap_ms();
+        for (i, piece) in mac_pieces(text).iter().enumerate() {
             if i > 0 {
-                sleep_ms(TYPE_GAP_MS);
+                sleep_ms(gap);
                 if self.hooks.takeovers() != seen {
                     return Err(Rejection::PartialInput);
                 }
             }
             let events = match piece {
-                Piece::Text(units) => key_pair(0, CGEventFlags(0), Some(units))?,
-                Piece::Key(code) => key_pair(*code, CGEventFlags(0), None)?,
+                MacPiece::Text(units) => key_pair(0, CGEventFlags(0), Some(units))?,
+                MacPiece::Key(code) => key_pair(*code, CGEventFlags(0), None)?,
             };
             post(&events);
             self.is_out();
@@ -454,19 +411,6 @@ impl InputSink for MacInput {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn text_goes_in_short_pieces_and_lines_are_return() {
-        let p = pieces("hola mundo, ¿qué tal?\nadiós\t1");
-        let shown: Vec<String> = p
-            .iter()
-            .map(|p| match p {
-                Piece::Text(u) => String::from_utf16_lossy(u),
-                Piece::Key(k) => format!("<{k}>"),
-            })
-            .collect();
-        assert_eq!(shown, ["hola mun", "do, ¿qué", " tal?", "<36>", "adiós", "<48>", "1"]);
-    }
 
     #[test]
     fn keys_wait_for_the_last_click_or_shortcut() {

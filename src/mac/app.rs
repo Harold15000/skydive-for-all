@@ -125,6 +125,7 @@ pub fn main(show: bool) -> Result<(), String> {
     let Some(_single) = crate::ctl::only_one(show, single_instance, data_path)? else { return Ok(()) };
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    super::desktop::stay_awake();
     // The app does not keep it: it lives until the end of this function.
     let delegate = Delegate::new(mtm);
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));

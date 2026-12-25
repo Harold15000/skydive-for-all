@@ -13,7 +13,7 @@ use crate::core::clock::sleep_ms;
 use crate::core::files::replace;
 use crate::core::memory::Change;
 use crate::core::pen::Pen;
-use crate::core::screens::Seen;
+use crate::core::screens::{Listed, Monitor, Seen};
 use crate::core::talk::TalkKey;
 use crate::live::parts;
 use crate::locale::ui;
@@ -208,6 +208,8 @@ impl Panel {
             }
             "screen" => {
                 let (id, seen) = (text(&value["id"])?, is_on(&value["seen"])?);
+                // Somebody can have left another one out in the file since the window was opened.
+                live.reload();
                 write("screens", &self.screens_with(id, seen, live.raw("screens").as_deref().unwrap_or("all"))?)?;
             }
             "open_on" => {
@@ -298,7 +300,12 @@ impl Panel {
         if !list.iter().any(|s| if s["id"] == id { seen } else { s["seen"] == true }) {
             return Err(Wrong::say(409, "last", "screens_last"));
         }
-        Ok(Seen::parse(before).with(id, seen).text())
+        let word = |v: &Value| v.as_str().unwrap_or("").to_string();
+        let one = |s: &Value| Monitor { id: word(&s["id"]), name: word(&s["model"]), ..Monitor::default() };
+        let there: Vec<_> = list.iter().map(|s| Listed { monitor: one(s), is_seen: s["seen"] == true, ..Listed::default() }).collect();
+        let before = Seen::parse(before);
+        let after = if seen { before.allowing(id, &there) } else { Some(before.with(id, false)) };
+        Ok(after.ok_or_else(|| Wrong::say(409, "failed", "failed"))?.text())
     }
 
     /// Keeps another OpenAI key, if OpenAI does not say that it is wrong. Opening the transcription costs nothing.

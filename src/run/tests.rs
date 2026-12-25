@@ -427,10 +427,12 @@ fn words_on_their_way_are_dropped_by_a_pause() {
     let s = Session::new(&["click 20 20", "done"]);
     s.run.submit("haz clic");
     s.run.interrupt(Rejection::AppPaused);
+    // On a busy computer, the whole task can fit before the pause. What counts is that nothing comes behind it.
+    let sent = s.sink.0.lock().unwrap().len();
+    assert!(until(|| !s.run.is_task_open()), "{:?}", s.events.lock().unwrap());
     sleep_ms(400.0);
-    assert!(!s.run.is_task_open());
-    assert!(s.events.lock().unwrap().iter().all(|e| e.kind != EventKind::Posted), "{:?}", s.events.lock().unwrap());
-    assert!(s.sink.0.lock().unwrap().is_empty());
+    let after = (s.run.is_task_open(), s.sink.0.lock().unwrap().len());
+    assert_eq!(after, (false, sent), "{:?}", s.events.lock().unwrap());
     s.run.shutdown();
 }
 

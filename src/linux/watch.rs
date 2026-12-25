@@ -1,16 +1,20 @@
 //! The Linux user watcher: the talk key, Esc, and takeover. What it sees goes through `run::watch`, like on Windows.
 //! Two sources, depending on what the system leaves available:
 //!
-//! - evdev (`/dev/input/event*`, if the user can read it: group `input`). Sees all physical input (keys, buttons,
-//!   wheel, movement) and none of the app's virtual input, so no need to mark its own events.
+//! - evdev (`/dev/input/event*`, if the user can read it: group `input`, where Omarchy puts them). Sees all physical input
+//!   (keys, buttons, wheel, movement) and none of the app's virtual input, so no need to mark its own events. Nor does it see
+//!   what comes from another computer (LAN Mouse).
 //! - Hyprland without evdev: the talk key and Esc via global shortcuts that do not swallow the key (`bindn … global`,
-//!   Hyprland shortcut protocol); while the app acts, also clicks, and the pointer is checked periodically via the
-//!   Hyprland socket. Shortcuts also fire on the app's keys and clicks: what arrives immediately after one of its own
-//!   is echo. Other keys are not seen (like with `only_esc_stops`).
+//!   Hyprland shortcut protocol); while the app acts, also clicks. Shortcuts also fire on the app's keys and clicks: what
+//!   arrives immediately after one of its own is echo. Other keys are not seen (like with `only_esc_stops`).
 //!
-//! In both cases there are keys that are not seen: the ones just said, or those that come from another computer (LAN
-//! Mouse). While a guide waits for the user, the compositor tells when they do something (`idle::listen`), and what is
-//! neither the pointer, a click nor the talk key counts as typing.
+//! In Hyprland, while the app acts, the pointer is also checked periodically via its socket, so a mouse that comes from
+//! another computer stops a task too.
+//!
+//! In both cases there are keys that are not seen: the ones just said, or those that come from another computer. While a
+//! guide waits for the user, and once they have been told that a task is done, the compositor tells when they do something
+//! (`idle::listen`), and what is neither the pointer, a click nor the talk key counts as typing. It does not stop a task: it
+//! also tells of what comes from the app itself, late, and of a video that begins.
 //!
 //! Without either (sway without group `input`), no one can stop the app from the keyboard: only the capsule and local
 //! control.
@@ -50,6 +54,9 @@ const ECHO_MS: f64 = 400.0;
 /// After the app's last action, the pointer and clicks are still watched for this duration.
 const ACTING_MS: f64 = 10_000.0;
 const CURSOR_POLL_MS: f64 = 40.0;
+/// It is a hand that moves the pointer when it has moved in this many looks, each one at most this long after the one before.
+const HAND_LOOKS: u32 = 3;
+const HAND_MS: f64 = 150.0;
 /// How often new keyboards and mice are searched for in evdev.
 const RESCAN_MS: f64 = 3_000.0;
 /// The value of one touch panel step relative to a mouse pixel, to measure how much it moved.
@@ -90,21 +97,71 @@ struct Own {
     /// The keys the app sent and when.
     keys: Vec<(u32, f64)>,
     button_at: f64,
-    /// Where the app last moved the pointer.
-    pointer: Option<Point>,
+    /// Where the app has moved the pointer, and when: the last place, and those of a moment before it.
+    pointer: Vec<(Point, f64)>,
     /// The compositor is taking the pointer somewhere because the app asked for a window or a monitor.
     is_warping: bool,
 }
 
 impl Own {
-    /// The pointer is there because of the app.
+    fn goes_to(&mut self, at: Point) {
+        let now = now_ms();
+        self.pointer.retain(|(_, then)| now - then < ECHO_MS);
+        self.pointer.push((at, now));
+    }
+
+    /// The pointer is there because of the app. While it drags something, the compositor can be a step behind.
     fn moved_pointer(&self, to: Point) -> bool {
-        self.is_warping || self.pointer.is_some_and(|own| is_close(own, to))
+        self.is_warping || self.pointer.iter().any(|(own, _)| is_close(*own, to))
     }
 }
 
 fn is_close(a: Point, b: Point) -> bool {
     (a.x - b.x).abs() <= 1.5 && (a.y - b.y).abs() <= 1.5
+}
+
+/// What one look after another at the pointer says of who moves it.
+#[derive(Default)]
+struct Looks {
+    last: Option<Point>,
+    /// It moves, and it is not the app: from where that counts, in how many looks and when the last one was.
+    moving: Option<(Point, u32, f64)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Looked {
+    Still,
+    /// By the app, or by the compositor because of it.
+    Taken,
+    /// By a hand, from one place to another.
+    Moved(Point, Point),
+}
+
+impl Looks {
+    /// `is_own`: it is there because of the app. Hyprland takes it to a window too, when the workspace is another one or when a
+    /// window asks for the focus, which can be a while after the app did something, and Omarchy comes with both. Those are one or
+    /// two jumps, and a hand goes on.
+    fn next(&mut self, at: Point, is_own: bool, now: f64) -> Looked {
+        let Some(last) = self.last else {
+            self.last = Some(at);
+            return Looked::Taken;
+        };
+        if is_close(last, at) {
+            // The place stays, or it would never move little by little.
+            return Looked::Still;
+        }
+        self.last = Some(at);
+        let (from, looks, _) = self.moving.take().filter(|(_, _, then)| now - then <= HAND_MS).unwrap_or((last, 0, now));
+        if is_own {
+            return Looked::Taken;
+        }
+        if looks + 1 < HAND_LOOKS {
+            self.moving = Some((from, looks + 1, now));
+            return Looked::Taken;
+        }
+        self.moving = Some((at, looks, now));
+        Looked::Moved(from, at)
+    }
 }
 
 /// It is on another monitor from one look to the next: a window has come up there and the compositor has taken the pointer
@@ -139,6 +196,10 @@ struct Shared {
     would_tell: AtomicBool,
     /// When something last happened that is not typing, or that the app did itself.
     not_typing_at: AtomicU64,
+    /// Where the pointer would be if it only added up what the user moves. The devices do not say where it is.
+    hand: Mutex<Point>,
+    /// When a device of this computer last moved it.
+    device_moved_at: AtomicU64,
     alive: AtomicBool,
     quit: AtomicBool,
 }
@@ -159,6 +220,8 @@ impl Shared {
             listening: AtomicBool::new(false),
             would_tell: AtomicBool::new(false),
             not_typing_at: AtomicU64::new(0f64.to_bits()),
+            hand: Mutex::new(Point::default()),
+            device_moved_at: AtomicU64::new(f64::NEG_INFINITY.to_bits()),
             alive: AtomicBool::new(true),
             quit: AtomicBool::new(false),
         }
@@ -209,13 +272,27 @@ impl Shared {
         now_ms() < f64::from_bits(self.guiding_until.load(Ordering::SeqCst)) && !self.quit.load(Ordering::SeqCst)
     }
 
-    /// Whether it would know that the user does something now. The devices tell everything.
-    fn hears(&self, source: Source) -> bool {
-        source == Source::Evdev && self.alive.load(Ordering::SeqCst) || self.would_tell.load(Ordering::SeqCst)
+    /// Whether it would know that the user does something now. The devices are not enough: they say nothing of a mouse and a keyboard
+    /// that come from another computer (LAN Mouse).
+    fn hears(&self) -> bool {
+        self.alive.load(Ordering::SeqCst) && self.would_tell.load(Ordering::SeqCst)
     }
 
     fn not_typing(&self) {
         self.not_typing_at.store(now_ms().to_bits(), Ordering::SeqCst);
+    }
+
+    fn hand(&self) -> std::sync::MutexGuard<'_, Point> {
+        self.hand.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The pointer has gone from one place of the screen to another, and no device of this computer moved it. The devices tell
+    /// what they move from a place of their own, so this goes on from there.
+    fn moved_by_another(&self, from: Point, to: Point) -> [Raw; 2] {
+        let mut hand = self.hand();
+        let was = *hand;
+        *hand = Point::new(was.x + to.x - from.x, was.y + to.y - from.y);
+        [was, *hand].map(|at| Raw::Move { at, own: false })
     }
 }
 
@@ -627,10 +704,12 @@ impl UserWatch {
                 .name("shortcuts".into())
                 .spawn(move || shortcuts_loop(conn, tx2, shared2, label))
                 .map_err(|e| format!("watcher: {e}"))?;
-            let (tx3, shared3, comp) = (tx.clone(), shared.clone(), compositor.clone());
+        }
+        if matches!(compositor, Compositor::Hyprland(_)) {
+            let (tx, shared, compositor) = (tx.clone(), shared.clone(), compositor.clone());
             std::thread::Builder::new()
                 .name("pointer".into())
-                .spawn(move || cursor_loop(comp, tx3, shared3))
+                .spawn(move || cursor_loop(compositor, source, tx, shared))
                 .map_err(|e| format!("watcher: {e}"))?;
         }
         let counter = takeovers.clone();
@@ -787,9 +866,9 @@ impl UserWatch {
         }
     }
 
-    /// Whether it would know that the user does something now: always, or at least a moment after `guiding`.
+    /// Whether it would know that the user does something now: from a moment after `guiding`, if the compositor tells.
     pub fn hears_user(&self) -> bool {
-        self.shared.hears(self.source)
+        self.shared.hears()
     }
 
     fn watch_mouse(&self) {
@@ -816,7 +895,7 @@ impl UserWatch {
     }
 
     pub fn own_pointer(&self, at: Point) {
-        self.shared.own.lock().unwrap_or_else(|e| e.into_inner()).pointer = Some(at);
+        self.shared.own.lock().unwrap_or_else(|e| e.into_inner()).goes_to(at);
     }
 
     /// Asks the compositor for a window or a monitor. It can take the pointer there, and that is not the user moving it.
@@ -825,7 +904,9 @@ impl UserWatch {
         let reply = ask();
         let at = self.compositor.cursor();
         let mut own = self.shared.own.lock().unwrap_or_else(|e| e.into_inner());
-        own.pointer = at.or(own.pointer);
+        if let Some(at) = at {
+            own.goes_to(at);
+        }
         own.is_warping = false;
         reply
     }
@@ -1394,7 +1475,6 @@ fn evdev_raw(kind: u16, code: u16, value: i32, device: &mut Device, at: &mut Poi
 }
 
 fn evdev_loop(mut devices: Vec<Device>, tx: Sender<Raw>, shared: Arc<Shared>) {
-    let mut at = Point::new(0.0, 0.0);
     let mut scanned = now_ms();
     let mut buf = [0u8; 24 * 64];
     while !shared.quit.load(Ordering::SeqCst) {
@@ -1429,10 +1509,12 @@ fn evdev_loop(mut devices: Vec<Device>, tx: Sender<Raw>, shared: Arc<Shared>) {
                                 if is_button(kind, code) {
                                     shared.not_typing();
                                 }
-                                if let Some(raw) = evdev_raw(kind, code, value, device, &mut at) {
-                                    if tx.send(raw).is_err() {
-                                        return;
-                                    }
+                                let raw = evdev_raw(kind, code, value, device, &mut shared.hand());
+                                if matches!(raw, Some(Raw::Move { .. })) {
+                                    shared.device_moved_at.store(now_ms().to_bits(), Ordering::SeqCst);
+                                }
+                                if raw.is_some_and(|raw| tx.send(raw).is_err()) {
+                                    return;
                                 }
                             }
                         }
@@ -1544,12 +1626,14 @@ fn shortcuts_loop(conn: Connection, tx: Sender<Raw>, shared: Arc<Shared>, talk_l
     }
 }
 
-/// While the companion acts, where the pointer is: if it moved without the companion moving it, it is the user.
-fn cursor_loop(compositor: Compositor, tx: Sender<Raw>, shared: Arc<Shared>) {
-    let mut last: Option<Point> = None;
+/// While the companion acts, where the pointer is: if it moved without the companion moving it, it is the user. Where the devices
+/// of this computer are read, they tell of its mouse already, and what is left is the one that comes from another computer.
+fn cursor_loop(compositor: Compositor, source: Source, tx: Sender<Raw>, shared: Arc<Shared>) {
+    let mut looks = Looks::default();
+    let mut looked_at = now_ms();
     while !shared.quit.load(Ordering::SeqCst) {
         if !shared.acting() {
-            last = None;
+            looks = Looks::default();
             let mut acting = shared.acting.lock().unwrap_or_else(|e| e.into_inner());
             *acting = false;
             while !*acting && !shared.quit.load(Ordering::SeqCst) {
@@ -1557,18 +1641,21 @@ fn cursor_loop(compositor: Compositor, tx: Sender<Raw>, shared: Arc<Shared>) {
             }
             continue;
         }
+        let last_look = std::mem::replace(&mut looked_at, now_ms());
         if let Some(p) = compositor.cursor() {
-            if !last.is_some_and(|l| is_close(l, p)) {
-                let own = shared.own.lock().unwrap_or_else(|e| e.into_inner()).moved_pointer(p)
-                    || last.is_some_and(|l| is_taken_along(&compositor.places(), l, p));
-                // From the previous location to the new one: the watcher measures the distance between the two.
-                if let (Some(l), false) = (last, own) {
-                    let _ = tx.send(Raw::Move { at: l, own: false });
-                }
-                if tx.send(Raw::Move { at: p, own }).is_err() {
-                    return;
-                }
-                last = Some(p);
+            let is_own = shared.own.lock().unwrap_or_else(|e| e.into_inner()).moved_pointer(p)
+                || looks.last.is_some_and(|l| !is_close(l, p) && is_taken_along(&compositor.places(), l, p));
+            // The device can tell a moment later than the compositor.
+            let by_device = f64::from_bits(shared.device_moved_at.load(Ordering::SeqCst)) >= last_look - CURSOR_POLL_MS;
+            // From the previous location to the new one: the watcher measures the distance between the two.
+            let told = match (looks.next(p, is_own, now_ms()), source) {
+                (Looked::Moved(from, to), Source::Evdev) if !by_device => shared.moved_by_another(from, to).to_vec(),
+                (_, Source::Evdev) | (Looked::Still, _) => vec![],
+                (Looked::Moved(from, to), _) => vec![Raw::Move { at: from, own: false }, Raw::Move { at: to, own: false }],
+                (Looked::Taken, _) => vec![Raw::Move { at: p, own: true }],
+            };
+            if told.into_iter().any(|raw| tx.send(raw).is_err()) {
+                return;
             }
         }
         sleep_ms(CURSOR_POLL_MS);
@@ -1644,27 +1731,73 @@ mod tests {
         Device { path: PathBuf::from("/dev/null"), file: File::open("/dev/null").unwrap(), abs: (None, None) }
     }
 
-    /// Without the devices, only the compositor tells that the user does something, and not all of them do.
+    /// The devices say nothing of a mouse that comes from another computer. The compositor tells of that one too, but not all of them
+    /// do.
     #[test]
     fn it_knows_whether_it_hears_the_user() {
         let shared = Shared::new(None);
-        assert!(shared.hears(Source::Evdev) && !shared.hears(Source::Hyprland) && !shared.hears(Source::Nothing));
+        assert!(!shared.hears());
         shared.would_tell.store(true, Ordering::SeqCst);
-        assert!(shared.hears(Source::Hyprland) && shared.hears(Source::Nothing));
-        shared.would_tell.store(false, Ordering::SeqCst);
+        assert!(shared.hears());
         shared.alive.store(false, Ordering::SeqCst);
-        assert!(!shared.hears(Source::Evdev));
+        assert!(!shared.hears(), "the devices are gone");
     }
 
     #[test]
     fn the_pointer_that_goes_with_a_window_is_not_the_user() {
         let mut own = Own::default();
         assert!(!own.moved_pointer(Point::new(10.0, 10.0)));
-        own.pointer = Some(Point::new(10.0, 10.0));
+        own.goes_to(Point::new(10.0, 10.0));
         assert!(own.moved_pointer(Point::new(11.0, 9.0)));
         assert!(!own.moved_pointer(Point::new(40.0, 10.0)));
         own.is_warping = true;
         assert!(own.moved_pointer(Point::new(2_000.0, 500.0)));
+    }
+
+    /// It drags something, and the compositor is still at the place before the last one.
+    #[test]
+    fn the_app_can_be_ahead_of_its_pointer() {
+        let mut own = Own::default();
+        own.goes_to(Point::new(10.0, 10.0));
+        own.goes_to(Point::new(60.0, 10.0));
+        assert!(own.moved_pointer(Point::new(60.0, 10.0)));
+        assert!(own.moved_pointer(Point::new(10.0, 10.0)));
+        assert!(!own.moved_pointer(Point::new(100.0, 10.0)));
+    }
+
+    /// The app goes to another workspace and to another window there, and each time Hyprland takes the pointer to it.
+    #[test]
+    fn a_pointer_that_jumps_is_not_the_user() {
+        let at = |x: f64| Point::new(x, 540.0);
+        let looked = |looks: &mut Looks, x: f64, now: f64| looks.next(at(x), false, now);
+        let mut looks = Looks::default();
+        assert_eq!(looked(&mut looks, 200.0, 0.0), Looked::Taken, "it only says where it is");
+        assert_eq!(looked(&mut looks, 200.0, 40.0), Looked::Still);
+        assert_eq!(looked(&mut looks, 900.0, 80.0), Looked::Taken);
+        assert_eq!(looked(&mut looks, 500.0, 120.0), Looked::Taken);
+        assert_eq!(looked(&mut looks, 500.0, 160.0), Looked::Still);
+        // One more, some time later.
+        assert_eq!(looked(&mut looks, 900.0, 600.0), Looked::Taken);
+    }
+
+    /// Slow, it is in another place only every other look. All that it did counts.
+    #[test]
+    fn a_hand_goes_on() {
+        let at = |x: f64| Point::new(x, 540.0);
+        for every in [40.0, 80.0] {
+            let mut looks = Looks::default();
+            let mut look = |x: f64, is_own: bool, step: f64| looks.next(at(x), is_own, step * every);
+            assert_eq!(look(200.0, false, 0.0), Looked::Taken);
+            assert_eq!(look(202.0, false, 1.0), Looked::Taken);
+            assert_eq!(look(204.0, false, 2.0), Looked::Taken);
+            assert_eq!(look(206.0, false, 3.0), Looked::Moved(at(200.0), at(206.0)));
+            assert_eq!(look(208.0, false, 4.0), Looked::Moved(at(206.0), at(208.0)));
+            // Where the app takes it is no part of that.
+            assert_eq!(look(700.0, true, 5.0), Looked::Taken);
+            assert_eq!(look(702.0, false, 6.0), Looked::Taken);
+            assert_eq!(look(704.0, false, 7.0), Looked::Taken);
+            assert_eq!(look(706.0, false, 8.0), Looked::Moved(at(700.0), at(706.0)));
+        }
     }
 
     /// An app that a rule opens on another monitor, some time after it was launched.

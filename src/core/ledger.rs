@@ -262,7 +262,8 @@ impl EarlierScreen {
 pub struct EarlierScreens {
     last: Option<EarlierScreen>,
     left: Vec<EarlierScreen>,
-    kept: Option<EarlierScreen>,
+    /// With the last one that there was then.
+    kept: Option<(EarlierScreen, u64)>,
 }
 
 pub const EARLIER_LIMIT: usize = 6;
@@ -274,16 +275,20 @@ fn is_another(a: &[u8], b: &[u8]) -> bool {
 }
 
 impl EarlierScreens {
-    /// The image of the last request will be needed, or none will, however little has changed since. One of a blocked app is not
+    /// This image will be needed, or none will, however little has changed since: it is the one of the last request or, with
+    /// several monitors, that of another one that the model had seen, with its number. With a blocked app in front, it is not
     /// kept.
-    pub fn keep_last(&mut self, is_needed: bool) {
-        self.kept = self.last.clone().filter(|_| is_needed);
+    pub fn keep(&mut self, needed: Option<(&Frame, Option<usize>)>) {
+        self.kept = self.last.as_ref().zip(needed).map(|(last, (frame, monitor))| {
+            let kept = if frame.id == last.id { last.clone() } else { EarlierScreen::new(frame, None, monitor) };
+            (kept, last.id)
+        });
     }
 
     /// The one that was kept goes last, without those that came after it. Whether there is one.
     pub fn add_kept(&self, shown: &mut Vec<EarlierScreen>) -> bool {
-        let Some(kept) = &self.kept else { return false };
-        shown.retain(|s| s.id < kept.id);
+        let Some((kept, last)) = &self.kept else { return false };
+        shown.retain(|s| s.id <= *last && s.id != kept.id);
         shown.push(kept.clone());
         true
     }
@@ -436,16 +441,32 @@ mod tests {
         };
         see(&mut e, &mail, "mail");
         see(&mut e, &before, "web");
-        e.keep_last(true);
+        e.keep(Some((&before, None)));
         // It goes last, and once.
         assert_eq!(see(&mut e, &after, "web"), (true, vec![mail.id, before.id]));
         // What came after it is not from before.
         assert_eq!(see(&mut e, &later, "web"), (true, vec![mail.id, before.id]));
-        e.keep_last(false);
+        e.keep(None);
         assert!(!see(&mut e, &later, "web").0);
+        // Nor does it go twice if the click brought another page, and it goes for that already.
+        let mut e = EarlierScreens::default();
+        see(&mut e, &mail, "mail");
+        see(&mut e, &before, "web");
+        e.keep(Some((&before, None)));
+        assert_eq!(see(&mut e, &later, "web"), (true, vec![mail.id, before.id]));
         // One of a blocked app is not kept.
         see(&mut e, &before, "vault");
-        e.keep_last(true);
+        e.keep(Some((&before, None)));
         assert!(!see(&mut e, &after, "web").0);
+        // The one of another monitor can be older than the last one.
+        let mut e = EarlierScreens::default();
+        see(&mut e, &before, "web");
+        e.keep(Some((&mail, Some(1))));
+        let mut shown = e.see(&later, Some("web".into()), None, false);
+        assert!(e.add_kept(&mut shown));
+        assert_eq!(shown.iter().map(|s| (s.id, s.monitor, s.app.is_some())).collect::<Vec<_>>(), [
+            (before.id, None, true),
+            (mail.id, Some(1), false)
+        ]);
     }
 }

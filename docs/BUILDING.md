@@ -70,7 +70,7 @@ be ready.
 ## A release
 
 If the instructions of the model have changed, see first that they are not slower. `tools/first_line.py` measures the final
-text of each system with several first lines, and with `--write` it puts a quick one. It costs about 0.20 USD:
+text of each system with several first lines, and with `--write` it puts a quick one. It costs about 0.30 USD:
 
 ```sh
 python3 tools/first_line.py --app target/release/skydive-for-all --key-file key.txt --write

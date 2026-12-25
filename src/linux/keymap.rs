@@ -243,6 +243,10 @@ pub struct Keymap {
     levels: Vec<bool>,
     /// Those characters: the i goes in `slots[i / niveles]`, at level `levels[i % niveles]`.
     dynamic: Vec<char>,
+    /// When each of them was last typed, counting them: 0, never.
+    used: Vec<u64>,
+    /// How many of them have been typed.
+    typed: u64,
 }
 
 impl Default for Keymap {
@@ -258,9 +262,10 @@ impl Keymap {
         let mut slots: Vec<u32> = free.into_iter().filter(|c| is_spare(*c)).collect();
         slots.sort_unstable();
         slots.dedup();
-        let mut keymap = Keymap { slots, levels: levels.to_vec(), dynamic: Vec::new() };
+        let mut keymap = Keymap { slots, levels: levels.to_vec(), dynamic: Vec::new(), used: Vec::new(), typed: 0 };
         keymap.levels.dedup();
-        keymap.fill_common();
+        keymap.dynamic = COMMON.chars().take(keymap.capacity()).collect();
+        keymap.used = vec![0; keymap.dynamic.len()];
         keymap
     }
 
@@ -291,17 +296,6 @@ impl Keymap {
         self.slots.len() * self.levels.len()
     }
 
-    fn fill_common(&mut self) {
-        for c in COMMON.chars() {
-            if self.dynamic.len() >= self.capacity() {
-                break;
-            }
-            if !self.dynamic.contains(&c) {
-                self.dynamic.push(c);
-            }
-        }
-    }
-
     /// How to type `c` with the current map.
     pub fn stroke(&self, c: char) -> Option<Stroke> {
         if c != '\0' {
@@ -320,26 +314,47 @@ impl Keymap {
         c != '\0' && c != '\r' && self.stroke(c).is_none()
     }
 
-    /// Makes room for the first character of `text` if it cannot be typed with the current map. The new map carries
-    /// what the rest of the text requires, in order and while it fits, then the common ones: so it changes once per
-    /// text, not once per character. True if it changed (must be sent, on a new keyboard, before typing).
+    /// Makes room for the first character of `text`, which is the one that is typed now, if the current map does not have it. The new
+    /// map carries what the rest of the text requires, while it fits: so it changes once per text, not once per character. True if it
+    /// changed (must be sent, on a new keyboard, before typing).
+    ///
+    /// The new ones take the place of those that have gone the longest without being typed, and the rest stay where they were. An X11
+    /// window does not read each key with the map that it was typed with, but with the one that there is when it gets to it: if what
+    /// was typed just before had moved, it would read another character.
     pub fn make_room_for(&mut self, text: &[char]) -> bool {
         let Some(&first) = text.first() else { return false };
-        if !self.missing(first) || self.capacity() == 0 {
-            return false;
-        }
-        let mut dynamic: Vec<char> = Vec::new();
-        for &c in text {
-            if dynamic.len() >= self.capacity() {
-                break;
+        let changes = self.missing(first) && self.capacity() > 0;
+        if changes {
+            let mut wanted: Vec<char> = Vec::new();
+            for &c in text {
+                if wanted.len() >= self.capacity() {
+                    break;
+                }
+                if c != '\0' && c != '\r' && !in_layout(c) && !wanted.contains(&c) {
+                    wanted.push(c);
+                }
             }
-            if c != '\0' && c != '\r' && !in_layout(c) && !dynamic.contains(&c) {
-                dynamic.push(c);
+            for &c in &wanted {
+                if self.dynamic.contains(&c) {
+                    continue;
+                }
+                if self.dynamic.len() < self.capacity() {
+                    self.dynamic.push(c);
+                    self.used.push(0);
+                    continue;
+                }
+                // Among those that were never typed, the last one, which is the least common.
+                let unneeded = (0..self.dynamic.len()).rev().filter(|i| !wanted.contains(&self.dynamic[*i]));
+                let Some(place) = unneeded.min_by_key(|i| self.used[*i]) else { break };
+                self.dynamic[place] = c;
+                self.used[place] = 0;
             }
         }
-        self.dynamic = dynamic;
-        self.fill_common();
-        true
+        if let Some(i) = self.dynamic.iter().position(|d| *d == first) {
+            self.typed += 1;
+            self.used[i] = self.typed;
+        }
+        changes
     }
 
     /// The map in XKB text format.
@@ -533,16 +548,39 @@ mod tests {
         let mut k = Keymap::default();
         let text: Vec<char> = "ßx łß Ω".chars().collect();
         assert!(k.make_room_for(&text));
-        assert_eq!(k.stroke('ß'), Some(Stroke { code: 89, shift: false }));
-        assert_eq!(k.stroke('ł'), Some(Stroke { code: 89, shift: true }));
-        assert_eq!(k.stroke('Ω'), Some(Stroke { code: 95, shift: false }));
-        // Behind them go the common ones that fit.
-        assert_eq!(k.stroke('ñ'), Some(Stroke { code: 95, shift: true }));
+        // Where the least common ones were, which nobody had typed. The others do not move.
+        assert_eq!(k.stroke('ß'), Some(Stroke { code: 240, shift: true }));
+        assert_eq!(k.stroke('ł'), Some(Stroke { code: 240, shift: false }));
+        assert_eq!(k.stroke('Ω'), Some(Stroke { code: 222, shift: true }));
+        assert_eq!((k.stroke('’'), k.stroke('‘'), k.stroke('Ü')), (None, None, None));
+        assert_eq!(k.stroke('ñ'), Some(Stroke { code: 89, shift: false }));
         // What can already be typed does not change the map.
         assert!(!k.make_room_for(&text));
         assert!(!k.make_room_for(&['x', 'Ж']));
         assert!(!k.make_room_for(&[]));
-        assert!(k.text().contains("key <I103> { type= \"TWO_LEVEL\", symbols[Group1]= [ U03A9, U00F1 ] };"));
+        assert!(k.text().contains("key <I230> { type= \"TWO_LEVEL\", symbols[Group1]= [ U00B0, U03A9 ] };"), "{}", k.text());
+    }
+
+    /// An X11 window looks for a key in the map that there is when it gets to it, which can already be the next one. What was typed just
+    /// before has to be the same in both.
+    #[test]
+    fn a_new_map_leaves_what_was_just_typed_where_it_was() {
+        let text: Vec<char> = "¿Qué? 🇪🇸🇫🇷🇪🇸 ñandú «ß» 🐶🐱🐭🐹🐰🦊🐻🐼🐨🐯🦁🐮 ¡Ángel! 🍎🍌🍇🍓🥑🌶🍕🍩🍪🎂🍫🍿 5 €".chars().collect();
+        for levels in [&BOTH_LEVELS[..], &[true]] {
+            let mut k = Keymap::new(FALLBACK_FREE.to_vec(), levels);
+            let (mut typed, mut maps) = (Vec::new(), 0);
+            // As the app does it: in pieces of eight, and each character in its turn.
+            for piece in text.chunks(8) {
+                for i in 0..piece.len() {
+                    maps += k.make_room_for(&piece[i..]) as usize;
+                    for (c, stroke) in typed.iter().rev().take(k.capacity() - 8) {
+                        assert_eq!(k.stroke(*c), Some(*stroke), "{c} before {:?}", piece[i]);
+                    }
+                    typed.push((piece[i], k.stroke(piece[i]).unwrap()));
+                }
+            }
+            assert!(maps > 3, "{maps}");
+        }
     }
 
     #[test]

@@ -434,6 +434,15 @@ pub fn capture_of(frames: &Arc<dyn FrameSource>, display: Rect) -> Option<Arc<dy
     screens.into_iter().find(|s| s.monitor.rect == display)?.frames
 }
 
+/// The monitor at `display`, also when there is only one. None if it is gone.
+pub fn monitor_of(frames: &Arc<dyn FrameSource>, display: Rect) -> Option<Monitor> {
+    let mut all: Vec<Monitor> = frames.screens().into_iter().map(|s| s.monitor).collect();
+    if all.is_empty() {
+        all = frames.listed().into_iter().map(|one| one.monitor).collect();
+    }
+    all.into_iter().find(|m| m.rect == display)
+}
+
 /// The capture of the monitor that has most of `area`, among several: None if the app may not see that one. With only one,
 /// `frames` itself.
 pub fn capture_at(frames: &Arc<dyn FrameSource>, area: Rect) -> Option<Arc<dyn FrameSource>> {

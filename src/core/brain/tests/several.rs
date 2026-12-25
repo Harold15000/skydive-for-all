@@ -7,14 +7,14 @@ use crate::core::screens::{OpenOn, Rules, Seen};
 use crate::core::testkit::{CALCULATOR, CALCULATOR_WINDOW, OneScreen, Several};
 
 /// The nth request gets the nth reply; after the last one, «done».
-fn turns(replies: &[&[&str]]) -> ScriptedModel {
+pub(super) fn turns(replies: &[&[&str]]) -> ScriptedModel {
     let replies: Vec<Vec<String>> = replies.iter().map(|r| r.iter().map(|l| l.to_string()).collect()).collect();
     let next = std::sync::atomic::AtomicUsize::new(0);
     ScriptedModel::new(move |_| replies.get(next.fetch_add(1, Ordering::SeqCst)).cloned().unwrap_or_else(|| vec!["done".into()]))
 }
 
 /// A task on these monitors.
-fn over(several: &Arc<Several>, model: ScriptedModel) -> Session {
+pub(super) fn over(several: &Arc<Several>, model: ScriptedModel) -> Session {
     over_tuned(several, model, |_| {})
 }
 
@@ -1063,14 +1063,17 @@ fn a_screen_left_out_by_a_name_that_none_has_is_told() {
 
 /// A copy of all the screens has the one that is off limits too, and once pasted the model sees it.
 #[test]
-fn the_key_that_copies_every_screen_is_not_pressed_with_one_off_limits() {
+fn the_keys_that_copy_a_screen_are_not_pressed_with_one_off_limits() {
     for (hidden, key, is_sent) in [
         (true, "printscreen", false),
         (true, "win+printscreen", false),
-        // Only the window in front.
-        (true, "alt+printscreen", true),
+        // Only the window in front, but the desktop of Windows is one too, and it goes over all the screens.
+        (true, "alt+printscreen", false),
+        // The user chooses what, on any screen.
+        (true, "win+shift+s", false),
         (true, "ctrl+3", true),
         (false, "printscreen", true),
+        (false, "win+shift+s", true),
     ] {
         let several = Several::three();
         if hidden {
@@ -1082,7 +1085,7 @@ fn the_key_that_copies_every_screen_is_not_pressed_with_one_off_limits() {
         let sent = s.sent();
         assert_eq!(sent.contains(&InputAction::Key(KeyChord::parse(key).unwrap())), is_sent, "{key}, one off limits: {hidden}: {sent:?}");
         if !is_sent {
-            assert!(s.asked("it copies all the screens, also one that you may not see"), "{key}");
+            assert!(s.asked("it can copy a screen that you may not see"), "{key}");
         }
         s.brain.shutdown();
     }
@@ -1093,7 +1096,7 @@ fn the_key_that_copies_every_screen_is_not_pressed_with_one_off_limits() {
 fn what_was_clicked_on_a_screen_now_off_limits_does_not_go_out_to_be_learned() {
     // Also by the name that people know it by.
     for (is_cut, left_out, written, goes) in
-        [(false, "left", "-left", 0), (true, "left", "-left", 0), (false, "left", "-monitor-left", 0), (false, "right", "-right", 3)]
+        [(false, "left", "-left", 0), (true, "left", "-left", 0), (false, "left", "-monitor-left", 0), (false, "right", "-monitor-right", 3)]
     {
         let several = Several::three();
         let mut turns_of = vec![&["screen 1", "click 400 240"][..], &["screen 1", "click 300 200"], &["screen 1", "click 200 100"]];
@@ -1141,7 +1144,7 @@ fn a_request_that_waits_on_hold_does_not_take_the_screen_left_out() {
     options.reflect_quiet_ms = 300.0;
     options.rules = Arc::new(move || Rules { seen: now.lock().unwrap().clone(), ..Rules::default() });
     let events = Arc::new(Mutex::new(Vec::<Event>::new()));
-    let sink = events.clone();
+    let (sink, holder) = (events.clone(), switch.clone());
     let brain = Brain::new(
         options,
         switch.clone(),
@@ -1153,12 +1156,17 @@ fn a_request_that_waits_on_hold_does_not_take_the_screen_left_out() {
         Arc::new(Memory::in_memory(Os::Windows)),
         crate::core::marks::Board::new(),
         Log::none(),
-        move |e| sink.lock().unwrap().push(e),
+        move |e| {
+            // From here: with a busy computer, this thread could look at the end when it has already been learned from.
+            if e.kind.is_terminal() {
+                holder.hold(true);
+            }
+            sink.lock().unwrap().push(e);
+        },
     );
     brain.start();
     brain.submit("mira mi banco en la izquierda");
     until("the end", || events.lock().unwrap().iter().any(|e| e.kind.is_terminal()));
-    switch.hold(true);
     until("it is being learned from, on hold", || brain.reflection_state().1);
     sleep_ms(200.0);
     assert!(model.reflections.lock().unwrap().is_empty());
@@ -1222,6 +1230,22 @@ fn a_task_stopped_while_it_prepares_a_request_does_nothing_else() {
     }
     assert!(late.iter().all(|(_, b, a)| b.is_none_or(|b| b.1 == a.1)), "input after the stop: {late:?}");
     assert!(late.iter().all(|(_, b, a)| b.is_none_or(|b| b.0 == a.0)), "requests after the stop: {late:?}");
+}
+
+/// The stop can come when the request is ready and is on its way out: connecting takes its time.
+#[test]
+fn a_request_that_has_not_gone_out_when_the_task_is_stopped_stays_here() {
+    let mut model = turns(&[&["click 100 50"], &["done"]]);
+    model.send_ms = 200.0;
+    let s = session_on(model, Arc::new(Lessons::in_memory()));
+    s.brain.submit("pulsa");
+    until("the request", || s.kinds().contains(&EventKind::Request));
+    s.brain.stop_task(Rejection::AppPaused, true, None);
+    assert_eq!(s.ending().kind, EventKind::Stopped);
+    sleep_ms(400.0);
+    assert!(s.model.requests.lock().unwrap().is_empty());
+    assert!(s.recorder.0.lock().unwrap().is_empty());
+    s.brain.shutdown();
 }
 
 /// They go round something on a monitor that the app may not see: the model cannot be told of it, so there is nothing new to ask.
@@ -1292,6 +1316,68 @@ fn the_check_stays_on_the_monitor_of_the_task() {
         assert_eq!(s.ending().kind, EventKind::Finished, "{is_deaf} {found:?}: {:?}", s.kinds());
         let looks = if found[0] == "done" { 1 } else { 2 };
         assert_eq!(*looked.lock().unwrap(), vec![DISPLAY; looks], "{is_deaf} {found:?}");
+        s.brain.shutdown();
+    }
+}
+
+/// Where nobody knows the name of what is clicked, the check gets the image from before, with the number of its monitor. The last one
+/// of the task can be of another monitor, and then it shows nothing of that.
+#[test]
+fn the_image_from_before_is_of_the_monitor_that_was_clicked() {
+    // On the left it is the image of its own request that is needed; in front, the task starts and ends there.
+    let on_the_left: &[&str] = &["screen 1", "click 400 240", "done"];
+    let in_front: &[&str] = &["screen 2", "click 100 50", "done"];
+    let ends_elsewhere: &[&str] = &["screen 1", "click 400 240", "screen 2", "done"];
+    for (lines, clicked, number) in [(on_the_left, "left", Some(1)), (in_front, "main", Some(2)), (ends_elsewhere, "left", None)] {
+        let several = Several::three();
+        for screen in several.all.lock().unwrap().iter() {
+            screen.is_timed.store(true, Ordering::SeqCst);
+        }
+        let before = image_of(&several, clicked);
+        let mut model = turns(&[lines]);
+        model.line_ms = 5.0;
+        let s = over(&several, model);
+        s.brain.submit("pulsa el botón");
+        until("the click", || !s.sent().is_empty());
+        several.one(clicked).paint(0.5, 1.0, 60);
+        s.ending();
+        let check = s.requests()[1].to_string();
+        assert_eq!(check.contains("The last earlier screen shows how it was before."), number.is_some(), "{lines:?}");
+        assert_eq!(check.contains(&before), number.is_some(), "{lines:?}");
+        if let Some(number) = number {
+            let (_, last) = check.rsplit_once("oldest first, of screen ").unwrap();
+            assert!(last.starts_with(&number.to_string()), "{lines:?}");
+        }
+        s.brain.shutdown();
+    }
+}
+
+/// It did something on two monitors, so its check sees all of them: but not once the user has gone to one.
+#[test]
+fn the_check_of_several_monitors_does_not_show_where_the_user_went() {
+    for has_gone in [false, true] {
+        let several = Several::three();
+        for screen in several.all.lock().unwrap().iter() {
+            screen.is_timed.store(true, Ordering::SeqCst);
+        }
+        let mut model = turns(&[&["screen 1", "click 400 240", "screen 2", "click 100 50", "done"]]);
+        model.line_ms = 5.0;
+        let s = over(&several, model);
+        // Nobody would tell that they do anything: all that shows is that another window is in front.
+        s.desktop.is_deaf.store(has_gone, Ordering::SeqCst);
+        s.brain.submit("pulsa los dos botones");
+        until("the clicks", || s.sent().len() == 2);
+        several.one("main").paint(0.5, 1.0, 60);
+        until("told", || s.kinds().contains(&EventKind::Told));
+        if has_gone {
+            s.desktop.bring(77, 12, "mail", several.one("right").monitor.rect);
+        }
+        several.one("right").paint(0.0, 1.0, 5);
+        assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
+        let requests = s.requests();
+        assert_eq!(requests.len(), 2, "the order and its check");
+        let of = |id: &str| images(&requests[1]).contains(&image_of(&several, id));
+        assert_eq!((of("main"), of("right")), (true, !has_gone), "{has_gone}: {:?}", shown(&requests[1]));
         s.brain.shutdown();
     }
 }

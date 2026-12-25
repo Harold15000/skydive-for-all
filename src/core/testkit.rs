@@ -10,7 +10,7 @@ use super::gate::{InputAction, InputSink};
 use super::geometry::{Point, Rect};
 use super::motion::Motion;
 use super::rejection::Rejection;
-use super::safety::{ElementRef, Pid, Target, WindowStamp};
+use super::safety::{ElementRef, Label, Pid, Target, WindowStamp};
 use super::screen::{Bgra, Eye, Frame, FrameSource, Screen};
 use super::screens::{Listed, Monitor, places};
 
@@ -98,7 +98,14 @@ impl OneScreen {
 
     /// Nobody looks at it for a while, so its capture stops. What changes from now on is not in its last image.
     pub fn sleep(&self) {
-        *self.asleep.lock().unwrap() = Some((self.latest(), now_ms() - 20_000.0));
+        let then = now_ms() - 20_000.0;
+        let last = self.latest().map(|frame| Arc::new(Frame::from_image(frame.image.clone(), self.monitor.rect, then)));
+        *self.asleep.lock().unwrap() = Some((last, then));
+    }
+
+    /// The same, where the capture that stops keeps no image (macOS).
+    pub fn sleep_without_image(&self) {
+        *self.asleep.lock().unwrap() = Some((None, now_ms() - 20_000.0));
     }
 
     pub fn frame(&self) -> Arc<Frame> {
@@ -251,6 +258,8 @@ pub struct FakeDesktop {
     pub says_single: AtomicBool,
     /// The monitors where it was asked to open.
     pub launched_on: Mutex<Vec<Rect>>,
+    /// When it was asked for each app.
+    pub launched_at: Mutex<Vec<f64>>,
     /// A web page with its name in the title, the last one used on that monitor: going there to open it brings the page to the front.
     pub page_there: Mutex<Option<WindowStamp>>,
     /// Its windows stay where they are.
@@ -267,6 +276,11 @@ pub struct FakeDesktop {
     pub controls: Mutex<Vec<Control>>,
     /// A look for a name finds each one twice, in the same place, and the second time it seems to be another one.
     pub is_found_twice: AtomicBool,
+    /// Like a browser, it answers first with a guess of what is at a point, and later with what the page says: the keys of what it
+    /// guesses, one for each time it is asked.
+    pub guesses: Mutex<Vec<String>>,
+    /// And the system can tell that it is one.
+    pub is_browser: AtomicBool,
     /// The window with the keyboard, when it is not the first one of its app: Windows says which one it is.
     pub keyboard_on: Mutex<Option<u64>>,
     /// Nobody tells what the user does with their hands, as on some Linux.
@@ -282,12 +296,54 @@ pub const CALCULATOR_WINDOW: u64 = 20;
 /// A control as it looks, with letters that are not those of another name.
 pub fn paint_control(image: &mut Bgra, name: &str, place: Rect) {
     image.fill_rect(place, 230, 230, 230);
+    paint_name(image, name, Point::new(place.x + 4.0, place.y + 4.0), 30);
+}
+
+fn paint_name(image: &mut Bgra, name: &str, at: Point, ink: u8) {
     for (index, letter) in name.bytes().enumerate() {
-        let (x, y) = (place.x + 4.0 + 6.0 * index as f64, place.y + 4.0);
+        let x = at.x + 6.0 * index as f64;
         for bit in (0..6).filter(|bit| letter >> bit & 1 == 1) {
-            image.fill_rect(Rect::new(x + f64::from(bit % 2) * 2.0, y + f64::from(bit / 2) * 4.0, 2.0, 3.0), 30, 30, 30);
+            image.fill_rect(Rect::new(x + f64::from(bit % 2) * 2.0, at.y + f64::from(bit / 2) * 4.0, 2.0, 3.0), ink, ink, ink);
         }
     }
+}
+
+/// How a page draws its buttons, in greys.
+#[derive(Clone, Copy, Debug)]
+pub struct Style {
+    pub fill: u8,
+    pub ink: u8,
+    /// How wide its edge is, and its shade.
+    pub edge: (f64, u8),
+    /// Its ends are half a circle, and beside them the page is seen.
+    pub is_round: bool,
+    /// A line inside it, all around: it has the keyboard.
+    pub has_ring: bool,
+    /// The same drawing before every name.
+    pub has_icon: bool,
+}
+
+/// A button with its name in the middle.
+pub fn paint_button(image: &mut Bgra, name: &str, place: Rect, style: Style) {
+    let round = if style.is_round { place.h / 2.0 } else { 0.0 };
+    for (x, y) in (0..place.h as usize).flat_map(|y| (0..place.w as usize).map(move |x| (x as f64, y as f64))) {
+        // How far from the edge it is: outside of a round end, less than nothing.
+        let (across, down) = ((x + 0.5).min(place.w - x - 0.5), (y + 0.5).min(place.h - y - 0.5));
+        let depth = if across < round { round - (round - across).hypot(round - down) } else { across.min(down) };
+        let shade = match depth {
+            d if d < 0.0 => continue,
+            d if d < style.edge.0 => style.edge.1,
+            d if style.has_ring && (3.0..4.0).contains(&d) => style.ink,
+            _ => style.fill,
+        };
+        image.fill_rect(Rect::new(place.x + x, place.y + y, 1.0, 1.0), shade, shade, shade);
+    }
+    let icon = if style.has_icon { 16.0 } else { 0.0 };
+    let (left, top) = (place.x + ((place.w - icon - 6.0 * name.len() as f64) / 2.0).floor() + icon, place.y + (place.h / 2.0).floor() - 5.0);
+    if style.has_icon {
+        image.fill_rect(Rect::new(left - icon, top, 10.0, 10.0), style.ink, style.ink, style.ink);
+    }
+    paint_name(image, name, Point::new(left, top), style.ink);
 }
 
 impl FakeDesktop {
@@ -308,6 +364,7 @@ impl FakeDesktop {
             is_single: AtomicBool::new(false),
             says_single: AtomicBool::new(false),
             launched_on: Mutex::default(),
+            launched_at: Mutex::default(),
             page_there: Mutex::new(None),
             is_fixed: AtomicBool::new(false),
             deaf_for: AtomicUsize::new(0),
@@ -316,6 +373,8 @@ impl FakeDesktop {
             moved: Mutex::default(),
             controls: Mutex::default(),
             is_found_twice: AtomicBool::new(false),
+            guesses: Mutex::default(),
+            is_browser: AtomicBool::new(false),
             keyboard_on: Mutex::new(None),
             is_deaf: AtomicBool::new(false),
             expected: AtomicUsize::new(0),
@@ -363,10 +422,14 @@ impl Desktop for FakeDesktop {
     fn target(&self, at: Point) -> Target {
         let controls = self.controls.lock().unwrap();
         let mut under = controls.iter().rev().filter(|c| c.bounds.contains(at));
-        let Some(top) = under.next() else { return Target::default() };
+        let guess = self.guesses.lock().unwrap().pop();
+        let Some(top) = under.find(|c| guess.as_ref().is_none_or(|guess| c.element.key == *guess)) else { return Target::default() };
         let around = under.filter(|c| c.bounds.holds(&top.bounds));
-        let lineage = std::iter::once(top).chain(around).map(|c| c.element.clone()).collect();
-        Target::with(top.element.clone(), lineage, false, top.name.clone())
+        let mut label = Label::default();
+        let there = std::iter::once(top).chain(around).inspect(|c| label.add(&c.element.role, || c.name.clone()));
+        let lineage = there.map(|c| c.element.clone()).collect();
+        let is_of_a_browser = self.is_browser.load(Ordering::SeqCst);
+        Target { is_of_a_browser, ..Target::with(top.element.clone(), lineage, false, label.into_name()) }
     }
 
     /// Like Windows, which does not look at the names of the rest.
@@ -455,6 +518,7 @@ impl Desktop for FakeDesktop {
     }
 
     fn launch(&self, app: &AppLaunch) -> Result<(), String> {
+        self.launched_at.lock().unwrap().push(now_ms());
         if self.is_slow.load(Ordering::SeqCst) {
             return Ok(());
         }

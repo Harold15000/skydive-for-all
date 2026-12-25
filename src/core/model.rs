@@ -78,6 +78,15 @@ impl Default for ModelOptions {
     }
 }
 
+impl ModelOptions {
+    /// The most tokens that a reply can have, with what the model thinks before it. The longest of a thousand had 144, but one that
+    /// did not end went on for four minutes, and each token is paid. A limit that is too high counts against the tokens that an
+    /// account can ask for in a minute.
+    pub fn most_output(&self) -> usize {
+        if matches!(self.effort.as_str(), "none" | "low") { 6_000 } else { 25_000 }
+    }
+}
+
 /// The efforts the model accepts, from least to most.
 pub fn efforts(model: &str) -> &'static [&'static str] {
     match model {
@@ -163,15 +172,21 @@ impl Request {
         }
         let mut input: Vec<Value> = Vec::new();
         if chain.is_none() {
-            // The fixed instructions (with lessons at the end) go in a developer message with an explicit cache
-            // point: with GPT-6.1 Terra, top-level `instructions` are charged without cache in each request. This way
-            // they are written once and read at 0.05× (OpenAI cache guide). A chained request does not repeat them:
-            // the server already has them in the chain.
-            input.push(json!({"role": "developer", "content": [{
+            // The fixed instructions go in a developer message with an explicit cache point: with GPT-6.1 Terra, top-level
+            // `instructions` are charged without cache in each request. This way they are written once and read at 0.05×
+            // (OpenAI cache guide). The lessons go behind that point. All that is before it seems to decide which server
+            // answers, and some take twice as long as others: with them in there, each lesson was another draw. A chained
+            // request does not repeat any of it: the server already has it in the chain.
+            let (fixed, lessons) = super::prompt::parts(&self.instructions);
+            let mut first = vec![json!({
                 "type": "input_text",
-                "text": self.instructions.as_str(),
+                "text": fixed,
                 "prompt_cache_breakpoint": {"mode": "explicit"},
-            }]}));
+            })];
+            if !lessons.is_empty() {
+                first.push(json!({"type": "input_text", "text": lessons}));
+            }
+            input.push(json!({"role": "developer", "content": first}));
             // On its own, so that when it changes the instructions stay in the cache.
             input.extend(self.options.context.iter().map(|text| json!({"role": "developer", "content": [{
                 "type": "input_text",
@@ -216,6 +231,7 @@ impl Request {
             "model": self.options.model,
             "store": false,
             "input": input,
+            "max_output_tokens": self.options.most_output(),
             "reasoning": {"effort": self.options.effort},
             // Implicit: besides the point after the fixed block, one at the end of the last user message, so in a
             // chain each image is written once and then read from the cache.
@@ -348,6 +364,8 @@ impl TextRequest {
 /// spending (mode `model = simulado`).
 pub struct ScriptedModel {
     pub script: Box<dyn Fn(&Request) -> Vec<String> + Send + Sync>,
+    /// How long a request takes to go out. One that is cancelled meanwhile does not, as with the real client.
+    pub send_ms: f64,
     /// How long it takes to give the first output and between lines.
     pub first_ms: f64,
     pub line_ms: f64,
@@ -370,6 +388,7 @@ impl ScriptedModel {
     pub fn new(script: impl Fn(&Request) -> Vec<String> + Send + Sync + 'static) -> ScriptedModel {
         ScriptedModel {
             script: Box::new(script),
+            send_ms: 0.0,
             first_ms: 0.0,
             line_ms: 0.0,
             tail_ms: 0.0,
@@ -393,7 +412,14 @@ impl Model for ScriptedModel {
         sink: &mut dyn ReplySink,
     ) -> Result<(), ModelError> {
         let body = request.body(request.chain.as_ref(), false);
-        self.requests.lock().unwrap().push(body);
+        super::clock::sleep_ms(self.send_ms);
+        {
+            let mut requests = self.requests.lock().unwrap();
+            if cancel.load(Ordering::SeqCst) {
+                return Ok(());
+            }
+            requests.push(body);
+        }
         let mut lines = (self.script)(request);
         // «!lost» acts as a server that no longer has the response this request goes on from: it goes again, whole.
         if lines.first().is_some_and(|l| l == "!lost") {
@@ -488,6 +514,28 @@ mod tests {
         let last = body["input"].as_array().unwrap().last().unwrap();
         let text = |p: &Value| p["text"].as_str().map_or("image".to_string(), str::to_string);
         last["content"].as_array().unwrap().iter().map(text).collect()
+    }
+
+    /// All that goes before the first point of the cache decides which server answers. With the lessons in there it was another one
+    /// for each user, and each new lesson changed it and threw away what the cache had.
+    #[test]
+    fn the_lessons_go_behind_the_block_that_everybody_has() {
+        use crate::core::{os::Os, prompt};
+        for os in [Os::Windows, Os::Linux, Os::Mac] {
+            let sent = |lessons: &str| {
+                let whole = prompt::with_lessons(os, lessons);
+                let asked = Request { instructions: Arc::new(whole.clone()), ..request(None) };
+                let content = asked.body(None, false)["input"][0]["content"].as_array().unwrap().clone();
+                // The model reads the same words, in the same order.
+                assert_eq!(content.iter().map(|part| part["text"].as_str().unwrap()).collect::<String>(), whole);
+                content
+            };
+            let (none, some) = (sent(""), sent("- The bank opens in Edge"));
+            let fixed = json!({"type": "input_text", "text": prompt::instructions(os), "prompt_cache_breakpoint": {"mode": "explicit"}});
+            assert_eq!((&none[0], &some[0]), (&fixed, &fixed));
+            // They are not one more point: a request writes four at most, and they are short.
+            assert_eq!((some.len(), some[1].get("prompt_cache_breakpoint")), (2, None));
+        }
     }
 
     #[test]

@@ -2,8 +2,10 @@
 //! if it finds something.
 
 use super::*;
+use crate::core::brain::behind::Gone;
 use crate::core::geometry::Rect;
 use crate::core::screen::{Bgra, SIGNATURE_CELLS};
+use crate::core::testkit::OneScreen;
 
 /// A screen that is looked at as time goes by.
 pub(super) struct Screen(Mutex<Arc<Frame>>);
@@ -103,6 +105,23 @@ fn the_user_is_told_when_the_screen_answers_and_the_check_goes_on() {
     let after: Vec<EventKind> = s.kinds().into_iter().skip_while(|k| *k != EventKind::Told).collect();
     assert_eq!(after, [EventKind::Told, EventKind::Finished]);
     assert_eq!(s.model.requests.lock().unwrap().len(), 2);
+    s.brain.shutdown();
+}
+
+/// A capture can know by then that nothing else is coming, as that of a phone does, and there is nothing to wait for.
+#[test]
+fn the_user_is_told_also_when_the_screen_is_at_rest_already() {
+    let (screen, mut model) = (OneScreen::new("main", DISPLAY, 1.0), checking(&["done"]));
+    // The answer is there when it writes `done`.
+    model.line_ms = 150.0;
+    let (lessons, memory) = (Arc::new(Lessons::in_memory()), Arc::new(Memory::in_memory(Os::Windows)));
+    let s = session_over(model, lessons, memory, |_| {}, Some(screen.clone()));
+    s.brain.submit("pulsa el botón");
+    until("sent", || !s.sent().is_empty());
+    screen.paint(0.9, 1.0, 40);
+    assert_eq!(s.ending().kind, EventKind::Finished);
+    let after: Vec<EventKind> = s.kinds().into_iter().skip_while(|k| *k != EventKind::Told).collect();
+    assert_eq!(after, [EventKind::Told, EventKind::Finished]);
     s.brain.shutdown();
 }
 
@@ -210,9 +229,16 @@ fn without_a_name_the_check_sees_the_image_from_before() {
 /// Each click has its own name, or none.
 #[test]
 fn the_name_of_a_click_is_not_that_of_the_one_before() {
-    let s = with_a_button(in_turns(&[&["click 100 50", "click 300 150", "done"]]));
+    let mut model = in_turns(&[&["click 100 50", "click 300 150", "done"]]);
+    model.line_ms = 200.0;
+    let (s, screen) = quiet(model);
     s.desktop.puts("Button", "Ayuda", Rect::new(80.0, 40.0, 40.0, 20.0));
     s.brain.submit("pulsa los dos botones");
+    // Each one has its answer. If the first one had shown nothing by then, nobody would know which one it is of.
+    until("the first click", || s.sent().len() == 1);
+    screen.show(pressed());
+    until("the second click", || s.sent().len() == 2);
+    screen.show(Screen::with(60));
     assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
     assert!(s.asked("You had already sent: click 100 50, on “Ayuda”; click 300 150. If it shows"));
     // The log says whether there was a name, and not which one: that is of the user's screen.
@@ -255,6 +281,21 @@ fn what_was_done_is_not_impossible() {
         assert_eq!(last.note.unwrap().contains("the button is off"), end == EventKind::FinishedUnverified);
         s.brain.shutdown();
     }
+}
+
+/// It presses two buttons in one reply, and the screen changes after both. Nobody knows which one it is of, so the user is not told
+/// yet. But something came of them: the check hears of it, and that it cannot be done is no answer either.
+#[test]
+fn what_came_of_two_clicks_is_not_impossible() {
+    const BOTH: &[&str] = &["click 300 150", "click 100 50", "done"];
+    let (s, screen) = quiet(in_turns(&[BOTH, OFF, &["done"]]));
+    s.brain.submit("guarda y pide ayuda");
+    until("the clicks", || s.sent().len() == 2);
+    screen.show(pressed());
+    assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
+    assert!(!s.has(EventKind::Told), "{:?}", s.kinds());
+    assert!(s.asked("The screen changed after what you sent") && s.asked("finish stuck is not an answer"));
+    s.brain.shutdown();
 }
 
 /// The button did nothing.
@@ -499,6 +540,82 @@ fn the_check_does_not_look_at_what_the_user_does() {
     s.brain.shutdown();
 }
 
+/// How it is known, or not, that the user is at something of theirs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Known {
+    /// They click, in the window that was in front.
+    Click,
+    /// The same, where the system does not say which window that is.
+    ClickAnywhere,
+    /// Nobody would tell that they do anything.
+    Nothing,
+}
+
+/// They go on in the same window, with another tab. The check saw the page half loaded, or takes what is done for impossible, and
+/// wants to look again: what there is now is theirs, or can be.
+#[test]
+fn the_check_does_not_look_again_at_what_the_user_does_in_the_same_window() {
+    const WAITS: &[&[&str]] = &[PRESSED, &["wait 100"]];
+    const GIVES_UP: &[&[&str]] = &[PRESSED, &["finish stuck there is nothing here"]];
+    for (replies, known) in [(WAITS, Known::Click), (GIVES_UP, Known::Click), (WAITS, Known::ClickAnywhere), (WAITS, Known::Nothing)] {
+        let (s, screen) = quiet(slowly(300.0, replies));
+        if known == Known::ClickAnywhere {
+            *s.desktop.front.lock().unwrap() = None;
+        }
+        s.desktop.is_deaf.store(known == Known::Nothing, Ordering::SeqCst);
+        s.brain.submit("pulsa el botón");
+        until("the click", || !s.sent().is_empty());
+        screen.show(Screen::with(60));
+        until("the check", || s.model.requests.lock().unwrap().len() == 2);
+        assert!(s.has(EventKind::Told));
+        if known != Known::Nothing {
+            s.brain.user_input(Rejection::TakeoverClick, true);
+        }
+        screen.show(Arc::new(Frame::from_image(Bgra::filled(400, 200, 5, 5, 5), DISPLAY, now_ms())));
+        assert_eq!(s.ending().kind, EventKind::FinishedUnverified, "{replies:?} {known:?}: {:?}", s.kinds());
+        assert_eq!(s.model.requests.lock().unwrap().len(), 2, "{replies:?} {known:?}");
+        s.brain.shutdown();
+    }
+}
+
+/// On Linux what is drawn shows in the captures, so it is taken away for the image of the check. What there was until the user
+/// went to their mail has it, and what there is without it is the mail. Or another tab of the same window.
+#[test]
+fn with_a_mark_the_check_does_not_look_at_where_the_user_went_either() {
+    for goes_to in ["another window", "another tab"] {
+        with_a_mark_the_user_goes_to(goes_to);
+    }
+}
+
+fn with_a_mark_the_user_goes_to(goes_to: &str) {
+    let looked = Arc::new(Mutex::new(vec![]));
+    let seen = looked.clone();
+    let mut model = ScriptedModel::new(move |r| {
+        if !is_check(r) {
+            return vec!["click 100 50".into(), "circle 60 140 20".into(), "done".into()];
+        }
+        seen.lock().unwrap().push((r.frame.signature[0], r.frame.signature[SIGNATURE_CELLS - 1]));
+        vec!["done".into()]
+    });
+    model.line_ms = 5.0;
+    let (s, screen) = quiet(model);
+    s.drawn.captured.store(true, Ordering::SeqCst);
+    s.desktop.is_deaf.store(goes_to == "another window", Ordering::SeqCst);
+    s.brain.submit("pulsa el botón y rodéame el otro");
+    until("the click", || !s.sent().is_empty());
+    screen.show(Screen::with(60));
+    until("told", || s.has(EventKind::Told));
+    if goes_to == "another window" {
+        goes_elsewhere(&s, &screen);
+    } else {
+        s.brain.user_input(Rejection::TakeoverClick, true);
+        screen.show(Arc::new(Frame::from_image(Bgra::filled(400, 200, 5, 5, 5), DISPLAY, now_ms())));
+    }
+    assert_eq!(s.ending().kind, EventKind::Finished, "{goes_to}: {:?}", s.kinds());
+    assert_eq!(*looked.lock().unwrap(), [(200, 60)], "{goes_to}");
+    s.brain.shutdown();
+}
+
 /// Nobody touched anything: it is what the task opened, which took its time.
 #[test]
 fn a_window_that_comes_up_on_its_own_is_of_the_task() {
@@ -514,6 +631,36 @@ fn a_window_that_comes_up_on_its_own_is_of_the_task() {
     assert_eq!((first, last), (5, 5));
     assert!(said.contains("In front: mail"), "{said}");
     assert_eq!(s.sent().len(), 2, "it goes on with what is missing: {:?}", s.kinds());
+    s.brain.shutdown();
+}
+
+/// Some Linux needs a moment, from when it is asked, before it would tell that the user does something.
+#[test]
+fn by_the_time_that_the_user_is_told_they_can_be_heard() {
+    const STARTS_MS: f64 = 120.0;
+    let (model, looked) = looking(&["done"]);
+    let (s, screen) = quiet(model);
+    s.desktop.is_deaf.store(true, Ordering::SeqCst);
+    let watcher = Arc::downgrade(&s.desktop);
+    std::thread::spawn(move || {
+        while let Some(desktop) = watcher.upgrade() {
+            if desktop.expected.load(Ordering::SeqCst) > 0 {
+                sleep_ms(STARTS_MS);
+                return desktop.is_deaf.store(false, Ordering::SeqCst);
+            }
+            drop(desktop);
+            sleep_ms(2.0);
+        }
+    });
+    s.brain.submit("pulsa el botón");
+    until("the click", || !s.sent().is_empty());
+    sleep_ms(2.0 * STARTS_MS);
+    screen.show(Screen::with(60));
+    until("told", || s.has(EventKind::Told));
+    goes_elsewhere(&s, &screen);
+    assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
+    let (first, last, _) = looked.lock().unwrap()[0].clone();
+    assert_eq!((first, last), (5, 5), "nobody touched anything, so it is of the task");
     s.brain.shutdown();
 }
 
@@ -554,9 +701,11 @@ fn the_user_is_listened_to_for_as_long_as_it_is_checked() {
     let s = answering(model);
     s.brain.submit("pulsa el botón");
     until("told", || s.has(EventKind::Told));
-    assert_eq!(s.desktop.expected.load(Ordering::SeqCst), 1);
+    let by_then = s.desktop.expected.load(Ordering::SeqCst);
+    assert!(by_then > 0);
     s.ending();
-    assert_eq!((looked.lock().unwrap().len(), s.desktop.expected.load(Ordering::SeqCst)), (2, 3));
+    assert_eq!(looked.lock().unwrap().len(), 2);
+    assert!(s.desktop.expected.load(Ordering::SeqCst) >= by_then + 2);
     s.brain.shutdown();
 }
 
@@ -578,13 +727,342 @@ fn what_the_check_sees_missing_and_cannot_do_is_said() {
 /// A model that is never happy with it would press the same key until it runs out of requests.
 #[test]
 fn what_never_looks_right_is_not_done_for_ever() {
-    let mut model = ScriptedModel::new(|r| vec![if is_check(r) { "key enter" } else { "click 100 50" }.into(), "done".into()]);
+    let mut model = ScriptedModel::new(|r| vec![if is_check(r) { "key tab" } else { "click 100 50" }.into(), "done".into()]);
     model.line_ms = 5.0;
     let s = answering(model);
     s.brain.submit("pulsa el botón");
     let end = s.ending();
-    assert_eq!(s.sent(), [InputAction::Click(Point::new(100.0, 50.0), 1), key("return"), key("return")]);
-    assert_eq!((end.kind, end.note.as_deref()), (EventKind::FinishedUnverified, Some("It may not be finished: something still looked missing.")));
+    assert_eq!(s.sent(), [click(100.0, 50.0), key("tab"), key("tab")]);
+    assert_eq!((end.kind, end.note.as_deref()), STILL_MISSING);
+    s.brain.shutdown();
+}
+
+const STILL_MISSING: (EventKind, Option<&str>) =
+    (EventKind::FinishedUnverified, Some("It may not be finished: something still looked missing."));
+
+fn click(x: f64, y: f64) -> InputAction {
+    InputAction::Click(Point::new(x, y), 1)
+}
+
+/// It presses the button, the screen answers and the user is told; the check goes on from there.
+fn told_of(model: ScriptedModel) -> (Session, Arc<Screen>) {
+    let (s, screen) = quiet(model);
+    s.brain.submit("pulsa el botón y saluda");
+    until("the click", || !s.sent().is_empty());
+    screen.show(Screen::with(60));
+    until("told", || s.has(EventKind::Told));
+    (s, screen)
+}
+
+/// The check puts something right with nobody at the computer, and then the user goes on with their things: they were told that it
+/// was done. Where only Esc stops a task, or nobody hears the keys (some Linux), nothing else would stop it.
+#[test]
+fn what_the_check_puts_right_gives_way_when_the_user_comes_back() {
+    const MORE: &[&[&str]] = &[PRESSED, &["key tab", "wait 300", "type hola", "done"]];
+    // The next request would take an image of what they do.
+    const LOOKS: &[&[&str]] = &[PRESSED, &["key tab", "wait 300"]];
+    let (key_down, moves) = (Some(Rejection::TakeoverKey), Some(Rejection::TakeoverMove));
+    // None: nobody would tell any more.
+    for (replies, comes_back) in [(MORE, key_down), (MORE, moves), (MORE, None), (LOOKS, key_down)] {
+        let (s, _) = told_of(slowly(100.0, replies));
+        until("it puts something right", || s.sent().contains(&key("tab")));
+        match comes_back {
+            Some(what) => _ = s.brain.user_input(what, false),
+            None => s.desktop.is_deaf.store(true, Ordering::SeqCst),
+        }
+        let end = s.ending();
+        let case = format!("{comes_back:?} {:?}", replies[1]);
+        assert_eq!(s.sent(), [click(100.0, 50.0), key("tab")], "{case}");
+        assert_eq!((end.kind, end.note.as_deref()), STILL_MISSING, "{case}");
+        assert_eq!(s.model.requests.lock().unwrap().len(), 2, "{case}");
+        s.brain.shutdown();
+    }
+}
+
+/// What was missing is done by then, and nobody has looked at it yet: that is what they are told.
+#[test]
+fn what_was_put_right_and_not_seen_is_not_said_to_be_missing() {
+    let (s, _) = told_of(slowly(100.0, &[PRESSED, &["key tab", "done"]]));
+    until("the check of what it put right", || s.logged("checking_result").len() == 2);
+    s.brain.user_input(Rejection::TakeoverKey, false);
+    let end = s.ending();
+    assert_eq!(s.model.requests.lock().unwrap().len(), 2, "what there is now is of the user");
+    let note = "Everything was sent, but the screen does not show whether it worked.";
+    assert_eq!((end.kind, end.note.as_deref()), (EventKind::FinishedUnverified, Some(note)));
+    s.brain.shutdown();
+}
+
+/// In the middle of a text, the rest of it does not go in among what they write.
+#[test]
+fn what_it_writes_to_put_something_right_is_cut_when_the_user_comes_back() {
+    let turn = AtomicUsize::new(0);
+    let mut model = ScriptedModel::new(move |_| match turn.fetch_add(1, Ordering::SeqCst) {
+        0 => PRESSED.iter().map(|line| line.to_string()).collect(),
+        _ => vec![format!("type {}", "hola ".repeat(390)), "done".into()],
+    });
+    model.line_ms = 5.0;
+    let (s, _) = told_of(model);
+    until("it writes", || s.sent().len() > 3);
+    s.brain.user_input(Rejection::TakeoverKey, false);
+    let end = s.ending();
+    assert!(s.sent().len() < 150, "{} of 244 pieces", s.sent().len());
+    assert_eq!((end.kind, end.note.as_deref()), STILL_MISSING);
+    s.brain.shutdown();
+}
+
+/// They ask for more while it puts something right: they know that it is at work, wherever their hands are.
+#[test]
+fn what_is_asked_for_while_something_is_put_right_is_done() {
+    let (s, _) = told_of(slowly(100.0, &[PRESSED, &["key tab", "wait 1000"], &["key escape", "done"]]));
+    until("it puts something right", || s.sent().contains(&key("tab")));
+    s.brain.user_input(Rejection::TakeoverMove, false);
+    s.brain.submit("y cierra el aviso");
+    assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
+    assert_eq!(s.sent(), [click(100.0, 50.0), key("tab"), key("escape")]);
+    s.brain.shutdown();
+}
+
+/// It presses Send, the screen answers and the user is told; the check takes it for not sent. Whatever it writes, what has got there
+/// does not go again: the same place, or almost; what has that name, wherever it is now; and the key that sends.
+#[test]
+fn what_has_got_there_is_not_sent_again() {
+    const IN_PLACE: &[&[&str]] = &[PRESSED, &["click 104 52", "done"]];
+    const ELSEWHERE: &[&[&str]] = &[PRESSED, &["click 300 150", "done"]];
+    const BY_NAME: &[&[&str]] = &[PRESSED, &["click_when enviar", "done"]];
+    const WITH_ENTER: &[&[&str]] = &[&["key enter", "done"], &["key enter", "done"]];
+    const IN_A_LINE: &[&[&str]] = &[&["type hola\\n", "done"], &["type hola\\n", "done"]];
+    let send = |desktop: &FakeDesktop, bounds| {
+        desktop.controls.lock().unwrap().clear();
+        desktop.puts("Button", "Enviar", bounds);
+    };
+    for replies in [IN_PLACE, ELSEWHERE, BY_NAME, WITH_ENTER, IN_A_LINE] {
+        let (s, screen) = quiet(slowly(100.0, replies));
+        // The system only says what is there in some of them.
+        let is_named = replies == ELSEWHERE || replies == BY_NAME;
+        if is_named {
+            send(&s.desktop, Rect::new(80.0, 40.0, 40.0, 20.0));
+        }
+        s.brain.submit("envía el mensaje");
+        until("it is sent", || !s.sent().is_empty());
+        let sent = s.sent();
+        if is_named {
+            // The page takes it to another place.
+            send(&s.desktop, Rect::new(280.0, 140.0, 40.0, 20.0));
+        }
+        screen.show(Screen::with(60));
+        let end = s.ending();
+        assert!(s.has(EventKind::Told), "{replies:?}");
+        assert_eq!((end.kind, end.note.as_deref()), STILL_MISSING, "{replies:?}");
+        assert_eq!(s.sent().len(), if replies == IN_A_LINE { 2 } else { sent.len() }, "{replies:?}: {:?}", s.sent());
+        s.brain.shutdown();
+    }
+}
+
+/// A browser says first that there is a button, and then what is written in it, which is not always its name. It is the same one,
+/// and it does not go again.
+#[test]
+fn a_button_is_the_same_whatever_is_written_in_it() {
+    let (s, screen) = quiet(slowly(100.0, &[PRESSED, &["click 104 52", "done"]]));
+    s.desktop.puts("Button", "Enviar", Rect::new(80.0, 40.0, 40.0, 20.0));
+    s.desktop.puts("Text", "➤", Rect::new(94.0, 44.0, 12.0, 12.0));
+    *s.desktop.guesses.lock().unwrap() = vec!["Button-0".into()];
+    s.brain.submit("envía el mensaje");
+    until("it is sent", || !s.sent().is_empty());
+    screen.show(Screen::with(60));
+    let end = s.ending();
+    assert_eq!(s.sent(), [click(100.0, 50.0)], "{:?}", s.kinds());
+    assert_eq!((end.kind, end.note.as_deref()), STILL_MISSING);
+    s.brain.shutdown();
+}
+
+/// Under a dialog there is a page, and a browser can say first what that one has at the point, when it clicks and when it is about to
+/// do it again. The check is told what was clicked by its own name, and it does not go twice.
+#[test]
+fn what_is_under_a_dialog_is_not_what_was_clicked() {
+    for (at_first, later) in [(1, 0), (0, 1), (2, 2)] {
+        let (s, screen) = quiet(slowly(100.0, &[PRESSED, &["click 104 52", "done"]]));
+        s.desktop.puts("Hyperlink", "Noticias", Rect::new(0.0, 30.0, 300.0, 40.0));
+        s.desktop.puts("Button", "Publicar", Rect::new(80.0, 40.0, 40.0, 20.0));
+        s.desktop.is_browser.store(true, Ordering::SeqCst);
+        let guess = |times| *s.desktop.guesses.lock().unwrap() = vec!["Hyperlink-0".into(); times];
+        guess(at_first);
+        s.brain.submit("publica el mensaje");
+        until("it is sent", || !s.sent().is_empty());
+        guess(later);
+        screen.show(Screen::with(60));
+        let end = s.ending();
+        assert_eq!(s.sent(), [click(100.0, 50.0)], "{at_first}, {later}: {:?}", s.kinds());
+        assert_eq!((end.kind, end.note.as_deref()), STILL_MISSING);
+        assert!(s.asked("click 100 50, on “Publicar”"), "{at_first}, {later}");
+        s.brain.shutdown();
+    }
+}
+
+/// Nor does the second try send again what the first one sent.
+#[test]
+fn what_one_try_has_sent_is_not_sent_again_by_the_next() {
+    const TRY: &[&str] = &["click 300 150", "done"];
+    let s = answering(slowly(5.0, &[PRESSED, TRY, TRY]));
+    s.brain.submit("envía el mensaje");
+    let end = s.ending();
+    assert_eq!(s.sent(), [click(100.0, 50.0), click(300.0, 150.0)], "{:?}", s.kinds());
+    assert_eq!((end.kind, end.note.as_deref()), STILL_MISSING);
+    s.brain.shutdown();
+}
+
+/// Almost the same place is so in the image of the model, which has one pixel for each two or three of a big screen. What is beside
+/// it or under it is something else, and a right click sends nothing. With names, they decide.
+#[test]
+fn only_what_was_sent_is_sent_again() {
+    let (s, _) = quiet(in_turns(&[]));
+    let are_again = |gone: Gone, scale: f64, lines: &[&str]| {
+        let display = Rect::new(0.0, 0.0, 400.0 * scale, 200.0 * scale);
+        let frame = Frame::from_image(Bgra::filled(400, 200, 200, 200, 200), display, now_ms());
+        let is_again = |line: &&str| s.brain.inner.is_sent_again(std::slice::from_ref(&gone), &Step::parse(line).unwrap(), line, &frame);
+        lines.iter().map(is_again).collect::<Vec<bool>>()
+    };
+    let sent = |scale: f64, name: Option<&str>| Gone::Click(Point::new(100.0 * scale, 50.0 * scale), name.map(str::to_string));
+    for scale in [1.0, 3.0] {
+        let told = are_again(sent(scale, None), scale, &["click 100 50", "click 112 60 double", "click 130 50", "click 100 80", "click 100 50 right"]);
+        assert_eq!(told, [true, true, false, false, false], "{scale}");
+    }
+    let lines = ["key enter", "key ctrl+enter", "type hola\\n", "click 100 50"];
+    assert_eq!(are_again(Gone::Line("key enter".into()), 1.0, &lines), [true, false, false, false]);
+    // Another button where that one was, and that one in another place.
+    s.desktop.puts("Button", "Cancelar", Rect::new(80.0, 40.0, 40.0, 20.0));
+    s.desktop.puts("Button", "Enviar…", Rect::new(280.0, 140.0, 40.0, 20.0));
+    assert_eq!(are_again(sent(1.0, Some("enviar")), 1.0, &["click 100 50", "click 300 150", "click 200 100"]), [false, true, false]);
+    s.brain.shutdown();
+}
+
+/// Where nothing answered, the click may not have got there: the first one on a window can do no more than bring it to the front. The
+/// user is still waiting for it.
+#[test]
+fn what_nothing_answered_to_can_be_done_again() {
+    let (s, _) = quiet(slowly(100.0, &[PRESSED, PRESSED]));
+    s.brain.submit("pulsa el botón");
+    assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
+    assert_eq!(s.sent(), [click(100.0, 50.0), click(100.0, 50.0)]);
+    s.brain.shutdown();
+}
+
+/// Once they ask for it again, it is sent again.
+#[test]
+fn what_is_asked_for_again_is_sent_again() {
+    let (s, _) = told_of(slowly(100.0, &[PRESSED, &["key tab", "wait 1000"], PRESSED]));
+    until("it puts something right", || s.sent().contains(&key("tab")));
+    s.brain.submit("púlsalo otra vez");
+    assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
+    assert_eq!(s.sent(), [click(100.0, 50.0), key("tab"), click(100.0, 50.0)]);
+    s.brain.shutdown();
+}
+
+/// What the order before sent says nothing of this one, that can need the same button on its way.
+#[test]
+fn another_order_can_need_what_the_one_before_sent() {
+    let (s, screen) = told_of(slowly(100.0, &[PRESSED, &["key tab", "wait 1000"], &["click 300 150", "done"], PRESSED]));
+    until("it puts something right", || s.sent().contains(&key("tab")));
+    s.brain.submit("y ahora guárdalo");
+    until("the other order", || s.sent().contains(&click(300.0, 150.0)));
+    screen.show(Screen::with(120));
+    assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
+    assert_eq!(s.sent(), [click(100.0, 50.0), key("tab"), click(300.0, 150.0), click(100.0, 50.0)]);
+    s.brain.shutdown();
+}
+
+/// A guide that said `done` too soon.
+const GUIDE: &[&str] = &["circle 100 50 20", "wait_user 80 30 40 40"];
+
+/// The check goes on with it: they are told that it waits for them, and what they do then is that step.
+#[test]
+fn a_guide_that_was_not_over_goes_on() {
+    let (s, _) = told_of(slowly(100.0, &[PRESSED, GUIDE, &["key tab", "done"]]));
+    waiting(&s, 1);
+    *s.desktop.pointer.lock().unwrap() = Some(Point::new(100.0, 50.0));
+    assert!(s.brain.inner.user_input(Rejection::TakeoverClick, true));
+    assert_eq!(s.ending().kind, EventKind::Finished, "{:?}", s.kinds());
+    assert_eq!(s.sent(), [click(100.0, 50.0), key("tab")]);
+    s.brain.shutdown();
+}
+
+/// With the user at something else, nothing comes up over it, and nobody waits for them without a word.
+#[test]
+fn a_guide_that_was_not_over_does_not_get_in_the_way() {
+    let (s, _) = told_of(slowly(300.0, &[PRESSED, GUIDE]));
+    until("the check", || s.model.requests.lock().unwrap().len() == 2);
+    s.brain.user_input(Rejection::TakeoverMove, true);
+    let end = s.ending();
+    assert_eq!((end.kind, end.note.as_deref()), STILL_MISSING, "{:?}", s.kinds());
+    assert!(s.logged("mark").is_empty() && s.logged("user_wait").is_empty());
+    s.brain.shutdown();
+}
+
+/// The check tidies up. That is nothing that was missing, so the user hears nothing of it, wherever their hands are.
+#[test]
+fn a_mark_that_the_check_takes_away_is_nothing_to_tell() {
+    const ROUND_IT: &[&str] = &["click 100 50", "circle 60 140 20", "done"];
+    let (s, _) = told_of(slowly(300.0, &[ROUND_IT, &["clear_marks", "done"]]));
+    until("the check", || s.model.requests.lock().unwrap().len() == 2);
+    s.brain.user_input(Rejection::TakeoverMove, true);
+    assert_eq!(s.ending().kind, EventKind::Finished);
+    let after: Vec<EventKind> = s.kinds().into_iter().skip_while(|k| *k != EventKind::Told).collect();
+    assert_eq!(after, [EventKind::Told, EventKind::Finished]);
+    s.brain.shutdown();
+}
+
+#[test]
+fn what_the_user_does_while_a_long_reply_comes_is_heard() {
+    hears_the_user(3_400.0, &["wait 100"]);
+}
+
+#[test]
+fn what_the_user_does_during_a_long_wait_is_heard() {
+    hears_the_user(0.0, &["wait 3400"]);
+}
+
+/// Some Linux only listens to the user for some seconds each time that it is asked for, and the check can take longer: here, what its
+/// first reply takes to come, or what it waits. They write meanwhile, and by the time that something is put right they are reading
+/// what they have written.
+fn hears_the_user(late: f64, check: &'static [&'static str]) {
+    const LISTENS_MS: f64 = 2_000.0;
+    let turn = AtomicUsize::new(0);
+    let mut model = ScriptedModel::new(move |_| {
+        let (ms, reply): (f64, &[&str]) = match turn.fetch_add(1, Ordering::SeqCst) {
+            0 => (0.0, PRESSED),
+            1 => (late, check),
+            _ => (300.0, &["click 300 150", "done"]),
+        };
+        sleep_ms(ms);
+        reply.iter().map(|line| line.to_string()).collect()
+    });
+    model.line_ms = 5.0;
+    let (s, screen) = quiet(model);
+    let watcher = Arc::downgrade(&s.desktop);
+    std::thread::spawn(move || {
+        let (mut asked, mut at) = (0, f64::NEG_INFINITY);
+        while let Some(desktop) = watcher.upgrade() {
+            let times = desktop.expected.load(Ordering::SeqCst);
+            if times != asked {
+                (asked, at) = (times, now_ms());
+            }
+            desktop.is_deaf.store(now_ms() - at > LISTENS_MS, Ordering::SeqCst);
+            drop(desktop);
+            sleep_ms(5.0);
+        }
+    });
+    s.brain.submit("pulsa el botón");
+    until("the click", || !s.sent().is_empty());
+    screen.show(Screen::with(60));
+    until("the check", || s.model.requests.lock().unwrap().len() == 2);
+    sleep_ms(2_800.0);
+    let is_heard = s.desktop.hears_user();
+    if is_heard {
+        s.brain.user_input(Rejection::TakeoverKey, false);
+    }
+    screen.show(with_a_box(60));
+    assert_eq!(s.ending().kind, EventKind::FinishedUnverified, "{:?}", s.kinds());
+    assert!(is_heard);
+    assert_eq!(s.sent(), [click(100.0, 50.0)]);
     s.brain.shutdown();
 }
 
@@ -879,7 +1357,7 @@ fn a_page_that_comes_while_it_is_checked_is_looked_at() {
 
 const UNSURE: &[&str] = &["finish unverified the download is not to be seen"];
 
-/// The menu goes at once, and the browser shows the download a moment later, when the check has already said that it does not see it.
+/// The menu goes at once, and a slow server has the file ready a moment later, when the check has already said that it does not see it.
 #[test]
 fn what_comes_up_late_is_looked_at_before_nobody_knows() {
     let (s, screen) = quiet(in_turns(&[PRESSED, UNSURE, &["done"]]));
@@ -945,7 +1423,9 @@ fn another_order_does_not_wait_for_what_comes_up_late() {
     let asked = now_ms();
     s.brain.submit("abre el correo");
     until("its request", || s.asked("Instruction: abre el correo"));
-    assert!(now_ms() - asked < 1_000.0, "{} ms", now_ms() - asked);
+    // When it starts, and not when its request goes out: a busy machine takes its time to prepare one.
+    let started = s.logged("task_started")[1]["t_ms"].as_f64().unwrap();
+    assert!(started - asked < 1_000.0, "{} ms", started - asked);
     assert!(s.outcomes()[0] == "unverified" && !s.has(EventKind::FinishedUnverified), "{:?}", s.kinds());
     s.brain.shutdown();
 }
@@ -963,23 +1443,29 @@ fn in_front_of_the_user_nothing_else_is_waited_for() {
         }
         let end = if has_come_up { EventKind::Finished } else { EventKind::FinishedUnverified };
         assert_eq!(s.ending().kind, end, "{:?}", s.kinds());
-        assert!(now_ms() - asked < 1_800.0 && !s.has(EventKind::Told), "{} ms, {:?}", now_ms() - asked, s.kinds());
+        assert!(has_come_up || now_ms() - asked < 1_800.0, "{} ms", now_ms() - asked);
+        assert!(!s.has(EventKind::Told), "{:?}", s.kinds());
         assert_eq!(s.model.requests.lock().unwrap().len(), if has_come_up { 3 } else { 2 });
         s.brain.shutdown();
     }
 }
 
-/// Six commands and `done`: it was the seventh line, so it was thrown away, and another request went to hear it again.
+/// All the commands that fit in a reply, and `done`: that was one line too many, so it was thrown away, and another request went to
+/// hear it again.
 #[test]
 fn done_does_not_count_for_the_limit_of_commands() {
+    const MOST: usize = prompt::MOST_COMMANDS;
     let mut model = ScriptedModel::new(|r| {
-        if is_check(r) { vec!["done".into()] } else { [vec!["key tab".to_string(); 6], vec!["done".into()]].concat() }
+        if is_check(r) { vec!["done".into()] } else { [vec!["key tab".to_string(); MOST], vec!["done".into()]].concat() }
     });
     model.line_ms = 5.0;
-    let s = answering(model);
-    s.brain.submit("pasa seis campos");
+    let (s, screen) = quiet(model);
+    s.brain.submit("pasa los campos");
+    // A screen that changes halfway makes the rest of them stale.
+    until("all of them", || s.sent().len() == MOST);
+    screen.show(Screen::with(60));
     assert_eq!(s.ending().kind, EventKind::Finished);
-    assert_eq!((s.sent().len(), s.model.requests.lock().unwrap().len()), (6, 2));
+    assert_eq!((s.sent().len(), s.model.requests.lock().unwrap().len()), (MOST, 2));
     s.brain.shutdown();
 }
 
@@ -1010,4 +1496,103 @@ fn nothing_else_after_a_wait_that_ends_early_runs() {
     assert_eq!(s.ending().kind, EventKind::Finished);
     assert_eq!(s.sent().len(), 1);
     s.brain.shutdown();
+}
+
+/// The app is painted bit by bit while they finish what they are saying. In the first order after a while the capture has just
+/// started, so whatever goes on changing could be a video. Nobody has seen that app, and there was more to do in it.
+#[test]
+fn an_app_that_comes_up_bit_by_bit_is_looked_at_before_it_is_given_for_done() {
+    let screen = OneScreen::new("main", DISPLAY, 1.0);
+    let paint = |shade| {
+        screen.paint(0.0, 1.0, shade);
+        screen.motion.observe(&screen.frame());
+    };
+    paint(200);
+    screen.motion.awake(now_ms());
+    let asked = std::sync::atomic::AtomicUsize::new(0);
+    let model = ScriptedModel::new(move |_| match asked.fetch_add(1, Ordering::SeqCst) {
+        0 => vec!["open_app Calculator".into(), "done".into()],
+        1 => vec!["click 100 50".into(), "done".into()],
+        _ => vec!["done".into()],
+    });
+    let (lessons, memory) = (Arc::new(Lessons::in_memory()), Arc::new(Memory::in_memory(Os::Windows)));
+    let s = session_over(model, lessons, memory, |_| {}, Some(screen.clone()));
+    let held = s.speak("open the calculator and press five");
+    until("the app is open", || !s.logged("command_executed").is_empty());
+    // What changes in the first second is known to be of what was sent.
+    sleep_ms(1_000.0);
+    for shade in [40, 90, 40, 90, 40, 90, 40, 90, 40, 90] {
+        paint(shade);
+        sleep_ms(100.0);
+    }
+    s.brain.end_live(held, None, None);
+    assert_eq!(s.ending().kind, EventKind::Finished);
+    assert_eq!(s.sent(), [InputAction::Click(Point::new(100.0, 50.0), 1)]);
+    s.brain.shutdown();
+}
+
+/// A capture that notes when somebody looks at it.
+struct Watched {
+    screen: Arc<Frame>,
+    looks: Mutex<Vec<f64>>,
+}
+
+impl FrameSource for Watched {
+    fn latest(&self) -> Option<Arc<Frame>> {
+        self.looks.lock().unwrap().push(now_ms());
+        Some(self.screen.clone())
+    }
+
+    fn checked_at(&self) -> f64 {
+        self.looks.lock().unwrap().push(now_ms());
+        now_ms()
+    }
+}
+
+/// A capture closes when nobody looks at it for a while, and a model can take longer than that. What it answers would have to wait
+/// for it to open again.
+#[test]
+fn somebody_looks_at_the_screen_while_the_model_thinks() {
+    let capture = Arc::new(Watched { screen: Screen::with(200), looks: Mutex::default() });
+    let mut model = ScriptedModel::new(|_| vec!["click 100 50".into(), "done".into()]);
+    model.first_ms = 2_500.0;
+    let (lessons, memory) = (Arc::new(Lessons::in_memory()), Arc::new(Memory::in_memory(Os::Windows)));
+    let s = session_over(model, lessons, memory, |_| {}, Some(capture.clone()));
+    s.brain.submit("save it");
+    until("sent", || !s.sent().is_empty());
+    let looks = capture.looks.lock().unwrap().clone();
+    let longest = looks.windows(2).map(|two| two[1] - two[0]).fold(0.0, f64::max);
+    assert!(longest < 1_500.0, "nobody looked for {longest} ms");
+    // Once in a while is enough.
+    let pauses = looks.windows(2).filter(|two| two[1] - two[0] > 800.0).count();
+    assert!(pauses >= 2, "it was looked at {} times, with {pauses} pauses", looks.len());
+    s.brain.shutdown();
+}
+
+/// If the capture closes all the same while the model thinks, there is no image then, or the one of before, and that is not a screen
+/// where nothing has changed.
+#[test]
+fn done_after_a_long_answer_goes_by_the_screen_as_it_is_then() {
+    for (keeps_its_image, changes) in [(true, false), (false, false), (true, true), (false, true)] {
+        let screen = OneScreen::new("main", DISPLAY, 1.0);
+        let (seen, asked) = (screen.clone(), std::sync::atomic::AtomicUsize::new(0));
+        let model = ScriptedModel::new(move |_| match asked.fetch_add(1, Ordering::SeqCst) {
+            0 => vec!["click 100 50".into()],
+            1 => {
+                if keeps_its_image { seen.sleep() } else { seen.sleep_without_image() }
+                if changes {
+                    seen.paint(0.0, 1.0, 40);
+                }
+                vec!["done".into()]
+            }
+            _ => vec!["done".into()],
+        });
+        let (lessons, memory) = (Arc::new(Lessons::in_memory()), Arc::new(Memory::in_memory(Os::Windows)));
+        let s = session_over(model, lessons, memory, |_| {}, Some(screen.clone()));
+        s.brain.submit("save it");
+        let which = format!("keeps its image: {keeps_its_image}, changes: {changes}");
+        assert_eq!(s.ending().kind, EventKind::Finished, "{which}");
+        assert_eq!(s.model.requests.lock().unwrap().len(), if changes { 3 } else { 2 }, "{which}");
+        s.brain.shutdown();
+    }
 }

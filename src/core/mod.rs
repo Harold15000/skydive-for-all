@@ -25,6 +25,7 @@ pub mod marks;
 pub mod memory;
 pub mod model;
 pub mod motion;
+pub mod named;
 pub mod os;
 pub mod pen;
 pub mod prompt;

@@ -20,8 +20,7 @@ use objc2_foundation::{NSPoint, NSRect, NSSize};
 
 use crate::core::clock::now_ms;
 use crate::core::geometry::{Point, Rect};
-use crate::core::screens::{Monitor, Room, containing, ids};
-use crate::locale::ui;
+use crate::core::screens::{Monitor, Room, containing, ids, name_of};
 
 /// More than a Mac can have.
 const MAX_DISPLAYS: usize = 32;
@@ -158,7 +157,11 @@ impl Monitors {
         let (found, now) = (active(), now_ms());
         let mut known = lock(&self.known);
         let is_new = known.found != found;
-        if is_new || now - known.looked_at > LOOK_AGAIN_MS {
+        if is_new {
+            // Another one can have the number of one that has gone.
+            lock(&self.names).retain(|number, _| found.iter().any(|one| one.0 == *number && known.found.contains(one)));
+        }
+        if is_new || self.has_news(&known) || now - known.looked_at > LOOK_AGAIN_MS {
             // AppKit can take a moment to know one that has just been plugged in.
             if is_new || !self.has_names(&found) {
                 self.ask_for_names(&found);
@@ -188,6 +191,12 @@ impl Monitors {
         found.iter().all(|(id, _)| names.contains_key(id))
     }
 
+    /// Whether the name of one that did not have it is there: until then, it can be one that is left out and nobody sees it.
+    fn has_news(&self, known: &Known) -> bool {
+        let names = lock(&self.names);
+        known.found.iter().zip(&known.monitors).any(|((number, _), m)| m.name.is_empty() && names.contains_key(number))
+    }
+
     fn named(&self, found: &[(CGDirectDisplayID, Rect)]) -> Vec<Monitor> {
         let names = lock(&self.names);
         // The vendor, the model and the serial number, that is 0 in some.
@@ -199,11 +208,7 @@ impl Monitors {
             .iter()
             .zip(ids(&raw))
             .map(|((number, rect), id)| {
-                let name = match names.get(number) {
-                    Some(name) if !name.is_empty() => name.clone(),
-                    _ if CGDisplayIsBuiltin(*number) => ui().text("Built-in screen", "Pantalla integrada").to_string(),
-                    _ => id.clone(),
-                };
+                let name = name_of(names.get(number).map(String::as_str), CGDisplayIsBuiltin(*number), &id);
                 let scale = scale(*number);
                 let [width, height] = [rect.w, rect.h].map(|side| (side * scale).round() as u32);
                 Monitor { id, name, rect: *rect, width, height, scale }
@@ -211,7 +216,7 @@ impl Monitors {
             .collect()
     }
 
-    /// Only the main thread may ask for them, and nobody waits for it: until then they go by their number.
+    /// Only the main thread may ask for them, and nobody waits for it: until then they have none.
     fn ask_for_names(&self, found: &[(CGDirectDisplayID, Rect)]) {
         let (names, found) = (self.names.clone(), found.to_vec());
         DispatchQueue::main().exec_async(move || {
@@ -259,12 +264,16 @@ mod tests {
     #[test]
     fn each_display_has_a_name_and_a_number() {
         let monitors = Monitors::default();
+        assert!(monitors.named(&active()).iter().all(|m| m.name.is_empty()), "nobody has asked what they are called");
         let first = monitors.now();
         assert!(!first.is_empty());
         for (number, monitor) in &first {
-            assert!(!monitor.id.contains([',', '#']) && !monitor.name.is_empty(), "{monitor:?}");
+            assert!(!monitor.id.contains([',', '#']), "{monitor:?}");
             assert_eq!(monitors.number(monitor), Some(*number));
         }
+        // They have a name as soon as the main thread answers, also if it does not know what they are called.
+        lock(&monitors.names).extend(first.iter().map(|(number, _)| (*number, String::new())));
+        assert!(monitors.now().iter().all(|(_, m)| !m.name.is_empty()));
         assert!(monitors.under_pointer().is_some());
         assert!(displays().iter().any(|d| d.rect == main_display()));
     }

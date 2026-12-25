@@ -3,9 +3,12 @@
 
     python3 tools/first_line.py --app target/release/skydive-for-all --key-file key.txt
 
-The first words of a request seem to decide which server of OpenAI answers it, and some take twice as long as others. With
-the same text and another first line, the first command took from 0.5 to 1.1 s, and a day later the quick lines were still the
-quick ones. So any change in the instructions can make every request of the app slower, or quicker, and nobody would know why.
+What a request begins with, up to the first point of the cache, seems to decide which server of OpenAI answers it, and some
+take twice as long as others. With the same text and another first line, the first command took from 0.3 to 0.8 s, and a day
+later the quick lines were still the quick ones. With the same lines and another end of the text, they were not. So any change
+in the instructions can make every request of the app slower, or quicker, and nobody would know why. What goes behind that
+point, such as the lessons of the user, changes nothing. OpenAI shares out the requests of each organization apart: a line that
+is quick with this key may not be so with the one of somebody else.
 
 This takes the final text of each system from the program and asks the same with several first lines, in turns, so that all
 of them have the same network. It says which one goes in `edition`, in src/core/prompt.rs. With --write it puts it there:
@@ -13,7 +16,7 @@ then build the program again and run its tests. The line that there is stays unl
 halves of the time. A line only changes where the requests go: the model is asked to do something, and a line with which it
 fails more than with the one that there is, is out.
 
-It takes about a minute and 0.20 USD. It ends with 1, and writes nothing, if OpenAI refuses a request or the money runs out.
+It takes about a minute and 0.30 USD. It ends with 1, and writes nothing, if OpenAI refuses a request or the money runs out.
 It needs Python 3.10 or later and nothing else.
 """
 import argparse
@@ -39,6 +42,11 @@ SYSTEMS = {"windows": "Windows", "linux": "Linux", "macos": "Mac"}
 MODEL = "gpt-6.1-terra"
 #: USD for each token in the fast tier: new, read from the cache, written to it, and of the answer.
 NEW, READ, WRITTEN, OUT = 2e-6, 0.1e-6, 2.5e-6, 10e-6
+#: The tokens that an answer may have, also the ones that the model thinks: what is held for it, and what the request allows. The
+#: longest of 1,071 answers of this model to the app, with this effort, had 144.
+MOST_OUT = 300
+#: One that does not keep to that would go on being paid. Each event brings a token, or almost.
+MOST_EVENTS = 3 * MOST_OUT
 #: What another line has to win to be worth the change.
 LEAST_S, LEAST_SHARE = 0.02, 0.05
 #: Wrong answers with a line, of all, that put it out.
@@ -52,12 +60,16 @@ class Stop(Exception):
     """Nothing else is asked."""
 
 
+class Refused(Stop):
+    """OpenAI did not take the request, so it costs nothing."""
+
+
 def connect():
     return http.client.HTTPSConnection("api.openai.com", timeout=60)
 
 
 def text_of(app, system):
-    """What the program sends on that system, through a file: on Windows it has no console."""
+    """What the requests of the program begin with on that system, through a file: on Windows it has no console."""
     with tempfile.TemporaryDirectory() as folder:
         out = pathlib.Path(folder) / "instructions.txt"
         subprocess.run([app, "instructions", system, str(out)], check=True, timeout=60)
@@ -108,12 +120,12 @@ def picture():
 
 
 def body(text):
-    """The first request of a task, as `Request::body` makes it."""
+    """The first request of a task, as `Request::body` makes it, without the lessons."""
     image = "data:image/png;base64," + base64.b64encode(picture()).decode()
     fixed = {"type": "input_text", "text": text, "prompt_cache_breakpoint": {"mode": "explicit"}}
     return {
         "model": MODEL, "store": False, "stream": True, "service_tier": "fast", "reasoning": {"effort": "low"},
-        "prompt_cache_options": {"mode": "explicit"},
+        "max_output_tokens": MOST_OUT, "prompt_cache_options": {"mode": "explicit"},
         "input": [
             {"role": "developer", "content": [fixed]},
             {"role": "user", "content": "Instruction: Click the blue button"},
@@ -133,7 +145,7 @@ def cost(usage):
 
 def most_of(text):
     """What a request with this text can cost: all of it new, a picture and a long answer. A token has some four letters."""
-    return (len(text) / 3 + 500) * WRITTEN + 300 * OUT
+    return (len(text) / 3 + 500) * WRITTEN + MOST_OUT * OUT
 
 
 def code_of(answer):
@@ -153,11 +165,15 @@ def ask(connection, key, text):
                        {"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
     answer = connection.getresponse()
     if answer.status != 200:
-        raise Stop(f"OpenAI answered {answer.status} {code_of(answer.read(10_000))}".strip())
-    said, took, usage = "", None, None
+        raise Refused(f"OpenAI answered {answer.status} {code_of(answer.read(10_000))}".strip())
+    said, took, usage, events = "", None, None, 0
     for line in answer:
         if not line.startswith(b"data: {"):
             continue
+        events += 1
+        if events > MOST_EVENTS:
+            # Leaving closes its connection, which is what stops it.
+            raise Stop("an answer did not end")
         event = json.loads(line[6:])
         if event["type"] == "response.output_text.delta":
             said += event["delta"]
@@ -202,14 +218,22 @@ def measure(key, text, lines, rounds, purse):
     times, wrong = {line: [] for line in lines}, dict.fromkeys(lines, 0)
     connection = connect()
     try:
+        connection.connect()
         for turn in range(rounds + 1):
             order = list(lines)
             random.shuffle(order)
             for line in order:
                 whole = first_of(line) + text
-                purse.hold(most_of(whole))
-                took, right, usd = ask(connection, key, whole)
-                purse.pay(most_of(whole), usd)
+                # If it fails half way nobody says what it cost: all that it could.
+                usd = most = most_of(whole)
+                purse.hold(most)
+                try:
+                    took, right, usd = ask(connection, key, whole)
+                except Refused:
+                    usd = 0
+                    raise
+                finally:
+                    purse.pay(most, usd)
                 wrong[line] += not right
                 # The first time, the server has to read the whole text.
                 if turn:
