@@ -141,14 +141,22 @@ fn known_as(field: &Element, before: Option<&(String, Element)>) -> String {
     before.filter(|(_, known)| is_same(known, field)).map_or_else(|| field.id.clone(), |(key, _)| key.clone())
 }
 
-/// As the hand understands it: it is called the same, and has its identifier or is in its place. A list that moves gives the identifier of
-/// the row that goes to the one that comes, and a field without a name of its own can lose it while it is written in.
+/// As the hand understands it: it is called the same, and has its identifier or, being of the same process, is in its place. A list that
+/// moves gives the identifier of the row that goes to the one that comes, and a field without a name of its own can lose it while it is
+/// written in.
 fn is_same(one: &Element, other: &Element) -> bool {
     let (a, b) = (one.frame, other.frame);
     let is_near = [a.x - b.x, a.y - b.y, a.w - b.w, a.h - b.h].iter().all(|d| d.abs() <= SAME_PLACE);
+    let is_in_its_place = is_near && process(one) == process(other);
     let has_its_id = one.id == other.id;
     let has_lost_its_name = has_its_id && takes_text(one) && (one.label.is_empty() || other.label.is_empty());
-    one.role == other.role && (one.label == other.label || has_lost_its_name) && (has_its_id || is_near)
+    one.role == other.role && (one.label == other.label || has_lost_its_name) && (has_its_id || is_in_its_place)
+}
+
+/// The identifier of something begins with that of the process that draws it, up to the dot. Inside an app there can be more than one: each
+/// site of a browser has its own.
+fn process(element: &Element) -> &str {
+    element.id.split('.').next().unwrap_or_default()
 }
 
 /// Why nothing is known of what is there.
@@ -493,16 +501,17 @@ mod tests {
 
     #[test]
     fn a_field_that_is_drawn_again_in_the_middle_of_a_text_keeps_its_name() {
-        let (field, again) = (element("1", "Edit", "Title"), element("2", "Edit", "Title"));
-        let before = Some(("1".to_string(), field));
-        assert_eq!(known_as(&again, before.as_ref()), "1");
+        let (field, again) = (element("7.1", "Edit", "Search"), element("7.2", "Edit", "Search"));
+        let before = Some(("7.1".to_string(), field));
+        assert_eq!(known_as(&again, before.as_ref()), "7.1");
         // It moves with the page that the keyboard pushes up, and is the same for as long as it lives.
-        let moved = Element { frame: Rect::new(16.0, 40.0, 370.0, 52.0), ..element("1", "Edit", "Title") };
-        assert_eq!(known_as(&moved, before.as_ref()), "1");
-        for other in [element("2", "Edit", "Notes"), Element { id: "2".into(), ..moved }] {
-            assert_eq!(known_as(&other, before.as_ref()), "2", "another one");
+        let moved = Element { frame: Rect::new(16.0, 40.0, 370.0, 52.0), ..element("7.1", "Edit", "Search") };
+        assert_eq!(known_as(&moved, before.as_ref()), "7.1");
+        // The page of another site has its own, in the same place of the same app.
+        for other in [element("7.2", "Edit", "Notes"), Element { id: "7.2".into(), ..moved }, element("8.1", "Edit", "Search")] {
+            assert_eq!(known_as(&other, before.as_ref()), other.id, "another one");
         }
-        assert_eq!(known_as(&again, None), "2");
+        assert_eq!(known_as(&again, None), "7.2");
     }
 
     #[test]
