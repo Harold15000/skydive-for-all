@@ -710,15 +710,15 @@ impl Phone {
         found
     }
 
-    /// What has this in its name and is reached by a touch in the middle of its place.
-    fn controls(&self, name: &str) -> Vec<Item> {
+    /// What has this in its name and is reached by a touch in the middle of its place. `with_hidden`: also what no finger reaches now.
+    fn controls(&self, name: &str, with_hidden: bool) -> Vec<Item> {
         let (all, name) = (self.within_reach(), plain(name));
         let is_wanted = |i: &&Item| i.is_control() && plain(&i.label).contains(&name);
-        let is_reached = |i: &&Item| {
+        let is_reached = |i: &Item| {
             let [x, y, w, h] = i.frame;
             self.reached(&all, x + w / 2.0, y + h / 2.0).iter().any(|there| there.id == i.id)
         };
-        all.iter().filter(is_wanted).filter(is_reached).cloned().collect()
+        all.iter().filter(is_wanted).filter(|i| is_reached(i) || (with_hidden && is_made(i, &all))).cloned().collect()
     }
 
     fn state(&self) -> Value {
@@ -758,13 +758,13 @@ impl Phone {
                 let is_reached = expected.is_some_and(|n| !there[..n].iter().any(Item::takes_the_finger));
                 if is_reached { None } else { moved("something else is there") }
             }
-            What::Type { into, .. } => match self.focused() {
+            What::Type { into, .. } | What::Key { into, .. } => match self.focused() {
                 Some(field) if field.is_secure => secure(),
-                None => moved("nothing has the keyboard"),
                 Some(field) if into.as_ref().is_some_and(|into| !field.is_the(into)) => moved("something else has the keyboard"),
-                Some(_) => None,
+                // A key that is for nobody is pressed all the same.
+                None if into.is_some() || matches!(what, What::Type { .. }) => moved("nothing has the keyboard"),
+                _ => None,
             },
-            What::Key { .. } if self.is_secure() => secure(),
             What::Open(id) if self.apps.iter().all(|a| a.id != *id) => Some(refusal(404, "no_app", "there is no app with that id")),
             _ => None,
         }
@@ -802,7 +802,7 @@ impl Phone {
                 self.write(text);
                 field.into_iter().for_each(|field| _ = self.react(Deed::Written, &[field], [0.0, 0.0]));
             }
-            What::Key { key, modifiers } => self.press(key, modifiers.iter().any(|m| m == "cmd")),
+            What::Key { key, modifiers, .. } => self.press(key, modifiers.iter().any(|m| m == "cmd")),
             What::Home => self.later(self.opens_ms, |phone| phone.open(HOME)),
             What::Open(id) => {
                 let id = id.clone();
@@ -970,7 +970,7 @@ impl Phone {
                 format!("{} {}", gesture(fingers).name(), name.unwrap_or_else(|| format!("{x},{y}")))
             }
             What::Type { text, .. } => format!("type {text}"),
-            What::Key { key, modifiers } => format!("key {}", modifiers.iter().chain([key]).cloned().collect::<Vec<_>>().join("+")),
+            What::Key { key, modifiers, .. } => format!("key {}", modifiers.iter().chain([key]).cloned().collect::<Vec<_>>().join("+")),
             What::Home => "home".into(),
             What::Open(id) => format!("open {id}"),
         }
@@ -1026,6 +1026,11 @@ fn lineage(item: &Item, all: &[Item]) -> Vec<Item> {
         found.push(parent.clone());
     }
     found
+}
+
+/// A list makes only the rows that are seen: of the others the phone knows nothing.
+fn is_made(item: &Item, all: &[Item]) -> bool {
+    !lineage(item, all).iter().skip(1).any(|around| around.role == "List" && overlap(item.frame, around.frame).is_none())
 }
 
 /// Rows and some buttons have no name of their own: they are called as the texts that they have inside or, without any, as their pictures.
@@ -1175,7 +1180,7 @@ pub enum What {
     /// `on`: null, if it is written, says that there was nothing to touch.
     Touch { fingers: Vec<Vec<[f64; 3]>>, on: Option<Value> },
     Type { text: String, into: Option<Value> },
-    Key { key: String, modifiers: Vec<String> },
+    Key { key: String, modifiers: Vec<String>, into: Option<Value> },
     Home,
     Open(String),
 }
@@ -1305,7 +1310,7 @@ fn read_order(path: &str, body: &[u8]) -> Result<What, Answer> {
     let names: &[&str] = match path {
         "/v1/touch" => &["fingers", "on"],
         "/v1/type" => &["text", "into"],
-        "/v1/key" => &["key", "modifiers"],
+        "/v1/key" => &["key", "modifiers", "into"],
         "/v1/button" => &["button"],
         "/v1/open" => &["id"],
         _ => return Err(not_found()),
@@ -1342,7 +1347,10 @@ fn read_order(path: &str, body: &[u8]) -> Result<What, Answer> {
             let is_key = (key.chars().count() == 1 && !key.chars().any(is_hidden)) || NAMED_KEYS.contains(&key.as_str());
             let is_known = is_key && modifiers.iter().all(|m| MODIFIERS.contains(&m.as_str()));
             let does_something = modifiers.is_empty() || !ERASERS.contains(&key.as_str());
-            if is_known && does_something { Ok(What::Key { key, modifiers }) } else { Err(refusal(422, "bad_key", "there is no such key")) }
+            if !is_known || !does_something {
+                return Err(refusal(422, "bad_key", "there is no such key"));
+            }
+            Ok(What::Key { key, modifiers, into: element(&body, "into")? })
         }
         "/v1/button" if text("button")? == "home" => Ok(What::Home),
         "/v1/button" => Err(bad("there is no such button")),
@@ -1637,7 +1645,10 @@ impl Hand {
                 (Some(x), Some(y)) => elements("lineage", phone.at(x, y)),
                 _ => bad("x and y are missing"),
             },
-            "/v1/controls" => elements("controls", phone.controls(request.asked("name").unwrap_or(""))),
+            "/v1/controls" => match (request.asked("name").unwrap_or(""), request.asked("hidden").unwrap_or("0")) {
+                (name, hidden @ ("0" | "1")) => elements("controls", phone.controls(name, hidden == "1")),
+                _ => bad("hidden is 0 or 1"),
+            },
             "/v1/value" => match (request.asked("id"), phone.focused()) {
                 (None, _) => bad("id is missing"),
                 // Whichever it is asked for.

@@ -79,7 +79,7 @@ impl Line {
         self.lineage(x, y).first().cloned().unwrap_or_default()
     }
 
-    /// What can be touched and has this in its name.
+    /// What can be touched and has this in its name. With more in the address, what that says.
     fn names(&mut self, part: &str) -> Vec<String> {
         let found = self.ask(&format!("/v1/controls?name={part}")).json();
         found["controls"].as_array().unwrap().iter().map(|c| c["label"].as_str().unwrap().to_string()).collect()
@@ -334,6 +334,88 @@ fn what_is_covered_in_its_middle_or_is_not_on_the_screen_is_not_told() {
     assert_eq!(line.names(""), ["Name", "Password", "Done"]);
     // It is there all the same, for whoever knows where.
     assert_eq!(line.under(110.0, 425.0)["label"], "Save");
+}
+
+#[test]
+fn what_no_finger_reaches_is_told_to_who_asks_for_it() {
+    let fake = form();
+    {
+        let mut phone = fake.phone();
+        phone.put(Item::button("Pay now", [16.0, 600.0, 370.0, 50.0]));
+        phone.put(Item::button("Pay later", [16.0, 900.0, 370.0, 50.0]));
+        phone.put(Item::new("Document", "A page", [0.0, 230.0, 402.0, 100.0]));
+        phone.put(Item::button("Pay in parts", [16.0, 1_400.0, 370.0, 50.0]).within("A page"));
+        phone.keyboard_to("Name");
+    }
+    let mut line = Line::with(&fake);
+    assert_eq!((line.names("pay"), line.names("pay&hidden=0")), (vec![], vec![]), "one is under the keyboard");
+    assert_eq!(line.names("pay&hidden=1"), ["Pay now", "Pay later", "Pay in parts"]);
+    assert_eq!(line.names("&hidden=1").len(), 6, "neither the keyboard nor its keys are of the app");
+    let there = line.ask("/v1/controls?hidden=1&name=Pay%20now").json()["controls"][0].clone();
+    assert_eq!((&there["role"], &there["frame"]), (&json!("Button"), &json!([16.0, 600.0, 370.0, 50.0])));
+    assert_eq!(line.ask("/v1/controls?hidden=yes").status, 400);
+    // A list makes only the rows that are seen.
+    {
+        let mut phone = fake.phone();
+        phone.show(vec![Item::list("Ways", [0.0, 100.0, 402.0, 600.0], 1_200.0)]);
+        for (n, way) in ["Card", "Transfer", "Cash"].iter().enumerate() {
+            phone.put(Item::new("ListItem", way, [0.0, 100.0 + 500.0 * n as f64, 402.0, 60.0]).within("Ways"));
+        }
+    }
+    assert_eq!(line.names("&hidden=1"), ["Card", "Transfer"]);
+}
+
+#[test]
+fn a_key_is_only_pressed_where_it_is_meant() {
+    let fake = form();
+    let mut line = Line::with(&fake);
+    fake.phone().when_returned("Name", |phone| phone.notice("Sent", &["OK"]));
+    let field = line.under(100.0, 140.0);
+    let mut press = |into: &Value| {
+        let said = line.order("/v1/key", json!({"key": "return", "into": into}));
+        (said.status, said.json()["error"].as_str().map(str::to_string))
+    };
+    let moved = (409, Some("moved".to_string()));
+    assert_eq!(press(&field), moved, "nothing has the keyboard");
+    fake.phone().put(Item::field("Place", [16.0, 300.0, 370.0, 44.0]));
+    fake.phone().keyboard_to("Place");
+    assert_eq!(press(&field), moved);
+    assert_eq!(press(&json!({"id": "1.1"})).0, 400);
+    fake.phone().keyboard_to("Password");
+    assert_eq!(press(&field), (403, Some("secure_field".into())));
+    assert!(fake.done().is_empty() && fake.phone().over.is_empty());
+    // Drawn again, it is the same one.
+    fake.phone().redraw("Name");
+    fake.phone().keyboard_to("Name");
+    assert_eq!(press(&field), (200, None));
+    assert_eq!(fake.phone().over[0].label, "Sent");
+    // Without saying it, it goes to whatever there is.
+    fake.phone().dismiss();
+    fake.phone().hide_keyboard();
+    assert_eq!(press(&Value::Null), (200, None));
+    assert_eq!(fake.done(), ["key return", "key return"]);
+}
+
+/// As in a page: what its button does, Return does too, and nobody has touched the button.
+#[test]
+fn a_form_is_sent_with_return_however_it_comes() {
+    let fake = form();
+    let sends = |phone: &mut Phone| phone.notice("Sent", &["OK"]);
+    fake.phone().when_touched("Done", sends);
+    fake.phone().when_returned("Name", sends);
+    let mut line = Line::with(&fake);
+    for (path, body) in [
+        ("/v1/key", json!({"key": "return"})),
+        ("/v1/type", json!({"text": "Ana\n"})),
+        // The one of the keyboard on the screen.
+        ("/v1/touch", json!({"fingers": [[[335, 843, 0], [335, 843, 20]]]})),
+    ] {
+        fake.phone().dismiss();
+        fake.phone().keyboard_to("Name");
+        assert_eq!(line.order(path, body.clone()).status, 200);
+        assert_eq!(fake.phone().over.first().map(|notice| notice.label.clone()), Some("Sent".into()), "{body}");
+    }
+    assert_eq!(fake.done(), ["key return", "type Ana\n", "tap return"]);
 }
 
 #[test]
