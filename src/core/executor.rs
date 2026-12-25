@@ -478,7 +478,6 @@ impl Executor {
         if std::mem::take(&mut self.is_image_lost) && self.posted.is_none() {
             self.started_again = true;
             outcome = self.check_and_send(step, ctx);
-            self.is_image_lost = false;
         }
         outcome
     }
@@ -2665,6 +2664,17 @@ mod tests {
         let (start, clicked) = (now_ms(), exec.perform(&Step::parse("click 200 100").unwrap(), &ctx));
         assert_eq!(clicked.code(), Some("streamStalled"));
         assert!((900.0..2_000.0).contains(&(now_ms() - start)), "{}", now_ms() - start);
+        assert!(sent.0.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn nobody_waits_for_an_image_once_the_user_stops() {
+        let (mut exec, sent, _, ctx) = setup(7);
+        exec.frames = Closing::new(&ctx.frame, None, (0, 0));
+        let start = now_ms();
+        exec.check_user = Box::new(move || if now_ms() < start + 100.0 { Ok(()) } else { Err(Rejection::TakeoverKey.into()) });
+        assert!(!exec.perform(&Step::parse("click 200 100").unwrap(), &ctx).ran());
+        assert!(now_ms() - start < 700.0, "{} ms", now_ms() - start);
         assert!(sent.0.lock().unwrap().is_empty());
     }
 

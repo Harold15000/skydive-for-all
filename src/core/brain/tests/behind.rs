@@ -1563,6 +1563,9 @@ fn somebody_looks_at_the_screen_while_the_model_thinks() {
     let looks = capture.looks.lock().unwrap().clone();
     let longest = looks.windows(2).map(|two| two[1] - two[0]).fold(0.0, f64::max);
     assert!(longest < 1_500.0, "nobody looked for {longest} ms");
+    // Once in a while is enough.
+    let pauses = looks.windows(2).filter(|two| two[1] - two[0] > 800.0).count();
+    assert!(pauses >= 2, "it was looked at {} times, with {pauses} pauses", looks.len());
     s.brain.shutdown();
 }
 

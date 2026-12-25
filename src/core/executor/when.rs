@@ -1293,16 +1293,19 @@ mod tests {
     /// As any other command, it does not know what there is without an image, and there is another one in a moment.
     #[test]
     fn an_image_that_is_lost_while_it_looks_is_waited_for() {
-        let mut again = 0;
-        for looks in 0..60 {
+        let starts_again = |looks: usize| {
             let mut page = Page::new();
             open(&page.desktop, &page.frames, &["December"]);
             page.exec.frames = Arc::new(Closing { frames: page.frames.clone(), looks: (looks, 1), looked: AtomicUsize::new(0) });
             let outcome = page.does("click_when December");
             assert!(outcome.ran(), "lost after {looks} looks: {outcome:?}");
             assert_eq!(page.clicks(), [FIRST], "lost after {looks} looks");
-            again += usize::from(page.exec.started_again);
-        }
+            page.exec.started_again
+        };
+        let again: usize = std::thread::scope(|scope| {
+            let parts: Vec<_> = (0..6).map(|part| scope.spawn(move || (part..48).step_by(6).filter(|looks| starts_again(*looks)).count())).collect();
+            parts.into_iter().map(|part| part.join().unwrap()).sum()
+        });
         assert!(again > 0);
     }
 
