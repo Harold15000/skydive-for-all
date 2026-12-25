@@ -404,6 +404,38 @@ fn a_hand_that_stops_answering_does_not_leave_it_waiting() {
     assert_eq!(end["end"], "finished", "{end}");
 }
 
+/// The system can fail for a moment, or an app be too busy to say anything. The model is told of what was not done, if anything was not,
+/// and goes on.
+#[test]
+fn a_phone_that_fails_for_a_moment_does_not_end_the_task() {
+    const ALL: [&str; 4] = ["/v1/state", "/v1/screen", "/v1/at", "/v1/controls"];
+    let goes_on = |status: u16, which: &'static [&'static str]| {
+        let mut app = Session::start(|phone| {
+            notes(phone);
+            phone.when_touched("Share", |phone| _ = phone.put(Item::button("Mail", [100.0, 400.0, 200.0, 50.0])));
+            phone.before_the_next_order(move |phone| {
+                match (status, which) {
+                    (_, []) => phone.refuse_next(status, "failed"),
+                    (500, _) => phone.failing = which.to_vec(),
+                    _ => phone.unanswered = which.to_vec(),
+                }
+                phone.later(600.0, |phone| (phone.failing, phone.unanswered) = Default::default());
+            });
+        });
+        let end = app.task("click@ {Share}\nclick_when Mail\n---\nwait 400\nclick@ {Add}\n---\nclick@ {Done}");
+        let (done, told) = (app.fake.done(), app.refusals());
+        assert_eq!(end["end"], "finished", "{status} {which:?}: {end}");
+        assert_eq!(done.last().map(String::as_str), Some("tap Done"), "{status} {which:?}");
+        // An order that the phone does not do is told with the one that comes behind it.
+        assert_eq!(done.len() + told.len() + usize::from(which.is_empty()), 4, "{status} {which:?}: {done:?} {told:?}");
+    };
+    std::thread::scope(|scope| {
+        for (status, which) in [(500, &ALL[..1]), (500, &ALL[2..3]), (500, &ALL[3..]), (504, &ALL[..]), (500, &[]), (504, &[])] {
+            scope.spawn(move || goes_on(status, which));
+        }
+    });
+}
+
 /// An app that starts says nothing of itself for a while, and all that the hand can say then is that the system has failed.
 #[test]
 fn an_app_that_says_nothing_while_it_opens_is_asked_again() {
