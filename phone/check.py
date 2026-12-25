@@ -1032,6 +1032,9 @@ def scroll(sim):
     for name in ("General", "Language & Region", "Region"):
         sim.tap(name)
         sim.rest()
+    # It comes up from below, and goes by itself to the one that is chosen.
+    sim.find("Section index")
+    time.sleep(1)
     places_in_it, worst = {}, 0
 
     def down():
