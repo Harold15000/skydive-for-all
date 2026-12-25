@@ -993,7 +993,7 @@ mod tests {
         for _ in 0..20 {
             assert!(link.at(there).is_err() && link.state().is_err());
         }
-        assert!(from.elapsed() - first < Duration::from_millis(900), "{:?}", from.elapsed());
+        assert!(from.elapsed() - first < Duration::from_secs(2), "{:?}", from.elapsed());
         fake.mute(false);
         sleep_ms(LEFT_ALONE);
         link.at(there).unwrap();

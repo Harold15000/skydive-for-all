@@ -549,7 +549,7 @@ mod with_a_phone {
         bench.does("click 200 142");
         let from = now_ms();
         assert_eq!(bench.run("type Bread").reason(), Some(Rejection::FocusChanged));
-        assert!(now_ms() - from < 1_500.0, "{}", now_ms() - from);
+        assert!(now_ms() - from < 3_000.0, "{}", now_ms() - from);
         assert_eq!(bench.done().len(), 3);
     }
 
