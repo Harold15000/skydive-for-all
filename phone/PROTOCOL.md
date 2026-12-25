@@ -101,9 +101,9 @@ tells whose phone it is.
 ```
 
 - `app`: the one in front. With a notice of the system over it, and at the home screen, `com.apple.springboard`.
-- `under`: the app that is still seen besides the one in front, as in `app`: the one behind a notice of the system or, for less than a second, the
-  one that gives its place to another. With the apps switcher open, which shows pages of any of them, `{"id": "*", "name": "", "pid": 0}`.
-  Otherwise, `null`.
+- `under`: the app that is still seen besides the one in front, as in `app`: the one behind a notice of the system or, for less than a second while
+  an app gives its place to another, the other one of the two. In that second, either of them can be the one in `app`. With the apps switcher
+  open, which shows pages of any of them, `{"id": "*", "name": "", "pid": 0}`. Otherwise, `null`.
 - `turn`: 1 upright, 2 upside down, 3 and 4 on its side, as `UIInterfaceOrientation`. `size` is already turned.
 - `focus`: the element that has the keyboard, or `null`. With a keyboard on the screen and nobody that says that it has it, as with the code
   of Screen Time, it is a password for all that is known: an `Edit` without a name, `secure`, in the place of the keyboard. A menu that opens
@@ -173,7 +173,8 @@ tenths of a second after the finger is up. One that is still waiting when its co
 
 Each finger is a list of two or more `[x, y, ms]`: it goes down at the first, passes through the others at those times and goes up at the
 last. Two points with the same place are a finger that waits there. A finger that goes down again is another list: a double tap has two,
-one after the other. A point that is not on the screen as it is turned now is a 409, and nothing is touched.
+one after the other, with at least 40 ms between them. iOS can shorten the time in which no finger is down. A point that is not on the screen
+as it is turned now is a 409, and nothing is touched.
 
 A page goes as far as the finger that moves it, less its first dozen points, which are lost in deciding that it is not a touch. A finger that rests
 before going up does not stop it: it goes on by itself. One that trembles a point before going up does.

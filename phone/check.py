@@ -889,14 +889,20 @@ def home_and_open(sim):
     sim.in_front(HOME)
     # A simulator that has just been started believes that it has a keyboard of metal, and does not bring out its own. This takes it away.
     sim.key("up")
-    for app, before in ((SETTINGS, None), (CONTACTS, SETTINGS), (SETTINGS, CONTACTS)):
+
+    def seen():
+        now = sim.hand.state()
+        return now["app"]["id"], now["under"]["id"] if now["under"] else None
+
+    for app, before in ((CONTACTS, None), (SETTINGS, None), (CONTACTS, SETTINGS), (SETTINGS, CONTACTS)):
         sim.hand.order("/v1/open", id=app)
-        now = wait(f"{app} in front", lambda: (lambda state: state if state["app"]["id"] == app else None)(sim.hand.state()), 15)
-        if before and (now["under"] or {}).get("id") != before:
-            raise Wrong(f"when {app} has just come to the front, it says that {short(now['under'])} is seen under it, and it is {before}")
+        if before:
+            # Either of them can be the one in front.
+            wait(f"while {app} takes the place of {before}, the two are told", lambda: set(seen()) == {app, before}, 3)
+        wait(f"{app} in front, and only it", lambda: seen() == (app, None), 15)
         sim.shows(None)
         sim.rest()
-    return now["app"]["name"]
+    return sim.hand.state()["app"]["name"]
 
 
 @check(simulator)
@@ -1064,7 +1070,8 @@ def fingers(sim):
         sim.touch([[cx, cy, 0], [cx, cy, 40]], [[cx, cy, 150], [cx, cy, 190]])
         downs = wait("two taps", lambda: len(page.heard("touchend")) == 2 and page.heard("touchstart"), 2)
         between, off = downs[1]["ms"] - downs[0]["ms"], max(abs(downs[0]["x"] - w / 2), abs(downs[0]["y"] - h / 2))
-        if len(downs) != 2 or not 100 < between < 220 or off > 1.5:
+        # iOS can leave out the time in which no finger is down.
+        if len(downs) != 2 or not 35 < between < 220 or off > 1.5:
             raise Wrong(f"a double tap comes as {len(downs)}, {between:.0f} ms apart and {off:.1f} points off")
         return f"{off:.1f} points off, {between:.0f} ms between two taps at 150"
 
