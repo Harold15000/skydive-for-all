@@ -17,7 +17,7 @@ use super::safety::{
     can_copy_any_screen, edits, hit, is_blocked_app, is_blocked_chord, keeps_focus, quick_check, window_top, ElementRef, Hit, MENU_LAYER,
     Pid, Target, Verdict, WindowStamp,
 };
-use super::screen::{Frame, FrameSource, MATERIAL_CELLS, PATCH_H, PATCH_W, Screen, capture_of, settled, still};
+use super::screen::{Frame, FrameSource, MATERIAL_CELLS, PATCH_H, PATCH_W, Screen, capture_of, still};
 use super::screens::{OpenAt, holding};
 
 mod answer;
@@ -185,6 +185,10 @@ pub struct Executor {
     pub second_look: bool,
     /// The patch of a changed click, split: which part was static and how much of it changed. For the log.
     pub patch_split: Option<(f64, f64)>,
+    /// The capture closed in the middle of the checks of the last command, and they had to start again. For the log.
+    pub started_again: bool,
+    /// A check has found no image: the ones before it may have been about another one.
+    is_image_lost: bool,
     early_wakes: usize,
     sent: Option<Sent>,
     last_click: Option<Click>,
@@ -356,6 +360,8 @@ impl Executor {
             looked_again: None,
             second_look: false,
             patch_split: None,
+            started_again: false,
+            is_image_lost: false,
             early_wakes: 0,
             sent: None,
             last_click: None,
@@ -408,6 +414,7 @@ impl Executor {
         (self.silence, self.looked_again) = (None, None);
         self.second_look = false;
         self.patch_split = None;
+        self.started_again = false;
         self.placed = None;
         self.found_at = None;
         self.note_windows(&ctx.around.shown, &ctx.windows);
@@ -457,7 +464,26 @@ impl Executor {
         self.desktop.front_app().map(|a| a.pid)
     }
 
+    /// A capture that was about to close when somebody looked, because nobody had for a while, takes its image away in the middle of
+    /// the checks. There is another one in a moment, and they all start again with it: nothing has been sent yet.
     fn run(&mut self, step: &Step, ctx: &StepContext) -> Result<Outcome, Refusal> {
+        self.is_image_lost = false;
+        let mut outcome = self.check_and_send(step, ctx);
+        if std::mem::take(&mut self.is_image_lost) && self.posted.is_none() {
+            self.started_again = true;
+            outcome = self.check_and_send(step, ctx);
+            self.is_image_lost = false;
+        }
+        outcome
+    }
+
+    /// Without an image of the screen, nothing can be checked.
+    fn without_image(&mut self) -> Refusal {
+        self.is_image_lost = true;
+        Rejection::StreamStalled.into()
+    }
+
+    fn check_and_send(&mut self, step: &Step, ctx: &StepContext) -> Result<Outcome, Refusal> {
         self.user()?;
         let command = &step.command;
         if command.uses_keyboard() && self.unseen_click == Some(ctx.turn) {
@@ -537,10 +563,6 @@ impl Executor {
         let target = inspected.targets.first().cloned().unwrap_or_default();
         let fronts = inspected.fronts;
         self.user()?;
-        // Without a screen image, nothing can be checked.
-        if command.sends_input() && self.latest(&on).is_none() {
-            return Err(Rejection::StreamStalled.into());
-        }
         if command.uses_keyboard() {
             self.check_keyboard(ctx, target.element.as_ref()).map_err(|refusal| self.said_of_its_screen(refusal, ctx))?;
         }
@@ -560,21 +582,11 @@ impl Executor {
             over = now;
         }
         let started = now_ms();
-        let latest = self.latest(&on);
         let windows = if command.uses_keyboard() { Arc::new(self.desktop.windows()) } else { Arc::new(vec![]) };
         let front = self.front_pid();
         let writes_in = if command.uses_keyboard() && !self.frames.screens().is_empty() { self.desktop.front_window() } else { None };
         // What the keyboard had before a click, to know if the click moved it.
         let before = if command.is_pointer() { self.desktop.focused_element() } else { None };
-        if let Command::Click { kind: ClickKind::Left, .. } = command {
-            self.before_click = self.latest(&on);
-        }
-        let opens = match command {
-            Command::Click { kind: ClickKind::Double, .. } if target.opens() => {
-                self.latest(&on).map(|f| (f, now_ms()))
-            }
-            _ => None,
-        };
         let mut typed = None;
         if let Command::Type(text) = command {
             if !has_break(text) {
@@ -589,6 +601,18 @@ impl Executor {
         if command.sends_input() {
             own.extend(self.own_windows());
         }
+        // How the screen is right before. If there is no image by now, there may have been none for some of the checks.
+        let latest = self.latest(&on);
+        if command.sends_input() && latest.is_none() {
+            return Err(self.without_image());
+        }
+        if let Command::Click { kind: ClickKind::Left, .. } = command {
+            self.before_click = latest.clone();
+        }
+        let opens = match command {
+            Command::Click { kind: ClickKind::Double, .. } if target.opens() => latest.clone().map(|f| (f, now_ms())),
+            _ => None,
+        };
         self.inject(command, &points, &target, &seen, ctx)?;
         if command.sends_input() {
             self.note_sent(step, ctx, latest.clone(), own, holding);
@@ -681,8 +705,8 @@ impl Executor {
 
     /// Much of the screen is different: another page, or a dialog covering most of it. What moves on its own (a
     /// video, a GIF) does not count: with it in front, a key is only stopped by the focus, the window, the app in
-    /// front, or a large change in the static parts.
-    pub fn has_changed_much(&mut self, since: &Frame) -> bool {
+    /// front, or a large change in the static parts. None if there is no image to tell.
+    pub fn has_changed_much(&mut self, since: &Frame) -> Option<bool> {
         self.has_changed_much_but(since, now_ms())
     }
 
@@ -690,19 +714,25 @@ impl Executor {
     /// bit, and not a video: only what was already moving then does it on its own. It can wait for an image of now, and without one
     /// nobody can say that it is the same screen.
     pub fn is_another_screen(&mut self, since: &Frame) -> bool {
-        if !self.watch(since) || self.latest(since).is_none() {
-            return true;
-        }
         let launched_at = self.launched_at.filter(|at| *at > since.captured_at);
-        self.has_changed_much_but(since, launched_at.unwrap_or_else(now_ms))
+        // If its capture was closing, the image can go right after it has been waited for.
+        for _ in 0..2 {
+            if !self.watch(since) {
+                break;
+            }
+            if let Some(is_another) = self.has_changed_much_but(since, launched_at.unwrap_or_else(now_ms)) {
+                return is_another;
+            }
+        }
+        true
     }
 
     /// Without what was moving on its own by then.
-    fn has_changed_much_but(&mut self, since: &Frame, time: f64) -> bool {
-        let Some(latest) = self.latest(since) else { return false };
+    fn has_changed_much_but(&mut self, since: &Frame, time: f64) -> Option<bool> {
+        let latest = self.latest(since)?;
         let moving = self.moving_by(since, time);
         self.moving_cells = Some(moving.count());
-        moving.changed_much(since, &latest)
+        Some(moving.changed_much(since, &latest))
     }
 
     fn expected(&self, ctx: &StepContext) -> Keyboard {
@@ -731,14 +761,19 @@ impl Executor {
         // On one that is off limits there is nothing to watch, and the checks after this one say so.
         let Some(capture) = self.capture(seen) else { return true };
         // One that has just come is, even if what was done last goes on and nobody knows yet how the screen stays.
-        let is_from = |time: f64| capture.checked_at() >= time || capture.latest().is_some_and(|last| last.captured_at >= time);
+        let is_from = |time: f64| capture.latest().is_some_and(|last| last.captured_at >= time || capture.checked_at() >= time);
         let now = now_ms();
         if is_from(now - UNWATCHED_MS) {
             return true;
         }
         capture.wake();
-        settled(&*capture, now, None, WATCH_AGAIN_MS, &|| (self.check_user)().is_err());
-        is_from(now)
+        while !is_from(now) {
+            if now_ms() >= now + WATCH_AGAIN_MS || self.user().is_err() {
+                return false;
+            }
+            sleep_ms(5.0);
+        }
+        true
     }
 
     /// With several monitors, the keys go to the window in front, wherever it is. If the model chose a screen, or clicked on
@@ -927,11 +962,14 @@ impl Executor {
         if self.desktop.windows().iter().any(|w| Some(w.pid) == front && !w.is_own && is_new(w)) {
             return Err(refuse("window_changed", "a new window opened; look at the new image", Rejection::WindowChanged));
         }
-        if self.has_changed_much(&expected.frame) {
-            self.held_back += 1;
-            return Err(refuse("stale", "much of the screen changed; look at the new image", Rejection::StaleTarget));
+        match self.has_changed_much(&expected.frame) {
+            Some(false) => Ok(()),
+            Some(true) => {
+                self.held_back += 1;
+                Err(refuse("stale", "much of the screen changed; look at the new image", Rejection::StaleTarget))
+            }
+            None => Err(self.without_image()),
         }
-        Ok(())
     }
 
     /// A key that was for another screen than the one the model works on: with this code, what it sees next is that other one. With
@@ -1181,12 +1219,12 @@ where it should be",
         // Where it does not, what they cover says nothing of the page: the capsule gets bigger or smaller with what it says.
         let is_captured = (self.drawn)(ctx.frame.geometry.display).is_some();
         let own: Vec<Rect> = then.iter().chain(&now).filter(|w| is_captured && w.is_own).map(|w| w.bounds).collect();
-        let latest = self.latest(&ctx.frame);
+        let Some(latest) = self.latest(&ctx.frame) else { return Err(self.without_image()) };
         let moving = self.moving_since(&ctx.frame);
         self.moving_cells = Some(moving.count());
         // Another page: the screen's stillness changed a lot. No video masks it.
-        let other_page = moving.count() > 0
-            && latest.as_ref().is_some_and(|l| l.geometry == ctx.frame.geometry && moving.changed_much(&ctx.frame, l));
+        let other_page =
+            moving.count() > 0 && latest.geometry == ctx.frame.geometry && moving.changed_much(&ctx.frame, &latest);
         let mut worst: f64 = 0.0;
         let mut changed = Vec::new();
         for (index, p) in step.coordinates().into_iter().enumerate() {
@@ -1205,7 +1243,7 @@ where it should be",
             let is_covered = own.iter().any(|w| w.contains(point));
             let hidden: Vec<Rect> = own.iter().filter(|_| !is_covered).map(|w| place_in(&ctx.frame, w)).collect();
             let top = window_top(point, &seen);
-            let verdict = quick_check(&ctx.frame, latest.as_ref(), p, top, found.top.as_ref(), &moving, &hidden);
+            let verdict = quick_check(&ctx.frame, &latest, p, top, found.top.as_ref(), &moving, &hidden);
             match verdict {
                 Verdict::Clear(f) => worst = worst.max(f),
                 Verdict::Moving(f) if other_page => {
@@ -1219,10 +1257,8 @@ where it should be",
                     worst = worst.max(f);
                     changed.push(Changed { index, fraction: f, moving: matches!(verdict, Verdict::Moving(_)) });
                     if self.patch_split.is_none() {
-                        self.patch_split = latest
-                            .as_ref()
-                            .and_then(|l| crate::core::motion::patch(&ctx.frame, l, p, &moving, &hidden))
-                            .map(|s| (s.still_share, s.still));
+                        let split = crate::core::motion::patch(&ctx.frame, &latest, p, &moving, &hidden);
+                        self.patch_split = split.map(|s| (s.still_share, s.still));
                     }
                 }
                 Verdict::WindowChanged => {
@@ -2524,6 +2560,120 @@ mod tests {
         assert!(now_ms() - start < 500.0);
     }
 
+    /// A capture that was closing when somebody looked: its image goes after some looks, and there is none for some more. Then there
+    /// is a new one, if it opens again.
+    struct Closing {
+        before: Arc<Frame>,
+        after: Option<Arc<Frame>>,
+        /// The looks that see each thing, before and while there is none.
+        looks: (usize, usize),
+        looked: Mutex<usize>,
+        /// When there was none for the first time.
+        gone_at: Mutex<Option<f64>>,
+    }
+
+    impl Closing {
+        fn new(before: &Arc<Frame>, after: Option<Arc<Frame>>, looks: (usize, usize)) -> Arc<Closing> {
+            Arc::new(Closing { before: before.clone(), after, looks, looked: Mutex::default(), gone_at: Mutex::default() })
+        }
+
+        /// It was gone before anything was sent, if something was.
+        fn was_lost(&self, exec: &Executor) -> bool {
+            let gone_at = *self.gone_at.lock().unwrap();
+            gone_at.is_some_and(|gone| exec.posted.is_none_or(|(sent, _)| gone < sent))
+        }
+    }
+
+    impl FrameSource for Closing {
+        fn latest(&self) -> Option<Arc<Frame>> {
+            let mut looked = self.looked.lock().unwrap();
+            *looked += 1;
+            if *looked <= self.looks.0 {
+                return Some(self.before.clone());
+            }
+            self.gone_at.lock().unwrap().get_or_insert_with(now_ms);
+            self.after.clone().filter(|_| *looked > self.looks.0 + self.looks.1)
+        }
+
+        fn checked_at(&self) -> f64 {
+            let looked = *self.looked.lock().unwrap();
+            let has_image = looked < self.looks.0 || self.after.is_some() && looked >= self.looks.0 + self.looks.1;
+            if has_image { now_ms() } else { 0.0 }
+        }
+    }
+
+    /// macOS lets an app that nobody looks at sleep. Its capture should have closed while the model thought, and it did when the answer
+    /// woke the app up: in the middle of the command, that was refused at once. And one whose image went and came back between two
+    /// checks was compared with nothing.
+    #[test]
+    fn an_image_that_is_lost_halfway_is_waited_for_and_everything_is_compared_with_the_new_one() {
+        // How many times the image was lost before anything was sent.
+        let try_with = |command: &str, missing: usize| {
+            let step = Step::parse(command).unwrap_or_else(|e| panic!("{command}: {e:?}"));
+            let perform = |looks: usize, shade: u8| {
+                let (mut exec, sent, _, ctx) = setup(7);
+                let after = Arc::new(Frame::from_image(Bgra::filled(400, 200, shade, shade, shade), DISPLAY, now_ms()));
+                let capture = Closing::new(&ctx.frame, Some(after), (looks, missing));
+                exec.frames = capture.clone();
+                let outcome = exec.perform(&step, &ctx);
+                (outcome, capture.was_lost(&exec), !sent.0.lock().unwrap().is_empty(), exec.started_again)
+            };
+            // The wheel only looks at which window is there.
+            let compares = !step.command.is_scroll();
+            let (mut times, mut again) = (0, 0);
+            for looks in 0..8 {
+                let which = format!("{command}: after {looks} looks, gone for {missing}");
+                // It is as it was.
+                let (outcome, _, has_sent, has_started_again) = perform(looks, 200);
+                assert!(outcome.ran() && has_sent, "{which}: {outcome:?}");
+                // It is another page. If its image was lost before anything was sent, nothing is.
+                again += usize::from(has_started_again);
+                let (outcome, was_lost, has_sent, _) = perform(looks, 20);
+                let is_held_back = was_lost && compares;
+                assert_eq!((outcome.code(), has_sent), (is_held_back.then_some("stale"), !is_held_back), "{which}: {outcome:?}");
+                times += usize::from(was_lost);
+            }
+            (times, again)
+        };
+        std::thread::scope(|scope| {
+            for command in ["click 200 100", "drag 100 50 200 100", "scroll 200 100 down 3", "key k", "type hola"] {
+                // A drag takes its time.
+                for missing in if command.starts_with("drag") { vec![1] } else { vec![1, 4] } {
+                    scope.spawn(move || {
+                        let (times, again) = try_with(command, missing);
+                        assert!(times >= 2 && again >= 1, "{command}: it was only lost {times} times, and it started again {again}");
+                    });
+                }
+            }
+        });
+        // It does not open again: nobody knows what there is.
+        let (mut exec, sent, _, ctx) = setup(7);
+        exec.frames = Closing::new(&ctx.frame, None, (2, 0));
+        let (start, clicked) = (now_ms(), exec.perform(&Step::parse("click 200 100").unwrap(), &ctx));
+        assert_eq!(clicked.code(), Some("streamStalled"));
+        assert!((900.0..2_000.0).contains(&(now_ms() - start)), "{}", now_ms() - start);
+        assert!(sent.0.lock().unwrap().is_empty());
+    }
+
+    /// The same as with a command, for what is given for done: it is the same screen only if the image that says so is there.
+    #[test]
+    fn without_its_image_a_screen_is_another_one() {
+        for (looks, missing) in (0..5).flat_map(|looks| [(looks, 1), (looks, 3)]) {
+            for shade in [200, 20] {
+                let (mut exec, _, _, ctx) = setup(7);
+                let after = Arc::new(Frame::from_image(Bgra::filled(400, 200, shade, shade, shade), DISPLAY, now_ms()));
+                let capture = Closing::new(&ctx.frame, Some(after), (looks, missing));
+                exec.frames = capture.clone();
+                let is_another = exec.is_another_screen(&ctx.frame);
+                let which = format!("after {looks} looks, gone for {missing}, {shade}");
+                assert_eq!(is_another, capture.was_lost(&exec) && shade == 20, "{which}");
+            }
+        }
+        let (mut exec, _, _, ctx) = setup(7);
+        exec.frames = Closing::new(&ctx.frame, None, (1, 0));
+        assert!(exec.is_another_screen(&ctx.frame));
+    }
+
     /// The first order after a while. An app that takes its time to come up changes for as long as a video does, but a video was
     /// there before the app was asked for, or it is in what the model has seen of that app.
     #[test]
@@ -2537,7 +2687,7 @@ mod tests {
             play(&frames, now - from, now);
             *frames.0.lock().unwrap() = Some(screen(160, 230, now));
             let seen = screen(40, 230, now - seen);
-            assert!(!exec.has_changed_much(&seen), "{asked} {from}: a key goes on");
+            assert_eq!(exec.has_changed_much(&seen), Some(false), "{asked} {from}: a key goes on");
             assert_eq!(exec.is_another_screen(&seen), is_another, "{asked} {from}");
         }
         // It can begin to come up before the system has finished opening it.

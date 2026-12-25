@@ -1,8 +1,6 @@
 //! What is in the target and what is blocked. Port of `Safety.swift` and `SafetyPolicy.swift` from OVC (MIT, commit
 //! f343f64), with the Windows and Linux app and shortcut lists.
 
-use std::sync::Arc;
-
 use super::commands::{parse_chord, Command, KeyChord, Modifier};
 use super::geometry::{Point, Rect};
 use super::motion::{Moving, patch};
@@ -174,7 +172,7 @@ const MIN_STILL_SHARE: f64 = 0.25;
 /// its own when the model looked. `hidden`: the places of the image that are not of the page.
 pub fn quick_check(
     seen: &Frame,
-    latest: Option<&Arc<Frame>>,
+    latest: &Frame,
     pixel: Point,
     window_then: Option<&WindowStamp>,
     window_now: Option<&WindowStamp>,
@@ -187,7 +185,6 @@ pub fn quick_check(
     if window_then != window_now {
         return Verdict::WindowChanged;
     }
-    let Some(latest) = latest else { return Verdict::Clear(0.0) };
     if latest.geometry != seen.geometry {
         return Verdict::WindowChanged;
     }

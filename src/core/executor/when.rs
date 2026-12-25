@@ -7,7 +7,7 @@ use std::ops::Range;
 use super::*;
 use crate::core::desktop::{Control, PAGE_MS, plain_name};
 use crate::core::named;
-use crate::core::screen::Bgra;
+use crate::core::screen::{Bgra, settled};
 
 /// The most that it waits for the screen to change.
 const WAIT_MS: f64 = 2_000.0;

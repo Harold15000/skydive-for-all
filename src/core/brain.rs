@@ -3542,6 +3542,9 @@ fn log_command(
     if exec.second_look {
         fields["second_look"] = json!(true);
     }
+    if exec.started_again {
+        fields["started_again"] = json!(true);
+    }
     if let Some((share, still)) = exec.patch_split {
         fields["patch_still_share"] = json!((share * 100.0).round() / 100.0);
         fields["patch_still_changed"] = json!((still * 100.0).round() / 100.0);
