@@ -291,9 +291,13 @@ impl Session {
         }
         let since = std::mem::replace(&mut self.answered_at, now_ms()) - PRESENT_MS;
         let Some(target) = self.target.as_ref() else { return Err("no buffer".into()) };
-        let is_upright = !self.state.frame.y_invert && self.transform == Some(wl_output::Transform::Normal);
-        if waits && is_upright && now_ms() < look_at && shared.is_only_glanced() && let Some(last) = &self.previous {
-            let ours = on_panel(&repainted(since), shared.monitor.rect, (width, height));
+        let turned = self.transform.filter(|_| !self.state.frame.y_invert).map(|t| Turned::of(t, (width, height)));
+        if waits
+            && now_ms() < look_at
+            && shared.is_only_glanced()
+            && let (Some(turned), Some(last)) = (turned, &self.previous)
+        {
+            let ours = on_panel(&repainted(since), shared.monitor.rect, turned);
             let is_same = |piece: &Rect, rows| is_same(target.shm.bytes(), stride, swap, last, piece, rows);
             if is_only_ours(&self.state.frame.damage, &ours, (width, height), self.turn, is_same) {
                 (self.is_behind, self.turn) = (true, self.turn + 1);
@@ -346,15 +350,16 @@ fn is_answered(shared: &Shared, silence: Silence, mut has_come: impl FnMut(f64) 
     Ok(true)
 }
 
-/// Pieces of the desktop, in the pixels of a monitor, with what the compositor may add to them.
-fn on_panel(pieces: &[Rect], monitor: Rect, (width, height): (u32, u32)) -> Vec<Rect> {
-    let (across, down) = (f64::from(width) / monitor.w, f64::from(height) / monitor.h);
+/// Pieces of the desktop, in the pixels of the panel of a monitor, with what the compositor may add to them.
+fn on_panel(pieces: &[Rect], monitor: Rect, turned: Turned) -> Vec<Rect> {
+    let whole = Rect::new(0.0, 0.0, turned.width as f64, turned.height as f64);
+    let (across, down) = (whole.w / monitor.w, whole.h / monitor.h);
     let place = |r: &Rect| {
         let (x, y) = (((r.x - monitor.x) * across).floor() - STRETCH, ((r.y - monitor.y) * down).floor() - STRETCH);
         let (to_x, to_y) = (((r.max_x() - monitor.x) * across).ceil() + STRETCH, ((r.max_y() - monitor.y) * down).ceil() + STRETCH);
-        Rect::new(x, y, to_x - x, to_y - y)
+        Rect::new(x, y, to_x - x, to_y - y).intersection(&whole)
     };
-    pieces.iter().map(place).collect()
+    pieces.iter().filter_map(place).map(|r| turned.in_panel(&r)).collect()
 }
 
 /// Which rows of a piece: the first one, counted from the top of the image, and how many from each one to the next.
@@ -442,31 +447,67 @@ fn to_bgra(bytes: &[u8], width: u32, height: u32, stride: u32, swap: bool, y_inv
     Bgra::new(width, height, data)
 }
 
+/// Where what is seen on a monitor that may be turned is in its panel.
+#[derive(Clone, Copy)]
+struct Turned {
+    /// How big it is as it is seen, and how many pixels a row of the panel has.
+    width: isize,
+    height: isize,
+    row: isize,
+    /// In the panel: where the first pixel is, and how far the next one across and the next one down are.
+    first: isize,
+    across: isize,
+    down: isize,
+}
+
+impl Turned {
+    fn of(transform: wl_output::Transform, (width, height): (u32, u32)) -> Turned {
+        use wl_output::Transform;
+        let (w, h) = (width as isize, height as isize);
+        let (last_column, last_row) = (w - 1, (h - 1) * w);
+        let (first, across, down) = match transform {
+            Transform::_90 => (last_row, -w, 1),
+            Transform::_180 => (last_row + last_column, -1, -w),
+            Transform::_270 => (last_column, w, -1),
+            Transform::Flipped => (last_column, -1, w),
+            Transform::Flipped90 => (0, w, 1),
+            Transform::Flipped180 => (last_row, 1, -w),
+            Transform::Flipped270 => (last_row + last_column, -w, -1),
+            _ => (0, 1, w),
+        };
+        let (width, height) = if is_sideways(transform) { (h, w) } else { (w, h) };
+        Turned { width, height, row: w, first, across, down }
+    }
+
+    fn at(&self, x: isize, y: isize) -> isize {
+        self.first + x * self.across + y * self.down
+    }
+
+    /// A piece of what is seen, all of it inside.
+    fn in_panel(&self, piece: &Rect) -> Rect {
+        let of = |x: f64, y: f64| {
+            let at = self.at(x as isize, y as isize);
+            ((at % self.row) as f64, (at / self.row) as f64)
+        };
+        let (a, b) = (of(piece.x, piece.y), of(piece.max_x() - 1.0, piece.max_y() - 1.0));
+        Rect::new(a.0.min(b.0), a.1.min(b.1), (a.0 - b.0).abs() + 1.0, (a.1 - b.1).abs() + 1.0)
+    }
+}
+
 /// The image as it is seen, from the one of the panel of a monitor that is turned.
 fn upright(raw: Arc<Bgra>, transform: wl_output::Transform) -> Arc<Bgra> {
-    use wl_output::Transform;
-    let (w, h) = (raw.width as isize, raw.height as isize);
-    let (last_column, last_row) = (w - 1, (h - 1) * w);
-    // In the panel: where the first pixel is, and how far the next one across and the next one down are.
-    let (first, across, down) = match transform {
-        Transform::_90 => (last_row, -w, 1),
-        Transform::_180 => (last_row + last_column, -1, -w),
-        Transform::_270 => (last_column, w, -1),
-        Transform::Flipped => (last_column, -1, w),
-        Transform::Flipped90 => (0, w, 1),
-        Transform::Flipped180 => (last_row, 1, -w),
-        Transform::Flipped270 => (last_row + last_column, -w, -1),
-        _ => return raw,
-    };
-    let (width, height) = if is_sideways(transform) { (raw.height, raw.width) } else { (raw.width, raw.height) };
+    if transform == wl_output::Transform::Normal {
+        return raw;
+    }
+    let turned = Turned::of(transform, (raw.width, raw.height));
     let mut data = Vec::with_capacity(raw.data.len());
-    for y in 0..height as isize {
-        for x in 0..width as isize {
-            let at = (first + x * across + y * down) as usize * 4;
+    for y in 0..turned.height {
+        for x in 0..turned.width {
+            let at = turned.at(x, y) as usize * 4;
             data.extend_from_slice(&raw.data[at..at + 4]);
         }
     }
-    Arc::new(Bgra::new(width, height, data))
+    Arc::new(Bgra::new(turned.width as u32, turned.height as u32, data))
 }
 
 /// The monitors of the compositor.
@@ -728,8 +769,26 @@ mod tests {
     fn what_the_app_paints_is_found_in_the_pixels_of_its_monitor() {
         // At the left of the main one, and at 150 %.
         let monitor = Rect::new(-1280.0, 200.0, 1280.0, 720.0);
-        let ours = on_panel(&[Rect::new(-1180.0, 300.0, 101.0, 10.5)], monitor, (1920, 1080));
+        let as_it_is = Turned::of(wl_output::Transform::Normal, (1920, 1080));
+        let ours = on_panel(&[Rect::new(-1180.0, 300.0, 101.0, 10.5)], monitor, as_it_is);
         assert_eq!(ours, [Rect::new(148.0, 148.0, 156.0, 20.0)]);
+    }
+
+    #[test]
+    fn what_the_app_paints_is_found_in_the_panel_of_a_turned_monitor() {
+        use wl_output::Transform::{_90, _180, _270, Flipped, Flipped90, Flipped180, Flipped270, Normal};
+        // One in the middle, and another one that goes out of a corner. Another one is not on this monitor.
+        let pieces = [Rect::new(130.0, 220.0, 20.0, 7.0), Rect::new(95.0, 195.0, 15.0, 15.0), Rect::new(0.0, 200.0, 50.0, 10.0)];
+        for transform in [Normal, _90, _180, _270, Flipped, Flipped90, Flipped180, Flipped270] {
+            let (width, height) = if is_sideways(transform) { (60, 90) } else { (90, 60) };
+            let ours = on_panel(&pieces, Rect::new(100.0, 200.0, f64::from(width), f64::from(height)), Turned::of(transform, (90, 60)));
+            assert_eq!(ours.len(), 2, "{transform:?}");
+            let mut raw = Bgra::filled(90, 60, 250, 250, 250);
+            ours.iter().for_each(|piece| raw.fill_rect(*piece, 0, 0, 0));
+            let mut seen = Bgra::filled(width, height, 250, 250, 250);
+            pieces.iter().for_each(|p| seen.fill_rect(Rect::new(p.x - 100.0, p.y - 200.0, p.w, p.h).inset(-STRETCH), 0, 0, 0));
+            assert!(*upright(Arc::new(raw), transform) == seen, "{transform:?}");
+        }
     }
 
     /// What a sway with its monitor turned each way gives for a background with red, green and blue in the top left, top right
