@@ -44,11 +44,12 @@ undo() {
   echo
   # Nothing may have been launched yet.
   set +u
+  rm -f "$BUILD/app-link.json"
   [ -z "$FRESH" ] || rm -f "$FRESH"
   # By its number, and not as `keeper` looks for it: just launched, it is not called that yet.
   [ -z "$PHONE" ] || finish "$!"
   [ -z "$PHONE" ] || rm -f "$BUILD/keeper-$PHONE.pid"
-  [ -z "$ALONE" ] || stop_alone "$ALONE"
+  [ -z "$ALONE" ] || stop_alone "$ALONE" || true
   [ -z "$SIMULATOR" ] || xcrun simctl terminate "$SIMULATOR" "$ID.xctrunner" >/dev/null 2>&1 || true
 }
 # From here on nobody listens to that, nor does what is called.
@@ -189,7 +190,7 @@ build_app() {
 
 # The link, as it is for the app: the hand is in the same phone as it.
 link_for_the_app() {
-  sed 's/"place": "cable"/"place": "local"/' "$LINK"
+  sed 's/"place": "cable"/"place": "local"/' "$FRESH"
 }
 
 # MARK: In an iPhone
@@ -280,7 +281,7 @@ hold() {
 # goes on until the iPhone restarts. If that cannot be, it is as it was. $2: its token, a new one. $3: how the hand is called there.
 let_go() {
   local udid=$1 token=$2 process tries
-  echo 'Starting it again without Xcode, so that it goes on without the cable.'
+  echo 'Starting it again without Xcode, so that it goes on without the cable. Leave it plugged in for now.'
   stop_keeper "$udid"
   PHONE=''
   ALONE=$udid
@@ -297,26 +298,41 @@ let_go() {
   fi
   [ "${tries:-60}" -eq 60 ] || return 0
   cat "$BUILD/answer.log" >>"$BUILD/alone.log" 2>/dev/null || true
-  stop_alone "$udid"
+  if ! stop_alone "$udid"; then
+    ALONE=''
+    goes_on "$udid"
+  fi
   ALONE=''
   echo "start: it cannot be, so the hand will end when the Mac does not reach the iPhone. Why is in $BUILD/alone.log" >&2
   write_link cable "$udid" "$token"
   hold "$udid" "$token"
 }
 
-# Ends the one that goes on without Xcode in this iPhone, if there is one.
+# Ends the one that goes on without Xcode in this iPhone, if there is one. What is written of it is all that can end it from here: that stays for as
+# long as nobody knows that it has ended.
 stop_alone() {
   local file="$BUILD/alone-$1.json" process
   [ -f "$file" ] || return 0
   # After a while its number can be of something else. If it answers to its token, it is not.
   if [ "$ALONE" = "$1" ] || answers "$file"; then
     # Without a number, it was not launched.
-    ! process=$(python "$HERE/found.py" process "$file" 2>/dev/null) ||
-      xcrun devicectl device process terminate --device "$1" --timeout 30 --pid "$process" >"$BUILD/stop.log" 2>&1 || true
-  elif grep -q 'is not plugged in' "$BUILD/answer.log"; then
-    stop 'the hand goes on in the iPhone, that is not plugged in. Plug it in and then, this again, or hold its two volume buttons.'
+    if ! process=$(python "$HERE/found.py" process "$file" 2>/dev/null) ||
+      xcrun devicectl device process terminate --device "$1" --timeout 30 --pid "$process" >"$BUILD/stop.log" 2>&1; then
+      rm -f "$file"
+      return 0
+    fi
+    # It can have ended by itself.
+    ! answers "$file" || return 1
   fi
+  ! grep -q 'is not plugged in' "$BUILD/answer.log" || return 1
   rm -f "$file"
+}
+
+# Why that one could not be ended.
+goes_on() {
+  ! grep -q 'is not plugged in' "$BUILD/answer.log" ||
+    stop "the hand may go on in the iPhone $1, that is not plugged in. Plug it in and then, this again, or hold its two volume buttons."
+  stop "the hand goes on in the iPhone $1: hold its two volume buttons."
 }
 
 start_phone() {
@@ -345,7 +361,8 @@ start_phone() {
     build-for-testing
 
   stop_keeper "$udid"
-  stop_alone "$udid"
+  # If it does not end, the one that comes takes its place.
+  stop_alone "$udid" || true
   token=$(openssl rand -hex 32)
   write_link cable "$udid" "$token"
   echo 'Starting it. If the iPhone asks for your passcode, put it: nothing can drive it without that.'
@@ -360,15 +377,15 @@ start_phone() {
   else
     echo "start: the apps of the iPhone cannot be listed, and only the ones it tells about will be known. Why is in $BUILD/apps.log" >&2
   fi
-  ready "$name"
   if [ -n "$WITH_APP" ]; then
-    FRESH="$BUILD/app-link.json"
-    link_for_the_app >"$FRESH"
-    quietly link-app xcrun devicectl device copy to --device "$udid" --source "$FRESH" --destination Documents/link.json \
+    link_for_the_app >"$BUILD/app-link.json"
+    quietly link-app xcrun devicectl device copy to --device "$udid" --source "$BUILD/app-link.json" --destination Documents/link.json \
       --domain-type appDataContainer --domain-identifier "$APP_ID.$team"
-    rm -f "$FRESH"
-    echo 'The app has it too: open Skydive in the iPhone.'
+    rm -f "$BUILD/app-link.json"
   fi
+  # Nothing else needs the cable: whoever reads this can take it out.
+  ready "$name"
+  [ -z "$WITH_APP" ] || echo 'The app has it too: open Skydive in the iPhone.'
 }
 
 # The one that begins so or, without an identifier, all of them.
@@ -382,7 +399,7 @@ stop_phone() {
   for file in "$BUILD"/alone-*.json; do
     udid=${file##*/alone-}
     udid=${udid%.json}
-    ! grep -qi "^$1" <<<"$udid" || (stop_alone "$udid") || left=1
+    ! grep -qi "^$1" <<<"$udid" || stop_alone "$udid" || (goes_on "$udid") || left=1
   done
   # It has said which one, and the others are stopped.
   [ -z "$left" ] || exit 1
@@ -439,13 +456,13 @@ start_simulator() {
     quietly launch xcrun simctl launch --terminate-running-process --stdout="$BUILD/start.log" --stderr="$BUILD/start.log" "$id" "$ID.xctrunner"
   # XCTest takes 30 to say that something is in its way.
   wait_for_it 45
-  ready "the simulator $id"
   if [ -n "$WITH_APP" ]; then
     folder="$(xcrun simctl get_app_container "$id" "$APP_ID" data)/Documents"
     mkdir -p "$folder"
     link_for_the_app >"$folder/link.json"
-    echo 'The app has it too: open Skydive in it.'
   fi
+  ready "the simulator $id"
+  [ -z "$WITH_APP" ] || echo 'The app has it too: open Skydive in it.'
 }
 
 stop_simulator() {
