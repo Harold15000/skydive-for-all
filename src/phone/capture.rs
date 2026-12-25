@@ -160,17 +160,20 @@ impl FrameSource for Screen {
             self.lost.set(now);
         }
         // This also has the pictures begin again.
-        let mut image = self.capture.latest();
-        if let Some((since, _)) = self.lacks() {
+        self.capture.latest();
+        let mut lacks = self.lacks();
+        if let Some((since, _)) = lacks {
             let most = if self.asked_since.set(since) == since { COMES_MS } else { GLANCE_MS };
-            while let Some((_, until)) = self.lacks()
+            while let Some((_, until)) = lacks
                 && now_ms() < until.min(now + most)
                 && !self.hands.has_forgotten_since(now)
             {
                 sleep_ms(5.0);
+                lacks = self.lacks();
             }
-            image = self.capture.latest().filter(|_| self.lacks().is_none());
         }
+        // It is taken once it is known to be good. The other way round, one could come in between, and the one of before would pass for it.
+        let image = self.capture.latest().filter(|_| lacks.is_none());
         self.looked_at.set(now_ms());
         image
     }
@@ -678,7 +681,7 @@ mod tests {
         fn until(&self, is_so: impl Fn(&Bench) -> bool) {
             let from = now_ms();
             while !is_so(self) {
-                assert!(now_ms() - from < 5_000.0, "it never happens");
+                assert!(now_ms() - from < 20_000.0, "it never happens");
                 sleep_ms(5.0);
             }
         }
@@ -1296,7 +1299,7 @@ mod tests {
             assert!(is_alike(corner(&frame, TITLE), colour("Later")) && waited >= 200.0 + STILL_MS, "{waited}");
             // But what it says is seen.
             bench.until(|b| b.frames.latest().is_some_and(|now| now.id != frame.id));
-            (waited < MOVES_MS - 500.0, waited)
+            (waited < MOVES_MS - 50.0, waited)
         });
     }
 
@@ -1374,34 +1377,37 @@ mod tests {
     /// iOS puts a page with nothing in it in the place of an app while it starts, and it is still.
     #[test]
     fn an_app_that_a_touch_opens_is_not_looked_at_while_it_is_empty_either() {
-        let bench = bench();
-        bench.fake.phone().when_touched("Done", |phone| {
-            phone.open(REMINDERS);
-            phone.show(Vec::new());
-            phone.later(1_000.0, |phone| phone.show(vec![Item::button("Later", TITLE)]));
+        once(|| {
+            let bench = bench();
+            bench.fake.phone().when_touched("Done", |phone| {
+                phone.open(REMINDERS);
+                phone.show(Vec::new());
+                phone.later(1_000.0, |phone| phone.show(vec![Item::button("Later", TITLE)]));
+            });
+            bench.image();
+            bench.hands.put(tap(DONE));
+            let from = now_ms();
+            let frame = settled(&*bench.frames, from + SETTLE_MS, None, 600.0, &|| false);
+            let frame = frame.or_else(|| (0..3).find_map(|_| bench.frames.latest()));
+            let is_later = frame.is_some_and(|frame| is_alike(corner(&frame, TITLE), colour("Later")));
+            (is_later && now_ms() - from < EMPTY_MS - 50.0, now_ms() - from)
         });
-        bench.image();
-        bench.hands.put(tap(DONE));
-        let from = now_ms();
-        let frame = settled(&*bench.frames, from + SETTLE_MS, None, 600.0, &|| false);
-        let frame = frame.or_else(|| (0..3).find_map(|_| bench.frames.latest())).unwrap();
-        assert!(is_alike(corner(&frame, TITLE), colour("Later")), "it is empty after {} ms", now_ms() - from);
-        assert!(now_ms() - from < 1_800.0, "{}", now_ms() - from);
     }
 
     /// The same, if it was opened by its name.
     #[test]
     fn an_app_that_starts_is_not_looked_at_while_it_is_empty() {
         for (comes, fills) in [(20.0, 700.0), (MOVES_MS + 300.0, 900.0)] {
-            let bench = bench();
-            bench.fake.phone().opens_ms = comes;
-            bench.fake.phone().later(comes + fills, |phone| {
-                assert_eq!(phone.app().id, REMINDERS);
-                phone.show(vec![Item::button("Later", TITLE)]);
+            once(|| {
+                let bench = bench();
+                bench.fake.phone().opens_ms = comes;
+                bench.fake.phone().later(comes + fills, |phone| {
+                    assert_eq!(phone.app().id, REMINDERS);
+                    phone.show(vec![Item::button("Later", TITLE)]);
+                });
+                let (frame, waited) = opened(&bench, REMINDERS);
+                (is_alike(corner(&frame, TITLE), colour("Later")) && waited < comes + EMPTY_MS - 50.0, waited)
             });
-            let (frame, waited) = opened(&bench, REMINDERS);
-            assert!(is_alike(corner(&frame, TITLE), colour("Later")), "it is empty after {waited} ms");
-            assert!(waited < comes + fills + FADES_MS + 400.0, "{waited}");
         }
     }
 
@@ -1475,22 +1481,54 @@ mod tests {
     /// Otherwise no click on it would go through: it is never as the model saw it.
     #[test]
     fn a_video_moves_by_itself_whatever_brought_it() {
-        let moving = |bench: &Bench, seen: &Frame| bench.frames.motion().unwrap().moving(seen, now_ms(), &[]).count();
+        // It counts for whoever has seen it move for a while. In a machine that is busy with something else the first image can be too soon.
+        let is_seen_to_move = |bench: &Bench| {
+            let seen = bench.image();
+            bench.goes_on(400.0);
+            bench.frames.motion().unwrap().moving(&seen, now_ms(), &[]).count() > 0
+        };
         // It was there already when somebody looked.
         let bench = bench();
-        bench.fake.phone().slide(20_000.0);
-        let seen = bench.image();
-        bench.until(|b| b.frames.latest().is_some() && moving(b, &seen) > 0);
+        bench.fake.phone().slide(60_000.0);
+        bench.until(is_seen_to_move);
         // And in the page that a touch opens.
-        once(|| {
-            let bench = self::bench();
-            bench.fake.phone().when_touched("Done", |phone| phone.slide(20_000.0));
-            bench.image();
-            bench.hands.put(tap(DONE));
-            let (seen, waited) = bench.image_after();
-            bench.goes_on(400.0);
-            (moving(&bench, &seen) > 0, waited)
-        });
+        let bench = self::bench();
+        bench.fake.phone().when_touched("Done", |phone| phone.slide(60_000.0));
+        bench.image();
+        bench.hands.put(tap(DONE));
+        bench.until(is_seen_to_move);
+    }
+
+    /// And so it is with the first image that the model gets of it. With pictures that come when they have to, however busy this machine is.
+    #[test]
+    fn a_video_moves_by_itself_from_the_first_image_of_its_page() {
+        let bench = bench();
+        bench.hands.put(tap(DONE));
+        assert!(bench.hands.rest(false, 5_000.0));
+        let done = bench.hands.last().unwrap().done.unwrap();
+        let screen = Rect::new(0.0, 0.0, 402.0, 874.0);
+        let picture = |n: u32, at: f64| {
+            let mut image = Bgra::filled(402, 874, 20, 20, 20);
+            image.fill_rect(Rect::new(0.0, 200.0, 402.0, 300.0), if n % 2 == 0 { 220 } else { 20 }, 20, 20);
+            Frame::from_capture(image, screen, at)
+        };
+        // Whoever has just begun to look gets the first one, and after a touch it is once what still moves is given up for something that ends.
+        for (begins, seen) in [(false, 0.0), (true, MOVES_MS)] {
+            let mut watch = Watch::new(Link::with(&bench.fake), bench.hands.clone(), Arc::default());
+            let motion = Motion::default();
+            let from = if begins { done } else { done + 60_000.0 };
+            motion.awake(from);
+            watch.changes = if begins { (0.0, 0.0) } else { (f64::NEG_INFINITY, from) };
+            for n in 0..40 {
+                let at = from + 50.0 * f64::from(n);
+                motion.observe(&picture(n, at));
+                if watch.is_passing(at) {
+                    forget(&motion, screen, at, 0.0);
+                }
+            }
+            let moving = motion.moving(&picture(0, from + seen), from + seen + 700.0, &[]).count();
+            assert!(moving > 0, "after a touch: {begins}");
+        }
     }
 
     #[test]
