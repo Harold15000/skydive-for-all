@@ -4,6 +4,8 @@ import UIKit
 final class Routes {
     /// How long a question may take, in seconds.
     private static let patience = 2.0
+    /// How long is given to what a picture can go without, in seconds.
+    private static let glimpse = 0.2
     /// In milliseconds.
     private static let longestTouch = 10_000.0
     private static let mostFingers = 10
@@ -41,8 +43,7 @@ final class Routes {
         case ("GET", "/v1/at"): return try at(request, until: limit)
         case ("GET", "/v1/controls"): return try controls(request, until: limit)
         case ("GET", "/v1/value"): return try value(request, until: limit)
-        case ("GET", "/v1/apps"):
-            return Answer(.object([("apps", .list(Apps.all().map { .object([("id", .text($0.id)), ("name", .text($0.name))]) }))]))
+        case ("GET", "/v1/apps"): return try apps(until: limit)
         case ("POST", "/v1/touch"): return try touch(request)
         case ("POST", "/v1/type"): return try type(request)
         case ("POST", "/v1/key"): return try key(request)
@@ -62,8 +63,8 @@ final class Routes {
         guard (1...100).contains(quality) else { throw Refusal.badRequest("\"quality\" goes from 1 to 100") }
         let picture = try phone.picture(quality: quality / 100, until: limit)
         if request.query["seen"] == picture.hash { return Answer(status: 304, headers: picture.headers, type: "", body: Data()) }
-        // It is asked for only now because it takes some more milliseconds. Without it, the picture is as good.
-        let keyboard = try phone.unlessFailed { try self.phone.whatTheKeyboardTakes(in: picture.state, until: limit) } ?? nil
+        // It is asked for only now because it takes some more milliseconds. Without it the picture is as good, so it does not wait for it much.
+        let keyboard = try? phone.whatTheKeyboardTakes(in: picture.state, until: min(limit, .now() + Routes.glimpse))
         let more = keyboard.map { [(name: "X-Keyboard", value: Picture.sides(of: $0))] } ?? []
         return Answer(status: 200, headers: picture.headers + more, type: "image/jpeg", body: picture.jpeg)
     }
@@ -87,6 +88,11 @@ final class Routes {
         guard !focus.element.isSecure else { throw Refusal.secureField }
         guard focus.element.id == id else { throw Refusal.moved("something else has the keyboard") }
         return Answer(.object([("value", .text(focus.text))]))
+    }
+
+    private func apps(until limit: Limit) throws -> Answer {
+        let all = try Reply({ done in DispatchQueue.global().async { done(Apps.all(), nil) } }, read: { $0 as? [Apps.App] }).take(until: limit)
+        return Answer(.object([("apps", .list(all.map { .object([("id", .text($0.id)), ("name", .text($0.name))]) }))]))
     }
 
     /// Nothing of a locked phone is told.
