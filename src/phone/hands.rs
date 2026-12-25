@@ -299,6 +299,12 @@ impl Hands {
         (now_ms() < until && is_last()).then_some(until)
     }
 
+    /// Whether what was asked for last opens something, and no picture shows it yet.
+    pub fn is_opening(&self) -> bool {
+        let last = self.last().filter(|last| last.opens.is_some());
+        last.is_some_and(|last| last.done.is_none_or(|done| done > self.pictured.get()) || self.comes_by().is_some())
+    }
+
     /// When the picture that is shown was asked for. If it is of when the phone began to be busy with what was done last, and there is no
     /// other, it is as if there was none. Once the screen has had its time, that does not begin any more: it is taken as it is.
     pub fn pictured_at(&self) -> f64 {

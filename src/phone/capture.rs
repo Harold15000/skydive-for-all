@@ -16,7 +16,7 @@ use crate::core::capture::{Capture, Shared, Trouble};
 use crate::core::captures::{Captures, Displays};
 use crate::core::clock::{now_ms, sleep_ms};
 use crate::core::geometry::Rect;
-use crate::core::motion::Motion;
+use crate::core::motion::{BUCKET_MS, Motion};
 use crate::core::screen::{Bgra, Eye, Frame, FrameSource, SIGNATURE_COLUMNS, SIGNATURE_ROWS, changed_cells};
 use crate::core::screens::Monitor;
 
@@ -50,6 +50,13 @@ const NEVER_COMES_MS: f64 = 5_000.0;
 const MENU_MS: f64 = 900.0;
 /// This long after the phone has said that it is done, it is taken as it is: a video, or a clock, never ends.
 const MOVES_MS: f64 = 1_300.0;
+/// A page, a sheet or an app that takes the place of another is there this long after it began, at most. What still changes then moves by
+/// itself, as a video does.
+const PASSES_MS: f64 = 900.0;
+/// After this long without a change, the next one is another thing. The cursor of a field blinks faster.
+const QUIET_MS: f64 = 500.0;
+/// More than what the core remembers of what has moved.
+const MEMORY_MS: f64 = 10_000.0;
 /// The core notes when it did something a little after the phone has said that it is done.
 const NOTED_MS: f64 = 50.0;
 /// An app that goes away can still be seen for this long after another one is in front.
@@ -203,17 +210,21 @@ struct Watch {
     shown: Option<(View, f64)>,
     page: Page,
     front: Front,
+    /// Since when there is something changing, and when it changed last.
+    changes: (f64, f64),
 }
 
 impl Watch {
     fn new(link: Arc<Link>, hands: Arc<Hands>, lost: Arc<Moment>) -> Watch {
         let curtain = Curtain { link: link.clone(), cleared: HashSet::new(), nameless: None, hidden: None };
-        Watch { link, hands, lost, curtain, hash: None, shown: None, page: Page::default(), front: Front::default() }
+        Watch { link, hands, lost, curtain, hash: None, shown: None, page: Page::default(), front: Front::default(), changes: (0.0, 0.0) }
     }
 
     fn run(mut self, shared: &Shared) {
         while shared.rest() {
             shared.motion.awake(now_ms());
+            // What changes from the beginning can have been doing it for long.
+            self.changes = (f64::NEG_INFINITY, now_ms());
             while shared.is_wanted() {
                 let asked = now_ms();
                 let told = self.look(shared);
@@ -258,6 +269,13 @@ impl Watch {
             };
             let keyboard = shot.keyboard.filter(|_| !is_grey);
             shared.show_as(image, at, 0.0, |cells| self.page.see(cells, &shot, keyboard));
+            if self.shown.is_some() && self.front.app != shot.app {
+                // What moved in the one of before has nothing to do with this one.
+                self.changes = (at, at);
+                forget(&shared.motion, shared.monitor.rect, at, MEMORY_MS);
+            } else if self.is_passing(at) {
+                forget(&shared.motion, shared.monitor.rect, at, 0.0);
+            }
             self.shown = Some((view, at));
         }
         // Nothing else is going to be seen of one that is hidden.
@@ -273,6 +291,20 @@ impl Watch {
 
     fn is_shown(&self, view: &View) -> bool {
         self.shown.as_ref().is_some_and(|(shown, _)| shown == view)
+    }
+
+    /// Whether what has just changed is a page that comes, and not something that moves by itself. On a computer it is there in an instant,
+    /// and here it takes most of a second. Taken for a video, the core would not count it: it would touch what the model has not seen, or
+    /// say that a task is done because nothing has changed.
+    fn is_passing(&mut self, at: f64) -> bool {
+        if at - self.changes.1 > QUIET_MS {
+            self.changes.0 = at;
+        }
+        self.changes.1 = at;
+        // An app that opens comes when it comes, and anything else, as soon as the finger is up.
+        let is_opening = self.hands.unsettled().is_some_and(|last| last.opens.is_some());
+        let is_ours = self.hands.last().is_some_and(|last| last.done.is_none_or(|done| at < done + PASSES_MS));
+        is_opening || is_ours || at < self.changes.0 + PASSES_MS
     }
 
     /// There is nothing to show.
@@ -333,6 +365,16 @@ impl Watch {
             }
             sleep_ms(left.min(STEP_MS));
         }
+    }
+}
+
+/// Nothing that has changed on this screen at that time, or this long before it, moves by itself.
+fn forget(motion: &Motion, screen: Rect, at: f64, before: f64) {
+    // Only when it is of, and where, is of use here.
+    let mut then = Frame::from_capture(Bgra::filled(SIGNATURE_COLUMNS as u32, SIGNATURE_ROWS as u32, 0, 0, 0), screen, at);
+    while then.captured_at >= at - before {
+        motion.leave_out(&then, &[screen]);
+        then.captured_at -= BUCKET_MS;
     }
 }
 
@@ -522,7 +564,7 @@ mod tests {
     use std::sync::Mutex;
 
     use super::super::bench::element;
-    use super::super::fake::{Fake, HOME, Item, NOTES, PASSWORDS, REMINDERS, SECRET, SETTINGS, colour};
+    use super::super::fake::{self, Fake, HOME, Item, NOTES, PASSWORDS, REMINDERS, SECRET, SETTINGS, colour};
     use super::super::link::Order;
     use super::*;
     use crate::core::brain::CHECK_DELAY;
@@ -600,6 +642,15 @@ mod tests {
             let from = now_ms();
             while !is_so(self) {
                 assert!(now_ms() - from < 5_000.0, "it never happens");
+                sleep_ms(5.0);
+            }
+        }
+
+        /// Somebody goes on looking for this long.
+        fn goes_on(&self, ms: f64) {
+            let from = now_ms();
+            while now_ms() - from < ms {
+                self.frames.latest();
                 sleep_ms(5.0);
             }
         }
@@ -1293,6 +1344,61 @@ mod tests {
         bench.until(|b| b.frames.latest().is_some());
         let waited = now_ms() - asked;
         assert!((NEVER_COMES_MS..NEVER_COMES_MS + 600.0).contains(&waited), "{waited}");
+    }
+
+    /// The core does not count what moves by itself, as a video does. If it took a page that comes for that, nobody would see that it is
+    /// another one.
+    #[test]
+    fn a_page_or_an_app_that_comes_does_not_move_by_itself() {
+        let moving = |bench: &Bench, seen: &Frame| bench.frames.motion().unwrap().moving(seen, now_ms(), &[]).count();
+        let passes = |phone: &mut fake::Phone| {
+            phone.slide(700.0);
+            phone.later(700.0, |phone| phone.show(vec![Item::button("Later", TITLE)]));
+        };
+        // What was touched brings it.
+        let bench = bench();
+        bench.fake.phone().when_touched("Done", passes);
+        let before = bench.image();
+        bench.hands.put(tap(DONE));
+        let (after, _) = bench.image_after();
+        assert_eq!((moving(&bench, &before), moving(&bench, &after)), (0, 0));
+        // The person does, before they ask for something, and then something else changes.
+        bench.goes_on(QUIET_MS + 100.0);
+        passes(&mut bench.fake.phone());
+        bench.goes_on(900.0);
+        let seen = bench.image();
+        bench.fake.phone().show(vec![Item::button("Done", TITLE)]);
+        bench.image();
+        assert_eq!(moving(&bench, &seen), 0);
+        // An app that takes long, long after it was asked for.
+        bench.fake.phone().opens_ms = 1_800.0;
+        bench.fake.phone().later(1_800.0, passes);
+        let before = bench.image();
+        bench.hands.put(Order::Open(REMINDERS.into()));
+        let (after, _) = bench.image_after();
+        bench.goes_on(1_000.0);
+        assert_eq!((moving(&bench, &before), moving(&bench, &after)), (0, 0));
+    }
+
+    /// Otherwise no click on it would go through: it is never as the model saw it.
+    #[test]
+    fn a_video_moves_by_itself_whatever_brought_it() {
+        let moving = |bench: &Bench, seen: &Frame| bench.frames.motion().unwrap().moving(seen, now_ms(), &[]).count();
+        // It was there already when somebody looked.
+        let bench = bench();
+        bench.fake.phone().slide(20_000.0);
+        let seen = bench.image();
+        bench.until(|b| b.frames.latest().is_some() && moving(b, &seen) > 0);
+        // And in the page that a touch opens.
+        once(|| {
+            let bench = self::bench();
+            bench.fake.phone().when_touched("Done", |phone| phone.slide(20_000.0));
+            bench.image();
+            bench.hands.put(tap(DONE));
+            let (seen, waited) = bench.image_after();
+            bench.goes_on(400.0);
+            (moving(&bench, &seen) > 0, waited)
+        });
     }
 
     #[test]

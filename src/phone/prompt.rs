@@ -116,7 +116,10 @@ fn help(name: &str) -> Option<&'static str> {
         "scroll" => "Swipe at a point so that the view moves. amount: 1 to 30, 5 by default; 15 is half a screen.",
         "type" => "Type text into the field that has the keyboard, as it is, without corrections. A line break presses Return.",
         "key" => "Press one key or chord, such as return, backspace, cmd+a, cmd+c or cmd+v. key home goes to the home screen.",
-        "open_app" => "Open an app or bring it to the front. You need to see it then: only done may follow.",
+        "open_app" => {
+            "Open an app or bring it to the front. End the reply there: the next image shows it, and you go on from what you see. Add done \
+only if the instruction asks for nothing else."
+        }
         "click_when" => {
             "Click what comes up with exactly this name, such as a row of the page that the click before it opens, by its title, or an \
 entry of a menu. \

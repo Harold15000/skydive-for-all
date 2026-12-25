@@ -24,6 +24,8 @@ const KEYBOARD_MS: f64 = 700.0;
 const LOOK_EVERY_MS: f64 = 25.0;
 /// An app that comes to the front this long after the last order, or less, is there because of it.
 const OURS_MS: f64 = 2_000.0;
+/// Once an app that opens is in front, a picture of it with something in it is waited for this long.
+const SEEN_MS: f64 = 2_600.0;
 /// What is drawn again is in the same place, more or less, as the hand understands it.
 const SAME_PLACE: f64 = 2.0;
 /// A text longer than this is not read again to see that what was written is there.
@@ -52,6 +54,8 @@ struct Seen {
     apps: VecDeque<Front>,
     /// The process of the one that is there now, and since when.
     front: Option<(Pid, f64)>,
+    /// When the last app that has come because it was asked for was, and when it was seen in front.
+    brought: Option<(f64, f64)>,
     /// There was no picture of how the screen was when the core was about to compare it with what the model saw.
     is_uncompared: bool,
 }
@@ -97,9 +101,15 @@ impl PhoneDesktop {
     /// The core asks for the name of an app by its process, and compares it with those that are off limits: the ones that only this
     /// module knows are told to it now.
     fn meet(&self, app: &Front) {
+        let asked = self.hands.last().filter(|last| last.opens.as_ref().is_some_and(|id| id.eq_ignore_ascii_case(&app.id)));
         let mut seen = self.seen();
+        let brings = asked.filter(|asked| seen.brought.is_none_or(|(at, _)| at != asked.at));
         if seen.front.is_none_or(|(pid, _)| pid != app.pid) {
-            seen.front = Some((app.pid, now_ms()));
+            // One that was closed can take seconds, and it is there because of the order all the same.
+            seen.front = Some((app.pid, brings.as_ref().and_then(|asked| asked.done).unwrap_or_else(now_ms)));
+        }
+        if let Some(asked) = brings {
+            seen.brought = Some((asked.at, now_ms()));
         }
         if seen.apps.contains(app) {
             return;
@@ -437,8 +447,20 @@ impl Desktop for PhoneDesktop {
         Ok(())
     }
 
+    /// And there is a picture of it: whoever said then that all is done would be believed, with nothing that is seen to have changed.
     fn is_in_front(&self, app: &AppLaunch) -> bool {
-        self.link.state().is_ok_and(|state| state.app.id.eq_ignore_ascii_case(&app.launch))
+        let Ok(state) = self.link.state() else { return false };
+        self.meet(&state.app);
+        let is_awaited = || self.hands.is_opening() && self.seen().brought.is_none_or(|(_, came)| now_ms() < came + SEEN_MS);
+        if !state.app.id.eq_ignore_ascii_case(&app.launch) {
+            return false;
+        }
+        // Whoever asks does it again and again, and only so many times.
+        let is_seen = !is_awaited();
+        if !is_seen {
+            sleep_ms(LOOK_EVERY_MS);
+        }
+        is_seen
     }
 
     /// The numbers of the processes of the phone are of another computer: one of them can be the one that this process has here.
@@ -681,6 +703,42 @@ mod with_a_phone {
         bench.looks();
         bench.does("click 200 90");
         assert!(desktop.hears_user());
+    }
+
+    /// One that was closed takes seconds to come, and it is still the one that was asked for.
+    #[test]
+    fn an_app_that_takes_long_to_open_is_not_one_that_the_person_went_to() {
+        let mut bench = bench_with(|phone| phone.opens_ms = OURS_MS + 300.0);
+        bench.run("open_app Reminders");
+        bench.looks();
+        let desktop = bench.phone.desktop.clone();
+        let is_in_front = |id: &str| desktop.front_app().unwrap().name == Some(id.to_lowercase());
+        assert!(is_in_front(REMINDERS) && desktop.hears_user());
+        // But only once: if it comes back, somebody has gone back to it.
+        for id in [SETTINGS, REMINDERS] {
+            bench.fake.phone().open(id);
+            sleep_ms(30.0);
+            assert!(is_in_front(id) && !desktop.hears_user(), "{id}");
+        }
+    }
+
+    /// Whoever says that all is done as soon as it is in front would be believed: with no image, nothing has changed as far as anybody knows.
+    #[test]
+    fn an_app_is_not_open_until_there_is_an_image_of_it() {
+        for (comes, fills) in [(10.0, 0.0), (10.0, 700.0), (600.0, 0.0)] {
+            let mut bench = bench_with(|phone| {
+                (phone.answers_ms, phone.opens_ms) = (20.0, comes);
+                if fills > 0.0 {
+                    phone.open(REMINDERS);
+                    phone.show(Vec::new());
+                    phone.open(NOTES);
+                    phone.before_the_next_order(move |phone| phone.later(comes + fills, |phone| phone.show(vec![Item::button("Later", TITLE)])));
+                }
+            });
+            bench.does("open_app Reminders");
+            let image = bench.phone.frames.latest();
+            assert!(image.is_some_and(|image| image.captured_at > bench.ctx.frame.captured_at), "{comes} {fills}");
+        }
     }
 
     #[test]
