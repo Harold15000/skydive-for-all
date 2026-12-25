@@ -258,6 +258,8 @@ pub struct FakeDesktop {
     pub says_single: AtomicBool,
     /// The monitors where it was asked to open.
     pub launched_on: Mutex<Vec<Rect>>,
+    /// When it was asked for each app.
+    pub launched_at: Mutex<Vec<f64>>,
     /// A web page with its name in the title, the last one used on that monitor: going there to open it brings the page to the front.
     pub page_there: Mutex<Option<WindowStamp>>,
     /// Its windows stay where they are.
@@ -362,6 +364,7 @@ impl FakeDesktop {
             is_single: AtomicBool::new(false),
             says_single: AtomicBool::new(false),
             launched_on: Mutex::default(),
+            launched_at: Mutex::default(),
             page_there: Mutex::new(None),
             is_fixed: AtomicBool::new(false),
             deaf_for: AtomicUsize::new(0),
@@ -515,6 +518,7 @@ impl Desktop for FakeDesktop {
     }
 
     fn launch(&self, app: &AppLaunch) -> Result<(), String> {
+        self.launched_at.lock().unwrap().push(now_ms());
         if self.is_slow.load(Ordering::SeqCst) {
             return Ok(());
         }

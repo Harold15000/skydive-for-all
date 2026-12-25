@@ -247,6 +247,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Who reads the file can tell what OpenAI said that it cost from the most that it can have cost.
+    #[test]
+    fn a_reply_that_was_cut_is_written_down_as_an_estimate() {
+        let dir = std::env::temp_dir().join(format!("skydive-estimate-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("spend.jsonl");
+        let _ = std::fs::remove_file(&path);
+        let spend = Spend::open(path.clone(), 0.0);
+        spend.add_cut("turn", "gpt-6.1-terra", false, 6_000);
+        spend.add_cut("reflection", "gpt-6.1-terra", true, 6_000);
+        let text = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<Value> = text.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        let said: Vec<_> = lines.iter().map(|line| (&line["estimated"], &line["tier"], &line["usd"])).collect();
+        assert_eq!(said, [(&json!(true), &Value::Null, &json!(0.06)), (&json!(true), &json!("standard"), &json!(0.03))]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_line_that_was_cut_does_not_hide_the_ones_after_it() {
         let dir = std::env::temp_dir().join(format!("skydive-cut-{}", std::process::id()));

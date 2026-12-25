@@ -2455,6 +2455,18 @@ mod tests {
         screen.sleep_without_image();
         let clicked = exec.perform(&click, &ctx);
         assert!(clicked.ran(), "the new image is waited for: {clicked:?}");
+        // It takes a moment to open.
+        screen.sleep();
+        screen.is_stuck.store(true, std::sync::atomic::Ordering::SeqCst);
+        let slow = screen.clone();
+        let opens = std::thread::spawn(move || {
+            crate::core::clock::sleep_ms(150.0);
+            slow.is_stuck.store(false, std::sync::atomic::Ordering::SeqCst);
+            slow.wake();
+        });
+        let clicked = exec.perform(&click, &ctx);
+        opens.join().unwrap();
+        assert!(clicked.ran(), "{clicked:?}");
         screen.sleep();
         screen.paint(0.0, 1.0, 0);
         assert_eq!(exec.perform(&click, &ctx).code(), Some("stale"));
@@ -2462,7 +2474,7 @@ mod tests {
         screen.sleep();
         screen.is_stuck.store(true, std::sync::atomic::Ordering::SeqCst);
         assert_eq!(exec.perform(&click, &ctx).code(), Some("streamStalled"));
-        assert_eq!(sent.0.lock().unwrap().len(), 2);
+        assert_eq!(sent.0.lock().unwrap().len(), 3);
     }
 
     /// What is given for done, and what is put right after telling it, go by the screen too: without an image of now, nobody can say
@@ -2535,6 +2547,10 @@ mod tests {
             assert!(!exec.has_changed_much(&seen), "{asked} {from}: a key goes on");
             assert_eq!(exec.is_another_screen(&seen), is_another, "{asked} {from}");
         }
+        // It can begin to come up before the system has finished opening it.
+        let (mut exec, _, desktop, ctx) = one_monitor();
+        assert!(exec.perform(&Step::parse("open_app calculator").unwrap(), &ctx).ran());
+        assert!(exec.launched_at.unwrap() <= desktop.launched_at.lock().unwrap()[0]);
     }
 
     /// A click on a video: pixels do not decide. The first time there is nothing to compare the element below with,

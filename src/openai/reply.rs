@@ -300,6 +300,34 @@ mod tests {
         assert_eq!(reply.take(&other, &log, &mut sink).unwrap_err().code, "invalid_response");
     }
 
+    /// There can be half a command in a message that the server did not finish, and what comes behind is not what it was going to be.
+    #[test]
+    fn nothing_runs_after_a_message_that_was_cut() {
+        let cut = json!({"type": "response.output_item.done", "item": {"type": "message", "id": "m1", "status": "incomplete"}});
+        let other = json!({"type": "response.output_text.delta", "item_id": "m2", "content_index": 0, "delta": "done\n"});
+        for next in [delta("0 20\n"), other, json!({"type": "response.completed", "response": {"id": "r"}})] {
+            let (log, _) = Log::memory();
+            let (mut reply, mut sink) = (Reply::default(), Lines::default());
+            reply.take(&delta("click 1"), &log, &mut sink).unwrap();
+            assert!(!reply.take(&cut, &log, &mut sink).unwrap());
+            assert_eq!(reply.take(&next, &log, &mut sink).unwrap_err().code, "stream_ended", "{next}");
+            assert!(sink.0.is_empty(), "{:?}", sink.0);
+        }
+    }
+
+    /// Only one that says nothing is not waited for. With words, it goes on up to its limit, and it has some events more than tokens.
+    #[test]
+    fn a_long_reply_is_not_one_that_does_not_end() {
+        let (log, _) = Log::memory();
+        let (mut reply, mut sink) = (Reply::default(), Lines::default());
+        let lines = 2 * MOST_WITHOUT_A_WORD;
+        for _ in 0..lines {
+            reply.take(&delta("wait 10\n"), &log, &mut sink).unwrap();
+        }
+        assert_eq!(sink.0.len(), lines);
+        assert!(!is_endless(lines + 20, lines));
+    }
+
     #[test]
     fn server_failures_map_to_codes() {
         let (log, _) = Log::memory();
@@ -315,5 +343,8 @@ mod tests {
         assert_eq!(Reply::default().take(&empty, &log, &mut sink).unwrap_err().code, "quota_exceeded");
         assert_eq!(failure(error_code(&empty).as_deref()).code, "quota_exceeded");
         assert_eq!(from_status(429, &empty["error"].to_string()).code, "quota_exceeded");
+        // A reply can be cut for something else than its limit.
+        let filtered = json!({"type": "response.incomplete", "response": {"incomplete_details": {"reason": "content_filter"}}});
+        assert_eq!(Reply::default().take(&filtered, &log, &mut sink).unwrap_err().code, "invalid_response");
     }
 }
