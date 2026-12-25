@@ -70,12 +70,14 @@ final class Routes {
 
     private func at(_ request: Request, until limit: Limit) throws -> Answer {
         let point = CGPoint(x: try number("x", in: request), y: try number("y", in: request))
-        return Answer(.object([("lineage", .list(try phone.lineage(at: point, of: try look(until: limit), until: limit).map(\.json)))]))
+        let lineage = try phone.insisting { try self.phone.lineage(at: point, of: try self.look(until: limit), until: limit) }
+        return Answer(.object([("lineage", .list(lineage.map(\.json)))]))
     }
 
     private func controls(_ request: Request, until limit: Limit) throws -> Answer {
         let name = Element.clean(request.query["name"] ?? "")
-        return Answer(.object([("controls", .list(try phone.controls(named: name, of: try look(until: limit), until: limit).map(\.json)))]))
+        let controls = try phone.insisting { try self.phone.controls(named: name, of: try self.look(until: limit), until: limit) }
+        return Answer(.object([("controls", .list(controls.map(\.json)))]))
     }
 
     private func value(_ request: Request, until limit: Limit) throws -> Answer {

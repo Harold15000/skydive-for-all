@@ -41,6 +41,8 @@ writes another token, so the app reads the file again when the hand is not there
 - The answers stay on the same connection (keep-alive), and the hand does not close one that is idle. One connection answers in
   order; for two things at a time, two connections.
 - A question is answered in 2 seconds at most, and an order in 3 more than what it lasts. If the system takes longer, 504.
+- An app that is leaving, or that has just been opened, does not say what it has. Then the hand asks again for up to a second, and only after
+  that it is a 500: no picture is given without having been able to look at what has the keyboard.
 - Points and rectangles are in **points of the screen as it is turned now**, from its top left corner. The hand turns them into those
   of the device. A rectangle is `[x, y, w, h]`.
 - In a body, a name that is not here, or something of another kind, is a 400: a check with a letter changed would be a check that nobody

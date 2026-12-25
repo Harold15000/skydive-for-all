@@ -18,26 +18,32 @@ final class Gestures {
     func touch(_ fingers: [Finger], on expected: Expected?, for request: Request) throws -> Answer {
         let lasts = fingers.compactMap(\.last?.at).max() ?? 0
         return try inTurn(request, lasts: lasts) { limit in
-            let state = try self.look(until: limit)
-            guard fingers.joined().allSatisfy({ state.turn.holds($0.point) }) else { throw Refusal.moved("there is no such point on the screen as it is now") }
-            if state.focus?.element.isSecure == true {
-                for down in fingers.compactMap(\.first) {
-                    let there = try self.phone.lineage(at: down.point, of: state, until: limit)
-                    guard !there.contains(where: \.writes) else { throw Refusal.secureField }
-                }
-            }
-            if let expected, let down = fingers.first?.first {
-                let there = try self.phone.lineage(at: down.point, of: state, until: limit)
-                guard there.contains(where: expected.isSame) else { throw Refusal.moved("something else is there now") }
-            }
+            let turn = try self.phone.insisting { try self.allow(fingers, on: expected, until: limit) }
             let steps = fingers.map { finger in
                 finger.flatMap { step -> [NSNumber] in
-                    let p = state.turn.upright(step.point)
+                    let p = turn.upright(step.point)
                     return [NSNumber(value: p.x), NSNumber(value: p.y), NSNumber(value: step.at)]
                 }
             }
             try self.play(until: limit) { HandTouch(steps, $0) }
         }
+    }
+
+    /// Ends if these fingers must not touch the screen as it is now, and says how it is turned if they can.
+    private func allow(_ fingers: [Finger], on expected: Expected?, until limit: Limit) throws -> Turn {
+        let state = try look(until: limit)
+        guard fingers.joined().allSatisfy({ state.turn.holds($0.point) }) else { throw Refusal.moved("there is no such point on the screen as it is now") }
+        if state.focus?.element.isSecure == true {
+            for down in fingers.compactMap(\.first) {
+                let there = try phone.lineage(at: down.point, of: state, until: limit)
+                guard !there.contains(where: \.writes) else { throw Refusal.secureField }
+            }
+        }
+        if let expected, let down = fingers.first?.first {
+            let there = try phone.lineage(at: down.point, of: state, until: limit)
+            guard there.contains(where: expected.isSame) else { throw Refusal.moved("something else is there now") }
+        }
+        return state.turn
     }
 
     func type(_ text: String, into expected: Expected?, for request: Request) throws -> Answer {

@@ -40,6 +40,10 @@ final class Phone {
     }
 
     func state(until limit: Limit) throws -> State {
+        try insisting { try self.glance(until: limit) }
+    }
+
+    private func glance(until limit: Limit) throws -> State {
         let asked = Reply(HandTurn) { [size] in ($0 as? Int).map { Turn($0, of: size) } }
         let process = try front(until: limit)
         let id = Reply({ HandIdentifier(process, $0) }, read: { $0 as? String })
@@ -82,33 +86,27 @@ final class Phone {
         return process == 0 ? system : process
     }
 
-    /// What the app says of itself. Null for one that has just been opened, which does not answer yet: it has neither name nor keyboard.
-    private func inside(_ process: Int32, turned turn: Turn, until limit: Limit) throws -> (name: String, focus: Focus?)? {
-        guard let application = HandApplication(process) else { return nil }
+    /// What the app says of itself. If it does not answer, it is not known whether a password has the keyboard, and that is not taken for nothing.
+    private func inside(_ process: Int32, turned turn: Turn, until limit: Limit) throws -> (name: String, focus: Focus?) {
+        guard let application = HandApplication(process) else { throw Refusal.failed("the app in front is not there any more") }
         let patience = DispatchTime.now() + Phone.patience
-        var tries = 3
         while true {
-            guard let found = try unlessFailed({ try self.fetch(application, ["Label", "ResponderElement"]).take(until: limit) }) else { return nil }
+            let found = try fetch(application, ["Label", "ResponderElement"]).take(until: limit)
             let name = Element.clean(found["Label"] as? String ?? "")
-            do {
-                switch try keyboard(in: process, heardBy: found["ResponderElement"], turned: turn, until: limit) {
-                case .free:
-                    secret.withLock { $0 = "" }
-                    return (name, nil)
-                case .of(let focus):
-                    secret.withLock { $0 = "" }
+            switch try keyboard(in: process, heardBy: found["ResponderElement"], turned: turn, until: limit) {
+            case .free:
+                secret.withLock { $0 = "" }
+                return (name, nil)
+            case .of(let focus):
+                secret.withLock { $0 = "" }
+                return (name, focus)
+            case .secret(let focus):
+                // It is waited for only once, and not each time that this is asked.
+                if secret.withLock({ $0 == focus.element.id }) || .now() > patience {
+                    secret.withLock { $0 = focus.element.id }
                     return (name, focus)
-                case .secret(let focus):
-                    // It is waited for only once, and not each time that this is asked.
-                    if secret.withLock({ $0 == focus.element.id }) || .now() > patience {
-                        secret.withLock { $0 = focus.element.id }
-                        return (name, focus)
-                    }
-                    usleep(20_000)
                 }
-            } catch let refusal as Refusal where refusal.status == 500 && tries > 1 {
-                // What had the keyboard has just gone: something else may have it, and it may be a password. It is never taken for nothing.
-                tries -= 1
+                usleep(20_000)
             }
         }
     }
@@ -125,6 +123,15 @@ final class Phone {
             guard let both = found as? [Any], both.count == 2, let node = both[0] as? HandNode else { return nil }
             return (node, both[1] is NSNull ? nil : both[1])
         })
+    }
+
+    /// Does it again, from its beginning, while the phone says that it cannot, for a second at most. An app that is leaving does not answer any more,
+    /// and for up to half a second iOS goes on saying that it is the one in front; one that has just been opened does not answer yet.
+    func insisting<Value>(_ body: () throws -> Value) throws -> Value {
+        let patience = DispatchTime.now() + 1
+        while true {
+            do { return try body() } catch let refusal as Refusal where refusal.status == 500 && .now() < patience { usleep(20_000) }
+        }
     }
 
     /// Null if the phone says that it cannot, which is not the same as not answering: what was there may have just gone.

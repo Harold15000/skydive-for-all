@@ -806,6 +806,43 @@ def home_and_open(sim):
 
 
 @check(simulator)
+def between_two(sim):
+    """while an app leaves and another comes, all that is asked gets its answer, though it may take longer"""
+    over, wrong, took = threading.Event(), [], []
+
+    def asks(question):
+        with Line(sim.hand) as line:
+            while not over.is_set():
+                start = time.monotonic()
+                answer = line.ask("GET", "/v1/" + question)
+                took.append(time.monotonic() - start)
+                if answer.status != 200:
+                    wrong.append(f"{question.partition('?')[0]}, {took[-1]:.1f} s after being asked: {told(answer)}")
+
+    sim.start(SETTINGS)
+    threads = [threading.Thread(target=asks, args=(question,)) for question in ("state", "screen?quality=20", "at?x=200&y=400", "controls")]
+    try:
+        for thread in threads:
+            thread.start()
+        for _ in range(3):
+            sim.hand.order("/v1/button", button="home")
+            sim.in_front(HOME)
+            sim.hand.order("/v1/open", id=SETTINGS)
+            sim.in_front(SETTINGS)
+            sim.hand.order("/v1/open", id=CONTACTS)
+            sim.in_front(CONTACTS)
+            # From its beginning, which is when it takes longest to say something.
+            sim.start(SETTINGS)
+    finally:
+        over.set()
+        for thread in threads:
+            thread.join()
+    if wrong:
+        raise Wrong(f"{len(wrong)} of {len(took)} are not answered. The first, {wrong[0]}")
+    return f"{len(took)} answers, and {max(took):.1f} s the slowest"
+
+
+@check(simulator)
 def rows(sim):
     """a row is found by its name and opens, and the button to go back goes back"""
     sim.start(SETTINGS)
