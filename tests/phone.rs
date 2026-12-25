@@ -134,8 +134,8 @@ fn what_comes_up_later_is_touched_by_its_name() {
 fn a_page_that_is_still_coming_in_is_waited_for() {
     let mut app = Session::start(notes);
     app.phone().when_touched("Share", |phone| {
-        phone.slide(800.0);
-        phone.later(800.0, |phone| phone.show(vec![Item::button("Mail", [100.0, 400.0, 200.0, 50.0])]));
+        phone.slide(600.0);
+        phone.later(600.0, |phone| phone.show(vec![Item::button("Mail", [100.0, 400.0, 200.0, 50.0])]));
     });
     app.task("click@ {Share}\n---\nclick@ 200 425");
     assert_eq!(app.fake.done(), ["tap Share", "tap Mail"]);
