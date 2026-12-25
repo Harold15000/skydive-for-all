@@ -601,6 +601,8 @@ mod tests {
 /// With a phone that does what it is asked for, and the core in between.
 #[cfg(test)]
 mod with_a_phone {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     use super::super::bench::{DONE, LONG, TITLE, bench, bench_with, center};
     use super::super::fake::{self, HOME, Item, NOTES, REMINDERS, SETTINGS};
     use super::*;
@@ -891,10 +893,11 @@ mod with_a_phone {
             phone.answers_ms = 400.0;
             phone.replace("Done", Item::button("Delete all", DONE));
         }
-        let fake = bench.fake.clone();
+        let (fake, has_given_up) = (bench.fake.clone(), Arc::new(AtomicBool::new(false)));
+        let no_more = has_given_up.clone();
         let comes = std::thread::spawn(move || {
-            // While the phone says what there is under the finger.
-            while fake.asked("/v1/at") == 0 {
+            // While the phone says what there is under the finger, or once the core has given up: without a picture it may not ask that.
+            while fake.asked("/v1/at") == 0 && !no_more.load(Ordering::SeqCst) {
                 sleep_ms(2.0);
             }
             let mut phone = fake.phone();
@@ -902,6 +905,7 @@ mod with_a_phone {
             phone.failing.clear();
         });
         assert_eq!(bench.run("click 340 82").reason(), Some(Rejection::StreamStalled));
+        has_given_up.store(true, Ordering::SeqCst);
         comes.join().unwrap();
         let from = now_ms();
         while bench.phone.frames.latest().is_none() {
