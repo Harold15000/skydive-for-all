@@ -176,8 +176,9 @@ tenths of a second after the finger is up. One that is still waiting when its co
 
 Each finger is a list of two or more `[x, y, ms]`: it goes down at the first, passes through the others at those times and goes up at the
 last. Two points with the same place are a finger that waits there. A finger that goes down again is another list: a double tap has two,
-one after the other, with at least 40 ms between them. iOS can shorten the time in which no finger is down. A point that is not on the screen
-as it is turned now is a 409, and nothing is touched.
+one after the other, with at least 40 ms between them. iOS can shorten the time in which no finger is down. Three of 40 ms, one each 90 ms, select
+all that is written in a field, also in one of a page or with a keyboard of digits. If it has several paragraphs, only the one that is touched. A
+point that is not on the screen as it is turned now is a 409, and nothing is touched.
 
 A page goes as far as the finger that moves it, less its first dozen points, which are lost in deciding that it is not a touch. A finger that rests
 before going up does not stop it: it goes on by itself. One that trembles a point before going up does.
@@ -210,7 +211,8 @@ and what comes after is not written. `into` is only for what comes before the fi
 `down`. The modifiers are `cmd`, `shift`, `option` and `control`. In a secure field, 403. With another key held, iOS does nothing with
 `backspace` and `delete`: 422. With one held, and with an arrow, `escape` or `delete`, it is as if there was a keyboard of metal: that of the screen
 can go away for a second. The first one of these that an app gets since it was started takes 1.3 seconds more: iOS loses it, so the hand presses
-`cmd` alone before. `into`, if it comes, is as in `/v1/type`: with the keyboard in another element, or nowhere, 409 and nothing is pressed.
+`cmd` alone before. A field of a page loses most of them, and nothing tells it: to select all there, three taps. `into`, if it comes, is as in
+`/v1/type`: with the keyboard in another element, or nowhere, 409 and nothing is pressed.
 
 ### `POST /v1/button`
 

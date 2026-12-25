@@ -722,7 +722,7 @@ PAGE = b"""<!doctype html>
 <meta name="viewport" content="width=device-width">
 <title>phone/check.py</title>
 <style>
-  body { font: 20px sans-serif; margin: 10px; -webkit-user-select: none; touch-action: manipulation }
+  body { font: 20px sans-serif; margin: 10px; -webkit-user-select: none }
   button, input, textarea { font: inherit; display: block; box-sizing: border-box; width: 16em; margin: 0 0 8px; padding: 6px }
   label { display: block; margin: 0 0 8px }
   label input { display: inline; width: auto; margin: 0 }
@@ -1148,6 +1148,24 @@ def field(sim):
         raise Wrong("a field with several lines does not say so")
     if here["search"]:
         raise Wrong("a field that is not to search in says that it is")
+
+
+@check(simulator)
+def three_taps(sim):
+    """three taps in a row in a field of a page select all that it has, and the page neither zooms nor moves"""
+    sim.open_page()
+    sim.tap("Full name")
+    # The second does not fit in the field.
+    for words in ("Ada", " Lovelace, who had more to say here than what can be seen of it at once"):
+        sim.type(words)
+        sim.rest()
+        field = sim.focus("Full name")
+        x, y = middle(field)
+        sim.touch(*[[[x, y, start], [x, y, start + 40]] for start in (0, 90, 180)], on=field)
+        sim.type("new")
+        wait("what is typed takes the place of all", lambda: sim.value() == "new", 2)
+        if sim.focus("Full name")["frame"] != field["frame"]:
+            raise Wrong(f"the field was at {field['frame']}, and now it is at {sim.focus('Full name')['frame']}")
 
 
 @check(simulator)
