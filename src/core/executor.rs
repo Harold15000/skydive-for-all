@@ -178,9 +178,9 @@ pub struct Executor {
     pub moving_cells: Option<usize>,
     /// `click_when` had to wait for a capture that had stopped: how long it had said nothing (ms), and whether it went on.
     pub silence: Option<(f64, bool)>,
-    /// The click of `click_when` was refused, and it looked for it once more: how much of the target had changed. Without that, it
-    /// was another thing by then.
-    pub looked_again: Option<Option<f64>>,
+    /// The click of `click_when` was refused, and it looked for it once more: why. If it does not say how much of the target had
+    /// changed, it was not the image: accessibility said that something else was there.
+    pub looked_again: Option<Refusal>,
     /// The last click was on a zone that changed, with the same element underneath as before checking the model.
     pub second_look: bool,
     /// The patch of a changed click, split: which part was static and how much of it changed. For the log.
@@ -209,7 +209,7 @@ pub struct Executor {
     /// Where the last reply that clicked did it and what was there, with what that was in. Each one with its turn.
     clicks: Vec<(usize, Point, Vec<ElementRef>)>,
     /// While a `click_when` clicks, what it has found at that point: it has to be there still.
-    aimed_at: Option<ElementRef>,
+    aimed_at: Option<when::Aim>,
     /// Where the last command clicked, if it was a `click_when`: until then nobody knows it.
     pub found_at: Option<Point>,
     held_at: Point,
@@ -525,7 +525,7 @@ impl Executor {
             self.check_screen(ctx)?;
         }
         let inspected = self.inspect(step, &points, ctx.turn)?;
-        if self.aimed_at.is_some() && self.aimed_at != inspected.targets.first().and_then(|t| t.element.clone()) {
+        if self.aimed_at.as_ref().is_some_and(|aim| !inspected.targets.first().is_some_and(|now| aim.is_there(now))) {
             return Err(refuse("stale", "the screen changed at the target; look at the new image", Rejection::StaleTarget));
         }
         if command.is_pointer() && !holding {

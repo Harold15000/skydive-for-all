@@ -5,7 +5,7 @@
 use std::ops::Range;
 
 use super::*;
-use crate::core::desktop::{Control, plain_name};
+use crate::core::desktop::{Control, PAGE_MS, plain_name};
 use crate::core::named;
 use crate::core::screen::Bgra;
 
@@ -19,6 +19,8 @@ const BEHIND_ON_A_MAC_MS: f64 = 1_200.0;
 const SILENT_MS: f64 = 150.0;
 /// Then, the most that it waits for the capture to go on. And, if there is something new by then, for that to be at rest.
 const MORE_MS: f64 = 1_000.0;
+/// How many times a page is asked what is at a point, if what it says is not what should be there.
+const PAGE_TIMES: usize = 5;
 /// How alike what can be read in a control and a place of another image have to be for it to be the same one, from 0 to 1. Its left
 /// half and its right one, each on its own: many words have half of another. Measured with the letters of a browser, in 24 kinds of
 /// buttons, four sizes of letter and two of screen. Of the other words, 2 in 1,000 are as alike as this. Of the same ones, moved or
@@ -43,11 +45,40 @@ const CLICKABLE: [&str; 9] =
     ["Button", "MenuItem", "Hyperlink", "SplitButton", "CheckBox", "RadioButton", "TabItem", "ListItem", "TreeItem"];
 
 const NOT_THERE: &str = "not_there";
+const COVERED: &str = "covered";
 
-/// Where it is and what is at that point, and the image and the windows that say so.
+fn covered() -> Refusal {
+    refuse(COVERED, "it is out of sight or something covers it; look at the new image", Rejection::NotThere)
+}
+
+fn is_clickable(role: &str) -> bool {
+    CLICKABLE.contains(&role) || named::CLICKABLE.contains(&role)
+}
+
+/// Of what is at a point, from the inside out, this control is the first thing that can be clicked: an open folder has others in it,
+/// and so can a card. What is written in it is part of it.
+fn is_first(control: &[ElementRef], under: &Target) -> bool {
+    let is_another = |e: &ElementRef| is_clickable(&e.role) && !e.role.ends_with("Text");
+    under.lineage.iter().find(|e| control.contains(e) || is_another(e)).is_some_and(|first| control.contains(first))
+}
+
+/// What it is about to click, and what was read there, which can be something in it.
+pub(super) struct Aim {
+    control: Vec<ElementRef>,
+    read: ElementRef,
+}
+
+impl Aim {
+    /// What was read is there still. It can be that only the button was known until now, and that this is the text in it.
+    pub(super) fn is_there(&self, now: &Target) -> bool {
+        is_first(&self.control, now) && now.lineage.contains(&self.read)
+    }
+}
+
+/// The control, which some menus give as two, and where it is, with the image and the windows that say so.
 struct Found {
+    control: Vec<ElementRef>,
     at: Point,
-    under: Option<ElementRef>,
     frame: Arc<Frame>,
     windows: Vec<WindowStamp>,
     role: String,
@@ -352,8 +383,8 @@ impl Executor {
         let known = self.expected(ctx).windows;
         let outcome = match self.click_on(&found, step, ctx) {
             // Nothing has been sent: it was on its way to its place, or the page had more to paint.
-            Err(refusal) if refusal.code == "stale" && self.posted.is_none() => {
-                self.looked_again = Some(refusal.changed);
+            Err(refusal) if ["stale", COVERED].contains(&&*refusal.code) && self.posted.is_none() => {
+                self.looked_again = Some(refusal.clone());
                 found = self.look_once_more(&found, name, seen, then, ctx)?.ok_or(refusal)?;
                 self.click_on(&found, step, ctx)?
             }
@@ -374,7 +405,7 @@ impl Executor {
         let Point { x, y } = found.frame.geometry.to_image(found.at);
         let click = Step { name: "click".into(), command: Command::Click { x, y, kind: ClickKind::Left }, ..step.clone() };
         // Those checks take a moment, and the page can move it in the meantime.
-        self.aimed_at = found.under.clone();
+        self.aimed_at = Some(self.aim_at(found)?);
         let windows = Arc::new(found.windows.clone());
         let outcome = self.run(&click, &StepContext { frame: found.frame.clone(), windows, ..ctx.clone() });
         self.aimed_at = None;
@@ -426,7 +457,6 @@ impl Executor {
             return Err(Rejection::StreamStalled.into());
         };
         let wanted = plain_name(name);
-        let is_clickable = |role: &str| CLICKABLE.contains(&role) || named::CLICKABLE.contains(&role);
         let is_it = |c: &Control| {
             plain_name(&c.name) == wanted && c.is_enabled && is_clickable(&c.element.role) && !c.bounds.is_empty()
         };
@@ -477,32 +507,44 @@ impl Executor {
         // It is in that window or in a menu that it opened, and nothing covers it. Windows knows some menus by the kind of their
         // window. The others are windows that were not there, with entries of a menu in them: a notice has buttons.
         // On a Mac the menus have their own layer, and what is in the other ones can be seen through: the Dock can take up the
-        // whole screen. If it does cover it, what is at the point says so below.
+        // whole screen. If it does cover it, what is at the point says so later.
         let windows = self.desktop.windows();
         let is_see_through = |w: &WindowStamp| self.os == Os::Mac && w.layer > 0 && w.layer != MENU_LAYER;
         let over = windows.iter().find(|w| !w.is_own && !is_see_through(w) && w.bounds.contains(at));
         let was_there = |w: &WindowStamp| ctx.windows.iter().any(|b| b.id == w.id);
         let is_menu = |w: &WindowStamp| w.layer > 0 || control.element.role == "MenuItem" && !was_there(w);
         let is_there = over.is_some_and(|w| w.id == window.id || w.pid == window.pid && is_menu(w));
-        // Of what is there, from the inside out, it has to be the first thing that can be clicked: an open folder has others in it, and
-        // so can a card. What is written in it is part of it.
-        let is_another = |e: &ElementRef| is_clickable(&e.role) && !e.role.ends_with("Text");
-        let is_in_sight = is_there && frame.geometry.display.contains(at);
-        let under = if is_in_sight { self.desktop.target(at) } else { Target::default() };
-        let first = under.lineage.iter().find(|e| is_same(control, e) || is_another(e));
-        if !first.is_some_and(|first| is_same(control, first)) {
-            return Err(doubt("covered", "it is out of sight or something covers it; look at the new image"));
+        if !is_there || !frame.geometry.display.contains(at) {
+            return Err(covered());
         }
+        // What it answers now does not count: see `aim_at`.
+        self.desktop.target(at);
         // A box or an option leaves the rest as it was. A button of the same dialog too, or it brings another dialog.
         let brings = |c: &&Clicked| !["CheckBox", "RadioButton"].iter().any(|role| c.role.ends_with(role));
         let is_doubtful = before.filter(brings).is_some_and(|c| Picture::of(&frame, place).is_some_and(|p| p.is_in(&c.frame)));
-        Ok(Found { at, under: under.element, role: control.element.role.clone(), is_doubtful, frame, windows })
+        let twins = named.iter().filter(|twin| twin.bounds == control.bounds).map(|twin| twin.element.clone()).collect();
+        Ok(Found { control: twins, at, role: control.element.role.clone(), is_doubtful, frame, windows })
+    }
+
+    /// What is at the point of what it has found, if nothing covers it. When a browser is asked, it answers at once with a guess, from
+    /// where each thing is and not from which one is over which, and asks its page. What that one says is for the next question. The
+    /// guess can be what is under a dialog, or a button that something covers.
+    fn aim_at(&self, found: &Found) -> Result<Aim, Refusal> {
+        for _ in 0..PAGE_TIMES {
+            sleep_ms(PAGE_MS);
+            self.user()?;
+            let under = self.desktop.target(found.at);
+            if let Some(read) = under.element.clone().filter(|_| is_first(&found.control, &under)) {
+                return Ok(Aim { control: found.control.clone(), read });
+            }
+        }
+        Err(covered())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use super::*;
     use crate::core::testkit::{DISPLAY, FakeDesktop, Frames, Recorder, Style, paint_button, paint_control};
@@ -1408,6 +1450,9 @@ mod tests {
             // What is written in it is part of it.
             (card, vec![("Text", "Today", middle)], true),
             (card, vec![("AXStaticText", "Today", middle)], true),
+            // It clicks the link that is in it with the same name, and not what covers that link.
+            (card, vec![("Hyperlink", "Report", middle)], true),
+            (card, vec![("Hyperlink", "Report", middle), ("Pane", "Moved", Rect::new(80.0, 66.0, 80.0, 28.0))], false),
         ] {
             let mut page = Page::new();
             assert!(page.does("click 40 10").ran());
@@ -1421,6 +1466,88 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// A browser answers at once with a guess of what is at a point, from where each thing is, and asks its page. What that one says is
+    /// for the next question: the text in the button, or what is over it. The more it guesses, the longer the page takes.
+    #[test]
+    fn what_a_browser_guesses_is_not_what_is_there() {
+        type Things = [(&'static str, &'static str, Rect)];
+        let written = Rect::new(60.0, 64.0, 40.0, 12.0);
+        let button: &Things = &[("Button", "Next", entry(0)), ("Text", "Next", written)];
+        let dialog: &Things = &[("Hyperlink", "News", Rect::new(0.0, 50.0, 300.0, 60.0)), ("Button", "Next", entry(0)), ("Text", "Next", written)];
+        let covered: &Things = &[("Button", "Next", entry(0)), ("Pane", "Cookies", Rect::new(60.0, 40.0, 200.0, 100.0))];
+        let card: &Things = &[("ListItem", "Next", Rect::new(20.0, 60.0, 200.0, 40.0)), ("Button", "Delete", Rect::new(90.0, 70.0, 60.0, 20.0))];
+        let mut wrong = vec![];
+        for (what, things, guess, times, code) in [
+            ("the button, without what is written in it", button, "Button-0", 1, None),
+            ("the same, for longer", button, "Button-0", 2, None),
+            ("what is behind the dialog", dialog, "Hyperlink-0", 1, None),
+            ("the same, for longer", dialog, "Hyperlink-0", 3, None),
+            // Some pages never say it.
+            ("the same, always", dialog, "Hyperlink-0", 99, Some("covered")),
+            ("the button, and something covers it", covered, "Button-0", 1, Some("covered")),
+            ("the same, until it is about to be clicked", covered, "Button-0", 2, Some("stale")),
+            ("the card, and there is another button in it", card, "ListItem-0", 1, Some("covered")),
+            ("the same, until it is about to be clicked", card, "ListItem-0", 2, Some("stale")),
+        ] {
+            let mut page = Page::new();
+            things.iter().for_each(|(role, name, place)| page.desktop.puts(role, name, *place));
+            paint(&page.desktop, &page.frames, &[]);
+            *page.desktop.guesses.lock().unwrap() = vec![guess.into(); times];
+            let outcome = page.does("click_when Next");
+            let clicks = if code.is_none() { vec![FIRST] } else { vec![] };
+            if outcome.code() != code || page.clicks() != clicks {
+                wrong.push(format!("{what}, {times} times: {outcome:?}, and it clicked at {:?}", page.clicks()));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// So it is known again, and the model is told what it clicked by the name that it asked for, not by what is written in it.
+    #[test]
+    fn what_it_has_clicked_is_called_by_its_name() {
+        let mut page = Page::new();
+        page.desktop.puts("Button", "Send", entry(0));
+        page.desktop.puts("Text", ">>", Rect::new(74.0, 64.0, 12.0, 12.0));
+        paint(&page.desktop, &page.frames, &[]);
+        assert!(page.does("click_when Send").ran());
+        assert_eq!(page.exec.clicked.as_deref(), Some("Send"));
+    }
+    /// The page takes it to another place while it is asked. Nothing has been sent, so it is looked for again where it is now.
+    #[test]
+    fn what_moves_while_the_page_is_asked_is_looked_for_again() {
+        let mut page = Page::new();
+        page.goes_quiet(0.0);
+        open(&page.desktop, &page.frames, &["Rename", "Delete"]);
+        *page.desktop.guesses.lock().unwrap() = vec!["MenuItem-0".into()];
+        let (desktop, frames, has_moved) = (page.desktop.clone(), page.frames.clone(), AtomicBool::new(false));
+        page.exec.check_user = Box::new(move || {
+            if desktop.guesses.lock().unwrap().is_empty() && !has_moved.swap(true, Ordering::SeqCst) {
+                change_places(&desktop);
+                paint(&desktop, &frames, &[]);
+            }
+            Ok(())
+        });
+        let outcome = page.does("click_when Rename");
+        assert!(outcome.ran(), "{outcome:?}");
+        // For the log: why it had to look again.
+        assert_eq!((page.clicks(), page.exec.looked_again.map(|refusal| refusal.code)), (vec![SECOND], Some(COVERED.into())));
+    }
+
+    /// Esc, or the mouse, while the page does not say it.
+    #[test]
+    fn the_user_ends_the_wait_for_the_page() {
+        let mut page = Page::new();
+        page.desktop.puts("Hyperlink", "News", Rect::new(0.0, 50.0, 300.0, 60.0));
+        page.desktop.puts("Button", "Next", entry(0));
+        paint(&page.desktop, &page.frames, &[]);
+        *page.desktop.guesses.lock().unwrap() = vec!["Hyperlink-0".into(); 99];
+        let desktop = page.desktop.clone();
+        let is_stopped = move || desktop.guesses.lock().unwrap().len() <= 97;
+        page.exec.check_user = Box::new(move || if is_stopped() { Err(Rejection::TakeoverKey.into()) } else { Ok(()) });
+        assert_eq!(page.does("click_when Next").code(), Some("takeoverKey"));
+        assert_eq!((page.desktop.guesses.lock().unwrap().len(), page.clicks()), (97, vec![]));
     }
 
     /// The screen changes when the click is about to go out, this many times.
@@ -1492,6 +1619,22 @@ mod tests {
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
+    /// It is the same button, and by then something else is written in it.
+    #[test]
+    fn a_button_that_says_another_thing_by_then_is_not_clicked() {
+        const WRITTEN: Rect = Rect::new(60.0, 64.0, 40.0, 12.0);
+        let mut page = Page::new();
+        let sink = Late::put_in(&mut page, 1, |desktop, _| {
+            desktop.puts("Text", "Delete", WRITTEN);
+            desktop.controls.lock().unwrap().remove(1);
+        });
+        page.desktop.puts("Button", "Archive", entry(0));
+        page.desktop.puts("Text", "Archive", WRITTEN);
+        paint(&page.desktop, &page.frames, &[]);
+        let outcome = page.does("click_when Archive");
+        assert_eq!((outcome.code(), sink.clicks()), (Some("stale"), vec![]));
+    }
+
     /// The same, and it can be seen already. Nothing has been sent, so it is looked for again where it is now, and only once.
     #[test]
     fn what_has_moved_by_then_is_looked_for_again() {
@@ -1513,7 +1656,7 @@ mod tests {
                 let cookies = Rect::new(60.0, 40.0, 200.0, 100.0);
                 desktop.puts("Pane", "Cookies", cookies);
                 paint(desktop, frames, &[cookies]);
-            }, Some("stale")),
+            }, Some("covered")),
             // That is no change of the page: the model has to know of it.
             ("a notice of another app passes over it", 1, |desktop, frames| {
                 desktop.windows.lock().unwrap().insert(0, WindowStamp { id: 9, pid: 9, bounds: DISPLAY, is_own: false, layer: 3 });
@@ -1534,9 +1677,9 @@ mod tests {
             let outcome = page.does("click_when Rename");
             let clicks = if code.is_none() { vec![SECOND] } else { vec![] };
             // For the log: it was refused before, and not for the image but for what accessibility said.
-            let looked_again = (code != Some("window_changed")).then_some(None);
-            if outcome.code() != code || sink.clicks() != clicks || page.exec.looked_again != looked_again {
-                let first = page.exec.looked_again;
+            let looked_again = (code != Some("window_changed")).then_some(("stale", None));
+            let first = page.exec.looked_again.as_ref().map(|refusal| (&*refusal.code, refusal.changed));
+            if outcome.code() != code || sink.clicks() != clicks || first != looked_again {
                 wrong.push(format!("{what}: {outcome:?}, it clicked at {:?}, and before that, {first:?}", sink.clicks()));
             }
         }
@@ -1580,7 +1723,8 @@ mod tests {
         let outcome = page.does("click_when Italic");
         assert_eq!((outcome.code(), sink.clicks()), (Some("stale"), vec![]));
         // For the log: how much had changed at the target.
-        assert!(page.exec.looked_again.flatten().is_some_and(|changed| changed > 0.1), "{:?}", page.exec.looked_again);
+        let first = page.exec.looked_again.clone();
+        assert!(first.as_ref().and_then(|refusal| refusal.changed).is_some_and(|changed| changed > 0.1), "{first:?}");
         page.does("click 300 170");
         assert_eq!(page.exec.looked_again, None);
     }

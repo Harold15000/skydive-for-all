@@ -7,6 +7,10 @@ use super::geometry::{Point, Rect};
 use super::rejection::Rejection;
 use super::safety::{ElementRef, Pid, Target, WindowStamp};
 
+/// After a browser is asked what is at a point, this is enough for its page to say it: 2 ms and, if it is busy, 16. Measured with
+/// Chromium.
+pub const PAGE_MS: f64 = 20.0;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct AppInfo {
     pub pid: Pid,

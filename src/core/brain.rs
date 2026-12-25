@@ -3523,8 +3523,8 @@ fn log_command(
     if let Some((ms, has_ended)) = exec.silence {
         fields["silence"] = json!({"ms": ms.round(), "ended": has_ended});
     }
-    if let Some(changed) = exec.looked_again {
-        fields["looked_again"] = json!({"patch_changed": changed});
+    if let Some(refusal) = &exec.looked_again {
+        fields["looked_again"] = json!({"reason": refusal.code, "patch_changed": refusal.changed});
     }
     if exec.second_look {
         fields["second_look"] = json!(true);
