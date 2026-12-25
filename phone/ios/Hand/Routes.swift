@@ -77,7 +77,11 @@ final class Routes {
 
     private func controls(_ request: Request, until limit: Limit) throws -> Answer {
         let name = Element.clean(request.query["name"] ?? "")
-        let controls = try phone.insisting { try self.phone.controls(named: name, of: try self.look(until: limit), until: limit) }
+        let hidden = request.query["hidden"] ?? "0"
+        guard ["0", "1"].contains(hidden) else { throw Refusal.badRequest("\"hidden\" has to be 0 or 1") }
+        let controls = try phone.insisting {
+            try self.phone.controls(named: name, withHidden: hidden == "1", of: try self.look(until: limit), until: limit)
+        }
         return Answer(.object([("controls", .list(controls.map(\.json)))]))
     }
 

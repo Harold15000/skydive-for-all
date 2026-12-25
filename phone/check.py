@@ -182,8 +182,8 @@ class Hand:
             raise Wrong(f"it does not say what is seen under what is in front: {short(under)}")
         return {**state, "focus": None if focus is None else element(focus), "under": under}
 
-    def controls(self, name=None):
-        found = self.get("/v1/controls", {"controls": list}, **({} if name is None else {"name": name}))
+    def controls(self, name=None, **more):
+        found = self.get("/v1/controls", {"controls": list}, **({} if name is None else {"name": name}), **more)
         return [element(e) for e in found["controls"]]
 
     def at(self, x, y):
@@ -374,7 +374,7 @@ def unreadable(hand):
         for body in all_of_them:
             hand.refuses(400, "bad_request", "POST", path, body)
     questions = ["at", "at?x=1", "at?x=1&y=up", "at?x=nan&y=1", "at?x=%zz&y=1", "value"]
-    questions += ["screen?quality=" + quality for quality in ("0", "101", "high")]
+    questions += ["screen?quality=" + quality for quality in ("0", "101", "high")] + ["controls?hidden=yes"]
     for question in questions:
         hand.refuses(400, "bad_request", "GET", "/v1/" + question)
     with Line(hand) as line:
@@ -1149,6 +1149,27 @@ def passcode(sim):
     if not any(left <= x <= left + w and top <= y <= top + h for left, top, w, h in places(sim.hand.screen().headers.get("x-cover"))):
         raise Wrong("it does not say that the keys are to be covered")
     sim.tap("Close")
+
+
+@check(simulator)
+def hidden(sim):
+    """what the keyboard covers is given only to who asks for the hidden ones too"""
+    sim.open_page()
+    sim.tap("Full name")
+    sim.focus("Full name")
+    sim.rest()
+    start = time.monotonic()
+    seen = sim.hand.controls()
+    middle_time = time.monotonic()
+    whole_page = sim.hand.controls(hidden=1)
+    took = [(b - a) * 1000 for a, b in ((start, middle_time), (middle_time, time.monotonic()))]
+    if {e["id"] for e in seen} - {e["id"] for e in whole_page}:
+        raise Wrong("there are less with the hidden ones than without them")
+    if any(e["label"] == "In the evening" for e in seen) or not any(e["label"] == "In the evening" for e in whole_page):
+        raise Wrong("what the keyboard covers is given as if it was seen, or is not given to who asks for it")
+    if [e["label"] for e in sim.hand.controls("the evening", hidden=1)] != ["In the evening"]:
+        raise Wrong("it is not found by its name among the hidden ones")
+    return f"{len(seen)} in {took[0]:.0f} ms, and {len(whole_page)} with the hidden ones in {took[1]:.0f}"
 
 
 @check(simulator)

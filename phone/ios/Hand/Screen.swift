@@ -55,10 +55,19 @@ extension Phone {
     }
 
     /// What can be touched now and has this in its name: a touch in the middle of it is for it. Each one after those that contain it.
-    func controls(named name: String, of state: State, until limit: Limit) throws -> [Element] {
+    /// `withHidden`: also what a finger does not reach, and all of it only where the tree says that it is.
+    func controls(named name: String, withHidden: Bool, of state: State, until limit: Limit) throws -> [Element] {
         let app = state.front.process
         let tree = try everything(in: app, turned: state.turn, until: limit)
         let windows = Windows(state.turn)
+        if withHidden {
+            return try tree.touchable.filter { tree.elements[$0].isCalled(name) }.map { place in
+                var element = tree.elements[place]
+                let frame = try windows.onScreen(element.frame, in: tree.window(of: place), until: limit) ?? .null
+                element.frame = frame.isSound ? frame : .zero
+                return element
+            }
+        }
         let screen = state.turn.screen
         // In a page, what the tree says of where things are can be up to a bar of the screen wrong: it only serves to leave out what is far.
         let near = screen.insetBy(dx: -100, dy: -100)

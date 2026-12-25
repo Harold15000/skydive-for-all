@@ -146,6 +146,10 @@ or accents. A touch in the middle of its `frame` is for it: what is covered ther
 screen, is not given. Of a box or a radio button with its words, as those of a web page, `frame` can be only that of the box. Each one comes after
 those that contain it. Neither the keys of the keyboard nor the words that it proposes are given. Without `name`, all of them.
 
+With `hidden=1`, also those that a finger does not reach now, because the keyboard or another thing covers them or because they are out of the
+screen. The `frame` is then only where iOS says that each one is, and not a place to touch it. What an app has not made yet, as the far rows of a
+long list, is not there either.
+
 ### `GET /v1/value?id=<id>`
 
 `{"value": "…"}`: what is written in the field that has the keyboard. 409 if it is another one; 403 if it is secure.
