@@ -70,7 +70,7 @@ writes another token, so the app reads the file again when the hand is not there
 
 ```json
 {"id": "4389091072.144", "role": "Button", "label": "Add", "frame": [16, 293.3, 370, 52],
- "enabled": true, "selected": false, "secure": false, "lines": false}
+ "enabled": true, "selected": false, "secure": false, "lines": false, "search": false}
 ```
 
 - `id`: the same for as long as the element lives. It means nothing else, and is not enough to know it by: a list that moves gives the
@@ -84,6 +84,7 @@ writes another token, so the app reads the file again when the hand is not there
   touch anywhere else in it does nothing.
 - `secure`: it takes a password or a passcode.
 - `lines`: Return writes another line in it, and does not leave it.
+- `search`: it is a field to search in: Return searches.
 
 ## Questions
 

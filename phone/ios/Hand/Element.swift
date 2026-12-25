@@ -27,6 +27,8 @@ struct Element {
     let isField: Bool
     let isSecure: Bool
     let takesLines: Bool
+    /// What is written in it is looked for when Return is pressed.
+    let searches: Bool
     /// The cursor is in it: what is typed goes there.
     let hasCursor: Bool
 
@@ -44,6 +46,7 @@ struct Element {
         // A switch that is on says so in its value.
         isSelected = traits.contains(.selected) || ((role == .checkBox || role == .radio) && node.value == "1")
         takesLines = isField && !isSecure && (kind == .textView || traits.contains(.textArea))
+        searches = isField && !isSecure && (kind == .searchField || traits.contains(.search))
         hasCursor = traits.contains(.cursor)
     }
 
@@ -51,12 +54,12 @@ struct Element {
     init(keyboard id: String, _ frame: CGRect) {
         (self.id, self.frame) = (id, frame)
         (role, label) = (.edit, "")
-        (isEnabled, isSelected, isField, isSecure, takesLines, hasCursor) = (true, false, true, true, false, true)
+        (isEnabled, isSelected, isField, isSecure, takesLines, searches, hasCursor) = (true, false, true, true, false, false, true)
     }
 
     var json: Json {
         .object([("id", .text(id)), ("role", .text(role.rawValue)), ("label", .text(label)), ("frame", frame.json), ("enabled", .bool(isEnabled)),
-                 ("selected", .bool(isSelected)), ("secure", .bool(isSecure)), ("lines", .bool(takesLines))])
+                 ("selected", .bool(isSelected)), ("secure", .bool(isSecure)), ("lines", .bool(takesLines)), ("search", .bool(searches))])
     }
 
     /// Only holds others, and has no name.
@@ -162,6 +165,7 @@ struct Traits: OptionSet {
     static let key = Traits(rawValue: 1 << 5)
     static let text = Traits(rawValue: 1 << 6)
     static let notEnabled = Traits(rawValue: 1 << 8)
+    static let search = Traits(rawValue: 1 << 10)
     static let adjustable = Traits(rawValue: 1 << 12)
     static let takesText = Traits(rawValue: 1 << 18)
     static let radio = Traits(rawValue: 1 << 20)
@@ -211,14 +215,15 @@ struct Expected {
     private let frame: CGRect
 
     init(_ json: Json, in place: String) throws {
-        let fields = try Fields(json, in: "\"\(place)\"", only: ["id", "role", "label", "frame", "enabled", "selected", "secure", "lines"])
+        let names: Set = ["id", "role", "label", "frame", "enabled", "selected", "secure", "lines", "search"]
+        let fields = try Fields(json, in: "\"\(place)\"", only: names)
         id = try fields.text("id")
         role = try fields.text("role")
         label = try fields.text("label")
         guard let sides = Fields.numbers(.list(try fields.list("frame")), 4) else { throw Refusal.badRequest("\"frame\" has to be [x, y, w, h]") }
         frame = CGRect(x: sides[0], y: sides[1], width: sides[2], height: sides[3])
         // They change while it is the same one, so that they are not compared.
-        try ["enabled", "selected", "secure", "lines"].forEach(fields.mustBeFlag)
+        try ["enabled", "selected", "secure", "lines", "search"].forEach(fields.mustBeFlag)
     }
 
     /// It is called the same, and is the same one for the phone or has been drawn again in the same place by the same process. The id is not

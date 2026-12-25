@@ -28,7 +28,8 @@ from urllib.parse import quote, urlencode
 HEADERS, BODY, CONNECTIONS = 16 * 1024, 64 * 1024, 16
 PATIENCE = 10
 NUMBER = (int, float)
-ELEMENT = {"id": str, "role": str, "label": str, "frame": [NUMBER], "enabled": bool, "selected": bool, "secure": bool, "lines": bool}
+ELEMENT = {"id": str, "role": str, "label": str, "frame": [NUMBER], "enabled": bool, "selected": bool, "secure": bool, "lines": bool,
+           "search": bool}
 APP = {"id": str, "name": str, "pid": int}
 STATE = {"app": APP, "size": [NUMBER], "scale": NUMBER, "turn": int, "locked": bool}
 CONTROLS = {"Button", "Hyperlink", "MenuItem", "CheckBox", "RadioButton", "TabItem", "ListItem", "Edit", "ComboBox", "Slider"}
@@ -360,7 +361,7 @@ def unreadable(hand):
     touches += [{"fingers": [[[1, 1, start], [1, 1, end]]]} for start, end in ((50, 0), (0, 10_001), (0, "1"), (None, 1))]
     finger = [[1, 1, 0], [1, 1, 1]]
     touches += [{"fingers": [finger] * 11}, {"fingers": [finger], "in": NOBODY}, {"fingers": [finger], "on": "Done"}]
-    for odd in ({"frame": [1, 1]}, {"label": 1}, {"name": "a"}, {"enabled": 1}, {"selected": "no"}, {"secure": None}, {"lines": []}):
+    for odd in ({"frame": [1, 1]}, {"label": 1}, {"name": "a"}, {"enabled": 1}, {"selected": "no"}, {"secure": None}, {"lines": []}, {"search": 1}):
         touches.append({"fingers": [finger], "on": {**NOBODY, **odd}})
     touches.append({"fingers": [finger], "on": {}})
     bodies = {
@@ -1022,6 +1023,8 @@ def search(sim):
     sim.start(SETTINGS)
     sim.tap("Search")
     writes_in(sim, "Search", "abo", "ut")
+    if not sim.focus("Search")["search"]:
+        raise Wrong("a field to search in does not say so")
 
 
 def writes_in(sim, name, *words, in_page=False):
@@ -1096,6 +1099,8 @@ def field(sim):
     sim.tap("Some notes")
     if not sim.focus("Some notes")["lines"]:
         raise Wrong("a field with several lines does not say so")
+    if here["search"]:
+        raise Wrong("a field that is not to search in says that it is")
 
 
 @check(simulator)
