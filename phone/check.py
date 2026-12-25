@@ -520,7 +520,7 @@ def not_there(hand):
     """what is not there is neither touched, nor written in, nor read: 409, or 403 in a password"""
     now = hand.state()
     width, height = now["size"]
-    for point, on in (([width + 5, 5], {}), ([5, height + 5], {"on": NOBODY}), ([-5, 5], {"on": None})):
+    for point, on in (([width + 5, 5], {}), ([width, 5], {}), ([5, height], {}), ([5, height + 5], {"on": NOBODY}), ([-5, 5], {"on": None})):
         hand.refuses(409, "moved", "POST", "/v1/touch", {"fingers": [[[*point, 0], [*point, 20]]], **on})
     focus = now["focus"]
     no = (403, "secure_field") if focus and focus["secure"] else (409, "moved")

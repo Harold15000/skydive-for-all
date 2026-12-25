@@ -6,7 +6,7 @@ extension Phone {
         let element: Element
         /// What is written in it.
         let text: String
-        /// Where the keyboard is on the screen, only for a password. Null also with one of metal.
+        /// Where the keyboard is on the screen, only for a password: `.null` if there is one and that is not known. Null also with one of metal.
         let keyboard: CGRect?
         /// The process that knows of it, which is not that of the element if it is in a web page.
         let process: Int32
@@ -37,7 +37,9 @@ extension Phone {
             // While a keyboard goes away iOS does not find what is there. The app knows of it too, but it can take 40 ms to say that there is none.
             keyboard = try activeKeyboard(of: app, until: limit)
         }
-        if keyboard != nil, let over = try onTop([high], in: app, turned: turn, until: limit).first, let host = try host(of: over, until: limit) {
+        // A web page is drawn by a process that has no window, and what has the keyboard for it may not have it: the one that shows the page knows.
+        if keyboard != nil, let over = try onTop([high], in: app, turned: turn, until: limit).first,
+           let host = try outwards(from: over, until: limit, { $0.window == 0 ? nil : $0.process }) {
             others.append(host)
         }
         for process in others where process != app {
@@ -49,7 +51,8 @@ extension Phone {
 
         guard let keyboard else { return .free }
         let frame = try place(keyboard, in: app, windows, until: limit)
-        return .secret(Focus(element: Element(keyboard: keyboard.key, frame), text: "", keyboard: frame, process: keyboard.process))
+        let element = Element(keyboard: keyboard.key, frame.isNull ? turn.screen : frame)
+        return .secret(Focus(element: element, text: "", keyboard: frame, process: keyboard.process))
     }
 
     /// All that comes out with the keyboard and covers what was there: also the words that it proposes, and what an app puts over it. Null if there
@@ -64,7 +67,7 @@ extension Phone {
             guard let now = next else { break }
             let (node, parent) = try describe(now).take(until: limit)
             let frame = try place(node, in: state.front.process, windows, until: limit)
-            guard frame.height < screen.height else { break }
+            guard !frame.isNull, frame.height < screen.height else { break }
             (all, next) = (frame, parent)
         }
         let seen = all.intersection(screen)
@@ -75,19 +78,24 @@ extension Phone {
     /// of itself, as at the home screen while an app opens: that is as if it was not told, and what is known then is whether there is a keyboard.
     private func focus(_ responder: Any?, of process: Int32, in app: Int32, _ windows: Windows, until limit: Limit) throws -> Focus? {
         guard let responder else { return nil }
-        let ask = { try self.describe(responder).take(until: limit) }
-        guard let (node, parent) = HandProcess(responder) == process ? try ask() : try unlessFailed(ask) else { return nil }
+        let ask = { try self.describe(responder).take(until: limit).node }
+        guard let node = HandProcess(responder) == process ? try ask() : try unlessFailed(ask) else { return nil }
         var element = Element(node)
+        var isPlaced = true
         if process != app {
-            let window = try window(of: node, in: parent, until: limit)
-            element.frame = try windows.onScreen(element.frame, in: window, until: limit) ?? element.frame
+            let place = try window(of: responder, until: limit).flatMap { try windows.onScreen(element.frame, in: $0, until: limit) }
+            isPlaced = place != nil
+            element.frame = place ?? element.frame
         }
+        // A password that is not known where it is can be anywhere, and all of it has to be covered.
+        if element.isSecure, !isPlaced || !element.frame.isSound { element.frame = windows.turn.screen }
         let text = node.value == node.hint ? "" : node.value
         // Only when it matters: an app with a long list takes 40 ms to say that it has no keyboard, and this is asked all the time.
         if element.isField, !element.isSecure { return Focus(element: element, text: text, keyboard: nil, process: process) }
         let keyboard = try activeKeyboard(of: process, until: limit)
         guard element.isField || keyboard != nil else { return nil }
-        return Focus(element: element, text: text, keyboard: try keyboard.map { try place($0, in: app, windows, until: limit) }, process: process)
+        let frame = try keyboard.map { try place($0, in: app, windows, until: limit) }
+        return Focus(element: element, text: text, keyboard: frame, process: process)
     }
 
     private func activeKeyboard(of process: Int32, until limit: Limit) throws -> HandNode? {
@@ -107,32 +115,26 @@ extension Phone {
         return nil
     }
 
-    /// The process in whose window something is. A web page is drawn by one that has none, and what has the keyboard for it may not have it: the
-    /// one that shows the page knows.
-    private func host(of element: Any, until limit: Limit) throws -> Int32? {
-        var next: Any? = element
-        for _ in 0..<60 {
-            guard let now = next else { return nil }
-            let (node, parent) = try describe(now).take(until: limit)
-            if node.window != 0 { return node.process }
-            next = parent
-        }
-        return nil
-    }
-
-    /// Where something is on the screen, which another process can draw.
+    /// Where something is on the screen, which another process can draw. `.null` if that is not known.
     private func place(_ node: HandNode, in app: Int32, _ windows: Windows, until limit: Limit) throws -> CGRect {
         let window = node.process == app || node.window == 0 ? nil : node.window
-        return try windows.onScreen(node.frame, in: window, until: limit) ?? node.frame
+        return try windows.onScreen(node.frame, in: window, until: limit) ?? .null
     }
 
     /// What is in a web page does not say its window: what it is in does.
-    private func window(of node: HandNode, in parent: Any?, until limit: Limit) throws -> UInt32? {
-        var (node, next) = (node, parent)
+    private func window(of element: Any, until limit: Limit) throws -> UInt32? {
+        try outwards(from: element, until: limit) { $0.window == 0 ? nil : $0.window }
+    }
+
+    /// What is found out from something, or from what it is in, or from what that is in.
+    private func outwards<Found>(from element: Any, until limit: Limit, _ find: (HandNode) -> Found?) throws -> Found? {
+        var next: Any? = element
+        // No screen goes so deep: it is so that a broken one ends.
         for _ in 0..<60 {
-            if node.window != 0 { return node.window }
-            guard let outer = next else { return nil }
-            (node, next) = try describe(outer).take(until: limit)
+            guard let now = next else { return nil }
+            let (node, parent) = try describe(now).take(until: limit)
+            if let found = find(node) { return found }
+            next = parent
         }
         return nil
     }

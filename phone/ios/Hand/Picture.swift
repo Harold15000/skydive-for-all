@@ -47,6 +47,8 @@ extension Phone {
     private static func cover(_ state: State) -> [CGRect] {
         guard let focus = state.focus, focus.element.isSecure else { return [] }
         let screen = state.turn.screen
+        // There is one and it is not known where.
+        if focus.keyboard?.isNull == true { return [screen] }
         var cover = [focus.element.frame.insetBy(dx: -4, dy: -4)]
         if let keyboard = focus.keyboard, keyboard.isSound {
             // The big letter of a key of the first row comes some 60 points out of the keyboard.

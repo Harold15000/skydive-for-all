@@ -162,9 +162,6 @@ struct Turn: Equatable {
 
     var screen: CGRect { CGRect(origin: .zero, size: size) }
 
-    /// Whether a point is on the screen, its edges too.
-    func holds(_ p: CGPoint) -> Bool { (0...size.width).contains(p.x) && (0...size.height).contains(p.y) }
-
     /// Where a point that is seen here is in the upright phone, which is what iOS wants for touching and for looking.
     func upright(_ p: CGPoint) -> CGPoint {
         let (w, h) = (uprightSize.width, uprightSize.height)

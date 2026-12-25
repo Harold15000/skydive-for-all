@@ -113,9 +113,9 @@ if it is the same as `seen`. Both bring:
 - `X-Hash`: of this picture. The same screen gives the same one.
 - `X-Turn`, `X-Size` (`402x874`, turned) and `X-App` (the id of the app in front).
 - `X-Cover`: `x,y,w,h;x,y,w,h`, only if there is something that must not be seen: with the keyboard in a secure field, that field and
-  the keyboard on the screen, since the phone shows the last letter for a moment. Who asks for the picture paints over them **before
-  keeping it anywhere**. It is looked at before and after taking the picture. iOS often leaves that keyboard out of the picture by itself:
-  the cover comes all the same.
+  the keyboard on the screen, since the phone shows the last letter for a moment, or all of the screen if it is not known where they are. Who asks
+  for the picture paints over them **before keeping it anywhere**. It is looked at before and after taking the picture. iOS often leaves that
+  keyboard out of the picture by itself: the cover comes all the same.
 
 A new picture can bring one more:
 
@@ -173,7 +173,7 @@ If something else is there, 409 and nothing is touched. The hand keeps no memory
 
 At most 10 seconds and 10 fingers.
 
-With the keyboard in a secure field, a touch on the keyboard of the screen or on a key with one digit is refused: 403.
+With the keyboard in a secure field, a touch where the keyboard of the screen is, or on a key with one digit, is refused: 403.
 
 ### `POST /v1/type`
 

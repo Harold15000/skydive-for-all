@@ -34,9 +34,12 @@ final class Gestures {
     /// Ends if these fingers must not touch the screen as it is now, and says how it is turned if they can.
     private func allow(_ fingers: [Finger], on expected: There, until limit: Limit) throws -> Turn {
         let state = try look(until: limit)
-        guard fingers.joined().allSatisfy({ state.turn.holds($0.point) }) else { throw Refusal.moved("there is no such point on the screen as it is now") }
-        if state.focus?.element.isSecure == true {
+        let screen = state.turn.screen
+        guard fingers.joined().allSatisfy({ screen.contains($0.point) }) else { throw Refusal.moved("there is no such point on the screen as it is now") }
+        if let focus = state.focus, focus.element.isSecure {
             for down in fingers.compactMap(\.first) {
+                // Its place too: iOS does not always say what there is at a point of the keyboard.
+                guard focus.keyboard?.contains(down.point) != true else { throw Refusal.secureField }
                 let there = try phone.lineage(at: down.point, of: state, until: limit)
                 guard !there.contains(where: \.writes) else { throw Refusal.secureField }
             }
