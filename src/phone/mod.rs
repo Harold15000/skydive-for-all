@@ -51,8 +51,8 @@ use link::{Address, Hello, Link, Order, Trouble};
 /// wait as soon as the screen is still: a change of page takes a phone eight tenths, and longer if the app is busy with it. It is less than
 /// what the brain waits before its last look, which would be cut as well.
 pub const SETTLE_MS: f64 = 640.0;
-/// More than it takes an app to go away from the front, by either of the two ways.
-const LEAVES_MS: f64 = 8_000.0;
+/// More than it takes the app that this runs in to go away from the front, by either of the two ways.
+const AWAY_MS: f64 = 8_000.0;
 
 /// What the phone keeps, in the folder of the app: what is learned on a phone is of no use on a computer.
 const FOLDER: &str = "phone";
@@ -134,7 +134,7 @@ impl Leaves {
     pub fn leave(&self) -> bool {
         let from = now_ms();
         self.0.put(Order::Away);
-        self.0.rest(false, LEAVES_MS);
+        self.0.rest(false, AWAY_MS);
         self.0.last().is_some_and(|last| last.at >= from && last.opens.is_some())
     }
 }

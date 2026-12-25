@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use super::door::{SkydiveHost, skydive_ask, skydive_free, skydive_start};
-use super::words;
+use super::{TOO_SOON, words};
 use crate::app::NoVoice;
 use crate::core::rejection::Rejection;
 use crate::locale::Locale;
@@ -337,12 +337,14 @@ fn to_open_the_app_stops_what_it_does_and_it_can_go_on() {
         app.task(&format!("wait 3000\n---\n{PRESS_DONE}"));
         app.shows("Checking");
         assert!(app.fake.wait_for(|phone| phone.app().id == NOTES));
-        std::thread::sleep(Duration::from_millis(300));
+        std::thread::sleep(2 * TOO_SOON);
         app.phone().open(OWN);
         assert_eq!(app.shows("Paused"), "You came back to the app.");
         assert_eq!(ask(json!({"what": "screen"}))["resumable"], true);
         assert_eq!(app.fake.done(), ["app of before"], "nothing is done with the app in front");
 
+        // Nobody touches the button before the app is seen.
+        assert!(app.fake.wait_for_pictures());
         app.mark();
         ask(json!({"what": "continue"}));
         app.shows("Done");
@@ -380,6 +382,152 @@ fn if_the_phone_does_not_take_it_away_it_is_asked_again() {
         app.task(PRESS_DONE);
         app.shows("Done");
         assert_eq!(app.fake.done(), ["app of before", "tap Done"]);
+    });
+}
+
+/// iOS ends the apps that nobody looks at when it wants their memory. The one that was there before this one starts again then, and for seconds the
+/// phone does not say what is in front, or gives no picture of it. `busy`: how the phone is as soon as this one has gone. `confirms_ms`: how long it
+/// takes to say that the gesture is done.
+fn starts_again(app: &App, confirms_ms: f64, busy: impl FnOnce(&mut Phone) + Send + 'static) {
+    app.phone().before_the_next_order(move |phone| {
+        let usual = std::mem::replace(&mut phone.confirms_ms, confirms_ms);
+        phone.later(400.0, move |phone| {
+            phone.confirms_ms = usual;
+            phone.open(NOTES);
+            busy(phone);
+        });
+    });
+}
+
+/// More than what the core waits for its first image.
+const STARTS_MS: f64 = 4_400.0;
+const CONFIRMS_MS: f64 = 235.0;
+
+fn is_done_all_the_same(confirms_ms: f64, busy: impl FnOnce(&mut Phone) + Send + 'static) {
+    let app = App::open(notes);
+    starts_again(&app, confirms_ms, busy);
+    app.task(PRESS_DONE);
+    let end = app.until("an end", |told| told["what"] == "screen" && told["active"] == false && told["title"] != "Ready");
+    assert_eq!(end["title"], "Done", "{end:#}\n{:?}", app.logged("phone_order"));
+    assert_eq!(app.fake.done(), ["app of before", "tap Done"]);
+}
+
+#[test]
+fn the_app_of_before_can_have_to_start_again() {
+    alone("ios::tests::the_app_of_before_can_have_to_start_again", || is_done_all_the_same(CONFIRMS_MS, |phone| phone.start_for(STARTS_MS)));
+}
+
+#[test]
+fn and_be_in_front_long_before_there_is_a_picture_of_it() {
+    alone("ios::tests::and_be_in_front_long_before_there_is_a_picture_of_it", || {
+        is_done_all_the_same(CONFIRMS_MS, |phone| {
+            phone.failing = vec!["/v1/screen"];
+            phone.later(STARTS_MS, |phone| phone.failing.clear());
+        });
+    });
+}
+
+#[test]
+fn or_make_the_phone_late_for_everything() {
+    alone("ios::tests::or_make_the_phone_late_for_everything", || is_done_all_the_same(3_400.0, |phone| phone.start_for(STARTS_MS + 1_000.0)));
+}
+
+/// The gesture goes from one app to the other in half a second, and a phone with a lot to do takes longer. To press home then would take away from the
+/// front what the person was looking at.
+#[test]
+fn an_app_of_before_that_comes_slowly_is_not_sent_away() {
+    alone("ios::tests::an_app_of_before_that_comes_slowly_is_not_sent_away", || {
+        let app = App::open(notes);
+        app.phone().opens_ms = 900.0;
+        app.task(PRESS_DONE);
+        app.shows("Done");
+        assert_eq!((app.fake.done(), app.phone().app().id.as_str()), (vec!["app of before".into(), "tap Done".into()], NOTES));
+    });
+}
+
+/// Until one that iOS had ended is there again, what the phone says that is in front is the home screen.
+#[test]
+fn nor_is_the_home_screen_taken_for_it_while_it_starts() {
+    alone("ios::tests::nor_is_the_home_screen_taken_for_it_while_it_starts", || {
+        let app = App::open(notes);
+        app.phone().opens_ms = 2_300.0;
+        app.phone().before_the_next_order(|phone| phone.later(1_200.0, |phone| phone.open(HOME)));
+        app.task(PRESS_DONE);
+        app.shows("Done");
+        assert_eq!((app.fake.done(), app.phone().app().id.as_str()), (vec!["app of before".into(), "tap Done".into()], NOTES));
+    });
+}
+
+/// The person takes their time to write the next task, and nothing has been seen since they opened the app.
+#[test]
+fn nor_is_it_given_up_if_there_has_been_nothing_to_see_for_long() {
+    alone("ios::tests::nor_is_it_given_up_if_there_has_been_nothing_to_see_for_long", || {
+        let app = App::open(notes);
+        let ends = |script: &str| {
+            app.task(script);
+            app.until("an end", |told| told["what"] == "screen" && told["active"] == false && told["title"] != "Ready")["title"].clone()
+        };
+        assert_eq!(ends(PRESS_DONE), "Done");
+        app.phone().open(OWN);
+        std::thread::sleep(Duration::from_millis(2_500));
+        app.phone().failing = vec!["/v1/screen"];
+        starts_again(&app, 3_400.0, |phone| phone.start_for(STARTS_MS + 1_000.0));
+        assert_eq!(ends(PRESS_DONE), "Done", "{:?}", app.logged("phone_order"));
+    });
+}
+
+/// It is seen before the hand has said that the gesture is done, and that is enough to begin. To wait for one more picture, of when it is still,
+/// would be half a second more in each task.
+#[test]
+fn an_app_of_before_that_is_seen_as_it_comes_is_not_waited_for() {
+    alone("ios::tests::an_app_of_before_that_is_seen_as_it_comes_is_not_waited_for", || {
+        const AT_ONCE_MS: f64 = 250.0;
+        let app = App::open(notes);
+        let mut waits: Vec<f64> = Vec::new();
+        // The machine can be busy with something else once.
+        while waits.last().is_none_or(|ms| *ms > AT_ONCE_MS) {
+            assert!(waits.len() < 5, "{waits:?}");
+            app.phone().open(OWN);
+            // Nobody writes a task as soon as that.
+            std::thread::sleep(Duration::from_millis(300));
+            starts_again(&app, 800.0, |_| {});
+            app.task(PRESS_DONE);
+            app.until("an end", |told| told["what"] == "screen" && told["active"] == false && told["title"] == "Done");
+            let last = |event: &str, is: Value| app.logged(event).into_iter().rfind(|line| line["what"] == is).unwrap()["t_ms"].as_f64().unwrap();
+            waits.push(last("command_ready", Value::Null) - last("phone_order", json!("away")));
+        }
+    });
+}
+
+/// It is not waited for for ever, and the person is told why in their language.
+#[test]
+fn an_app_of_before_that_never_comes_is_an_end() {
+    alone("ios::tests::an_app_of_before_that_never_comes_is_an_end", || {
+        let app = App::closed("model = simulated\nmemory = no\nlanguage = auto\n", notes);
+        app.fake.link(&app.folder);
+        app.start_in("es-ES", "es");
+        app.until("the hand", |told| told["what"] == "hand" && told["ready"] == true);
+        starts_again(&app, CONFIRMS_MS, |phone| phone.unanswered = vec!["/v1/state", "/v1/screen", "/v1/at", "/v1/controls"]);
+        let since = Instant::now();
+        app.task(PRESS_DONE);
+        assert_eq!(app.shows("Falló"), "El iPhone no contestó a tiempo.");
+        assert!(since.elapsed() < Duration::from_secs(10), "{:?}", since.elapsed());
+    });
+}
+
+#[test]
+fn told_to_stop_it_does_not_wait_for_the_app_of_before() {
+    alone("ios::tests::told_to_stop_it_does_not_wait_for_the_app_of_before", || {
+        let app = App::open(notes);
+        starts_again(&app, CONFIRMS_MS, |phone| phone.start_for(60_000.0));
+        app.task(PRESS_DONE);
+        assert!(app.fake.wait_for(|phone| phone.app().id == NOTES));
+        std::thread::sleep(Duration::from_millis(3_000));
+        assert_eq!(ask(json!({"what": "screen"}))["active"], true, "{:#?}", app.told());
+        let since = Instant::now();
+        ask(json!({"what": "stop"}));
+        app.shows("Stopped");
+        assert!(since.elapsed() < Duration::from_millis(500), "{:?}", since.elapsed());
     });
 }
 
@@ -957,6 +1105,27 @@ fn the_door_says_what_it_does_not_understand() {
 
 // MARK: Its words
 
+/// What can be wrong with the phone or with its hand.
+fn troubles() -> Vec<Trouble> {
+    let refused = |status, code: &str, message: &str| Trouble::Refused { status, code: code.into(), message: message.into() };
+    let gone = ["the hand is not running. Run phone/ios/start", "the hand is of another version. Run phone/ios/start again", "it takes too long"];
+    let told = [
+        refused(401, "no_token", ""),
+        refused(423, "locked", ""),
+        refused(500, "failed", "the system refused"),
+        refused(504, "timeout", "the phone did not answer in time"),
+    ];
+    gone.map(|why| Trouble::Gone(why.into())).into_iter().chain(told).collect()
+}
+
+#[test]
+fn what_is_wrong_with_the_phone_is_said_in_both_languages() {
+    for why in troubles() {
+        let told = why.for_user();
+        assert_ne!(Locale::Es.diagnostic(&told), told);
+    }
+}
+
 /// Nobody has a mouse, a key to hold or a terminal in a phone.
 #[test]
 fn nothing_that_it_says_is_of_a_computer() {
@@ -977,13 +1146,7 @@ fn nothing_that_it_says_is_of_a_computer() {
         "busy", "failed", "key_kept", "key_none", "key_refused", "key_unchecked", "key_wrong", "limit_wrong", "not_kept", "not_understood", "not_yet",
         "simulated_about", "word_wrong",
     ];
-    let refused = |status, code: &str, message: &str| Trouble::Refused { status, code: code.into(), message: message.into() };
-    let gone = ["the hand is not running. Run phone/ios/start", "the hand is of another version. Run phone/ios/start again", "it takes too long"];
-    let troubles: Vec<Trouble> = gone
-        .map(|why| Trouble::Gone(why.into()))
-        .into_iter()
-        .chain([refused(401, "no_token", ""), refused(423, "locked", ""), refused(500, "failed", "the system refused")])
-        .collect();
+    let troubles = troubles();
     for lang in [Locale::En, Locale::Es] {
         let key = "Right Ctrl";
         let said = |text: &str| words::of_the_phone(text, lang, key);

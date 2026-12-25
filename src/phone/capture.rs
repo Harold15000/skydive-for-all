@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use super::hands::{Asked, COMES_MS, DONE_MS, HOME, Hands, Moment, OLD_MS};
 use super::link::{Link, Look, Shot};
-use super::{SETTLE_MS, guard, is_own, jpeg};
+use super::{AWAY_MS, SETTLE_MS, guard, is_own, jpeg};
 use crate::core::capture::{Capture, Shared, Trouble};
 use crate::core::captures::{Captures, Displays};
 use crate::core::clock::{now_ms, sleep_ms};
@@ -103,8 +103,8 @@ impl Displays for Phone {
         lost.set(now_ms());
         let watch = Watch::new(self.link.clone(), self.hands.clone(), lost.clone());
         let capture = Capture::start(monitor.clone(), self.error.clone(), self.idle_ms, move |shared| watch.run(shared));
-        let (looked_at, asked_since) = (Moment::default(), Moment::default());
-        Arc::new(Screen { capture, hands: self.hands.clone(), lost, idle_ms: self.idle_ms, looked_at, asked_since })
+        let [looked_at, seen_at, asked_since] = Default::default();
+        Arc::new(Screen { capture, hands: self.hands.clone(), lost, idle_ms: self.idle_ms, looked_at, seen_at, asked_since })
     }
 
     fn last_error(&self) -> Option<String> {
@@ -127,22 +127,29 @@ struct Screen {
     /// Since when there are no pictures, if that was after the last one.
     lost: Arc<Moment>,
     idle_ms: f64,
-    /// When the last image was asked for.
+    /// When the last image was asked for, and of when the last one that was given is.
     looked_at: Moment,
+    seen_at: Moment,
     /// Since when there was none, the last time that one was asked for and there was not.
     asked_since: Moment,
 }
 
 impl Screen {
+    fn is_leaving(&self) -> bool {
+        self.hands.is_leaving(self.seen_at.get())
+    }
+
     /// Since when there is no image of how the screen is now, and until when it is worth waiting for it. None: there is one.
     fn lacks(&self) -> Option<(f64, f64)> {
         let (pictured, lost, patience) = (self.hands.pictured_at(), self.lost.get(), self.hands.patience());
-        let is_past = |at: f64| now_ms() - at > AT_ONCE_MS;
+        let is_leaving = self.is_leaving();
+        // With nothing to see since this app was in front, there is nothing to go on with either.
+        let is_past = |at: f64| is_leaving && lost > pictured || now_ms() - at > AT_ONCE_MS;
         let last = self.hands.last();
         let since = last.as_ref().and_then(|last| last.done).unwrap_or_default().max(lost);
         match last {
             // Half a text, or an icon half way.
-            Some(Asked { at, done: None, .. }) if is_past(at) => Some((at, at + DONE_MS)),
+            Some(Asked { at, done: None, .. }) if is_past(at) => Some((at, at + if is_leaving { AWAY_MS } else { DONE_MS })),
             Some(Asked { done: Some(done), .. }) if done > pictured && is_past(done) => Some((since, since + patience)),
             _ if lost > pictured => Some((lost, lost + patience)),
             _ => self.hands.comes_by().map(|until| (since, until)),
@@ -171,15 +178,20 @@ impl FrameSource for Screen {
             {
                 sleep_ms(5.0);
                 lacks = self.lacks();
-                // Until this app is out of the way there is nothing to look at.
-                if most == COMES_MS && self.hands.is_leaving() {
+                // Until this app is out of the way there is nothing to look at. The one that comes can have to start again, which takes seconds, and
+                // the core has begun to count already how long it waits for its first image.
+                if most == COMES_MS && self.is_leaving() {
                     from = now_ms();
                 }
             }
         }
+        let pictured = self.hands.pictured_at();
         // It is taken once it is known to be good. The other way round, one could come in between, and the one of before would pass for it.
         let image = self.capture.latest().filter(|_| lacks.is_none());
         self.looked_at.set(now_ms());
+        if image.is_some() {
+            self.seen_at.set(pictured);
+        }
         image
     }
 
@@ -270,7 +282,9 @@ impl Watch {
             self.hands.lose(told.as_ref().is_err_and(|trouble| !trouble.is_passing()));
             let shot = told.map_err(|trouble| trouble.for_user())?;
             // Of another size, it is for the capture that there will be of the phone as it is turned now.
-            let view = if monitor(shot.look).is_as(&shared.monitor) { self.curtain.view(&shot) } else { None };
+            let is_of_another = !monitor(shot.look).is_as(&shared.monitor);
+            let is_on_the_way = shot.app == HOME && shot.under.is_none() && self.hands.is_on_the_way(shot.asked_at);
+            let view = if is_of_another || is_on_the_way { None } else { self.curtain.view(&shot) };
             let Some(view) = view else {
                 self.close(shared);
                 return Ok(());
@@ -871,6 +885,28 @@ mod tests {
         });
         assert!(waits.iter().any(|(is_there, _)| *is_there), "{waits:?}");
         assert!(waits.iter().all(|(_, waited)| *waited < COMES_MS + 200.0), "nobody is held for long: {waits:?}");
+    }
+
+    /// Only the first image after this app has gone from the front is waited for in one go. From then on, whoever asks can have everything else held.
+    #[test]
+    fn once_the_app_of_before_is_seen_nobody_is_held_for_long() {
+        const BUSY_MS: f64 = COMES_MS + 1_500.0;
+        let bench = bench();
+        bench.image();
+        // It is seen before it is still.
+        bench.fake.phone().slide(60_000.0);
+        bench.hands.put(Order::Away);
+        assert!(bench.hands.rest(false, 2_000.0));
+        sleep_ms(AT_ONCE_MS + 50.0);
+        bench.until(|b| b.frames.latest().is_some());
+        let from = now_ms();
+        bench.fake.phone().start_for(BUSY_MS);
+        while now_ms() < from + BUSY_MS {
+            let now = now_ms();
+            bench.frames.latest();
+            assert!(now_ms() - now < COMES_MS + 200.0, "{} ms", now_ms() - now);
+            sleep_ms(5.0);
+        }
     }
 
     /// The page that a touch brings can keep the phone busy after the first picture of it, and that one is not of now any more.

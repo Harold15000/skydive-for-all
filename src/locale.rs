@@ -173,6 +173,7 @@ const SPANISH: &[(&str, &str)] = &[
         "Windows.Graphics.Capture no está disponible en esta sesión",
     ),
     ("the iPhone is locked, or its notices are open", "el iPhone está bloqueado, o tiene abiertos los avisos"),
+    ("the iPhone did not answer in time", "el iPhone no contestó a tiempo"),
     (
         "the iPhone does not know this computer any more. Run phone/ios/start again",
         "el iPhone ya no conoce este ordenador. Ejecuta phone/ios/start otra vez",
@@ -191,6 +192,7 @@ const SPANISH_PREFIXES: &[(&str, &str)] = &[
     ("Screen capture did not start: ", "La captura de pantalla no arrancó: "),
     ("Local control did not start: ", "La entrada local no arrancó: "),
     ("the iPhone does not answer: ", "el iPhone no contesta: "),
+    ("the iPhone says: ", "el iPhone dice: "),
 ];
 
 impl Locale {
