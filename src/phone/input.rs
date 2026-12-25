@@ -7,8 +7,8 @@ use serde_json::json;
 
 use super::desktop::{PhoneDesktop, takes_text};
 use super::hands::{Failed, Hands};
-use super::link::{Element, Order, Trouble, mark};
-use super::scroll::{Scroll, along};
+use super::link::{Element, Finger, Order, Trouble, mark};
+use super::scroll::Scroll;
 use crate::core::clock::now_ms;
 use crate::core::commands::{KeyChord, Modifier, PUNCTUATION};
 use crate::core::gate::{InputAction, InputSink};
@@ -76,7 +76,16 @@ impl Drag {
     }
 
     fn order(self) -> Order {
-        Order::Touch { fingers: vec![along(&self.way, 0.0, if self.carries { CARRY } else { SWIPE })], on: self.on }
+        let [waits, moves, rests] = if self.carries { CARRY } else { SWIPE };
+        let steps = self.way.len().saturating_sub(1).max(1) as f64;
+        let mut finger: Finger = self.way.iter().enumerate().map(|(n, p)| (*p, waits + moves * n as f64 / steps)).collect();
+        if let (Some(first), Some(last)) = (self.way.first(), self.way.last()) {
+            finger.insert(0, (*first, 0.0));
+            finger.push((*last, waits + moves + rests));
+        }
+        // Where it does not wait it would be twice at the same time.
+        finger.dedup();
+        Order::Touch { fingers: vec![finger], on: self.on }
     }
 }
 

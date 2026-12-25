@@ -5,25 +5,26 @@
 use super::link::{Element, Finger, Link, Order, Trouble, mark};
 use crate::core::geometry::Point;
 
-/// How long the finger waits before it goes, how long it takes, and how long it is still before it goes up. A scroll stops where the finger
-/// does: without this last one, the page would go on by itself.
-const SWEEP: [f64; 3] = [0.0, 220.0, 90.0];
+/// What a finger goes before iOS knows that it moves the page, if it begins slowly. The page goes that much less, each time.
+const LOST: f64 = 12.0;
+/// When the finger has gone that far, when it gets to the end, when it has gone back a point from there and when it is there again, in ms.
+const SWEEP: [f64; 4] = [34.0, 200.0, 220.0, 240.0];
 /// How long the finger is up between two sweeps of the same scroll.
 const LIFT_MS: f64 = 60.0;
 
 /// How far a line of a scroll is.
 const LINE: f64 = 28.0;
-/// The most that a finger goes in one sweep.
+/// The most that the page goes in one sweep.
 const STRETCH: f64 = 420.0;
 const MOST_SWEEPS: f64 = 10.0;
 /// How close to the top and to the bottom it can be: beyond, the system takes the finger as one that calls its notices, or that goes to
 /// the home screen.
 const TOP: f64 = 60.0;
 const BOTTOM: f64 = 40.0;
-/// A finger that goes up this close to the button where it went down still presses it. Where nothing says that it moves, one that goes less
-/// than this could be taken for a touch.
-const SLIPS: f64 = 70.0;
-/// What it gets to go if it cannot begin where it was asked for, at least and at most: with less, it does not get out of a row.
+/// A finger that goes up 70 points from the button where it went down, or less, still presses it. Where nothing says that it moves, one
+/// that goes less than that could be taken for a touch. This is what the page goes with one that gets away.
+const AWAY: f64 = 70.0 - LOST;
+/// What the page gets to go if it cannot begin where it was asked for, at least and at most: with less, it does not get out of a row.
 const ROOM: [f64; 2] = [130.0, 200.0];
 /// Where it cannot begin, the next place is this far, towards the middle of the screen: what does not move with the page is by the edges.
 const STEP: f64 = 48.0;
@@ -70,7 +71,7 @@ impl Scroll {
             if there.iter().any(moves) || (is_bare && p == self.at) {
                 return Ok(self.sweeps(p, &there, free.room(y)));
             }
-            if is_bare && free.room(y) >= SLIPS {
+            if is_bare && free.room(y) >= AWAY {
                 bare.get_or_insert((p, there, free.room(y)));
             }
             let next = free.with(self.room(), y + step);
@@ -105,11 +106,21 @@ impl Scroll {
         let times = (way / room.min(STRETCH)).ceil().min(MOST_SWEEPS);
         // Each of them gets out of the button that it begins on.
         let far = (way / times).max(least).min(room);
-        let to = Point::new(p.x, if self.lines > 0 { p.y - far } else { p.y + far });
-        let every = SWEEP.iter().sum::<f64>() + LIFT_MS;
-        let fingers = (0..times as usize).map(|n| along(&[p, to], n as f64 * every, SWEEP)).collect();
+        let by = if self.lines > 0 { -far } else { far };
+        let fingers = (0..times as usize).map(|n| sweep(p, by, n as f64 * (SWEEP[3] + LIFT_MS))).collect();
         Order::Touch { fingers, on: mark(there).cloned() }
     }
+}
+
+/// A finger that goes down here at `from` ms and moves the page this far, up if it is less than zero.
+///
+/// It trembles before it goes up, and that is what stops the page there. To be still would not: iOS hears nothing of a finger that is
+/// still, and the page would go on by itself as fast as it went.
+fn sweep(p: Point, by: f64, from: f64) -> Finger {
+    let at = |far: f64, ms: f64| (Point::new(p.x, p.y + far.copysign(by)), from + ms);
+    let end = LOST + by.abs();
+    let [slow, there, back, again] = SWEEP;
+    vec![at(0.0, 0.0), at(LOST, slow), at(end, there), at(end - 1.0, back), at(end, again)]
 }
 
 /// The part of the screen where the finger can be, and which way it goes.
@@ -120,14 +131,16 @@ struct Free {
 }
 
 impl Free {
-    /// How far it can go from here.
+    /// How far the page can go with a finger that goes down here.
     fn room(&self, y: f64) -> f64 {
-        if self.goes_up { y.min(self.bottom) - self.top } else { self.bottom - y.max(self.top) }
+        let way = if self.goes_up { y.min(self.bottom) - self.top } else { self.bottom - y.max(self.top) };
+        way - LOST
     }
 
-    /// The closest place to this one from which it can go this far, if there is any.
+    /// The closest place to this one from which the page can go this far, if there is any.
     fn with(&self, room: f64, y: f64) -> f64 {
-        if self.goes_up { y.max(self.top + room).min(self.bottom) } else { y.min(self.bottom - room).max(self.top) }
+        let way = room + LOST;
+        if self.goes_up { y.max(self.top + way).min(self.bottom) } else { y.min(self.bottom - way).max(self.top) }
     }
 }
 
@@ -140,31 +153,17 @@ fn is_keyboard(e: &Element) -> bool {
     matches!(e.role.as_str(), "Key" | "Keyboard")
 }
 
-/// The least that a finger that goes down here has to go for nothing to be pressed.
+/// The least that the page has to go for a finger that goes down here to press nothing.
 fn least(there: &[Element], y: f64, goes_up: bool) -> f64 {
     const PRESSED: [&str; 7] = ["Button", "Hyperlink", "MenuItem", "CheckBox", "RadioButton", "TabItem", "ComboBox"];
-    let out = |e: &Element| SLIPS + if goes_up { y - e.frame.y } else { e.frame.max_y() - y };
-    let any = if there.iter().any(moves) { LINE } else { SLIPS };
+    let out = |e: &Element| AWAY + if goes_up { y - e.frame.y } else { e.frame.max_y() - y };
+    let any = if there.iter().any(moves) { LINE } else { AWAY };
     there.iter().filter(|e| PRESSED.contains(&e.role.as_str())).map(out).fold(any, f64::max)
 }
 
 /// Wherever it could begin there are keys, or buttons that do not move.
 fn nowhere() -> Trouble {
     Trouble::Refused { status: 422, code: "nowhere".into(), message: "there is nothing to scroll there".into() }
-}
-
-/// A finger that goes down at `from` ms at the first of these points, passes by the others and goes up at the last one.
-pub fn along(way: &[Point], from: f64, [waits, moves, rests]: [f64; 3]) -> Finger {
-    let steps = way.len().saturating_sub(1).max(1) as f64;
-    let at = |n: usize| from + waits + moves * n as f64 / steps;
-    let mut finger: Finger = way.iter().enumerate().map(|(n, p)| (*p, at(n))).collect();
-    if let (Some(first), Some(last)) = (way.first(), way.last()) {
-        finger.insert(0, (*first, from));
-        finger.push((*last, from + waits + moves + rests));
-    }
-    // Where it does not wait it would be twice at the same time.
-    finger.dedup();
-    finger
 }
 
 #[cfg(test)]
@@ -204,11 +203,14 @@ mod tests {
         let scroll = Scroll { at: Point::new(200.0, y), lines, there: there(y) };
         let went = scroll.on(high, at).map(|order| {
             let Order::Touch { fingers, .. } = order else { panic!("{order:?}") };
+            let way = if lines > 0 { -1.0 } else { 1.0 };
             for (n, finger) in fingers.iter().enumerate() {
-                assert_eq!((finger.len(), finger[0].1, finger[2].1), (3, n as f64 * 370.0, n as f64 * 370.0 + 310.0));
-                assert_eq!((finger[1].0, finger[0].0.x), (finger[2].0, 200.0), "it is still at the end");
+                let (from, to) = (finger[0].0.y, finger[4].0.y);
+                let went: Vec<_> = finger.iter().map(|(p, ms)| (p.x, p.y, ms - n as f64 * 300.0)).collect();
+                let is_slow_and_trembles = [(from, 0.0), (from + way * 12.0, 34.0), (to, 200.0), (to - way, 220.0), (to, 240.0)];
+                assert_eq!(went, is_slow_and_trembles.map(|(y, ms)| (200.0, y, ms)));
             }
-            fingers.iter().map(|finger| (finger[0].0.y, finger[2].0.y)).collect()
+            fingers.iter().map(|finger| (finger[0].0.y, finger[4].0.y)).collect()
         });
         (went, looked.into_inner())
     }
@@ -232,62 +234,63 @@ mod tests {
     #[test]
     fn a_long_scroll_is_several_sweeps_away_from_the_edges() {
         let all = |y: f64, lines: i32| goes(y, lines, |_| vec![list()]);
-        // The one by default, and the most that can be asked for.
-        assert_eq!(all(437.0, 5), [(437.0, 297.0)]);
-        assert_eq!(all(480.0, 30), [(480.0, 60.0); 2]);
-        assert_eq!(all(437.0, -15), [(437.0, 647.0); 2]);
+        // The one by default, and the most that can be asked for. A finger goes 12 points more than the page, each time.
+        assert_eq!(all(437.0, 5), [(437.0, 285.0)]);
+        assert_eq!(all(492.0, 30), [(492.0, 60.0); 2]);
+        assert_eq!(all(491.0, 30), [(491.0, 199.0); 3]);
+        assert_eq!(all(437.0, -15), [(437.0, 659.0); 2]);
         // By the edge that the finger goes to, it begins with room to go.
-        assert_eq!(all(20.0, 3), [(190.0, 106.0)]);
-        assert_eq!(all(870.0, -30), [(634.0, 802.0); 5]);
-        assert_eq!(all(870.0, 1), [(834.0, 806.0)], "and it never goes down where the home screen is called");
+        assert_eq!(all(20.0, 3), [(202.0, 106.0)]);
+        assert_eq!(all(870.0, -30), [(622.0, 802.0); 5]);
+        assert_eq!(all(870.0, 1), [(834.0, 794.0)], "and it never goes down where the home screen is called");
         // On its side there is less than half of it.
-        assert_eq!(goes_on(402.0, 200.0, 30, |_| vec![list()]).0, Ok(vec![(260.0, 92.0); 5]));
+        assert_eq!(goes_on(402.0, 200.0, 30, |_| vec![list()]).0, Ok(vec![(272.0, 92.0); 5]));
     }
 
     /// What is there was looked at when it was asked for.
     #[test]
     fn a_scroll_that_begins_where_it_was_asked_for_asks_nothing_else() {
         assert_eq!(goes_on(HIGH, 437.0, 5, |_| vec![list()]).1, [0.0; 0]);
-        assert_eq!(goes_on(HIGH, 437.0, 5, |_| vec![]), (Ok(vec![(437.0, 297.0)]), vec![]), "an app can draw all that it has by itself");
-        assert_eq!(goes_on(HIGH, 800.0, -3, |_| vec![list()]).1, [704.0], "from any other place, once");
+        assert_eq!(goes_on(HIGH, 437.0, 5, |_| vec![]), (Ok(vec![(437.0, 285.0)]), vec![]), "an app can draw all that it has by itself");
+        assert_eq!(goes_on(HIGH, 800.0, -3, |_| vec![list()]).1, [692.0], "from any other place, once");
     }
 
     /// iOS presses a button though the finger has left it, if it goes up near it.
     #[test]
     fn a_short_scroll_does_not_press_the_button_that_it_begins_on() {
         let end = |lines: i32, role: &str| goes(725.0, lines, |_| vec![element(role, 700.0, 750.0), list()])[0].1;
-        assert_eq!((end(1, "ListItem"), end(-1, "ListItem")), (697.0, 753.0), "a row goes with its list");
+        assert_eq!((end(1, "ListItem"), end(-1, "ListItem")), (685.0, 765.0), "a row goes with its list");
         assert_eq!((end(1, "Button"), end(-1, "Button")), (630.0, 820.0));
-        assert_eq!(end(10, "Button"), 725.0 - 280.0, "one that goes farther is as it was asked for");
+        assert_eq!(end(10, "Button"), 725.0 - 292.0, "one that goes farther is as it was asked for");
         // Where nothing says that it moves, it could be a touch.
         assert_eq!(goes(437.0, 1, |_| vec![]), [(437.0, 367.0)]);
         // Each of the sweeps gets out of it.
-        assert_eq!(goes(480.0, 16, |_| vec![list()]), [(480.0, 256.0); 2]);
+        assert_eq!(goes(480.0, 16, |_| vec![list()]), [(480.0, 244.0); 2]);
         assert_eq!(goes(480.0, 16, |_| vec![element("Button", 300.0, 500.0), list()]), [(480.0, 230.0); 2]);
     }
 
     /// It would open its menu as soon as it is touched.
     #[test]
     fn a_scroll_does_not_begin_on_what_does_not_move_with_the_page() {
-        assert_eq!(goes(800.0, -3, over("Button", 690.0, 740.0)), [(656.0, 740.0)]);
-        assert_eq!(goes(870.0, 1, over("TabItem", 791.0, 874.0)), [(786.0, 758.0)]);
+        assert_eq!(goes(800.0, -3, over("Button", 690.0, 740.0)), [(644.0, 740.0)]);
+        assert_eq!(goes(870.0, 1, over("TabItem", 791.0, 874.0)), [(786.0, 746.0)]);
         // Also if it was asked for there.
-        assert_eq!(goes(820.0, 5, over("TabItem", 791.0, 874.0)), [(772.0, 632.0)]);
-        assert_eq!(goes(820.0, -5, over("TabItem", 791.0, 874.0)), [(694.0, 834.0)], "with room to go");
-        assert_eq!(goes(82.0, 1, over("Button", 60.0, 104.0)), [(190.0, 162.0)]);
+        assert_eq!(goes(820.0, 5, over("TabItem", 791.0, 874.0)), [(772.0, 620.0)]);
+        assert_eq!(goes(820.0, -5, over("TabItem", 791.0, 874.0)), [(682.0, 834.0)], "with room to go");
+        assert_eq!(goes(82.0, 1, over("Button", 60.0, 104.0)), [(202.0, 162.0)]);
         // The title of a page is no button, and does not move either.
-        assert_eq!(goes(20.0, 1, over("Text", 60.0, 200.0)), [(238.0, 210.0)]);
+        assert_eq!(goes(20.0, 1, over("Text", 60.0, 220.0)), [(250.0, 210.0)]);
     }
 
     #[test]
     fn a_scroll_does_not_begin_on_the_keyboard() {
         let keys = |y: f64| if y < 568.0 { vec![list()] } else { vec![element("Key", 690.0, 752.0), element("Keyboard", 568.0, HIGH)] };
-        assert_eq!(goes(700.0, 5, keys), [(558.0, 418.0)]);
-        assert_eq!(goes(700.0, -5, keys), [(418.0, 558.0)]);
-        assert_eq!(goes(560.0, -5, keys), [(560.0, 700.0)], "a finger that is down already writes nothing");
+        assert_eq!(goes(700.0, 5, keys), [(558.0, 406.0)]);
+        assert_eq!(goes(700.0, -5, keys), [(406.0, 558.0)]);
+        assert_eq!(goes(560.0, -5, keys), [(560.0, 712.0)], "a finger that is down already writes nothing");
         // What the app puts above it does not move.
         let field = |y: f64| if (508.0..568.0).contains(&y) { vec![element("Edit", 508.0, 568.0)] } else { keys(y) };
-        assert_eq!(goes(700.0, 5, field), [(462.0, 322.0)]);
+        assert_eq!(goes(700.0, 5, field), [(462.0, 310.0)]);
     }
 
     #[test]

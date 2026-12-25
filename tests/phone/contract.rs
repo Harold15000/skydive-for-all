@@ -344,8 +344,11 @@ fn a_finger_can_go_down_several_times_in_a_gesture() {
     phone.show(vec![Item::list("Lines", [0.0, 100.0, 402.0, 600.0], 3000.0)]);
     drop(phone);
     let mut line = Line::with(&fake);
-    // Each one stops before it goes up: nothing goes on by itself.
-    let up = |from: f64, way: f64| json!([[200.0, 600.0, from], [200.0, 600.0 - way, from + 20.0], [200.0, 600.0 - way, from + 80.0]]);
+    // Each one trembles before it goes up: nothing goes on by itself. And each loses what it goes at the beginning.
+    let up = |from: f64, way: f64| {
+        let end = 600.0 - 12.0 - way;
+        json!([[200.0, 600.0, from], [200.0, end, from + 20.0], [200.0, end + 1.0, from + 40.0], [200.0, end, from + 60.0]])
+    };
     let mut moved = |fingers: Value| {
         let before = fake.phone().item("Lines").offset;
         assert_eq!(line.order("/v1/touch", json!({"fingers": fingers})).status, 200);
@@ -562,11 +565,12 @@ fn it_tells_one_gesture_from_another() {
     does(json!([tap(0.0)]));
     does(json!([tap(0.0), tap(120.0)]));
     does(json!([[[200, 130, 0], [200, 130, 700]]]));
-    does(json!([[[200, 400, 0], [200, 250, 200], [200, 250, 300]]]));
-    assert_eq!(fake.phone().item("Rows").offset, 150.0);
+    does(json!([[[200, 400, 0], [200, 238, 200], [200, 239, 220], [200, 238, 240]]]));
+    assert_eq!(fake.phone().item("Rows").offset, 150.0, "the first 12 points move nothing");
     assert_eq!(fake.phone().item("Row 3").frame[1], 130.0);
-    // It goes on by itself if the finger does not stop, and it ends where there is no more.
-    does(json!([[[200, 400, 0], [200, 200, 200]]]));
+    // It goes on by itself if the finger was fast the last time that it moved, though it waits before it goes up. And it ends where there
+    // is no more.
+    does(json!([[[200, 400, 0], [200, 188, 200], [200, 188, 300]]]));
     assert!(fake.wait_for(|phone| phone.item("Rows").offset == 450.0));
     does(json!([[[200, 490, 0], [200, 0, 200]]]));
     assert_eq!(fake.phone().item("Rows").offset, 800.0);
@@ -590,7 +594,7 @@ fn a_finger_that_goes_up_near_the_button_where_it_went_down_presses_it() {
     }
     let mut line = Line::with(&fake);
     let mut presses = |from: [i32; 2], to: [i32; 2]| {
-        let finger = json!([[from[0], from[1], 0], [to[0], to[1], 220], [to[0], to[1], 310]]);
+        let finger = json!([[from[0], from[1], 0], [to[0], to[1], 200], [to[0], to[1] + 1, 220], [to[0], to[1], 240]]);
         assert_eq!(line.order("/v1/touch", json!({"fingers": [finger]})).status, 200);
         let is_pressed = !fake.phone().over.is_empty();
         fake.phone().dismiss();
@@ -599,7 +603,7 @@ fn a_finger_that_goes_up_near_the_button_where_it_went_down_presses_it() {
     assert!(presses([340, 82], [340, 170]) && presses([340, 82], [240, 82]));
     assert!(!presses([340, 82], [340, 180]) && !presses([340, 82], [220, 82]));
     assert!(!presses([340, 420], [340, 380]), "a list takes the finger with it");
-    assert_eq!(fake.phone().item("Rows").offset, 40.0);
+    assert_eq!(fake.phone().item("Rows").offset, 28.0);
 }
 
 #[test]

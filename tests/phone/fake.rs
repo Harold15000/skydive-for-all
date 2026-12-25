@@ -75,8 +75,11 @@ const STRAYS: f64 = 10.0;
 const HOLDS_MS: f64 = 500.0;
 /// The most between the two taps of a double one.
 const TWICE_MS: f64 = 350.0;
-/// A finger that is still for less than this before it goes up leaves what it moved sliding.
-const RESTS_MS: f64 = 50.0;
+/// What a finger goes before iOS knows that it moves a page: the page does not go that far.
+const LOST: f64 = 12.0;
+/// A finger that was faster than this the last time that it moved, in points each millisecond, leaves what it moved sliding. To be still
+/// before it goes up does not change that: iOS hears nothing of a finger that is still.
+const STOPS: f64 = 0.1;
 /// A button that does not move with the finger is still pressed if that goes up this close to it.
 const SLIPS: f64 = 70.0;
 
@@ -785,7 +788,8 @@ impl Phone {
                         // The ones that come after the first come down on what that one has brought.
                         let there = if n == 0 { reached.to_vec() } else { self.at(x, y) };
                         if there.iter().any(Item::moves) {
-                            self.swiped(&there, y - end[1], !rests(finger));
+                            let up = y - end[1];
+                            self.swiped(&there, up - up.clamp(-LOST, LOST), !stops(finger));
                         } else if there.iter().any(|i| i.is_pressed_from(end)) {
                             self.touched(&there, end);
                         }
@@ -848,7 +852,7 @@ impl Phone {
         }
     }
 
-    /// The finger went up this much. One that does not stop before it lifts leaves the list going on by itself.
+    /// The page went up this much with the finger. One that does not stop before it lifts leaves it going on by itself.
     fn swiped(&mut self, reached: &[Item], up: f64, is_flung: bool) {
         let Some(list) = reached.iter().find(|i| i.inside > i.frame[3]).map(|i| i.id.clone()) else { return };
         self.scroll(&list, up);
@@ -1238,11 +1242,11 @@ fn ends(finger: &[[f64; 3]]) -> ([f64; 2], [f64; 2]) {
     (place(finger[0]), place(finger[finger.len() - 1]))
 }
 
-/// Whether the finger is still for a while before it goes up.
-fn rests(finger: &[[f64; 3]]) -> bool {
-    let last = finger[finger.len() - 1];
-    let since = finger.iter().rev().take_while(|p| (p[0], p[1]) == (last[0], last[1])).last();
-    since.is_some_and(|since| last[2] - since[2] >= RESTS_MS)
+/// Whether what it moves stays where the finger goes up.
+fn stops(finger: &[[f64; 3]]) -> bool {
+    let far = |two: &[[f64; 3]]| (two[1][0] - two[0][0]).hypot(two[1][1] - two[0][1]);
+    let last = finger.windows(2).rev().find(|two| far(two) > 0.0);
+    last.is_none_or(|two| far(two) / (two[1][2] - two[0][2]).max(1.0) <= STOPS)
 }
 
 /// What iOS would take it for.
