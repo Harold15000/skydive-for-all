@@ -207,13 +207,13 @@ struct Watch {
     /// What is shown now, and when the first picture with it was asked for.
     shown: Option<(View, f64)>,
     page: Page,
-    opening: Opening,
+    front: Front,
 }
 
 impl Watch {
     fn new(link: Arc<Link>, hands: Arc<Hands>, lost: Arc<Lost>) -> Watch {
         let curtain = Curtain { link: link.clone(), cleared: HashSet::new(), nameless: None, hidden: None };
-        Watch { link, hands, lost, curtain, hash: None, shown: None, page: Page::default(), opening: Opening::default() }
+        Watch { link, hands, lost, curtain, hash: None, shown: None, page: Page::default(), front: Front::default() }
     }
 
     fn run(mut self, shared: &Shared) {
@@ -255,15 +255,18 @@ impl Watch {
             self.hash = None;
         };
         let at = shot.asked_at;
+        let is_grey = view == View::Grey;
         if !self.is_shown(&view) {
             let image = match &shot.jpeg {
-                Some(jpeg) if view != View::Grey => painted(jpeg, &shot)?,
+                Some(jpeg) if !is_grey => painted(jpeg, &shot)?,
                 _ => Bgra::filled(shared.monitor.width, shared.monitor.height, GREY, GREY, GREY),
             };
-            let keyboard = shot.keyboard.filter(|_| view != View::Grey);
+            let keyboard = shot.keyboard.filter(|_| !is_grey);
             shared.show_as(image, at, 0.0, |cells| self.page.see(cells, &shot, keyboard));
             self.shown = Some((view, at));
         }
+        // Nothing else is going to be seen of one that is hidden.
+        self.front.see(&shot, self.page.is_empty && !is_grey);
         let known = self.known_until(&shot);
         self.hands.show(at, known.err().unwrap_or_default());
         if let Ok(until) = known {
@@ -286,15 +289,20 @@ impl Watch {
     }
 
     /// Until when what is shown is good, if this is the last picture that has come. Otherwise it is not known if it is of after the last
-    /// thing that was asked of the phone, and what it says is until when it is worth waiting for that, if it is something that opens.
-    fn known_until(&mut self, shot: &Shot) -> Result<f64, f64> {
+    /// thing that was asked of the phone, and what it says is until when it is worth waiting for that, if an app is on its way.
+    fn known_until(&self, shot: &Shot) -> Result<f64, f64> {
         let at = shot.asked_at;
+        // Whatever has brought it: a link or an icon opens an app too, and so does the person.
+        let filled = self.front.filled(at)?;
         let Some(last) = self.hands.last() else { return Ok(at) };
         if !self.hands.has_settled(&last) {
             let since = self.shown.as_ref().map_or(at, |(_, since)| *since);
             let Some(done) = last.done.filter(|done| *done <= at) else { return Err(0.0) };
             if let Some(id) = &last.opens {
-                let there = self.opening.there(shot, id, last.at, done, self.page.is_empty)?;
+                let there = if self.front.is(id, shot) { filled.max(done) } else { done + NEVER_COMES_MS };
+                if at < there {
+                    return Err(there);
+                }
                 if at - since.max(there) < OPENED_MS && at - there < MOVES_MS {
                     return Err(there + FADES_MS);
                 }
@@ -329,34 +337,35 @@ impl Watch {
     }
 }
 
-/// How what was opened last comes, as the pictures say it.
+/// The app in front, as the pictures show it.
 #[derive(Default)]
-struct Opening {
-    /// When it was asked for. With another one, this begins again.
-    of: f64,
-    /// The first picture with it in front, and the first one with something in it too.
-    came: Option<f64>,
-    there: Option<f64>,
+struct Front {
+    app: String,
+    /// The first picture with it, and the first one with something in it too.
+    came: f64,
+    filled: Option<f64>,
 }
 
-impl Opening {
-    /// Since when it is there, or until when it is worth waiting for it. The phone says that it is `done` before it comes, and the page of
-    /// before goes on meanwhile. An app that was closed is then empty for a while.
-    fn there(&mut self, shot: &Shot, id: &str, asked: f64, done: f64, is_empty: bool) -> Result<f64, f64> {
-        if self.of != asked {
-            *self = Opening { of: asked, ..Opening::default() };
+impl Front {
+    fn see(&mut self, shot: &Shot, is_empty: bool) {
+        if self.app != shot.app {
+            *self = Front { app: shot.app.clone(), came: shot.asked_at, filled: None };
         }
-        let at = shot.asked_at;
+        if self.filled.is_none() && (!is_empty || self.app == HOME) {
+            self.filled = Some(shot.asked_at);
+        }
+    }
+
+    /// Since when there is something in it, or until when it is worth waiting for that. An app that was closed is empty for a while.
+    fn filled(&self, at: f64) -> Result<f64, f64> {
+        let by = self.came + EMPTY_MS;
+        self.filled.or((at >= by).then_some(by)).ok_or(by)
+    }
+
+    /// Whether it is this one, also with a notice of the system over it.
+    fn is(&self, id: &str, shot: &Shot) -> bool {
         let is_it = |app: &String| app.eq_ignore_ascii_case(id);
-        if self.came.is_none() && (is_it(&shot.app) || shot.under.as_ref().is_some_and(is_it)) {
-            self.came = Some(at);
-        }
-        let until = self.came.map_or(done + NEVER_COMES_MS, |came| came + EMPTY_MS);
-        let is_there = self.came.is_some() && (!is_empty || id == HOME);
-        if self.there.is_none() && (is_there || at >= until) {
-            self.there = Some(at);
-        }
-        self.there.ok_or(until)
+        is_it(&self.app) || shot.under.as_ref().is_some_and(is_it)
     }
 }
 
@@ -1085,6 +1094,24 @@ mod tests {
     }
 
     /// iOS puts a page with nothing in it in the place of an app while it starts, and it is still.
+    #[test]
+    fn an_app_that_a_touch_opens_is_not_looked_at_while_it_is_empty_either() {
+        let bench = bench();
+        bench.fake.phone().when_touched("Done", |phone| {
+            phone.open(REMINDERS);
+            phone.show(Vec::new());
+            phone.later(1_000.0, |phone| phone.show(vec![Item::button("Later", TITLE)]));
+        });
+        bench.image();
+        bench.hands.put(tap(DONE));
+        let from = now_ms();
+        let frame = settled(&*bench.frames, from + SETTLE_MS, None, 600.0, &|| false);
+        let frame = frame.or_else(|| (0..3).find_map(|_| bench.frames.latest())).unwrap();
+        assert!(is_alike(corner(&frame, TITLE), colour("Later")), "it is empty after {} ms", now_ms() - from);
+        assert!(now_ms() - from < 1_800.0, "{}", now_ms() - from);
+    }
+
+    /// The same, if it was opened by its name.
     #[test]
     fn an_app_that_starts_is_not_looked_at_while_it_is_empty() {
         for (comes, fills) in [(20.0, 700.0), (MOVES_MS + 300.0, 900.0)] {

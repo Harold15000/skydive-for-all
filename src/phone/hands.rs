@@ -179,7 +179,7 @@ pub struct Hands {
     settled: Moment,
     /// When the last picture that came was asked for.
     pictured: Moment,
-    /// Until when it is worth waiting for a better one, since what was opened last is still on its way.
+    /// Until when it is worth waiting for a better one, since an app is still on its way.
     comes_by: Moment,
     /// When it was said that nothing that was asked for was wanted any more.
     forgotten: Moment,
@@ -267,17 +267,18 @@ impl Hands {
         queue.waiting.back().or(queue.doing.as_ref()).map(|entry| entry.asked(None)).or_else(|| queue.finished.clone())
     }
 
-    /// What is shown is as it was when this picture was asked for. The capture says it. `comes_by`: what was opened last is not there yet, and
+    /// What is shown is as it was when this picture was asked for. The capture says it. `comes_by`: the app that comes is not there yet, and
     /// it is worth waiting for it until then. Otherwise, 0.
     pub fn show(&self, at: f64, comes_by: f64) {
         self.comes_by.set(comes_by);
         self.pictured.set(at);
     }
 
-    /// Until when what was opened last is waited for, if it is not there yet.
+    /// Until when an app that comes is waited for, if it is not there yet and nothing else was asked for since the last picture.
     pub fn comes_by(&self) -> Option<f64> {
         let until = self.comes_by.get();
-        self.last().filter(|last| last.opens.is_some() && now_ms() < until).map(|_| until)
+        let is_last = || self.last().is_none_or(|last| last.at <= self.pictured_at());
+        (now_ms() < until && is_last()).then_some(until)
     }
 
     /// When the picture that is shown was asked for.
