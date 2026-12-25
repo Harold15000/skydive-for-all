@@ -11,6 +11,15 @@ use crate::core::model::{ModelError, ReplySink};
 /// What ends a reply, for good or not. With it comes what the reply cost, if it cost anything.
 pub const LAST_EVENTS: [&str; 4] = ["response.completed", "response.failed", "response.incomplete", "error"];
 
+/// Events without a word that a reply can have between two of them. A whole one has about ten in all.
+const MOST_WITHOUT_A_WORD: usize = 1_000;
+
+/// Whether a reply of at most `most` tokens has sent more events than it can have: almost each one brings one of them. It does not
+/// keep to its limit, so it is not going to end, and only closing its connection stops it.
+pub fn is_endless(events: usize, most: usize) -> bool {
+    events > most + MOST_WITHOUT_A_WORD
+}
+
 /// Tokens in a reply.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Usage {
@@ -70,6 +79,7 @@ pub fn error(code: &str) -> ModelError {
         "redirect_refused" => "OpenAI answered with a redirect, which is not followed.",
         "budget_spent" => "Spending limit reached. Raise it in Settings.",
         "spend_unreadable" => "What was spent cannot be read (spend.jsonl), so the limit cannot be kept. Try again in a moment.",
+        "endless_reply" => "OpenAI's answer did not end. Try again.",
         "paused" => "The app is paused.",
         _ => "Could not read the model's answer.",
     };
@@ -157,6 +167,10 @@ pub struct Reply {
     /// The message and the part of it to which the last text belongs, and whether the server sent it in full.
     source: (Option<String>, Option<i64>),
     is_whole: bool,
+    /// The server closed a message before its end. Why, only the end of the reply says.
+    is_cut: bool,
+    /// Events since the last word.
+    wordless: usize,
 }
 
 impl Reply {
@@ -171,9 +185,13 @@ impl Reply {
     pub fn take(&mut self, event: &Value, log: &Log, sink: &mut dyn ReplySink) -> Result<bool, ModelError> {
         let response = event.get("response");
         let kind = event["type"].as_str();
+        let has_words = kind == Some("response.output_text.delta") && event["delta"].as_str().is_some_and(|text| !text.trim().is_empty());
+        self.wordless = if has_words { 0 } else { self.wordless + 1 };
         self.has_begun |= !matches!(kind, Some("response.created" | "response.queued" | "response.in_progress"));
         match kind {
             Some("response.created") => log.write("request_accepted", json!({})),
+            // Nothing runs after a message that was cut.
+            Some("response.output_text.delta" | "response.completed") if self.is_cut => return Err(error("stream_ended")),
             Some("response.output_text.delta") => {
                 let next = (event["item_id"].as_str().map(str::to_string), event["content_index"].as_i64());
                 if next != self.source {
@@ -197,9 +215,7 @@ impl Reply {
             Some("response.output_item.done") => {
                 let item = &event["item"];
                 if item["type"] == "message" {
-                    if item["status"] == "incomplete" {
-                        return Err(error("stream_ended"));
-                    }
+                    self.is_cut |= item["status"] == "incomplete";
                     self.is_whole = item["status"] == "completed" && item["id"].as_str() == self.source.0.as_deref();
                 }
             }
@@ -211,12 +227,16 @@ impl Reply {
                 log.write("response_done", done_fields(response));
                 return Ok(true);
             }
+            Some("response.incomplete") if event["response"]["incomplete_details"]["reason"] == "max_output_tokens" => {
+                return Err(error("endless_reply"));
+            }
             Some("response.failed" | "response.incomplete" | "error") => {
                 return Err(failure(error_code(event).as_deref()));
             }
             _ => {}
         }
-        Ok(false)
+        // It says nothing, and each event would put the clock of whoever waits for it back to zero.
+        if self.wordless > MOST_WITHOUT_A_WORD { Err(error("endless_reply")) } else { Ok(false) }
     }
 }
 

@@ -78,6 +78,15 @@ impl Default for ModelOptions {
     }
 }
 
+impl ModelOptions {
+    /// The most tokens that a reply can have, with what the model thinks before it. The longest of a thousand had 144, but one that
+    /// did not end went on for four minutes, and each token is paid. A limit that is too high counts against the tokens that an
+    /// account can ask for in a minute.
+    pub fn most_output(&self) -> usize {
+        if matches!(self.effort.as_str(), "none" | "low") { 6_000 } else { 25_000 }
+    }
+}
+
 /// The efforts the model accepts, from least to most.
 pub fn efforts(model: &str) -> &'static [&'static str] {
     match model {
@@ -222,6 +231,7 @@ impl Request {
             "model": self.options.model,
             "store": false,
             "input": input,
+            "max_output_tokens": self.options.most_output(),
             "reasoning": {"effort": self.options.effort},
             // Implicit: besides the point after the fixed block, one at the end of the last user message, so in a
             // chain each image is written once and then read from the cache.

@@ -507,6 +507,103 @@ fn a_reply_that_ends_badly_counts_its_tokens() {
     }
 }
 
+/// One line, and then events that say nothing, more than a reply can have.
+fn endless(event: &Value) -> Vec<Value> {
+    let mut events = vec![
+        json!({"type": "response.created", "response": {"id": "r"}}),
+        json!({"type": "response.output_text.delta", "item_id": "m1", "content_index": 0, "delta": "answer 56\n"}),
+        // Whoever leaves at the line has time to ask for something else.
+        json!({"type": "_wait", "ms": 300}),
+    ];
+    events.extend(std::iter::repeat_n(event.clone(), 8_000));
+    events
+}
+
+fn unheard_of() -> Value {
+    json!({"type": "response.unheard_of.delta", "item_id": "m2", "delta": "x"})
+}
+
+/// Seen on 25 December 2026: OpenAI wrote one line and went on sending events without a word, for four minutes, until the
+/// program was closed. Each event put the clock back to zero, so the task would have waited for ever.
+#[test]
+fn a_reply_that_goes_on_without_a_word_is_not_waited_for() {
+    let blank = json!({"type": "response.output_text.delta", "item_id": "m1", "content_index": 0, "delta": " \n"});
+    for (sockets, event) in [(true, unheard_of()), (false, unheard_of()), (true, blank.clone()), (false, blank)] {
+        let which = format!("{} (socket: {sockets})", event["type"]);
+        let fake = Fake::start(sockets, move |_| endless(&event));
+        let client = hurried(&fake, Arc::new(Spend::in_memory(0.0)));
+        let (result, _, sink) = ask(&client, &request(vec![Message::user("Instruction: x")], None));
+        let e = result.unwrap_err();
+        assert_eq!((e.code.as_str(), sink.lines), ("endless_reply", vec!["answer 56".to_string()]), "{which}");
+        assert_ne!(crate::locale::Locale::Es.message(&e.hint), e.hint, "in Spanish too");
+    }
+}
+
+/// What nobody reads any more is still read to its end, which says what it cost. One that has none is paid until its connection
+/// closes: there is no other way to stop it. It counts then as much as it was allowed to write.
+#[test]
+fn a_reply_that_is_left_and_does_not_end_is_cut() {
+    let paid = 1000.0 * 2e-6 + 4000.0 * 0.1e-6 + 10.0 * 10e-6;
+    let most = request(vec![], None).body(None, false)["max_output_tokens"].as_f64().unwrap_or(0.0) * 10e-6;
+    for sockets in [true, false] {
+        let fake = Fake::start(sockets, |body| match body.to_string().contains("Instruction: next") {
+            true => reply_events("resp", "done"),
+            false => endless(&unheard_of()),
+        });
+        let spend = Arc::new(Spend::in_memory(0.0));
+        let client = client(&fake, spend.clone());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut sink = LeaveAtLine(Collect::default(), cancel.clone());
+        let [first, next] = ["first", "next"].map(|words| request(vec![Message::user(format!("Instruction: {words}"))], None));
+        client.respond(&first, &Log::none(), &cancel, &ReplyBox::default(), &mut sink).unwrap();
+        // The next one goes in the same connection, which stays as long as somebody waits for something in it.
+        let (result, _, sink) = ask(&client, &next);
+        assert!(result.is_ok() && sink.lines == ["done"], "{result:?} (socket: {sockets})");
+        assert!(!sockets || fake.seen.paths.lock().unwrap().len() == 1, "it did not wait for the next one");
+        let started = now_ms();
+        while (fake.seen.open.load(Ordering::SeqCst) > 0 || spend.total() < paid + most) && now_ms() - started < 5000.0 {
+            sleep_ms(10.0);
+        }
+        assert_eq!(fake.seen.open.load(Ordering::SeqCst), 0, "it is still open (socket: {sockets})");
+        assert!(most > 0.0 && (spend.total() - paid - most).abs() < 1e-9, "{} (socket: {sockets})", spend.total());
+    }
+}
+
+/// Nobody waits for a reflection, so nobody would see that it does not end.
+#[test]
+fn a_reflection_that_does_not_end_is_cut() {
+    let fake = Fake::start(false, |_| endless(&unheard_of()));
+    let spend = Arc::new(Spend::in_memory(0.0));
+    let client = client(&fake, spend.clone());
+    let options = ModelOptions { tier: None, ..ModelOptions::default() };
+    let r = TextRequest { options, instructions: "i".into(), input: "x".into(), images: vec![], max_output: 100 };
+    assert_eq!(client.reflect(&r, &Log::none(), &AtomicBool::new(false)).unwrap_err().code, "endless_reply");
+    // At the normal tier, half as much.
+    assert!((spend.total() - 100.0 * 10e-6 / 2.0).abs() < 1e-9, "{}", spend.total());
+}
+
+/// Without a limit, one that does not end writes as much as the model can: 128,000 tokens, more than a dollar.
+#[test]
+fn a_reply_has_a_limit() {
+    let most = |effort: &str| {
+        let mut r = request(vec![], None);
+        r.options.effort = effort.into();
+        r.body(None, false)["max_output_tokens"].as_u64()
+    };
+    // What the model thinks is in it.
+    assert_eq!((most("low"), most("high")), (Some(6_000), Some(25_000)));
+    let usage = json!({"input_tokens": 1000, "output_tokens": 6000});
+    let cut = json!({"type": "response.incomplete", "response": {"id": "r", "incomplete_details": {"reason": "max_output_tokens"}, "usage": usage}});
+    for sockets in [true, false] {
+        let cut = cut.clone();
+        let fake = Fake::start(sockets, move |_| vec![json!({"type": "response.created", "response": {"id": "r"}}), cut.clone()]);
+        let spend = Arc::new(Spend::in_memory(0.0));
+        let (result, _, _) = ask(&client(&fake, spend.clone()), &request(vec![Message::user("Instruction: x")], None));
+        assert_eq!(result.unwrap_err().code, "endless_reply", "socket: {sockets}");
+        assert!((spend.total() - 1000.0 * 2e-6 - 6000.0 * 10e-6).abs() < 1e-9, "{} (socket: {sockets})", spend.total());
+    }
+}
+
 #[test]
 fn no_warm_up_right_after_a_task_request() {
     let fake = Fake::start(true, |_| reply_events("r", "done"));

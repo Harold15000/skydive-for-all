@@ -70,7 +70,11 @@ impl OpenAi {
         let on_last = Box::new(move |event: &Value| {
             count(&counted, "turn", event["response"]["model"].as_str().unwrap_or(&name), false, event);
         });
-        let socket = ResponsesSocket::new(timeouts, log, connect, on_last);
+        let cut = spend.clone();
+        let on_cut = Box::new(move |model: &str, most: usize| {
+            cut.add_cut("turn", model, false, most);
+        });
+        let socket = ResponsesSocket::new(timeouts, log, connect, on_last, on_cut);
         Ok(Arc::new_cyclic(|me| OpenAi {
             key,
             base,
@@ -174,7 +178,7 @@ impl OpenAi {
                         Err(e) => {
                             // A message that is cut closes before the reply does, and only the end of the reply says what it cost.
                             if !is_last {
-                                self.finish_unread(response, &request.options.model, log, "turn", false);
+                                self.finish_unread(response, &request.options.model, log, "turn", false, request.options.most_output());
                             }
                             return Err(e);
                         }
@@ -182,7 +186,7 @@ impl OpenAi {
                 }
                 Ok(None) => return Err(reply::error("stream_ended")),
                 Err(_) if cancel.load(Ordering::SeqCst) => {
-                    self.finish_unread(response, &request.options.model, log, "turn", false);
+                    self.finish_unread(response, &request.options.model, log, "turn", false, request.options.most_output());
                     return Ok(());
                 }
                 // Its connection closes here, which cancels it.
@@ -193,11 +197,13 @@ impl OpenAi {
     }
 
     /// A response that is no longer read (the task ended or stopped, or the reflection was cut) keeps being read
-    /// separately, without delivering anything, to track what it costs in spend and in the log, as the socket does.
-    fn finish_unread(&self, mut response: http::Response, model: &str, log: &Log, kind: &'static str, standard: bool) {
+    /// separately, without delivering anything, to track what it costs in spend and in the log, as the socket does. One that does
+    /// not end, although it has `most` tokens at the most, is cut.
+    fn finish_unread(&self, mut response: http::Response, model: &str, log: &Log, kind: &'static str, standard: bool, most: usize) {
         let (spend, model, log) = (self.spend.clone(), model.to_string(), log.clone());
         let _ = std::thread::Builder::new().name("rest".into()).spawn(move || {
             let never = AtomicBool::new(false);
+            let mut events = 0;
             while let Ok(Some(line)) = response.line(&never, 60_000.0) {
                 let Some(data) = line.strip_prefix("data:") else { continue };
                 let Ok(event) = serde_json::from_str::<Value>(data.trim()) else { continue };
@@ -205,6 +211,12 @@ impl OpenAi {
                     if event["type"] == "response.completed" {
                         reply::log_late(&log, &event["response"]);
                     }
+                    return;
+                }
+                events += 1;
+                if reply::is_endless(events, most) {
+                    log.write("reply_cut", json!({"most_tokens": most}));
+                    spend.add_cut(kind, &model, standard, most);
                     return;
                 }
             }
@@ -358,8 +370,9 @@ impl Model for OpenAi {
             let text = response.text(65_536, 5000.0);
             return Err(if cancel.load(Ordering::SeqCst) { cancelled() } else { reply::from_status(response.status, &text) });
         }
-        let model = request.options.model.clone();
+        let (model, most) = (request.options.model.clone(), request.max_output as usize);
         let mut text = String::new();
+        let mut events = 0;
         loop {
             match response.line(cancel, 60_000.0) {
                 Ok(Some(line)) => {
@@ -377,10 +390,15 @@ impl Model for OpenAi {
                         }
                         _ => {}
                     }
+                    events += 1;
+                    if reply::is_endless(events, most) {
+                        self.spend.add_cut("reflection", &model, standard, most);
+                        return Err(reply::error("endless_reply"));
+                    }
                 }
                 Ok(None) => return Err(reply::error("stream_ended")),
                 Err(_) if cancel.load(Ordering::SeqCst) => {
-                    self.finish_unread(response, &model, log, "reflection", standard);
+                    self.finish_unread(response, &model, log, "reflection", standard, most);
                     return Err(cancelled());
                 }
                 Err(e) => return Err(reply::error(if net::is_later(&e) { "timeout" } else { "stream_ended" })),

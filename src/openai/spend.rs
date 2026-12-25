@@ -149,6 +149,15 @@ impl Spend {
         self.append(entry, cost(usage) / 2.0)
     }
 
+    /// A response that did not end and was cut, so it never said what it cost: as much as it was allowed to write, which is the most.
+    pub fn add_cut(&self, kind: &str, model: &str, standard: bool, most: usize) -> f64 {
+        let mut entry = json!({"kind": kind, "model": model, "output_tokens": most, "estimated": true});
+        if standard {
+            entry["tier"] = json!("standard");
+        }
+        self.append(entry, most as f64 * OUTPUT * if standard { 0.5 } else { 1.0 })
+    }
+
     /// A transcribed phrase: by tokens if the server provides them, otherwise by seconds of audio sent.
     pub fn add_audio(&self, model: &str, seconds: f64, usage: Option<&Value>) -> f64 {
         let mut entry = json!({"kind": "transcription", "model": model, "audio_seconds": (seconds * 10.0).round() / 10.0});

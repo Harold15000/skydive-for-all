@@ -131,6 +131,7 @@ const SPANISH: &[(&str, &str)] = &[
     ("The app is paused.", "La app está en pausa."),
     ("The window of the settings could not be opened.", "No se pudo abrir la ventana de los ajustes."),
     ("Could not read the model's answer.", "La respuesta del modelo no se pudo leer."),
+    ("OpenAI's answer did not end. Try again.", "La respuesta de OpenAI no se acababa. Prueba otra vez."),
     ("Could not open the microphone.", "No se pudo abrir el micrófono."),
     ("The microphone stopped.", "El micrófono se paró."),
     ("The transcription service returned an error.", "El servicio de transcripción dio un error."),

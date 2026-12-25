@@ -281,6 +281,7 @@ fn with_nothing_set_the_request_is_the_one_of_always() {
                 {"type": "input_image", "image_url": frame.data_url(), "detail": "high"},
             ]},
         ],
+        "max_output_tokens": 6000,
         "reasoning": {"effort": "low"},
         "prompt_cache_options": {"mode": "implicit"},
         "service_tier": "fast",
