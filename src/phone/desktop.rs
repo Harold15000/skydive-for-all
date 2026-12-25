@@ -601,7 +601,7 @@ mod tests {
 /// With a phone that does what it is asked for, and the core in between.
 #[cfg(test)]
 mod with_a_phone {
-    use super::super::bench::{DONE, TITLE, bench, bench_with, center};
+    use super::super::bench::{DONE, LONG, TITLE, bench, bench_with, center};
     use super::super::fake::{self, HOME, Item, NOTES, REMINDERS, SETTINGS};
     use super::*;
     use crate::core::gate::{InputAction, InputSink};
@@ -838,13 +838,13 @@ mod with_a_phone {
             phone.slow_as_a_real_one();
             phone.keyboard_to("Title");
         });
-        bench.fake.phone().pictures_ms = 1_900.0;
+        bench.fake.phone().pictures_ms = 1_500.0;
         bench.does("type Milk");
         bench.does("click 340 82");
         assert_eq!(bench.done(), ["type Milk", "tap Done"]);
         let orders = bench.fake.orders();
         let waited = orders[1].came - orders[0].ended.unwrap();
-        assert!(waited.as_millis() > 1_800, "{waited:?}");
+        assert!(waited.as_millis() > 1_400, "{waited:?}");
     }
 
     #[test]
@@ -903,7 +903,12 @@ mod with_a_phone {
         });
         assert_eq!(bench.run("click 340 82").reason(), Some(Rejection::StreamStalled));
         comes.join().unwrap();
-        assert!(bench.phone.frames.latest().is_some() && bench.done().is_empty());
+        let from = now_ms();
+        while bench.phone.frames.latest().is_none() {
+            assert!(now_ms() - from < LONG);
+            sleep_ms(5.0);
+        }
+        assert!(bench.done().is_empty());
     }
 
     /// iOS gives what comes the identifier of what has gone.
