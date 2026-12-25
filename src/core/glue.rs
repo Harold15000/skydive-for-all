@@ -1543,6 +1543,8 @@ mod tests {
         let first = circle(&board, &screen, Style::default());
         screen.show(page(1280, 720, 1010, 1));
         after_a_while(&board, first, |by, _| by.y == -10.0);
+        // One that has just been asked for counts with the screen of a bit later.
+        sleep_ms(ARRIVES_MS);
         // The same monitor, bigger.
         let big = Rect::new(0.0, 0.0, 1600.0, 900.0);
         let show = |from: i32| {

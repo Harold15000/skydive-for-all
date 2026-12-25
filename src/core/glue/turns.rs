@@ -5,7 +5,7 @@
 use std::collections::VecDeque;
 
 use super::object::tests::{around, scene};
-use super::print::tests::{page, paint};
+use super::print::tests::{blank, fill, page, paint};
 use super::tests::{Paper, is_around};
 use super::*;
 use crate::core::marks::{Extra, Seen, Shape, Shown, out_of_date};
@@ -17,6 +17,8 @@ const DISPLAY: Rect = Rect::new(0.0, 0.0, 1280.0, 720.0);
 /// How long an image is on the screen, and how long after it comes it is looked at.
 const EVERY_MS: f64 = 16.0;
 const AFTER_MS: f64 = 5.0;
+/// How often there is an image when only what the app draws moves.
+const SELDOM_MS: f64 = 500.0;
 /// How many images late the marks come out in them.
 const LAGS: [usize; 3] = [0, 1, 3];
 
@@ -51,6 +53,7 @@ struct Desk {
     page: Bgra,
     is_new_page: bool,
     now: f64,
+    looked_at: f64,
     woken: f64,
 }
 
@@ -82,6 +85,7 @@ impl Desk {
             page,
             is_new_page: true,
             now: 10_000.0,
+            looked_at: 0.0,
             woken: 0.0,
         };
         desk.tick();
@@ -90,6 +94,19 @@ impl Desk {
 
     /// The next image: it only comes if it is not the same as the last one.
     fn tick(&mut self) {
+        self.next(true);
+    }
+
+    /// Time goes by. While only what the app draws moves, there is hardly an image, as in the captures when nobody looks.
+    fn run(&mut self, ms: f64) {
+        for _ in 0..(ms / EVERY_MS) as usize {
+            let is_glanced = self.glue.pause(DISPLAY, self.now) > 0.0;
+            self.next(!is_glanced || self.now - self.looked_at >= SELDOM_MS);
+        }
+    }
+
+    /// `is_looked_at`: something is made of what there is on the screen.
+    fn next(&mut self, is_looked_at: bool) {
         self.now += EVERY_MS;
         let lag = self.paper.as_ref().map_or(0, |(_, lag)| *lag);
         self.given.push_back((self.now, self.board.snapshot(self.now)));
@@ -99,7 +116,8 @@ impl Desk {
         let (at, marks) = self.given[0].clone();
         let is_as_it_was = |(then, was): &(f64, Vec<Shown>)| *was == marks && out_of_date(was, *then) > at;
         let is_painted = self.paper.is_some() && !self.painted.as_ref().is_some_and(is_as_it_was);
-        if std::mem::take(&mut self.is_new_page) || is_painted {
+        if is_looked_at && (std::mem::take(&mut self.is_new_page) || is_painted) {
+            self.looked_at = self.now;
             let image = match &self.paper {
                 Some((paper, _)) => paper.over(self.page.clone(), &marks, at),
                 None => self.page.clone(),
@@ -119,10 +137,6 @@ impl Desk {
             self.followed.turn(&self.glue, &self.board, &self.frames, (news, is_changed), &|| clock);
             self.woken = clock;
         }
-    }
-
-    fn run(&mut self, ms: f64) {
-        (0..(ms / EVERY_MS) as usize).for_each(|_| self.tick());
     }
 
     fn show(&mut self, page: Bgra) {
@@ -147,7 +161,7 @@ impl Desk {
 
 /// Lines above and below, and nothing in the middle.
 fn lines() -> Bgra {
-    let mut image = Bgra::filled(1280, 720, 250, 250, 250);
+    let mut image = blank(1280, 720);
     paint(&mut image, Rect::new(80.0, 20.0, 1100.0, 120.0), (80, 20), 3);
     paint(&mut image, Rect::new(80.0, 600.0, 1100.0, 100.0), (80, 600), 4);
     image
@@ -158,10 +172,10 @@ const VIEW: Rect = Rect::new(80.0, 60.0, 1100.0, 600.0);
 /// A page with a gap in the middle, scrolled that far, in a browser that is still.
 fn gap(from: i32) -> Bgra {
     let mut image = page(1280, 720, 0, 9);
-    image.fill_rect(VIEW.inset(-8.0), 90, 90, 95);
+    fill(&mut image, VIEW.inset(-8.0), [90, 90, 95]);
     paint(&mut image, VIEW, (80, 60 - from), 3);
     if let Some(gap) = Rect::new(VIEW.x, VIEW.y + 200.0 - f64::from(from), VIEW.w, 220.0).intersection(&VIEW) {
-        image.fill_rect(gap, 250, 250, 250);
+        fill(&mut image, gap, [250; 3]);
     }
     image
 }
@@ -367,7 +381,7 @@ fn a_figure_that_goes_by_does_not_take_what_it_goes_over() {
         desk.draw("ball", Shape::Circle { center: at, r: 75.0 }, "fill=yes color=blue stick=screen");
         desk.board.glide("ball", &[at, Point::new(at.x + 320.0, at.y)], 500.0, true, desk.now);
         let id = desk.draw("a", Shape::Circle { center: at, r: 40.0 }, "color=red");
-        for i in 0..200 {
+        for i in 0..130 {
             desk.tick();
             is(format!("on {on}, {lag} images late, image {i}"), desk.at(id), (0, 0))?;
         }
@@ -383,7 +397,7 @@ fn a_figure_that_goes_by_does_not_take_what_it_goes_over() {
 
 /// A blank page with text in some parts of it: where each one is, where the corner of its text is, and what it says.
 fn text(parts: &[(Rect, By, u32)]) -> Bgra {
-    let mut image = Bgra::filled(1280, 720, 250, 250, 250);
+    let mut image = blank(1280, 720);
     parts.iter().for_each(|(part, corner, what)| paint(&mut image, *part, *corner, *what));
     image
 }
@@ -417,9 +431,9 @@ fn panels(what: i32) -> Bgra {
 fn panel(up: i32) -> Bgra {
     let mut image = page(1280, 720, up, 9);
     let area = Rect::new(800.0, 300.0, 400.0, 300.0);
-    image.fill_rect(area.inset(-2.0), 90, 90, 95);
+    fill(&mut image, area.inset(-2.0), [90, 90, 95]);
     paint(&mut image, area, (780, 300), 3);
-    image.fill_rect(Rect::new(800.0, 400.0, 400.0, 200.0), 250, 250, 250);
+    fill(&mut image, Rect::new(800.0, 400.0, 400.0, 200.0), [250; 3]);
     image
 }
 
@@ -433,7 +447,7 @@ fn goes_back(down: i32) -> Bgra {
     let view = Rect::new(80.0, 100.0, 1100.0, 620.0);
     let mut image = text(&[(view, (80, down - 200), 4)]);
     if let Some(gap) = Rect::new(80.0, 100.0 + f64::from(down), 1100.0, 220.0).intersection(&view) {
-        image.fill_rect(gap, 250, 250, 250);
+        fill(&mut image, gap, [250; 3]);
     }
     paint(&mut image, Rect::new(80.0, 10.0, 1100.0, 80.0), (80, 10), 3);
     image

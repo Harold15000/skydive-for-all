@@ -523,10 +523,29 @@ pub fn mixed(mut edges: Vec<Edge>) -> Vec<Edge> {
 pub(crate) mod tests {
     use super::*;
 
+    /// Paper with nothing on it.
+    pub(crate) fn blank(w: u32, h: u32) -> Bgra {
+        let mut image = Bgra::new(w, h, vec![255; (w * h * 4) as usize]);
+        let all = whole(&image);
+        fill(&mut image, all, [250; 3]);
+        image
+    }
+
+    /// As `fill_rect`, by rows: the tests make many pages, and they are not optimized.
+    pub(crate) fn fill(image: &mut Bgra, area: Rect, [b, g, r]: [u8; 3]) {
+        let Some(area) = area.intersection(&whole(image)) else { return };
+        let (from, to, width) = (area.x as usize, area.max_x() as usize, image.width as usize);
+        let row = [b, g, r, 255].repeat(to - from);
+        for y in area.y as usize..area.max_y() as usize {
+            image.data[4 * (y * width + from)..][..row.len()].copy_from_slice(&row);
+        }
+    }
+
     /// A page of lines of words, like any other but not the same as any other. `from`: how far it is scrolled.
     pub(crate) fn page(w: u32, h: u32, from: i32, seed: u32) -> Bgra {
-        let mut image = Bgra::filled(w, h, 250, 250, 250);
-        paint(&mut image, Rect::new(0.0, 0.0, f64::from(w), f64::from(h)), (0, -from), seed);
+        let mut image = blank(w, h);
+        let all = whole(&image);
+        paint(&mut image, all, (0, -from), seed);
         image
     }
 
@@ -537,9 +556,12 @@ pub(crate) mod tests {
             v = (v ^ (v >> 13)).wrapping_mul(1_274_126_177);
             v ^ (v >> 16)
         };
-        image.fill_rect(window, 250, 250, 250);
+        fill(image, window, [250; 3]);
         for line in 0..400u32 {
             let y = by.1 + 24 * line as i32 + 8;
+            if f64::from(y + 13) < window.y || f64::from(y) > window.max_y() {
+                continue;
+            }
             let mut x = by.0 + 40;
             for word in 0..60u32 {
                 let r = noise(line, word);
