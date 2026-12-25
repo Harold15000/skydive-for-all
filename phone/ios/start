@@ -32,11 +32,22 @@ stop() {
 }
 
 undo() {
+  deaf
+  # Nothing may have been launched yet.
+  set +u
   [ -z "$FRESH" ] || rm -f "$FRESH"
-  [ -z "$PHONE" ] || stop_keeper "$PHONE"
+  # By its number, and not as `keeper` looks for it: just launched, it is not called that yet.
+  [ -z "$PHONE" ] || finish "$!"
+  [ -z "$PHONE" ] || rm -f "$BUILD/keeper-$PHONE.pid"
   [ -z "$SIMULATOR" ] || xcrun simctl terminate "$SIMULATOR" "$ID.xctrunner" >/dev/null 2>&1 || true
 }
+# From here on nobody listens to that, nor does what is called.
+deaf() {
+  trap '' HUP INT TERM
+}
 trap undo EXIT
+# A window that closes says it several times. Without this, the second one ends it before what is half done is undone.
+trap 'deaf; exit 130' HUP INT TERM
 
 # What a person has to do, out of what the tools of Apple say in the standard input. In pairs of lines: their words, and what to do.
 known() {
@@ -192,16 +203,20 @@ keeper() {
 }
 
 stop_keeper() {
-  local pid tries
-  if pid=$(keeper "$1"); then
-    kill "$pid"
-    for ((tries = 0; tries < 50; tries++)); do
-      keeper "$1" >/dev/null || break
-      sleep 0.2
-    done
-    ! keeper "$1" >/dev/null || kill -9 "$pid" || true
-  fi
+  local pid
+  ! pid=$(keeper "$1") || finish "$pid"
   rm -f "$BUILD/keeper-$1.pid"
+}
+
+# Ends the program with this number, and waits for it. The hand ends with it.
+finish() {
+  local tries
+  kill "$1" 2>/dev/null || return 0
+  for ((tries = 0; tries < 50; tries++)); do
+    kill -0 "$1" 2>/dev/null || return 0
+    sleep 0.2
+  done
+  kill -9 "$1" 2>/dev/null || true
 }
 
 start_phone() {
@@ -230,14 +245,14 @@ start_phone() {
   token=$(openssl rand -hex 32)
   write_link cable "$udid" "$token"
   clear_log
-  # What Xcode notes of the session grows for as long as it lasts. There is only the last one of each iPhone.
+  # What Xcode notes of the session has the token in it. There is only the last one of each iPhone.
   rm -rf "$BUILD/session-$udid.xcresult"
+  PHONE=$udid
   # Opening it is not enough: iOS lets the screen be touched only while Xcode is testing. What goes with TEST_RUNNER_ gets to the hand.
   TEST_RUNNER_SKYDIVE_TOKEN="$token" TEST_RUNNER_SKYDIVE_PORT="$PORT" apart xcodebuild test-without-building -xctestrun "$run" \
     -destination "platform=iOS,id=$udid" -destination-timeout 60 -derivedDataPath "$BUILD" -resultBundlePath "$BUILD/session-$udid.xcresult" \
     -parallel-testing-enabled NO -test-timeouts-enabled NO -collect-test-diagnostics never >"$BUILD/start.log" 2>&1 </dev/null &
   echo $! >"$BUILD/keeper-$udid.pid"
-  PHONE=$udid
   echo 'Starting it. If the iPhone asks for your passcode, put it: nothing can drive it without that.'
   wait_for_it 300
 
