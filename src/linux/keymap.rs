@@ -24,6 +24,7 @@ pub const KEY_ENTER: u32 = 28;
 pub const KEY_TAB: u32 = 15;
 pub const KEY_ESC: u32 = 1;
 pub const KEY_RIGHTCTRL: u32 = 97;
+const KEY_U: u32 = 22;
 /// AltGr, on a code that no real keyboard has and all the layouts of xkeyboard-config do. The one of right Alt is a second Alt in many of
 /// them, and could set off a shortcut.
 const KEY_ALTGR: u32 = 84;
@@ -337,6 +338,32 @@ impl Keymap {
         changes
     }
 
+    /// What says that a number comes: Ctrl+Shift+U, and Mod3 with them. Chromium does not look at it, and fcitx5 does and lets the number
+    /// go by, which is for the best: what an input method types gets lost in the compositors that are made with wlroots, if the window was
+    /// telling it something in the meantime.
+    fn number_comes(&self) -> Stroke {
+        let aside = if self.altgr == Some(MOD3) { 0 } else { MOD3 };
+        Stroke { code: KEY_U, mods: CTRL | SHIFT | aside }
+    }
+
+    /// How to type a character by its number, as Chromium takes it in all its versions: what says that it comes, the number and a space.
+    pub fn by_number(&self, c: char) -> Vec<Stroke> {
+        let number = format!("{:x} ", c as u32);
+        let digits = number.chars().filter_map(|digit| US.iter().find(|k| k.3 == digit)).map(|k| Stroke { code: k.0, mods: 0 });
+        std::iter::once(self.number_comes()).chain(digits).collect()
+    }
+
+    /// If no shortcut of Hyprland (`j/binds`) takes what says that a number comes. One by its code that does not say which, could.
+    pub fn numbers_are_free(&self, binds: &serde_json::Value) -> bool {
+        let Stroke { code, mods } = self.number_comes();
+        let takes_it = |bind: &serde_json::Value| {
+            let (name, number) = (bind["key"].as_str().unwrap_or_default(), bind["keycode"].as_u64().unwrap_or(0));
+            let is_any = bind["catch_all"].as_bool() == Some(true) || name.is_empty() && number == 0;
+            bind["modmask"].as_u64() == Some(mods as u64) && (is_any || name.eq_ignore_ascii_case("u") || number == code as u64 + 8)
+        };
+        !binds.as_array().is_some_and(|all| all.iter().any(takes_it))
+    }
+
     /// The map in XKB text format.
     pub fn text(&self) -> String {
         let on = |code: u32, mods: u32| {
@@ -394,6 +421,12 @@ pub fn free_altgr(binds: &serde_json::Value) -> Option<u32> {
         binds.as_array().is_some_and(|all| all.iter().any(has_them))
     };
     [MOD5, MOD3].into_iter().find(|altgr| !is_taken(*altgr) && !is_taken(altgr | SHIFT))
+}
+
+/// If a character does not fit in 16 bits, which is what Chromium keeps of what a key types up to its version 159: it would type another
+/// one. Emojis do not.
+pub fn is_wide(c: char) -> bool {
+    c > '\u{FFFF}'
 }
 
 #[cfg(test)]
@@ -528,7 +561,7 @@ mod tests {
         let with = |more: &[serde_json::Value]| free_altgr(&serde_json::Value::Array([&usual, more].concat()));
         assert_eq!(with(&[]), Some(MOD5));
         for of_altgr in [bind(MOD5, "h"), bind(MOD5 | SHIFT, "H"), bind(MOD5, ""), bind(MOD5, "ntilde")] {
-            let other = with(&[of_altgr.clone()]);
+            let other = with(std::slice::from_ref(&of_altgr));
             assert_eq!(other, Some(MOD3), "{of_altgr}");
             let k = Keymap::new(other);
             assert_eq!(k.stroke('ñ'), Some(Stroke { code: 2, mods: MOD3 }));
@@ -540,6 +573,44 @@ mod tests {
         let mut k = Keymap::new(None);
         assert!(!k.make_room_for(&['ñ']) && k.stroke('ñ').is_none() && k.stroke('A').is_some());
         assert!(k.text().contains("key <I38> { [ a, A ] };") && !k.text().contains("<I92>"), "{}", k.text());
+    }
+
+    /// Of what a key types, Chromium keeps 16 bits up to its version 159: of an emoji, another character.
+    #[test]
+    fn an_emoji_can_go_by_its_number() {
+        assert_eq!("🦊€\u{FE0F}ñ😀a".chars().map(is_wide).collect::<Vec<_>>(), [true, false, false, false, true, false]);
+        // Ctrl+Shift+U, 1f98a and a space.
+        let typed: Vec<(u32, u32)> = Keymap::default().by_number('🦊').iter().map(|s| (s.code, s.mods)).collect();
+        assert_eq!((typed[0].0, typed[0].1 & (CTRL | SHIFT)), (22, CTRL | SHIFT));
+        assert_eq!(typed[1..], [(2, 0), (33, 0), (10, 0), (9, 0), (30, 0), (57, 0)]);
+    }
+
+    /// What an input method types gets lost in the compositors that are made with wlroots, if the window was telling it something. fcitx5
+    /// compares its shortcuts with all the modifiers of these; Chromium, with Ctrl and Shift.
+    #[test]
+    fn a_number_is_for_the_window_and_not_for_its_input_method() {
+        for (altgr, and_more) in [(Some(MOD5), MOD3), (None, MOD3), (Some(MOD3), 0)] {
+            let begins = Keymap::new(altgr).by_number('🦊')[0];
+            // It still is a U: with AltGr it would be another character.
+            assert_eq!((begins.mods, begins.mods & altgr.unwrap_or(0)), (CTRL | SHIFT | and_more, 0), "{altgr:?}");
+        }
+    }
+
+    #[test]
+    fn a_number_does_not_set_off_a_shortcut() {
+        let bind = |modmask: u32, key: &str, keycode: u32| serde_json::json!({"modmask": modmask, "key": key, "keycode": keycode, "mouse": false, "catch_all": false});
+        for (k, mods, not_its_own) in [(Keymap::default(), CTRL | SHIFT | MOD3, CTRL | SHIFT), (Keymap::new(Some(MOD3)), CTRL | SHIFT, CTRL | SHIFT | MOD3)] {
+            let with = |more: &[serde_json::Value]| {
+                let others = [bind(mods, "t", 0), bind(mods, "", 38), bind(not_its_own, "u", 0), bind(CTRL, "u", 0), bind(SUPER, "", 0), bind(0, "", 0)];
+                k.numbers_are_free(&serde_json::Value::Array([&others, more].concat()))
+            };
+            assert!(with(&[]));
+            // By its name, by its code, by one that is not said, and any key.
+            let any = serde_json::json!({"modmask": mods, "key": "", "keycode": 0, "mouse": false, "catch_all": true});
+            for taken in [bind(mods, "U", 0), bind(mods, "", 30), bind(mods, "", 0), any] {
+                assert!(!with(std::slice::from_ref(&taken)), "{taken}");
+            }
+        }
     }
 
     #[test]

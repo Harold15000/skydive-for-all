@@ -154,6 +154,15 @@ impl Compositor {
         }
     }
 
+    /// The program of the window with keyboard focus, if it is a window of Wayland. None for one of X11, and if it is not known.
+    pub fn focused_on_wayland(&self) -> Option<Pid> {
+        match self {
+            Compositor::Hyprland(_) => hypr_on_wayland(&self.hypr_json("activewindow")?),
+            Compositor::Sway(_) => sway_on_wayland(&self.sway(4, "")?),
+            Compositor::Other => None,
+        }
+    }
+
     /// The name of the focused monitor.
     pub fn focused_output(&self) -> Option<String> {
         let list = match self {
@@ -402,6 +411,21 @@ fn hypr_client(c: &Value, layer: i32) -> Option<Window> {
 fn hypr_workspace(workspace: &Value) -> Option<&Value> {
     let number = Some(&workspace["id"]).filter(|id| id.as_i64().is_some_and(|id| id != 0));
     number.or_else(|| Some(&workspace["address"]).filter(|address| address.as_str().is_some_and(|a| !a.is_empty())))
+}
+
+/// The program of this window of Hyprland (`j/activewindow`), if it is of Wayland.
+fn hypr_on_wayland(active: &Value) -> Option<Pid> {
+    let is_of_wayland = active["xwayland"].as_bool() == Some(false);
+    hypr_client(active, 0).filter(|w| is_of_wayland && w.pid > 0).map(|w| w.pid)
+}
+
+/// The program of the focused window in this part of the tree of sway, if it is of Wayland.
+fn sway_on_wayland(node: &Value) -> Option<Pid> {
+    if node["focused"].as_bool() == Some(true) {
+        return node["pid"].as_u64().filter(|pid| *pid > 0 && node["shell"] == "xdg_shell").map(|pid| pid as Pid);
+    }
+    let inside = [&node["nodes"], &node["floating_nodes"]].into_iter().filter_map(Value::as_array).flatten();
+    inside.into_iter().find_map(sway_on_wayland)
 }
 
 /// Hyprland windows in the visible workspaces: full-screen, pinned and floating in front; among them, the most
@@ -673,6 +697,20 @@ mod tests {
             {"address": "0x20", "workspace": {"id": 2}, "class": "Signal", "pid": 101, "focusHistoryID": 1}
         ]);
         assert_eq!((ids(hypr_clients(&clients, &monitors)), ids(hypr_every_client(&clients))), (vec![0x10], vec![0x10, 0x20]));
+    }
+
+    #[test]
+    fn the_program_with_the_keyboard_is_told_if_its_window_is_of_wayland() {
+        let hypr = |xwayland: Value| hypr_on_wayland(&json!({"address": "0x10", "class": "chromium", "pid": 33, "xwayland": xwayland}));
+        assert_eq!((hypr(json!(false)), hypr(json!(true)), hypr(json!(null))), (Some(33), None, None));
+        assert_eq!(hypr_on_wayland(&json!({})), None, "no window has it");
+        let sway = |shell: &str| {
+            let with_it = json!({"id": 6, "pid": 101, "shell": shell, "focused": true});
+            sway_on_wayland(&json!({"id": 1, "focused": false, "nodes": [{"id": 2, "focused": false, "nodes": [
+                {"id": 4, "pid": 100, "shell": "xdg_shell", "focused": false}], "floating_nodes": [with_it]}]}))
+        };
+        assert_eq!((sway("xdg_shell"), sway("xwayland")), (Some(101), None));
+        assert_eq!(sway_on_wayland(&json!({"id": 1, "nodes": [{"id": 3, "type": "workspace", "focused": true}]})), None);
     }
 
     #[test]

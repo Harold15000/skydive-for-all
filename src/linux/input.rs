@@ -3,6 +3,7 @@
 //! bounding box of all monitors; the keyboard carries its own `keymap`, so it types the same regardless of the user's
 //! distribution.
 
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
@@ -22,6 +23,7 @@ use crate::core::gate::{InputAction, InputSink};
 use crate::core::geometry::{Point, Rect};
 use crate::core::log::Log;
 use crate::core::rejection::Rejection;
+use crate::core::safety::Pid;
 use crate::core::screens::outline;
 use crate::keys::type_gap_ms;
 
@@ -56,6 +58,22 @@ fn off_the_edge(p: Point, monitors: &[Rect]) -> Point {
         x: inside(p.x, own.x, own.w, is_screen(own.x - 1.0, near.y), is_screen(own.max_x(), near.y)),
         y: inside(p.y, own.y, own.h, is_screen(near.x, own.y - 1.0), is_screen(near.x, own.max_y())),
     }
+}
+
+/// If a program is made with Chromium: a browser, or an app that is a page inside. All of them have beside them what their pages start
+/// from. `proc` is where the system shows the programs that are running, each with the disk that it sees.
+fn is_chromium(proc: &Path, pid: Pid) -> bool {
+    let program = proc.join(pid.to_string());
+    let Ok(exe) = std::fs::read_link(program.join("exe")) else { return false };
+    let Some(folder) = exe.parent().and_then(|folder| folder.strip_prefix("/").ok()) else { return false };
+    let beside = program.join("root").join(folder);
+    ["v8_context_snapshot.bin", "snapshot_blob.bin"].iter().any(|file| beside.join(file).exists())
+}
+
+/// If emojis have to go by their number to the window that has the focus, and nothing takes the keys for it.
+fn takes_numbers(compositor: &Compositor, keymap: &Keymap) -> bool {
+    compositor.focused_on_wayland().is_some_and(|pid| is_chromium(Path::new("/proc"), pid))
+        && compositor.hypr_binds().is_none_or(|binds| keymap.numbers_are_free(&binds))
 }
 
 struct State;
@@ -284,6 +302,12 @@ impl LinInput {
         let seen = self.watch.takeovers();
         let gap = type_gap_ms();
         let chars: Vec<char> = text.chars().filter(|c| *c != '\r').collect();
+        let has_wide = chars.iter().any(|c| keymap::is_wide(*c));
+        let takes_numbers = has_wide && takes_numbers(&Compositor::detect(), &self.devices().keymap);
+        if has_wide {
+            self.log.write("emojis", serde_json::json!({"by_number": takes_numbers}));
+        }
+        let is_by_number = |c: char| takes_numbers && keymap::is_wide(c);
         for (i, &c) in chars.iter().enumerate() {
             if i > 0 {
                 sleep_ms(gap);
@@ -292,7 +316,14 @@ impl LinInput {
                 }
             }
             let mut d = self.devices();
-            if d.keymap.make_room_for(&chars[i..]) {
+            if is_by_number(c) {
+                // Only said, and not pressed: a shortcut could be on Ctrl and Shift themselves.
+                d.keymap.by_number(c).into_iter().for_each(|stroke| self.strike(&mut d, &[], stroke));
+                d.flush()?;
+                continue;
+            }
+            let by_key: Vec<char> = chars[i..].iter().copied().filter(|c| !is_by_number(*c)).collect();
+            if d.keymap.make_room_for(&by_key) {
                 d.renew_keyboard().map_err(|_| Rejection::InputFailed)?;
             }
             // A newline is Enter and a tab is Tab (they are in the distribution).
@@ -391,6 +422,25 @@ impl InputSink for LinInput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_made_with_chromium_is_known_by_what_is_beside_it() {
+        let proc = std::env::temp_dir().join(format!("skydive-proc-{}", std::process::id()));
+        // As the system shows a program: where it is, and the disk that it sees, which in a sandbox is not the one of everybody.
+        let program = |pid: Pid, exe: &str, beside: &[&str]| {
+            let shown = proc.join(pid.to_string());
+            let folder = shown.join("root").join(Path::new(exe).parent().unwrap().strip_prefix("/").unwrap());
+            std::fs::create_dir_all(&folder).unwrap();
+            std::os::unix::fs::symlink(exe, shown.join("exe")).unwrap();
+            beside.iter().for_each(|file| std::fs::write(folder.join(file), "").unwrap());
+        };
+        program(1, "/opt/google/chrome/chrome", &["icudtl.dat", "v8_context_snapshot.bin"]);
+        program(2, "/app/some-chat/some-chat", &["snapshot_blob.bin"]);
+        program(3, "/usr/bin/foot", &["bash"]);
+        let found = [1, 2, 3, 4].map(|pid| is_chromium(&proc, pid));
+        std::fs::remove_dir_all(&proc).unwrap();
+        assert_eq!(found, [true, true, false, false]);
+    }
 
     #[test]
     fn the_pointer_never_touches_the_outer_edge() {

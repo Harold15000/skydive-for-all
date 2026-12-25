@@ -7,7 +7,7 @@
 //!   probe key SHORTCUT             a key or shortcut, as in the commands (ctrl+a, return…)
 //!   probe text TEXT                types the text
 //!   probe text_after MS TEXT       the same, MS milliseconds after creating the virtual keyboard
-//!   probe keymap                   the codes and levels it would use for characters outside the layout
+//!   probe keymap                   which modifier types the characters outside the layout, and how many fit at once
 //!   probe watch SECONDS            shows what the watcher of the user sees
 //!   probe idle SECONDS             waits until the user has not touched the PC for SECONDS (or says that they are using it)
 //!   probe activity SECONDS         when the user does something, as the compositor tells it (it sets nothing up)
