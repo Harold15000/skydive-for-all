@@ -45,6 +45,9 @@ const EMPTY_MS: f64 = 2_000.0;
 /// And this long after the phone has said that it has opened one, it is taken as it is, in front or not, empty or not. The ones that were
 /// closed took up to 3.7 s to come, and some still had nothing for 1.2 s more. The core waits for some six, and then the task ends.
 const NEVER_COMES_MS: f64 = 5_000.0;
+/// The menu of a field that has the keyboard, in a page, begins to come 550 ms after the phone has said that it has touched it, and up to 790
+/// if it is busy. Meanwhile only the cursor blinks. In an app it is there at once.
+const MENU_MS: f64 = 900.0;
 /// This long after the phone has said that it is done, it is taken as it is: a video, or a clock, never ends.
 const MOVES_MS: f64 = 1_300.0;
 /// The core notes when it did something a little after the phone has said that it is done.
@@ -301,7 +304,7 @@ impl Watch {
                 if at - since.max(there) < OPENED_MS && at - there < MOVES_MS {
                     return Err(there + FADES_MS);
                 }
-            } else if !is_still(last.at, done, since, (at, shot.came_at)) {
+            } else if last.is_on_focus && at < done + MENU_MS || !is_still(last.at, done, since, (at, shot.came_at)) {
                 return Err(0.0);
             }
             self.hands.settle(&last);
@@ -650,7 +653,8 @@ mod tests {
 
     fn tap([x, y, w, h]: [f64; 4]) -> Order {
         let p = Point::new(x + w / 2.0, y + h / 2.0);
-        let on = ([x, y, w, h] == DONE).then(|| element("Button", "Done", DONE));
+        let known = [("Button", "Done", DONE), ("Edit", "Title", TITLE)].into_iter().find(|(.., place)| *place == [x, y, w, h]);
+        let on = known.map(|(role, label, place)| element(role, label, place));
         Order::Touch { fingers: vec![vec![(p, 0.0), (p, 50.0)]], on }
     }
 
@@ -1129,6 +1133,28 @@ mod tests {
             bench.hands.put(tap(DONE));
             let (frame, waited) = bench.image_after();
             (is_alike(corner(&frame, TITLE), colour("Later")) && waited < MOST_MS, waited)
+        });
+    }
+
+    /// In a page, iOS brings it half a second after the phone has said that the finger is up, or more. Meanwhile only the cursor blinks.
+    #[test]
+    fn the_menu_of_the_field_that_has_the_keyboard_is_waited_for() {
+        const MENU: [f64; 4] = [16.0, 200.0, 200.0, 44.0];
+        once(|| {
+            let bench = bench();
+            {
+                let mut phone = bench.fake.phone();
+                phone.confirms_ms = 100.0;
+                phone.keyboard_to("Title");
+                phone.when_touched("Title", |phone| {
+                    phone.slide(50.0);
+                    phone.later(750.0, |phone| drop(phone.put(Item::button("Select All", MENU))));
+                });
+            }
+            bench.image();
+            bench.hands.tap(tap(TITLE), true);
+            let (frame, waited) = bench.image_after();
+            (is_alike(corner(&frame, MENU), colour("Select All")) && waited < MOST_MS, waited)
         });
     }
 

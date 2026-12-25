@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde_json::json;
 
-use super::desktop::{PhoneDesktop, takes_text};
+use super::desktop::{PhoneDesktop, is_same, takes_text};
 use super::hands::{Failed, Hands};
 use super::link::{Element, Finger, Order, Trouble, mark};
 use super::scroll::Scroll;
@@ -113,12 +113,13 @@ impl PhoneInput {
         let there = self.desktop.seen_at(p)?;
         // The keyboard comes up, and what comes next is to write. The desktop waits for it.
         self.doing().can_turn_the_page = !there.iter().any(takes_text);
+        let is_on_focus = self.desktop.seen_focus().is_some_and(|field| there.iter().any(|e| is_same(e, &field)));
         let touch = |fingers| Order::Touch { fingers, on: mark(&there).cloned() };
         let once = touch(vec![vec![(p, 0.0), (p, TAP_MS)]]);
         if is_again {
-            self.hands.tap_again(once, touch(TWICE.map(|[down, up]| vec![(p, down), (p, up)]).to_vec()));
+            self.hands.tap_again(once, touch(TWICE.map(|[down, up]| vec![(p, down), (p, up)]).to_vec()), is_on_focus);
         } else {
-            self.hands.tap(once);
+            self.hands.tap(once, is_on_focus);
         }
         Ok(())
     }
@@ -271,6 +272,19 @@ mod tests {
         bench.does("click 340 82 right");
         assert_eq!(bench.done(), ["tap Done", "double Done", "hold Done"]);
         assert!(bench.fake.orders().iter().all(|order| matches!(&order.what, What::Touch { on: Some(on), .. } if on["label"] == "Done")));
+    }
+
+    /// Only there can it bring the menu of the field.
+    #[test]
+    fn it_is_known_whether_a_tap_falls_where_the_keyboard_is() {
+        let mut bench = bench();
+        let mut touches = |line: &str| {
+            bench.does(line);
+            let last = bench.phone.sink.hands.last().unwrap();
+            bench.looks();
+            last.is_on_focus
+        };
+        assert_eq!(["click 200 142", "click 200 142", "click 340 82", "click 200 142 double"].map(&mut touches), [false, true, false, true]);
     }
 
     /// Their pictures have no name, and are the same for whoever looks only at them.

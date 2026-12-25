@@ -47,6 +47,8 @@ pub struct Asked {
     pub opens: Option<Arc<str>>,
     /// It only writes, and what that changes is there as soon as it is done.
     pub is_text: bool,
+    /// It touches the field that has the keyboard already, and iOS can bring the menu of the field.
+    pub is_on_focus: bool,
 }
 
 /// Something that the phone did not do.
@@ -69,6 +71,7 @@ struct Entry {
     at: f64,
     /// It does not begin before.
     from: f64,
+    is_on_focus: bool,
     /// Whoever asked for it does not want it any more. What the phone has begun ends all the same, and nobody has to know how.
     is_forgotten: bool,
 }
@@ -76,7 +79,7 @@ struct Entry {
 impl Entry {
     fn new(order: Order, waits: f64) -> Entry {
         let at = now_ms();
-        Entry { order, at, from: at + waits, is_forgotten: false }
+        Entry { order, at, from: at + waits, is_on_focus: false, is_forgotten: false }
     }
 
     fn asked(&self, done: Option<f64>) -> Asked {
@@ -85,7 +88,7 @@ impl Entry {
             Order::Open(id) => Some(id.as_str().into()),
             _ => None,
         };
-        Asked { at: self.at, done, opens, is_text: self.is_text() }
+        Asked { at: self.at, done, opens, is_text: self.is_text(), is_on_focus: self.is_on_focus }
     }
 
     /// It writes more in the same place, and leaves the keyboard there. Return can take it somewhere else.
@@ -208,30 +211,29 @@ impl Hands {
 
     /// Adds it after the rest. It does not wait.
     pub fn put(&self, order: Order) {
-        self.add(order, 0.0);
+        self.add(Entry::new(order, 0.0));
     }
 
-    /// The same, with a tap that can be the first one of a double tap.
-    pub fn tap(&self, order: Order) {
-        self.add(order, OTHER_TAP_MS);
+    /// The same, with a tap that can be the first one of a double tap. `is_on_focus`: in the field that has the keyboard already.
+    pub fn tap(&self, order: Order, is_on_focus: bool) {
+        self.add(Entry { is_on_focus, ..Entry::new(order, OTHER_TAP_MS) });
     }
 
     /// The second tap of a double one. `both`, which is the two of them as one gesture, goes in the place of the first one if that has not
     /// begun.
-    pub fn tap_again(&self, tap: Order, both: Order) {
+    pub fn tap_again(&self, tap: Order, both: Order, is_on_focus: bool) {
         let mut queue = self.shared.queue();
         let first = queue.waiting.back_mut().filter(|first| first.order == tap);
         let Some(first) = first else {
             drop(queue);
-            return self.put(tap);
+            return self.add(Entry { is_on_focus, ..Entry::new(tap, 0.0) });
         };
-        *first = Entry::new(both, 0.0);
+        *first = Entry { is_on_focus, ..Entry::new(both, 0.0) };
         drop(queue);
         self.shared.changed.notify_all();
     }
 
-    fn add(&self, order: Order, waits: f64) {
-        let entry = Entry::new(order, waits);
+    fn add(&self, entry: Entry) {
         let mut queue = self.shared.queue();
         // It counted on what has just gone wrong, and whoever asks for more is told so.
         if queue.failed.is_some() {
@@ -485,19 +487,19 @@ mod tests {
     #[test]
     fn two_taps_that_come_together_are_one_gesture() {
         let (fake, _, hands) = phone(10.0);
-        hands.tap(touch(1));
-        hands.tap_again(touch(1), touch(2));
+        hands.tap(touch(1), false);
+        hands.tap_again(touch(1), touch(2), false);
         assert!(hands.rest(false, LONG));
         assert_eq!(fake.done(), ["double Done"]);
         // The first one has begun: there is one left to do, and not two.
-        hands.tap(touch(1));
+        hands.tap(touch(1), false);
         assert!(fake.wait_for_orders(2));
-        hands.tap_again(touch(1), touch(2));
+        hands.tap_again(touch(1), touch(2), false);
         assert!(hands.rest(false, LONG));
         assert_eq!(fake.done(), ["double Done", "tap Done", "tap Done"]);
         // What is before it is something else, whether or not the button is still there after that.
         hands.put(Order::Home);
-        hands.tap_again(touch(1), touch(2));
+        hands.tap_again(touch(1), touch(2), false);
         assert!(hands.rest(false, LONG));
         assert_eq!(fake.orders().len(), 5);
     }
@@ -555,7 +557,7 @@ mod tests {
         assert_eq!((fake.done(), fake.orders().len()), (vec!["home".to_string()], 1));
         assert!(hands.last().unwrap().done.is_some());
         // Also a tap that was waiting for another one.
-        hands.tap(touch(1));
+        hands.tap(touch(1), false);
         hands.forget();
         sleep_ms(60.0);
         assert_eq!(fake.orders().len(), 1);
