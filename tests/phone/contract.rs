@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::fake::{Fake, HOME, Item, NOTES, Phone, SECRET, colour};
+use crate::fake::{Fake, HOME, Item, NOTES, Phone, SAFARI, SECRET, colour};
 use crate::picture::{Picture, is_alike};
 
 struct Answer {
@@ -70,9 +70,13 @@ impl Line {
         self.say("GET", path, &self.known(), "")
     }
 
-    /// What a touch there would reach.
+    /// What a touch there would reach, and what that is in.
+    fn lineage(&mut self, x: f64, y: f64) -> Vec<Value> {
+        self.ask(&format!("/v1/at?x={x}&y={y}")).json()["lineage"].as_array().cloned().unwrap_or_default()
+    }
+
     fn under(&mut self, x: f64, y: f64) -> Value {
-        self.ask(&format!("/v1/at?x={x}&y={y}")).json()["lineage"][0].clone()
+        self.lineage(x, y).first().cloned().unwrap_or_default()
     }
 
     /// What can be touched and has this in its name.
@@ -209,6 +213,56 @@ fn a_touch_where_there_was_nothing_does_not_reach_what_has_come_since() {
     assert_eq!(line.tap(100.0, 80.0, None).status, 200, "without saying it, it is touched whatever there is");
 }
 
+/// The list is still there when a row comes to it, and it is the row that a finger would press.
+#[test]
+fn a_touch_does_not_reach_what_has_come_between_it_and_what_was_there() {
+    let fake = form();
+    let mut line = Line::with(&fake);
+    let list = fake.phone().put(Item::list("", [0.0, 240.0, 402.0, 300.0], 300.0));
+    let mut there = vec![line.under(200.0, 300.0)];
+    assert_eq!(there[0]["role"], "List");
+    fake.phone().before_the_next_order(move |phone| {
+        let row = phone.put(Item::new("ListItem", "", [0.0, 280.0, 402.0, 50.0]).within(&list));
+        phone.put(Item::text("Erase all", [16.0, 280.0, 370.0, 50.0]).within(&row));
+    });
+    let late = line.tap(200.0, 300.0, Some(&there[0]));
+    assert_eq!((late.status, &late.json()["error"]), (409, &json!("moved")));
+    fake.phone().keyboard_to("Name");
+    there = line.lineage(200.0, 700.0);
+    assert_eq!((&there[0]["role"], &there[1]["role"]), (&json!("Key"), &json!("Keyboard")));
+    assert_eq!(line.tap(200.0, 700.0, Some(&there[1])).status, 409, "nor a key, if it was not the key that was asked for");
+    assert!(fake.done().is_empty());
+    // What is written in a row does nothing by itself: a finger that comes down on it touches the row.
+    there = line.lineage(200.0, 300.0);
+    assert_eq!((&there[0]["role"], &there[1]["role"]), (&json!("Text"), &json!("ListItem")));
+    assert_eq!(line.tap(200.0, 300.0, Some(&there[1])).status, 200);
+    assert_eq!(fake.done(), ["tap Erase all"]);
+}
+
+/// Two apps can have a field with the same name in the same place, and what was meant for one is not for the other.
+#[test]
+fn what_is_of_one_app_is_not_what_another_has_in_its_place() {
+    let fake = Fake::start();
+    for app in [SAFARI, NOTES] {
+        fake.phone().open(app);
+        fake.phone().show(vec![Item::field("Search", [16.0, 120.0, 370.0, 44.0])]);
+    }
+    let mut line = Line::with(&fake);
+    let field = line.under(100.0, 140.0);
+    let text = json!({"text": "milk", "into": field});
+    // Drawn again, it is another one for the phone, and still the one of this app.
+    fake.phone().redraw("Search");
+    assert_ne!(line.under(100.0, 140.0)["id"], field["id"]);
+    assert_eq!((line.tap(100.0, 140.0, Some(&field)).status, line.order("/v1/type", text.clone()).status), (200, 200));
+    fake.phone().before_the_next_order(|phone| phone.open(SAFARI));
+    let late = line.tap(100.0, 140.0, Some(&field));
+    assert_eq!((late.status, &late.json()["error"]), (409, &json!("moved")));
+    fake.phone().keyboard_to("Search");
+    let late = line.order("/v1/type", text);
+    assert_eq!((late.status, &late.json()["error"]), (409, &json!("moved")));
+    assert_eq!(fake.done(), ["tap Search", "type milk"]);
+}
+
 /// The lists of iOS have as many rows as are seen: the one that goes comes back as another, with its id.
 #[test]
 fn a_row_that_comes_as_another_is_not_touched_in_its_place() {
@@ -227,7 +281,7 @@ fn a_row_that_comes_as_another_is_not_touched_in_its_place() {
     }
     drop(phone);
     let mut line = Line::with(&fake);
-    let row = |line: &mut Line| line.ask("/v1/at?x=200&y=175").json()["lineage"][1].clone();
+    let row = |line: &mut Line| line.lineage(200.0, 175.0)[1].clone();
     let there = row(&mut line);
     assert_eq!((&there["role"], &there["label"]), (&json!("ListItem"), &json!("Sri Lanka")));
     fake.phone().before_the_next_order(|phone| phone.scroll("Countries", 400.0));
@@ -255,8 +309,8 @@ fn a_row_without_a_name_is_called_as_what_is_written_in_it() {
     drop(phone);
     let mut line = Line::with(&fake);
     let mut under = |x: f64, y: f64| {
-        let lineage = line.ask(&format!("/v1/at?x={x}&y={y}")).json()["lineage"].as_array().unwrap().clone();
-        lineage.iter().map(|e| format!("{} {}", e["role"].as_str().unwrap(), e["label"].as_str().unwrap())).collect::<Vec<_>>()
+        let named = |e: &Value| format!("{} {}", e["role"].as_str().unwrap(), e["label"].as_str().unwrap());
+        line.lineage(x, y).iter().map(named).collect::<Vec<_>>()
     };
     assert_eq!(under(100.0, 110.0), ["Text Milk", "ListItem Milk, Two litres"]);
     assert_eq!(under(350.0, 110.0), ["Button Remove", "ListItem Milk, Two litres"]);

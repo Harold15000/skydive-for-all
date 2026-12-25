@@ -104,10 +104,10 @@ pub fn center([x, y, w, h]: [f64; 4]) -> Point {
     Point::new(x + w / 2.0, y + h / 2.0)
 }
 
-/// What the phone tells of something on its screen.
+/// What the phone tells of something on the screen of Notes, whose process goes first in the id.
 pub fn element(role: &str, label: &str, [x, y, w, h]: [f64; 4]) -> Element {
     Element {
-        id: "1".into(),
+        id: "902.1".into(),
         role: role.into(),
         label: label.into(),
         frame: Rect::new(x, y, w, h),

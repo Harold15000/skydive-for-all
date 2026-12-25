@@ -195,12 +195,15 @@ impl Item {
         })
     }
 
-    /// Whether it is the one that was given before: it is called the same, and has that id or is in that place. The id is not enough, since
-    /// a list that moves gives the one of a row that goes to another that comes; nor is it needed, since what is drawn again gets another.
+    /// Whether it is the one that was given before: it is called the same, and has that id or is in that place, in the same app. The id is
+    /// not enough, since a list that moves gives the one of a row that goes to another that comes; nor is it needed, since what is drawn
+    /// again gets another.
     fn is_the(&self, given: &Value) -> bool {
         let place: Option<Vec<f64>> = given["frame"].as_array().map(|n| n.iter().filter_map(Value::as_f64).collect());
-        let is_there = place.is_some_and(|p| p.len() == 4 && p.iter().zip(self.frame).all(|(then, now)| (then - now).abs() <= 2.0));
-        let has_its_id = given["id"] == self.id.as_str();
+        let is_near = place.is_some_and(|p| p.len() == 4 && p.iter().zip(self.frame).all(|(then, now)| (then - now).abs() <= 2.0));
+        let id = given["id"].as_str().unwrap_or_default();
+        let has_its_id = id == self.id;
+        let is_there = is_near && process(id) == process(&self.id);
         let label = given["label"].as_str().unwrap_or_default();
         // The name of a field goes away while what is written in it begins as it does.
         let has_lost_it = self.takes_text() && has_its_id && (label.is_empty() || self.label.is_empty());
@@ -210,6 +213,11 @@ impl Item {
     /// A finger does something to it by touching it.
     fn is_control(&self) -> bool {
         CONTROLS.contains(&self.role.as_str())
+    }
+
+    /// The finger does not go through it to what it is in.
+    fn takes_the_finger(&self) -> bool {
+        self.is_control() || self.role == "Key"
     }
 
     fn takes_text(&self) -> bool {
@@ -233,6 +241,11 @@ impl Item {
         let is_digit = self.label.len() == 1 && self.label.bytes().all(|b| b.is_ascii_digit());
         self.role == "Key" || self.role == "Keyboard" || (self.is_control() && is_digit)
     }
+}
+
+/// The part of an id that says the process of what has it.
+fn process(id: &str) -> &str {
+    id.split('.').next().unwrap_or_default()
 }
 
 fn overlap(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 4]> {
@@ -380,10 +393,11 @@ impl Phone {
     pub fn install(&mut self, id: &str, name: &str) {
         let n = self.apps.len() - 1;
         let place = [27.0 + 94.0 * (n % 4) as f64, 90.0 + 100.0 * (n / 4) as f64, 66.0, 84.0];
-        let icon = self.with_id(Item::button(name, place));
+        let icon = self.with_id(Item::button(name, place), self.apps[0].pid);
         self.apps[0].items.push(icon);
-        let title = self.with_id(Item::text(name, [16.0, 70.0, 370.0, 40.0]));
-        self.apps.push(App { id: id.into(), name: name.into(), pid: 900 + n as u32, is_listed: true, items: vec![title] });
+        let pid = 900 + n as u32;
+        let title = self.with_id(Item::text(name, [16.0, 70.0, 370.0, 40.0]), pid);
+        self.apps.push(App { id: id.into(), name: name.into(), pid, is_listed: true, items: vec![title] });
     }
 
     /// One more app, that is in no list and has no icon: a real iPhone does not tell all that it has.
@@ -393,9 +407,10 @@ impl Phone {
         self.apps.iter_mut().filter(|a| a.id == id).for_each(|a| a.is_listed = false);
     }
 
-    fn with_id(&mut self, item: Item) -> Item {
+    /// `pid`: the process that it is of, which goes first. Two apps can have something at the same address.
+    fn with_id(&mut self, item: Item, pid: u32) -> Item {
         self.made += 1;
-        if item.id.is_empty() { Item { id: format!("4389091072.{}", self.made), ..item } } else { item }
+        if item.id.is_empty() { Item { id: format!("{pid}.4389091072.{}", self.made), ..item } } else { item }
     }
 
     /// The app in front, whatever the system shows over it.
@@ -433,7 +448,7 @@ impl Phone {
     /// One thing more on the screen, over the rest. Gives its id.
     pub fn put(&mut self, item: Item) -> String {
         let parent = item.parent.as_ref().map(|name| self.item(name).id.clone());
-        let item = self.with_id(Item { parent, ..item });
+        let item = self.with_id(Item { parent, ..item }, self.app().pid);
         let id = item.id.clone();
         self.app_mut().items.push(item);
         id
@@ -447,7 +462,7 @@ impl Phone {
     /// Another one in the place of this one, which is no more. The keyboard goes with the one that leaves.
     pub fn replace(&mut self, name: &str, item: Item) {
         let old = self.item(name).id.clone();
-        let item = self.with_id(item);
+        let item = self.with_id(item, self.app().pid);
         let items = &mut self.app_mut().items;
         items.iter_mut().filter(|i| i.parent.as_ref() == Some(&old)).for_each(|i| i.parent = Some(item.id.clone()));
         let at = items.iter().position(|i| i.id == old).expect("it is of the app in front");
@@ -510,11 +525,13 @@ impl Phone {
         let [w, h] = self.turned();
         let tall = 80.0 + 50.0 * buttons.len() as f64;
         let place = [w / 2.0 - 135.0, h / 2.0 - tall / 2.0, 270.0, tall];
-        let whole = self.with_id(Item::new("Group", text, place));
-        let mut over = vec![self.with_id(Item::text(text, [place[0] + 16.0, place[1] + 16.0, 238.0, 48.0]).within(&whole.id))];
+        let system = self.apps[0].pid;
+        let whole = self.with_id(Item::new("Group", text, place), system);
+        let said = Item::text(text, [place[0] + 16.0, place[1] + 16.0, 238.0, 48.0]).within(&whole.id);
+        let mut over = vec![self.with_id(said, system)];
         for (n, button) in buttons.iter().enumerate() {
             let place = [place[0], place[1] + 80.0 + 50.0 * n as f64, 270.0, 50.0];
-            over.push(self.with_id(Item::button(button, place).within(&whole.id)));
+            over.push(self.with_id(Item::button(button, place).within(&whole.id), system));
         }
         over.insert(0, whole);
         self.over = over;
@@ -729,12 +746,14 @@ impl Phone {
                     return secure();
                 }
                 let there = self.at(fingers[0][0][0], fingers[0][0][1]);
-                let is_so = match on {
-                    None => true,
-                    Some(Value::Null) => !there.iter().any(|i| i.is_control() || i.role == "Key"),
-                    Some(on) => there.iter().any(|i| i.is_the(on)),
+                // Where what is expected is, from the inside out. If there was nothing, it is after all that there is.
+                let expected = match on {
+                    None => Some(0),
+                    Some(Value::Null) => Some(there.len()),
+                    Some(on) => there.iter().position(|i| i.is_the(on)),
                 };
-                if is_so { None } else { moved("something else is there") }
+                let is_reached = expected.is_some_and(|n| !there[..n].iter().any(Item::takes_the_finger));
+                if is_reached { None } else { moved("something else is there") }
             }
             What::Type { into, .. } => match self.focused() {
                 Some(field) if field.is_secure => secure(),
