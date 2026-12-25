@@ -17,6 +17,8 @@ use crate::core::screen::FrameSource;
 const PATIENCE_MS: f64 = 4_000.0;
 /// How many of the last places, and of the last apps, are remembered. A swipe has two places.
 const REMEMBERED: usize = 8;
+/// Where the icons of the apps are, besides the home screen: in what its search finds.
+const SEARCH: &str = "com.apple.Spotlight";
 /// A field that opens another one gives it the keyboard this long after the finger is up, at most.
 const KEYBOARD_MS: f64 = 700.0;
 const LOOK_EVERY_MS: f64 = 25.0;
@@ -135,6 +137,14 @@ impl PhoneDesktop {
     fn is_late(&self, from: f64) -> bool {
         now_ms() >= from + self.hands.patience() || self.hands.has_forgotten_since(from)
     }
+
+    /// Whether what is touched there opens an app that is off limits: its icon, or what a search finds. It is called as the app, and what else
+    /// it says goes after a comma.
+    fn opens_off_limits(&self, lineage: &[Element], app: &Front) -> bool {
+        let Some(on) = mark(lineage).filter(|_| [HOME, SEARCH].iter().any(|id| app.id.eq_ignore_ascii_case(id))) else { return false };
+        let name = on.label.split(", ").next().unwrap_or_default();
+        let is_it = |app: &App| app.name == name && guard::is_off_limits(&app.id, &app.name);
+        guard::is_called_as_one(name) || self.link.apps().unwrap_or_default().iter().any(is_it)
     }
 }
 
@@ -278,7 +288,12 @@ impl Desktop for PhoneDesktop {
         // Nor, if it has not been compared, that it is what the model saw.
         let lineage = lineage.and_then(|all| if self.seen().is_uncompared { Err(Rejection::StreamStalled) } else { Ok(all) });
         let target = state.map_or_else(Target::default, |state| {
-            target(lineage.as_deref().unwrap_or_default(), state.focus.as_ref(), &state.app)
+            let there = lineage.as_deref().unwrap_or_default();
+            let mut target = target(there, state.focus.as_ref(), &state.app);
+            if self.opens_off_limits(there, &state.app) {
+                target.is_password = Some(true);
+            }
+            target
         });
         keep(&mut self.seen().places, (at, lineage));
         target
@@ -857,6 +872,28 @@ mod with_a_phone {
         sleep_ms(50.0);
         bench.does("type Milk");
         assert_eq!(bench.done().len(), 1);
+    }
+
+    #[test]
+    fn the_icon_of_an_app_that_is_off_limits_is_not_touched() {
+        const THERE: [f64; 4] = [200.0, 400.0, 66.0, 84.0];
+        let mut bench = bench_with(|phone| {
+            phone.install("com.example.village", "Pueblo");
+            phone.install("com.example.santander", "Mine");
+            phone.open(HOME);
+        });
+        // By its name, with what it has to say, and by what the list of apps tells of it.
+        for (label, can_be) in [("Banco del Pueblo", false), ("Banco del Pueblo, 3 new items", false), ("Mine", false), ("Pueblo", true)] {
+            bench.changes(|phone| phone.show(vec![Item::button(label, THERE)]));
+            assert_eq!(bench.run("click 233 442").reason(), (!can_be).then_some(Rejection::SecureField), "{label}");
+        }
+        assert_eq!(bench.done(), ["tap Pueblo"]);
+        // Anywhere else it is only a word.
+        bench.changes(|phone| {
+            phone.open(NOTES);
+            phone.show(vec![Item::button("Banco del Pueblo", THERE)]);
+        });
+        bench.does("click 233 442");
     }
 
     /// It covers what the model saw at the bottom, and a key would write one more letter.

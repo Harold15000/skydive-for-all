@@ -68,11 +68,12 @@ fn meet(id: String) {
 
 fn sounds_like_one(id: &str, name: &str) -> bool {
     // An app that is not of Apple cannot say that it is.
-    if id.starts_with("com.apple.") {
-        return false;
-    }
-    let is_one = |word: &String| IN_A_WORD.iter().any(|part| word.contains(part)) || A_WORD.contains(&word.as_str());
-    words(id).iter().chain(words(name).iter()).any(is_one)
+    !id.starts_with("com.apple.") && (is_called_as_one(id) || is_called_as_one(name))
+}
+
+/// Whether an app with this name is off limits, whatever its identifier is.
+pub fn is_called_as_one(name: &str) -> bool {
+    words(name).iter().any(|word| IN_A_WORD.iter().any(|part| word.contains(part)) || A_WORD.contains(&word.as_str()))
 }
 
 /// The apps of the phone that only keep what the person writes: nothing is sold there, and an event can be called «Pay the rent».

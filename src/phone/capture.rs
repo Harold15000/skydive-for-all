@@ -485,7 +485,7 @@ impl Curtain {
         if id.starts_with("com.apple.") || self.cleared.contains(id) {
             return Some(false);
         }
-        let names = self.names(id);
+        let names = self.names(id)?;
         if names.is_empty() {
             let (_, since) = self.nameless.take().filter(|(its, _)| its == id).unwrap_or_else(|| (id.to_string(), at));
             self.nameless = Some((id.to_string(), since));
@@ -498,13 +498,14 @@ impl Curtain {
         Some(is_one)
     }
 
-    /// What it says that it is called, and what it is called in the list of apps.
-    fn names(&self, id: &str) -> Vec<String> {
-        let state = self.link.state().ok();
-        let told = state.iter().flat_map(|state| [Some(&state.app), state.under.as_ref()]).flatten();
+    /// What it says that it is called, and what it is called in the list of apps. None: the phone does not say what is in front, and that is
+    /// not to have no name.
+    fn names(&self, id: &str) -> Option<Vec<String>> {
+        let state = self.link.state().ok()?;
+        let told = [Some(&state.app), state.under.as_ref()].into_iter().flatten();
         let its_own = told.filter(|app| app.id == id).map(|app| app.name.clone());
         let listed = self.link.apps().unwrap_or_default().into_iter().find(|app| app.id == id).map(|app| app.name);
-        its_own.into_iter().chain(listed).filter(|name| !name.is_empty()).collect()
+        Some(its_own.chain(listed).filter(|name| !name.is_empty()).collect())
     }
 }
 
@@ -890,6 +891,24 @@ mod tests {
         bench.hands.put(Order::Open("com.example.lists".into()));
         bench.until(|b| b.frames.latest().is_some_and(|frame| !is_grey(original(&frame))));
         assert!(!bench.has_been_seen(colour("Bank")));
+    }
+
+    /// Its picture comes, and it is in no list. An app that starts can say nothing of itself for seconds.
+    #[test]
+    fn nor_is_one_that_nobody_tells_the_name_of() {
+        let bench = bench();
+        bench.image();
+        {
+            let mut phone = bench.fake.phone();
+            phone.install_untold("com.example.wqp", "Banco del Pueblo");
+            phone.open("com.example.wqp");
+            phone.show(vec![Item::button("Bank", DONE)]);
+            phone.failing = vec!["/v1/state"];
+        }
+        sleep_ms(NAMELESS_MS + 300.0);
+        assert!(bench.frames.latest().is_none() && !bench.has_been_seen(colour("Bank")));
+        bench.fake.phone().failing.clear();
+        assert!(is_grey(original(&bench.image())) && !bench.has_been_seen(colour("Bank")));
     }
 
     #[test]

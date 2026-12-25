@@ -333,6 +333,31 @@ fn a_notice_over_one_that_is_off_limits_is_neither_seen_nor_touched() {
     assert_eq!(app.refusals(), ["blocked_app", "blocked_app"]);
 }
 
+/// It is in no list, and only its name tells what it is.
+#[test]
+fn a_bank_that_nobody_has_heard_of_is_off_limits_too() {
+    const BANK: &str = "com.example.pueblo";
+    let mut app = Session::start(|phone| {
+        phone.install(BANK, "Banco del Pueblo");
+        phone.open(HOME);
+        phone.when_touched("Banco del Pueblo", |phone| phone.open(BANK));
+    });
+    // With its icon, and by its name.
+    app.task("click@ {Banco del Pueblo}\n---\nopen_app Banco del Pueblo");
+    assert_eq!(app.refusals(), ["password", "blocked_app"]);
+    // The person has it open.
+    {
+        let mut phone = app.phone();
+        phone.open(BANK);
+        phone.show(vec![Item::button("Transfers", [16.0, 180.0, 120.0, 44.0])]);
+    }
+    app.task("click@ {Transfers}");
+    assert!(app.fake.orders().is_empty(), "{:?}", app.fake.orders());
+    assert_eq!(app.refusals().last().map(String::as_str), Some("blocked_app"));
+    let picture = app.picture();
+    assert!(picture.all().iter().all(|colour| is_alike(*colour, picture.at(0.0, 0.0))), "it is seen");
+}
+
 #[test]
 fn the_last_button_of_a_purchase_is_for_the_person() {
     let mut app = Session::start(|phone| {
