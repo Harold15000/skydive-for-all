@@ -55,9 +55,16 @@ struct Entry {
     at: f64,
     /// It does not begin before.
     from: f64,
+    /// Whoever asked for it does not want it any more. What the phone has begun ends all the same, and nobody has to know how.
+    is_forgotten: bool,
 }
 
 impl Entry {
+    fn new(order: Order, waits: f64) -> Entry {
+        let at = now_ms();
+        Entry { order, at, from: at + waits, is_forgotten: false }
+    }
+
     fn asked(&self, done: Option<f64>) -> Asked {
         Asked { at: self.at, done, opens: matches!(self.order, Order::Home | Order::Open(_)), is_text: self.is_text() }
     }
@@ -108,7 +115,9 @@ impl Queue {
         let Some(done) = self.doing.take() else { return };
         let at = now_ms();
         self.finished = Some(done.asked(Some(at)));
-        if let Err(trouble) = told {
+        if let Err(trouble) = told
+            && !done.is_forgotten
+        {
             // What was behind it counted on it.
             self.waiting.clear();
             let writes = matches!(done.order, Order::Type { .. } | Order::Key { .. });
@@ -185,15 +194,13 @@ impl Hands {
             drop(queue);
             return self.put(tap);
         };
-        let now = now_ms();
-        *first = Entry { order: both, at: now, from: now };
+        *first = Entry::new(both, 0.0);
         drop(queue);
         self.shared.changed.notify_all();
     }
 
     fn add(&self, order: Order, waits: f64) {
-        let at = now_ms();
-        let entry = Entry { order, at, from: at + waits };
+        let entry = Entry::new(order, waits);
         let mut queue = self.shared.queue();
         if !queue.waiting.back_mut().is_some_and(|last| last.takes_in(&entry)) {
             queue.waiting.push_back(entry);
@@ -208,6 +215,9 @@ impl Hands {
         queue.waiting.clear();
         // Whoever asks for something from now on has nothing to do with it.
         queue.failed = None;
+        if let Some(doing) = &mut queue.doing {
+            doing.is_forgotten = true;
+        }
         drop(queue);
         self.shared.changed.notify_all();
     }
@@ -461,6 +471,23 @@ mod tests {
         hands.forget();
         sleep_ms(60.0);
         assert_eq!(fake.orders().len(), 1);
+    }
+
+    /// Whoever comes afterwards can have asked for something by the time that the phone says that it could not do the last one of before.
+    #[test]
+    fn what_fails_once_it_has_been_forgotten_takes_nothing_with_it() {
+        let (fake, link, hands) = phone(300.0);
+        fake.phone().keyboard_to("Title");
+        fake.phone().when_returned("Title", |phone| phone.hide_keyboard());
+        let field = link.state().unwrap().focus.clone();
+        hands.put(text("one\ntwo", field.as_ref()));
+        assert!(fake.wait_for_orders(1));
+        hands.forget();
+        hands.put(touch(1));
+        assert!(hands.rest(false, LONG));
+        let told: Vec<_> = fake.orders().iter().map(|order| order.status).collect();
+        assert_eq!((told, fake.done()), (vec![Some(409), Some(200)], vec!["tap Done".to_string()]));
+        assert_eq!(hands.take_trouble(), None);
     }
 
     #[test]
