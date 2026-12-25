@@ -90,7 +90,7 @@ free account, every seven days.
    even if you delete the app, and the next one that is installed throws it away.
 2. Hold the button and talk, or type. When you let go, the app goes back to the one you were in and works there.
 3. What it is doing is seen in the Dynamic Island: touch and hold it for the button that stops it. On an iPhone that has none, it is with
-   the notices. To pull those down, or to open Skydive, stops it too, and *Go on* takes it up again.
+   the notices. To pull those down stops it too. So does opening Skydive, and there *Go on* takes it up again.
 4. With *Hands-free* it goes on listening when you leave it, and iOS shows its orange dot all that time. Say *stop* and what it is doing
    stops. The button stops that first and, when it is doing nothing, the listening. *Talk to Skydive* and *Stop Skydive* can be put on the
    Action button, in a shortcut or on the back of the phone, and Siri knows them.

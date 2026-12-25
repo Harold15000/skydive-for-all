@@ -281,10 +281,10 @@ let_go() {
   stop_keeper "$udid"
   PHONE=''
   ALONE=$udid
-  # What it leaves written has the token in it.
-  if DEVICECTL_CHILD_SKYDIVE_TOKEN="$token" DEVICECTL_CHILD_SKYDIVE_PORT="$PORT" DEVICECTL_CHILD_SKYDIVE_ALONE=1 \
-    xcrun devicectl device process launch --terminate-existing --device "$udid" --timeout 60 --json-output "$BUILD/launched.json" "$3" \
-    >"$BUILD/alone.log" 2>&1 && process=$(python "$HERE/found.py" process "$BUILD/launched.json" 2>>"$BUILD/alone.log"); then
+  # Without its number nobody could end it: whoever closes the window meanwhile waits until it is written.
+  if (deaf; DEVICECTL_CHILD_SKYDIVE_TOKEN="$token" DEVICECTL_CHILD_SKYDIVE_PORT="$PORT" DEVICECTL_CHILD_SKYDIVE_ALONE=1 \
+    xcrun devicectl device process launch --terminate-existing --device "$udid" --timeout 60 --json-output "$BUILD/alone-$udid.json" "$3" \
+    >"$BUILD/alone.log" 2>&1) && process=$(python "$HERE/found.py" process "$BUILD/alone-$udid.json" 2>>"$BUILD/alone.log"); then
     write_link cable "$udid" "$token" ", \"processIdentifier\": $process"
     cp "$FRESH" "$BUILD/alone-$udid.json"
     for ((tries = 0; tries < 60; tries++)); do
@@ -292,7 +292,6 @@ let_go() {
       sleep 0.5
     done
   fi
-  rm -f "$BUILD/launched.json"
   [ "${tries:-60}" -eq 60 ] || return 0
   cat "$BUILD/answer.log" >>"$BUILD/alone.log" 2>/dev/null || true
   stop_alone "$udid"
@@ -304,12 +303,13 @@ let_go() {
 
 # Ends the one that goes on without Xcode in this iPhone, if there is one.
 stop_alone() {
-  local file="$BUILD/alone-$1.json"
+  local file="$BUILD/alone-$1.json" process
   [ -f "$file" ] || return 0
   # After a while its number can be of something else. If it answers to its token, it is not.
   if [ "$ALONE" = "$1" ] || answers "$file"; then
-    xcrun devicectl device process terminate --device "$1" --timeout 30 --pid "$(python "$HERE/found.py" process "$file")" >"$BUILD/stop.log" 2>&1 ||
-      true
+    # Without a number, it was not launched.
+    ! process=$(python "$HERE/found.py" process "$file" 2>/dev/null) ||
+      xcrun devicectl device process terminate --device "$1" --timeout 30 --pid "$process" >"$BUILD/stop.log" 2>&1 || true
   elif grep -q 'is not plugged in' "$BUILD/answer.log"; then
     stop 'the hand goes on in the iPhone, that is not plugged in. Plug it in and then, this again, or hold its two volume buttons.'
   fi
@@ -370,7 +370,7 @@ start_phone() {
 
 # The one that begins so or, without an identifier, all of them.
 stop_phone() {
-  local file udid tries
+  local file udid tries left=''
   for file in "$BUILD"/keeper-*.pid; do
     udid=${file##*/keeper-}
     udid=${udid%.pid}
@@ -379,8 +379,10 @@ stop_phone() {
   for file in "$BUILD"/alone-*.json; do
     udid=${file##*/alone-}
     udid=${udid%.json}
-    ! grep -qi "^$1" <<<"$udid" || stop_alone "$udid"
+    ! grep -qi "^$1" <<<"$udid" || (stop_alone "$udid") || left=1
   done
+  # It has said which one, and the others are stopped.
+  [ -z "$left" ] || exit 1
   if grep -qsi "\"place\": \"cable\".*\"$1" "$LINK"; then
     # The iPhone ends it by itself when there is nobody on the other side any more.
     for ((tries = 0; tries < 10; tries++)); do
