@@ -4,14 +4,15 @@
 set -euo pipefail
 umask 077
 
-HERE=$(cd "$(dirname "$0")" && pwd -P)
+HERE=$(CDPATH='' cd "$(dirname "$0")" && pwd -P)
 BUILD="$HERE/build"
 ID='skydive.hand'
 PORT=${SKYDIVE_PORT:-47630}
 LINK="${XDG_DATA_HOME:-$HOME/.local/share}/skydive-for-all/phone/link.json"
-# Only until the hand answers: the link that is not in its place yet, and the program that keeps the hand going in an iPhone.
+# Only until the hand answers: the link that is not in its place yet, and where it has been started, in an iPhone or in a simulator.
 FRESH=''
-KEEPER=''
+PHONE=''
+SIMULATOR=''
 # What to do if something fails and it is not known why.
 HINT=''
 
@@ -19,7 +20,7 @@ usage() {
   cat >&2 <<'END'
 usage: start [ID] [--link FILE]             in the iPhone that is plugged in or, if there are several, in this one
        start simulator [ID] [--link FILE]   in a simulator: the one that is on, or this one
-       start stop [simulator [ID]] [--link FILE]
+       start stop [ID] [--link FILE]        and with simulator, there
 SKYDIVE_PORT changes the port, 47630. DEVELOPMENT_TEAM says who signs it for an iPhone, if Xcode has several teams.
 END
   exit 2
@@ -32,7 +33,8 @@ stop() {
 
 undo() {
   [ -z "$FRESH" ] || rm -f "$FRESH"
-  [ -z "$KEEPER" ] || stop_keeper
+  [ -z "$PHONE" ] || stop_keeper "$PHONE"
+  [ -z "$SIMULATOR" ] || xcrun simctl terminate "$SIMULATOR" "$ID.xctrunner" >/dev/null 2>&1 || true
 }
 trap undo EXIT
 
@@ -57,6 +59,8 @@ No Account for Team|No Accounts|Unable to log in with account|login details for 
 Xcode has no account for that team, or has to sign in again: Xcode → Settings → Accounts.
 maximum number of (installed )?apps
 With a free account, an iPhone can have three apps at a time: delete one of them.
+Failed to background test runner
+Something is over the screen, such as a notice that waits for an answer. Answer it and then, this again.
  is busy
 Xcode is still getting ready for this iPhone. The first time it takes it some minutes: leave it plugged in and unlocked, and then, this again.
 errSecInternalComponent|User interaction is not allowed
@@ -93,19 +97,26 @@ write_link() {
   printf '{"place": "%s", "port": %s, "device": "%s", "token": "%s"%s}\n' "$1" "$PORT" "$2" "$3" "${4:-}" >"$FRESH"
 }
 
-# Whether the hand of this link does.
+# Whether there is a hand at the other end of this link.
 answers() {
   python "$HERE/../check.py" --link "$1" --answers 2>"$BUILD/answer.log"
 }
 
-# These seconds, at most. Meanwhile it says what is missing, as soon as it is known.
+# Before starting it: one that was started from here before goes on writing in the file that it had.
+clear_log() {
+  rm -f "$BUILD/start.log" "$BUILD/answer.log"
+  : >"$BUILD/start.log"
+}
+
+# These seconds, at most. Meanwhile it says what is missing, as soon as it is known. Something else could be answering in that port, and the
+# token is not for it: it is not used before the hand says that it is the one that listens there.
 wait_for_it() {
   local limit=$((SECONDS + $1)) told='' now
-  until answers "$FRESH"; do
-    ! grep -q 'The hand stops' "$BUILD/start.log" || failed start
-    [ -z "$KEEPER" ] || kill -0 "$KEEPER" 2>/dev/null || failed start
+  until grep -q 'The hand listens on' "$BUILD/start.log" && answers "$FRESH"; do
+    ! grep -qE 'The hand stops|Failed to initialize for UI testing' "$BUILD/start.log" || failed start
+    [ -z "$PHONE" ] || kill -0 "$(cat "$BUILD/keeper-$PHONE.pid")" 2>/dev/null || failed start
     if [ "$SECONDS" -ge "$limit" ]; then
-      cat "$BUILD/answer.log" >&2
+      cat "$BUILD/answer.log" >&2 2>/dev/null || true
       failed start
     fi
     now=$(known <"$BUILD/start.log")
@@ -118,7 +129,8 @@ wait_for_it() {
 ready() {
   mv -f "$FRESH" "$LINK"
   FRESH=''
-  KEEPER=''
+  PHONE=''
+  SIMULATOR=''
   echo "The hand is ready in $1. Its link is in $LINK"
 }
 
@@ -165,22 +177,24 @@ apps() {
     python "$HERE/found.py" apps "$BUILD/apps.json" 2>>"$BUILD/apps.log"
 }
 
-# The number of the program that keeps the hand going, if it is still that one: it can be that of another by now.
+# The number of the program that keeps the hand going in this iPhone, if it is still that one: it can be that of another by now.
 keeper() {
   local pid
-  pid=$(cat "$BUILD/keeper.pid" 2>/dev/null) && ps -ww -o command= -p "$pid" | grep -qF "test-without-building -xctestrun $BUILD/" && echo "$pid"
+  pid=$(cat "$BUILD/keeper-$1.pid" 2>/dev/null) && ps -ww -o command= -p "$pid" | grep -F "test-without-building -xctestrun $BUILD/" |
+    grep -qF "id=$1" && echo "$pid"
 }
 
 stop_keeper() {
   local pid tries
-  if pid=$(keeper); then
+  if pid=$(keeper "$1"); then
     kill "$pid"
     for ((tries = 0; tries < 50; tries++)); do
-      keeper >/dev/null || break
+      keeper "$1" >/dev/null || break
       sleep 0.2
     done
+    ! keeper "$1" >/dev/null || kill -9 "$pid" || true
   fi
-  rm -f "$BUILD/keeper.pid"
+  rm -f "$BUILD/keeper-$1.pid"
 }
 
 start_phone() {
@@ -202,16 +216,16 @@ start_phone() {
   # shellcheck disable=SC2012 # The last one, if Xcode has changed meanwhile.
   run=$(ls -t "$BUILD"/Build/Products/Hand_iphoneos*.xctestrun | head -n 1)
 
-  stop_keeper
+  stop_keeper "$udid"
   token=$(openssl rand -hex 32)
   write_link cable "$udid" "$token"
-  : >"$BUILD/start.log"
+  clear_log
   # Opening it is not enough: iOS lets the screen be touched only while Xcode is testing. What goes with TEST_RUNNER_ gets to the hand.
   TEST_RUNNER_SKYDIVE_TOKEN="$token" TEST_RUNNER_SKYDIVE_PORT="$PORT" nohup xcodebuild test-without-building -xctestrun "$run" \
     -destination "platform=iOS,id=$udid" -destination-timeout 60 -derivedDataPath "$BUILD" -parallel-testing-enabled NO \
     -test-timeouts-enabled NO -collect-test-diagnostics never >"$BUILD/start.log" 2>&1 </dev/null &
-  KEEPER=$!
-  echo "$KEEPER" >"$BUILD/keeper.pid"
+  echo $! >"$BUILD/keeper-$udid.pid"
+  PHONE=$udid
   echo 'Starting it. If the iPhone asks for your passcode, put it: nothing can drive it without that.'
   wait_for_it 300
 
@@ -223,10 +237,15 @@ start_phone() {
   ready "$name"
 }
 
+# The one that begins so or, without an identifier, all of them.
 stop_phone() {
-  local tries
-  stop_keeper
-  if grep -qs '"place": "cable"' "$LINK"; then
+  local file udid tries
+  for file in "$BUILD"/keeper-*.pid; do
+    udid=${file##*/keeper-}
+    udid=${udid%.pid}
+    case "$udid" in "$1"*) stop_keeper "$udid" ;; esac
+  done
+  if grep -qs "\"place\": \"cable\".*\"$1" "$LINK"; then
     # The iPhone ends it by itself when there is nobody on the other side any more.
     for ((tries = 0; tries < 10; tries++)); do
       answers "$LINK" || break
@@ -265,13 +284,14 @@ start_simulator() {
   token=$(openssl rand -hex 32)
   write_link local "$id" "$token"
   platform="$(xcode-select -p)/Platforms/iPhoneSimulator.platform/Developer"
-  # simctl adds to what this has.
-  : >"$BUILD/start.log"
+  clear_log
+  SIMULATOR=$id
   # The libraries of the tests are only in Xcode. They are only for this program: given to the whole simulator, its own tools would break.
   SIMCTL_CHILD_DYLD_FRAMEWORK_PATH="$platform/Library/Frameworks:$platform/Library/PrivateFrameworks" \
   SIMCTL_CHILD_DYLD_LIBRARY_PATH="$platform/usr/lib" SIMCTL_CHILD_SKYDIVE_TOKEN="$token" SIMCTL_CHILD_SKYDIVE_PORT="$PORT" \
     quietly launch xcrun simctl launch --terminate-running-process --stdout="$BUILD/start.log" --stderr="$BUILD/start.log" "$id" "$ID.xctrunner"
-  wait_for_it 20
+  # XCTest takes 30 to say that something is in its way.
+  wait_for_it 45
   ready "the simulator $id"
 }
 

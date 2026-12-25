@@ -28,6 +28,8 @@ final class Hand: XCTestCase {
             return Hand.leave("it cannot listen on the port \(port): \(error.localizedDescription)")
         }
         print("The hand listens on 127.0.0.1:\(port)")
+        // Whoever starts it waits for this line before giving the token to what answers in that port.
+        fflush(stdout)
         // This thread only looks at what is under a point, when it is asked to: from any other, iOS takes a hundred times longer.
         while true { RunLoop.current.run(until: .distantFuture) }
     }

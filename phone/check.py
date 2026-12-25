@@ -6,7 +6,7 @@ is not so.
   check.py --link FILE               all that can be known without knowing what is on the screen. It changes nothing there.
   check.py --link FILE --simulator   on a Mac, besides, a trip through Settings, Safari, Contacts, Reminders and Maps of that simulator, which
                                      has to be one of iOS 27 in English. Maps ends without permission for the location.
-  check.py --link FILE --answers     only whether the hand answers. If it does, nothing is said.
+  check.py --link FILE --answers     only whether there is a hand that answers. If there is, nothing is said.
 
 Nobody else can be speaking with that hand meanwhile. It needs Python 3.9, and nothing else."""
 
@@ -1316,11 +1316,13 @@ def main():
     try:
         with open(words.link, encoding="utf-8") as file:
             hand = Hand(json.load(file))
+        # Of itself: about the phone it can be that the system does not answer.
+        hand.get("/v1/hello")
+        if words.answers:
+            return
         now = hand.state()
     except (Wrong, OSError, KeyError, ValueError) as e:
         sys.exit(f"the hand does not answer: {e or type(e).__name__}")
-    if words.answers:
-        return
     if now["locked"]:
         sys.exit("the phone is locked: only a person can unlock it, and until then there is nothing to look at")
     start = time.monotonic()
