@@ -647,6 +647,8 @@ PAGE = b"""<!doctype html>
 <style>
   body { font: 20px sans-serif; margin: 10px; -webkit-user-select: none; touch-action: manipulation }
   button, input, textarea { font: inherit; display: block; box-sizing: border-box; width: 16em; margin: 0 0 8px; padding: 6px }
+  label { display: block; margin: 0 0 8px }
+  label input { display: inline; width: auto; margin: 0 }
   #pad { width: 16em; height: 110px; margin: 0 0 8px; background: #ddd; touch-action: none }
 </style>
 <div id="pad" role="img" aria-label="Pad"></div>
@@ -656,6 +658,9 @@ PAGE = b"""<!doctype html>
 <input id="secret" aria-label="Secret word" type="password" autocomplete="off">
 <textarea id="notes" aria-label="Some notes" rows="2"></textarea>
 <input id="photo" aria-label="Your photo" type="file" accept="image/*">
+<label><input id="post" type="checkbox"> By post, to your house</label>
+<label><input id="morning" type="radio" name="when"> In the morning</label>
+<label><input id="evening" type="radio" name="when"> In the evening</label>
 <script>
   const [pad, name_, secret] = ['pad', 'name', 'secret'].map(id => document.getElementById(id))
   let n = 0
@@ -1021,6 +1026,29 @@ def password(sim):
     time.sleep(0.3)
     if [e["id"] for e in sim.page.heard("input") if e["id"] != "name"] or sim.page.heard("input")[-1]["value"] != "one":
         raise Wrong("something was written in the password")
+
+
+@check(simulator)
+def choices(sim):
+    """the box and the radio buttons of a page are given as such, with which ones are on, and where a touch changes them"""
+    sim.open_page()
+
+    def is_on(name, role):
+        e = sim.find(name)
+        if e["role"] != role:
+            raise Wrong(f"it is not a {role}: {short(e)}")
+        return e["selected"]
+
+    morning, evening = "In the morning", "In the evening"
+    for name, role, other in (("By post", "CheckBox", None), (morning, "RadioButton", None), (evening, "RadioButton", morning)):
+        if is_on(name, role):
+            raise Wrong(f"{name} is on, and nobody has touched it")
+        sim.tap(name)
+        wait(f"{name} is on", lambda: is_on(name, role), 2)
+        if other and is_on(other, role):
+            raise Wrong(f"{other} is still on")
+    sim.tap("By post")
+    wait("By post is off", lambda: not is_on("By post", "CheckBox"), 2)
 
 
 @check(simulator)

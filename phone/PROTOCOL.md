@@ -135,8 +135,8 @@ and in the rest. One that has just come out can take a second or two to say what
 
 `{"controls": [<element>, …]}`: what can be touched on the screen now and whose label contains that name, without looking at capitals
 or accents. A touch in the middle of its `frame` is for it: what is covered there, has there something else that can be touched, or is out of the
-screen, is not given. Each one comes after those that contain it. Neither the keys of the keyboard nor the words that it proposes are given.
-Without `name`, all of them.
+screen, is not given. Of a box or a radio button with its words, as those of a web page, `frame` can be only that of the box. Each one comes after
+those that contain it. Neither the keys of the keyboard nor the words that it proposes are given. Without `name`, all of them.
 
 ### `GET /v1/value?id=<id>`
 

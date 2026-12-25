@@ -80,9 +80,14 @@ extension Phone {
                 guard let now = try unlessFailed({ try frame.take(until: limit) }) else { continue }
                 element.frame = try windows.onScreen(HandRectangle(now["Frame"]), in: tree.window(of: place), until: limit) ?? .null
             }
-            guard element.frame.isSound, screen.contains(element.frame.middle) else { continue }
-            guard let there = try onTop([element.frame.middle], in: app, turned: state.turn, until: limit).first else { continue }
-            if try control(of: there, in: tree, until: limit) == place { found.append(element) }
+            guard element.frame.isSound else { continue }
+            for frame in element.places where screen.contains(frame.middle) {
+                guard let there = try onTop([frame.middle], in: app, turned: state.turn, until: limit).first else { continue }
+                guard try control(of: there, in: tree, until: limit) == place else { continue }
+                element.frame = frame
+                found.append(element)
+                break
+            }
         }
         return found
     }

@@ -40,7 +40,7 @@ struct Element {
         frame = node.frame
         isEnabled = !traits.contains(.notEnabled)
         // A switch that is on says so in its value.
-        isSelected = traits.contains(.selected) || (role == .checkBox && node.value == "1")
+        isSelected = traits.contains(.selected) || ((role == .checkBox || role == .radio) && node.value == "1")
         takesLines = isField && !isSecure && (kind == .textView || traits.contains(.textArea))
     }
 
@@ -65,6 +65,14 @@ struct Element {
     /// It writes or erases a letter: the keyboard of the system, or the numbers that an app draws for a passcode.
     var writes: Bool { role == .key || role == .keyboard || (role.isControl && label.count == 1 && label.allSatisfy(\.isNumber)) }
 
+    /// Where a touch in the middle may reach it. In a web page, the frame of a box holds its words too, and what is touched on them is not the box:
+    /// that is at one of the two ends.
+    var places: [CGRect] {
+        guard role == .checkBox || role == .radio, frame.width > frame.height else { return [frame] }
+        let end = CGRect(x: frame.minX, y: frame.minY, width: frame.height, height: frame.height)
+        return [frame, end, end.offsetBy(dx: frame.width - frame.height, dy: 0)]
+    }
+
     /// Without looking at capitals or accents. Everything is called "".
     func isCalled(_ name: String) -> Bool {
         name.isEmpty || label.range(of: name, options: [.caseInsensitive, .diacriticInsensitive]) != nil
@@ -75,6 +83,8 @@ struct Element {
     private static func role(_ kind: Kind, _ traits: Traits, inTabBar: Bool) -> Role {
         // Some of the keyboard, such as the one of the capitals, say that they are buttons.
         if traits.contains(.key) { return .key }
+        // Those of a web page say nothing else.
+        if traits.contains(.radio) { return .radio }
         switch kind {
         case .button: return inTabBar || traits.contains(.tab) ? .tab : .button
         case .disclosureTriangle, .menuButton, .toolbarButton, .icon, .colorWell, .incrementArrow, .decrementArrow, .dockItem: return .button
@@ -151,6 +161,7 @@ struct Traits: OptionSet {
     static let notEnabled = Traits(rawValue: 1 << 8)
     static let adjustable = Traits(rawValue: 1 << 12)
     static let takesText = Traits(rawValue: 1 << 18)
+    static let radio = Traits(rawValue: 1 << 20)
     static let secure = Traits(rawValue: 1 << 24)
     static let tab = Traits(rawValue: 1 << 28)
     static let textArea = Traits(rawValue: 1 << 47)
