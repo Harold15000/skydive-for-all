@@ -94,9 +94,10 @@ With the simulator of that Mac, `ssh -N -L 47630:127.0.0.1:47630 mac` is enough,
 - **Banks, wallets and password managers.** They come off limits: it does not open them, does not touch them and, with one in front,
   the model gets a grey picture. The list is `src/phone/off_limits.txt`, and those that are not in it go by their name. To add
   one, put its identifier in [`blocked_apps`](CONFIGURATION.md).
-- **Pay, buy, subscribe or move money.** It gets things ready up to the last button, and that one is yours. It knows those buttons by
-  what they say, in English, Spanish, Portuguese, French, German and Italian: in another language, or if an app calls it
-  something else, what is left is what the model has been told.
+- **Pay, buy, subscribe, order or move money.** It gets things ready up to the last button, and that one is yours. It knows those
+  buttons by the words in them, in English, Spanish, Portuguese, French, German and Italian. When in doubt it leaves them to you: the
+  one of a booking that costs nothing too. In another language, or if it only says *Confirm*, what is left is what the model has been
+  told.
 
 The hand listens only on the phone itself and on nothing without the key that it gets each time it is started, which is kept on the
 Mac in a file that only you can read. If another app of the phone finds it, it gets nothing.

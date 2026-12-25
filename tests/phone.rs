@@ -309,8 +309,9 @@ fn an_app_that_is_off_limits_is_neither_opened_nor_seen_nor_touched() {
 #[test]
 fn the_last_button_of_a_purchase_is_for_the_person() {
     let mut app = Session::start(|phone| {
-        notes(phone);
-        phone.put(Item::button("Buy now", [16.0, 400.0, 370.0, 50.0]));
+        phone.install("com.example.shop", "Shop");
+        phone.open("com.example.shop");
+        phone.show(vec![Item::button("Buy now", [16.0, 400.0, 370.0, 50.0])]);
     });
     let end = app.task("click@ {Buy now}\n---\nanswer Only the last button is left: it is for you.");
     assert!(app.fake.orders().is_empty(), "{:?}", app.fake.orders());
