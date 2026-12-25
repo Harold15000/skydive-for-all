@@ -49,7 +49,7 @@ pub const SURE: f64 = 0.55;
 /// With less, it is not even worth finishing to look.
 const LEAST: f64 = 0.2;
 /// Of what is behind something that lets less than this through, nothing is known.
-const THROUGH: f64 = 0.25;
+pub const THROUGH: f64 = 0.25;
 
 pub trait Light {
     fn size(&self) -> (i32, i32);

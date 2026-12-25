@@ -377,11 +377,11 @@ fn color_at(image: &Bgra, display: &Rect, at: Point) -> Option<[u8; 3]> {
     image.data.get(from..from + 3)?.try_into().ok()
 }
 
-/// What the marks can have painted on an area of a capture: as they were then and, if any of them moves, a little before.
+/// What the marks can have painted on an area of a capture: as they were then and, if they looked another way, a little before.
 fn painted_on(board: &Board, frame: &Frame, area: Rect) -> Vec<Cover> {
     let display = frame.geometry.display;
     let moment = |i: u32| frame.captured_at - f64::from(i) * PAINTED_EVERY_MS;
-    let looks = if board.moving(moment(PAINTED_LOOKS), display).is_empty() { 1 } else { PAINTED_LOOKS };
+    let looks = if board.were_still(moment(PAINTED_LOOKS), moment(0), display) { 1 } else { PAINTED_LOOKS };
     (0..looks).filter_map(|i| board.cover_in(moment(i), display, area, f64::INFINITY)).collect()
 }
 

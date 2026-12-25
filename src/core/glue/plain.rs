@@ -2,7 +2,8 @@
 //! page, which goes, and its window, the desktop and the rest, which stay. So what is looked at is what goes somewhere else between one
 //! image and the next one: a place that is among it, or on the same paper, goes with it.
 
-use super::print::{self, By, Edge, Skips};
+use super::is_bare;
+use super::print::{self, By, Edge, Seen, Skips, THROUGH};
 use crate::core::geometry::{Point, Rect};
 use crate::core::screen::Bgra;
 
@@ -17,8 +18,9 @@ const ACROSS: i32 = 240;
 const ANOTHER: i32 = 12;
 /// A part of the screen has another thing if this much of what there was is not there.
 const REPLACED: f64 = 0.6;
-/// It is as it was if this much of it is.
+/// It is as it was if this much of it is, and these many of its points at least are seen.
 const AS_IT_WAS: f64 = 0.7;
+const FEW_POINTS: usize = 6;
 /// What has changed is not only a thing if it is this many times bigger.
 const AROUND: f64 = 4.0;
 /// A place is on the same paper as what goes if this much of it is written there.
@@ -48,9 +50,12 @@ pub struct Went {
 }
 
 impl Step {
-    /// `guess`: how far it may have gone. `skips`: which pixels are not of the screen in any of the two.
-    pub fn between(before: &Bgra, image: &Bgra, guess: By, scale: f64, skips: Skips) -> Step {
+    /// `guess`: how far it may have gone. `seen`: how much is seen of each pixel through what the app had painted, if it was the same in
+    /// the two.
+    pub fn between(before: &Bgra, image: &Bgra, guess: By, scale: f64, seen: Seen) -> Step {
         let (whole, reach) = (print::whole(image), print::reach(scale));
+        // The page goes below the dark of a spotlight too.
+        let skips: Skips = &|x, y| seen(x, y).is_none_or(|k| k < THROUGH);
         // What there is in one of them and not in the other one. First, where: there it is looked at closely.
         let only_in = |a: &Bgra, b: &Bgra| {
             let of = |area: &Rect| print::edges(a, area, EDGES, reach, |e| !e.is_exactly_at(a, b, (0, 0)) && !e.is_of_the_app(skips));
@@ -137,25 +142,41 @@ fn box_of(points: &[(i32, i32)], spare: usize) -> Option<Rect> {
     Some(Rect::new(x0, y0, x1 - x0 + 1.0, y1 - y0 + 1.0))
 }
 
-/// The place is on what these points are written on: from it, there is a way to them without going over anything.
-fn is_on_the_same(image: &Bgra, place: Rect, points: &[(i32, i32)]) -> bool {
+/// The place is on what these points are written on: from it, there is a way to them without going over anything. What the app has
+/// painted is not in the way.
+fn is_on_the_same(image: &Bgra, place: Rect, points: &[(i32, i32)], seen: Seen) -> bool {
     let every = (image.width as i32 / ACROSS).max(1);
     let (nx, ny) = ((image.width as i32 - 1) / every + 1, (image.height as i32 - 1) / every + 1);
     let from = ((place.middle().x as i32 / every).clamp(0, nx - 1), (place.middle().y as i32 / every).clamp(0, ny - 1));
     let at = |(x, y): (i32, i32)| (y * nx + x) as usize;
+    let is_even = |a: i32, b: i32| (a - b).abs() < ANOTHER;
     let mut is_paper = vec![false; (nx * ny) as usize];
     is_paper[at(from)] = true;
-    let mut next = vec![from];
-    while let Some((x, y)) = next.pop() {
-        let here = print::light(image, x * every, y * every);
+    // How bright the paper is there, once something of it is seen.
+    let (x, y) = (from.0 * every, from.1 * every);
+    let mut next = vec![(from, is_bare(seen(x, y)).then(|| print::light(image, x, y)))];
+    while let Some(((x, y), paper)) = next.pop() {
         for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
             let to = (x + dx, y + dy);
             if to.0 < 0 || to.1 < 0 || to.0 >= nx || to.1 >= ny || is_paper[at(to)] {
                 continue;
             }
-            if (1..=every).all(|i| (print::light(image, x * every + dx * i, y * every + dy * i) - here).abs() < ANOTHER) {
+            let mut here = paper;
+            let is_clear = (1..=every).all(|i| {
+                let (x, y) = (x * every + dx * i, y * every + dy * i);
+                let light = print::light(image, x, y);
+                match here {
+                    Some(paper) => is_even(light, paper) || !is_bare(seen(x, y)),
+                    None => {
+                        here = is_bare(seen(x, y)).then_some(light);
+                        true
+                    }
+                }
+            });
+            if is_clear {
                 is_paper[at(to)] = true;
-                next.push(to);
+                let light = print::light(image, to.0 * every, to.1 * every);
+                next.push((to, here.map(|paper| if is_even(light, paper) { light } else { paper })));
             }
         }
     }
@@ -200,15 +221,16 @@ pub struct Plain {
     /// but it comes back by the same place.
     out: Option<(By, By)>,
     is_seen: bool,
-    /// The brightness of some of its points the last time that nothing moved.
-    points: Vec<i32>,
+    /// The brightness of some of its points the last time that nothing moved, of the ones that have been seen.
+    points: Vec<Option<i32>>,
     /// When something came out, and where.
     fresh: Option<(f64, Rect)>,
 }
 
 impl Plain {
-    pub fn new(image: &Bgra, core: Rect) -> Plain {
-        let points = lights(image, core).unwrap_or_default();
+    /// `seen`: how much is seen of each pixel of the image through what the app had painted.
+    pub fn new(image: &Bgra, core: Rect, seen: Seen) -> Plain {
+        let points = lights(image, core, seen).unwrap_or_default();
         Plain { core, with: With::Nothing, gone: (0, 0), last: (0, 0), view: None, left: 0, out: None, is_seen: true, points, fresh: None }
     }
 
@@ -232,8 +254,9 @@ impl Plain {
         (self.gone, self.view, self.left, self.out, self.is_seen) = (by, None, 0, None, true);
     }
 
-    /// What has happened from the image `before` to this one. False if nobody knows where it is now.
-    pub fn step(&mut self, step: &Step, before: &Bgra, image: &Bgra, at: f64) -> bool {
+    /// What has happened from the image `before` to this one. `seen`: how much is seen of each pixel through what the app had painted, if
+    /// it was the same in the two. False if nobody knows where it is now.
+    pub fn step(&mut self, step: &Step, before: &Bgra, image: &Bgra, at: f64, seen: Seen) -> bool {
         let place = moved(self.core, self.by());
         match step {
             Step::Still { gone, come } => {
@@ -246,9 +269,10 @@ impl Plain {
                     return self.is_out();
                 }
                 if self.is_seen
-                    && let Some(points) = lights(image, place)
+                    && let Some(points) = lights(image, place, seen)
                 {
-                    self.points = points;
+                    self.points.resize(points.len(), None);
+                    self.points.iter_mut().zip(points).for_each(|(was, is)| *was = is.or(*was));
                 }
                 true
             }
@@ -260,11 +284,11 @@ impl Plain {
                     return true;
                 }
                 // What was over it is gone, or it is not there any more.
-                self.is_seen = !self.is_seen && self.with == With::Nothing && self.is_as_it_was(image, place);
+                self.is_seen = !self.is_seen && self.with == With::Nothing && self.is_as_it_was(image, place, seen) == Some(true);
                 self.is_seen
             }
             Step::Went(went) => {
-                self.go(went, before, image, at);
+                self.go(went, before, image, at, seen);
                 true
             }
         }
@@ -302,12 +326,12 @@ impl Plain {
         }
     }
 
-    fn go(&mut self, went: &Went, before: &Bgra, image: &Bgra, at: f64) {
+    fn go(&mut self, went: &Went, before: &Bgra, image: &Bgra, at: f64, seen: Seen) {
         let (way, was, now) = (went.way, went.was, moved(went.was, went.way));
         if self.with == With::Nothing {
-            let is_among = was.contains(self.core.middle()) || self.is_taken(way, before, image);
+            let is_among = was.contains(self.core.middle()) || self.is_taken(way, before, image, seen);
             let is_axial = way.0 == 0 || way.1 == 0;
-            if !self.is_seen || !is_among && !(is_axial && is_on_the_same(before, self.core, &went.points)) {
+            if !self.is_seen || !is_among && !(is_axial && is_on_the_same(before, self.core, &went.points, seen)) {
                 // It covers what it goes over.
                 self.is_seen = now.intersection(&self.core).is_none();
                 return;
@@ -337,34 +361,40 @@ impl Plain {
         self.is_seen = match self.with {
             With::Nothing => !now.contains(self.core.middle()),
             With::It { .. } if self.out.is_none() => {
-                self.view.is_some_and(|view| view.contains(place.middle())) || self.is_as_it_was(image, place)
+                let is_in = self.view.is_some_and(|view| view.contains(place.middle()));
+                is_in || self.is_as_it_was(image, place, seen).unwrap_or(self.is_seen)
             }
             _ => false,
         };
     }
 
     /// Something that came out late in the place itself goes there.
-    fn is_taken(&self, way: By, before: &Bgra, image: &Bgra) -> bool {
-        let there = print::edges(before, &self.core, EDGES / 4, 2, |_| true);
+    fn is_taken(&self, way: By, before: &Bgra, image: &Bgra, seen: Seen) -> bool {
+        let there = print::edges(before, &self.core, EDGES / 4, 2, |e| !e.is_of_the_app(&|x, y| !is_bare(seen(x, y))));
         let gone = there.iter().filter(|e| e.is_exactly_at(before, image, way) && !e.is_exactly_at(before, image, (0, 0))).count();
         there.len() >= A_FEW && 2 * gone >= there.len()
     }
 
-    fn is_as_it_was(&self, image: &Bgra, place: Rect) -> bool {
-        let Some(now) = lights(image, place).filter(|now| !now.is_empty() && now.len() == self.points.len()) else { return false };
-        let same = now.iter().zip(&self.points).filter(|(a, b)| (**a - **b).abs() < ANOTHER).count();
-        same as f64 >= AS_IT_WAS * now.len() as f64
+    /// None: the app hides it.
+    fn is_as_it_was(&self, image: &Bgra, place: Rect, seen: Seen) -> Option<bool> {
+        let now = lights(image, place, seen).unwrap_or_default();
+        if now.is_empty() || now.len() != self.points.len() {
+            return Some(false);
+        }
+        let changes: Vec<i32> = now.iter().zip(&self.points).filter_map(|(is, was)| Some(((*is)? - (*was)?).abs())).collect();
+        let same = changes.iter().filter(|c| **c < ANOTHER).count();
+        (changes.len() >= FEW_POINTS).then_some(same as f64 >= AS_IT_WAS * changes.len() as f64)
     }
 }
 
-/// The brightness of a few points of a place. None if it is not all in the image.
-fn lights(image: &Bgra, place: Rect) -> Option<Vec<i32>> {
+/// The brightness of a few points of a place, of the ones where the app has not painted. None if it is not all in the image.
+fn lights(image: &Bgra, place: Rect, seen: Seen) -> Option<Vec<Option<i32>>> {
     const SIDE: i32 = 6;
     let at = |i: i32, from: f64, long: f64| (from + long * (f64::from(i) + 0.5) / f64::from(SIDE)).floor() as i32;
     let all = (0..SIDE * SIDE).map(|i| (at(i % SIDE, place.x, place.w), at(i / SIDE, place.y, place.h)));
     all.map(|(x, y)| {
         let is_in = x >= 0 && y >= 0 && x < image.width as i32 && y < image.height as i32;
-        is_in.then(|| print::light(image, x, y))
+        is_in.then(|| is_bare(seen(x, y)).then(|| print::light(image, x, y)))
     })
     .collect()
 }
@@ -374,6 +404,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::super::print::tests::{page, paint};
+    use super::super::tests::{all_bare, hold};
     use super::super::{Held, Look, see};
     use super::*;
     use crate::core::marks::{Seen, Stuck};
@@ -425,7 +456,7 @@ mod tests {
             let id = self.held.len() as u64 + 1;
             let (anchor, stick) = (subject.middle(), Stick::Page);
             let mark = Stuck { id, drawn_at: self.last.at, subject, anchor, stick, is_outside: false, seen: Some(seen) };
-            let held = Held::new(mark, &self.last, None, &self.held);
+            let held = hold(mark, &self.last, &self.held);
             self.held.push(held);
         }
 
@@ -436,7 +467,7 @@ mod tests {
 
         fn show(&mut self, image: Bgra, after: f64) {
             let look = Look { display: DISPLAY, image: Arc::new(image), at: self.last.at + after };
-            see(&mut self.held, &look, Some(&self.last), &|_, _| false);
+            see(&mut self.held, &look, Some(&self.last), &all_bare);
             self.last = look;
             self.wait(8.0);
         }
@@ -632,7 +663,7 @@ mod tests {
             cursor.fill_rect(Rect::new(700.0, 500.0, 2.0, 24.0), 0, 0, 0);
             for (name, image) in [("nothing", &before), ("a text cursor", &cursor), ("it goes", &page(w, h, 60, 1)), ("another one", &page(w, h, 0, 2))] {
                 let (start, times) = (std::time::Instant::now(), 20);
-                let steps: Vec<Step> = (0..times).map(|_| Step::between(&before, image, (0, 0), scale, &|_, _| false)).collect();
+                let steps: Vec<Step> = (0..times).map(|_| Step::between(&before, image, (0, 0), scale, &all_bare)).collect();
                 let ms = start.elapsed().as_secs_f64() * 1000.0 / f64::from(times);
                 let what = match &steps[0] {
                     Step::Still { .. } => "still".to_string(),

@@ -56,6 +56,15 @@ const SOON_MS: f64 = 250.0;
 
 /// From the end of a capture without the marks until the images have them again.
 const BACK_MS: f64 = 150.0;
+/// An image of the captures has the marks as they were painted at some moment, up to this long before it was taken. How often one that
+/// moves by itself is looked at in that time.
+pub const PAINTED_MS: f64 = 70.0;
+const PAINTED_EVERY_MS: f64 = 35.0;
+/// For how long it is remembered how the marks were, and how many times at most.
+const PAST_MS: f64 = 2_000.0;
+const PAST: usize = 64;
+/// Two paints that are no more different than this, of 255, are the same one.
+const EVEN: u8 = 4;
 
 /// How the points of a line are joined.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -661,6 +670,13 @@ impl Shown {
         self.fade_at.is_some_and(|at| now >= at + FADE_MS)
     }
 
+    /// The same one going only along the piece of its path where it went by between those moments. None if it was not going along one.
+    fn on_its_way(&self, from: f64, to: f64) -> Option<Shown> {
+        let glide = self.mark.glide.as_ref().filter(|g| from < g.until())?;
+        let glide = Glide { path: glide.way(from, to), ..glide.clone() };
+        Some(Shown { mark: Mark { glide: Some(glide), ..self.mark.clone() }, ..self.clone() })
+    }
+
     /// When it stops looking as in a frame painted at `now`, or None if it stays like that until the marks change.
     pub fn next_change(&self, now: f64) -> Option<f64> {
         // One that is not in view does not cost frames, and one that has gone, never again.
@@ -683,6 +699,17 @@ impl Shown {
 /// painted, not the current time: the frame just before the end of a movement still needs one more.
 pub fn out_of_date(marks: &[Shown], painted: f64) -> f64 {
     marks.iter().filter_map(|m| m.next_change(painted)).fold(f64::INFINITY, f64::min)
+}
+
+/// What some marks of a monitor cover in it as they are at `at`: a piece as big as all of them.
+fn covered(view: &dyn MarksView, marks: &[Shown], monitor: Rect, at: f64) -> Option<Cover> {
+    let areas = view.occupied(marks, monitor);
+    let Some(all) = areas.into_iter().reduce(Rect::union).and_then(|a| a.intersection(&monitor)) else {
+        return Some(Cover::default());
+    };
+    // Whole units: the samples are the ones of the desktop.
+    let (x, y) = (all.x.floor(), all.y.floor());
+    view.cover(marks, Rect::new(x, y, all.max_x().ceil() - x, all.max_y().ceil() - y), monitor, 1.0, at)
 }
 
 /// The marks of a monitor, for the systems that draw each one apart. A mark is of the one where it was drawn: when the page takes
@@ -711,7 +738,7 @@ impl Cover {
             is_in.then(|| self.px.get((y as usize * self.across + x as usize) * 4 + 3)).flatten().copied().unwrap_or(0)
         };
         let here = alpha(x, y);
-        let is_even = [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)].iter().all(|(dx, dy)| alpha(x + dx, y + dy).abs_diff(here) <= 4);
+        let is_even = [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)].iter().all(|(dx, dy)| alpha(x + dx, y + dy).abs_diff(here) <= EVEN);
         is_even.then(|| 1.0 - f64::from(here) / 255.0)
     }
 
@@ -755,6 +782,37 @@ impl Cover {
             }
         }
         out
+    }
+}
+
+/// An image of the captures: when it was taken, and until when there was no other one.
+#[derive(Clone, Copy, Debug)]
+pub struct Taken {
+    pub at: f64,
+    pub until: f64,
+}
+
+/// What the app painted on a monitor in some images of it, where that comes out in them.
+#[derive(Clone, Debug, Default)]
+pub struct Painted {
+    /// Each way in which the marks were while they stood still.
+    still: Vec<Cover>,
+    /// The same of the ones that were moving by themselves, and where the ones that go along a path went by: how they were exactly in
+    /// an image is not known.
+    moving: Vec<Cover>,
+    ways: Vec<Rect>,
+}
+
+impl Painted {
+    /// How much of what is at `at` was seen through it, if it was the same all the time. None: it was not, or nobody can say.
+    pub fn seen(&self, at: Point) -> Option<f64> {
+        if self.ways.iter().any(|w| w.contains(at)) || self.moving.iter().any(|c| c.seen(at) != Some(1.0)) {
+            return None;
+        }
+        let Some((first, rest)) = self.still.split_first() else { return Some(1.0) };
+        let (seen, paint) = (first.seen(at)?, first.paint(at));
+        let is_as_it = |c: &Cover| c.seen(at).is_some() && c.paint(at).iter().zip(paint).all(|(a, b)| a.abs_diff(b) <= EVEN);
+        rest.iter().all(is_as_it).then_some(seen)
     }
 }
 
@@ -1290,6 +1348,29 @@ impl State {
     }
 }
 
+/// The marks as the system has been given them, one time after another, where they come out in the captures: an image has the ones that
+/// there were when it was taken.
+#[derive(Default)]
+struct Past {
+    /// The last ones.
+    given: Vec<Shown>,
+    /// The ones of before, and until when they were the last ones.
+    before: VecDeque<(f64, Vec<Shown>)>,
+}
+
+impl Past {
+    fn give(&mut self, marks: &[Shown], now: f64) {
+        self.before.retain(|(until, _)| now - until < PAST_MS);
+        if self.given != marks {
+            let was = std::mem::replace(&mut self.given, marks.to_vec());
+            self.before.push_back((now, was));
+        }
+        if self.before.len() > PAST {
+            self.before.pop_front();
+        }
+    }
+}
+
 /// The marks that exist. The brain sets them, Esc or the input removes them, and a system draws them.
 #[derive(Default)]
 pub struct Board {
@@ -1297,6 +1378,7 @@ pub struct Board {
     view: Mutex<Option<Arc<dyn MarksView>>>,
     /// Taken while the marks are handed over to the system.
     showing: Mutex<()>,
+    past: Mutex<Past>,
     /// There is a guide watcher in progress.
     watched: std::sync::atomic::AtomicBool,
     /// Whoever saves what the user changes of the pen.
@@ -1332,35 +1414,107 @@ impl Board {
         view.occupied(&on_monitor(&self.snapshot(now), monitor), monitor)
     }
 
-    /// What the current marks cover in the captures of the `monitor`. None where they do not come out in them.
-    pub fn cover(&self, now: f64, monitor: Rect) -> Option<Cover> {
+    fn past(&self) -> MutexGuard<'_, Past> {
+        self.past.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The marks that the system had at that moment, which may be a bit before now.
+    fn shown_at(&self, at: f64) -> Vec<Shown> {
+        let past = self.past();
+        let marks = past.before.iter().find(|(until, _)| at < *until).map_or(&past.given, |(_, marks)| marks);
+        marks.iter().filter(|m| !m.gone(at)).cloned().collect()
+    }
+
+    /// From when until when the system was given the marks that an image has. One that stays on the screen has the last ones: with others
+    /// there would have been another image.
+    fn given_for(&self, image: &Taken) -> (f64, f64) {
+        let rest = image.until - BACK_MS;
+        let is_still = || out_of_date(&self.shown_at(rest), rest) > image.until;
+        if rest >= image.at && is_still() { (rest, rest) } else { (image.at - PAINTED_MS, image.at) }
+    }
+
+    /// What the marks covered at that moment in the captures of the `monitor`. None where they do not come out in them.
+    pub fn cover(&self, at: f64, monitor: Rect) -> Option<Cover> {
         let view = self.view().filter(|v| v.in_captures())?;
-        let marks = on_monitor(&self.snapshot(now), monitor);
-        let areas = view.occupied(&marks, monitor);
-        let Some(all) = areas.into_iter().reduce(Rect::union).and_then(|a| a.intersection(&monitor)) else {
-            return Some(Cover::default());
-        };
-        // Whole units: the samples are the ones of the desktop.
-        let (x, y) = (all.x.floor(), all.y.floor());
-        view.cover(&marks, Rect::new(x, y, all.max_x().ceil() - x, all.max_y().ceil() - y), monitor, 1.0, now)
+        covered(&*view, &on_monitor(&self.shown_at(at), monitor), monitor, at)
     }
 
     /// The same of a piece of it, `area`, with `most` pixels in its longest side at most.
-    pub fn cover_in(&self, now: f64, monitor: Rect, area: Rect, most: f64) -> Option<Cover> {
+    pub fn cover_in(&self, at: f64, monitor: Rect, area: Rect, most: f64) -> Option<Cover> {
         let view = self.view().filter(|v| v.in_captures())?;
         let area = area.intersection(&monitor)?;
         let (x, y) = (area.x.floor(), area.y.floor());
         let area = Rect::new(x, y, area.max_x().ceil() - x, area.max_y().ceil() - y);
-        let marks = on_monitor(&self.snapshot(now), monitor);
-        view.cover(&marks, area, monitor, (most / area.w.max(area.h)).min(1.0), now)
+        let marks = on_monitor(&self.shown_at(at), monitor);
+        view.cover(&marks, area, monitor, (most / area.w.max(area.h)).min(1.0), at)
     }
 
-    /// What the marks that are moving by themselves occupy in the captures of the `monitor`. Nothing where they do not come out in
-    /// them.
-    pub fn moving(&self, now: f64, monitor: Rect) -> Vec<Rect> {
+    /// All that the marks can have painted in some images of the `monitor`, one after another.
+    pub fn painted(&self, taken: &[Taken], monitor: Rect) -> Painted {
+        let mut out = Painted::default();
+        let Some(view) = self.view().filter(|v| v.in_captures()) else { return out };
+        let mut whens: Vec<(f64, f64)> = Vec::new();
+        for (from, to) in taken.iter().map(|image| self.given_for(image)) {
+            match whens.last_mut() {
+                Some(last) if from <= last.1 => last.1 = last.1.max(to),
+                _ => whens.push((from, to)),
+            }
+        }
+        let Some(first) = whens.first().map(|w| w.0) else { return out };
+        let all: Vec<(f64, Vec<Shown>)> = {
+            let past = self.past();
+            let before = past.before.iter().filter(|(until, _)| *until >= first).cloned();
+            before.chain([(f64::INFINITY, past.given.clone())]).collect()
+        };
+        let mut since = f64::NEG_INFINITY;
+        for (until, marks) in all {
+            let marks = on_monitor(&marks, monitor);
+            let there = |at: f64| marks.iter().filter(|m| !m.gone(at)).cloned().collect::<Vec<_>>();
+            // When it was looked at, if from then on it is the same.
+            let mut looked: Option<f64> = None;
+            let is_then = |(from, to): &(f64, f64)| from <= to;
+            for (from, to) in whens.iter().map(|(from, to)| (from.max(since), to.min(until))).filter(is_then) {
+                if looked.is_some_and(|at| out_of_date(&marks, at) > to) {
+                    continue;
+                }
+                if out_of_date(&marks, from) > to {
+                    out.still.extend(covered(&*view, &there(to), monitor, to));
+                    looked = Some(to);
+                    continue;
+                }
+                let looks = ((to - from) / PAINTED_EVERY_MS).ceil();
+                let moments = (0..=looks as u32).map(|i| (to - f64::from(i) * PAINTED_EVERY_MS).max(from));
+                out.moving.extend(moments.filter_map(|at| covered(&*view, &there(at), monitor, at)));
+                let went = marks.iter().filter_map(|m| m.on_its_way(from, to)).collect::<Vec<_>>();
+                if !went.is_empty() {
+                    // The pixels at the border are painted only in part.
+                    out.ways.extend(view.occupied(&went, monitor).iter().map(|r| r.inset(-1.0)));
+                }
+            }
+            since = until;
+        }
+        if taken.iter().any(|image| self.were_aside(image.at)) {
+            // Some of them may not have the marks.
+            out.moving.append(&mut out.still);
+        }
+        out
+    }
+
+    /// The marks of the `monitor` looked the same all that time: nobody changed them, and none of them moves by itself.
+    pub fn were_still(&self, from: f64, to: f64, monitor: Rect) -> bool {
+        let marks = |at: f64| on_monitor(&self.shown_at(at), monitor);
+        let (first, last) = (marks(from), marks(to));
+        // That now it is known when one will go, or that it will not, is not seen.
+        let is_as_it_was = |(was, is): (&Shown, &Shown)| (&was.mark, was.home, was.pen) == (&is.mark, is.home, is.pen);
+        out_of_date(&first, from) > to && first.len() == last.len() && first.iter().zip(&last).all(is_as_it_was)
+    }
+
+    /// What the marks that were moving by themselves at that moment occupy in the captures of the `monitor`. Nothing where they do not
+    /// come out in them.
+    pub fn moving(&self, at: f64, monitor: Rect) -> Vec<Rect> {
         let Some(view) = self.view().filter(|v| v.in_captures()) else { return Vec::new() };
-        let mut marks = on_monitor(&self.snapshot(now), monitor);
-        marks.retain(|m| m.next_change(now).is_some_and(|at| at <= now + SOON_MS));
+        let mut marks = on_monitor(&self.shown_at(at), monitor);
+        marks.retain(|m| m.next_change(at).is_some_and(|next| next <= at + SOON_MS));
         if marks.is_empty() { Vec::new() } else { view.occupied(&marks, monitor) }
     }
 
@@ -1392,6 +1546,9 @@ impl Board {
             (s.snapshot(), s.is_followed)
         };
         if let Some(view) = self.view() {
+            if view.in_captures() {
+                self.past().give(&snapshot, now);
+            }
             view.show(snapshot);
         }
         is_followed

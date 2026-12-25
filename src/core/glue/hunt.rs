@@ -203,13 +203,13 @@ impl Hunt {
 
     /// All that there is around its place is another thing since that image, and not only what there is in it.
     fn is_another(&self, first: &Bgra, last: &Look, veil: &Veil) -> bool {
-        let of_the_app = |x: i32, y: i32| {
+        let seen = |x: i32, y: i32| {
             const SOME: [u8; 3] = [128; 3];
-            veil.below(SOME, f64::from(x) + 0.5, f64::from(y) + 0.5) != Some(SOME)
+            (veil.below(SOME, f64::from(x) + 0.5, f64::from(y) + 0.5) == Some(SOME)).then_some(1.0)
         };
         let place = in_image(&self.thing, self.display, self.scale);
         let around = place.inset(-place.w.max(place.h) / 2.0).intersection(&whole(&last.image));
-        match Step::between(first, &last.image, (0, 0), self.scale.max(1.0), &of_the_app) {
+        match Step::between(first, &last.image, (0, 0), self.scale.max(1.0), &seen) {
             Step::Other(area) => around.is_some_and(|around| area.intersection(&around) == Some(around)),
             _ => false,
         }
