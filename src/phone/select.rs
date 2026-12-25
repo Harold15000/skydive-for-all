@@ -8,6 +8,8 @@ use crate::core::geometry::Point;
 
 /// When the finger goes down and up in each of them.
 const TAPS: [[f64; 2]; 3] = [[0.0, 40.0], [90.0, 130.0], [180.0, 220.0]];
+/// How far from the edges of the field, where what is written in it begins. After its last letter, they only select the last word.
+const EDGE: f64 = 12.0;
 /// How long the field has to have been in the same place. When the keyboard comes, iOS says at once where the field is going to be, and the page
 /// takes some 400 to go up there.
 const STILL_MS: f64 = 500.0;
@@ -24,10 +26,12 @@ pub fn taps(field: &Element, link: &Link) -> Result<Option<Order>, Trouble> {
         return Ok(None);
     }
     let Some(field) = once_still(field, link)? else { return Ok(None) };
-    let middle = field.frame.middle();
+    let (place, middle) = (field.frame, field.frame.middle());
+    // A field of one line has it halfway down.
+    let begins = Point::new((place.x + EDGE).min(middle.x), if field.takes_lines { (place.y + EDGE).min(middle.y) } else { middle.y });
     // What is out of the screen, or under something, is not touched.
-    let is_there = link.at(middle).is_ok_and(|there| there.iter().any(|e| is_same(e, &field)));
-    let fingers = TAPS.map(|[down, up]| vec![(middle, down), (middle, up)]).to_vec();
+    let is_there = link.at(begins).is_ok_and(|there| there.iter().any(|e| is_same(e, &field)));
+    let fingers = TAPS.map(|[down, up]| vec![(begins, down), (begins, up)]).to_vec();
     Ok(is_there.then_some(Order::Touch { fingers, on: Some(field) }))
 }
 
@@ -77,7 +81,7 @@ fn once_still(field: &Element, link: &Link) -> Result<Option<Element>, Trouble> 
 mod tests {
     use super::super::bench::{Bench, TITLE, bench_with, center};
     use super::super::fake::{Item, SAFARI};
-    use crate::core::clock::now_ms;
+    use super::*;
 
     fn field() -> Item {
         Item::field("Name", TITLE).with("Ada")
@@ -124,7 +128,7 @@ mod tests {
         let from = now_ms();
         bench.does("key cmd+a");
         let places: Vec<_> = bench.fingers().iter().map(|finger| (finger[0][0], finger[0][1])).collect();
-        assert_eq!(places, [(center(TITLE).x, center(TITLE).y); 3]);
+        assert_eq!(places, [(TITLE[0] + EDGE, center(TITLE).y); 3]);
         // It is told where it is before it is seen there.
         assert!(now_ms() >= from + 150.0 + 400.0);
     }

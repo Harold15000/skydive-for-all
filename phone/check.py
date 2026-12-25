@@ -1157,12 +1157,12 @@ def three_taps(sim):
     """three taps in a row in a field of a page select all that it has, and the page neither zooms nor moves"""
     sim.open_page()
     sim.tap("Full name")
-    # The second does not fit in the field.
-    for words in ("Ada", " Lovelace, who had more to say here than what can be seen of it at once"):
+    # The second does not fit in the field. After the last letter, they would only select the last word.
+    for words in ("Ada Byron", " Lovelace, who had more to say here than what can be seen of it at once"):
         sim.type(words)
         sim.rest()
         field = sim.focus("Full name")
-        x, y = middle(field)
+        x, y = field["frame"][0] + 12, middle(field)[1]
         sim.touch(*[[[x, y, start], [x, y, start + 40]] for start in (0, 90, 180)], on=field)
         sim.type("new")
         wait("what is typed takes the place of all", lambda: sim.value() == "new", 2)

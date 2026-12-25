@@ -177,8 +177,9 @@ tenths of a second after the finger is up. One that is still waiting when its co
 Each finger is a list of two or more `[x, y, ms]`: it goes down at the first, passes through the others at those times and goes up at the
 last. Two points with the same place are a finger that waits there. A finger that goes down again is another list: a double tap has two,
 one after the other, with at least 40 ms between them. iOS can shorten the time in which no finger is down. Three of 40 ms, one each 90 ms, select
-all that is written in a field, also in one of a page or with a keyboard of digits. If it has several paragraphs, only the one that is touched. A
-point that is not on the screen as it is turned now is a 409, and nothing is touched.
+all that is written in a field, also in one of a page or with a keyboard of digits. If it has several paragraphs, only the one that is touched; and
+after the last letter, only the last word: the place to touch is the left edge of the field. A point that is not on the screen as it is turned now is
+a 409, and nothing is touched.
 
 A page goes as far as the finger that moves it, less its first dozen points, which are lost in deciding that it is not a touch. A finger that rests
 before going up does not stop it: it goes on by itself. One that trembles a point before going up does.

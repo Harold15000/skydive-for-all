@@ -235,6 +235,12 @@ impl Item {
         self.role == "Edit" || self.role == "ComboBox"
     }
 
+    /// Whether this point is before the end of what is written in it, with small letters.
+    fn is_before_its_end(&self, [x, y]: [f64; 2]) -> bool {
+        const LETTER: [f64; 2] = [8.0, 22.0];
+        x - self.frame[0] < LETTER[0] * self.value.chars().count() as f64 && (!self.takes_lines || y - self.frame[1] < LETTER[1])
+    }
+
     /// It takes with it the finger that goes down on it.
     fn moves(&self) -> bool {
         ["List", "Pane", "Document"].contains(&self.role.as_str())
@@ -831,11 +837,11 @@ impl Phone {
                     // Whatever does nothing special with two takes them as one and one.
                     Gesture::Double if self.react(Deed::TouchedTwice, reached, to) => {}
                     Gesture::Double => (0..2).for_each(|_| self.touched(reached, to)),
-                    // In a field, they select the paragraph that is there.
+                    // In a field, they select the paragraph that is there. After its last letter, only the last word: here, nothing.
                     Gesture::Triple => {
                         (0..3).for_each(|_| self.touched(reached, to));
-                        let is_all = |field: &Item| !field.value.contains('\n') && reached.iter().any(|i| i.id == field.id);
-                        self.is_all_selected = self.focused().is_some_and(is_all);
+                        let is_all = |field: &Item| !field.value.contains('\n') && field.is_before_its_end(to);
+                        self.is_all_selected = self.focused().is_some_and(|field| is_all(field) && reached.iter().any(|i| i.id == field.id));
                     }
                     Gesture::Hold => _ = self.react(Deed::Held, reached, to),
                     Gesture::Drag => _ = self.react(Deed::Dropped, reached, to),
