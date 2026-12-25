@@ -181,7 +181,7 @@ pub struct Executor {
     /// The click of `click_when` was refused, and it looked for it once more: why. If it does not say how much of the target had
     /// changed, it was not the image: accessibility said that something else was there.
     pub looked_again: Option<Refusal>,
-    /// The last click was on a zone that changed, with the same element underneath as before checking the model.
+    /// The last click was on something that moves on its own, with the same element underneath as before the model looked.
     pub second_look: bool,
     /// The patch of a changed click, split: which part was static and how much of it changed. For the log.
     pub patch_split: Option<(f64, f64)>,
@@ -1245,9 +1245,9 @@ where it should be",
 
     /// A click where the image changed since the model looked. If only self-moving things changed (a video), pixels
     /// say nothing: it proceeds if under the point the same window and element read there before the model looked
-    /// remain, or if no element is readable there. If the still parts changed, it only proceeds with the same element
-    /// read. What is readable now is kept for next time, so a spot yields at most a `stale`. A new page or a menu
-    /// opened on top changes the element.
+    /// remain, or if no element is readable there. What is readable now is kept for next time, so a video yields at
+    /// most a `stale`. A new page or a menu opened on top changes the element. If the still parts changed, the model
+    /// looks again: the same button can say something else now.
     fn look_again(&mut self, step: &Step, ctx: &StepContext, inspected: &Inspection, changed: &[Changed]) -> Result<(), Refusal> {
         let now = now_ms();
         let mut refusal = None;
@@ -1255,15 +1255,8 @@ where it should be",
             let window = inspected.fronts.get(i).and_then(|h| h.top.as_ref()).map(|w| w.id);
             let element = inspected.targets.get(i).and_then(|t| t.element.clone());
             if let Some(c) = changed.iter().find(|c| c.index == i) {
-                let same = self.reading_near(p, &ctx.frame).is_some_and(|r| {
-                    r.window == window
-                        && match (&r.element, &element) {
-                            (Some(then), Some(now)) => then == now,
-                            (None, None) => c.moving,
-                            _ => false,
-                        }
-                });
-                if same {
+                let is_same = |r: &Reading| r.window == window && r.element == element;
+                if c.moving && self.reading_near(p, &ctx.frame).is_some_and(is_same) {
                     self.second_look = true;
                 } else if refusal.is_none() {
                     let mut r =
@@ -2609,6 +2602,30 @@ mod tests {
             assert_eq!(exec.perform(&Step::parse("click 300 100").unwrap(), &look).code(), Some("stale"));
         }
         assert_eq!(rec.0.lock().unwrap().len(), 1);
+    }
+
+    /// The same button says something else by the time the answer comes: «Next» is «Buy» now. That it is the same one, and that it
+    /// was read before, tells nothing of that. Nor does its name, which can come late or not be there at all.
+    #[test]
+    fn the_same_button_with_something_else_in_it_is_looked_at_again() {
+        let (mut exec, rec, frames, ctx, desktop) = setup_with(7, &[]);
+        let button = ElementRef { pid: 7, role: "Button".into(), key: "1".into() };
+        let shows = |shade: u8, name: &str| {
+            *desktop.under.lock().unwrap() = Target::with(button.clone(), vec![], false, name.into());
+            *frames.0.lock().unwrap() = Some(screen(shade, 230, now_ms()));
+        };
+        let mut click = |seen: u8, shade: u8, name: &str| {
+            let ctx = StepContext { frame: screen(seen, 230, now_ms()), ..ctx.clone() };
+            shows(shade, name);
+            exec.perform(&Step::parse("click 100 100").unwrap(), &ctx)
+        };
+        assert!(click(40, 40, "Next").ran());
+        for (seen, shade, name) in [(40, 160, "Buy"), (160, 40, "Buy"), (40, 160, "")] {
+            assert_eq!(click(seen, shade, name).code(), Some("stale"), "from {seen} to {shade}, «{name}»");
+        }
+        // The model has looked at what there is now.
+        assert!(click(160, 160, "").ran());
+        assert_eq!(rec.0.lock().unwrap().len(), 2);
     }
 
     /// A wait ends early if the screen changes, but a continuing video is not that.
