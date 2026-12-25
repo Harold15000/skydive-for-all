@@ -445,7 +445,7 @@ struct Curtain {
     link: Arc<Link>,
     /// The identifiers of those that can be seen, as their names say.
     cleared: HashSet<String>,
-    /// The one in front has not said its name yet, since then.
+    /// The one in front has not said its name yet, since then, and the phone has gone on saying so.
     nameless: Option<(String, f64)>,
     hidden: Option<Hidden>,
 }
@@ -487,7 +487,10 @@ impl Curtain {
         if id.starts_with("com.apple.") || self.cleared.contains(id) {
             return Some(false);
         }
-        let names = self.names(id)?;
+        let Some(names) = self.names(id) else {
+            self.nameless = None;
+            return None;
+        };
         if names.is_empty() {
             let (_, since) = self.nameless.take().filter(|(its, _)| its == id).unwrap_or_else(|| (id.to_string(), at));
             self.nameless = Some((id.to_string(), since));
@@ -931,6 +934,27 @@ mod tests {
         assert!(bench.frames.latest().is_none() && !bench.has_been_seen(colour("Bank")));
         bench.fake.phone().failing.clear();
         assert!(is_grey(original(&bench.image())) && !bench.has_been_seen(colour("Bank")));
+    }
+
+    /// It has none at first, and for most of the time that is waited for it the phone does not say what there is.
+    #[test]
+    fn while_the_phone_says_nothing_nobody_knows_that_it_has_no_name() {
+        let bench = bench();
+        bench.image();
+        {
+            let mut phone = bench.fake.phone();
+            phone.install_untold("com.example.wqp", "");
+            phone.open("com.example.wqp");
+            phone.show(vec![Item::button("Bank", DONE)]);
+            phone.later(300.0, |phone| phone.failing = vec!["/v1/state"]);
+            phone.later(NAMELESS_MS, |phone| phone.failing.clear());
+            phone.later(NAMELESS_MS + 600.0, |phone| {
+                let app = phone.apps.iter_mut().find(|app| app.id == "com.example.wqp");
+                app.unwrap().name = "Banco del Pueblo".into();
+            });
+        }
+        bench.until(|b| b.frames.latest().is_some_and(|frame| is_grey(original(&frame))));
+        assert!(!bench.has_been_seen(colour("Bank")));
     }
 
     #[test]
