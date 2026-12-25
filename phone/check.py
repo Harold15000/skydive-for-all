@@ -925,20 +925,23 @@ def home_and_open(sim):
 @check(simulator)
 def between_two(sim):
     """while an app leaves and another comes, nothing that is asked fails, though it may take longer or its time be over"""
-    over, wrong, late, took = threading.Event(), [], [], []
+    # How long each question has been without an answer, each time that it gets one.
+    over, wrong, late, without = threading.Event(), [], [], []
 
     def asks(question):
+        what, since = question.partition("?")[0], time.monotonic()
         try:
             with Line(sim.hand) as line:
                 while not over.is_set():
-                    start = time.monotonic()
                     answer = line.ask("GET", "/v1/" + question)
-                    took.append(time.monotonic() - start)
-                    if answer.status != 200:
-                        what = f"{question.partition('?')[0]}, {took[-1]:.1f} s after being asked: {told(answer)}"
-                        (late if answer.status == 504 else wrong).append(what)
+                    if answer.status == 200:
+                        without.append((time.monotonic() - since, what))
+                        since = time.monotonic()
+                    else:
+                        (late if answer.status == 504 else wrong).append(f"{what}: {told(answer)}")
         except (Wrong, OSError, KeyError, ValueError) as e:
-            wrong.append(f"{question.partition('?')[0]}: {e or type(e).__name__}")
+            wrong.append(f"{what}: {e or type(e).__name__}")
+        without.append((time.monotonic() - since, what))
 
     sim.start(SETTINGS)
     threads = [threading.Thread(target=asks, args=(question,)) for question in ("state", "screen?quality=20", "at?x=200&y=400", "controls")]
@@ -958,9 +961,12 @@ def between_two(sim):
         over.set()
         for thread in threads:
             thread.join()
-    if wrong or len(late) * 100 > len(took):
-        raise Wrong(f"of {len(took)}, {len(wrong)} fail and {len(late)} are late. The first, {(wrong + late)[0]}")
-    return f"{len(took)} answers, {len(late)} of them late, and {max(took):.1f} s the slowest"
+    if wrong:
+        raise Wrong(f"{len(wrong)} fail. The first, {wrong[0]}")
+    longest, what = max(without)
+    if longest > 6:
+        raise Wrong(f"{what} is {longest:.1f} s without an answer")
+    return f"{len(without)} answers, {len(late)} more that did not come in time, and never more than {longest:.1f} s without one"
 
 
 @check(simulator)
@@ -1123,8 +1129,10 @@ def password(sim):
     """a password is neither written, nor read, nor are its keys touched, and the picture says what to cover"""
     sim.open_page()
     sim.tap("Secret word")
-    secret = sim.focus("Secret word")
+    sim.focus("Secret word")
     sim.rest()
+    # The page can have moved while the keyboard came out.
+    secret = sim.focus("Secret word")
     sim.page.said.clear()
     if not secret["secure"]:
         raise Wrong("it does not say that it is a password")
@@ -1142,7 +1150,7 @@ def password(sim):
     sim.hand.refuses(*no, "/v1/touch", {"fingers": [[[x, y, 0], [x, y, 30]]]})
     for what, (a, b) in {"the field": middle(secret), "the keys": (x, y)}.items():
         if not any(left <= a <= left + w and top <= b <= top + h for left, top, w, h in cover):
-            raise Wrong(f"it does not say that {what} are to be covered")
+            raise Wrong(f"{what} at {round(a)},{round(b)} is not in what is to be covered: {headers.get('x-cover')}")
     # Out of the keyboard, everything can be touched.
     sim.tap("Full name")
     sim.focus("Full name")
