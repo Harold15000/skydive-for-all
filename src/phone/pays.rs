@@ -154,12 +154,12 @@ pub fn is_to_pay(label: &str) -> bool {
 
     let has = |list: Words| rest.iter().any(|w| list.contains(w));
     let is_phrase = |phrase: &&str| format!(" {} ", all.join(" ")).contains(&format!(" {phrase} "));
-    if has(BINDS) || PHRASES.iter().any(|phrase| is_phrase(phrase)) {
+    if has(BINDS) || PHRASES.iter().any(is_phrase) {
         return true;
     }
     let is_filler = |w: &&str| SMALL.contains(w) || NOW.contains(w);
     let pays = |at: usize| {
-        let is_first = rest[..at].iter().all(|w| is_filler(w));
+        let is_first = rest[..at].iter().all(&is_filler);
         let is_last = at + 1 == rest.len() && rest.len() <= 6;
         PAY.contains(&rest[at]) && (is_first || (!has(ABOUT) && (is_last || JOINS.contains(&rest[at - 1]))))
     };
