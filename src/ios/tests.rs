@@ -385,6 +385,126 @@ fn if_the_phone_does_not_take_it_away_it_is_asked_again() {
     });
 }
 
+/// iOS ends the apps that nobody looks at when it wants their memory. The one that was there before this one starts again then, and for seconds the
+/// phone does not say what is in front, or gives no picture of it. `busy`: how the phone is as soon as this one has gone. `confirms_ms`: how long it
+/// takes to say that the gesture is done.
+fn starts_again(app: &App, confirms_ms: f64, busy: impl FnOnce(&mut Phone) + Send + 'static) {
+    app.phone().before_the_next_order(move |phone| {
+        let usual = std::mem::replace(&mut phone.confirms_ms, confirms_ms);
+        phone.later(400.0, move |phone| {
+            phone.confirms_ms = usual;
+            phone.open(NOTES);
+            busy(phone);
+        });
+    });
+}
+
+/// More than what the core waits for its first image.
+const STARTS_MS: f64 = 4_400.0;
+const CONFIRMS_MS: f64 = 235.0;
+
+fn is_done_all_the_same(confirms_ms: f64, busy: impl FnOnce(&mut Phone) + Send + 'static) {
+    let app = App::open(notes);
+    starts_again(&app, confirms_ms, busy);
+    app.task(PRESS_DONE);
+    let end = app.until("an end", |told| told["what"] == "screen" && told["active"] == false && told["title"] != "Ready");
+    assert_eq!(end["title"], "Done", "{end:#}\n{:?}", app.logged("phone_order"));
+    assert_eq!(app.fake.done(), ["app of before", "tap Done"]);
+}
+
+#[test]
+fn the_app_of_before_can_have_to_start_again() {
+    alone("ios::tests::the_app_of_before_can_have_to_start_again", || is_done_all_the_same(CONFIRMS_MS, |phone| phone.start_for(STARTS_MS)));
+}
+
+#[test]
+fn and_be_in_front_long_before_there_is_a_picture_of_it() {
+    alone("ios::tests::and_be_in_front_long_before_there_is_a_picture_of_it", || {
+        is_done_all_the_same(CONFIRMS_MS, |phone| {
+            phone.failing = vec!["/v1/screen"];
+            phone.later(STARTS_MS, |phone| phone.failing.clear());
+        });
+    });
+}
+
+#[test]
+fn or_make_the_phone_late_for_everything() {
+    alone("ios::tests::or_make_the_phone_late_for_everything", || is_done_all_the_same(3_400.0, |phone| phone.start_for(STARTS_MS + 1_000.0)));
+}
+
+/// The person takes their time to write the next task, and nothing has been seen since they opened the app.
+#[test]
+fn nor_is_it_given_up_if_there_has_been_nothing_to_see_for_long() {
+    alone("ios::tests::nor_is_it_given_up_if_there_has_been_nothing_to_see_for_long", || {
+        let app = App::open(notes);
+        let ends = |script: &str| {
+            app.task(script);
+            app.until("an end", |told| told["what"] == "screen" && told["active"] == false && told["title"] != "Ready")["title"].clone()
+        };
+        assert_eq!(ends(PRESS_DONE), "Done");
+        app.phone().open(OWN);
+        std::thread::sleep(Duration::from_millis(2_500));
+        app.phone().failing = vec!["/v1/screen"];
+        starts_again(&app, 3_400.0, |phone| phone.start_for(STARTS_MS + 1_000.0));
+        assert_eq!(ends(PRESS_DONE), "Done", "{:?}", app.logged("phone_order"));
+    });
+}
+
+/// It is seen before the hand has said that the gesture is done, and that is enough to begin. To wait for one more picture, of when it is still,
+/// would be half a second more in each task.
+#[test]
+fn an_app_of_before_that_is_seen_as_it_comes_is_not_waited_for() {
+    alone("ios::tests::an_app_of_before_that_is_seen_as_it_comes_is_not_waited_for", || {
+        const AT_ONCE_MS: f64 = 250.0;
+        let app = App::open(notes);
+        let mut waits: Vec<f64> = Vec::new();
+        // The machine can be busy with something else once.
+        while waits.last().is_none_or(|ms| *ms > AT_ONCE_MS) {
+            assert!(waits.len() < 5, "{waits:?}");
+            app.phone().open(OWN);
+            // Nobody writes a task as soon as that.
+            std::thread::sleep(Duration::from_millis(300));
+            starts_again(&app, 800.0, |_| {});
+            app.task(PRESS_DONE);
+            app.until("an end", |told| told["what"] == "screen" && told["active"] == false && told["title"] == "Done");
+            let last = |event: &str, is: Value| app.logged(event).into_iter().rfind(|line| line["what"] == is).unwrap()["t_ms"].as_f64().unwrap();
+            waits.push(last("command_ready", Value::Null) - last("phone_order", json!("away")));
+        }
+    });
+}
+
+/// It is not waited for for ever, and the person is told why in their language.
+#[test]
+fn an_app_of_before_that_never_comes_is_an_end() {
+    alone("ios::tests::an_app_of_before_that_never_comes_is_an_end", || {
+        let app = App::closed("model = simulated\nmemory = no\nlanguage = auto\n", notes);
+        app.fake.link(&app.folder);
+        app.start_in("es-ES", "es");
+        app.until("the hand", |told| told["what"] == "hand" && told["ready"] == true);
+        starts_again(&app, CONFIRMS_MS, |phone| phone.unanswered = vec!["/v1/state", "/v1/screen", "/v1/at", "/v1/controls"]);
+        let since = Instant::now();
+        app.task(PRESS_DONE);
+        assert_eq!(app.shows("Falló"), "El iPhone no contestó a tiempo.");
+        assert!(since.elapsed() < Duration::from_secs(10), "{:?}", since.elapsed());
+    });
+}
+
+#[test]
+fn told_to_stop_it_does_not_wait_for_the_app_of_before() {
+    alone("ios::tests::told_to_stop_it_does_not_wait_for_the_app_of_before", || {
+        let app = App::open(notes);
+        starts_again(&app, CONFIRMS_MS, |phone| phone.start_for(60_000.0));
+        app.task(PRESS_DONE);
+        assert!(app.fake.wait_for(|phone| phone.app().id == NOTES));
+        std::thread::sleep(Duration::from_millis(3_000));
+        assert_eq!(ask(json!({"what": "screen"}))["active"], true, "{:#?}", app.told());
+        let since = Instant::now();
+        ask(json!({"what": "stop"}));
+        app.shows("Stopped");
+        assert!(since.elapsed() < Duration::from_millis(500), "{:?}", since.elapsed());
+    });
+}
+
 /// It is told that it is done as soon as the screen answers, and it is still being checked with how the screen was until the person opened the app.
 #[test]
 fn to_open_the_app_once_it_is_done_changes_nothing() {

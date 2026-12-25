@@ -298,9 +298,11 @@ impl Hands {
         queue.waiting.back().or(queue.doing.as_ref()).map(|entry| entry.asked(None)).or_else(|| queue.finished.clone())
     }
 
-    /// Whether the app that this runs in is still going away from the front.
-    pub fn is_leaving(&self) -> bool {
-        self.last().is_some_and(|last| last.done.is_none() && last.opens.as_deref() == Some(ANY_OTHER))
+    /// Whether the app that this runs in is still going away from the front, or the one that was behind can still come, if nobody knows yet how the
+    /// screen is since it was asked for. `seen_at`: of when the last image that somebody has had is.
+    pub fn is_leaving(&self, seen_at: f64) -> bool {
+        let last = self.last().filter(|last| last.at > seen_at && last.opens.as_deref() == Some(ANY_OTHER));
+        last.is_some_and(|last| last.done.is_none_or(|done| now_ms() < done + PICTURED_MS))
     }
 
     /// What is shown is as it was when this picture was asked for. The capture says it. `comes_by`: the app that comes is not there yet, and

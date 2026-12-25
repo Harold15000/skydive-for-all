@@ -760,26 +760,37 @@ impl Link {
     /// The app that this runs in leaves the front, if it is there. If there was none before it, this phone has no line at the bottom or it cannot be
     /// touched now, since the keyboard of a password covers it, it is for the home screen.
     fn leave(&self, is_wanted: &dyn Fn() -> bool) -> Result<(), Trouble> {
+        let mut is_there = self.is_own_in_front()?;
         for way in [Order::Away, Order::Home] {
-            if !self.is_own_in_front()? {
-                return Ok(());
+            if !is_there {
+                break;
             }
-            match self.ask_for(&way, is_wanted) {
-                Err(Trouble::Refused { .. }) if way == Order::Away => continue,
-                told => told?,
-            }
-            let until = Instant::now() + PASSES;
-            while self.is_own_in_front()? && Instant::now() < until {
+            let until = match self.ask_for(&way, is_wanted) {
+                Err(Trouble::Refused { .. }) if way == Order::Away => Instant::now(),
+                told => told.map(|()| Instant::now() + PASSES)?,
+            };
+            is_there = self.is_still_in_front()?;
+            while is_there && Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(20));
+                is_there = self.is_still_in_front()?;
             }
         }
-        if self.is_own_in_front()? { Err(Trouble::Gone("the app does not leave the front".into())) } else { Ok(()) }
+        if is_there { Err(Trouble::Gone("the app does not leave the front".into())) } else { Ok(()) }
     }
 
     /// Also with a notice of the system over it.
     fn is_own_in_front(&self) -> Result<bool, Trouble> {
         let state = self.state()?;
         Ok([Some(&state.app), state.under.as_ref()].into_iter().flatten().any(|app| is_own(&app.id)))
+    }
+
+    /// The same, once the phone has been told to take it away. If it cannot say what is in front, that is another app, which is still starting: this
+    /// one would have answered.
+    fn is_still_in_front(&self) -> Result<bool, Trouble> {
+        match self.is_own_in_front() {
+            Err(trouble) if trouble.is_passing() => Ok(false),
+            told => told,
+        }
     }
 
     fn ask_for(&self, order: &Order, is_wanted: &dyn Fn() -> bool) -> Result<(), Trouble> {
