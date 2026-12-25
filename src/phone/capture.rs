@@ -301,7 +301,7 @@ impl Watch {
                 if at - since.max(there) < OPENED_MS && at - there < MOVES_MS {
                     return Err(there + FADES_MS);
                 }
-            } else if !is_still(last.at, done, since, shot) {
+            } else if !is_still(last.at, done, since, (at, shot.came_at)) {
                 return Err(0.0);
             }
             self.hands.settle(&last);
@@ -409,9 +409,8 @@ impl Page {
 }
 
 /// Whether the screen shows already what was `asked` for, if it opens nothing, and the phone said then that it was `done`. The pictures
-/// have been the same since `since`, until this one.
-fn is_still(asked: f64, done: f64, since: f64, shot: &Shot) -> bool {
-    let at = shot.asked_at;
+/// have been the same since `since`, until this one, that was asked for at `at` and came at `came`.
+fn is_still(asked: f64, done: f64, since: f64, (at, came): (f64, f64)) -> bool {
     let is_quiet = if since > asked {
         at - since >= STILL_MS
     } else {
@@ -419,7 +418,7 @@ fn is_still(asked: f64, done: f64, since: f64, shot: &Shot) -> bool {
         at - asked >= BEGINS_MS
     };
     // One that takes long to come tells how it was: the phone is busy, and it can be with another page.
-    let is_of_now = shot.came_at - at < OLD_MS;
+    let is_of_now = came - at < OLD_MS;
     (is_quiet && is_of_now) || at - done >= MOVES_MS
 }
 
@@ -769,28 +768,47 @@ mod tests {
     /// The page that a touch brings can keep the phone busy after the first picture of it, and that one is not of now any more.
     #[test]
     fn an_image_of_a_while_ago_is_not_of_now_if_the_phone_is_busy() {
+        const BUSY_FROM_MS: f64 = 60.0;
         const BUSY_MS: f64 = OLD_MS + 300.0;
-        // One more picture of the same page, that comes when there is another. It can be the one that would tell that the page is still.
-        for busy_from in [60.0, STILL_MS + 15.0] {
-            once(|| {
-                let bench = bench();
-                bench.fake.phone().when_touched("Done", move |phone| {
-                    phone.show(vec![Item::text("Loading", TITLE)]);
-                    phone.later(busy_from, |phone| phone.pictures_ms = BUSY_MS);
-                    phone.later(OLD_MS, |phone| {
-                        phone.pictures_ms = 0.0;
-                        phone.show(vec![Item::button("Later", TITLE)]);
-                    });
+        once(|| {
+            let bench = bench();
+            let touched = Arc::new(Moment::default());
+            let is_touched = touched.clone();
+            bench.fake.phone().when_touched("Done", move |phone| {
+                is_touched.set(now_ms());
+                phone.show(vec![Item::text("Loading", TITLE)]);
+                // One more picture of the same page, that comes when there is another.
+                phone.later(BUSY_FROM_MS, |phone| phone.pictures_ms = BUSY_MS);
+                phone.later(OLD_MS, |phone| {
+                    phone.pictures_ms = 0.0;
+                    phone.show(vec![Item::button("Later", TITLE)]);
                 });
-                bench.image();
-                bench.hands.put(tap(DONE));
-                assert!(bench.hands.rest(false, 2_000.0));
-                let done = now_ms();
-                sleep_ms(OLD_MS + 100.0);
-                let is_waited_for = bench.frames.latest().is_none();
-                let is_later = bench.frames.latest().is_some_and(|frame| is_alike(corner(&frame, TITLE), colour("Later")));
-                (is_waited_for && is_later, now_ms() - done)
             });
+            bench.image();
+            bench.hands.put(tap(DONE));
+            assert!(bench.hands.rest(false, 2_000.0));
+            // By then, all that came at once is of too long ago, and the other one has not come yet.
+            sleep_ms(touched.get() + BUSY_FROM_MS + OLD_MS + 60.0 - now_ms());
+            let is_waited_for = bench.frames.latest().is_none();
+            let is_later = bench.frames.latest().is_some_and(|frame| is_alike(corner(&frame, TITLE), colour("Later")));
+            (is_waited_for && is_later, now_ms() - touched.get())
+        });
+    }
+
+    /// One that takes long to come is of when the phone began to be busy, and by then there can be another page.
+    #[test]
+    fn a_picture_that_comes_late_does_not_tell_that_the_screen_is_still() {
+        // It is asked for at 0 and done at 240, and since 250 the page is the same.
+        let (done, since) = (240.0, 250.0);
+        for (at, takes, is_enough) in [
+            (since + STILL_MS, 30.0, true),
+            (since + STILL_MS - 1.0, 30.0, false),
+            (since + STILL_MS, OLD_MS, false),
+            (since + STILL_MS + OLD_MS, OLD_MS, false),
+            // One that never ends is taken as it is.
+            (done + MOVES_MS, OLD_MS, true),
+        ] {
+            assert_eq!(is_still(0.0, done, since, (at, at + takes)), is_enough, "asked for at {at}, and it takes {takes}");
         }
     }
 
