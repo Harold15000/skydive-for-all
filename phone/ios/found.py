@@ -7,6 +7,7 @@
   found.py phones FILE    the iPhones on a cable, out of what `devicectl list devices` leaves in that file: a line for each one, with its
                           identifier, what it lacks in the words of Xcode, or `nothing`, and its name
   found.py apps FILE      the apps that a person can open, out of what `devicectl device info apps` leaves in that file: in JSON, for the link
+  found.py process FILE   the number of the program that `devicectl device process launch` has started, out of what it leaves in that file
 
 Apple documents none of these names. They are the ones that other projects read, and have not been tried with a real iPhone."""
 
@@ -53,9 +54,13 @@ def apps(said):
     print(json.dumps([{"id": app["bundleIdentifier"], "name": app["name"]} for app in said["result"]["apps"] if opens(app)]))
 
 
+def process(said):
+    print(int(find(said, "processIdentifier")))
+
+
 if __name__ == "__main__":
     if sys.argv[1] == "teams":
         teams(plistlib.loads(sys.stdin.buffer.read()))
     else:
         with open(sys.argv[2], "rb") as file:
-            {"phones": phones, "apps": apps}[sys.argv[1]](json.load(file))
+            {"phones": phones, "apps": apps, "process": process}[sys.argv[1]](json.load(file))

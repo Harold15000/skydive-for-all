@@ -136,6 +136,33 @@ NSString *HandKept(void) {
     return isAllowed.boolValue ? @"XCTest makes a video of it, or pictures" : nil;
 }
 
+@protocol HandOwnApplication
+- (void)suspend;
+@end
+
+@interface HandLeaves : NSObject
+@end
+
+@implementation HandLeaves
+/// XCTest does not begin until this program has left the front. If it is not Xcode who has started it (SKYDIVE_ALONE) nobody takes it away, so it
+/// goes by itself, also when somebody opens it later.
++ (void)load {
+    const char *alone = getenv("SKYDIVE_ALONE");
+    if (!alone || !*alone) return;
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(leave) name:UIApplicationDidBecomeActiveNotification object:nil];
+    [self leave];
+}
+
+/// With something of the system over it, such as the one that asks for the passcode, it is not active: to leave then would be to say no. It will be
+/// told again when that has gone.
++ (void)leave {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 2), dispatch_get_main_queue(), ^{
+        UIApplication *own = UIApplication.sharedApplication;
+        if (own.applicationState == UIApplicationStateActive) [(id<HandOwnApplication>)own suspend];
+    });
+}
+@end
+
 /// The one that XCTest gives its notes to.
 @interface HandDeaf : NSObject
 @end
