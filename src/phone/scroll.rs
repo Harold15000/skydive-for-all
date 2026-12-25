@@ -1,6 +1,7 @@
 //! A scroll is a finger that goes up or down. It cannot always begin where it was asked for: by the edge that it goes to it has no room, on
 //! the keyboard it would write a word, and a button that does not move with the page is pressed, or opens its menu, as soon as there is a
-//! finger on it. So what there is where it goes down is looked at when its turn comes, and it begins where it only moves the page.
+//! finger on it. So what there is where it goes down is looked at when its turn comes, and it begins where it only moves the page. Nor does
+//! it end on the keyboard: many apps take it away from a finger that goes down to it, and then there is nothing to write in.
 
 use super::link::{Element, Finger, Link, Order, Trouble, mark};
 use crate::core::geometry::Point;
@@ -46,12 +47,13 @@ impl Scroll {
     /// What the finger has to do for it, on the phone as it is now.
     pub fn touch(&self, link: &Link) -> Result<Order, Trouble> {
         let look = link.look().map_or_else(|| link.state().map(|state| state.look), Ok)?;
-        self.on(look.size.1, |p| link.at(p))
+        let bottom = look.size.1 - BOTTOM;
+        self.above(link.keyboard().map_or(bottom, |keys| bottom.min(keys.y - GAP)), |p| link.at(p))
     }
 
-    /// The same, on a screen this high. `at` says what there is at a point.
-    fn on(&self, high: f64, at: impl Fn(Point) -> Result<Vec<Element>, Trouble>) -> Result<Order, Trouble> {
-        let mut free = Free { top: TOP, bottom: high - BOTTOM, goes_up: self.lines > 0 };
+    /// The same, with a finger that does not go lower than this. `at` says what there is at a point.
+    fn above(&self, bottom: f64, at: impl Fn(Point) -> Result<Vec<Element>, Trouble>) -> Result<Order, Trouble> {
+        let mut free = Free { top: TOP, bottom, goes_up: self.lines > 0 };
         let mut y = self.begins(&free);
         let mut step = if y < (free.top + free.bottom) / 2.0 { STEP } else { -STEP };
         // Where nothing says that it moves: an app can draw all of it by itself.
@@ -62,6 +64,7 @@ impl Scroll {
                 break;
             }
             let there = if p == self.at { self.there.clone() } else { at(p)? };
+            // It has come out since the last picture.
             if let Some(keys) = there.iter().filter(|e| is_keyboard(e)).map(|e| e.frame.y).reduce(f64::min) {
                 (free.bottom, step) = (keys - GAP, -STEP);
                 y = self.begins(&free);
@@ -201,7 +204,7 @@ mod tests {
             Ok(there(p.y))
         };
         let scroll = Scroll { at: Point::new(200.0, y), lines, there: there(y) };
-        let went = scroll.on(high, at).map(|order| {
+        let went = scroll.above(high - BOTTOM, at).map(|order| {
             let Order::Touch { fingers, .. } = order else { panic!("{order:?}") };
             let way = if lines > 0 { -1.0 } else { 1.0 };
             for (n, finger) in fingers.iter().enumerate() {
@@ -303,7 +306,7 @@ mod tests {
         // Nor on a phone that does not say what there is.
         let gone = Trouble::Gone("the connection was cut off".into());
         let scroll = Scroll { at: Point::new(200.0, 870.0), lines: 5, there: vec![] };
-        assert_eq!(scroll.on(HIGH, |_| Err(gone.clone())), Err(gone));
+        assert_eq!(scroll.above(HIGH - BOTTOM, |_| Err(gone.clone())), Err(gone));
     }
 
     /// With the phone, that presses what the finger goes up near of.
@@ -330,6 +333,21 @@ mod tests {
             bench.looks();
             let phone = bench.fake.phone();
             assert_eq!((phone.item("Rows").offset, phone.over.len()), (offset, 0), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_scroll_does_not_end_on_the_keyboard_either() {
+        let mut bench = bench_with(|phone| phone.keyboard_to("Title"));
+        for (line, from, to) in [
+            ("scroll 200 500 up 5", 406.0, 558.0),
+            ("scroll 200 400 up 3", 400.0, 496.0),
+            ("scroll 200 500 down 3", 500.0, 404.0),
+        ] {
+            bench.does(line);
+            let finger = &bench.fingers()[0];
+            assert_eq!((finger[0][1], finger[4][1]), (from, to), "{line}");
+            bench.looks();
         }
     }
 

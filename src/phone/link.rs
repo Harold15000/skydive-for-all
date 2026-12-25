@@ -572,6 +572,8 @@ pub struct Link {
     /// When the last order began or ended, as bits: what was known from before may not be so any more.
     changed_at: AtomicU64,
     look: Mutex<Option<(f64, Look)>>,
+    /// Of the last picture.
+    keyboard: Mutex<Option<Rect>>,
     is_locked: AtomicBool,
 }
 
@@ -586,6 +588,7 @@ impl Link {
             state: Mutex::default(),
             changed_at: AtomicU64::new(0),
             look: Mutex::default(),
+            keyboard: Mutex::default(),
             is_locked: AtomicBool::new(false),
         })
     }
@@ -619,6 +622,11 @@ impl Link {
         lock(&self.look).map(|(_, look)| look)
     }
 
+    /// Where the keyboard was in the last picture, if it was on the screen, with all that comes out with it.
+    pub fn keyboard(&self) -> Option<Rect> {
+        *lock(&self.keyboard)
+    }
+
     /// Whether it was locked the last time it was heard of, without asking.
     pub fn is_locked(&self) -> bool {
         self.is_locked.load(Ordering::SeqCst)
@@ -634,6 +642,10 @@ impl Link {
         // Without having seen any, one that is the same is none.
         let shot = answer.shot(scale, asked_at).filter(|shot| shot.jpeg.is_some() || !seen.is_empty()).ok_or_else(odd)?;
         self.saw(asked_at, shot.look)?;
+        // The same picture does not say it again.
+        if shot.jpeg.is_some() {
+            *lock(&self.keyboard) = shot.keyboard;
+        }
         self.is_locked.store(false, Ordering::SeqCst);
         Ok(shot)
     }
