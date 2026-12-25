@@ -1,7 +1,7 @@
 //! The made-up phone, asked without the app: that it answers what `phone/PROTOCOL.md` says, so that what is tested with it is worth
 //! something with a real one.
 
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -124,6 +124,23 @@ fn it_only_answers_to_its_token_and_never_to_a_page() {
     assert_eq!(status(&known.repeat(2)), 401, "one, and only one");
     assert_eq!(status(&format!("{known}Origin: http://example.com\r\n")), 403);
     assert_eq!(fake.asked("/v1/state"), 1, "whoever is not let in asks nothing");
+}
+
+#[test]
+fn who_does_not_show_the_token_is_cut_off_whatever_it_sends() {
+    let fake = Fake::start();
+    fake.phone().strangers_ms = 300.0;
+    let mut known = Line::with(&fake);
+    assert_eq!(known.ask("/v1/hello").status, 200);
+    let (mut stranger, came) = (TcpStream::connect(("127.0.0.1", fake.port())).unwrap(), Instant::now());
+    stranger.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
+    // A letter now and then does not make it longer.
+    while stranger.read(&mut [0]).is_err_and(|e| matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut)) {
+        assert!(came.elapsed() < Duration::from_secs(3), "it is still there");
+        let _ = stranger.write_all(b"G");
+    }
+    assert!(came.elapsed() >= Duration::from_millis(290), "{:?}", came.elapsed());
+    assert_eq!(known.ask("/v1/hello").status, 200, "who has shown it can stay");
 }
 
 #[test]
@@ -336,9 +353,12 @@ fn what_is_covered_in_its_middle_or_is_not_on_the_screen_is_not_told() {
         phone.put(Item::new("Group", "An offer", [150.0, 380.0, 100.0, 90.0]));
         phone.put(Item::button("Next page", [380.0, 500.0, 100.0, 50.0]));
         phone.put(Item::button("Down there", [100.0, 900.0, 100.0, 50.0]));
+        // Whoever touches this row in its middle removes it.
+        let row = phone.put(Item::new("ListItem", "Milk", [0.0, 300.0, 402.0, 50.0]));
+        phone.put(Item::button("Remove", [180.0, 305.0, 42.0, 40.0]).within(&row));
     }
     let mut line = Line::with(&fake);
-    assert_eq!(line.names(""), ["Name", "Password", "Done"]);
+    assert_eq!(line.names(""), ["Name", "Password", "Done", "Remove"]);
     // It is there all the same, for whoever knows where.
     assert_eq!(line.under(110.0, 425.0)["label"], "Save");
 }
@@ -477,6 +497,7 @@ fn a_finger_does_not_leave_the_screen() {
     let fake = form();
     let mut line = Line::with(&fake);
     assert_eq!(line.tap(410.0, 80.0, None).status, 409);
+    assert_eq!((line.tap(402.0, 80.0, None).status, line.tap(80.0, 874.0, None).status), (409, 409), "that is already the next one");
     assert_eq!(line.order("/v1/touch", json!({"fingers": [[[200, 80, 0], [200, -1, 200]]]})).status, 409);
     assert!(fake.done().is_empty());
     // The one of now, which is turned.
@@ -703,6 +724,7 @@ fn it_tells_one_gesture_from_another() {
     let tap = |at: f64| json!([[200, 130, at], [200, 130, at + 40.0]]);
     does(json!([tap(0.0)]));
     does(json!([tap(0.0), tap(120.0)]));
+    does(json!([tap(0.0), tap(70.0)]));
     does(json!([[[200, 130, 0], [200, 130, 700]]]));
     does(json!([[[200, 400, 0], [200, 238, 200], [200, 239, 220], [200, 238, 240]]]));
     assert_eq!(fake.phone().item("Rows").offset, 150.0, "the first 12 points move nothing");
@@ -716,7 +738,7 @@ fn it_tells_one_gesture_from_another() {
     fake.phone().scroll("Rows", -800.0);
     does(json!([[[200, 190, 0], [200, 190, 650], [200, 390, 1000], [200, 390, 1100]]]));
     assert_eq!(fake.phone().over[0].label, "[200.0, 390.0]");
-    let names = ["tap Row 0", "double Row 0", "hold Row 0", "swipe Row 5", "swipe Row 7", "swipe Row 14", "drag Row 1"];
+    let names = ["tap Row 0", "double Row 0", "gesture Row 0", "hold Row 0", "swipe Row 5", "swipe Row 7", "swipe Row 14", "drag Row 1"];
     assert_eq!(fake.done(), names);
 }
 

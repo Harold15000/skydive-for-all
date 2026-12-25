@@ -56,8 +56,6 @@ const MOST_FINGERS: usize = 10;
 const LONGEST_MS: f64 = 10_000.0;
 const MOST_LETTERS: usize = 200;
 const MOST_LINEAGE: usize = 12;
-/// How long who has not shown the token yet can stay.
-const PATIENCE: Duration = Duration::from_secs(10);
 /// What the hand gives the system to answer a question.
 const LONGEST_QUESTION_MS: f64 = 2_000.0;
 /// The parts of an element, as they come back in `on` and `into`. The last ones are true or false.
@@ -73,8 +71,8 @@ const CONTROLS: [&str; 10] =
 /// How iOS tells one gesture from another: a finger that strays more than this moves, and one that waits this long holds.
 const STRAYS: f64 = 10.0;
 const HOLDS_MS: f64 = 500.0;
-/// The most between the two taps of a double one.
-const TWICE_MS: f64 = 350.0;
+/// What goes by between the two taps of a double one: the least, as the contract says, and the most.
+const TWICE_MS: std::ops::RangeInclusive<f64> = 40.0..=350.0;
 /// What a finger goes before iOS knows that it moves a page: the page does not go that far.
 const LOST: f64 = 12.0;
 /// A finger that was faster than this the last time that it moved, in points each millisecond, leaves what it moved sliding. To be still
@@ -339,6 +337,8 @@ pub struct Phone {
     /// How long the phone takes to take a picture, of what there is when it is asked for. While an app opens, it can be busy. With more
     /// than what a question can take, there is a 504 by then.
     pub pictures_ms: f64,
+    /// How long who has not shown the token can stay, from when it comes. In a real one it is this.
+    pub strangers_ms: f64,
     /// The questions that the system leaves without an answer, by their path: for them there is a 504.
     pub unanswered: Vec<&'static str>,
     /// The ones that it fails, with a 500: all that are about the screen, for as long as an app that starts says nothing of itself.
@@ -381,6 +381,7 @@ impl Phone {
             locks_ms: 10.0,
             answers_ms: 0.0,
             pictures_ms: 0.0,
+            strangers_ms: 10_000.0,
             unanswered: Vec::new(),
             failing: Vec::new(),
             front: HOME.into(),
@@ -728,13 +729,13 @@ impl Phone {
         found
     }
 
-    /// What has this in its name and is reached by a touch in the middle of its place. `with_hidden`: also what no finger reaches now.
+    /// What has this in its name and is what a touch in the middle of its place is for. `with_hidden`: also what no finger reaches now.
     fn controls(&self, name: &str, with_hidden: bool) -> Vec<Item> {
         let (all, name) = (self.within_reach(), plain(name));
         let is_wanted = |i: &&Item| i.is_control() && plain(&i.label).contains(&name);
         let is_reached = |i: &Item| {
             let [x, y, w, h] = i.frame;
-            self.reached(&all, x + w / 2.0, y + h / 2.0).iter().any(|there| there.id == i.id)
+            self.reached(&all, x + w / 2.0, y + h / 2.0).iter().find(|there| there.is_control()).is_some_and(|there| there.id == i.id)
         };
         all.iter().filter(is_wanted).filter(|i| is_reached(i) || (with_hidden && is_made(i, &all))).cloned().collect()
     }
@@ -760,7 +761,7 @@ impl Phone {
         match what {
             What::Touch { fingers, on } => {
                 let [w, h] = self.turned();
-                if fingers.iter().flatten().any(|[x, y, _]| !(0.0..=w).contains(x) || !(0.0..=h).contains(y)) {
+                if fingers.iter().flatten().any(|[x, y, _]| !has([0.0, 0.0, w, h], *x, *y)) {
                     return moved("there is no such point on the screen as it is now");
                 }
                 if self.is_secure() && fingers.iter().any(|f| self.at(f[0][0], f[0][1]).iter().any(Item::writes)) {
@@ -1279,7 +1280,7 @@ pub fn gesture(fingers: &[Vec<[f64; 3]>]) -> Gesture {
     let are_all = |one: Gesture| fingers.iter().all(|finger| alone(finger) == one);
     match fingers {
         [finger] => alone(finger),
-        [one, two] if are_all(Gesture::Tap) && !strays(two[0], one[0]) && (0.0..=TWICE_MS).contains(&between(one, two)) => Gesture::Double,
+        [one, two] if are_all(Gesture::Tap) && !strays(two[0], one[0]) && TWICE_MS.contains(&between(one, two)) => Gesture::Double,
         // At the same time they would do something else, as making it bigger.
         _ if are_all(Gesture::Swipe) && fingers.windows(2).all(|two| between(&two[0], &two[1]) >= 0.0) => Gesture::Swipe,
         _ => Gesture::Other,
@@ -1495,10 +1496,16 @@ fn has_left(stream: &TcpStream) -> bool {
 struct Incoming {
     stream: TcpStream,
     got: Vec<u8>,
+    /// When nothing else is waited for. None: it can stay for as long as it wants.
+    until: Option<Instant>,
 }
 
 impl Incoming {
     fn more(&mut self) -> bool {
+        // What is left is less each time: to send a letter now and then does not make it longer. With nothing left, this is an error.
+        if self.stream.set_read_timeout(self.until.map(|until| until.saturating_duration_since(Instant::now()))).is_err() {
+            return false;
+        }
         let mut piece = [0; 16 * 1024];
         let n = self.stream.read(&mut piece).unwrap_or(0);
         self.got.extend_from_slice(&piece[..n]);
@@ -1537,7 +1544,7 @@ impl Incoming {
     /// The last thing that is said here. What is left unread would make the system throw the answer away, so it is read for a while.
     fn finish(mut self, answer: &Answer) {
         let _ = self.stream.write_all(&answer.bytes(true)).and_then(|()| self.stream.shutdown(Shutdown::Write));
-        let _ = self.stream.set_read_timeout(Some(Duration::from_millis(200)));
+        self.until = Some(Instant::now() + ms(200.0));
         while self.got.len() < 4 * MOST_BODY && self.more() {}
     }
 }
@@ -1581,11 +1588,11 @@ impl Hand {
 
     /// Answers until the other side leaves.
     fn attend(&self, stream: TcpStream) {
-        let Some(number) = self.let_in(&stream) else {
-            return Incoming { stream, got: Vec::new() }.finish(&refusal(503, "busy", "too many connections are open"));
-        };
-        let _ = stream.set_read_timeout(Some(PATIENCE));
-        self.converse(number, Incoming { stream, got: Vec::new() });
+        let until = Instant::now() + ms(self.phone().strangers_ms);
+        let number = self.let_in(&stream);
+        let incoming = Incoming { stream, got: Vec::new(), until: Some(until) };
+        let Some(number) = number else { return incoming.finish(&refusal(503, "busy", "too many connections are open")) };
+        self.converse(number, incoming);
         lock(&self.open).retain(|o| o.number != number);
     }
 
@@ -1596,8 +1603,7 @@ impl Hand {
                 Err(answer) => return incoming.finish(&answer),
             };
             lock(&self.open).iter_mut().filter(|o| o.number == number).for_each(|o| o.is_known = true);
-            // Once it has shown the token, it can stay for as long as it wants.
-            let _ = incoming.stream.set_read_timeout(None);
+            incoming.until = None;
             let body = match incoming.body(&request) {
                 Ok(body) => body,
                 Err(answer) => return incoming.finish(&answer),
