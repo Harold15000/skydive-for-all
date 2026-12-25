@@ -52,6 +52,8 @@ pub struct Failed {
     pub writes: bool,
     /// There has been an image of the screen as it was left.
     is_shown: bool,
+    /// The core had that image when it asked whether it can go on.
+    is_seen: bool,
 }
 
 /// Something that waits for its turn, or that the phone is doing.
@@ -135,7 +137,7 @@ impl Queue {
             // What was behind it counted on it.
             self.waiting.clear();
             let writes = matches!(done.order, Order::Type { .. } | Order::Key { .. });
-            self.failed = Some(Failed { at, trouble, writes, is_shown: false });
+            self.failed = Some(Failed { at, trouble, writes, is_shown: false, is_seen: false });
         }
     }
 }
@@ -323,9 +325,16 @@ impl Hands {
         self.shared.queue().failed.take()
     }
 
-    /// The same, if whoever looks at the screen now sees how it was left.
-    pub fn take_shown_trouble(&self) -> Option<Failed> {
-        self.shared.queue().failed.take_if(|failed| failed.is_shown)
+    /// The core has the image that there is now.
+    pub fn see_trouble(&self) {
+        if let Some(failed) = &mut self.shared.queue().failed {
+            failed.is_seen |= failed.is_shown;
+        }
+    }
+
+    /// The core goes on with something else: what it saw that was not done is no news for it.
+    pub fn forget_seen_trouble(&self) {
+        self.shared.queue().failed.take_if(|failed| failed.is_seen);
     }
 }
 

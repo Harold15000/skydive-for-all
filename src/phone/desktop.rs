@@ -362,14 +362,23 @@ impl Desktop for PhoneDesktop {
         told(self.link.apps().unwrap_or_default())
     }
 
+    /// This is how an app begins to open. Unlike with the rest of what it does, the core has waited for nothing, and what was asked for
+    /// before can still be on its way.
     fn find_app(&self, name: &str) -> Option<AppLaunch> {
+        self.hands.forget_seen_trouble();
+        self.hands.rest(false, PATIENCE_MS);
         let app = apps::find(name, &self.link.apps().unwrap_or_default())?;
         // From here on the core knows it too, and refuses it.
         guard::is_off_limits(&app.id, &app.name);
         Some(AppLaunch { name: app.name, process: Some(app.id.to_lowercase()), launch: app.id, window: None, only: None })
     }
 
+    /// Not over something that was not done: the app would take away the screen where that can be seen, and the model would go on as if it
+    /// were.
     fn launch(&self, app: &AppLaunch) -> Result<(), String> {
+        if self.hands.take_trouble().is_some() {
+            return Err("what was asked for before it was not done".into());
+        }
         self.hands.put(Order::Open(app.launch.clone()));
         Ok(())
     }

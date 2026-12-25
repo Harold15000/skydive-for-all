@@ -55,8 +55,6 @@ struct Doing {
     drag: Option<Drag>,
     /// The last thing that was asked for can bring another page.
     can_turn_the_page: bool,
-    /// What was not done, and could be seen when the core asked whether it can go on.
-    seen: Option<Failed>,
 }
 
 /// A finger that goes from one place to another. The phone takes a gesture whole, so none of it is asked for until it is known where the
@@ -94,8 +92,7 @@ impl PhoneInput {
     /// Whether more can be asked for. What came of the last thing was not known when it was asked for: if the phone did not do it, it is
     /// told now, and what was going to come behind it does not.
     fn check(&self) -> Result<(), Rejection> {
-        let seen = self.doing().seen.take();
-        if let Some(failed) = seen.or_else(|| self.hands.take_trouble()) {
+        if let Some(failed) = self.hands.take_trouble() {
             let why = reason(&failed);
             self.log.write("phone_not_done", json!({"code": why.code(), "ago_ms": (now_ms() - failed.at).round()}));
             return Err(why);
@@ -195,17 +192,15 @@ impl InputSink for PhoneInput {
     /// The core asks for it just before each input, and once before each request, with the image for the model in its hands. What the phone
     /// did not do is seen in that one, so it is no news for what the model says next. `keys_held` tells one from the other.
     fn check_listening(&self) -> Result<(), Rejection> {
-        if let Some(failed) = self.hands.take_shown_trouble() {
-            self.doing().seen = Some(failed);
-        }
+        self.hands.see_trouble();
         Ok(())
     }
 
     /// The core asks for it before each command, and waits. On a phone nobody holds a key, but there is something to wait for: the next
     /// touch is decided with the image that there is then, and it has to show what the last one did.
     fn keys_held(&self) -> bool {
+        self.hands.forget_seen_trouble();
         let mut doing = self.doing();
-        doing.seen = None;
         if let Some(drag) = &mut doing.drag {
             // A drag goes on by itself. If another command begins with the finger down, and it has not moved, it was to pick something up.
             drag.carries |= drag.way.len() == 1;
@@ -401,6 +396,28 @@ mod tests {
         bench.looks();
         bench.does("key home");
         assert_eq!(bench.done(), ["tap Don't Allow", "open com.apple.Preferences", "home"]);
+    }
+
+    /// It would take away the screen where the model can see that it was not done, and it would never know.
+    #[test]
+    fn an_app_does_not_open_over_what_was_not_done() {
+        for is_shown in [false, true] {
+            let mut bench = bench_with(|phone| phone.confirms_ms = 200.0);
+            bench.fake.phone().refuse_next(409, "moved");
+            bench.does("click 340 82");
+            let from = now_ms();
+            // The model has not seen it, though the image is there: it is still saying the same reply.
+            while is_shown && bench.phone.sink.hands.unsettled().is_some() {
+                assert!(now_ms() - from < LONG);
+                sleep_ms(5.0);
+            }
+            assert_eq!(bench.run("open_app Settings").code(), Some("open_failed"), "{is_shown}");
+            assert!(bench.done().is_empty());
+            // Now it has.
+            bench.looks();
+            bench.does("open_app Settings");
+            assert_eq!(bench.done(), ["open com.apple.Preferences"]);
+        }
     }
 
     /// However long it takes, and though there has been an image since.
