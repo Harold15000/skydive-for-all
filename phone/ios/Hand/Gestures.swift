@@ -79,14 +79,14 @@ final class Gestures {
 
     func home(for request: Request) throws -> Answer {
         try inTurn(request, lasts: 0) { limit in
-            guard !HandIsLocked() else { throw Refusal.locked }
+            guard try !self.phone.isLocked() else { throw Refusal.locked }
             try self.play(until: limit) { HandButton(0x0C, 0x40, 0.05, $0) }
         }
     }
 
     func open(_ id: String, for request: Request) throws -> Answer {
         try inTurn(request, lasts: 0) { limit in
-            guard !HandIsLocked() else { throw Refusal.locked }
+            guard try !self.phone.isLocked() else { throw Refusal.locked }
             try self.play(until: limit) { HandOpen(id, $0) }
         }
     }

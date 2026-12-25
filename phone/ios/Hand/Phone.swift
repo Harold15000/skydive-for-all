@@ -48,7 +48,7 @@ final class Phone {
         let process = try front(until: limit)
         let id = Reply({ HandIdentifier(process, $0) }, read: { $0 as? String })
         let turn = try asked.take(until: limit)
-        let isLocked = HandIsLocked()
+        let isLocked = try isLocked()
         // What is behind a lock screen is not looked at.
         let inside = isLocked ? nil : try inside(process, turned: turn, until: limit)
         let name = try id.take(until: limit)
@@ -63,6 +63,12 @@ final class Phone {
             ("size", .list([.number(size.width), .number(size.height)])), ("scale", .number(scale)), ("turn", .number(Double(state.turn.number))),
             ("locked", .bool(state.isLocked)), ("focus", state.focus?.element.json ?? .null),
         ])
+    }
+
+    /// Whether the lock screen is there. If iOS does not say, it is not taken for one that is not.
+    func isLocked() throws -> Bool {
+        guard let isLocked = HandIsLocked() else { throw Refusal.failed("iOS does not say whether it is locked") }
+        return isLocked.boolValue
     }
 
     // MARK: The app in front

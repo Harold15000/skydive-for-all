@@ -236,14 +236,14 @@ int HandSystemProcess(void) {
     return [careful(^id { return @([[XCUIDevice.sharedDevice.accessibilityInterface systemApplication] processIdentifier]); }, NULL) intValue];
 }
 
-BOOL HandIsLocked(void) {
+NSNumber *HandIsLocked(void) {
     static int token = NOTIFY_TOKEN_INVALID;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         if (notify_register_check("com.apple.springboard.lockstate", &token) != NOTIFY_STATUS_OK) token = NOTIFY_TOKEN_INVALID;
     });
     uint64_t state = 0;
-    return token != NOTIFY_TOKEN_INVALID && notify_get_state(token, &state) == NOTIFY_STATUS_OK && state != 0;
+    return token != NOTIFY_TOKEN_INVALID && notify_get_state(token, &state) == NOTIFY_STATUS_OK ? @(state != 0) : nil;
 }
 
 id HandApplication(int process) {
