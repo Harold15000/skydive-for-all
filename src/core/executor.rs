@@ -687,8 +687,12 @@ impl Executor {
     }
 
     /// The same, for what is given for done. What goes on changing after an app is asked for can be that app, which comes up bit by
-    /// bit, and not a video: only what was already moving then does it on its own.
+    /// bit, and not a video: only what was already moving then does it on its own. It can wait for an image of now, and without one
+    /// nobody can say that it is the same screen.
     pub fn is_another_screen(&mut self, since: &Frame) -> bool {
+        if !self.watch(since) || self.latest(since).is_none() {
+            return true;
+        }
         let launched_at = self.launched_at.filter(|at| *at > since.captured_at);
         self.has_changed_much_but(since, launched_at.unwrap_or_else(now_ms))
     }
@@ -721,7 +725,8 @@ impl Executor {
         k
     }
 
-    /// Makes sure that the last image of this screen is from now. False if it is not.
+    /// Makes sure that the last image of this screen is from now: its capture closes when nobody has looked for a while, and a model
+    /// can take longer than that to answer. False if it is not.
     fn watch(&self, seen: &Frame) -> bool {
         // On one that is off limits there is nothing to watch, and the checks after this one say so.
         let Some(capture) = self.capture(seen) else { return true };
@@ -2458,6 +2463,39 @@ mod tests {
         screen.is_stuck.store(true, std::sync::atomic::Ordering::SeqCst);
         assert_eq!(exec.perform(&click, &ctx).code(), Some("streamStalled"));
         assert_eq!(sent.0.lock().unwrap().len(), 2);
+    }
+
+    /// What is given for done, and what is put right after telling it, go by the screen too: without an image of now, nobody can say
+    /// that it is still as it was.
+    #[test]
+    fn after_a_long_answer_the_screen_is_the_same_only_if_it_is_now() {
+        // Whether the capture that closes keeps its image, whether the screen changes meanwhile, and whether it opens again.
+        let cases = [(true, false, true), (false, false, true), (true, true, true), (false, true, true), (true, false, false)];
+        for (keeps_its_image, changes, opens) in cases {
+            let screen = crate::core::testkit::OneScreen::new("main", DISPLAY, 1.0);
+            let (mut exec, ..) = setup(7);
+            exec.frames = screen.clone();
+            let seen = screen.frame();
+            let closes = || if keeps_its_image { screen.sleep() } else { screen.sleep_without_image() };
+            closes();
+            if changes {
+                screen.paint(0.0, 1.0, 0);
+            }
+            screen.is_stuck.store(!opens, std::sync::atomic::Ordering::SeqCst);
+            let is_the_same = !changes && opens;
+            let which = format!("keeps its image: {keeps_its_image}, changes: {changes}, opens: {opens}");
+            assert_eq!(exec.is_another_screen(&seen), !is_the_same, "{which}");
+            closes();
+            assert_eq!(exec.is_as_seen(&seen), is_the_same, "{which}");
+        }
+        // Its monitor is no longer there.
+        let there = crate::core::testkit::Several::three();
+        let (mut exec, ..) = setup(7);
+        exec.frames = there.clone();
+        let seen = there.one("left").frame();
+        assert!(!exec.is_another_screen(&seen) && exec.is_as_seen(&seen));
+        there.all.lock().unwrap().remove(0);
+        assert!(exec.is_another_screen(&seen) && !exec.is_as_seen(&seen));
     }
 
     /// What was done last can take a while to be over, and there are captures that do not know until then that the screen stays like

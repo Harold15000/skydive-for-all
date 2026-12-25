@@ -263,8 +263,11 @@ impl Executor {
     }
 
     /// Nobody has done anything on that screen since the image. A clock does not count, nor what the app draws. If that covers much
-    /// of the screen, as the dark of a spotlight does, nobody can tell.
+    /// of the screen, as the dark of a spotlight does, nobody can tell. It can wait for an image of now.
     pub fn is_as_seen(&self, seen: &Frame) -> bool {
+        if !self.watch(seen) {
+            return false;
+        }
         let Some(now) = self.latest(seen).filter(|f| f.geometry == seen.geometry) else { return false };
         let drawn = self.drawn_places(&now);
         let covered = (0..SIGNATURE_CELLS).filter(|c| is_in(&drawn, *c)).count();

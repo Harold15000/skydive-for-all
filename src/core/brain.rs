@@ -1938,6 +1938,17 @@ if it is still to be done, or end the task."
                     self.wait_while_live();
                     s = self.lock();
                 }
+                // The screen changed while the model assumed the old one was done. Once the user has been told and has their hands on
+                // the computer, or can have them, it is what they do that changes it.
+                let mut is_another = false;
+                if matches!(ending, Ending::Done(_)) && s.pending.is_empty() && !self.stopping() && self.is_of_the_task(&s) {
+                    drop(s);
+                    is_another = exec.is_another_screen(&result.frame);
+                    s = self.lock();
+                    if s.task_ended && !self.stopping() {
+                        return Ok(());
+                    }
+                }
                 if s.pending.is_empty() && !self.stopping() {
                     // It was sent and the screen answered, whichever command that was of, and maybe the user knows that it is done. It
                     // looks once more, and if it says the same, nobody knows.
@@ -1993,10 +2004,7 @@ if it is still to be done, or end the task."
                         }
                         s = self.lock();
                     }
-                    // The screen changed while the model assumed the old one was done. Once the user has been told and has their
-                    // hands on the computer, or can have them, it is what they do that changes it.
-                    let is_outdated =
-                        self.is_of_the_task(&s) && exec.is_another_screen(&result.frame) && !self.is_only_marks(&result.frame);
+                    let is_outdated = is_another && self.is_of_the_task(&s) && !self.is_only_marks(&result.frame);
                     if matches!(ending, Ending::Done(_)) && is_outdated && (s.verifying || !s.acted) {
                         let count = if s.verifying {
                             s.looks += 1;

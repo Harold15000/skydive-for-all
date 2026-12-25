@@ -1513,3 +1513,31 @@ fn an_app_that_comes_up_bit_by_bit_is_looked_at_before_it_is_given_for_done() {
     assert_eq!(s.sent(), [InputAction::Click(Point::new(100.0, 50.0), 1)]);
     s.brain.shutdown();
 }
+
+/// Nobody looks at the screen while the model thinks, and after a while the capture closes. There is no image then, or the one of
+/// before, and that is not a screen where nothing has changed.
+#[test]
+fn done_after_a_long_answer_goes_by_the_screen_as_it_is_then() {
+    for (keeps_its_image, changes) in [(true, false), (false, false), (true, true), (false, true)] {
+        let screen = OneScreen::new("main", DISPLAY, 1.0);
+        let (seen, asked) = (screen.clone(), std::sync::atomic::AtomicUsize::new(0));
+        let model = ScriptedModel::new(move |_| match asked.fetch_add(1, Ordering::SeqCst) {
+            0 => vec!["click 100 50".into()],
+            1 => {
+                if keeps_its_image { seen.sleep() } else { seen.sleep_without_image() }
+                if changes {
+                    seen.paint(0.0, 1.0, 40);
+                }
+                vec!["done".into()]
+            }
+            _ => vec!["done".into()],
+        });
+        let (lessons, memory) = (Arc::new(Lessons::in_memory()), Arc::new(Memory::in_memory(Os::Windows)));
+        let s = session_over(model, lessons, memory, |_| {}, Some(screen.clone()));
+        s.brain.submit("save it");
+        let which = format!("keeps its image: {keeps_its_image}, changes: {changes}");
+        assert_eq!(s.ending().kind, EventKind::Finished, "{which}");
+        assert_eq!(s.model.requests.lock().unwrap().len(), if changes { 3 } else { 2 }, "{which}");
+        s.brain.shutdown();
+    }
+}
