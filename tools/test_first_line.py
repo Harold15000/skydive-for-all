@@ -23,6 +23,7 @@ import first_line  # noqa: E402
 
 SOURCE = """fn edition(os: Os) -> Option<u32> {
     match os {
+        Os::Mac if is_phone() => Some(34),
         Os::Windows => None,
         Os::Linux => Some(12),
         Os::Mac => None,
@@ -104,16 +105,21 @@ class Choice(unittest.TestCase):
 
 class Source(unittest.TestCase):
     def test_the_number_of_each_system(self):
-        self.assertEqual(first_line.numbers_in(SOURCE), {"windows": None, "linux": 12, "macos": None})
+        self.assertEqual(first_line.numbers_in(SOURCE), {"windows": None, "linux": 12, "macos": None, "phone": 34})
 
     def test_it_goes_in_its_place_and_nothing_else_changes(self):
         after = first_line.put(SOURCE, {"windows": 8020, "linux": None})
-        self.assertEqual(first_line.numbers_in(after), {"windows": 8020, "linux": None, "macos": None})
+        self.assertEqual(first_line.numbers_in(after), {"windows": 8020, "linux": None, "macos": None, "phone": 34})
         self.assertEqual(after.split("fn other")[1], SOURCE.split("fn other")[1])
         self.assertEqual(after.replace("Some(8020)", "None").replace("Os::Linux => None", "Os::Linux => Some(12)", 1), SOURCE)
 
     def test_the_one_of_the_repository_can_be_read(self):
-        self.assertEqual(set(first_line.numbers_in(first_line.PROMPT.read_text(encoding="utf-8"))), {"windows", "linux", "macos"})
+        self.assertEqual(set(first_line.numbers_in(first_line.PROMPT.read_text(encoding="utf-8"))), set(first_line.SYSTEMS))
+
+    def test_a_phone_and_the_mac_do_not_take_the_place_of_each_other(self):
+        for system, other in [("phone", "macos"), ("macos", "phone")]:
+            after = first_line.numbers_in(first_line.put(SOURCE, {system: 77}))
+            self.assertEqual((after[system], after[other]), (77, first_line.numbers_in(SOURCE)[other]))
 
 
 class Whole(unittest.TestCase):
@@ -152,7 +158,8 @@ class Whole(unittest.TestCase):
         code, said = self.run_it("--numbers", "501,502", "--write")
         self.assertEqual(code, 0, said)
         # The one that Linux had is as quick as the new one.
-        self.assertEqual(first_line.numbers_in(self.prompt.read_text()), {"windows": 501, "linux": 12, "macos": 501}, said)
+        numbers = {"windows": 501, "linux": 12, "macos": 501, "phone": 501}
+        self.assertEqual(first_line.numbers_in(self.prompt.read_text()), numbers, said)
         # The first line that there was is not kept under the new one.
         self.assertNotIn("Edition 12.", [line for line in Server.seen if line.startswith("You")])
         self.assertIn("USD", said)
@@ -182,7 +189,7 @@ class Whole(unittest.TestCase):
         Server.status = 429
         code, said = self.run_it("--numbers", "501,502,503", "--write")
         self.assertEqual((code, self.prompt.read_text()), (1, SOURCE), said)
-        self.assertLessEqual(len(Server.seen), 3)
+        self.assertLessEqual(len(Server.seen), len(first_line.SYSTEMS))
         self.assertIn("429 not_today", said)
 
     def test_what_openai_says_of_a_wrong_key_is_not_shown(self):
@@ -204,11 +211,11 @@ class Whole(unittest.TestCase):
         threading.Timer(0.3, os.kill, (os.getpid(), signal.SIGINT)).start()
         with self.assertRaises(KeyboardInterrupt):
             self.run_it("--numbers", "501,502,503,504")
-        # It was going to make 75, three at a time.
+        # It was going to make 100, four at a time.
         self.assertLess(len(Server.seen), 30)
 
     def test_it_does_not_spend_more_than_it_may(self):
-        # Each request to this server costs 0.0006 USD, and there are 60 to make.
+        # Each request to this server costs 0.0006 USD, and there are 80 to make.
         code, said = self.run_it("--numbers", "501,502,503", "--budget", "0.02", "--write")
         self.assertEqual((code, self.prompt.read_text()), (1, SOURCE), said)
         self.assertGreater(len(Server.seen), 3)

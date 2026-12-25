@@ -3,7 +3,7 @@
 //! point up to which the prompt cache keeps the rest, so a new one does not change what everybody has.
 
 use super::commands::CommandSpec;
-use super::os::Os;
+use super::os::{Os, is_phone};
 
 /// How many commands of a reply run, at most.
 pub const MOST_COMMANDS: usize = 12;
@@ -14,6 +14,7 @@ pub const MOST_COMMANDS: usize = 12;
 /// with several numbers and says which one to put.
 fn edition(os: Os) -> Option<u32> {
     match os {
+        Os::Mac if is_phone() => None,
         Os::Windows => Some(5140),
         Os::Linux => None,
         Os::Mac => Some(101),
@@ -28,10 +29,7 @@ fn numbered(edition: Option<u32>, text: String) -> String {
 }
 
 pub fn instructions(os: Os) -> String {
-    if super::os::is_phone() {
-        return crate::phone::prompt::text();
-    }
-    numbered(edition(os), text(os))
+    numbered(edition(os), if is_phone() { crate::phone::prompt::text() } else { text(os) })
 }
 
 fn text(os: Os) -> String {

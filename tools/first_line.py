@@ -38,7 +38,8 @@ import zlib
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 PROMPT = ROOT / "src/core/prompt.rs"
-SYSTEMS = {"windows": "Windows", "linux": "Linux", "macos": "Mac"}
+#: Each system, as it is in `edition`.
+SYSTEMS = {"windows": "Os::Windows", "linux": "Os::Linux", "macos": "Os::Mac", "phone": "Os::Mac if is_phone()"}
 MODEL = "gpt-6.1-terra"
 #: USD for each token in the fast tier: new, read from the cache, written to it, and of the answer.
 NEW, READ, WRITTEN, OUT = 2e-6, 0.1e-6, 2.5e-6, 10e-6
@@ -89,19 +90,19 @@ def edition_in(source):
 
 
 def numbers_in(source):
-    arms = dict(re.findall(r"Os::(\w+) => (None|Some\(\d+\))", edition_in(source)[0]))
+    arms = dict(re.findall(r"^ +(Os::.+) => (None|Some\(\d+\)),$", edition_in(source)[0], re.M))
     return {system: None if arms[name] == "None" else int(arms[name][5:-1]) for system, name in SYSTEMS.items()}
 
 
 def arm(system, number):
-    return f"Os::{SYSTEMS[system]} => {'None' if number is None else f'Some({number})'}"
+    return f"{SYSTEMS[system]} => {'None' if number is None else f'Some({number})'}"
 
 
 def put(source, numbers):
     place = edition_in(source)
     text = place[0]
     for system, number in numbers.items():
-        text = re.sub(rf"Os::{SYSTEMS[system]} => (None|Some\(\d+\))", arm(system, number), text)
+        text = re.sub(rf"{re.escape(SYSTEMS[system])} => (None|Some\(\d+\))", arm(system, number), text)
     return source[: place.start()] + text + source[place.end():]
 
 
@@ -292,7 +293,7 @@ def options(words):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--app", required=True, help="the program of the release, of any system: it has the text of all of them")
     p.add_argument("--key-file", required=True, type=pathlib.Path, help="a file with the key of OpenAI")
-    p.add_argument("--systems", type=systems, default=list(SYSTEMS), help="windows,linux,macos")
+    p.add_argument("--systems", type=systems, default=list(SYSTEMS), help="windows,linux,macos,phone")
     p.add_argument("--numbers", type=numbers, help="the lines to try, instead of 5 at random")
     p.add_argument("--rounds", type=rounds, default=8, help="how many times each line counts")
     p.add_argument("--budget", type=float, default=0.5, help="the most that it can spend, in USD")
