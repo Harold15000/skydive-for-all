@@ -668,7 +668,7 @@ class Page(http.server.ThreadingHTTPServer):
 
         def do_GET(self):
             self.server.asked.append(self.path)
-            self.give(PAGE if self.path == "/" else b"<!doctype html><title>Another</title><p>Another page")
+            self.give(PAGE)
 
         def do_POST(self):
             self.server.said.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
@@ -702,6 +702,7 @@ class Simulator:
         self.hand, self.id, self.page = hand, hand.device, Page()
         self.word = "word" + os.urandom(4).hex()
         self.kept = self.files()
+        self.tabs = 0
 
     def simctl(self, *words):
         done = subprocess.run(["xcrun", "simctl", *words], capture_output=True, text=True, timeout=60)
@@ -734,10 +735,17 @@ class Simulator:
             time.sleep(0.1)
 
     def open_page(self):
+        """In another tab, as Safari does with what comes from out of it."""
         self.start(SAFARI)
         self.simctl("openurl", self.id, "http://" + self.page.address)
+        self.tabs += 1
         self.find("First button", 15)
         self.rest()
+
+    def unlock(self):
+        """One without a passcode opens in this way."""
+        self.simctl("launch", self.id, SETTINGS)
+        wait("it is open again", lambda: not self.hand.state()["locked"])
 
     def find(self, name, seconds=6.0):
         """The control that is called so and, if there is none, one that has that in its name."""
@@ -1111,16 +1119,35 @@ def locked(sim):
         for order, body in orders.items():
             sim.hand.refuses(423, "locked", "POST", "/v1/" + order, body)
     finally:
-        # A simulator without a passcode opens in this way.
-        sim.simctl("launch", sim.id, SETTINGS)
-        wait("it is open again", lambda: not sim.hand.state()["locked"])
+        sim.unlock()
     return f"it knows after {took:.1f} s"
+
+
+@check(simulator)
+def as_it_was(sim):
+    """it ends upright, at the home screen, with nothing half written and without these pages in Safari"""
+    now = sim.hand.state()
+    if now["locked"]:
+        sim.unlock()
+    if now["turn"] != 1:
+        sim.turn(1)
+    sim.start(SAFARI)
+    for left in range(sim.tabs, 0, -1):
+        sim.find("First button", 10)
+        sim.key("w", "cmd")
+        if left > 1:
+            sim.rest()
+    # What they had half done goes with them.
+    for app in (SAFARI, SETTINGS, CONTACTS, MAPS):
+        subprocess.run(["xcrun", "simctl", "terminate", sim.id, app], capture_output=True, timeout=60)
+    sim.hand.order("/v1/button", button="home")
+    sim.in_front(HOME)
+    return f"{sim.tabs} tabs closed"
 
 
 @check(simulator)
 def nothing_stays(sim):
     """of all this, neither pictures nor videos stay in the phone, nor what was typed or the token in its log"""
-    sim.hand.order("/v1/button", button="home")
     more = sim.files() - sim.kept
     if more:
         raise Wrong(f"XCTest has left {more} files")
