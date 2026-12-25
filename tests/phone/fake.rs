@@ -291,6 +291,8 @@ pub struct Phone {
     pub locks_ms: f64,
     /// How long the answer to a question is on its way.
     pub answers_ms: f64,
+    /// How long the phone takes to take a picture, of what there is when it is asked for. While an app opens, it can be busy.
+    pub pictures_ms: f64,
     /// The questions that the system leaves without an answer, by their path: for them there is a 504.
     pub unanswered: Vec<&'static str>,
     /// The identifier of the app in front, whatever the system shows over it.
@@ -326,6 +328,7 @@ impl Phone {
             opens_ms: 10.0,
             locks_ms: 10.0,
             answers_ms: 0.0,
+            pictures_ms: 0.0,
             unanswered: Vec::new(),
             front: HOME.into(),
             is_all_selected: false,
@@ -1573,7 +1576,7 @@ impl Hand {
     fn screen(&self, request: &Request) -> Answer {
         let quality = if request.asked("quality").is_some() { request.number("quality") } else { Some(60.0) };
         let Some(quality) = quality.filter(|q| (1.0..=100.0).contains(q)) else { return bad("quality goes from 1 to 100") };
-        let (view, headers, keyboard) = {
+        let (view, headers, keyboard, pictures_ms) = {
             let mut phone = self.phone();
             let [w, h] = phone.turned();
             let mut headers = vec![("X-Turn", phone.turn.to_string()), ("X-Size", format!("{w}x{h}")), ("X-App", phone.told().id.clone())];
@@ -1583,8 +1586,9 @@ impl Hand {
                 headers.push(("X-Cover", cover.join(";")));
             }
             let keyboard = phone.keyboard_at().map(|place| ("X-Keyboard", told(place)));
-            (phone.view(quality as u8), headers, keyboard)
+            (phone.view(quality as u8), headers, keyboard, phone.pictures_ms)
         };
+        sleep(pictures_ms);
         // Drawing it takes a while, and the phone goes on meanwhile.
         let kept = lock(&self.pictures).iter().find(|(of, _)| *of == view).map(|(_, picture)| picture.clone());
         let shot = kept.unwrap_or_else(|| {

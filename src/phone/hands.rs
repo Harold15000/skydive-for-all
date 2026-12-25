@@ -21,7 +21,7 @@ const MOST_LETTERS: usize = 64;
 /// From when the phone has done something, the most that the capture takes to say that the screen is still. It gives up a bit before.
 const SETTLES_MS: f64 = 1_500.0;
 /// What the phone gets to do it. Less than what the core waits for a key to be up.
-const DONE_MS: f64 = 4_000.0;
+pub const DONE_MS: f64 = 4_000.0;
 
 /// The last thing that was asked for, of what has begun or will: what was forgotten before it began was not.
 #[derive(Clone, Copy, Debug, PartialEq)]

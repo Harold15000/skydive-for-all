@@ -537,6 +537,25 @@ fn at_the_pace_of_a_real_one_nothing_gets_ahead_of_the_phone() {
     assert_eq!(done, [format!("open {NOTES}").as_str(), "tap Title", "tap Share", "tap Mail"]);
 }
 
+/// Whoever answers then does it to a screen that is no longer there, and in that place there is something else now.
+#[test]
+fn before_there_is_a_picture_of_the_app_that_opens_nothing_in_it_is_touched() {
+    let mut app = Session::start(|phone| {
+        notes(phone);
+        phone.put(Item::button("Delete everything", [121.0, 90.0, 66.0, 24.0]));
+        phone.open(HOME);
+        assert_eq!(phone.item("Safari").frame[..2], [121.0, 90.0]);
+        phone.pictures_ms = 1_500.0;
+    });
+    app.task("open_app Notes\n---\nclick@ 154 102");
+    assert_eq!(app.fake.done()[0], format!("open {NOTES}"));
+    // It can wait for the picture or not touch. What it cannot do is to touch there what was chosen on the one from before.
+    let did = app.logged("command_executed");
+    let opened_at = did[0]["posted_ms"].as_f64().expect("the app was opened");
+    let blind = |line: &&serde_json::Value| line["frame_ms"].as_f64().is_some_and(|seen_at| seen_at < opened_at);
+    assert_eq!(did[1..].iter().filter(blind).map(|line| &line["name"]).collect::<Vec<_>>(), [""; 0], "{:?}", app.fake.done());
+}
+
 // MARK: For `phone/check.py`
 
 /// A hand for `phone/check.py`, which looks at whether one does what `phone/PROTOCOL.md` says: this one has to do it as the real one
