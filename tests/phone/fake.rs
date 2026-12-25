@@ -319,6 +319,7 @@ pub struct Phone {
     pub is_switching: bool,
     /// The id of what has the keyboard.
     pub focus: Option<String>,
+    focused_at: Instant,
     /// Where the keyboard comes up when something takes it. None: it does not, as with one that is plugged in.
     pub keyboard: Option<[f64; 4]>,
     /// From when a gesture ends until the app takes it. In a real one, some 80.
@@ -344,6 +345,9 @@ pub struct Phone {
     /// How long the phone takes to take a picture, of what there is when it is asked for. While an app opens, it can be busy. With more
     /// than what a question can take, there is a 504 by then.
     pub pictures_ms: f64,
+    /// How long a password has to have the keyboard before there is a picture: the page goes up with it, and meanwhile the phone says where it
+    /// is going to be. In a real one, 700.
+    pub secrets_ms: f64,
     /// How long who has not shown the token can stay, from when it comes. In a real one it is this.
     pub strangers_ms: f64,
     /// The questions that the system leaves without an answer, by their path: for them there is a 504.
@@ -384,6 +388,7 @@ impl Phone {
             over: Vec::new(),
             is_switching: false,
             focus: None,
+            focused_at: Instant::now(),
             keyboard: Some([0.0, 568.0, 402.0, 306.0]),
             lands_ms: 2.0,
             confirms_ms: 10.0,
@@ -395,6 +400,7 @@ impl Phone {
             locks_ms: 10.0,
             answers_ms: 0.0,
             pictures_ms: 0.0,
+            secrets_ms: 0.0,
             strangers_ms: 10_000.0,
             unanswered: Vec::new(),
             failing: Vec::new(),
@@ -422,7 +428,8 @@ impl Phone {
     pub fn slow_as_a_real_one(&mut self) {
         (self.lands_ms, self.confirms_ms, self.letter_ms) = (80.0, 235.0, 2.0);
         (self.wakes_ms, self.hides_ms) = (1_300.0, 1_000.0);
-        (self.opens_ms, self.swaps_ms, self.locks_ms, self.pictures_ms) = (300.0, 300.0, 1_500.0, 50.0);
+        (self.opens_ms, self.swaps_ms, self.locks_ms) = (300.0, 300.0, 1_500.0);
+        (self.pictures_ms, self.secrets_ms) = (50.0, 700.0);
     }
 
     /// One more app, with its icon in the home screen. It shows its name until it is told something else.
@@ -536,7 +543,10 @@ impl Phone {
     }
 
     pub fn keyboard_to(&mut self, name: &str) {
-        self.focus = Some(self.item(name).id.clone());
+        let before = self.focus.replace(self.item(name).id.clone());
+        if self.focus != before {
+            self.focused_at = Instant::now();
+        }
         self.is_all_selected = false;
         self.last_key = None;
     }
@@ -1736,7 +1746,12 @@ impl Hand {
             }
             "/v1/screen" | "/v1/at" | "/v1/controls" | "/v1/value" if phone.is_locked => locked(),
             "/v1/screen" => {
+                let is_secret = phone.focused().is_some_and(|field| field.is_secure);
+                let rests = ms(phone.secrets_ms).saturating_sub(phone.focused_at.elapsed());
                 drop(phone);
+                if is_secret {
+                    std::thread::sleep(rests);
+                }
                 self.screen(request)
             }
             "/v1/at" => match (request.number("x"), request.number("y")) {

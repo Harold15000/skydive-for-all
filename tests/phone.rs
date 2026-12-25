@@ -392,6 +392,7 @@ fn a_password_field_gets_nothing_and_is_not_seen() {
     let mut app = Session::start(|phone| {
         notes(phone);
         phone.item_mut("Password").value = "1234".into();
+        phone.secrets_ms = 700.0;
     });
     app.task("click@ {Password}\ntype hunter2");
     // The person writes it.
