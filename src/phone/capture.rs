@@ -279,13 +279,13 @@ impl Watch {
         Some(at.max(last.done.unwrap_or(last.at) + SETTLE_MS + NOTED_MS))
     }
 
-    /// Until the next picture is of use to somebody. What has just been done is looked at right away.
+    /// Until the next picture is of use to somebody. What has just been done is looked at right away, but for an app that opens: the phone
+    /// says that it has done it before the app comes, and what there would be is still the one of before.
     fn pause(&self, shared: &Shared, asked: f64, is_well: bool) {
         const STEP_MS: f64 = 5.0;
         while shared.is_wanted() {
             let is_awaited = || shared.wants_news() || self.shown.is_none() || self.hands.unsettled().is_some();
-            // Something has been done since then.
-            let is_done = || self.hands.last().is_some_and(|last| last.done.is_some_and(|done| done > asked));
+            let is_done = || self.hands.last().is_some_and(|last| !last.opens && last.done.is_some_and(|done| done > asked));
             let waits = match () {
                 () if !is_well => CALM_MS,
                 () if is_done() => 0.0,
