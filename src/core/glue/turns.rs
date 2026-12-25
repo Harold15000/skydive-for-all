@@ -4,8 +4,9 @@
 
 use std::collections::VecDeque;
 
+use super::object::tests::{around, scene};
 use super::print::tests::{page, paint};
-use super::tests::Paper;
+use super::tests::{Paper, is_around};
 use super::*;
 use crate::core::marks::{Extra, Seen, Shape, Shown, out_of_date};
 use crate::core::screen::Frame;
@@ -240,6 +241,96 @@ fn every_figure_goes_with_the_page_as_far_as_the_page() {
         desk.run(700.0);
         is(format!("{name} on {on}, {lag} images late, little by little"), desk.at(id), (0, -100))
     });
+}
+
+/// One that beats, and another one that goes by, so big that it hides the same words.
+#[test]
+fn what_beats_or_goes_along_a_path_is_not_the_page() {
+    each(LAGS, |lag| {
+        let Some(mut desk) = Desk::painted(page(1280, 720, 1000, 1), lag) else { return Ok(()) };
+        assert_eq!(desk.glue.pause(DISPLAY, desk.now), 0.0, "nothing is drawn");
+        let (at, from) = (Point::new(460.0, 315.0), Point::new(300.0, 315.0));
+        let id = desk.draw("beats", Shape::Circle { center: at, r: 40.0 }, "anim=pulse fill=soft time=0.4 width=8");
+        desk.draw("dot", Shape::Circle { center: from, r: 75.0 }, "fill=solid stick=screen");
+        desk.board.glide("dot", &[from, Point::new(620.0, 315.0)], 500.0, true, desk.now);
+        for i in 0..100 {
+            desk.tick();
+            is(format!("{lag} images late, image {i}"), desk.at(id), (0, 0))?;
+        }
+        assert!(desk.glue.pause(DISPLAY, desk.now) > 0.0, "only what the app draws moves");
+        assert!(desk.glue.own(DISPLAY, desk.now).iter().any(|r| r.contains(at)));
+        for i in 1..12 {
+            desk.show(page(1280, 720, 1000 + 9 * i, 1));
+            is(format!("{lag} images late, the page {i}"), desk.at(id), (0, -9 * i))?;
+        }
+        assert_eq!(desk.glue.pause(DISPLAY, desk.now), 0.0, "the page moves");
+        Ok(())
+    });
+}
+
+/// Light and with a thick border, it comes out in each image where the thing was a bit before.
+#[test]
+fn what_is_drawn_over_a_thing_does_not_hide_where_it_goes() {
+    let way = |i: u32| (150.0 + 4.0 * f64::from(i), 135.0, 50.0);
+    let on = |thing: (f64, f64, f64)| {
+        // The images are three times smaller than the desktop.
+        let (r, k) = (around(thing), DISPLAY.w / 480.0);
+        Shape::Box(Rect::new(r.x * k, r.y * k, r.w * k, r.h * k))
+    };
+    each(LAGS, |lag| {
+        let Some(mut desk) = Desk::painted(scene(480, 270, Some(way(0))), lag) else { return Ok(()) };
+        let id = desk.draw("a", on(way(0)), "stick=object fill=soft width=8 color=blue");
+        for i in 0..=40 {
+            desk.show(scene(480, 270, Some(way(i))));
+            desk.run(2.0 * EVERY_MS);
+            desk.at(id).ok_or(format!("{lag} images late, it blinks: {i}"))?;
+        }
+        let mark = desk.board.visible(desk.now).remove(0);
+        if !is_around(&mark, way(40)) {
+            return Err(format!("{lag} images late: {:?} and not {:?}", mark.placed(desk.now).subject(), on(way(40))));
+        }
+        // One that hides it all does not know where it goes: it stays.
+        desk.board.clear(desk.now);
+        let id = desk.draw("b", on(way(40)), "stick=object fill=yes");
+        for i in 0..60 {
+            desk.tick();
+            desk.at(id).ok_or(format!("{lag} images late, all of it hidden, it blinks: {i}"))?;
+        }
+        Ok(())
+    });
+}
+
+/// Each move of a mark is one more image, and in it another one can move: with nothing that moves below, all of them stop.
+#[test]
+fn several_marks_on_still_things_stop_moving() {
+    each(LAGS, |lag| {
+        let Some(mut desk) = Desk::painted(page(1280, 720, 1000, 1), lag) else { return Ok(()) };
+        for (name, x) in [("a", 150.0), ("b", 400.0), ("c", 650.0)] {
+            desk.draw(name, Shape::Box(Rect::new(x, 240.0, 120.0, 60.0)), "stick=object");
+        }
+        desk.run(2_000.0);
+        let last = |desk: &Desk| desk.captures.0.lock().unwrap().as_ref().map(|(_, at)| *at);
+        let before = last(&desk);
+        desk.run(2_000.0);
+        if last(&desk) == before { Ok(()) } else { Err(format!("{lag} images late, the last one was at {before:?} and then {:?}", last(&desk))) }
+    });
+}
+
+#[test]
+fn with_nothing_to_follow_no_image_is_kept() {
+    let mut desk = Desk::bare(page(1280, 720, 1000, 1));
+    let id = desk.draw("a", Shape::Circle { center: Point::new(460.0, 315.0), r: 40.0 }, "");
+    desk.show(page(1280, 720, 1010, 1));
+    is("the page".into(), desk.at(id), (0, -10)).unwrap();
+    let is_kept = |desk: &Desk| {
+        let image = Arc::new(page(1280, 720, 1020, 1));
+        desk.glue.see(&image, DISPLAY, desk.now);
+        Arc::strong_count(&image) > 1
+    };
+    assert!(is_kept(&desk));
+    desk.board.clear(desk.now);
+    desk.tick();
+    assert!(!is_kept(&desk));
 }
 
 #[test]

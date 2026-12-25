@@ -1763,8 +1763,9 @@ mod tests {
 
         /// `page`, with the marks over it as they are at `now`.
         pub(super) fn over(&self, mut page: Bgra, marks: &[Shown], now: f64) -> Bgra {
-            let mut canvas = Canvas::over(1280, 720, &mut page.data[..]);
-            plan(marks, &self.0, now, |_| Paper::PLACE).paint(&mut canvas, &self.0, Point::new(0.0, 0.0), 1.0);
+            let scale = f64::from(page.width) / DISPLAY.w;
+            let mut canvas = Canvas::over(page.width as usize, page.height as usize, &mut page.data[..]);
+            plan(marks, &self.0, now, |_| Paper::PLACE).paint(&mut canvas, &self.0, Point::new(0.0, 0.0), scale);
             page
         }
     }
@@ -1835,79 +1836,8 @@ mod tests {
         }
     }
 
-    /// Each move of a mark is one more image, and in it another one can move: with nothing that moves below, all of them stop.
-    #[test]
-    fn several_marks_on_still_things_stop_moving() {
-        let Ok(fonts) = Fonts::load() else { return };
-        let (board, screen) = begin();
-        let paper = Arc::new(Paper(fonts));
-        board.set_view(paper.clone());
-        let below = page(1280, 720, 1000, 1);
-        screen.show(below.clone());
-        let seen = screen.seen();
-        for i in 0..3 {
-            let shape = Shape::Box(Rect::new(150.0 + 250.0 * f64::from(i), 240.0, 120.0, 60.0));
-            let style = Style { stick: Some(Stick::Object), ..Style::default() };
-            board.draw(None, shape, Extra { style, seen: Some(seen.clone()), ..Extra::default() }, now_ms());
-        }
-        let (mut painted, mut quiet) = (Vec::new(), 0);
-        for _ in 0..400 {
-            let now = now_ms();
-            let marks = board.snapshot(now);
-            let places: Vec<_> = marks.iter().map(|m| (m.mark.placed(now).subject(), now < m.mark.drawn_at + 500.0)).collect();
-            quiet += 1;
-            if places != painted || places.iter().any(|p| p.1) {
-                screen.show(paper.over(below.clone(), &marks, now));
-                (painted, quiet) = (places, 0);
-            }
-            if quiet == 60 {
-                return;
-            }
-            sleep_ms(16.0);
-        }
-        panic!("they never stop: {painted:?}");
-    }
-
-    #[test]
-    fn what_beats_or_goes_along_a_path_is_not_the_page() {
-        let Ok(fonts) = Fonts::load() else { return };
-        let (board, screen) = begin();
-        let paper = Arc::new(Paper(fonts));
-        board.set_view(paper.clone());
-        let eye = screen.eye.lock().unwrap().clone().and_then(|e| e.upgrade()).unwrap();
-        screen.show(page(1280, 720, 1000, 1));
-        assert_eq!(eye.pause(DISPLAY, now_ms()), 0.0, "nothing is drawn");
-        let mut beats = Style::default();
-        ["anim=pulse", "fill=soft", "time=0.4", "width=8", "stay=600"].iter().for_each(|w| beats.read(w));
-        let id = circle(&board, &screen, beats);
-        // Another one that goes by, so big that it hides the same words.
-        let dot = Shape::Circle { center: Point::new(300.0, 315.0), r: 75.0 };
-        let mut goes = Style::default();
-        ["fill=solid", "stick=screen", "stay=600"].iter().for_each(|w| goes.read(w));
-        board.draw(Some("dot"), dot, Extra { style: goes, ..Extra::default() }, now_ms());
-        board.glide("dot", &[Point::new(300.0, 315.0), Point::new(620.0, 315.0)], 500.0, true, now_ms());
-        let pages: Vec<Bgra> = (0..12).map(|i| page(1280, 720, 1000 + 9 * i, 1)).collect();
-        let show = |i: usize| {
-            let now = now_ms();
-            screen.show(paper.over(pages[i].clone(), &board.snapshot(now), now));
-        };
-        for _ in 0..40 {
-            show(0);
-            sleep_ms(12.0);
-            assert_eq!(after_a_while(&board, id, |_, _| true), (Point::new(0.0, 0.0), false));
-        }
-        assert!(eye.pause(DISPLAY, now_ms()) > 0.0, "only what the app draws moves");
-        assert!(eye.own(DISPLAY, now_ms()).iter().any(|r| r.contains(Point::new(460.0, 315.0))));
-        for i in 1..12 {
-            show(i);
-            let y = -9.0 * i as f64;
-            assert_eq!(after_a_while(&board, id, |by, _| by.y == y), (Point::new(0.0, y), false));
-        }
-        assert_eq!(eye.pause(DISPLAY, now_ms()), 0.0, "the page moves");
-    }
-
     /// The mark is around the thing: where it is, and how big, on the desktop.
-    fn is_around(mark: &crate::core::marks::Mark, thing: (f64, f64, f64)) -> bool {
+    pub(super) fn is_around(mark: &crate::core::marks::Mark, thing: (f64, f64, f64)) -> bool {
         // The images are three times smaller than the desktop.
         let k = DISPLAY.w / 480.0;
         let (at, r) = (mark.placed(0.0).subject(), around(thing));
@@ -2034,55 +1964,5 @@ mod tests {
         shown(None, &|m| m.away);
         let back = (130.0, 190.0, 60.0);
         shown(Some(back), &|m| is_around(m, back));
-    }
-
-    #[test]
-    fn what_is_drawn_over_a_thing_does_not_hide_where_it_goes() {
-        let Ok(fonts) = Fonts::load() else { return };
-        let (board, screen) = begin();
-        let paper = Arc::new(Paper(fonts));
-        board.set_view(paper.clone());
-        let way = |i: u32| (150.0 + 4.0 * f64::from(i), 135.0, 50.0);
-        screen.show(scene(480, 270, Some(way(0))));
-        // Light, and with a thick border: they come out in each image, where the thing was in the one before.
-        let id = box_on(&board, screen.seen(), way(0), &["fill=soft", "width=8", "color=blue"]);
-        let mut marks = Vec::new();
-        for i in 0..=40 {
-            let mut page = scene(480, 270, Some(way(i)));
-            let mut canvas = Canvas::over(480, 270, &mut page.data[..]);
-            plan(&marks, &paper.0, now_ms(), |_| Paper::PLACE).paint(&mut canvas, &paper.0, Point::new(0.0, 0.0), 480.0 / DISPLAY.w);
-            screen.show(page);
-            marks = board.snapshot(now_ms());
-            sleep_ms(40.0);
-            assert!(i < 3 || !board.visible(now_ms()).iter().any(|m| m.away), "it blinks: {i}");
-        }
-        until(&board, id, |m| is_around(m, way(40))).unwrap();
-        // One that hides it all does not know where it goes: it stays.
-        board.clear(now_ms());
-        let id = box_on(&board, Seen { at: now_ms(), ..screen.seen() }, way(40), &["fill=yes"]);
-        until(&board, id, |m| !m.away).unwrap();
-        for i in 0..12 {
-            let mut page = scene(480, 270, Some(way(40)));
-            let mut canvas = Canvas::over(480, 270, &mut page.data[..]);
-            plan(&board.snapshot(now_ms()), &paper.0, now_ms() + 500.0, |_| Paper::PLACE).paint(&mut canvas, &paper.0, Point::new(0.0, 0.0), 480.0 / DISPLAY.w);
-            screen.show(page);
-            sleep_ms(40.0);
-            assert!(!board.visible(now_ms()).iter().any(|m| m.away), "it blinks: {i}");
-        }
-    }
-
-    #[test]
-    fn with_nothing_to_follow_no_image_is_kept() {
-        let (board, screen) = begin();
-        screen.show(page(1280, 720, 1000, 1));
-        let id = circle(&board, &screen, Style::default());
-        screen.show(page(1280, 720, 1010, 1));
-        after_a_while(&board, id, |by, _| by.y == -10.0);
-        board.clear(now_ms());
-        sleep_ms(60.0);
-        let image = Arc::new(page(1280, 720, 1020, 1));
-        let eye = screen.eye.lock().unwrap().clone().and_then(|e| e.upgrade()).unwrap();
-        eye.see(&image, DISPLAY, now_ms());
-        assert_eq!(Arc::strong_count(&image), 1);
     }
 }
