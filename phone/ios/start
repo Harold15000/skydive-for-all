@@ -61,6 +61,8 @@ maximum number of (installed )?apps
 With a free account, an iPhone can have three apps at a time: delete one of them.
 Failed to background test runner
 Something is over the screen, such as a notice that waits for an answer. Answer it and then, this again.
+is not installed\. (To use with Xcode|Please download)|Platform Not Installed
+Xcode lacks its part for the iOS of this iPhone: get it in Xcode → Settings → Components.
  is busy
 Xcode is still getting ready for this iPhone. The first time it takes it some minutes: leave it plugged in and unlocked, and then, this again.
 errSecInternalComponent|User interaction is not allowed
@@ -88,6 +90,11 @@ quietly() {
 # The one that Xcode brings.
 python() {
   xcrun python3 -I "$@"
+}
+
+# In a session of its own: when the window of the terminal is closed it neither ends nor is asked about.
+apart() {
+  exec "$(xcrun -f python3)" -I -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' "$@"
 }
 
 # The file is for this user only from the moment it exists. $4: what else it says.
@@ -199,6 +206,9 @@ stop_keeper() {
 
 start_phone() {
   local found udid lacks name team run token list
+  # Until then it says that there is no such iPhone, or that its own parts are of another version.
+  xcodebuild -checkFirstLaunchStatus >/dev/null 2>&1 ||
+    stop 'Xcode has not finished installing itself. Open it, let it install what it asks for and then, this again.'
   HINT="Xcode may say it better: open $HERE/Hand.xcodeproj with it, choose the iPhone at the top and press ⌘U. There, the hand ends by itself."
   found=$(phone "$1")
   IFS=$'\t' read -r udid lacks name <<<"$found"
@@ -220,10 +230,12 @@ start_phone() {
   token=$(openssl rand -hex 32)
   write_link cable "$udid" "$token"
   clear_log
+  # What Xcode notes of the session grows for as long as it lasts. There is only the last one of each iPhone.
+  rm -rf "$BUILD/session-$udid.xcresult"
   # Opening it is not enough: iOS lets the screen be touched only while Xcode is testing. What goes with TEST_RUNNER_ gets to the hand.
-  TEST_RUNNER_SKYDIVE_TOKEN="$token" TEST_RUNNER_SKYDIVE_PORT="$PORT" nohup xcodebuild test-without-building -xctestrun "$run" \
-    -destination "platform=iOS,id=$udid" -destination-timeout 60 -derivedDataPath "$BUILD" -parallel-testing-enabled NO \
-    -test-timeouts-enabled NO -collect-test-diagnostics never >"$BUILD/start.log" 2>&1 </dev/null &
+  TEST_RUNNER_SKYDIVE_TOKEN="$token" TEST_RUNNER_SKYDIVE_PORT="$PORT" apart xcodebuild test-without-building -xctestrun "$run" \
+    -destination "platform=iOS,id=$udid" -destination-timeout 60 -derivedDataPath "$BUILD" -resultBundlePath "$BUILD/session-$udid.xcresult" \
+    -parallel-testing-enabled NO -test-timeouts-enabled NO -collect-test-diagnostics never >"$BUILD/start.log" 2>&1 </dev/null &
   echo $! >"$BUILD/keeper-$udid.pid"
   PHONE=$udid
   echo 'Starting it. If the iPhone asks for your passcode, put it: nothing can drive it without that.'

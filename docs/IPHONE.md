@@ -121,6 +121,9 @@ It writes nothing of yours in any log, but iOS does. While the hand works, the p
 what it is asked for: the names of what is on the screen and what is written in the field with the keyboard. Of a password, only dots.
 That log does not leave the phone by itself, and whoever connects the phone to a computer that it trusts can read it.
 
+On the Mac, Xcode notes in `phone/ios/build` what its own part does, with nothing of what is on the screen. It grows while the hand works,
+some megabytes a minute, and each start throws away the one of before.
+
 ## What it cannot do
 
 - Unlock the phone, or see it while it is locked.
