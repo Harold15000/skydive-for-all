@@ -1126,12 +1126,12 @@ def fingers(sim):
         if not 600 < waited < 900 or abs(ends[0]["x"] - 220) > 2:
             raise Wrong(f"it waits {waited:.0f} ms and not 700, and ends at {ends[0]['x']:.0f} and not at 220")
 
-    said = patiently(double_tap)
     patiently(drag)
     page.said.clear()
     sim.touch([[cx - 30, cy, 0], [cx - 90, cy, 300]], [[cx + 30, cy, 0], [cx + 90, cy, 300]])
     wait("two fingers at once", lambda: [e for e in page.heard("touchstart", "touchmove") if e["fingers"] == 2], 2)
-    return said
+    # The last one: in a page that has just been opened, Safari sometimes zooms with it, whatever its touch-action says.
+    return patiently(double_tap)
 
 
 @check(simulator)
