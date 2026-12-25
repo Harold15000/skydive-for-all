@@ -243,9 +243,9 @@ stop_phone() {
   for file in "$BUILD"/keeper-*.pid; do
     udid=${file##*/keeper-}
     udid=${udid%.pid}
-    case "$udid" in "$1"*) stop_keeper "$udid" ;; esac
+    ! grep -qi "^$1" <<<"$udid" || stop_keeper "$udid"
   done
-  if grep -qs "\"place\": \"cable\".*\"$1" "$LINK"; then
+  if grep -qsi "\"place\": \"cable\".*\"$1" "$LINK"; then
     # The iPhone ends it by itself when there is nobody on the other side any more.
     for ((tries = 0; tries < 10; tries++)); do
       answers "$LINK" || break
