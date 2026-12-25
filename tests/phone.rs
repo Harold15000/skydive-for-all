@@ -588,6 +588,15 @@ fn what_the_last_look_finds_missing_is_done_even_if_it_had_said_that_it_was() {
     assert_eq!(app.fake.done(), ["tap Share", "tap Add"]);
 }
 
+/// From then on nobody can stop what there is still to write.
+#[test]
+fn it_does_not_say_that_it_is_done_with_half_a_text() {
+    let mut app = Session::start(notes);
+    app.task(&format!("click@ {{Add}}\nclick@ {{Title}}\ntype {}\ndone", [LONG; 4].join(". ")));
+    let last = |event: &str| app.logged(event).last().and_then(|line| line["t_ms"].as_f64()).unwrap_or_else(|| panic!("no {event}"));
+    assert!(last("phone_order") <= last("told_done"), "{} {}", last("phone_order"), last("told_done"));
+}
+
 #[test]
 fn once_the_person_goes_to_another_app_nothing_else_is_touched() {
     let mut app = Session::start(notes);

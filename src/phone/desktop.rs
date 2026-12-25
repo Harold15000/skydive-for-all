@@ -339,6 +339,13 @@ impl Desktop for PhoneDesktop {
         self.state().map(window).into_iter().collect()
     }
 
+    /// The core asks for it when it is about to say that all is done, and from then on nobody can stop what there is still to write. So it
+    /// waits for it. It is not asked for between two pieces of a text.
+    fn front_window(&self) -> Option<WindowStamp> {
+        self.hands.rest(false, PATIENCE_MS);
+        self.windows().into_iter().next()
+    }
+
     fn secure_input(&self) -> bool {
         self.state().is_some_and(|state| state.focus.as_ref().is_some_and(|field| field.is_secure))
     }
