@@ -80,6 +80,10 @@ const KEYBOARD: &str = "keyboard";
 /// How far out of the keyboard the letter of a key of its first row comes, and how much of what is around a field is covered with it.
 const KEY_POPS: f64 = 80.0;
 const FIELD_EDGE: f64 = 4.0;
+/// Where the bar of a screen that slides can be. They are few, so that each picture is drawn once: that is what takes the longest, and on a
+/// busy computer the last ones would come when nobody waits for them any more.
+const BAR_PLACES: usize = 5;
+const KEPT_PICTURES: usize = 8;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
@@ -295,6 +299,8 @@ pub struct Phone {
     /// What was touched last on the keyboard: it is seen for a moment.
     last_key: Option<String>,
     slides_until: Option<Instant>,
+    /// Where the bar that crosses it while it slides was in the last picture.
+    bar_at: usize,
     later: Vec<(Instant, Box<dyn FnOnce(&mut Phone) + Send>)>,
     reactions: Vec<(Deed, String, Reaction)>,
     refusals: VecDeque<(u16, String)>,
@@ -325,6 +331,7 @@ impl Phone {
             is_all_selected: false,
             last_key: None,
             slides_until: None,
+            bar_at: 0,
             later: Vec::new(),
             reactions: Vec::new(),
             refusals: VecDeque::new(),
@@ -515,7 +522,7 @@ impl Phone {
         self.surprises.push_back(Box::new(happens));
     }
 
-    /// The screen moves for this long, and no two pictures of it are the same.
+    /// The screen moves for this long, and no two pictures of it that come one after another are the same.
     pub fn slide(&mut self, for_ms: f64) {
         self.slides_until = Some(Instant::now() + ms(for_ms));
     }
@@ -920,9 +927,8 @@ impl Phone {
         overlap(whole, [0.0, 0.0, wide, high])
     }
 
-    fn view(&self, quality: u8) -> View {
-        const STEP_MS: u128 = 10;
-        let left = self.slides_until.and_then(|until| until.checked_duration_since(Instant::now()));
+    fn view(&mut self, quality: u8) -> View {
+        self.bar_at = (self.bar_at + 1) % BAR_PLACES;
         let all = [self.app().items.clone(), self.keys()].concat();
         let seen = |all: &[Item]| all.iter().filter_map(|i| Some(Item { frame: self.seen(i, all)?, ..i.clone() })).collect();
         View {
@@ -933,7 +939,7 @@ impl Phone {
             items: seen(&all),
             over: seen(&self.over),
             last_key: self.last_key.clone().filter(|_| self.is_secure()),
-            step: left.map(|left| left.as_millis() / STEP_MS),
+            bar: self.slides_until.filter(|until| *until > Instant::now()).map(|_| self.bar_at),
             quality,
         }
     }
@@ -980,8 +986,8 @@ struct View {
     items: Vec<Item>,
     over: Vec<Item>,
     last_key: Option<String>,
-    /// While it slides, how far it has got.
-    step: Option<u128>,
+    /// While it slides, where the bar that crosses it is.
+    bar: Option<usize>,
     quality: u8,
 }
 
@@ -1001,21 +1007,25 @@ impl View {
     fn paint(&self) -> (usize, usize, Vec<u8>) {
         let [w, h] = self.size.map(|side| (side * self.scale).round() as usize);
         let paper = colour(&self.app).map(|part| 205 + part / 4);
-        let mut picture: Vec<u8> = paper.iter().copied().cycle().take(w * h * 3).collect();
+        // Whole rows are copied: one pixel after another takes long in a program that is not optimised, as the tests are.
+        let mut picture = paper.repeat(w * h);
         let mut fill = |frame: [f64; 4], colour: [u8; 3]| {
             let [x, y, wide, high] = self.upright(frame).map(|side| side * self.scale);
             let across = |v: f64, most: usize| (v.round().max(0.0) as usize).min(most);
             let (from, to) = (across(x, w), across(x + wide, w));
+            let line = colour.repeat(to.saturating_sub(from));
             for row in across(y, h)..across(y + high, h) {
-                picture[(row * w + from) * 3..(row * w + to) * 3].as_chunks_mut::<3>().0.fill(colour);
+                let start = (row * w + from) * 3;
+                picture[start..start + line.len()].copy_from_slice(&line);
             }
         };
         for item in &self.items {
             self.draw(item, &mut fill);
         }
-        if let Some(step) = self.step {
+        if let Some(bar) = self.bar {
             let [wide, high] = if self.turn > 2 { [self.size[1], self.size[0]] } else { self.size };
-            fill([(step * 7 % 300) as f64 / 300.0 * wide, high * 0.2, wide * 0.2, high * 0.6], [20, 20, 20]);
+            let step = wide / BAR_PLACES as f64;
+            fill([bar as f64 * step, high * 0.2, step, high * 0.6], [20, 20, 20]);
         }
         for item in &self.over {
             self.draw(item, &mut fill);
@@ -1441,7 +1451,8 @@ struct Hand {
     opened: AtomicU64,
     is_plugged: AtomicBool,
     is_mute: AtomicBool,
-    last: Mutex<Option<(View, Arc<Picture>)>>,
+    /// The last pictures, the newest first.
+    pictures: Mutex<VecDeque<(View, Arc<Picture>)>>,
 }
 
 impl Hand {
@@ -1563,7 +1574,7 @@ impl Hand {
         let quality = if request.asked("quality").is_some() { request.number("quality") } else { Some(60.0) };
         let Some(quality) = quality.filter(|q| (1.0..=100.0).contains(q)) else { return bad("quality goes from 1 to 100") };
         let (view, headers, keyboard) = {
-            let phone = self.phone();
+            let mut phone = self.phone();
             let [w, h] = phone.turned();
             let mut headers = vec![("X-Turn", phone.turn.to_string()), ("X-Size", format!("{w}x{h}")), ("X-App", phone.told().id.clone())];
             let told = |[x, y, w, h]: [f64; 4]| format!("{x},{y},{w},{h}");
@@ -1575,9 +1586,14 @@ impl Hand {
             (phone.view(quality as u8), headers, keyboard)
         };
         // Drawing it takes a while, and the phone goes on meanwhile.
-        let kept = lock(&self.last).as_ref().filter(|(of, _)| *of == view).map(|(_, picture)| picture.clone());
-        let shot = kept.unwrap_or_else(|| Arc::new(picture(&view)));
-        *lock(&self.last) = Some((view, shot.clone()));
+        let kept = lock(&self.pictures).iter().find(|(of, _)| *of == view).map(|(_, picture)| picture.clone());
+        let shot = kept.unwrap_or_else(|| {
+            let shot = Arc::new(picture(&view));
+            let mut pictures = lock(&self.pictures);
+            pictures.truncate(KEPT_PICTURES - 1);
+            pictures.push_front((view, shot.clone()));
+            shot
+        });
         let is_known = request.asked("seen") == Some(shot.hash.as_str());
         let headers = headers.into_iter().chain([("X-Hash", shot.hash.clone())]);
         if is_known {
@@ -1672,7 +1688,7 @@ impl Fake {
             opened: AtomicU64::new(0),
             is_plugged: AtomicBool::new(false),
             is_mute: AtomicBool::new(false),
-            last: Mutex::default(),
+            pictures: Mutex::default(),
         });
         let fake = Fake { hand, port, door: Mutex::default() };
         fake.listen(listener);
