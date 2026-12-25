@@ -85,8 +85,13 @@ impl Line {
         self.say("POST", path, &self.known(), &body.to_string())
     }
 
-    fn tap(&mut self, x: f64, y: f64, on: &Value) -> Answer {
-        self.order("/v1/touch", json!({"fingers": [[[x, y, 0], [x, y, 20]]], "on": on}))
+    /// `on`: what there has to be, or null for nothing. None: it is not said.
+    fn tap(&mut self, x: f64, y: f64, on: Option<&Value>) -> Answer {
+        let mut body = json!({"fingers": [[[x, y, 0], [x, y, 20]]]});
+        if let Some(on) = on {
+            body["on"] = on.clone();
+        }
+        self.order("/v1/touch", body)
     }
 }
 
@@ -161,12 +166,12 @@ fn a_touch_and_some_text_change_its_world() {
     let there = line.under(100.0, 140.0);
     assert_eq!((&there["role"], &there["label"]), (&json!("Edit"), &json!("Name")));
     assert_eq!(line.order("/v1/type", json!({"text": "Buy"})).status, 409, "nothing has the keyboard yet");
-    assert_eq!(line.tap(100.0, 140.0, &there).status, 200);
+    assert_eq!(line.tap(100.0, 140.0, Some(&there)).status, 200);
     assert_eq!(line.ask("/v1/state").json()["focus"]["label"], "Name");
     assert_eq!(line.order("/v1/type", json!({"text": "Buy milk", "into": there})).status, 200);
     assert_eq!(line.ask(&format!("/v1/value?id={}", there["id"].as_str().unwrap())).json()["value"], "Buy milk");
-    assert_eq!(line.tap(340.0, 80.0, &there).json()["error"], "moved", "it is not what is there");
-    assert_eq!(line.tap(340.0, 80.0, &Value::Null).status, 200);
+    assert_eq!(line.tap(340.0, 80.0, Some(&there)).json()["error"], "moved", "it is not what is there");
+    assert_eq!(line.tap(340.0, 80.0, None).status, 200);
     assert_eq!(line.ask("/v1/state").json()["app"]["id"], HOME, "a notice is of the system");
     assert_eq!(line.names("o"), ["OK"], "what is under a notice cannot be touched");
     assert_eq!(fake.phone().item("Name").value, "Buy milk");
@@ -180,13 +185,28 @@ fn what_is_drawn_again_in_its_place_or_moves_as_it_was_is_still_the_same() {
     let there = line.under(340.0, 80.0);
     fake.phone().redraw("Done");
     assert_ne!(line.under(340.0, 80.0)["id"], there["id"]);
-    assert_eq!(line.tap(340.0, 80.0, &there).status, 200);
+    assert_eq!(line.tap(340.0, 80.0, Some(&there)).status, 200);
     // It moves, and it is the same one for as long as it is not drawn again.
     let there = line.under(340.0, 80.0);
     fake.phone().item_mut("Done").frame[0] -= 10.0;
-    assert_eq!(line.tap(340.0, 80.0, &there).status, 200);
+    assert_eq!(line.tap(340.0, 80.0, Some(&there)).status, 200);
     fake.phone().before_the_next_order(|phone| phone.redraw("Done"));
-    assert_eq!(line.tap(340.0, 80.0, &there).status, 409);
+    assert_eq!(line.tap(340.0, 80.0, Some(&there)).status, 409);
+}
+
+#[test]
+fn a_touch_where_there_was_nothing_does_not_reach_what_has_come_since() {
+    let fake = form();
+    let mut line = Line::with(&fake);
+    fake.phone().put(Item::text("A form", [16.0, 60.0, 200.0, 44.0]));
+    assert_eq!(line.tap(100.0, 80.0, Some(&Value::Null)).status, 200, "there is a text, and it does nothing");
+    fake.phone().before_the_next_order(|phone| _ = phone.put(Item::button("Pay", [16.0, 60.0, 200.0, 44.0])));
+    let late = line.tap(100.0, 80.0, Some(&Value::Null));
+    assert_eq!((late.status, &late.json()["error"]), (409, &json!("moved")));
+    fake.phone().keyboard_to("Name");
+    assert_eq!(line.tap(200.0, 700.0, Some(&Value::Null)).status, 409, "nor a key");
+    assert_eq!(fake.done(), ["tap A form"]);
+    assert_eq!(line.tap(100.0, 80.0, None).status, 200, "without saying it, it is touched whatever there is");
 }
 
 /// The lists of iOS have as many rows as are seen: the one that goes comes back as another, with its id.
@@ -211,7 +231,7 @@ fn a_row_that_comes_as_another_is_not_touched_in_its_place() {
     let there = row(&mut line);
     assert_eq!((&there["role"], &there["label"]), (&json!("ListItem"), &json!("Sri Lanka")));
     fake.phone().before_the_next_order(|phone| phone.scroll("Countries", 400.0));
-    assert_eq!(line.tap(200.0, 175.0, &there).status, 409);
+    assert_eq!(line.tap(200.0, 175.0, Some(&there)).status, 409);
     assert!(fake.done().is_empty());
     let now = row(&mut line);
     assert_eq!((&now["label"], &now["id"], &now["frame"]), (&json!("Vanuatu"), &there["id"], &there["frame"]));
@@ -287,13 +307,13 @@ fn a_finger_can_go_down_several_times_in_a_gesture() {
 fn a_finger_does_not_leave_the_screen() {
     let fake = form();
     let mut line = Line::with(&fake);
-    assert_eq!(line.tap(410.0, 80.0, &Value::Null).status, 409);
+    assert_eq!(line.tap(410.0, 80.0, None).status, 409);
     assert_eq!(line.order("/v1/touch", json!({"fingers": [[[200, 80, 0], [200, -1, 200]]]})).status, 409);
     assert!(fake.done().is_empty());
     // The one of now, which is turned.
     fake.phone().turn_to(3);
-    assert_eq!(line.tap(860.0, 300.0, &Value::Null).status, 200);
-    assert_eq!(line.tap(300.0, 860.0, &Value::Null).status, 409);
+    assert_eq!(line.tap(860.0, 300.0, None).status, 200);
+    assert_eq!(line.tap(300.0, 860.0, None).status, 409);
 }
 
 #[test]
@@ -344,7 +364,7 @@ fn a_password_is_neither_written_nor_read_nor_shown() {
     assert_eq!(line.order("/v1/type", json!({"text": "a", "into": field})).json()["error"], "secure_field");
     assert_eq!(line.order("/v1/key", json!({"key": "a"})).json()["error"], "secure_field");
     assert_eq!(line.ask(&format!("/v1/value?id={}", field["id"].as_str().unwrap())).json()["error"], "secure_field");
-    let key = line.tap(200.0, 700.0, &Value::Null);
+    let key = line.tap(200.0, 700.0, None);
     assert_eq!((key.status, &key.json()["error"]), (403, &json!("secure_field")), "nor with the keys on the screen");
     // The letters are in its picture: covering them is for the app.
     let shot = line.ask("/v1/screen");
@@ -353,7 +373,7 @@ fn a_password_is_neither_written_nor_read_nor_shown() {
     let letters = |colours: &[[u8; 3]]| colours.iter().filter(|c| is_alike(**c, SECRET)).count();
     assert!(letters(&picture.part([16.0, 180.0, 370.0, 44.0])) > 0);
     assert_eq!(letters(&picture.part([16.0, 180.0, 370.0, 44.0])), letters(picture.all()));
-    assert_eq!(line.tap(340.0, 80.0, &Value::Null).status, 200, "the rest can be touched");
+    assert_eq!(line.tap(340.0, 80.0, None).status, 200, "the rest can be touched");
     fake.phone().hide_keyboard();
     assert_eq!(line.ask("/v1/screen").header("X-Cover"), None);
 }
@@ -435,7 +455,7 @@ fn locked_it_only_says_so() {
     for path in ["/v1/screen", "/v1/at?x=1&y=1", "/v1/controls"] {
         assert_eq!(line.ask(path).status, 423, "{path}");
     }
-    assert_eq!(line.tap(340.0, 80.0, &Value::Null).status, 423);
+    assert_eq!(line.tap(340.0, 80.0, None).status, 423);
     assert_eq!(line.order("/v1/button", json!({"button": "home"})).status, 423);
     assert_eq!(line.order("/v1/open", json!({"id": NOTES})).status, 423);
 }
@@ -504,6 +524,31 @@ fn it_tells_one_gesture_from_another() {
 }
 
 #[test]
+fn a_finger_that_goes_up_near_the_button_where_it_went_down_presses_it() {
+    let fake = form();
+    {
+        let mut phone = fake.phone();
+        phone.put(Item::list("Rows", [0.0, 300.0, 402.0, 400.0], 1200.0));
+        phone.put(Item::button("Remove", [300.0, 400.0, 80.0, 44.0]).within("Rows"));
+        for name in ["Done", "Remove"] {
+            phone.when_touched(name, move |phone| phone.notice(name, &["OK"]));
+        }
+    }
+    let mut line = Line::with(&fake);
+    let mut presses = |from: [i32; 2], to: [i32; 2]| {
+        let finger = json!([[from[0], from[1], 0], [to[0], to[1], 220], [to[0], to[1], 310]]);
+        assert_eq!(line.order("/v1/touch", json!({"fingers": [finger]})).status, 200);
+        let is_pressed = !fake.phone().over.is_empty();
+        fake.phone().dismiss();
+        is_pressed
+    };
+    assert!(presses([340, 82], [340, 170]) && presses([340, 82], [240, 82]));
+    assert!(!presses([340, 82], [340, 180]) && !presses([340, 82], [220, 82]));
+    assert!(!presses([340, 420], [340, 380]), "a list takes the finger with it");
+    assert_eq!(fake.phone().item("Rows").offset, 40.0);
+}
+
+#[test]
 fn on_its_side_the_points_are_those_of_what_is_seen() {
     let fake = form();
     let mut line = Line::with(&fake);
@@ -511,7 +556,7 @@ fn on_its_side_the_points_are_those_of_what_is_seen() {
     let state = line.ask("/v1/state").json();
     assert_eq!((&state["size"], &state["turn"]), (&json!([874.0, 402.0]), &json!(3)));
     let [x, y, w, h] = fake.phone().item("Done").frame;
-    assert_eq!(line.tap(x + w / 2.0, y + h / 2.0, &Value::Null).status, 200);
+    assert_eq!(line.tap(x + w / 2.0, y + h / 2.0, None).status, 200);
     assert_eq!(fake.done(), ["tap Done"]);
     // The picture is that of the device upright.
     let shot = line.ask("/v1/screen");

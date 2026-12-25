@@ -77,6 +77,8 @@ const HOLDS_MS: f64 = 500.0;
 const TWICE_MS: f64 = 350.0;
 /// A finger that is still for less than this before it goes up leaves what it moved sliding.
 const RESTS_MS: f64 = 50.0;
+/// A button that does not move with the finger is still pressed if that goes up this close to it.
+const SLIPS: f64 = 70.0;
 
 const KEYBOARD: &str = "keyboard";
 /// How far out of the keyboard the letter of a key of its first row comes, and how much of what is around a field is covered with it.
@@ -212,6 +214,18 @@ impl Item {
 
     fn takes_text(&self) -> bool {
         self.role == "Edit" || self.role == "ComboBox"
+    }
+
+    /// It takes with it the finger that goes down on it.
+    fn moves(&self) -> bool {
+        ["List", "Pane", "Document"].contains(&self.role.as_str())
+    }
+
+    /// A finger that goes down on it and up here presses it.
+    fn is_pressed_from(&self, [x, y]: [f64; 2]) -> bool {
+        let is_one = ["Button", "Hyperlink", "MenuItem", "CheckBox", "RadioButton", "TabItem", "ComboBox"].contains(&self.role.as_str());
+        let [left, top, w, h] = self.frame;
+        is_one && has([left - SLIPS, top - SLIPS, w + 2.0 * SLIPS, h + 2.0 * SLIPS], x, y)
     }
 
     /// Touching it writes a letter, or takes one away: the keyboard, or a key of the ones that an app draws for a passcode.
@@ -715,8 +729,12 @@ impl Phone {
                     return secure();
                 }
                 let there = self.at(fingers[0][0][0], fingers[0][0][1]);
-                let is_there = on.as_ref().is_none_or(|on| there.iter().any(|i| i.is_the(on)));
-                if is_there { None } else { moved("something else is there") }
+                let is_so = match on {
+                    None => true,
+                    Some(Value::Null) => !there.iter().any(|i| i.is_control() || i.role == "Key"),
+                    Some(on) => there.iter().any(|i| i.is_the(on)),
+                };
+                if is_so { None } else { moved("something else is there") }
             }
             What::Type { into, .. } => match self.focused() {
                 Some(field) if field.is_secure => secure(),
@@ -744,10 +762,14 @@ impl Phone {
                     Gesture::Drag => _ = self.react(Deed::Dropped, reached, to),
                     Gesture::Swipe if self.react(Deed::Swiped, reached, to) => {}
                     Gesture::Swipe => fingers.iter().enumerate().for_each(|(n, finger)| {
-                        let ([x, y], [_, end]) = ends(finger);
+                        let ([x, y], end) = ends(finger);
                         // The ones that come after the first come down on what that one has brought.
                         let there = if n == 0 { reached.to_vec() } else { self.at(x, y) };
-                        self.swiped(&there, y - end, !rests(finger));
+                        if there.iter().any(Item::moves) {
+                            self.swiped(&there, y - end[1], !rests(finger));
+                        } else if there.iter().any(|i| i.is_pressed_from(end)) {
+                            self.touched(&there, end);
+                        }
                     }),
                     Gesture::Other => {}
                 }
@@ -1127,6 +1149,7 @@ fn picture(view: &View) -> Picture {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum What {
+    /// `on`: null, if it is written, says that there was nothing to touch.
     Touch { fingers: Vec<Vec<[f64; 3]>>, on: Option<Value> },
     Type { text: String, into: Option<Value> },
     Key { key: String, modifiers: Vec<String> },
@@ -1275,7 +1298,8 @@ fn read_order(path: &str, body: &[u8]) -> Result<What, Answer> {
             if fingers.is_empty() || fingers.len() > MOST_FINGERS || !fingers.iter().all(goes_on) {
                 return Err(bad("the fingers do not make a gesture"));
             }
-            let what = What::Touch { fingers, on: element(&body, "on")? };
+            let on = element(&body, "on")?.or_else(|| body.get("on").cloned());
+            let what = What::Touch { fingers, on };
             if what.lasts_ms(0.0) > LONGEST_MS { Err(bad("the gesture is too long")) } else { Ok(what) }
         }
         "/v1/type" => {
