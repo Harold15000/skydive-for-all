@@ -141,7 +141,17 @@ impl PhoneDesktop {
 /// The name that the core gave to this field, if it is still that one: what the phone draws again can get another identifier in the
 /// middle of a text.
 fn known_as(field: &Element, before: Option<&(String, Element)>) -> String {
-    before.filter(|(_, known)| is_same(known, field)).map_or_else(|| field.id.clone(), |(key, _)| key.clone())
+    match before {
+        Some((key, known)) if is_same(known, field) => key.clone(),
+        // It is for something else now.
+        Some((_, known)) if known.id == field.id => named(field),
+        _ => field.id.clone(),
+    }
+}
+
+/// Its identifier is not enough where it can go to something else.
+fn named(element: &Element) -> String {
+    format!("{} {}", element.id, element.label)
 }
 
 /// As the hand understands it: it is called the same, and has its identifier or, being of the same process, is in its place. A list that
@@ -172,8 +182,11 @@ fn keep<T>(all: &mut VecDeque<T>, one: T) {
     all.push_back(one);
 }
 
+/// A row that goes gives its identifier to the one that comes. A field keeps it, and can lose its name while it is written in: `known_as` tells
+/// when it is another one.
 fn reference(element: &Element, pid: Pid) -> ElementRef {
-    ElementRef { pid, role: element.role.clone(), key: element.id.clone() }
+    let key = if takes_text(element) { element.id.clone() } else { named(element) };
+    ElementRef { pid, role: element.role.clone(), key }
 }
 
 fn nothing(pid: Pid) -> ElementRef {
@@ -453,7 +466,7 @@ mod tests {
         let target = target(&lineage, None, &shop());
         assert_eq!((target.label.as_str(), target.is_password, target.pid), ("Add", Some(false), Some(APP)));
         assert_eq!(target.element, Some(reference(&lineage[0], APP)));
-        assert_eq!(target.lineage.iter().map(|e| e.key.as_str()).collect::<Vec<_>>(), ["1", "2", "3"]);
+        assert_eq!(target.lineage.iter().map(|e| e.key.as_str()).collect::<Vec<_>>(), ["1 ", "2 Add", "3 Toolbar"]);
     }
 
     #[test]
@@ -524,6 +537,8 @@ mod tests {
             assert_eq!(known_as(&other, before.as_ref()), other.id, "another one");
         }
         assert_eq!(known_as(&again, None), "7.2");
+        // The same one, for something else.
+        assert_eq!(known_as(&element("7.1", "Edit", "Notes"), before.as_ref()), "7.1 Notes");
     }
 
     #[test]
@@ -816,6 +831,32 @@ mod with_a_phone {
         assert_eq!(bench.run("click 340 82").reason(), Some(Rejection::StreamStalled));
         comes.join().unwrap();
         assert!(bench.phone.frames.latest().is_some() && bench.done().is_empty());
+    }
+
+    /// iOS gives what comes the identifier of what has gone.
+    #[test]
+    fn what_is_for_something_else_now_is_neither_touched_nor_written_in() {
+        const ROW: [f64; 4] = [0.0, 200.0, 402.0, 60.0];
+        let mut bench = bench_with(|phone| {
+            phone.show(vec![Item::new("ListItem", "Milk", ROW), Item::text("0 bought", [16.0, 700.0, 200.0, 40.0])]);
+            phone.when_touched("Milk", |phone| phone.item_mut("0 bought").label = "1 bought".into());
+        });
+        bench.does("click 200 230");
+        bench.looks();
+        bench.fake.phone().item_mut("Milk").label = "Bread".into();
+        assert_eq!(bench.run("click 200 230").reason(), Some(Rejection::StaleTarget));
+        assert_eq!(bench.done(), ["tap Milk"]);
+
+        let mut bench = bench_with(|phone| phone.keyboard_to("Title"));
+        bench.fake.phone().item_mut("Title").label = "Comment for everybody".into();
+        sleep_ms(50.0);
+        assert_eq!(bench.run("type Milk").reason(), Some(Rejection::FocusChanged));
+        // The name that it only shows while it is empty is another thing.
+        let mut bench = bench_with(|phone| phone.keyboard_to("Title"));
+        bench.fake.phone().item_mut("Title").label.clear();
+        sleep_ms(50.0);
+        bench.does("type Milk");
+        assert_eq!(bench.done().len(), 1);
     }
 
     /// It covers what the model saw at the bottom, and a key would write one more letter.
