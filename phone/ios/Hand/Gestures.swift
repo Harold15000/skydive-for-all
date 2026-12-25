@@ -18,14 +18,16 @@ final class Gestures {
     func touch(_ fingers: [Finger], on expected: There, for request: Request) throws -> Answer {
         let lasts = fingers.compactMap(\.last?.at).max() ?? 0
         return try inTurn(request, lasts: lasts) { limit in
-            let turn = try self.phone.insisting { try self.allow(fingers, on: expected, until: limit) }
-            let steps = fingers.map { finger in
-                finger.flatMap { step -> [NSNumber] in
-                    let p = turn.upright(step.point)
-                    return [NSNumber(value: p.x), NSNumber(value: p.y), NSNumber(value: step.at)]
+            try self.play(until: limit) {
+                let turn = try self.phone.insisting { try self.allow(fingers, on: expected, until: limit) }
+                let steps = fingers.map { finger in
+                    finger.flatMap { step -> [NSNumber] in
+                        let p = turn.upright(step.point)
+                        return [NSNumber(value: p.x), NSNumber(value: p.y), NSNumber(value: step.at)]
+                    }
                 }
+                return { HandTouch(steps, $0) }
             }
-            try self.play(until: limit) { HandTouch(steps, $0) }
         }
     }
 
@@ -52,14 +54,18 @@ final class Gestures {
         return try inTurn(request, lasts: Double(text.count) / 500 + breaks * 0.3) { limit in
             var rest = Substring(text)
             while !rest.isEmpty {
-                // Each time: a page can take the keyboard to a password at any moment.
-                guard let focus = try self.look(until: limit).focus else {
-                    throw Refusal.moved(rest.count == text.count ? "nothing has the keyboard" : "the keyboard went away before all of it was written")
+                var piece = Substring()
+                try self.play(until: limit) {
+                    // Each time: a page can take the keyboard to a password at any moment.
+                    guard let focus = try self.look(until: limit).focus else {
+                        throw Refusal.moved(rest.count == text.count ? "nothing has the keyboard" : "the keyboard went away before all of it was written")
+                    }
+                    guard !focus.element.isSecure else { throw Refusal.secureField }
+                    // Only for the first letter: a Return can take it to another field, and what comes after is for that one.
+                    if rest.count == text.count, let expected, !expected.isSame(as: focus.element) { throw Refusal.moved("something else has the keyboard") }
+                    piece = Gestures.piece(of: rest, inLines: focus.element.takesLines)
+                    return { [piece] in HandType(String(piece), $0) }
                 }
-                guard !focus.element.isSecure else { throw Refusal.secureField }
-                if rest.count == text.count, let expected, !expected.isSame(as: focus.element) { throw Refusal.moved("something else has the keyboard") }
-                let piece = Gestures.piece(of: rest, inLines: focus.element.takesLines)
-                try self.play(until: limit) { HandType(String(piece), $0) }
                 rest = rest[piece.endIndex...]
             }
         }
@@ -72,22 +78,28 @@ final class Gestures {
 
     func press(_ press: Press, for request: Request) throws -> Answer {
         try inTurn(request, lasts: 0) { limit in
-            guard try self.look(until: limit).focus?.element.isSecure != true else { throw Refusal.secureField }
-            try self.play(until: limit, press.play)
+            try self.play(until: limit) {
+                guard try self.look(until: limit).focus?.element.isSecure != true else { throw Refusal.secureField }
+                return press.play
+            }
         }
     }
 
     func home(for request: Request) throws -> Answer {
         try inTurn(request, lasts: 0) { limit in
-            guard try !self.phone.isLocked() else { throw Refusal.locked }
-            try self.play(until: limit) { HandButton(0x0C, 0x40, 0.05, $0) }
+            try self.play(until: limit) {
+                guard try !self.phone.isLocked() else { throw Refusal.locked }
+                return { HandButton(0x0C, 0x40, 0.05, $0) }
+            }
         }
     }
 
     func open(_ id: String, for request: Request) throws -> Answer {
         try inTurn(request, lasts: 0) { limit in
-            guard try !self.phone.isLocked() else { throw Refusal.locked }
-            try self.play(until: limit) { HandOpen(id, $0) }
+            try self.play(until: limit) {
+                guard try !self.phone.isLocked() else { throw Refusal.locked }
+                return { HandOpen(id, $0) }
+            }
         }
     }
 
@@ -108,9 +120,11 @@ final class Gestures {
         }
     }
 
-    /// The one before may still be ending, if it took so long that nobody waited for it.
-    private func play(until limit: Limit, _ ask: (@escaping HandReply) -> Void) throws {
+    /// `look`: ends if it must not be done, and otherwise says what to ask for. The one before may still be ending, if it took so long that nobody
+    /// waited for it: it is tried again, and as anything can have changed meanwhile, it is looked at each time.
+    private func play(until limit: Limit, _ look: () throws -> (@escaping HandReply) -> Void) throws {
         while true {
+            let ask = try look()
             do {
                 _ = try Reply(ask, read: { $0 as? Bool }).take(until: limit)
                 return
