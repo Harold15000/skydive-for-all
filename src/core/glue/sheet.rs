@@ -2,7 +2,7 @@
 
 use super::is_bare;
 use super::print::{self, By, Edge, Seen, Skips, THROUGH};
-use crate::core::geometry::{Point, Rect};
+use crate::core::geometry::Rect;
 use crate::core::screen::Bgra;
 
 /// How different a brightness is, of 255, when it is another one.
@@ -142,6 +142,9 @@ impl<'a> Sheet<'a> {
 
     /// From the nearest points of the sheet there is nothing until there.
     fn is_at(&self, (x, y): (i32, i32)) -> bool {
+        if x < 0 || y < 0 || x >= self.image.width as i32 || y >= self.image.height as i32 {
+            return false;
+        }
         let (every, (nx, ny)) = (self.every, self.size);
         let is_near = |(dx, dy): (i32, i32)| {
             let (i, j) = (x / every + dx, y / every + dy);
@@ -159,7 +162,7 @@ impl<'a> Sheet<'a> {
 }
 
 /// If something of an image is not where it was in the other one. None: the same thing is there and also that `way`, and nobody can say.
-fn goes(before: &Bgra, image: &Bgra, way: Option<By>) -> impl Fn(&Edge) -> Option<bool> {
+pub fn goes(before: &Bgra, image: &Bgra, way: Option<By>) -> impl Fn(&Edge) -> Option<bool> {
     move |e| match e.is_exactly_at(before, image, (0, 0)) {
         true if way.is_some_and(|way| e.is_exactly_at(before, image, way)) => None,
         is_there => Some(!is_there),
@@ -190,20 +193,28 @@ pub struct Around {
 impl Around {
     /// What is written on its same sheet, in a part of it. `image`: the other one that it is compared with. `way`: where what goes has gone.
     pub fn on(sheet: &Sheet, image: &Bgra, part: &Rect, place: Rect, way: By) -> Around {
-        let says = says(sheet);
-        Around::of(sheet.image, part, place, way, sheet.seen, goes(sheet.image, image, Some(way)), says)
+        Around::with_on(sheet, part, place, way, goes(sheet.image, image, Some(way)))
     }
 
     /// All that is written on its same sheet, with something else in an area of the other image: in all of it, and in some places beside it.
     pub fn without(sheet: &Sheet, image: &Bgra, area: Rect, place: Rect) -> Around {
-        let is_in = |e: &Edge| area.contains(Point::new(f64::from(e.x), f64::from(e.y)));
-        let goes = |e: &Edge| Some(is_in(e) || !e.is_exactly_at(sheet.image, image, (0, 0)));
+        let goes = |e: &Edge| Some(area.contains(e.point()) || !e.is_exactly_at(sheet.image, image, (0, 0)));
         Around::of(sheet.image, &print::whole(image), place, (0, 0), sheet.seen, goes, says(sheet))
     }
 
     /// Whatever there is in a part of the image. `way`: None if there is something else instead.
     pub fn within(before: &Bgra, image: &Bgra, part: &Rect, place: Rect, way: Option<By>, seen: Seen) -> Around {
         Around::of(before, part, place, way.unwrap_or_default(), seen, goes(before, image, way), |_| Some(1.0))
+    }
+
+    /// Of what is written on its same sheet, in a part of it, how much `goes` with something that went that `way`, and how much not.
+    pub fn with_on(sheet: &Sheet, part: &Rect, place: Rect, way: By, goes: impl Fn(&Edge) -> Option<bool>) -> Around {
+        Around::of(sheet.image, part, place, way, sheet.seen, goes, says(sheet))
+    }
+
+    /// The same, whatever there is in a part of the image.
+    pub fn with_in(before: &Bgra, part: &Rect, place: Rect, way: By, seen: Seen, goes: impl Fn(&Edge) -> Option<bool>) -> Around {
+        Around::of(before, part, place, way, seen, goes, |_| Some(1.0))
     }
 
     /// `goes`: if each edge has gone. None: nobody can say. `says`: how much it counts. None: it does not.

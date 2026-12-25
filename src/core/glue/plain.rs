@@ -3,16 +3,18 @@
 //! image and the next one: a place that is among it, or on the same sheet, goes with it.
 
 use super::is_bare;
-use super::print::{self, By, Edge, Print, SURE, Seen, Skips, THROUGH};
-use super::sheet::{ANOTHER, Around, Sheet};
+use super::print::{self, By, Edge, Place, Print, SURE, Seen, Skips, THROUGH};
+use super::sheet::{ANOTHER, Around, Sheet, goes};
 use crate::core::geometry::{Point, Rect};
 use crate::core::screen::Bgra;
 
 /// The edges that are looked at, of the ones that are not where they were. With fewer than a few, nothing has gone.
 const EDGES: usize = 240;
 const A_FEW: usize = 12;
-/// This much of what has changed has to go to the same place, or to have come from the same one: a page also shows other things.
+/// This much of what has changed has to go to the same place, or to have come from the same one: a page also shows other things. If nobody
+/// can say which place it is, these many are looked at closely.
 const TOGETHER: f64 = 0.35;
+const MAYBE: usize = 3;
 /// A part of the screen has another thing if this much of what there was is not there.
 const REPLACED: f64 = 0.6;
 /// It is as it was if this much of it is, and these many of its points at least are seen.
@@ -40,23 +42,32 @@ const MARGIN: f64 = 3.0;
 
 /// What has happened between two images of a monitor.
 #[derive(Debug)]
-pub enum Step {
-    /// Nothing has gone, or almost: how many edges are not where they were. And where there is something new.
-    Still { gone: usize, come: Option<Rect> },
-    Went(Went),
+pub struct Step {
+    /// What has gone somewhere else: the page of each pane goes its own way.
+    went: Vec<Went>,
+    rest: Rest,
+}
+
+/// What has happened besides.
+#[derive(Debug)]
+enum Rest {
+    /// Nothing, or almost: the edges that are not where they were. And where there is something new.
+    Still { gone: Vec<Edge>, come: Option<Rect> },
     /// There is something else in this part.
     Other { area: Rect, come: Option<Rect> },
 }
 
 /// Something has gone somewhere else, all together.
 #[derive(Debug)]
-pub struct Went {
+struct Went {
     way: By,
     /// Where it was: all of it, and some of its edges.
     was: Rect,
     edges: Vec<Edge>,
     /// How many are not where they were.
     gone: usize,
+    /// The part of the image where it may be seen: until the furthest thing on its way that is not where it was.
+    until: Rect,
 }
 
 impl Step {
@@ -84,44 +95,93 @@ impl Step {
                 }
             }
         }
-        let [gone, come] = all.map(print::mixed);
-        if let Some(went) = Went::of(before, image, &gone, &come, guess) {
-            return Step::Went(went);
+        let [mut gone, mut come] = all.map(print::mixed);
+        let mut went: Vec<Went> = Vec::new();
+        while let Some(one) = Went::of(before, image, &gone, &come, guess) {
+            let (all, until) = (gone.len(), one.leaves(&mut gone, before, image, one.way));
+            one.leaves(&mut come, image, before, back(one.way));
+            went.push(Went { gone: all - gone.len(), until, ..one });
+        }
+        // What looks the same both ways says nothing of where each one was.
+        for i in 0..went.len() {
+            let others: Vec<By> = went.iter().map(|w| w.way).filter(|way| *way != went[i].way).collect();
+            let own = went[i].edges.iter().filter(|e| !others.iter().any(|way| e.is_exactly_at(before, image, *way)));
+            let own: Vec<(i32, i32)> = own.map(|e| (e.x, e.y)).collect();
+            went[i].was = box_of(&own, own.len() / 20).unwrap_or(went[i].was);
         }
         let come = box_of(&points(&come), 0).filter(|_| come.len() >= 2);
         if let Some(area) = box_of(&points(&gone), gone.len() / 20).filter(|_| gone.len() >= A_FEW) {
             let there = print::edges(before, &area, EDGES, reach, |e| !e.is_of_the_app(skips));
             let changed = there.iter().filter(|e| !e.is_exactly_at(before, image, (0, 0))).count();
             if changed as f64 >= REPLACED * there.len() as f64 {
-                return Step::Other { area, come };
+                return Step { went, rest: Rest::Other { area, come } };
             }
         }
-        Step::Still { gone: gone.len(), come }
+        Step { went, rest: Rest::Still { gone, come } }
     }
 
-    /// Where what has gone went.
-    pub fn way(&self) -> Option<By> {
-        match self {
-            Step::Went(went) => Some(went.way),
-            _ => None,
+    /// Where each thing that has gone went.
+    pub fn ways(&self) -> impl Iterator<Item = By> {
+        self.went.iter().map(|went| went.way)
+    }
+
+    /// The part where there is something else, if nothing has gone.
+    pub fn other(&self) -> Option<Rect> {
+        match self.rest {
+            Rest::Other { area, .. } => Some(area),
+            Rest::Still { .. } => None,
         }
     }
 
     /// What was in a place is not there any more, and neither is a good part of what was around it.
     pub fn takes(&self, place: Rect) -> bool {
-        let area = match self {
-            Step::Went(went) => went.was,
-            Step::Other { area, .. } => *area,
-            Step::Still { .. } => return false,
-        };
-        area.contains(place.middle()) && area.w * area.h >= AROUND * place.w * place.h
+        let is_around = |area: Rect| area.contains(place.middle()) && area.w * area.h >= AROUND * place.w * place.h;
+        self.went.iter().map(|went| went.was).chain(self.other()).any(is_around)
     }
 
-    /// What was in a place has gone out of view with its page: what was further that way has gone too, and what is in the place now was
-    /// behind it. If what was further is still there, it is only that one that is missing, and the rest takes its room.
+    /// What was in a place has gone out of view with its page.
     pub fn takes_out(&self, place: Rect, before: &Bgra, image: &Bgra, seen: Seen) -> bool {
-        let Step::Went(Went { way, was, .. }) = self else { return false };
-        let (whole, to, is_across) = (print::whole(image), moved(place, *way), way.0.abs() > way.1.abs());
+        self.went.iter().any(|went| went.takes_out(place, before, image, seen))
+    }
+}
+
+impl Went {
+    /// Where it is.
+    fn now(&self) -> Rect {
+        moved(self.was, self.way)
+    }
+
+    /// The part of the image where it is seen, at least.
+    fn view(&self) -> Rect {
+        self.was.union(self.now())
+    }
+
+    /// It may be of it: a page has the same columns all along, and a gap may be the nearest thing to where it ends.
+    fn is_on_its_way(&self, e: &Edge) -> bool {
+        let (view, p) = (self.view(), e.point());
+        let near = view.inset(-0.1 * view.w.min(view.h));
+        match self.way {
+            (0, _) => near.x <= p.x && p.x < near.max_x(),
+            (_, 0) => near.y <= p.y && p.y < near.max_y(),
+            _ => near.contains(p),
+        }
+    }
+
+    /// Of the edges that are not in the other image where they were in this one, leaves the ones that have not gone `by` with it. What may
+    /// be out of view that far is not one of them. Returns the part of this image where it may be seen.
+    fn leaves(&self, edges: &mut Vec<Edge>, this: &Bgra, other: &Bgra, by: By) -> Rect {
+        let on_its_way = edges.iter().filter(|e| self.is_on_its_way(e)).map(Edge::point);
+        let until = on_its_way.fold(self.view(), |until, p| until.union(Rect::new(p.x, p.y, 1.0, 1.0)));
+        let is_out = |e: &Edge| self.is_on_its_way(e) && !until.contains(e.back(back(by)).point());
+        edges.retain(|e| !e.is_exactly_at(this, other, by) && !is_out(e));
+        until
+    }
+
+    /// What was in a place has gone out of view with it: what was further that way has gone too, and what is in the place now was behind
+    /// it. If what was further is still there, it is only that one that is missing, and the rest takes its room.
+    fn takes_out(&self, place: Rect, before: &Bgra, image: &Bgra, seen: Seen) -> bool {
+        let (way, was) = (self.way, self.was);
+        let (whole, to, is_across) = (print::whole(image), moved(place, way), way.0.abs() > way.1.abs());
         // As wide as what has gone.
         let path = place.union(to).union(match is_across {
             true => Rect::new(place.x, was.y, place.w, was.h),
@@ -141,43 +201,40 @@ impl Step {
         }
         let is_new = |e: &Edge| !e.is_of_the_app(skips) && !e.is_exactly_at(image, before, (0, 0));
         let new = print::edges(image, &place, EDGES / 4, 2, is_new);
-        let was_behind = new.iter().filter(|e| e.is_exactly_at(image, before, (-way.0, -way.1))).count();
+        let was_behind = new.iter().filter(|e| e.is_exactly_at(image, before, back(way))).count();
         2 * was_behind >= new.len() && if there.is_empty() { !whole.contains(to.middle()) } else { goes > stays }
     }
-}
 
-impl Went {
     /// `gone`: the edges that are not where they were. `come`: the ones that were not there.
     fn of(before: &Bgra, image: &Bgra, gone: &[Edge], come: &[Edge], guess: By) -> Option<Went> {
-        let back = |by: By| (-by.0, -by.1);
-        let near = |edges: &[Edge], image: &Bgra, guess: By| {
-            let is_enough = edges.len() >= A_FEW;
-            is_enough.then(|| print::near(edges, &print::whole(image), image, (0, 0), guess)).flatten()
+        let near = |edges: &[Edge], image: &Bgra, guess: By| match edges.len() {
+            ..A_FEW => Vec::new(),
+            _ => print::near(edges, &print::whole(image), image, (0, 0), guess),
         };
         // What goes out of view is nowhere, and neither is where what comes into view was: with one of the two it is enough.
         let there = near(gone, image, guess);
-        let here = near(come, before, back(guess)).map(|p| print::Place { by: back(p.by), ..p });
-        let way = there.into_iter().chain(here).max_by(|a, b| a.like.total_cmp(&b.like))?.by;
-        // A straight line, such as the border of a window, looks like itself further on: what was already there has not gone there.
-        let goes = |e: &Edge, a: &Bgra, b: &Bgra, by: By| e.is_exactly_at(a, b, by) && !e.is_exactly_at(a, a, by);
+        let here: Vec<Place> = near(come, before, back(guess)).into_iter().map(|p| Place { by: back(p.by), ..p }).collect();
+        let clear = [&there, &here].into_iter().filter(|all| all.len() == 1).flatten().max_by(|a, b| a.like.total_cmp(&b.like));
+        let maybe = || [&there, &here].into_iter().flat_map(|all| all.iter().take(MAYBE)).filter(|p| p.like >= TOGETHER).copied().collect();
+        let ways: Vec<Place> = clear.map_or_else(maybe, |place| vec![*place]);
         // To the pixel: there are many steps, one after another.
         let with = |by: By| {
-            let went = gone.iter().filter(|e| goes(e, before, image, by)).count();
-            (went, come.iter().filter(|e| goes(e, image, before, back(by))).count())
+            let went = gone.iter().filter(|e| is_further(e, before, image, by)).count();
+            (went, come.iter().filter(|e| is_further(e, image, before, back(by))).count())
         };
-        let close = (-3..=3).flat_map(|y| (-3..=3).map(move |x| (way.0 + x, way.1 + y)));
-        let far = |by: &By| (by.0 - way.0).abs() + (by.1 - way.1).abs();
-        let (way, (went, came)) = close.map(|by| (by, with(by))).max_by_key(|(by, n)| (n.0 + n.1, -far(by)))?;
+        let beside = (-3..=3).flat_map(|y| (-3..=3).map(move |x: i32| (x, y)));
+        let close = ways.iter().flat_map(|way| beside.clone().map(|(x, y): By| ((way.by.0 + x, way.by.1 + y), x.abs() + y.abs())));
+        let (way, _, (went, came)) = close.map(|(by, far)| (by, far, with(by))).max_by_key(|(_, far, n)| (n.0 + n.1, -far))?;
         let is_most = |some: usize, all: &[Edge]| all.len() >= A_FEW && some as f64 >= TOGETHER * all.len() as f64;
         if way == (0, 0) || went + came < A_FEW || !is_most(went, gone) && !is_most(came, come) {
             return None;
         }
-        let went = gone.iter().filter(|e| goes(e, before, image, way)).copied();
-        let came = come.iter().filter(|e| goes(e, image, before, back(way))).map(|e| e.back(way));
+        let went = gone.iter().filter(|e| is_further(e, before, image, way)).copied();
+        let came = come.iter().filter(|e| is_further(e, image, before, back(way))).map(|e| e.back(way));
         let edges: Vec<Edge> = went.chain(came).collect();
         // One that is alone may be there by chance.
         let was = box_of(&points(&edges), edges.len() / 20)?;
-        Some(Went { way, was, edges, gone: gone.len() })
+        Some(Went { way, was, edges, gone: gone.len(), until: was.union(moved(was, way)) })
     }
 
     /// A page goes up and down, and takes its margins. What goes to a side may be a strip of it, and only takes what is in its rows.
@@ -185,6 +242,16 @@ impl Went {
         let (x, y) = self.way;
         x == 0 || y == 0 && is_side_by_side((place.y, place.max_y()), (self.was.y, self.was.max_y()))
     }
+}
+
+fn back(by: By) -> By {
+    (-by.0, -by.1)
+}
+
+/// It is further on in the other image. A straight line, such as the border of a window, looks like itself further on: what was already
+/// there has not gone there.
+fn is_further(e: &Edge, this: &Bgra, other: &Bgra, by: By) -> bool {
+    e.is_exactly_at(this, other, by) && !e.is_exactly_at(this, this, by)
 }
 
 fn points(edges: &[Edge]) -> Vec<(i32, i32)> {
@@ -410,28 +477,45 @@ impl Plain {
                 self.points.iter_mut().zip(points).for_each(|(was, is)| *was = is.or(*was));
             }
         }
-        match step {
-            Step::Still { gone, come } => {
+        for went in &step.went {
+            self.window = self.window.map(|window| if is_about(window, went.was) { went.now() } else { window });
+        }
+        if self.its(step, before, image, seen).is_some_and(|went| self.go(went, step, before, image, at, seen)) {
+            return true;
+        }
+        // What goes covers what it goes over, unless it goes below it.
+        let is_below = step.went.iter().any(|went| went.now().intersection(&place).is_some());
+        if is_below && self.is_seen() && !is_the_same(before, image, place, seen) {
+            let was = self.open.take().unwrap_or_else(|| self.as_it_is(before, at, seen));
+            (self.is_covered, self.open) = (true, Some(Open { last: at, ..was }));
+        }
+        match &step.rest {
+            Rest::Still { gone, come } => {
                 if let Some(come) = come {
                     let before = self.fresh.filter(|(when, _)| at - when < FRESH_MS);
                     self.fresh = Some((at, before.map_or(*come, |(_, area)| area.union(*come))));
                 }
                 // The last of what it was going with is gone.
-                if self.left > 0 && 2 * gone >= self.left {
+                let own = |view: Rect| gone.iter().filter(|e| view.contains(e.point())).count();
+                if self.left > 0 && self.view.is_some_and(|view| 2 * own(view) >= self.left) {
                     return self.is_out();
                 }
-                self.uncovers(image, at, seen);
+                if !is_below {
+                    self.uncovers(image, at, seen);
+                }
                 self.covers(*come, before, image, at, seen);
                 true
             }
-            Step::Other { area, come } => {
+            Rest::Other { area, come } => {
                 let stayed = |view: Rect| Around::within(before, image, &view, place, None, seen).stayed();
                 let is_page_there = self.with == With::It && self.view.and_then(stayed).is_some_and(|stayed| stayed >= MOST);
                 if self.with != With::Nothing && self.is_its(*area, (0, 0)) && !is_page_there {
                     return self.is_out();
                 }
                 let (was_seen, is_there) = (!self.is_covered, area.contains(place.middle()));
-                self.uncovers(image, at, seen);
+                if !is_below {
+                    self.uncovers(image, at, seen);
+                }
                 self.covers(*come, before, image, at, seen);
                 if was_seen && !self.is_covered {
                     // It is not there any more, unless there is something else only beside it. A video is always in the same part.
@@ -457,10 +541,42 @@ impl Plain {
                 // With its page still there, it is only covered.
                 !self.is_covered || is_page_there
             }
-            Step::Went(went) => {
-                self.go(went, before, image, at, seen);
-                true
-            }
+        }
+    }
+
+    /// Which one of the things that have gone may take it: when they are several, or something else has happened at the same time, the one
+    /// that what is written around it went with. None: it was with none of them.
+    fn its<'s>(&self, step: &'s Step, before: &Bgra, image: &Bgra, seen: Seen) -> Option<&'s Went> {
+        let all: Vec<&Went> = step.went.iter().filter(|went| self.is_its(went.was, went.way)).collect();
+        if all.is_empty() || all.len() == 1 && step.other().is_none() {
+            return all.first().copied();
+        }
+        let place = moved(self.core, self.by());
+        let sheet = sheet_at(before, place, seen);
+        // Its page is seen where it has been, and nobody knows if it is further on too.
+        let is_in_view = |went: &Went, to: &Edge| {
+            let is_in = match self.view {
+                Some(view) => view.union(went.view()).contains(to.point()),
+                None => went.until.contains(to.point()) || !went.is_on_its_way(to),
+            };
+            is_in && (!self.is_in_view || sheet.has(to))
+        };
+        // None: it is still there, or it may be that far but it would not be seen.
+        let goes = |went: &Went, e: &Edge| match e.is_exactly_at(before, image, went.way) {
+            _ if e.is_exactly_at(before, image, (0, 0)) => None,
+            true => is_further(e, before, image, went.way).then_some(true),
+            false => is_in_view(went, &e.back(back(went.way))).then_some(false),
+        };
+        let around = |went: &Went| match self.view.filter(|_| !self.is_in_view) {
+            // It is out of view, and what is there now is not what it is on.
+            Some(view) => Around::with_in(before, &view, place, went.way, seen, |e| goes(went, e)),
+            None => Around::with_on(&sheet, &print::whole(before), place, went.way, |e| goes(went, e)),
+        };
+        let (went, around) = all.iter().map(|went| (*went, around(went))).max_by(|(_, a), (_, b)| a.goes.total_cmp(&b.goes))?;
+        match around.all {
+            // There is nothing written around it, or it is still there.
+            (0, 0) => all.iter().find(|went| went.was.contains(place.middle())).copied(),
+            _ => (around.goes >= TOGETHER * (around.goes + around.stays)).then_some(went),
         }
     }
 
@@ -492,18 +608,6 @@ impl Plain {
             if let Some(open) = self.open.as_mut().filter(|_| !self.is_covered) {
                 (open.is_going, open.since, open.last) = (true, at, at);
             }
-        }
-    }
-
-    /// Something else has gone there. It covers what it goes over, unless it goes below it.
-    fn goes_over(&mut self, now: Rect, before: &Bgra, image: &Bgra, at: f64, seen: Seen) {
-        let place = moved(self.core, self.by());
-        let is_there = now.intersection(&place).is_some();
-        if self.is_covered && !is_there {
-            self.uncovers(image, at, seen);
-        } else if !self.is_covered && is_there && !is_the_same(before, image, place, seen) {
-            let was = self.open.take().unwrap_or_else(|| self.as_it_is(before, at, seen));
-            (self.is_covered, self.open) = (true, Some(Open { last: at, ..was }));
         }
     }
 
@@ -619,16 +723,14 @@ impl Plain {
         !is_window && self.open.as_ref().and_then(|open| open.print.as_ref()).is_some_and(goes)
     }
 
-    fn go(&mut self, went: &Went, before: &Bgra, image: &Bgra, at: f64, seen: Seen) {
-        let (way, was, now) = (went.way, went.was, moved(went.was, went.way));
-        if self.window.is_some_and(|window| is_about(window, was)) {
-            self.window = Some(now);
-        }
+    /// False if what goes does not take it.
+    fn go(&mut self, went: &Went, step: &Step, before: &Bgra, image: &Bgra, at: f64, seen: Seen) -> bool {
+        let (way, was, now) = (went.way, went.was, went.now());
         let is_new = self.with == With::Nothing;
         if is_new {
-            let Some(until_now) = self.takes(went, before, image, seen) else { return self.goes_over(now, before, image, at, seen) };
+            let Some(until_now) = self.takes(went, before, image, seen) else { return false };
             // If all of it has just come out, it was going before anybody could see it. What is written in a page is not all of it.
-            let is_in = |area: Rect| went.edges.iter().filter(|e| area.contains(Point::new(f64::from(e.x), f64::from(e.y)))).count();
+            let is_in = |area: Rect| went.edges.iter().filter(|e| area.contains(e.point())).count();
             let is_fresh = |(when, area): (f64, Rect)| at - when < FRESH_MS && 2 * is_in(area) >= went.edges.len();
             self.with = if self.fresh.is_some_and(is_fresh) { With::Who } else { With::It };
             (self.gone, self.view) = until_now;
@@ -639,7 +741,7 @@ impl Plain {
         } else if let Some(stayed) = self.goes_again(went, before, image, seen) {
             stayed
         } else {
-            return self.goes_over(now, before, image, at, seen);
+            return false;
         };
         // Only below what stays can it go, and then there is something on its way.
         let from = self.gone;
@@ -661,8 +763,12 @@ impl Plain {
                     is_covered = true;
                     self.open = Some(Open { sheet, print, is_going: false, since: at, last: at });
                 }
-                // Further than anything that has gone: it may have nothing there either, or be out of view already, below what stays there.
-                // What stays further on does not say it.
+                // Further than anything that has gone: it may have nothing there either, or be out of view already, below what stays there
+                // or goes its own way. What stays further on does not say it.
+                let is_of_another = |e: &Edge| {
+                    let from = |way: By| e.is_exactly_at(image, before, back(way));
+                    !from(way) && step.ways().any(|other| other != way && from(other))
+                };
                 let goes_there = || {
                     let (all, until) = (print::whole(image), view.union(place));
                     let part = match way {
@@ -670,7 +776,8 @@ impl Plain {
                         (_, 0) => Rect::new(until.x, all.y, until.w, all.h),
                         _ => all,
                     };
-                    let around = Around::on(&sheet_at(image, place, seen), before, &part, place, (-way.0, -way.1));
+                    let goes = |e: &Edge| goes(image, before, Some(back(way)))(e).map(|goes| goes && !is_of_another(e));
+                    let around = Around::with_on(&sheet_at(image, place, seen), &part, place, back(way), goes);
                     around.goes > around.stays
                 };
                 let (Point { x, y }, is_in) = (place.middle(), |at: f64, from: f64, to: f64| from <= at && at < to);
@@ -682,6 +789,7 @@ impl Plain {
             }
             _ => (false, self.is_covered),
         };
+        true
     }
 
     /// None: the app hides it.
@@ -1058,12 +1166,7 @@ mod tests {
                 let (start, times) = (std::time::Instant::now(), 20);
                 let steps: Vec<Step> = (0..times).map(|_| Step::between(&before, image, (0, 0), scale, &all_bare)).collect();
                 let ms = start.elapsed().as_secs_f64() * 1000.0 / f64::from(times);
-                let what = match &steps[0] {
-                    Step::Still { .. } => "still".to_string(),
-                    Step::Went(went) => format!("went {:?}", went.way),
-                    Step::Other { .. } => "another one".to_string(),
-                };
-                println!("{w}x{h} {name}: {ms:.2} ms, {what}");
+                println!("{w}x{h} {name}: {ms:.2} ms, went {:?}, another one {:?}", steps[0].ways().collect::<Vec<By>>(), steps[0].other());
             }
         }
     }

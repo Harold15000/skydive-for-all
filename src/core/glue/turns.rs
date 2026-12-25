@@ -599,9 +599,16 @@ fn a_mark_goes_with_the_button_that_it_covers() {
 #[test]
 fn what_goes_out_of_view_with_its_page_has_not_gone() {
     let alone = |up: i32| button(90, up);
-    let cases: [(&str, fn(i32) -> Bgra, Shape, &[i32]); 5] = [
+    let by_a_log = |up: i32| {
+        let mut image = gap(up);
+        fill(&mut image, Rect::new(740.0, 0.0, 10.0, 720.0), [90, 90, 95]);
+        paint(&mut image, Rect::new(750.0, 0.0, 530.0, 720.0), (740, -up / 2), 5);
+        image
+    };
+    let cases: [(&str, fn(i32) -> Bgra, Shape, &[i32]); 6] = [
         ("a button, little by little", alone, Shape::Box(ON_BUTTON), &[60, 140, 230, 310, 370, 410, 430, 440]),
         ("a button, at once", alone, Shape::Box(ON_BUTTON), &[400]),
+        ("words, at once, while a log beside them goes too", by_a_log, Shape::Box(box_at(Point::new(545.0, 205.0))), &[330]),
         ("a button that its mark covers", alone, Shape::Highlight(ON_BUTTON), &[60, 140, 230, 310, 370, 410, 430, 440]),
         ("words that go below the bar of a browser", gap, Shape::Box(box_at(WORDS)), &[90, 200, 310, 410, 490, 540, 560]),
         ("words that go below it at once", gap, Shape::Box(box_at(Point::new(545.0, 205.0))), &[200]),

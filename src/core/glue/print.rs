@@ -173,6 +173,11 @@ impl Edge {
         skips(self.x, self.y) || skips(self.x + self.dx, self.y + self.dy)
     }
 
+    /// Where it is.
+    pub fn point(&self) -> Point {
+        Point::new(f64::from(self.x), f64::from(self.y))
+    }
+
     /// Its two pixels.
     pub fn sides(&self) -> [(i32, i32); 2] {
         [(self.x, self.y), (self.x + self.dx, self.y + self.dy)]
@@ -489,7 +494,7 @@ impl Print {
     ) -> Option<Print> {
         let (whole, reach) = (whole(image), reach(scale));
         let core = core.intersection(&whole)?;
-        let is_in = |r: &Rect, e: &Edge| r.contains(Point::new(f64::from(e.x), f64::from(e.y)));
+        let is_in = |r: &Rect, e: &Edge| r.contains(e.point());
         let mut own = edges(image, &core, CORE_EDGES, reach, counts);
         own.iter_mut().for_each(|e| e.is_core = true);
         let (mut around, mut is_alone) = (core, false);
@@ -694,9 +699,11 @@ fn outwards(from: i32, least: i32, most: i32) -> impl Iterator<Item = i32> {
     (0..=far).flat_map(sides).filter(move |v| (least..=most).contains(v))
 }
 
-/// Where the edges of a place have gone.
-pub fn near(own: &[Edge], core: &Rect, image: &Bgra, last: By, guess: By) -> Option<Place> {
-    around(own, core, image, last, guess).choice(guess)
+/// Where the edges of a place have gone. If nobody can say it, the places where they may be, the best one first: some of them may have gone
+/// to one of those, and some to another one.
+pub fn near(own: &[Edge], core: &Rect, image: &Bgra, last: By, guess: By) -> Vec<Place> {
+    let best = around(own, core, image, last, guess);
+    best.choice(guess).map_or(best.places, |place| vec![place])
 }
 
 /// Where they can have gone: along the page first, to the sides, and then as a window does, a bit in any direction.

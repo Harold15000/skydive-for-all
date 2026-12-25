@@ -42,6 +42,12 @@ fn out_of_view(step: i32) -> Bgra {
     with_terminal(upper(page), since(6, step.min(9), 25))
 }
 
+/// The place goes behind a terminal that does not stop, and comes back.
+fn behind_a_terminal(step: i32) -> Bgra {
+    let down = if step <= 9 { 40 * step.min(7) } else { (280 - 40 * (step - 9)).max(20) };
+    with_terminal(upper(-down), 25 * step)
+}
+
 /// A part of the page goes to the left.
 fn strip_of_page(step: i32) -> Bgra {
     let (up, left) = (goes_up(step, 2, 4), since(2, step.min(6), 14));
@@ -141,16 +147,21 @@ fn below_a_dialog(step: i32) -> Bgra {
     image
 }
 
-/// White, with a thin border, and that long.
-fn menu(image: &mut Bgra, at: (f64, f64), long: f64) {
+/// As white as the page, with a thin border, that long, and with some lines written at the top.
+fn window(image: &mut Bgra, at: (f64, f64), long: f64, lines: i32) {
     let area = Rect::new(at.0, at.1, 240.0, long);
     fill(image, area.inset(-1.0), [190; 3]);
     fill(image, area, [250; 3]);
-    for i in 0..(long / 28.0) as i32 {
+    for i in 0..lines {
         let y = at.1 as i32 + 12 + 28 * i;
         let words = Rect::new(at.0 + 10.0, f64::from(y), 200.0, 20.0).intersection(&area);
         words.iter().for_each(|words| paint(image, *words, (at.0 as i32 - 20, y), 60 + i as u32));
     }
+}
+
+/// The same with lines all along.
+fn menu(image: &mut Bgra, at: (f64, f64), long: f64) {
+    window(image, at, long, (long / 28.0) as i32);
 }
 
 /// It opens downwards, and closes at once.
@@ -234,6 +245,76 @@ fn under_a_note(step: i32) -> Bgra {
     image
 }
 
+/// The nearest lines to the place, that are the last ones of the page, go below a note that is always there.
+fn below_a_note(step: i32) -> Bgra {
+    let up = 30 * step;
+    let mut image = text(&[(Rect::new(80.0, 40.0, 1100.0, f64::from(120 - up)), (80, 40 - up), 3)]);
+    let area = Rect::new(420.0, 60.0, 320.0, 70.0);
+    fill(&mut image, area.inset(-1.0), [150; 3]);
+    fill(&mut image, area, [250; 3]);
+    paint(&mut image, Rect::new(430.0, 65.0, 300.0, 20.0), (400, 65), 41);
+    with_terminal(image, 25 * step)
+}
+
+/// A narrow page between two others, that are still. Once it has gone, a photo of each one of them changes for another one, both at once.
+fn between_two(step: i32) -> Bgra {
+    let (up, what) = (goes_up(step, 3, 5), since(3, step.min(8), 1));
+    let mut image = text(&[
+        (Rect::new(20.0, 20.0, 400.0, 680.0), (0, 20), 9),
+        (Rect::new(460.0, 20.0, 360.0, f64::from(240 - up)), (440, 20 - up), 3),
+        (Rect::new(460.0, f64::from(440 - up), 360.0, f64::from(260 + up)), (440, 440 - up), 4),
+        (Rect::new(860.0, 20.0, 400.0, 680.0), (840, 20), 10),
+    ]);
+    for (x, y) in [(20.0, 20.0), (860.0, 260.0)] {
+        let photo = Rect::new(x, y, 400.0, 440.0);
+        fill(&mut image, photo, [120, 160, 90]);
+        paint(&mut image, photo, (x as i32 - 90 * what, y as i32), 70 + what as u32);
+    }
+    image
+}
+
+/// The lines above the place go out of view with their page, below a header as white as it is, while a photo beside them changes for
+/// another one.
+fn beside_a_photo(step: i32) -> Bgra {
+    let (up, view) = (45 * step, Rect::new(80.0, 50.0, 600.0, 650.0));
+    let mut parts = vec![(Rect::new(80.0, 10.0, 1100.0, 20.0), (80, 10), 9)];
+    for (y, long, what) in [(50, 85.0, 3), (400, 700.0, 4)] {
+        let part = Rect::new(view.x, f64::from(y - up), view.w, long).intersection(&view);
+        parts.extend(part.map(|part| (part, (80, y - up), what)));
+    }
+    let (mut image, photo) = (text(&parts), Rect::new(760.0, 60.0, 420.0, 340.0));
+    fill(&mut image, photo, [120, 160, 90]);
+    paint(&mut image, photo, (760 - 90 * step, 60), 70 + step as u32);
+    image
+}
+
+/// Another file is opened above the terminal, that goes on meanwhile.
+fn another_file(step: i32) -> Bgra {
+    let page = if step < 3 { upper(20 * step) } else { text(&[(Rect::new(80.0, 40.0, 1100.0, 320.0), (80, 40), 30)]) };
+    with_terminal(page, since(2, step, 25))
+}
+
+/// A window comes out between a wide photo and the bar below the page, over the borders of both, that are the same all along.
+fn over_two_borders(step: i32) -> Bgra {
+    let up = since(2, step, 15);
+    let mut image = text(&[(Rect::new(80.0, 40.0, 1100.0, f64::from(60 - up)), (80, 40 - up), 3)]);
+    fill(&mut image, Rect::new(80.0, f64::from(110 - up), 1100.0, 140.0), [160, 50, 150]);
+    image = with_terminal(image, 0);
+    if step == 1 {
+        window(&mut image, (600.0, 230.0), 156.0, 1);
+    }
+    image
+}
+
+/// One comes out over the place, and is dragged until it is beside it.
+fn dragged_aside(step: i32) -> Bgra {
+    let (mut image, far) = (gap(since(30, step, 15)), f64::from((step - 1).clamp(0, 28)));
+    if step > 0 {
+        window(&mut image, (480.0 - 12.0 * far, 250.0 + 6.0 * far), 200.0, 1);
+    }
+    image
+}
+
 fn is_as_expected(name: &str, at: (f64, f64), page: fn(i32) -> Bgra, all: &[Until], lag: Option<usize>) -> Result<(), String> {
     let desk = lag.map_or_else(|| Some(Desk::bare(page(0))), |lag| Desk::painted(page(0), lag));
     let Some(mut desk) = desk else { return Ok(()) };
@@ -258,7 +339,12 @@ fn is_as_expected(name: &str, at: (f64, f64), page: fn(i32) -> Bgra, all: &[Unti
 #[test]
 fn a_mark_that_goes_with_its_page_does_not_go_with_anything_else() {
     type Case = (&'static str, (f64, f64), fn(i32) -> Bgra, &'static [Until]);
-    let cases: [Case; 14] = [
+    let cases: [Case; 20] = [
+        ("a note above it, and a terminal", (500.0, 195.0), below_a_note, &[(1, Some((0, -30))), (2, Some((0, -60)))]),
+        ("behind a terminal that does not stop", (500.0, 195.0), behind_a_terminal, &[(9, None), (16, Some((0, 20)))]),
+        ("a terminal below it, and another file", (500.0, 195.0), another_file, &[(2, Some((0, -40))), (3, None), (8, None)]),
+        ("two photos beside it", (590.0, 340.0), between_two, &[(4, Some((0, -60))), (8, Some((0, -60))), (10, Some((0, -90)))]),
+        ("a photo beside what goes out of view", (300.0, 190.0), beside_a_photo, &[(1, Some((0, -45))), (3, Some((0, -135)))]),
         ("a small card", (1000.0, 380.0), small_card, &[(1, Some((0, -20))), (4, Some((0, -80)))]),
         ("the page at a slant", (500.0, 340.0), slanted, &[(2, Some((0, -22))), (3, Some((-7, -33))), (9, Some((-49, -99)))]),
         ("something that opens before it goes", (500.0, 230.0), |step| opens(step, 0), &[(3, Some((0, 0))), (5, Some((0, -30)))]),
@@ -272,6 +358,7 @@ fn a_mark_that_goes_with_its_page_does_not_go_with_anything_else() {
         ("a margin below a header", (1000.0, 115.0), under_a_header, &[(4, Some((0, 80)))]),
         ("a margin beside some names", (900.0, 300.0), beside_names, &[(7, Some((0, -280)))]),
         ("another page", (700.0, 330.0), another_page, &[(1, None), (4, None)]),
+        ("another page, and the one beside it goes far", (250.0, 360.0), another_beside, &[(1, None), (3, None)]),
         ("a dialog that is dragged", (500.0, 340.0), dragged, &[(7, None), (14, Some((0, 0))), (16, Some((0, -30)))]),
     ];
     let all = cases.iter().flat_map(|case| [None, Some(1)].map(|lag| (case, lag)));
@@ -281,7 +368,9 @@ fn a_mark_that_goes_with_its_page_does_not_go_with_anything_else() {
 #[test]
 fn what_covers_a_place_hides_its_mark_only_while_it_is_there() {
     type Case = (&'static str, (f64, f64), fn(i32) -> Bgra, &'static [Until]);
-    let cases: [Case; 13] = [
+    let cases: [Case; 15] = [
+        ("a window over two borders", (660.0, 290.0), over_two_borders, &[(1, None), (2, Some((0, 0))), (4, Some((0, -30)))]),
+        ("a window that is dragged aside", (500.0, 340.0), dragged_aside, &[(12, None), (29, Some((0, 0))), (32, Some((0, -30)))]),
         ("a dialog over some lines too", (500.0, 340.0), |step| over_some_lines(step, 0), &[(2, None), (3, Some((0, 0))), (5, Some((0, -30)))]),
         ("the same, once the page has gone", (500.0, 340.0), |step| over_some_lines(step, 2), &[(4, None), (5, Some((0, -40))), (7, Some((0, -70)))]),
         ("a menu that fades, once the page has gone below it", (500.0, 340.0), faded_below, &[(3, None), (6, Some((0, -30))), (8, Some((0, -60)))]),
@@ -310,6 +399,10 @@ fn panes(left: (i32, u32), right: i32) -> Bgra {
     image
 }
 
+fn another_beside(step: i32) -> Bgra {
+    panes(if step == 0 { (0, 3) } else { (400, 77) }, 150 * step)
+}
+
 /// There is another page in the pane of the first one, and nobody knows where its own is. The page of the second one goes, and says nothing.
 #[test]
 fn a_mark_does_not_go_with_the_one_of_another_pane() {
@@ -328,5 +421,50 @@ fn a_mark_does_not_go_with_the_one_of_another_pane() {
         desk.run(1_500.0);
         is(format!("painted {lag:?}, the other page goes"), desk.at(on_words), (0, -45))?;
         desk.at(on_gap).map_or(Ok(()), |at| Err(format!("painted {lag:?}: with the other page, at {at:?}")))
+    });
+}
+
+/// The same two panes, with a box in the gap that has nothing written.
+fn with_a_box(one: i32, other: i32) -> Bgra {
+    let (mut image, area) = (panes((one, 3), other), Rect::new(200.0, f64::from(320 - one), 200.0, 120.0));
+    fill(&mut image, area, [150; 3]);
+    fill(&mut image, area.inset(1.0), [250; 3]);
+    image
+}
+
+/// Both pages go at once, each one as far as it likes: one is read while the other one is a log or a chat, that does not stop.
+#[test]
+fn each_mark_goes_with_its_own_page_when_two_of_them_go_at_once() {
+    // Where the marks are: on a gap of the first one, and on the words of the other one.
+    type Panes = (&'static str, fn(i32, i32) -> Bgra, [(f64, f64); 2]);
+    let all: [Panes; 3] = [
+        ("an empty box in one of them", with_a_box, [(250.0, 355.0), (800.0, 300.0)]),
+        ("one beside the other", |one, other| panes((one, 3), other), [(250.0, 360.0), (800.0, 300.0)]),
+        ("one above the other", |one, other| with_terminal(upper(one), other), [(500.0, 195.0), (800.0, 520.0)]),
+    ];
+    let ways: [(&str, fn(i32) -> (i32, i32)); 5] = [
+        ("the other one goes further", |k| (15 * k, 20 * k)),
+        ("the other one goes less far", |k| (24 * k, 15 * k)),
+        ("the other one goes the other way", |k| (15 * k, -20 * k)),
+        ("both by whole lines", |k| (24 * k, -24 * k)),
+        ("the other one was already going", |k| (30 * (k - 3).max(0), 20 * k)),
+    ];
+    let cases = all.iter().flat_map(|panes| ways.iter().flat_map(move |way| [None, Some(1)].map(|lag| (panes, way, lag))));
+    each(cases, |((panes, show, places), (way, far), lag)| {
+        let desk = lag.map_or_else(|| Some(Desk::bare(show(0, 0))), |lag| Desk::painted(show(0, 0), lag));
+        let Some(mut desk) = desk else { return Ok(()) };
+        let [on_gap, on_words] = [0, 1].map(|i| {
+            let (x, y) = places[i];
+            desk.draw(["gap", "words"][i], Shape::Box(Rect::new(x, y, 90.0, 50.0)), "")
+        });
+        desk.run(2_500.0);
+        for (when, steps) in [("there", [1, 2, 3, 4, 5, 6]), ("back", [5, 4, 3, 2, 1, 0])] {
+            steps.into_iter().map(far).for_each(|(one, other)| desk.show(show(one, other)));
+            desk.run(800.0);
+            let ((one, other), name) = (far(steps[5]), format!("{panes}, {way}, painted {lag:?}, {when}"));
+            is(format!("{name}, on its gap"), desk.at(on_gap), (0, -one))?;
+            is(format!("{name}, on the words of the other one"), desk.at(on_words), (0, -other))?;
+        }
+        Ok(())
     });
 }

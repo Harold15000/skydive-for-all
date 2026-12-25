@@ -956,8 +956,8 @@ impl Held {
             if is_all_in(&self.by) {
                 return self.found(Place { by: self.by, like: 1.0 }, look);
             }
-            let way = since.and_then(|s| s.step().way()).map(|way| (self.by.0 + way.0, self.by.1 + way.1));
-            if let Some(by) = way.filter(is_all_in) {
+            let mut ways = since.into_iter().flat_map(|s| s.step().ways()).map(|way| (self.by.0 + way.0, self.by.1 + way.1));
+            if let Some(by) = ways.find(is_all_in) {
                 self.print = left().or(self.print.take());
                 return self.found(Place { by, like: 1.0 }, look);
             }

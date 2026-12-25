@@ -209,10 +209,8 @@ impl Hunt {
         };
         let place = in_image(&self.thing, self.display, self.scale);
         let around = place.inset(-place.w.max(place.h) / 2.0).intersection(&whole(&last.image));
-        match Step::between(first, &last.image, (0, 0), self.scale.max(1.0), &seen) {
-            Step::Other { area, .. } => around.is_some_and(|around| area.intersection(&around) == Some(around)),
-            _ => false,
-        }
+        let other = Step::between(first, &last.image, (0, 0), self.scale.max(1.0), &seen).other();
+        other.zip(around).is_some_and(|(area, around)| area.intersection(&around) == Some(around))
     }
 
     /// What the marks cover now around the thing, and what they covered in the last images.
