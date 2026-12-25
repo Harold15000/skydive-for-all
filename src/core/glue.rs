@@ -474,11 +474,13 @@ fn see(held: &mut [Held], look: &Look, before: Option<&Look>, seen: print::Seen,
     // The whole screen, once: it is the slow one.
     let mut can_search = true;
     let (step, painted) = (OnceCell::new(), OnceCell::new());
-    for h in held.iter_mut().filter(|h| h.display == look.display) {
+    let mut were = vec![((0, 0), false); held.len()];
+    for (h, were) in held.iter_mut().zip(&mut were).filter(|(h, _)| h.display == look.display) {
         if let Some(before) = before {
             h.rest(before, look.at, seen);
         }
         h.worn = painted.get_or_init(worn).clone();
+        *were = (h.by, h.is_sure());
         let (was, guess, scale) = (h.by, h.way(look.at), h.sharp);
         let before = before.filter(|b| b.monitor() == look.monitor());
         let since = before.map(|before| Since { before, look, step: &step, guess, scale, seen });
@@ -492,32 +494,52 @@ fn see(held: &mut [Held], look: &Look, before: Option<&Look>, seen: print::Seen,
         if held[i].plain.is_none() || !held[i].is_known() || held[i].display != look.display {
             continue;
         }
-        if held[i].is_sure() {
-            held[i].guide = Guide::of(&held[i], held);
-            continue;
-        }
-        let of = |g: &Guide| held.iter().find(|h| (h.id, h.drawn_at) == g.of && h.lost.is_none() && !h.is_away && ways.contains(&h.by));
-        if let Some(by) = held[i].guide.and_then(|g| of(&g).map(|h| (h.by.0 + g.apart.0, h.by.1 + g.apart.1))) {
-            held[i].goes_to(by, look);
+        let guides = guides(&held[i], were[i], held, &were);
+        let of = |g: &Guide| held.iter().find(|h| h.is_as(g.of) && h.is_seen_by_itself() && ways.contains(&h.by));
+        let best = guides.iter().find(|g| !g.is_on_another).filter(|_| !held[i].is_sure());
+        let there = best.and_then(|g| of(g).map(|h| ((h.by.0 + g.apart.0, h.by.1 + g.apart.1), h.known_in())));
+        held[i].guides = guides;
+        if let Some((by, view)) = there {
+            held[i].goes_to(by, view, look, seen);
         }
     }
 }
 
-/// Which mark is next to another one, and how much further than it that one has gone.
+/// Another mark, that is known by itself, and what it says of where one on nothing is.
 #[derive(Clone, Copy)]
 struct Guide {
     of: (u64, f64),
+    /// How much further than it this one has gone.
     apart: By,
+    /// One of the two has gone somewhere without the other one: it says nothing.
+    is_on_another: bool,
 }
 
-impl Guide {
-    /// The closest one that is known by itself.
-    fn of(one: &Held, held: &[Held]) -> Option<Guide> {
-        let far = |h: &Held| (h.place.x - one.place.x).abs() + (h.place.y - one.place.y).abs();
-        let is_own = |h: &&Held| h.is_known() && h.plain.is_none() && h.print.is_some() && h.lost.is_none() && !h.is_away;
-        let best = held.iter().filter(|h| is_own(h) && h.display == one.display).min_by(|a, b| far(a).total_cmp(&far(b)))?;
-        Some(Guide { of: (best.id, best.drawn_at), apart: (one.by.0 - best.by.0, one.by.1 - best.by.1) })
-    }
+/// The ones that there are after an image, the closest one first. `was`, `were`: how far they had gone until then, and if that was known.
+fn guides(one: &Held, was: (By, bool), held: &[Held], were: &[(By, bool)]) -> Vec<Guide> {
+    let far = |h: &Held| (h.place.x - one.place.x).abs() + (h.place.y - one.place.y).abs();
+    let went = |from: By, to: By| (to.0 - from.0, to.1 - from.1);
+    let is_sure = one.is_sure();
+    let of = |(other, (from, was_sure)): (&Held, &(By, bool))| {
+        let last = one.guides.iter().find(|g| other.is_as(g.of)).copied();
+        if !other.is_seen_by_itself() {
+            return last;
+        }
+        let (goes, its) = (went(was.0, one.by), went(*from, other.by));
+        let is_on_another = match was.1 && *was_sure {
+            // There is always some pixel of difference.
+            true if is_sure && ((goes.0 - its.0).abs() > 3 || (goes.1 - its.1).abs() > 3) => true,
+            true if is_sure && its != (0, 0) => false,
+            // This one has just gone nobody knows where.
+            true if !is_sure && its == (0, 0) => true,
+            _ => last.is_some_and(|g| g.is_on_another),
+        };
+        let apart = if is_sure { went(other.by, one.by) } else { last?.apart };
+        Some(Guide { of: (other.id, other.drawn_at), apart, is_on_another })
+    };
+    let mut others: Vec<_> = held.iter().zip(were).filter(|(h, _)| h.display == one.display && h.plain.is_none()).collect();
+    others.sort_by(|a, b| far(a.0).total_cmp(&far(b.0)));
+    others.into_iter().filter_map(of).collect()
 }
 
 /// When something is not where it was, nor anywhere.
@@ -558,8 +580,8 @@ struct Held {
     pixels: (u32, u32),
     /// When the image was on the screen where it was chosen: what it has gone counts from there.
     since: f64,
-    /// With nothing to know it by, the one that is next to it.
-    guide: Option<Guide>,
+    /// With nothing to know it by, the other ones, the closest one first.
+    guides: Vec<Guide>,
     /// What it is about, where it was, on the desktop.
     place: Rect,
     /// Pixels of the image in a unit of the desktop.
@@ -629,7 +651,7 @@ impl Held {
             display,
             pixels: look.monitor().1,
             since: look.at,
-            guide: None,
+            guides: Vec::new(),
             place: s,
             scale,
             core,
@@ -668,7 +690,7 @@ impl Held {
             let in_both = |x: i32, y: i32| in_seen(x, y).filter(|k| is_as(*k, last.seen(on_desktop(x, y))));
             held.print = Print::take(&seen.image, core, sharp, &|x, y| in_seen(x, y).filter(|_| is_in_view(x, y)));
             if held.print.as_ref().is_none_or(|p| !p.has_core()) {
-                let mut plain = Plain::new(&seen.image, core, &in_seen);
+                let mut plain = Plain::new(&seen.image, core, sharp, &in_seen);
                 let step = Step::between(&seen.image, &look.image, (0, 0), sharp, &in_both);
                 if plain.step(&step, &seen.image, &look.image, look.at, &in_both) {
                     if plain.by() != (0, 0) {
@@ -685,8 +707,8 @@ impl Held {
                 && let Some(with) = others.iter().find(|h| h.display == display && h.since == seen.at && h.by != (0, 0) && h.is_sure())
             {
                 // Another one that was drawn on the same image has gone, and nothing says that this one has not.
-                (held.since, held.plain) = (seen.at, Some(Plain::new(&seen.image, core, &in_seen)));
-                held.goes_to(with.by, look);
+                (held.since, held.plain) = (seen.at, Some(Plain::new(&seen.image, core, sharp, &in_seen)));
+                held.goes_to(with.by, with.known_in(), look, &in_look);
                 return held;
             }
             let ways: Vec<By> = others.iter().filter(|h| h.display == display && h.lost.is_none()).map(|h| h.by).collect();
@@ -710,7 +732,7 @@ impl Held {
     /// It is about what there is in its place in this image. `seen`: how much is seen of it through what the app had painted.
     fn stays(&mut self, look: &Look, seen: print::Seen) {
         self.print = Print::take(&look.image, self.core, self.sharp, seen);
-        self.plain = self.print.as_ref().is_none_or(|p| !p.has_core()).then(|| Plain::new(&look.image, self.core, seen));
+        self.plain = self.print.as_ref().is_none_or(|p| !p.has_core()).then(|| Plain::new(&look.image, self.core, self.sharp, seen));
     }
 
     /// `last` was on the screen until then. If by then all that whoever asked for the mark counted with had come, it is about what
@@ -731,7 +753,7 @@ impl Held {
         let was = (self.print.take(), self.plain.take());
         (self.by, self.bare_at, self.speed, self.moved_at) = ((0, 0), (0, 0), (0.0, 0.0), f64::NEG_INFINITY);
         (self.since, self.seen_at, self.sure_at, self.usual, self.whole) = (last.at, last.at, last.at, 1.0, 1.0);
-        (self.guide, self.lost, self.is_hidden, self.is_away, self.is_on_video) = (None, None, false, false, false);
+        (self.guides, self.lost, self.is_hidden, self.is_away, self.is_on_video) = (Vec::new(), None, false, false, false);
         self.stays(last, seen);
         if self.plain.is_some() && was.0.as_ref().is_some_and(|p| is_there(p, SURE)) {
             // With the mark itself over all of it, there is less to know it by than before.
@@ -772,12 +794,22 @@ impl Held {
         self.is_away = !is_seen;
     }
 
-    /// Another one says that it is there.
-    fn goes_to(&mut self, by: By, look: &Look) {
+    /// Another one, that is known by what there is in that part of the image, says that it is there.
+    fn goes_to(&mut self, by: By, view: Option<Rect>, look: &Look, seen: print::Seen) {
         if let Some(plain) = &mut self.plain {
-            plain.found(by);
+            plain.found(by, view, &look.image, look.at, seen);
         }
         self.goes_along(look);
+    }
+
+    /// The part of the image where what it is known by is.
+    fn known_in(&self) -> Option<Rect> {
+        self.print.as_ref().and_then(|p| p.area(self.by))
+    }
+
+    /// What it is about says where it is, and it is seen.
+    fn is_seen_by_itself(&self) -> bool {
+        self.is_known() && self.plain.is_none() && self.print.is_some() && self.lost.is_none() && !self.is_away
     }
 
     /// It is known what it is about.
@@ -795,7 +827,12 @@ impl Held {
     }
 
     fn is_of(&self, mark: &Stuck) -> bool {
-        (self.id, self.drawn_at) == (mark.id, mark.drawn_at)
+        self.is_as((mark.id, mark.drawn_at))
+    }
+
+    /// It is that one, and not another one that has taken its name.
+    fn is_as(&self, (id, drawn_at): (u64, f64)) -> bool {
+        (self.id, self.drawn_at) == (id, drawn_at)
     }
 
     /// Whether it is still to be decided what it is about, or if it is in view.
@@ -805,8 +842,8 @@ impl Held {
 
     /// Its place says nothing now of what it is about: that has gone out of view with its page, or nobody knows where it is.
     fn is_elsewhere(&self, now: f64) -> bool {
-        let is_unseen = self.plain.as_ref().is_some_and(|p| !p.is_seen());
-        let is_out = self.is_hidden || is_unseen || self.lost.as_ref().is_some_and(|lost| lost.is_out);
+        let is_past = self.plain.as_ref().is_some_and(|p| !p.is_in_view());
+        let is_out = self.is_hidden || is_past || self.lost.as_ref().is_some_and(|lost| lost.is_out);
         self.is_away && is_out || self.is_blind || self.is_in_doubt(now)
     }
 
@@ -871,13 +908,17 @@ impl Held {
             }
             if self.by == (0, 0) && look.at - self.drawn_at < COMES_OUT_MS {
                 // There is another page, and it was drawn for this one.
-                self.plain = Some(Plain::new(&look.image, self.core, seen));
+                self.plain = Some(Plain::new(&look.image, self.core, self.sharp, seen));
                 return;
             }
-            if let Some(print) = since.left(self.core, self.by) {
+            let left = match self.plain.as_ref().and_then(|p| p.was_known_by(look.at)) {
+                Some(print) => print.and_then(|print| print.gone(&look.image, self.by, seen)),
+                None => since.left(self.core, self.by),
+            };
+            if let Some(print) = left {
                 (self.print, self.usual) = (Some(print), 1.0);
             } else if self.by == (0, 0) {
-                return;
+                return self.goes_along(look);
             }
             self.is_away |= self.print.is_none();
         } else if self.comes_out(look, seen) {
@@ -923,9 +964,11 @@ impl Held {
         let is_going = look.at - self.sure_at < UNSURE_MS;
         let is_it = |p: &Place| p.like >= SURE || self.lost.is_none() && (p.by == self.by || is_going);
         if let Some(place) = place.filter(is_it) {
+            let view = print.area(place.by);
             self.found(place, look);
             if let Some(plain) = &mut self.plain {
-                plain.found(place.by);
+                plain.found(place.by, view, &look.image, look.at, seen);
+                self.is_away = !plain.is_seen();
             }
             return;
         }

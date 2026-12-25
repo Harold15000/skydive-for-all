@@ -210,7 +210,7 @@ impl Hunt {
         let place = in_image(&self.thing, self.display, self.scale);
         let around = place.inset(-place.w.max(place.h) / 2.0).intersection(&whole(&last.image));
         match Step::between(first, &last.image, (0, 0), self.scale.max(1.0), &seen) {
-            Step::Other(area) => around.is_some_and(|around| area.intersection(&around) == Some(around)),
+            Step::Other { area, .. } => around.is_some_and(|around| area.intersection(&around) == Some(around)),
             _ => false,
         }
     }

@@ -2,6 +2,8 @@
 //! computer as in a quick one. The images do not have the marks, as on Windows and the Mac, or they have them as they were a bit
 //! before, as on Linux.
 
+mod after;
+
 use std::collections::VecDeque;
 
 use super::object::tests::{around, scene};

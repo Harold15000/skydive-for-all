@@ -201,37 +201,102 @@ pub fn reach(scale: f64) -> i32 {
 
 /// The strongest edges of `area`, about `count`, spread over it, among the ones that count.
 pub fn edges(image: &impl Light, area: &Rect, count: usize, reach: i32, counts: impl Fn(&Edge) -> bool) -> Vec<Edge> {
-    let (w, h) = image.size();
-    let (x0, y0) = (area.x.floor().max(0.0) as i32, area.y.floor().max(0.0) as i32);
-    let (x1, y1) = ((area.max_x().ceil() as i32).min(w - reach), (area.max_y().ceil() as i32).min(h - reach));
-    if x1 - x0 < 2 || y1 - y0 < 2 {
-        return Vec::new();
-    }
-    let (aw, ah) = (f64::from(x1 - x0), f64::from(y1 - y0));
-    // One edge of each kind in each cell.
-    let cells = (count as f64 / 2.0).max(1.0);
-    let across = ((cells * aw / ah).sqrt().round().max(1.0)).min(cells);
-    let (nx, ny) = (across as i32, (cells / across).ceil() as i32);
-    let every = ((aw * ah / SAMPLES).sqrt().ceil() as i32).max(1);
-    let mut best: Vec<Option<Edge>> = vec![None; (nx * ny * 2) as usize];
-    for y in (y0..y1).step_by(every as usize) {
-        let row = (y - y0) * ny / (y1 - y0);
-        for x in (x0..x1).step_by(every as usize) {
-            let here = image.at(x, y);
-            let cell = ((row * nx + (x - x0) * nx / (x1 - x0)) * 2) as usize;
-            for (kind, (dx, dy)) in [(reach, 0), (0, reach)].into_iter().enumerate() {
-                let step = image.at(x + dx, y + dy) - here;
-                let is_better = step.abs() >= LEAST_STEP && best[cell + kind].is_none_or(|b| b.step.abs() < step.abs());
-                if is_better {
-                    let edge = Edge { x, y, dx, dy, step, part: ONE / step.abs(), is_core: false };
-                    if counts(&edge) {
-                        best[cell + kind] = Some(edge);
-                    }
+    let Some(cells) = Cells::of(image.size(), area, count, reach) else { return Vec::new() };
+    let mut best = cells.empty();
+    cells.each(|cell, x, y| best[cell].see(image, (x, y), reach, &counts));
+    best.into_iter().flat_map(|cell| cell.0).flatten().collect()
+}
+
+/// The ones of the first image of each pair that are not where they were in the other one, among the ones that count. All the pairs are of
+/// the same two, that are as big: otherwise, there are none.
+pub fn changed<const N: usize>(
+    pairs: [(&Bgra, &Bgra); N],
+    area: &Rect,
+    count: usize,
+    reach: i32,
+    counts: impl Fn(&Edge) -> bool,
+) -> [Vec<Edge>; N] {
+    let (a, b) = pairs[0];
+    let cells = Cells::of(a.size(), area, count, reach).filter(|_| a.size() == b.size());
+    let Some(cells) = cells else { return pairs.map(|_| Vec::new()) };
+    let mut best = pairs.map(|_| cells.empty());
+    let (row, reach_in) = (a.width as usize * 4, reach as usize);
+    cells.each(|cell, x, y| {
+        // Almost all of a screen is as it was, and this is all that is done with it.
+        let from = y as usize * row + x as usize * 4;
+        let is_the_same = |from: usize, pixels: usize| a.data[from..from + 4 * pixels] == b.data[from..from + 4 * pixels];
+        if is_the_same(from, reach_in + 1) && (1..=reach_in).all(|down| is_the_same(from + down * row, 1)) {
+            return;
+        }
+        for (best, (here, there)) in best.iter_mut().zip(pairs) {
+            best[cell].see(here, (x, y), reach, &|e| !e.is_exactly_at(here, there, (0, 0)) && counts(e));
+        }
+    });
+    best.map(|best| best.into_iter().flat_map(|cell| cell.0).flatten().collect())
+}
+
+/// The strongest edge of each kind.
+#[derive(Clone, Default)]
+struct Strongest([Option<Edge>; 2]);
+
+impl Strongest {
+    #[inline(always)]
+    fn see(&mut self, image: &impl Light, (x, y): By, reach: i32, counts: &impl Fn(&Edge) -> bool) {
+        let here = image.at(x, y);
+        for (best, (dx, dy)) in self.0.iter_mut().zip([(reach, 0), (0, reach)]) {
+            let step = image.at(x + dx, y + dy) - here;
+            if step.abs() >= LEAST_STEP && best.is_none_or(|b| b.step.abs() < step.abs()) {
+                let edge = Edge { x, y, dx, dy, step, part: ONE / step.abs(), is_core: false };
+                if counts(&edge) {
+                    *best = Some(edge);
                 }
             }
         }
     }
-    best.into_iter().flatten().collect()
+}
+
+/// The parts of an area where an edge of each kind is looked for.
+struct Cells {
+    from: By,
+    to: By,
+    /// How many there are, to each side.
+    count: By,
+}
+
+impl Cells {
+    /// `count`: how many edges, about. None: the area is nothing.
+    fn of((w, h): By, area: &Rect, count: usize, reach: i32) -> Option<Cells> {
+        let from = (area.x.floor().max(0.0) as i32, area.y.floor().max(0.0) as i32);
+        let to = ((area.max_x().ceil() as i32).min(w - reach), (area.max_y().ceil() as i32).min(h - reach));
+        if to.0 - from.0 < 2 || to.1 - from.1 < 2 {
+            return None;
+        }
+        let (aw, ah, cells) = (f64::from(to.0 - from.0), f64::from(to.1 - from.1), (count as f64 / 2.0).max(1.0));
+        let across = ((cells * aw / ah).sqrt().round().max(1.0)).min(cells);
+        Some(Cells { from, to, count: (across as i32, (cells / across).ceil() as i32) })
+    }
+
+    fn empty(&self) -> Vec<Strongest> {
+        vec![Strongest::default(); (self.count.0 * self.count.1) as usize]
+    }
+
+    /// Each pixel that is looked at, and in which one it is.
+    #[inline(always)]
+    fn each(&self, mut look: impl FnMut(usize, i32, i32)) {
+        let ((x0, y0), (x1, y1), (nx, ny)) = (self.from, self.to, self.count);
+        let every = ((f64::from(x1 - x0) * f64::from(y1 - y0) / SAMPLES).sqrt().ceil() as i32).max(1);
+        // Not in rows nor in columns: a straight line, such as the border of a window, could be between two of them.
+        let of_row = (x0..x1).step_by(every as usize).zip((0..every).cycle());
+        let of_row: Vec<(i32, i32, i32)> = of_row.map(|(x, down)| (x, down, (x - x0) * nx / (x1 - x0))).collect();
+        for (y, across) in (y0..y1).step_by(every as usize).zip((0..every).cycle()) {
+            let row = (y - y0) * ny / (y1 - y0) * nx;
+            for (x, down, column) in &of_row {
+                if x + across < x1 && y + down < y1 {
+                    look((row + column) as usize, x + across, y + down);
+                }
+            }
+        }
+    }
 }
 
 /// How much of it is in a place, from 0 to 1, among the edges that are inside the image. None: less than `least`, which is known
@@ -364,14 +429,53 @@ impl Print {
     pub fn left(before: &Bgra, image: &Bgra, core: Rect, by: By, scale: f64, seen: Seen) -> Option<Print> {
         let small = Small::of(image);
         let is_small = |e: &Edge| e.shade(SHRINK, seen).is_some() && !e.is_at(&small, (0, 0));
+        Print::further(before, core, by, scale, seen, &|e| e.shade(1, seen).is_some() && !e.is_at(image, (0, 0)), &is_small)
+    }
+
+    /// The one of all that there is around a place that is `by` further, whatever it is of.
+    pub fn around(image: &Bgra, core: Rect, by: By, scale: f64, seen: Seen) -> Option<Print> {
+        Print::further(image, core, by, scale, seen, &|e| e.shade(1, seen).is_some(), &|e| e.shade(SHRINK, seen).is_some())
+    }
+
+    fn further(
+        image: &Bgra,
+        core: Rect,
+        by: By,
+        scale: f64,
+        seen: Seen,
+        counts: &dyn Fn(&Edge) -> bool,
+        small: &dyn Fn(&Edge) -> bool,
+    ) -> Option<Print> {
         let place = Rect::new(core.x + f64::from(by.0), core.y + f64::from(by.1), core.w, core.h);
-        let mut print = Print::of(before, place, scale, true, &|e| e.shade(1, seen).is_some() && !e.is_at(image, (0, 0)), &is_small)?.bare(seen);
+        let mut print = Print::of(image, place, scale, true, counts, small)?.bare(seen);
         let back = |edges: &mut Vec<Edge>, by: By| edges.iter_mut().for_each(|e| *e = e.back(by));
         back(&mut print.own, by);
         back(&mut print.small, (by.0 / SHRINK, by.1 / SHRINK));
         back(&mut print.wide, by);
         print.core = core;
         Some(print)
+    }
+
+    /// How much of it is `by` further in that image, from 0 to 1. None is there if the app hides almost all of it.
+    pub fn like(&self, image: &Bgra, by: By, seen: Seen) -> f64 {
+        let own = through(&self.own, by, seen);
+        let like = (own.len() >= FEWEST_EDGES).then(|| likeness(&own, image, by, 0.0));
+        like.flatten().unwrap_or_default()
+    }
+
+    /// Only of what is not `by` further in another image. None if it is almost nothing. What the app hides there may be.
+    pub fn gone(&self, image: &Bgra, by: By, seen: Seen) -> Option<Print> {
+        let small = Small::of(image);
+        let far = |n: i32| (by.0 / n, by.1 / n);
+        let is_gone = |e: &Edge, n: i32, is_at: &dyn Fn(&Edge) -> bool| {
+            e.back((-far(n).0, -far(n).1)).shade(n, seen).is_some_and(|shade| !is_at(&e.through(shade)))
+        };
+        let mut print = self.clone();
+        for edges in [&mut print.own, &mut print.wide] {
+            edges.retain(|e| is_gone(e, 1, &|e| e.is_at(image, by)));
+        }
+        print.small.retain(|e| is_gone(e, SHRINK, &|e| e.is_at(&small, far(SHRINK))));
+        (print.own.len() >= FEWEST_EDGES).then_some(print)
     }
 
     /// Only of the edges that count, in the image and in the small one. `all_go`: they are all known to go together.
@@ -417,6 +521,12 @@ impl Print {
             edges.iter_mut().for_each(|e| *e = e.through(1.0 / e.shade(n, seen).unwrap_or(1.0)));
         }
         self
+    }
+
+    /// The part of the image where what it is known by is, `by` further.
+    pub fn area(&self, by: By) -> Option<Rect> {
+        let point = |e: &Edge| Rect::new(f64::from(e.x + by.0), f64::from(e.y + by.1), 1.0, 1.0);
+        self.own.iter().map(point).reduce(Rect::union)
     }
 
     /// There is something in the place itself, and not only around it.
