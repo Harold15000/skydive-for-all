@@ -1,4 +1,4 @@
-//! The door of the engine for the app, which is written in Swift: three functions of C, as in `phone/ios/App/Engine.h`. What goes through them
+//! The door of the engine for the app, which is written in Swift: four functions of C, as in `phone/ios/App/Engine.h`. What goes through them
 //! is JSON.
 
 use std::ffi::{CStr, CString, c_char, c_void};
@@ -94,6 +94,12 @@ pub unsafe extern "C" fn skydive_ask(asked: *const c_char) -> *mut c_char {
     let asked = unsafe { read(asked) }.unwrap_or_default();
     let told = catch_unwind(AssertUnwindSafe(|| super::ask(&asked)));
     give(&told.unwrap_or_else(|_| json!({"wrong": "failed", "message": ""})).to_string())
+}
+
+/// How loud the person is talking, from 0 to 1.
+#[unsafe(no_mangle)]
+pub extern "C" fn skydive_level() -> f64 {
+    crate::companion::amplitude()
 }
 
 /// Gives back what the engine has answered.

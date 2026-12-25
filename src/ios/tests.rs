@@ -490,3 +490,51 @@ fn nothing_that_it_says_is_of_a_computer() {
     assert_eq!(words::of_the_phone("You clicked.", Locale::En, ""), "You came back to the app.");
     assert_eq!(words::of_the_phone("Hiciste clic.", Locale::Es, ""), "Volviste a la app.");
 }
+
+/// The texts between quotes of a file of Swift. What is put in one of them is as its catalogues write it.
+fn quoted(code: &str) -> Vec<String> {
+    let mut all = Vec::new();
+    for line in code.lines().filter(|line| !line.trim_start().starts_with("//")) {
+        let mut letters = line.chars();
+        while letters.any(|c| c == '"') {
+            let mut text = String::new();
+            while let Some(c) = letters.next().filter(|c| *c != '"') {
+                if c != '\\' {
+                    text.push(c);
+                } else if letters.next() == Some('(') {
+                    let what: String = letters.by_ref().take_while(|c| *c != ')').collect();
+                    text += if what == ".applicationName" { "${applicationName}" } else { "%@" };
+                }
+            }
+            all.push(text);
+        }
+    }
+    all
+}
+
+#[test]
+fn what_the_app_says_by_itself_is_in_both_languages() {
+    // They look like one, and nobody reads them.
+    const OF_THE_SYSTEM: [&str; 3] = ["CFBundleDisplayName", "OPENAI_API_KEY", "USD"];
+    let ios = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("phone/ios");
+    let texts = |folder: &str| {
+        let files = std::fs::read_dir(ios.join(folder)).unwrap().map(|file| file.unwrap().path());
+        let code = files.filter(|file| file.extension().is_some_and(|kind| kind == "swift")).map(|file| std::fs::read_to_string(file).unwrap());
+        code.flat_map(|code| quoted(&code)).collect::<Vec<_>>()
+    };
+    let is_read = |text: &String| (text.contains(' ') || text.starts_with(char::is_uppercase)) && !OF_THE_SYSTEM.contains(&text.as_str());
+    let kept = |name: &str| {
+        let catalog: Value = serde_json::from_str(&std::fs::read_to_string(ios.join(name).with_extension("xcstrings")).unwrap()).unwrap();
+        let all = catalog["strings"].as_object().unwrap().clone();
+        for (text, one) in &all {
+            assert!(one["localizations"]["es"]["stringUnit"]["value"].as_str().is_some_and(|es| !es.is_empty()), "{name}: {text}");
+        }
+        all.into_iter().map(|(text, _)| text)
+    };
+    let in_order = |all: Vec<String>| all.into_iter().collect::<std::collections::BTreeSet<_>>();
+    for (part, catalogs) in [("App", &["App/Localizable", "App/AppShortcuts"][..]), ("Activity", &["Activity/Localizable"])] {
+        let said = [texts(part), texts("Shared")].concat().into_iter().filter(is_read).collect();
+        assert_eq!(in_order(said), in_order(catalogs.iter().flat_map(|name| kept(name)).collect()), "{part}");
+    }
+    assert_eq!(kept("App/InfoPlist").count(), 1);
+}
