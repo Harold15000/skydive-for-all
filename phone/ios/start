@@ -39,6 +39,9 @@ stop() {
 
 undo() {
   deaf
+  # Whoever was reading may be gone too, and bash itself says there what has ended. What it could not say goes away with this line.
+  exec >/dev/null 2>&1
+  echo
   # Nothing may have been launched yet.
   set +u
   [ -z "$FRESH" ] || rm -f "$FRESH"
@@ -50,11 +53,11 @@ undo() {
 }
 # From here on nobody listens to that, nor does what is called.
 deaf() {
-  trap '' HUP INT TERM
+  trap '' HUP INT TERM PIPE
 }
 trap undo EXIT
 # A window that closes says it several times. Without this, the second one ends it before what is half done is undone.
-trap 'deaf; exit 130' HUP INT TERM
+trap 'deaf; exit 130' HUP INT TERM PIPE
 
 # What a person has to do, out of what the tools of Apple say in the standard input. In pairs of lines: their words, and what to do.
 known() {
