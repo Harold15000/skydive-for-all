@@ -243,6 +243,69 @@ fn a_stop_ends_the_task_and_keeps_nothing_running() {
     s.brain.shutdown();
 }
 
+/// `say` gets words to the brain, and something happens after the gate lets them through and before they are in.
+fn overtaken(s: &Session, say: impl FnOnce(&Inner) + Send + 'static, happens: impl FnOnce(&mut State)) {
+    let brain = s.brain.inner.clone();
+    let mut state = s.brain.inner.lock();
+    let words = std::thread::spawn(move || say(&brain));
+    // Somebody has the brain, and the words wait for it.
+    sleep_ms(60.0);
+    happens(&mut state);
+    drop(state);
+    words.join().unwrap();
+}
+
+/// The user stops while their words are on their way here. That stop finds no task yet, and nothing starts behind it: a task that a
+/// stop has overtaken would stay open for ever, waiting for it.
+#[test]
+fn words_that_a_stop_overtakes_do_not_start_a_task() {
+    type Say = fn(&Inner, u64);
+    let ways: [(&str, Say); 5] = [
+        ("whole", |brain, held| brain.hear("haz clic", Some(held), None, None)),
+        ("live", |brain, held| brain.hear_live("haz clic", held)),
+        ("more", |brain, held| brain.hear_more("haz clic", held)),
+        ("end", |brain, held| brain.end_live(held, Some(("haz clic".into(), Said::More)), None)),
+        ("earlier", |brain, held| brain.hear_earlier("haz clic", held - 1, None, None)),
+    ];
+    let mut left = Vec::new();
+    for (which, say) in ways {
+        let s = session(|_| vec!["click 10 10".into(), "done".into()], Arc::new(Lessons::in_memory()));
+        // Of the one before, there may still be some words to come.
+        s.brain.gate.advance(true, false);
+        let held = s.brain.gate.advance(true, false);
+        match which {
+            "whole" | "earlier" => {}
+            _ => assert!(s.brain.gate.go_live(held)),
+        }
+        let stop = |state: &mut State| s.brain.inner.stop_task_locked(state, Rejection::CancelledByUser, true, None);
+        overtaken(&s, move |brain| say(brain, held), stop);
+        sleep_ms(200.0);
+        if s.brain.is_task_open() || !s.brain.inner.lock().pending.is_empty() {
+            left.push(which);
+        }
+        assert!(s.sent().is_empty() && !s.asked("haz clic"), "{which}");
+        s.brain.shutdown();
+    }
+    assert!(left.is_empty(), "{left:?}");
+}
+
+/// They begin another phrase right after sending something: both count, whoever gets here first.
+#[test]
+fn words_that_another_phrase_overtakes_are_not_lost() {
+    let s = session(|_| vec!["done".into()], Arc::new(Lessons::in_memory()));
+    let sent = s.brain.gate.advance(false, false);
+    overtaken(&s, move |brain| brain.hear("open the calculator", Some(sent), None, None), |_| {
+        s.brain.gate.advance(true, false);
+    });
+    sleep_ms(100.0);
+    assert!(s.model.requests.lock().unwrap().is_empty(), "they are still talking");
+    let next = s.brain.gate.advance_from(s.brain.gate.ticket(), false, false, true).unwrap();
+    s.brain.hear("and press five", Some(next), None, None);
+    s.ending();
+    assert!(s.asked("open the calculator") && s.asked("and press five"));
+    s.brain.shutdown();
+}
+
 #[test]
 fn lessons_last_until_the_next_task() {
     let s = session(

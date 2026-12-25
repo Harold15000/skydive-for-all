@@ -715,41 +715,46 @@ impl Inner {
     }
 
     /// Words that start a task or correct the open one. `ticket` is one the caller already took from the gate; if the
-    /// gate has already passed it, something newer happened and the words are dropped.
+    /// gate has already passed it, something newer happened: a stop drops the words, and another phrase counts with them.
     pub fn hear(&self, raw: &str, ticket: Option<u64>, sent: Option<Sent>, speech_end: Option<f64>) {
         let text = raw.trim();
         if text.is_empty() {
             return;
         }
         let ticket = ticket.unwrap_or_else(|| self.gate.advance(false, false));
+        // The gate is asked with the brain in hand, here and in the ones below. A stop that came between the two would find
+        // nothing to stop, and the task of these words would stay open behind it, waiting for it.
+        let mut s = self.lock();
         if !self.gate.accept(ticket) {
-            return;
+            drop(s);
+            return self.hear_earlier(text, ticket, sent, speech_end);
         }
-        self.take_in(Words { utterance: ticket, text: text.to_string(), said: Said::Whole, at: now_ms(), sent, speech_end });
+        self.take_in(&mut s, Words { utterance: ticket, text: text.to_string(), said: Said::Whole, at: now_ms(), sent, speech_end });
     }
 
     /// The first words of a phrase the user is still saying. `ticket` is the one for the phrase, which the gate has
     /// already let act. They start a task or correct the open one, like any new words.
     pub fn hear_live(&self, raw: &str, ticket: u64) {
         let text = raw.trim();
+        let mut s = self.lock();
         if text.is_empty() || !self.gate.is_live(ticket) {
             return;
         }
-        self.take_in(Words { utterance: ticket, text: text.to_string(), said: Said::Live, at: now_ms(), sent: None, speech_end: None });
+        let words = Words { utterance: ticket, text: text.to_string(), said: Said::Live, at: now_ms(), sent: None, speech_end: None };
+        self.take_in(&mut s, words);
     }
 
     /// More words from the phrase that is already acting. They enter the next turn: what is running is not cut off.
     pub fn hear_more(&self, raw: &str, ticket: u64) {
         let text = raw.trim();
+        let mut s = self.lock();
         if text.is_empty() || !self.gate.is_live(ticket) {
             return;
         }
-        let mut s = self.lock();
         let words = Words { utterance: ticket, text: text.to_string(), said: Said::More, at: now_ms(), sent: None, speech_end: None };
         if !s.task_open || self.stopping() {
             // The task ended for another reason: what follows starts a new one.
-            drop(s);
-            return self.take_in(Words { said: Said::Live, ..words });
+            return self.take_in(&mut s, Words { said: Said::Live, ..words });
         }
         s.task_log.write_at("words_more", words.at, json!({"utterance": ticket}));
         s.pending.push(words);
@@ -761,10 +766,10 @@ impl Inner {
     /// turn, what is running is canceled and re-planned with them: nothing that commits goes out without the model
     /// seeing them.
     pub fn end_live(&self, ticket: u64, words: Option<(String, Said)>, speech_end: Option<f64>) {
+        let mut s = self.lock();
         if !self.gate.is_live(ticket) {
             return;
         }
-        let mut s = self.lock();
         if let Some((text, said)) = words.filter(|(t, _)| !t.trim().is_empty()) {
             s.pending.push(Words { utterance: ticket, text: text.trim().to_string(), said, at: now_ms(), sent: None, speech_end });
         }
@@ -790,29 +795,28 @@ impl Inner {
         self.search_own(&s);
     }
 
-    fn take_in(&self, words: Words) {
+    fn take_in(&self, s: &mut State, words: Words) {
         let ticket = words.utterance;
         let text = words.text.clone();
-        let mut s = self.lock();
         self.log.write_at("text_submitted", words.at, json!({"utterance": ticket, "live": words.said == Said::Live}));
         // For the user that one is over: these are for something else.
-        self.end_told(&mut s);
+        self.end_told(s);
         self.speaking.store(false, Ordering::SeqCst);
         s.pending.push(words);
         if s.task_open && !self.stopping() {
-            self.replan(&mut s, "words");
+            self.replan(s, "words");
             self.command_cancel.store(true, Ordering::SeqCst);
         }
         s.run = ticket;
         s.heard_at = ticket;
         s.empty_replies = 0;
         let run = s.run;
-        self.emit(&s, Event::new(EventKind::Instruction, run).note(text));
+        self.emit(s, Event::new(EventKind::Instruction, run).note(text));
         if !s.task_open {
-            self.open_task(&mut s);
-            self.signal(&mut s);
+            self.open_task(s);
+            self.signal(s);
         }
-        self.search_own(&s);
+        self.search_own(s);
     }
 
     /// The end of a phrase that a newer one has already interrupted. It is part of the request, but nothing runs
@@ -822,15 +826,16 @@ impl Inner {
         if text.is_empty() {
             return;
         }
+        let mut s = self.lock();
         if self.gate.is_discarded(ticket) {
             return self.log_dropped(sent, Rejection::Superseded);
         }
         // What interrupted it had no words and has already ended, so there will be no others to start it.
         if let Some(next) = self.gate.ticket_for_earlier_words() {
+            drop(s);
             self.said_as(ticket, next);
             return self.hear(text, Some(next), sent, speech_end);
         }
-        let mut s = self.lock();
         self.log.write("text_submitted", json!({"utterance": ticket}));
         self.end_told(&mut s);
         s.heard_at = s.heard_at.max(ticket);
