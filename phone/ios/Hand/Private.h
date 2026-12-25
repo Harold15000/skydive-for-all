@@ -41,6 +41,10 @@ typedef void (^HandReply)(id _Nullable value, NSError *_Nullable error);
 /// this one never ends. This program forbids it as soon as it is loaded, and here it asks XCTest whether it has heard.
 NSString *_Nullable HandKept(void);
 
+/// Why Xcode would go on taking notes, or null if it will not. XCTest tells it all that it does, for whoever looks for a failure, and it stays on the
+/// Mac: every key that is pressed and the title of every page among it. From here on it tells it nothing.
+NSString *_Nullable HandNoted(void);
+
 /// Starts the session with the system that takes the pictures and makes the gestures. It waits for it.
 NSError *_Nullable HandBegin(void);
 

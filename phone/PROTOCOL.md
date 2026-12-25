@@ -19,6 +19,8 @@ They talk over HTTP/1.1 with JSON. This file is the contract: the app (`src/phon
   a 503 and is closed. Whoever has not shown the token in 10 seconds is cut off, and is the first to leave when there is no room.
 - The hand writes neither what is typed, nor what is read, nor the token in a log. iOS does write in that of the phone, where it stays, what its
   own tools for tests are asked for: how the things on the screen are called and what is written in a field. Of a password they only get dots.
+  Xcode, on the Mac, would keep every key that is pressed and the title of every page: XCTest is made to tell it nothing from before the hand
+  listens, and the hand does not start otherwise. Its log is left with how it was started, the token included, for this user only.
 - Nothing that is seen stays on the phone: the test that carries the hand would make a video of the screen by itself, and the hand does not start
   if that is not forbidden.
 

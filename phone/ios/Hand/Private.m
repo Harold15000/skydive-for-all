@@ -1,4 +1,5 @@
 #import "Private.h"
+#import <dlfcn.h>
 #import <notify.h>
 @import XCTest;
 
@@ -111,7 +112,7 @@ static id careful(id (NS_NOESCAPE ^body)(void), NSError **error) {
     }
 }
 
-// MARK: Nothing of the screen is kept
+// MARK: Nothing is kept
 
 @interface HandKeepsNothing : NSObject
 @end
@@ -132,6 +133,28 @@ NSString *HandKept(void) {
     }, NULL);
     if (!isAllowed) return @"XCTest does not say whether it keeps it, so this version of Xcode is not one that the hand knows";
     return isAllowed.boolValue ? @"XCTest makes a video of it, or pictures" : nil;
+}
+
+/// The one that XCTest gives its notes to.
+@interface HandDeaf : NSObject
+@end
+
+@implementation HandDeaf
+- (void)logDebugMessage:(NSString *)message {
+}
+@end
+
+NSString *HandNoted(void) {
+    HandDeaf *deaf = [HandDeaf new];
+    // The part that looks at the screen has a log of its own.
+    for (NSString *part in @[@"XC", @"XCTAS"]) {
+        void (*set)(id) = dlsym(RTLD_DEFAULT, [part stringByAppendingString:@"SetDebugLogger"].UTF8String);
+        id (*get)(void) = dlsym(RTLD_DEFAULT, [part stringByAppendingString:@"DebugLogger"].UTF8String);
+        if (!set || !get) return @"XCTest does not say who it tells it to, so this version of Xcode is not one that the hand knows";
+        set(deaf);
+        if (get() != deaf) return @"XCTest goes on telling it";
+    }
+    return nil;
 }
 
 // MARK: Elements

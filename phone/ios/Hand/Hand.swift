@@ -20,6 +20,8 @@ final class Hand: XCTestCase {
             return Hand.leave("SKYDIVE_PORT is not a port")
         }
         if let error = HandBegin() { return Hand.leave("iOS does not let it touch the screen: \(error.localizedDescription)") }
+        // Not before: if it cannot begin, what Xcode has noted says why.
+        if let why = HandNoted() { return Hand.leave("what is typed would stay written on the Mac: \(why)") }
 
         let routes = Routes(Phone())
         do {
