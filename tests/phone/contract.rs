@@ -161,7 +161,8 @@ fn what_it_cannot_read_changes_nothing() {
         assert_eq!(refused("/v1/touch", body.clone()), (400, body));
     }
     let field = fake.phone().item("Name").json();
-    for (part, odd) in [("id", json!(1)), ("frame", json!([1, 1, 1])), ("enabled", json!(1)), ("search", json!(null)), ("lines", json!("no"))] {
+    for (part, odd) in [("id", json!(1)), ("frame", json!([1, 1, 1])), ("enabled", json!(1)), ("search", json!(null)), ("lines", json!("a"))]
+    {
         let mut into = field.clone();
         into[part] = odd;
         let body = json!({"text": "a", "into": into});
@@ -412,7 +413,30 @@ fn an_element_says_what_return_does_in_it() {
         assert_eq!(line.order("/v1/key", json!({"key": "a", "into": there})).status, 200);
         (there["lines"].clone(), there["search"].clone())
     };
-    assert_eq!([does(140.0), does(200.0), does(300.0)], [(json!(false), json!(false)), (json!(false), json!(true)), (json!(true), json!(false))]);
+    assert_eq!(does(140.0), (json!(false), json!(false)));
+    assert_eq!(does(200.0), (json!(false), json!(true)));
+    assert_eq!(does(300.0), (json!(true), json!(false)));
+}
+
+#[test]
+fn a_key_of_metal_takes_the_keyboard_of_the_screen_away_for_a_while() {
+    let fake = form();
+    {
+        let mut phone = fake.phone();
+        (phone.wakes_ms, phone.hides_ms) = (300.0, 400.0);
+        phone.keyboard_to("Name");
+    }
+    let mut line = Line::with(&fake);
+    let mut press = |key: Value| {
+        let asked = Instant::now();
+        assert_eq!(line.order("/v1/key", key).status, 200);
+        (asked.elapsed() >= Duration::from_millis(300), line.ask("/v1/screen").header("X-Keyboard").is_some())
+    };
+    assert_eq!(press(json!({"key": "a"})), (false, true));
+    assert_eq!(press(json!({"key": "a", "modifiers": ["cmd"]})), (true, false), "the first one that the app gets");
+    assert_eq!(press(json!({"key": "delete"})), (false, false));
+    assert_eq!(line.ask("/v1/state").json()["focus"]["label"], "Name", "it is still for that field");
+    assert!(fake.wait_for(|phone| !phone.at(200.0, 700.0).is_empty()), "and it comes back");
 }
 
 #[test]
@@ -535,9 +559,10 @@ fn while_an_app_gives_its_place_to_another_the_two_are_told() {
     let mut line = Line::with(&fake);
     let mut told = || {
         let (state, shot) = (line.ask("/v1/state").json(), line.ask("/v1/screen"));
-        let under = state["under"]["id"].as_str().map(str::to_string);
-        assert_eq!(state["under"]["pid"].is_number(), under.is_some(), "{state}");
-        ((state["app"]["id"].as_str().unwrap().to_string(), under), (shot.header("X-App").unwrap().to_string(), shot.header("X-Under").map(str::to_string)))
+        let id = |which: &str| state[which]["id"].as_str().map(str::to_string);
+        assert_eq!(state["under"]["pid"].is_number(), id("under").is_some(), "{state}");
+        let named = |which: &str| shot.header(which).map(str::to_string);
+        ((id("app").unwrap(), id("under")), (named("X-App").unwrap(), named("X-Under")))
     };
     let is = |app: &str, under: Option<&str>| (app.to_string(), under.map(str::to_string));
     assert_eq!(told().0, is(NOTES, None));

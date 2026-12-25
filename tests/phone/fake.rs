@@ -327,6 +327,11 @@ pub struct Phone {
     pub confirms_ms: f64,
     /// How long it takes to write each letter. In a real one, 2.
     pub letter_ms: f64,
+    /// How much more the first key of metal that an app gets takes: one with another held, an arrow, `escape` or `delete`. In a real one,
+    /// 1,300.
+    pub wakes_ms: f64,
+    /// For how long the keyboard of the screen goes away with each of them. In a real one it can be a second.
+    pub hides_ms: f64,
     /// How long an app that is opened takes to be in front, and the home screen.
     pub opens_ms: f64,
     /// How long two apps are seen while one gives its place to the other: before the change it says that the one that comes is seen too, and
@@ -353,6 +358,10 @@ pub struct Phone {
     is_all_selected: bool,
     /// What was touched last on the keyboard: it is seen for a moment.
     last_key: Option<String>,
+    /// The processes of the apps that have already had a key of metal.
+    awake: Vec<u32>,
+    /// Until when the keyboard of the screen is not there, though something has it.
+    hidden_until: Option<Instant>,
     slides_until: Option<Instant>,
     /// Where the bar that crosses it while it slides was in the last picture.
     bar_at: usize,
@@ -379,6 +388,8 @@ impl Phone {
             lands_ms: 2.0,
             confirms_ms: 10.0,
             letter_ms: 0.0,
+            wakes_ms: 0.0,
+            hides_ms: 0.0,
             opens_ms: 10.0,
             swaps_ms: 0.0,
             locks_ms: 10.0,
@@ -391,6 +402,8 @@ impl Phone {
             beside: None,
             is_all_selected: false,
             last_key: None,
+            awake: Vec::new(),
+            hidden_until: None,
             slides_until: None,
             bar_at: 0,
             later: Vec::new(),
@@ -408,6 +421,7 @@ impl Phone {
     /// The times of a real one.
     pub fn slow_as_a_real_one(&mut self) {
         (self.lands_ms, self.confirms_ms, self.letter_ms) = (80.0, 235.0, 2.0);
+        (self.wakes_ms, self.hides_ms) = (1_300.0, 1_000.0);
         (self.opens_ms, self.swaps_ms, self.locks_ms, self.pictures_ms) = (300.0, 300.0, 1_500.0, 50.0);
     }
 
@@ -686,7 +700,7 @@ impl Phone {
             &["z", "x", "c", "v", "b", "n", "m"],
             &["delete", "space", "return"],
         ];
-        let (Some(at), Some(_)) = (self.keyboard, self.focused()) else { return Vec::new() };
+        let Some(at) = self.keyboard_now() else { return Vec::new() };
         let mut all = vec![Item { id: KEYBOARD.into(), ..Item::new("Keyboard", "", at) }];
         let high = at[3] / ROWS.len() as f64;
         for (row, names) in ROWS.iter().enumerate() {
@@ -824,7 +838,12 @@ impl Phone {
                 self.write(text);
                 field.into_iter().for_each(|field| _ = self.react(Deed::Written, &[field], [0.0, 0.0]));
             }
-            What::Key { key, modifiers, .. } => self.press(key, modifiers.iter().any(|m| m == "cmd")),
+            What::Key { key, modifiers, .. } => {
+                if what.is_of_metal() {
+                    self.hidden_until = Some(Instant::now() + ms(self.hides_ms));
+                }
+                self.press(key, modifiers.iter().any(|m| m == "cmd"));
+            }
             What::Home => self.later(self.opens_ms, |phone| phone.open(HOME)),
             What::Open(id) => {
                 let (id, coming) = (id.clone(), id.clone());
@@ -1011,10 +1030,14 @@ impl Phone {
         [Some(around), keyboard].into_iter().flatten().filter_map(|part| self.in_points(part)).collect()
     }
 
-    /// Where the keyboard is on the screen, if it is there: whatever it is that it writes in.
+    /// The place of the keyboard on the screen, if it is there: whatever it is that it writes in.
+    fn keyboard_now(&self) -> Option<[f64; 4]> {
+        let is_hidden = self.hidden_until.is_some_and(|until| until > Instant::now());
+        self.keyboard.filter(|_| self.focused().is_some() && !is_hidden)
+    }
+
     fn keyboard_at(&self) -> Option<[f64; 4]> {
-        self.focused()?;
-        self.in_points(self.keyboard?)
+        self.in_points(self.keyboard_now()?)
     }
 
     /// The part of it that is on the screen, in whole points: none of it is left out.
@@ -1216,6 +1239,12 @@ impl What {
             What::Touch { .. } | What::Type { .. } | What::Key { .. } => &["/v1/state"],
             What::Home | What::Open(_) => &[],
         }
+    }
+
+    /// It is pressed as on a keyboard that is plugged in, and not as on that of the screen.
+    fn is_of_metal(&self) -> bool {
+        const ONLY_THERE: [&str; 6] = ["delete", "escape", "left", "right", "up", "down"];
+        matches!(self, What::Key { key, modifiers, .. } if !modifiers.is_empty() || ONLY_THERE.contains(&key.as_str()))
     }
 
     /// Until the last finger is up, or the last letter written.
@@ -1806,7 +1835,12 @@ impl Hand {
                 let (now, after) = phone.cut(&what);
                 left = after;
                 let reached = if let What::Touch { fingers, .. } = &now { phone.at(fingers[0][0][0], fingers[0][0][1]) } else { Vec::new() };
-                let lasts_ms = now.lasts_ms(phone.letter_ms);
+                let is_first = now.is_of_metal() && !phone.awake.contains(&phone.app().pid);
+                if is_first {
+                    let pid = phone.app().pid;
+                    phone.awake.push(pid);
+                }
+                let lasts_ms = now.lasts_ms(phone.letter_ms) + if is_first { phone.wakes_ms } else { 0.0 };
                 (now, reached, lasts_ms, phone.lands_ms, phone.confirms_ms)
             };
             sleep(lasts_ms + lands_ms);
