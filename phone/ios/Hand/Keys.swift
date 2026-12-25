@@ -6,6 +6,9 @@ enum Press {
     case key(String, modifiers: UInt)
     case metal(usage: UInt32)
 
+    /// `cmd` alone.
+    static let nothing = Press.key("", modifiers: XCUIElement.KeyModifierFlags.command.rawValue)
+
     init(_ name: String, _ modifiers: [String]) throws {
         var held: XCUIElement.KeyModifierFlags = []
         for modifier in modifiers {
@@ -29,6 +32,15 @@ enum Press {
         case .metal(let usage): HandButton(0x07, usage, 0.05, reply)
         }
     }
+
+    /// Whether it is pressed as on a keyboard of metal, and not written on the one of the screen.
+    var isOfMetal: Bool {
+        if case .text = self { return false }
+        return true
+    }
+
+    /// How long the app is given to do it once iOS says that it is done, in seconds. What is typed next comes by another way, and could be there before.
+    var lag: Double { isOfMetal ? 0.2 : 0 }
 
     /// Whether a text brings something that is not to be read, such as the arrows of Apple, which are letters that nobody sees.
     static func isHidden(_ text: String) -> Bool {

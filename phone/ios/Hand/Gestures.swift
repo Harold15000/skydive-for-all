@@ -8,6 +8,8 @@ final class Gestures {
 
     private let phone: Phone
     private let turns = DispatchQueue(label: "gestures", qos: .userInteractive)
+    /// The processes of the apps that have already got a key of metal. Only looked at when it is one's turn.
+    private var awake: Set<Int32> = []
 
     init(_ phone: Phone) {
         self.phone = phone
@@ -80,12 +82,35 @@ final class Gestures {
     }
 
     func press(_ press: Press, for request: Request) throws -> Answer {
-        try inTurn(request, lasts: 0) { limit in
+        try inTurn(request, lasts: press.isOfMetal ? 1.5 : 0) { limit in
+            // It says in which app it is.
+            let allow = { () throws -> Int32 in
+                let state = try self.look(until: limit)
+                guard state.focus?.element.isSecure != true else { throw Refusal.secureField }
+                return state.front.process
+            }
+            if press.isOfMetal { try self.wake(try allow(), until: limit, allow) }
             try self.play(until: limit) {
-                guard try self.look(until: limit).focus?.element.isSecure != true else { throw Refusal.secureField }
+                _ = try allow()
                 return press.play
             }
+            Thread.sleep(forTimeInterval: press.lag)
         }
+    }
+
+    /// The first key of metal that an app gets since it was started does nothing: it is what tells it that there is such a keyboard. So that one is
+    /// `cmd` alone, which is not for anything, and the one that was asked for comes when the app has got over it. Twice, because the app does not
+    /// hear of it either while its keyboard is coming out.
+    private func wake(_ app: Int32, until limit: Limit, _ allow: () throws -> Int32) throws {
+        guard !awake.contains(app) else { return }
+        for _ in 1...2 {
+            try play(until: limit) {
+                _ = try allow()
+                return Press.nothing.play
+            }
+            Thread.sleep(forTimeInterval: 0.4)
+        }
+        awake.insert(app)
     }
 
     func home(for request: Request) throws -> Answer {

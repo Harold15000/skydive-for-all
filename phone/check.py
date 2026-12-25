@@ -1022,8 +1022,9 @@ def search(sim):
     writes_in(sim, "Search", "abo", "ut")
 
 
-def writes_in(sim, name, *words):
-    """Writes these words one after another in the field that is called so and has just been touched, and erases them."""
+def writes_in(sim, name, *words, in_page=False):
+    """Writes these words one after another in the field that is called so and has just been touched, and erases them. In a page, iOS often loses the
+    keys that are pressed with `cmd`."""
     field, written = sim.focus(name), ""
     sim.rest()
     for word in words:
@@ -1038,9 +1039,10 @@ def writes_in(sim, name, *words):
         raise Wrong(f"with the keyboard in a field that is not secret, it says {short(hides)}")
     sim.key("backspace")
     wait("one letter less", lambda: sim.value() == written[:-1], 2)
-    sim.key("a", "cmd")
-    sim.key("backspace")
-    wait("nothing in it", lambda: sim.value() == "", 2)
+    if not in_page:
+        sim.key("a", "cmd")
+        sim.key("backspace")
+        wait("nothing in it", lambda: sim.value() == "", 2)
     if sim.focus(name)["secure"]:
         raise Wrong("it says that it is a password")
 
@@ -1083,7 +1085,7 @@ def field(sim):
     """what is typed in a field of a page gets to it, and the field is called the same meanwhile"""
     sim.open_page()
     sim.tap("Full name")
-    writes_in(sim, "Full name", "Ada", " Lovelace", " " + sim.word)
+    writes_in(sim, "Full name", "Ada", " Lovelace", " " + sim.word, in_page=True)
     if sim.word not in "".join(e["value"] for e in sim.page.heard("input")):
         raise Wrong("the page has not heard of what was typed")
     here = sim.hand.state()["focus"]
@@ -1255,7 +1257,7 @@ def contact(sim):
     sim.tap("Add")
     sim.tap("First name")
     writes_in(sim, "First name", "Ada", " Lovelace")
-    sim.tap("Cancel")
+    sim.tap("close")
 
 
 @check(simulator)
