@@ -16,7 +16,7 @@ then build the program again and run its tests. The line that there is stays unl
 halves of the time. A line only changes where the requests go: the model is asked to do something, and a line with which it
 fails more than with the one that there is, is out.
 
-It takes about a minute and 0.20 USD. It ends with 1, and writes nothing, if OpenAI refuses a request or the money runs out.
+It takes about a minute and 0.30 USD. It ends with 1, and writes nothing, if OpenAI refuses a request or the money runs out.
 It needs Python 3.10 or later and nothing else.
 """
 import argparse
