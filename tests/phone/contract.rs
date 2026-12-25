@@ -143,6 +143,13 @@ fn what_it_cannot_read_changes_nothing() {
     ] {
         assert_eq!(refused("/v1/touch", body.clone()), (400, body));
     }
+    let field = fake.phone().item("Name").json();
+    for (part, odd) in [("id", json!(1)), ("frame", json!([1, 1, 1])), ("enabled", json!(1)), ("search", json!(null)), ("lines", json!("no"))] {
+        let mut into = field.clone();
+        into[part] = odd;
+        let body = json!({"text": "a", "into": into});
+        assert_eq!(refused("/v1/type", body.clone()), (400, body));
+    }
     for (path, body, status) in [
         ("/v1/type", json!({"text": ""}), 400),
         ("/v1/type", json!({"text": "a".repeat(201)}), 400),
@@ -363,6 +370,29 @@ fn what_no_finger_reaches_is_told_to_who_asks_for_it() {
         }
     }
     assert_eq!(line.names("&hidden=1"), ["Card", "Transfer"]);
+}
+
+#[test]
+fn an_element_says_what_return_does_in_it() {
+    let fake = Fake::start();
+    {
+        let mut phone = fake.phone();
+        phone.open(NOTES);
+        phone.show(vec![
+            Item::field("Name", [16.0, 120.0, 370.0, 44.0]),
+            Item::search("Search", [16.0, 180.0, 370.0, 44.0]),
+            Item::field("Note", [16.0, 240.0, 370.0, 200.0]).with_lines(),
+        ]);
+    }
+    let mut line = Line::with(&fake);
+    let mut does = |y: f64| {
+        let there = line.under(100.0, y);
+        // Whoever gives it back gives it whole.
+        assert_eq!(line.tap(100.0, y, Some(&there)).status, 200);
+        assert_eq!(line.order("/v1/key", json!({"key": "a", "into": there})).status, 200);
+        (there["lines"].clone(), there["search"].clone())
+    };
+    assert_eq!([does(140.0), does(200.0), does(300.0)], [(json!(false), json!(false)), (json!(false), json!(true)), (json!(true), json!(false))]);
 }
 
 #[test]

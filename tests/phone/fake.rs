@@ -60,8 +60,8 @@ const MOST_LINEAGE: usize = 12;
 const PATIENCE: Duration = Duration::from_secs(10);
 /// What the hand gives the system to answer a question.
 const LONGEST_QUESTION_MS: f64 = 2_000.0;
-/// The parts of an element, as they come back in `on` and `into`.
-const PARTS: [&str; 8] = ["id", "role", "label", "frame", "enabled", "selected", "secure", "lines"];
+/// The parts of an element, as they come back in `on` and `into`. The last ones are true or false.
+const PARTS: [&str; 9] = ["id", "role", "label", "frame", "enabled", "selected", "secure", "lines", "search"];
 const NAMED_KEYS: [&str; 10] = ["return", "tab", "space", "backspace", "delete", "escape", "left", "right", "up", "down"];
 const MODIFIERS: [&str; 4] = ["cmd", "shift", "option", "control"];
 /// With another key held, iOS does nothing with these.
@@ -123,6 +123,8 @@ pub struct Item {
     pub is_secure: bool,
     /// Return writes another line in it.
     pub takes_lines: bool,
+    /// It is a field to search in: Return searches.
+    pub is_search: bool,
     /// What is written in it.
     pub value: String,
     /// How tall what it has inside is. If it is taller than its place, a finger moves it.
@@ -143,6 +145,7 @@ impl Item {
             is_selected: false,
             is_secure: false,
             takes_lines: false,
+            is_search: false,
             value: String::new(),
             inside: 0.0,
             offset: 0.0,
@@ -163,6 +166,10 @@ impl Item {
 
     pub fn password(label: &str, frame: [f64; 4]) -> Item {
         Item { is_secure: true, ..Item::field(label, frame) }
+    }
+
+    pub fn search(label: &str, frame: [f64; 4]) -> Item {
+        Item { is_search: true, ..Item::field(label, frame) }
     }
 
     /// Something that scrolls, with this much inside.
@@ -191,10 +198,11 @@ impl Item {
         self.id == name || self.label == name
     }
 
-    fn json(&self) -> Value {
+    /// As the hand gives it, and as it comes back in `on` and in `into`.
+    pub fn json(&self) -> Value {
         json!({
             "id": self.id, "role": self.role, "label": self.label, "frame": self.frame, "enabled": self.is_enabled,
-            "selected": self.is_selected, "secure": self.is_secure, "lines": self.takes_lines,
+            "selected": self.is_selected, "secure": self.is_secure, "lines": self.takes_lines, "search": self.is_search,
         })
     }
 
@@ -1296,7 +1304,9 @@ fn element(body: &Value, name: &str) -> Result<Option<Value>, Answer> {
     }
     parts(given, &PARTS)?;
     let has_place = given["frame"].as_array().is_some_and(|sides| sides.len() == 4 && sides.iter().all(Value::is_number));
-    let is_one = has_place && ["id", "role", "label"].iter().all(|part| given[part].is_string());
+    // These change while it is the same one, and are not compared.
+    let has_flags = PARTS[4..].iter().all(|part| given.get(part).is_none_or(Value::is_boolean));
+    let is_one = has_place && has_flags && PARTS[..3].iter().all(|part| given[part].is_string());
     if is_one { Ok(Some(given.clone())) } else { Err(bad(&format!("{name} is not an element"))) }
 }
 
