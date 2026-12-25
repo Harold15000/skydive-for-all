@@ -15,6 +15,10 @@ const WAIT_MS: f64 = 2_000.0;
 const ASK_AGAIN_MS: f64 = 120.0;
 /// On a Mac it is asked for this long, since Safari can say only once a second where what is new is.
 const BEHIND_ON_A_MAC_MS: f64 = 1_200.0;
+/// If the capture has said nothing for this long, its last image is only how the screen was.
+const SILENT_MS: f64 = 150.0;
+/// Then, the most that it waits for the capture to go on. And, if there is something new by then, for that to be at rest.
+const MORE_MS: f64 = 1_000.0;
 /// How alike what can be read in a control and a place of another image have to be for it to be the same one, from 0 to 1. Its left
 /// half and its right one, each on its own: many words have half of another. Measured with the letters of a browser, in 24 kinds of
 /// buttons, four sizes of letter and two of screen. Of the other words, 2 in 1,000 are as alike as this. Of the same ones, moved or
@@ -302,17 +306,25 @@ impl Executor {
     /// Waits for what has this name to come up after `seen`, and clicks it.
     pub(super) fn click_when(&mut self, step: &Step, name: &str, seen: &Arc<Frame>, ctx: &StepContext) -> Result<Outcome, Refusal> {
         let then = ctx.around.in_front.as_ref().map(|w| w.id);
-        let deadline = now_ms() + WAIT_MS;
+        let mut deadline = now_ms() + WAIT_MS;
+        let mut end = deadline + MORE_MS;
         let mut since = seen.clone();
-        let found = loop {
+        let mut has_caught_up = false;
+        let found = 'again: loop {
             self.early_wakes = 0;
             self.wait((deadline - now_ms()).max(0.0) as u32, &since, ctx.around.in_front.as_ref())?;
+            let at_rest = self.latest(seen);
             let mut found = self.came_up(name, seen, then, ctx);
             let is_missing = |found: &Result<Found, Refusal>| found.as_ref().is_err_and(|refusal| refusal.code == NOT_THERE);
             let behind = now_ms() + if self.os == Os::Mac { BEHIND_ON_A_MAC_MS } else { ASK_AGAIN_MS };
             while self.woke_early && is_missing(&found) && now_ms() < behind {
                 sleep_ms(ASK_AGAIN_MS);
                 self.user()?;
+                // Something else is coming up, and that has to be at rest too: it can be a menu on its way to its place.
+                if let Some(before) = at_rest.as_ref().filter(|before| now_ms() < end && self.has_moved_on(before)) {
+                    (since, deadline) = (before.clone(), deadline.max(end.min(now_ms() + MORE_MS)));
+                    continue 'again;
+                }
                 found = self.came_up(name, seen, then, ctx);
                 // Only the button has lit up so far: there is nothing new to know of.
                 if self.is_only_lit() {
@@ -322,22 +334,32 @@ impl Executor {
             // What was clicked lights up at once, and what it brings can take a while.
             let is_to_come = self.woke_early && is_missing(&found) && self.is_only_lit();
             let can_wait = is_to_come || found.as_ref().is_ok_and(|found| found.is_doubtful);
-            match self.latest(seen).filter(|_| can_wait && now_ms() < deadline) {
-                Some(latest) => since = latest,
-                None => break found,
+            if let Some(latest) = self.latest(seen).filter(|_| can_wait && now_ms() < deadline) {
+                since = latest;
+                continue;
             }
+            if has_caught_up || !is_missing(&found) {
+                break found;
+            }
+            // Only if the last image is from now is it known that nothing came up.
+            has_caught_up = true;
+            let Some(last) = self.catch_up(seen)? else { break found };
+            deadline = now_ms() + if self.has_moved_on(&last) { MORE_MS } else { CALM_LEAST_MS };
+            (since, end) = (last, deadline);
         };
         (self.woke_early, self.early_wakes) = (false, 0);
-        let Found { at, under, frame, windows, role, .. } = found?;
-        // From here on it is a click like any other one, with all its checks, by a model that has seen this image.
-        let Point { x, y } = frame.geometry.to_image(at);
-        let click = Step { name: "click".into(), command: Command::Click { x, y, kind: ClickKind::Left }, ..step.clone() };
+        let mut found = found?;
         let known = self.expected(ctx).windows;
-        // Those checks take a moment, and the page can move it in the meantime.
-        self.aimed_at = under;
-        let outcome = self.run(&click, &StepContext { frame: frame.clone(), windows: Arc::new(windows), ..ctx.clone() });
-        self.aimed_at = None;
-        let outcome = outcome?;
+        let outcome = match self.click_on(&found, step, ctx) {
+            // Nothing has been sent: it was on its way to its place, or the page had more to paint.
+            Err(refusal) if refusal.code == "stale" && self.posted.is_none() => {
+                self.looked_again = Some(refusal.changed);
+                found = self.look_once_more(&found, name, seen, then, ctx)?.ok_or(refusal)?;
+                self.click_on(&found, step, ctx)?
+            }
+            outcome => outcome?,
+        };
+        let Found { at, frame, role, .. } = found;
         // But it has not seen it. What it writes later in this reply is for the image and the windows that it did see.
         if let Some(keyboard) = self.keyboard.as_mut() {
             (keyboard.frame, keyboard.windows) = (seen.clone(), known);
@@ -345,6 +367,48 @@ impl Executor {
         (self.found_at, self.unseen_click) = (Some(at), Some(ctx.turn));
         self.came_up = Some(Clicked { turn: ctx.turn, name: plain_name(name), role, frame });
         Ok(outcome)
+    }
+
+    /// From here on it is a click like any other one, with all its checks, by a model that has seen the image it was found in.
+    fn click_on(&mut self, found: &Found, step: &Step, ctx: &StepContext) -> Result<Outcome, Refusal> {
+        let Point { x, y } = found.frame.geometry.to_image(found.at);
+        let click = Step { name: "click".into(), command: Command::Click { x, y, kind: ClickKind::Left }, ..step.clone() };
+        // Those checks take a moment, and the page can move it in the meantime.
+        self.aimed_at = found.under.clone();
+        let windows = Arc::new(found.windows.clone());
+        let outcome = self.run(&click, &StepContext { frame: found.frame.clone(), windows, ..ctx.clone() });
+        self.aimed_at = None;
+        outcome
+    }
+
+    /// The same thing in a newer image, once everything is at rest.
+    fn look_once_more(&self, found: &Found, name: &str, seen: &Frame, then: Option<u64>, ctx: &StepContext) -> Result<Option<Found>, Refusal> {
+        let latest = self.capture(seen).and_then(|c| still(&*c, CALM_LEAST_MS, MORE_MS, &|| self.user().is_err()));
+        self.user()?;
+        if latest.is_none_or(|latest| latest.id == found.frame.id) {
+            return Ok(None);
+        }
+        Ok(self.came_up(name, seen, then, ctx).ok().filter(|again| found.is_doubtful || !again.is_doubtful))
+    }
+
+    /// Something is different now, apart from what moves on its own.
+    fn has_moved_on(&self, before: &Frame) -> bool {
+        self.latest(before).is_some_and(|now| self.moving_since(before).changed_still(before, &now) >= MATERIAL_CELLS)
+    }
+
+    /// If the capture has said nothing for a while, waits for it to go on. If it does, the last image there was until then.
+    fn catch_up(&mut self, seen: &Frame) -> Result<Option<Arc<Frame>>, Refusal> {
+        let Some(capture) = self.capture(seen) else { return Ok(None) };
+        let (now, last) = (now_ms(), capture.latest());
+        let silent_for = now - capture.checked_at();
+        if silent_for <= SILENT_MS {
+            return Ok(None);
+        }
+        settled(&*capture, now, None, MORE_MS, &|| self.user().is_err());
+        self.user()?;
+        let has_ended = capture.checked_at() >= now;
+        self.silence = Some((silent_for, has_ended));
+        Ok(last.filter(|_| has_ended))
     }
 
     /// What has this name and was not in `seen`, if there is no doubt. `then` is the window that was in front.
@@ -483,10 +547,50 @@ mod tests {
             *self.desktop.keyboard_on.lock().unwrap() = Some(1);
         }
 
+        /// From now on the capture says nothing for this long: neither what changes nor that it goes on the same.
+        fn goes_quiet(&mut self, ms: f64) {
+            let (frames, last, since) = (self.frames.clone(), self.frames.frame(), now_ms());
+            self.exec.frames = Arc::new(Quiet { frames, last, since, until: since + ms });
+        }
+
         /// Where it has clicked.
         fn clicks(&self) -> Vec<Point> {
             let at = |action: &InputAction| if let InputAction::Click(at, 1) = action { Some(*at) } else { None };
             self.sent.0.lock().unwrap().iter().filter_map(at).collect()
+        }
+    }
+
+    /// A capture that takes this long to say something again.
+    struct Slow {
+        frames: Arc<Frames>,
+        every: f64,
+    }
+
+    impl FrameSource for Slow {
+        fn latest(&self) -> Option<Arc<Frame>> {
+            self.frames.latest()
+        }
+
+        fn checked_at(&self) -> f64 {
+            (now_ms() / self.every).floor() * self.every
+        }
+    }
+
+    /// A capture that stops for a while. Until it goes on, all there is is its last image.
+    struct Quiet {
+        frames: Arc<Frames>,
+        last: Arc<Frame>,
+        since: f64,
+        until: f64,
+    }
+
+    impl FrameSource for Quiet {
+        fn latest(&self) -> Option<Arc<Frame>> {
+            if now_ms() < self.until { Some(self.last.clone()) } else { self.frames.latest() }
+        }
+
+        fn checked_at(&self) -> f64 {
+            if now_ms() < self.until { self.since } else { now_ms() }
         }
     }
 
@@ -1081,6 +1185,167 @@ mod tests {
         assert_eq!(told, [(None, vec![BUTTON, FIRST]), (Some("not_there".into()), vec![BUTTON])]);
     }
 
+    /// While it goes on asking, what it waits for comes up at last, and it takes a moment to be in its place.
+    #[test]
+    fn what_comes_up_while_it_asks_again_has_to_be_at_rest() {
+        let mut page = Page::new();
+        page.exec.os = Os::Mac;
+        assert!(page.does("click 40 10").ran());
+        // The other fake capture says that everything is at rest, always.
+        page.goes_quiet(0.0);
+        let (desktop, frames) = (page.desktop.clone(), page.frames.clone());
+        let panel = Rect::new(200.0, 60.0, 150.0, 80.0);
+        let place = |step: i32| Rect::new(20.0, 60.0 + 24.0 * f64::from(step), 120.0, 20.0);
+        let menu = std::thread::spawn(move || {
+            paint(&desktop, &frames, &[panel]);
+            sleep_ms(450.0);
+            desktop.puts("MenuItem", "December", place(0));
+            for step in 0..=4 {
+                desktop.controls.lock().unwrap()[0].bounds = place(step);
+                paint(&desktop, &frames, &[panel]);
+                sleep_ms(60.0);
+            }
+        });
+        let outcome = page.does("click_when December");
+        menu.join().unwrap();
+        assert!(outcome.ran(), "{outcome:?}");
+        assert_eq!(page.clicks(), [BUTTON, centre(&place(4))]);
+    }
+
+    /// Seen on a Mac: no more images came for a second and a half, and the button was on the screen by then.
+    #[test]
+    fn what_came_up_while_the_capture_said_nothing_is_found_when_it_goes_on() {
+        let mut page = Page::new();
+        assert!(page.does("click 40 10").ran());
+        page.goes_quiet(WAIT_MS + 300.0);
+        open(&page.desktop, &page.frames, &["December"]);
+        let outcome = page.does("click_when December");
+        assert!(outcome.ran(), "{outcome:?}");
+        assert_eq!(page.clicks(), [BUTTON, FIRST]);
+        // For the log.
+        let (silent_for, has_ended) = page.exec.silence.unwrap();
+        assert!(has_ended && silent_for >= WAIT_MS, "{silent_for} ms");
+        page.does("click 300 170");
+        assert_eq!(page.exec.silence, None);
+    }
+
+    /// The first image after that can be of a menu on its way to its place.
+    #[test]
+    fn what_is_still_moving_when_the_capture_goes_on_has_to_be_at_rest() {
+        let mut page = Page::new();
+        assert!(page.does("click 40 10").ran());
+        page.goes_quiet(WAIT_MS + 300.0);
+        let (desktop, frames) = (page.desktop.clone(), page.frames.clone());
+        let place = |step: i32| Rect::new(20.0, 60.0 + 24.0 * f64::from(step), 120.0, 20.0);
+        let menu = std::thread::spawn(move || {
+            sleep_ms(WAIT_MS + 260.0);
+            desktop.puts("MenuItem", "December", place(0));
+            for step in 0..=4 {
+                desktop.controls.lock().unwrap()[0].bounds = place(step);
+                paint(&desktop, &frames, &[]);
+                sleep_ms(90.0);
+            }
+        });
+        let outcome = page.does("click_when December");
+        menu.join().unwrap();
+        assert!(outcome.ran(), "{outcome:?}");
+        assert_eq!(page.clicks(), [BUTTON, centre(&place(4))]);
+    }
+
+    /// There is nothing to wait for if what is on the last image says no already.
+    #[test]
+    fn only_what_is_missing_can_come_with_the_next_image() {
+        let mut page = Page::new();
+        assert!(page.does("click 40 10").ran());
+        open(&page.desktop, &page.frames, &["Open", "Copy", "Open"]);
+        page.goes_quiet(60_000.0);
+        let start = now_ms();
+        assert_eq!(page.does("click_when Open").code(), Some("not_alone"));
+        assert!(now_ms() - start < 1_500.0, "{} ms", now_ms() - start);
+        assert_eq!(page.exec.silence, None);
+    }
+
+    /// A page that never rests, on a Mac, with a capture that keeps up and with one that does not.
+    fn on_a_page_that_never_rests(every: f64) {
+        let mut page = Page::new();
+        page.exec.os = Os::Mac;
+        assert!(page.does("click 40 10").ran());
+        page.exec.frames = Arc::new(Slow { frames: page.frames.clone(), every });
+        let start = now_ms();
+        // Without a limit it would never end.
+        page.exec.check_user = Box::new(move || if now_ms() < start + 9_000.0 { Ok(()) } else { Err(Rejection::TakeoverKey.into()) });
+        let (desktop, frames) = (Arc::downgrade(&page.desktop), page.frames.clone());
+        let painter = std::thread::spawn(move || {
+            for step in 0.. {
+                let Some(desktop) = desktop.upgrade() else { return };
+                paint(&desktop, &frames, &[Rect::new(40.0 * f64::from(step % 9), 60.0, 60.0, 80.0)]);
+                drop(desktop);
+                sleep_ms(80.0);
+            }
+        });
+        assert_eq!(page.does("click_when December").code(), Some("not_there"));
+        let took = now_ms() - start;
+        assert!(took < 8_000.0, "{took} ms");
+        assert_eq!(page.clicks(), [BUTTON]);
+        drop(page);
+        painter.join().unwrap();
+    }
+
+    #[test]
+    fn it_does_not_wait_for_ever_for_a_page_that_never_rests() {
+        on_a_page_that_never_rests(1.0);
+    }
+
+    #[test]
+    fn it_does_not_wait_for_ever_for_a_slow_capture() {
+        on_a_page_that_never_rests(400.0);
+    }
+
+    /// What it has not seen is not clicked, whatever accessibility says. And it does not wait for ever.
+    #[test]
+    fn nothing_is_clicked_while_the_capture_says_nothing() {
+        let mut page = Page::new();
+        assert!(page.does("click 40 10").ran());
+        page.goes_quiet(60_000.0);
+        open(&page.desktop, &page.frames, &["December"]);
+        let start = now_ms();
+        assert_eq!(page.does("click_when December").code(), Some("not_there"));
+        assert!(now_ms() - start < WAIT_MS + 1_500.0, "{} ms", now_ms() - start);
+        assert_eq!(page.clicks(), [BUTTON]);
+        assert!(page.exec.silence.is_some_and(|(_, has_ended)| !has_ended));
+    }
+
+    /// The capture goes on, and the screen is as it was, or only a clock is not: there is no more to wait for.
+    #[test]
+    fn it_ends_as_soon_as_the_capture_says_that_nothing_has_come_up() {
+        for clock in [None, Some(Rect::new(380.0, 0.0, 12.0, 6.0))] {
+            let mut page = Page::new();
+            assert!(page.does("click 40 10").ran());
+            page.goes_quiet(WAIT_MS + 300.0);
+            if let Some(clock) = clock {
+                paint(&page.desktop, &page.frames, &[clock]);
+            }
+            let start = now_ms();
+            assert_eq!(page.does("click_when December").code(), Some("not_there"));
+            let took = now_ms() - start;
+            assert!((WAIT_MS + 290.0..WAIT_MS + 800.0).contains(&took), "{clock:?}: {took} ms");
+        }
+    }
+
+    /// Esc, or the mouse, while it waits for the capture.
+    #[test]
+    fn the_user_ends_the_wait_for_the_capture() {
+        let mut page = Page::new();
+        assert!(page.does("click 40 10").ran());
+        page.goes_quiet(WAIT_MS + 900.0);
+        open(&page.desktop, &page.frames, &["December"]);
+        let stop = now_ms() + WAIT_MS + 200.0;
+        page.exec.check_user = Box::new(move || if now_ms() < stop { Ok(()) } else { Err(Rejection::TakeoverKey.into()) });
+        assert_eq!(page.does("click_when December").code(), Some("takeoverKey"));
+        assert!(now_ms() < stop + 400.0, "{} ms", now_ms() - stop);
+        assert_eq!(page.clicks(), [BUTTON]);
+    }
+
     #[test]
     fn it_has_to_work_and_to_be_in_sight() {
         let mut off = Page::new();
@@ -1158,13 +1423,29 @@ mod tests {
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
-    /// The screen changes when the click is about to go out.
+    /// The screen changes when the click is about to go out, this many times.
     struct Late {
         sent: Recorder,
         desktop: Arc<FakeDesktop>,
-        /// Each command asks once for the keys that are held. The second time is the click of a `click_when`.
+        frames: Arc<Frames>,
+        /// Each command asks once for the keys that are held. From the second time on, it is the click of a `click_when`.
         asked: AtomicUsize,
-        change: fn(&FakeDesktop),
+        times: usize,
+        change: fn(&Arc<FakeDesktop>, &Arc<Frames>),
+    }
+
+    impl Late {
+        fn put_in(page: &mut Page, times: usize, change: fn(&Arc<FakeDesktop>, &Arc<Frames>)) -> Arc<Late> {
+            let (desktop, frames) = (page.desktop.clone(), page.frames.clone());
+            let sink = Arc::new(Late { sent: Recorder::default(), desktop, frames, asked: AtomicUsize::new(0), times, change });
+            page.exec.sink = sink.clone();
+            sink
+        }
+
+        fn clicks(&self) -> Vec<Point> {
+            let at = |action: &InputAction| if let InputAction::Click(at, 1) = action { Some(*at) } else { None };
+            self.sent.0.lock().unwrap().iter().filter_map(at).collect()
+        }
     }
 
     impl InputSink for Late {
@@ -1173,30 +1454,31 @@ mod tests {
         }
 
         fn keys_held(&self) -> bool {
-            if self.asked.fetch_add(1, Ordering::SeqCst) == 1 {
-                (self.change)(&self.desktop);
+            if (1..=self.times).contains(&self.asked.fetch_add(1, Ordering::SeqCst)) {
+                (self.change)(&self.desktop, &self.frames);
             }
             false
         }
+    }
+
+    fn change_places(desktop: &FakeDesktop) {
+        let mut controls = desktop.controls.lock().unwrap();
+        (controls[0].bounds, controls[1].bounds) = (controls[1].bounds, controls[0].bounds);
     }
 
     /// Between finding it and clicking it, a page that is still loading moves it. There is no new image yet, but accessibility
     /// knows it already.
     #[test]
     fn what_it_clicks_is_still_what_it_found() {
-        let changes: [(&str, fn(&FakeDesktop)); 3] = [
-            ("they change places", |desktop| {
-                let mut controls = desktop.controls.lock().unwrap();
-                (controls[0].bounds, controls[1].bounds) = (entry(1), entry(0));
-            }),
-            ("it closes", |desktop| desktop.controls.lock().unwrap().clear()),
-            ("something covers it", |desktop| desktop.puts("Pane", "Cookies", Rect::new(60.0, 40.0, 200.0, 100.0))),
+        let changes: [(&str, fn(&Arc<FakeDesktop>, &Arc<Frames>)); 3] = [
+            ("they change places", |desktop, _| change_places(desktop)),
+            ("it closes", |desktop, _| desktop.controls.lock().unwrap().clear()),
+            ("something covers it", |desktop, _| desktop.puts("Pane", "Cookies", Rect::new(60.0, 40.0, 200.0, 100.0))),
         ];
         let mut wrong = vec![];
         for (what, change) in changes {
             let mut page = Page::new();
-            let sink = Arc::new(Late { sent: Recorder::default(), desktop: page.desktop.clone(), asked: AtomicUsize::new(0), change });
-            page.exec.sink = sink.clone();
+            let sink = Late::put_in(&mut page, 1, change);
             open(&page.desktop, &page.frames, &["Rename", "Delete"]);
             let outcome = page.does("click_when Rename");
             let sent = sink.sent.0.lock().unwrap().len();
@@ -1208,6 +1490,99 @@ mod tests {
             assert!(next.ran(), "{what}: {next:?}");
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// The same, and it can be seen already. Nothing has been sent, so it is looked for again where it is now, and only once.
+    #[test]
+    fn what_has_moved_by_then_is_looked_for_again() {
+        type Change = fn(&Arc<FakeDesktop>, &Arc<Frames>);
+        let changes: [(&str, usize, Change, Option<&str>); 5] = [
+            ("they change places", 1, |desktop, frames| {
+                change_places(desktop);
+                paint(desktop, frames, &[]);
+            }, None),
+            ("they change places all the time", 9, |desktop, frames| {
+                change_places(desktop);
+                paint(desktop, frames, &[]);
+            }, Some("stale")),
+            ("it closes", 1, |desktop, frames| {
+                desktop.controls.lock().unwrap().clear();
+                paint(desktop, frames, &[]);
+            }, Some("stale")),
+            ("something covers it", 1, |desktop, frames| {
+                let cookies = Rect::new(60.0, 40.0, 200.0, 100.0);
+                desktop.puts("Pane", "Cookies", cookies);
+                paint(desktop, frames, &[cookies]);
+            }, Some("stale")),
+            // That is no change of the page: the model has to know of it.
+            ("a notice of another app passes over it", 1, |desktop, frames| {
+                desktop.windows.lock().unwrap().insert(0, WindowStamp { id: 9, pid: 9, bounds: DISPLAY, is_own: false, layer: 3 });
+                paint(desktop, frames, &[]);
+                let desktop = desktop.clone();
+                std::thread::spawn(move || {
+                    sleep_ms(60.0);
+                    desktop.windows.lock().unwrap().retain(|w| w.id != 9);
+                });
+            }, Some("window_changed")),
+        ];
+        let mut wrong = vec![];
+        for (what, times, change, code) in changes {
+            let mut page = Page::new();
+            page.goes_quiet(0.0);
+            let sink = Late::put_in(&mut page, times, change);
+            open(&page.desktop, &page.frames, &["Rename", "Delete"]);
+            let outcome = page.does("click_when Rename");
+            let clicks = if code.is_none() { vec![SECOND] } else { vec![] };
+            // For the log: it was refused before, and not for the image but for what accessibility said.
+            let looked_again = (code != Some("window_changed")).then_some(None);
+            if outcome.code() != code || sink.clicks() != clicks || page.exec.looked_again != looked_again {
+                let first = page.exec.looked_again;
+                wrong.push(format!("{what}: {outcome:?}, it clicked at {:?}, and before that, {first:?}", sink.clicks()));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// And by then it has to be at rest.
+    #[test]
+    fn what_goes_on_moving_is_not_clicked_on_its_way() {
+        let mut page = Page::new();
+        // The other fake capture says that everything is at rest, always.
+        page.goes_quiet(0.0);
+        let sink = Late::put_in(&mut page, 1, |desktop, frames| {
+            let (desktop, frames) = (desktop.clone(), frames.clone());
+            let step = move |step: i32| {
+                desktop.controls.lock().unwrap()[0].bounds = Rect::new(20.0, 60.0 + 24.0 * f64::from(step), 120.0, 20.0);
+                paint(&desktop, &frames, &[]);
+                sleep_ms(60.0);
+            };
+            step(1);
+            std::thread::spawn(move || (2..=4).for_each(step));
+        });
+        open(&page.desktop, &page.frames, &["Rename"]);
+        let outcome = page.does("click_when Rename");
+        assert!(outcome.ran(), "{outcome:?}");
+        assert_eq!(sink.clicks(), [Point::new(80.0, 166.0)]);
+    }
+
+    /// Of two buttons of a dialog, the second one can be what the first one brings, with the same name. If what it finds the second
+    /// time could be the one that was there, it is not clicked: this time it has not waited for the other one.
+    #[test]
+    fn what_could_have_been_there_before_is_not_clicked_instead() {
+        let mut page = Page::new();
+        page.desktop.puts("Button", "Bold", entry(0));
+        page.desktop.puts("Button", "Italic", entry(1));
+        paint(&page.desktop, &page.frames, &[]);
+        assert!(page.does("click_when Bold").ran());
+        // With this over it, it is another one.
+        paint(&page.desktop, &page.frames, &[Rect::new(50.0, 86.0, 60.0, 12.0)]);
+        let sink = Late::put_in(&mut page, 1, |desktop, frames| paint(desktop, frames, &[]));
+        let outcome = page.does("click_when Italic");
+        assert_eq!((outcome.code(), sink.clicks()), (Some("stale"), vec![]));
+        // For the log: how much had changed at the target.
+        assert!(page.exec.looked_again.flatten().is_some_and(|changed| changed > 0.1), "{:?}", page.exec.looked_again);
+        page.does("click 300 170");
+        assert_eq!(page.exec.looked_again, None);
     }
 
     #[test]

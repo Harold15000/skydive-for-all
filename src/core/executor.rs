@@ -176,6 +176,11 @@ pub struct Executor {
     pub open_wait: Option<(bool, f64)>,
     /// Screen cells that were moving on their own in the last check (a video), for the log.
     pub moving_cells: Option<usize>,
+    /// `click_when` had to wait for a capture that had stopped: how long it had said nothing (ms), and whether it went on.
+    pub silence: Option<(f64, bool)>,
+    /// The click of `click_when` was refused, and it looked for it once more: how much of the target had changed. Without that, it
+    /// was another thing by then.
+    pub looked_again: Option<Option<f64>>,
     /// The last click was on a zone that changed, with the same element underneath as before checking the model.
     pub second_look: bool,
     /// The patch of a changed click, split: which part was static and how much of it changed. For the log.
@@ -345,6 +350,8 @@ impl Executor {
             woke_early: false,
             open_wait: None,
             moving_cells: None,
+            silence: None,
+            looked_again: None,
             second_look: false,
             patch_split: None,
             early_wakes: 0,
@@ -395,6 +402,7 @@ impl Executor {
         self.guard_ms = None;
         self.open_wait = None;
         self.moving_cells = None;
+        (self.silence, self.looked_again) = (None, None);
         self.second_look = false;
         self.patch_split = None;
         self.placed = None;

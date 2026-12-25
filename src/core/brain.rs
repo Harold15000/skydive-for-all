@@ -3520,6 +3520,12 @@ fn log_command(
     if let Some(cells) = exec.moving_cells.filter(|c| *c > 0) {
         fields["moving_cells"] = json!(cells);
     }
+    if let Some((ms, has_ended)) = exec.silence {
+        fields["silence"] = json!({"ms": ms.round(), "ended": has_ended});
+    }
+    if let Some(changed) = exec.looked_again {
+        fields["looked_again"] = json!({"patch_changed": changed});
+    }
     if exec.second_look {
         fields["second_look"] = json!(true);
     }
