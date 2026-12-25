@@ -113,6 +113,10 @@ struct GivesWay {
 
 impl InputSink for GivesWay {
     fn perform(&self, action: &InputAction) -> Result<(), Rejection> {
+        use InputAction::{Click, DragDown, DragMove, DragUp, Move, RightClick, Scroll};
+        if let Click(to, _) | RightClick(to) | Move(to) | DragDown(to) | DragMove(to) | DragUp(to) | Scroll(to, _) = action {
+            self.marks.takes_pointer(*to);
+        }
         self.sink.perform(action)
     }
 

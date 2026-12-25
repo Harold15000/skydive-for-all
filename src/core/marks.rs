@@ -44,6 +44,9 @@ const CLICK_MARGIN: f64 = 8.0;
 pub const WORKED_PAUSE_MS: f64 = 1_500.0;
 /// The mouse has been still for this long: the hand that was going round something with it has finished.
 pub const HAND_RESTS_MS: f64 = 500.0;
+/// It is moving if it goes this many points in this time, or less: slower than that, or to and fro, it is only resting on the mouse.
+const HAND_GOES: f64 = 8.0;
+const HAND_GOES_MS: f64 = 400.0;
 /// What a click or a key does can take this long to show: an image from just after it may not have it.
 const SHOWS_MS: f64 = 500.0;
 /// A countdown shows its zero this long.
@@ -1205,6 +1208,10 @@ struct State {
     spoke_at: f64,
     /// When they last moved the pointer while they talked.
     pointed_at: Option<f64>,
+    /// Where it was a moment ago in this sentence, and since when.
+    hand: Option<(Point, f64)>,
+    /// The last two places where the app has taken it.
+    taken_to: [Option<Point>; 2],
     /// The last ones that faded, and when, for `keep_marks`.
     gone: Vec<Mark>,
     gone_at: f64,
@@ -2033,6 +2040,28 @@ impl Board {
         self.lock().pointed_at = Some(now);
     }
 
+    /// Where the pointer is, told all the time while they talk, and how many pixels a point has there. The hand that goes round something
+    /// small, or slowly, never goes far enough at once to take control, and it has not stopped.
+    pub fn pointer_is_at(&self, p: Point, point: f64, now: f64) {
+        let mut s = self.lock();
+        let far = |a: Point| (a.x - p.x).hypot(a.y - p.y) / point;
+        let (from, since) = *s.hand.get_or_insert((p, now));
+        let has_gone = far(from) >= HAND_GOES;
+        // It may be the app that has taken it there.
+        if has_gone && !s.taken_to.iter().flatten().any(|to| far(*to) < 2.0) {
+            s.pointed_at = Some(now);
+        }
+        if has_gone || now - since >= HAND_GOES_MS {
+            s.hand = Some((p, now));
+        }
+    }
+
+    /// The app takes the pointer there.
+    pub fn takes_pointer(&self, to: Point) {
+        let mut s = self.lock();
+        s.taken_to = [Some(to), s.taken_to[0]];
+    }
+
     /// They are moving the mouse while they talk: what has to be clicked for them waits until that hand rests.
     pub fn is_pointing(&self, now: f64) -> bool {
         let s = self.lock();
@@ -2424,7 +2453,7 @@ impl Board {
                 return;
             }
             s.prune(now);
-            s.speaking = on;
+            (s.speaking, s.hand) = (on, None);
             if !on {
                 s.spoke_at = now;
             }
@@ -3440,6 +3469,51 @@ which the image does not show (they fade by themselves): circle 640 360 30."
         assert!(board.is_pointing(26.0) && !board.is_pointing(25.0 + HAND_RESTS_MS));
         board.speaking(false, 30.0);
         assert!(!board.is_pointing(31.0) && !board.is_drawing() && !board.hold_takeover(TakeoverMove));
+    }
+
+    #[test]
+    fn a_hand_that_goes_slowly_has_not_stopped_and_one_that_rests_on_the_mouse_has() {
+        let at = |x: f64| Point::new(2000.0 + x, 100.0);
+        let (board, _) = board();
+        // Where it is looked at, each 40 ms: whether it is moving for a second and a half, after the first moment.
+        let goes = |way: &dyn Fn(f64) -> f64, point: f64, from: f64| {
+            board.speaking(false, from);
+            board.speaking(true, from);
+            let is_pointing = |i| {
+                let now = from + 40.0 * f64::from(i);
+                board.pointer_is_at(at(way(now - from) * point), point, now);
+                board.is_pointing(now)
+            };
+            (0..=45).map(is_pointing).skip(8).collect::<Vec<_>>()
+        };
+        for (i, point) in [1.0, 1.5, 2.0].into_iter().enumerate() {
+            let from = 10_000.0 * f64::from(i as u32);
+            // 40 points each second, and an icon, a turn in 0.7 s.
+            assert!(goes(&|ms| 0.04 * ms, point, from).into_iter().all(|yes| yes), "{point}");
+            let round = |ms: f64| 10.0 * (ms / 700.0 * std::f64::consts::TAU).cos();
+            assert!(goes(&round, point, from + 3_000.0).into_iter().all(|yes| yes), "{point}");
+            // It trembles, and it slips a bit while they talk.
+            assert!(!goes(&|ms| 3.0 * (ms / 40.0).cos(), point, from + 6_000.0).into_iter().any(|yes| yes), "{point}");
+            assert!(!goes(&|ms| 0.01 * ms, point, from + 9_000.0).into_iter().any(|yes| yes), "{point}");
+        }
+    }
+
+    #[test]
+    fn where_the_app_takes_the_pointer_is_not_their_hand() {
+        let at = |x: f64| Point::new(2000.0 + x, 100.0);
+        let (board, _) = board();
+        board.speaking(true, 0.0);
+        board.pointer_is_at(at(0.0), 1.0, 40.0);
+        // It drags something: when it is looked at, the next step may be already on its way.
+        for i in 1..=5 {
+            let x = 30.0 * f64::from(i);
+            board.takes_pointer(at(x));
+            board.takes_pointer(at(x + 15.0));
+            board.pointer_is_at(at(x), 1.0, 40.0 + 40.0 * f64::from(i));
+        }
+        assert!(!board.is_pointing(241.0));
+        board.pointer_is_at(at(200.0), 1.0, 280.0);
+        assert!(board.is_pointing(281.0));
     }
 
     #[test]

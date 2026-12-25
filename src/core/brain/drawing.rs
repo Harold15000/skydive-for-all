@@ -118,12 +118,12 @@ impl Inner {
 
     /// Where the pointer is while the user says `ticket`: whether they go round something with it.
     pub(super) fn follow_ink(&self, ticket: u64, p: Point, points: &Points) {
-        let point = match points.iter().find(|(r, ..)| r.contains(p)) {
+        let (point, is_told) = points.iter().find(|(r, ..)| r.contains(p)).map_or((1.0, true), |(_, point, is_told)| (*point, *is_told));
+        self.marks.pointer_is_at(p, point, now_ms());
+        if !is_told {
             // Nobody can tell the model of it.
-            Some((.., false)) => return,
-            Some((_, point, _)) => *point,
-            None => 1.0,
-        };
+            return;
+        }
         self.ink().add(ticket, now_ms(), p, point, &|| self.on_screen(p));
         self.paint_ink(ticket);
     }

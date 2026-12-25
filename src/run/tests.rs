@@ -251,6 +251,40 @@ fn what_is_clicked_for_them_waits_until_the_hand_that_goes_round_something_rests
     }
 }
 
+/// Round something small, or slowly, no move is long enough to take control: only where the pointer is says that they move it.
+#[test]
+fn what_is_clicked_for_them_waits_for_a_hand_that_goes_round_something_small_or_goes_slowly() {
+    use std::f64::consts::TAU;
+    let round = |ms: f64| (10.0 * (ms / 700.0 * TAU).cos(), 10.0 * (ms / 700.0 * TAU).sin());
+    let along = |ms: f64| (0.04 * ms, 0.0);
+    let does_wait = |way: &dyn Fn(f64) -> (f64, f64)| {
+        let (s, mut hands, ticket) = saying(&["click 100 50\ndone"]);
+        let (start, mut is_said) = (now_ms(), false);
+        while now_ms() - start < 1_400.0 {
+            let ms = now_ms() - start;
+            let at = crate::core::geometry::Point::new(200.0 + way(ms).0, 100.0 + way(ms).1);
+            *s.desktop.pointer.lock().unwrap() = Some(at);
+            hands.do_this(super::watch::Raw::Move { at, own: false });
+            if ms > 500.0 && !std::mem::replace(&mut is_said, true) {
+                s.run.bridge.partial("Click on this.", ticket, true);
+            }
+            sleep_ms(16.0);
+        }
+        s.wait_for(EventKind::Instruction);
+        let does_wait = s.sink.0.lock().unwrap().is_empty();
+        // It is still, and the sentence is not over.
+        assert!(until(|| !s.sink.0.lock().unwrap().is_empty()), "{:?}", s.events.lock().unwrap());
+        s.run.bridge.submit("Click on this.", ticket, true, None);
+        s.wait_for(EventKind::Finished);
+        s.run.shutdown();
+        does_wait
+    };
+    for way in [&round as &dyn Fn(f64) -> (f64, f64), &along] {
+        // A computer with too much to do may not look at the pointer for that long, but not always.
+        assert!((0..4).any(|_| does_wait(way)));
+    }
+}
+
 /// Nobody goes round anything after the sentence. From then on, their hand takes control if it goes on.
 #[test]
 fn what_is_clicked_for_them_does_not_wait_for_their_hand_once_they_have_said_it() {
