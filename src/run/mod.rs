@@ -14,7 +14,7 @@ use crate::core::brain::{Brain, BrainOptions, Sent};
 use crate::core::clock::now_ms;
 use crate::core::desktop::Desktop;
 use crate::core::event::Event;
-use crate::core::gate::{Gate, InputSink};
+use crate::core::gate::{Gate, InputAction, InputSink};
 use crate::core::lessons::Lessons;
 use crate::core::log::Log;
 use crate::core::memory::Memory;
@@ -104,6 +104,27 @@ impl Voice {
     }
 }
 
+/// The input of the app, which gives way to the hand of the user. While they talk they can go round something with the mouse, and
+/// what is clicked for them then waits until it is still, as it waits for a key that they hold down.
+struct GivesWay {
+    sink: Arc<dyn InputSink>,
+    marks: Arc<crate::core::marks::Board>,
+}
+
+impl InputSink for GivesWay {
+    fn perform(&self, action: &InputAction) -> Result<(), Rejection> {
+        self.sink.perform(action)
+    }
+
+    fn check_listening(&self) -> Result<(), Rejection> {
+        self.sink.check_listening()
+    }
+
+    fn keys_held(&self) -> bool {
+        self.sink.keys_held() || self.marks.is_pointing(now_ms())
+    }
+}
+
 pub struct Run {
     me: Weak<Run>,
     brain: Brain,
@@ -131,7 +152,7 @@ impl Run {
             parts.model,
             parts.frames,
             parts.desktop,
-            parts.sink,
+            Arc::new(GivesWay { sink: parts.sink, marks: marks.clone() }),
             parts.gate.clone(),
             parts.lessons,
             parts.memory,

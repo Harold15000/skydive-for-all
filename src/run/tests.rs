@@ -138,6 +138,176 @@ fn a_sentence_that_comes_whole_says_what_the_pointer_did() {
     }
 }
 
+/// The hands of the user, with the settings as they come: what they do goes all the way, from what the system hears.
+struct Hands {
+    watch: super::watch::Watch,
+    shell: Arc<crate::app::Shell>,
+    desktop: Arc<FakeDesktop>,
+}
+
+impl Hands {
+    fn of(s: &Session) -> Hands {
+        let shell = crate::app::Shell::new(Box::new(|_| {}), Box::new(|| {}), None, "Right Ctrl");
+        shell.attach(s.run.clone());
+        let watch = super::watch::Watch::new(None, 27, crate::config::Config::default().only_escape);
+        Hands { watch, shell, desktop: s.desktop.clone() }
+    }
+
+    fn do_this(&mut self, raw: super::watch::Raw) {
+        use super::watch::Reaction;
+        for reaction in self.watch.take(raw, now_ms()) {
+            match reaction {
+                Reaction::Stop(why) => self.shell.takeover(why),
+                Reaction::Input(what) => self.shell.user_input(what),
+                Reaction::Talk(_) => {}
+            }
+        }
+    }
+
+    /// They go round something with the mouse, once, while `meanwhile` happens. Each step is long enough to take control. Returns
+    /// the longest that one took.
+    fn go_round(&mut self, meanwhile: impl Fn(i32)) -> f64 {
+        let (mut last, mut longest) = (now_ms(), 0.0f64);
+        for i in 0..=25 {
+            let a = f64::from(i) / 25.0 * std::f64::consts::TAU;
+            let at = crate::core::geometry::Point::new(200.0 + 150.0 * a.cos(), 100.0 + 60.0 * a.sin());
+            *self.desktop.pointer.lock().unwrap() = Some(at);
+            self.do_this(super::watch::Raw::Move { at, own: false });
+            meanwhile(i);
+            sleep_ms(20.0);
+            let now = now_ms();
+            (last, longest) = (now, longest.max(now - last));
+        }
+        longest
+    }
+}
+
+/// A sentence that is still being said and already acts, answered like this.
+fn saying(replies: &[&str]) -> (Session, Hands, Option<u64>) {
+    let s = Session::new(replies);
+    let hands = Hands::of(&s);
+    let ticket = s.run.bridge.hold_for_speech(true);
+    (s, hands, ticket)
+}
+
+#[test]
+fn what_they_go_round_while_they_talk_goes_with_their_words_and_stops_nothing() {
+    let model = Arc::new(ScriptedModel::new(|_| vec!["answer that".into()]));
+    let s = Session::over(model.clone(), None, Arc::new(Memory::in_memory(Os::Windows)));
+    let mut hands = Hands::of(&s);
+    let ticket = s.run.bridge.hold_for_speech(true);
+    // The first words act when their hand is half way.
+    hands.go_round(|i| {
+        if i == 8 {
+            s.run.bridge.partial("What is this", ticket, true);
+        }
+    });
+    assert!(s.run.bridge.submit("What is this?", ticket, true, None));
+    assert!(until(|| s.events.lock().unwrap().iter().any(|e| e.kind.is_terminal())));
+    let end = s.events.lock().unwrap().iter().find(|e| e.kind.is_terminal()).cloned().unwrap();
+    assert_eq!((end.kind, end.reason), (EventKind::Answered, None));
+    let requests = model.requests.lock().unwrap().iter().map(|r| r.to_string()).collect::<Vec<_>>();
+    assert!(requests.last().unwrap().contains("they went round this area with it: "), "{requests:?}");
+    s.run.shutdown();
+}
+
+#[test]
+fn once_they_have_said_it_moving_the_mouse_takes_control() {
+    // The model gets the sentence again when it is over, with what they went round.
+    let (s, mut hands, ticket) = saying(&["wait 9000", "wait 9000"]);
+    s.run.bridge.partial("Wait for this.", ticket, true);
+    s.wait_for(EventKind::Command);
+    hands.go_round(|_| {});
+    assert!(s.events.lock().unwrap().iter().all(|e| !e.kind.is_terminal()), "{:?}", s.events.lock().unwrap());
+    assert!(s.run.bridge.submit("Wait for this.", ticket, true, None));
+    hands.go_round(|_| {});
+    assert_eq!(s.wait_for(EventKind::Stopped).reason, Some(Rejection::TakeoverMove));
+    s.run.shutdown();
+}
+
+/// Without a key to hold down, or on Windows, where the apps do not see it, a click can go out while they are still talking.
+#[test]
+fn what_is_clicked_for_them_waits_until_the_hand_that_goes_round_something_rests() {
+    // Also when only Esc stops: two hands on the same pointer are too many all the same.
+    for only_escape in [false, true] {
+        let (s, mut hands, ticket) = saying(&["click 100 50\ndone"]);
+        hands.watch = super::watch::Watch::new(None, 27, only_escape);
+        let first = hands.go_round(|i| {
+            if i == 4 {
+                s.run.bridge.partial("Click on this.", ticket, true);
+            }
+        });
+        let pause = first.max(hands.go_round(|_| {}));
+        s.wait_for(EventKind::Instruction);
+        // On a computer with too much to do, their hand may have stopped half way.
+        if pause < crate::core::marks::HAND_RESTS_MS / 2.0 {
+            assert!(s.sink.0.lock().unwrap().is_empty(), "only Esc {only_escape}: {:?}", s.sink.0.lock().unwrap());
+        }
+        // It is still, and the sentence is not over.
+        assert!(until(|| !s.sink.0.lock().unwrap().is_empty()), "{:?}", s.events.lock().unwrap());
+        assert!(s.run.bridge.gate.is_speaking());
+        s.run.bridge.submit("Click on this.", ticket, true, None);
+        s.wait_for(EventKind::Finished);
+        s.run.shutdown();
+    }
+}
+
+/// Nobody goes round anything after the sentence. From then on, their hand takes control if it goes on.
+#[test]
+fn what_is_clicked_for_them_does_not_wait_for_their_hand_once_they_have_said_it() {
+    use super::watch::Raw;
+    let is_soon = |_| {
+        // The model gets the sentence again when it is over, with what they went round.
+        let (s, mut hands, ticket) = saying(&["click 100 50\ndone", "click 100 50\ndone"]);
+        hands.go_round(|i| {
+            if i == 4 {
+                s.run.bridge.partial("Click on this.", ticket, true);
+            }
+        });
+        let moved = now_ms();
+        hands.do_this(Raw::Move { at: crate::core::geometry::Point::new(250.0, 150.0), own: false });
+        s.run.bridge.submit("Click on this.", ticket, true, None);
+        assert!(until(|| !s.sink.0.lock().unwrap().is_empty()), "{:?}", s.events.lock().unwrap());
+        let is_soon = now_ms() - moved < crate::core::marks::HAND_RESTS_MS;
+        s.wait_for(EventKind::Finished);
+        s.run.shutdown();
+        is_soon
+    };
+    // A computer with too much to do can take that long by itself, but not always.
+    assert!((0..5).any(is_soon));
+}
+
+#[test]
+fn while_they_talk_anything_else_that_they_do_takes_control() {
+    use super::watch::Raw;
+    let others = [
+        (Raw::Button { own: false }, Rejection::TakeoverClick),
+        (Raw::Wheel { own: false }, Rejection::TakeoverScroll),
+        (Raw::Key { code: 65, down: true, own: false }, Rejection::TakeoverKey),
+    ];
+    for (raw, reason) in others {
+        let (s, mut hands, ticket) = saying(&["wait 5000", "done"]);
+        s.run.bridge.partial("Wait for this", ticket, true);
+        s.wait_for(EventKind::Command);
+        hands.do_this(raw);
+        assert_eq!(s.wait_for(EventKind::Stopped).reason, Some(reason));
+        s.run.shutdown();
+    }
+}
+
+/// What the app drags would go with their hand.
+#[test]
+fn with_the_button_held_down_for_them_moving_the_mouse_takes_control_though_they_talk() {
+    use crate::core::gate::InputAction;
+    let (s, mut hands, ticket) = saying(&["hold 100 50\nwait 5000", "done"]);
+    s.run.bridge.partial("Take this and", ticket, true);
+    assert!(until(|| s.run.bridge.gate.is_holding()), "{:?}", s.events.lock().unwrap());
+    hands.go_round(|_| {});
+    assert_eq!(s.wait_for(EventKind::Stopped).reason, Some(Rejection::TakeoverMove));
+    assert!(matches!(s.sink.0.lock().unwrap().last(), Some(InputAction::DragUp(_))));
+    s.run.shutdown();
+}
+
 #[test]
 fn holding_the_key_gives_a_task() {
     use crate::core::talk::TalkGesture;

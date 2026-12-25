@@ -62,6 +62,13 @@ const MOST_WIDTH: f64 = 40.0;
 /// Usual times, in milliseconds.
 const DRAW_MS: f64 = 1_000.0;
 const BEAT_MS: f64 = 1_100.0;
+const MARCH_MS: f64 = 600.0;
+
+/// How long the dashes of a line that advances are, and the gaps between them, for one of this width: their round ends take part of
+/// the gaps.
+pub fn dash(width: f64) -> (f64, f64) {
+    ((2.4 * width).max(8.0), (2.6 * width).max(9.0))
+}
 
 /// The options, with every name they are understood by.
 const KEYS: [(&str, &str); 14] = [
@@ -156,6 +163,11 @@ impl Style {
         (self.anim == Some(Anim::Pulse)).then(|| self.time.unwrap_or(BEAT_MS).max(300.0))
     }
 
+    /// How long the dashes of a line that advances take to go by.
+    pub fn march(&self) -> Option<f64> {
+        (self.anim == Some(Anim::March)).then(|| self.time.unwrap_or(MARCH_MS).max(100.0))
+    }
+
     /// Never still.
     pub fn is_endless(&self) -> bool {
         matches!(self.anim, Some(Anim::Pulse | Anim::March))
@@ -187,20 +199,50 @@ impl Glide {
         self.from + if self.repeats { REST_MS } else { self.ms }
     }
 
+    /// How much of its path it has gone by `now`: all of it is 1, and more if it has started again.
+    fn gone(&self, now: f64) -> f64 {
+        let gone = ((now.min(self.until()) - self.from) / self.ms.max(1.0)).max(0.0);
+        // Starting and stopping softly, unless it goes round and round.
+        let softly = |t: f64| t * t * (3.0 - 2.0 * t);
+        if self.repeats { gone } else { softly(gone.min(1.0)) }
+    }
+
     /// Where it is at `now`, always at the same speed.
     pub fn at(&self, now: f64) -> Point {
-        let gone = ((now.min(self.until()) - self.from) / self.ms.max(1.0)).max(0.0);
-        let t = if self.repeats { gone.fract() } else { gone.min(1.0) };
-        // Starting and stopping softly, unless it goes round and round.
-        let t = if self.repeats { t } else { t * t * (3.0 - 2.0 * t) };
-        along(&self.path, t)
+        let gone = self.gone(now);
+        along(&self.path, if self.repeats { gone.fract() } else { gone })
     }
+
+    /// The line that it goes by between two moments, with the corners of its path.
+    pub fn way(&self, from: f64, to: f64) -> Vec<Point> {
+        let (first, last) = (self.gone(from), self.gone(to));
+        if last - first >= 1.0 {
+            return self.path.clone();
+        }
+        let all: f64 = self.path.windows(2).map(length).sum();
+        let ends = self.path.windows(2).scan(0.0, |far, s| {
+            *far += length(s);
+            Some((*far / all, s[1]))
+        });
+        // Each one, and how much of the path there is up to it.
+        let corners: Vec<(f64, Point)> = self.path.first().map(|p| (0.0, *p)).into_iter().chain(ends).collect();
+        let mut way = vec![self.at(from)];
+        for round in [first.floor(), first.floor() + 1.0] {
+            way.extend(corners.iter().filter(|(at, _)| first < round + at && round + at <= last).map(|(_, p)| *p));
+        }
+        way.push(self.at(to));
+        way.dedup();
+        way
+    }
+}
+
+fn length(s: &[Point]) -> f64 {
+    (s[1].x - s[0].x).hypot(s[1].y - s[0].y)
 }
 
 /// The point at a fraction `t` of the length of a line.
 pub fn along(path: &[Point], t: f64) -> Point {
     let Some(first) = path.first() else { return Point::new(0.0, 0.0) };
-    let length = |s: &[Point]| (s[1].x - s[0].x).hypot(s[1].y - s[0].y);
     let mut left = path.windows(2).map(length).sum::<f64>() * t.clamp(0.0, 1.0);
     for s in path.windows(2) {
         let len = length(s);
@@ -255,6 +297,15 @@ mod tests {
         assert_eq!(round.at(3500.0), Point::new(50.0, 0.0));
         // After a while it rests, wherever it is.
         assert_eq!((round.at(1000.0 + REST_MS + 500.0), round.at(1000.0 + REST_MS + 900.0)), (round.at(1000.0 + REST_MS), round.at(1000.0 + REST_MS)));
+        // Between two moments it goes by the corners that there are.
+        let (start, corner, end) = (Point::new(0.0, 0.0), Point::new(100.0, 0.0), Point::new(100.0, 100.0));
+        assert_eq!(once.way(0.0, 9000.0), [start, corner, end]);
+        assert_eq!(round.way(1500.0, 1900.0), [Point::new(50.0, 0.0), Point::new(90.0, 0.0)]);
+        assert_eq!(round.way(1500.0, 2500.0), [Point::new(50.0, 0.0), corner, Point::new(100.0, 50.0)]);
+        assert_eq!(round.way(2500.0, 3500.0), [Point::new(100.0, 50.0), end, start, Point::new(50.0, 0.0)]);
+        // Also if it is back at the start right then.
+        assert_eq!(round.way(2500.0, 3000.0), [Point::new(100.0, 50.0), end, start]);
+        assert_eq!(round.way(1500.0, 8000.0), round.path);
         assert_eq!(along(&[Point::new(7.0, 7.0)], 0.5), Point::new(7.0, 7.0));
         assert_eq!(along(&[], 0.5), Point::new(0.0, 0.0));
     }

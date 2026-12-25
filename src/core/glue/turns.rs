@@ -1,0 +1,776 @@
+//! What happens to the marks one image after another, as their thread does it but with the clock of the test: it is the same in a slow
+//! computer as in a quick one. The images do not have the marks, as on Windows and the Mac, or they have them as they were a bit
+//! before, as on Linux.
+
+mod after;
+
+use std::collections::VecDeque;
+
+use super::object::tests::{around, scene};
+use super::print::tests::{blank, fill, page, paint};
+use super::tests::{Paper, is_around};
+use super::*;
+use crate::core::marks::{COPIED_MS, Extra, Seen, Shape, Shown, UserStep, out_of_date};
+use crate::core::screen::Frame;
+use crate::core::style::Style;
+use crate::overlay::Fonts;
+
+const DISPLAY: Rect = Rect::new(0.0, 0.0, 1280.0, 720.0);
+/// How long an image is on the screen, how soon there may be another one, and how long after it comes it is looked at.
+const EVERY_MS: f64 = 16.0;
+const AT_ONCE_MS: f64 = 1.0;
+const AFTER_MS: f64 = 5.0;
+/// How often there is an image when only what the app draws moves.
+const SELDOM_MS: f64 = 500.0;
+/// How many images late the marks come out in them.
+const LAGS: [usize; 3] = [0, 1, 3];
+
+/// The captures of the screen of a test.
+#[derive(Default)]
+struct Captures(Mutex<Option<(Arc<Bgra>, f64)>>);
+
+impl FrameSource for Captures {
+    fn latest(&self) -> Option<Arc<Frame>> {
+        let (image, at) = self.0.lock().unwrap().clone()?;
+        Some(Arc::new(Frame::from_capture(image, DISPLAY, at)))
+    }
+
+    fn checked_at(&self) -> f64 {
+        f64::INFINITY
+    }
+}
+
+struct Desk {
+    board: Arc<Board>,
+    glue: Arc<Glue>,
+    followed: Followed,
+    captures: Arc<Captures>,
+    frames: Arc<dyn FrameSource>,
+    /// What paints the marks in the images, and how many images late.
+    paper: Option<(Arc<Paper>, usize)>,
+    /// The marks as they were in each of the last images, and when.
+    given: VecDeque<(f64, Vec<Shown>)>,
+    /// The ones that the last image has.
+    painted: Option<(f64, Vec<Shown>)>,
+    /// What there is on the screen besides the marks.
+    page: Bgra,
+    is_new_page: bool,
+    now: f64,
+    looked_at: f64,
+    woken: f64,
+}
+
+impl Desk {
+    /// Where the marks do not come out in the captures.
+    fn bare(page: Bgra) -> Desk {
+        Desk::with(page, None)
+    }
+
+    /// Where they do, that many images late. None without letters to paint them with.
+    fn painted(page: Bgra, lag: usize) -> Option<Desk> {
+        Some(Desk::with(page, Some((Arc::new(Paper(Fonts::load().ok()?)), lag))))
+    }
+
+    fn with(page: Bgra, paper: Option<(Arc<Paper>, usize)>) -> Desk {
+        let (board, captures) = (Board::new(), Arc::new(Captures::default()));
+        if let Some((paper, _)) = &paper {
+            board.set_view(paper.clone());
+        }
+        let mut desk = Desk {
+            glue: follower(&board, &*captures),
+            followed: Followed::default(),
+            frames: captures.clone(),
+            board,
+            captures,
+            paper,
+            given: VecDeque::new(),
+            painted: None,
+            page,
+            is_new_page: true,
+            now: 10_000.0,
+            looked_at: 0.0,
+            woken: 0.0,
+        };
+        desk.tick();
+        desk
+    }
+
+    /// The next image: it only comes if it is not the same as the last one.
+    fn tick(&mut self) {
+        self.next(true);
+    }
+
+    /// Time goes by. While only what the app draws moves, there is hardly an image, as in the captures when nobody looks.
+    fn run(&mut self, ms: f64) {
+        for _ in 0..(ms / EVERY_MS) as usize {
+            let is_glanced = self.glue.pause(DISPLAY, self.now) > 0.0;
+            self.next(!is_glanced || self.now - self.looked_at >= SELDOM_MS);
+        }
+    }
+
+    /// `is_looked_at`: something is made of what there is on the screen.
+    fn next(&mut self, is_looked_at: bool) {
+        let lag = self.paper.as_ref().map_or(0, |(_, lag)| *lag);
+        // What is painted when nothing else moves does not wait for anything.
+        let is_at_once = lag == 0 && self.glue.lock().is_poked;
+        self.now += if is_at_once { AT_ONCE_MS } else { EVERY_MS };
+        self.given.push_back((self.now, self.board.snapshot(self.now)));
+        while self.given.len() > lag + 1 {
+            self.given.pop_front();
+        }
+        let (at, marks) = self.given[0].clone();
+        let is_as_it_was = |(then, was): &(f64, Vec<Shown>)| *was == marks && out_of_date(was, *then) > at;
+        let is_painted = self.paper.is_some() && !self.painted.as_ref().is_some_and(is_as_it_was);
+        if is_looked_at && (std::mem::take(&mut self.is_new_page) || is_painted) {
+            self.looked_at = self.now;
+            let image = match &self.paper {
+                Some((paper, _)) => paper.over(self.page.clone(), &marks, at),
+                None => self.page.clone(),
+            };
+            self.painted = Some((at, marks));
+            let mut last = self.captures.0.lock().unwrap();
+            if last.as_ref().is_none_or(|(last, _)| **last != image) {
+                let (image, composed) = (Arc::new(image), self.now - COPIED_MS);
+                *last = Some((image.clone(), composed));
+                self.glue.see(&image, DISPLAY, composed);
+            }
+        }
+        let clock = self.now + AFTER_MS;
+        let (news, is_changed) = self.glue.wait(Some(0.0));
+        let is_time = self.followed.rests(&self.glue, self.woken).is_some_and(|ms| self.woken + ms <= clock);
+        if !news.is_empty() || is_changed || is_time {
+            self.followed.turn(&self.glue, &self.board, &self.frames, news, &|| clock);
+            self.woken = clock;
+        }
+    }
+
+    fn show(&mut self, page: Bgra) {
+        (self.page, self.is_new_page) = (page, true);
+        self.tick();
+    }
+
+    /// The model draws it, on the screen as it is: it sees it without marks.
+    fn draw(&self, name: &str, shape: Shape, options: &str) -> u64 {
+        let mut style = Style { stay: Some(600_000.0), ..Style::default() };
+        options.split_whitespace().for_each(|w| style.read(w));
+        let seen = Seen { image: Arc::new(self.page.clone()), at: self.now, display: DISPLAY, cover: None };
+        self.board.draw(Some(name), shape, Extra { style, seen: Some(seen), ..Extra::default() }, self.now)
+    }
+
+    /// Somebody has to look if what the step waits for a click on is still in its place.
+    fn has_to_look(&self) -> bool {
+        self.board.worked_instead(self.now) || self.board.target(self.now).is_some_and(|t| t.is_worked)
+    }
+
+    /// How far a mark is from where it was drawn. None if it is not seen.
+    fn at(&self, id: u64) -> Option<(i32, i32)> {
+        let mark = self.board.visible(self.now).into_iter().find(|m| m.id == id)?;
+        (!mark.away).then_some((mark.moved.x.round() as i32, mark.moved.y.round() as i32))
+    }
+}
+
+/// Lines above and below, and nothing in the middle.
+fn lines() -> Bgra {
+    let mut image = blank(1280, 720);
+    paint(&mut image, Rect::new(80.0, 20.0, 1100.0, 120.0), (80, 20), 3);
+    paint(&mut image, Rect::new(80.0, 600.0, 1100.0, 100.0), (80, 600), 4);
+    image
+}
+
+const VIEW: Rect = Rect::new(80.0, 60.0, 1100.0, 600.0);
+
+/// A page with a gap in the middle, scrolled that far, in a browser that is still.
+fn gap(from: i32) -> Bgra {
+    let mut image = page(1280, 720, 0, 9);
+    fill(&mut image, VIEW.inset(-8.0), [90, 90, 95]);
+    paint(&mut image, VIEW, (80, 60 - from), 3);
+    if let Some(gap) = Rect::new(VIEW.x, VIEW.y + 200.0 - f64::from(from), VIEW.w, 220.0).intersection(&VIEW) {
+        fill(&mut image, gap, [250; 3]);
+    }
+    image
+}
+
+/// Places of that page: on its words, and on the gap.
+const WORDS: Point = Point::new(545.0, 565.0);
+const GAP: Point = Point::new(545.0, 365.0);
+
+fn box_at(at: Point) -> Rect {
+    Rect::new(at.x - 45.0, at.y - 25.0, 90.0, 50.0)
+}
+
+/// All of them at once: each one has a screen of its own.
+fn each<T: Send>(cases: impl IntoIterator<Item = T>, check: impl Fn(T) -> Result<(), String> + Sync) {
+    let wrong: Vec<String> = std::thread::scope(|scope| {
+        let check = &check;
+        let all: Vec<_> = cases.into_iter().map(|case| scope.spawn(move || check(case))).collect();
+        all.into_iter().filter_map(|t| t.join().unwrap().err()).collect()
+    });
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+fn is(what: String, at: Option<(i32, i32)>, expected: (i32, i32)) -> Result<(), String> {
+    if at == Some(expected) { Ok(()) } else { Err(format!("{what}: {at:?} and not {expected:?}")) }
+}
+
+/// «A bit to the right»: the model draws it again with the same name, and the last image still has the old one.
+#[test]
+fn a_mark_that_takes_the_place_of_another_one_stays_where_it_is_drawn() {
+    let cases = ["stick=page", "stick=object"].into_iter().flat_map(|stick| LAGS.map(|lag| (stick, lag)));
+    each(cases, |(stick, lag)| {
+        let Some(mut desk) = Desk::painted(lines(), lag) else { return Ok(()) };
+        desk.draw("a", Shape::Box(Rect::new(560.0, 360.0, 160.0, 90.0)), stick);
+        desk.run(2_500.0);
+        let id = desk.draw("a", Shape::Box(Rect::new(580.0, 370.0, 160.0, 90.0)), stick);
+        desk.run(1_500.0);
+        is(format!("{stick}, {lag} images late"), desk.at(id), (0, 0))
+    });
+}
+
+#[test]
+fn every_figure_goes_with_the_page_as_far_as_the_page() {
+    let figures = |at: Point| {
+        [
+            ("a circle", Shape::Circle { center: at, r: 40.0 }, ""),
+            ("a box", Shape::Box(box_at(at)), ""),
+            ("a box that beats", Shape::Box(box_at(at)), "anim=pulse"),
+            ("a box whose line advances", Shape::Box(box_at(at)), "anim=march"),
+            ("a solid box", Shape::Box(box_at(at)), "fill=yes"),
+            ("a soft box", Shape::Box(box_at(at)), "fill=soft"),
+            ("a highlight", Shape::Highlight(box_at(at)), ""),
+            ("an arrow", Shape::Arrow { from: Point::new(at.x - 150.0, at.y), to: at }, ""),
+            ("a point", Shape::Point { at, label: None }, ""),
+            ("a callout", Shape::Callout { at, text: "Write here".into() }, ""),
+            ("letters", Shape::Text { at, text: "Write here".into() }, "size=30"),
+            ("a step", Shape::Step { at, n: 1, text: Some("Write here".into()) }, ""),
+        ]
+    };
+    let on_both = [("words", WORDS), ("a gap", GAP)].into_iter().flat_map(|(on, at)| figures(at).map(|figure| (on, figure)));
+    let cases = on_both.flat_map(|(on, figure)| {
+        // One that is still and one that moves are enough for the rest.
+        let lags = if ["a box", "a box that beats"].contains(&figure.0) { &LAGS[..] } else { &LAGS[1..2] };
+        lags.iter().map(move |lag| (on, figure.clone(), *lag))
+    });
+    each(cases, |(on, (name, shape, options), lag)| {
+        let Some(mut desk) = Desk::painted(gap(0), lag) else { return Ok(()) };
+        let id = desk.draw("a", shape, options);
+        desk.run(2_300.0);
+        // At once, and little by little.
+        desk.show(gap(30));
+        desk.run(700.0);
+        is(format!("{name} on {on}, {lag} images late, at once"), desk.at(id), (0, -30))?;
+        for from in (30..=100).step_by(14) {
+            desk.show(gap(from));
+            is(format!("{name} on {on}, {lag} images late, scrolled {from}"), desk.at(id), (0, -from))?;
+        }
+        desk.run(700.0);
+        is(format!("{name} on {on}, {lag} images late, little by little"), desk.at(id), (0, -100))
+    });
+}
+
+/// One that beats, and another one that goes by, so big that it hides the same words.
+#[test]
+fn what_beats_or_goes_along_a_path_is_not_the_page() {
+    each(LAGS, |lag| {
+        let Some(mut desk) = Desk::painted(page(1280, 720, 1000, 1), lag) else { return Ok(()) };
+        assert_eq!(desk.glue.pause(DISPLAY, desk.now), 0.0, "nothing is drawn");
+        let (at, from) = (Point::new(460.0, 315.0), Point::new(300.0, 315.0));
+        let id = desk.draw("beats", Shape::Circle { center: at, r: 40.0 }, "anim=pulse fill=soft time=0.4 width=8");
+        desk.draw("dot", Shape::Circle { center: from, r: 75.0 }, "fill=solid stick=screen");
+        desk.board.glide("dot", &[from, Point::new(620.0, 315.0)], 500.0, true, desk.now);
+        for i in 0..100 {
+            desk.tick();
+            is(format!("{lag} images late, image {i}"), desk.at(id), (0, 0))?;
+        }
+        assert!(desk.glue.pause(DISPLAY, desk.now) > 0.0, "only what the app draws moves");
+        assert!(desk.glue.own(DISPLAY, desk.now).iter().any(|r| r.contains(at)));
+        for i in 1..12 {
+            desk.show(page(1280, 720, 1000 + 9 * i, 1));
+            is(format!("{lag} images late, the page {i}"), desk.at(id), (0, -9 * i))?;
+        }
+        assert_eq!(desk.glue.pause(DISPLAY, desk.now), 0.0, "the page moves");
+        Ok(())
+    });
+}
+
+/// Light and with a thick border, it comes out in each image where the thing was a bit before.
+#[test]
+fn what_is_drawn_over_a_thing_does_not_hide_where_it_goes() {
+    let way = |i: u32| (150.0 + 4.0 * f64::from(i), 135.0, 50.0);
+    let on = |thing: (f64, f64, f64)| {
+        // The images are three times smaller than the desktop.
+        let (r, k) = (around(thing), DISPLAY.w / 480.0);
+        Shape::Box(Rect::new(r.x * k, r.y * k, r.w * k, r.h * k))
+    };
+    each(LAGS, |lag| {
+        let Some(mut desk) = Desk::painted(scene(480, 270, Some(way(0))), lag) else { return Ok(()) };
+        let id = desk.draw("a", on(way(0)), "stick=object fill=soft width=8 color=blue");
+        for i in 0..=40 {
+            desk.show(scene(480, 270, Some(way(i))));
+            desk.run(2.0 * EVERY_MS);
+            desk.at(id).ok_or(format!("{lag} images late, it blinks: {i}"))?;
+        }
+        let mark = desk.board.visible(desk.now).remove(0);
+        if !is_around(&mark, way(40)) {
+            return Err(format!("{lag} images late: {:?} and not {:?}", mark.placed(desk.now).subject(), on(way(40))));
+        }
+        // One that hides it all does not know where it goes: it stays.
+        desk.board.clear(desk.now);
+        let id = desk.draw("b", on(way(40)), "stick=object fill=yes");
+        for i in 0..60 {
+            desk.tick();
+            desk.at(id).ok_or(format!("{lag} images late, all of it hidden, it blinks: {i}"))?;
+        }
+        Ok(())
+    });
+}
+
+/// Each move of a mark is one more image, and in it another one can move: with nothing that moves below, all of them stop.
+#[test]
+fn several_marks_on_still_things_stop_moving() {
+    each(LAGS, |lag| {
+        let Some(mut desk) = Desk::painted(page(1280, 720, 1000, 1), lag) else { return Ok(()) };
+        for (name, x) in [("a", 150.0), ("b", 400.0), ("c", 650.0)] {
+            desk.draw(name, Shape::Box(Rect::new(x, 240.0, 120.0, 60.0)), "stick=object");
+        }
+        desk.run(2_000.0);
+        let last = |desk: &Desk| desk.captures.0.lock().unwrap().as_ref().map(|(_, at)| *at);
+        let before = last(&desk);
+        desk.run(2_000.0);
+        if last(&desk) == before { Ok(()) } else { Err(format!("{lag} images late, the last one was at {before:?} and then {:?}", last(&desk))) }
+    });
+}
+
+#[test]
+fn with_nothing_to_follow_no_image_is_kept() {
+    let mut desk = Desk::bare(page(1280, 720, 1000, 1));
+    let id = desk.draw("a", Shape::Circle { center: Point::new(460.0, 315.0), r: 40.0 }, "");
+    desk.show(page(1280, 720, 1010, 1));
+    is("the page".into(), desk.at(id), (0, -10)).unwrap();
+    let is_kept = |desk: &Desk| {
+        let image = Arc::new(page(1280, 720, 1020, 1));
+        desk.glue.see(&image, DISPLAY, desk.now);
+        Arc::strong_count(&image) > 1
+    };
+    assert!(is_kept(&desk));
+    desk.board.clear(desk.now);
+    desk.tick();
+    assert!(!is_kept(&desk));
+}
+
+#[test]
+fn a_mark_on_a_gap_stays_when_the_one_around_it_is_erased() {
+    let around = Rect::new(400.0, 250.0, 460.0, 330.0);
+    let all = [
+        ("a spotlight", Shape::Spotlight(around), ""),
+        ("a soft box", Shape::Box(around), "color=red fill=soft"),
+        ("a solid box", Shape::Box(around), "color=red fill=yes"),
+    ];
+    each(all.into_iter().flat_map(|of| LAGS.map(|lag| (of.clone(), lag))), |((name, shape, options), lag)| {
+        let Some(mut desk) = Desk::painted(lines(), lag) else { return Ok(()) };
+        desk.draw("around", shape, options);
+        let id = desk.draw("inside", Shape::Circle { center: Point::new(620.0, 410.0), r: 40.0 }, "color=blue");
+        desk.run(2_500.0);
+        is(format!("{name}, {lag} images late, before"), desk.at(id), (0, 0))?;
+        desk.board.erase("around", desk.now);
+        desk.run(1_000.0);
+        // Something else changes, far from it.
+        let mut page = lines();
+        page.fill_rect(Rect::new(1220.0, 660.0, 2.0, 20.0), 0, 0, 0);
+        desk.show(page);
+        desk.run(500.0);
+        is(format!("{name}, {lag} images late"), desk.at(id), (0, 0))
+    });
+}
+
+#[test]
+fn a_figure_that_goes_by_does_not_take_what_it_goes_over() {
+    let cases = [("words", WORDS), ("a gap", GAP)].into_iter().flat_map(|on| LAGS.map(|lag| (on, lag)));
+    each(cases, |((on, at), lag)| {
+        let Some(mut desk) = Desk::painted(gap(0), lag) else { return Ok(()) };
+        // It is over the place when the mark is drawn, and goes and comes back.
+        desk.draw("ball", Shape::Circle { center: at, r: 75.0 }, "fill=yes color=blue stick=screen");
+        desk.board.glide("ball", &[at, Point::new(at.x + 320.0, at.y)], 500.0, true, desk.now);
+        let id = desk.draw("a", Shape::Circle { center: at, r: 40.0 }, "color=red");
+        for i in 0..130 {
+            desk.tick();
+            is(format!("on {on}, {lag} images late, image {i}"), desk.at(id), (0, 0))?;
+        }
+        // The page goes at the same time.
+        for from in (1..=100).step_by(3) {
+            desk.show(gap(from));
+            is(format!("on {on}, {lag} images late, scrolled {from}"), desk.at(id), (0, -from))?;
+        }
+        desk.run(800.0);
+        is(format!("on {on}, {lag} images late, the page goes"), desk.at(id), (0, -100))
+    });
+}
+
+/// A blank page with text in some parts of it: where each one is, where the corner of its text is, and what it says.
+fn text(parts: &[(Rect, By, u32)]) -> Bgra {
+    let mut image = blank(1280, 720);
+    parts.iter().for_each(|(part, corner, what)| paint(&mut image, *part, *corner, *what));
+    image
+}
+
+/// Its things go to the left, between two texts that are still.
+fn carousel(x: i32) -> Bgra {
+    let strip = (Rect::new(80.0, 260.0, 1100.0, 90.0), (80 - x, 260), 5);
+    text(&[(Rect::new(80.0, 40.0, 1100.0, 180.0), (80, 40), 3), strip, (Rect::new(80.0, 560.0, 1100.0, 140.0), (80, 560), 4)])
+}
+
+/// What is below goes further down, as when a section opens or a line is added.
+fn opened(down: i32) -> Bgra {
+    let from = 360 + down;
+    let below = (Rect::new(80.0, f64::from(from), 1100.0, f64::from(720 - from)), (80, from), 4);
+    text(&[(Rect::new(80.0, 40.0, 1100.0, 160.0), (80, 40), 3), below])
+}
+
+/// A list that goes up, beside a column that is still.
+fn list(up: i32) -> Bgra {
+    text(&[(Rect::new(20.0, 40.0, 260.0, 200.0), (0, 40), 3), (Rect::new(420.0, 20.0, 840.0, 680.0), (400, 20 - up), 6)])
+}
+
+/// Two parts with something else each time, one at each side.
+fn panels(what: i32) -> Bgra {
+    let part = |x: i32, seed: i32| (Rect::new(f64::from(x), 200.0, 300.0, 300.0), (x - 30, 200), (seed + what) as u32);
+    let still = |y: i32, seed: u32| (Rect::new(80.0, f64::from(y), 1100.0, 120.0), (80, y), seed);
+    text(&[still(40, 3), part(60, 10), part(900, 50), still(560, 4)])
+}
+
+/// A page that goes by behind a panel that is still.
+fn panel(up: i32) -> Bgra {
+    let mut image = page(1280, 720, up, 9);
+    let area = Rect::new(800.0, 300.0, 400.0, 300.0);
+    fill(&mut image, area.inset(-2.0), [90, 90, 95]);
+    paint(&mut image, area, (780, 300), 3);
+    fill(&mut image, Rect::new(800.0, 400.0, 400.0, 200.0), [250; 3]);
+    image
+}
+
+/// A page with nothing in its first lines, below a title that is always there: nothing says where one ends and the other begins.
+fn titled(up: i32) -> Bgra {
+    text(&[(Rect::new(80.0, 50.0, 1100.0, 670.0), (80, 200 - up), 4), (Rect::new(80.0, 10.0, 1100.0, 30.0), (80, 10), 3)])
+}
+
+/// A page with a gap below more lines that are always there. It goes back, and what was above the gap comes out.
+fn goes_back(down: i32) -> Bgra {
+    let view = Rect::new(80.0, 100.0, 1100.0, 620.0);
+    let mut image = text(&[(view, (80, down - 200), 4)]);
+    if let Some(gap) = Rect::new(80.0, 100.0 + f64::from(down), 1100.0, 220.0).intersection(&view) {
+        fill(&mut image, gap, [250; 3]);
+    }
+    paint(&mut image, Rect::new(80.0, 10.0, 1100.0, 80.0), (80, 10), 3);
+    image
+}
+
+/// A column of text in the middle of a page, and a name in its corner that is always there.
+fn column(up: i32) -> Bgra {
+    text(&[(Rect::new(400.0, 60.0, 500.0, 660.0), (380, 60 - up), 4), (Rect::new(20.0, 10.0, 130.0, 30.0), (0, 10), 3)])
+}
+
+/// The end of a page, beside a column that is always there.
+fn end(up: i32) -> Bgra {
+    let last = (Rect::new(420.0, 20.0, 840.0, f64::from(380 - up)), (400, 20 - up), 6);
+    text(&[(Rect::new(20.0, 20.0, 260.0, 680.0), (0, 20), 3), last])
+}
+
+/// Below some lines that are always there, a part of a page goes to the left, and after six steps the page goes up.
+fn strip(step: i32) -> Bgra {
+    let (left, up) = (12 * step.min(6), 20 * (step - 6).max(0));
+    let of = |x: i32, y: i32, w: f64, seed: u32| (Rect::new(80.0, f64::from(y - up), w, 80.0), (x, y - up), seed);
+    text(&[(Rect::new(80.0, 10.0, 1100.0, 130.0), (80, 10), 3), of(80 - left, 240, 400.0, 5), of(80, 620, 1100.0, 4)])
+}
+
+/// Two columns of a wide page that goes to the left, below a title that is always there.
+fn wide(left: i32) -> Bgra {
+    let first = (Rect::new(80.0, 100.0, f64::from(400 - left), 600.0), (80 - left, 100), 4);
+    let second = (Rect::new(f64::from(800 - left), 100.0, f64::from(380 + left), 600.0), (760 - left, 100), 5);
+    text(&[(Rect::new(80.0, 10.0, 1100.0, 60.0), (80, 10), 3), first, second])
+}
+
+/// Nothing is in the place itself, and there are things that go and things that do not: it is with the ones that it is among.
+#[test]
+fn a_mark_on_a_blank_goes_only_with_what_it_is_on() {
+    type Case = (&'static str, (f64, f64), fn(i32) -> Bgra, &'static [i32], (i32, i32));
+    let cases: [Case; 19] = [
+        ("a carousel above it", (500.0, 430.0), carousel, &[12, 24, 36, 48, 60, 72, 84, 96], (0, 0)),
+        ("a strip above it, that is the nearest", (200.0, 400.0), strip, &[1, 2, 3, 4, 5, 6], (0, 0)),
+        ("a strip beside it", (700.0, 255.0), strip, &[1, 2, 3, 4, 5, 6], (0, 0)),
+        ("a strip above it, and then the page", (200.0, 400.0), strip, &[1, 2, 3, 4, 5, 6, 7, 8], (0, -40)),
+        ("a strip beside it, and then the page", (700.0, 255.0), strip, &[1, 2, 3, 4, 5, 6, 7, 8], (0, -40)),
+        ("a page that goes to the side", (600.0, 380.0), wide, &[30, 60, 90], (-90, 0)),
+        ("what opens below it", (500.0, 230.0), opened, &[24], (0, 0)),
+        ("what opens below it little by little", (500.0, 230.0), opened, &[12, 30, 60, 90, 120], (0, 0)),
+        ("what opens below it and closes", (500.0, 230.0), opened, &[12, 60, 120, 60, 0], (0, 0)),
+        ("a list beside it", (60.0, 420.0), list, &[24, 48, 72, 96, 120, 144], (0, 0)),
+        ("two panels that change", (560.0, 320.0), panels, &[1, 2, 3], (0, 0)),
+        ("the page behind its panel", (950.0, 480.0), panel, &[20, 40, 60, 80], (0, 0)),
+        ("the page below a title", (500.0, 90.0), titled, &[10, 20, 30, 38], (0, -38)),
+        ("the page goes back below some lines", (500.0, 130.0), goes_back, &[15, 30, 45, 60, 75, 90, 105, 120], (0, 120)),
+        ("the page goes back, and only its margin is there", (42.0, 120.0), goes_back, &[15, 30, 45, 60, 75, 90, 105, 120], (0, 120)),
+        ("the page at once below some lines", (500.0, 130.0), goes_back, &[120], (0, 120)),
+        ("the margin of a page", (100.0, 400.0), column, &[25, 50, 75, 100], (0, -100)),
+        ("the end of a page", (600.0, 470.0), end, &[30, 60, 90], (0, -90)),
+        ("the end of a page at once", (600.0, 470.0), end, &[90], (0, -90)),
+    ];
+    each(cases.iter().flat_map(|case| [None, Some(1)].map(|lag| (case, lag))), |((name, at, page, steps, expected), lag)| {
+        let desk = lag.map_or_else(|| Some(Desk::bare(page(0))), |lag| Desk::painted(page(0), lag));
+        let Some(mut desk) = desk else { return Ok(()) };
+        let id = desk.draw("a", Shape::Box(Rect::new(at.0, at.1, 90.0, 50.0)), "");
+        desk.run(2_500.0);
+        is(format!("{name}, before, painted {lag:?}"), desk.at(id), (0, 0))?;
+        for step in *steps {
+            desk.show(page(*step));
+            desk.run(50.0);
+        }
+        desk.run(800.0);
+        is(format!("{name}, painted {lag:?}"), desk.at(id), *expected)
+    });
+}
+
+/// What the app itself hides when the mark is drawn is not nothing.
+#[test]
+fn a_mark_on_words_that_another_one_hides_goes_with_the_page() {
+    each(LAGS, |lag| {
+        let Some(mut desk) = Desk::painted(gap(0), lag) else { return Ok(()) };
+        desk.draw("cover", Shape::Box(Rect::new(440.0, 515.0, 220.0, 110.0)), "fill=yes color=blue");
+        let id = desk.draw("a", Shape::Circle { center: WORDS, r: 40.0 }, "color=red");
+        desk.run(2_500.0);
+        is(format!("{lag} images late, below it"), desk.at(id), (0, 0))?;
+        desk.board.erase("cover", desk.now);
+        desk.run(1_000.0);
+        is(format!("{lag} images late, without it"), desk.at(id), (0, 0))?;
+        desk.show(gap(30));
+        desk.run(800.0);
+        is(format!("{lag} images late, the page goes"), desk.at(id), (0, -30))
+    });
+}
+
+/// A button in a wide gap, with lines of words that far above it and below it. `up`: how far the page has gone.
+fn button(far: i32, up: i32) -> Bgra {
+    let mut image = blank(1280, 720);
+    let at = Rect::new(560.0, f64::from(340 - up), 160.0, 40.0);
+    for (top, seed) in [(at.y as i32 - far - 100, 3), (at.max_y() as i32 + far, 4)] {
+        paint(&mut image, Rect::new(80.0, f64::from(top), 1100.0, 100.0), (80, top), seed);
+    }
+    fill(&mut image, at, [200, 110, 30]);
+    // Its letters.
+    for i in 0..8 {
+        fill(&mut image, Rect::new(590.0 + 12.0 * f64::from(i), at.y + 13.0, 6.0, f64::from(6 + i % 3 * 4)), [250; 3]);
+    }
+    image
+}
+
+const ON_BUTTON: Rect = Rect::new(552.0, 332.0, 176.0, 56.0);
+
+/// Marks that let it be seen, but not as it is.
+fn over_the_button() -> [(&'static str, Shape, &'static str); 4] {
+    [
+        ("a highlight", Shape::Highlight(ON_BUTTON), ""),
+        ("a soft box", Shape::Box(ON_BUTTON), "fill=soft"),
+        ("a soft circle that beats", Shape::Circle { center: ON_BUTTON.middle(), r: 50.0 }, "fill=soft anim=pulse"),
+        ("a spotlight", Shape::Spotlight(ON_BUTTON), ""),
+    ]
+}
+
+/// There is little else near the button to know it by.
+#[test]
+fn a_mark_goes_with_the_button_that_it_covers() {
+    let cases = over_the_button().into_iter().flat_map(|figure| [20, 90].map(|far| (figure.clone(), far)));
+    each(cases, |((name, shape, options), far)| {
+        let Some(mut desk) = Desk::painted(button(far, 0), 1) else { return Ok(()) };
+        let id = desk.draw("a", shape, options);
+        desk.run(2_300.0);
+        // As a browser goes with the wheel: less in each image.
+        for up in [40, 75, 105, 130, 150, 166, 178, 186, 191, 194, 196, 196] {
+            desk.show(button(far, up));
+            let off = desk.at(id).map(|(_, y)| y + up);
+            if off.is_none_or(|off| off.abs() > 4) {
+                return Err(format!("{name}, words at {far}: {off:?} from it when the page is at {up}"));
+            }
+        }
+        desk.run(700.0);
+        is(format!("{name}, words at {far}"), desk.at(id), (0, -196))
+    });
+}
+
+/// A guide waits for a click on something, and they go further down to read: it is still there, out of view. Only when there is another
+/// page in its place does somebody have to look if they have done it some other way, and it was not the wheel: that does nothing else.
+#[test]
+fn what_goes_out_of_view_with_its_page_has_not_gone() {
+    let alone = |up: i32| button(90, up);
+    let by_a_log = |up: i32| {
+        let mut image = gap(up);
+        fill(&mut image, Rect::new(740.0, 0.0, 10.0, 720.0), [90, 90, 95]);
+        paint(&mut image, Rect::new(750.0, 0.0, 530.0, 720.0), (740, -up / 2), 5);
+        image
+    };
+    let cases: [(&str, fn(i32) -> Bgra, Shape, &[i32]); 6] = [
+        ("a button, little by little", alone, Shape::Box(ON_BUTTON), &[60, 140, 230, 310, 370, 410, 430, 440]),
+        ("a button, at once", alone, Shape::Box(ON_BUTTON), &[400]),
+        ("words, at once, while a log beside them goes too", by_a_log, Shape::Box(box_at(Point::new(545.0, 205.0))), &[330]),
+        ("a button that its mark covers", alone, Shape::Highlight(ON_BUTTON), &[60, 140, 230, 310, 370, 410, 430, 440]),
+        ("words that go below the bar of a browser", gap, Shape::Box(box_at(WORDS)), &[90, 200, 310, 410, 490, 540, 560]),
+        ("words that go below it at once", gap, Shape::Box(box_at(Point::new(545.0, 205.0))), &[200]),
+    ];
+    let ways = [(None, true), (None, false), (Some(1), true), (Some(1), false)];
+    each(cases.iter().flat_map(|case| ways.map(|way| (case, way))), |((name, view, shape, ups), (lag, keys))| {
+        let Some(mut desk) = awaits_a_click(view(0), shape, lag, keys) else { return Ok(()) };
+        let what = |when: &str| format!("{name}, painted {lag:?}, with the keys {keys}, {when}");
+        let has_to_look = |desk: &Desk, expected: bool, when: &str| {
+            let is_so = desk.has_to_look();
+            if is_so == expected { Ok(()) } else { Err(format!("{}: {is_so}, its mark at {:?}", what(when), desk.at(1))) }
+        };
+        ups.iter().for_each(|up| desk.show(view(*up)));
+        desk.run(2_000.0);
+        has_to_look(&desk, false, "out of view")?;
+        desk.show(view(0));
+        desk.run(300.0);
+        is(what("back"), desk.at(1), (0, 0))?;
+        has_to_look(&desk, true, "back")?;
+        desk.show(page(1280, 720, 0, 7));
+        desk.run(1_000.0);
+        has_to_look(&desk, keys, "on another page")
+    });
+}
+
+/// They press Return instead: there are some words where the button was, and what was below it goes up a bit. Or they press Delete on a
+/// row of a list, and the ones that were below it take its room.
+#[test]
+fn what_is_missing_from_its_page_has_gone() {
+    let sent = || {
+        let mut image = button(90, 0);
+        fill(&mut image, Rect::new(0.0, 330.0, 1280.0, 390.0), [250; 3]);
+        paint(&mut image, Rect::new(560.0, 340.0, 160.0, 24.0), (520, 340), 5);
+        paint(&mut image, Rect::new(80.0, 450.0, 1100.0, 100.0), (80, 450), 4);
+        image
+    };
+    let list = |without: Option<i32>| {
+        let mut image = blank(1280, 720);
+        for (i, row) in (0..11).filter(|row| Some(*row) != without).enumerate() {
+            let top = 100 + 50 * i as i32;
+            paint(&mut image, Rect::new(80.0, f64::from(top), 1100.0, 24.0), (80, top), 11 + row as u32);
+        }
+        image
+    };
+    let row = Shape::Box(Rect::new(70.0, 245.0, 1120.0, 34.0));
+    let cases = [("a button", Shape::Box(ON_BUTTON), button(90, 0), sent()), ("a row", row, list(None), list(Some(3)))];
+    each(cases.iter().flat_map(|case| [None, Some(1)].map(|lag| (case, lag))), |((name, mark, before, after), lag)| {
+        let Some(mut desk) = awaits_a_click(before.clone(), mark, lag, true) else { return Ok(()) };
+        desk.show(after.clone());
+        desk.run(2_000.0);
+        if desk.has_to_look() { Ok(()) } else { Err(format!("{name}, painted {lag:?}: nobody looks, its mark at {:?}", desk.at(1))) }
+    });
+}
+
+/// A guide marks a place and waits for a click on it, and they use the keys instead, or the wheel. `lag`: how many images late its mark
+/// comes out in the captures, if it does.
+fn awaits_a_click(page: Bgra, mark: &Shape, lag: Option<usize>, keys: bool) -> Option<Desk> {
+    let mut desk = lag.map_or_else(|| Some(Desk::bare(page.clone())), |lag| Desk::painted(page.clone(), lag))?;
+    desk.draw("step", mark.clone(), "");
+    desk.board.await_user(UserStep::Click(Some(mark.subject())), desk.now, desk.now);
+    desk.run(1_000.0);
+    desk.board.user_worked(keys, desk.now);
+    Some(desk)
+}
+
+/// The page is seen through the dark.
+#[test]
+fn a_spotlight_on_a_gap_goes_with_the_page() {
+    each(LAGS, |lag| {
+        let Some(mut desk) = Desk::painted(gap(0), lag) else { return Ok(()) };
+        let id = desk.draw("a", Shape::Spotlight(box_at(GAP)), "");
+        desk.run(2_500.0);
+        desk.show(gap(30));
+        desk.run(800.0);
+        is(format!("{lag} images late"), desk.at(id), (0, -30))
+    });
+}
+
+/// Whoever asks for a mark may do it a bit before what it is for is on the screen, whatever that is: it is not over it.
+#[test]
+fn what_comes_out_soon_after_a_mark_does_not_hide_it() {
+    let with = |all: Rect, hole: f64| {
+        let mut image = lines();
+        fill(&mut image, all, [60; 3]);
+        fill(&mut image, all.inset(hole), [250; 3]);
+        image
+    };
+    let icon = with(Rect::new(630.0, 370.0, 20.0, 20.0), 5.0);
+    let mut dialog = with(Rect::new(440.0, 230.0, 400.0, 300.0), 1.0);
+    paint(&mut dialog, Rect::new(460.0, 250.0, 360.0, 50.0), (460, 250), 5);
+    let cases = [("an icon", icon), ("a dialog", dialog)];
+    each(cases.iter().flat_map(|case| [None, Some(1)].map(|lag| (case, lag))), |((name, image), lag)| {
+        let desk = lag.map_or_else(|| Some(Desk::bare(lines())), |lag| Desk::painted(lines(), lag));
+        let Some(mut desk) = desk else { return Ok(()) };
+        let id = desk.draw("a", Shape::Circle { center: Point::new(640.0, 380.0), r: 20.0 }, "");
+        desk.run(1_000.0);
+        desk.show(image.clone());
+        desk.run(200.0);
+        is(format!("{name}, painted {lag:?}"), desk.at(id), (0, 0))?;
+        desk.run(2_300.0);
+        is(format!("{name}, painted {lag:?}, later"), desk.at(id), (0, 0))?;
+        desk.show(lines());
+        desk.run(1_500.0);
+        desk.at(id).map_or(Ok(()), |at| Err(format!("{name}, painted {lag:?}, once it goes away: {at:?}")))
+    });
+}
+
+/// Something as little as an icon does not say where it goes, as there is too little of it, but it says if it is still there.
+#[test]
+fn a_mark_on_something_little_goes_away_with_it() {
+    // A square of that size on an image, and with a hole.
+    let with = |mut image: Bgra, at: Point, (w, h): (f64, f64)| {
+        fill(&mut image, Rect::new(at.x - w / 2.0, at.y - h / 2.0, w, h), [60; 3]);
+        image
+    };
+    let hole = |mut image: Bgra, size: f64| {
+        fill(&mut image, Rect::new(640.0 - size / 2.0, 380.0 - size / 2.0, size, size), [250; 3]);
+        image
+    };
+    let (middle, there, dot) = (Point::new(640.0, 380.0), Some((0, 0)), (6.0, 6.0));
+    let around = |center: Point, r: f64| Shape::Circle { center, r };
+    let (icon, none) = (with(lines(), middle, (16.0, 16.0)), lines());
+    let (empty, point) = (hole(icon.clone(), 12.0), with(lines(), middle, dot));
+    let (page, further, without) = (with(gap(0), GAP, dot), with(gap(40), Point::new(GAP.x, GAP.y - 40.0), dot), gap(40));
+    // Something else changes while it is off.
+    let off = with(lines(), Point::new(900.0, 380.0), dot);
+    let cursor = with(lines(), middle, (2.0, 24.0));
+    // What is at the border of the place may be of something else.
+    let beside = with(lines(), Point::new(622.0, 380.0), (8.0, 8.0));
+    // What there is, for how long, and where the mark is by then. It is drawn at the beginning.
+    type Scene<'a> = (&'a str, Shape, Vec<(&'a Bgra, f64, Option<(i32, i32)>)>);
+    let scenes: [Scene; 11] = [
+        ("it goes away, and comes back", around(middle, 20.0), vec![(&icon, 2_500.0, there), (&none, 1_500.0, None), (&icon, 200.0, there)]),
+        ("it comes out later", around(middle, 20.0), vec![(&none, 1_000.0, there), (&icon, 2_500.0, there), (&none, 1_500.0, None)]),
+        ("it is only there for a moment", around(middle, 20.0), vec![(&none, 500.0, there), (&icon, 500.0, there), (&none, 1_500.0, there)]),
+        ("a page takes it", around(GAP, 20.0), vec![(&page, 2_500.0, there), (&further, 500.0, Some((0, -40))), (&without, 1_500.0, None)]),
+        ("another one comes instead", around(middle, 20.0), vec![(&empty, 2_500.0, there), (&point, 1_500.0, there)]),
+        ("a light that goes on and off", around(middle, 20.0), vec![
+            (&icon, 2_500.0, there),
+            (&none, 400.0, there),
+            (&off, 200.0, there),
+            (&icon, 600.0, there),
+        ]),
+        ("what is around it is below its mark", around(middle, 13.0), vec![(&icon, 2_500.0, there), (&icon, 1_500.0, there)]),
+        ("almost all of it is below its mark", around(middle, 10.0), vec![(&empty, 2_500.0, there), (&empty, 1_500.0, there)]),
+        ("the cursor of a text", around(middle, 20.0), vec![(&cursor, 2_500.0, there), (&none, 1_500.0, there)]),
+        ("one of the things of a big place", Shape::Box(VIEW.inset(100.0)), vec![(&icon, 2_500.0, there), (&none, 1_500.0, there)]),
+        ("beside something else", around(middle, 20.0), vec![(&beside, 2_500.0, there), (&none, 1_500.0, there)]),
+    ];
+    each(scenes.iter().flat_map(|scene| [None, Some(1)].map(|lag| (scene, lag))), |((name, mark, steps), lag)| {
+        let first = steps[0].0.clone();
+        let desk = lag.map_or_else(|| Some(Desk::bare(first.clone())), |lag| Desk::painted(first.clone(), lag));
+        let Some(mut desk) = desk else { return Ok(()) };
+        let id = desk.draw("a", mark.clone(), "");
+        for (step, (image, ms, expected)) in steps.iter().enumerate() {
+            desk.show((*image).clone());
+            desk.run(*ms);
+            let at = desk.at(id);
+            if at != *expected {
+                return Err(format!("{name}, painted {lag:?}, step {step}: {at:?} and not {expected:?}"));
+            }
+        }
+        Ok(())
+    });
+}

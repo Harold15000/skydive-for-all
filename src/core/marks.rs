@@ -2,15 +2,16 @@
 //! pointer was while speaking («here», «there»). Here, without a system: what marks exist, when they fade, and how
 //! they are reported to the model, which does not see them in its images. Each system draws them (`MarksView`).
 
+use std::cell::OnceCell;
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use super::geometry::{Geometry, Point, Rect};
 use super::ink::Turn;
 use super::pen::{Pen, PenChange, PenKeeper};
 use super::rejection::Rejection;
 use super::screen::{Bgra, SIGNATURE_CELLS, SIGNATURE_COLUMNS, SIGNATURE_ROWS};
-use super::style::{Anim, Glide, REST_MS, Stick, Style};
+use super::style::{Anim, Glide, REST_MS, Stick, Style, dash};
 
 /// How long it takes to fade, once its time is over (`Pen::seconds`, from when it is drawn or the user finishes speaking).
 pub const FADE_MS: f64 = 600.0;
@@ -41,17 +42,35 @@ pub const MAX_CUES: usize = 40;
 const CLICK_MARGIN: f64 = 8.0;
 /// Without a key for this long, the user has finished typing what a step asked for.
 pub const WORKED_PAUSE_MS: f64 = 1_500.0;
+/// The mouse has been still for this long: the hand that was going round something with it has finished.
+pub const HAND_RESTS_MS: f64 = 500.0;
 /// What a click or a key does can take this long to show: an image from just after it may not have it.
 const SHOWS_MS: f64 = 500.0;
 /// A countdown shows its zero this long.
 pub const ZERO_MS: f64 = 500.0;
 /// In how many steps its ring empties: more are not seen.
 const RING_STEPS: f64 = 400.0;
+/// A line that goes less than a point in this long is not painted before: nobody would see it, and each image costs.
+const STEP_MS: f64 = 30.0;
 /// A mark that looks another way this soon is moving.
 const SOON_MS: f64 = 250.0;
 
 /// From the end of a capture without the marks until the images have them again.
 const BACK_MS: f64 = 150.0;
+/// An image of the captures has the marks as they were painted at some moment, up to this long before it was taken. How often one that
+/// moves by itself is looked at in that time.
+pub const PAINTED_MS: f64 = 70.0;
+const PAINTED_EVERY_MS: f64 = 35.0;
+/// Or up to this long after: an image counts as taken a bit before it was copied, and on a still screen what is painted is copied at once.
+pub const COPIED_MS: f64 = 4.0;
+/// For how long it is remembered how the marks were, and how many times at most. And what they had painted, which takes more.
+const PAST_MS: f64 = 2_000.0;
+const PAST: usize = 64;
+const COAT_MS: f64 = 300.0;
+/// How big the pieces are that what they paint is painted in, in units of the desktop.
+const PIECE: f64 = 128.0;
+/// Two paints that are no more different than this, of 255, are the same one.
+const EVEN: u8 = 4;
 
 /// How the points of a line are joined.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -583,14 +602,21 @@ impl Mark {
         Mark { shape: self.shape.grown(self.grown).moved(by), glide, moved: Point::new(0.0, 0.0), grown: 1.0, drawn_at: now, ..self }
     }
 
-    /// Until when it moves without a pause, as far as is known now. A thing that never stops rests after `REST_MS`.
-    fn moves_until(&self) -> f64 {
+    /// Until when something of it moves that will end, as far as is known now.
+    fn busy_until(&self) -> f64 {
         let drawn = self.drawn_at + self.anim_ms().max(APPEAR_MS);
-        let endless = if self.style.is_endless() { self.drawn_at + REST_MS } else { drawn };
         let arrived = self.glide.as_ref().map_or(drawn, Glide::until);
         let lit = if let Lit::Now(at) = self.lit { at + LIT_MS } else { drawn };
         let struck = self.struck_at.map_or(drawn, |at| at + STRIKE_MS);
-        [endless, arrived, lit, struck].into_iter().fold(drawn, f64::max)
+        [arrived, lit, struck].into_iter().fold(drawn, f64::max)
+    }
+
+    /// When a line that only advances looks another way, with a pen of this width. A thing that never stops rests after `REST_MS`.
+    fn next_dash(&self, now: f64, width: f64) -> Option<f64> {
+        let (dash, gap) = dash(width);
+        let goes_slowly = self.style.march().is_some_and(|ms| ms / (dash + gap) >= STEP_MS);
+        let is_moving = self.style.is_endless() && now < self.drawn_at + REST_MS;
+        is_moving.then_some(if goes_slowly { now + STEP_MS } else { now })
     }
 
     /// When a countdown looks another way: the ring of a long one goes slowly, but the number changes when it has to.
@@ -645,16 +671,34 @@ impl Shown {
         appear * fade
     }
 
+    /// Between those moments it is the same all the time, or only a bit bigger and smaller.
+    fn only_beats(&self, from: f64, to: f64) -> bool {
+        let is_all_there = from >= self.mark.busy_until() && self.fade_at.is_none_or(|at| to <= at);
+        let advances = self.mark.style.march().is_some() || matches!(self.mark.shape, Shape::Countdown { .. });
+        self.mark.away || is_all_there && !advances
+    }
+
     /// It is no longer visible.
     pub fn gone(&self, now: f64) -> bool {
         self.fade_at.is_some_and(|at| now >= at + FADE_MS)
     }
 
+    /// The same one going only along the piece of its path where it went by between those moments. None if it was not going along one.
+    fn on_its_way(&self, from: f64, to: f64) -> Option<Shown> {
+        let glide = self.mark.glide.as_ref().filter(|g| from < g.until())?;
+        let glide = Glide { path: glide.way(from, to), ..glide.clone() };
+        Some(Shown { mark: Mark { glide: Some(glide), ..self.mark.clone() }, ..self.clone() })
+    }
+
     /// When it stops looking as in a frame painted at `now`, or None if it stays like that until the marks change.
     pub fn next_change(&self, now: f64) -> Option<f64> {
         // One that is not in view does not cost frames, and one that has gone, never again.
-        let moves = !self.mark.away && !self.gone(now);
-        let moving = moves.then(|| if now < self.mark.moves_until() { Some(now) } else { self.mark.next_count(now) }).flatten();
+        let mark = &self.mark;
+        let moving = match () {
+            () if mark.away || self.gone(now) => None,
+            () if now < mark.busy_until() => Some(now),
+            () => mark.next_dash(now, self.pen.width).or_else(|| mark.next_count(now)),
+        };
         let fading = match self.fade_at {
             Some(at) if now < at => Some(at),
             Some(at) if now < at + FADE_MS => Some(now),
@@ -668,6 +712,17 @@ impl Shown {
 /// painted, not the current time: the frame just before the end of a movement still needs one more.
 pub fn out_of_date(marks: &[Shown], painted: f64) -> f64 {
     marks.iter().filter_map(|m| m.next_change(painted)).fold(f64::INFINITY, f64::min)
+}
+
+/// What some marks of a monitor cover in it as they are at `at`: a piece as big as all of them.
+fn covered(view: &dyn MarksView, marks: &[Shown], monitor: Rect, at: f64) -> Option<Cover> {
+    let areas = view.occupied(marks, monitor);
+    let Some(all) = areas.into_iter().reduce(Rect::union).and_then(|a| a.intersection(&monitor)) else {
+        return Some(Cover::default());
+    };
+    // Whole units: the samples are the ones of the desktop.
+    let (x, y) = (all.x.floor(), all.y.floor());
+    view.cover(marks, Rect::new(x, y, all.max_x().ceil() - x, all.max_y().ceil() - y), monitor, 1.0, at)
 }
 
 /// The marks of a monitor, for the systems that draw each one apart. A mark is of the one where it was drawn: when the page takes
@@ -696,8 +751,32 @@ impl Cover {
             is_in.then(|| self.px.get((y as usize * self.across + x as usize) * 4 + 3)).flatten().copied().unwrap_or(0)
         };
         let here = alpha(x, y);
-        let is_even = [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)].iter().all(|(dx, dy)| alpha(x + dx, y + dy).abs_diff(here) <= 4);
+        let is_even = [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)].iter().all(|(dx, dy)| alpha(x + dx, y + dy).abs_diff(here) <= EVEN);
         is_even.then(|| 1.0 - f64::from(here) / 255.0)
+    }
+
+    /// How `page`, the blue, green and red of what is at `at`, is seen with what is painted there. With a pixel for each unit of the
+    /// desktop.
+    pub fn over(&self, at: Point, page: [u8; 3]) -> [u8; 3] {
+        let paint = self.paint(at);
+        let left = 255 - u32::from(paint[3]);
+        std::array::from_fn(|c| (u32::from(paint[c]) + u32::from(page[c]) * left / 255).min(255) as u8)
+    }
+
+    /// The other way round: what is at `at` if it is seen like this. Only good where something of it is seen.
+    pub fn under(&self, at: Point, seen: [u8; 3]) -> [u8; 3] {
+        let paint = self.paint(at);
+        let left = 255 - u32::from(paint[3]).min(254);
+        std::array::from_fn(|c| (u32::from(seen[c].saturating_sub(paint[c])) * 255 / left).min(255) as u8)
+    }
+
+    fn paint(&self, at: Point) -> [u8; 4] {
+        let (x, y) = ((at.x - self.area.x).floor(), (at.y - self.area.y).floor());
+        if x < 0.0 || y < 0.0 || x >= self.across as f64 {
+            return [0; 4];
+        }
+        let from = (y as usize * self.across + x as usize) * 4;
+        self.px.get(from..from + 4).and_then(|px| px.try_into().ok()).unwrap_or_default()
     }
 
     /// The cells of the signature of a capture of `display` that have something painted on them.
@@ -716,6 +795,150 @@ impl Cover {
             }
         }
         out
+    }
+}
+
+/// An image of the captures: when it was taken, and until when there was no other one.
+#[derive(Clone, Copy, Debug)]
+pub struct Taken {
+    pub at: f64,
+    pub until: f64,
+}
+
+/// What some marks of a monitor paint on it, as they are at some moment. Each piece of it is painted the first time that somebody asks for
+/// something that is there: the dark of a spotlight is as big as the screen, and what matters is around a few of its points.
+struct Coat {
+    view: Arc<dyn MarksView>,
+    marks: Vec<Shown>,
+    pieces: Pieces,
+    at: f64,
+    areas: OnceLock<Vec<Rect>>,
+    painted: Vec<OnceLock<Piece>>,
+}
+
+/// A monitor in squares, by rows. The ones at its right and at its bottom may be smaller.
+#[derive(Clone, Copy, PartialEq)]
+struct Pieces {
+    monitor: Rect,
+}
+
+enum Piece {
+    /// The same paint all over it.
+    Even(Paint),
+    Uneven(Cover),
+}
+
+/// Blue, green, red and how opaque, the colours times that.
+type Paint = [u8; 4];
+
+const BARE: Paint = [0; 4];
+
+impl Pieces {
+    fn across(&self) -> usize {
+        (self.monitor.w / PIECE).ceil() as usize
+    }
+
+    fn count(&self) -> usize {
+        self.across() * (self.monitor.h / PIECE).ceil() as usize
+    }
+
+    /// The one that a point is in. None: it is out of the monitor.
+    fn at(&self, at: Point) -> Option<usize> {
+        let (x, y) = ((at.x - self.monitor.x) / PIECE, (at.y - self.monitor.y) / PIECE);
+        self.monitor.contains(at).then(|| y as usize * self.across() + x as usize)
+    }
+
+    /// With what is next to it, to know the borders there too.
+    fn area(&self, i: usize) -> Option<Rect> {
+        let (x, y) = ((i % self.across()) as f64, (i / self.across()) as f64);
+        let piece = Rect::new(self.monitor.x + PIECE * x, self.monitor.y + PIECE * y, PIECE, PIECE);
+        piece.inset(-1.0).intersection(&self.monitor)
+    }
+}
+
+impl Coat {
+    /// What is painted at `at`. None: the border of something is there.
+    fn paint(&self, at: Point) -> Option<Paint> {
+        let Some(i) = self.pieces.at(at) else { return Some(BARE) };
+        match self.piece(i) {
+            Piece::Even(paint) => Some(*paint),
+            Piece::Uneven(cover) => cover.seen(at).map(|_| cover.paint(at)),
+        }
+    }
+
+    fn piece(&self, i: usize) -> &Piece {
+        self.painted[i].get_or_init(|| {
+            let areas = self.areas.get_or_init(|| self.view.occupied(&self.marks, self.pieces.monitor));
+            let piece = self.pieces.area(i).filter(|piece| areas.iter().any(|area| area.intersection(piece).is_some()));
+            let cover = piece.and_then(|piece| self.view.cover(&self.marks, piece, self.pieces.monitor, 1.0, self.at));
+            let Some(cover) = cover else { return Piece::Even(BARE) };
+            let first = cover.px.first_chunk().copied().unwrap_or_default();
+            if cover.px.chunks_exact(4).all(|px| px == first) { Piece::Even(first) } else { Piece::Uneven(cover) }
+        })
+    }
+}
+
+/// What the app painted on a monitor in some images of it, where that comes out in them.
+#[derive(Clone, Default)]
+pub struct Painted {
+    /// Each way in which the marks were. Of the ones that beat, some moments of it.
+    looks: Vec<Arc<Coat>>,
+    /// Some of the images may not have them.
+    may_be_bare: bool,
+    /// The same while something of them came out, went away or advanced, and where the ones that go along a path went by: how that was
+    /// exactly in an image is not known.
+    half_seen: Vec<Arc<Coat>>,
+    ways: Vec<Rect>,
+    /// How much is seen through it in each piece of the monitor where that is the same all over it, once somebody has asked.
+    whole: OnceCell<Vec<OnceCell<Option<Option<f64>>>>>,
+}
+
+impl Painted {
+    /// How much of what is at `at` was seen through it, if it was the same all the time. None: it was not, or nobody can say.
+    pub fn seen(&self, at: Point) -> Option<f64> {
+        if self.ways.iter().any(|w| w.contains(at)) {
+            return None;
+        }
+        let Some(pieces) = self.looks.first().or(self.half_seen.first()).map(|coat| coat.pieces) else { return Some(1.0) };
+        let i = pieces.at(at);
+        let whole = self.whole.get_or_init(|| vec![OnceCell::new(); pieces.count()]);
+        if let Some(seen) = i.and_then(|i| *whole[i].get_or_init(|| self.all_over(i))) {
+            return seen;
+        }
+        if self.half_seen.iter().any(|coat| coat.paint(at) != Some(BARE)) {
+            return None;
+        }
+        self.through(self.looks.iter().map(|coat| coat.paint(at)))
+    }
+
+    /// The same in all of a piece. None: it is not.
+    fn all_over(&self, i: usize) -> Option<Option<f64>> {
+        let even = |coat: &Arc<Coat>| match coat.piece(i) {
+            Piece::Even(paint) => Some(*paint),
+            Piece::Uneven(_) => None,
+        };
+        let half_seen: Vec<Paint> = self.half_seen.iter().map(even).collect::<Option<_>>()?;
+        let looks: Vec<Paint> = self.looks.iter().map(even).collect::<Option<_>>()?;
+        Some(if half_seen.iter().all(|paint| *paint == BARE) { self.through(looks.into_iter().map(Some)) } else { None })
+    }
+
+    /// How much is seen through what there is in the same place in each of the looks, if it is the same.
+    fn through(&self, looks: impl Iterator<Item = Option<Paint>>) -> Option<f64> {
+        let mut looks = self.may_be_bare.then_some(Some(BARE)).into_iter().chain(looks);
+        let Some(first) = looks.next() else { return Some(1.0) };
+        let first = first?;
+        let is_as_it = |paint: Option<Paint>| paint.is_some_and(|paint| paint.iter().zip(first).all(|(a, b)| a.abs_diff(b) <= EVEN));
+        looks.all(is_as_it).then(|| 1.0 - f64::from(first[3]) / 255.0)
+    }
+
+    /// Each way in which it was, by itself: an image has one of them, or nearly, and nobody knows which one. Empty if there was nothing.
+    pub fn each(self) -> Vec<Painted> {
+        let coats = || self.looks.iter().chain(&self.half_seen);
+        if coats().all(|coat| coat.marks.is_empty()) {
+            return Vec::new();
+        }
+        let one = |looks: Vec<Arc<Coat>>| Painted { looks, ways: self.ways.clone(), ..Painted::default() };
+        coats().map(|coat| one(vec![coat.clone()])).chain(self.may_be_bare.then(|| one(Vec::new()))).collect()
     }
 }
 
@@ -747,6 +970,8 @@ pub struct Stuck {
     pub subject: Rect,
     pub anchor: Point,
     pub stick: Stick,
+    /// Another program asked for it: it counts with the screen as it was then, and not with the image that the app had.
+    pub is_outside: bool,
     /// Only the first time.
     pub seen: Option<Seen>,
 }
@@ -877,8 +1102,13 @@ pub enum Progress {
 struct UserWait {
     step: UserStep,
     clicked: bool,
-    /// When they last pressed a key or, if the step is not typing, moved the wheel.
+    /// When they last pressed a key or, if the step is not typing, moved the wheel. And if there has been any key.
     worked_at: Option<f64>,
+    has_typed: bool,
+    /// Since when it is awaited, which says which step it is.
+    since: f64,
+    /// They did it some other way: what they had to click is not there any more.
+    is_gone: bool,
 }
 
 impl UserWait {
@@ -889,6 +1119,19 @@ impl UserWait {
     fn click(&mut self, at: Point) {
         self.clicked |= matches!(self.step, UserStep::Click(area) if hit(area, at));
     }
+}
+
+/// What a step waits for a click on, for whoever looks whether it is still there.
+#[derive(Clone, Debug)]
+pub struct Target {
+    /// Which step it is of.
+    pub since: f64,
+    /// Where it is now, on the desktop.
+    pub area: Rect,
+    /// The image where the model saw it, and where it was there. None if the reply that asks for the step drew nothing.
+    pub seen: Option<Arc<(Seen, Rect)>>,
+    /// The user typed or moved the wheel instead of clicking, and paused, and it has not gone out of view with its page.
+    pub is_worked: bool,
 }
 
 /// A reply is drawing, and nobody knows yet whether it is a step for the user.
@@ -911,16 +1154,21 @@ fn hit(area: Option<Rect>, at: Point) -> bool {
     area.is_none_or(|a| a.inset(-CLICK_MARGIN).contains(at))
 }
 
-/// Where a zone is after what the marks are about has gone from one place to another: it goes with the mark that is on it.
-fn goes_with(zone: &Rect, marks: impl Iterator<Item = (Rect, Rect)>) -> Rect {
+/// The mark that is on a zone, if there is one, with what comes with it here.
+fn on_zone<T>(zone: &Rect, marks: impl Iterator<Item = (Rect, T)>) -> Option<(Rect, T)> {
     let size = |r: &Rect| r.w * r.h;
     // How much of the two is of both.
-    let shared = |was: &Rect| {
-        let (a, b) = (was.inset(-CLICK_MARGIN), zone.inset(-CLICK_MARGIN));
+    let shared = |about: &Rect| {
+        let (a, b) = (about.inset(-CLICK_MARGIN), zone.inset(-CLICK_MARGIN));
         a.intersection(&b).map(|both| size(&both) / (size(&a) + size(&b) - size(&both)))
     };
-    let on_it = marks.filter_map(|(was, is)| Some((shared(&was)?, was, is))).max_by(|a, b| a.0.total_cmp(&b.0));
-    let Some((_, was, is)) = on_it else { return *zone };
+    let on_it = marks.filter_map(|(about, with)| Some((shared(&about)?, about, with))).max_by(|a, b| a.0.total_cmp(&b.0));
+    on_it.map(|(_, about, with)| (about, with))
+}
+
+/// Where a zone is after what the marks are about has gone from one place to another: it goes with the mark that is on it.
+fn goes_with(zone: &Rect, marks: impl Iterator<Item = (Rect, Rect)>) -> Rect {
+    let Some((was, is)) = on_zone(zone, marks) else { return *zone };
     let k = if was.w > 0.0 { is.w / was.w } else { 1.0 };
     let (from, to) = (was.middle(), is.middle());
     Rect::new(to.x + (zone.x - from.x) * k, to.y + (zone.y - from.y) * k, zone.w * k, zone.h * k)
@@ -960,9 +1208,13 @@ struct State {
     /// Somebody follows what the marks are about, and the images where the places of the last ones were chosen, for them.
     is_followed: bool,
     seen: Vec<(u64, Seen)>,
+    /// The ones whose place says nothing now of what they are about (see `Board::followed`).
+    elsewhere: Vec<(u64, f64)>,
     speaking: bool,
     /// When the user last stopped talking.
     spoke_at: f64,
+    /// When they last moved the pointer while they talked.
+    pointed_at: Option<f64>,
     /// The last ones that faded, and when, for `keep_marks`.
     gone: Vec<Mark>,
     gone_at: f64,
@@ -982,6 +1234,10 @@ struct State {
     unseen_click: Option<f64>,
     /// A reply is drawing, and it has sent no input since.
     drawing: Option<Drawing>,
+    /// The image where the model chose the place of the last mark, and when it was drawn. And the one of the awaited step, with the
+    /// place where it asked for the click. Only where the captures have the marks.
+    chosen: Option<(f64, Seen)>,
+    asked_on: Option<Arc<(Seen, Rect)>>,
     did: Did,
     /// How many captures are being taken without the marks, and when the last one ended.
     aside: usize,
@@ -1042,8 +1298,9 @@ impl State {
 
     /// The ones that do not go with anything any more are seen where they are: nobody will say that what they are about is back.
     fn loosen(&mut self) {
-        let loose: Vec<u64> = self.marks.iter().filter(|m| m.away && self.sticks(m).is_none()).map(|m| m.id).collect();
-        self.marks.iter_mut().filter(|m| loose.contains(&m.id)).for_each(|m| m.away = false);
+        let stuck: Vec<u64> = self.marks.iter().filter(|m| self.sticks(m).is_some()).map(|m| m.id).collect();
+        self.marks.iter_mut().filter(|m| !stuck.contains(&m.id)).for_each(|m| m.away = false);
+        self.elsewhere.retain(|(id, _)| stuck.contains(id));
     }
 
     /// Draws, or replaces the one with the same name in its place. Returns its number.
@@ -1138,6 +1395,31 @@ impl State {
         self.walking || self.waiting.is_some() || self.armed_click().is_some()
     }
 
+    /// They did something else than what is awaited, and paused, and its place can say whether it was the same step done some other way.
+    fn has_worked_instead(&self, now: f64) -> bool {
+        let Some(wait) = self.waiting.filter(|w| w.paused(now)) else { return false };
+        let UserStep::Click(Some(zone)) = wait.step else { return true };
+        let marks = self.marks.iter().filter(|m| m.is_the_models()).map(|m| (m.subject(), m));
+        let Some((_, mark)) = on_zone(&zone, marks) else { return true };
+        // The wheel only takes it out of view.
+        !(self.elsewhere.contains(&(mark.id, mark.drawn_at)) || mark.away && !wait.has_typed)
+    }
+
+    /// What the user does now can be a step, also one that nobody has asked for yet.
+    fn can_be_step(&self) -> bool {
+        self.expects_user() || self.drawing.is_some()
+    }
+
+    /// Nobody waits for the user any more, and what they did was no step.
+    fn over(&mut self) {
+        self.walking = false;
+        self.waiting = None;
+        self.unseen_click = None;
+        self.drawing = None;
+        (self.chosen, self.asked_on) = (None, None);
+        self.did = Did::default();
+    }
+
     /// The armed click zone: the one from the first unfulfilled click signal.
     fn armed_click(&self) -> Option<Rect> {
         self.cues.iter().find_map(|c| match c.trigger {
@@ -1211,6 +1493,61 @@ impl State {
     }
 }
 
+/// The marks as the system has been given them, one time after another, where they come out in the captures: an image has the ones that
+/// there were when it was taken.
+#[derive(Default)]
+struct Past {
+    /// The last ones.
+    given: Given,
+    before: VecDeque<Given>,
+}
+
+struct Given {
+    marks: Vec<Shown>,
+    /// Until when they were the last ones.
+    until: f64,
+    /// How they looked at the moments that somebody has asked for.
+    coats: Vec<Arc<Coat>>,
+}
+
+impl Default for Given {
+    fn default() -> Given {
+        Given { marks: Vec::new(), until: f64::INFINITY, coats: Vec::new() }
+    }
+}
+
+impl Past {
+    fn give(&mut self, marks: &[Shown], now: f64) {
+        self.before.retain(|given| now - given.until < PAST_MS);
+        self.before.iter_mut().filter(|given| now - given.until >= COAT_MS).for_each(|given| given.coats.clear());
+        if self.given.marks != marks {
+            let was = std::mem::replace(&mut self.given, Given { marks: marks.to_vec(), ..Given::default() });
+            self.before.push_back(Given { until: now, ..was });
+        }
+        if self.before.len() > PAST {
+            self.before.pop_front();
+        }
+    }
+}
+
+impl Given {
+    /// How the ones of a monitor look at `at`.
+    fn coat(&mut self, view: &Arc<dyn MarksView>, monitor: Rect, at: f64) -> Arc<Coat> {
+        let pieces = Pieces { monitor };
+        let is_the_same = |coat: &&Arc<Coat>| coat.pieces == pieces && (coat.at == at || coat.at < at && out_of_date(&coat.marks, coat.at) > at);
+        if let Some(coat) = self.coats.iter().find(is_the_same) {
+            return coat.clone();
+        }
+        let mut marks = on_monitor(&self.marks, monitor);
+        marks.retain(|m| !m.gone(at));
+        let painted = std::iter::repeat_with(OnceLock::new).take(pieces.count()).collect();
+        let coat = Arc::new(Coat { view: view.clone(), marks, pieces, at, areas: OnceLock::new(), painted });
+        self.coats.retain(|coat| at - coat.at < COAT_MS);
+        self.coats.push(coat.clone());
+        coat
+    }
+}
+
 /// The marks that exist. The brain sets them, Esc or the input removes them, and a system draws them.
 #[derive(Default)]
 pub struct Board {
@@ -1218,6 +1555,7 @@ pub struct Board {
     view: Mutex<Option<Arc<dyn MarksView>>>,
     /// Taken while the marks are handed over to the system.
     showing: Mutex<()>,
+    past: Mutex<Past>,
     /// There is a guide watcher in progress.
     watched: std::sync::atomic::AtomicBool,
     /// Whoever saves what the user changes of the pen.
@@ -1253,35 +1591,101 @@ impl Board {
         view.occupied(&on_monitor(&self.snapshot(now), monitor), monitor)
     }
 
-    /// What the current marks cover in the captures of the `monitor`. None where they do not come out in them.
-    pub fn cover(&self, now: f64, monitor: Rect) -> Option<Cover> {
+    fn past(&self) -> MutexGuard<'_, Past> {
+        self.past.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The marks that the system had at that moment, which may be a bit before now.
+    fn shown_at(&self, at: f64) -> Vec<Shown> {
+        let past = self.past();
+        let given = past.before.iter().find(|given| at < given.until).unwrap_or(&past.given);
+        given.marks.iter().filter(|m| !m.gone(at)).cloned().collect()
+    }
+
+    /// From when until when the system was given the marks that an image has. One that stays on the screen has the last ones: with others
+    /// there would have been another image.
+    fn given_for(&self, image: &Taken) -> (f64, f64) {
+        let rest = image.until - BACK_MS;
+        let is_still = || out_of_date(&self.shown_at(rest), rest) > image.until;
+        if rest >= image.at && is_still() { (rest, rest) } else { (image.at - PAINTED_MS, image.at + COPIED_MS) }
+    }
+
+    /// What the marks cover in a capture of the `monitor` that was taken at that moment. None where they do not come out in them.
+    pub fn cover(&self, at: f64, monitor: Rect) -> Option<Cover> {
         let view = self.view().filter(|v| v.in_captures())?;
-        let marks = on_monitor(&self.snapshot(now), monitor);
-        let areas = view.occupied(&marks, monitor);
-        let Some(all) = areas.into_iter().reduce(Rect::union).and_then(|a| a.intersection(&monitor)) else {
-            return Some(Cover::default());
-        };
-        // Whole units: the samples are the ones of the desktop.
-        let (x, y) = (all.x.floor(), all.y.floor());
-        view.cover(&marks, Rect::new(x, y, all.max_x().ceil() - x, all.max_y().ceil() - y), monitor, 1.0, now)
+        let at = at + COPIED_MS;
+        covered(&*view, &on_monitor(&self.shown_at(at), monitor), monitor, at)
     }
 
     /// The same of a piece of it, `area`, with `most` pixels in its longest side at most.
-    pub fn cover_in(&self, now: f64, monitor: Rect, area: Rect, most: f64) -> Option<Cover> {
+    pub fn cover_in(&self, at: f64, monitor: Rect, area: Rect, most: f64) -> Option<Cover> {
         let view = self.view().filter(|v| v.in_captures())?;
         let area = area.intersection(&monitor)?;
         let (x, y) = (area.x.floor(), area.y.floor());
         let area = Rect::new(x, y, area.max_x().ceil() - x, area.max_y().ceil() - y);
-        let marks = on_monitor(&self.snapshot(now), monitor);
-        view.cover(&marks, area, monitor, (most / area.w.max(area.h)).min(1.0), now)
+        let at = at + COPIED_MS;
+        view.cover(&on_monitor(&self.shown_at(at), monitor), area, monitor, (most / area.w.max(area.h)).min(1.0), at)
     }
 
-    /// What the marks that are moving by themselves occupy in the captures of the `monitor`. Nothing where they do not come out in
-    /// them.
-    pub fn moving(&self, now: f64, monitor: Rect) -> Vec<Rect> {
+    /// All that the marks can have painted in some images of the `monitor`, one after another.
+    pub fn painted(&self, taken: &[Taken], monitor: Rect) -> Painted {
+        let mut out = Painted::default();
+        let Some(view) = self.view().filter(|v| v.in_captures()) else { return out };
+        let mut whens: Vec<(f64, f64)> = Vec::new();
+        for (from, to) in taken.iter().map(|image| self.given_for(image)) {
+            match whens.last_mut() {
+                Some(last) if from <= last.1 => last.1 = last.1.max(to),
+                _ => whens.push((from, to)),
+            }
+        }
+        let Some(first) = whens.first().map(|w| w.0) else { return out };
+        out.may_be_bare = taken.iter().any(|image| self.were_aside(image.at));
+        let mut past = self.past();
+        let Past { given, before } = &mut *past;
+        let mut since = f64::NEG_INFINITY;
+        for given in before.iter_mut().filter(|given| given.until >= first).chain([given]) {
+            let (marks, until) = (on_monitor(&given.marks, monitor), given.until);
+            let is_then = |(from, to): &(f64, f64)| from <= to;
+            for (from, to) in whens.iter().map(|(from, to)| (from.max(since), to.min(until))).filter(is_then) {
+                if out_of_date(&marks, from) > to {
+                    let look = given.coat(&view, monitor, to);
+                    if !out.looks.iter().any(|other| Arc::ptr_eq(other, &look)) {
+                        out.looks.push(look);
+                    }
+                    continue;
+                }
+                // Always at the same moments: the next image has most of them too.
+                let (first, last) = ((from / PAINTED_EVERY_MS).floor(), (to / PAINTED_EVERY_MS).ceil());
+                let moments = (0..=(last - first) as u32).map(|i| (first + f64::from(i)) * PAINTED_EVERY_MS);
+                let looks = if marks.iter().all(|m| m.only_beats(from, to)) { &mut out.looks } else { &mut out.half_seen };
+                looks.extend(moments.map(|at| given.coat(&view, monitor, at)));
+                let went = marks.iter().filter_map(|m| m.on_its_way(from, to)).collect::<Vec<_>>();
+                if !went.is_empty() {
+                    // The pixels at the border are painted only in part.
+                    out.ways.extend(view.occupied(&went, monitor).iter().map(|r| r.inset(-1.0)));
+                }
+            }
+            since = until;
+        }
+        out
+    }
+
+    /// The marks look the same in all the captures of the `monitor` of that time: nobody changed them, and none of them moves by itself.
+    pub fn were_still(&self, from: f64, to: f64, monitor: Rect) -> bool {
+        let to = to + COPIED_MS;
+        let marks = |at: f64| on_monitor(&self.shown_at(at), monitor);
+        let (first, last) = (marks(from), marks(to));
+        // That now it is known when one will go, or that it will not, is not seen.
+        let is_as_it_was = |(was, is): (&Shown, &Shown)| (&was.mark, was.home, was.pen) == (&is.mark, is.home, is.pen);
+        out_of_date(&first, from) > to && first.len() == last.len() && first.iter().zip(&last).all(is_as_it_was)
+    }
+
+    /// What the marks that were moving by themselves at that moment occupy in the captures of the `monitor`. Nothing where they do not
+    /// come out in them.
+    pub fn moving(&self, at: f64, monitor: Rect) -> Vec<Rect> {
         let Some(view) = self.view().filter(|v| v.in_captures()) else { return Vec::new() };
-        let mut marks = on_monitor(&self.snapshot(now), monitor);
-        marks.retain(|m| m.next_change(now).is_some_and(|at| at <= now + SOON_MS));
+        let mut marks = on_monitor(&self.shown_at(at), monitor);
+        marks.retain(|m| m.next_change(at).is_some_and(|next| next <= at + SOON_MS));
         if marks.is_empty() { Vec::new() } else { view.occupied(&marks, monitor) }
     }
 
@@ -1313,6 +1717,9 @@ impl Board {
             (s.snapshot(), s.is_followed)
         };
         if let Some(view) = self.view() {
+            if view.in_captures() {
+                self.past().give(&snapshot, now);
+            }
             view.show(snapshot);
         }
         is_followed
@@ -1329,12 +1736,11 @@ impl Board {
         s.prune(now);
         let mut seen = std::mem::take(&mut s.seen);
         let mut take = |id: u64| seen.iter().position(|(other, _)| *other == id).map(|i| seen.swap_remove(i).1);
-        let stuck = |m: &Mark| Some((m.id, m.drawn_at, m.shape.subject(), m.shape.anchor(), s.sticks(m)?));
-        s.marks
-            .iter()
-            .filter_map(stuck)
-            .map(|(id, drawn_at, subject, anchor, stick)| Stuck { id, drawn_at, subject, anchor, stick, seen: take(id) })
-            .collect()
+        let mut stuck = |m: &Mark| {
+            let (subject, anchor, stick) = (m.shape.subject(), m.shape.anchor(), s.sticks(m)?);
+            Some(Stuck { id: m.id, drawn_at: m.drawn_at, subject, anchor, stick, is_outside: m.is_outside(), seen: take(m.id) })
+        };
+        s.marks.iter().filter_map(&mut stuck).collect()
     }
 
     /// Draws a mark (in desktop pixels) and returns its number.
@@ -1349,9 +1755,13 @@ impl Board {
 
     /// Like `add_named`, with what it has of its own.
     pub fn draw(&self, name: Option<&str>, shape: Shape, extra: Extra, now: f64) -> u64 {
+        let chosen = extra.seen.clone().filter(|_| self.in_captures());
         let id = {
             let mut s = self.lock();
             s.prune(now);
+            if let Some(seen) = chosen {
+                s.chosen = Some((now, seen));
+            }
             s.insert(name.map(str::to_string), shape, extra, now)
         };
         self.changed(now);
@@ -1441,8 +1851,15 @@ impl Board {
 
     /// What some marks are about has moved, or has gone out of view.
     pub fn went(&self, news: &[Went], now: f64) {
+        self.followed(news, Vec::new(), now);
+    }
+
+    /// The same. `elsewhere`: the ones whose place says nothing now of what they are about, by their number and when they were drawn.
+    /// It has gone out of view with its page, or nobody knows where it is.
+    pub fn followed(&self, news: &[Went], elsewhere: Vec<(u64, f64)>, now: f64) {
         let any = {
             let mut s = self.lock();
+            s.elsewhere = elsewhere;
             let mut any = false;
             // Where what each mark is about was, and where it is.
             let mut gone: Vec<(Rect, Rect)> = Vec::new();
@@ -1528,6 +1945,7 @@ impl Board {
             s.follow = None;
             s.cues.clear();
             s.waiting = None;
+            s.asked_on = None;
             s.unseen_click = None;
             s.generation += 1;
             had
@@ -1586,11 +2004,7 @@ impl Board {
             g.until = Some(now);
         }
         s.cues.retain(|c| !matches!(c.trigger, Trigger::Click(_)));
-        s.waiting = None;
-        s.walking = false;
-        s.unseen_click = None;
-        s.drawing = None;
-        s.did = Did::default();
+        s.over();
     }
 
     /// A reply drew something. From now on and until `reply_over`, what the user does may be the step it is about to ask
@@ -1605,14 +2019,18 @@ impl Board {
         self.lock().drawing.take().and_then(|d| d.held)
     }
 
+    /// Something is being drawn, and what the user does now may be part of it: a reply draws what may be a step for them, or it is
+    /// their own hand, that goes round something while they talk.
     pub fn is_drawing(&self) -> bool {
-        self.lock().drawing.is_some()
+        let s = self.lock();
+        s.drawing.is_some() || s.speaking
     }
 
-    /// The user did something that takes control. False if it does right away: no reply is drawing and no step awaited.
+    /// The user did something that takes control. False if it does right away: no reply is drawing and no step awaited. While they
+    /// talk, moving the mouse never does: what they go round with it goes with their words.
     pub fn hold_takeover(&self, reason: Rejection) -> bool {
         let mut s = self.lock();
-        if s.expects_user() {
+        if s.expects_user() || s.speaking && reason == Rejection::TakeoverMove {
             return true;
         }
         match s.drawing.as_mut() {
@@ -1624,14 +2042,20 @@ impl Board {
         }
     }
 
+    /// They moved the mouse, whether that would take control or not.
+    pub fn hand_moved(&self, now: f64) {
+        self.lock().pointed_at = Some(now);
+    }
+
+    /// They are moving the mouse while they talk: what has to be clicked for them waits until that hand rests.
+    pub fn is_pointing(&self, now: f64) -> bool {
+        let s = self.lock();
+        s.speaking && s.pointed_at.is_some_and(|at| now - at < HAND_RESTS_MS)
+    }
+
     /// The walk ended (the task, or it is about to send input): the user's input takes control back.
     pub fn end_walk(&self) {
-        let mut s = self.lock();
-        s.walking = false;
-        s.waiting = None;
-        s.unseen_click = None;
-        s.drawing = None;
-        s.did = Did::default();
+        self.lock().over();
     }
 
     /// The task ended, `stopped` by the user or not. If they stopped it, or a step was still to do, its marks say nothing
@@ -1652,9 +2076,16 @@ impl Board {
             s.prune(now);
             s.walking = true;
             let since = s.drawing.take().map(|d| d.since);
+            // The marks of another monitor were chosen on another image.
+            let chosen = s.chosen.take().filter(|(at, _)| since.is_some_and(|t| *at >= t)).map(|(_, seen)| seen);
+            s.asked_on = match step {
+                UserStep::Click(Some(zone)) => chosen.filter(|c| c.display.contains(zone.middle())).map(|c| Arc::new((c, zone))),
+                _ => None,
+            };
             let step = if let UserStep::Click(Some(zone)) = step { UserStep::Click(Some(s.zone_now(zone, since))) } else { step };
             let after = seen - SHOWS_MS;
-            let mut wait = UserWait { step, clicked: false, worked_at: s.did.typed_at.filter(|t| *t > after) };
+            let worked_at = s.did.typed_at.filter(|t| *t > after);
+            let mut wait = UserWait { step, clicked: false, worked_at, has_typed: worked_at.is_some(), since: now, is_gone: false };
             if let Some((at, _)) = s.did.click.filter(|c| c.1 > after) {
                 wait.click(at);
             }
@@ -1684,7 +2115,7 @@ impl Board {
         Some(if w.clicked {
             s.did.click = None;
             Progress::Clicked
-        } else if w.paused(now) && matches!(w.step, UserStep::Keys | UserStep::Click(None)) {
+        } else if w.is_gone || (w.paused(now) && matches!(w.step, UserStep::Keys | UserStep::Click(None))) {
             Progress::Typed
         } else {
             Progress::Pending
@@ -1694,11 +2125,11 @@ impl Board {
     /// The user pressed a key, or holds one down (`keys`), or moved the wheel, which is not typing.
     pub fn user_worked(&self, keys: bool, now: f64) {
         let mut s = self.lock();
-        if keys {
+        if keys && s.can_be_step() {
             s.did.typed_at = Some(now);
         }
         if let Some(w) = s.waiting.as_mut().filter(|w| keys || w.step != UserStep::Keys) {
-            w.worked_at = Some(now);
+            (w.worked_at, w.has_typed) = (Some(now), w.has_typed || keys);
         }
     }
 
@@ -1707,9 +2138,28 @@ impl Board {
         self.lock().waiting.is_some_and(|w| w.worked_at.is_some())
     }
 
-    /// A click was awaited, and they typed or moved the wheel instead, and paused.
+    /// A click was awaited, and they typed or moved the wheel instead, and paused: it has to be looked whether what was marked is
+    /// still there. False where the captures have the marks, as the guide watcher looks at it then: it knows what they paint.
     pub fn worked_instead(&self, now: f64) -> bool {
-        self.lock().waiting.is_some_and(|w| w.paused(now))
+        !self.in_captures() && self.lock().has_worked_instead(now)
+    }
+
+    /// What the awaited step waits for a click on, where the captures have the marks.
+    pub fn target(&self, now: f64) -> Option<Target> {
+        if !self.in_captures() {
+            return None;
+        }
+        let s = self.lock();
+        let w = s.waiting.filter(|w| !w.clicked)?;
+        let UserStep::Click(Some(area)) = w.step else { return None };
+        Some(Target { since: w.since, area, seen: s.asked_on.clone(), is_worked: s.has_worked_instead(now) })
+    }
+
+    /// The target of the step awaited since `since` is not there any more, after the user typed or moved the wheel.
+    pub fn target_gone(&self, since: f64) {
+        if let Some(w) = self.lock().waiting.as_mut().filter(|w| w.since == since) {
+            w.is_gone = true;
+        }
     }
 
     /// When the last of the marks is wholly drawn. What another program draws does not count: it can do it all the time.
@@ -1729,7 +2179,9 @@ impl Board {
             let expected = s.expects_user();
             let mut changed = 0;
             if let Some(at) = at {
-                s.did.click = Some((at, now));
+                if s.can_be_step() {
+                    s.did.click = Some((at, now));
+                }
                 if let Some(w) = s.waiting.as_mut() {
                     w.click(at);
                 }
@@ -2328,6 +2780,25 @@ mod tests {
         assert!(next(3.0, 1_100.0) <= 17.0);
         let over = Shown::plain(Shape::Countdown { at: Point::new(9.0, 9.0), seconds: 60.0, text: None }, 0.0);
         assert_eq!(over.next_change(60_000.0), None);
+    }
+
+    #[test]
+    fn a_line_that_advances_is_drawn_again_when_its_dashes_have_moved() {
+        let next = |words: &str, now: f64| {
+            let mut mark = Mark::plain(1, Shape::Arrow { from: Point::new(9.0, 9.0), to: Point::new(200.0, 90.0) }, 0.0);
+            words.split(' ').for_each(|w| mark.style.read(w));
+            let shown = Shown { home: mark.shape.home(), pen: mark.style.pen(Pen::default()), mark, fade_at: None };
+            shown.next_change(now).map(|at| at - now)
+        };
+        // While it is drawn, as everything.
+        assert_eq!(next("anim=march", 100.0), Some(0.0));
+        // Then, they go less than a point in each frame.
+        assert!(next("anim=march", 1_000.0).is_some_and(|ms| (25.0..=34.0).contains(&ms)));
+        // The ones of a thicker line are longer, and a hurry is a hurry.
+        assert_eq!(next("anim=march width=9", 1_000.0), Some(0.0));
+        assert_eq!(next("anim=march time=0.3", 1_000.0), Some(0.0));
+        assert_eq!(next("anim=pulse", 1_000.0), Some(0.0));
+        assert_eq!(next("anim=march", REST_MS + 1.0), None);
     }
 
     #[test]
@@ -2933,6 +3404,41 @@ which the image does not show (they fade by themselves): circle 640 360 30."
         board.await_user(UserStep::Click(None), 2.0, 3.0);
         assert!(board.hold_takeover(Rejection::TakeoverMove));
         assert_eq!(board.reply_over(), None);
+    }
+
+    #[test]
+    fn what_they_go_round_while_they_talk_does_not_take_control() {
+        use Rejection::{TakeoverClick, TakeoverKey, TakeoverMove, TakeoverScroll};
+        let (board, _) = board();
+        board.speaking(true, 0.0);
+        // Nothing is drawn for them: only the mouse goes with their words.
+        assert!(board.is_drawing() && board.hold_takeover(TakeoverMove));
+        assert!(![TakeoverClick, TakeoverScroll, TakeoverKey].into_iter().any(|what| board.hold_takeover(what)));
+        // A reply draws before they finish: that they move it does not count at its end, and a click does.
+        board.drawing(10.0);
+        assert!(board.hold_takeover(TakeoverMove));
+        assert_eq!(board.reply_over(), None);
+        board.drawing(20.0);
+        assert!(board.hold_takeover(TakeoverMove) && board.hold_takeover(TakeoverClick));
+        assert_eq!(board.reply_over(), Some(TakeoverClick));
+        // Their hand is on the mouse until it has been still for a while, or they are silent.
+        board.hand_moved(25.0);
+        assert!(board.is_pointing(26.0) && !board.is_pointing(25.0 + HAND_RESTS_MS));
+        board.speaking(false, 30.0);
+        assert!(!board.is_pointing(31.0) && !board.is_drawing() && !board.hold_takeover(TakeoverMove));
+    }
+
+    #[test]
+    fn what_they_click_or_type_while_they_ask_for_something_is_not_a_step_of_it() {
+        let area = Rect::new(2000.0, 100.0, 40.0, 20.0);
+        let (board, _) = board();
+        board.speaking(true, 0.0);
+        assert!(!board.user_clicked(Some(Point::new(2010.0, 110.0)), 1_000.0));
+        board.user_worked(true, 1_000.0);
+        for step in [click_in(area), UserStep::Keys] {
+            board.await_user(step, 900.0, 5_000.0);
+            assert_eq!(board.user_done(9_000.0), Some(Progress::Pending), "{step:?}");
+        }
     }
 
     #[test]

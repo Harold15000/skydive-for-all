@@ -98,7 +98,15 @@ impl Fonts {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many letters have been measured on this thread, for the tests of what it costs: the time depends on the computer.
+    static MEASURED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn measure(font: &FontVec, em: f64, text: &str) -> f64 {
+    #[cfg(test)]
+    MEASURED.set(MEASURED.get() + text.chars().count());
     let scaled = font.as_scaled(px_scale(font, em as f32));
     let mut width = 0.0;
     let mut prev = None;
@@ -216,9 +224,20 @@ fn ways(mark: &Mark) -> Vec<Point> {
 pub fn cover(marks: &[Shown], fonts: &Fonts, place: Where, area: Rect, per: f64, now: f64) -> Cover {
     let (across, down) = ((area.w * per).ceil().max(0.0) as usize, (area.h * per).ceil().max(0.0) as usize);
     let mut canvas = Canvas::new(across, down);
-    let marks: Vec<Shown> = marks.iter().map(|shown| Shown { fade_at: None, ..shown.clone() }).collect();
-    // All of them together, as they are painted: one can move another one aside, and two spotlights are a single dark.
     let drawn = |mark: &Mark| now.max(mark.drawn_at + mark.anim_ms().max(APPEAR_MS) + 1.0);
+    let whole = |shown: &Shown| {
+        let mut mark = shown.mark.clone();
+        if drawn(&mark) > now {
+            // It is where it is now, and its dashes go by all along its line.
+            (mark.moved, mark.glide) = (mark.offset(now), None);
+            if mark.style.march().is_some() {
+                (mark.style.anim, mark.style.time) = (None, None);
+            }
+        }
+        Shown { mark, fade_at: None, ..shown.clone() }
+    };
+    // All of them together, as they are painted: one can move another one aside, and two spotlights are a single dark.
+    let marks: Vec<Shown> = marks.iter().map(whole).collect();
     plan_at(&marks, fonts, drawn, |_| place).paint(&mut canvas, fonts, Point::new(area.x, area.y), per);
     Cover { area, px: canvas.px, across }
 }
@@ -662,6 +681,29 @@ mod tests {
         }
     }
 
+    /// While its line is drawn, the dashes go by already, and what goes along a path is on its way.
+    #[test]
+    fn what_is_being_drawn_does_not_paint_out_of_what_it_covers() {
+        let Some(fonts) = fonts() else { return };
+        let at = Point::new(200.0, 200.0);
+        let mut ball = with(Shape::Circle { center: at, r: 30.0 }, "");
+        ball.mark.glide =
+            Some(crate::core::style::Glide { path: vec![at, Point::new(600.0, 200.0)], from: 10_000.0, ms: 500.0, repeats: false });
+        let area = Rect::new(0.0, 0.0, 800.0, 600.0);
+        for mut mark in [ball, with(Shape::Box(Rect::new(300.0, 250.0, 200.0, 90.0)), "anim=march")] {
+            mark.mark.drawn_at = 10_000.0;
+            let marks = [mark];
+            for ms in [20.0, 100.0, 200.0, 300.0, 330.0, 480.0] {
+                let mut real = Canvas::new(800, 600);
+                plan(&marks, &fonts, 10_000.0 + ms, |_| monitor()).paint(&mut real, &fonts, Point::new(0.0, 0.0), 1.0);
+                let said = cover(&marks, &fonts, monitor(), area, 1.0, 10_000.0 + ms);
+                // The end of a piece of a line can touch, barely, some pixel beside the ones of the whole one.
+                let out = real.px.chunks(4).zip(said.px.chunks(4)).filter(|(is, said)| is[3] > 24 && said[3] == 0).count();
+                assert_eq!(out, 0, "{:?}, after {ms} ms", marks[0].mark.shape);
+            }
+        }
+    }
+
     /// As big as the local API takes them.
     #[test]
     fn a_line_that_goes_far_out_of_the_monitor_costs_what_is_seen_of_it() {
@@ -735,14 +777,14 @@ mod tests {
     fn a_label_as_long_as_a_page_is_cut_at_once() {
         let Some(fonts) = fonts() else { return };
         let page = "words ".repeat(2_000);
-        let took = (0..20).map(|_| {
-            let began = std::time::Instant::now();
-            assert!(ellipsize(&fonts.regular, 14.0, &page, 300.0).ends_with('…'));
-            began.elapsed()
-        });
-        // The best one: the computer can be busy.
-        let best = took.min().unwrap();
-        assert!(best.as_millis() < 50, "{best:?}");
+        // How many letters are measured to cut it, besides going over all of it once.
+        let cost = |text: &str| {
+            MEASURED.set(0);
+            assert!(ellipsize(&fonts.regular, 14.0, text, 300.0).ends_with('…'));
+            MEASURED.get() - text.len()
+        };
+        assert_eq!(cost(&page), cost(&page[..600]), "a longer one does not cost more");
+        assert!(cost(&page) < 1_000, "{}", cost(&page));
         // As it was cut before: as many letters as fit.
         let cut = ellipsize(&fonts.regular, 14.0, &page, 300.0);
         let longer = format!("{}{}…", cut.trim_end_matches('…'), &page[cut.len() - '…'.len_utf8()..][..2]);

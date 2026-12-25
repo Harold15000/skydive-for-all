@@ -5,8 +5,10 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use super::{Look, Monitor};
-use super::object::{Chase, Veil};
+use super::object::{Chase, Veil, is_plain};
+use super::plain::Step;
+use super::print::whole;
+use super::{ARRIVES_MS, Look, Monitor};
 use crate::core::geometry::{Point, Rect};
 use crate::core::marks::{Cover, Stuck, Went};
 use crate::core::screen::Bgra;
@@ -31,6 +33,9 @@ const CALM_SIZE: f64 = 0.2;
 /// By less than this, in points, it does not move: where the marks come out in the captures, each move is one more image to look at,
 /// for all of them.
 const STILL: f64 = 0.5;
+/// Whoever asks for a mark may do it before what it is for is on the screen: this long after it is drawn, in milliseconds, what comes
+/// out where there was nothing is what it is about.
+const COMES_OUT_MS: f64 = 2_000.0;
 /// Places that are compared to know whether an image brings something new, in each direction, and how much each one has to change.
 const PLACES: usize = 24;
 const CHANGE: u8 = 6;
@@ -74,6 +79,8 @@ pub type Covers<'a> = &'a dyn Fn(Rect, f64) -> Option<Cover>;
 pub struct Hunt {
     id: u64,
     drawn_at: f64,
+    /// The screen when another program asked for it, while the one that it counted with may not have come.
+    first: Option<Arc<Bgra>>,
     pub display: Rect,
     /// How many pixels the images of its monitor have.
     pixels: (u32, u32),
@@ -96,6 +103,14 @@ pub struct Hunt {
 
 impl Hunt {
     pub fn new(mark: Stuck, look: &Look, memory: &Memory, covers: Covers) -> Hunt {
+        let counts_on_screen = mark.is_outside || mark.seen.is_none();
+        let mut hunt = Hunt::on(mark, look, memory, covers);
+        hunt.first = (counts_on_screen && look.at < hunt.drawn_at + ARRIVES_MS).then(|| look.image.clone());
+        hunt
+    }
+
+    /// On the image where the thing was chosen, if there is one, and on this one.
+    fn on(mark: Stuck, look: &Look, memory: &Memory, covers: Covers) -> Hunt {
         let display = look.display;
         let scale = f64::from(look.image.width) / display.w.max(1.0);
         let least = display.h * THING;
@@ -108,6 +123,7 @@ impl Hunt {
         let mut hunt = Hunt {
             id: mark.id,
             drawn_at: mark.drawn_at,
+            first: None,
             display,
             pixels,
             scale,
@@ -128,7 +144,11 @@ impl Hunt {
         // How it looks, from the image that the model had. Where it is by now, from the small ones, one after another.
         let drawn: VecDeque<Cover> = seen.cover.into_iter().collect();
         hunt.chase = Chase::new(&seen.image, in_image(&thing, display, scale), seen.at, &veil(&drawn, display, scale));
-        let Some(chase) = &mut hunt.chase else { return hunt };
+        let Some(chase) = &mut hunt.chase else {
+            // There was nothing there yet.
+            hunt.look(look, covers);
+            return hunt;
+        };
         let mut way = memory.after(display, seen.at).filter(|(at, _)| *at < look.at).peekable();
         if way.peek().is_some() {
             let image = small(&seen.image);
@@ -155,9 +175,52 @@ impl Hunt {
 
     /// With nothing but the screen as it is now.
     fn start(&mut self, look: &Look, covers: Covers) {
-        self.covers.extend(covers(self.thing.inset(-self.thing.w.max(self.thing.h)), FINE));
-        let veil = veil(&self.covers, self.display, self.scale);
+        let veil = self.veil(covers);
         self.chase = Chase::new(&look.image, in_image(&self.thing, self.display, self.scale), look.at, &veil);
+    }
+
+    /// `last` was on the screen until then. If by then all that whoever asked for the mark counted with had come, it is about what
+    /// there is in its place, unless it is known where the thing that there was has gone, or that it comes back.
+    pub fn rest(&mut self, last: &Look, until: f64, covers: Covers) {
+        let Some(first) = self.first.take_if(|_| until >= self.drawn_at + ARRIVES_MS) else { return };
+        let veil = self.veil(covers);
+        let Some(chase) = &self.chase else { return };
+        let place = in_image(&self.thing, self.display, self.scale);
+        let is_in = chase.is_in(&last.image, &veil);
+        let (to, from) = (chase.area().middle(), place.middle());
+        if is_in && (to.x - from.x).hypot(to.y - from.y) > WHOLE * self.scale {
+            return;
+        }
+        let now = Chase::new(&last.image, place, last.at, &veil);
+        // What has left there only what is around it is behind something else, or out of the screen.
+        let is_bare = now.as_ref().map_or(0.0, Chase::stands_out) < chase.stands_out() / 2.0;
+        if is_bare && (is_in || !self.is_another(&first, last, &veil)) {
+            return;
+        }
+        (self.chase, self.middle, self.grown, self.again) = (now, self.thing.middle(), 1.0, 0);
+        self.glance.clear();
+    }
+
+    /// All that there is around its place is another thing since that image, and not only what there is in it.
+    fn is_another(&self, first: &Bgra, last: &Look, veil: &Veil) -> bool {
+        let seen = |x: i32, y: i32| {
+            const SOME: [u8; 3] = [128; 3];
+            (veil.below(SOME, f64::from(x) + 0.5, f64::from(y) + 0.5) == Some(SOME)).then_some(1.0)
+        };
+        let place = in_image(&self.thing, self.display, self.scale);
+        let around = place.inset(-place.w.max(place.h) / 2.0).intersection(&whole(&last.image));
+        let other = Step::between(first, &last.image, (0, 0), self.scale.max(1.0), &seen).other();
+        other.zip(around).is_some_and(|(area, around)| area.intersection(&around) == Some(around))
+    }
+
+    /// What the marks cover now around the thing, and what they covered in the last images.
+    fn veil(&mut self, covers: Covers) -> Veil {
+        let place = self.place();
+        self.covers.extend(covers(place.inset(-place.w.max(place.h)), FINE));
+        while self.covers.len() > LATE {
+            self.covers.pop_front();
+        }
+        veil(&self.covers, self.display, self.scale)
     }
 
     pub fn is_of(&self, mark: &Stuck) -> bool {
@@ -175,17 +238,29 @@ impl Hunt {
 
     /// A new image of its monitor.
     pub fn look(&mut self, look: &Look, covers: Covers) {
+        // Nobody may have said what there was in between.
+        self.first.take_if(|_| look.at >= self.drawn_at + ARRIVES_MS);
         self.again = self.see(look, covers);
     }
 
-    /// There is something to follow: it is neither too small nor too plain.
-    pub fn is_on(&self) -> bool {
-        self.chase.is_some()
+    /// There is something to follow, or there may be soon: what is too small or too plain is not followed.
+    pub fn is_on(&self, now: f64) -> bool {
+        self.chase.is_some() || self.is_coming(now)
+    }
+
+    /// There is nothing where it was drawn, but it was not long ago.
+    fn is_coming(&self, now: f64) -> bool {
+        self.chase.is_none() && now - self.drawn_at < COMES_OUT_MS
     }
 
     /// The last image did not say where the thing is, and there may be no other one: it is looked at again.
     pub fn is_unsure(&self) -> bool {
         self.again > 0
+    }
+
+    /// Something has to be decided soon, with a new image or without it.
+    pub fn is_in_doubt(&self, now: f64) -> bool {
+        self.first.is_some() && now - self.drawn_at < COMES_OUT_MS || self.is_unsure()
     }
 
     /// The last image is still on the screen, with what the marks cover now: they have had time to be where they were asked to, and
@@ -206,12 +281,14 @@ impl Hunt {
 
     /// How many more times this image can say something.
     fn see(&mut self, look: &Look, covers: Covers) -> usize {
-        let place = self.place();
-        self.covers.extend(covers(place.inset(-place.w.max(place.h)), FINE));
-        while self.covers.len() > LATE {
-            self.covers.pop_front();
+        let veil = self.veil(covers);
+        if self.is_coming(look.at) {
+            let area = in_image(&self.thing, self.display, self.scale);
+            if !is_plain(&look.image, area, &veil) {
+                self.chase = Chase::new(&look.image, area, look.at, &veil);
+            }
+            return 0;
         }
-        let veil = veil(&self.covers, self.display, self.scale);
         let Some(chase) = &mut self.chase else { return 0 };
         let was_lost = chase.is_lost();
         if !was_lost {
@@ -263,7 +340,7 @@ impl Hunt {
             moved: Point::new(to(c.x, self.middle.x, self.anchor.x), to(c.y, self.middle.y, self.anchor.y)),
             grown: self.grown,
             // Something so small or so plain that nobody can follow it stays where it was drawn.
-            is_away: self.chase.as_ref().is_some_and(Chase::is_lost),
+            is_away: self.first.is_none() && self.chase.as_ref().is_some_and(Chase::is_lost),
         }
     }
 }

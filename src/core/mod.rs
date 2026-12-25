@@ -13,6 +13,8 @@ pub mod executor;
 pub mod files;
 pub mod gate;
 pub mod geometry;
+#[cfg(any(windows, target_os = "macos", test))]
+pub mod glance;
 pub mod glue;
 pub mod guide;
 pub mod ink;

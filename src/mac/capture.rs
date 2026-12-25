@@ -1,7 +1,9 @@
 //! The screen on Mac, using ScreenCaptureKit. Port of `LiveScreen` from OVC (MIT, commit f343f64):
 //! - each display, at most 30 frames per second, at its own drawing resolution;
 //! - without the pointer (otherwise every movement would be a changed screen) and without the app's windows;
-//! - an «idle» frame means nothing changed: no new frame is produced, only the time until the next check is noted.
+//! - an «idle» frame means nothing changed: no new frame is produced, only the time until the next check is noted;
+//! - a «complete» one may also be like the last one: Apple does not say that it is not when it is a window that is left out that
+//!   changes, as each time that a mark moves. They are compared (`glance`): some rows of them, while nobody looks.
 //!
 //! Like the Windows capture, it runs only while someone uses it: requesting the screen starts it, and it stops on its
 //! own after a while (on Mac, the recording indicator is visible while it runs).
@@ -16,7 +18,7 @@ use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{AllocAnyThread, DefinedClass, define_class, msg_send};
-use objc2_core_foundation::CFArray;
+use objc2_core_foundation::{CFArray, CFRetained};
 use objc2_core_graphics::CGDirectDisplayID;
 use objc2_core_media::{CMSampleBuffer, CMTime};
 use objc2_core_video::{
@@ -35,6 +37,7 @@ use super::monitors::Monitors;
 use crate::core::capture::{Capture, Shared, Trouble};
 use crate::core::captures::{Captures, Displays};
 use crate::core::clock::{now_ms, sleep_ms};
+use crate::core::glance::{Arrived, Glance, are_same_rows, copy_rows, renew_some_rows};
 use crate::core::screen::{Bgra, FrameSource};
 use crate::core::screens::Monitor;
 
@@ -52,6 +55,15 @@ struct Sink {
     shared: Arc<Shared>,
     /// It has stopped, by itself or because nobody needs it any more: what still arrives does not count.
     is_over: AtomicBool,
+    known: Mutex<Known>,
+}
+
+/// What is known of the images of a stream.
+#[derive(Default)]
+struct Known {
+    glance: Glance,
+    /// The last one and when it came, while only some of its rows have been compared.
+    doubt: Option<(CFRetained<CVPixelBuffer>, f64)>,
 }
 
 define_class!(
@@ -68,7 +80,7 @@ define_class!(
         fn did_output(&self, _stream: &SCStream, sample: &CMSampleBuffer, kind: SCStreamOutputType) {
             let sink = self.ivars();
             if kind == SCStreamOutputType::Screen && !sink.is_over.load(Ordering::SeqCst) {
-                take(&sink.shared, sample);
+                take(sink, sample);
             }
         }
     }
@@ -86,7 +98,7 @@ define_class!(
 
 impl Output {
     fn new(shared: Arc<Shared>) -> Retained<Self> {
-        let this = Self::alloc().set_ivars(Sink { shared, is_over: AtomicBool::new(false) });
+        let this = Self::alloc().set_ivars(Sink { shared, is_over: AtomicBool::new(false), known: Mutex::default() });
         // SAFETY: NSObject init, on a freshly allocated object.
         unsafe { msg_send![super(this), init] }
     }
@@ -106,8 +118,38 @@ fn frame_status(sample: &CMSampleBuffer) -> Option<SCFrameStatus> {
     Some(SCFrameStatus(status.integerValue()))
 }
 
-/// Copies the BGRA pixels of a frame.
-fn copy_bgra(buffer: &CVPixelBuffer) -> Option<Bgra> {
+/// The BGRA pixels of a frame, while it is locked for reading.
+struct Locked<'a> {
+    width: usize,
+    height: usize,
+    /// Bytes from one row to the next.
+    stride: usize,
+    bytes: &'a [u8],
+    /// Nobody is looking at the screen, and the app draws something that moves: some rows are enough for now.
+    is_glanced: bool,
+}
+
+impl Arrived for Locked<'_> {
+    fn size(&self) -> (u32, u32) {
+        (self.width as u32, self.height as u32)
+    }
+
+    fn small(&mut self, last: &mut Vec<u8>) -> Option<bool> {
+        self.is_glanced.then(|| renew_some_rows(last, self.width * 4, self.stride, self.bytes, self.height))
+    }
+
+    fn is(&mut self, other: &Bgra) -> bool {
+        self.size() == (other.width, other.height) && are_same_rows(&other.data, self.width * 4, self.stride, self.bytes)
+    }
+
+    fn whole(&mut self, memory: Vec<u8>) -> Result<Bgra, String> {
+        let data = copy_rows(memory, self.width * 4, self.stride, self.bytes, self.height);
+        Ok(Bgra::new(self.width as u32, self.height as u32, data))
+    }
+}
+
+/// What `read` makes of the pixels of a frame. None if they are not there.
+fn locked<R>(buffer: &CVPixelBuffer, is_glanced: bool, read: impl FnOnce(&mut Locked) -> R) -> Option<R> {
     let read_only = CVPixelBufferLockFlags::ReadOnly;
     // SAFETY: it is locked for reading and unlocked below, no matter what happens.
     if unsafe { CVPixelBufferLockBaseAddress(buffer, read_only) } != 0 {
@@ -117,35 +159,44 @@ fn copy_bgra(buffer: &CVPixelBuffer) -> Option<Bgra> {
     let stride = CVPixelBufferGetBytesPerRow(buffer);
     let base = CVPixelBufferGetBaseAddress(buffer) as *const u8;
     let out = (!base.is_null() && width > 0 && height > 0 && stride >= width * 4).then(|| {
-        let mut data = Vec::with_capacity(width * height * 4);
-        for row in 0..height {
-            // SAFETY: row `row` is within the locked buffer: `stride` bytes per row, `height` rows.
-            let line = unsafe { std::slice::from_raw_parts(base.add(row * stride), width * 4) };
-            data.extend_from_slice(line);
-        }
-        Bgra { width: width as u32, height: height as u32, data }
+        // SAFETY: the locked buffer has `height` rows of `stride` bytes; of the last one, only its pixels are taken.
+        let bytes = unsafe { std::slice::from_raw_parts(base, stride * (height - 1) + width * 4) };
+        read(&mut Locked { width, height, stride, bytes, is_glanced })
     });
     // SAFETY: same buffer and same flags as when locking.
     unsafe { CVPixelBufferUnlockBaseAddress(buffer, read_only) };
     out
 }
 
-fn take(shared: &Shared, sample: &CMSampleBuffer) {
+fn take(sink: &Sink, sample: &CMSampleBuffer) {
+    let shared = &sink.shared;
     let Some(status) = frame_status(sample) else { return };
-    if status == SCFrameStatus::Idle {
-        if shared.has_image() {
-            shared.checked(now_ms());
-        }
+    let (now, is_new) = (now_ms(), status == SCFrameStatus::Complete);
+    let mut known = sink.known.lock().unwrap_or_else(|e| e.into_inner());
+    let Known { glance, doubt } = &mut *known;
+    if is_new {
+        // SAFETY: reading the image from a live buffer.
+        let Some(image) = (unsafe { sample.image_buffer() }) else { return };
+        *doubt = Some((image, now));
+    } else if status != SCFrameStatus::Idle {
         return;
     }
-    if status != SCFrameStatus::Complete {
-        return;
+    let captured = doubt.as_ref().map_or(now, |(_, came)| *came);
+    let seen = match doubt {
+        Some((image, _)) if is_new => locked(image, shared.is_only_glanced(), |image| glance.look(image, now)),
+        // Nothing else comes for now: what is left to compare of the last one, now.
+        Some((image, _)) => locked(image, false, |image| glance.finish(image)),
+        None => Some(Ok(None)),
+    };
+    let is_sure = !glance.is_unsure();
+    if is_sure {
+        *doubt = None;
     }
-    // SAFETY: reading the image from a live buffer.
-    let Some(image) = (unsafe { sample.image_buffer() }) else { return };
-    let captured = now_ms();
-    if let Some(bgra) = copy_bgra(&image) {
-        shared.show(bgra, captured, captured);
+    match seen {
+        Some(Ok(Some(image))) => shared.show(image, captured, now),
+        // Like the last one, which is there. While only some rows say it, whoever looks at the screen waits for the next one.
+        Some(Ok(None)) if is_sure && shared.has_image() => shared.checked(now),
+        Some(Ok(None) | Err(_)) | None => {}
     }
 }
 

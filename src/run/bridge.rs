@@ -6,6 +6,7 @@
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use crate::core::brain::{Inner, Said};
+use crate::core::clock::now_ms;
 use crate::core::gate::Gate;
 use crate::core::log::Log;
 use crate::core::rejection::Rejection;
@@ -184,10 +185,19 @@ impl Bridge {
         }
     }
 
-    /// True if the input of the user does not take control now: a guide expects it, or may be about to. `stops` says
-    /// whether it would.
+    /// True if the input of the user does not take control now: a guide expects it, or may be about to, or they move the mouse
+    /// while they talk. `stops` says whether it would.
     pub fn user_input(&self, reason: Rejection, stops: bool) -> bool {
-        self.brain.upgrade().is_some_and(|b| b.user_input(reason, stops))
+        let is_theirs = self.brain.upgrade().is_some_and(|b| {
+            // Two hands on the same pointer are too many also when only Esc stops.
+            if reason == Rejection::TakeoverMove {
+                b.marks.hand_moved(now_ms());
+            }
+            b.user_input(reason, stops)
+        });
+        // With the button held down by the app, their hand takes what it drags somewhere else: talking does not make that theirs.
+        let is_dragged = stops && reason == Rejection::TakeoverMove && self.gate.is_speaking() && self.gate.is_holding();
+        is_theirs && !is_dragged
     }
 
     /// Takes the marks off the screen.
