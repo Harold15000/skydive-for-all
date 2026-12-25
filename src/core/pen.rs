@@ -144,7 +144,8 @@ pub enum PenOption {
 #[derive(Clone, Debug, PartialEq)]
 pub enum PenChange {
     Set(Vec<PenOption>),
-    /// As it was before the last change, or before so many: the first `undo` of a reply is one, the next one, two.
+    /// As it was before the last change, or before so many: the first `undo` of a reply is one, the next one, two. What a sentence changed
+    /// goes back whole with the first one, and the next ones, up to as many as things it changed, do no more.
     Undo(usize),
     /// As it comes.
     Usual,

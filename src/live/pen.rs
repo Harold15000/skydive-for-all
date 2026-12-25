@@ -33,8 +33,46 @@ struct Last {
     order: u64,
     /// How it was before them, or after the last time that they went back.
     from: Kept,
-    /// How it was after each time that they went back.
+    /// How it was after each time that they went back. What a sentence changed is there as many times as things it was.
     backs: Vec<Kept>,
+}
+
+impl Last {
+    fn new(order: u64, from: Kept) -> Last {
+        Last { order, from, backs: Vec::new() }
+    }
+
+    /// Does what these words ask for, and `save`s what it leaves. `now`: how things are drawn, which they can have changed already.
+    fn change(&mut self, change: &PenChange, now: Kept, save: impl FnOnce(&Kept) -> Result<(), String>) -> Result<(), String> {
+        let (from, before) = &self.from;
+        let set = |next: Pen| {
+            // What the same words change is undone together, and what ends as it was leaves nothing to undo.
+            let was: Before = differences(&next, from).into_iter().map(|(key, value)| (key.into(), json!(value))).collect();
+            let before = before.iter().cloned().chain((!was.is_empty()).then_some(was)).collect();
+            (next, before)
+        };
+        let mut goes_back = 0;
+        let next = match change {
+            PenChange::Set(options) => set(options.iter().fold(now.0, |pen, option| with_one(pen, *from, option))),
+            PenChange::Usual => set(Pen::default()),
+            PenChange::Undo(times) => match self.backs.get(times - 1) {
+                Some(kept) => kept.clone(),
+                None => {
+                    let (now, mut before) = now;
+                    let was = before.pop().ok_or("nothing has been changed, there is nothing to go back to")?;
+                    // One is enough for all that a sentence changed, but the model asks for one for each thing that it was.
+                    goes_back = was.len().max(1);
+                    (as_it_was(now, &was), before)
+                }
+            },
+        };
+        save(&next)?;
+        if matches!(change, PenChange::Undo(_)) {
+            self.backs.extend(vec![next.clone(); goes_back]);
+            self.from = next;
+        }
+        Ok(())
+    }
 }
 
 impl Keeper {
@@ -47,36 +85,15 @@ impl PenKeeper for Keeper {
     fn keep(&self, change: &PenChange, order: u64) -> Result<Pen, String> {
         let live = self.live.upgrade().ok_or("the app is closing")?;
         let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
-        let now = live.config().pen;
+        let now = (live.config().pen, read(live.data()));
         let known = last.take().filter(|l| l.order == order);
-        let last = last.insert(known.unwrap_or_else(|| Last { order, from: (now, read(live.data())), backs: Vec::new() }));
-        let (from, before) = &last.from;
-        let set = |next: Pen| {
-            // What the same words change is undone together, and what ends as it was leaves nothing to undo.
-            let was: Before = differences(&next, from).into_iter().map(|(key, value)| (key.into(), json!(value))).collect();
-            let before = before.iter().cloned().chain((!was.is_empty()).then_some(was)).collect();
-            (next, before)
-        };
-        let next = match change {
-            PenChange::Set(options) => set(options.iter().fold(now, |pen, option| with_one(pen, *from, option))),
-            PenChange::Usual => set(Pen::default()),
-            PenChange::Undo(times) => match last.backs.get(times - 1) {
-                Some(kept) => kept.clone(),
-                None => {
-                    let mut before = read(live.data());
-                    let was = before.pop().ok_or("nothing has been changed, there is nothing to go back to")?;
-                    (as_it_was(now, &was), before)
-                }
-            },
-        };
-        live.write_all(&differences(&now, &next.0))?;
-        write(live.data(), &next.1);
-        if let PenChange::Undo(times) = change {
-            if last.backs.len() < *times {
-                last.backs.push(next.clone());
-            }
-            last.from = next;
-        }
+        let last = last.insert(known.unwrap_or_else(|| Last::new(order, now.clone())));
+        let pen = now.0;
+        last.change(change, now, |(next, before)| {
+            live.write_all(&differences(&pen, next))?;
+            write(live.data(), before);
+            Ok(())
+        })?;
         Ok(live.config().pen)
     }
 }
@@ -123,4 +140,45 @@ fn read(data: &Path) -> Vec<Before> {
 fn write(data: &Path, before: &[Before]) {
     let from = before.len().saturating_sub(MOST);
     let _ = std::fs::write(data.join(BEFORE), json!(before[from..]).to_string());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::pen::Amount;
+
+    /// What some words leave. They are read twice, while they are being said and when they end.
+    fn after(mut kept: Kept, words: &[PenChange]) -> Kept {
+        let mut last = Last::new(1, kept.clone());
+        let twice = [(); 2].map(|()| {
+            for change in words {
+                let mut saved = None;
+                last.change(change, kept.clone(), |next| {
+                    saved = Some(next.clone());
+                    Ok(())
+                })
+                .unwrap();
+                kept = saved.unwrap();
+            }
+            kept.clone()
+        });
+        assert_eq!(twice[0], twice[1]);
+        kept
+    }
+
+    /// «Always in green, and leave them for longer», and then «as they were»: the model goes back once for each thing that it changed.
+    #[test]
+    fn a_sentence_that_changed_two_things_goes_back_as_one_however_many_times_it_is_asked() {
+        let (green, longer) = (PenOption::Color([25, 179, 91]), PenOption::Seconds(Amount::More));
+        let usual = (Pen::default(), Vec::new());
+        let thick = after(usual.clone(), &[PenChange::Set(vec![PenOption::Width(Amount::More)])]);
+        for words in [vec![PenChange::Set(vec![green, longer])], vec![PenChange::Set(vec![green]), PenChange::Set(vec![longer])]] {
+            let changed = after(thick.clone(), &words);
+            assert_eq!((changed.0.color, changed.0.seconds, changed.0.width), ([25, 179, 91], 20.0, 5.5));
+            assert_eq!(after(changed.clone(), &[PenChange::Undo(1)]), thick);
+            assert_eq!(after(changed.clone(), &[PenChange::Undo(1), PenChange::Undo(2)]), thick);
+            // Once more than that is what was said before it.
+            assert_eq!(after(changed, &[PenChange::Undo(1), PenChange::Undo(2), PenChange::Undo(3)]), usual);
+        }
+    }
 }
