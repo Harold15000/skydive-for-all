@@ -151,12 +151,13 @@ final class Routes {
     }
 
     private func key(_ request: Request) throws -> Answer {
-        let fields = try body(request, ["key", "modifiers"])
+        let fields = try body(request, ["key", "modifiers", "into"])
         let modifiers = try fields.optional("modifiers") == nil ? [] : fields.list("modifiers").map { json -> String in
             guard case .text(let name) = json else { throw Refusal.badRequest("\"modifiers\" has to be a list of texts") }
             return name
         }
-        return try gestures.press(try Press(try fields.text("key"), modifiers), for: request)
+        let press = try Press(try fields.text("key"), modifiers)
+        return try gestures.press(press, into: try fields.optional("into").map { try Expected($0, in: "into") }, for: request)
     }
 
     private func button(_ request: Request) throws -> Answer {

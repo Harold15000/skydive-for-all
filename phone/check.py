@@ -366,7 +366,8 @@ def unreadable(hand):
     bodies = {
         "/v1/touch": touches,
         "/v1/type": ["", {}, {"text": 1}, {"text": ""}, {"text": "a" * 201}, {"text": "a", "in": NOBODY}, {"text": "a", "into": "Name"}],
-        "/v1/key": ["", {}, {"key": 1}, {"key": "a", "modifiers": "cmd"}, {"key": "a", "modifiers": [1]}, {"key": "a", "with": ["cmd"]}],
+        "/v1/key": ["", {}, {"key": 1}, {"key": "a", "modifiers": "cmd"}, {"key": "a", "modifiers": [1]}, {"key": "a", "with": ["cmd"]},
+                    {"key": "a", "into": "Name"}],
         "/v1/button": ["", {}, {"button": "none"}, {"button": "home", "times": 2}],
         "/v1/open": ["", {}, {"id": 1}, {"id": "com.example.nothing", "name": "Nothing"}],
     }
@@ -558,6 +559,7 @@ def not_there(hand):
     focus = now["focus"]
     no = (403, "secure_field") if focus and focus["secure"] else (409, "moved")
     hand.refuses(*no, "POST", "/v1/type", {"text": "a", "into": NOBODY})
+    hand.refuses(*no, "POST", "/v1/key", {"key": "a", "into": NOBODY})
     hand.refuses(*no, "GET", "/v1/value?id=0.0")
     if not focus:
         hand.refuses(409, "moved", "POST", "/v1/touch", {"fingers": [[[width / 2, 5, 0], [width / 2, 5, 20]]], "on": NOBODY})
@@ -1153,10 +1155,11 @@ def passcode(sim):
 
 @check(simulator)
 def hidden(sim):
-    """what the keyboard covers is given only to who asks for the hidden ones too"""
+    """what the keyboard covers is given only to who asks for the hidden ones too, and a key for another field is not pressed"""
     sim.open_page()
     sim.tap("Full name")
-    sim.focus("Full name")
+    field = sim.focus("Full name")
+    sim.type("ab")
     sim.rest()
     start = time.monotonic()
     seen = sim.hand.controls()
@@ -1169,6 +1172,10 @@ def hidden(sim):
         raise Wrong("what the keyboard covers is given as if it was seen, or is not given to who asks for it")
     if [e["label"] for e in sim.hand.controls("the evening", hidden=1)] != ["In the evening"]:
         raise Wrong("it is not found by its name among the hidden ones")
+    for key in ({"key": "backspace"}, {"key": "z", "modifiers": ["cmd"]}, {"key": "return"}):
+        sim.hand.refuses(409, "moved", "POST", "/v1/key", {**key, "into": {**field, "label": "Some notes"}})
+    sim.hand.order("/v1/key", key="backspace", into=sim.focus("Full name"))
+    wait("only the last letter is erased", lambda: sim.value() == "a", 3)
     return f"{len(seen)} in {took[0]:.0f} ms, and {len(whole_page)} with the hidden ones in {took[1]:.0f}"
 
 

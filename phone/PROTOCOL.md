@@ -205,7 +205,7 @@ and what comes after is not written. `into` is only for what comes before the fi
 `down`. The modifiers are `cmd`, `shift`, `option` and `control`. In a secure field, 403. With another key held, iOS does nothing with
 `backspace` and `delete`: 422. With one held, and with an arrow, `escape` or `delete`, it is as if there was a keyboard of metal: that of the screen
 can go away for a second. The first one of these that an app gets since it was started takes 1.3 seconds more: iOS loses it, so the hand presses
-`cmd` alone before.
+`cmd` alone before. `into`, if it comes, is as in `/v1/type`: with the keyboard in another element, or nowhere, 409 and nothing is pressed.
 
 ### `POST /v1/button`
 

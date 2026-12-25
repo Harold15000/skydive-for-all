@@ -81,12 +81,16 @@ final class Gestures {
         text.firstIndex { $0 == "\t" || ($0 == "\n" && !inLines) }.map { text[...$0] } ?? text
     }
 
-    func press(_ press: Press, for request: Request) throws -> Answer {
+    func press(_ press: Press, into expected: Expected?, for request: Request) throws -> Answer {
         try inTurn(request, lasts: press.isOfMetal ? 1.5 : 0) { limit in
             // It says in which app it is.
             let allow = { () throws -> Int32 in
                 let state = try self.look(until: limit)
                 guard state.focus?.element.isSecure != true else { throw Refusal.secureField }
+                if let expected {
+                    guard let focus = state.focus else { throw Refusal.moved("nothing has the keyboard") }
+                    guard expected.isSame(as: focus.element) else { throw Refusal.moved("something else has the keyboard") }
+                }
                 return state.front.process
             }
             if press.isOfMetal { try self.wake(try allow(), until: limit, allow) }
