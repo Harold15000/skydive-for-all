@@ -22,6 +22,7 @@ use crate::entry::{Entry, Looks};
 use crate::linux::{app::single_instance, key};
 use crate::live::parts::{Maker, no_voice};
 use crate::live::switch::Switch;
+use crate::live::{Live, Setup, System};
 #[cfg(target_os = "macos")]
 use crate::mac::{app::single_instance, key};
 use crate::openai::spend::Spend;
@@ -67,7 +68,7 @@ fn session(data: &Path, address: Address) -> Result<(), String> {
     memory.start(config.memory);
     let spend = Arc::new(Spend::open(data.join("spend.jsonl"), config.cap_usd));
     let key = if config.is_simulated() { None } else { key::load(data) };
-    let maker = Maker { data: data.to_path_buf(), spend, log: log.clone(), microphone: Box::new(|| Arc::new(NoMicrophone)) };
+    let maker = Maker { data: data.to_path_buf(), spend: spend.clone(), log: log.clone(), microphone: Box::new(|| Arc::new(NoMicrophone)) };
     let switch = Switch::new(maker.model(&config, key.as_ref())?);
 
     let frames = phone.frames.clone();
@@ -84,7 +85,7 @@ fn session(data: &Path, address: Address) -> Result<(), String> {
     let (events, eyes) = (shell.clone(), phone.frames.clone());
     let run = Run::start(Parts {
         options,
-        model: switch,
+        model: switch.clone(),
         frames: phone.frames.clone(),
         desktop: phone.desktop.clone(),
         sink: phone.sink.clone(),
@@ -97,11 +98,31 @@ fn session(data: &Path, address: Address) -> Result<(), String> {
         voice: None,
     });
     shell.attach(run.clone());
+    // As in the usual app: without it there would be no pause, and what was asked could not be forgotten.
+    let live = Live::start(Setup {
+        data: data.to_path_buf(),
+        config: config.clone(),
+        key,
+        shell: shell.clone(),
+        run: run.clone(),
+        switch,
+        spend,
+        memory: memory.clone(),
+        log: log.clone(),
+        system: System {
+            model: Box::new(move |config, key| maker.model(config, key)),
+            voice: Box::new(|_, _| Ok(None)),
+            talk_key: Box::new(|_| {}),
+            is_free: Box::new(|_| true),
+            languages: Box::new(|_| {}),
+        },
+    })?;
 
     let looks = Looks { frames: phone.frames.clone(), windows: windows(phone.desktop.clone()), system: Box::new(|| json!({"driving": "iPhone"})) };
     let mut entry = Entry::open(data, config.port, shell.clone(), lessons, memory, log.clone(), Some(looks))?;
     shell.wait_quit();
     entry.close();
+    live.close();
     run.shutdown();
     log.write("app_quit", json!({}));
     Ok(())

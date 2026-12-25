@@ -556,6 +556,26 @@ fn before_there_is_a_picture_of_the_app_that_opens_nothing_in_it_is_touched() {
     assert_eq!(did[1..].iter().filter(blind).map(|line| &line["name"]).collect::<Vec<_>>(), [""; 0], "{:?}", app.fake.done());
 }
 
+/// As the README says of `ctl`, on a server too.
+#[test]
+fn what_was_asked_is_forgotten_and_a_pause_is_one_without_a_capsule_too() {
+    const ASKED: &str = "phone/conversation.json";
+    let mut app = Session::start_with("memory = yes", notes);
+    app.task("click@ {Done}");
+    let is_empty = |app: &Session| app.ctl(&["conversation"])["conversation"].as_array().map(Vec::is_empty);
+    assert_eq!((is_empty(&app), app.keeps(ASKED)), (Some(false), true));
+    let told = app.ctl(&["forget"]);
+    assert_eq!(told["ok"], true, "{told}");
+    assert_eq!((is_empty(&app), app.keeps(ASKED)), (Some(true), false));
+
+    assert_eq!(app.ctl(&["pause"])["ok"], true);
+    assert_eq!(app.ctl(&["task", "Do it"])["error"], "paused");
+    assert_eq!(app.ctl(&["resume"])["ok"], true);
+    let end = app.task("click@ {Done}");
+    assert_eq!((&end["end"], app.fake.done().len()), (&json!("finished"), 2), "{end}");
+    assert!(app.quit().success());
+}
+
 // MARK: For `phone/check.py`
 
 /// A hand for `phone/check.py`, which looks at whether one does what `phone/PROTOCOL.md` says: this one has to do it as the real one

@@ -103,6 +103,11 @@ pub struct Session {
 impl Session {
     /// The app open, and the phone as `prepare` leaves it.
     pub fn start(prepare: impl FnOnce(&mut Phone)) -> Session {
+        Session::start_with("memory = no", prepare)
+    }
+
+    /// The same, with these settings besides.
+    pub fn start_with(settings: &str, prepare: impl FnOnce(&mut Phone)) -> Session {
         let place = Place::wait();
         let (fake, folder) = (Fake::start(), Folder::new());
         // What goes wrong because an answer comes long after the finger has gone down is only seen at this pace.
@@ -111,7 +116,7 @@ impl Session {
         let link = fake.link(folder.path());
         // If somebody takes it meanwhile, the app finds another one.
         let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).and_then(|free| free.local_addr()).expect("there is a free port").port();
-        let settings = format!("model = simulated\nport = {port}\nmemory = no\nlanguage = en\n");
+        let settings = format!("model = simulated\nport = {port}\nlanguage = en\n{settings}\n");
         fs::write(folder.data("skydive-for-all.conf"), settings).expect("the folder of the tests can be written");
         let words = fs::File::create(folder.path().join("words.txt")).expect("the folder of the tests can be written");
         let mut app = folder.run(&["phone", "serve", "--link", link.to_str().expect("it is plain text")]);
@@ -169,6 +174,11 @@ impl Session {
             out.push_str(&format!("{} {}{rest}", x + w / 2.0, y + h / 2.0));
         }
         out
+    }
+
+    /// Whether it has this file in its folder.
+    pub fn keeps(&self, file: &str) -> bool {
+        self.folder.data(file).exists()
     }
 
     /// The lines of its log with this event.
