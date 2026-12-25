@@ -98,7 +98,14 @@ impl OneScreen {
 
     /// Nobody looks at it for a while, so its capture stops. What changes from now on is not in its last image.
     pub fn sleep(&self) {
-        *self.asleep.lock().unwrap() = Some((self.latest(), now_ms() - 20_000.0));
+        let then = now_ms() - 20_000.0;
+        let last = self.latest().map(|frame| Arc::new(Frame::from_image(frame.image.clone(), self.monitor.rect, then)));
+        *self.asleep.lock().unwrap() = Some((last, then));
+    }
+
+    /// The same, where the capture that stops keeps no image (macOS).
+    pub fn sleep_without_image(&self) {
+        *self.asleep.lock().unwrap() = Some((None, now_ms() - 20_000.0));
     }
 
     pub fn frame(&self) -> Arc<Frame> {

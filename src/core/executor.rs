@@ -40,11 +40,11 @@ const KEYBOARD_HIDDEN: &str = "the app with the keyboard is on a screen you may 
 
 const COPIES_HIDDEN: &str = "it can copy a screen that you may not see, and so can the other shortcuts that take a screenshot";
 
-/// With several monitors, a capture that has not looked for this long may have stopped because nobody needed it, and what it has
-/// is old.
+/// A capture that has not looked for this long may have stopped because nobody needed it, and what it has is old: with several
+/// monitors, the work was on another one, or the model took its time to answer.
 const UNWATCHED_MS: f64 = 1_000.0;
-/// The most a command waits for that capture to start again.
-const WATCH_AGAIN_MS: f64 = 500.0;
+/// The most a command waits for that capture to start again. It does as soon as it can, and the command goes on then.
+const WATCH_AGAIN_MS: f64 = 1_000.0;
 /// How often a wait asks where the window in front is.
 const FRONT_EVERY_MS: f64 = 100.0;
 /// With several monitors, the most that an app that is opened is waited for: each look at its windows can take a while.
@@ -721,20 +721,19 @@ impl Executor {
         k
     }
 
-    /// With several monitors, makes sure that the last image of this screen is from now. False if it is not.
+    /// Makes sure that the last image of this screen is from now. False if it is not.
     fn watch(&self, seen: &Frame) -> bool {
-        if self.frames.screens().is_empty() {
-            return true;
-        }
         // On one that is off limits there is nothing to watch, and the checks after this one say so.
         let Some(capture) = self.capture(seen) else { return true };
+        // One that has just come is, even if what was done last goes on and nobody knows yet how the screen stays.
+        let is_from = |time: f64| capture.checked_at() >= time || capture.latest().is_some_and(|last| last.captured_at >= time);
         let now = now_ms();
-        if capture.checked_at() >= now - UNWATCHED_MS {
+        if is_from(now - UNWATCHED_MS) {
             return true;
         }
         capture.wake();
         settled(&*capture, now, None, WATCH_AGAIN_MS, &|| (self.check_user)().is_err());
-        capture.checked_at() >= now
+        is_from(now)
     }
 
     /// With several monitors, the keys go to the window in front, wherever it is. If the model chose a screen, or clicked on
@@ -2435,6 +2434,51 @@ mod tests {
         // Another page is still another page.
         *frames.0.lock().unwrap() = Some(screen(160, 20, now_ms()));
         assert_eq!(exec.perform(&Step::parse("key k").unwrap(), &ctx).code(), Some("stale"));
+    }
+
+    /// The capture closes when nobody has looked at it for a while, and a model can take longer than that to answer. What there is then
+    /// is an image from before.
+    #[test]
+    fn after_a_long_answer_a_command_goes_by_the_screen_as_it_is_now() {
+        let screen = crate::core::testkit::OneScreen::new("main", DISPLAY, 1.0);
+        let (mut exec, sent, _, mut ctx) = setup(7);
+        exec.frames = screen.clone();
+        ctx.frame = screen.frame();
+        let click = Step::parse("click 200 100").unwrap();
+        screen.sleep();
+        assert!(exec.perform(&click, &ctx).ran(), "it is as the model saw it");
+        screen.sleep_without_image();
+        let clicked = exec.perform(&click, &ctx);
+        assert!(clicked.ran(), "the new image is waited for: {clicked:?}");
+        screen.sleep();
+        screen.paint(0.0, 1.0, 0);
+        assert_eq!(exec.perform(&click, &ctx).code(), Some("stale"));
+        // It does not open again: nobody knows what there is.
+        screen.sleep();
+        screen.is_stuck.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(exec.perform(&click, &ctx).code(), Some("streamStalled"));
+        assert_eq!(sent.0.lock().unwrap().len(), 2);
+    }
+
+    /// What was done last can take a while to be over, and there are captures that do not know until then that the screen stays like
+    /// this. The images that come meanwhile are of now.
+    #[test]
+    fn an_image_of_now_is_enough_even_if_what_was_done_goes_on() {
+        struct Settling(Arc<Frame>);
+        impl FrameSource for Settling {
+            fn latest(&self) -> Option<Arc<Frame>> {
+                Some(self.0.clone())
+            }
+            fn checked_at(&self) -> f64 {
+                now_ms() - 5_000.0
+            }
+        }
+        let (mut exec, _, _, ctx) = setup(7);
+        exec.frames = Arc::new(Settling(ctx.frame.clone()));
+        let start = now_ms();
+        let clicked = exec.perform(&Step::parse("click 200 100").unwrap(), &ctx);
+        assert!(clicked.ran(), "{clicked:?}");
+        assert!(now_ms() - start < 500.0);
     }
 
     /// The first order after a while. An app that takes its time to come up changes for as long as a video does, but a video was
