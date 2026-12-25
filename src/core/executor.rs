@@ -45,6 +45,9 @@ const COPIES_HIDDEN: &str = "it can copy a screen that you may not see, and so c
 const UNWATCHED_MS: f64 = 1_000.0;
 /// The most a command waits for that capture to start again. It does as soon as it can, and the command goes on then.
 const WATCH_AGAIN_MS: f64 = 1_000.0;
+/// When the app wakes up, what the screen sent meanwhile comes all at once, first of all that nothing had changed. This is what it
+/// takes, and more.
+const CATCH_UP_MS: f64 = 200.0;
 /// How often a wait asks where the window in front is.
 const FRONT_EVERY_MS: f64 = 100.0;
 /// With several monitors, the most that an app that is opened is waited for: each look at its windows can take a while.
@@ -189,6 +192,8 @@ pub struct Executor {
     pub started_again: bool,
     /// A check has found no image: the ones before it may have been about another one.
     is_image_lost: bool,
+    /// When the app woke up, if the system had put it to sleep.
+    woke_at: Option<f64>,
     early_wakes: usize,
     sent: Option<Sent>,
     last_click: Option<Click>,
@@ -362,6 +367,7 @@ impl Executor {
             patch_split: None,
             started_again: false,
             is_image_lost: false,
+            woke_at: None,
             early_wakes: 0,
             sent: None,
             last_click: None,
@@ -763,17 +769,24 @@ impl Executor {
         // One that has just come is, even if what was done last goes on and nobody knows yet how the screen stays.
         let is_from = |time: f64| capture.latest().is_some_and(|last| last.captured_at >= time || capture.checked_at() >= time);
         let now = now_ms();
-        if is_from(now - UNWATCHED_MS) {
+        let caught_up = self.woke_at.map_or(f64::MIN, |at| at + CATCH_UP_MS);
+        if is_from(caught_up.max(now - UNWATCHED_MS)) {
             return true;
         }
         capture.wake();
-        while !is_from(now) {
-            if now_ms() >= now + WATCH_AGAIN_MS || self.user().is_err() {
+        let since = caught_up.max(now);
+        while !is_from(since) {
+            if now_ms() >= since + WATCH_AGAIN_MS || self.user().is_err() {
                 return false;
             }
             sleep_ms(5.0);
         }
         true
+    }
+
+    /// The system had put the app to sleep, and it has just woken up. What its captures say first is from before.
+    pub fn has_slept(&mut self) {
+        self.woke_at = Some(now_ms());
     }
 
     /// With several monitors, the keys go to the window in front, wherever it is. If the model chose a screen, or clicked on
@@ -2653,6 +2666,50 @@ mod tests {
         assert_eq!(clicked.code(), Some("streamStalled"));
         assert!((900.0..2_000.0).contains(&(now_ms() - start)), "{}", now_ms() - start);
         assert!(sent.0.lock().unwrap().is_empty());
+    }
+
+    /// What there was to say while the app was asleep comes all together when it wakes up: first of all, that nothing had changed.
+    struct CatchingUp {
+        before: Arc<Frame>,
+        after: Arc<Frame>,
+        until: f64,
+    }
+
+    impl FrameSource for CatchingUp {
+        fn latest(&self) -> Option<Arc<Frame>> {
+            Some(if now_ms() < self.until { self.before.clone() } else { self.after.clone() })
+        }
+
+        fn checked_at(&self) -> f64 {
+            now_ms()
+        }
+    }
+
+    /// macOS, after an answer of 23 s: what had changed 1.2 s before had not reached the app, and it gave the task for done in 0 ms.
+    #[test]
+    fn what_an_app_that_wakes_up_sees_first_is_not_how_the_screen_is() {
+        let click = Step::parse("click 200 100").unwrap();
+        for shade in [200, 20] {
+            let is_another = shade == 20;
+            let asleep = || {
+                let (mut exec, sent, _, ctx) = setup(7);
+                let after = Arc::new(Frame::from_image(Bgra::filled(400, 200, shade, shade, shade), DISPLAY, now_ms()));
+                exec.frames = Arc::new(CatchingUp { before: ctx.frame.clone(), after, until: now_ms() + 100.0 });
+                exec.has_slept();
+                (exec, sent, ctx)
+            };
+            let (mut exec, _, ctx) = asleep();
+            assert_eq!(exec.is_another_screen(&ctx.frame), is_another, "{shade}");
+            let (exec, _, ctx) = asleep();
+            assert_eq!(exec.is_as_seen(&ctx.frame), !is_another, "{shade}");
+            let (mut exec, sent, ctx) = asleep();
+            assert_eq!(exec.perform(&click, &ctx).code(), is_another.then_some("stale"), "{shade}");
+            assert_eq!(sent.0.lock().unwrap().is_empty(), is_another);
+            // Once it has caught up, nothing waits.
+            let start = now_ms();
+            assert_eq!(exec.is_another_screen(&ctx.frame), is_another, "{shade}");
+            assert!(now_ms() - start < 50.0, "{}", now_ms() - start);
+        }
     }
 
     /// The same as with a command, for what is given for done: it is the same screen only if the image that says so is there.

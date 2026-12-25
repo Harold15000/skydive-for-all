@@ -62,6 +62,8 @@ pub const REPLY_TAIL: f64 = 150.0;
 /// How often somebody looks at the screen while the model thinks. Its capture closes if nobody does for a while, and then what the
 /// model answers has to wait for it to open again.
 const LOOK_EVERY_MS: f64 = 1_000.0;
+/// A wait of a few milliseconds that takes this long is no wait: the system had put the app to sleep.
+const ASLEEP_MS: f64 = 500.0;
 pub const MAX_PUSHBACKS: usize = 2;
 /// How many noises in the room can cut a check off, and have it asked for again.
 const MAX_CUT_LOOKS: usize = 5;
@@ -2604,8 +2606,13 @@ have changed things since, so only the new image counts. Never repeat what was s
         let mut looked_at = now_ms();
 
         loop {
+            let asked_at = now_ms();
             let next = rx.recv_timeout(Duration::from_millis(5));
             let now = now_ms();
+            if now - asked_at > ASLEEP_MS {
+                log.write("app_slept", json!({"ms": (now - asked_at).round()}));
+                exec.has_slept();
+            }
             if now - looked_at >= LOOK_EVERY_MS {
                 looked_at = now;
                 capture.checked_at();
