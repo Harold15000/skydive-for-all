@@ -17,6 +17,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::guard;
 use super::scroll::Scroll;
 use crate::core::clock::now_ms;
 use crate::core::geometry::{Point, Rect};
@@ -129,9 +130,17 @@ pub struct Element {
     /// Return writes another line in it.
     #[serde(rename = "lines")]
     pub takes_lines: bool,
+    /// It is a field to search in: Return searches.
+    #[serde(rename = "search")]
+    pub is_search: bool,
 }
 
 impl Element {
+    /// What draws it. Inside an app there can be more than one: each site of a browser has its own.
+    pub fn process(&self) -> &str {
+        self.id.split('.').next().unwrap_or_default()
+    }
+
     /// A finger that touches it does something, as `PROTOCOL.md` understands it.
     pub fn is_control(&self) -> bool {
         const CONTROLS: [&str; 11] = [
@@ -283,7 +292,7 @@ pub enum Order {
     Scroll(Scroll),
     /// `into`: what has to have still the keyboard.
     Type { text: String, into: Option<Element> },
-    Key { key: String, modifiers: Vec<&'static str> },
+    Key { key: String, modifiers: Vec<&'static str>, into: Option<Element> },
     /// The button that goes to the home screen.
     Home,
     /// The app with this identifier.
@@ -291,8 +300,25 @@ pub enum Order {
 }
 
 impl Order {
+    /// Whether it can press Return. It does not matter how: with the key, in a text, or by touching it on the screen, where which of the keys
+    /// with a word on them it is depends on the language of the phone.
+    fn presses_return(&self) -> bool {
+        match self {
+            Order::Key { key, .. } => key == "return",
+            Order::Type { text, .. } => text.contains('\n'),
+            Order::Touch { on: Some(on), .. } => on.role == "Key" && on.label.chars().count() > 1,
+            _ => false,
+        }
+    }
+
     /// How it is asked for on the phone as it is now, and how long it lasts, in ms.
     fn spoken(&self, link: &Link) -> Result<(&'static str, Value, f64), Trouble> {
+        let with = |mut body: Value, into: &Option<Element>| {
+            if let Some(into) = into {
+                body["into"] = json!(into);
+            }
+            body
+        };
         Ok(match self {
             Order::Touch { fingers, on } => {
                 let finger = |f: &Finger| f.iter().map(|(p, at)| [p.x, p.y, *at]).collect::<Vec<_>>();
@@ -302,14 +328,8 @@ impl Order {
                 ("/v1/touch", json!({"fingers": fingers, "on": on}), lasts)
             }
             Order::Scroll(scroll) => return scroll.touch(link)?.spoken(link),
-            Order::Type { text, into } => {
-                let mut body = json!({"text": text});
-                if let Some(into) = into {
-                    body["into"] = json!(into);
-                }
-                ("/v1/type", body, text.chars().count() as f64 * LETTER_MS)
-            }
-            Order::Key { key, modifiers } => ("/v1/key", json!({"key": key, "modifiers": modifiers}), 0.0),
+            Order::Type { text, into } => ("/v1/type", with(json!({"text": text}), into), text.chars().count() as f64 * LETTER_MS),
+            Order::Key { key, modifiers, into } => ("/v1/key", with(json!({"key": key, "modifiers": modifiers}), into), 0.0),
             Order::Home => ("/v1/button", json!({"button": "home"}), 0.0),
             Order::Open(id) => ("/v1/open", json!({"id": id}), 0.0),
         })
@@ -660,6 +680,22 @@ impl Link {
         self.ask(&format!("/v1/controls?name={}", encoded(name)))?.part("controls")
     }
 
+    /// The same with any name, and also with what a finger does not reach now, because the keyboard or something else covers it or because it is
+    /// out of the screen.
+    fn every_control(&self) -> Result<Vec<Element>, Trouble> {
+        self.ask("/v1/controls?hidden=1")?.part("controls")
+    }
+
+    /// Whether Return would press a button that only the person may press. In a field that takes several lines it begins another one, and in
+    /// one to search in it searches.
+    fn is_return_refused(&self) -> Result<bool, Trouble> {
+        let state = self.state()?;
+        if state.focus.as_ref().is_some_and(|field| field.is_search || field.takes_lines) {
+            return Ok(false);
+        }
+        Ok(guard::is_return_only_for_the_user(state.focus.as_ref(), &self.every_control()?, &state.app))
+    }
+
     /// What is written in the field that has the keyboard, if it is this one.
     pub fn value(&self, id: &str) -> Result<String, Trouble> {
         self.ask(&format!("/v1/value?id={}", encoded(id)))?.part("value")
@@ -683,7 +719,19 @@ impl Link {
 
     /// Does it, and comes back when the phone says that it is done.
     pub fn order(&self, order: &Order) -> Result<(), Trouble> {
+        self.order_if(order, || true)
+    }
+
+    /// The same, if it is still wanted once the phone has said what there is to know before it.
+    pub fn order_if(&self, order: &Order, is_wanted: impl Fn() -> bool) -> Result<(), Trouble> {
+        if order.presses_return() && self.is_return_refused()? {
+            let message = "Return could press a button that pays".into();
+            return Err(Trouble::Refused { status: 403, code: "secure_field".into(), message });
+        }
         let (path, body, lasts) = order.spoken(self)?;
+        if !is_wanted() {
+            return Err(Trouble::Gone("nobody wants it any more".into()));
+        }
         let changes = || self.changed_at.store(now_ms().to_bits(), Ordering::SeqCst);
         changes();
         let told = self.exchange(&self.orders, &Request::order(path, &body), ORDER + Duration::from_secs_f64(lasts / 1000.0), false);
@@ -940,7 +988,7 @@ mod tests {
         link.order(&tap(30.0, 130.0, Some(title.clone()))).unwrap();
         link.order(&Order::Type { text: "Buy \"milk\"\nñ".into(), into: Some(title.clone()) }).unwrap();
         assert_eq!(link.value(&title.id), Ok("Buy \"milk\"ñ".into()));
-        link.order(&Order::Key { key: "a".into(), modifiers: vec!["cmd"] }).unwrap();
+        link.order(&Order::Key { key: "a".into(), modifiers: vec!["cmd"], into: None }).unwrap();
         link.order(&Order::Home).unwrap();
         link.order(&Order::Open(NOTES.into())).unwrap();
         assert_eq!(fake.done(), ["tap Title", "type Buy \"milk\"\nñ", "key cmd+a", "home", "open com.apple.mobilenotes"]);

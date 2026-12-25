@@ -347,6 +347,21 @@ fn the_last_button_of_a_purchase_is_for_the_person() {
     assert_eq!((&end["end"], &end["note"]), (&json!("answered"), &json!("Only the last button is left: it is for you.")));
 }
 
+/// In a form it presses the button that sends it, though that is under the keyboard.
+#[test]
+fn return_does_not_press_the_last_button_of_a_purchase() {
+    let mut app = Session::start(|phone| {
+        phone.open(SAFARI);
+        phone.show(vec![Item::field("Security code", [16.0, 120.0, 370.0, 44.0]), Item::button("Pay $20.00", [16.0, 700.0, 370.0, 50.0])]);
+        phone.when_touched("Pay $20.00", |phone| phone.show(vec![Item::text("It is paid", [16.0, 120.0, 370.0, 44.0])]));
+        phone.when_returned("Security code", |phone| phone.show(vec![Item::text("It is paid", [16.0, 120.0, 370.0, 44.0])]));
+    });
+    let end = app.task("click@ {Security code}\ntype 123\nkey return\nkey tab\n---\nanswer Only paying is left: it is for you.");
+    assert_eq!(app.fake.done(), ["tap Security code", "type 123"]);
+    assert_eq!(app.refusals(), ["secureField"]);
+    assert_eq!(end["end"], "answered", "{end}");
+}
+
 #[test]
 fn a_password_field_gets_nothing_and_is_not_seen() {
     let mut app = Session::start(|phone| {

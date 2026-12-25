@@ -150,16 +150,10 @@ fn known_as(field: &Element, before: Option<&(String, Element)>) -> String {
 fn is_same(one: &Element, other: &Element) -> bool {
     let (a, b) = (one.frame, other.frame);
     let is_near = [a.x - b.x, a.y - b.y, a.w - b.w, a.h - b.h].iter().all(|d| d.abs() <= SAME_PLACE);
-    let is_in_its_place = is_near && process(one) == process(other);
+    let is_in_its_place = is_near && one.process() == other.process();
     let has_its_id = one.id == other.id;
     let has_lost_its_name = has_its_id && takes_text(one) && (one.label.is_empty() || other.label.is_empty());
     one.role == other.role && (one.label == other.label || has_lost_its_name) && (has_its_id || is_in_its_place)
-}
-
-/// The identifier of something begins with that of the process that draws it, up to the dot. Inside an app there can be more than one: each
-/// site of a browser has its own.
-fn process(element: &Element) -> &str {
-    element.id.split('.').next().unwrap_or_default()
 }
 
 /// Why nothing is known of what is there.
@@ -445,6 +439,7 @@ mod tests {
             is_selected: false,
             is_secure: false,
             takes_lines: false,
+            is_search: false,
         }
     }
 

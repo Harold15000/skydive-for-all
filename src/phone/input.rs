@@ -155,7 +155,7 @@ impl PhoneInput {
         }
         let key = key(&chord.key).filter(|key| modifiers.is_empty() || !ERASE.contains(key)).ok_or(Rejection::Unavailable)?;
         self.doing().can_turn_the_page = false;
-        self.hands.put(Order::Key { key: key.into(), modifiers });
+        self.hands.put(Order::Key { key: key.into(), modifiers, into: self.desktop.seen_focus() });
         Ok(())
     }
 
@@ -254,7 +254,7 @@ fn modifiers(chord: &KeyChord) -> Vec<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::super::bench::{DONE, LONG, ROWS, TITLE, bench, bench_with, center};
-    use super::super::fake::{self, HOME, Item, What};
+    use super::super::fake::{self, HOME, Item, SAFARI, What};
     use super::super::link::Link;
     use super::*;
     use crate::core::clock::sleep_ms;
@@ -352,6 +352,83 @@ mod tests {
         assert!(bench.fake.wait_for(|phone| phone.app().id == HOME));
         let orders = bench.fake.orders();
         assert!(matches!(&orders[0].what, What::Type { into: Some(into), .. } if into["label"] == "Title"));
+    }
+
+    /// One that rubs out would do it in what is written somewhere else.
+    #[test]
+    fn a_key_is_for_the_field_that_had_the_keyboard_when_it_was_pressed() {
+        for line in ["type x", "key backspace"] {
+            let mut bench = bench_with(|phone| {
+                let other = Item::field("Message", [16.0, 180.0, 370.0, 44.0]).with("See you at nine");
+                phone.show(vec![Item::field("Title", TITLE).with("Milkk"), other, Item::button("Done", DONE)]);
+                phone.keyboard_to("Title");
+            });
+            bench.fake.phone().before_the_next_order(|phone| phone.keyboard_to("Message"));
+            bench.does(line);
+            assert!(bench.done().is_empty(), "{line}");
+            assert_eq!(bench.run("click 340 82").reason(), Some(Rejection::FocusChanged), "{line}");
+            assert_eq!(bench.fake.phone().item("Message").value, "See you at nine");
+        }
+    }
+
+    /// The keyboard of a form has the button that sends it, and nobody says which one of the page that is.
+    #[test]
+    fn return_is_only_for_the_person_where_something_pays() {
+        const PAY: [f64; 4] = [16.0, 240.0, 370.0, 50.0];
+        const UNDER_THE_KEYBOARD: [f64; 4] = [16.0, 700.0, 370.0, 50.0];
+        const OUT_OF_THE_SCREEN: [f64; 4] = [16.0, 1_200.0, 370.0, 50.0];
+        for (line, done) in [("key return", &[][..]), ("type 123\\n", &["type 123"]), ("click 335 843", &[])] {
+            for place in [PAY, UNDER_THE_KEYBOARD, OUT_OF_THE_SCREEN] {
+                let mut bench = bench_with(|phone| {
+                    phone.open(SAFARI);
+                    phone.show(vec![
+                        Item::new("Document", "Checkout", [0.0, 100.0, 402.0, 774.0]),
+                        Item::field("Security code", TITLE).within("Checkout"),
+                        Item::button("Pay $20.00", place).within("Checkout"),
+                    ]);
+                    phone.keyboard_to("Security code");
+                    phone.when_returned("Security code", |phone| phone.show(vec![Item::text("It is paid", TITLE)]));
+                });
+                bench.does(line);
+                assert_eq!(bench.done(), done, "{line}");
+                assert!(bench.fake.phone().find("It is paid").is_none(), "{line} {place:?}");
+                assert_eq!(bench.run("click 200 142").reason(), Some(Rejection::SecureField), "{line}");
+            }
+        }
+    }
+
+    #[test]
+    fn return_is_pressed_where_it_pays_nothing() {
+        let pay = || Item::button("Pay $20.00", [16.0, 240.0, 370.0, 50.0]);
+        // The page is drawn by another process than the address over it.
+        let of_the_page = |item: Item, n: u32| Item { id: format!("5000.1.{n}"), ..item };
+        for (what, page) in [
+            ("nothing pays", vec![Item::field("Field", TITLE), Item::button("Sign in", DONE)]),
+            ("it searches", vec![Item::search("Field", TITLE), pay()]),
+            ("it is another line", vec![Item::field("Field", TITLE).with_lines(), pay()]),
+            ("it is the address of a page", vec![Item::field("Field", TITLE), of_the_page(pay(), 1)]),
+        ] {
+            let mut bench = bench_with(|phone| {
+                phone.open(SAFARI);
+                phone.show(page.clone());
+                phone.keyboard_to("Field");
+            });
+            bench.does("key return");
+            bench.does("type lamps\\n");
+            assert_eq!(bench.done(), ["key return", "type lamps", "key return"], "{what}");
+        }
+        // A field of the page can be of what pays there, and so can the page if no field has the keyboard.
+        for has_field in [true, false] {
+            let mut bench = bench_with(|phone| {
+                phone.open(SAFARI);
+                phone.show(vec![of_the_page(Item::field("Field", TITLE), 1), of_the_page(pay(), 2)]);
+                if has_field {
+                    phone.keyboard_to("Field");
+                }
+            });
+            bench.does("key return");
+            assert!(bench.done().is_empty(), "{has_field}");
+        }
     }
 
     #[test]

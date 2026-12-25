@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::sync::{LazyLock, RwLock};
 
 use super::apps::words;
-use super::link::Element;
+use super::link::{Element, Front};
 use super::pays;
 use crate::core::os::Os;
 use crate::core::safety::is_blocked_app;
@@ -81,12 +81,29 @@ const SELLS_NOTHING: &[&str] = &[
     "com.apple.mobileslideshow", "com.apple.mobiletimer", "com.apple.journal", "com.apple.freeform", "com.apple.voicememos",
 ];
 
+fn is_row(e: &Element) -> bool {
+    matches!(e.role.as_str(), "ListItem" | "Edit" | "CheckBox")
+}
+
+/// Whether Return, in this field, could press something of that. In a form it presses the button that sends it, and nobody says which one that
+/// is: if there is one that pays in the page, it can be that. `all`: what can be touched in the app, each one after those that contain it.
+pub fn is_return_only_for_the_user(field: Option<&Element>, all: &[Element], app: &Front) -> bool {
+    // The address of a browser has nothing to do with the page under it, which another process draws.
+    let pid = app.pid.to_string();
+    let is_of_the_app = field.is_some_and(|field| field.process() == pid);
+    let in_its_row = |at: usize| {
+        let row = all[..at].iter().rev().find(|row| is_row(row) && row.frame.holds(&all[at].frame));
+        std::iter::once(&all[at]).chain(row).cloned().collect::<Vec<_>>()
+    };
+    let mut near = (0..all.len()).filter(|at| !is_of_the_app || all[*at].process() == pid);
+    near.any(|at| is_only_for_the_user(&in_its_row(at), &app.id))
+}
+
 /// Whether a touch there would pay, buy or move money. `lineage`: what is there, and what that is in. `app`: the one in front.
 pub fn is_only_for_the_user(lineage: &[Element], app: &str) -> bool {
     if SELLS_NOTHING.contains(&app.to_lowercase().as_str()) {
         return false;
     }
-    let is_row = |e: &Element| matches!(e.role.as_str(), "ListItem" | "Edit" | "CheckBox");
     let is_pressed = |e: &&Element| matches!(e.role.as_str(), "Button" | "Hyperlink" | "MenuItem" | "Slider");
     // What a button says as the row that it is in is the name of the row, and that can be a thing to do or the title of a song.
     let row = lineage.iter().find(|e| is_row(e)).map_or("", |row| &row.label);
@@ -164,6 +181,7 @@ mod tests {
             is_selected: false,
             is_secure: false,
             takes_lines: false,
+            is_search: false,
         }
     }
 

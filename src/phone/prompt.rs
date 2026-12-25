@@ -78,10 +78,10 @@ that will do, such as once or while using the app. Otherwise choose what changes
 /// What is never done for the user, and what they are told then.
 const USERS: &str = "Some things are only for the user, whatever the instruction says. Paying, buying, ordering, subscribing, donating and \
 moving money: get it ready up to the last button, do not click that one, and end with answer, saying what is left for them \
-to press. Passwords and passcodes: never enter or read them; end with answer, saying that they have to do \
-it on the iPhone. Banks, wallets and password managers: they are off limits and their screen comes in grey; leave them, and \
-say so with answer. A command that does any of this is refused, and the result says that the user must do it: do not look for \
-another way.\n";
+to press. Return could press it, and is refused on a page that has one: click what you need there. Passwords and passcodes: \
+never enter or read them; end with answer, saying that they have to do it on the iPhone. Banks, wallets and password managers: \
+they are off limits and their screen comes in grey; leave them, and say so with answer. A command that does any of this is \
+refused, and the result says that the user must do it: do not look for another way.\n";
 
 /// The commands that a phone has, in the order of the core. The rest are for a mouse, or draw on the screen of the computer.
 const HAS: [&str; 21] = [

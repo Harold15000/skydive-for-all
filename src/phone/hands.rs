@@ -461,7 +461,7 @@ mod tests {
     }
 
     fn enter() -> Order {
-        Order::Key { key: "return".into(), modifiers: vec![] }
+        Order::Key { key: "return".into(), modifiers: vec![], into: None }
     }
 
     #[test]

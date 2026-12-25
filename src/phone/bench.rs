@@ -129,5 +129,6 @@ pub fn element(role: &str, label: &str, [x, y, w, h]: [f64; 4]) -> Element {
         is_selected: false,
         is_secure: false,
         takes_lines: false,
+        is_search: false,
     }
 }
