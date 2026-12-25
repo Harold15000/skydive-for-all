@@ -417,6 +417,50 @@ fn an_app_that_says_nothing_while_it_opens_is_asked_again() {
     assert_eq!(app.fake.done(), [format!("open {NOTES}").as_str(), "tap Done"]);
 }
 
+/// The person has opened it, and asks for something right away. In a simulator that was busy, it was more than three seconds.
+#[test]
+fn a_task_that_comes_while_an_app_starts_waits_for_it() {
+    let mut app = Session::start(notes);
+    app.phone().start_for(4_000.0);
+    let end = app.task("click@ {Done}");
+    assert_eq!(end["end"], "finished", "{end}");
+    assert_eq!(app.fake.done(), ["tap Done"]);
+}
+
+/// While it starts, iOS puts an empty page in its place. Whoever chose there where to touch would do it with nothing to look at, and too
+/// late for the page that there is by then.
+#[test]
+fn the_empty_page_of_an_app_that_starts_is_not_for_the_model() {
+    let mut app = Session::start(|phone| {
+        notes(phone);
+        let form = std::mem::take(&mut phone.apps.iter_mut().find(|a| a.id == NOTES).expect("it is installed").items);
+        phone.open(HOME);
+        phone.before_the_next_order(|phone| phone.later(1_900.0, |phone| phone.show(form)));
+    });
+    let end = app.task("open_app Notes\n---\nclick@ 340 82");
+    assert_eq!(app.refusals(), [""; 0], "{end}");
+    assert_eq!(app.fake.done(), [format!("open {NOTES}").as_str(), "tap Done"]);
+}
+
+/// What a touch opens can keep the phone busy, and for a while there is no picture of it. What comes after it in the same reply is still
+/// for what it has opened. The times are those of a simulator that was busy.
+#[test]
+fn what_is_typed_waits_for_a_picture_that_takes_long() {
+    let mut app = Session::start(|phone| {
+        notes(phone);
+        phone.when_touched("Add", |phone| {
+            phone.keyboard_to("Title");
+            // The first one does not come in time, and the second one, by a little.
+            phone.pictures_ms = 3_000.0;
+            phone.later(1_000.0, |phone| phone.pictures_ms = 1_700.0);
+            phone.later(3_500.0, |phone| phone.pictures_ms = 50.0);
+        });
+    });
+    let end = app.task("click@ {Add}\ntype Milk");
+    assert_eq!(app.refusals(), [""; 0], "{end}");
+    assert_eq!(app.fake.done(), ["tap Add", "type Milk"]);
+}
+
 #[test]
 fn locked_nothing_is_typed_and_it_says_so() {
     let mut app = Session::start(notes);

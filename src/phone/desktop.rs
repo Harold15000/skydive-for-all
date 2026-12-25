@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use super::hands::Hands;
+use super::hands::{Hands, PICTURED_MS};
 use super::link::{App, Element, Front, Link, Order, State, Trouble};
 use super::{apps, guard, row};
 use crate::core::clock::{now_ms, sleep_ms};
@@ -126,6 +126,12 @@ impl PhoneDesktop {
         let is_there = |field: &Element| touched.iter().any(|e| is_same(e, field) || takes_the_place_of(field, e));
         let opens_it = |e: &Element| takes_text(e) || is_a_wheel(e);
         is_recent && touched.iter().any(opens_it) && !field.is_some_and(is_there)
+    }
+
+    /// There is no image of how the screen is now, for whoever wants one since `from`, and there can still be: what was touched last can keep
+    /// the phone busy for seconds.
+    fn is_blind(&self, from: f64) -> bool {
+        self.frames.latest().is_none() && now_ms() < from + PICTURED_MS && !self.hands.has_forgotten_since(from)
     }
 }
 
@@ -284,9 +290,10 @@ impl Desktop for PhoneDesktop {
     }
 
     fn focus(&self) -> Target {
+        let from = now_ms();
         let Some((mut state, mut now)) = self.keyboard() else { return Target::default() };
-        // The core waits for it too, but less than the phone takes to say that the finger is up.
-        while self.is_coming_to(state.focus.as_ref()) {
+        // The core waits for it too, but less than the phone takes to say that the finger is up. And without an image it writes nothing.
+        while self.is_coming_to(state.focus.as_ref()) || self.is_blind(from) {
             sleep_ms(LOOK_EVERY_MS);
             let Some(later) = self.keyboard() else { return Target::default() };
             (state, now) = later;
@@ -560,6 +567,20 @@ mod with_a_phone {
         assert_eq!(bench.done().len(), 3);
     }
 
+    /// The phone can be busy with the keyboard, and give no picture for a while.
+    #[test]
+    fn what_is_written_waits_for_an_image_too() {
+        let mut bench = bench_with(|phone| {
+            phone.when_touched("Title", |phone| {
+                phone.keyboard_to("Title");
+                phone.pictures_ms = 1_500.0;
+            });
+        });
+        bench.does("click 200 142");
+        bench.does("type Milk");
+        assert_eq!(bench.done(), ["tap Title", "type Milk"]);
+    }
+
     /// It could be the button that pays.
     #[test]
     fn a_place_that_the_phone_says_nothing_about_is_not_touched() {
@@ -692,7 +713,22 @@ mod with_a_phone {
             phone.slow_as_a_real_one();
             phone.keyboard_to("Title");
         });
-        bench.fake.phone().pictures_ms = 2_000.0;
+        bench.fake.phone().pictures_ms = 1_900.0;
+        bench.does("type Milk");
+        bench.does("click 340 82");
+        assert_eq!(bench.done(), ["type Milk", "tap Done"]);
+        let orders = bench.fake.orders();
+        let waited = orders[1].came - orders[0].ended.unwrap();
+        assert!(waited.as_millis() > 1_800, "{waited:?}");
+    }
+
+    #[test]
+    fn nothing_is_touched_if_what_was_done_last_is_never_seen() {
+        let mut bench = bench_with(|phone| {
+            phone.slow_as_a_real_one();
+            phone.keyboard_to("Title");
+        });
+        bench.fake.phone().pictures_ms = 60_000.0;
         bench.does("type Milk");
         assert_eq!(bench.run("click 340 82").reason(), Some(Rejection::StreamStalled));
         assert_eq!(bench.done(), ["type Milk"]);

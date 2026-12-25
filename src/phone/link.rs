@@ -245,6 +245,11 @@ impl Trouble {
     pub fn is_locked(&self) -> bool {
         matches!(self, Trouble::Refused { status: 423, .. })
     }
+
+    /// The hand is there and iOS does not tell it anything, as it happens while an app starts. It can by itself in a moment.
+    pub fn is_passing(&self) -> bool {
+        matches!(self, Trouble::Refused { status: 500 | 504, .. })
+    }
 }
 
 /// Where a finger is, and at which millisecond.

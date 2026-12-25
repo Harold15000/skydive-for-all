@@ -20,19 +20,25 @@ const OTHER_TAP_MS: f64 = 12.0;
 const MOST_LETTERS: usize = 64;
 /// From when the phone has done something, the most that the capture takes to say that the screen is still. It gives up a bit before.
 const SETTLES_MS: f64 = 1_500.0;
-/// What the phone gets to do it. Less than what the core waits for a key to be up.
+/// What the phone gets to do it.
 pub const DONE_MS: f64 = 4_000.0;
+/// And then to give a picture. One that is busy with an app that starts can take seconds, or say meanwhile that it cannot. With the time to
+/// do it, less than what the core waits for a key to be up.
+pub const PICTURED_MS: f64 = 5_000.0;
 /// The phone says that it has written a fifth of a second after the last letter is there. A picture of this long before that has it too.
 const WRITTEN_MS: f64 = 50.0;
 
+/// The home screen, as iOS calls it. With a notice of the system over an app, it is what is in front too.
+pub const HOME: &str = "com.apple.springboard";
+
 /// The last thing that was asked for, of what has begun or will: what was forgotten before it began was not.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Asked {
     pub at: f64,
     /// When the phone said that it was done, or why it was not. None: not yet.
     pub done: Option<f64>,
-    /// It opens an app or goes to the home screen, which takes longer to be still.
-    pub opens: bool,
+    /// What it brings to the front, an app or the home screen, by its identifier. The phone says that it is done before it comes.
+    pub opens: Option<Arc<str>>,
     /// It only writes, and what that changes is there as soon as it is done.
     pub is_text: bool,
 }
@@ -66,7 +72,12 @@ impl Entry {
     }
 
     fn asked(&self, done: Option<f64>) -> Asked {
-        Asked { at: self.at, done, opens: matches!(self.order, Order::Home | Order::Open(_)), is_text: self.is_text() }
+        let opens = match &self.order {
+            Order::Home => Some(HOME.into()),
+            Order::Open(id) => Some(id.as_str().into()),
+            _ => None,
+        };
+        Asked { at: self.at, done, opens, is_text: self.is_text() }
     }
 
     /// It writes more in the same place, and leaves the keyboard there. Return can take it somewhere else.
@@ -114,7 +125,10 @@ impl Queue {
     fn end(&mut self, told: Result<(), Trouble>) {
         let Some(done) = self.doing.take() else { return };
         let at = now_ms();
-        self.finished = Some(done.asked(Some(at)));
+        let mut finished = done.asked(Some(at));
+        // Nobody has to wait for what is not coming.
+        finished.opens.take_if(|_| told.is_err());
+        self.finished = Some(finished);
         if let Err(trouble) = told
             && !done.is_forgotten
         {
@@ -165,6 +179,10 @@ pub struct Hands {
     settled: Moment,
     /// When the last picture that came was asked for.
     pictured: Moment,
+    /// Until when it is worth waiting for a better one, since what was opened last is still on its way.
+    comes_by: Moment,
+    /// When it was said that nothing that was asked for was wanted any more.
+    forgotten: Moment,
 }
 
 impl Hands {
@@ -172,7 +190,8 @@ impl Hands {
         let shared = Arc::new(Shared::default());
         let its_own = shared.clone();
         let _ = std::thread::Builder::new().name("phone-hands".into()).spawn(move || work(&its_own, &link, &log));
-        Arc::new(Hands { shared, settled: Moment::default(), pictured: Moment::default() })
+        let [settled, pictured, comes_by, forgotten] = Default::default();
+        Arc::new(Hands { shared, settled, pictured, comes_by, forgotten })
     }
 
     /// Adds it after the rest. It does not wait.
@@ -211,6 +230,7 @@ impl Hands {
 
     /// Nothing that has not begun begins any more. It does not wait: what is being done ends by itself.
     pub fn forget(&self) {
+        self.forgotten.set(now_ms());
         let mut queue = self.shared.queue();
         queue.waiting.clear();
         // Whoever asks for something from now on has nothing to do with it.
@@ -220,6 +240,11 @@ impl Hands {
         }
         drop(queue);
         self.shared.changed.notify_all();
+    }
+
+    /// Whether what was asked for has been forgotten since `at`. Whoever waits for what it does has nothing to wait for any more.
+    pub fn has_forgotten_since(&self, at: f64) -> bool {
+        self.forgotten.get() >= at
     }
 
     /// Waits until everything has been done. `but_text`: text that is still being written does not count, since it leaves the
@@ -239,12 +264,20 @@ impl Hands {
 
     pub fn last(&self) -> Option<Asked> {
         let queue = self.shared.queue();
-        queue.waiting.back().or(queue.doing.as_ref()).map(|entry| entry.asked(None)).or(queue.finished)
+        queue.waiting.back().or(queue.doing.as_ref()).map(|entry| entry.asked(None)).or_else(|| queue.finished.clone())
     }
 
-    /// What is shown is as it was when this picture was asked for. The capture says it.
-    pub fn show(&self, at: f64) {
+    /// What is shown is as it was when this picture was asked for. The capture says it. `comes_by`: what was opened last is not there yet, and
+    /// it is worth waiting for it until then. Otherwise, 0.
+    pub fn show(&self, at: f64, comes_by: f64) {
+        self.comes_by.set(comes_by);
         self.pictured.set(at);
+    }
+
+    /// Until when what was opened last is waited for, if it is not there yet.
+    pub fn comes_by(&self) -> Option<f64> {
+        let until = self.comes_by.get();
+        self.last().filter(|last| last.opens.is_some() && now_ms() < until).map(|_| until)
     }
 
     /// When the picture that is shown was asked for.
@@ -270,14 +303,18 @@ impl Hands {
     }
 
     /// Whether the screen can still change with the last thing that was asked for. If that was some text, one picture of afterwards is
-    /// enough: nobody waits for the screen to be still each time that something is written. If it was not done, there is nothing to wait
-    /// for.
+    /// enough: nobody waits for the screen to be still each time that something is written. If it was not done, or nobody wants it any
+    /// more, there is nothing to wait for.
     pub fn is_settling(&self) -> bool {
         let pictured = self.pictured_at();
         let is_seen = |last: &Asked| last.is_text && last.done.is_some_and(|done| done - WRITTEN_MS <= pictured);
-        let is_in_time = |until: f64| now_ms() < until && self.shared.queue().failed.is_none();
-        let last = self.unsettled().filter(|last| !is_seen(last));
-        last.is_some_and(|last| is_in_time(last.done.map_or(last.at + DONE_MS, |done| done + SETTLES_MS)))
+        let Some(last) = self.unsettled().filter(|last| !is_seen(last) && !self.has_forgotten_since(last.at)) else { return false };
+        let until = match last.done {
+            None => last.at + DONE_MS,
+            Some(done) if done > pictured => done + PICTURED_MS,
+            Some(done) => (done + SETTLES_MS).max(self.comes_by().unwrap_or_default()),
+        };
+        now_ms() < until && self.shared.queue().failed.is_none()
     }
 
     /// The last thing that was not done, once.
@@ -500,7 +537,7 @@ mod tests {
         assert!(hands.rest(false, LONG));
         assert_eq!((fake.done().len(), fake.orders().len()), (0, 1));
         let last = hands.last().unwrap();
-        assert!(last.done.is_some() && !last.opens, "the last one is the one that failed: {last:?}");
+        assert!(last.done.is_some() && last.opens.is_none(), "the last one is the one that failed: {last:?}");
         let failed = hands.take_trouble().unwrap();
         assert!(!failed.writes && Some(failed.at) == last.done);
         assert_eq!(hands.take_trouble(), None, "it is told once");
@@ -561,14 +598,20 @@ mod tests {
         hands.put(touch(1));
         assert!(fake.wait_for_orders(1));
         let first = hands.last().unwrap();
-        assert_eq!((first.done, first.opens), (None, false));
+        assert_eq!((first.done, first.opens), (None, None));
         hands.put(Order::Home);
         let second = hands.last().unwrap();
-        assert!(second.done.is_none() && second.opens && second.at >= first.at);
+        assert!(second.done.is_none() && second.opens.as_deref() == Some(HOME) && second.at >= first.at);
         assert!(hands.rest(false, LONG));
         let done = hands.last().unwrap();
-        assert_eq!(Asked { done: None, ..done }, second);
         assert!(done.done.unwrap() - done.at >= 60.0);
+        assert_eq!(Asked { done: None, ..done }, second);
+        // One that the phone does not open is not on its way.
+        fake.phone().refuse_next(500, "failed");
+        hands.put(Order::Open(SETTINGS.into()));
+        assert!(hands.last().unwrap().opens.is_some());
+        assert!(hands.rest(false, LONG));
+        assert_eq!(hands.last().unwrap().opens, None);
     }
 
     #[test]

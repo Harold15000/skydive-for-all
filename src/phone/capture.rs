@@ -3,12 +3,14 @@
 //!
 //! The core takes for good an image of some time after what it did. In a phone that time is not always the same: a gesture is done a
 //! quarter of a second later, and a change of page takes eight tenths. So here it is looked at: until the phone has said that it is done
-//! and the screen is still, no image counts as one of afterwards.
+//! and the screen is still, no image counts as one of afterwards. An app that opens takes longer, and until it is there and there is
+//! something in it there is no image at all: with one of the page of before, or with an empty one, a request would be wasted.
 
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::hands::{Asked, DONE_MS, Hands, Moment};
+use super::hands::{Asked, DONE_MS, HOME, Hands, Moment, PICTURED_MS};
 use super::link::{Link, Look, Shot};
 use super::{SETTLE_MS, guard, jpeg};
 use crate::core::capture::{Capture, Shared, Trouble};
@@ -24,8 +26,8 @@ pub const MONITOR: &str = "phone";
 
 /// How long it goes on asking after the last time that somebody looked.
 const IDLE_CLOSE_MS: f64 = 15_000.0;
-/// How long an image is waited for since there is none. The phone gives one in less than a tenth of a second, and in a bit more than half
-/// of one when an app goes away.
+/// How long whoever asks for an image waits for it, at most. The phone gives one in less than a tenth of a second, and in a bit more than
+/// half of one when an app goes away. If it takes longer, up to `PICTURED_MS`, they have to ask again.
 const COMES_MS: f64 = 1_000.0;
 /// The first one that asks for it then only waits this long: the core can have everything else held meanwhile, and a stop with it.
 const GLANCE_MS: f64 = 100.0;
@@ -36,8 +38,14 @@ const SOON_MS: f64 = 40.0;
 const CALM_MS: f64 = 100.0;
 /// What a gesture has changed is still when the pictures are the same for this long.
 const STILL_MS: f64 = 120.0;
-/// The same, after opening an app or going to the home screen: that is told as done before it begins.
+/// The same, once an app that was opened is there: what it has inside comes a bit later.
 const OPENED_MS: f64 = 300.0;
+/// This long after it is there, whoever wants an image gets the one that there is.
+const FADES_MS: f64 = 600.0;
+/// Until it is there, iOS shows an empty page in its place. This long after it is in front, empty is how it is.
+const EMPTY_MS: f64 = 2_000.0;
+/// And this long after the phone has said that it is done, if it is not in front it is not coming.
+const NEVER_COMES_MS: f64 = 3_000.0;
 /// This long after the phone has said that it is done, it is taken as it is: a video, or a clock, never ends.
 const MOVES_MS: f64 = 1_300.0;
 /// The core notes when it did something a little after the phone has said that it is done.
@@ -75,12 +83,12 @@ impl Displays for Phone {
     }
 
     fn capture(&self, monitor: &Monitor) -> Arc<dyn FrameSource> {
-        let lost_at = Arc::new(Moment::default());
-        lost_at.set(now_ms());
-        let watch = Watch::new(self.link.clone(), self.hands.clone(), lost_at.clone());
+        let lost = Arc::new(Lost::default());
+        lost.at.set(now_ms());
+        let watch = Watch::new(self.link.clone(), self.hands.clone(), lost.clone());
         let capture = Capture::start(monitor.clone(), self.error.clone(), self.idle_ms, move |shared| watch.run(shared));
         let (looked_at, asked_since) = (Moment::default(), Moment::default());
-        Arc::new(Screen { capture, hands: self.hands.clone(), lost_at, idle_ms: self.idle_ms, looked_at, asked_since })
+        Arc::new(Screen { capture, hands: self.hands.clone(), lost, idle_ms: self.idle_ms, looked_at, asked_since })
     }
 
     fn last_error(&self) -> Option<String> {
@@ -96,12 +104,20 @@ fn monitor(look: Look) -> Monitor {
     Monitor { id: MONITOR.into(), name: "iPhone".into(), rect, width: pixels(w), height: pixels(h), scale: look.scale }
 }
 
+/// There are no pictures.
+#[derive(Default)]
+struct Lost {
+    /// Since when, if that was after the last one.
+    at: Moment,
+    /// The phone is locked, or has gone away: it does not come back by itself.
+    is_for_good: AtomicBool,
+}
+
 /// The capture, for someone who has just asked for something: what was known from before is not of afterwards.
 struct Screen {
     capture: Capture,
     hands: Arc<Hands>,
-    /// Since when there are no pictures, if that was after the last one.
-    lost_at: Arc<Moment>,
+    lost: Arc<Lost>,
     idle_ms: f64,
     /// When the last image was asked for.
     looked_at: Moment,
@@ -112,13 +128,15 @@ struct Screen {
 impl Screen {
     /// Since when there is no image of how the screen is now, and until when it is worth waiting for it. None: there is one.
     fn lacks(&self) -> Option<(f64, f64)> {
-        let (pictured, lost) = (self.hands.pictured_at(), self.lost_at.get());
+        let (pictured, lost) = (self.hands.pictured_at(), self.lost.at.get());
         let is_past = |at: f64| now_ms() - at > AT_ONCE_MS;
+        let patience = if self.lost.is_for_good.load(Ordering::SeqCst) { COMES_MS } else { PICTURED_MS };
         match self.hands.last() {
             // Half a text, or an icon half way.
             Some(Asked { at, done: None, .. }) if is_past(at) => Some((at, at + DONE_MS)),
-            Some(Asked { done: Some(done), .. }) if done > pictured && is_past(done) => Some((done.max(lost), done.max(lost) + COMES_MS)),
-            _ => (lost > pictured).then_some((lost, lost + COMES_MS)),
+            Some(Asked { done: Some(done), .. }) if done > pictured && is_past(done) => Some((done.max(lost), done.max(lost) + patience)),
+            _ if lost > pictured => Some((lost, lost + patience)),
+            _ => self.hands.comes_by().map(|until| (until, until)),
         }
     }
 }
@@ -126,18 +144,19 @@ impl Screen {
 impl FrameSource for Screen {
     /// An image of before the last thing that was done is not of now: the model would choose in one app what is then touched in another.
     /// If that is all there is, or the phone gives no picture, the next one is waited for, and if it does not come there is no image.
-    /// While the model thinks nobody looks, and after a while there are none either.
+    /// While the model thinks nobody looks, and after a while there are none either. Whoever stops it all ends the wait too.
     fn latest(&self) -> Option<Arc<Frame>> {
         let now = now_ms();
         if self.looked_at.set(now) + self.idle_ms < now {
-            self.lost_at.set(now);
+            self.lost.at.set(now);
         }
         // This also has the pictures begin again.
         let mut image = self.capture.latest();
         if let Some((since, _)) = self.lacks() {
-            let is_first = self.asked_since.set(since) != since;
+            let most = if self.asked_since.set(since) == since { COMES_MS } else { GLANCE_MS };
             while let Some((_, until)) = self.lacks()
-                && now_ms() < if is_first { now + GLANCE_MS } else { until }
+                && now_ms() < until.min(now + most)
+                && !self.hands.has_forgotten_since(now)
             {
                 sleep_ms(5.0);
             }
@@ -181,19 +200,20 @@ enum View {
 struct Watch {
     link: Arc<Link>,
     hands: Arc<Hands>,
-    lost_at: Arc<Moment>,
+    lost: Arc<Lost>,
     curtain: Curtain,
     /// Of the last picture that came: the same one does not come again.
     hash: Option<String>,
     /// What is shown now, and when the first picture with it was asked for.
     shown: Option<(View, f64)>,
     page: Page,
+    opening: Opening,
 }
 
 impl Watch {
-    fn new(link: Arc<Link>, hands: Arc<Hands>, lost_at: Arc<Moment>) -> Watch {
+    fn new(link: Arc<Link>, hands: Arc<Hands>, lost: Arc<Lost>) -> Watch {
         let curtain = Curtain { link: link.clone(), cleared: HashSet::new(), nameless: None, hidden: None };
-        Watch { link, hands, lost_at, curtain, hash: None, shown: None, page: Page::default() }
+        Watch { link, hands, lost, curtain, hash: None, shown: None, page: Page::default(), opening: Opening::default() }
     }
 
     fn run(mut self, shared: &Shared) {
@@ -218,7 +238,9 @@ impl Watch {
     /// Asks for one more picture. What is new in it is shown, and if nothing is, it is known to be so until now.
     fn look(&mut self, shared: &Shared) -> Result<(), String> {
         let (shot, view) = loop {
-            let shot = self.link.screen(self.hash.as_deref()).map_err(|trouble| trouble.for_user())?;
+            let told = self.link.screen(self.hash.as_deref());
+            self.lost.is_for_good.store(told.as_ref().is_err_and(|trouble| !trouble.is_passing()), Ordering::SeqCst);
+            let shot = told.map_err(|trouble| trouble.for_user())?;
             // Of another size, it is for the capture that there will be of the phone as it is turned now.
             let view = if monitor(shot.look).is_as(&shared.monitor) { self.curtain.view(&shot) } else { None };
             let Some(view) = view else {
@@ -242,11 +264,12 @@ impl Watch {
             shared.show_as(image, at, 0.0, |cells| self.page.see(cells, &shot, keyboard));
             self.shown = Some((view, at));
         }
-        self.hash = Some(shot.hash);
-        self.hands.show(at);
-        if let Some(until) = self.known_until(at) {
+        let known = self.known_until(&shot);
+        self.hands.show(at, known.err().unwrap_or_default());
+        if let Ok(until) = known {
             shared.checked(until);
         }
+        self.hash = Some(shot.hash);
         Ok(())
     }
 
@@ -257,24 +280,31 @@ impl Watch {
     /// There is nothing to show.
     fn close(&mut self, shared: &Shared) {
         if self.shown.take().is_some() {
-            self.lost_at.set(now_ms());
+            self.lost.at.set(now_ms());
         }
         shared.forget();
     }
 
-    /// Until when what is shown is good, if the last picture was asked for at `at`. None: it is not known if it is of after the last thing
-    /// that was asked of the phone.
-    fn known_until(&self, at: f64) -> Option<f64> {
-        let Some(last) = self.hands.last() else { return Some(at) };
+    /// Until when what is shown is good, if this is the last picture that has come. Otherwise it is not known if it is of after the last
+    /// thing that was asked of the phone, and what it says is until when it is worth waiting for that, if it is something that opens.
+    fn known_until(&mut self, shot: &Shot) -> Result<f64, f64> {
+        let at = shot.asked_at;
+        let Some(last) = self.hands.last() else { return Ok(at) };
         if !self.hands.has_settled(&last) {
             let since = self.shown.as_ref().map_or(at, |(_, since)| *since);
-            if !is_still(&last, since, at) {
-                return None;
+            let Some(done) = last.done.filter(|done| *done <= at) else { return Err(0.0) };
+            if let Some(id) = &last.opens {
+                let there = self.opening.there(shot, id, last.at, done, self.page.is_empty)?;
+                if at - since.max(there) < OPENED_MS && at - there < MOVES_MS {
+                    return Err(there + FADES_MS);
+                }
+            } else if !is_still(last.at, done, since, at) {
+                return Err(0.0);
             }
             self.hands.settle(&last);
         }
         // What the core gives the screen to react has passed already.
-        Some(at.max(last.done.unwrap_or(last.at) + SETTLE_MS + NOTED_MS))
+        Ok(at.max(last.done.unwrap_or(last.at) + SETTLE_MS + NOTED_MS))
     }
 
     /// Until the next picture is of use to somebody. What has just been done is looked at right away, but for an app that opens: the phone
@@ -283,7 +313,7 @@ impl Watch {
         const STEP_MS: f64 = 5.0;
         while shared.is_wanted() {
             let is_awaited = || shared.wants_news() || self.shown.is_none() || self.hands.unsettled().is_some();
-            let is_done = || self.hands.last().is_some_and(|last| !last.opens && last.done.is_some_and(|done| done > asked));
+            let is_done = || self.hands.last().is_some_and(|last| last.opens.is_none() && last.done.is_some_and(|done| done > asked));
             let waits = match () {
                 () if !is_well => CALM_MS,
                 () if is_done() => 0.0,
@@ -299,20 +329,69 @@ impl Watch {
     }
 }
 
-/// The app in front, and the signature of its page the last time that it was seen whole.
+/// How what was opened last comes, as the pictures say it.
 #[derive(Default)]
-struct Page(Option<(String, Vec<u8>)>);
+struct Opening {
+    /// When it was asked for. With another one, this begins again.
+    of: f64,
+    /// The first picture with it in front, and the first one with something in it too.
+    came: Option<f64>,
+    there: Option<f64>,
+}
+
+impl Opening {
+    /// Since when it is there, or until when it is worth waiting for it. The phone says that it is `done` before it comes, and the page of
+    /// before goes on meanwhile. An app that was closed is then empty for a while.
+    fn there(&mut self, shot: &Shot, id: &str, asked: f64, done: f64, is_empty: bool) -> Result<f64, f64> {
+        if self.of != asked {
+            *self = Opening { of: asked, ..Opening::default() };
+        }
+        let at = shot.asked_at;
+        let is_it = |app: &String| app.eq_ignore_ascii_case(id);
+        if self.came.is_none() && (is_it(&shot.app) || shot.under.as_ref().is_some_and(is_it)) {
+            self.came = Some(at);
+        }
+        let until = self.came.map_or(done + NEVER_COMES_MS, |came| came + EMPTY_MS);
+        let is_there = self.came.is_some() && (!is_empty || id == HOME);
+        if self.there.is_none() && (is_there || at >= until) {
+            self.there = Some(at);
+        }
+        self.there.ok_or(until)
+    }
+}
+
+/// Whether there is nothing in this signature but what iOS puts over any app: the hour and, at the bottom, the line that takes home.
+fn is_empty(cells: &[u8], height: f64) -> bool {
+    const HOUR: f64 = 64.0;
+    const LINE: f64 = 24.0;
+    /// Between two that are the same colour.
+    const SAME: u8 = 2;
+    let row = |y: f64| y * SIGNATURE_ROWS as f64 / height;
+    let (from, to) = (row(HOUR).ceil() as usize, row(height - LINE).floor() as usize);
+    let page = &cells[from * SIGNATURE_COLUMNS..to * SIGNATURE_COLUMNS];
+    let (least, most) = page.iter().fold((u8::MAX, u8::MIN), |(least, most), cell| (least.min(*cell), most.max(*cell)));
+    most.saturating_sub(least) <= SAME
+}
+
+/// The page of the app in front.
+#[derive(Default)]
+struct Page {
+    /// The app, and the signature of its page the last time that it was seen whole.
+    whole: Option<(String, Vec<u8>)>,
+    is_empty: bool,
+}
 
 impl Page {
     /// `cells`: the signature of the picture that comes. The keyboard covers a third of the screen, and the core would take that for another
     /// page: what the model writes for a field that it has just touched would be held back. But what was there is still under it, so that is
     /// what is compared. Where the keyboard begins goes as it is: something has come up all the same.
     fn see(&mut self, cells: &mut [u8], shot: &Shot, keyboard: Option<Rect>) {
+        self.is_empty = is_empty(cells, shot.look.size.1);
         let Some(keyboard) = keyboard else {
-            self.0 = Some((shot.app.clone(), cells.to_vec()));
+            self.whole = Some((shot.app.clone(), cells.to_vec()));
             return;
         };
-        let Some((_, seen)) = self.0.as_ref().filter(|(app, _)| *app == shot.app) else { return };
+        let Some((_, seen)) = self.whole.as_ref().filter(|(app, _)| *app == shot.app) else { return };
         let edge = keyboard.y * SIGNATURE_ROWS as f64 / shot.look.size.1;
         let rows = [edge.floor(), edge.ceil() + 1.0].map(|row| (row as usize).min(SIGNATURE_ROWS));
         let [above, under] = rows.map(|row| row * SIGNATURE_COLUMNS);
@@ -323,17 +402,14 @@ impl Page {
     }
 }
 
-/// Whether the screen shows already the last thing that was asked for. The pictures have been the same since `since`, until the one that
-/// was asked for at `at`.
-fn is_still(last: &Asked, since: f64, at: f64) -> bool {
-    let Some(done) = last.done.filter(|done| *done <= at) else { return false };
-    let is_quiet = if last.opens {
-        at - since.max(done) >= OPENED_MS
-    } else if since > last.at {
+/// Whether the screen shows already what was `asked` for, if it opens nothing, and the phone said then that it was `done`. The pictures
+/// have been the same since `since`, until the one that was asked for at `at`.
+fn is_still(asked: f64, done: f64, since: f64, at: f64) -> bool {
+    let is_quiet = if since > asked {
         at - since >= STILL_MS
     } else {
         // Nothing has changed, and it still can: what comes from the network begins later. Taken for the end, the model would do it again.
-        at - last.at >= SETTLE_MS
+        at - asked >= SETTLE_MS
     };
     is_quiet || at - done >= MOVES_MS
 }
@@ -430,13 +506,13 @@ impl Curtain {
 mod tests {
     use std::sync::Mutex;
 
-    use super::super::fake::{Fake, HOME, Item, NOTES, PASSWORDS, REMINDERS, SECRET, colour};
+    use super::super::fake::{Fake, HOME, Item, NOTES, PASSWORDS, REMINDERS, SECRET, SETTINGS, colour};
     use super::super::link::Order;
     use super::*;
     use crate::core::geometry::Point;
     use crate::core::log::Log;
     use crate::core::motion::Moving;
-    use crate::core::screen::{SIGNATURE_CELLS, settled, signature};
+    use crate::core::screen::{SIGNATURE_CELLS, settled, signature, still};
 
     const DONE: [f64; 4] = [300.0, 60.0, 80.0, 44.0];
     const TITLE: [f64; 4] = [16.0, 120.0, 370.0, 44.0];
@@ -659,6 +735,59 @@ mod tests {
         bench.until(|b| b.frames.latest().is_none());
         bench.fake.phone().later(300.0, |phone| phone.unanswered.clear());
         assert!(bench.frames.latest().is_some_and(|frame| is_alike(corner(&frame, DONE), colour("Done"))));
+    }
+
+    /// One that is busy with an app that starts says so for seconds. The core gives up before, and asks more than once.
+    #[test]
+    fn a_phone_that_is_busy_is_waited_for_longer() {
+        let bench = bench();
+        bench.image();
+        bench.fake.phone().start_for(COMES_MS + 800.0);
+        bench.until(|b| b.frames.latest().is_none());
+        let waits = [(); 3].map(|()| {
+            let now = now_ms();
+            (bench.frames.latest().is_some(), now_ms() - now)
+        });
+        assert!(waits.iter().any(|(is_there, _)| *is_there), "{waits:?}");
+        assert!(waits.iter().all(|(_, waited)| *waited < COMES_MS + 200.0), "nobody is held for long: {waits:?}");
+    }
+
+    /// The first picture of what a touch opens can take longer than the screen to be still.
+    #[test]
+    fn nothing_is_touched_without_a_picture_of_what_the_last_touch_did() {
+        const LATE_MS: f64 = 1_900.0;
+        let bench = bench();
+        bench.image();
+        bench.fake.phone().pictures_ms = LATE_MS;
+        bench.hands.put(tap(DONE));
+        assert!(bench.hands.rest(false, 2_000.0));
+        let done = bench.hands.last().unwrap().done.unwrap();
+        while bench.hands.is_settling() {
+            sleep_ms(5.0);
+        }
+        assert!(bench.hands.pictured_at() >= done, "nobody has seen it yet, {} ms later", now_ms() - done);
+        assert!(now_ms() - done < 2.0 * LATE_MS + 300.0);
+    }
+
+    #[test]
+    fn whoever_stops_it_all_waits_for_nothing() {
+        let bench = bench();
+        bench.image();
+        bench.fake.phone().pictures_ms = 60_000.0;
+        bench.hands.put(tap(DONE));
+        assert!(bench.hands.rest(false, 2_000.0));
+        sleep_ms(AT_ONCE_MS + 50.0);
+        assert!(bench.frames.latest().is_none() && bench.hands.is_settling());
+        std::thread::scope(|all| {
+            all.spawn(|| {
+                sleep_ms(200.0);
+                bench.hands.forget();
+            });
+            let now = now_ms();
+            assert!(bench.frames.latest().is_none());
+            assert!(now_ms() - now < 500.0, "{}", now_ms() - now);
+        });
+        assert!(!bench.hands.is_settling());
     }
 
     #[test]
@@ -929,10 +1058,86 @@ mod tests {
         bench.fake.phone().confirms_ms = 10.0;
         bench.hands.put(Order::Open(REMINDERS.into()));
         let second = bench.hands.last().unwrap();
-        assert!(second.opens && bench.frames.checked_at() <= second.at);
+        assert!(second.opens.is_some() && bench.frames.checked_at() <= second.at);
         let (frame, waited) = bench.image_after();
         assert!(waited >= OPENED_MS, "{waited}");
         assert!(!is_alike(corner(&frame, DONE), colour("Done")));
+    }
+
+    /// What the core looks at once the app that it has opened is in front, as `still` does it, and how long it takes to have it. The app was
+    /// closed: when it comes, there is nothing in it.
+    fn opened(bench: &Bench, id: &str) -> (Arc<Frame>, f64) {
+        {
+            let mut phone = bench.fake.phone();
+            phone.open(id);
+            phone.show(Vec::new());
+            phone.open(NOTES);
+        }
+        bench.image();
+        bench.hands.put(Order::Open(id.into()));
+        let asked = now_ms();
+        bench.until(|b| b.fake.phone().app().id == id);
+        let _ = still(&*bench.frames, 120.0, 800.0, &|| false);
+        bench.until(|b| b.frames.latest().is_some());
+        (bench.frames.latest().unwrap(), now_ms() - asked)
+    }
+
+    /// iOS puts a page with nothing in it in the place of an app while it starts, and it is still.
+    #[test]
+    fn an_app_that_starts_is_not_looked_at_while_it_is_empty() {
+        for (comes, fills) in [(20.0, 700.0), (MOVES_MS + 300.0, 900.0)] {
+            let bench = bench();
+            bench.fake.phone().opens_ms = comes;
+            bench.fake.phone().later(comes + fills, |phone| {
+                assert_eq!(phone.app().id, REMINDERS);
+                phone.show(vec![Item::button("Later", TITLE)]);
+            });
+            let (frame, waited) = opened(&bench, REMINDERS);
+            assert!(is_alike(corner(&frame, TITLE), colour("Later")), "it is empty after {waited} ms");
+            assert!(waited < comes + fills + FADES_MS + 400.0, "{waited}");
+        }
+    }
+
+    #[test]
+    fn nor_is_the_one_of_before_taken_for_it() {
+        let bench = bench();
+        bench.fake.phone().opens_ms = MOVES_MS + 200.0;
+        bench.image();
+        bench.hands.put(Order::Open(SETTINGS.into()));
+        sleep_ms(AT_ONCE_MS + 50.0);
+        assert!(bench.frames.latest().is_none(), "it is the page of the one of before");
+        assert!(bench.frames.checked_at() <= bench.hands.last().unwrap().at);
+        bench.until(|b| b.frames.latest().is_some());
+        assert!(!is_alike(corner(&bench.frames.latest().unwrap(), DONE), colour("Done")));
+    }
+
+    /// One that never has anything, and one that never comes.
+    #[test]
+    fn what_is_opened_is_not_waited_for_for_ever() {
+        let bench = bench();
+        let (_, waited) = opened(&bench, REMINDERS);
+        assert!((EMPTY_MS..EMPTY_MS + 600.0).contains(&waited), "{waited}");
+        bench.fake.phone().open(NOTES);
+        bench.fake.phone().opens_ms = 60_000.0;
+        bench.image();
+        bench.hands.put(Order::Open(SETTINGS.into()));
+        let asked = now_ms();
+        sleep_ms(AT_ONCE_MS + 50.0);
+        bench.until(|b| b.frames.latest().is_some());
+        let waited = now_ms() - asked;
+        assert!((NEVER_COMES_MS..NEVER_COMES_MS + 600.0).contains(&waited), "{waited}");
+    }
+
+    #[test]
+    fn a_page_is_empty_if_there_is_nothing_under_the_bar_of_the_hour() {
+        let mut image = Bgra::filled(402, 874, 0, 0, 0);
+        let mut is_empty = |x: f64, y: f64, w: f64, h: f64| {
+            image.fill_rect(Rect::new(x, y, w, h), 90, 90, 90);
+            super::is_empty(&signature(&image), 874.0)
+        };
+        assert!(is_empty(40.0, 24.0, 60.0, 16.0), "the hour");
+        assert!(is_empty(130.0, 861.0, 140.0, 5.0), "the line of the bottom");
+        assert!(!is_empty(180.0, 430.0, 40.0, 12.0), "some words");
     }
 
     /// The core holds back what is to be written if much of the screen changes after the click, and the keyboard is a third of it.
