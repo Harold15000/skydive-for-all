@@ -16,6 +16,8 @@ final class Phone {
     let lastFocus = OSAllocatedUnfairLock<(app: Int32, focus: Focus)?>(uncheckedState: nil)
     /// How long a keyboard is given to say who has it, in seconds. One that has just come out takes a little.
     private static let patience = 0.5
+    /// How long the app behind is given to say what it is called, in seconds.
+    private static let glimpse = 0.1
 
     /// On the main thread.
     init() {
@@ -29,16 +31,23 @@ final class Phone {
     }
 
     struct State {
-        let front: Front
+        let front: App
+        /// The one that is seen too, behind the one in front.
+        let under: App?
         let turn: Turn
         let focus: Focus?
         let isLocked: Bool
     }
 
-    struct Front {
+    struct App: Equatable {
         let process: Int32
         let id: String
         let name: String
+
+        /// Pages of any of them.
+        static let any = App(process: 0, id: "*", name: "")
+
+        var json: Json { .object([("id", .text(id)), ("name", .text(name)), ("pid", .number(Double(process)))]) }
     }
 
     func state(until limit: Limit) throws -> State {
@@ -47,21 +56,20 @@ final class Phone {
 
     private func glance(until limit: Limit) throws -> State {
         let asked = Reply(HandTurn) { [size] in ($0 as? Int).map { Turn($0, of: size) } }
-        let process = try front(until: limit)
-        let id = Reply({ HandIdentifier(process, $0) }, read: { $0 as? String })
+        let top = try top(until: limit)
+        let id = identifier(of: top.process)
         let turn = try asked.take(until: limit)
         let isLocked = try isLocked()
         // What is behind a lock screen is not looked at.
-        let inside = isLocked ? nil : try inside(process, turned: turn, until: limit)
-        let name = try id.take(until: limit)
-        return State(front: Front(process: process, id: name, name: names.withLock { $0[name] } ?? inside?.name ?? ""),
-                     turn: turn, focus: inside?.focus, isLocked: isLocked)
+        let inside = isLocked ? nil : try inside(top.process, turned: turn, until: limit)
+        let front = app(top.process, try id.take(until: limit), calledByItself: inside?.name ?? "")
+        return State(front: front, under: isLocked ? nil : try under(top, until: limit), turn: turn, focus: inside?.focus, isLocked: isLocked)
     }
 
     func json(_ state: State) -> Json {
         let size = state.turn.size
         return .object([
-            ("app", .object([("id", .text(state.front.id)), ("name", .text(state.front.name)), ("pid", .number(Double(state.front.process)))])),
+            ("app", state.front.json), ("under", state.under?.json ?? .null),
             ("size", .list([.number(size.width), .number(size.height)])), ("scale", .number(scale)), ("turn", .number(Double(state.turn.number))),
             ("locked", .bool(state.isLocked)), ("focus", state.focus?.element.json ?? .null),
         ])
@@ -75,23 +83,66 @@ final class Phone {
 
     // MARK: The app in front
 
-    /// With a notice of the system over it, iOS says SpringBoard, which is also the home screen.
-    private func front(until limit: Limit) throws -> Int32 {
-        if let process = try frontAsToldBy(system.withLock { $0 }, until: limit) { return process }
+    /// What SpringBoard says that is on top of everything.
+    private struct Top {
+        let process: Int32
+        /// The one that it takes the place of, while it does.
+        let leaving: Int32?
+        /// It is SpringBoard itself: the home screen, a notice of the system over an app or the apps switcher.
+        let isOfTheSystem: Bool
+        let isSwitching: Bool
+    }
+
+    private func top(until limit: Limit) throws -> Top {
+        if let top = try topAsToldBy(system.withLock { $0 }, until: limit) { return top }
         // SpringBoard has another process after it falls: it is looked for again.
         let found = try Reply(onMain: HandSystemProcess).take(until: limit)
         system.withLock { $0 = found }
-        guard let process = try frontAsToldBy(found, until: limit) else { throw Refusal.failed("iOS does not say which app is in front") }
-        return process
+        guard let top = try topAsToldBy(found, until: limit) else { throw Refusal.failed("iOS does not say which app is in front") }
+        return top
     }
 
     /// Null if that process is not SpringBoard any more.
-    private func frontAsToldBy(_ system: Int32, until limit: Limit) throws -> Int32? {
+    private func topAsToldBy(_ system: Int32, until limit: Limit) throws -> Top? {
         guard system != 0, let element = HandApplication(system) else { return nil }
-        guard let found = try unlessFailed({ try self.fetch(element, ["FocusedApplications"]).take(until: limit) }) else { return nil }
-        guard let first = (found["FocusedApplications"] as? [Any])?.first else { return system }
-        let process = HandProcess(first)
-        return process == 0 ? system : process
+        let asked = ["FocusedApplications", "IsAppSwitcherVisible"]
+        guard let found = try unlessFailed({ try self.fetch(element, asked).take(until: limit) }) else { return nil }
+        let all = (found["FocusedApplications"] as? [Any] ?? []).map(HandProcess).filter { $0 != 0 }
+        let process = all.first ?? system
+        return Top(process: process, leaving: all.first { $0 != process && $0 != system }, isOfTheSystem: process == system,
+                   isSwitching: (found["IsAppSwitcherVisible"] as? NSNumber)?.boolValue ?? false)
+    }
+
+    /// What is seen besides what is in front: the app that gives its place to another, or the one behind a notice of the system. At the home
+    /// screen, nothing.
+    private func under(_ top: Top, until limit: Limit) throws -> App? {
+        if top.isSwitching { return .any }
+        if let leaving = top.leaving {
+            return try unlessFailed { try identifier(of: leaving).take(until: limit) }.map { behind(leaving, $0, until: limit) }
+        }
+        guard top.isOfTheSystem, let system = HandApplication(top.process) else { return nil }
+        let running = try fetch(system, ["RunningApplications"]).take(until: limit)["RunningApplications"] as? [Any] ?? []
+        let asked = running.map(HandProcess).filter { $0 != top.process }.map { ($0, identifier(of: $0)) }
+        // One that has just ended is not called anything.
+        let all = try asked.compactMap { process, id in try unlessFailed { try id.take(until: limit) }.map { (process, $0) } }
+        // The one that draws the keyboard is always on the screen.
+        let seen = try Reply(onMain: { all.first { $0.1 != "com.apple.InputUI" && HandIsOnScreen($0.1) } }).take(until: limit)
+        return seen.map { behind($0.0, $0.1, until: limit) }
+    }
+
+    /// It is not waited for much to know what it is called: behind a notice, it can have nothing to say.
+    private func behind(_ process: Int32, _ id: String, until limit: Limit) -> App {
+        let asked = names.withLock { $0[id] } == nil ? HandApplication(process).map { fetch($0, ["Label"]) } : nil
+        let said = try? asked?.take(until: min(limit, .now() + Phone.glimpse))
+        return app(process, id, calledByItself: Element.clean(said?["Label"] as? String ?? ""))
+    }
+
+    private func identifier(of process: Int32) -> Reply<String> {
+        Reply({ HandIdentifier(process, $0) }, read: { $0 as? String })
+    }
+
+    private func app(_ process: Int32, _ id: String, calledByItself name: String) -> App {
+        App(process: process, id: id, name: names.withLock { $0[id] } ?? name)
     }
 
     /// What the app says of itself. If it does not answer, it is not known whether a password has the keyboard, and that is not taken for nothing.

@@ -50,6 +50,10 @@ int HandSystemProcess(void);
 /// Whether the lock screen is there, or null if iOS does not say. It tells it a second and a half after the button is pressed.
 NSNumber *_Nullable HandIsLocked(void);
 
+/// Whether an app is on the screen, also if something of the system is over it. On the main thread. From the first time that it is asked for one,
+/// XCTest follows it, and the answer is at hand.
+BOOL HandIsOnScreen(NSString *app);
+
 /// The element that stands for a whole app.
 id _Nullable HandApplication(int process);
 

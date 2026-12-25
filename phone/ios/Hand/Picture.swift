@@ -13,6 +13,7 @@ struct Picture {
     var headers: [(name: String, value: String)] {
         let size = state.turn.size
         var headers = [("X-Hash", hash), ("X-Turn", "\(state.turn.number)"), ("X-Size", "\(Int(size.width))x\(Int(size.height))"), ("X-App", state.front.id)]
+        if let under = state.under { headers.append(("X-Under", under.id)) }
         if !cover.isEmpty { headers.append(("X-Cover", cover.map(Picture.sides).joined(separator: ";"))) }
         return headers
     }
@@ -33,7 +34,7 @@ extension Phone {
             let jpeg = try Reply({ HandPicture(quality, $0) }, read: { $0 as? Data }).take(until: limit)
             let after = try state(until: limit)
             guard !after.isLocked else { throw Refusal.locked }
-            if after.front.process == before.front.process, after.turn == before.turn {
+            if after.front.process == before.front.process, after.under == before.under, after.turn == before.turn {
                 let hash = SHA256.hash(data: jpeg).prefix(16).map { String(format: "%02x", $0) }.joined()
                 let covers = Phone.cover(before)
                 return Picture(jpeg: jpeg, hash: hash, state: after, cover: covers + Phone.cover(after).filter { !covers.contains($0) })

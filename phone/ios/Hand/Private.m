@@ -247,6 +247,12 @@ NSNumber *HandIsLocked(void) {
     return token != NOTIFY_TOKEN_INVALID && notify_get_state(token, &state) == NOTIFY_STATUS_OK ? @(state != 0) : nil;
 }
 
+BOOL HandIsOnScreen(NSString *app) {
+    return [careful(^id {
+        return @([[XCUIApplication alloc] initWithBundleIdentifier:app].state == XCUIApplicationStateRunningForeground);
+    }, NULL) boolValue];
+}
+
 id HandApplication(int process) {
     return careful(^id { return [(id)NSClassFromString(@"XCAccessibilityElement") elementWithProcessIdentifier:process]; }, NULL);
 }

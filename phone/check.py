@@ -29,7 +29,8 @@ HEADERS, BODY, CONNECTIONS = 16 * 1024, 64 * 1024, 16
 PATIENCE = 10
 NUMBER = (int, float)
 ELEMENT = {"id": str, "role": str, "label": str, "frame": [NUMBER], "enabled": bool, "selected": bool, "secure": bool, "lines": bool}
-STATE = {"app": {"id": str, "name": str, "pid": int}, "size": [NUMBER], "scale": NUMBER, "turn": int, "locked": bool}
+APP = {"id": str, "name": str, "pid": int}
+STATE = {"app": APP, "size": [NUMBER], "scale": NUMBER, "turn": int, "locked": bool}
 CONTROLS = {"Button", "Hyperlink", "MenuItem", "CheckBox", "RadioButton", "TabItem", "ListItem", "Edit", "ComboBox", "Slider"}
 ROLES = CONTROLS | {"Key", "Keyboard", "Document", "List", "Pane", "Text", "Image", "Group"}
 NOBODY = {"id": "0.0", "role": "Button", "label": "Nothing is called so", "frame": [1, 1, 1, 1]}
@@ -174,11 +175,12 @@ class Hand:
 
     def state(self):
         state = self.get("/v1/state")
-        focus = state.pop("focus", "missing")
+        focus, under = state.pop("focus", "missing"), state.pop("under", "missing")
         if not is_like(state, STATE) or len(state["size"]) != 2 or state["turn"] not in (1, 2, 3, 4):
             raise Wrong(f"it is not a state: {short(state)}")
-        state["focus"] = None if focus is None else element(focus)
-        return state
+        if under is not None and not is_like(under, APP):
+            raise Wrong(f"it does not say what is seen under what is in front: {short(under)}")
+        return {**state, "focus": None if focus is None else element(focus), "under": under}
 
     def controls(self, name=None):
         found = self.get("/v1/controls", {"controls": list}, **({} if name is None else {"name": name}))
@@ -425,9 +427,10 @@ def picture(hand):
     if answer.headers.get("content-type") != "image/jpeg" or not answer.headers.get("x-hash"):
         raise Wrong(f"its headers are not those of a picture: {short(answer.headers)}")
     size = "x".join(f"{side:.0f}" for side in now["size"])
-    said = [answer.headers.get(name) for name in ("x-app", "x-turn", "x-size")]
-    if said != [now["app"]["id"], str(now["turn"]), size]:
-        raise Wrong(f"it says {said}, and the state {now['app']['id']}, {now['turn']}, {size}")
+    said = [answer.headers.get(name) for name in ("x-app", "x-under", "x-turn", "x-size")]
+    known = [now["app"]["id"], now["under"] and now["under"]["id"], str(now["turn"]), size]
+    if said != known:
+        raise Wrong(f"it says {said}, and the state {known}")
     upright = sorted(side * now["scale"] for side in now["size"])
     if [abs(a - b) > 1 for a, b in zip(pixels(answer.body), upright)] != [False, False]:
         raise Wrong(f"it is of {pixels(answer.body)}, and the phone has {upright}")
@@ -806,6 +809,18 @@ class Simulator:
         focus = self.hand.state()["focus"]
         return self.hand.get("/v1/value", {"value": str}, id=focus["id"])["value"]
 
+    def shows(self, app):
+        """Waits until what is seen under what is in front is of this one, and looks at whether the picture says so too."""
+
+        def under():
+            state = self.hand.state()["under"]
+            return state["id"] if state else None
+
+        wait(f"the state says {app or 'nothing'} under what is in front", lambda: under() == app)
+        said = self.hand.screen().headers.get("x-under")
+        if said != app:
+            raise Wrong(f"the picture says that what is seen is of {said}, and it is of {app}")
+
     def turn(self, number):
         answer = self.hand.ask("POST", "/v1/simulator", {"turn": number})
         if answer.status != 200:
@@ -825,12 +840,19 @@ class Simulator:
 
 @check(simulator)
 def home_and_open(sim):
-    """home goes to the home screen, and open brings an app to the front"""
+    """home goes to the home screen, open brings an app to the front, and until the other has gone, it says that it is seen too"""
     sim.hand.order("/v1/button", button="home")
     sim.in_front(HOME)
-    sim.hand.order("/v1/open", id=SETTINGS)
-    sim.in_front(SETTINGS)
-    return sim.hand.state()["app"]["name"]
+    # A simulator that has just been started believes that it has a keyboard of metal, and does not bring out its own. This takes it away.
+    sim.key("up")
+    for app, before in ((SETTINGS, None), (CONTACTS, SETTINGS), (SETTINGS, CONTACTS)):
+        sim.hand.order("/v1/open", id=app)
+        now = wait(f"{app} in front", lambda: (lambda state: state if state["app"]["id"] == app else None)(sim.hand.state()), 15)
+        if before and (now["under"] or {}).get("id") != before:
+            raise Wrong(f"when {app} has just come to the front, it says that {short(now['under'])} is seen under it, and it is {before}")
+        sim.shows(None)
+        sim.rest()
+    return now["app"]["name"]
 
 
 @check(simulator)
@@ -1186,7 +1208,7 @@ def reminder(sim):
 
 @check(simulator)
 def notice(sim):
-    """with a notice of the system on top, it is the home screen that is in front, and its buttons are given"""
+    """with a notice of the system on top, it is the home screen that is in front, its buttons are given, and the app that is behind too"""
     sim.simctl("privacy", sim.id, "reset", "location", MAPS)
     sim.simctl("launch", "--terminate-running-process", sim.id, MAPS, "-AppleLanguages", "(en)")
     sim.find("Allow Once", 15)
@@ -1194,9 +1216,22 @@ def notice(sim):
     names = [e["label"] for e in sim.hand.controls()]
     if len(names) > 6:
         raise Wrong(f"it also gives what is behind it: {names}")
+    sim.shows(MAPS)
     sim.tap("Don\u2019t Allow")
     sim.in_front(MAPS)
+    sim.shows(None)
     return ", ".join(names)
+
+
+@check(simulator)
+def switcher(sim):
+    """with the apps switcher open, it says that nobody knows of which app is what is seen, and at the home screen, that there is none"""
+    sim.start(SETTINGS)
+    sim.touch([[201, 872, 0], [201, 520, 400], [201, 520, 1300]])
+    sim.shows("*")
+    # It gives its place to the app that was in front.
+    sim.hand.order("/v1/button", button="home")
+    sim.shows(None)
 
 
 @check(simulator)

@@ -93,11 +93,14 @@ tells whose phone it is.
 ### `GET /v1/state`
 
 ```json
-{"app": {"id": "com.apple.mobilesafari", "name": "Safari", "pid": 54824},
+{"app": {"id": "com.apple.mobilesafari", "name": "Safari", "pid": 54824}, "under": null,
  "size": [402, 874], "scale": 3, "turn": 1, "locked": false, "focus": null}
 ```
 
 - `app`: the one in front. With a notice of the system over it, and at the home screen, `com.apple.springboard`.
+- `under`: the app that is still seen besides the one in front, as in `app`: the one behind a notice of the system or, for less than a second, the
+  one that gives its place to another. With the apps switcher open, which shows pages of any of them, `{"id": "*", "name": "", "pid": 0}`.
+  Otherwise, `null`.
 - `turn`: 1 upright, 2 upside down, 3 and 4 on its side, as `UIInterfaceOrientation`. `size` is already turned.
 - `focus`: the element that has the keyboard, or `null`. With a keyboard on the screen and nobody that says that it has it, as with the code
   of Screen Time, it is a password for all that is known: an `Edit` without a name, `secure`, in the place of the keyboard. A menu that opens
@@ -114,6 +117,7 @@ if it is the same as `seen`. Both bring:
 
 - `X-Hash`: of this picture. The same screen gives the same one.
 - `X-Turn`, `X-Size` (`402x874`, turned) and `X-App` (the id of the app in front).
+- `X-Under`: the id of `under`, only if there is one. What is seen in the picture is of that app too.
 - `X-Cover`: `x,y,w,h;x,y,w,h`, only if there is something that must not be seen: with the keyboard in a secure field, that field and
   the keyboard on the screen, since the phone shows the last letter for a moment, or all of the screen if it is not known where they are. Who asks
   for the picture paints over them **before keeping it anywhere**. It is looked at before and after taking the picture. iOS often leaves that
