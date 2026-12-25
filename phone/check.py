@@ -722,12 +722,14 @@ PAGE = b"""<!doctype html>
 <meta name="viewport" content="width=device-width">
 <title>phone/check.py</title>
 <style>
-  body { font: 20px sans-serif; margin: 10px; -webkit-user-select: none }
+  body { font: 20px sans-serif; margin: 10px; -webkit-user-select: none; touch-action: manipulation }
+  /* With the keyboard there, Safari can zoom with two taps, as in any other page: three of them must not do it. */
+  body:has(#name:focus) { touch-action: auto }
   button, input, textarea { font: inherit; display: block; box-sizing: border-box; width: 16em; margin: 0 0 8px; padding: 6px }
   label { display: block; margin: 0 0 8px }
   label input { display: inline; width: auto; margin: 0 }
   #pad { width: 16em; height: 110px; margin: 0 0 8px; background: #ddd; touch-action: none }
-  #below { background: #f0f; font-size: 12px }
+  #below { background: #f0f }
 </style>
 <div id="pad" role="img" aria-label="Pad"></div>
 <button id="first">First button</button>
@@ -1375,8 +1377,9 @@ def of_another_app(sim):
     sim.open_page()
     sim.tap("Your photo")
     sim.tap("Photo Library")
-    # Until the other app has come, Safari shows a Cancel of its own that does nothing.
+    # Until the other app has come, Safari shows a Cancel of its own that does nothing. And then the sheet is still going up.
     sim.find("Collections", 20)
+    sim.rest()
     sim.tap("Cancel")
     sim.find("First button")
 
