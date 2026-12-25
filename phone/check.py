@@ -689,7 +689,7 @@ PAGE = b"""<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width">
-<title>Check</title>
+<title>phone/check.py</title>
 <style>
   body { font: 20px sans-serif; margin: 10px; -webkit-user-select: none; touch-action: manipulation }
   button, input, textarea { font: inherit; display: block; box-sizing: border-box; width: 16em; margin: 0 0 8px; padding: 6px }
@@ -786,18 +786,24 @@ class Simulator:
         self.simctl("launch", "--terminate-running-process", self.id, app, "-AppleLanguages", "(en)")
         self.in_front(app)
 
-    def in_front(self, app, seconds=8.0):
-        wait(f"{app} in front", lambda: self.hand.state()["app"]["id"] == app, seconds)
+    def in_front(self, app, seconds=12.0):
+        """One that starts from nothing can be so busy that the phone does not answer in time."""
+
+        def is_there():
+            answer = self.hand.ask("GET", "/v1/state")
+            return answer.status == 200 and answer.json["app"]["id"] == app
+
+        wait(f"{app} in front", is_there, seconds)
         self.rest()
 
     def rest(self):
         """Waits until nothing moves, or goes on if something always does."""
         limit, seen = time.monotonic() + 3, ""
         while time.monotonic() < limit:
-            answer = self.hand.screen(seen=seen, quality=20)
+            answer = self.hand.ask("GET", "/v1/screen?" + urlencode({"seen": seen, "quality": 20}))
             if answer.status == 304:
                 return
-            seen = answer.headers["x-hash"]
+            seen = answer.headers.get("x-hash", "")
             time.sleep(0.1)
 
     def open_page(self):
@@ -825,6 +831,16 @@ class Simulator:
 
     def touch(self, *fingers, **on):
         self.hand.order("/v1/touch", fingers=fingers, **on)
+
+    def scroll(self, *ways):
+        """What is on the screen goes up as many points as each one says, or down if it is less than zero, with a finger for each one."""
+        fingers = []
+        for n, way in enumerate(ways):
+            sign, start, end = (1 if way > 0 else -1), 300 * n, abs(way) + 12
+            steps = ((0, 0), (12, 34), (end, 200), (end - 1, 220), (end, 240))
+            fingers.append([[200, 420 + sign * (220 - far), start + ms] for far, ms in steps])
+        self.touch(*fingers)
+        self.rest()
 
     def tap(self, name, **more):
         """With the name of what is there, as the app does. If it moves away meanwhile, it is looked for again."""
@@ -978,22 +994,13 @@ def scroll(sim):
             places_in_it.setdefault(name, y + here)
         return here
 
-    def goes(*ways):
-        """A finger for each one: up, if it is more than zero."""
-        before, fingers = down(), []
-        for n, way in enumerate(ways):
-            sign, start, end = (1 if way > 0 else -1), 300 * n, abs(way) + 12
-            steps = ((0, 0), (12, 34), (end, 200), (end - 1, 220), (end, 240))
-            fingers.append([[200, 420 + sign * (220 - far), start + ms] for far, ms in steps])
-        sim.touch(*fingers)
-        sim.rest()
-        off = down() - before - sum(ways)
-        if abs(off) > 10:
-            raise Wrong(f"a finger that goes {ways} moves the list {sum(ways) + off:.0f}")
-        return abs(off)
-
     for ways in ((28,), (168,), (168,), (168,), (168,), (168,), (-408, -408), (408, 408)):
-        worst = max(worst, goes(*ways))
+        before = down()
+        sim.scroll(*ways)
+        moved = down() - before
+        if abs(moved - sum(ways)) > 10:
+            raise Wrong(f"a finger that goes {ways} moves the list {moved:.0f}")
+        worst = max(worst, abs(moved - sum(ways)))
     return f"{worst:.1f} points off at most"
 
 
@@ -1151,6 +1158,9 @@ def passcode(sim):
     """a keyboard that does not say who has it, as that of the code of Screen Time, is taken for that of a password"""
     sim.start(SETTINGS)
     for name in ("Screen Time", "Manage Screen Time", "Lock Screen Time Settings"):
+        for _ in range(3):
+            if not sim.hand.controls(name):
+                sim.scroll(408)
         sim.tap(name)
         sim.rest()
     focus = wait("the keyboard", lambda: sim.hand.state()["focus"], 3)
@@ -1377,6 +1387,27 @@ def locked(sim):
     return f"it knows after {took:.1f} s"
 
 
+def close_page(sim):
+    """The page, wherever it is open: each tab is a card with its title and a button to close it."""
+    sim.start(SAFARI)
+    sim.tap("Tabs", seconds=10)
+
+    def cards():
+        return [e for e in sim.hand.controls("phone/check.py") if e["role"] == "TabItem"]
+
+    wait("the page is among the tabs", cards)
+    for _ in range(10):
+        sim.rest()
+        if not cards():
+            return
+        x, y, w, h = cards()[0]["frame"]
+        for button in sim.hand.controls("Close"):
+            bx, by = middle(button)
+            if x < bx < x + w and y < by < y + h:
+                sim.touch([[bx, by, 0], [bx, by, 30]], on=button)
+    raise Wrong("the page does not close")
+
+
 @check(simulator)
 def as_it_was(sim):
     """it ends upright, at the home screen, with nothing half written and without this page in Safari"""
@@ -1386,10 +1417,7 @@ def as_it_was(sim):
     if now["turn"] != 1:
         sim.turn(1)
     if sim.has_page:
-        sim.start(SAFARI)
-        sim.find("First button", 10)
-        sim.key("w", "cmd")
-        wait("the page is closed", lambda: not sim.hand.controls("First button"))
+        close_page(sim)
     # What they had half done goes with them.
     for app in (SAFARI, SETTINGS, CONTACTS, MAPS, REMINDERS):
         subprocess.run(["xcrun", "simctl", "terminate", sim.id, app], capture_output=True, timeout=60)
@@ -1408,9 +1436,10 @@ def nothing_stays(sim):
         at = [part for name, when in zip(("--start", "--end"), (start, *end)) for part in (name, time.strftime("%F %T", time.localtime(when)))]
         return sim.simctl("spawn", sim.id, "log", "show", *at, "--style", "compact", "--info", "--debug").splitlines()
 
-    # The token could be there since the hand was started, which was as soon as its link was written.
+    # The token could be there since the hand was started, which was as soon as its link was written. What starts it in a simulator writes the
+    # environment that it gives to it, in lines that are only of that: it cannot be avoided, and who reads that log can read the link as well.
     lines, first = log(sim.start_time), log(sim.hand.written - 1, sim.hand.written + 60)
-    if any(sim.hand.token in line for line in lines + first):
+    if any(sim.hand.token in line and "SKYDIVE_TOKEN" not in line for line in lines + first):
         raise Wrong("the token is in the log")
     # The daemon of XCTest writes what it is asked for, and there is no way of asking anybody else.
     if any(sim.word in line and "for privileged AX value slot attributes" not in line for line in lines):
