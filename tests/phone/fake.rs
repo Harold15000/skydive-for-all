@@ -73,7 +73,7 @@ const CONTROLS: [&str; 10] =
 /// How iOS tells one gesture from another: a finger that strays more than this moves, and one that waits this long holds.
 const STRAYS: f64 = 10.0;
 const HOLDS_MS: f64 = 500.0;
-/// What goes by between the two taps of a double one: the least, as the contract says, and the most.
+/// What goes by between a tap and the next one of the same gesture: the least, as the contract says, and the most.
 const TWICE_MS: std::ops::RangeInclusive<f64> = 40.0..=350.0;
 /// What a finger goes before iOS knows that it moves a page: the page does not go that far.
 const LOST: f64 = 12.0;
@@ -816,6 +816,12 @@ impl Phone {
                     // Whatever does nothing special with two takes them as one and one.
                     Gesture::Double if self.react(Deed::TouchedTwice, reached, to) => {}
                     Gesture::Double => (0..2).for_each(|_| self.touched(reached, to)),
+                    // In a field, they select its paragraph.
+                    Gesture::Triple => {
+                        (0..3).for_each(|_| self.touched(reached, to));
+                        let is_there = |field: &Item| !field.takes_lines && reached.iter().any(|i| i.id == field.id);
+                        self.is_all_selected = self.focused().is_some_and(is_there);
+                    }
                     Gesture::Hold => _ = self.react(Deed::Held, reached, to),
                     Gesture::Drag => _ = self.react(Deed::Dropped, reached, to),
                     Gesture::Swipe if self.react(Deed::Swiped, reached, to) => {}
@@ -840,6 +846,10 @@ impl Phone {
             }
             What::Key { key, modifiers, .. } => {
                 if what.is_of_metal() {
+                    // A field of a page loses most of them, and then nothing is seen.
+                    if self.focused().is_some_and(|field| process(&field.id) != self.app().pid.to_string()) {
+                        return;
+                    }
                     self.hidden_until = Some(Instant::now() + ms(self.hides_ms));
                 }
                 self.press(key, modifiers.iter().any(|m| m == "cmd"));
@@ -1261,7 +1271,7 @@ impl What {
 #[derive(Clone, Debug)]
 pub struct Order {
     pub what: What,
-    /// The same in words: `tap Add`, `double Add`, `hold Mail`, `drag Mail`, `swipe Messages`, `type Buy milk`, `key cmd+a`, `home`,
+    /// The same in words: `tap Add`, `double Add`, `triple Name`, `hold Mail`, `drag Mail`, `swipe Messages`, `type Buy milk`, `key cmd+a`, `home`,
     /// `open com.apple.Preferences`. A touch has the name of what was under the finger or, without one, the point.
     pub words: String,
     pub came: Instant,
@@ -1277,6 +1287,7 @@ pub struct Order {
 pub enum Gesture {
     Tap,
     Double,
+    Triple,
     Hold,
     /// Or several, one after another: as a person goes far down a list.
     Swipe,
@@ -1290,6 +1301,7 @@ impl Gesture {
         match self {
             Gesture::Tap => "tap",
             Gesture::Double => "double",
+            Gesture::Triple => "triple",
             Gesture::Hold => "hold",
             Gesture::Swipe => "swipe",
             Gesture::Drag => "drag",
@@ -1319,9 +1331,11 @@ fn stops(finger: &[[f64; 3]]) -> bool {
 pub fn gesture(fingers: &[Vec<[f64; 3]>]) -> Gesture {
     let between = |one: &[[f64; 3]], other: &[[f64; 3]]| other[0][2] - one[one.len() - 1][2];
     let are_all = |one: Gesture| fingers.iter().all(|finger| alone(finger) == one);
+    let are_together = || fingers.windows(2).all(|two| !strays(two[1][0], two[0][0]) && TWICE_MS.contains(&between(&two[0], &two[1])));
     match fingers {
         [finger] => alone(finger),
-        [one, two] if are_all(Gesture::Tap) && !strays(two[0], one[0]) && TWICE_MS.contains(&between(one, two)) => Gesture::Double,
+        [_, _] if are_all(Gesture::Tap) && are_together() => Gesture::Double,
+        [_, _, _] if are_all(Gesture::Tap) && are_together() => Gesture::Triple,
         // At the same time they would do something else, as making it bigger.
         _ if are_all(Gesture::Swipe) && fingers.windows(2).all(|two| between(&two[0], &two[1]) >= 0.0) => Gesture::Swipe,
         _ => Gesture::Other,

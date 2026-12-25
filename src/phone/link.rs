@@ -17,8 +17,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::guard;
 use super::scroll::Scroll;
+use super::{guard, select};
 use crate::core::clock::now_ms;
 use crate::core::geometry::{Point, Rect};
 use crate::core::safety::Pid;
@@ -329,7 +329,13 @@ impl Order {
             }
             Order::Scroll(scroll) => return scroll.touch(link)?.spoken(link),
             Order::Type { text, into } => ("/v1/type", with(json!({"text": text}), into), text.chars().count() as f64 * LETTER_MS),
-            Order::Key { key, modifiers, into } => ("/v1/key", with(json!({"key": key, "modifiers": modifiers}), into), 0.0),
+            Order::Key { key, modifiers, into } => {
+                let field = into.as_ref().filter(|_| key == "a" && modifiers[..] == ["cmd"]);
+                if let Some(taps) = field.map_or(Ok(None), |field| select::taps(field, link))? {
+                    return taps.spoken(link);
+                }
+                ("/v1/key", with(json!({"key": key, "modifiers": modifiers}), into), 0.0)
+            }
             Order::Home => ("/v1/button", json!({"button": "home"}), 0.0),
             Order::Open(id) => ("/v1/open", json!({"id": id}), 0.0),
         })

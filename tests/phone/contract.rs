@@ -756,6 +756,7 @@ fn it_tells_one_gesture_from_another() {
     let tap = |at: f64| json!([[200, 130, at], [200, 130, at + 40.0]]);
     does(json!([tap(0.0)]));
     does(json!([tap(0.0), tap(120.0)]));
+    does(json!([tap(0.0), tap(90.0), tap(180.0)]));
     does(json!([tap(0.0), tap(70.0)]));
     does(json!([[[200, 130, 0], [200, 130, 700]]]));
     does(json!([[[200, 400, 0], [200, 238, 200], [200, 239, 220], [200, 238, 240]]]));
@@ -770,8 +771,9 @@ fn it_tells_one_gesture_from_another() {
     fake.phone().scroll("Rows", -800.0);
     does(json!([[[200, 190, 0], [200, 190, 650], [200, 390, 1000], [200, 390, 1100]]]));
     assert_eq!(fake.phone().over[0].label, "[200.0, 390.0]");
-    let names = ["tap Row 0", "double Row 0", "gesture Row 0", "hold Row 0", "swipe Row 5", "swipe Row 7", "swipe Row 14", "drag Row 1"];
-    assert_eq!(fake.done(), names);
+    let names = ["tap", "double", "triple", "gesture", "hold"].map(|name| format!("{name} Row 0"));
+    assert_eq!(fake.done()[..5], names);
+    assert_eq!(fake.done()[5..], ["swipe Row 5", "swipe Row 7", "swipe Row 14", "drag Row 1"]);
 }
 
 #[test]

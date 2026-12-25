@@ -19,6 +19,7 @@ mod pays;
 pub mod prompt;
 mod row;
 mod scroll;
+mod select;
 #[cfg(unix)]
 mod serve;
 #[cfg(unix)]

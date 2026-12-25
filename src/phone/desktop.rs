@@ -167,7 +167,7 @@ fn named(element: &Element) -> String {
 /// As the hand understands it: it is called the same, and has its identifier or, being of the same process, is in its place. A list that
 /// moves gives the identifier of the row that goes to the one that comes, and a field without a name of its own can lose it while it is
 /// written in.
-fn is_same(one: &Element, other: &Element) -> bool {
+pub fn is_same(one: &Element, other: &Element) -> bool {
     let (a, b) = (one.frame, other.frame);
     let is_near = [a.x - b.x, a.y - b.y, a.w - b.w, a.h - b.h].iter().all(|d| d.abs() <= SAME_PLACE);
     let is_in_its_place = is_near && one.process() == other.process();
