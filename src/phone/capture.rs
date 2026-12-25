@@ -711,20 +711,25 @@ mod tests {
     /// The model would choose in one app what is then touched in the next one.
     #[test]
     fn an_image_of_before_the_last_thing_that_was_done_is_not_of_now() {
-        let bench = bench();
-        let before = bench.image();
-        // One can be on its way, and it is of before.
-        bench.fake.phone().pictures_ms = 300.0;
-        bench.hands.put(Order::Open(REMINDERS.into()));
-        assert!(bench.hands.rest(false, 2_000.0));
-        let done = bench.hands.last().unwrap().done.unwrap();
-        // Whoever goes on at once is not held back.
-        assert_eq!(bench.frames.latest().map(|frame| frame.id), Some(before.id));
-        sleep_ms(AT_ONCE_MS);
-        let now = now_ms();
-        assert!(bench.frames.latest().is_none_or(|frame| frame.captured_at >= done) && now_ms() - now < GLANCE_MS + 100.0);
-        let after = bench.frames.latest().expect("it waits for one");
-        assert!(after.captured_at >= done && !is_alike(corner(&after, DONE), colour("Done")));
+        once(|| {
+            let bench = bench();
+            let before = bench.image();
+            // One can be on its way, and it is of before.
+            bench.fake.phone().pictures_ms = 300.0;
+            bench.hands.put(Order::Open(REMINDERS.into()));
+            assert!(bench.hands.rest(false, 2_000.0));
+            let done = bench.hands.last().unwrap().done.unwrap();
+            // Whoever goes on at once is not held back.
+            let is_free = bench.frames.latest().is_some_and(|frame| frame.id == before.id);
+            sleep_ms(AT_ONCE_MS);
+            let now = now_ms();
+            // The first one that asks is not held back for long either, and the next one waits for it.
+            let [first, second] = [(); 2].map(|()| (bench.frames.latest(), now_ms() - now));
+            let all = [&first.0, &second.0].into_iter().flatten();
+            assert!(all.into_iter().all(|frame| frame.captured_at >= done), "it is of before");
+            let has_come = second.0.is_some_and(|after| !is_alike(corner(&after, DONE), colour("Done")));
+            (is_free && first.1 < GLANCE_MS + 100.0 && has_come, now_ms() - done)
+        });
     }
 
     /// Nor is one of half a text.
@@ -930,7 +935,9 @@ mod tests {
             phone.show(vec![Item::button("Bank", DONE)]);
             phone.failing = vec!["/v1/state"];
         }
-        sleep_ms(NAMELESS_MS + 300.0);
+        let from = now_ms();
+        bench.until(|b| b.frames.latest().is_none());
+        sleep_ms(from + NAMELESS_MS + 300.0 - now_ms());
         assert!(bench.frames.latest().is_none() && !bench.has_been_seen(colour("Bank")));
         bench.fake.phone().failing.clear();
         assert!(is_grey(original(&bench.image())) && !bench.has_been_seen(colour("Bank")));

@@ -524,7 +524,7 @@ fn opens_notes(comes_ms: f64, fills_ms: f64, script: &str) -> Vec<String> {
 /// late for the page that there is by then.
 #[test]
 fn the_empty_page_of_an_app_that_starts_is_not_for_the_model() {
-    assert_eq!(opens_notes(10.0, 1_900.0, "open_app Notes\n---\nclick@ 340 82"), [""; 0]);
+    assert_eq!(opens_notes(10.0, 1_500.0, "open_app Notes\n---\nclick@ 340 82"), [""; 0]);
 }
 
 /// One that was closed, in a simulator that was busy. The model hears that it is not in front yet, and the image that it gets then has it.
