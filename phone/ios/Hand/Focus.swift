@@ -71,10 +71,12 @@ extension Phone {
         return seen.isSound ? seen : nil
     }
 
-    /// The responder of a process can also be something that takes no text, such as a page or a list.
+    /// The responder of a process can also be something that takes no text, such as a page or a list. It can be of another process that says nothing
+    /// of itself, as at the home screen while an app opens: that is as if it was not told, and what is known then is whether there is a keyboard.
     private func focus(_ responder: Any?, of process: Int32, in app: Int32, _ windows: Windows, until limit: Limit) throws -> Focus? {
         guard let responder else { return nil }
-        let (node, parent) = try describe(responder).take(until: limit)
+        let ask = { try self.describe(responder).take(until: limit) }
+        guard let (node, parent) = HandProcess(responder) == process ? try ask() : try unlessFailed(ask) else { return nil }
         var element = Element(node)
         if process != app {
             let window = try window(of: node, in: parent, until: limit)
