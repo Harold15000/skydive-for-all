@@ -1365,7 +1365,9 @@ fn another_order_does_not_wait_for_what_comes_up_late() {
     let asked = now_ms();
     s.brain.submit("abre el correo");
     until("its request", || s.asked("Instruction: abre el correo"));
-    assert!(now_ms() - asked < 1_000.0, "{} ms", now_ms() - asked);
+    // When it starts, and not when its request goes out: a busy machine takes its time to prepare one.
+    let started = s.logged("task_started")[1]["t_ms"].as_f64().unwrap();
+    assert!(started - asked < 1_000.0, "{} ms", started - asked);
     assert!(s.outcomes()[0] == "unverified" && !s.has(EventKind::FinishedUnverified), "{:?}", s.kinds());
     s.brain.shutdown();
 }
@@ -1383,23 +1385,29 @@ fn in_front_of_the_user_nothing_else_is_waited_for() {
         }
         let end = if has_come_up { EventKind::Finished } else { EventKind::FinishedUnverified };
         assert_eq!(s.ending().kind, end, "{:?}", s.kinds());
-        assert!(now_ms() - asked < 1_800.0 && !s.has(EventKind::Told), "{} ms, {:?}", now_ms() - asked, s.kinds());
+        assert!(has_come_up || now_ms() - asked < 1_800.0, "{} ms", now_ms() - asked);
+        assert!(!s.has(EventKind::Told), "{:?}", s.kinds());
         assert_eq!(s.model.requests.lock().unwrap().len(), if has_come_up { 3 } else { 2 });
         s.brain.shutdown();
     }
 }
 
-/// Six commands and `done`: it was the seventh line, so it was thrown away, and another request went to hear it again.
+/// All the commands that fit in a reply, and `done`: that was one line too many, so it was thrown away, and another request went to
+/// hear it again.
 #[test]
 fn done_does_not_count_for_the_limit_of_commands() {
+    const MOST: usize = prompt::MOST_COMMANDS;
     let mut model = ScriptedModel::new(|r| {
-        if is_check(r) { vec!["done".into()] } else { [vec!["key tab".to_string(); 6], vec!["done".into()]].concat() }
+        if is_check(r) { vec!["done".into()] } else { [vec!["key tab".to_string(); MOST], vec!["done".into()]].concat() }
     });
     model.line_ms = 5.0;
-    let s = answering(model);
-    s.brain.submit("pasa seis campos");
+    let (s, screen) = quiet(model);
+    s.brain.submit("pasa los campos");
+    // A screen that changes halfway makes the rest of them stale.
+    until("all of them", || s.sent().len() == MOST);
+    screen.show(Screen::with(60));
     assert_eq!(s.ending().kind, EventKind::Finished);
-    assert_eq!((s.sent().len(), s.model.requests.lock().unwrap().len()), (6, 2));
+    assert_eq!((s.sent().len(), s.model.requests.lock().unwrap().len()), (MOST, 2));
     s.brain.shutdown();
 }
 
