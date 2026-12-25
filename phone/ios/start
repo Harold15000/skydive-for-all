@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
-# Builds the hand, puts it in a simulated iPhone, starts it and leaves written where it is and what opens it.
+# Builds the hand, puts it in an iPhone or in a simulated one, starts it and leaves written where it is and what opens it.
 set -euo pipefail
 umask 077
 
@@ -9,12 +9,18 @@ BUILD="$HERE/build"
 ID='skydive.hand'
 PORT=${SKYDIVE_PORT:-47630}
 LINK="${XDG_DATA_HOME:-$HOME/.local/share}/skydive-for-all/phone/link.json"
+# Only until the hand answers: the link that is not in its place yet, and the program that keeps the hand going in an iPhone.
+FRESH=''
+KEEPER=''
+# What to do if something fails and it is not known why.
+HINT=''
 
 usage() {
   cat >&2 <<'END'
-usage: start simulator [ID] [--link FILE]        in a simulator: the one that is on, or this one
-       start stop simulator [ID] [--link FILE]   stops it
-SKYDIVE_PORT changes the port, 47630.
+usage: start [ID] [--link FILE]             in the iPhone that is plugged in or, if there are several, in this one
+       start simulator [ID] [--link FILE]   in a simulator: the one that is on, or this one
+       start stop [simulator [ID]] [--link FILE]
+SKYDIVE_PORT changes the port, 47630. DEVELOPMENT_TEAM says who signs it for an iPhone, if Xcode has several teams.
 END
   exit 2
 }
@@ -24,14 +30,215 @@ stop() {
   exit 1
 }
 
-# A program that says a lot and matters only if it fails. What it says stays in a file.
-quietly() {
-  local log="$BUILD/$1.log"
-  shift
-  "$@" >"$log" 2>&1 && return
-  grep -E '^([^ ]+: )?(error|fatal error): ' "$log" | sort -u | head -n 20 >&2 || true
-  stop "this did not work: $1 (all that it said is in $log)"
+undo() {
+  [ -z "$FRESH" ] || rm -f "$FRESH"
+  [ -z "$KEEPER" ] || stop_keeper
 }
+trap undo EXIT
+
+# What a person has to do, out of what the tools of Apple say in the standard input. In pairs of lines: their words, and what to do.
+known() {
+  local said words advice
+  said=$(cat)
+  while read -r words && read -r advice; do
+    ! grep -qE "$words" <<<"$said" || printf '%s\n' "$advice"
+  done <<'END'
+not paired|[Tt]rust [Tt]his [Cc]omputer
+The iPhone does not trust this Mac. Unlock it, and say yes when it asks. If it does not ask, unplug it and plug it in again.
+Developer Mode disabled|enable Developer Mode
+On the iPhone, turn on Settings → Privacy & Security → Developer Mode. It restarts, and asks again. If it is not there, open Xcode with the iPhone plugged in.
+device is (un)?locked|locked, waiting|to be unlocked|nlock the device|Unlock .* to Continue
+Unlock the iPhone.
+enabling automation mode|Not authorized for performing UI testing
+The iPhone has not let itself be driven. Put your passcode when it asks for it, and turn on Settings → Developer → Enable UI Automation.
+explicitly trusted|ertificate is not trusted
+On the iPhone, in Settings → General → VPN & Device Management, choose your account and trust it. Then, this again.
+No Account for Team|No Accounts|Unable to log in with account|login details for account
+Xcode has no account for that team, or has to sign in again: Xcode → Settings → Accounts.
+maximum number of (installed )?apps
+With a free account, an iPhone can have three apps at a time: delete one of them.
+ is busy
+Xcode is still getting ready for this iPhone. The first time it takes it some minutes: leave it plugged in and unlocked, and then, this again.
+errSecInternalComponent|User interaction is not allowed
+macOS has not let it use the key that signs. Run this in a terminal of the Mac itself, and not through ssh.
+END
+}
+
+# Ends, with what was said in this step that may be of use and what to do about it.
+failed() {
+  local log="$BUILD/$1.log" advice
+  { grep -E '([Ee]rror|Reason):|The hand stops' "$log" || tail -n 5 "$log"; } | sort -u | head -n 12 >&2 || true
+  advice=$(known <"$log")
+  advice=${advice:-$HINT}
+  stop "it failed to $1. All that was said is in $log${advice:+
+$advice}"
+}
+
+# A program that says a lot and matters only if it fails. What it says stays in a file with the name of the step.
+quietly() {
+  local step=$1
+  shift
+  "$@" >"$BUILD/$step.log" 2>&1 || failed "$step"
+}
+
+# The one that Xcode brings.
+python() {
+  xcrun python3 -I "$@"
+}
+
+# The file is for this user only from the moment it exists. $4: what else it says.
+write_link() {
+  mkdir -p "$(dirname "$LINK")"
+  [ -n "$FRESH" ] || FRESH=$(mktemp "$(dirname "$LINK")/.link-XXXXXX")
+  printf '{"place": "%s", "port": %s, "device": "%s", "token": "%s"%s}\n' "$1" "$PORT" "$2" "$3" "${4:-}" >"$FRESH"
+}
+
+# Whether the hand of this link does.
+answers() {
+  python "$HERE/../check.py" --link "$1" --answers 2>"$BUILD/answer.log"
+}
+
+# These seconds, at most. Meanwhile it says what is missing, as soon as it is known.
+wait_for_it() {
+  local limit=$((SECONDS + $1)) told='' now
+  until answers "$FRESH"; do
+    ! grep -q 'The hand stops' "$BUILD/start.log" || failed start
+    [ -z "$KEEPER" ] || kill -0 "$KEEPER" 2>/dev/null || failed start
+    if [ "$SECONDS" -ge "$limit" ]; then
+      cat "$BUILD/answer.log" >&2
+      failed start
+    fi
+    now=$(known <"$BUILD/start.log")
+    [ "$now" = "$told" ] || printf '%s\n' "$now"
+    told=$now
+    sleep 0.5
+  done
+}
+
+ready() {
+  mv -f "$FRESH" "$LINK"
+  FRESH=''
+  KEEPER=''
+  echo "The hand is ready in $1. Its link is in $LINK"
+}
+
+# MARK: In an iPhone
+
+# The one that is plugged in, or the one with this identifier: what `found.py` tells of it.
+phone() {
+  local found plug='Connect it with its cable, unlock it and, if it asks whether to trust this computer, say yes.'
+  quietly list xcrun devicectl list devices --timeout 30 --json-output "$BUILD/devices.json"
+  found=$(python "$HERE/found.py" phones "$BUILD/devices.json" 2>>"$BUILD/list.log") ||
+    stop "what Xcode says of the devices cannot be read. It is in $BUILD/devices.json, and why, in $BUILD/list.log"
+  [ -z "$1" ] || found=$(grep -i "^$1" <<<"$found") || stop "the iPhone $1 is not plugged in. $plug"
+  case $(grep -c . <<<"$found") in
+    0) stop "no iPhone is plugged in. $plug" ;;
+    1) printf '%s\n' "$found" ;;
+    *)
+      cut -f 1,3 <<<"$found" >&2
+      stop 'several iPhones are plugged in. Say which one: start ID'
+      ;;
+  esac
+}
+
+# The one that signs it.
+team() {
+  local found
+  found=${DEVELOPMENT_TEAM:-$( (defaults export com.apple.dt.Xcode - | python "$HERE/found.py" teams) 2>"$BUILD/team.log" || true)}
+  case $(grep -c . <<<"$found") in
+    0)
+      stop 'Xcode has no Apple account to sign it with. Add yours in Xcode → Settings → Accounts: a free one will do.
+If it is there, say which team is yours: DEVELOPMENT_TEAM=ID start. It is the OU that this gives:
+security find-certificate -c "Apple Development" -p | openssl x509 -noout -subject'
+      ;;
+    1) cut -f 1 <<<"$found" ;;
+    *)
+      printf '%s\n' "$found" >&2
+      stop 'Xcode has several teams. Say which one signs it: DEVELOPMENT_TEAM=ID start'
+      ;;
+  esac
+}
+
+# The apps that it has, for the link: iOS does not tell the hand.
+apps() {
+  xcrun devicectl device info apps --device "$1" --include-default-apps --timeout 60 --json-output "$BUILD/apps.json" >"$BUILD/apps.log" 2>&1 &&
+    python "$HERE/found.py" apps "$BUILD/apps.json" 2>>"$BUILD/apps.log"
+}
+
+# The number of the program that keeps the hand going, if it is still that one: it can be that of another by now.
+keeper() {
+  local pid
+  pid=$(cat "$BUILD/keeper.pid" 2>/dev/null) && ps -ww -o command= -p "$pid" | grep -qF "test-without-building -xctestrun $BUILD/" && echo "$pid"
+}
+
+stop_keeper() {
+  local pid tries
+  if pid=$(keeper); then
+    kill "$pid"
+    for ((tries = 0; tries < 50; tries++)); do
+      keeper >/dev/null || break
+      sleep 0.2
+    done
+  fi
+  rm -f "$BUILD/keeper.pid"
+}
+
+start_phone() {
+  local found udid lacks name team run token list
+  HINT="Xcode may say it better: open $HERE/Hand.xcodeproj with it, choose the iPhone at the top and press ⌘U. There, the hand ends by itself."
+  found=$(phone "$1")
+  IFS=$'\t' read -r udid lacks name <<<"$found"
+  lacks=$(known <<<"$lacks")
+  [ -z "$lacks" ] || stop "$lacks"
+  team=$(team)
+
+  # The bash of macOS takes what comes after a name without braces for part of it, if it is not plain.
+  echo "Building it for ${name}…"
+  # Its identifier has to be different from those of everybody else, so it has the team in it.
+  quietly build taskpolicy -c utility xcodebuild -project "$HERE/Hand.xcodeproj" -scheme Hand -configuration Release \
+    -destination "platform=iOS,id=$udid" -destination-timeout 60 -derivedDataPath "$BUILD" -allowProvisioningUpdates \
+    -allowProvisioningDeviceRegistration DEVELOPMENT_TEAM="$team" PRODUCT_BUNDLE_IDENTIFIER="$ID.$team" COMPILER_INDEX_STORE_ENABLE=NO \
+    build-for-testing
+  # shellcheck disable=SC2012 # The last one, if Xcode has changed meanwhile.
+  run=$(ls -t "$BUILD"/Build/Products/Hand_iphoneos*.xctestrun | head -n 1)
+
+  stop_keeper
+  token=$(openssl rand -hex 32)
+  write_link cable "$udid" "$token"
+  : >"$BUILD/start.log"
+  # Opening it is not enough: iOS lets the screen be touched only while Xcode is testing. What goes with TEST_RUNNER_ gets to the hand.
+  TEST_RUNNER_SKYDIVE_TOKEN="$token" TEST_RUNNER_SKYDIVE_PORT="$PORT" nohup xcodebuild test-without-building -xctestrun "$run" \
+    -destination "platform=iOS,id=$udid" -destination-timeout 60 -derivedDataPath "$BUILD" -parallel-testing-enabled NO \
+    -test-timeouts-enabled NO -collect-test-diagnostics never >"$BUILD/start.log" 2>&1 </dev/null &
+  KEEPER=$!
+  echo "$KEEPER" >"$BUILD/keeper.pid"
+  echo 'Starting it. If the iPhone asks for your passcode, put it: nothing can drive it without that.'
+  wait_for_it 300
+
+  if list=$(apps "$udid"); then
+    write_link cable "$udid" "$token" ", \"apps\": $list"
+  else
+    echo "start: the apps of the iPhone cannot be listed, and only the ones it tells about will be known. Why is in $BUILD/apps.log" >&2
+  fi
+  ready "$name"
+}
+
+stop_phone() {
+  local tries
+  stop_keeper
+  if grep -qs '"place": "cable"' "$LINK"; then
+    # The iPhone ends it by itself when there is nobody on the other side any more.
+    for ((tries = 0; tries < 10; tries++)); do
+      answers "$LINK" || break
+      sleep 1
+    done
+    ! answers "$LINK" || stop 'the hand goes on in the iPhone: hold its two volume buttons'
+    rm -f "$LINK"
+  fi
+  echo 'The hand is stopped.'
+}
+
+# MARK: In a simulator
 
 simulator() {
   local id=${1:-}
@@ -43,26 +250,10 @@ simulator() {
   printf '%s\n' "$id"
 }
 
-# Whether the hand answers. The token goes through the standard input: any program can see the words of a command.
-answers() {
-  printf 'header = "Authorization: Bearer %s"\n' "$1" |
-    curl --config - --silent --fail --max-time 2 --output /dev/null "http://127.0.0.1:$PORT/v1/state"
-}
-
-# The file is for this user only from the moment it exists.
-write_link() {
-  mkdir -p "$(dirname "$LINK")"
-  local fresh
-  fresh=$(mktemp "$(dirname "$LINK")/.link-XXXXXX")
-  printf '{"place": "%s", "port": %s, "device": "%s", "token": "%s"}\n' "$1" "$PORT" "$2" "$3" >"$fresh"
-  mv -f "$fresh" "$LINK"
-}
-
 start_simulator() {
-  local id token platform tries
+  local id token platform
   id=$(simulator "$1")
-  mkdir -p "$BUILD"
-  echo 'Building…'
+  echo 'Building it…'
   quietly build taskpolicy -c utility xcodebuild -project "$HERE/Hand.xcodeproj" -scheme Hand -configuration Release \
     -destination 'generic/platform=iOS Simulator' -derivedDataPath "$BUILD" ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGN_IDENTITY=- \
     COMPILER_INDEX_STORE_ENABLE=NO build-for-testing
@@ -72,24 +263,16 @@ start_simulator() {
   quietly install xcrun simctl install "$id" "$BUILD/Build/Products/Release-iphonesimulator/Hand-Runner.app"
 
   token=$(openssl rand -hex 32)
+  write_link local "$id" "$token"
   platform="$(xcode-select -p)/Platforms/iPhoneSimulator.platform/Developer"
-  # simctl adds to what these files have.
-  : >"$BUILD/out.log"
-  : >"$BUILD/err.log"
+  # simctl adds to what this has.
+  : >"$BUILD/start.log"
   # The libraries of the tests are only in Xcode. They are only for this program: given to the whole simulator, its own tools would break.
   SIMCTL_CHILD_DYLD_FRAMEWORK_PATH="$platform/Library/Frameworks:$platform/Library/PrivateFrameworks" \
   SIMCTL_CHILD_DYLD_LIBRARY_PATH="$platform/usr/lib" SIMCTL_CHILD_SKYDIVE_TOKEN="$token" SIMCTL_CHILD_SKYDIVE_PORT="$PORT" \
-    quietly launch xcrun simctl launch --terminate-running-process --stdout="$BUILD/out.log" --stderr="$BUILD/err.log" "$id" "$ID.xctrunner"
-  for ((tries = 0; tries < 100; tries++)); do
-    if answers "$token"; then
-      write_link local "$id" "$token"
-      echo "The hand is ready in the simulator $id. Its link is in $LINK"
-      return
-    fi
-    ! grep -h 'The hand stops' "$BUILD/out.log" || stop 'the hand did not start'
-    sleep 0.2
-  done
-  stop "the hand does not answer (what it said is in $BUILD/out.log and $BUILD/err.log)"
+    quietly launch xcrun simctl launch --terminate-running-process --stdout="$BUILD/start.log" --stderr="$BUILD/start.log" "$id" "$ID.xctrunner"
+  wait_for_it 20
+  ready "the simulator $id"
 }
 
 stop_simulator() {
@@ -102,21 +285,33 @@ stop_simulator() {
 }
 
 main() {
-  local words=() verb=start
+  local verb=start place=phone id=''
   while [ $# -gt 0 ]; do
     case "$1" in
-      --link) [ $# -gt 1 ] || usage; LINK=$2; shift 2 ;;
+      --link)
+        [ $# -gt 1 ] || usage
+        LINK=$2
+        shift
+        ;;
+      stop) verb=stop ;;
+      simulator) place=simulator ;;
       -*) usage ;;
-      *) words+=("$1"); shift ;;
+      *)
+        [ -z "$id" ] || usage
+        id=$1
+        ;;
     esac
+    shift
   done
   [ "$(uname -s)" = Darwin ] || stop 'it needs a Mac with Xcode'
-  if [ "${words[0]:-}" = stop ]; then
-    verb=stop
-    words=("${words[@]:1}")
+  if ! xcodebuild -version >/dev/null 2>&1; then
+    # The tools of the terminal can be there without it, or be the ones that are used.
+    export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+    xcodebuild -version >/dev/null 2>&1 ||
+      stop 'it needs Xcode, the whole app. Get it from the App Store, open it once and let it install what it asks for.'
   fi
-  [ "${words[0]:-}" = simulator ] && [ ${#words[@]} -le 2 ] || usage
-  "${verb}_simulator" "${words[1]:-}"
+  mkdir -p "$BUILD"
+  "${verb}_$place" "$id"
 }
 
 main "$@"
