@@ -68,7 +68,8 @@ What you do not see can be further down or up: scroll there before you say that 
 than a long list: a field or a magnifying glass at the bottom or at the top, or a field hidden above the first row.\n\
 Click a field before you type in it: the keyboard comes up and covers the lower half of the screen. What was there is still \
 under it: scroll, and in most apps the keyboard goes away. To write another text in the place of the one in a field, use key \
-cmd+a and then type. key return is the blue key of the keyboard: it searches, goes on or adds a line.\n\
+cmd+a and then type. With a keyboard of only digits, cmd+a selects nothing: click the x at the end of the field, and then type. \
+key return is the blue key of the keyboard: it searches, goes on or adds a line.\n\
 To set an hour on its wheels, click the row that is lit and type its four digits, such as 0930. On other wheels, click the row \
 that you want once you see it: a drag as long as one row is one step, up for what comes next, and a longer one goes past it.\n\
 A notice of the system that asks for a permission or offers something: allow only what the instruction needs and the least \
