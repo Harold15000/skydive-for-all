@@ -7,7 +7,8 @@ enum Press {
     case metal(usage: UInt32)
 
     /// `cmd` alone.
-    static let nothing = Press.key("", modifiers: XCUIElement.KeyModifierFlags.command.rawValue)
+    static let nothing = Press.key("", modifiers: cmd)
+    private static let cmd = XCUIElement.KeyModifierFlags.command.rawValue
 
     init(_ name: String, _ modifiers: [String]) throws {
         var held: XCUIElement.KeyModifierFlags = []
@@ -37,6 +38,12 @@ enum Press {
     var isOfMetal: Bool {
         if case .text = self { return false }
         return true
+    }
+
+    /// Whether it is `cmd+a`.
+    var selectsAll: Bool {
+        if case .key("a", modifiers: Press.cmd) = self { return true }
+        return false
     }
 
     /// How long the app is given to do it once iOS says that it is done, in seconds. What is typed next comes by another way, and could be there before.

@@ -818,6 +818,7 @@ impl Phone {
             What::Type { into, .. } | What::Key { into, .. } => match self.focused() {
                 Some(field) if field.is_secure => secure(),
                 Some(field) if into.as_ref().is_some_and(|into| !field.is_the(into)) => moved("something else has the keyboard"),
+                Some(field) if what.selects_all() && !self.hears_it(field) => Some(refusal(422, "not_selected", "it could not be selected")),
                 // A key that is for nobody is pressed all the same.
                 None if into.is_some() || matches!(what, What::Type { .. }) => moved("nothing has the keyboard"),
                 _ => None,
@@ -825,6 +826,15 @@ impl Phone {
             What::Open(id) if self.apps.iter().all(|a| a.id != *id) => Some(refusal(404, "no_app", "there is no app with that id")),
             _ => None,
         }
+    }
+
+    /// Whether `cmd+a` selects what is written in it, when the hand insists. In a page a real one does sometimes; here, never.
+    fn hears_it(&self, field: &Item) -> bool {
+        field.value.is_empty() || !(self.only_digits || self.is_of_a_page(field))
+    }
+
+    fn is_of_a_page(&self, field: &Item) -> bool {
+        process(&field.id) != self.app().pid.to_string()
     }
 
     /// `reached`: what the first finger came down on, and what that is in.
@@ -868,7 +878,7 @@ impl Phone {
             What::Key { key, modifiers, .. } => {
                 if what.is_of_metal() {
                     // A field of a page loses most of them, and then nothing is seen.
-                    if self.focused().is_some_and(|field| process(&field.id) != self.app().pid.to_string()) {
+                    if self.focused().is_some_and(|field| self.is_of_a_page(field)) {
                         return;
                     }
                     self.hidden_until = Some(Instant::now() + ms(self.hides_ms));
@@ -973,7 +983,7 @@ impl Phone {
 
     fn press(&mut self, key: &str, with_cmd: bool) {
         match key {
-            "a" if with_cmd => self.is_all_selected = !self.only_digits,
+            "a" if with_cmd => self.is_all_selected = true,
             _ if with_cmd => {}
             "return" => self.write("\n"),
             "tab" => self.write("\t"),
@@ -1276,6 +1286,10 @@ impl What {
     fn is_of_metal(&self) -> bool {
         const ONLY_THERE: [&str; 6] = ["delete", "escape", "left", "right", "up", "down"];
         matches!(self, What::Key { key, modifiers, .. } if !modifiers.is_empty() || ONLY_THERE.contains(&key.as_str()))
+    }
+
+    fn selects_all(&self) -> bool {
+        matches!(self, What::Key { key, modifiers, .. } if key == "a" && *modifiers == ["cmd"])
     }
 
     /// Until the last finger is up, or the last letter written.

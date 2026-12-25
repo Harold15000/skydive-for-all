@@ -82,32 +82,56 @@ final class Gestures {
     }
 
     func press(_ press: Press, into expected: Expected?, for request: Request) throws -> Answer {
-        try inTurn(request, lasts: press.isOfMetal ? 1.5 : 0) { limit in
-            // It says in which app it is.
-            let allow = { () throws -> Int32 in
+        try inTurn(request, lasts: press.isOfMetal ? 2.5 : 0) { limit in
+            let allow = { () throws -> Phone.State in
                 let state = try self.look(until: limit)
                 guard state.focus?.element.isSecure != true else { throw Refusal.secureField }
                 if let expected {
                     guard let focus = state.focus else { throw Refusal.moved("nothing has the keyboard") }
                     guard expected.isSame(as: focus.element) else { throw Refusal.moved("something else has the keyboard") }
                 }
-                return state.front.process
+                return state
             }
-            if press.isOfMetal { try self.wake(try allow(), until: limit, allow) }
-            try self.play(until: limit) {
-                _ = try allow()
-                return press.play
+            let once = {
+                try self.play(until: limit) {
+                    _ = try allow()
+                    return press.play
+                }
             }
+            if press.selectsAll, try self.selectAll(until: limit, allow, once) { return }
+            if press.isOfMetal { try self.wake(try allow().front.process, until: limit, allow) }
+            try once()
             Thread.sleep(forTimeInterval: press.lag)
         }
     }
 
-    /// The first key of metal that an app gets since it was started does nothing: it is what tells it that there is such a keyboard. So that one is
-    /// `cmd` alone, which is not for anything, and the one that was asked for comes when the app has got over it. Twice, because the app does not
-    /// hear of it either while its keyboard is coming out.
-    private func wake(_ app: Int32, until limit: Limit, _ allow: () throws -> Int32) throws {
+    /// What `cmd+a` did is known, since iOS tells what is selected in a field: it is pressed until it is heard, and if it is not, that is said, or what
+    /// is typed next would go behind what there was. False if there is nothing written, or the app does not tell.
+    private func selectAll(until limit: Limit, _ allow: () throws -> Phone.State, _ press: () throws -> Void) throws -> Bool {
+        let patience = DispatchTime.now() + 2.5
+        repeat {
+            let state = try allow()
+            guard let focus = state.focus, !focus.text.isEmpty, let before = try phone.selection(in: focus, until: limit) else { return false }
+            if before.location == 0, before.length >= focus.text.utf16.count { return true }
+            try press()
+            let heard = DispatchTime.now() + 0.25
+            repeat {
+                // Not compared with what is written: an app can tell of more than what there is to select.
+                if let now = try phone.selection(in: focus, until: limit), now != before, now.location == 0, now.length > 0 {
+                    awake.insert(state.front.process)
+                    return true
+                }
+                usleep(20_000)
+            } while DispatchTime.now() < heard
+        } while DispatchTime.now() < patience
+        throw Refusal.notSelected
+    }
+
+    /// The first keys of metal that an app gets since it was started do nothing: they are what tells it that there is such a keyboard, and it hears no
+    /// other until it has got over it. So those are `cmd` alone, which is not for anything.
+    private func wake(_ app: Int32, until limit: Limit, _ allow: () throws -> Phone.State) throws {
         guard !awake.contains(app) else { return }
-        for _ in 1...2 {
+        for _ in 1...3 {
             try play(until: limit) {
                 _ = try allow()
                 return Press.nothing.play

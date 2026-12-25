@@ -1,5 +1,6 @@
 //! All that is written in a field, selected. For that there is `cmd+a`, but a field of a web page loses most of the keys that are pressed with
-//! `cmd`, and with a keyboard of only digits it does nothing: there, it is three taps in a row.
+//! `cmd`, and with a keyboard of only digits it does nothing: there, it is three taps in a row. Where neither of them does it, the hand says so
+//! and nothing else is done.
 
 use super::desktop::is_same;
 use super::link::{Element, Link, Order, Trouble};
@@ -82,6 +83,7 @@ mod tests {
     use super::super::bench::{Bench, TITLE, bench_with, center};
     use super::super::fake::{Item, SAFARI};
     use super::*;
+    use crate::core::rejection::Rejection;
 
     fn field() -> Item {
         Item::field("Name", TITLE).with("Ada")
@@ -103,21 +105,30 @@ mod tests {
 
     #[test]
     fn what_is_written_next_goes_in_the_place_of_what_there_was() {
-        let two = || field().with_lines().with("Ada\nLovelace");
-        for (what, field, only_digits, does, left) in [
-            ("in an app", field(), false, "key cmd+a", "7"),
-            ("in an app, with a keyboard of only digits", field(), true, "triple Name", "7"),
-            ("in a page", in_a_page(field()), false, "triple Name", "7"),
-            ("in a page, a text of one paragraph", in_a_page(field().with_lines()), false, "triple Name", "7"),
-            ("in a page, with two they would leave one", in_a_page(two()), false, "key cmd+a", "Ada\nLovelace7"),
+        for (what, field, only_digits, does) in [
+            ("in an app", field(), false, "key cmd+a"),
+            ("in an app, with a keyboard of only digits", field(), true, "triple Name"),
+            ("in a page", in_a_page(field()), false, "triple Name"),
+            ("in a page, a text of one paragraph", in_a_page(field().with_lines()), false, "triple Name"),
         ] {
             let mut bench = browser(vec![field]);
             bench.fake.phone().only_digits = only_digits;
             bench.does("key cmd+a");
             bench.does("type 7");
             assert_eq!(bench.done(), [does, "type 7"], "{what}");
-            assert_eq!(bench.fake.phone().item("Name").value, left, "{what}");
+            assert_eq!(bench.fake.phone().item("Name").value, "7", "{what}");
         }
+    }
+
+    #[test]
+    fn if_it_cannot_be_nothing_is_written_behind_what_there_was() {
+        // Three taps would only take one of the two.
+        let mut bench = browser(vec![in_a_page(field().with_lines().with("Ada\nLovelace"))]);
+        bench.does("key cmd+a");
+        assert!(bench.done().is_empty());
+        assert_eq!(bench.run("type 7").reason(), Some(Rejection::Unavailable));
+        assert!(bench.done().is_empty());
+        assert_eq!(bench.fake.phone().item("Name").value, "Ada\nLovelace");
     }
 
     #[test]
@@ -149,6 +160,7 @@ mod tests {
     fn what_is_over_the_field_is_not_touched() {
         let mut bench = browser(vec![in_a_page(field()), Item::button("Delete all", TITLE)]);
         bench.does("key cmd+a");
-        assert_eq!(bench.done(), ["key cmd+a"]);
+        assert!(bench.done().is_empty());
+        assert_eq!(bench.fake.phone().item("Name").value, "Ada");
     }
 }

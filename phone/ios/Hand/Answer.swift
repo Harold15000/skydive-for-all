@@ -51,6 +51,7 @@ struct Refusal: Error {
     static let noApp = Refusal(status: 404, code: "no_app", message: "there is no app with that id")
     static func moved(_ why: String) -> Refusal { Refusal(status: 409, code: "moved", message: why) }
     static let badKey = Refusal(status: 422, code: "bad_key", message: "there is no such key")
+    static let notSelected = Refusal(status: 422, code: "not_selected", message: "what is written there could not be selected")
     static let locked = Refusal(status: 423, code: "locked", message: "the phone is locked")
     static func failed(_ why: String) -> Refusal { Refusal(status: 500, code: "failed", message: why) }
     /// Another gesture has not finished. It is only seen if it goes on for too long.

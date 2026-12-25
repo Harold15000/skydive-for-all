@@ -61,6 +61,7 @@ writes another token, so the app reads the file again when the hand is not there
 | 404 | `no_app` | no app with that id |
 | 409 | `moved` | what had to be there is not: nothing was done |
 | 422 | `bad_key` | there is no such key |
+| 422 | `not_selected` | `cmd+a` did not select what is written |
 | 423 | `locked` | the phone is locked: it is neither looked at nor touched |
 | 500 | `failed` | the system refused; `message` has its words |
 | 503 | `busy` | too many connections are open |
@@ -211,9 +212,10 @@ and what comes after is not written. `into` is only for what comes before the fi
 `{"key": "a", "modifiers": ["cmd"]}`: a character, or `return`, `tab`, `space`, `backspace`, `delete`, `escape`, `left`, `right`, `up`,
 `down`. The modifiers are `cmd`, `shift`, `option` and `control`. In a secure field, 403. With another key held, iOS does nothing with
 `backspace` and `delete`: 422. With one held, and with an arrow, `escape` or `delete`, it is as if there was a keyboard of metal: that of the screen
-can go away for a second. The first one of these that an app gets since it was started takes 1.3 seconds more: iOS loses it, so the hand presses
-`cmd` alone before. A field of a page loses most of them, and nothing tells it: to select all there, three taps. `into`, if it comes, is as in
-`/v1/type`: with the keyboard in another element, or nowhere, 409 and nothing is pressed.
+can go away for a second. The first one of these that an app gets since it was started takes two seconds more: iOS loses it, so the hand presses
+`cmd` alone before. A field of a page loses most of them, and nothing tells it, but for `cmd+a`: iOS says what is selected, so the hand presses it
+until all is, for up to three seconds, and otherwise says 422 (`not_selected`). In a page, three taps where a paragraph begins select all of it.
+`into`, if it comes, is as in `/v1/type`: with the keyboard in another element, or nowhere, 409 and nothing is pressed.
 
 ### `POST /v1/button`
 

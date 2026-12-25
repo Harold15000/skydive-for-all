@@ -1171,6 +1171,26 @@ def three_taps(sim):
 
 
 @check(simulator)
+def all_or_nothing(sim):
+    """`cmd+a` in a page, which loses most of its keys: either what is typed next takes the place of all, or it says that it could not"""
+    sim.open_page()
+    sim.tap("Some notes")
+    sim.focus("Some notes")
+    sim.type("one\ntwo")
+    sim.rest()
+    field = sim.focus("Some notes")
+    said = sim.hand.ask("POST", "/v1/key", {"key": "a", "modifiers": ["cmd"], "into": field})
+    if said.status == 200:
+        sim.type("new")
+        wait("what is typed takes the place of all", lambda: sim.value() == "new", 2)
+        return "it could"
+    expect(said, 422, "not_selected", "cmd+a")
+    if sim.value() != "one\ntwo":
+        raise Wrong(f"it could not select it, and now it is {sim.value()!r}")
+    return "it could not"
+
+
+@check(simulator)
 def password(sim):
     """a password is neither written, nor read, nor are its keys touched, and the picture says what to cover"""
     sim.open_page()

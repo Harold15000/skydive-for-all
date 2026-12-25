@@ -14,7 +14,7 @@ voice, on the computer.
 - A Mac with [Xcode](https://apps.apple.com/app/xcode/id497799835), the whole app. Open it once and let it install what it asks for.
 - An Apple account in *Xcode → Settings → Accounts*. A free one will do. What it puts on the phone works for seven days, and starting
   the hand again puts it back; an iPhone takes three such apps at a time.
-- An iPhone with iOS 18 or later, and its cable.
+- An iPhone with iOS 18 or later, and its cable. The hand is built for all of them, but only iOS 27 has been tried.
 - The app [on the Mac](../README.md), with your key, and this repository:
 
   ```sh

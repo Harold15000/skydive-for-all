@@ -58,6 +58,12 @@ extension Phone {
         return .secret(Focus(element: element, handle: keyboard.element, text: "", keyboard: frame, process: keyboard.process))
     }
 
+    /// What is selected of what is written in it, or where its cursor is. Null if the app does not tell.
+    func selection(in focus: Focus, until limit: Limit) throws -> NSRange? {
+        let found = try unlessFailed { try self.fetch(focus.handle, ["SelectedTextRange"]).take(until: limit) }
+        return (found?["SelectedTextRange"] as? String).map(NSRangeFromString)
+    }
+
     /// The field that had the keyboard a moment ago, if it still does. A menu that opens from what an app puts over the keyboard, such as the bar of a
     /// reminder, makes iOS say that nobody has it, until more than a second after the menu has gone. What is typed goes on going to the field: it
     /// says that the cursor is in it, and over its window there are only the keyboard and that menu. What takes the keyboard without saying so, as
