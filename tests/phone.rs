@@ -512,6 +512,27 @@ fn what_is_typed_waits_for_a_picture_that_takes_long() {
     assert_eq!(app.fake.done(), ["tap Add", "type Milk"]);
 }
 
+/// What a touch opens can keep the phone busy just when it comes: there is a picture of what was there while it loaded, and the next one
+/// takes long. The model gets the page that has come. The times are those of Maps in a simulator that was busy, from when the finger
+/// goes up.
+#[test]
+fn the_model_does_not_get_what_was_there_while_a_page_loaded() {
+    let mut app = Session::start(|phone| {
+        notes(phone);
+        phone.confirms_ms = 235.0;
+        phone.when_touched("Add", |phone| {
+            phone.slide(460.0);
+            phone.later(460.0, |phone| phone.show(vec![Item::text("Loading", [130.0, 60.0, 140.0, 44.0])]));
+            phone.later(560.0, |phone| phone.pictures_ms = 900.0);
+            phone.later(900.0, |phone| phone.show(vec![Item::button("Later", [100.0, 400.0, 200.0, 50.0])]));
+            phone.later(1_400.0, |phone| phone.pictures_ms = 50.0);
+        });
+    });
+    let end = app.task("click@ {Add}\n---\nclick@ 200 425");
+    assert_eq!(app.refusals(), [""; 0], "{end}");
+    assert_eq!(app.fake.done(), ["tap Add", "tap Later"]);
+}
+
 #[test]
 fn locked_nothing_is_typed_and_it_says_so() {
     let mut app = Session::start(notes);

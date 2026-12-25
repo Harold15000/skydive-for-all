@@ -38,6 +38,8 @@ const SOON_MS: f64 = 40.0;
 const CALM_MS: f64 = 100.0;
 /// What a gesture has changed is still when the pictures are the same for this long.
 const STILL_MS: f64 = 120.0;
+/// And if nothing has changed this long after it was asked for, it is not going to.
+const BEGINS_MS: f64 = 450.0;
 /// The same, once an app that was opened is there: what it has inside comes a bit later.
 const OPENED_MS: f64 = 300.0;
 /// This long after it is there, whoever wants an image gets the one that there is.
@@ -425,7 +427,7 @@ fn is_still(asked: f64, done: f64, since: f64, at: f64) -> bool {
         at - since >= STILL_MS
     } else {
         // Nothing has changed, and it still can: what comes from the network begins later. Taken for the end, the model would do it again.
-        at - asked >= SETTLE_MS
+        at - asked >= BEGINS_MS
     };
     is_quiet || at - done >= MOVES_MS
 }
@@ -524,8 +526,10 @@ mod tests {
 
     use super::super::bench::element;
     use super::super::fake::{Fake, HOME, Item, NOTES, PASSWORDS, REMINDERS, SECRET, SETTINGS, colour};
+    use super::super::hands::OLD_MS;
     use super::super::link::Order;
     use super::*;
+    use crate::core::brain::CHECK_DELAY;
     use crate::core::geometry::Point;
     use crate::core::log::Log;
     use crate::core::motion::Moving;
@@ -771,6 +775,32 @@ mod tests {
         assert!(waits.iter().all(|(_, waited)| *waited < COMES_MS + 200.0), "nobody is held for long: {waits:?}");
     }
 
+    /// The page that a touch brings can keep the phone busy after the first picture of it, and that one is not of now any more.
+    #[test]
+    fn an_image_of_a_while_ago_is_not_of_now_if_the_phone_is_busy() {
+        const BUSY_MS: f64 = OLD_MS + 300.0;
+        once(|| {
+            let bench = bench();
+            bench.fake.phone().when_touched("Done", |phone| {
+                phone.show(vec![Item::text("Loading", TITLE)]);
+                // One more picture of the same page, that comes when there is another.
+                phone.later(60.0, |phone| phone.pictures_ms = BUSY_MS);
+                phone.later(OLD_MS, |phone| {
+                    phone.pictures_ms = 0.0;
+                    phone.show(vec![Item::button("Later", TITLE)]);
+                });
+            });
+            bench.image();
+            bench.hands.put(tap(DONE));
+            assert!(bench.hands.rest(false, 2_000.0));
+            let done = now_ms();
+            sleep_ms(OLD_MS + 100.0);
+            let is_waited_for = bench.frames.latest().is_none();
+            let is_later = bench.frames.latest().is_some_and(|frame| is_alike(corner(&frame, TITLE), colour("Later")));
+            (is_waited_for && is_later, now_ms() - done)
+        });
+    }
+
     /// The first picture of what a touch opens can take longer than the screen to be still.
     #[test]
     fn nothing_is_touched_without_a_picture_of_what_the_last_touch_did() {
@@ -1013,14 +1043,14 @@ mod tests {
             assert!(is_alike(corner(&frame, TITLE), colour("Later")) && waited >= 450.0 + STILL_MS, "{waited}");
             (waited < MOST_MS - 50.0, waited)
         });
-        // One that changes nothing gets what the core gives a computer, and no more.
+        // One that changes nothing is not waited for as long as the core would.
         let bench = bench();
         bench.image();
         once(|| {
             bench.hands.put(tap([10.0, 400.0, 10.0, 10.0]));
             let (_, waited) = bench.image_after();
-            assert!(waited >= SETTLE_MS - 10.0, "{waited}");
-            (waited < SETTLE_MS + 150.0, waited)
+            assert!(waited >= BEGINS_MS - 10.0, "{waited}");
+            (waited < BEGINS_MS + 150.0, waited)
         });
     }
 
@@ -1040,6 +1070,17 @@ mod tests {
             let (frame, waited) = bench.image_after();
             (is_alike(corner(&frame, TITLE), colour("Later")) && waited < MOST_MS, waited)
         });
+    }
+
+    /// Before it says that a task is done, the core gives the screen longer than for a request. That a screen is still does not cut that.
+    #[test]
+    fn the_last_look_is_not_brought_forward() {
+        let bench = bench();
+        bench.image();
+        bench.hands.put(tap(DONE));
+        bench.until(|b| b.hands.last().unwrap().done.is_some() && b.hands.unsettled().is_none());
+        let done = bench.hands.last().unwrap().done.unwrap();
+        assert!(bench.frames.checked_at() < now_ms().max(done + CHECK_DELAY));
     }
 
     #[test]

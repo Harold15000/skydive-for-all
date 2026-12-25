@@ -25,6 +25,9 @@ pub const DONE_MS: f64 = 4_000.0;
 /// And then to give a picture. One that is busy with an app that starts can take seconds, or say meanwhile that it cannot. With the time to
 /// do it, less than what the core waits for a key to be up.
 pub const PICTURED_MS: f64 = 5_000.0;
+/// Until the screen is still, a picture of this long ago is not of now. There are several each second, but if the app is busy with what it
+/// has just opened the phone gives none meanwhile.
+pub const OLD_MS: f64 = 400.0;
 /// The phone says that it has written a fifth of a second after the last letter is there. A picture of this long before that has it too.
 const WRITTEN_MS: f64 = 50.0;
 
@@ -283,9 +286,15 @@ impl Hands {
         (now_ms() < until && is_last()).then_some(until)
     }
 
-    /// When the picture that is shown was asked for.
+    /// When the picture that is shown was asked for. If it is of when the phone began to be busy with what was done last, and there is no
+    /// other, it is as if there was none. Once the screen has had its time, that does not begin any more: it is taken as it is.
     pub fn pictured_at(&self) -> f64 {
-        self.pictured.get()
+        let at = self.pictured.get();
+        let is_past = |last: Asked| {
+            let of_afterwards = last.done.filter(|done| !last.is_text && *done <= at);
+            of_afterwards.is_some_and(|done| at + OLD_MS < now_ms().min(done + SETTLES_MS))
+        };
+        if self.unsettled().is_some_and(is_past) { 0.0 } else { at }
     }
 
     /// The screen shows already what this did, and is still. The capture says it.

@@ -44,9 +44,10 @@ use hands::Hands;
 use input::PhoneInput;
 use link::{Address, Link};
 
-/// How long the brain waits after an order before it takes the next image. The capture ends the wait as soon as the screen is still: a
-/// change of page takes a phone eight tenths of a second.
-pub const SETTLE_MS: f64 = 450.0;
+/// How long the brain waits after an order before it takes the next image, and it gives it six tenths of a second more. The capture ends the
+/// wait as soon as the screen is still: a change of page takes a phone eight tenths, and longer if the app is busy with it. It is less than
+/// what the brain waits before its last look, which would be cut as well.
+pub const SETTLE_MS: f64 = 640.0;
 
 /// What the phone keeps, in the folder of the app: what is learned on a phone is of no use on a computer.
 const FOLDER: &str = "phone";
