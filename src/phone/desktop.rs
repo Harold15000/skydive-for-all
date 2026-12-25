@@ -5,12 +5,13 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use super::hands::Hands;
 use super::link::{App, Element, Front, Link, Order, State, Trouble};
-use super::{apps, guard};
+use super::{apps, guard, row};
 use crate::core::clock::{now_ms, sleep_ms};
 use crate::core::desktop::{AppInfo, AppLaunch, Control, Desktop, plain_name};
 use crate::core::geometry::{Point, Rect};
 use crate::core::rejection::Rejection;
 use crate::core::safety::{ElementRef, Pid, Target, WindowStamp};
+use crate::core::screen::FrameSource;
 
 /// The most that a question waits for what was asked of the phone before it. To move an icon takes a finger more than a second.
 const PATIENCE_MS: f64 = 4_000.0;
@@ -34,6 +35,7 @@ const NOTHING: &str = "nothing";
 pub struct PhoneDesktop {
     link: Arc<Link>,
     hands: Arc<Hands>,
+    frames: Arc<dyn FrameSource>,
     seen: Mutex<Seen>,
 }
 
@@ -59,8 +61,8 @@ struct Seen {
 }
 
 impl PhoneDesktop {
-    pub fn new(link: Arc<Link>, hands: Arc<Hands>) -> PhoneDesktop {
-        PhoneDesktop { link, hands, seen: Mutex::default() }
+    pub fn new(link: Arc<Link>, hands: Arc<Hands>, frames: Arc<dyn FrameSource>) -> PhoneDesktop {
+        PhoneDesktop { link, hands, frames, seen: Mutex::default() }
     }
 
     /// What was at this point the last time it was looked at, if anything, and what that was in: the phone checks that it is still there
@@ -280,10 +282,11 @@ impl Desktop for PhoneDesktop {
         let Some(state) = self.state() else { return Vec::new() };
         let all = self.link.controls(name).unwrap_or_default();
         let names = called(&all, name);
+        let frame = self.frames.latest();
         let control = |(e, name): (Element, String)| Control {
             element: reference(&e, state.app.pid),
             name,
-            bounds: e.frame,
+            bounds: frame.as_ref().and_then(|frame| row::without_its_drawing(e.frame, frame)).unwrap_or(e.frame),
             is_enabled: e.is_enabled,
         };
         all.into_iter().zip(names).map(control).collect()
@@ -607,6 +610,27 @@ mod with_a_phone {
         bench.does("type , Spain");
         bench.does("click 340 82");
         assert_eq!(bench.done(), ["type Madrid", "type , Spain", "tap Done"]);
+    }
+
+    /// Each row of the settings begins with a grey square.
+    #[test]
+    fn a_row_that_comes_up_is_told_from_the_others_by_its_name() {
+        let row = |name: &str, y: f64| {
+            // With this name, its colour is seen on that of all of them.
+            let square = Item::new("Image", "symbol", [30.0, y + 11.0, 29.0, 29.0]);
+            // What is written in it is not at its left edge.
+            let written = Item::text(name, [64.0, y, 200.0, 52.0]).within(name);
+            vec![Item::button(name, [16.0, y, 370.0, 52.0]).with(" "), square, written]
+        };
+        let page = move |names: [&str; 3]| names.iter().zip(0..).flat_map(|(name, n)| row(name, 200.0 + 60.0 * f64::from(n))).collect::<Vec<_>>();
+        let mut bench = bench_with(|phone| {
+            phone.slow_as_a_real_one();
+            phone.show(page(["Battery", "General", "Camera"]));
+            phone.when_touched("General", move |phone| phone.show(page(["Software Update", "Keyboard", "About"])));
+        });
+        bench.does("click 200 286");
+        bench.does("click_when About");
+        assert_eq!(bench.done(), ["tap General", "tap About"]);
     }
 
     #[test]

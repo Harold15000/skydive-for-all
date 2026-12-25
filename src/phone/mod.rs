@@ -16,6 +16,7 @@ mod input;
 mod jpeg;
 mod link;
 pub mod prompt;
+mod row;
 #[cfg(unix)]
 mod serve;
 #[cfg(unix)]
@@ -73,7 +74,7 @@ fn connect(address: Address, log: &Log) -> Result<Phone, String> {
     log.write("phone", json!({"system": hello.system, "model": hello.model, "simulator": hello.is_simulator}));
     let hands = Hands::start(link.clone(), log.clone());
     let frames = capture::frames(link.clone(), hands.clone());
-    let desktop = Arc::new(PhoneDesktop::new(link, hands.clone()));
+    let desktop = Arc::new(PhoneDesktop::new(link, hands.clone(), frames.clone()));
     let sink = Arc::new(PhoneInput::new(hands, desktop.clone(), log.clone()));
     Ok(Phone { frames, desktop, sink })
 }

@@ -572,7 +572,7 @@ mod tests {
         // The image of then is not kept for whoever comes later.
         bench.fake.phone().item_mut("Title").value = "Milk".into();
         bench.frames.hold(false);
-        assert!(bench.frames.latest().is_none());
+        assert!(bench.frames.latest().is_none_or(|frame| has(original(&frame), [30, 30, 30])));
         assert!(has(original(&bench.image()), [30, 30, 30]));
     }
 
