@@ -918,6 +918,9 @@ impl Shell {
         let Some(run) = self.run().cloned() else { return };
         s.hands_request += 1;
         let request = s.hands_request;
+        if s.notice.as_deref() == Some(voice_lost()) {
+            s.notice = None;
+        }
         self.show(s);
         let turn = run.stop_voice();
         let me = self.me.clone();

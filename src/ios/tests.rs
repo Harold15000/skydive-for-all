@@ -832,7 +832,7 @@ fn if_the_microphone_is_taken_away_it_says_so_too() {
         for times in 1..3 {
             app.mark();
             ask(json!({"what": "listen", "is": true}));
-            app.shows("Listening");
+            assert_eq!(app.shows("Listening"), Value::Null);
             if times == 2 {
                 ask(json!({"what": "task", "text": "wait a moment"}));
                 app.shows("Checking");
@@ -848,8 +848,18 @@ fn if_the_microphone_is_taken_away_it_says_so_too() {
         app.mark();
         ask(json!({"what": "task", "text": "wait once more"}));
         assert_eq!(app.shows("No action taken"), Value::Null);
+        // And not so if it hears again when the task ends.
+        app.mark();
+        ask(json!({"what": "listen", "is": true}));
+        app.until("that it hears", |told| told["hands_free"] == true);
+        ask(json!({"what": "task", "text": "wait, and hear"}));
+        app.shows("Thinking");
+        ask(json!({"what": "deafened"}));
+        assert_eq!(ask(json!({"what": "listen", "is": true})), json!({}));
+        app.mark();
+        assert_eq!(app.shows("No action taken"), Value::Null);
         std::thread::sleep(Duration::from_millis(500));
-        assert_eq!(ask(json!({"what": "screen"}))["ends"], 3);
+        assert_eq!(ask(json!({"what": "screen"}))["ends"], 4);
     });
 }
 
