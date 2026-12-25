@@ -12,8 +12,8 @@ voice, on the computer.
 ## What you need
 
 - A Mac with [Xcode](https://apps.apple.com/app/xcode/id497799835), the whole app. Open it once and let it install what it asks for.
-- An Apple account in *Xcode → Settings → Accounts*. A free one will do: what it puts on the phone works for seven days, and starting
-  the hand again puts it back.
+- An Apple account in *Xcode → Settings → Accounts*. A free one will do. What it puts on the phone works for seven days, and starting
+  the hand again puts it back; an iPhone takes three such apps at a time.
 - An iPhone with iOS 18 or later, and its cable.
 - The app [on the Mac](../README.md), with your key, and this repository:
 
@@ -25,12 +25,22 @@ voice, on the computer.
 ## The first time
 
 1. Connect the iPhone and unlock it. It asks whether to trust this computer: say yes.
-2. On the iPhone, *Settings → Privacy & Security → Developer Mode*: turn it on. It restarts and asks again.
-3. On the Mac, `phone/ios/start`. It builds the hand, signs it with your account, puts it on the phone and starts it. The iPhone
-   asks for your passcode: nothing can drive it without that. Leave it unlocked and with no notice of the system on its screen: iOS
-   does not let the hand start under one.
+2. On the iPhone, *Settings → Privacy & Security → Developer Mode*: turn it on. It restarts and asks again. If it is not there, open
+   Xcode with the iPhone connected and look again.
+3. In a terminal of the Mac itself, `phone/ios/start`. It builds the hand, signs it with your account, puts it on the phone, starts it
+   and waits until it answers. Leave the iPhone unlocked and with no notice of the system on its screen: iOS does not let the hand
+   start under one. Xcode takes some minutes to get ready for an iPhone that it had not seen. Through `ssh` it will not do: from there,
+   macOS does not let the key that signs be used.
 4. With a free account, the iPhone does not open it the first time: *Settings → General → VPN & Device Management*, choose your
    account and trust it. Then `phone/ios/start` again.
+
+If something is missing, it says what it is and what to do about it. Do that and run it again, as many times as needed. With several
+iPhones connected, or several teams in Xcode, it lists them for you to say which one:
+
+```sh
+phone/ios/start ID
+DEVELOPMENT_TEAM=ID phone/ios/start
+```
 
 Turn off the automatic lock while you use it (*Settings → Display & Brightness → Auto-Lock*): a locked phone is neither looked at nor
 touched, and only you can unlock it.
@@ -41,6 +51,9 @@ touched, and only you can unlock it.
 phone/ios/start
 "/Applications/Skydive for All.app/Contents/MacOS/skydive-for-all" phone
 ```
+
+The first one ends with *The hand is ready*, and the hand goes on by itself. The iPhone asks for your passcode each time it starts:
+nothing can drive it without that. If you disconnect the iPhone, or it or the Mac restarts, start it again.
 
 The capsule, the talk key and the settings are the usual ones. *Stop*, or Esc, stops what it is doing on the phone. Your mouse and
 your keyboard do not: you can go on with your work on the computer meanwhile. If you touch the phone yourself, it does not know, so
