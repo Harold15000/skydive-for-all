@@ -329,7 +329,7 @@ mod tests {
 
     #[test]
     fn an_odd_answer_is_an_error() {
-        use ErrorKind::{ConnectionReset, InvalidData, UnexpectedEof};
+        use ErrorKind::{BrokenPipe, ConnectionReset, InvalidData, UnexpectedEof};
         let long = [u32::MAX, 1, 8, 1].map(u32::to_le_bytes).concat();
         let short = [3u32, 1, 8, 1].map(u32::to_le_bytes).concat();
         fails(vec![long], None, InvalidData, "odd length");
@@ -342,7 +342,9 @@ mod tests {
         let socket = std::env::temp_dir().join(format!("skydive-usb-cut-{}", std::process::id()));
         let listener = UnixListener::bind(&socket).unwrap();
         std::thread::spawn(move || listener.accept().unwrap().0.write_all(&cut).unwrap());
-        assert!(matches!(connect_through(&socket, None, 1).unwrap_err().kind(), UnexpectedEof | ConnectionReset));
+        // It can be gone before it is asked anything.
+        let error = connect_through(&socket, None, 1).unwrap_err();
+        assert!(matches!(error.kind(), UnexpectedEof | ConnectionReset | BrokenPipe), "{error}");
         std::fs::remove_file(&socket).unwrap();
     }
 
