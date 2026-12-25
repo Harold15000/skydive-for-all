@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 
+use super::clock::{now_ms, sleep_ms};
 use super::geometry::{Point, Rect};
 use super::rejection::Rejection;
 use super::safety::{ElementRef, Pid, Target, WindowStamp};
@@ -10,6 +11,8 @@ use super::safety::{ElementRef, Pid, Target, WindowStamp};
 /// After a browser is asked what is at a point, this is enough for its page to say it: 2 ms and, if it is busy, 16. Measured with
 /// Chromium.
 pub const PAGE_MS: f64 = 20.0;
+/// How often it is asked whether the page has said it already.
+const PAGE_LOOK_MS: f64 = 3.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct AppInfo {
@@ -85,6 +88,23 @@ pub trait Desktop: Send + Sync {
         true
     }
     fn target(&self, at: Point) -> Target;
+    /// The same, with the name of what is really there, and whether that is a password. A browser says at once what may be there, from
+    /// where each thing is and not from which one is over which, and asks its page, which answers a moment later. The rest is what it
+    /// says first: it is compared with what it said first another time.
+    fn target_with_its_name(&self, at: Point) -> Target {
+        let mut target = self.target(at);
+        let until = now_ms() + PAGE_MS;
+        while target.is_of_a_browser && now_ms() < until {
+            sleep_ms(PAGE_LOOK_MS);
+            let said = self.target(at);
+            if said.is_known() && said.element != target.element {
+                target.label = said.label;
+                target.is_password = Some(target.is_password == Some(true) || said.is_password == Some(true));
+                break;
+            }
+        }
+        target
+    }
     /// What has this name, or may have it, in the window in front and in the ones that its app has over it: each one after those
     /// that contain it. Nothing if not all of it could be looked at. A system that cannot look for it gives nothing either, and there
     /// `click_when` is not offered.

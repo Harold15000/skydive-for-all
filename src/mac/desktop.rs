@@ -49,6 +49,8 @@ const ASKED: [&str; 7] = ["AXRole", "AXTitle", "AXDescription", "AXEnabled", "AX
 const KEPT_ELEMENTS: usize = 64;
 /// The maximum length read from a field to verify what was written.
 const MAX_FIELD_CHARS: i64 = 20_000;
+/// Only what is of Chrome, Edge and the apps that are made with them has it (Chromium, `ax_private_attributes_mac.h`).
+const OF_CHROMIUM: &str = "ChromeAXNodeId";
 /// Roles whose name helps identify what was pressed (OVC).
 const LABELLED_ROLES: [&str; 12] = [
     "AXButton",
@@ -657,7 +659,8 @@ impl Desktop for MacDesktop {
             return Target::default();
         }
         let Ok(element) = element_at(at) else { return Target::default() };
-        let target = self.describe(&element);
+        let is_of_a_browser = string(&element, OF_CHROMIUM).is_some();
+        let target = Target { is_of_a_browser, ..self.describe(&element) };
         // A click usually precedes typing: the tree starts building before the field is read.
         if let Some(pid) = target.pid {
             self.expose_tree(pid);

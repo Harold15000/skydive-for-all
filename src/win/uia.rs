@@ -16,7 +16,8 @@ use windows::Win32::UI::Accessibility::{
     CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest, IUIAutomationElement,
     IUIAutomationTextPattern, IUIAutomationTreeWalker, IUIAutomationValuePattern, PropertyConditionFlags_IgnoreCase,
     TreeScope_Children, TreeScope_Descendants, UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId,
-    UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId, UIA_MenuItemControlTypeId, UIA_NamePropertyId,
+    UIA_FrameworkIdPropertyId, UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId,
+    UIA_MenuItemControlTypeId, UIA_NamePropertyId,
     UIA_ProcessIdPropertyId, UIA_SelectionItemIsSelectedPropertyId, UIA_TextPatternId, UIA_ValuePatternId,
 };
 use windows::core::Interface;
@@ -39,6 +40,9 @@ const CONTROL_TYPES: [&str; 41] = [
     "ToolBar", "ToolTip", "Tree", "TreeItem", "Custom", "Group", "Thumb", "DataGrid", "DataItem", "Document",
     "SplitButton", "Window", "Pane", "Header", "HeaderItem", "Table", "TitleBar", "Separator", "SemanticZoom", "AppBar",
 ];
+
+/// What Chrome, Edge and the apps that are made with them say that they are (Chromium, `ax_platform_node_win.h`).
+const CHROMIUM: &str = "Chrome";
 
 /// Controls whose name describes what a click does.
 const LABELLED: [&str; 12] = [
@@ -69,7 +73,10 @@ impl Client {
                 let _ = uia2.SetTransactionTimeout(400);
             }
             let cache = uia.CreateCacheRequest()?;
-            for id in [UIA_ControlTypePropertyId, UIA_IsPasswordPropertyId, UIA_ProcessIdPropertyId, UIA_NamePropertyId] {
+            for id in [
+                UIA_ControlTypePropertyId, UIA_IsPasswordPropertyId, UIA_ProcessIdPropertyId, UIA_NamePropertyId,
+                UIA_FrameworkIdPropertyId,
+            ] {
                 cache.AddProperty(id)?;
             }
             let walker = uia.ControlViewWalker()?;
@@ -133,6 +140,8 @@ impl Client {
     /// The element and a few ancestors: if any is a password, the control name.
     fn describe(&mut self, start: IUIAutomationElement) -> Target {
         let Some(first) = self.reference(&start) else { return Target::default() };
+        // SAFETY: a read from the cache of an element of this client.
+        let is_of_a_browser = unsafe { start.CachedFrameworkId() }.is_ok_and(|id| id == CHROMIUM);
         let (mut lineage, mut label, mut is_password) = (vec![first.clone()], Label::default(), false);
         let mut current = Some(start);
         for depth in 0..LINEAGE {
@@ -157,7 +166,7 @@ impl Client {
             current = unsafe { self.walker.GetParentElementBuildCache(&element, &self.cache) }.ok();
         }
         let label: String = label.into_name().chars().take(120).collect();
-        Target::with(first, lineage, is_password, label)
+        Target { is_of_a_browser, ..Target::with(first, lineage, is_password, label) }
     }
 
     /// The name and process of the first element of one of these types that contains this one (a file in a list, a

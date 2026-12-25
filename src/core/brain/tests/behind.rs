@@ -857,6 +857,28 @@ fn a_button_is_the_same_whatever_is_written_in_it() {
     s.brain.shutdown();
 }
 
+/// Under a dialog there is a page, and a browser can say first what that one has at the point, when it clicks and when it is about to
+/// do it again. The check is told what was clicked by its own name, and it does not go twice.
+#[test]
+fn what_is_under_a_dialog_is_not_what_was_clicked() {
+    for (at_first, later) in [(1, 0), (0, 1), (2, 2)] {
+        let (s, screen) = quiet(slowly(100.0, &[PRESSED, &["click 104 52", "done"]]));
+        s.desktop.puts("Hyperlink", "Noticias", Rect::new(0.0, 30.0, 300.0, 40.0));
+        s.desktop.puts("Button", "Publicar", Rect::new(80.0, 40.0, 40.0, 20.0));
+        s.desktop.is_browser.store(true, Ordering::SeqCst);
+        let guess = |times| *s.desktop.guesses.lock().unwrap() = vec!["Hyperlink-0".into(); times];
+        guess(at_first);
+        s.brain.submit("publica el mensaje");
+        until("it is sent", || !s.sent().is_empty());
+        guess(later);
+        screen.show(Screen::with(60));
+        let end = s.ending();
+        assert_eq!(s.sent(), [click(100.0, 50.0)], "{at_first}, {later}: {:?}", s.kinds());
+        assert_eq!((end.kind, end.note.as_deref()), STILL_MISSING);
+        assert!(s.asked("click 100 50, on “Publicar”"), "{at_first}, {later}");
+        s.brain.shutdown();
+    }
+}
 
 /// Nor does the second try send again what the first one sent.
 #[test]

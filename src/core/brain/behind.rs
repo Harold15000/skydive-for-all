@@ -418,7 +418,7 @@ impl Inner {
             Command::Click { kind: ClickKind::Right, .. } => false,
             Command::Click { x, y, .. } => {
                 let Some(at) = frame.geometry.point(*x, *y) else { return false };
-                let there = plain_name(&self.desktop.target(at).label);
+                let there = plain_name(&self.desktop.target_with_its_name(at).label);
                 let (near_x, near_y) = (SAME_PLACE * frame.geometry.scale_x(), SAME_PLACE * frame.geometry.scale_y());
                 clicks().any(|(was, name)| match name.filter(|_| !there.is_empty()) {
                     Some(name) => name == there,

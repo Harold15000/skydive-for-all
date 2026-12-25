@@ -1329,7 +1329,10 @@ where it should be",
                         return Err(blocked(Some(name)));
                     }
                 }
-                let targets: Vec<Target> = points.iter().map(|p| self.desktop.target(*p)).collect();
+                // What is clicked is told by its name. `click_when` knows it already.
+                let is_told = matches!(command, Command::Click { .. }) && self.aimed_at.is_none();
+                let ask = |p: &Point| if is_told { self.desktop.target_with_its_name(*p) } else { self.desktop.target(*p) };
+                let targets: Vec<Target> = points.iter().map(ask).collect();
                 // After the accessibility queries, this catches it before sending what will be opened on top later.
                 let after = self.desktop.windows();
                 let fronts: Vec<Hit> = points.iter().map(|p| hit(*p, &after)).collect();
@@ -1914,6 +1917,8 @@ mod tests {
         passing: Mutex<Vec<ElementRef>>,
         /// What accessibility says at any point.
         under: Mutex<Target>,
+        /// What it says before that, one for each time it is asked.
+        under_first: Mutex<Vec<Target>>,
         /// The apps that would open a file, and how it was asked.
         opens: Vec<String>,
         asked: Mutex<Vec<Opening>>,
@@ -1931,7 +1936,7 @@ mod tests {
 
     impl Desktop for FakeDesktop {
         fn target(&self, _at: Point) -> Target {
-            self.under.lock().unwrap().clone()
+            self.under_first.lock().unwrap().pop().unwrap_or_else(|| self.under.lock().unwrap().clone())
         }
         fn focus(&self) -> Target {
             self.focus.lock().unwrap().clone()
@@ -2000,6 +2005,7 @@ mod tests {
             focus: Mutex::new(Target::default()),
             passing: Mutex::default(),
             under: Mutex::new(Target::default()),
+            under_first: Mutex::default(),
             opens: opens.iter().map(|s| s.to_string()).collect(),
             asked: Mutex::new(Vec::new()),
             aside: Mutex::default(),
@@ -2707,6 +2713,52 @@ mod tests {
         assert_eq!(exec.clicked.as_deref(), Some("Help"));
         assert!(exec.perform(&Step::parse("key enter").unwrap(), &ctx).ran());
         assert_eq!(exec.clicked, None);
+    }
+
+    /// A browser answers before its page does, and then it can be what is under a dialog. What is clicked is called as the page says,
+    /// also when that is nothing, and a password is not clicked, whoever says that it is one. A page that does not answer is not
+    /// waited for, and any other program is only asked once: this takes time.
+    #[test]
+    fn what_is_clicked_is_called_as_the_page_says() {
+        let is_of = |is_of_a_browser, target| Target { is_of_a_browser, ..target };
+        let secret = |name: &str| Target { is_password: Some(true), ..thing(name, &["Edit"]) };
+        let (news, send) = (|| thing("News", &["Hyperlink"]), || thing("Send", &["Button"]));
+        let unnamed = Target { label: String::new(), ..send() };
+        let mut wrong = vec![];
+        for (what, is_browser, first, times, then, code, name) in [
+            ("a dialog over a link", true, news(), 1, send(), None, Some("Send")),
+            ("a page that takes a moment", true, news(), 3, send(), None, Some("Send")),
+            ("a button without a name", true, news(), 1, unnamed, None, None),
+            ("nothing over it", true, send(), 0, send(), None, Some("Send")),
+            ("a page that does not answer", true, news(), 99, send(), None, Some("News")),
+            ("the page can not be read any more", true, news(), 1, Target::default(), None, Some("News")),
+            ("a password in a dialog", true, news(), 1, secret("Password"), Some("password"), None),
+            ("a password under it", true, secret("Password"), 1, send(), Some("password"), None),
+            ("another program", false, news(), 1, send(), None, Some("News")),
+        ] {
+            let (mut exec, sent, _, ctx, desktop) = setup_with(7, &[]);
+            *desktop.under_first.lock().unwrap() = vec![is_of(is_browser, first); times];
+            *desktop.under.lock().unwrap() = is_of(is_browser, then);
+            let started = now_ms();
+            let outcome = exec.perform(&Step::parse("click 100 50").unwrap(), &ctx);
+            let took = now_ms() - started;
+            if (outcome.code(), exec.clicked.as_deref()) != (code, name) || sent.0.lock().unwrap().is_empty() == code.is_none() || took > 500.0 {
+                wrong.push(format!("{what}: {outcome:?} in {took:.0} ms, called {:?}", exec.clicked));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// Nobody is told the name of anything else, so for that no page is waited for.
+    #[test]
+    fn only_what_is_clicked_is_asked_for_its_name() {
+        for (line, asked) in [("scroll 100 50 down 3", 1), ("drag 100 50 200 50", 2), ("hold 100 50", 1)] {
+            let (mut exec, _, _, ctx, desktop) = setup_with(7, &[]);
+            let link = Target { is_of_a_browser: true, ..thing("News", &["Hyperlink"]) };
+            *desktop.under_first.lock().unwrap() = vec![link; 9];
+            assert!(exec.perform(&Step::parse(line).unwrap(), &ctx).ran(), "{line}");
+            assert_eq!(9 - desktop.under_first.lock().unwrap().len(), asked, "{line}");
+        }
     }
 
     /// On Linux the captures show the capsule, which says something new each time.

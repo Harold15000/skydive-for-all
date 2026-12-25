@@ -73,12 +73,15 @@ pub struct Target {
     pub element: Option<ElementRef>,
     /// The element and some ancestors, to relate a click with the focus that produced it.
     pub lineage: Vec<ElementRef>,
+    /// It is of a browser, which answers before its page does: this can be what is under a dialog.
+    pub is_of_a_browser: bool,
 }
 
 impl Target {
     pub fn with(element: ElementRef, lineage: Vec<ElementRef>, is_password: bool, label: String) -> Target {
         let lineage = if lineage.is_empty() { vec![element.clone()] } else { lineage };
-        Target { label, is_password: Some(is_password), pid: Some(element.pid), element: Some(element), lineage }
+        let (is_password, pid) = (Some(is_password), Some(element.pid));
+        Target { label, is_password, pid, element: Some(element), lineage, is_of_a_browser: false }
     }
 
     pub fn is_known(&self) -> bool {

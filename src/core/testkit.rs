@@ -270,6 +270,8 @@ pub struct FakeDesktop {
     /// Like a browser, it answers first with a guess of what is at a point, and later with what the page says: the keys of what it
     /// guesses, one for each time it is asked.
     pub guesses: Mutex<Vec<String>>,
+    /// And the system can tell that it is one.
+    pub is_browser: AtomicBool,
     /// The window with the keyboard, when it is not the first one of its app: Windows says which one it is.
     pub keyboard_on: Mutex<Option<u64>>,
     /// Nobody tells what the user does with their hands, as on some Linux.
@@ -362,6 +364,7 @@ impl FakeDesktop {
             controls: Mutex::default(),
             is_found_twice: AtomicBool::new(false),
             guesses: Mutex::default(),
+            is_browser: AtomicBool::new(false),
             keyboard_on: Mutex::new(None),
             is_deaf: AtomicBool::new(false),
             expected: AtomicUsize::new(0),
@@ -415,7 +418,8 @@ impl Desktop for FakeDesktop {
         let mut label = Label::default();
         let there = std::iter::once(top).chain(around).inspect(|c| label.add(&c.element.role, || c.name.clone()));
         let lineage = there.map(|c| c.element.clone()).collect();
-        Target::with(top.element.clone(), lineage, false, label.into_name())
+        let is_of_a_browser = self.is_browser.load(Ordering::SeqCst);
+        Target { is_of_a_browser, ..Target::with(top.element.clone(), lineage, false, label.into_name()) }
     }
 
     /// Like Windows, which does not look at the names of the rest.

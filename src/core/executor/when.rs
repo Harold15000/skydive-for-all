@@ -1514,6 +1514,20 @@ mod tests {
         assert!(page.does("click_when Send").ran());
         assert_eq!(page.exec.clicked.as_deref(), Some("Send"));
     }
+
+    /// All of this is time before the click. It is asked when it finds it, once more for what the page says and, as for any click,
+    /// just before it goes out.
+    #[test]
+    fn a_page_that_has_said_it_is_not_asked_any_more() {
+        let mut page = Page::new();
+        page.desktop.puts("Button", "Next", entry(0));
+        paint(&page.desktop, &page.frames, &[]);
+        page.desktop.is_browser.store(true, Ordering::SeqCst);
+        *page.desktop.guesses.lock().unwrap() = vec!["Button-0".into(); 10];
+        assert!(page.does("click_when Next").ran());
+        assert_eq!(page.desktop.guesses.lock().unwrap().len(), 7);
+    }
+
     /// The page takes it to another place while it is asked. Nothing has been sent, so it is looked for again where it is now.
     #[test]
     fn what_moves_while_the_page_is_asked_is_looked_for_again() {
