@@ -1123,6 +1123,8 @@ mod tests {
         link.screen(None).unwrap();
         // It listens somewhere else, and with another token.
         first.unplug();
+        // Until then, how it is is known without asking.
+        sleep_ms(STATE_LASTS);
         assert!(matches!(link.state(), Err(Trouble::Gone(_))));
         let second = Fake::start();
         second.phone().open(NOTES);

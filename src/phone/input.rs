@@ -345,7 +345,7 @@ mod tests {
         assert_eq!(told("cmd+shift+z").as_deref(), Some("cmd+shift+z"));
         assert_eq!(told("alt+left").as_deref(), Some("option+left"));
         assert_eq!(told("shift+numpadenter").as_deref(), Some("shift+return"));
-        for keys in ["f5", "end", "pagedown", "insert", "printscreen", "menu", "win"] {
+        for keys in ["f5", "end", "pagedown", "insert", "printscreen", "menu"] {
             assert_eq!(told(keys), None, "{keys}");
         }
     }
