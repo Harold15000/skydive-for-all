@@ -1531,8 +1531,43 @@ fn an_app_that_comes_up_bit_by_bit_is_looked_at_before_it_is_given_for_done() {
     s.brain.shutdown();
 }
 
-/// Nobody looks at the screen while the model thinks, and after a while the capture closes. There is no image then, or the one of
-/// before, and that is not a screen where nothing has changed.
+/// A capture that notes when somebody looks at it.
+struct Watched {
+    screen: Arc<Frame>,
+    looks: Mutex<Vec<f64>>,
+}
+
+impl FrameSource for Watched {
+    fn latest(&self) -> Option<Arc<Frame>> {
+        self.looks.lock().unwrap().push(now_ms());
+        Some(self.screen.clone())
+    }
+
+    fn checked_at(&self) -> f64 {
+        self.looks.lock().unwrap().push(now_ms());
+        now_ms()
+    }
+}
+
+/// A capture closes when nobody looks at it for a while, and a model can take longer than that. What it answers would have to wait
+/// for it to open again.
+#[test]
+fn somebody_looks_at_the_screen_while_the_model_thinks() {
+    let capture = Arc::new(Watched { screen: Screen::with(200), looks: Mutex::default() });
+    let mut model = ScriptedModel::new(|_| vec!["click 100 50".into(), "done".into()]);
+    model.first_ms = 2_500.0;
+    let (lessons, memory) = (Arc::new(Lessons::in_memory()), Arc::new(Memory::in_memory(Os::Windows)));
+    let s = session_over(model, lessons, memory, |_| {}, Some(capture.clone()));
+    s.brain.submit("save it");
+    until("sent", || !s.sent().is_empty());
+    let looks = capture.looks.lock().unwrap().clone();
+    let longest = looks.windows(2).map(|two| two[1] - two[0]).fold(0.0, f64::max);
+    assert!(longest < 1_500.0, "nobody looked for {longest} ms");
+    s.brain.shutdown();
+}
+
+/// If the capture closes all the same while the model thinks, there is no image then, or the one of before, and that is not a screen
+/// where nothing has changed.
 #[test]
 fn done_after_a_long_answer_goes_by_the_screen_as_it_is_then() {
     for (keeps_its_image, changes) in [(true, false), (false, false), (true, true), (false, true)] {

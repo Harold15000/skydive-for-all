@@ -59,6 +59,9 @@ pub const MAX_EMPTY_REPLIES: usize = 3;
 pub const MAX_IDLE_SWITCHES: usize = 4;
 /// How long the end of a response whose rest was discarded can still take, in ms. WebSocket only.
 pub const REPLY_TAIL: f64 = 150.0;
+/// How often somebody looks at the screen while the model thinks. Its capture closes if nobody does for a while, and then what the
+/// model answers has to wait for it to open again.
+const LOOK_EVERY_MS: f64 = 1_000.0;
 pub const MAX_PUSHBACKS: usize = 2;
 /// How many noises in the room can cut a check off, and have it asked for again.
 const MAX_CUT_LOOKS: usize = 5;
@@ -2598,9 +2601,16 @@ have changed things since, so only the new image counts. Never repeat what was s
         let mut woke_at: Option<f64> = None;
         let mut cut_short = false;
         let mut lost: Option<ModelError> = None;
+        let mut looked_at = now_ms();
 
         loop {
-            let piece = match rx.recv_timeout(Duration::from_millis(5)) {
+            let next = rx.recv_timeout(Duration::from_millis(5));
+            let now = now_ms();
+            if now - looked_at >= LOOK_EVERY_MS {
+                looked_at = now;
+                capture.checked_at();
+            }
+            let piece = match next {
                 Ok(p) => p,
                 Err(RecvTimeoutError::Timeout) => {
                     if cancel.load(Ordering::SeqCst) || self.shut.load(Ordering::SeqCst) {
