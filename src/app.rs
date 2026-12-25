@@ -39,6 +39,8 @@ pub struct Screen {
     pub max_turns: usize,
     /// The whole app is on hold: the menu offers to go on, and nothing that needs it.
     pub paused: bool,
+    /// The talk key is up, and some of the words that were said with it are known: they are about to be a task.
+    pub said: bool,
 }
 
 /// How the app is, for the panel. Never what the user says.
@@ -574,6 +576,7 @@ impl Shell {
                 cursor: s.cursor,
                 max_turns: s.max_turns,
                 paused: true,
+                said: false,
             };
         }
         let hint = if s.unheard {
@@ -606,6 +609,8 @@ impl Shell {
             cursor: s.cursor,
             max_turns: s.max_turns,
             paused: false,
+            // After a stop they are still on their way, and mean nothing.
+            said: s.held == Heard::Transcribing && s.heard.is_some() && self.run().is_some_and(|run| run.bridge.is_holding_speech()),
         }
     }
 

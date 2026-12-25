@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use crate::app::Shell;
+use crate::app::{NoVoice, Shell};
 use crate::core::lessons::Lessons;
 use crate::core::log::Log;
 use crate::core::memory::Memory;
@@ -82,6 +82,15 @@ impl Panel {
     /// How the settings are, as the page of a computer gets them.
     pub fn all(&self) -> Result<Value, Wrong> {
         self.state(0, self.shell.shown(None, 0.0))
+    }
+
+    /// Whether it can do what it is told. Without a key there is no model. The one that only follows a script hears nothing: `by_voice`.
+    pub fn can_be_told(&self, by_voice: bool) -> Result<(), Wrong> {
+        match self.live()?.no_voice() {
+            Some(NoVoice::NoKey) => Err(Wrong::say(409, "voice", "key_none")),
+            Some(NoVoice::Simulated) if by_voice => Err(Wrong::say(409, "voice", "simulated_about")),
+            _ => Ok(()),
+        }
     }
 
     /// What it has learned from the tasks of before.

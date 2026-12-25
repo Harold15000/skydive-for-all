@@ -26,7 +26,7 @@ fn session(data: &Path, address: Address) -> Result<(), String> {
     let phone = super::connect(address, &log)?;
     let key = if config.is_simulated() { None } else { key::load(data) };
     // Nobody speaks to a server, or looks at it.
-    let around = Around { key, microphone: None, render: Box::new(|_| {}), on_event: Box::new(|_| {}) };
+    let around = Around { key, microphone: None, render: Box::new(|_| {}) };
     let session = Session::start(data, &config, &log, &phone, around)?;
 
     let looks = Looks { frames: phone.frames.clone(), windows: windows(phone.desktop.clone()), system: Box::new(|| json!({"driving": "iPhone"})) };

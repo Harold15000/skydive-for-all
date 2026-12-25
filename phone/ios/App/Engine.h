@@ -20,7 +20,7 @@ typedef struct {
     bool (*keep_key)(void *_Nullable context, const char *key);
 } SkydiveHost;
 
-/// Starts it, once: {"app", "name", "folder", "link", "language", "key"}. Null if it has started. Otherwise, why not.
+/// Starts it, once: {"app", "name", "folder", "link", "language", "texts", "key"}. Null if it has started. Otherwise, why not.
 char *_Nullable skydive_start(const char *how, SkydiveHost host);
 
 /// Asks it for something: {"what": …}. {"wrong", "message"} if it could not be.

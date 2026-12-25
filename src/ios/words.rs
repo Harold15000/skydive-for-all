@@ -20,6 +20,7 @@ const OTHERS: &[([&str; 2], [&str; 2])] = &[
         ["Falta tu clave de OpenAI: haz clic aquí y ponla en Ajustes.", "Para empezar, pon tu clave de OpenAI en Ajustes."],
     ),
     (["You clicked.", "You came back to the app."], ["Hiciste clic.", "Volviste a la app."]),
+    (["You pressed Esc.", "You came back to the app."], ["Pulsaste Esc.", "Volviste a la app."]),
     (["Stopped: the computer is locked, and nothing is typed on the lock screen.", "The iPhone is locked, or its notices are open."], [
         "Paré: el ordenador está bloqueado, y no escribo en la pantalla de bloqueo.",
         "El iPhone está bloqueado, o tiene abiertos los avisos.",
@@ -85,9 +86,9 @@ fn is_quoted(text: &str) -> bool {
     text.starts_with(['“', '«'])
 }
 
-/// Whether the person is speaking and some word has been understood.
-pub fn is_hearing(screen: &Screen) -> bool {
-    screen.gate == GateState::Voice && screen.detail.as_deref().is_some_and(is_quoted)
+/// It thinks or acts, or is about to, and there will be an end to tell.
+pub fn is_at_work(screen: &Screen) -> bool {
+    screen.said || (screen.active && matches!(screen.gate, GateState::Thinking | GateState::Working))
 }
 
 /// What the app shows of what happens. What was heard and what was answered go as they are.
@@ -114,6 +115,7 @@ pub fn shown(screen: &Screen, lang: Locale, key: &str) -> Value {
         },
         "hands_free": screen.hands_free,
         "active": screen.active,
+        "working": is_at_work(screen),
         "resumable": screen.resumable,
         "paused": screen.paused,
     })

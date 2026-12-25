@@ -34,6 +34,7 @@ use std::sync::{Arc, OnceLock};
 use serde_json::json;
 
 use crate::config::data_dir;
+use crate::core::clock::now_ms;
 use crate::core::brain::BrainOptions;
 use crate::core::captures::Captures;
 use crate::core::event::{Event, EventKind};
@@ -50,6 +51,8 @@ use link::{Address, Hello, Link, Order, Trouble};
 /// wait as soon as the screen is still: a change of page takes a phone eight tenths, and longer if the app is busy with it. It is less than
 /// what the brain waits before its last look, which would be cut as well.
 pub const SETTLE_MS: f64 = 640.0;
+/// More than it takes an app to go away from the front, by either of the two ways.
+const LEAVES_MS: f64 = 8_000.0;
 
 /// What the phone keeps, in the folder of the app: what is learned on a phone is of no use on a computer.
 const FOLDER: &str = "phone";
@@ -127,9 +130,12 @@ pub fn put_to_work(link: Arc<Link>, log: &Log) -> Phone {
 pub struct Leaves(Arc<Hands>);
 
 impl Leaves {
-    /// It does not wait: what is asked of the phone from then on, and its next image, come after it.
-    pub fn leave(&self) {
+    /// Comes back when the phone has done it. False if it has not: it could not, or that was forgotten before it began.
+    pub fn leave(&self) -> bool {
+        let from = now_ms();
         self.0.put(Order::Away);
+        self.0.rest(false, LEAVES_MS);
+        self.0.last().is_some_and(|last| last.at >= from && last.opens.is_some())
     }
 }
 

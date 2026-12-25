@@ -151,8 +151,10 @@ impl Queue {
         // Nobody has to wait for what is not coming.
         finished.opens.take_if(|_| told.is_err());
         self.finished = Some(finished);
+        // The core did not ask for the app to go away, and what comes behind does not count on it: whoever did sees whether it has to again.
         if let Err(trouble) = told
             && !done.is_forgotten
+            && done.order != Order::Away
         {
             // What was behind it counted on it.
             self.waiting.clear();

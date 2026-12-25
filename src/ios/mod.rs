@@ -19,7 +19,6 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::app::Screen;
-use crate::core::event::EventKind;
 use crate::core::log::Log;
 use crate::core::rejection::Rejection;
 use crate::core::talk::TalkGesture;
@@ -34,6 +33,10 @@ use panel::{Panel, STARTUP, Wrong};
 /// While the app is in front, the hand is looked for this often: until it is there, and to know that it still is.
 const LOOKS_FOR_IT: Duration = Duration::from_millis(1_000);
 const STILL_THERE: Duration = Duration::from_millis(5_000);
+/// How long iOS has to tell the app that it is not in front any more, once the phone has taken it away.
+const TOLD_BY: Duration = Duration::from_millis(2_000);
+/// And when the phone has not, how long until it is asked again.
+const AGAIN: Duration = Duration::from_millis(250);
 
 /// What the app does for the engine.
 pub trait Host: Send + Sync {
@@ -74,9 +77,64 @@ pub struct Start {
     /// Where it is written where the hand is, once the Mac has left it there.
     link: PathBuf,
     language: String,
+    /// The one of the texts of the app, which is the first of the languages of the person that it has.
+    texts: String,
     /// The key of OpenAI, if there is one.
     #[serde(default)]
     key: String,
+}
+
+/// How the app and the engine are.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Now {
+    /// The person has the app in front.
+    is_open: bool,
+    /// How many times they have opened it.
+    times: u64,
+    /// They have a finger on the button to talk.
+    is_held: bool,
+    /// There is something to do, or there is about to be.
+    works: bool,
+    /// What they said with the button is not a task yet.
+    is_said: bool,
+}
+
+impl Now {
+    /// What there is to do is behind the app.
+    fn is_in_the_way(&self) -> bool {
+        self.is_open && self.works && !self.is_held
+    }
+}
+
+/// The same, for whoever waits for it to be otherwise.
+#[derive(Default)]
+struct State {
+    now: Mutex<Now>,
+    changed: Condvar,
+}
+
+impl State {
+    fn now(&self) -> Now {
+        *lock(&self.now)
+    }
+
+    fn change(&self, how: impl FnOnce(&mut Now)) {
+        let mut now = lock(&self.now);
+        let was = *now;
+        how(&mut now);
+        if *now != was {
+            self.changed.notify_all();
+        }
+    }
+
+    fn wait_until(&self, is_so: impl Fn(&Now) -> bool) -> Now {
+        *self.changed.wait_while(lock(&self.now), |now| !is_so(now)).unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// This long at most.
+    fn wait_while(&self, most: Duration, is_so: impl Fn(&Now) -> bool) {
+        let _ = self.changed.wait_timeout_while(lock(&self.now), most, |now| is_so(now));
+    }
 }
 
 /// What the engine says that happens, for the app: only when it is something else than the last time.
@@ -84,42 +142,27 @@ struct Shown {
     host: Arc<dyn Host>,
     /// How the key to talk is called on a computer.
     key: &'static str,
-    state: Mutex<(Value, bool)>,
+    last: Mutex<Value>,
+    state: Arc<State>,
 }
 
 impl Shown {
-    fn new(host: Arc<dyn Host>, key: &'static str) -> Shown {
-        Shown { host, key, state: Mutex::new((Value::Null, false)) }
-    }
-
     /// The shell has its lock taken.
     fn show(&self, screen: &Screen) {
-        let mut state = lock(&self.state);
-        state.1 |= words::is_hearing(screen);
         let mut now = words::shown(screen, ui(), self.key);
         now["what"] = json!("screen");
-        if state.0 != now {
+        let mut last = lock(&self.last);
+        if *last != now {
             self.host.told(&now);
-            state.0 = now;
+            *last = now;
         }
+        // The app knows it first: what it has to begin while it is in front, it has time to.
+        self.state.change(|now| (now.works, now.is_said) = (words::is_at_work(screen), screen.said));
     }
 
     fn last(&self) -> Value {
-        lock(&self.state).0.clone()
+        lock(&self.last).clone()
     }
-
-    /// Whether any word has been understood since the last time that this was asked.
-    fn has_heard(&self) -> bool {
-        std::mem::take(&mut lock(&self.state).1)
-    }
-}
-
-/// Whether the person has the app in front.
-#[derive(Default)]
-struct Front {
-    is: bool,
-    /// How many times they have opened it.
-    times: u64,
 }
 
 struct Engine {
@@ -130,8 +173,7 @@ struct Engine {
     leaves: Leaves,
     host: Arc<dyn Host>,
     log: Log,
-    front: Arc<Mutex<Front>>,
-    came: Condvar,
+    state: Arc<State>,
     /// Local control, for the tests in a simulator: on a phone nobody else comes in.
     _entry: Mutex<Option<Entry>>,
 }
@@ -145,24 +187,18 @@ pub fn start(how: &Start, host: Arc<dyn Host>) -> Result<(), String> {
     }
     std::fs::create_dir_all(&how.folder).map_err(|e| format!("{}: {e}", how.folder.display()))?;
     let (config, log) = begin(&how.folder)?;
-    locale::choose(&config.language);
+    let is_ours = matches!(config.language.trim().to_lowercase().as_str(), "auto" | "");
+    locale::choose(if is_ours { &how.texts } else { &config.language });
 
     let link = Link::new(Address::load(&how.link).unwrap_or_else(|_| Address::awaited(&how.link)));
     let phone = phone::put_to_work(link.clone(), &log);
-    let (front, leaves) = (Arc::new(Mutex::new(Front::default())), phone.leaves());
-    let shown = Arc::new(Shown::new(host.clone(), config.talk_key.label()));
+    let (state, leaves) = (Arc::new(State::default()), phone.leaves());
+    let shown = Arc::new(Shown { host: host.clone(), key: config.talk_key.label(), last: Mutex::default(), state: state.clone() });
     let (shows, heard) = (shown.clone(), host.clone());
-    let (its_front, its_leaves) = (front.clone(), leaves.clone());
     let around = Around {
         key: key::first(&how.key, &how.folder),
         microphone: Some(Box::new(move || microphone(&heard))),
         render: Box::new(move |screen| shows.show(&screen)),
-        // There is a task, and what it is about is behind the app.
-        on_event: Box::new(move |event| {
-            if event.kind == EventKind::Instruction && lock(&its_front).is {
-                its_leaves.leave();
-            }
-        }),
     };
     let session = Session::start(&how.folder, &config, &log, &phone, around)?;
 
@@ -174,9 +210,10 @@ pub fn start(how: &Start, host: Arc<dyn Host>) -> Result<(), String> {
         None
     };
     let panel = Panel::new((0, String::new()), shell, lessons, memory, log.clone(), STARTUP);
-    let engine = Arc::new(Engine { session, panel, shown, link, leaves, host, log, front, came: Condvar::new(), _entry: Mutex::new(entry) });
-    let looks = engine.clone();
+    let engine = Arc::new(Engine { session, panel, shown, link, leaves, host, log, state, _entry: Mutex::new(entry) });
+    let (looks, goes) = (engine.clone(), engine.clone());
     std::thread::Builder::new().name("hand".into()).spawn(move || looks.look_for_the_hand()).map_err(|e| e.to_string())?;
+    std::thread::Builder::new().name("front".into()).spawn(move || goes.leave_the_front()).map_err(|e| e.to_string())?;
     let _ = ENGINE.set(engine);
     Ok(())
 }
@@ -214,17 +251,28 @@ impl Engine {
             }
             "task" => {
                 let text = asked["text"].as_str().map(str::trim).filter(|text| !text.is_empty()).ok_or_else(odd)?;
+                self.panel.can_be_told(false)?;
                 shell.submit(text);
-                self.leave();
                 done()
             }
             "talk" => {
-                self.talk(match is {
+                let gesture = match is {
                     "pressed" => TalkGesture::Pressed,
                     "released" => TalkGesture::Released,
                     "cancelled" => TalkGesture::Cancelled,
                     _ => return Err(odd()),
-                });
+                };
+                self.state.change(|now| now.is_held = gesture == TalkGesture::Pressed);
+                shell.talk(gesture);
+                done()
+            }
+            // The settings change it too, but not while it works or just after: on a computer the model sees their window, and here it never does.
+            "listen" => {
+                let is = asked["is"].as_bool().ok_or_else(odd)?;
+                if is {
+                    self.panel.can_be_told(true)?;
+                }
+                shell.set_hands_free(is);
                 done()
             }
             "stop" => {
@@ -237,10 +285,8 @@ impl Engine {
                 done()
             }
             "continue" => {
+                self.panel.can_be_told(false)?;
                 shell.resume();
-                if self.session.run.is_task_open() {
-                    self.leave();
-                }
                 done()
             }
             "screen" => Ok(self.shown.last()),
@@ -251,35 +297,23 @@ impl Engine {
         }
     }
 
-    /// The person has opened the app, or has left it. Whoever opens it while it works takes the phone back, as with a click on a computer: what
-    /// it was doing can go on afterwards.
+    /// The person has opened the app, or has left it. Whoever opens it takes the phone back, as with a click on a computer: what it was doing can
+    /// go on afterwards, and what they had just said is dropped. First that, and then the app is in front: there is nothing to go away for.
     fn front(&self, is: bool) {
-        {
-            let mut front = lock(&self.front);
-            (front.is, front.times) = (is, front.times + u64::from(is));
+        if is {
+            let is_said = self.state.now().is_said;
+            self.session.shell.takeover(if is_said { Rejection::TakeoverEscape } else { Rejection::TakeoverClick });
         }
-        self.came.notify_all();
-        if is && self.session.shell.summary().busy {
-            self.session.shell.takeover(Rejection::TakeoverClick);
-        }
+        self.state.change(|now| (now.is_open, now.times) = (is, now.times + u64::from(is)));
     }
 
-    fn talk(&self, gesture: TalkGesture) {
-        if gesture == TalkGesture::Pressed {
-            self.shown.has_heard();
-        }
-        self.session.shell.talk(gesture);
-        if gesture == TalkGesture::Released && self.shown.has_heard() {
-            // The last words are not here yet, but there will be a task.
-            self.leave();
-        }
-    }
-
-    /// Goes away from the front, if the app is there. What there is to do can be forgotten meanwhile, and then it is asked for again with the
-    /// first instruction.
-    fn leave(&self) {
-        if lock(&self.front).is {
-            self.leaves.leave();
+    /// Takes the app away from the front whenever there is something to do. Each new word makes the phone forget what it has not begun yet, and
+    /// this can be one of those things: it is asked for until it is done.
+    fn leave_the_front(&self) {
+        loop {
+            self.state.wait_until(Now::is_in_the_way);
+            let most = if self.leaves.leave() { TOLD_BY } else { AGAIN };
+            self.state.wait_while(most, Now::is_in_the_way);
         }
     }
 
@@ -288,14 +322,20 @@ impl Engine {
         let mut told = Value::Null;
         let (mut times, mut is_kept_awake) = (0, false);
         loop {
-            let opened = self.wait_until_in_front();
+            let opened = self.state.wait_until(|now| now.is_open).times;
             let hello = phone::greet(&self.link);
             if let Ok(hello) = &hello {
-                if times != opened || told["ready"] != true {
+                let is_new = times != opened || told["ready"] != true;
+                if is_new {
                     phone::note(hello, &self.log);
-                    // Without it, iOS would suspend the app as soon as it leaves the front, with the task half way.
-                    is_kept_awake = self.link.keep_awake(std::process::id()).is_ok();
-                    self.log.write("phone_awake", json!({"is": is_kept_awake}));
+                }
+                if is_new || !is_kept_awake {
+                    // Without it, iOS would suspend the app as soon as it leaves the front, with the task half way. It can be only now that it is not
+                    // given.
+                    let was = std::mem::replace(&mut is_kept_awake, self.link.keep_awake(std::process::id()).is_ok());
+                    if is_new || is_kept_awake != was {
+                        self.log.write("phone_awake", json!({"is": is_kept_awake}));
+                    }
                 }
                 times = opened;
             }
@@ -305,15 +345,8 @@ impl Engine {
                 self.host.told(&now);
                 told = now;
             }
-            let front = lock(&self.front);
-            let most = if hello.is_ok() { STILL_THERE } else { LOOKS_FOR_IT };
-            let _ = self.came.wait_timeout_while(front, most, |front| front.is && front.times == opened);
+            let most = if hello.is_ok() && is_kept_awake { STILL_THERE } else { LOOKS_FOR_IT };
+            self.state.wait_while(most, |now| now.is_open && now.times == opened);
         }
-    }
-
-    /// How many times the app has been opened.
-    fn wait_until_in_front(&self) -> u64 {
-        let front = lock(&self.front);
-        self.came.wait_while(front, |front| !front.is).unwrap_or_else(|e| e.into_inner()).times
     }
 }

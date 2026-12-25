@@ -49,6 +49,8 @@ final class Engine {
             // Where the Mac leaves what says where the hand is.
             "link": shared.appendingPathComponent("link.json").path,
             "language": Locale.preferredLanguages.first ?? "en",
+            // The one of the texts of the app, for all of them to be in the same.
+            "texts": Bundle.main.preferredLocalizations.first ?? "en",
             "key": Keychain.key() ?? "",
         ])
         orders.async {

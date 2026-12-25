@@ -66,7 +66,7 @@ fn give(text: &str) -> *mut c_char {
     written(text).into_raw()
 }
 
-/// Starts the engine: `{"app", "name", "folder", "link", "language", "key"}`. Null if it has started. Otherwise, why not.
+/// Starts the engine: `{"app", "name", "folder", "link", "language", "texts", "key"}`. Null if it has started. Otherwise, why not.
 ///
 /// # Safety
 /// `how` is a text of C, and what is in `host` can be used until the process ends.

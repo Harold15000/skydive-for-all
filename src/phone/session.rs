@@ -11,7 +11,6 @@ use crate::app::{Render, Shell};
 use crate::config::Config;
 use crate::core::brain::BrainOptions;
 use crate::core::desktop::Desktop;
-use crate::core::event::Event;
 use crate::core::gate::Gate;
 use crate::core::lessons::Lessons;
 use crate::core::log::Log;
@@ -49,8 +48,6 @@ pub struct Around {
     /// None: nobody speaks to it.
     pub microphone: Option<Microphone>,
     pub render: Render,
-    /// Sees each event of the brain before the shell does.
-    pub on_event: Box<dyn Fn(&Event) + Send + Sync>,
 }
 
 pub struct Session {
@@ -64,7 +61,7 @@ pub struct Session {
 
 impl Session {
     pub fn start(data: &Path, config: &Config, log: &Log, phone: &Phone, around: Around) -> Result<Session, String> {
-        let Around { key, microphone, render, on_event } = around;
+        let Around { key, microphone, render } = around;
         let kept = super::folder(data)?;
         let lessons = Arc::new(Lessons::load(kept.join("lessons.md")));
         let memory = Arc::new(Memory::load(kept.join("recipes.json"), Os::Mac));
@@ -104,10 +101,7 @@ impl Session {
             memory: memory.clone(),
             marks: crate::core::marks::Board::new(),
             log: log.clone(),
-            on_event: Arc::new(move |e| {
-                on_event(&e);
-                events.event(&super::explained(e, &eyes));
-            }),
+            on_event: Arc::new(move |e| events.event(&super::explained(e, &eyes))),
             voice,
         });
         shell.attach(run.clone());

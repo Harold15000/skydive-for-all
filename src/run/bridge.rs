@@ -201,6 +201,11 @@ impl Bridge {
         self.gate.ticket()
     }
 
+    /// What the user is saying, or has just said, has not become words yet, and nothing has stopped it.
+    pub fn is_holding_speech(&self) -> bool {
+        self.gate.is_holding_speech()
+    }
+
     pub fn hold_for_speech(&self, by_key: bool) -> Option<u64> {
         self.hold(by_key, |gate| Some(gate.advance(true, false)))
     }
