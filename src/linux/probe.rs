@@ -46,7 +46,10 @@ pub fn main(args: &[String]) -> i32 {
             Some(t) => act(InputAction::Text(t)),
             None => Err("usage: probe text TEXT".into()),
         },
-        Some("keymap") => Ok(super::input::typing_keymap().describe()),
+        Some("keymap") => {
+            let map = super::input::typing_keymap();
+            Ok(format!("AltGr: {}; room for {} characters", map.altgr(), map.capacity()))
+        }
         Some("watch") => watcher(number(1).unwrap_or(10.0)),
         Some("idle") => {
             let seconds = number(1).unwrap_or(180.0);

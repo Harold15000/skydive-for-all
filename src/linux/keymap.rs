@@ -1,7 +1,9 @@
 //! The keymap of the virtual keyboard: a US layout on its evdev codes (like a real keyboard, so that the shortcuts of
-//! the apps work), plus the characters that are not in it (á, ñ, €, emojis…), two per code, on codes that the keymap
-//! of the compositor leaves without a symbol. When a text has new characters, the keymap is made again and goes in a
-//! new keyboard.
+//! the apps work), plus the characters that are not in it (á, ñ, €, emojis…) with AltGr on the keys that type, which is how half the
+//! world types what its keyboard has no room for. When a text has new characters, the keymap is made again and goes in a new keyboard.
+//!
+//! On those keys and on no others, because every program knows them. Chromium, up to its version 159, throws away a key that is on none
+//! of its keyboards, with whatever it types, and so does all that is made with it.
 
 use crate::core::commands::{KeyChord, Modifier};
 
@@ -9,7 +11,10 @@ use crate::core::commands::{KeyChord, Modifier};
 pub const SHIFT: u32 = 1;
 pub const CTRL: u32 = 4;
 pub const ALT: u32 = 8;
+const MOD3: u32 = 32;
 pub const SUPER: u32 = 64;
+/// AltGr, in all the layouts of xkeyboard-config.
+const MOD5: u32 = 128;
 
 pub const KEY_LEFTCTRL: u32 = 29;
 pub const KEY_LEFTSHIFT: u32 = 42;
@@ -19,6 +24,9 @@ pub const KEY_ENTER: u32 = 28;
 pub const KEY_TAB: u32 = 15;
 pub const KEY_ESC: u32 = 1;
 pub const KEY_RIGHTCTRL: u32 = 97;
+/// AltGr, on a code that no real keyboard has and all the layouts of xkeyboard-config do. The one of right Alt is a second Alt in many of
+/// them, and could set off a shortcut.
+const KEY_ALTGR: u32 = 84;
 
 /// Evdev code, keysym without and with uppercase ("" if the key has a single level), and what each level types.
 const US: &[(u32, &str, &str, char, char)] = &[
@@ -120,23 +128,19 @@ const US: &[(u32, &str, &str, char, char)] = &[
 /// Keys missing from the table above for typing nothing: Print Screen, Insert, Delete, Super and Menu keys.
 const EXTRA: [(u32, &str); 6] = [(99, "Print"), (110, "Insert"), (111, "Delete"), (125, "Super_L"), (126, "Super_R"), (127, "Menu")];
 
-/// The highest evdev code that fits in XKB (255 − 8).
-const HIGHEST: u32 = 247;
-
-/// Evdev codes with no symbol in the us, es and latam layouts of xkeyboard-config (with `xkbcli compile-keymap`), for
-/// when the compositor map cannot be read. Hyprland looks up shortcuts by the symbol the code has in its own map, not
-/// the virtual keyboard's: a character in a code with a symbol (XF86AudioMicMute, XF86Calculator…) triggers that
-/// key's shortcut and does not type.
-pub const FALLBACK_FREE: [u32; 14] = [89, 95, 112, 124, 141, 146, 160, 170, 175, 176, 211, 214, 222, 240];
-
-/// The two levels of a code: without and with uppercase.
-pub const BOTH_LEVELS: [bool; 2] = [false, true];
-
-/// A press: the evdev code and whether it has uppercase.
+/// A press: the evdev code and the mask of the modifiers that go with it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stroke {
     pub code: u32,
-    pub shift: bool,
+    pub mods: u32,
+}
+
+impl Stroke {
+    /// The keys of its modifiers, in the order they are pressed. An X11 window hears the keys, and not the mask.
+    pub fn held(&self) -> Vec<u32> {
+        let keys = [(SHIFT, KEY_LEFTSHIFT), (MOD5 | MOD3, KEY_ALTGR)];
+        keys.into_iter().filter(|(mask, _)| self.mods & mask != 0).map(|(_, key)| key).collect()
+    }
 }
 
 /// The evdev code of a key by command name (`return`, `f5`, `numpad1`, `a`, `comma`…).
@@ -222,26 +226,21 @@ fn keysym_name(c: char) -> String {
     format!("U{:04X}", c as u32)
 }
 
-/// Characters not in the US layout, most used in Spanish first. Those that fit go in the map from the start, because
-/// Hyprland only reads a virtual keyboard's map when it becomes active and changing it mid-text forces creating
-/// another keyboard; the rest enters when text requests it.
+/// Characters not in the US layout, most used in Spanish first. They are in the map from the start, because Hyprland only reads a
+/// virtual keyboard's map when it becomes active and changing it mid-text forces creating another keyboard; the rest enters when text
+/// requests it.
 const COMMON: &str = "ñáéíóú¿¡ÑÁÉÍÓÚü€«»—…“”ºª°Ü‘’·çÇàèìòùÀÈÌÒÙâêîôûÂÊÎÔÛäëïöÄËÏÖ";
 
 fn in_layout(c: char) -> bool {
     c != '\0' && US.iter().any(|k| k.3 == c || k.4 == c)
 }
 
-/// A code that the app can use for a character: fits in XKB and is not from the distribution or extra keys.
-fn is_spare(code: u32) -> bool {
-    (1..=HIGHEST).contains(&code) && !US.iter().any(|k| k.0 == code) && !EXTRA.iter().any(|k| k.0 == code)
-}
-
 pub struct Keymap {
-    /// The evdev codes for characters outside the distribution.
-    slots: Vec<u32>,
-    /// The levels usable in those codes, in order: false for no shift, true for shift.
-    levels: Vec<bool>,
-    /// Those characters: the i goes in `slots[i / niveles]`, at level `levels[i % niveles]`.
+    /// The modifier that AltGr is, or none if there is none to use.
+    altgr: Option<u32>,
+    /// Where the characters outside the layout go: on the keys that type two characters, with AltGr and then with Shift too.
+    places: Vec<Stroke>,
+    /// Those characters, each one in the place with its number.
     dynamic: Vec<char>,
     /// When each of them was last typed, counting them: 0, never.
     used: Vec<u64>,
@@ -251,63 +250,44 @@ pub struct Keymap {
 
 impl Default for Keymap {
     fn default() -> Keymap {
-        Keymap::new(FALLBACK_FREE.to_vec(), &BOTH_LEVELS)
+        Keymap::new(Some(MOD5))
     }
 }
 
 impl Keymap {
-    /// A map with characters in `free` (codes without a symbol in the compositor map) and in `levels`, with the
-    /// common ones that fit.
-    pub fn new(free: Vec<u32>, levels: &[bool]) -> Keymap {
-        let mut slots: Vec<u32> = free.into_iter().filter(|c| is_spare(*c)).collect();
-        slots.sort_unstable();
-        slots.dedup();
-        let mut keymap = Keymap { slots, levels: levels.to_vec(), dynamic: Vec::new(), used: Vec::new(), typed: 0 };
-        keymap.levels.dedup();
-        keymap.dynamic = COMMON.chars().take(keymap.capacity()).collect();
-        keymap.used = vec![0; keymap.dynamic.len()];
-        keymap
+    /// A map that has the common characters, with this modifier as AltGr.
+    pub fn new(altgr: Option<u32>) -> Keymap {
+        let on_each_key = |mods: u32| US.iter().filter(|k| k.4 != '\0').map(move |k| Stroke { code: k.0, mods });
+        let places: Vec<Stroke> = altgr.into_iter().flat_map(|altgr| [altgr, altgr | SHIFT]).flat_map(on_each_key).collect();
+        let dynamic: Vec<char> = COMMON.chars().take(places.len()).collect();
+        Keymap { altgr, places, used: vec![0; dynamic.len()], dynamic, typed: 0 }
     }
 
-    /// How many codes it has for characters outside the distribution.
-    pub fn slots(&self) -> usize {
-        self.slots.len()
+    /// The name of the modifier that AltGr is.
+    pub fn altgr(&self) -> &'static str {
+        match self.altgr {
+            Some(MOD5) => "Mod5",
+            Some(_) => "Mod3",
+            None => "none",
+        }
     }
 
-    /// The levels it uses in those codes (false for no shift, true for shift).
-    pub fn levels(&self) -> &[bool] {
-        &self.levels
-    }
-
-    /// The codes and levels for characters outside the distribution, in one line.
-    pub fn describe(&self) -> String {
-        let codes: Vec<String> = self.slots.iter().map(u32::to_string).collect();
-        let levels: Vec<&str> = self.levels.iter().map(|shift| if *shift { "with shift" } else { "without shift" }).collect();
-        format!(
-            "free codes: {} ({}); levels: {}; room for {} characters",
-            self.slots.len(),
-            codes.join(" "),
-            if levels.is_empty() { "none".to_string() } else { levels.join(" and ") },
-            self.capacity()
-        )
-    }
-
-    fn capacity(&self) -> usize {
-        self.slots.len() * self.levels.len()
+    /// How many characters outside the layout fit in it at once.
+    pub fn capacity(&self) -> usize {
+        self.places.len()
     }
 
     /// How to type `c` with the current map.
     pub fn stroke(&self, c: char) -> Option<Stroke> {
         if c != '\0' {
             if let Some(k) = US.iter().find(|k| k.3 == c) {
-                return Some(Stroke { code: k.0, shift: false });
+                return Some(Stroke { code: k.0, mods: 0 });
             }
             if let Some(k) = US.iter().find(|k| k.4 == c) {
-                return Some(Stroke { code: k.0, shift: true });
+                return Some(Stroke { code: k.0, mods: SHIFT });
             }
         }
-        let per_code = self.levels.len();
-        self.dynamic.iter().position(|d| *d == c).map(|i| Stroke { code: self.slots[i / per_code], shift: self.levels[i % per_code] })
+        self.dynamic.iter().position(|d| *d == c).map(|i| self.places[i])
     }
 
     fn missing(&self, c: char) -> bool {
@@ -359,23 +339,28 @@ impl Keymap {
 
     /// The map in XKB text format.
     pub fn text(&self) -> String {
+        let on = |code: u32, mods: u32| {
+            let place = self.places.iter().position(|p| *p == Stroke { code, mods });
+            place.and_then(|i| self.dynamic.get(i)).map_or_else(|| "NoSymbol".to_string(), |c| keysym_name(*c))
+        };
         let mut keys: Vec<(u32, String)> = Vec::new();
-        for &(code, low, high, _, _) in US {
-            let syms = if high.is_empty() { low.to_string() } else { format!("{low}, {high}") };
-            keys.push((code, format!("[ {syms} ]")));
+        for &(code, low, high, first, second) in US {
+            let body = match self.altgr {
+                // Its type is written: XKB would choose it by the characters, and with some Shift would not give the one that it has to.
+                Some(altgr) if second != '\0' => {
+                    let kind = if first.is_ascii_alphabetic() { "FOUR_LEVEL_SEMIALPHABETIC" } else { "FOUR_LEVEL" };
+                    format!("type= \"{kind}\", symbols[Group1]= [ {low}, {high}, {}, {} ]", on(code, altgr), on(code, altgr | SHIFT))
+                }
+                _ if high.is_empty() => format!("[ {low} ]"),
+                _ => format!("[ {low}, {high} ]"),
+            };
+            keys.push((code, body));
         }
         for (code, sym) in EXTRA {
             keys.push((code, format!("[ {sym} ]")));
         }
-        // Two fixed levels: shift gives the second, regardless of the character. The unused level stays empty.
-        if !self.levels.is_empty() {
-            for (i, chars) in self.dynamic.chunks(self.levels.len()).enumerate() {
-                let mut syms = [String::from("NoSymbol"), String::from("NoSymbol")];
-                for (c, shift) in chars.iter().zip(&self.levels) {
-                    syms[*shift as usize] = keysym_name(*c);
-                }
-                keys.push((self.slots[i], format!("type= \"TWO_LEVEL\", symbols[Group1]= [ {}, {} ]", syms[0], syms[1])));
-            }
+        if self.altgr.is_some() {
+            keys.push((KEY_ALTGR, "[ ISO_Level3_Shift ]".into()));
         }
         let name = crate::brand::TECH;
         let mut out = format!("xkb_keymap {{\nxkb_keycodes \"{name}\" {{\nminimum = 8;\nmaximum = 255;\n");
@@ -392,119 +377,23 @@ impl Keymap {
         out.push_str("modifier_map Control { <I37>, <I105> };\n");
         out.push_str("modifier_map Mod1 { <I64> };\n");
         out.push_str("modifier_map Mod4 { <I133>, <I134> };\n");
+        if self.altgr.is_some() {
+            out.push_str(&format!("modifier_map {} {{ <I{}> }};\n", self.altgr(), KEY_ALTGR + 8));
+        }
         out.push_str("};\n};\n");
         out
     }
 }
 
-/// If an XKB map in text is one of the app (`Keymap::text`), perhaps copied by another program.
-pub fn is_ours(keymap: &str) -> bool {
-    keymap.contains(concat!("xkb_keycodes \"", tech_name!(), "\""))
-}
-
-/// The part of an XKB text map that starts at the `name` section, up to the next section.
-fn section<'a>(keymap: &'a str, name: &str) -> Option<&'a str> {
-    let start = keymap.find(name)?;
-    let rest = &keymap[start + name.len()..];
-    let end = ["xkb_keycodes", "xkb_types", "xkb_compat", "xkb_symbols", "xkb_geometry"]
-        .iter()
-        .filter_map(|n| rest.find(n))
-        .min()
-        .unwrap_or(rest.len());
-    Some(&rest[..end])
-}
-
-/// The evdev codes that a text XKB map (from the compositor) leaves without any symbol, which the app can use. Empty
-/// if the text is unreadable.
-pub fn free_codes(keymap: &str) -> Vec<u32> {
-    use std::collections::{HashMap, HashSet};
-    let (Some(keycodes), Some(symbols)) = (section(keymap, "xkb_keycodes"), section(keymap, "xkb_symbols")) else {
-        return Vec::new();
+/// The modifier to have as AltGr, by the shortcuts of Hyprland (`j/binds`): one that none of them has, alone or with Shift, which is how
+/// the app holds it. A shortcut goes off when its modifiers are the ones that are held, and of one by its code Hyprland 0.56 does not say
+/// which key it is. None, if both are taken.
+pub fn free_altgr(binds: &serde_json::Value) -> Option<u32> {
+    let is_taken = |mods: u32| {
+        let has_them = |bind: &serde_json::Value| bind["modmask"].as_u64() == Some(mods as u64) && bind["mouse"].as_bool() != Some(true);
+        binds.as_array().is_some_and(|all| all.iter().any(has_them))
     };
-    fn name_of(line: &str) -> Option<(String, &str)> {
-        let (_, rest) = line.split_once('<')?;
-        let (name, rest) = rest.split_once('>')?;
-        Some((name.to_string(), rest))
-    }
-    let mut codes: HashMap<String, u32> = HashMap::new();
-    let mut aliases: HashMap<String, String> = HashMap::new();
-    for line in keycodes.lines().map(str::trim) {
-        if let Some(rest) = line.strip_prefix("alias") {
-            if let Some((alias, r)) = name_of(rest) {
-                if let Some((real, _)) = name_of(r) {
-                    aliases.insert(alias, real);
-                }
-            }
-        } else if line.starts_with('<') {
-            if let Some((name, r)) = name_of(line) {
-                if let Ok(code) = r.trim_start_matches([' ', '\t', '=']).trim_end_matches(';').trim().parse::<u32>() {
-                    codes.insert(name, code);
-                }
-            }
-        }
-    }
-    if codes.is_empty() {
-        return Vec::new();
-    }
-    let mut used: HashSet<u32> = HashSet::new();
-    let mut rest = symbols;
-    while let Some(at) = rest.find("key <") {
-        rest = &rest[at + 5..];
-        let Some(close) = rest.find('>') else { break };
-        let name = &rest[..close];
-        let (Some(open), Some(end)) = (rest.find('{'), rest.find('}')) else { break };
-        if end < open {
-            break;
-        }
-        let body = &rest[open + 1..end];
-        let has_symbol = body.split('[').skip(1).any(|list| {
-            list.split(']').next().unwrap_or("").split(',').map(str::trim).any(|s| !s.is_empty() && s != "NoSymbol")
-        });
-        if has_symbol {
-            let real = aliases.get(name).map_or(name, String::as_str);
-            if let Some(code) = codes.get(real) {
-                used.insert(*code);
-            }
-        }
-        rest = &rest[end..];
-    }
-    (9..=HIGHEST + 8).filter(|code| !used.contains(code)).map(|code| code - 8).filter(|code| is_spare(*code)).collect()
-}
-
-/// What Hyprland shortcuts leave for characters outside the distribution.
-#[derive(Debug, PartialEq, Eq)]
-pub struct BindRoom {
-    /// The levels that no shortcut can take: false without caps, true with them.
-    pub levels: Vec<bool>,
-    /// The evdev codes with a dedicated shortcut (the `code:N` entries in the classic configuration).
-    pub codes: Vec<u32>,
-}
-
-/// Reads the Hyprland shortcut list (`j/binds`). Characters are in codes without a symbol in their map, and Hyprland
-/// 0.56 stores each shortcut by configuration code in Lua (`code:N`) as the pair (NoSymbol, N): when comparing, it
-/// only needs the symbol to match, so a key without a symbol triggers all code-based shortcuts that have its same
-/// modifiers (`KeybindManager.cpp`). In the list, they appear with an empty key and code 0. A level with one of them
-/// in its modifiers (none, or Shift) is not used. Blocked modifiers do not count.
-pub fn bind_room(binds: &serde_json::Value) -> BindRoom {
-    let mut taken = [false, false];
-    let mut codes = Vec::new();
-    for bind in binds.as_array().into_iter().flatten() {
-        if bind["mouse"].as_bool().unwrap_or(false) || bind["catch_all"].as_bool().unwrap_or(false) {
-            continue;
-        }
-        let keycode = bind["keycode"].as_u64().unwrap_or(0) as u32;
-        if keycode > 8 {
-            codes.push(keycode - 8);
-        } else if bind["key"].as_str().is_some_and(str::is_empty) {
-            match bind["modmask"].as_u64() {
-                Some(0) => taken[0] = true,
-                Some(m) if m == SHIFT as u64 => taken[1] = true,
-                _ => {}
-            }
-        }
-    }
-    let levels = BOTH_LEVELS.into_iter().filter(|shift| !taken[*shift as usize]).collect();
-    BindRoom { levels, codes }
+    [MOD5, MOD3].into_iter().find(|altgr| !is_taken(*altgr) && !is_taken(altgr | SHIFT))
 }
 
 #[cfg(test)]
@@ -514,11 +403,11 @@ mod tests {
     #[test]
     fn ascii_uses_the_us_layout() {
         let k = Keymap::default();
-        assert_eq!(k.stroke('a'), Some(Stroke { code: 30, shift: false }));
-        assert_eq!(k.stroke('A'), Some(Stroke { code: 30, shift: true }));
-        assert_eq!(k.stroke('?'), Some(Stroke { code: 53, shift: true }));
-        assert_eq!(k.stroke('\n'), Some(Stroke { code: 28, shift: false }));
-        assert_eq!(k.stroke(' '), Some(Stroke { code: 57, shift: false }));
+        assert_eq!(k.stroke('a'), Some(Stroke { code: 30, mods: 0 }));
+        assert_eq!(k.stroke('A'), Some(Stroke { code: 30, mods: SHIFT }));
+        assert_eq!(k.stroke('?'), Some(Stroke { code: 53, mods: SHIFT }));
+        assert_eq!(k.stroke('\n'), Some(Stroke { code: 28, mods: 0 }));
+        assert_eq!(k.stroke(' '), Some(Stroke { code: 57, mods: 0 }));
     }
 
     /// The code of a real keyboard, and its symbol, which is what the shortcuts of the compositor look for.
@@ -529,64 +418,92 @@ mod tests {
     }
 
     #[test]
-    fn spanish_is_in_the_map_from_the_start() {
+    fn what_is_common_is_in_the_map_from_the_start() {
         let k = Keymap::default();
-        // Two per code: the second, with caps.
-        assert_eq!(k.stroke('ñ'), Some(Stroke { code: 89, shift: false }));
-        assert_eq!(k.stroke('á'), Some(Stroke { code: 89, shift: true }));
-        for c in "ñandú € ¿qué tal? «Él» — Ñ á é í ó ú ü".chars() {
-            assert!(k.stroke(c).is_some(), "{c}");
-        }
+        assert!(COMMON.chars().chain("ñandú € ¿qué tal? «Él» — Ñ á é í ó ú ü".chars()).all(|c| k.stroke(c).is_some()));
+        // With AltGr, on the first key; and with Shift too, once they are all taken.
+        assert_eq!(k.stroke('ñ'), Some(Stroke { code: 2, mods: MOD5 }));
+        assert_eq!(k.stroke('á'), Some(Stroke { code: 3, mods: MOD5 }));
+        assert_eq!(k.stroke('Ê'), Some(Stroke { code: 2, mods: MOD5 | SHIFT }));
+        assert_eq!(k.stroke('ñ').unwrap().held(), [KEY_ALTGR]);
+        assert_eq!(k.stroke('Ê').unwrap().held(), [KEY_LEFTSHIFT, KEY_ALTGR]);
+        assert_eq!((k.stroke('A').unwrap().held(), k.stroke('a').unwrap().held()), (vec![KEY_LEFTSHIFT], vec![]));
+        // The layout stays under them, and only the keys that type two characters have more.
         let text = k.text();
-        assert!(text.contains("key <I97> { type= \"TWO_LEVEL\", symbols[Group1]= [ U00F1, U00E1 ] };"), "{text}");
-        assert!(text.contains("key <I38> { [ a, A ] };"));
+        assert!(text.contains("key <I10> { type= \"FOUR_LEVEL\", symbols[Group1]= [ 1, exclam, U00F1, U00CA ] };"), "{text}");
+        assert!(text.contains("key <I24> { type= \"FOUR_LEVEL_SEMIALPHABETIC\", symbols[Group1]= [ q, Q, U00D3, NoSymbol ] };"), "{text}");
+        assert!(text.contains("key <I61> { type= \"FOUR_LEVEL\", symbols[Group1]= [ slash, question, U00C2, NoSymbol ] };"), "{text}");
+        assert!(text.contains("key <I23> { [ Tab, ISO_Left_Tab ] };") && text.contains("key <I65> { [ space ] };"), "{text}");
+        assert!(text.contains("key <I92> { [ ISO_Level3_Shift ] };") && text.contains("modifier_map Mod5 { <I92> };"), "{text}");
         assert!(text.contains("modifier_map Control { <I37>, <I105> };"));
+    }
+
+    /// Up to its version 159, Chromium throws away a key that is on none of the keyboards that it knows, with what it types. All the
+    /// programs that are made with it, too, and those stay in the old ones for years.
+    #[test]
+    fn what_is_not_in_the_layout_goes_on_a_key_that_every_program_knows() {
+        let mut k = Keymap::default();
+        let more: String = ('α'..='ω').chain('а'..='я').chain('぀'..='ゟ').collect();
+        for text in [COMMON, &more, COMMON] {
+            let text: Vec<char> = text.chars().collect();
+            for (i, c) in text.iter().enumerate() {
+                k.make_room_for(&text[i..]);
+                let code = k.stroke(*c).unwrap().code;
+                assert!(matches!(code, 2..=13 | 16..=27 | 30..=41 | 43..=53), "{c} is on key {code}");
+            }
+        }
     }
 
     #[test]
     fn the_rest_of_a_text_gets_room_at_once() {
         let mut k = Keymap::default();
-        let text: Vec<char> = "ßx łß Ω".chars().collect();
+        let free = k.capacity() - COMMON.chars().count();
+        // First, where there was nothing.
+        let first: Vec<char> = (0..free as u32).map(|i| char::from_u32(0x4E00 + i).unwrap()).collect();
+        assert!(k.make_room_for(&first));
+        assert!(first.iter().chain(&COMMON.chars().collect::<Vec<_>>()).all(|c| k.stroke(*c).is_some()));
+        assert_eq!(k.stroke(first[free - 1]), Some(Stroke { code: 53, mods: MOD5 | SHIFT }));
+        // Then, where the least common ones were, of those that nobody had typed. The others do not move.
+        first.iter().for_each(|c| assert!(!k.make_room_for(&[*c])));
+        let (last, before) = (k.stroke('Ö'), k.stroke('Ï'));
+        let text: Vec<char> = "ßx łß".chars().collect();
         assert!(k.make_room_for(&text));
-        // Where the least common ones were, which nobody had typed. The others do not move.
-        assert_eq!(k.stroke('ß'), Some(Stroke { code: 240, shift: true }));
-        assert_eq!(k.stroke('ł'), Some(Stroke { code: 240, shift: false }));
-        assert_eq!(k.stroke('Ω'), Some(Stroke { code: 222, shift: true }));
-        assert_eq!((k.stroke('’'), k.stroke('‘'), k.stroke('Ü')), (None, None, None));
-        assert_eq!(k.stroke('ñ'), Some(Stroke { code: 89, shift: false }));
+        assert_eq!((k.stroke('ß'), k.stroke('ł')), (last, before));
+        assert_eq!((k.stroke('Ö'), k.stroke('Ï')), (None, None));
+        assert_eq!(k.stroke('ñ'), Some(Stroke { code: 2, mods: MOD5 }));
+        assert!(k.text().contains("U00DF") && !k.text().contains("U00D6"), "{}", k.text());
         // What can already be typed does not change the map.
         assert!(!k.make_room_for(&text));
         assert!(!k.make_room_for(&['x', 'Ж']));
         assert!(!k.make_room_for(&[]));
-        assert!(k.text().contains("key <I230> { type= \"TWO_LEVEL\", symbols[Group1]= [ U00B0, U03A9 ] };"), "{}", k.text());
     }
 
     /// An X11 window looks for a key in the map that there is when it gets to it, which can already be the next one. What was typed just
     /// before has to be the same in both.
     #[test]
     fn a_new_map_leaves_what_was_just_typed_where_it_was() {
-        let text: Vec<char> = "¿Qué? 🇪🇸🇫🇷🇪🇸 ñandú «ß» 🐶🐱🐭🐹🐰🦊🐻🐼🐨🐯🦁🐮 ¡Ángel! 🍎🍌🍇🍓🥑🌶🍕🍩🍪🎂🍫🍿 5 €".chars().collect();
-        for levels in [&BOTH_LEVELS[..], &[true]] {
-            let mut k = Keymap::new(FALLBACK_FREE.to_vec(), levels);
-            let (mut typed, mut maps) = (Vec::new(), 0);
-            // As the app does it: in pieces of eight, and each character in its turn.
-            for piece in text.chunks(8) {
-                for i in 0..piece.len() {
-                    maps += k.make_room_for(&piece[i..]) as usize;
-                    for (c, stroke) in typed.iter().rev().take(k.capacity() - 8) {
-                        assert_eq!(k.stroke(*c), Some(*stroke), "{c} before {:?}", piece[i]);
-                    }
-                    typed.push((piece[i], k.stroke(piece[i]).unwrap()));
+        let some = "¿Qué? 🇪🇸🇫🇷🇪🇸 ñandú «ß» 🐶🐱🐭🐹🐰🦊🐻🐼🐨🐯🦁🐮 ¡Ángel! 🍎🍌🍇🍓🥑🌶🍕🍩🍪🎂🍫🍿 5 €";
+        let text: Vec<char> = some.chars().chain('一'..='丿').chain(some.chars()).collect();
+        let mut k = Keymap::default();
+        let (mut typed, mut maps) = (Vec::new(), 0);
+        // As the app does it: in pieces of eight, and each character in its turn.
+        for piece in text.chunks(8) {
+            for i in 0..piece.len() {
+                maps += k.make_room_for(&piece[i..]) as usize;
+                for (c, stroke) in typed.iter().rev().take(k.capacity() - 8) {
+                    assert_eq!(k.stroke(*c), Some(*stroke), "{c} before {:?}", piece[i]);
                 }
+                typed.push((piece[i], k.stroke(piece[i]).unwrap()));
             }
-            assert!(maps > 3, "{maps}");
         }
+        assert!(maps > 3, "{maps}");
     }
 
     #[test]
     fn a_long_text_takes_the_map_in_turns() {
         let mut k = Keymap::default();
-        let room = FALLBACK_FREE.len() * 2;
+        let room = k.capacity();
+        assert_eq!(room, 94, "two for each of the keys that type two characters");
         let many: Vec<char> = (0..200).map(|i| char::from_u32(0x4E00 + i).unwrap()).collect();
         // It fits what there is room for, and the rest waits for another map.
         assert!(k.make_room_for(&many));
@@ -602,61 +519,27 @@ mod tests {
         assert!(k.stroke('ñ').is_some());
     }
 
+    /// Hyprland compares the modifiers that are down with the ones of each shortcut, and they have to be the same.
     #[test]
-    fn only_codes_without_a_symbol_in_the_compositor_map_are_used() {
-        // The Omarchy (latam) map, extracted with `xkbcli compile-keymap --layout latam` (xkeyboard-config, MIT).
-        let latam = include_str!("testdata/latam.xkb");
-        assert_eq!(free_codes(latam), FALLBACK_FREE.to_vec());
-        // A manual map: with aliases, NoSymbol, and keys on multiple lines.
-        let small = "xkb_keymap {\nxkb_keycodes \"test\" {\n\tminimum = 8;\n\tmaximum = 255;\n\t<ESC> = 9;\n\t<I97> = 97;\n\
-\t<I149> = 149;\n\t<I198> = 198;\n\t<FK21> = 199;\n\talias <MICM> = <I198>;\n\tindicator 1 = \"Caps Lock\";\n};\n\
-xkb_types \"complete\" { };\nxkb_compatibility \"complete\" { };\nxkb_symbols \"pc+us\" {\n\
-\tkey <ESC> {\t[ Escape ] };\n\tkey <I149> {\t[ NoSymbol ] };\n\tkey <MICM> {\t[ XF86AudioMicMute ] };\n\
-\tkey <FK21> {\n\t\ttype= \"ONE_LEVEL\",\n\t\tsymbols[Group1]= [ XF86TouchpadToggle ]\n\t};\n\
-\tmodifier_map Mod4 { <I149> };\n};\n};\n";
-        let free = free_codes(small);
-        assert!(free.contains(&89) && free.contains(&141), "{free:?}");
-        assert!(!free.contains(&190) && !free.contains(&191), "{free:?}");
-        assert!(!free.contains(&1), "Esc belongs to the layout");
-        assert_eq!(free_codes("not a map"), Vec::<u32>::new());
-        // The map of the app keyboard is not the compositor's.
-        assert!(is_ours(&Keymap::default().text()));
-        assert!(!is_ours(latam));
-        // With the compositor's free codes, the map uses them in order.
-        let k = Keymap::new(vec![141, 89, 1, 300], &BOTH_LEVELS);
-        assert_eq!(k.slots(), 2);
-        assert_eq!(k.stroke('ñ'), Some(Stroke { code: 89, shift: false }));
-    }
-
-    #[test]
-    fn a_level_that_a_bind_by_code_could_take_is_not_used() {
-        // Like in Omarchy: Lua shortcuts by code (empty key, code 0), with Super and nothing else; one by name with
-        // nothing else, one from the mouse, and one from the classic configuration code.
-        let binds = serde_json::json!([
-            {"modmask": 64, "key": "", "keycode": 0, "mouse": false, "catch_all": false, "submap": ""},
-            {"modmask": 0, "key": "", "keycode": 0, "mouse": false, "catch_all": false, "submap": ""},
-            {"modmask": 0, "key": "XF86AudioMicMute", "keycode": 0, "mouse": false, "catch_all": false, "submap": ""},
-            {"modmask": 1, "key": "mouse:272", "keycode": 0, "mouse": true, "catch_all": false, "submap": ""},
-            {"modmask": 1, "key": "", "keycode": 105, "mouse": false, "catch_all": false, "submap": ""}
-        ]);
-        let room = bind_room(&binds);
-        assert_eq!(room, BindRoom { levels: vec![true], codes: vec![97] });
-        // Uppercase only: one character per code, on the second level.
-        let k = Keymap::new(FALLBACK_FREE.to_vec(), &room.levels);
-        assert_eq!(k.stroke('ñ'), Some(Stroke { code: 89, shift: true }));
-        assert_eq!(k.stroke('á'), Some(Stroke { code: 95, shift: true }));
-        assert!(k.text().contains("key <I97> { type= \"TWO_LEVEL\", symbols[Group1]= [ NoSymbol, U00F1 ] };"), "{}", k.text());
-        let mut k = k;
-        let many: Vec<char> = (0..40).map(|i| char::from_u32(0x4E00 + i).unwrap()).collect();
-        assert!(k.make_room_for(&many));
-        assert!(k.stroke(many[13]).is_some());
-        assert_eq!(k.stroke(many[14]), None);
-        // Without such shortcuts, both levels; with both taken, none.
-        assert_eq!(bind_room(&serde_json::json!([])).levels, BOTH_LEVELS.to_vec());
-        let both = serde_json::json!([{"modmask": 0, "key": "", "keycode": 0}, {"modmask": 1, "key": "", "keycode": 0}]);
-        let k = Keymap::new(FALLBACK_FREE.to_vec(), &bind_room(&both).levels);
-        assert_eq!(k.stroke('ñ'), None);
-        assert!(k.text().contains("key <I38> { [ a, A ] };"));
+    fn a_shortcut_with_altgr_does_not_go_off_with_what_is_typed() {
+        let bind = |modmask: u32, key: &str| serde_json::json!({"modmask": modmask, "key": key, "keycode": 0, "mouse": key.starts_with("mouse:"), "submap": ""});
+        // As in Omarchy: by code in Lua, which says neither its key nor its code, with Super and alone; by name; and of the mouse.
+        let usual = [bind(64, ""), bind(0, ""), bind(1, ""), bind(0, "XF86AudioMicMute"), bind(5, "u"), bind(64 | MOD5, "h"), bind(MOD5, "mouse:272")];
+        let with = |more: &[serde_json::Value]| free_altgr(&serde_json::Value::Array([&usual, more].concat()));
+        assert_eq!(with(&[]), Some(MOD5));
+        for of_altgr in [bind(MOD5, "h"), bind(MOD5 | SHIFT, "H"), bind(MOD5, ""), bind(MOD5, "ntilde")] {
+            let other = with(&[of_altgr.clone()]);
+            assert_eq!(other, Some(MOD3), "{of_altgr}");
+            let k = Keymap::new(other);
+            assert_eq!(k.stroke('ñ'), Some(Stroke { code: 2, mods: MOD3 }));
+            assert_eq!(k.stroke('Ê').unwrap().held(), [KEY_LEFTSHIFT, KEY_ALTGR]);
+            assert!(k.text().contains("modifier_map Mod3 { <I92> };") && !k.text().contains("Mod5"), "{}", k.text());
+            // With none left, better a letter that is missing than a shortcut that goes off.
+            assert_eq!(with(&[of_altgr, bind(MOD3 | SHIFT, "x")]), None);
+        }
+        let mut k = Keymap::new(None);
+        assert!(!k.make_room_for(&['ñ']) && k.stroke('ñ').is_none() && k.stroke('A').is_some());
+        assert!(k.text().contains("key <I38> { [ a, A ] };") && !k.text().contains("<I92>"), "{}", k.text());
     }
 
     #[test]

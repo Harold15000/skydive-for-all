@@ -8,8 +8,8 @@ use std::sync::atomic::AtomicUsize;
 use serde_json::json;
 
 use super::*;
-use crate::linux::input::keymap_in;
-use crate::linux::keymap::{FALLBACK_FREE, Keymap};
+use crate::linux::input::keymap_on;
+use crate::linux::keymap::Keymap;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Version {
@@ -69,6 +69,7 @@ impl Hyprland {
         for part in keys.split('+').map(str::trim) {
             match (part, part.strip_prefix("code:")) {
                 ("CTRL", _) => modmask |= 4,
+                ("MOD5", _) => modmask |= 128,
                 (_, Some(number)) => code = number.parse().unwrap(),
                 _ => name = part.to_string(),
             }
@@ -151,10 +152,20 @@ impl Hyprland {
         list.iter().filter(|p| p.submap.is_empty() && p.modmask == mask && is_key(p)).map(|p| p.description.clone()).collect()
     }
 
-    /// What goes off when the app types this with this map. In the one of Hyprland, those keys have no name.
+    /// What goes off when the app types this with this map: with the keys that are held, and with the one of each character. One that
+    /// no keyboard has is without a name in the layout of Hyprland.
     fn typed(&self, map: &Keymap, text: &str) -> Vec<String> {
-        let stroke = |c: char| map.stroke(c).unwrap_or_else(|| panic!("no key for {c}"));
-        text.chars().map(stroke).flat_map(|s| self.press_with(s.shift as i64, ("", s.code as i64 + 8, 0))).collect()
+        let press = |held: u32, code: u32| {
+            let name = if matches!(code, 2..=13 | 16..=27 | 30..=54 | 57 | 84) { "one of the layout" } else { "" };
+            self.press_with(held as i64, (name, code as i64 + 8, 0))
+        };
+        let mut off = Vec::new();
+        for c in text.chars() {
+            let stroke = map.stroke(c).unwrap_or_else(|| panic!("no key for {c}"));
+            stroke.held().into_iter().for_each(|key| off.extend(press(0, key)));
+            off.extend(press(stroke.mods, stroke.code));
+        }
+        off
     }
 
     fn all(&self) -> Vec<String> {
@@ -203,7 +214,6 @@ fn watcher(version: Version, talk: Option<(TalkKey, bool)>) -> (Arc<Hyprland>, U
         dialect: Mutex::new(None),
         talk: Mutex::new(talk),
         installing: Mutex::new(()),
-        installed: AtomicU64::new(0),
         plan: Mutex::new(TalkPlan::Seen),
         unheard: AtomicBool::new(false),
         takes_none: AtomicBool::new(false),
@@ -347,23 +357,24 @@ fn a_shortcut_of_the_user_on_right_ctrl_is_told_and_stays() {
     assert_eq!(hyprland.press(RIGHT_CTRL).len(), 1);
 }
 
-/// The characters that are not on the keyboard go on keys without a name, which until 0.56 set off any shortcut by its code.
+/// Until 0.56, a key without a name in the layout sets off any shortcut by its code, which can be the talk key. The characters that are
+/// not on the keyboard do not go on any of those, nor where the shortcuts of the user are.
 #[test]
-fn what_the_app_types_is_not_heard_as_the_talk_key() {
-    // Codes of evdev without a symbol, and the one of F13, which some keyboards leave without it too.
-    let free = [&FALLBACK_FREE[..], &[183]].concat();
-    let text = "ñúé¿¡Éíóáü";
+fn what_the_app_types_sets_off_no_shortcut() {
+    let text = "ñúé¿¡Éíóáü ÊËÏÖ Aa1!";
     for version in [Version::Lua56, Version::Lua57] {
         let (hyprland, watch) = watcher(version, TALK);
         assert_eq!(watch.install_permanent(), Ok(()));
-        let (first, made_with) = (keymap_in(&free, &watch.compositor), watch.shortcuts());
-        assert!(hyprland.typed(&first, text).is_empty(), "{version:?}");
+        let map = keymap_on(&watch.compositor);
+        assert!(hyprland.typed(&map, text).is_empty(), "{version:?}");
+        // With another talk key, chosen while the app runs.
         watch.set_talk_key(Some((TalkKey::F(13), true)));
-        if version == Version::Lua56 {
-            assert!(!hyprland.typed(&first, text).is_empty(), "with the map of before it is");
-        }
-        assert_ne!(watch.shortcuts(), made_with);
-        assert!(hyprland.typed(&keymap_in(&free, &watch.compositor), text).is_empty(), "{version:?}");
+        assert!(hyprland.typed(&map, text).is_empty(), "{version:?}");
+        assert_eq!(hyprland.press(("", 97, 0)).is_empty(), version != Version::Lua56, "a key without a name does");
+        // One of the user with AltGr, by its code.
+        hyprland.bind("MOD5 + code:10", "Mine");
+        assert_eq!(hyprland.typed(&map, "ñ"), ["Mine"], "{version:?}");
+        assert!(hyprland.typed(&keymap_on(&watch.compositor), text).is_empty(), "{version:?}");
     }
 }
 
