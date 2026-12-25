@@ -11,6 +11,7 @@ pub mod known;
 mod object;
 mod plain;
 pub mod print;
+pub mod rows;
 mod sheet;
 #[cfg(test)]
 mod turns;

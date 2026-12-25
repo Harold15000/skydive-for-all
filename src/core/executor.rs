@@ -10,6 +10,7 @@ use super::commands::{ClickKind, Command, Direction, KeyChord, Step, is_newline}
 use super::desktop::{AppLaunch, Desktop, Opening, Outcome, Refusal};
 use super::gate::{Gate, InputAction, InputSink};
 use super::geometry::{Geometry, Point, Rect};
+use super::glue::rows;
 use super::motion::{ECHO_MS, Moving, WINDOW_MS};
 use super::os::Os;
 use super::rejection::Rejection;
@@ -228,6 +229,8 @@ pub struct Executor {
     acted: VecDeque<f64>,
     /// What was under the last points where action was attempted.
     readings: VecDeque<Reading>,
+    /// Knows if another row of a list has come to the target: round their buttons, all of them look the same.
+    rows: rows::Guard,
 }
 
 /// What accessibility said about a point (in the model image) and when.
@@ -388,6 +391,7 @@ impl Executor {
             held_at: Point::default(),
             acted: VecDeque::new(),
             readings: VecDeque::new(),
+            rows: rows::Guard::default(),
         }
     }
 
@@ -1257,6 +1261,14 @@ where it should be",
             let top = window_top(point, &seen);
             let verdict = quick_check(&ctx.frame, &latest, p, top, found.top.as_ref(), &moving, &hidden);
             match verdict {
+                Verdict::Clear(_)
+                    if step.pressed_at() == Some(p)
+                        && self.rows.refuses(&ctx.frame, latest.clone(), p, found.top.map(|w| w.bounds), || self.desktop.pointer()) =>
+                {
+                    self.guard_ms = Some(now_ms() - started);
+                    let message = "the list has moved and another row is at the target; look at the new image";
+                    return Err(fail("stale", message, Rejection::StaleTarget));
+                }
                 Verdict::Clear(f) => worst = worst.max(f),
                 Verdict::Moving(f) if other_page => {
                     self.guard_ms = Some(now_ms() - started);
@@ -2379,6 +2391,44 @@ mod tests {
         let outcome = exec.perform(&step, &ctx);
         assert!(outcome.ran(), "{outcome:?}");
         assert_eq!(rec.0.lock().unwrap().as_slice(), &[InputAction::Click(Point::new(100.0, 50.0), 1)]);
+    }
+
+    /// A list where each row has something else written, and all of them the same button. `first`: the number of the one at the top.
+    fn rows(first: u32) -> Arc<Frame> {
+        let mut image = Bgra::filled(400, 200, 240, 240, 240);
+        for i in 0..10 {
+            let y = 20.0 * f64::from(i) + 4.0;
+            let what = (first + i) * 7;
+            for bit in (0..5).filter(|bit| (what >> bit) & 1 == 1) {
+                image.fill_rect(Rect::new(40.0 + 14.0 * f64::from(bit), y, 8.0, 12.0), 30, 30, 30);
+            }
+            image.fill_rect(Rect::new(320.0, y, 40.0, 12.0), 200, 90, 60);
+        }
+        Arc::new(Frame::from_image(image, DISPLAY, now_ms()))
+    }
+
+    /// Regression case: «delete this message», and another one comes in before the click. The button is still there, but it is the
+    /// one of the message that was above, and that was the one that went.
+    #[test]
+    fn a_click_in_a_list_is_for_the_row_that_the_model_saw() {
+        let (mut exec, rec, frames, ctx) = setup(7);
+        let mut does = |what: &str, seen: &Arc<Frame>, now: &Arc<Frame>| {
+            *frames.0.lock().unwrap() = Some(now.clone());
+            exec.perform(&Step::parse(what).unwrap(), &StepContext { frame: seen.clone(), ..ctx.clone() })
+        };
+        let (before, after) = (rows(5), rows(4));
+        // Nothing is pressed yet.
+        assert!(does("move 340 90", &before, &after).ran());
+        let outcome = does("click 340 90", &before, &after);
+        assert_eq!(outcome.code(), Some("stale"), "{outcome:?}");
+        // It looks again, and now that is the one below.
+        assert!(does("click 340 110", &after, &after).ran());
+        // Beside a list that does not stop, as a log, there can be a button that does not move: if the model still wants it, it is it.
+        let more = [rows(9), rows(8), rows(7), rows(6)];
+        assert_eq!(does("click 340 30", &more[0], &more[1]).code(), Some("stale"));
+        assert!(does("click 340 30", &more[1], &more[2]).ran());
+        assert!(does("click 340 30", &more[2], &more[3]).ran());
+        assert_eq!(rec.0.lock().unwrap().len(), 4);
     }
 
     #[test]

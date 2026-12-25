@@ -1,6 +1,7 @@
 //! What was in a place when somebody pointed at it, and where that is in a later image of the same monitor: until they end the
 //! sentence the page may move, and then there is another thing in that place.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use super::print::{By, LEAST_STEP, Light, Print, SHRINK, Skips, Small, edges, whole};
@@ -27,8 +28,10 @@ const STILL: f64 = 0.8;
 const CARET: f64 = 3.0;
 /// The row of a list that is under the pointer, or that is chosen, is this much darker or brighter than the others, at the most.
 const LIT: i32 = 40;
-/// The points of the ground of something that are looked at to know how much brighter it is now.
+/// The points of the ground of something that are looked at to know how much brighter it is now, and the ones of what is written on
+/// it to know that it is not there.
 const GROUND: usize = 64;
+const INK: usize = 16;
 
 /// Where something that was seen in an image is in a later one.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -83,9 +86,9 @@ impl Known {
         // Some words do, and a picture. But a button can be the same in other rows, or only show in the one that is under the pointer.
         let is_small = !own.is_only || own.area.w.max(own.area.h) <= NEXT * sharp;
         let line = Rect::new(0.0, own.area.y, f64::from(size.0), own.area.h);
-        let row = is_small.then(|| Patch::of(&seen.image, line, &is_drawn));
+        let row = is_small.then(|| Patch::of(&*seen.image, line, &is_drawn));
         // A row only gets another ground when the pointer comes to it.
-        let was = before.filter(|b| !own.inside.is_at(&b.image, (0, 0))).zip(own.print.as_ref());
+        let was = before.filter(|b| !own.inside.is_at(&*b.image, (0, 0))).zip(own.print.as_ref());
         let is_alive = was.and_then(|(before, print)| print.core_at(&before.image, &[], (0, 0))).is_some_and(|like| like < SAME);
         let mut all = Small::of(&seen.image);
         all.px.iter_mut().for_each(|p| *p = (*p).max(1));
@@ -109,10 +112,10 @@ impl Known {
         }
         // The same around it, if this much brighter or darker is still the same.
         let is_around = |now: &Small, lit: i32| self.around(now, FAINT + lit, 0.0, AROUND * self.point).into_iter().all(|part| part < SOME);
-        if self.own.inside.is_at(&image, (0, 0)) {
+        if self.own.inside.is_at(&*image, (0, 0)) {
             let Some(row) = &self.row else { return Whereabouts::There };
             // Which one it is, the rest of its row says, and what is around it.
-            let lit = self.own.inside.lit(&image, (0, 0));
+            let lit = self.own.inside.lit(&*image, (0, 0));
             let is_row = row.columns_changed(&image, lit) as f64 <= CARET * self.point;
             return if is_row && is_around(&Small::of(&image), lit) { Whereabouts::There } else { Whereabouts::Changed };
         }
@@ -267,7 +270,7 @@ fn most_common(px: impl Iterator<Item = u8>) -> i32 {
 }
 
 /// The brightness of what was inside, without its border: with it go pieces of its neighbours. 0: the app itself had drawn there.
-struct Patch {
+pub(super) struct Patch {
     x: i32,
     y: i32,
     w: i32,
@@ -277,8 +280,8 @@ struct Patch {
 }
 
 impl Patch {
-    fn of(image: &Bgra, area: Rect, skips: Skips) -> Patch {
-        let (w, h) = Light::size(image);
+    pub(super) fn of(image: &impl Light, area: Rect, skips: Skips) -> Patch {
+        let (w, h) = image.size();
         let (x, y) = ((area.x as i32).clamp(0, w), (area.y as i32).clamp(0, h));
         let (right, bottom) = ((area.max_x() as i32).clamp(x, w), (area.max_y() as i32).clamp(y, h));
         let of = |x: i32, y: i32| if skips(x, y) { 0 } else { image.at(x, y).max(1) as u8 };
@@ -292,7 +295,7 @@ impl Patch {
 
     /// Nothing in it says where it is, or almost nothing. Each of its lines is all of the same brightness, as where a row ends and the
     /// next one begins, or each of its columns.
-    fn is_plain(&self) -> bool {
+    pub(super) fn is_plain(&self) -> bool {
         let across = (self.w as usize).max(1);
         let high = self.px.len() / across;
         // So many lines, this far one from the other, and in each one so many pixels, this far one from the other.
@@ -309,7 +312,7 @@ impl Patch {
 
     /// How much brighter or darker than it was what it is on would be, if it is `by` further. In almost all of it: in two rows, one
     /// can be lit.
-    fn lit(&self, image: &Bgra, by: By) -> i32 {
+    fn lit(&self, image: &impl Light, by: By) -> i32 {
         let change = |i: &usize| self.now(image, *i, by).map(|is| (is - i32::from(self.px[*i])).abs());
         let mut all: Vec<i32> = self.ground.iter().filter_map(change).collect();
         all.sort_unstable();
@@ -318,13 +321,36 @@ impl Patch {
 
     /// It is there, pixel by pixel, `by` further than it was. The row under the pointer has another ground, and then a pixel can change
     /// as much as the ground does: no more than what is written in it.
-    fn is_at(&self, image: &Bgra, by: By) -> bool {
+    pub(super) fn is_at(&self, image: &impl Light, by: By) -> bool {
         let lit = self.lit(image, by);
         if lit > LIT || self.changed(image, by, lit).nth(ODD_PIXELS).is_some() {
             return false;
         }
         let is_seen = |i: &usize| self.px[*i] != 0 && self.now(image, *i, by).is_some();
         2 * (0..self.px.len()).filter(is_seen).count() >= self.px.len()
+    }
+
+    /// How far up or down it is as well in an image, between those lines of it and no closer than `least`. Where it can be a line up or
+    /// down too, that is only one place.
+    pub(super) fn places<'a>(&'a self, image: &'a impl Light, lines: &Range<i32>, least: i32) -> impl Iterator<Item = i32> + 'a {
+        let ground = self.ground.first().map_or(0, |i| i32::from(self.px[*i]));
+        let ink = |least: i32| {
+            let is_ink = |i: &usize| self.px[*i] != 0 && (i32::from(self.px[*i]) - ground).abs() >= least;
+            (0..self.px.len()).filter(is_ink).collect::<Vec<usize>>()
+        };
+        // With some of what is written in it, it is soon known that it is not there.
+        let strong = ink(2 * (LIT + LEAST_STEP));
+        let ink = if strong.len() < INK { ink(LEAST_STEP) } else { strong };
+        let some: Vec<usize> = ink.iter().step_by(ink.len().div_ceil(INK).max(1)).copied().collect();
+        let is_like = |i: &usize, by: i32| {
+            self.now(image, *i, (0, by)).is_some_and(|is| (is - i32::from(self.px[*i])).abs() < LIT + LEAST_STEP)
+        };
+        let may_be = move |by: &i32| 2 * some.iter().filter(|i| is_like(i, *by)).count() >= some.len();
+        let high = self.px.len() as i32 / self.w.max(1);
+        let all = lines.start - self.y..=lines.end - self.y - high;
+        let mut last = None;
+        let is_new = move |by: &i32| last.replace(*by) != Some(*by - 1);
+        all.filter(move |by| by.abs() >= least).filter(may_be).filter(|by| self.is_at(image, (0, *by))).filter(is_new)
     }
 
     /// In how many of its columns something is not as it was.
@@ -338,7 +364,7 @@ impl Patch {
     /// The pixels that are not the same ones, `by` further than they were, if this much brighter or darker is still the same. Where
     /// the rows of a page are not a whole number of pixels high, each thing of a row goes to the closest one: a pixel can be the one
     /// above or below, if that is so in both images.
-    fn changed(&self, image: &Bgra, by: By, lit: i32) -> impl Iterator<Item = usize> {
+    fn changed(&self, image: &impl Light, by: By, lit: i32) -> impl Iterator<Item = usize> {
         let is_like = move |was: u8, is: i32| (is - i32::from(was)).abs() < lit + LEAST_STEP;
         // Of what is out of it, or under a drawing of the app, nobody knows.
         let was_like = move |i: usize, is: i32| self.px.get(i).is_none_or(|was| *was == 0 || is_like(*was, is));
@@ -351,8 +377,8 @@ impl Patch {
     }
 
     /// What is now in the place of one of its pixels, `by` further. None out of the image.
-    fn now(&self, image: &Bgra, i: usize, by: By) -> Option<i32> {
-        let (w, h) = Light::size(image);
+    fn now(&self, image: &impl Light, i: usize, by: By) -> Option<i32> {
+        let (w, h) = image.size();
         let (x, y) = (self.x + by.0 + i as i32 % self.w, self.y + by.1 + i as i32 / self.w);
         ((0..w).contains(&x) && (0..h).contains(&y)).then(|| image.at(x, y))
     }

@@ -79,7 +79,7 @@ impl Light for Bgra {
     }
 }
 
-/// An image `SHRINK` times smaller, only with its brightness.
+/// An image `SHRINK` times smaller, or a piece of it, only with its brightness.
 pub struct Small {
     pub w: i32,
     pub h: i32,
