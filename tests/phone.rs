@@ -595,6 +595,8 @@ fn told_to_stop_what_has_not_begun_never_begins() {
         let before = app.fake.orders().len();
         app.begin(&script);
         assert!(app.fake.wait_for_orders(before + 2));
+        // By then there is more waiting for its turn.
+        wait(80);
         app.ctl(&["stop"]);
         let stopped = Instant::now();
         let end = app.end();

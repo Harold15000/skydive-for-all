@@ -46,6 +46,7 @@ pub fn bench_with(also: impl FnOnce(&mut fake::Phone)) -> Bench {
     let address = Address { place: Place::Local(fake.port()), token: fake.token().into(), apps: Vec::new(), file: None };
     let phone = connect(address, &Log::none()).unwrap();
     let gate = Arc::new(Gate::new());
+    gate.tell(phone.sink.clone());
     let run = gate.advance(false, false);
     gate.accept(run);
     let exec = Executor::new(phone.sink.clone(), gate.clone(), phone.desktop.clone(), phone.frames.clone(), Os::Mac);

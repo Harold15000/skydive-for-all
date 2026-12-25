@@ -53,22 +53,26 @@ struct State {
     accepted: Option<u64>,
     /// The mouse button that the app holds: which one and where to release it.
     release_drag: Option<(Arc<dyn InputSink>, Point)>,
-    /// Where the last event was sent.
+    /// Who is told that what was sent is not wanted any more.
     sink: Option<Arc<dyn InputSink>>,
 }
 
 impl State {
+    fn forget(&self) {
+        if let Some(sink) = &self.sink {
+            sink.forget();
+        }
+    }
+
     fn end_drag(&mut self) {
         if let Some((sink, at)) = self.release_drag.take() {
-            sink.forget();
+            self.forget();
             let _ = sink.perform(&InputAction::DragUp(at));
         }
     }
 
     fn step(&mut self, held: bool, stop: bool) -> u64 {
-        if let Some(sink) = &self.sink {
-            sink.forget();
-        }
+        self.forget();
         self.end_drag();
         self.epoch += 1;
         if stop {
@@ -115,6 +119,11 @@ impl Gate {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Who does what is sent through here. It has to know when that is not wanted any more, whatever there is between the two.
+    pub fn tell(&self, sink: Arc<dyn InputSink>) {
+        self.lock().sink = Some(sink);
     }
 
     pub fn ticket(&self) -> u64 {
@@ -343,7 +352,6 @@ impl Gate {
         if matches!(action, InputAction::DragUp(_)) {
             s.release_drag = None;
         }
-        s.sink = Some(sink.clone());
         sink.check_listening()?;
         sink.perform(action)?;
         s.release_drag = release;
@@ -413,11 +421,21 @@ mod tests {
         }
     }
 
+    /// It only knows how to pass on what is sent.
+    struct Through(Arc<Slow>);
+
+    impl InputSink for Through {
+        fn perform(&self, action: &InputAction) -> Result<(), Rejection> {
+            self.0.perform(action)
+        }
+    }
+
     #[test]
     fn what_has_not_happened_yet_does_not_happen_after_a_stop() {
         let gate = Gate::new();
         let slow = Arc::new(Slow::default());
-        let sink: Arc<dyn InputSink> = slow.clone();
+        gate.tell(slow.clone());
+        let sink: Arc<dyn InputSink> = Arc::new(Through(slow.clone()));
         let waiting = || slow.0.lock().unwrap().len();
         let click = InputAction::Click(Point::new(1.0, 1.0), 1);
         let (from, to) = (InputAction::DragDown(Point::new(5.0, 5.0)), InputAction::DragMove(Point::new(9.0, 9.0)));
