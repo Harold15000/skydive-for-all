@@ -102,7 +102,7 @@ mod tests {
             ("com.microsoft.Office.Outlook", "Microsoft Outlook"),
             ("com.google.Maps", "Google Maps"),
             ("com.apple.Maps", "Maps"),
-            ("cat.notes", "Notes de la Laia"),
+            ("cat.notes", "Notes de classe"),
         ]
         .map(|(id, name)| App { id: id.into(), name: name.into() });
         find(name, &installed).map(|app| app.id)
