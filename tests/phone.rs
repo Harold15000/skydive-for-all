@@ -521,7 +521,6 @@ fn at_the_pace_of_a_real_one_nothing_gets_ahead_of_the_phone() {
     let mut app = Session::start(|phone| {
         notes(phone);
         phone.open(HOME);
-        phone.slow_as_a_real_one();
         phone.when_touched("Share", |phone| {
             phone.slide(800.0);
             phone.later(800.0, |phone| phone.show(vec![Item::button("Mail", [100.0, 400.0, 200.0, 50.0])]));

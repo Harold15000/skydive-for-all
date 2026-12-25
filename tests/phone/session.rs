@@ -105,6 +105,8 @@ impl Session {
     pub fn start(prepare: impl FnOnce(&mut Phone)) -> Session {
         let place = Place::wait();
         let (fake, folder) = (Fake::start(), Folder::new());
+        // What goes wrong because an answer comes long after the finger has gone down is only seen at this pace.
+        fake.phone().slow_as_a_real_one();
         prepare(&mut fake.phone());
         let link = fake.link(folder.path());
         // If somebody takes it meanwhile, the app finds another one.
