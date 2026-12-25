@@ -106,7 +106,9 @@ impl PhoneDesktop {
         let state = self.state()?;
         let mut seen = self.seen();
         seen.focus = state.focus.clone().map(|field| (known_as(&field, seen.focus.as_ref()), field));
-        let called = |(key, field): &(String, Element)| ElementRef { key: key.clone(), ..reference(field, state.app.pid) };
+        // A wheel with the digits out takes them as a field does.
+        let role = |field: &Element| if is_a_wheel(field) { "Edit".into() } else { field.role.clone() };
+        let called = |(key, field): &(String, Element)| ElementRef { pid: state.app.pid, role: role(field), key: key.clone() };
         let now = seen.focus.as_ref().map_or_else(|| nothing(state.app.pid), called);
         drop(seen);
         Some((state, now))
@@ -611,6 +613,23 @@ mod with_a_phone {
         bench.does("click 175 385");
         bench.does("type 0930");
         assert_eq!(bench.done(), ["tap Hours", "type 0930"]);
+    }
+
+    /// Others are only rows until the digits come out, and then the page goes up with them.
+    #[test]
+    fn the_wheels_that_do_not_say_what_they_are_take_digits_too() {
+        let mut bench = bench_with(|phone| {
+            phone.slow_as_a_real_one();
+            phone.show(vec![Item::new("Group", "02 o'clock", [144.0, 533.0, 59.0, 32.0])]);
+            phone.when_touched("02 o'clock", |phone| {
+                let wheel = Item::new("Slider", "Minutes", [219.0, 449.0, 29.0, 29.0]);
+                phone.show(vec![Item::new("Group", "02 o'clock", [144.0, 448.0, 59.0, 32.0]), wheel]);
+                phone.keyboard_to("Minutes");
+            });
+        });
+        bench.does("click 195 549");
+        bench.does("type 2000");
+        assert_eq!(bench.done(), ["tap 02 o'clock", "type 2000"]);
     }
 
     /// Each row of the settings begins with a grey square.
