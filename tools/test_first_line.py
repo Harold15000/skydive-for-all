@@ -46,8 +46,8 @@ class Server(http.server.BaseHTTPRequestHandler):
     waits, seen, status, says = {}, [], 200, "click 250 130\ndone"
     #: What it refuses with, and which of the answers to a first line are wrong.
     refusal, mistakes = "no more today", {}
-    #: How many tokens each answer has, if the request does not ask for fewer, and whether it is cut half way.
-    written, is_cut = 10, False
+    #: How many tokens each answer has, if the request does not ask for fewer, and whether it is cut half way or does not end.
+    written, is_cut, is_endless = 10, False, False
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -56,6 +56,9 @@ class Server(http.server.BaseHTTPRequestHandler):
         if self.status != 200:
             self.answer(self.status, json.dumps({"error": {"message": self.refusal, "code": "not_today"}}).encode())
             return
+        if self.is_endless:
+            self.goes_on()
+            return
         time.sleep(self.waits.get(line, 0.08))
         says = "answer What button?" if self.seen.count(line) in self.mistakes.get(line, ()) else self.says
         written = min(self.written, body.get("max_output_tokens", self.written))
@@ -63,6 +66,15 @@ class Server(http.server.BaseHTTPRequestHandler):
         events = [{"type": "response.created"}, {"type": "response.output_text.delta", "delta": says},
                   {"type": "response.completed", "response": {"usage": usage}}]
         self.answer(200, "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events).encode())
+
+    def goes_on(self):
+        """For as long as somebody reads it, up to 20,000 events."""
+        self.close_connection = True
+        self.send_response(200)
+        self.end_headers()
+        with contextlib.suppress(OSError):
+            for _ in range(20_000):
+                self.wfile.write(b'data: {"type": "response.unheard_of.delta", "delta": "x"}\n\n')
 
     def answer(self, status, data):
         self.send_response(status)
@@ -118,7 +130,7 @@ class Whole(unittest.TestCase):
         self.key.write_text("sk-test\n", encoding="utf-8")
         Server.waits, Server.seen, Server.status, Server.says = {}, [], 200, "click 250 130\ndone"
         Server.refusal, Server.mistakes = "no more today", {}
-        Server.written, Server.is_cut = 10, False
+        Server.written, Server.is_cut, Server.is_endless = 10, False, False
 
     def connect(self):
         return http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=10)
@@ -216,6 +228,12 @@ class Whole(unittest.TestCase):
             with mock.patch.object(first_line, "connect", self.connect), self.assertRaises(first_line.Stop):
                 first_line.measure("sk-test", text, [None], 4, purse)
             self.assertEqual((purse.spent, purse.held), (spent, 0), f"cut: {is_cut}, status {status}")
+
+    def test_an_answer_that_does_not_end_is_left(self):
+        Server.is_endless, text, purse = True, "You operate windows\nand more", first_line.Purse(1)
+        with mock.patch.object(first_line, "connect", self.connect), self.assertRaisesRegex(first_line.Stop, "did not end"):
+            first_line.measure("sk-test", text, [None], 4, purse)
+        self.assertEqual((purse.spent, purse.held, len(Server.seen)), (first_line.most_of(text), 0, 1))
 
     def test_without_a_connection_nothing_is_spent(self):
         self.server.shutdown()

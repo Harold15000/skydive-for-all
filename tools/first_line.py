@@ -45,6 +45,8 @@ NEW, READ, WRITTEN, OUT = 2e-6, 0.1e-6, 2.5e-6, 10e-6
 #: The tokens that an answer may have, also the ones that the model thinks: what is held for it, and what the request allows. The
 #: longest of 1,071 answers of this model to the app, with this effort, had 144.
 MOST_OUT = 300
+#: One that does not keep to that would go on being paid. Each event brings a token, or almost.
+MOST_EVENTS = 3 * MOST_OUT
 #: What another line has to win to be worth the change.
 LEAST_S, LEAST_SHARE = 0.02, 0.05
 #: Wrong answers with a line, of all, that put it out.
@@ -164,10 +166,14 @@ def ask(connection, key, text):
     answer = connection.getresponse()
     if answer.status != 200:
         raise Refused(f"OpenAI answered {answer.status} {code_of(answer.read(10_000))}".strip())
-    said, took, usage = "", None, None
+    said, took, usage, events = "", None, None, 0
     for line in answer:
         if not line.startswith(b"data: {"):
             continue
+        events += 1
+        if events > MOST_EVENTS:
+            # Leaving closes its connection, which is what stops it.
+            raise Stop("an answer did not end")
         event = json.loads(line[6:])
         if event["type"] == "response.output_text.delta":
             said += event["delta"]
