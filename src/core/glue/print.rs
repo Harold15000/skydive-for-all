@@ -156,8 +156,13 @@ impl Edge {
         skips(self.x, self.y) || skips(self.x + self.dx, self.y + self.dy)
     }
 
+    /// Its two pixels.
+    pub fn sides(&self) -> [(i32, i32); 2] {
+        [(self.x, self.y), (self.x + self.dx, self.y + self.dy)]
+    }
+
     /// The same one in an image where all is `by` further back.
-    fn back(self, by: By) -> Edge {
+    pub fn back(self, by: By) -> Edge {
         Edge { x: self.x - by.0, y: self.y - by.1, ..self }
     }
 }

@@ -10,6 +10,7 @@ mod hunt;
 mod object;
 mod plain;
 pub mod print;
+mod sheet;
 #[cfg(test)]
 mod turns;
 

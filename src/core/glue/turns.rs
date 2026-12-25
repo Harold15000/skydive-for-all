@@ -290,6 +290,128 @@ fn a_figure_that_goes_by_does_not_take_what_it_goes_over() {
     });
 }
 
+/// A blank page with text in some parts of it: where each one is, where the corner of its text is, and what it says.
+fn text(parts: &[(Rect, By, u32)]) -> Bgra {
+    let mut image = Bgra::filled(1280, 720, 250, 250, 250);
+    parts.iter().for_each(|(part, corner, what)| paint(&mut image, *part, *corner, *what));
+    image
+}
+
+/// Its things go to the left, between two texts that are still.
+fn carousel(x: i32) -> Bgra {
+    let strip = (Rect::new(80.0, 260.0, 1100.0, 90.0), (80 - x, 260), 5);
+    text(&[(Rect::new(80.0, 40.0, 1100.0, 180.0), (80, 40), 3), strip, (Rect::new(80.0, 560.0, 1100.0, 140.0), (80, 560), 4)])
+}
+
+/// What is below goes further down, as when a section opens or a line is added.
+fn opened(down: i32) -> Bgra {
+    let from = 360 + down;
+    let below = (Rect::new(80.0, f64::from(from), 1100.0, f64::from(720 - from)), (80, from), 4);
+    text(&[(Rect::new(80.0, 40.0, 1100.0, 160.0), (80, 40), 3), below])
+}
+
+/// A list that goes up, beside a column that is still.
+fn list(up: i32) -> Bgra {
+    text(&[(Rect::new(20.0, 40.0, 260.0, 200.0), (0, 40), 3), (Rect::new(420.0, 20.0, 840.0, 680.0), (400, 20 - up), 6)])
+}
+
+/// Two parts with something else each time, one at each side.
+fn panels(what: i32) -> Bgra {
+    let part = |x: i32, seed: i32| (Rect::new(f64::from(x), 200.0, 300.0, 300.0), (x - 30, 200), (seed + what) as u32);
+    let still = |y: i32, seed: u32| (Rect::new(80.0, f64::from(y), 1100.0, 120.0), (80, y), seed);
+    text(&[still(40, 3), part(60, 10), part(900, 50), still(560, 4)])
+}
+
+/// A page that goes by behind a panel that is still.
+fn panel(up: i32) -> Bgra {
+    let mut image = page(1280, 720, up, 9);
+    let area = Rect::new(800.0, 300.0, 400.0, 300.0);
+    image.fill_rect(area.inset(-2.0), 90, 90, 95);
+    paint(&mut image, area, (780, 300), 3);
+    image.fill_rect(Rect::new(800.0, 400.0, 400.0, 200.0), 250, 250, 250);
+    image
+}
+
+/// A page with nothing in its first lines, below a title that is always there: nothing says where one ends and the other begins.
+fn titled(up: i32) -> Bgra {
+    text(&[(Rect::new(80.0, 50.0, 1100.0, 670.0), (80, 200 - up), 4), (Rect::new(80.0, 10.0, 1100.0, 30.0), (80, 10), 3)])
+}
+
+/// A page with a gap below more lines that are always there. It goes back, and what was above the gap comes out.
+fn goes_back(down: i32) -> Bgra {
+    let view = Rect::new(80.0, 100.0, 1100.0, 620.0);
+    let mut image = text(&[(view, (80, down - 200), 4)]);
+    if let Some(gap) = Rect::new(80.0, 100.0 + f64::from(down), 1100.0, 220.0).intersection(&view) {
+        image.fill_rect(gap, 250, 250, 250);
+    }
+    paint(&mut image, Rect::new(80.0, 10.0, 1100.0, 80.0), (80, 10), 3);
+    image
+}
+
+/// A column of text in the middle of a page, and a name in its corner that is always there.
+fn column(up: i32) -> Bgra {
+    text(&[(Rect::new(400.0, 60.0, 500.0, 660.0), (380, 60 - up), 4), (Rect::new(20.0, 10.0, 130.0, 30.0), (0, 10), 3)])
+}
+
+/// The end of a page, beside a column that is always there.
+fn end(up: i32) -> Bgra {
+    let last = (Rect::new(420.0, 20.0, 840.0, f64::from(380 - up)), (400, 20 - up), 6);
+    text(&[(Rect::new(20.0, 20.0, 260.0, 680.0), (0, 20), 3), last])
+}
+
+/// Below some lines that are always there, a part of a page goes to the left, and after six steps the page goes up.
+fn strip(step: i32) -> Bgra {
+    let (left, up) = (12 * step.min(6), 20 * (step - 6).max(0));
+    let of = |x: i32, y: i32, w: f64, seed: u32| (Rect::new(80.0, f64::from(y - up), w, 80.0), (x, y - up), seed);
+    text(&[(Rect::new(80.0, 10.0, 1100.0, 130.0), (80, 10), 3), of(80 - left, 240, 400.0, 5), of(80, 620, 1100.0, 4)])
+}
+
+/// Two columns of a wide page that goes to the left, below a title that is always there.
+fn wide(left: i32) -> Bgra {
+    let first = (Rect::new(80.0, 100.0, f64::from(400 - left), 600.0), (80 - left, 100), 4);
+    let second = (Rect::new(f64::from(800 - left), 100.0, f64::from(380 + left), 600.0), (760 - left, 100), 5);
+    text(&[(Rect::new(80.0, 10.0, 1100.0, 60.0), (80, 10), 3), first, second])
+}
+
+/// Nothing is in the place itself, and there are things that go and things that do not: it is with the ones that it is among.
+#[test]
+fn a_mark_on_a_blank_goes_only_with_what_it_is_on() {
+    type Case = (&'static str, (f64, f64), fn(i32) -> Bgra, &'static [i32], (i32, i32));
+    let cases: [Case; 18] = [
+        ("a carousel above it", (500.0, 430.0), carousel, &[12, 24, 36, 48, 60, 72, 84, 96], (0, 0)),
+        ("a strip above it, that is the nearest", (200.0, 400.0), strip, &[1, 2, 3, 4, 5, 6], (0, 0)),
+        ("a strip beside it", (700.0, 255.0), strip, &[1, 2, 3, 4, 5, 6], (0, 0)),
+        ("a strip above it, and then the page", (200.0, 400.0), strip, &[1, 2, 3, 4, 5, 6, 7, 8], (0, -40)),
+        ("a strip beside it, and then the page", (700.0, 255.0), strip, &[1, 2, 3, 4, 5, 6, 7, 8], (0, -40)),
+        ("a page that goes to the side", (600.0, 380.0), wide, &[30, 60, 90], (-90, 0)),
+        ("what opens below it", (500.0, 230.0), opened, &[24], (0, 0)),
+        ("what opens below it little by little", (500.0, 230.0), opened, &[12, 30, 60, 90, 120], (0, 0)),
+        ("what opens below it and closes", (500.0, 230.0), opened, &[12, 60, 120, 60, 0], (0, 0)),
+        ("a list beside it", (60.0, 420.0), list, &[24, 48, 72, 96, 120, 144], (0, 0)),
+        ("two panels that change", (560.0, 320.0), panels, &[1, 2, 3], (0, 0)),
+        ("the page behind its panel", (950.0, 480.0), panel, &[20, 40, 60, 80], (0, 0)),
+        ("the page below a title", (500.0, 90.0), titled, &[10, 20, 30, 38], (0, -38)),
+        ("the page goes back below some lines", (500.0, 130.0), goes_back, &[15, 30, 45, 60, 75, 90, 105, 120], (0, 120)),
+        ("the page at once below some lines", (500.0, 130.0), goes_back, &[120], (0, 120)),
+        ("the margin of a page", (100.0, 400.0), column, &[25, 50, 75, 100], (0, -100)),
+        ("the end of a page", (600.0, 470.0), end, &[30, 60, 90], (0, -90)),
+        ("the end of a page at once", (600.0, 470.0), end, &[90], (0, -90)),
+    ];
+    each(cases.iter().flat_map(|case| [None, Some(1)].map(|lag| (case, lag))), |((name, at, page, steps, expected), lag)| {
+        let desk = lag.map_or_else(|| Some(Desk::bare(page(0))), |lag| Desk::painted(page(0), lag));
+        let Some(mut desk) = desk else { return Ok(()) };
+        let id = desk.draw("a", Shape::Box(Rect::new(at.0, at.1, 90.0, 50.0)), "");
+        desk.run(2_500.0);
+        is(format!("{name}, before, painted {lag:?}"), desk.at(id), (0, 0))?;
+        for step in *steps {
+            desk.show(page(*step));
+            desk.run(50.0);
+        }
+        desk.run(800.0);
+        is(format!("{name}, painted {lag:?}"), desk.at(id), *expected)
+    });
+}
+
 /// What the app itself hides when the mark is drawn is not nothing.
 #[test]
 fn a_mark_on_words_that_another_one_hides_goes_with_the_page() {
