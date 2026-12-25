@@ -16,7 +16,7 @@ fn edition(os: Os) -> Option<u32> {
     match os {
         Os::Windows => None,
         Os::Linux => None,
-        Os::Mac => None,
+        Os::Mac => Some(101),
     }
 }
 
