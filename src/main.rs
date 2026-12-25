@@ -206,7 +206,7 @@ fn instructions(args: &[String]) -> i32 {
             return 2;
         }
     };
-    report(&core::prompt::with_lessons(os, ""), args.get(1))
+    report(&core::prompt::instructions(os), args.get(1))
 }
 
 /// A measurement: to FILE if there is one (started in the desktop session of Windows), otherwise to the console.
@@ -433,4 +433,19 @@ fn write_task() -> i32 {
     console();
     locale::choose(&config::language());
     ctl::type_task(&mut std::io::stdin().lock(), &mut ctl::send_task)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `tools/first_line.py` has to measure what decides which server answers: all that goes before the lessons.
+    #[test]
+    fn the_text_that_is_measured_is_the_block_that_everybody_has() {
+        let file = std::env::temp_dir().join(format!("skydive-instructions-{}.txt", std::process::id()));
+        assert_eq!(instructions(&["linux".to_string(), file.to_string_lossy().into_owned()]), 0);
+        let text = std::fs::read_to_string(&file).unwrap();
+        let _ = std::fs::remove_file(&file);
+        assert_eq!(text, core::prompt::instructions(core::os::Os::Linux));
+    }
 }

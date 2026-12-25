@@ -3,9 +3,12 @@
 
     python3 tools/first_line.py --app target/release/skydive-for-all --key-file key.txt
 
-The first words of a request seem to decide which server of OpenAI answers it, and some take twice as long as others. With
-the same text and another first line, the first command took from 0.5 to 1.1 s, and a day later the quick lines were still the
-quick ones. So any change in the instructions can make every request of the app slower, or quicker, and nobody would know why.
+What a request begins with, up to the first point of the cache, seems to decide which server of OpenAI answers it, and some
+take twice as long as others. With the same text and another first line, the first command took from 0.3 to 0.8 s, and a day
+later the quick lines were still the quick ones. With the same lines and another end of the text, they were not. So any change
+in the instructions can make every request of the app slower, or quicker, and nobody would know why. What goes behind that
+point, such as the lessons of the user, changes nothing. OpenAI shares out the requests of each organization apart: a line that
+is quick with this key may not be so with the one of somebody else.
 
 This takes the final text of each system from the program and asks the same with several first lines, in turns, so that all
 of them have the same network. It says which one goes in `edition`, in src/core/prompt.rs. With --write it puts it there:
@@ -64,7 +67,7 @@ def connect():
 
 
 def text_of(app, system):
-    """What the program sends on that system, through a file: on Windows it has no console."""
+    """What the requests of the program begin with on that system, through a file: on Windows it has no console."""
     with tempfile.TemporaryDirectory() as folder:
         out = pathlib.Path(folder) / "instructions.txt"
         subprocess.run([app, "instructions", system, str(out)], check=True, timeout=60)
@@ -115,7 +118,7 @@ def picture():
 
 
 def body(text):
-    """The first request of a task, as `Request::body` makes it."""
+    """The first request of a task, as `Request::body` makes it, without the lessons."""
     image = "data:image/png;base64," + base64.b64encode(picture()).decode()
     fixed = {"type": "input_text", "text": text, "prompt_cache_breakpoint": {"mode": "explicit"}}
     return {

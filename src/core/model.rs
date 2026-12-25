@@ -163,15 +163,21 @@ impl Request {
         }
         let mut input: Vec<Value> = Vec::new();
         if chain.is_none() {
-            // The fixed instructions (with lessons at the end) go in a developer message with an explicit cache
-            // point: with GPT-6.1 Terra, top-level `instructions` are charged without cache in each request. This way
-            // they are written once and read at 0.05× (OpenAI cache guide). A chained request does not repeat them:
-            // the server already has them in the chain.
-            input.push(json!({"role": "developer", "content": [{
+            // The fixed instructions go in a developer message with an explicit cache point: with GPT-6.1 Terra, top-level
+            // `instructions` are charged without cache in each request. This way they are written once and read at 0.05×
+            // (OpenAI cache guide). The lessons go behind that point. All that is before it seems to decide which server
+            // answers, and some take twice as long as others: with them in there, each lesson was another draw. A chained
+            // request does not repeat any of it: the server already has it in the chain.
+            let (fixed, lessons) = super::prompt::parts(&self.instructions);
+            let mut first = vec![json!({
                 "type": "input_text",
-                "text": self.instructions.as_str(),
+                "text": fixed,
                 "prompt_cache_breakpoint": {"mode": "explicit"},
-            }]}));
+            })];
+            if !lessons.is_empty() {
+                first.push(json!({"type": "input_text", "text": lessons}));
+            }
+            input.push(json!({"role": "developer", "content": first}));
             // On its own, so that when it changes the instructions stay in the cache.
             input.extend(self.options.context.iter().map(|text| json!({"role": "developer", "content": [{
                 "type": "input_text",
@@ -498,6 +504,28 @@ mod tests {
         let last = body["input"].as_array().unwrap().last().unwrap();
         let text = |p: &Value| p["text"].as_str().map_or("image".to_string(), str::to_string);
         last["content"].as_array().unwrap().iter().map(text).collect()
+    }
+
+    /// All that goes before the first point of the cache decides which server answers. With the lessons in there it was another one
+    /// for each user, and each new lesson changed it and threw away what the cache had.
+    #[test]
+    fn the_lessons_go_behind_the_block_that_everybody_has() {
+        use crate::core::{os::Os, prompt};
+        for os in [Os::Windows, Os::Linux, Os::Mac] {
+            let sent = |lessons: &str| {
+                let whole = prompt::with_lessons(os, lessons);
+                let asked = Request { instructions: Arc::new(whole.clone()), ..request(None) };
+                let content = asked.body(None, false)["input"][0]["content"].as_array().unwrap().clone();
+                // The model reads the same words, in the same order.
+                assert_eq!(content.iter().map(|part| part["text"].as_str().unwrap()).collect::<String>(), whole);
+                content
+            };
+            let (none, some) = (sent(""), sent("- The bank opens in Edge"));
+            let fixed = json!({"type": "input_text", "text": prompt::instructions(os), "prompt_cache_breakpoint": {"mode": "explicit"}});
+            assert_eq!((&none[0], &some[0]), (&fixed, &fixed));
+            // They are not one more point: a request writes four at most, and they are short.
+            assert_eq!((some.len(), some[1].get("prompt_cache_breakpoint")), (2, None));
+        }
     }
 
     #[test]

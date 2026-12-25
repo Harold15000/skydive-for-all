@@ -263,6 +263,10 @@ fn lessons_last_until_the_next_task() {
     s.brain.submit("¿y ahora?");
     assert_eq!(s.ending().note.as_deref(), Some("ya lo sé"));
     assert_eq!(s.logged("lesson_kept").len(), 1);
+    // What OpenAI has in its cache is the same with the lesson as without it.
+    let requests = s.model.requests.lock().unwrap().clone();
+    let block = |request: &Value| request["input"][0]["content"][0].clone();
+    assert_eq!(block(&requests[0]), block(requests.last().unwrap()));
     s.brain.shutdown();
 }
 
