@@ -304,7 +304,7 @@ impl Desktop for PhoneDesktop {
                 target.is_password = Some(true);
             }
             // It would open the app that this is, and that stops the task.
-            if is_here() && guard::is_the_island(there, &state.app, self.display()) {
+            if is_here() && guard::is_the_island(there, &state.app, state.look) {
                 target.pid = Some(self.own_pid());
             }
             target

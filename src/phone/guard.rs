@@ -6,9 +6,8 @@ use std::sync::{LazyLock, RwLock};
 
 use super::apps::words;
 use super::hands::HOME;
-use super::link::{Element, Front};
+use super::link::{Element, Front, Look};
 use super::{OWN, is_own, pays};
-use crate::core::geometry::Rect;
 use crate::core::os::Os;
 use crate::core::safety::is_blocked_app;
 
@@ -82,14 +81,21 @@ pub fn is_called_as_one(name: &str) -> bool {
 /// Whether a touch would reach the island at the top of the screen, where the system shows what is being done. It goes by its place, since the
 /// small one has no name: around the camera there is nothing else that is not in something as wide as the screen, and the notices of the apps
 /// come further down. `app`: the one in front.
-pub fn is_the_island(lineage: &[Element], app: &Front, screen: Rect) -> bool {
+pub fn is_the_island(lineage: &[Element], app: &Front, look: Look) -> bool {
     const TOP: std::ops::Range<f64> = 1.0..40.0;
     const FROM_THE_MIDDLE: f64 = 90.0;
     lineage.last().is_some_and(|whole| {
-        let (place, middle) = (whole.frame, screen.middle().x);
+        let (place, (w, h)) = (whole.frame, look.size);
+        // How far it is from the top of the phone, and from where to where it goes along it, as the phone is turned.
+        let (top, from, to, side) = match look.turn {
+            2 => (h - place.max_y(), place.x, place.max_x(), w),
+            3 => (place.x, place.y, place.max_y(), h),
+            4 => (w - place.max_x(), place.y, place.max_y(), h),
+            _ => (place.y, place.x, place.max_x(), w),
+        };
         let is_of_the_system = app.id == HOME || whole.process() != app.pid.to_string();
-        let is_around = place.x < middle + FROM_THE_MIDDLE && place.max_x() > middle - FROM_THE_MIDDLE;
-        is_of_the_system && is_around && TOP.contains(&place.y) && place.w < screen.w
+        let is_around = from < side / 2.0 + FROM_THE_MIDDLE && to > side / 2.0 - FROM_THE_MIDDLE;
+        is_of_the_system && is_around && TOP.contains(&top) && to - from < side
     })
 }
 
@@ -142,6 +148,7 @@ pub fn is_only_for_the_user(lineage: &[Element], app: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::geometry::Rect;
 
     #[test]
     fn the_apps_that_keep_passwords_or_money_are_off_limits() {
@@ -205,7 +212,7 @@ mod tests {
     /// As a phone tells it, over an app and over the home screen.
     #[test]
     fn the_island_is_told_from_the_rest_of_the_top() {
-        let screen = Rect::new(0.0, 0.0, 402.0, 874.0);
+        let screen = Look { size: (402.0, 874.0), scale: 3.0, turn: 1 };
         let app = |id: &str, pid| Front { id: id.into(), name: String::new(), pid };
         let (notes, home) = (app("com.apple.mobilenotes", 900), app(HOME, 41));
         let one = |process: u32, label: &str, [x, y, w, h]: [f64; 4]| Element {
@@ -231,6 +238,19 @@ mod tests {
         // Over the home screen, the hour and the battery are in nothing either.
         for (label, frame) in [("13:45", [43.0, 21.7, 48.0, 21.7]), ("100% battery power", [344.3, 25.3, 29.0, 13.7])] {
             assert!(!is_the_island(&[one(41, label, frame)], &home, screen), "{label}");
+        }
+        // It goes with the phone when it is turned: to the left or to the right.
+        for (turn, frames) in [
+            (3, [[15.0, 124.0, 35.0, 28.0], [14.0, 119.0, 37.0, 165.0], [15.0, 250.0, 35.0, 28.0]]),
+            (4, [[824.0, 250.0, 35.0, 28.0], [823.0, 119.0, 37.0, 165.0], [824.0, 124.0, 35.0, 28.0]]),
+        ] {
+            let on_its_side = Look { size: (874.0, 402.0), turn, ..screen };
+            for frame in frames {
+                assert!(is_the_island(&small(frame), &notes, on_its_side), "{turn}: {frame:?}");
+                assert!(!is_the_island(&small(frame), &notes, Look { turn: 7 - turn, ..on_its_side }), "{turn}: {frame:?}");
+            }
+            // What is at the top of the screen then is of the app, or of the page of another process that is in it.
+            assert!(!is_the_island(&small([380.0, 14.0, 120.0, 36.0]), &notes, on_its_side));
         }
     }
 
