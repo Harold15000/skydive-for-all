@@ -12,6 +12,10 @@ pub type By = (i32, i32);
 /// How much of a pixel is seen through what the app draws, from 0 to 1. None: nobody can say.
 pub type Seen<'a> = &'a dyn Fn(i32, i32) -> Option<f64>;
 
+/// What the app has painted in an image, as how much is seen of each pixel: one for each way in which it may be there, as nobody knows
+/// which one it is. With none, there is nothing of the app.
+pub type Coats = [Box<dyn Fn(i32, i32) -> Option<f64>>];
+
 /// Which pixels are not of the screen, because of what the app draws.
 pub type Skips<'a> = &'a dyn Fn(i32, i32) -> bool;
 
@@ -46,8 +50,11 @@ const PEAKS: usize = 48;
 /// almost always less than half, and where it really is, nine tenths, unless something covers it.
 pub const ENOUGH: f64 = 0.40;
 pub const SURE: f64 = 0.55;
-/// With less, it is not even worth finishing to look.
+/// With less, it is not even worth finishing to look, and nor is it to look at what the app may have painted over it.
 const LEAST: f64 = 0.2;
+const PERHAPS: f64 = 0.3;
+/// Not a pixel of it has changed, or almost.
+const AS_IT_WAS: f64 = 0.97;
 /// Of what is behind something that lets less than this through, nothing is known.
 pub const THROUGH: f64 = 0.25;
 
@@ -127,8 +134,18 @@ pub struct Edge {
 }
 
 impl Edge {
+    /// How much of it is seen where it is, if that is the same all over it. None: nobody can say, or it is too little. `n`: how many
+    /// pixels of the image are in each one of its own.
+    fn shade(&self, n: i32, seen: Seen) -> Option<f64> {
+        let (here, there) = (seen(self.x * n, self.y * n)?, seen((self.x + self.dx) * n, (self.y + self.dy) * n)?);
+        (here >= THROUGH && (here - there).abs() < 0.03).then_some(here)
+    }
+
     /// The same one through something that lets this much through.
     fn through(self, seen: f64) -> Edge {
+        if seen == 1.0 {
+            return self;
+        }
         let step = (f64::from(self.step) * seen).round() as i32;
         let step = if step == 0 { self.step.signum() } else { step };
         Edge { step, part: ONE / step.abs(), ..self }
@@ -299,49 +316,61 @@ impl Best {
     }
 }
 
-/// The edges of a piece of an image.
-#[derive(Clone, Debug)]
-struct Edges {
-    /// What it is about and what is around it.
-    own: Vec<Edge>,
-    /// The same, in an image `SHRINK` times smaller.
-    small: Vec<Edge>,
-    /// What is further.
-    wide: Vec<Edge>,
-}
-
 /// What a piece of an image is known by.
 #[derive(Clone, Debug)]
 pub struct Print {
-    /// As they are, and as they are seen now if the app is drawing over them.
-    all: Edges,
-    now: Edges,
-    is_covered: bool,
+    /// The edges of what it is about and of what is around it.
+    own: Vec<Edge>,
+    /// The same, in an image `SHRINK` times smaller.
+    small: Vec<Edge>,
+    /// The ones of what is further.
+    wide: Vec<Edge>,
     /// What it is about, in the image it comes from.
     core: Rect,
     scale: f64,
 }
 
+/// Some edges as they are seen `by` further through what the app has painted there, without the ones that nobody can see.
+fn through(edges: &[Edge], by: By, seen: Seen) -> Vec<Edge> {
+    edges.iter().filter_map(|e| e.back((-by.0, -by.1)).shade(1, seen).map(|shade| e.through(shade))).collect()
+}
+
+/// The brightness of a few pixels, and how much of each one was seen. None: nobody can say.
+pub struct Glimpse(Vec<Option<(f64, i32)>>);
+
+impl Glimpse {
+    /// There is something else in a good part of what is known in the two.
+    pub fn is_another(&self, now: &Glimpse) -> bool {
+        let both = || self.0.iter().zip(&now.0).filter_map(|(a, b)| (*a).zip(*b)).filter(|(a, b)| (a.0 - b.0).abs() < 0.03);
+        let changed = both().filter(|(a, b)| (a.1 - b.1).abs() > 10).count();
+        changed > 0 && changed * 10 >= both().count()
+    }
+
+    pub fn known(&self) -> usize {
+        self.0.iter().flatten().count()
+    }
+}
+
 impl Print {
-    /// The one of what is in `core` and around it. `scale`: how many pixels a point has. `skips`: which pixels are not of the
-    /// screen, or will not be seen, because of what the app itself draws. None if there is nothing to know it by.
-    pub fn take(image: &Bgra, core: Rect, scale: f64, skips: Skips) -> Option<Print> {
-        let small = |e: &Edge| !skips(e.x * SHRINK, e.y * SHRINK) && !skips((e.x + e.dx) * SHRINK, (e.y + e.dy) * SHRINK);
-        Print::of(image, core, scale, false, &|e| !e.is_of_the_app(skips), &small)
+    /// The one of what is in `core` and around it. `scale`: how many pixels a point has. `seen`: how much is seen of each pixel through
+    /// what the app itself has painted, and will be once it paints the mark. None if there is nothing to know it by.
+    pub fn take(image: &Bgra, core: Rect, scale: f64, seen: Seen) -> Option<Print> {
+        let print = Print::of(image, core, scale, false, &|e| e.shade(1, seen).is_some(), &|e| e.shade(SHRINK, seen).is_some());
+        print.map(|print| print.bare(seen))
     }
 
     /// The one of a place that was `by` further in the image `before`, only of what is not where it was in the next one: what stays
     /// in the screen when a page goes away is not of the page.
-    pub fn left(before: &Bgra, image: &Bgra, core: Rect, by: By, scale: f64, skips: Skips) -> Option<Print> {
+    pub fn left(before: &Bgra, image: &Bgra, core: Rect, by: By, scale: f64, seen: Seen) -> Option<Print> {
         let small = Small::of(image);
-        let is_small = |e: &Edge| !skips(e.x * SHRINK, e.y * SHRINK) && !e.is_at(&small, (0, 0));
+        let is_small = |e: &Edge| e.shade(SHRINK, seen).is_some() && !e.is_at(&small, (0, 0));
         let place = Rect::new(core.x + f64::from(by.0), core.y + f64::from(by.1), core.w, core.h);
-        let mut print = Print::of(before, place, scale, true, &|e| !e.is_of_the_app(skips) && !e.is_at(image, (0, 0)), &is_small)?;
+        let mut print = Print::of(before, place, scale, true, &|e| e.shade(1, seen).is_some() && !e.is_at(image, (0, 0)), &is_small)?.bare(seen);
         let back = |edges: &mut Vec<Edge>, by: By| edges.iter_mut().for_each(|e| *e = e.back(by));
-        back(&mut print.all.own, by);
-        back(&mut print.all.small, (by.0 / SHRINK, by.1 / SHRINK));
-        back(&mut print.all.wide, by);
-        (print.now, print.core) = (print.all.clone(), core);
+        back(&mut print.own, by);
+        back(&mut print.small, (by.0 / SHRINK, by.1 / SHRINK));
+        back(&mut print.wide, by);
+        print.core = core;
         Some(print)
     }
 
@@ -379,109 +408,173 @@ impl Print {
         let small = edges(&Small::of(image), &area, CORE_EDGES, 1, small);
         let far = core.inset(-WIDE * scale).intersection(&whole).unwrap_or(whole);
         let wide = edges(image, &far, WIDE_EDGES, reach, |e| !is_alone && !is_in(&around, e) && counts(e));
-        let all = Edges { own: mixed(own), small: mixed(small), wide };
-        Some(Print { now: all.clone(), all, is_covered: false, core, scale })
+        Some(Print { own: mixed(own), small: mixed(small), wide, core, scale })
+    }
+
+    /// As it is with nothing over it, from how it was seen through what the app had painted.
+    fn bare(mut self, seen: Seen) -> Print {
+        for (edges, n) in [(&mut self.own, 1), (&mut self.wide, 1), (&mut self.small, SHRINK)] {
+            edges.iter_mut().for_each(|e| *e = e.through(1.0 / e.shade(n, seen).unwrap_or(1.0)));
+        }
+        self
     }
 
     /// There is something in the place itself, and not only around it.
     pub fn has_core(&self) -> bool {
-        self.all.own.iter().filter(|e| e.is_core).count() >= A_FEW
+        self.own.iter().filter(|e| e.is_core).count() >= A_FEW
     }
 
-    /// What the app draws over it has changed. In pixels of the image that it comes from.
-    pub fn cover(&mut self, seen: Seen) {
-        self.is_covered = self.all.own.iter().chain(&self.all.wide).any(|e| seen(e.x, e.y) != Some(1.0));
-        let through = |edges: &[Edge], n: i32| -> Vec<Edge> {
-            let of = |e: &Edge| {
-                let (here, there) = (seen(e.x * n, e.y * n)?, seen((e.x + e.dx) * n, (e.y + e.dy) * n)?);
-                let is_even = here >= THROUGH && (here - there).abs() < 0.03;
-                is_even.then(|| if here < 1.0 { e.through(here) } else { *e })
-            };
-            edges.iter().filter_map(of).collect()
-        };
-        self.now = Edges { own: through(&self.all.own, 1), small: through(&self.all.small, SHRINK), wide: through(&self.all.wide, 1) };
-    }
-
-    /// The app itself covers so much of it that nobody can tell where it is.
-    pub fn is_blind(&self) -> bool {
-        self.now.own.len() < FEWEST_EDGES
+    /// The app itself covers so much of it `by` further that nobody can tell if it is there.
+    pub fn is_blind(&self, coats: &Coats, by: By) -> bool {
+        !coats.is_empty() && coats.iter().all(|seen| through(&self.own, by, seen).len() < FEWEST_EDGES)
     }
 
     /// How much of what it is about is at `by`, without what is around it. None if there is too little to say.
-    pub fn core_at(&self, image: &Bgra, by: By) -> Option<f64> {
+    pub fn core_at(&self, image: &Bgra, coats: &Coats, by: By) -> Option<f64> {
         let inside = |e: &&Edge| (0..image.width as i32).contains(&(e.x + by.0)) && (0..image.height as i32).contains(&(e.y + by.1));
-        let of = |edges: &Edges| {
-            let core: Vec<Edge> = edges.own.iter().filter(|e| e.is_core).copied().collect();
+        let of = |core: &[Edge]| {
             // What is out of the image is not seen.
             let part = core.iter().filter(inside).count() as f64 / core.len().max(1) as f64;
-            (core.len() >= A_FEW).then(|| part * likeness(&core, image, by, 0.0).unwrap_or(0.0))
+            (core.len() >= A_FEW).then(|| part * likeness(core, image, by, 0.0).unwrap_or(0.0))
         };
-        let now = of(&self.now)?;
-        Some(if self.is_covered { of(&self.all).map_or(now, |all| now.max(all)) } else { now })
+        let core: Vec<Edge> = self.own.iter().filter(|e| e.is_core).copied().collect();
+        if coats.is_empty() {
+            return of(&core);
+        }
+        best_of(coats, |like| *like, |seen| of(&through(&core, by, seen)))
     }
 
     /// The brightness of a few of its pixels, to know if what is there now keeps on changing.
-    pub fn glimpse(&self, image: &Bgra, by: By) -> Vec<u8> {
+    pub fn glimpse(&self, image: &Bgra, coats: &Coats, by: By) -> Glimpse {
         let (w, h) = Light::size(image);
-        let inside = |e: &&Edge| (0..w).contains(&(e.x + by.0)) && (0..h).contains(&(e.y + by.1));
-        self.now.own.iter().take(48).filter(inside).map(|e| Light::at(image, e.x + by.0, e.y + by.1) as u8).collect()
+        let of = |e: &Edge| {
+            let (x, y) = (e.x + by.0, e.y + by.1);
+            let is_in = (0..w).contains(&x) && (0..h).contains(&y);
+            // Where what the app has painted is not the same in all of them, nobody knows what has changed.
+            let seen = coats.iter().map(|seen| seen(x, y)).reduce(|a, b| if a == b { a } else { None }).unwrap_or(Some(1.0));
+            seen.filter(|_| is_in).map(|seen| (seen, Light::at(image, x, y)))
+        };
+        Glimpse(self.own.iter().take(48).map(of).collect())
     }
 
     /// The best place at most `reach` away from `by`.
-    pub fn close(&self, image: &Bgra, by: By, reach: i32) -> Option<Place> {
-        let mut best: Option<Place> = None;
-        // While what covers it appears or goes away, it is half way between how it is and how it will be seen.
-        for edges in std::iter::once(&self.now.own).chain(self.is_covered.then_some(&self.all.own)) {
-            for y in by.1 - reach..=by.1 + reach {
-                for x in by.0 - reach..=by.0 + reach {
-                    if let Some(like) = likeness(edges, image, (x, y), best.map_or(LEAST, |b| b.like))
-                        && best.is_none_or(|b| like > b.like)
-                    {
-                        best = Some(Place { by: (x, y), like });
-                    }
+    pub fn close(&self, image: &Bgra, coats: &Coats, by: By, reach: i32) -> Option<Place> {
+        if coats.is_empty() {
+            return closest(&self.own, image, by, reach);
+        }
+        let own = |by: By, seen: Seen| Some(through(&self.own, by, seen)).filter(|own| own.len() >= FEWEST_EDGES);
+        let with = |seen: Seen| {
+            let place = closest(&own(by, seen)?, image, by, reach)?;
+            // What the app has painted does not go with it.
+            let is_there = place.by == by;
+            if is_there { Some(place) } else { Some(Place { like: likeness(&own(place.by, seen)?, image, place.by, 0.0)?, ..place }) }
+        };
+        best_of(coats, |place| place.like, with)
+    }
+
+    /// How much the app lets see around there, each value that there is. And all of it, where there is nothing.
+    fn shades(&self, coats: &Coats, by: By) -> Vec<f64> {
+        const SIDE: i32 = 5;
+        let mut out = vec![1.0];
+        let area = self.core.inset(-NEAR * self.scale);
+        let at = |i: i32, from: f64, long: f64, by: i32| (from + long * f64::from(i) / f64::from(SIDE - 1)) as i32 + by;
+        for seen in coats {
+            for i in 0..SIDE * SIDE {
+                let shade = seen(at(i % SIDE, area.x, area.w, by.0), at(i / SIDE, area.y, area.h, by.1));
+                if let Some(shade) = shade.filter(|shade| *shade >= THROUGH && out.iter().all(|other| (other - shade).abs() > 0.05)) {
+                    out.push(shade);
                 }
             }
         }
-        best
+        out
     }
 
     /// Where it has gone.
-    pub fn near(&self, image: &Bgra, last: By, guess: By) -> Option<Place> {
-        near(&self.now.own, &self.core, image, last, guess).filter(|p| self.is_likely(image, p, last, guess))
+    pub fn near(&self, image: &Bgra, coats: &Coats, last: By, guess: By) -> Option<Place> {
+        let places = self.shades(coats, last).into_iter().flat_map(|shade| {
+            let own: Vec<Edge> = self.own.iter().map(|e| e.through(shade)).collect();
+            around(&own, &self.core, image, last, guess).places
+        });
+        self.choice(places, image, coats, last, guess)
+    }
+
+    /// Where it is, among some places where it seems to be if it was all seen as well.
+    fn choice(&self, places: impl Iterator<Item = Place>, image: &Bgra, coats: &Coats, last: By, guess: By) -> Option<Place> {
+        let mut best = Best::new(8, 3);
+        if coats.is_empty() {
+            places.for_each(|place| best.add(place));
+        } else {
+            // A part of it may be behind something of the app, or in its shade.
+            let closely = |place: Place| self.close(image, coats, place.by, 1);
+            places.filter(|place| place.like >= PERHAPS).filter_map(closely).for_each(|place| best.add(place));
+        }
+        best.choice(guess).filter(|p| self.is_likely(image, coats, p, last, guess))
     }
 
     /// What is further from it has gone there too, if it is far: the same line can be somewhere else in the page.
-    fn is_likely(&self, image: &Bgra, place: &Place, last: By, guess: By) -> bool {
+    fn is_likely(&self, image: &Bgra, coats: &Coats, place: &Place, last: By, guess: By) -> bool {
         let is_far = |from: By| f64::from((place.by.0 - from.0).abs().max((place.by.1 - from.1).abs())) > FAR * self.scale;
-        if !is_far(last) || !is_far(guess) || self.now.wide.len() < FEWEST_EDGES {
+        if !is_far(last) || !is_far(guess) {
             return true;
         }
         let least = if place.like >= 0.9 { AGREES_EXACT } else { AGREES };
-        likeness(&self.now.wide, image, place.by, 0.0).is_none_or(|like| like >= least)
+        let agrees = |wide: &[Edge]| wide.len() < FEWEST_EDGES || likeness(wide, image, place.by, 0.0).is_none_or(|like| like >= least);
+        if coats.is_empty() { agrees(&self.wide) } else { coats.iter().any(|seen| agrees(&through(&self.wide, place.by, seen))) }
     }
 
     /// Where it is in the whole image: slower.
-    pub fn anywhere(&self, image: &Bgra, last: By, guess: By) -> Option<Place> {
+    pub fn anywhere(&self, image: &Bgra, coats: &Coats, last: By, guess: By) -> Option<Place> {
         let small = Small::of(image);
         let n = f64::from(SHRINK);
-        let mut peaks = Best::new(PEAKS, 1);
         let (left, top) = ((self.core.x / n) as i32, (self.core.y / n) as i32);
         let (right, bottom) = ((self.core.max_x() / n) as i32, (self.core.max_y() / n) as i32);
-        for y in -bottom..=small.h - top {
-            for x in -right..=small.w - left {
-                if let Some(like) = likeness(&self.now.small, &small, (x, y), peaks.bar().max(LEAST)) {
-                    peaks.add(Place { by: (x, y), like });
+        let places = self.shades(coats, last).into_iter().flat_map(|shade| {
+            let of = |edges: &[Edge]| edges.iter().map(|e| e.through(shade)).collect::<Vec<_>>();
+            let (edges, own) = (of(&self.small), of(&self.own));
+            let mut peaks = Best::new(PEAKS, 1);
+            for y in -bottom..=small.h - top {
+                for x in -right..=small.w - left {
+                    if let Some(like) = likeness(&edges, &small, (x, y), peaks.bar().max(LEAST)) {
+                        peaks.add(Place { by: (x, y), like });
+                    }
                 }
             }
+            let mut best = Best::new(8, 3);
+            let there = |peak: &Place| closest(&own, image, (peak.by.0 * SHRINK, peak.by.1 * SHRINK), SHRINK + 1);
+            peaks.places.iter().filter_map(there).for_each(|place| best.add(place));
+            best.places
+        });
+        self.choice(places, image, coats, last, guess)
+    }
+}
+
+/// The best of what is found with each way in which the app may have painted. If one of them says that it is as it was, it is that one.
+fn best_of<T>(coats: &Coats, like: impl Fn(&T) -> f64, find: impl Fn(Seen) -> Option<T>) -> Option<T> {
+    let mut best: Option<T> = None;
+    for found in coats.iter().filter_map(|seen| find(seen)) {
+        if best.as_ref().is_none_or(|b| like(&found) > like(b)) {
+            best = Some(found);
         }
-        let mut best = Best::new(8, 3);
-        for peak in &peaks.places {
-            if let Some(place) = self.close(image, (peak.by.0 * SHRINK, peak.by.1 * SHRINK), SHRINK + 1) {
-                best.add(place);
+        if best.as_ref().is_some_and(|b| like(b) >= AS_IT_WAS) {
+            break;
+        }
+    }
+    best
+}
+
+/// The best place of some edges at most `reach` away from `by`.
+fn closest(edges: &[Edge], image: &Bgra, by: By, reach: i32) -> Option<Place> {
+    let mut best: Option<Place> = None;
+    for y in by.1 - reach..=by.1 + reach {
+        for x in by.0 - reach..=by.0 + reach {
+            if let Some(like) = likeness(edges, image, (x, y), best.map_or(LEAST, |b| b.like))
+                && best.is_none_or(|b| like > b.like)
+            {
+                best = Some(Place { by: (x, y), like });
             }
         }
-        best.choice(guess).filter(|p| self.is_likely(image, p, last, guess))
     }
+    best
 }
 
 /// From `from` to both sides, as far as `least` and `most`.
@@ -491,8 +584,13 @@ fn outwards(from: i32, least: i32, most: i32) -> impl Iterator<Item = i32> {
     (0..=far).flat_map(sides).filter(move |v| (least..=most).contains(v))
 }
 
-/// Where the edges of a place have gone: along the page first, to the sides, and then as a window does, a bit in any direction.
+/// Where the edges of a place have gone.
 pub fn near(own: &[Edge], core: &Rect, image: &Bgra, last: By, guess: By) -> Option<Place> {
+    around(own, core, image, last, guess).choice(guess)
+}
+
+/// Where they can have gone: along the page first, to the sides, and then as a window does, a bit in any direction.
+fn around(own: &[Edge], core: &Rect, image: &Bgra, last: By, guess: By) -> Best {
     let (w, h) = Light::size(image);
     let mut best = Best::new(8, 3);
     let (left, top) = (core.x as i32, core.y as i32);
@@ -510,7 +608,7 @@ pub fn near(own: &[Edge], core: &Rect, image: &Bgra, last: By, guess: By) -> Opt
             (center.0 - 24..=center.0 + 24).for_each(|x| look((x, y)));
         }
     }
-    best.choice(guess)
+    best
 }
 
 /// In an order in which the first ones are already from everywhere.
@@ -597,13 +695,21 @@ pub(crate) mod tests {
         }
     }
 
+    /// Nothing of the app.
+    const BARE: &Coats = &[];
+
+    /// How much is seen of all of an image.
+    fn all(seen: Option<f64>) -> impl Fn(i32, i32) -> Option<f64> {
+        move |_, _| seen
+    }
+
     fn print(image: &Bgra, core: Rect) -> Print {
-        Print::take(image, core, 1.0, &|_, _| false).unwrap()
+        Print::take(image, core, 1.0, &all(Some(1.0))).unwrap()
     }
 
     /// How much of it is at `by` from where it was.
     fn like(print: &Print, image: &Bgra, by: By) -> f64 {
-        likeness(&print.now.own, image, by, 0.0).unwrap_or(0.0)
+        likeness(&print.own, image, by, 0.0).unwrap_or(0.0)
     }
 
     #[test]
@@ -613,20 +719,20 @@ pub(crate) mod tests {
         assert!(like(&print, &before, (0, 0)) > 0.99);
         for from in [1, 7, 40, 133, 290] {
             let after = page(1280, 720, from, 1);
-            let place = print.near(&after, (0, 0), (0, 0)).unwrap();
+            let place = print.near(&after, BARE, (0, 0), (0, 0)).unwrap();
             assert_eq!(place.by, (0, -from));
             assert!(place.like > 0.95, "{place:?}");
         }
         // What it is about, apart from what is around it.
         let mut gone = before.clone();
         gone.fill_rect(Rect::new(380.0, 280.0, 160.0, 70.0), 250, 250, 250);
-        assert!(print.core_at(&before, (0, 0)) > Some(0.99) && print.core_at(&gone, (0, 0)) < Some(0.05));
-        assert!(print.core_at(&before, (0, -315)) < Some(0.6), "half of it is out");
+        assert!(print.core_at(&before, BARE, (0, 0)) > Some(0.99) && print.core_at(&gone, BARE, (0, 0)) < Some(0.05));
+        assert!(print.core_at(&before, BARE, (0, -315)) < Some(0.6), "half of it is out");
         // Another page, and an empty one.
         for other in [page(1280, 720, 0, 2), Bgra::filled(1280, 720, 250, 250, 250)] {
             let like = |place: Option<Place>| place.map_or(0.0, |p| p.like);
-            assert!(like(print.near(&other, (0, 0), (0, 0))) < ENOUGH, "{:?}", print.near(&other, (0, 0), (0, 0)));
-            assert!(like(print.anywhere(&other, (0, 0), (0, 0))) < SURE, "{:?}", print.anywhere(&other, (0, 0), (0, 0)));
+            assert!(like(print.near(&other, BARE, (0, 0), (0, 0))) < ENOUGH, "{:?}", print.near(&other, BARE, (0, 0), (0, 0)));
+            assert!(like(print.anywhere(&other, BARE, (0, 0), (0, 0))) < SURE, "{:?}", print.anywhere(&other, BARE, (0, 0), (0, 0)));
         }
     }
 
@@ -641,11 +747,11 @@ pub(crate) mod tests {
         };
         let print = print(&desk(100.0, 80.0), Rect::new(300.0, 200.0, 80.0, 24.0));
         for (x, y) in [(117.0, 91.0), (100.0, 300.0), (640.0, 80.0)] {
-            let place = print.near(&desk(x, y), (0, 0), (0, 0)).unwrap();
+            let place = print.near(&desk(x, y), BARE, (0, 0), (0, 0)).unwrap();
             assert_eq!((place.by, place.like > 0.95), ((x as i32 - 100, y as i32 - 80), true), "{x} {y}");
         }
         for (x, y) in [(803.0, 377.0), (0.0, 399.0), (555.0, 222.0)] {
-            let place = print.anywhere(&desk(x, y), (0, 0), (0, 0)).unwrap();
+            let place = print.anywhere(&desk(x, y), BARE, (0, 0), (0, 0)).unwrap();
             assert_eq!((place.by, place.like > 0.95), ((x as i32 - 100, y as i32 - 80), true), "{x} {y}");
         }
     }
@@ -660,36 +766,76 @@ pub(crate) mod tests {
             after.fill_rect(r, 40, 40, 230);
         }
         after.fill_rect(Rect::new(440.0, 250.0, 20.0, 28.0), 0, 0, 0);
-        let place = print.near(&after, (0, 0), (0, 0)).unwrap();
+        let place = print.near(&after, BARE, (0, 0), (0, 0)).unwrap();
         assert_eq!(place.by, (0, -55));
         assert!(place.like > SURE && place.like < 0.9, "{place:?}");
         // If it is known what the app covers, the rest is as it was.
         let is_covered = |x: i32, y: i32| {
-            (393..523).contains(&x) && (293..303).contains(&y) || [393, 513, 438].iter().any(|l| (*l..l + 24).contains(&x) && (290..340).contains(&y))
+            (393..523).contains(&x) && (238..248).contains(&y) || [393, 513, 438].iter().any(|l| (*l..l + 24).contains(&x) && (235..285).contains(&y))
         };
-        let mut bare = print.clone();
-        bare.cover(&|x, y| (!is_covered(x, y)).then_some(1.0));
-        assert!(like(&bare, &after, (0, -55)) > 0.97, "{}", like(&bare, &after, (0, -55)));
+        let coats: &Coats = &[Box::new(move |x, y| (!is_covered(x, y)).then_some(1.0))];
+        let place = print.near(&after, coats, (0, 0), (0, 0)).unwrap();
+        assert!(place.by == (0, -55) && place.like > 0.97, "{place:?}");
         // Behind a shade.
         let mut dark = page(1280, 720, 90, 1);
-        dark.data.iter_mut().for_each(|v| *v = (f32::from(*v) * 0.5) as u8);
-        assert_eq!(print.near(&dark, (0, 0), (0, 0)).map(|p| p.by), Some((0, -90)));
+        dark.data.iter_mut().for_each(|v| *v = (f32::from(*v) * 0.4) as u8);
+        assert!(like(&print, &dark, (0, -90)) < 0.5);
         // And if the shade is of the app, it is as if it was not there.
-        assert!(like(&print, &dark, (0, -90)) < 0.6);
-        bare.cover(&|_, _| Some(0.4));
-        // Half way too, as it appears.
-        for shade in [0.4f32, 0.55, 0.7, 0.85, 1.0] {
-            let mut dark = page(1280, 720, 90, 1);
-            dark.data.iter_mut().for_each(|v| *v = (f32::from(*v) * shade) as u8);
-            let place = bare.close(&dark, (0, -90), 1).unwrap();
-            assert!(place.by == (0, -90) && place.like > SURE, "{shade}: {place:?}");
-            assert!(bare.core_at(&dark, (0, -90)) > Some(SURE), "{shade}: {:?}", bare.core_at(&dark, (0, -90)));
+        let shade = |seen: f64| -> Box<dyn Fn(i32, i32) -> Option<f64>> { Box::new(move |_, _| Some(seen)) };
+        for coats in [vec![shade(0.4)], vec![shade(1.0), shade(0.4), shade(0.7)]] {
+            let place = print.near(&dark, &coats, (0, 0), (0, 0)).unwrap();
+            assert!(place.by == (0, -90) && place.like > 0.95, "{place:?}");
+            assert!(print.core_at(&dark, &coats, (0, -90)) > Some(0.95), "{:?}", print.core_at(&dark, &coats, (0, -90)));
+            assert!(!print.is_blind(&coats, (0, -90)));
         }
-        assert!(!bare.is_blind());
-        bare.cover(&|_, _| Some(0.1));
-        assert!(bare.is_blind());
-        bare.cover(&|_, _| Some(1.0));
-        assert!(like(&bare, &before, (0, 0)) > 0.99);
+        assert!(print.is_blind(&[shade(0.1)], (0, 0)) && !print.is_blind(BARE, (0, 0)));
+        assert!(print.core_at(&dark, &[shade(0.1)], (0, -90)).is_none(), "nobody knows");
+    }
+
+    /// The mark that it has is still where it was, and the shade of a spotlight is at each side of its hole.
+    #[test]
+    fn out_of_what_covered_it_it_is_still_known() {
+        let button = |up: i32| {
+            let mut image = blank(1280, 720);
+            let r = Rect::new(560.0, f64::from(380 - up), 160.0, 40.0);
+            fill(&mut image, r, [200, 120, 40]);
+            fill(&mut image, r.inset(6.0), [230, 160, 80]);
+            fill(&mut image, Rect::new(r.x + 40.0, r.y + 14.0, 80.0, 12.0), [255; 3]);
+            image
+        };
+        let is_in = |x: i32, y: i32| (560..720).contains(&x) && (380..420).contains(&y);
+        for (inside, outside) in [(0.58, 1.0), (1.0, 0.38)] {
+            let print = print(&button(0), Rect::new(560.0, 380.0, 160.0, 40.0));
+            let seen = move |x: i32, y: i32| Some(if is_in(x, y) { inside } else { outside });
+            for up in [3, 12, 27, 60, 200] {
+                let mut now = button(up);
+                for (i, px) in now.data.chunks_exact_mut(4).enumerate() {
+                    let k = seen(i as i32 % 1280, i as i32 / 1280).unwrap_or_default();
+                    px[..3].iter_mut().for_each(|v| *v = (f64::from(*v) * k).round() as u8);
+                }
+                let place = print.near(&now, &[Box::new(seen)], (0, 0), (0, 0)).unwrap();
+                assert!(place.by == (0, -up) && place.like > 0.9, "{inside} {outside}, {up}: {place:?}");
+            }
+        }
+    }
+
+    /// The dark of a spotlight is all over it.
+    #[test]
+    fn what_is_known_of_it_in_the_shade_is_as_without_it() {
+        let shaded = |image: &Bgra| {
+            let mut image = image.clone();
+            image.data.iter_mut().for_each(|v| *v = (f64::from(*v) * 0.38).round() as u8);
+            image
+        };
+        let (now, next, core) = (page(1280, 720, 0, 1), page(1280, 720, 40, 1), Rect::new(400.0, 300.0, 120.0, 30.0));
+        let taken = Print::take(&shaded(&now), core, 1.0, &all(Some(0.38)));
+        let left = Print::left(&shaded(&now), &shaded(&next), core, (0, 0), 1.0, &all(Some(0.38)));
+        for (how, print) in [("taken", taken), ("left", left)] {
+            let print = print.unwrap_or_else(|| panic!("{how}: there is nothing to know it by"));
+            assert!(print.core_at(&now, BARE, (0, 0)).is_some_and(|like| like > 0.9), "{how}");
+            let place = print.near(&next, BARE, (0, 0), (0, 0)).unwrap();
+            assert!(place.by == (0, -40) && place.like > 0.9, "{how}: {place:?}");
+        }
     }
 
     #[test]
@@ -707,24 +853,26 @@ pub(crate) mod tests {
             image
         };
         let print = print(&table(0), Rect::new(260.0, 300.0, 60.0, 30.0));
-        assert_eq!(print.near(&table(4), (0, 0), (0, 0)).map(|p| p.by), Some((0, -4)));
+        assert_eq!(print.near(&table(4), BARE, (0, 0), (0, 0)).map(|p| p.by), Some((0, -4)));
         // It was moving: it goes on.
-        assert_eq!(print.near(&table(64), (0, -40), (0, -60)).map(|p| p.by), Some((0, -64)));
+        assert_eq!(print.near(&table(64), BARE, (0, -40), (0, -60)).map(|p| p.by), Some((0, -64)));
     }
 
     #[test]
     fn where_there_is_nothing_to_see_there_is_no_print() {
         let empty = Bgra::filled(1280, 720, 250, 250, 250);
-        assert!(Print::take(&empty, Rect::new(400.0, 300.0, 120.0, 30.0), 1.0, &|_, _| false).is_none());
+        assert!(Print::take(&empty, Rect::new(400.0, 300.0, 120.0, 30.0), 1.0, &all(Some(1.0))).is_none());
         // What is there is of the app.
         let page = page(1280, 720, 0, 1);
-        assert!(Print::take(&page, Rect::new(400.0, 300.0, 120.0, 30.0), 1.0, &|_, _| true).is_none());
-        assert!(Print::take(&page, Rect::new(5000.0, 300.0, 120.0, 30.0), 1.0, &|_, _| false).is_none());
+        for hidden in [None, Some(0.1)] {
+            assert!(Print::take(&page, Rect::new(400.0, 300.0, 120.0, 30.0), 1.0, &all(hidden)).is_none());
+        }
+        assert!(Print::take(&page, Rect::new(5000.0, 300.0, 120.0, 30.0), 1.0, &all(Some(1.0))).is_none());
         // On a blank part, what is a bit further says where it is.
         let mut blank = page.clone();
         blank.fill_rect(Rect::new(300.0, 200.0, 400.0, 300.0), 250, 250, 250);
         let print = print(&blank, Rect::new(480.0, 340.0, 40.0, 20.0));
-        assert!(like(&print, &blank, (0, 0)) > 0.99 && print.core_at(&blank, (0, 0)).is_none());
+        assert!(like(&print, &blank, (0, 0)) > 0.99 && print.core_at(&blank, BARE, (0, 0)).is_none());
     }
 
     /// `cargo test --release what_it_costs_to_find_it -- --ignored --nocapture`
@@ -742,13 +890,18 @@ pub(crate) mod tests {
                 let ok = (0..n).all(|_| run());
                 println!("{w}x{h} {name}: {:.3} ms {ok}", start.elapsed().as_secs_f64() * 1000.0 / f64::from(n));
             };
-            let print = Print::take(&before, core, scale, &|_, _| false).unwrap();
-            ms("to take it", &|| Print::take(&before, core, scale, &|_, _| false).is_some());
+            let print = Print::take(&before, core, scale, &all(Some(1.0))).unwrap();
+            ms("to take it", &|| Print::take(&before, core, scale, &all(Some(1.0))).is_some());
             ms("still there", &|| like(&print, &before, (0, 0)) > 0.9);
-            ms("close", &|| print.close(&after, (0, -118), 3).is_some_and(|p| p.by == (0, -120)));
-            ms("near", &|| print.near(&after, (0, 0), (0, 0)).is_some_and(|p| p.by == (0, -120)));
-            ms("anywhere", &|| print.anywhere(&after, (0, 0), (0, 0)).is_some_and(|p| p.by == (0, -120)));
-            ms("nowhere", &|| print.anywhere(&other, (0, 0), (0, 0)).is_none_or(|p| p.like < SURE));
+            // As a thing in the dark of a spotlight that goes with it, image after image.
+            let dark = |_: i32, _: i32| Some(1.0);
+            let coats: Vec<Box<dyn Fn(i32, i32) -> Option<f64>>> = (0..5).map(|_| Box::new(dark) as _).collect();
+            for (what, coats) in [("", BARE), (" through five coats", &coats[..])] {
+                ms(&format!("close{what}"), &|| print.close(&after, coats, (0, -118), 3).is_some_and(|p| p.by == (0, -120)));
+                ms(&format!("near{what}"), &|| print.near(&after, coats, (0, 0), (0, 0)).is_some_and(|p| p.by == (0, -120)));
+                ms(&format!("anywhere{what}"), &|| print.anywhere(&after, coats, (0, 0), (0, 0)).is_some_and(|p| p.by == (0, -120)));
+                ms(&format!("nowhere{what}"), &|| print.anywhere(&other, coats, (0, 0), (0, 0)).is_none_or(|p| p.like < SURE));
+            }
         }
     }
 }

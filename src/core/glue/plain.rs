@@ -462,8 +462,8 @@ mod tests {
     use std::sync::Arc;
 
     use super::super::print::tests::{page, paint};
-    use super::super::tests::{all_bare, hold};
-    use super::super::{Held, Look, see};
+    use super::super::tests::{all_bare, hold, see_after};
+    use super::super::{Held, Look};
     use super::*;
     use crate::core::marks::{Seen, Stuck};
     use crate::core::style::Stick;
@@ -525,7 +525,7 @@ mod tests {
 
         fn show(&mut self, image: Bgra, after: f64) {
             let look = Look { display: DISPLAY, image: Arc::new(image), at: self.last.at + after };
-            see(&mut self.held, &look, Some(&self.last), &all_bare);
+            see_after(&mut self.held, &look, Some(&self.last));
             self.last = look;
             self.wait(8.0);
         }

@@ -2,8 +2,9 @@
 //! pointer was while speaking («here», «there»). Here, without a system: what marks exist, when they fade, and how
 //! they are reported to the model, which does not see them in its images. Each system draws them (`MarksView`).
 
+use std::cell::OnceCell;
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use super::geometry::{Geometry, Point, Rect};
 use super::ink::Turn;
@@ -62,9 +63,12 @@ pub const PAINTED_MS: f64 = 70.0;
 const PAINTED_EVERY_MS: f64 = 35.0;
 /// Or up to this long after: an image counts as taken a bit before it was copied, and on a still screen what is painted is copied at once.
 pub const COPIED_MS: f64 = 4.0;
-/// For how long it is remembered how the marks were, and how many times at most.
+/// For how long it is remembered how the marks were, and how many times at most. And what they had painted, which takes more.
 const PAST_MS: f64 = 2_000.0;
 const PAST: usize = 64;
+const COAT_MS: f64 = 300.0;
+/// How big the pieces are that what they paint is painted in, in units of the desktop.
+const PIECE: f64 = 128.0;
 /// Two paints that are no more different than this, of 255, are the same one.
 const EVEN: u8 = 4;
 
@@ -667,6 +671,13 @@ impl Shown {
         appear * fade
     }
 
+    /// Between those moments it is the same all the time, or only a bit bigger and smaller.
+    fn only_beats(&self, from: f64, to: f64) -> bool {
+        let is_all_there = from >= self.mark.busy_until() && self.fade_at.is_none_or(|at| to <= at);
+        let advances = self.mark.style.march().is_some() || matches!(self.mark.shape, Shape::Countdown { .. });
+        self.mark.away || is_all_there && !advances
+    }
+
     /// It is no longer visible.
     pub fn gone(&self, now: f64) -> bool {
         self.fade_at.is_some_and(|at| now >= at + FADE_MS)
@@ -794,27 +805,140 @@ pub struct Taken {
     pub until: f64,
 }
 
+/// What some marks of a monitor paint on it, as they are at some moment. Each piece of it is painted the first time that somebody asks for
+/// something that is there: the dark of a spotlight is as big as the screen, and what matters is around a few of its points.
+struct Coat {
+    view: Arc<dyn MarksView>,
+    marks: Vec<Shown>,
+    pieces: Pieces,
+    at: f64,
+    areas: OnceLock<Vec<Rect>>,
+    painted: Vec<OnceLock<Piece>>,
+}
+
+/// A monitor in squares, by rows. The ones at its right and at its bottom may be smaller.
+#[derive(Clone, Copy, PartialEq)]
+struct Pieces {
+    monitor: Rect,
+}
+
+enum Piece {
+    /// The same paint all over it.
+    Even(Paint),
+    Uneven(Cover),
+}
+
+/// Blue, green, red and how opaque, the colours times that.
+type Paint = [u8; 4];
+
+const BARE: Paint = [0; 4];
+
+impl Pieces {
+    fn across(&self) -> usize {
+        (self.monitor.w / PIECE).ceil() as usize
+    }
+
+    fn count(&self) -> usize {
+        self.across() * (self.monitor.h / PIECE).ceil() as usize
+    }
+
+    /// The one that a point is in. None: it is out of the monitor.
+    fn at(&self, at: Point) -> Option<usize> {
+        let (x, y) = ((at.x - self.monitor.x) / PIECE, (at.y - self.monitor.y) / PIECE);
+        self.monitor.contains(at).then(|| y as usize * self.across() + x as usize)
+    }
+
+    /// With what is next to it, to know the borders there too.
+    fn area(&self, i: usize) -> Option<Rect> {
+        let (x, y) = ((i % self.across()) as f64, (i / self.across()) as f64);
+        let piece = Rect::new(self.monitor.x + PIECE * x, self.monitor.y + PIECE * y, PIECE, PIECE);
+        piece.inset(-1.0).intersection(&self.monitor)
+    }
+}
+
+impl Coat {
+    /// What is painted at `at`. None: the border of something is there.
+    fn paint(&self, at: Point) -> Option<Paint> {
+        let Some(i) = self.pieces.at(at) else { return Some(BARE) };
+        match self.piece(i) {
+            Piece::Even(paint) => Some(*paint),
+            Piece::Uneven(cover) => cover.seen(at).map(|_| cover.paint(at)),
+        }
+    }
+
+    fn piece(&self, i: usize) -> &Piece {
+        self.painted[i].get_or_init(|| {
+            let areas = self.areas.get_or_init(|| self.view.occupied(&self.marks, self.pieces.monitor));
+            let piece = self.pieces.area(i).filter(|piece| areas.iter().any(|area| area.intersection(piece).is_some()));
+            let cover = piece.and_then(|piece| self.view.cover(&self.marks, piece, self.pieces.monitor, 1.0, self.at));
+            let Some(cover) = cover else { return Piece::Even(BARE) };
+            let first = cover.px.first_chunk().copied().unwrap_or_default();
+            if cover.px.chunks_exact(4).all(|px| px == first) { Piece::Even(first) } else { Piece::Uneven(cover) }
+        })
+    }
+}
+
 /// What the app painted on a monitor in some images of it, where that comes out in them.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct Painted {
-    /// Each way in which the marks were while they stood still.
-    still: Vec<Cover>,
-    /// The same of the ones that were moving by themselves, and where the ones that go along a path went by: how they were exactly in
-    /// an image is not known.
-    moving: Vec<Cover>,
+    /// Each way in which the marks were. Of the ones that beat, some moments of it.
+    looks: Vec<Arc<Coat>>,
+    /// Some of the images may not have them.
+    may_be_bare: bool,
+    /// The same while something of them came out, went away or advanced, and where the ones that go along a path went by: how that was
+    /// exactly in an image is not known.
+    half_seen: Vec<Arc<Coat>>,
     ways: Vec<Rect>,
+    /// How much is seen through it in each piece of the monitor where that is the same all over it, once somebody has asked.
+    whole: OnceCell<Vec<OnceCell<Option<Option<f64>>>>>,
 }
 
 impl Painted {
     /// How much of what is at `at` was seen through it, if it was the same all the time. None: it was not, or nobody can say.
     pub fn seen(&self, at: Point) -> Option<f64> {
-        if self.ways.iter().any(|w| w.contains(at)) || self.moving.iter().any(|c| c.seen(at) != Some(1.0)) {
+        if self.ways.iter().any(|w| w.contains(at)) {
             return None;
         }
-        let Some((first, rest)) = self.still.split_first() else { return Some(1.0) };
-        let (seen, paint) = (first.seen(at)?, first.paint(at));
-        let is_as_it = |c: &Cover| c.seen(at).is_some() && c.paint(at).iter().zip(paint).all(|(a, b)| a.abs_diff(b) <= EVEN);
-        rest.iter().all(is_as_it).then_some(seen)
+        let Some(pieces) = self.looks.first().or(self.half_seen.first()).map(|coat| coat.pieces) else { return Some(1.0) };
+        let i = pieces.at(at);
+        let whole = self.whole.get_or_init(|| vec![OnceCell::new(); pieces.count()]);
+        if let Some(seen) = i.and_then(|i| *whole[i].get_or_init(|| self.all_over(i))) {
+            return seen;
+        }
+        if self.half_seen.iter().any(|coat| coat.paint(at) != Some(BARE)) {
+            return None;
+        }
+        self.through(self.looks.iter().map(|coat| coat.paint(at)))
+    }
+
+    /// The same in all of a piece. None: it is not.
+    fn all_over(&self, i: usize) -> Option<Option<f64>> {
+        let even = |coat: &Arc<Coat>| match coat.piece(i) {
+            Piece::Even(paint) => Some(*paint),
+            Piece::Uneven(_) => None,
+        };
+        let half_seen: Vec<Paint> = self.half_seen.iter().map(even).collect::<Option<_>>()?;
+        let looks: Vec<Paint> = self.looks.iter().map(even).collect::<Option<_>>()?;
+        Some(if half_seen.iter().all(|paint| *paint == BARE) { self.through(looks.into_iter().map(Some)) } else { None })
+    }
+
+    /// How much is seen through what there is in the same place in each of the looks, if it is the same.
+    fn through(&self, looks: impl Iterator<Item = Option<Paint>>) -> Option<f64> {
+        let mut looks = self.may_be_bare.then_some(Some(BARE)).into_iter().chain(looks);
+        let Some(first) = looks.next() else { return Some(1.0) };
+        let first = first?;
+        let is_as_it = |paint: Option<Paint>| paint.is_some_and(|paint| paint.iter().zip(first).all(|(a, b)| a.abs_diff(b) <= EVEN));
+        looks.all(is_as_it).then(|| 1.0 - f64::from(first[3]) / 255.0)
+    }
+
+    /// Each way in which it was, by itself: an image has one of them, or nearly, and nobody knows which one. Empty if there was nothing.
+    pub fn each(self) -> Vec<Painted> {
+        let coats = || self.looks.iter().chain(&self.half_seen);
+        if coats().all(|coat| coat.marks.is_empty()) {
+            return Vec::new();
+        }
+        let one = |looks: Vec<Arc<Coat>>| Painted { looks, ways: self.ways.clone(), ..Painted::default() };
+        coats().map(|coat| one(vec![coat.clone()])).chain(self.may_be_bare.then(|| one(Vec::new()))).collect()
     }
 }
 
@@ -1355,21 +1479,53 @@ impl State {
 #[derive(Default)]
 struct Past {
     /// The last ones.
-    given: Vec<Shown>,
-    /// The ones of before, and until when they were the last ones.
-    before: VecDeque<(f64, Vec<Shown>)>,
+    given: Given,
+    before: VecDeque<Given>,
+}
+
+struct Given {
+    marks: Vec<Shown>,
+    /// Until when they were the last ones.
+    until: f64,
+    /// How they looked at the moments that somebody has asked for.
+    coats: Vec<Arc<Coat>>,
+}
+
+impl Default for Given {
+    fn default() -> Given {
+        Given { marks: Vec::new(), until: f64::INFINITY, coats: Vec::new() }
+    }
 }
 
 impl Past {
     fn give(&mut self, marks: &[Shown], now: f64) {
-        self.before.retain(|(until, _)| now - until < PAST_MS);
-        if self.given != marks {
-            let was = std::mem::replace(&mut self.given, marks.to_vec());
-            self.before.push_back((now, was));
+        self.before.retain(|given| now - given.until < PAST_MS);
+        self.before.iter_mut().filter(|given| now - given.until >= COAT_MS).for_each(|given| given.coats.clear());
+        if self.given.marks != marks {
+            let was = std::mem::replace(&mut self.given, Given { marks: marks.to_vec(), ..Given::default() });
+            self.before.push_back(Given { until: now, ..was });
         }
         if self.before.len() > PAST {
             self.before.pop_front();
         }
+    }
+}
+
+impl Given {
+    /// How the ones of a monitor look at `at`.
+    fn coat(&mut self, view: &Arc<dyn MarksView>, monitor: Rect, at: f64) -> Arc<Coat> {
+        let pieces = Pieces { monitor };
+        let is_the_same = |coat: &&Arc<Coat>| coat.pieces == pieces && (coat.at == at || coat.at < at && out_of_date(&coat.marks, coat.at) > at);
+        if let Some(coat) = self.coats.iter().find(is_the_same) {
+            return coat.clone();
+        }
+        let mut marks = on_monitor(&self.marks, monitor);
+        marks.retain(|m| !m.gone(at));
+        let painted = std::iter::repeat_with(OnceLock::new).take(pieces.count()).collect();
+        let coat = Arc::new(Coat { view: view.clone(), marks, pieces, at, areas: OnceLock::new(), painted });
+        self.coats.retain(|coat| at - coat.at < COAT_MS);
+        self.coats.push(coat.clone());
+        coat
     }
 }
 
@@ -1423,8 +1579,8 @@ impl Board {
     /// The marks that the system had at that moment, which may be a bit before now.
     fn shown_at(&self, at: f64) -> Vec<Shown> {
         let past = self.past();
-        let marks = past.before.iter().find(|(until, _)| at < *until).map_or(&past.given, |(_, marks)| marks);
-        marks.iter().filter(|m| !m.gone(at)).cloned().collect()
+        let given = past.before.iter().find(|given| at < given.until).unwrap_or(&past.given);
+        given.marks.iter().filter(|m| !m.gone(at)).cloned().collect()
     }
 
     /// From when until when the system was given the marks that an image has. One that stays on the screen has the last ones: with others
@@ -1464,30 +1620,26 @@ impl Board {
             }
         }
         let Some(first) = whens.first().map(|w| w.0) else { return out };
-        let all: Vec<(f64, Vec<Shown>)> = {
-            let past = self.past();
-            let before = past.before.iter().filter(|(until, _)| *until >= first).cloned();
-            before.chain([(f64::INFINITY, past.given.clone())]).collect()
-        };
+        out.may_be_bare = taken.iter().any(|image| self.were_aside(image.at));
+        let mut past = self.past();
+        let Past { given, before } = &mut *past;
         let mut since = f64::NEG_INFINITY;
-        for (until, marks) in all {
-            let marks = on_monitor(&marks, monitor);
-            let there = |at: f64| marks.iter().filter(|m| !m.gone(at)).cloned().collect::<Vec<_>>();
-            // When it was looked at, if from then on it is the same.
-            let mut looked: Option<f64> = None;
+        for given in before.iter_mut().filter(|given| given.until >= first).chain([given]) {
+            let (marks, until) = (on_monitor(&given.marks, monitor), given.until);
             let is_then = |(from, to): &(f64, f64)| from <= to;
             for (from, to) in whens.iter().map(|(from, to)| (from.max(since), to.min(until))).filter(is_then) {
-                if looked.is_some_and(|at| out_of_date(&marks, at) > to) {
-                    continue;
-                }
                 if out_of_date(&marks, from) > to {
-                    out.still.extend(covered(&*view, &there(to), monitor, to));
-                    looked = Some(to);
+                    let look = given.coat(&view, monitor, to);
+                    if !out.looks.iter().any(|other| Arc::ptr_eq(other, &look)) {
+                        out.looks.push(look);
+                    }
                     continue;
                 }
-                let looks = ((to - from) / PAINTED_EVERY_MS).ceil();
-                let moments = (0..=looks as u32).map(|i| (to - f64::from(i) * PAINTED_EVERY_MS).max(from));
-                out.moving.extend(moments.filter_map(|at| covered(&*view, &there(at), monitor, at)));
+                // Always at the same moments: the next image has most of them too.
+                let (first, last) = ((from / PAINTED_EVERY_MS).floor(), (to / PAINTED_EVERY_MS).ceil());
+                let moments = (0..=(last - first) as u32).map(|i| (first + f64::from(i)) * PAINTED_EVERY_MS);
+                let looks = if marks.iter().all(|m| m.only_beats(from, to)) { &mut out.looks } else { &mut out.half_seen };
+                looks.extend(moments.map(|at| given.coat(&view, monitor, at)));
                 let went = marks.iter().filter_map(|m| m.on_its_way(from, to)).collect::<Vec<_>>();
                 if !went.is_empty() {
                     // The pixels at the border are painted only in part.
@@ -1495,10 +1647,6 @@ impl Board {
                 }
             }
             since = until;
-        }
-        if taken.iter().any(|image| self.were_aside(image.at)) {
-            // Some of them may not have the marks.
-            out.moving.append(&mut out.still);
         }
         out
     }

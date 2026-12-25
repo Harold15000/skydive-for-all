@@ -137,7 +137,7 @@ impl Desk {
         let (news, is_changed) = self.glue.wait(Some(0.0));
         let is_time = self.followed.rests(&self.glue, self.woken).is_some_and(|ms| self.woken + ms <= clock);
         if !news.is_empty() || is_changed || is_time {
-            self.followed.turn(&self.glue, &self.board, &self.frames, (news, is_changed), &|| clock);
+            self.followed.turn(&self.glue, &self.board, &self.frames, news, &|| clock);
             self.woken = clock;
         }
     }
@@ -536,6 +536,54 @@ fn a_mark_on_words_that_another_one_hides_goes_with_the_page() {
         desk.show(gap(30));
         desk.run(800.0);
         is(format!("{lag} images late, the page goes"), desk.at(id), (0, -30))
+    });
+}
+
+/// A button in a wide gap, with lines of words that far above it and below it. `up`: how far the page has gone.
+fn button(far: i32, up: i32) -> Bgra {
+    let mut image = blank(1280, 720);
+    let at = Rect::new(560.0, f64::from(340 - up), 160.0, 40.0);
+    for (top, seed) in [(at.y as i32 - far - 100, 3), (at.max_y() as i32 + far, 4)] {
+        paint(&mut image, Rect::new(80.0, f64::from(top), 1100.0, 100.0), (80, top), seed);
+    }
+    fill(&mut image, at, [200, 110, 30]);
+    // Its letters.
+    for i in 0..8 {
+        fill(&mut image, Rect::new(590.0 + 12.0 * f64::from(i), at.y + 13.0, 6.0, f64::from(6 + i % 3 * 4)), [250; 3]);
+    }
+    image
+}
+
+const ON_BUTTON: Rect = Rect::new(552.0, 332.0, 176.0, 56.0);
+
+/// Marks that let it be seen, but not as it is.
+fn over_the_button() -> [(&'static str, Shape, &'static str); 4] {
+    [
+        ("a highlight", Shape::Highlight(ON_BUTTON), ""),
+        ("a soft box", Shape::Box(ON_BUTTON), "fill=soft"),
+        ("a soft circle that beats", Shape::Circle { center: ON_BUTTON.middle(), r: 50.0 }, "fill=soft anim=pulse"),
+        ("a spotlight", Shape::Spotlight(ON_BUTTON), ""),
+    ]
+}
+
+/// There is little else near the button to know it by.
+#[test]
+fn a_mark_goes_with_the_button_that_it_covers() {
+    let cases = over_the_button().into_iter().flat_map(|figure| [20, 90].map(|far| (figure.clone(), far)));
+    each(cases, |((name, shape, options), far)| {
+        let Some(mut desk) = Desk::painted(button(far, 0), 1) else { return Ok(()) };
+        let id = desk.draw("a", shape, options);
+        desk.run(2_300.0);
+        // As a browser goes with the wheel: less in each image.
+        for up in [40, 75, 105, 130, 150, 166, 178, 186, 191, 194, 196, 196] {
+            desk.show(button(far, up));
+            let off = desk.at(id).map(|(_, y)| y + up);
+            if off.is_none_or(|off| off.abs() > 4) {
+                return Err(format!("{name}, words at {far}: {off:?} from it when the page is at {up}"));
+            }
+        }
+        desk.run(700.0);
+        is(format!("{name}, words at {far}"), desk.at(id), (0, -196))
     });
 }
 

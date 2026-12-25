@@ -15,6 +15,7 @@ mod sheet;
 mod turns;
 
 use std::cell::OnceCell;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::Duration;
@@ -26,7 +27,7 @@ use super::screen::{Bgra, Eye, FrameSource, capture_at};
 use super::style::Stick;
 use hunt::{Hunt, Memory};
 use plain::{Plain, Step, moved};
-use print::{By, ENOUGH, Place, Print, SURE};
+use print::{By, Coats, ENOUGH, Glimpse, Place, Print, SURE, THROUGH};
 
 /// How often the capture is asked to stay open.
 const STAY_OPEN_MS: f64 = 4_000.0;
@@ -91,6 +92,11 @@ type Monitor = (Rect, (u32, u32));
 impl Look {
     fn monitor(&self) -> Monitor {
         (self.display, (self.image.width, self.image.height))
+    }
+
+    /// Pixels in a unit of the desktop.
+    fn scale(&self) -> f64 {
+        f64::from(self.image.width) / self.display.w.max(1.0)
     }
 }
 
@@ -219,9 +225,9 @@ fn follower(board: &Arc<Board>, frames: &dyn FrameSource) -> Arc<Glue> {
 fn run(glue: &Glue, board: &Weak<Board>, frames: &Arc<dyn FrameSource>) {
     let mut followed = Followed::default();
     loop {
-        let (news, is_changed) = glue.wait(followed.rests(glue, now_ms()));
+        let (news, _) = glue.wait(followed.rests(glue, now_ms()));
         let Some(board) = board.upgrade() else { return };
-        followed.turn(glue, &board, frames, (news, is_changed), &now_ms);
+        followed.turn(glue, &board, frames, news, &now_ms);
     }
 }
 
@@ -247,7 +253,7 @@ impl Followed {
     fn rests(&self, glue: &Glue, now: f64) -> Option<f64> {
         // An image that does not come in a while is not about to: it says so when it does.
         let is_waiting = self.come.iter().any(|c| now - c.drawn_at < SOON_MS)
-            || self.held.iter().any(|h| h.is_in_doubt(now))
+            || self.held.iter().any(|h| h.is_in_doubt(now) || h.is_missed())
             || self.hunts.iter().any(|h| h.is_in_doubt(now));
         let is_idle = self.held.is_empty() && self.hunts.is_empty() && self.come.is_empty();
         match () {
@@ -259,10 +265,10 @@ impl Followed {
         }
     }
 
-    /// The images that have come, and whether the marks have changed: where each one is now. `clock`: what time it is.
-    fn turn(&mut self, glue: &Glue, board: &Board, frames: &Arc<dyn FrameSource>, news: (News, bool), clock: &dyn Fn() -> f64) {
+    /// The images that have come, or the marks that have changed: where each one is now. `clock`: what time it is.
+    fn turn(&mut self, glue: &Glue, board: &Board, frames: &Arc<dyn FrameSource>, news: News, clock: &dyn Fn() -> f64) {
         let Followed { held, hunts, memory, come, last, asked, late } = self;
-        let ((news, mut is_changed), now) = (news, clock());
+        let now = clock();
         if glue.expects(now) {
             news.iter().for_each(|(look, _)| memory.keep(look));
         }
@@ -310,20 +316,21 @@ impl Followed {
             let (at, display) = (now, hunt.display);
             hunt.look_again(last.iter().find(|l| l.display == display), at, &|area, most| board.cover_in(at, display, area, most));
         }
+        // On a still screen no other image comes: what the marks hid while they moved is looked for in the last one when they rest.
+        let at = now - *late;
+        for last in last.iter().filter(|l| l.at < at && !news.iter().any(|(look, _)| look.display == l.display)) {
+            let is_missed = held.iter().any(|h| h.display == last.display && h.is_missed());
+            if is_missed && board.were_still(at - PAINTED_MS, at, last.display) {
+                let look = Look { display: last.display, image: last.image.clone(), at };
+                see(held, &look, Some(last), &through(board, &look, vec![Taken { at, until: at }]), &|| worn(board, &look));
+            }
+        }
         for (look, first) in news {
             let before = last.iter().position(|l| l.display == look.display).map(|i| last.swap_remove(i));
-            // What the app moves covers another part of the screen in each image, and once it stops, always the same one.
-            let is_moving = !board.were_still(look.at - PAINTED_MS, look.at, look.display);
-            let painted = OnceCell::new();
-            for h in held.iter_mut().filter(|h| h.display == look.display && (is_moving || h.is_crossed)) {
-                let painted: &Painted = painted.get_or_init(|| board.painted(&[Taken { at: look.at, until: look.at }], look.display));
-                h.cover(&|at| painted.seen(at));
-                h.is_crossed = is_moving;
-            }
             last.retain(|l| l.display.intersection(&look.display).is_none());
             let was = before.iter().map(|b| Taken { at: b.at, until: first });
             let taken = was.chain([Taken { at: look.at, until: look.at }]).collect();
-            see(held, &look, before.as_ref(), &through(board, &look, taken));
+            see(held, &look, before.as_ref(), &through(board, &look, taken), &|| worn(board, &look));
             for hunt in hunts.iter_mut().filter(|h| h.display == look.display) {
                 if let Some(before) = &before {
                     hunt.rest(before, look.at, &|area, most| board.cover_in(before.at, look.display, area, most));
@@ -357,7 +364,6 @@ impl Followed {
             }
             let cover = covered(look.display);
             held.push(Held::new(mark, look, cover.as_ref(), &|image| board.painted(&[image], look.display), held));
-            is_changed = true;
         }
         let (now, late) = (clock(), *late);
         for look in last.iter() {
@@ -366,13 +372,6 @@ impl Followed {
             held.iter_mut().filter(|h| is_there(h.display)).for_each(|h| h.rest(look, now - late, &seen));
             let covers = |area: Rect, most: f64| board.cover_in(now, look.display, area, most);
             hunts.iter_mut().filter(|h| is_there(h.display)).for_each(|h| h.rest(look, now - late, &covers));
-        }
-        if is_changed {
-            for h in held.iter_mut() {
-                if let Some(cover) = covered(h.display) {
-                    h.cover(&|at| cover.seen(at));
-                }
-            }
         }
         if !glue.expects(now) && come.iter().all(|c| now - c.drawn_at >= SOON_MS) {
             memory.forget();
@@ -404,11 +403,32 @@ fn newest<'a>(last: &'a mut Vec<Look>, mark: &Stuck, frames: &Arc<dyn FrameSourc
     last.iter().find(|l| l.display.contains(middle))
 }
 
+/// What the app has painted in an image that things are looked for in.
+#[derive(Clone)]
+struct Worn {
+    /// Each way in which it may have been.
+    coats: Rc<Coats>,
+    /// The marks were moving.
+    is_moving: bool,
+}
+
+/// The marks as they are in an image of a monitor: while they move, nobody knows how they were exactly then.
+fn worn(board: &Board, look: &Look) -> Worn {
+    let is_moving = !board.were_still(look.at - PAINTED_MS, look.at, look.display);
+    Worn { coats: coats(board.painted(&[Taken { at: look.at, until: look.at }], look.display), look), is_moving }
+}
+
+fn coats(painted: Painted, look: &Look) -> Rc<Coats> {
+    let (display, scale) = (look.display, look.scale());
+    let at = move |x: i32, y: i32| Point::new(display.x + f64::from(x) / scale, display.y + f64::from(y) / scale);
+    let seen = |one: Painted| -> Box<dyn Fn(i32, i32) -> Option<f64>> { Box::new(move |x, y| one.seen(at(x, y))) };
+    painted.each().into_iter().map(seen).collect()
+}
+
 /// How much is seen of each pixel of some images of a monitor, one after another, through what the marks had painted in them, where that
 /// comes out in the captures.
 fn through<'a>(board: &'a Board, look: &Look, taken: Vec<Taken>) -> impl Fn(i32, i32) -> Option<f64> + 'a {
-    let (painted, display) = (OnceCell::new(), look.display);
-    let scale = f64::from(look.image.width) / display.w.max(1.0);
+    let (painted, display, scale) = (OnceCell::new(), look.display, look.scale());
     move |x, y| {
         let painted: &Painted = painted.get_or_init(|| board.painted(&taken, display));
         painted.seen(Point::new(display.x + f64::from(x) / scale, display.y + f64::from(y) / scale))
@@ -437,22 +457,23 @@ impl Since<'_> {
 
     /// What it was known by in the place of something that was `by` further, without what has stayed.
     fn left(&self, core: Rect, by: By) -> Option<Print> {
-        Print::left(&self.before.image, &self.look.image, core, by, self.scale, &|x, y| !is_bare((self.seen)(x, y)))
+        Print::left(&self.before.image, &self.look.image, core, by, self.scale, self.seen)
     }
 }
 
 /// Where each one is in a new image of its monitor. `before`: the last one that was looked at. `seen`: how much is seen of each pixel
-/// of the two through what the app had painted.
-fn see(held: &mut [Held], look: &Look, before: Option<&Look>, seen: print::Seen) {
+/// of the two through what the app had painted. `worn`: that, only in this one.
+fn see(held: &mut [Held], look: &Look, before: Option<&Look>, seen: print::Seen, worn: &dyn Fn() -> Worn) {
     // One that has gone far shows the way to the ones that went with it.
     let mut ways: Vec<By> = Vec::new();
     // The whole screen, once: it is the slow one.
     let mut can_search = true;
-    let step = OnceCell::new();
+    let (step, painted) = (OnceCell::new(), OnceCell::new());
     for h in held.iter_mut().filter(|h| h.display == look.display) {
         if let Some(before) = before {
             h.rest(before, look.at, seen);
         }
+        h.worn = painted.get_or_init(worn).clone();
         let (was, guess, scale) = (h.by, h.way(look.at), h.sharp);
         let before = before.filter(|b| b.monitor() == look.monitor());
         let since = before.map(|before| Since { before, look, step: &step, guess, scale, seen });
@@ -499,7 +520,7 @@ struct Lost {
     since: f64,
     was_moving: bool,
     /// What there is in its place, and when it last changed.
-    glimpse: Vec<u8>,
+    glimpse: Glimpse,
     changed_at: f64,
     changes: u32,
 }
@@ -558,8 +579,9 @@ struct Held {
     is_hidden: bool,
     /// How much of what it is about was seen there in the last image: all of it, if there is too little to say.
     whole: f64,
-    /// Some of what the app had painted in the last image was moving.
-    is_crossed: bool,
+    /// What the app had painted in the last image, and if that hid it.
+    worn: Worn,
+    is_blind: bool,
     lost: Option<Lost>,
     searched_at: f64,
     is_away: bool,
@@ -580,21 +602,19 @@ impl Held {
 
     /// On the image where its place was chosen, if there is one, and on this one.
     fn on(mark: Stuck, look: &Look, cover: Option<&Cover>, painted: &dyn Fn(Taken) -> Painted, others: &[Held]) -> Held {
-        let display = look.display;
-        let scale = f64::from(look.image.width) / display.w.max(1.0);
+        let (display, scale) = (look.display, look.scale());
         // The scale of the letters: a monitor twice as sharp has them twice as big.
         let sharp = (f64::from(look.image.height) / 1080.0).clamp(1.0, 3.0).max(scale);
         let s = mark.subject;
         let (dx, dy) = (((LEAST_CORE - s.w) / 2.0).max(0.0), ((LEAST_CORE - s.h) / 2.0).max(0.0));
         let core = Rect::new((s.x - dx - display.x) * scale, (s.y - dy - display.y) * scale, (s.w + 2.0 * dx) * scale, (s.h + 2.0 * dy) * scale);
         let on_desktop = |x: i32, y: i32| Point::new(display.x + f64::from(x) / scale, display.y + f64::from(y) / scale);
-        // Where the app had drawn something, and where it hides what is below now.
-        let is_drawn = |cover: Option<&Cover>, x: i32, y: i32| cover.is_some_and(|c| !is_bare(c.seen(on_desktop(x, y))));
-        let is_hidden = |x: i32, y: i32| cover.is_some_and(|c| c.seen(on_desktop(x, y)).is_none_or(|k| k < 0.5));
+        // The marks do not hide it now: it will be seen, if it is still there.
+        let is_in_view = |x: i32, y: i32| cover.is_none_or(|c| c.seen(on_desktop(x, y)).is_some_and(|k| k >= THROUGH));
         // Each one was the last image when the mark was drawn, or it has come later. It can still have the ones that have just gone.
         let as_drawn = |at: f64| painted(Taken { at, until: mark.drawn_at.max(at) });
         let last = as_drawn(look.at);
-        let in_look = |x: i32, y: i32| last.seen(on_desktop(x, y)).filter(|_| !is_drawn(cover, x, y));
+        let in_look = |x: i32, y: i32| last.seen(on_desktop(x, y)).filter(|_| is_in_view(x, y));
         let mut held = Held {
             id: mark.id,
             drawn_at: mark.drawn_at,
@@ -619,7 +639,8 @@ impl Held {
             bare_at: (0, 0),
             is_hidden: false,
             whole: 1.0,
-            is_crossed: false,
+            worn: Worn { coats: coats(last.clone(), look), is_moving: false },
+            is_blind: false,
             lost: None,
             searched_at: f64::NEG_INFINITY,
             is_away: false,
@@ -630,20 +651,22 @@ impl Held {
         let mut plain_since = None;
         if let Some(seen) = mark.seen.filter(|s| s.display == display && is_same_size(&s.image)) {
             // The one that the model has does not have the marks. Another one can have the ones of then.
-            let then = seen.cover.as_ref().map(|_| as_drawn(seen.at));
+            let then = seen.cover.as_ref().map(|cover| (cover, as_drawn(seen.at)));
+            let is_as = |k: f64, other: Option<f64>| other.is_some_and(|other| (other - k).abs() < 0.02);
             let in_seen = |x: i32, y: i32| {
-                let seen_then = then.as_ref().map_or(Some(1.0), |p| p.seen(on_desktop(x, y)));
-                seen_then.filter(|_| !is_drawn(seen.cover.as_ref(), x, y))
+                let Some((cover, then)) = &then else { return Some(1.0) };
+                let at = on_desktop(x, y);
+                then.seen(at).filter(|k| is_as(*k, cover.seen(at)))
             };
-            let in_both = |x: i32, y: i32| in_seen(x, y).filter(|k| is_bare(Some(*k)) && is_bare(last.seen(on_desktop(x, y))));
-            held.print = Print::take(&seen.image, core, sharp, &|x, y| is_hidden(x, y) || !is_bare(in_seen(x, y)));
+            let in_both = |x: i32, y: i32| in_seen(x, y).filter(|k| is_as(*k, last.seen(on_desktop(x, y))));
+            held.print = Print::take(&seen.image, core, sharp, &|x, y| in_seen(x, y).filter(|_| is_in_view(x, y)));
             if held.print.as_ref().is_none_or(|p| !p.has_core()) {
                 let mut plain = Plain::new(&seen.image, core, &in_seen);
                 let step = Step::between(&seen.image, &look.image, (0, 0), sharp, &in_both);
                 if plain.step(&step, &seen.image, &look.image, look.at, &in_both) {
                     if plain.by() != (0, 0) {
-                        let skips = |x: i32, y: i32| is_hidden(x, y) || !is_bare(in_both(x, y));
-                        held.print = Print::left(&seen.image, &look.image, core, (0, 0), sharp, &skips);
+                        let left = |x: i32, y: i32| in_both(x, y).filter(|_| is_in_view(x, y));
+                        held.print = Print::left(&seen.image, &look.image, core, (0, 0), sharp, &left);
                     }
                     (held.since, held.plain) = (seen.at, Some(plain));
                     held.goes_along(look);
@@ -660,7 +683,8 @@ impl Held {
                 return held;
             }
             let ways: Vec<By> = others.iter().filter(|h| h.display == display && h.lost.is_none()).map(|h| h.by).collect();
-            let place = held.print.as_ref().and_then(|p| find(p, &look.image, (0, 0), (0, 0), &ways, 0.0, &mut true));
+            let coats = &*held.worn.coats;
+            let place = held.print.as_ref().and_then(|p| find(p, (&look.image, coats), (0, 0), (0, 0), &ways, 0.0, &mut true));
             if let Some(place) = place.filter(|p| p.like >= SURE) {
                 held.since = seen.at;
                 held.found(place, look);
@@ -678,7 +702,7 @@ impl Held {
 
     /// It is about what there is in its place in this image. `seen`: how much is seen of it through what the app had painted.
     fn stays(&mut self, look: &Look, seen: print::Seen) {
-        self.print = Print::take(&look.image, self.core, self.sharp, &|x, y| !is_bare(seen(x, y)));
+        self.print = Print::take(&look.image, self.core, self.sharp, seen);
         self.plain = self.print.as_ref().is_none_or(|p| !p.has_core()).then(|| Plain::new(&look.image, self.core, seen));
     }
 
@@ -691,7 +715,8 @@ impl Held {
         }
         self.fresh = None;
         // What is around it does not say it: the frame of a browser and the desktop are always there.
-        let is_there = |print: &Print, least: f64| print.core_at(&last.image, (0, 0)).is_some_and(|like| like >= least);
+        let coats = self.worn.coats.clone();
+        let is_there = |print: &Print, least: f64| print.core_at(&last.image, &coats, (0, 0)).is_some_and(|like| like >= least);
         let is_as_it_was = self.lost.is_none() && self.by == (0, 0) && self.print.as_ref().is_some_and(|p| is_there(p, SAME));
         if fresh.is_going() || is_as_it_was {
             return;
@@ -722,11 +747,11 @@ impl Held {
             return false;
         }
         // It is all there, also if it has gone somewhere else already.
-        let is_the_same = |p: &Print| p.near(&look.image, (0, 0), (0, 0)).is_some_and(|place| place.like >= SAME);
+        let is_the_same = |p: &Print| p.near(&look.image, &self.worn.coats, (0, 0), (0, 0)).is_some_and(|place| place.like >= SAME);
         if is_coming && self.print.as_ref().is_some_and(is_the_same) {
             return false;
         }
-        let print = Print::take(&look.image, self.core, self.sharp, &|x, y| !is_bare(seen(x, y)));
+        let print = Print::take(&look.image, self.core, self.sharp, seen);
         let Some(print) = print.filter(Print::has_core) else { return false };
         (self.print, self.plain, self.came_at) = (Some(print), None, Some(look.at));
         self.found(Place { by: (0, 0), like: 1.0 }, look);
@@ -762,15 +787,6 @@ impl Held {
         (self.display, self.pixels)
     }
 
-    /// The marks have changed, and with them how much is seen of the screen. `seen`: at a point of the desktop.
-    fn cover(&mut self, seen: &dyn Fn(Point) -> Option<f64>) {
-        let (by, scale, display) = (self.by, self.scale, self.display);
-        if let Some(print) = &mut self.print {
-            let now = |x: i32, y: i32| Point::new(display.x + f64::from(x + by.0) / scale, display.y + f64::from(y + by.1) / scale);
-            print.cover(&|x, y| seen(now(x, y)));
-        }
-    }
-
     fn is_of(&self, mark: &Stuck) -> bool {
         (self.id, self.drawn_at) == (mark.id, mark.drawn_at)
     }
@@ -778,6 +794,11 @@ impl Held {
     /// Whether it is still to be decided what it is about, or if it is in view.
     fn is_in_doubt(&self, now: f64) -> bool {
         self.fresh.is_some() && now - self.drawn_at < SOON_MS || self.lost.is_some() && !self.is_away && !self.is_on_video
+    }
+
+    /// The marks that were moving did not let it be seen in the last image.
+    fn is_missed(&self) -> bool {
+        self.worn.is_moving && (self.lost.is_some() || self.is_blind)
     }
 
     fn found(&mut self, place: Place, look: &Look) {
@@ -798,7 +819,7 @@ impl Held {
             self.sure_at = at;
         }
         (self.lost, self.is_on_video) = (None, false);
-        let core = self.print.as_ref().and_then(|p| p.core_at(&look.image, self.by));
+        let core = self.print.as_ref().and_then(|p| p.core_at(&look.image, &self.worn.coats, self.by));
         self.whole = core.unwrap_or(1.0);
         self.is_hidden = match core {
             Some(core) if core < HIDDEN => self.by != self.bare_at,
@@ -849,20 +870,23 @@ impl Held {
             return;
         }
         // With the app itself over all of it, nobody knows: it stays.
-        let Some(print) = self.print.as_ref().filter(|p| !p.is_blind()) else { return };
+        let coats = &*self.worn.coats;
+        self.is_blind = self.print.as_ref().is_some_and(|p| p.is_blind(coats, self.by));
+        let Some(print) = self.print.as_ref().filter(|_| !self.is_blind) else { return };
         let way = self.way(look.at);
         let guess = (self.by.0 + way.0, self.by.1 + way.1);
         // In the first image too: there may be no other one.
         let can_all = *can_search && look.at - self.searched_at >= SEARCH_MS;
         let mut may_search = can_all;
-        let mut place = find(print, &look.image, self.by, guess, ways, self.usual, &mut may_search);
+        let mut place = find(print, (&look.image, coats), self.by, guess, ways, self.usual, &mut may_search);
         if can_all && !may_search {
             (self.searched_at, *can_search) = (look.at, false);
         }
         // What is around it may stay when it goes, as what is always over a page does: then, what it is about says where it is. It has to
         // have been all there in the last image, that is where it is known from: one half way to another page is of no use.
-        let is_in = |by: By, least: f64| print.core_at(&look.image, by).map(|like| like >= least);
-        if self.lost.is_none() && self.whole >= SAME && !place.is_some_and(|p| is_in(p.by, SURE) != Some(false)) {
+        let is_in = |by: By, least: f64| print.core_at(&look.image, coats, by).map(|like| like >= least);
+        let was_seen = self.lost.is_none() && since.is_none_or(|s| self.seen_at >= s.before.at);
+        if was_seen && self.whole >= SAME && !place.is_some_and(|p| is_in(p.by, SURE) != Some(false)) {
             let is_all_in = |by: &By| is_in(*by, SAME) == Some(true);
             let left = || since.and_then(|s| s.left(self.core, self.by));
             if is_all_in(&self.by) {
@@ -891,18 +915,17 @@ impl Held {
             }
             return;
         }
-        let glimpse = print.glimpse(&look.image, self.by);
-        let was_moving = look.at - self.moved_at < MOVING_MS;
-        let lost = self.lost.get_or_insert_with(|| Lost {
-            since: look.at,
-            was_moving,
-            glimpse: glimpse.clone(),
-            changed_at: look.at,
-            changes: 0,
-        });
-        let changed = lost.glimpse.iter().zip(&glimpse).filter(|(a, b)| a.abs_diff(**b) > 10).count();
-        if changed * 10 >= glimpse.len().max(1) || lost.glimpse.len() != glimpse.len() {
-            (lost.glimpse, lost.changed_at, lost.changes) = (glimpse, look.at, lost.changes + 1);
+        let glimpse = print.glimpse(&look.image, &self.worn.coats, self.by);
+        match &mut self.lost {
+            None => {
+                let was_moving = look.at - self.moved_at < MOVING_MS;
+                self.lost = Some(Lost { since: look.at, was_moving, glimpse, changed_at: look.at, changes: 0 });
+            }
+            Some(lost) if lost.glimpse.is_another(&glimpse) => {
+                (lost.glimpse, lost.changed_at, lost.changes) = (glimpse, look.at, lost.changes + 1);
+            }
+            Some(lost) if glimpse.known() > 2 * lost.glimpse.known() => lost.glimpse = glimpse,
+            Some(_) => {}
         }
     }
 
@@ -933,12 +956,13 @@ impl Held {
     }
 }
 
-/// Where it is now: where it was, where it was going, where others have gone, or somewhere else. `usual`: how much of it is seen
-/// when it is there, or zero if nobody knows yet. `can_search`: also in the whole screen; if it does, it says so by leaving it as
-/// false.
-fn find(print: &Print, image: &Bgra, last: By, guess: By, ways: &[By], usual: f64, can_search: &mut bool) -> Option<Place> {
+/// Where it is now, in an image with what the app has painted in it: where it was, where it was going, where others have gone, or
+/// somewhere else. `usual`: how much of it is seen when it is there, or zero if nobody knows yet. `can_search`: also in the whole screen;
+/// if it does, it says so by leaving it as false.
+fn find(print: &Print, seen: (&Bgra, &Coats), last: By, guess: By, ways: &[By], usual: f64, can_search: &mut bool) -> Option<Place> {
+    let (image, coats) = seen;
     let is_same = |p: &Place| p.like >= SURE && p.like >= SAME * usual && usual > 0.0;
-    let here = print.close(image, last, 1);
+    let here = print.close(image, coats, last, 1);
     if here.as_ref().is_some_and(is_same) {
         return here;
     }
@@ -946,19 +970,19 @@ fn find(print: &Print, image: &Bgra, last: By, guess: By, ways: &[By], usual: f6
     // it.
     let mut places: Vec<Place> = here.into_iter().filter(|p| p.like >= SURE || p.by == last && p.like >= ENOUGH).collect();
     if guess != last {
-        places.extend(print.close(image, guess, 3).filter(|p| p.like >= ENOUGH));
+        places.extend(print.close(image, coats, guess, 3).filter(|p| p.like >= ENOUGH));
     }
     let sure = SURE.max(ELSEWHERE * usual);
     for way in ways {
-        places.extend(print.close(image, *way, 2).filter(|p| p.like >= sure));
+        places.extend(print.close(image, coats, *way, 2).filter(|p| p.like >= sure));
     }
     let best = |places: &[Place]| places.iter().copied().max_by(|a, b| a.like.total_cmp(&b.like));
     if let Some(place) = best(&places).filter(is_same) {
         return Some(place);
     }
-    places.extend(print.near(image, last, guess).filter(|p| p.like >= sure));
+    places.extend(print.near(image, coats, last, guess).filter(|p| p.like >= sure));
     if places.is_empty() && std::mem::replace(can_search, false) {
-        places.extend(print.anywhere(image, last, guess).filter(|p| p.like >= sure));
+        places.extend(print.anywhere(image, coats, last, guess).filter(|p| p.like >= sure));
     }
     best(&places)
 }
@@ -1015,7 +1039,12 @@ mod tests {
 
     /// An image that comes after a while.
     fn see(held: &mut [Held], look: &Look) {
-        super::see(held, look, None, &all_bare);
+        see_after(held, look, None);
+    }
+
+    /// An image, and the one before, with nothing of the app in them.
+    pub(super) fn see_after(held: &mut [Held], look: &Look, before: Option<&Look>) {
+        super::see(held, look, before, &all_bare, &|| Worn { coats: coats(Painted::default(), look), is_moving: false });
     }
 
     /// The app has not painted anything on the screen.
@@ -1129,7 +1158,7 @@ mod tests {
             let mut last = Look { display: DISPLAY, image: Arc::new(page(1280, 720, 0, 1)), at: 0.0 };
             for image in images.iter().cycle().take((1_200.0 / every) as usize + 12) {
                 let look = Look { display: DISPLAY, image: image.clone(), at };
-                super::see(&mut held, &look, Some(&last), &all_bare);
+                see_after(&mut held, &look, Some(&last));
                 held[0].decide(at + late, late);
                 assert!(!held[0].is_away, "an image each {every} ms, after {} ms", at - 1_000.0);
                 (at, last) = (at + every, look);
@@ -1238,7 +1267,7 @@ mod tests {
         let mut out = Vec::new();
         for (i, look) in looks.iter().enumerate() {
             if i > 0 {
-                super::see(&mut held, look, Some(&looks[i - 1]), &all_bare);
+                see_after(&mut held, look, Some(&looks[i - 1]));
             }
             // Until the next one it is asked every 30 ms.
             let next = looks.get(i + 1).map_or(look.at + 1_000.0, |l| l.at);
@@ -1294,7 +1323,7 @@ mod tests {
                 let mut held = [hold(mark, &last, &[])];
                 for from in way {
                     let new = look(*from, last.at + 1_000.0);
-                    super::see(&mut held, &new, Some(&last), &all_bare);
+                    see_after(&mut held, &new, Some(&last));
                     held[0].decide(new.at + 500.0, 8.0);
                     let news = held[0].news();
                     let is_out = *from == 2_000 || *from >= 60 && name == "words below a bar";
@@ -1333,7 +1362,7 @@ mod tests {
             let mut went = Vec::new();
             for (i, image) in images.into_iter().enumerate() {
                 let look = Look { display: DISPLAY, image: Arc::new(image), at: 1_000.0 + 40.0 * i as f64 + if i > 4 { 1_000.0 } else { 0.0 } };
-                super::see(&mut held, &look, Some(&last), &all_bare);
+                see_after(&mut held, &look, Some(&last));
                 held[0].decide(look.at + if i == 4 { 900.0 } else { 8.0 }, 8.0);
                 went.push((held[0].news().moved, held[0].news().is_away));
                 last = look;
@@ -1826,7 +1855,7 @@ mod tests {
                     let image = Arc::new(paper.over(blank.clone(), &board.snapshot(painted), painted));
                     let look = Look { image, at, ..last };
                     let taken = [last.at, look.at].map(|at| Taken { at, until: look.at });
-                    super::see(&mut held, &look, Some(&last), &through(&board, &look, taken.to_vec()));
+                    super::see(&mut held, &look, Some(&last), &through(&board, &look, taken.to_vec()), &|| worn(&board, &look));
                     hunts.iter_mut().for_each(|h| h.look(&look, &covers(at)));
                     let news = held.iter().map(Held::news).chain(hunts.iter().map(Hunt::news)).collect::<Vec<_>>();
                     let is_still = |n: &Went| !n.is_away && n.moved == Point::new(0.0, 0.0) && n.grown == 1.0;
