@@ -4,7 +4,7 @@
 //! it. Where the captures have the marks, it also sees that what a step marks has gone. Here we only look and draw: we never
 //! send input.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 use super::clock::{now_ms, sleep_ms};
@@ -41,6 +41,10 @@ const CLICK_WAIT_MS: f64 = 2_000.0;
 const CLICK_CHANGE: f64 = 0.000_2;
 /// The part of a target that has to change for it to be gone. When the pointer is on a button, it changes less than that.
 const REPLACED: f64 = 0.08;
+/// Or the part of what is written on it. Another label in its place takes away more than that nearly always, unless there is an icon
+/// beside it that stays, and the same one, a pixel away or in another color, nothing. In fewer columns than those, it is a caret.
+const REWRITTEN: f64 = 0.25;
+const LETTERS: usize = 5;
 /// How often the screen is looked at while a step is awaited and nothing says that it was done. Whoever looks makes the capture read
 /// all of it, also for each step of a mark that moves. What changes besides the marks it reads by itself.
 pub const SELDOM_MS: f64 = 500.0;
@@ -305,16 +309,78 @@ impl BeforeClick {
 }
 
 /// What there was in the first area is not in the other one, where it should be by now: the button of a step went away.
-pub fn replaced((before, was): (&Frame, Rect), (after, is): (&Frame, Rect)) -> bool {
-    // As big as it was: it goes with a mark, whose place is not a whole number of pixels.
-    let is = Rect::new(is.x, is.y, was.w, was.h);
-    let (Some((a, ..)), Some((b, ..))) = (crop(before, was), crop(after, is)) else { return true };
-    if (a.width, a.height) != (b.width, b.height) {
-        return true;
+pub fn replaced((before, was): (&Frame, Rect), after: (&Frame, Rect)) -> bool {
+    is_gone(was, |at| color_at(before, at), after, &[])
+}
+
+/// The same where the captures have the marks: only what is seen among them, and through them, counts. `page` says how the page was at
+/// a point of the first area, if anybody knows. What is `painted` is on the second image.
+fn is_gone(was: Rect, page: impl Fn(Point) -> Option<[u8; 3]>, (after, is): (&Frame, Rect), painted: &[Cover]) -> bool {
+    let apart = (was.w * was.h / TARGET_POINTS).sqrt().max(1.0);
+    let along = |most: f64| (0..(most / apart).round() as u32).map(move |i| (i, (f64::from(i) + 0.5) * apart));
+    let is_seen = |at: Point| painted.iter().all(|c| c.seen(at).is_some_and(|part| part >= LEAST_SEEN));
+    let (mut all, mut rows) = (0, Vec::new());
+    for (_, y) in along(was.h) {
+        let mut row = Vec::new();
+        for (column, x) in along(was.w) {
+            let at = Point::new(is.x + x, is.y + y);
+            all += 1;
+            row.extend(page(Point::new(was.x + x, was.y + y)).filter(|_| is_seen(at)).map(|page| Spot { column, at, page }));
+        }
+        rows.push(row);
     }
-    let pairs = a.data.chunks_exact(4).zip(b.data.chunks_exact(4));
-    let changed = pairs.filter(|(p, q)| (0..3).any(|c| p[c].abs_diff(q[c]) > CHANGED)).count();
-    changed as f64 >= REPLACED * f64::from(a.width) * f64::from(a.height)
+    // As the page was, or on its way from that to how a mark over it makes it look: one can come out little by little.
+    let shows = |at: Point, page: [u8; 3]| {
+        color_at(after, at).is_some_and(|color| {
+            let is_it = |over: [u8; 3]| {
+                (0..3).all(|c| {
+                    let (least, most) = (page[c].min(over[c]), page[c].max(over[c]));
+                    (least.saturating_sub(CHANGED)..=most.saturating_add(CHANGED)).contains(&color[c])
+                })
+            };
+            is_it(page) || painted.iter().any(|c| is_it(c.over(at, page)))
+        })
+    };
+    let changed = rows.iter().flatten().filter(|s| !shows(s.at, s.page)).count();
+    let pixel = after.geometry.display.w / f64::from(after.original.as_deref().unwrap_or(&after.image).width);
+    changed > 0 && (changed as f64 >= REPLACED * f64::from(all) || is_rewritten(&rows, pixel, shows))
+}
+
+/// A point of what a step waits for: in which column of it, where it should be by now, and how it was.
+struct Spot {
+    column: u32,
+    at: Point,
+    page: [u8; 3],
+}
+
+/// What is written in a button is little of all of it. If it says something else, or another row of a menu has come to its place, much
+/// of that is not there, and the ground is seen instead. `shows` says if that is what is seen at a point by now.
+fn is_rewritten(rows: &[Vec<Spot>], pixel: f64, shows: impl Fn(Point, [u8; 3]) -> bool) -> bool {
+    let mut written: BTreeMap<u32, Vec<(&Spot, [u8; 3])>> = BTreeMap::new();
+    for row in rows {
+        // The button has its ground, and the page beside it, which can be marked too, another one.
+        let mut colors = BTreeMap::new();
+        row.iter().for_each(|s| *colors.entry(s.page).or_insert(0) += 1);
+        let Some((ground, _)) = colors.into_iter().max_by_key(|(_, count)| *count) else { continue };
+        for spot in row.iter().filter(|s| (0..3).any(|c| s.page[c].abs_diff(ground[c]) > CHANGED)) {
+            written.entry(spot.column).or_default().push((spot, ground));
+        }
+    }
+    // A column that is like that from top to bottom is its border, or that page.
+    written.retain(|_, spots| spots.len() * 2 <= rows.len());
+    if written.len() < LETTERS {
+        return false;
+    }
+    let all = written.values().map(Vec::len).sum::<usize>();
+    // A page that has moved does not always stop at a whole number of pixels.
+    let near = [-pixel, 0.0, pixel];
+    near.iter().flat_map(|y| near.map(|x| (x, *y))).all(|(x, y)| {
+        let gone = written.values().flatten().filter(|(spot, ground)| {
+            let at = Point::new(spot.at.x + x, spot.at.y + y);
+            !shows(at, spot.page) && shows(at, *ground)
+        });
+        gone.count() as f64 >= REWRITTEN * all as f64
+    })
 }
 
 /// What a step waits for a click on, as it was before the user did anything.
@@ -328,46 +394,23 @@ struct Before {
 }
 
 impl Before {
-    /// What was at `at`, which is seen as `color` in the image. None if what is painted there does not let anybody know.
-    fn page(&self, at: Point, color: [u8; 3]) -> Option<[u8; 3]> {
+    /// What was at a point. None if what is painted there does not let anybody know.
+    fn page(&self, at: Point) -> Option<[u8; 3]> {
+        let color = color_in(&self.image, &self.display, at)?;
         match &self.painted[..] {
             [paint] if self.is_still => paint.seen(at).filter(|part| *part >= LEAST_SEEN).map(|_| paint.under(at, color)),
             all => all.iter().all(|c| c.seen(at) == Some(1.0)).then_some(color),
         }
     }
-
-    /// The same as `replaced` where the captures have the marks: only what is seen among them, and through them, counts.
-    fn is_gone(&self, after: &Frame, is: Rect, painted: &[Cover]) -> bool {
-        let (image, display) = (after.original.as_deref().unwrap_or(&after.image), after.geometry.display);
-        let apart = (self.area.w * self.area.h / TARGET_POINTS).sqrt().max(1.0);
-        let along = |most: f64| (0..(most / apart).round() as u32).map(move |i| (f64::from(i) + 0.5) * apart);
-        let (mut all, mut changed) = (0, 0);
-        for (x, y) in along(self.area.h).flat_map(|y| along(self.area.w).map(move |x| (x, y))) {
-            let (then, now) = (Point::new(self.area.x + x, self.area.y + y), Point::new(is.x + x, is.y + y));
-            let Some(color) = color_at(&self.image, &self.display, then) else { continue };
-            all += 1;
-            let Some(page) = self.page(then, color) else { continue };
-            if !painted.iter().all(|c| c.seen(now).is_some_and(|part| part >= LEAST_SEEN)) {
-                continue;
-            }
-            // As the page was, or on its way from that to how a mark over it makes it look: one can come out little by little.
-            let is_there = color_at(image, &display, now).is_some_and(|color| {
-                let is_it = |over: [u8; 3]| {
-                    (0..3).all(|c| {
-                        let (least, most) = (page[c].min(over[c]), page[c].max(over[c]));
-                        (least.saturating_sub(CHANGED)..=most.saturating_add(CHANGED)).contains(&color[c])
-                    })
-                };
-                is_it(page) || painted.iter().any(|c| is_it(c.over(now, page)))
-            });
-            changed += u32::from(!is_there);
-        }
-        changed > 0 && f64::from(changed) >= REPLACED * f64::from(all)
-    }
 }
 
-/// The blue, green and red that an image of a monitor has at a point of the desktop.
-fn color_at(image: &Bgra, display: &Rect, at: Point) -> Option<[u8; 3]> {
+/// The blue, green and red that a capture has at a point of the desktop.
+fn color_at(frame: &Frame, at: Point) -> Option<[u8; 3]> {
+    color_in(frame.original.as_deref().unwrap_or(&frame.image), &frame.geometry.display, at)
+}
+
+/// The same in an image of a monitor.
+fn color_in(image: &Bgra, display: &Rect, at: Point) -> Option<[u8; 3]> {
     if !display.contains(at) {
         return None;
     }
@@ -440,7 +483,8 @@ impl Instead {
         let is_known = self.looked == Some(look) && self.gone_at.is_none();
         let Some((since, before)) = self.step.as_ref().filter(|_| target.is_worked && !is_known) else { return };
         let began = now_ms();
-        let is_gone = before.is_gone(&frame, target.area, &painted_on(board, &frame, target.area));
+        let painted = painted_on(board, &frame, target.area);
+        let is_gone = is_gone(before.area, |at| before.page(at), (&frame, target.area), &painted);
         // Twice, and the second time on the screen of after the first one: a mark that has just been taken away can still be in a
         // capture, and the next one can take a while.
         if is_gone && self.gone_at.is_some_and(|at| current.max(frame.captured_at) > at) {
@@ -1074,10 +1118,56 @@ mod tests {
         assert!(replaced((&page(&[face]), button), (&page(&[]), there)));
     }
 
+    /// Regression case: Return opens another menu in the same place, or the button says something else, and a step that was done was
+    /// still waited for. What is written there is little of all of it, and its border and what is beside it are marked too.
+    #[test]
+    fn another_label_in_the_same_place_is_something_else() {
+        let target = Rect::new(20.0, 2.0, 360.0, 36.0);
+        let (face, inside) = (Rect::new(28.0, 6.0, 344.0, 28.0), Rect::new(30.0, 8.0, 340.0, 24.0));
+        let icon = Rect::new(36.0, 12.0, 14.0, 14.0);
+        for (what, ink, faces) in [
+            ("a row of a menu", 20, vec![]),
+            ("a row with an icon that stays", 20, vec![(icon, 20)]),
+            ("a button with a border", 20, vec![(face, 120), (inside, 255)]),
+            ("a filled button", 250, vec![(face, 90)]),
+        ] {
+            // The strokes of its letters, each one at its distance from the one before, and `by` pixels away.
+            let shows_in = |ink: u8, letters: &[u32], by: f64, line: f64| {
+                let mut image = Bgra::filled(W as u32, H as u32, 255, 255, 255);
+                faces.iter().for_each(|(rect, shade)| image.fill_rect(*rect, *shade, *shade, *shade));
+                let mut x = 60.0 + by;
+                for apart in letters {
+                    x += f64::from(*apart);
+                    image.fill_rect(Rect::new(x, 14.0 + by, 2.0, 12.0), ink, ink, ink);
+                }
+                image.fill_rect(Rect::new(60.0, 28.0, line, 1.0), ink, ink, ink);
+                Frame::from_image(image, monitor(), 0.0)
+            };
+            let shows = |letters: &[u32], by: f64, line: f64| shows_in(ink, letters, by, line);
+            let label = [5, 4, 7, 5, 6, 4, 8, 5, 4];
+            let is_gone = |after: Frame| replaced((&shows(&label, 0.0, 0.0), target), (&after, target));
+            assert!(is_gone(shows(&[4, 7, 5, 8, 4, 6, 5, 7, 5], 0.0, 0.0)), "{what}");
+            for (why, after) in [
+                ("nothing has changed", shows(&label, 0.0, 0.0)),
+                ("the page has not stopped at a whole number of pixels", shows(&label, 1.0, 0.0)),
+                ("the pointer is over it, and it has a line under it", shows(&label, 0.0, 50.0)),
+                ("the pointer is over it, and its letters have another color", shows_in(170, &label, 0.0, 0.0)),
+                ("a number changes in it", shows(&[5, 4, 7, 5, 6, 4, 8, 5, 6], 0.0, 0.0)),
+                ("something is written after it", shows(&[5, 4, 7, 5, 6, 4, 8, 5, 4, 9, 5], 0.0, 0.0)),
+            ] {
+                assert!(!is_gone(after), "{what}: {why}");
+            }
+        }
+        // The caret of an empty field comes and goes.
+        assert!(!replaced((&page(&[(40, 10, 2, 18)]), target), (&page(&[]), target)));
+    }
+
     /// A page with a button where the captures have the marks, as on Linux: as they were painted a moment before or, if nothing else
     /// moves, at once, and then the image counts as older than them.
     struct Page {
         fonts: Fonts,
+        /// It is a row of a menu, with little written on it, and another one takes its place.
+        is_row: bool,
         has_button: AtomicBool,
         last: Mutex<Option<Arc<Frame>>>,
         /// Until when the last image is what there is.
@@ -1093,7 +1183,12 @@ mod tests {
     impl Page {
         fn bare(&self) -> Bgra {
             let mut image = Bgra::filled(PAGE.w as u32, PAGE.h as u32, 235, 235, 235);
-            if self.has_button.load(Ordering::SeqCst) {
+            let has_button = self.has_button.load(Ordering::SeqCst);
+            if self.is_row {
+                for x in if has_button { [5, 9, 13, 19, 23, 29, 35, 41] } else { [7, 11, 16, 21, 26, 32, 38, 44] } {
+                    image.fill_rect(Rect::new(BUTTON.x + f64::from(x), BUTTON.y + 8.0, 1.0, 4.0), 40, 40, 40);
+                }
+            } else if has_button {
                 image.fill_rect(BUTTON, 200, 90, 20);
             }
             image
@@ -1162,6 +1257,7 @@ mod tests {
         away: Option<(f64, f64)>,
         /// Nothing else moves.
         is_still: bool,
+        is_row: bool,
     }
 
     impl Marked {
@@ -1169,6 +1265,7 @@ mod tests {
         fn done(self, until: f64) -> Option<Option<f64>> {
             let page = Arc::new(Page {
                 fonts: Fonts::load().ok()?,
+                is_row: self.is_row,
                 has_button: true.into(),
                 last: Mutex::default(),
                 checked: Mutex::default(),
@@ -1239,13 +1336,13 @@ mod tests {
             ("highlight 50 30 60 20 anim=pulse", false),
         ];
         for (mark, is_enough) in marks {
-            for is_seen in [true, false] {
-                let looking = Marked { mark, asked: 40.0, is_seen, wheel: Some(200.0), ..Marked::default() };
+            for (is_seen, is_row) in [(true, false), (false, false), (true, true), (false, true)] {
+                let looking = Marked { mark, asked: 40.0, is_seen, is_row, wheel: Some(200.0), ..Marked::default() };
                 let Some(done) = looking.done(3_000.0) else { return };
-                assert_eq!(done, None, "{mark}, {is_seen}: nobody has done it");
+                assert_eq!(done, None, "{mark}, {is_seen}, {is_row}: nobody has done it");
                 let done = Marked { key: Some(1_000.0), ..looking }.done(4_000.0).unwrap();
-                assert_eq!(done.is_some(), is_seen || is_enough, "{mark}, {is_seen}");
-                assert!(done.is_none_or(|at| at >= 1_000.0 + WORKED_PAUSE_MS), "{mark}, {is_seen}: they may not have finished");
+                assert_eq!(done.is_some(), is_seen || is_enough, "{mark}, {is_seen}, {is_row}");
+                assert!(done.is_none_or(|at| at >= 1_000.0 + WORKED_PAUSE_MS), "{mark}, {is_seen}, {is_row}: they may not have finished");
             }
         }
     }
