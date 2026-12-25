@@ -168,6 +168,9 @@ Each finger is a list of two or more `[x, y, ms]`: it goes down at the first, pa
 last. Two points with the same place are a finger that waits there. A finger that goes down again is another list: a double tap has two,
 one after the other. A point that is not on the screen as it is turned now is a 409, and nothing is touched.
 
+A page goes as far as the finger that moves it, less its first dozen points, which are lost in deciding that it is not a touch. A finger that rests
+before going up does not stop it: it goes on by itself. One that trembles a point before going up does.
+
 `on`, if it comes, is an element as `at` or `controls` gave it: it has to be still what a touch at the first point reaches, or what that
 is in with nothing in between that can be touched: a list does not stand for the row that is there now. It is the same one if it has that role and
 that label, and besides that `id`, or that place (2 points more or less) in the same process, whose number is what an `id` has before its dot:

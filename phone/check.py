@@ -905,15 +905,42 @@ def rows(sim):
 
 @check(simulator)
 def scroll(sim):
-    """a list goes as far as the finger does"""
+    """a list goes as far as the finger after its first 12 points, and stops there if it trembles before going up, as src/phone/scroll.rs does"""
     sim.start(SETTINGS)
-    before = sim.find("Camera")["frame"]
-    sim.touch([[200, 700, 0], [200, 550, 300], [200, 550, 500]])
-    sim.rest()
-    moved = before[1] - sim.find("Camera")["frame"][1]
-    if not 120 < moved < 180:
-        raise Wrong(f"the finger goes up 150 points, and the list {moved:.0f}")
-    return f"150 points the finger, {moved:.0f} the list"
+    # The one of the countries, which is long enough.
+    for name in ("General", "Language & Region", "Region"):
+        sim.tap(name)
+        sim.rest()
+    places_in_it, worst = {}, 0
+
+    def down():
+        """How far down it is. It learns where each row is in the list, so as to know it too when none of those that were seen is left."""
+        rows = {e["label"]: e["frame"][1] for e in sim.hand.controls() if e["frame"][2] > 300 and 120 < e["frame"][1] < 760}
+        known = sorted(places_in_it[name] - y for name, y in rows.items() if name in places_in_it)
+        if places_in_it and not known:
+            raise Wrong("nothing of what was there is left")
+        here = known[len(known) // 2] if known else 0
+        for name, y in rows.items():
+            places_in_it.setdefault(name, y + here)
+        return here
+
+    def goes(*ways):
+        """A finger for each one: up, if it is more than zero."""
+        before, fingers = down(), []
+        for n, way in enumerate(ways):
+            sign, start, end = (1 if way > 0 else -1), 300 * n, abs(way) + 12
+            steps = ((0, 0), (12, 34), (end, 200), (end - 1, 220), (end, 240))
+            fingers.append([[200, 420 + sign * (220 - far), start + ms] for far, ms in steps])
+        sim.touch(*fingers)
+        sim.rest()
+        off = down() - before - sum(ways)
+        if abs(off) > 10:
+            raise Wrong(f"a finger that goes {ways} moves the list {sum(ways) + off:.0f}")
+        return abs(off)
+
+    for ways in ((28,), (168,), (168,), (168,), (168,), (168,), (-408, -408), (408, 408)):
+        worst = max(worst, goes(*ways))
+    return f"{worst:.1f} points off at most"
 
 
 @check(simulator)
