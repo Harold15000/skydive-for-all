@@ -10,8 +10,10 @@ They talk over HTTP/1.1 with JSON. This file is the contract: the app (`src/phon
 
 - The hand listens **only on 127.0.0.1** of the phone, port 47630 (`SKYDIVE_PORT` changes it). From the computer it is reached over
   the cable; in the simulator, 127.0.0.1 is that of the Mac.
+- On iOS, `SKYDIVE_ALONE` tells it that nobody but itself will take it away from the front, which has to happen before it listens.
 - It gets a token when it is started, in the environment variable `SKYDIVE_TOKEN`: 32 characters or more. **Without one it does
-  not listen**: it says why and ends. The token is not kept anywhere on the phone.
+  not listen**: it says why and ends. The hand does not keep it anywhere on the phone; the app of the iPhone, if it is there, has it in its
+  own folder, which is closed to the other apps.
 - Every request brings `Authorization: Bearer <token>`. Without the right one: 401, whatever it asks for, before reading the rest.
   The comparison takes the same time wherever they differ.
 - A request with an `Origin` header comes from a web page: 403.
