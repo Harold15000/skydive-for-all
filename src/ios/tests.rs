@@ -267,6 +267,23 @@ fn the_app_itself_is_neither_seen_nor_opened() {
     });
 }
 
+/// What it is doing is seen there, over whatever is in front.
+#[test]
+fn it_does_not_touch_its_own_island() {
+    alone("ios::tests::it_does_not_touch_its_own_island", || {
+        let app = App::open(|phone| {
+            notes(phone);
+            let system = phone.apps[0].pid;
+            phone.put(Item { id: format!("{system}.1.1"), ..Item::new("Group", "", [124.0, 14.0, 146.7, 36.7]) });
+        });
+        app.task("click@ 200 32");
+        app.until("an end", |told| told["what"] == "screen" && told["active"] == false && told["title"] != "Ready");
+        assert_eq!(app.fake.done(), ["app of before"]);
+        assert_eq!(app.logged("command_refused")[0]["reason"], "own_window");
+        assert!(crate::phone::prompt::text().contains("black shape with a helmet"));
+    });
+}
+
 #[test]
 fn to_open_the_app_stops_what_it_does_and_it_can_go_on() {
     alone("ios::tests::to_open_the_app_stops_what_it_does_and_it_can_go_on", || {

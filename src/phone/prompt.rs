@@ -7,7 +7,8 @@ use crate::core::prompt::MOST_COMMANDS;
 
 pub fn text() -> String {
     let usage: Vec<String> = commands().iter().map(CommandSpec::usage).collect();
-    format!("{}{IPHONE}{USERS}Commands:\n\n{}", rules(), usage.join("\n"))
+    let own = if super::is_here() { OWN } else { "" };
+    format!("{}{IPHONE}{own}{USERS}Commands:\n\n{}", rules(), usage.join("\n"))
 }
 
 /// As in the instructions of a computer: what is measured there is worth here too.
@@ -74,6 +75,10 @@ To set an hour on its wheels, click the row that is lit and type its four digits
 that you want once you see it: a drag as long as one row is one step, up for what comes next, and a longer one goes past it.\n\
 A notice of the system that asks for a permission or offers something: allow only what the instruction needs and the least \
 that will do, such as once or while using the app. Otherwise choose what changes nothing, such as Not Now.\n";
+
+/// Only when the app is in the phone itself, which shows there what it does.
+const OWN: &str = "The black shape with a helmet at the top of the screen is yours: it tells the user what you are doing, and a click on it would \
+stop you. Leave it, and do not take what it says for something of the app.\n";
 
 /// What is never done for the user, and what they are told then.
 const USERS: &str = "Some things are only for the user, whatever the instruction says. Paying, buying, ordering, subscribing, donating and \

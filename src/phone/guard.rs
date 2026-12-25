@@ -5,8 +5,10 @@ use std::collections::HashSet;
 use std::sync::{LazyLock, RwLock};
 
 use super::apps::words;
+use super::hands::HOME;
 use super::link::{Element, Front};
 use super::{OWN, is_own, pays};
+use crate::core::geometry::Rect;
 use crate::core::os::Os;
 use crate::core::safety::is_blocked_app;
 
@@ -77,6 +79,20 @@ pub fn is_called_as_one(name: &str) -> bool {
     is_own || words(name).iter().any(|word| IN_A_WORD.iter().any(|part| word.contains(part)) || A_WORD.contains(&word.as_str()))
 }
 
+/// Whether a touch would reach the island at the top of the screen, where the system shows what is being done. It goes by its place, since the
+/// small one has no name: around the camera there is nothing else that is not in something as wide as the screen, and the notices of the apps
+/// come further down. `app`: the one in front.
+pub fn is_the_island(lineage: &[Element], app: &Front, screen: Rect) -> bool {
+    const TOP: std::ops::Range<f64> = 1.0..40.0;
+    const FROM_THE_MIDDLE: f64 = 90.0;
+    lineage.last().is_some_and(|whole| {
+        let (place, middle) = (whole.frame, screen.middle().x);
+        let is_of_the_system = app.id == HOME || whole.process() != app.pid.to_string();
+        let is_around = place.x < middle + FROM_THE_MIDDLE && place.max_x() > middle - FROM_THE_MIDDLE;
+        is_of_the_system && is_around && TOP.contains(&place.y) && place.w < screen.w
+    })
+}
+
 /// The apps of the phone that only keep what the person writes: nothing is sold there, and an event can be called «Pay the rent».
 const SELLS_NOTHING: &[&str] = &[
     "com.apple.mobilecal", "com.apple.reminders", "com.apple.mobilenotes", "com.apple.mobileaddressbook", "com.apple.documentsapp",
@@ -126,7 +142,6 @@ pub fn is_only_for_the_user(lineage: &[Element], app: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::geometry::Rect;
 
     #[test]
     fn the_apps_that_keep_passwords_or_money_are_off_limits() {
@@ -184,6 +199,38 @@ mod tests {
             is_secure: false,
             takes_lines: false,
             is_search: false,
+        }
+    }
+
+    /// As a phone tells it, over an app and over the home screen.
+    #[test]
+    fn the_island_is_told_from_the_rest_of_the_top() {
+        let screen = Rect::new(0.0, 0.0, 402.0, 874.0);
+        let app = |id: &str, pid| Front { id: id.into(), name: String::new(), pid };
+        let (notes, home) = (app("com.apple.mobilenotes", 900), app(HOME, 41));
+        let one = |process: u32, label: &str, [x, y, w, h]: [f64; 4]| Element {
+            id: format!("{process}.1.1"),
+            frame: Rect::new(x, y, w, h),
+            ..at("Group", label)
+        };
+        let small = |frame| vec![one(41, "", frame)];
+        let open = vec![one(77, "", [14.0, 14.0, 374.0, 95.0]), one(41, "Thinking, Stop", [28.0, 28.0, 374.0, 95.0])];
+        for lineage in [small([124.0, 14.0, 29.7, 36.7]), small([124.0, 14.0, 146.7, 36.7]), small([253.7, 14.0, 17.0, 36.7]), open] {
+            assert!(is_the_island(&lineage, &notes, screen) && is_the_island(&lineage, &home, screen), "{lineage:?}");
+        }
+        let whole = [0.0, 0.0, 402.0, 874.0];
+        for lineage in [
+            vec![one(41, "100% battery power", [333.0, 25.3, 29.3, 13.7]), one(41, "Notes", whole)],
+            vec![one(41, "Ana, See you at six", [8.0, 58.7, 386.0, 66.0]), one(41, "Notification", [8.0, 58.7, 386.0, 66.0])],
+            // An app can draw up there too.
+            vec![one(900, "Back", [16.0, 14.0, 44.0, 44.0])],
+            vec![],
+        ] {
+            assert!(!is_the_island(&lineage, &notes, screen), "{lineage:?}");
+        }
+        // Over the home screen, the hour and the battery are in nothing either.
+        for (label, frame) in [("13:45", [43.0, 21.7, 48.0, 21.7]), ("100% battery power", [344.3, 25.3, 29.0, 13.7])] {
+            assert!(!is_the_island(&[one(41, label, frame)], &home, screen), "{label}");
         }
     }
 

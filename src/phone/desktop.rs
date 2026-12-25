@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use super::hands::{HOME, Hands};
 use super::link::{App, Element, Front, Link, Order, State, Trouble, mark};
-use super::{apps, guard, row};
+use super::{apps, guard, is_here, row};
 use crate::core::clock::{now_ms, sleep_ms};
 use crate::core::desktop::{AppInfo, AppLaunch, Control, Desktop, plain_name};
 use crate::core::geometry::{Point, Rect};
@@ -302,6 +302,10 @@ impl Desktop for PhoneDesktop {
             let mut target = target(there, state.focus.as_ref(), &state.app);
             if self.opens_off_limits(there, &state.app) {
                 target.is_password = Some(true);
+            }
+            // It would open the app that this is, and that stops the task.
+            if is_here() && guard::is_the_island(there, &state.app, self.display()) {
+                target.pid = Some(self.own_pid());
             }
             target
         });
