@@ -322,6 +322,8 @@ pub struct Phone {
     focused_at: Instant,
     /// Where the keyboard comes up when something takes it. None: it does not, as with one that is plugged in.
     pub keyboard: Option<[f64; 4]>,
+    /// It only has digits, as the one of a field for a phone number.
+    pub only_digits: bool,
     /// From when a gesture ends until the app takes it. In a real one, some 80.
     pub lands_ms: f64,
     /// From when a gesture ends until the phone says that it is done. In a real one, 235.
@@ -346,7 +348,7 @@ pub struct Phone {
     /// than what a question can take, there is a 504 by then.
     pub pictures_ms: f64,
     /// How long a password has to have the keyboard before there is a picture: the page goes up with it, and meanwhile the phone says where it
-    /// is going to be. In a real one, 700.
+    /// is going to be. In a real one, from 700 to 1,200.
     pub secrets_ms: f64,
     /// How long who has not shown the token can stay, from when it comes. In a real one it is this.
     pub strangers_ms: f64,
@@ -390,6 +392,7 @@ impl Phone {
             focus: None,
             focused_at: Instant::now(),
             keyboard: Some([0.0, 568.0, 402.0, 306.0]),
+            only_digits: false,
             lands_ms: 2.0,
             confirms_ms: 10.0,
             letter_ms: 0.0,
@@ -703,17 +706,19 @@ impl Phone {
 
     /// The keyboard on the screen, with its keys.
     fn keys(&self) -> Vec<Item> {
-        const ROWS: [&[&str]; 5] = [
+        const LETTERS: [&[&str]; 5] = [
             &["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"],
             &["q", "w", "e", "r", "t", "y", "u", "i", "o", "p"],
             &["a", "s", "d", "f", "g", "h", "j", "k", "l"],
             &["z", "x", "c", "v", "b", "n", "m"],
             &["delete", "space", "return"],
         ];
+        const DIGITS: [&[&str]; 4] = [&["1", "2", "3"], &["4", "5", "6"], &["7", "8", "9"], &["0", "delete"]];
+        let rows: &[&[&str]] = if self.only_digits { &DIGITS } else { &LETTERS };
         let Some(at) = self.keyboard_now() else { return Vec::new() };
         let mut all = vec![Item { id: KEYBOARD.into(), ..Item::new("Keyboard", "", at) }];
-        let high = at[3] / ROWS.len() as f64;
-        for (row, names) in ROWS.iter().enumerate() {
+        let high = at[3] / rows.len() as f64;
+        for (row, names) in rows.iter().enumerate() {
             let wide = at[2] / names.len() as f64;
             for (n, name) in names.iter().enumerate() {
                 let place = [at[0] + wide * n as f64, at[1] + high * row as f64, wide, high];
@@ -826,11 +831,11 @@ impl Phone {
                     // Whatever does nothing special with two takes them as one and one.
                     Gesture::Double if self.react(Deed::TouchedTwice, reached, to) => {}
                     Gesture::Double => (0..2).for_each(|_| self.touched(reached, to)),
-                    // In a field, they select its paragraph.
+                    // In a field, they select the paragraph that is there.
                     Gesture::Triple => {
                         (0..3).for_each(|_| self.touched(reached, to));
-                        let is_there = |field: &Item| !field.takes_lines && reached.iter().any(|i| i.id == field.id);
-                        self.is_all_selected = self.focused().is_some_and(is_there);
+                        let is_all = |field: &Item| !field.value.contains('\n') && reached.iter().any(|i| i.id == field.id);
+                        self.is_all_selected = self.focused().is_some_and(is_all);
                     }
                     Gesture::Hold => _ = self.react(Deed::Held, reached, to),
                     Gesture::Drag => _ = self.react(Deed::Dropped, reached, to),
@@ -962,7 +967,7 @@ impl Phone {
 
     fn press(&mut self, key: &str, with_cmd: bool) {
         match key {
-            "a" if with_cmd => self.is_all_selected = true,
+            "a" if with_cmd => self.is_all_selected = !self.only_digits,
             _ if with_cmd => {}
             "return" => self.write("\n"),
             "tab" => self.write("\t"),
