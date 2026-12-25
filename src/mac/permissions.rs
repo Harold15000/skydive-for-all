@@ -155,8 +155,9 @@ fn tell(text: String, go: &'static str) {
 fn reopen() -> ! {
     let app = NSBundle::mainBundle().bundlePath().to_string();
     if app.ends_with(".app") {
-        let with: Vec<String> = if is_phone() { std::env::args().skip(1).collect() } else { vec![] };
-        let _ = Command::new("/bin/sh").args(["-c", "sleep 1; exec /usr/bin/open \"$0\" --args \"$@\"", &app]).args(with).spawn();
+        let own = std::env::args().skip(1);
+        let with: Vec<String> = if is_phone() { std::iter::once("--args".into()).chain(own).collect() } else { vec![] };
+        let _ = Command::new("/bin/sh").args(["-c", "sleep 1; exec /usr/bin/open \"$0\" \"$@\"", &app]).args(with).spawn();
     }
     std::process::exit(0);
 }
