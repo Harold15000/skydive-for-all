@@ -135,7 +135,8 @@ impl PhoneDesktop {
         let seen = self.seen();
         let Some(Place { lineage: Ok(touched), .. }) = seen.places.back() else { return false };
         let is_there = |field: &Element| touched.iter().any(|e| is_same(e, field) || takes_the_place_of(field, e));
-        is_recent && touched.iter().any(takes_text) && !field.is_some_and(is_there)
+        let opens_it = |e: &Element| takes_text(e) || is_a_wheel(e);
+        is_recent && touched.iter().any(opens_it) && !field.is_some_and(is_there)
     }
 }
 
@@ -200,6 +201,11 @@ pub fn takes_text(element: &Element) -> bool {
     matches!(element.role.as_str(), "Edit" | "ComboBox")
 }
 
+/// The wheels of an hour open the keys with the digits when the row that is lit is touched.
+fn is_a_wheel(element: &Element) -> bool {
+    element.role == "Slider"
+}
+
 /// A touch there would write in a password: it is one, or it is what writes in the one that has the keyboard. Many apps draw their own
 /// keys for a passcode.
 fn is_secret(lineage: &[Element], focus: Option<&Element>) -> bool {
@@ -220,8 +226,11 @@ fn target(lineage: &[Element], focus: Option<&Element>, pid: Pid) -> Target {
 }
 
 /// For a person it is the field that was touched, even if the phone puts another one in its place: a search that opens goes up with its
-/// name, and the address of a page grows where it was.
+/// name, and the address of a page grows where it was. The digits of an hour go to all its wheels, whichever was touched.
 fn takes_the_place_of(field: &Element, touched: &Element) -> bool {
+    if is_a_wheel(touched) && is_a_wheel(field) {
+        return true;
+    }
     if !takes_text(touched) || !takes_text(field) {
         return false;
     }
@@ -610,6 +619,20 @@ mod with_a_phone {
         bench.does("type , Spain");
         bench.does("click 340 82");
         assert_eq!(bench.done(), ["type Madrid", "type , Spain", "tap Done"]);
+    }
+
+    /// It is another of the wheels that has the keyboard then.
+    #[test]
+    fn the_wheels_of_an_hour_take_its_digits() {
+        let mut bench = bench_with(|phone| {
+            phone.slow_as_a_real_one();
+            let wheel = |name: &str, x: f64| Item::new("Slider", name, [x, 240.0, 50.0, 290.0]);
+            phone.show(vec![wheel("Hours", 150.0), wheel("Minutes", 230.0)]);
+            phone.when_touched("Hours", |phone| phone.later(200.0, |phone| phone.keyboard_to("Minutes")));
+        });
+        bench.does("click 175 385");
+        bench.does("type 0930");
+        assert_eq!(bench.done(), ["tap Hours", "type 0930"]);
     }
 
     /// Each row of the settings begins with a grey square.

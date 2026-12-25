@@ -60,16 +60,17 @@ If a command is reported as not done because the screen changed, look at the new
 /// What a finger does, and where an iPhone keeps things.
 const IPHONE: &str = "On an iPhone, a click is a tap. Click with right holds the finger, and opens the menu of a message, a link, a photo, a \
 row or an icon. drag is a swipe: a row to the left shows what can be done with it, such as delete; from the left edge to the \
-middle of the screen goes back; the handle at the top of a sheet, down, closes it. A click on the clock at the top goes \
-back to the start of a list.\n\
+middle of the screen goes back; the handle at the top of a sheet, down, closes it. A click on the battery at the top right goes \
+back to the start of a list, and one on the name of an app under the clock, to that app.\n\
 open_app brings any app to the front from wherever you are: do not look for its icon. An app comes back as it was left: \
 if that is not the page you need, go back with the arrow at the top left, or with the tab that is lit at the bottom.\n\
-What you do not see can be further down or up: scroll there before you say that it is not there. The search of an app, at the \
-bottom or hidden above the first row of a list, is faster than a long list.\n\
-Click a field before you type in it: the keyboard comes up and covers the lower half of the screen, and what was there is \
-still under it. To write another text in the place of the one in a field, use key cmd+a and then type. key return is the \
-blue key of the keyboard: it searches, goes on or adds a line. Wheels of dates and times turn with drag, up for what \
-comes next: each row, one step.\n\
+What you do not see can be further down or up: scroll there before you say that it is not there. The search of an app is faster \
+than a long list: a field or a magnifying glass at the bottom or at the top, or a field hidden above the first row.\n\
+Click a field before you type in it: the keyboard comes up and covers the lower half of the screen. What was there is still \
+under it: scroll, and in most apps the keyboard goes away. To write another text in the place of the one in a field, use key \
+cmd+a and then type. key return is the blue key of the keyboard: it searches, goes on or adds a line.\n\
+To set an hour on its wheels, click the row that is lit and type its four digits, such as 0930. On other wheels, click the row \
+that you want once you see it: a drag as long as one row is one step, up for what comes next, and a longer one goes past it.\n\
 A notice of the system that asks for a permission or offers something: allow only what the instruction needs and the least \
 that will do, such as once or while using the app. Otherwise choose what changes nothing, such as Not Now.\n";
 
