@@ -89,6 +89,11 @@ impl Glance {
         if self.is_unsure() { self.read(image) } else { Ok(None) }
     }
 
+    /// Whether an image is like the last one there is, which goes on being the last one.
+    pub fn is_last(&self, image: &mut impl Arrived) -> bool {
+        self.last.as_ref().is_some_and(|last| image.is(last))
+    }
+
     fn read(&mut self, image: &mut impl Arrived) -> Result<Option<Arc<Bgra>>, String> {
         if self.last.as_ref().is_some_and(|last| image.is(last)) {
             self.unsure_since = None;
@@ -410,6 +415,18 @@ pub mod tests {
         assert_eq!((same.compared, same.copied), (100, 1));
         let mut next = near(almost_the_page(), false);
         assert_eq!(glance.look(&mut next, 3_400.0).unwrap().as_deref(), Some(&next.image));
+    }
+
+    #[test]
+    fn one_that_comes_late_is_compared_and_not_kept() {
+        let mut glance = Glance::default();
+        assert!(!glance.is_last(&mut near(page(), false)), "there is none");
+        assert!(glance.look(&mut near(page(), false), 0.0).unwrap().is_some());
+        let mut late = near(almost_the_page(), false);
+        assert!(!glance.is_last(&mut late));
+        assert_eq!((late.compared, late.copied), (1, 0));
+        assert!(glance.is_last(&mut near(page(), false)));
+        assert!(glance.look(&mut near(page(), false), 33.0).unwrap().is_none(), "the last one is the one there was");
     }
 
     #[test]

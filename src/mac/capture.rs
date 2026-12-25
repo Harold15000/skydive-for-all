@@ -4,18 +4,21 @@
 //! - an «idle» frame means nothing changed: no new frame is produced, only the time until the next check is noted;
 //! - a «complete» one may also be like the last one: Apple does not say that it is not when it is a window that is left out that
 //!   changes, as each time that a mark moves. They are compared (`glance`): some rows of them, while nobody looks;
-//! - an image is of when the system showed it, and not of when it is read: it may have waited behind another one.
+//! - an image is of when the system showed it, and not of when it is read: it may have waited behind another one;
+//! - it may stop saying anything, not even that nothing has changed. While somebody waits to know how the screen is, an image is
+//!   asked for apart then (`stream`).
 //!
 //! Like the Windows capture, it runs only while someone uses it: requesting the screen starts it, and it stops on its
 //! own after a while (on Mac, the recording indicator is visible while it runs).
 
+use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use block2::RcBlock;
-use dispatch2::DispatchQueue;
+use dispatch2::{DispatchQueue, DispatchRetained};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{AllocAnyThread, DefinedClass, define_class, msg_send};
@@ -29,9 +32,9 @@ use objc2_core_video::{
 };
 use objc2_foundation::{NSArray, NSDictionary, NSError, NSNumber, NSObject, NSObjectProtocol};
 use objc2_screen_capture_kit::{
-    SCCaptureResolutionType, SCContentFilter, SCFrameStatus, SCRunningApplication, SCShareableContent, SCStream,
-    SCStreamConfiguration, SCStreamDelegate, SCStreamFrameInfo, SCStreamFrameInfoDisplayTime, SCStreamFrameInfoStatus,
-    SCStreamOutput, SCStreamOutputType, SCWindow,
+    SCCaptureResolutionType, SCContentFilter, SCFrameStatus, SCRunningApplication, SCScreenshotManager, SCShareableContent,
+    SCStream, SCStreamConfiguration, SCStreamDelegate, SCStreamFrameInfo, SCStreamFrameInfoDisplayTime,
+    SCStreamFrameInfoStatus, SCStreamOutput, SCStreamOutputType, SCWindow,
 };
 
 use super::Sendable;
@@ -42,7 +45,7 @@ use crate::core::clock::{now_ms, sleep_ms};
 use crate::core::glance::{Arrived, Glance, are_same_rows, copy_rows, renew_some_rows};
 use crate::core::screen::{Bgra, FrameSource};
 use crate::core::screens::Monitor;
-use crate::core::stream::composed_at;
+use crate::core::stream::{Stream, composed_at};
 
 /// As in OVC.
 const FPS: i32 = 30;
@@ -67,6 +70,7 @@ struct Known {
     glance: Glance,
     /// The last one and when it was on the screen, while only some of its rows have been compared.
     doubt: Option<(CFRetained<CVPixelBuffer>, f64)>,
+    stream: Stream,
 }
 
 define_class!(
@@ -190,12 +194,16 @@ fn take(sink: &Sink, sample: &CMSampleBuffer) {
     // Only when it says that nothing has changed is it talking of now.
     let at = if is_new { composed_at(frame_age(sample), now) } else { now };
     let mut known = sink.known.lock().unwrap_or_else(|e| e.into_inner());
-    let Known { glance, doubt } = &mut *known;
+    let Known { glance, doubt, stream } = &mut *known;
     if is_new {
         // SAFETY: reading the image from a live buffer.
-        let Some(image) = (unsafe { sample.image_buffer() }) else { return };
+        let Some(image) = (unsafe { sample.image_buffer() }) else { return stream.compared(false) };
+        if !stream.sends(at) {
+            // One that came apart is later. If they are alike, that nothing changes from now on is also said of that one.
+            return stream.compared(locked(&image, false, |image| glance.is_last(image)) == Some(true));
+        }
         *doubt = Some((image, at));
-    } else if status != SCFrameStatus::Idle {
+    } else if status != SCFrameStatus::Idle || !stream.vouches() {
         return;
     }
     let captured = doubt.as_ref().map_or(at, |(_, composed)| *composed);
@@ -213,20 +221,70 @@ fn take(sink: &Sink, sample: &CMSampleBuffer) {
         Some(Ok(Some(image))) => shared.show(image, captured, at),
         // Like the last one, which is there. While only some rows say it, whoever looks at the screen waits for the next one.
         Some(Ok(None)) if is_sure && shared.has_image() => shared.checked(at),
-        Some(Ok(None) | Err(_)) | None => {}
+        Some(Ok(None)) => {}
+        // It cannot be read: the last one there is is of before.
+        Some(Err(_)) | None => return stream.compared(false),
     }
+    stream.heard(now_ms());
+}
+
+/// The image asked for apart at `asked` has come. None: the system does not give it. The screen is like it at that time or later.
+fn take_apart(Sendable((output, sample)): Sendable<(Retained<Output>, Option<CFRetained<CMSampleBuffer>>)>, asked: f64) {
+    let Sink { shared, is_over, known } = output.ivars();
+    if is_over.load(Ordering::SeqCst) {
+        return;
+    }
+    let mut known = known.lock().unwrap_or_else(|e| e.into_inner());
+    let Known { glance, doubt, stream } = &mut *known;
+    // SAFETY: reading the image from a live buffer.
+    let image = sample.and_then(|sample| unsafe { sample.image_buffer() });
+    let seen = image.as_ref().filter(|_| stream.is_news(asked)).and_then(|image| locked(image, false, |image| glance.look(image, asked)));
+    if let Some(Ok(new)) = seen {
+        // What was left to compare of the last one of the stream does not matter any more, and nobody knows if it is like this one.
+        stream.is_known_apart(asked, doubt.take().is_some() || new.is_some());
+        match new {
+            Some(image) => shared.show(image, asked, asked),
+            None if shared.has_image() => shared.checked(asked),
+            None => {}
+        }
+    }
+    stream.answered(asked, image.is_some(), now_ms());
 }
 
 /// The capture in progress and what sustains it.
 struct Running {
     stream: Retained<SCStream>,
     output: Retained<Output>,
+    /// Where the frames come, one at a time.
+    queue: DispatchRetained<DispatchQueue>,
+    filter: Retained<SCContentFilter>,
+    config: Retained<SCStreamConfiguration>,
 }
 
 impl Running {
     /// The system stopped it.
     fn is_over(&self) -> bool {
         self.output.ivars().is_over.load(Ordering::SeqCst)
+    }
+
+    /// The stream says nothing, and somebody waits to know how the screen is: an image of now, with nothing of the app either.
+    fn look_apart(&self) {
+        let asked = now_ms();
+        // If somebody has it, a frame is being read: something will be known at once.
+        if !self.output.ivars().known.try_lock().is_ok_and(|mut known| known.stream.asks(asked)) {
+            return;
+        }
+        let (output, queue) = (self.output.clone(), self.queue.clone());
+        let came = RcBlock::new(move |sample: *mut CMSampleBuffer, _: *mut NSError| {
+            // SAFETY: if not null, it is a live object, retained to read it where the frames are.
+            let sample = NonNull::new(sample).map(|sample| unsafe { CFRetained::retain(sample) });
+            let sent = Sendable((output.clone(), sample));
+            queue.exec_async(move || take_apart(sent, asked));
+        });
+        // SAFETY: live filter and configuration, those of the stream; the block lives until the system releases it.
+        unsafe {
+            SCScreenshotManager::captureSampleBufferWithFilter_configuration_completionHandler(&self.filter, &self.config, Some(&came))
+        };
     }
 }
 
@@ -340,7 +398,7 @@ fn start_stream(shared: &Arc<Shared>, number: CGDirectDisplayID) -> Result<Runni
         Ok(Some(e)) => return Err(e),
         Err(_) => return Err("the capture did not start".into()),
     }
-    let running = Running { stream, output };
+    let running = Running { stream, output, queue, filter, config };
     // Until the first frame, as in OVC.
     let deadline = now_ms() + FIRST_FRAME_MS;
     while !shared.has_image() {
@@ -411,6 +469,9 @@ fn run(shared: &Arc<Shared>, monitors: &Monitors) {
                         retry_at = now + RETRY_MS;
                     }
                 }
+            }
+            if let Some(running) = running.as_ref().filter(|_| shared.wants_news()) {
+                running.look_apart();
             }
             sleep_ms(50.0);
         }
