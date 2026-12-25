@@ -957,6 +957,27 @@ fn the_door_says_what_it_does_not_understand() {
 
 // MARK: Its words
 
+/// What can be wrong with the phone or with its hand.
+fn troubles() -> Vec<Trouble> {
+    let refused = |status, code: &str, message: &str| Trouble::Refused { status, code: code.into(), message: message.into() };
+    let gone = ["the hand is not running. Run phone/ios/start", "the hand is of another version. Run phone/ios/start again", "it takes too long"];
+    let told = [
+        refused(401, "no_token", ""),
+        refused(423, "locked", ""),
+        refused(500, "failed", "the system refused"),
+        refused(504, "timeout", "the phone did not answer in time"),
+    ];
+    gone.map(|why| Trouble::Gone(why.into())).into_iter().chain(told).collect()
+}
+
+#[test]
+fn what_is_wrong_with_the_phone_is_said_in_both_languages() {
+    for why in troubles() {
+        let told = why.for_user();
+        assert_ne!(Locale::Es.diagnostic(&told), told);
+    }
+}
+
 /// Nobody has a mouse, a key to hold or a terminal in a phone.
 #[test]
 fn nothing_that_it_says_is_of_a_computer() {
@@ -977,13 +998,7 @@ fn nothing_that_it_says_is_of_a_computer() {
         "busy", "failed", "key_kept", "key_none", "key_refused", "key_unchecked", "key_wrong", "limit_wrong", "not_kept", "not_understood", "not_yet",
         "simulated_about", "word_wrong",
     ];
-    let refused = |status, code: &str, message: &str| Trouble::Refused { status, code: code.into(), message: message.into() };
-    let gone = ["the hand is not running. Run phone/ios/start", "the hand is of another version. Run phone/ios/start again", "it takes too long"];
-    let troubles: Vec<Trouble> = gone
-        .map(|why| Trouble::Gone(why.into()))
-        .into_iter()
-        .chain([refused(401, "no_token", ""), refused(423, "locked", ""), refused(500, "failed", "the system refused")])
-        .collect();
+    let troubles = troubles();
     for lang in [Locale::En, Locale::Es] {
         let key = "Right Ctrl";
         let said = |text: &str| words::of_the_phone(text, lang, key);

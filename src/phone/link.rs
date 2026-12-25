@@ -274,6 +274,7 @@ impl Trouble {
             Trouble::Gone(why) => format!("the iPhone does not answer: {why}"),
             trouble if trouble.is_locked() => LOCKED.into(),
             Trouble::Refused { status: 401, .. } => "the iPhone does not know this computer any more. Run phone/ios/start again".into(),
+            Trouble::Refused { status: 504, .. } => "the iPhone did not answer in time".into(),
             Trouble::Refused { message, .. } => format!("the iPhone says: {message}"),
         }
     }
