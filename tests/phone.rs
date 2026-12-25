@@ -546,12 +546,17 @@ fn at_the_pace_of_a_real_one_nothing_gets_ahead_of_the_phone() {
 /// phone/check.py --link link.json
 /// ```
 ///
+/// There is more to look at when the keyboard is out: `SKYDIVE_FAKE_KEYBOARD=Title` gives it to a field, and `Password`, to a secret one.
 /// It ends when that file is deleted, or in 10 minutes.
 #[test]
 #[ignore = "it waits for phone/check.py"]
 fn a_made_up_phone_for_check_py() {
     let link = PathBuf::from(std::env::var_os("SKYDIVE_FAKE_LINK").expect("SKYDIVE_FAKE_LINK says where to write its link"));
     let fake = Fake::start();
+    if let Ok(field) = std::env::var("SKYDIVE_FAKE_KEYBOARD") {
+        notes(&mut fake.phone());
+        fake.phone().keyboard_to(&field);
+    }
     fake.link_in(&link);
     let until = Instant::now() + Duration::from_secs(600);
     while link.exists() && Instant::now() < until {
