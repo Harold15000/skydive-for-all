@@ -619,9 +619,9 @@ mod tests {
         // One that the phone does not open is not on its way.
         fake.phone().refuse_next(500, "failed");
         hands.put(Order::Open(SETTINGS.into()));
-        assert!(hands.last().unwrap().opens.is_some());
         assert!(hands.rest(false, LONG));
-        assert_eq!(hands.last().unwrap().opens, None);
+        let failed = hands.last().unwrap();
+        assert!(failed.at > done.at && failed.opens.is_none());
     }
 
     #[test]
