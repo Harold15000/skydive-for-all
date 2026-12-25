@@ -17,6 +17,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::hands::HOME;
 use super::scroll::Scroll;
 use super::{guard, is_own, select};
 use crate::core::clock::now_ms;
@@ -209,6 +210,14 @@ pub struct State {
     pub focus: Option<Element>,
 }
 
+/// What is in front, for the app that this runs in.
+#[derive(Clone, Copy, PartialEq)]
+enum Ahead {
+    Own,
+    Home,
+    Other,
+}
+
 /// How the screen is now.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 pub struct Look {
@@ -295,8 +304,9 @@ pub type Finger = Vec<(Point, f64)>;
 /// A finger along the line at the bottom of the screen: how far, as a part of its width, and when. And how high that line is, in points.
 const ALONG_THE_LINE: [(f64, f64); 3] = [(0.15, 0.0), (0.82, 120.0), (0.82, 140.0)];
 const ON_THE_LINE: f64 = 6.0;
-/// When the finger is up, the other app is there or on its way for this long at most.
-const PASSES: Duration = Duration::from_millis(600);
+/// When the finger is up, the phone takes half a second to say that there is another app in front, and longer if it has a lot to do. With nothing new
+/// for this long, nothing else comes.
+const PASSES: Duration = Duration::from_millis(1_500);
 
 /// Something to do in the phone.
 #[derive(Clone, Debug, PartialEq)]
@@ -760,35 +770,45 @@ impl Link {
     /// The app that this runs in leaves the front, if it is there. If there was none before it, this phone has no line at the bottom or it cannot be
     /// touched now, since the keyboard of a password covers it, it is for the home screen.
     fn leave(&self, is_wanted: &dyn Fn() -> bool) -> Result<(), Trouble> {
-        let mut is_there = self.is_own_in_front()?;
+        let mut seen = self.ahead()?;
         for way in [Order::Away, Order::Home] {
-            if !is_there {
+            if seen != Ahead::Own {
                 break;
             }
-            let until = match self.ask_for(&way, is_wanted) {
-                Err(Trouble::Refused { .. }) if way == Order::Away => Instant::now(),
-                told => told.map(|()| Instant::now() + PASSES)?,
+            let most = match self.ask_for(&way, is_wanted) {
+                Err(Trouble::Refused { .. }) if way == Order::Away => Duration::ZERO,
+                told => told.map(|()| PASSES)?,
             };
-            is_there = self.is_still_in_front()?;
-            while is_there && Instant::now() < until {
+            let mut since = Instant::now();
+            seen = self.ahead_now()?;
+            // One that has to start again is on its way for as long as there is only the home screen.
+            while (seen == Ahead::Own || seen == Ahead::Home && way == Order::Away) && since.elapsed() < most {
                 std::thread::sleep(Duration::from_millis(20));
-                is_there = self.is_still_in_front()?;
+                let now = self.ahead_now()?;
+                if now != seen {
+                    (seen, since) = (now, Instant::now());
+                }
             }
         }
-        if is_there { Err(Trouble::Gone("the app does not leave the front".into())) } else { Ok(()) }
+        if seen == Ahead::Own { Err(Trouble::Gone("the app does not leave the front".into())) } else { Ok(()) }
     }
 
     /// Also with a notice of the system over it.
-    fn is_own_in_front(&self) -> Result<bool, Trouble> {
+    fn ahead(&self) -> Result<Ahead, Trouble> {
         let state = self.state()?;
-        Ok([Some(&state.app), state.under.as_ref()].into_iter().flatten().any(|app| is_own(&app.id)))
+        let mut all = [Some(&state.app), state.under.as_ref()].into_iter().flatten();
+        Ok(match () {
+            () if all.clone().any(|app| is_own(&app.id)) => Ahead::Own,
+            () if all.all(|app| app.id == HOME) => Ahead::Home,
+            () => Ahead::Other,
+        })
     }
 
-    /// The same, once the phone has been told to take it away. If it cannot say what is in front, that is another app, which is still starting: this
-    /// one would have answered.
-    fn is_still_in_front(&self) -> Result<bool, Trouble> {
-        match self.is_own_in_front() {
-            Err(trouble) if trouble.is_passing() => Ok(false),
+    /// The same, once the phone has been told to take this app away. If it cannot say what is in front, that is another one, which is still starting:
+    /// this one would have answered.
+    fn ahead_now(&self) -> Result<Ahead, Trouble> {
+        match self.ahead() {
+            Err(trouble) if trouble.is_passing() => Ok(Ahead::Other),
             told => told,
         }
     }

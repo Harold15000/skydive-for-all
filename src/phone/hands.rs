@@ -305,6 +305,12 @@ impl Hands {
         last.is_some_and(|last| last.done.is_none_or(|done| now_ms() < done + PICTURED_MS))
     }
 
+    /// Whether the app that this runs in was still leaving the front when this picture was asked for. If the one that was behind has to start again,
+    /// until it is there what is seen is the home screen.
+    pub fn is_on_the_way(&self, at: f64) -> bool {
+        self.last().is_some_and(|last| last.opens.as_deref() == Some(ANY_OTHER) && last.done.is_none_or(|done| at < done))
+    }
+
     /// What is shown is as it was when this picture was asked for. The capture says it. `comes_by`: the app that comes is not there yet, and
     /// it is worth waiting for it until then. Otherwise, 0.
     pub fn show(&self, at: f64, comes_by: f64) {

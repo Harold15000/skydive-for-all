@@ -282,7 +282,9 @@ impl Watch {
             self.hands.lose(told.as_ref().is_err_and(|trouble| !trouble.is_passing()));
             let shot = told.map_err(|trouble| trouble.for_user())?;
             // Of another size, it is for the capture that there will be of the phone as it is turned now.
-            let view = if monitor(shot.look).is_as(&shared.monitor) { self.curtain.view(&shot) } else { None };
+            let is_of_another = !monitor(shot.look).is_as(&shared.monitor);
+            let is_on_the_way = shot.app == HOME && shot.under.is_none() && self.hands.is_on_the_way(shot.asked_at);
+            let view = if is_of_another || is_on_the_way { None } else { self.curtain.view(&shot) };
             let Some(view) = view else {
                 self.close(shared);
                 return Ok(());

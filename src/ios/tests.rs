@@ -432,6 +432,32 @@ fn or_make_the_phone_late_for_everything() {
     alone("ios::tests::or_make_the_phone_late_for_everything", || is_done_all_the_same(3_400.0, |phone| phone.start_for(STARTS_MS + 1_000.0)));
 }
 
+/// The gesture goes from one app to the other in half a second, and a phone with a lot to do takes longer. To press home then would take away from the
+/// front what the person was looking at.
+#[test]
+fn an_app_of_before_that_comes_slowly_is_not_sent_away() {
+    alone("ios::tests::an_app_of_before_that_comes_slowly_is_not_sent_away", || {
+        let app = App::open(notes);
+        app.phone().opens_ms = 900.0;
+        app.task(PRESS_DONE);
+        app.shows("Done");
+        assert_eq!((app.fake.done(), app.phone().app().id.as_str()), (vec!["app of before".into(), "tap Done".into()], NOTES));
+    });
+}
+
+/// Until one that iOS had ended is there again, what the phone says that is in front is the home screen.
+#[test]
+fn nor_is_the_home_screen_taken_for_it_while_it_starts() {
+    alone("ios::tests::nor_is_the_home_screen_taken_for_it_while_it_starts", || {
+        let app = App::open(notes);
+        app.phone().opens_ms = 2_300.0;
+        app.phone().before_the_next_order(|phone| phone.later(1_200.0, |phone| phone.open(HOME)));
+        app.task(PRESS_DONE);
+        app.shows("Done");
+        assert_eq!((app.fake.done(), app.phone().app().id.as_str()), (vec!["app of before".into(), "tap Done".into()], NOTES));
+    });
+}
+
 /// The person takes their time to write the next task, and nothing has been seen since they opened the app.
 #[test]
 fn nor_is_it_given_up_if_there_has_been_nothing_to_see_for_long() {
