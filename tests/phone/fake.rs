@@ -350,7 +350,7 @@ impl Phone {
     /// The times of a real one.
     pub fn slow_as_a_real_one(&mut self) {
         (self.lands_ms, self.confirms_ms, self.letter_ms) = (80.0, 235.0, 2.0);
-        (self.opens_ms, self.locks_ms) = (300.0, 1_500.0);
+        (self.opens_ms, self.locks_ms, self.pictures_ms) = (300.0, 1_500.0, 50.0);
     }
 
     /// One more app, with its icon in the home screen. It shows its name until it is told something else.
