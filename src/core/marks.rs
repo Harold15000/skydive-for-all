@@ -1435,9 +1435,10 @@ impl Board {
         if rest >= image.at && is_still() { (rest, rest) } else { (image.at - PAINTED_MS, image.at + COPIED_MS) }
     }
 
-    /// What the marks covered at that moment in the captures of the `monitor`. None where they do not come out in them.
+    /// What the marks cover in a capture of the `monitor` that was taken at that moment. None where they do not come out in them.
     pub fn cover(&self, at: f64, monitor: Rect) -> Option<Cover> {
         let view = self.view().filter(|v| v.in_captures())?;
+        let at = at + COPIED_MS;
         covered(&*view, &on_monitor(&self.shown_at(at), monitor), monitor, at)
     }
 
@@ -1447,8 +1448,8 @@ impl Board {
         let area = area.intersection(&monitor)?;
         let (x, y) = (area.x.floor(), area.y.floor());
         let area = Rect::new(x, y, area.max_x().ceil() - x, area.max_y().ceil() - y);
-        let marks = on_monitor(&self.shown_at(at), monitor);
-        view.cover(&marks, area, monitor, (most / area.w.max(area.h)).min(1.0), at)
+        let at = at + COPIED_MS;
+        view.cover(&on_monitor(&self.shown_at(at), monitor), area, monitor, (most / area.w.max(area.h)).min(1.0), at)
     }
 
     /// All that the marks can have painted in some images of the `monitor`, one after another.
@@ -1502,8 +1503,9 @@ impl Board {
         out
     }
 
-    /// The marks of the `monitor` looked the same all that time: nobody changed them, and none of them moves by itself.
+    /// The marks look the same in all the captures of the `monitor` of that time: nobody changed them, and none of them moves by itself.
     pub fn were_still(&self, from: f64, to: f64, monitor: Rect) -> bool {
+        let to = to + COPIED_MS;
         let marks = |at: f64| on_monitor(&self.shown_at(at), monitor);
         let (first, last) = (marks(from), marks(to));
         // That now it is known when one will go, or that it will not, is not seen.

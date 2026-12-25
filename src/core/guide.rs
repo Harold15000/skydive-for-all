@@ -671,7 +671,7 @@ mod tests {
 
     use super::*;
     use crate::core::commands::{Command, Step};
-    use crate::core::marks::{Extra, Lit, MarksView, Progress, Shape, Shown, UserStep, WORKED_PAUSE_MS};
+    use crate::core::marks::{COPIED_MS, Extra, Lit, MarksView, Progress, Shape, Shown, UserStep, WORKED_PAUSE_MS, Went};
     use crate::core::screen::Screen;
     use crate::core::screens::Monitor;
     use crate::overlay::{Canvas, Fonts, Where};
@@ -1074,11 +1074,15 @@ mod tests {
         assert!(replaced((&page(&[face]), button), (&page(&[]), there)));
     }
 
-    /// A page with a button where the captures have the marks, as on Linux: as they were painted a moment before.
+    /// A page with a button where the captures have the marks, as on Linux: as they were painted a moment before or, if nothing else
+    /// moves, at once, and then the image counts as older than them.
     struct Page {
         fonts: Fonts,
         has_button: AtomicBool,
         last: Mutex<Option<Arc<Frame>>>,
+        /// Until when the last image is what there is.
+        checked: Mutex<f64>,
+        is_still: bool,
         /// How many times it was looked at.
         looks: AtomicU32,
     }
@@ -1096,16 +1100,21 @@ mod tests {
         }
 
         fn capture(&self, board: &Board, now: f64) {
+            let (painted, taken) = if self.is_still { (now, now + 1.0 - COPIED_MS) } else { (now - 60.0, now) };
             let mut image = self.bare();
             let mut marks = Canvas::new(PAGE.w as usize, PAGE.h as usize);
-            let drawing = crate::overlay::plan(&board.snapshot(now), &self.fonts, now - 60.0, |_| Where { monitor: PAGE, pt: 1.0 });
+            let drawing = crate::overlay::plan(&board.snapshot(now), &self.fonts, painted, |_| Where { monitor: PAGE, pt: 1.0 });
             drawing.paint(&mut marks, &self.fonts, Point::new(0.0, 0.0), 1.0);
             for (page, mark) in image.data.chunks_exact_mut(4).zip(marks.px.chunks_exact(4)) {
                 for c in 0..3 {
                     page[c] = (u32::from(mark[c]) + u32::from(page[c]) * (255 - u32::from(mark[3])) / 255).min(255) as u8;
                 }
             }
-            *self.last.lock().unwrap() = Some(Arc::new(Frame::from_image(image, PAGE, now)));
+            *self.checked.lock().unwrap() = now;
+            let mut last = self.last.lock().unwrap();
+            if !self.is_still || last.as_ref().is_none_or(|l| l.image != image) {
+                *last = Some(Arc::new(Frame::from_image(image, PAGE, taken)));
+            }
         }
     }
 
@@ -1116,7 +1125,7 @@ mod tests {
         }
 
         fn checked_at(&self) -> f64 {
-            self.last.lock().unwrap().as_ref().map_or(0.0, |f| f.captured_at)
+            *self.checked.lock().unwrap()
         }
     }
 
@@ -1149,12 +1158,23 @@ mod tests {
         key: Option<f64>,
         /// When its mark is taken away. The computer has a lot to do then, and no new image comes for a while.
         erased: Option<f64>,
+        /// When it goes out of view with the page, and when it comes back.
+        away: Option<(f64, f64)>,
+        /// Nothing else moves.
+        is_still: bool,
     }
 
     impl Marked {
         /// When it is taken as done, if it is before `until`. None if this computer has no letters.
         fn done(self, until: f64) -> Option<Option<f64>> {
-            let page = Arc::new(Page { fonts: Fonts::load().ok()?, has_button: true.into(), last: Mutex::default(), looks: 0.into() });
+            let page = Arc::new(Page {
+                fonts: Fonts::load().ok()?,
+                has_button: true.into(),
+                last: Mutex::default(),
+                checked: Mutex::default(),
+                is_still: self.is_still,
+                looks: 0.into(),
+            });
             let frames: Arc<dyn FrameSource> = page.clone();
             let board = Board::new();
             board.set_view(page.clone());
@@ -1163,7 +1183,8 @@ mod tests {
             let seen = crate::core::marks::Seen { image: Arc::new(page.bare()), at: -900.0, display: PAGE, cover: None };
             board.drawing(0.0);
             let extra = Extra { style: line.style, seen: self.is_seen.then_some(seen), ..Extra::default() };
-            board.draw(Some("it"), shape, extra, 0.0);
+            let id = board.draw(Some("it"), shape, extra, 0.0);
+            let is_away = |is_away: bool| Went { id, drawn_at: 0.0, moved: Point::new(0.0, 0.0), grown: 1.0, is_away };
             let mut instead = Instead::default();
             let (mut last, mut now) = (f64::NEG_INFINITY, 0.0);
             while now < until {
@@ -1183,6 +1204,12 @@ mod tests {
                 if is_time(self.erased) {
                     board.erase("it", now);
                 }
+                if is_time(self.away.map(|a| a.0)) {
+                    board.went(&[is_away(true)], now);
+                }
+                if is_time(self.away.map(|a| a.1)) {
+                    board.went(&[is_away(false)], now);
+                }
                 if self.erased.is_none_or(|at| !(at - 100.0..at + 400.0).contains(&now)) {
                     page.capture(&board, now);
                 }
@@ -1192,9 +1219,9 @@ mod tests {
                 }
                 (last, now) = (now, now + 107.0);
             }
-            // With the button there, nobody needs every image: this can last for minutes.
+            // With the button there, nobody needs every image: this can last for minutes. The same one again costs nothing.
             let looks = page.looks.load(Ordering::SeqCst);
-            assert!(f64::from(looks) <= until / SELDOM_MS + 2.0, "{looks}");
+            assert!(self.is_still || f64::from(looks) <= until / SELDOM_MS + 2.0, "{looks}");
             Some(None)
         }
     }
@@ -1244,6 +1271,19 @@ mod tests {
         let Some(done) = looking.done(4_000.0) else { return };
         assert_eq!(done, None, "nobody has done it");
         assert!(Marked { key: Some(2_500.0), ..looking }.done(5_000.0).unwrap().is_some());
+    }
+
+    /// They look for the button with the wheel, and its mark comes back with it, all of it at once. Nothing else moves then, and the only
+    /// image that has it says that it is from before.
+    #[test]
+    fn a_mark_that_comes_back_on_a_still_screen_does_not_do_its_step() {
+        for mark in ["highlight 50 30 60 20", "box 50 30 60 20"] {
+            let (away, is_still) = (Some((900.0, 1_500.0)), true);
+            let looking = Marked { mark, asked: 40.0, is_seen: true, wheel: Some(900.0), away, is_still, ..Marked::default() };
+            let Some(done) = looking.done(4_000.0) else { return };
+            assert_eq!(done, None, "{mark}: nobody has done it");
+            assert!(Marked { key: Some(2_500.0), ..looking }.done(5_000.0).unwrap().is_some(), "{mark}");
+        }
     }
 
     /// They talk in the middle of a guide, and the model asks for the same step again without drawing anything.
