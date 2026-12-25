@@ -49,6 +49,7 @@ final class Routes {
         case ("POST", "/v1/key"): return try key(request)
         case ("POST", "/v1/button"): return try button(request)
         case ("POST", "/v1/open"): return try open(request)
+        case ("POST", "/v1/awake"): return try awake(request, until: limit)
         #if targetEnvironment(simulator)
         case ("POST", "/v1/simulator"): return try simulator(request)
         #endif
@@ -170,6 +171,15 @@ final class Routes {
         // This program is not for people, and opening it again could end it.
         guard id != Apps.own else { throw Refusal.noApp }
         return try gestures.open(id, for: request)
+    }
+
+    /// It is no gesture: it waits for none.
+    private func awake(_ request: Request, until limit: Limit) throws -> Answer {
+        guard let process = Int32(exactly: try body(request, ["process"]).number("process")), process > 0 else {
+            throw Refusal.badRequest("\"process\" has to be the number of one")
+        }
+        _ = try Reply({ done in HandKeepAwake(process, done) }, read: { $0 as? Bool }).take(until: limit)
+        return Answer(.object([]))
     }
 
     private static var machine: String {

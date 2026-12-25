@@ -31,6 +31,7 @@
 - (void)performDeviceEvent:(id)event completion:(void (^)(BOOL, NSError *))completion;
 - (void)launchApplicationWithPath:(NSString *)path bundleID:(NSString *)identifier arguments:(NSArray *)arguments
                       environment:(NSDictionary *)environment completion:(void (^)(BOOL, NSError *))completion;
+- (void)requestBackgroundAssertionForPID:(int)process reply:(void (^)(BOOL))reply;
 @end
 
 @protocol HandElement
@@ -443,6 +444,12 @@ void HandOpen(NSString *identifier, HandReply reply) {
         [session launchApplicationWithPath:nil bundleID:identifier arguments:@[] environment:@{} completion:^(BOOL done, NSError *error) {
             reply(done ? @YES : nil, done ? nil : error ?: problem(@"refused"));
         }];
+    });
+}
+
+void HandKeepAwake(int process, HandReply reply) {
+    attempt(reply, ^(XCTRunnerDaemonSession *session) {
+        [session requestBackgroundAssertionForPID:process reply:^(BOOL done) { reply(done ? @YES : nil, done ? nil : problem(@"refused")); }];
     });
 }
 

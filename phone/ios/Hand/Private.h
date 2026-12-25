@@ -110,6 +110,9 @@ void HandButton(unsigned page, unsigned usage, double seconds, HandReply reply);
 /// Opens an app, or brings it to the front as it was.
 void HandOpen(NSString *identifier, HandReply reply);
 
+/// Asks iOS not to stop the app of this process while it is not in front, for as long as this program runs. An error if it does not want to.
+void HandKeepAwake(int process, HandReply reply);
+
 /// The apps that iOS tells of: `@{@"id", @"name", @"tags", @"closed"}`. `closed`: it does not let it be opened. On a real iPhone it tells of
 /// few or none, since this program has no permission of Apple to know.
 NSArray<NSDictionary *> *HandApps(void);

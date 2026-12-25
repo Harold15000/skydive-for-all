@@ -593,6 +593,37 @@ fn a_simulator_is_turned_and_locked_as_a_person_would() {
 }
 
 #[test]
+fn a_finger_along_the_line_at_the_bottom_brings_the_app_of_before() {
+    let fake = form();
+    fake.phone().open(SAFARI);
+    let mut line = Line::with(&fake);
+    let mut along = |y: f64| {
+        assert_eq!(line.order("/v1/touch", json!({"fingers": [[[60, y, 0], [330, y, 120], [330, y, 140]]]})).status, 200);
+        std::thread::sleep(Duration::from_millis(60));
+        fake.phone().app().id.clone()
+    };
+    assert_eq!(along(860.0), SAFARI, "over it there is nothing for the system");
+    assert_eq!(along(868.0), NOTES);
+    assert_eq!(along(868.0), SAFARI, "and that one is now the one of before");
+    fake.phone().open(HOME);
+    assert_eq!(along(868.0), SAFARI, "the home screen is not one");
+    fake.phone().has_line = false;
+    assert_eq!(along(868.0), SAFARI, "it has a button there");
+}
+
+#[test]
+fn an_app_that_is_not_in_front_is_kept_awake() {
+    let fake = form();
+    let mut line = Line::with(&fake);
+    let mut awake = |process: Value| line.order("/v1/awake", json!({"process": process})).status;
+    assert_eq!((awake(json!(4321)), awake(json!(0)), awake(json!(1.5)), awake(json!("4321"))), (200, 400, 400, 400));
+    fake.phone().keeps_none = true;
+    assert_eq!(awake(json!(4322)), 500);
+    assert_eq!(fake.phone().kept_awake, [4321]);
+    assert!(fake.orders().is_empty(), "it is no gesture");
+}
+
+#[test]
 fn a_password_is_neither_written_nor_read_nor_shown() {
     let fake = form();
     {

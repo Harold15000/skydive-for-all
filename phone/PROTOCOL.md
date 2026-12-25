@@ -229,6 +229,12 @@ until all is, for up to three seconds, and otherwise says 422 (`not_selected`). 
 `{"id": "com.apple.Preferences"}`: opens it, or brings it to the front as it was. It does not wait for it to be there: `state` tells. One
 that is not in `/v1/apps` is tried all the same, and it is the system that says that it is not there (404).
 
+### `POST /v1/awake`
+
+`{"process": 54824}`: iOS stops an app a moment after it leaves the front. This one it will not, for as long as the hand runs: it is for the app
+of the phone itself, which works from behind the others. It is no gesture and waits for none, and to ask for it again changes nothing. The answer
+is `{}`, or a 500 if iOS does not want to or there is no such process.
+
 ## Only in a simulator
 
 ### `POST /v1/simulator`
