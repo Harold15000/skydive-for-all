@@ -44,8 +44,9 @@ const OPENED_MS: f64 = 300.0;
 const FADES_MS: f64 = 600.0;
 /// Until it is there, iOS shows an empty page in its place. This long after it is in front, empty is how it is.
 const EMPTY_MS: f64 = 2_000.0;
-/// And this long after the phone has said that it is done, if it is not in front it is not coming.
-const NEVER_COMES_MS: f64 = 3_000.0;
+/// And this long after the phone has said that it has opened one, it is taken as it is, in front or not, empty or not. The ones that were
+/// closed took up to 3.7 s to come, and some still had nothing for 1.2 s more. The core waits for some six, and then the task ends.
+const NEVER_COMES_MS: f64 = 5_000.0;
 /// This long after the phone has said that it is done, it is taken as it is: a video, or a clock, never ends.
 const MOVES_MS: f64 = 1_300.0;
 /// The core notes when it did something a little after the phone has said that it is done.
@@ -131,12 +132,14 @@ impl Screen {
         let (pictured, lost) = (self.hands.pictured_at(), self.lost.at.get());
         let is_past = |at: f64| now_ms() - at > AT_ONCE_MS;
         let patience = if self.lost.is_for_good.load(Ordering::SeqCst) { COMES_MS } else { PICTURED_MS };
-        match self.hands.last() {
+        let last = self.hands.last();
+        let since = last.as_ref().and_then(|last| last.done).unwrap_or_default().max(lost);
+        match last {
             // Half a text, or an icon half way.
             Some(Asked { at, done: None, .. }) if is_past(at) => Some((at, at + DONE_MS)),
-            Some(Asked { done: Some(done), .. }) if done > pictured && is_past(done) => Some((done.max(lost), done.max(lost) + patience)),
+            Some(Asked { done: Some(done), .. }) if done > pictured && is_past(done) => Some((since, since + patience)),
             _ if lost > pictured => Some((lost, lost + patience)),
-            _ => self.hands.comes_by().map(|until| (until, until)),
+            _ => self.hands.comes_by().map(|until| (since, until)),
         }
     }
 }
@@ -292,10 +295,13 @@ impl Watch {
     /// thing that was asked of the phone, and what it says is until when it is worth waiting for that, if an app is on its way.
     fn known_until(&self, shot: &Shot) -> Result<f64, f64> {
         let at = shot.asked_at;
+        let last = self.hands.last();
+        let is_unsettled = last.as_ref().is_some_and(|last| !self.hands.has_settled(last));
+        let opened_at = last.as_ref().filter(|last| is_unsettled && last.opens.is_some()).and_then(|last| last.done);
         // Whatever has brought it: a link or an icon opens an app too, and so does the person.
-        let filled = self.front.filled(at)?;
-        let Some(last) = self.hands.last() else { return Ok(at) };
-        if !self.hands.has_settled(&last) {
+        let filled = self.front.filled(at, opened_at.map_or(f64::INFINITY, |done| done + NEVER_COMES_MS))?;
+        let Some(last) = last else { return Ok(at) };
+        if is_unsettled {
             let since = self.shown.as_ref().map_or(at, |(_, since)| *since);
             let Some(done) = last.done.filter(|done| *done <= at) else { return Err(0.0) };
             if let Some(id) = &last.opens {
@@ -356,9 +362,10 @@ impl Front {
         }
     }
 
-    /// Since when there is something in it, or until when it is worth waiting for that. An app that was closed is empty for a while.
-    fn filled(&self, at: f64) -> Result<f64, f64> {
-        let by = self.came + EMPTY_MS;
+    /// Since when there is something in it, or until when it is worth waiting for that, which is not after `most`. An app that was closed is
+    /// empty for a while.
+    fn filled(&self, at: f64, most: f64) -> Result<f64, f64> {
+        let by = most.min(self.came + EMPTY_MS);
         self.filled.or((at >= by).then_some(by)).ok_or(by)
     }
 
@@ -1140,13 +1147,16 @@ mod tests {
         assert!(!is_alike(corner(&bench.frames.latest().unwrap(), DONE), colour("Done")));
     }
 
-    /// One that never has anything, and one that never comes.
+    /// One that never has anything, whenever it comes, and one that never comes.
     #[test]
     fn what_is_opened_is_not_waited_for_for_ever() {
+        for (comes, waits) in [(10.0, EMPTY_MS), (NEVER_COMES_MS - 500.0, NEVER_COMES_MS)] {
+            let bench = bench();
+            bench.fake.phone().opens_ms = comes;
+            let (_, waited) = opened(&bench, REMINDERS);
+            assert!((waits..waits + FADES_MS + 400.0).contains(&waited), "{comes}: {waited}");
+        }
         let bench = bench();
-        let (_, waited) = opened(&bench, REMINDERS);
-        assert!((EMPTY_MS..EMPTY_MS + 600.0).contains(&waited), "{waited}");
-        bench.fake.phone().open(NOTES);
         bench.fake.phone().opens_ms = 60_000.0;
         bench.image();
         bench.hands.put(Order::Open(SETTINGS.into()));

@@ -27,7 +27,8 @@ voice, on the computer.
 1. Connect the iPhone and unlock it. It asks whether to trust this computer: say yes.
 2. On the iPhone, *Settings → Privacy & Security → Developer Mode*: turn it on. It restarts and asks again.
 3. On the Mac, `phone/ios/start`. It builds the hand, signs it with your account, puts it on the phone and starts it. The iPhone
-   asks for your passcode: nothing can drive it without that.
+   asks for your passcode: nothing can drive it without that. Leave it unlocked and with no notice of the system on its screen: iOS
+   does not let the hand start under one.
 4. With a free account, the iPhone does not open it the first time: *Settings → General → VPN & Device Management*, choose your
    account and trust it. Then `phone/ios/start` again.
 

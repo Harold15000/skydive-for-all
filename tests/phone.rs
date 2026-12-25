@@ -427,19 +427,37 @@ fn a_task_that_comes_while_an_app_starts_waits_for_it() {
     assert_eq!(app.fake.done(), ["tap Done"]);
 }
 
-/// While it starts, iOS puts an empty page in its place. Whoever chose there where to touch would do it with nothing to look at, and too
-/// late for the page that there is by then.
-#[test]
-fn the_empty_page_of_an_app_that_starts_is_not_for_the_model() {
+/// Notes from the home screen, when this long goes by until it is in front, and until it has something in it. Gives what was refused.
+fn opens_notes(comes_ms: f64, fills_ms: f64, script: &str) -> Vec<String> {
     let mut app = Session::start(|phone| {
         notes(phone);
         let form = std::mem::take(&mut phone.apps.iter_mut().find(|a| a.id == NOTES).expect("it is installed").items);
         phone.open(HOME);
-        phone.before_the_next_order(|phone| phone.later(1_900.0, |phone| phone.show(form)));
+        phone.opens_ms = comes_ms;
+        phone.before_the_next_order(move |phone| phone.later(fills_ms, |phone| phone.show(form)));
     });
-    let end = app.task("open_app Notes\n---\nclick@ 340 82");
-    assert_eq!(app.refusals(), [""; 0], "{end}");
-    assert_eq!(app.fake.done(), [format!("open {NOTES}").as_str(), "tap Done"]);
+    let end = app.task(script);
+    assert_eq!(app.fake.done(), [format!("open {NOTES}").as_str(), "tap Done"], "{end}");
+    app.refusals()
+}
+
+/// While it starts, iOS puts an empty page in its place. Whoever chose there where to touch would do it with nothing to look at, and too
+/// late for the page that there is by then.
+#[test]
+fn the_empty_page_of_an_app_that_starts_is_not_for_the_model() {
+    assert_eq!(opens_notes(10.0, 1_900.0, "open_app Notes\n---\nclick@ 340 82"), [""; 0]);
+}
+
+/// One that was closed, in a simulator that was busy. The model hears that it is not in front yet, and the image that it gets then has it.
+#[test]
+fn an_app_that_takes_long_to_come_is_waited_for() {
+    assert_eq!(opens_notes(3_700.0, 4_600.0, "open_app Notes\n---\nclick@ 340 82"), ["not_in_front"]);
+}
+
+/// The model gets the screen as it is before the core gives up, and waits by itself.
+#[test]
+fn a_task_does_not_end_because_an_app_takes_too_long() {
+    assert_eq!(opens_notes(8_000.0, 8_300.0, "open_app Notes\n---\nwait 4000\n---\nclick@ 340 82"), ["not_in_front"]);
 }
 
 /// What a touch opens can keep the phone busy, and for a while there is no picture of it. What comes after it in the same reply is still
