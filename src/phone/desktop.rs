@@ -245,6 +245,8 @@ impl Desktop for PhoneDesktop {
         self.hands.rest(false, PATIENCE_MS);
         let state = self.state();
         let lineage = self.link.at(at).map_err(|trouble| unseen(&trouble));
+        // Without the app, nobody can say that it is not one of those that are only for the person.
+        let lineage = lineage.and_then(|all| if state.is_some() { Ok(all) } else { Err(Rejection::UnknownTarget) });
         let target = state.map_or_else(Target::default, |state| {
             target(lineage.as_deref().unwrap_or_default(), state.focus.as_ref(), &state.app)
         });
@@ -499,11 +501,37 @@ mod tests {
 /// With a phone that does what it is asked for, and the core in between.
 #[cfg(test)]
 mod with_a_phone {
-    use super::super::bench::{DONE, TITLE, bench, bench_with};
+    use super::super::bench::{DONE, TITLE, bench, bench_with, center};
     use super::super::fake::{Item, REMINDERS, SETTINGS};
     use super::*;
+    use crate::core::gate::{InputAction, InputSink};
 
     const LOW: [f64; 4] = [16.0, 700.0, 370.0, 44.0];
+
+    /// Which of its buttons are only for the person depends on the app, and here it does not say which one is in front.
+    #[test]
+    fn a_button_of_nobody_knows_which_app_is_not_touched() {
+        let bench = bench_with(|phone| {
+            phone.install("com.example.shop", "Shop");
+            phone.open("com.example.shop");
+            phone.show(vec![Item::button("Pay", DONE)]);
+        });
+        let (desktop, sink) = (&bench.phone.desktop, &bench.phone.sink);
+        assert_eq!(desktop.target(center(DONE)).is_password, Some(true));
+        bench.fake.phone().unanswered = vec!["/v1/state"];
+        // What it said before is good for a moment.
+        sleep_ms(50.0);
+        assert!(!desktop.target(center(DONE)).is_known());
+        assert_eq!(desktop.seen_at(center(DONE)), Err(Rejection::UnknownTarget));
+        for action in [InputAction::Click(center(DONE), 1), InputAction::RightClick(center(DONE)), InputAction::DragDown(center(DONE))] {
+            assert_eq!(sink.perform(&action), Err(Rejection::UnknownTarget), "{action:?}");
+        }
+        assert!(bench.done().is_empty());
+        // What keeps it from saying where the finger would go is told as it is.
+        bench.fake.phone().is_locked = true;
+        desktop.target(center(DONE));
+        assert_eq!(desktop.seen_at(center(DONE)), Err(Rejection::SessionLocked));
+    }
 
     /// The phone says that the finger is up before the keyboard is there.
     #[test]
