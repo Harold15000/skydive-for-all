@@ -63,6 +63,8 @@ const NOTED_MS: f64 = 50.0;
 const LEAVES_MS: f64 = 900.0;
 /// An app that has just been opened can take a while to say its name. This much later, its identifier has to do.
 const NAMELESS_MS: f64 = 1_500.0;
+/// How much of the top of the phone is of the system, over any app: the hour, the battery and the island.
+const BAR: f64 = 64.0;
 const GREY: u8 = 128;
 
 /// The capture of the phone. What goes wrong with it, in words for the user, is its `last_error`.
@@ -203,6 +205,14 @@ enum View {
     Open { hash: String, turn: u8, cover: Vec<Rect> },
 }
 
+/// What is shown now.
+struct Shown {
+    view: View,
+    image: Arc<Bgra>,
+    /// When the first picture of this page was asked for.
+    since: f64,
+}
+
 /// The thread that asks for the pictures.
 struct Watch {
     link: Arc<Link>,
@@ -211,8 +221,7 @@ struct Watch {
     curtain: Curtain,
     /// Of the last picture that came: the same one does not come again.
     hash: Option<String>,
-    /// What is shown now, and when the first picture with it was asked for.
-    shown: Option<(View, f64)>,
+    shown: Option<Shown>,
     page: Page,
     front: Front,
     /// Since when there is something changing, and when it changed last.
@@ -268,20 +277,23 @@ impl Watch {
         let at = shot.asked_at;
         let is_grey = view == View::Grey;
         if !self.is_shown(&view) {
-            let image = match &shot.jpeg {
+            let image = Arc::new(match &shot.jpeg {
                 Some(jpeg) if !is_grey => painted(jpeg, &shot)?,
                 _ => Bgra::filled(shared.monitor.width, shared.monitor.height, GREY, GREY, GREY),
-            };
+            });
             let keyboard = shot.keyboard.filter(|_| !is_grey);
-            shared.show_as(image, at, 0.0, |cells| self.page.see(cells, &shot, keyboard));
-            if self.shown.is_some() && self.front.app != shot.app {
+            shared.show_as(image.clone(), at, 0.0, |cells| self.page.see(cells, &shot, keyboard));
+            let is_another_app = self.front.app != shot.app;
+            let page = self.shown.as_ref().filter(|shown| !is_another_app && is_the_same_page(&shown.image, &image, shot.look));
+            let since = page.map_or(at, |page| page.since);
+            if self.shown.is_some() && is_another_app {
                 // What moved in the one of before has nothing to do with this one.
                 self.changes = (at, at);
                 forget(&shared.motion, shared.monitor.rect, at, MEMORY_MS);
-            } else if self.is_passing(at) {
+            } else if since == at && self.is_passing(at) {
                 forget(&shared.motion, shared.monitor.rect, at, 0.0);
             }
-            self.shown = Some((view, at));
+            self.shown = Some(Shown { view, image, since });
         }
         // Nothing else is going to be seen of one that is hidden.
         self.front.see(&shot, self.page.is_empty && !is_grey);
@@ -295,7 +307,7 @@ impl Watch {
     }
 
     fn is_shown(&self, view: &View) -> bool {
-        self.shown.as_ref().is_some_and(|(shown, _)| shown == view)
+        self.shown.as_ref().is_some_and(|shown| shown.view == *view)
     }
 
     /// Whether what has just changed is a page that comes, and not something that moves by itself. On a computer it is there in an instant,
@@ -331,7 +343,7 @@ impl Watch {
         let filled = self.front.filled(at, opened_at.map_or(f64::INFINITY, |done| done + NEVER_COMES_MS))?;
         let Some(last) = last else { return Ok(at) };
         if is_unsettled {
-            let since = self.shown.as_ref().map_or(at, |(_, since)| *since);
+            let since = self.shown.as_ref().map_or(at, |shown| shown.since);
             let Some(done) = last.done.filter(|done| *done <= at) else { return Err(0.0) };
             if last.opens.is_some() {
                 let there = if self.front.is_of(&last, shot) { filled.max(done) } else { done + NEVER_COMES_MS };
@@ -417,15 +429,32 @@ impl Front {
 
 /// Whether there is nothing in this signature but what iOS puts over any app: the hour and, at the bottom, the line that takes home.
 fn is_empty(cells: &[u8], height: f64) -> bool {
-    const HOUR: f64 = 64.0;
     const LINE: f64 = 24.0;
     /// Between two that are the same colour.
     const SAME: u8 = 2;
     let row = |y: f64| y * SIGNATURE_ROWS as f64 / height;
-    let (from, to) = (row(HOUR).ceil() as usize, row(height - LINE).floor() as usize);
+    let (from, to) = (row(BAR).ceil() as usize, row(height - LINE).floor() as usize);
     let page = &cells[from * SIGNATURE_COLUMNS..to * SIGNATURE_COLUMNS];
     let (least, most) = page.iter().fold((u8::MAX, u8::MIN), |(least, most), cell| (least.min(*cell), most.max(*cell)));
     most.saturating_sub(least) <= SAME
+}
+
+/// Whether only what the system has at the top of the phone is different in these two pictures. It moves by itself while the page is still: the
+/// island tells the time that a timer has left, or how a song goes, and what this same app is doing. Nobody has to wait for that.
+fn is_the_same_page(a: &Bgra, b: &Bgra, look: Look) -> bool {
+    if (a.width, a.height) != (b.width, b.height) {
+        return false;
+    }
+    let (w, h) = (a.width as usize, a.height as usize);
+    let bar = (BAR * a.width as f64 / look.size.0) as usize;
+    // Where the top of the phone is, as it is turned.
+    let (columns, rows) = match look.turn {
+        2 => (0..w, 0..h.saturating_sub(bar)),
+        3 => (bar.min(w)..w, 0..h),
+        4 => (0..w.saturating_sub(bar), 0..h),
+        _ => (0..w, bar.min(h)..h),
+    };
+    rows.map(|y| (y * w + columns.start) * 4..(y * w + columns.end) * 4).all(|row| a.data[row.clone()] == b.data[row])
 }
 
 /// The page of the app in front.
@@ -1241,6 +1270,61 @@ mod tests {
             let is_soon = bench.image_in(MOVES_MS - 300.0).is_some();
             (is_soon && waited < MOVES_MS + 600.0, waited)
         });
+    }
+
+    /// Nor does the island, and the page is not taken for one that moves: it would be a second more after each touch.
+    #[test]
+    fn what_goes_on_at_the_top_of_the_phone_holds_nobody_back() {
+        fn goes_on(phone: &mut fake::Phone) {
+            phone.item_mut("Timer").value = format!("{:05}", now_ms() as u64 % 100_000);
+            phone.later(15.0, goes_on);
+        }
+        once(|| {
+            let bench = bench();
+            {
+                let mut phone = bench.fake.phone();
+                phone.put(Item::text("Timer", [124.0, 14.0, 147.0, 37.0]));
+                phone.when_touched("Done", |phone| {
+                    phone.slide(200.0);
+                    phone.later(200.0, |phone| drop(phone.put(Item::button("Later", TITLE))));
+                });
+                goes_on(&mut phone);
+            }
+            bench.image();
+            bench.hands.put(tap(DONE));
+            let (frame, waited) = bench.image_after();
+            assert!(is_alike(corner(&frame, TITLE), colour("Later")) && waited >= 200.0 + STILL_MS, "{waited}");
+            // But what it says is seen.
+            bench.until(|b| b.frames.latest().is_some_and(|now| now.id != frame.id));
+            (waited < MOVES_MS - 500.0, waited)
+        });
+    }
+
+    #[test]
+    fn the_top_of_the_phone_is_where_it_is_turned_to() {
+        let (upright, on_its_side) = ((402.0, 874.0), (874.0, 402.0));
+        let island = [124.0, 14.0, 147.0, 37.0];
+        for (turn, size, moves) in [
+            (1, upright, island),
+            (2, upright, [131.0, 823.0, 147.0, 37.0]),
+            (3, on_its_side, [14.0, 131.0, 37.0, 147.0]),
+            (4, on_its_side, [823.0, 124.0, 37.0, 147.0]),
+        ] {
+            let look = Look { size, scale: 1.0, turn };
+            let still = Bgra::filled(size.0 as u32, size.1 as u32, 90, 90, 90);
+            let with = |[x, y, w, h]: [f64; 4]| {
+                let mut image = still.clone();
+                image.fill_rect(Rect::new(x, y, w, h), 91, 90, 90);
+                image
+            };
+            assert!(is_the_same_page(&still, &with(moves), look), "turned {turn}");
+            assert!(!is_the_same_page(&still, &with([200.0, 200.0, 1.0, 1.0]), look), "turned {turn}");
+            // The other three sides are of the page.
+            let sides = [[180.0, 14.0, 20.0, 20.0], [180.0, size.1 - 30.0, 20.0, 20.0], [14.0, 180.0, 20.0, 20.0], [size.0 - 30.0, 180.0, 20.0, 20.0]];
+            assert_eq!(sides.iter().filter(|side| is_the_same_page(&still, &with(**side), look)).count(), 1, "turned {turn}");
+        }
+        let other = Bgra::filled(402, 875, 90, 90, 90);
+        assert!(!is_the_same_page(&other, &Bgra::filled(402, 874, 90, 90, 90), Look { size: upright, scale: 1.0, turn: 1 }));
     }
 
     #[test]

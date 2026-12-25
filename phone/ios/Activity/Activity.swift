@@ -1,8 +1,7 @@
 import SwiftUI
 import WidgetKit
 
-/// What it does while another app is in front: on the locked screen, and in the island of the phones that have one. The small form of the
-/// island never changes while it works: it is on the screen that the engine looks at, which waits until nothing moves.
+/// What it does while another app is in front: on the locked screen, and in the island of the phones that have one.
 @main
 struct Activities: Widget {
     var body: some WidgetConfiguration {
@@ -22,11 +21,11 @@ struct Activities: Widget {
                 DynamicIslandExpandedRegion(.center) { Said(doing: context.doing) }
                 DynamicIslandExpandedRegion(.trailing) { StopButton(doing: context.doing) }
             } compactLeading: {
-                Helmet(doing: Doing())
+                StillHelmet()
             } compactTrailing: {
                 EmptyView()
             } minimal: {
-                Helmet(doing: Doing())
+                StillHelmet()
             }
             .keylineTint(.teal)
         }
@@ -48,6 +47,14 @@ private struct Helmet: View {
         Image(.pilot).resizable().scaledToFit()
             .overlay { Eyes(doing.face).fill(doing.tone.light) }
             .accessibilityHidden(true)
+    }
+}
+
+/// The small form of the island never changes, and iOS does not fade it into itself each time that there is something to tell: it is on the screen
+/// that the engine looks at, and each picture that is different takes work.
+private struct StillHelmet: View {
+    var body: some View {
+        Helmet(doing: Doing()).contentTransition(.identity)
     }
 }
 
