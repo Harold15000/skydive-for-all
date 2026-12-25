@@ -1,26 +1,32 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
-# Builds the hand, puts it in an iPhone or in a simulated one, starts it and leaves written where it is and what opens it.
+# Builds the hand, puts it in an iPhone or in a simulated one, starts it and leaves written where it is and what opens it. With `app`, the app too.
 set -euo pipefail
 umask 077
 
 HERE=$(CDPATH='' cd "$(dirname "$0")" && pwd -P)
 BUILD="$HERE/build"
 ID='skydive.hand'
+APP_ID='skydive.app'
 PORT=${SKYDIVE_PORT:-47630}
 LINK="${XDG_DATA_HOME:-$HOME/.local/share}/skydive-for-all/phone/link.json"
-# Only until the hand answers: the link that is not in its place yet, and where it has been started, in an iPhone or in a simulator.
+WITH_APP=''
+# Only until the hand answers: the link that is not in its place yet, and where it has been started, in an iPhone, with Xcode or without it, or in
+# a simulator.
 FRESH=''
 PHONE=''
+ALONE=''
 SIMULATOR=''
 # What to do if something fails and it is not known why.
 HINT=''
 
 usage() {
   cat >&2 <<'END'
-usage: start [ID] [--link FILE]             in the iPhone that is plugged in or, if there are several, in this one
-       start simulator [ID] [--link FILE]   in a simulator: the one that is on, or this one
-       start stop [ID] [--link FILE]        and with simulator, there
+usage: start [app] [ID] [--link FILE]             in the iPhone that is plugged in or, if there are several, in this one
+       start [app] simulator [ID] [--link FILE]   in a simulator: the one that is on, or this one
+       start stop [ID] [--link FILE]              and with simulator, there
+With app it also puts the app in the iPhone, which then works without a computer. It is built with Rust, or with the engine that is in the file
+SKYDIVE_ENGINE.
 SKYDIVE_PORT changes the port, 47630. DEVELOPMENT_TEAM says who signs it for an iPhone, if Xcode has several teams.
 END
   exit 2
@@ -33,21 +39,26 @@ stop() {
 
 undo() {
   deaf
+  # Whoever was reading may be gone too, and bash itself says there what has ended. What it could not say goes away with this line.
+  exec >/dev/null 2>&1
+  echo
   # Nothing may have been launched yet.
   set +u
+  rm -f "$BUILD/app-link.json"
   [ -z "$FRESH" ] || rm -f "$FRESH"
   # By its number, and not as `keeper` looks for it: just launched, it is not called that yet.
   [ -z "$PHONE" ] || finish "$!"
   [ -z "$PHONE" ] || rm -f "$BUILD/keeper-$PHONE.pid"
+  [ -z "$ALONE" ] || stop_alone "$ALONE" || true
   [ -z "$SIMULATOR" ] || xcrun simctl terminate "$SIMULATOR" "$ID.xctrunner" >/dev/null 2>&1 || true
 }
 # From here on nobody listens to that, nor does what is called.
 deaf() {
-  trap '' HUP INT TERM
+  trap '' HUP INT TERM PIPE
 }
 trap undo EXIT
 # A window that closes says it several times. Without this, the second one ends it before what is half done is undone.
-trap 'deaf; exit 130' HUP INT TERM
+trap 'deaf; exit 130' HUP INT TERM PIPE
 
 # What a person has to do, out of what the tools of Apple say in the standard input. In pairs of lines: their words, and what to do.
 known() {
@@ -150,8 +161,36 @@ ready() {
   mv -f "$FRESH" "$LINK"
   FRESH=''
   PHONE=''
+  ALONE=''
   SIMULATOR=''
   echo "The hand is ready in $1. Its link is in $LINK"
+}
+
+# MARK: The app
+
+# Builds it with the engine inside. $1: what for, as Rust calls it, and $2, as Xcode does. The rest is what else Xcode has to know.
+build_app() {
+  local target=$1 engine="$BUILD/engine/$2/libskydive_engine.a"
+  shift 2
+  echo 'Building the app…'
+  mkdir -p "$(dirname "$engine")"
+  if [ -n "${SKYDIVE_ENGINE:-}" ]; then
+    cp "$SKYDIVE_ENGINE" "$engine"
+  else
+    [ -d "$(rustc --print target-libdir --target "$target" 2>/dev/null)" ] ||
+      stop "the app needs Rust, with its part for the iPhone. Get it from https://rustup.rs and then: rustup target add $target"
+    # Xcode takes out of the app what it does not need. From here, it needs the names.
+    IPHONEOS_DEPLOYMENT_TARGET=18.0 CARGO_PROFILE_RELEASE_STRIP=none quietly build-engine taskpolicy -c utility cargo rustc \
+      --manifest-path "$HERE/../../Cargo.toml" --target-dir "$BUILD/engine/cargo" --locked --release --lib --crate-type staticlib --target "$target"
+    cp "$BUILD/engine/cargo/$target/release/libskydive_engine.a" "$engine"
+  fi
+  quietly build-app taskpolicy -c utility xcodebuild -project "$HERE/App.xcodeproj" -scheme App -configuration Release \
+    -derivedDataPath "$BUILD" COMPILER_INDEX_STORE_ENABLE=NO "$@" build
+}
+
+# The link, as it is for the app: the hand is in the same phone as it.
+link_for_the_app() {
+  sed 's/"place": "cable"/"place": "local"/' "$FRESH"
 }
 
 # MARK: In an iPhone
@@ -221,8 +260,83 @@ finish() {
   kill -9 "$1" 2>/dev/null || true
 }
 
+# Starts the hand in this iPhone and keeps it going.
+hold() {
+  local udid=$1 token=$2 run
+  # shellcheck disable=SC2012 # The last one, if Xcode has changed meanwhile.
+  run=$(ls -t "$BUILD"/Build/Products/Hand_iphoneos*.xctestrun | head -n 1)
+  clear_log
+  # What Xcode notes of the session has the token in it. There is only the last one of each iPhone.
+  rm -rf "$BUILD/session-$udid.xcresult"
+  PHONE=$udid
+  # Opening it is not enough: iOS lets the screen be touched only while Xcode is testing. What goes with TEST_RUNNER_ gets to the hand.
+  TEST_RUNNER_SKYDIVE_TOKEN="$token" TEST_RUNNER_SKYDIVE_PORT="$PORT" apart xcodebuild test-without-building -xctestrun "$run" \
+    -destination "platform=iOS,id=$udid" -destination-timeout 60 -derivedDataPath "$BUILD" -resultBundlePath "$BUILD/session-$udid.xcresult" \
+    -parallel-testing-enabled NO -test-timeouts-enabled NO -collect-test-diagnostics never >"$BUILD/start.log" 2>&1 </dev/null &
+  echo $! >"$BUILD/keeper-$udid.pid"
+  wait_for_it 300
+}
+
+# That one ends when the Mac does not reach the iPhone any more. Once the person has let it drive the iPhone it can be started without Xcode, and it
+# goes on until the iPhone restarts. If that cannot be, it is as it was. $2: its token, a new one. $3: how the hand is called there.
+let_go() {
+  local udid=$1 token=$2 process tries
+  echo 'Starting it again without Xcode, so that it goes on without the cable. Leave it plugged in for now.'
+  stop_keeper "$udid"
+  PHONE=''
+  ALONE=$udid
+  # Without its number nobody could end it: whoever closes the window meanwhile waits until it is written.
+  if (deaf; DEVICECTL_CHILD_SKYDIVE_TOKEN="$token" DEVICECTL_CHILD_SKYDIVE_PORT="$PORT" DEVICECTL_CHILD_SKYDIVE_ALONE=1 \
+    xcrun devicectl device process launch --terminate-existing --device "$udid" --timeout 60 --json-output "$BUILD/alone-$udid.json" "$3" \
+    >"$BUILD/alone.log" 2>&1) && process=$(python "$HERE/found.py" process "$BUILD/alone-$udid.json" 2>>"$BUILD/alone.log"); then
+    write_link cable "$udid" "$token" ", \"processIdentifier\": $process"
+    cp "$FRESH" "$BUILD/alone-$udid.json"
+    for ((tries = 0; tries < 60; tries++)); do
+      ! answers "$FRESH" || break
+      sleep 0.5
+    done
+  fi
+  [ "${tries:-60}" -eq 60 ] || return 0
+  cat "$BUILD/answer.log" >>"$BUILD/alone.log" 2>/dev/null || true
+  if ! stop_alone "$udid"; then
+    ALONE=''
+    goes_on "$udid"
+  fi
+  ALONE=''
+  echo "start: it cannot be, so the hand will end when the Mac does not reach the iPhone. Why is in $BUILD/alone.log" >&2
+  write_link cable "$udid" "$token"
+  hold "$udid" "$token"
+}
+
+# Ends the one that goes on without Xcode in this iPhone, if there is one. What is written of it is all that can end it from here: that stays for as
+# long as nobody knows that it has ended.
+stop_alone() {
+  local file="$BUILD/alone-$1.json" process
+  [ -f "$file" ] || return 0
+  # After a while its number can be of something else. If it answers to its token, it is not.
+  if [ "$ALONE" = "$1" ] || answers "$file"; then
+    # Without a number, it was not launched.
+    if ! process=$(python "$HERE/found.py" process "$file" 2>/dev/null) ||
+      xcrun devicectl device process terminate --device "$1" --timeout 30 --pid "$process" >"$BUILD/stop.log" 2>&1; then
+      rm -f "$file"
+      return 0
+    fi
+    # It can have ended by itself.
+    ! answers "$file" || return 1
+  fi
+  ! grep -q 'is not plugged in' "$BUILD/answer.log" || return 1
+  rm -f "$file"
+}
+
+# Why that one could not be ended.
+goes_on() {
+  ! grep -q 'is not plugged in' "$BUILD/answer.log" ||
+    stop "the hand may go on in the iPhone $1, that is not plugged in. Plug it in and then, this again, or hold its two volume buttons."
+  stop "the hand goes on in the iPhone $1: hold its two volume buttons."
+}
+
 start_phone() {
-  local found udid lacks name team run token list
+  local found udid lacks name team token list
   # Until then it says that there is no such iPhone, or that its own parts are of another version.
   xcodebuild -checkFirstLaunchStatus >/dev/null 2>&1 ||
     stop 'Xcode has not finished installing itself. Open it, let it install what it asks for and then, this again.'
@@ -235,45 +349,60 @@ start_phone() {
 
   # The bash of macOS takes what comes after a name without braces for part of it, if it is not plain.
   echo "Building it for ${name}…"
+  if [ -n "$WITH_APP" ]; then
+    build_app aarch64-apple-ios iphoneos -destination "platform=iOS,id=$udid" -destination-timeout 60 -allowProvisioningUpdates \
+      -allowProvisioningDeviceRegistration DEVELOPMENT_TEAM="$team" SKYDIVE_ID="$APP_ID.$team"
+    quietly install-app xcrun devicectl device install app --device "$udid" "$BUILD/Build/Products/Release-iphoneos/Skydive.app"
+  fi
   # Its identifier has to be different from those of everybody else, so it has the team in it.
   quietly build taskpolicy -c utility xcodebuild -project "$HERE/Hand.xcodeproj" -scheme Hand -configuration Release \
     -destination "platform=iOS,id=$udid" -destination-timeout 60 -derivedDataPath "$BUILD" -allowProvisioningUpdates \
     -allowProvisioningDeviceRegistration DEVELOPMENT_TEAM="$team" PRODUCT_BUNDLE_IDENTIFIER="$ID.$team" COMPILER_INDEX_STORE_ENABLE=NO \
     build-for-testing
-  # shellcheck disable=SC2012 # The last one, if Xcode has changed meanwhile.
-  run=$(ls -t "$BUILD"/Build/Products/Hand_iphoneos*.xctestrun | head -n 1)
 
   stop_keeper "$udid"
+  # If it does not end, the one that comes takes its place.
+  stop_alone "$udid" || true
   token=$(openssl rand -hex 32)
   write_link cable "$udid" "$token"
-  clear_log
-  # What Xcode notes of the session has the token in it. There is only the last one of each iPhone.
-  rm -rf "$BUILD/session-$udid.xcresult"
-  PHONE=$udid
-  # Opening it is not enough: iOS lets the screen be touched only while Xcode is testing. What goes with TEST_RUNNER_ gets to the hand.
-  TEST_RUNNER_SKYDIVE_TOKEN="$token" TEST_RUNNER_SKYDIVE_PORT="$PORT" apart xcodebuild test-without-building -xctestrun "$run" \
-    -destination "platform=iOS,id=$udid" -destination-timeout 60 -derivedDataPath "$BUILD" -resultBundlePath "$BUILD/session-$udid.xcresult" \
-    -parallel-testing-enabled NO -test-timeouts-enabled NO -collect-test-diagnostics never >"$BUILD/start.log" 2>&1 </dev/null &
-  echo $! >"$BUILD/keeper-$udid.pid"
   echo 'Starting it. If the iPhone asks for your passcode, put it: nothing can drive it without that.'
-  wait_for_it 300
+  hold "$udid" "$token"
+  if [ -n "$WITH_APP" ]; then
+    token=$(openssl rand -hex 32)
+    let_go "$udid" "$token" "$ID.$team.xctrunner"
+  fi
 
   if list=$(apps "$udid"); then
     write_link cable "$udid" "$token" ", \"apps\": $list"
   else
     echo "start: the apps of the iPhone cannot be listed, and only the ones it tells about will be known. Why is in $BUILD/apps.log" >&2
   fi
+  if [ -n "$WITH_APP" ]; then
+    link_for_the_app >"$BUILD/app-link.json"
+    quietly link-app xcrun devicectl device copy to --device "$udid" --source "$BUILD/app-link.json" --destination Documents/link.json \
+      --domain-type appDataContainer --domain-identifier "$APP_ID.$team"
+    rm -f "$BUILD/app-link.json"
+  fi
+  # Nothing else needs the cable: whoever reads this can take it out.
   ready "$name"
+  [ -z "$WITH_APP" ] || echo 'The app has it too: open Skydive in the iPhone.'
 }
 
 # The one that begins so or, without an identifier, all of them.
 stop_phone() {
-  local file udid tries
+  local file udid tries left=''
   for file in "$BUILD"/keeper-*.pid; do
     udid=${file##*/keeper-}
     udid=${udid%.pid}
     ! grep -qi "^$1" <<<"$udid" || stop_keeper "$udid"
   done
+  for file in "$BUILD"/alone-*.json; do
+    udid=${file##*/alone-}
+    udid=${udid%.json}
+    ! grep -qi "^$1" <<<"$udid" || stop_alone "$udid" || (goes_on "$udid") || left=1
+  done
+  # It has said which one, and the others are stopped.
+  [ -z "$left" ] || exit 1
   if grep -qsi "\"place\": \"cable\".*\"$1" "$LINK"; then
     # The iPhone ends it by itself when there is nobody on the other side any more.
     for ((tries = 0; tries < 10; tries++)); do
@@ -299,7 +428,7 @@ simulator() {
 }
 
 start_simulator() {
-  local id token platform
+  local id token platform folder
   id=$(simulator "$1")
   echo 'Building it…'
   quietly build taskpolicy -c utility xcodebuild -project "$HERE/Hand.xcodeproj" -scheme Hand -configuration Release \
@@ -309,6 +438,11 @@ start_simulator() {
   xcrun simctl list devices booted 2>/dev/null | grep -q "$id" || quietly boot xcrun simctl boot "$id"
   quietly boot xcrun simctl bootstatus "$id"
   quietly install xcrun simctl install "$id" "$BUILD/Build/Products/Release-iphonesimulator/Hand-Runner.app"
+  if [ -n "$WITH_APP" ]; then
+    build_app aarch64-apple-ios-sim iphonesimulator -destination 'generic/platform=iOS Simulator' ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
+      CODE_SIGN_IDENTITY=-
+    quietly install-app xcrun simctl install "$id" "$BUILD/Build/Products/Release-iphonesimulator/Skydive.app"
+  fi
 
   token=$(openssl rand -hex 32)
   write_link local "$id" "$token"
@@ -318,10 +452,17 @@ start_simulator() {
   # The libraries of the tests are only in Xcode. They are only for this program: given to the whole simulator, its own tools would break.
   SIMCTL_CHILD_DYLD_FRAMEWORK_PATH="$platform/Library/Frameworks:$platform/Library/PrivateFrameworks" \
   SIMCTL_CHILD_DYLD_LIBRARY_PATH="$platform/usr/lib" SIMCTL_CHILD_SKYDIVE_TOKEN="$token" SIMCTL_CHILD_SKYDIVE_PORT="$PORT" \
+  SIMCTL_CHILD_SKYDIVE_ALONE="$WITH_APP" \
     quietly launch xcrun simctl launch --terminate-running-process --stdout="$BUILD/start.log" --stderr="$BUILD/start.log" "$id" "$ID.xctrunner"
   # XCTest takes 30 to say that something is in its way.
   wait_for_it 45
+  if [ -n "$WITH_APP" ]; then
+    folder="$(xcrun simctl get_app_container "$id" "$APP_ID" data)/Documents"
+    mkdir -p "$folder"
+    link_for_the_app >"$folder/link.json"
+  fi
   ready "the simulator $id"
+  [ -z "$WITH_APP" ] || echo 'The app has it too: open Skydive in it.'
 }
 
 stop_simulator() {
@@ -343,6 +484,7 @@ main() {
         shift
         ;;
       stop) verb=stop ;;
+      app) WITH_APP=yes ;;
       simulator) place=simulator ;;
       -*) usage ;;
       *)

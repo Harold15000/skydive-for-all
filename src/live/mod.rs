@@ -20,6 +20,8 @@ use crate::core::clock::{now_ms, sleep_ms};
 use crate::core::log::Log;
 use crate::core::memory::Memory;
 use crate::core::talk::TalkKey;
+#[cfg(target_os = "ios")]
+use crate::ios::key as store;
 #[cfg(target_os = "linux")]
 use crate::linux::key as store;
 use crate::locale;

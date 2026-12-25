@@ -39,6 +39,10 @@ pub struct Screen {
     pub max_turns: usize,
     /// The whole app is on hold: the menu offers to go on, and nothing that needs it.
     pub paused: bool,
+    /// The talk key is up, and some of the words that were said with it are known: they are about to be a task.
+    pub said: bool,
+    /// The user knows that it is done, and it is still being checked.
+    pub told: bool,
 }
 
 /// How the app is, for the panel. Never what the user says.
@@ -68,7 +72,7 @@ pub enum NoVoice {
 }
 
 impl NoVoice {
-    fn hint(self, lang: Locale) -> &'static str {
+    pub fn hint(self, lang: Locale) -> &'static str {
         match self {
             NoVoice::Simulated => lang.text(
                 "Simulated model, no voice. Click here to type a task.",
@@ -178,6 +182,10 @@ fn heard_line(text: &str) -> String {
         _ => tail.as_str(),
     };
     ui().quote(&format!("…{tail}"))
+}
+
+fn voice_lost() -> &'static str {
+    ui().text("Hands-free stopped. You can type the task.", "Manos libres se paró. Puedes escribir la tarea.")
 }
 
 /// How a task ended, for whoever sent it from outside.
@@ -574,6 +582,8 @@ impl Shell {
                 cursor: s.cursor,
                 max_turns: s.max_turns,
                 paused: true,
+                said: false,
+                told: false,
             };
         }
         let hint = if s.unheard {
@@ -606,6 +616,9 @@ impl Shell {
             cursor: s.cursor,
             max_turns: s.max_turns,
             paused: false,
+            // After a stop they are still on their way, and mean nothing.
+            said: s.held == Heard::Transcribing && s.heard.is_some() && self.run().is_some_and(|run| run.bridge.is_holding_speech()),
+            told: s.hud.is_told(),
         }
     }
 
@@ -672,7 +685,9 @@ impl Shell {
             if e.kind == EventKind::Posted {
                 s.acted_at = now_ms();
             }
-            if e.kind.is_terminal() || matches!(e.kind, EventKind::Instruction | EventKind::Told) {
+            // That nobody listens any more is still news when the task that was under way ends.
+            let is_news = e.kind.is_terminal() && s.notice.as_deref() == Some(voice_lost());
+            if !is_news && (e.kind.is_terminal() || matches!(e.kind, EventKind::Instruction | EventKind::Told)) {
                 s.notice = None;
             }
             // A handoff for a new task is not its end: the end is that of the new one.
@@ -848,11 +863,32 @@ impl Shell {
             VoiceStatus::Failed => {
                 s.hands_free = false;
                 s.hud.voice(false);
-                let notice = ui().text("Hands-free stopped. You can type the task.", "Manos libres se paró. Puedes escribir la tarea.");
-                s.notice = Some(notice.into());
+                s.notice = Some(voice_lost().into());
             }
         }
         self.show(&mut s);
+    }
+
+    /// Whether the user has where to press the talk key now.
+    pub fn set_at_hand(&self, is: bool) {
+        if let Some(run) = self.run() {
+            run.set_at_hand(is);
+        }
+    }
+
+    /// The system has given the microphone of hands-free to something else. It is told as when the voice is lost: it is not the
+    /// user who turns it off.
+    pub fn lose_hands_free(&self) {
+        let Some(run) = self.run() else { return };
+        let request = {
+            let s = self.lock();
+            if !s.hands_free {
+                return;
+            }
+            s.hands_request
+        };
+        self.hands_free_status(VoiceStatus::Failed, request);
+        run.stop_voice();
     }
 
     /// Turns hands-free on or off. With the app on hold, or before its voice is back, it listens to nothing: it is for when
@@ -882,6 +918,9 @@ impl Shell {
         let Some(run) = self.run().cloned() else { return };
         s.hands_request += 1;
         let request = s.hands_request;
+        if s.notice.as_deref() == Some(voice_lost()) {
+            s.notice = None;
+        }
         self.show(s);
         let turn = run.stop_voice();
         let me = self.me.clone();

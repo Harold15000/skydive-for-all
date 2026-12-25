@@ -33,6 +33,9 @@ mod mac_agent;
 mod panel;
 // An iPhone in the place of this computer.
 mod phone;
+// The engine inside the app of the iPhone (`lib.rs`): nothing of it needs one but the microphone, and its tests also run here.
+#[cfg(all(test, unix))]
+mod ios;
 #[cfg(windows)]
 mod win;
 
@@ -138,6 +141,8 @@ fn companion_probe(args: &[String]) -> i32 {
         cursor: None,
         max_turns: 0,
         paused: false,
+        said: false,
+        told: false,
     };
     if gate == companion::GateState::Voice {
         companion::fake_voice(crate::core::clock::now_ms() + (seconds + 1.0) * 1000.0);

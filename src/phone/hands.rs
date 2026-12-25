@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use serde_json::json;
 
+use super::is_own;
 use super::link::{Link, Order, Trouble};
 use crate::core::clock::now_ms;
 use crate::core::log::Log;
@@ -36,6 +37,8 @@ const WRITTEN_MS: f64 = 50.0;
 
 /// The home screen, as iOS calls it. With a notice of the system over an app, it is what is in front too.
 pub const HOME: &str = "com.apple.springboard";
+/// In the place of an identifier: whichever there is behind the app that this runs in.
+const ANY_OTHER: &str = "*";
 
 /// The last thing that was asked for, of what has begun or will: what was forgotten before it began was not.
 #[derive(Clone, Debug, PartialEq)]
@@ -49,6 +52,13 @@ pub struct Asked {
     pub is_text: bool,
     /// It touches the field that has the keyboard already, and iOS can bring the menu of the field.
     pub is_on_focus: bool,
+}
+
+impl Asked {
+    /// Whether this app is there because of it.
+    pub fn brings(&self, app: &str) -> bool {
+        self.opens.as_ref().is_some_and(|id| if **id == *ANY_OTHER { !is_own(app) } else { id.eq_ignore_ascii_case(app) })
+    }
 }
 
 /// Something that the phone did not do.
@@ -86,6 +96,7 @@ impl Entry {
         let opens = match &self.order {
             Order::Home => Some(HOME.into()),
             Order::Open(id) => Some(id.as_str().into()),
+            Order::Away => Some(ANY_OTHER.into()),
             _ => None,
         };
         Asked { at: self.at, done, opens, is_text: self.is_text(), is_on_focus: self.is_on_focus }
@@ -140,8 +151,10 @@ impl Queue {
         // Nobody has to wait for what is not coming.
         finished.opens.take_if(|_| told.is_err());
         self.finished = Some(finished);
+        // The core did not ask for the app to go away, and what comes behind does not count on it: whoever did sees whether it has to again.
         if let Err(trouble) = told
             && !done.is_forgotten
+            && done.order != Order::Away
         {
             // What was behind it counted on it.
             self.waiting.clear();
@@ -285,6 +298,11 @@ impl Hands {
         queue.waiting.back().or(queue.doing.as_ref()).map(|entry| entry.asked(None)).or_else(|| queue.finished.clone())
     }
 
+    /// Whether the app that this runs in is still going away from the front.
+    pub fn is_leaving(&self) -> bool {
+        self.last().is_some_and(|last| last.done.is_none() && last.opens.as_deref() == Some(ANY_OTHER))
+    }
+
     /// What is shown is as it was when this picture was asked for. The capture says it. `comes_by`: the app that comes is not there yet, and
     /// it is worth waiting for it until then. Otherwise, 0.
     pub fn show(&self, at: f64, comes_by: f64) {
@@ -426,6 +444,7 @@ fn note(log: &Log, entry: &Entry, began: f64, told: &Result<(), Trouble>) {
         Order::Key { .. } => "key",
         Order::Home => "home",
         Order::Open(_) => "open",
+        Order::Away => "away",
     };
     let status = match told {
         Ok(()) => Some(200),

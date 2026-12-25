@@ -400,6 +400,7 @@ def unreadable(hand):
                     {"key": "a", "into": "Name"}],
         "/v1/button": ["", {}, {"button": "none"}, {"button": "home", "times": 2}],
         "/v1/open": ["", {}, {"id": 1}, {"id": "com.example.nothing", "name": "Nothing"}],
+        "/v1/awake": ["", {}, {"process": "1"}, {"process": 0}, {"process": -1}, {"process": 1.5}, {"process": 1, "id": "com.example.nothing"}],
     }
     for path, all_of_them in bodies.items():
         for body in all_of_them:
@@ -952,6 +953,20 @@ def home_and_open(sim):
 
 
 @check(simulator)
+def awake(sim):
+    """an app that leaves the front can be kept from being stopped, as many times as it asks, and one that is not there cannot"""
+    sim.start(REMINDERS)
+    process = sim.hand.state()["app"]["pid"]
+    sim.hand.order("/v1/button", button="home")
+    sim.in_front(HOME)
+    for _ in range(2):
+        answer = sim.hand.ask("POST", "/v1/awake", {"process": process})
+        if answer.status != 200 or answer.json != {}:
+            raise Wrong(f"POST /v1/awake, with a process that there is: {told(answer)}")
+    sim.hand.refuses(500, "failed", "POST", "/v1/awake", {"process": 2**31 - 1})
+
+
+@check(simulator)
 def between_two(sim):
     """while an app leaves and another comes, nothing that is asked fails, though it may take longer or its time be over"""
     # How long each question has been without an answer, each time that it gets one.
@@ -1017,6 +1032,9 @@ def scroll(sim):
     for name in ("General", "Language & Region", "Region"):
         sim.tap(name)
         sim.rest()
+    # It comes up from below, and goes by itself to the one that is chosen.
+    sim.find("Section index")
+    time.sleep(1)
     places_in_it, worst = {}, 0
 
     def down():

@@ -1,0 +1,56 @@
+import ActivityKit
+import AppIntents
+
+/// What the engine says that it is doing: what the capsule of a computer shows.
+struct Doing: Codable, Hashable {
+    var title = ""
+    var detail: String?
+    var tone = Tone.neutral
+    var face = Face.idle
+    var handsFree = false
+    /// There is something to stop.
+    var active = false
+    /// It is not over: there is something to see or to stop from outside of the app.
+    var open = false
+    /// How many times it has come to an end that whoever is in another app has to be told of.
+    var ends = 0
+    /// There is nothing to say but how to begin.
+    var ready = false
+    /// What was stopped can go on.
+    var resumable = false
+
+    /// With what fits in an activity: iOS takes 4 KB in all.
+    var short: Doing {
+        var short = self
+        short.title = String(title.prefix(120))
+        short.detail = detail.map { $0.count > 400 ? $0.prefix(399) + "…" : $0 }
+        return short
+    }
+}
+
+enum Tone: String, Codable {
+    case neutral, accent, warning, success, danger
+}
+
+enum Face: String, Codable {
+    case idle, listening, thinking, working, happy, worried, resting
+}
+
+/// The activity that is on the locked screen and in the island at the top while it works.
+struct DoingAttributes: ActivityAttributes {
+    typealias ContentState = Doing
+}
+
+/// The button to stop it that is in the activity, and what the person can say to Siri or put in a button of the phone.
+struct StopIntent: LiveActivityIntent {
+    static let title: LocalizedStringResource = "Stop Skydive"
+    static let description = IntentDescription("Stops what it is doing or, if it is doing nothing, listening.")
+
+    /// How it stops. Only the app knows: iOS runs this in it, and not in the program of the activity.
+    @MainActor static var stop: () -> Void = {}
+
+    @MainActor func perform() async throws -> some IntentResult {
+        Self.stop()
+        return .result()
+    }
+}

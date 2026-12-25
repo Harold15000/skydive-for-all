@@ -9,23 +9,24 @@ mod capture;
 mod desktop;
 #[cfg(test)]
 #[path = "../../tests/phone/fake.rs"]
-mod fake;
+pub mod fake;
 mod guard;
 mod hands;
 mod input;
 mod jpeg;
-mod link;
+pub mod link;
 mod pays;
 pub mod prompt;
 mod row;
 mod scroll;
 mod select;
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "ios")))]
 mod serve;
+pub mod session;
 #[cfg(unix)]
 mod usb;
-#[cfg(unix)]
-pub use serve::windows;
+#[cfg(all(unix, not(target_os = "ios")))]
+pub use session::windows;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -33,6 +34,7 @@ use std::sync::{Arc, OnceLock};
 use serde_json::json;
 
 use crate::config::data_dir;
+use crate::core::clock::now_ms;
 use crate::core::brain::BrainOptions;
 use crate::core::captures::Captures;
 use crate::core::event::{Event, EventKind};
@@ -43,12 +45,14 @@ use crate::locale::ui;
 use desktop::PhoneDesktop;
 use hands::Hands;
 use input::PhoneInput;
-use link::{Address, Link};
+use link::{Address, Hello, Link, Order, Trouble};
 
 /// How long the brain waits after an order before it takes the next image, and it gives it six tenths of a second more. The capture ends the
 /// wait as soon as the screen is still: a change of page takes a phone eight tenths, and longer if the app is busy with it. It is less than
 /// what the brain waits before its last look, which would be cut as well.
 pub const SETTLE_MS: f64 = 640.0;
+/// More than it takes an app to go away from the front, by either of the two ways.
+const LEAVES_MS: f64 = 8_000.0;
 
 /// What the phone keeps, in the folder of the app: what is learned on a phone is of no use on a computer.
 const FOLDER: &str = "phone";
@@ -69,18 +73,76 @@ pub struct Phone {
 /// The phone that this app drives, if it does.
 static CHOSEN: OnceLock<Address> = OnceLock::new();
 
+/// The app of the phone that this runs in, if it runs in one and not in a computer.
+struct Own {
+    id: String,
+    name: String,
+}
+
+static OWN: OnceLock<Own> = OnceLock::new();
+
+/// This process is an app of the phone that it drives, with this identifier and this name. For good, and before anything else.
+pub fn runs_in(id: &str, name: &str) {
+    os::drive_a_phone();
+    let _ = OWN.set(Own { id: id.into(), name: name.into() });
+}
+
+/// Whether this runs in the phone itself. The person has to go there to talk or to write, and what they were doing is behind it.
+pub fn is_here() -> bool {
+    OWN.get().is_some()
+}
+
+/// Whether this identifier is the one of the app that this runs in.
+fn is_own(id: &str) -> bool {
+    OWN.get().is_some_and(|own| own.id.eq_ignore_ascii_case(id))
+}
+
 /// Finds the hand of this address and puts it to work.
 fn connect(address: Address, log: &Log) -> Result<Phone, String> {
     let link = Link::new(address);
-    let hello = link.hello().map_err(|trouble| trouble.for_user())?;
+    note(&greet(&link).map_err(|trouble| trouble.for_user())?, log);
+    Ok(put_to_work(link, log))
+}
+
+/// Whether the hand is there.
+pub fn greet(link: &Link) -> Result<Hello, Trouble> {
+    let hello = link.hello()?;
     // From here on, the size of its screen is known.
-    link.state().map_err(|trouble| trouble.for_user())?;
+    link.state()?;
+    Ok(hello)
+}
+
+pub fn note(hello: &Hello, log: &Log) {
     log.write("phone", json!({"system": hello.system, "model": hello.model, "simulator": hello.is_simulator}));
+}
+
+/// What the brain uses, with nothing asked of the hand yet: it may not be there.
+pub fn put_to_work(link: Arc<Link>, log: &Log) -> Phone {
     let hands = Hands::start(link.clone(), log.clone());
     let frames = capture::frames(link.clone(), hands.clone());
     let desktop = Arc::new(PhoneDesktop::new(link, hands.clone(), frames.clone()));
     let sink = Arc::new(PhoneInput::new(hands, desktop.clone(), log.clone()));
-    Ok(Phone { frames, desktop, sink })
+    Phone { frames, desktop, sink }
+}
+
+/// Takes the app that this runs in away from the front, for the one that the person was in before.
+#[derive(Clone)]
+pub struct Leaves(Arc<Hands>);
+
+impl Leaves {
+    /// Comes back when the phone has done it. False if it has not: it could not, or that was forgotten before it began.
+    pub fn leave(&self) -> bool {
+        let from = now_ms();
+        self.0.put(Order::Away);
+        self.0.rest(false, LEAVES_MS);
+        self.0.last().is_some_and(|last| last.at >= from && last.opens.is_some())
+    }
+}
+
+impl Phone {
+    pub fn leaves(&self) -> Leaves {
+        Leaves(self.sink.hands.clone())
+    }
 }
 
 /// The phone that has to be used in the place of this computer, if there is one.
@@ -134,7 +196,7 @@ fn of_the_phone(event: Event, trouble: impl FnOnce() -> Option<String>) -> Event
 }
 
 /// What is said inside of another sentence, on its own.
-fn sentence(text: &str) -> String {
+pub fn sentence(text: &str) -> String {
     let mut letters = text.chars();
     letters.next().map_or_else(String::new, |first| format!("{}{}.", first.to_uppercase(), letters.as_str()))
 }
@@ -191,7 +253,7 @@ pub fn main(args: &[String], open: impl FnOnce(bool)) -> i32 {
         }
     };
     os::drive_a_phone();
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "ios")))]
     if asked.serves {
         return match serve::main(address) {
             Ok(()) => 0,
@@ -220,7 +282,7 @@ mod tests {
             let event = of_the_phone(Event::new(kind, 1).reason(reason), || Some(link::Trouble::Gone("it takes too long".into()).for_user()));
             (event.reason, event.note)
         };
-        assert_eq!(told(EventKind::Stopped, Rejection::SessionLocked), (None, Some("The iPhone is locked.".into())));
+        assert_eq!(told(EventKind::Stopped, Rejection::SessionLocked), (None, Some("The iPhone is locked, or its notices are open.".into())));
         let gone = "The iPhone does not answer: it takes too long.";
         assert_eq!(told(EventKind::Failed, Rejection::StreamStalled), (None, Some(gone.into())));
         // What does not end it, and what is of anything else, stays as it is.

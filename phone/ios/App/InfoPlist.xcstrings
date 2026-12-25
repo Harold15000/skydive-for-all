@@ -1,0 +1,23 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "NSMicrophoneUsageDescription" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "To hear what you ask it, only while you hold the button or with hands-free on. It goes to OpenAI, with your key."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Para oír lo que le pides, solo mientras mantienes el botón o con manos libres. Va a OpenAI, con tu clave."
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.0"
+}

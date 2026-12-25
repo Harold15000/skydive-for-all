@@ -1,0 +1,686 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "About your apps" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sobre tus apps"
+          }
+        }
+      }
+    },
+    "Activate it, talk, and activate it again." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Actívalo, habla y actívalo otra vez."
+          }
+        }
+      }
+    },
+    "Add" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Añadir"
+          }
+        }
+      }
+    },
+    "Add the key" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Poner la clave"
+          }
+        }
+      }
+    },
+    "Advice it gave itself" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Consejos que se ha dado"
+          }
+        }
+      }
+    },
+    "Automatic" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automático"
+          }
+        }
+      }
+    },
+    "By its own count, in dollars. When it reaches the limit it stops acting and tells you." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Según su cuenta, en dólares. Al llegar al límite deja de actuar y te avisa."
+          }
+        }
+      }
+    },
+    "Cancel" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cancelar"
+          }
+        }
+      }
+    },
+    "Done" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Listo"
+          }
+        }
+      }
+    },
+    "Forget" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Olvidar"
+          }
+        }
+      }
+    },
+    "Forget it all" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Olvidar todo"
+          }
+        }
+      }
+    },
+    "Go on" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seguir"
+          }
+        }
+      }
+    },
+    "Hands-free" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Manos libres"
+          }
+        }
+      }
+    },
+    "Hold and talk" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mantén y habla"
+          }
+        }
+      }
+    },
+    "How it works" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cómo funciona"
+          }
+        }
+      }
+    },
+    "How it works, and what it never does" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cómo funciona y lo que nunca hace"
+          }
+        }
+      }
+    },
+    "It did not work. Try again." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No ha funcionado. Prueba otra vez."
+          }
+        }
+      }
+    },
+    "It goes back to the app that you were in or, on an iPhone with a home button, to the home screen. There it looks at the screen and touches it as you would. To stop it, open this app: to touch its activity, at the top of the screen, is enough." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vuelve a la app en la que estabas o, en un iPhone con botón de inicio, a la pantalla de inicio. Allí mira la pantalla y la toca como lo harías tú. Para pararlo, abre esta app: basta con tocar su actividad, arriba en la pantalla."
+          }
+        }
+      }
+    },
+    "It has learned nothing yet. It will as you use it." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aún no ha aprendido nada. Lo hará según lo uses."
+          }
+        }
+      }
+    },
+    "It lets you go on where you left off." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sirve para seguir donde lo dejaste."
+          }
+        }
+      }
+    },
+    "It only hears you while you hold the button, except in hands-free." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solo oye mientras mantienes el botón, salvo en manos libres."
+          }
+        }
+      }
+    },
+    "Kept" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Guardada"
+          }
+        }
+      }
+    },
+    "Languages you speak" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Idiomas en los que hablas"
+          }
+        }
+      }
+    },
+    "Learn from what you do" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aprender de lo que haces"
+          }
+        }
+      }
+    },
+    "Learned here" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aprendido aquí"
+          }
+        }
+      }
+    },
+    "Let it listen" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dejar que escuche"
+          }
+        }
+      }
+    },
+    "Let it show what it does" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dejar que muestre lo que hace"
+          }
+        }
+      }
+    },
+    "Limit" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Límite"
+          }
+        }
+      }
+    },
+    "Listening" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escuchando"
+          }
+        }
+      }
+    },
+    "Memory" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Memoria"
+          }
+        }
+      }
+    },
+    "Names it should recognize" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nombres que debe reconocer"
+          }
+        }
+      }
+    },
+    "New key" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clave nueva"
+          }
+        }
+      }
+    },
+    "New name" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nombre nuevo"
+          }
+        }
+      }
+    },
+    "One moment…" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un momento…"
+          }
+        }
+      }
+    },
+    "Open or look at banks, wallets and password managers." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abrir o mirar bancos, carteras y gestores de contraseñas."
+          }
+        }
+      }
+    },
+    "OpenAI" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "OpenAI"
+          }
+        }
+      }
+    },
+    "OpenAI API key" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clave de OpenAI"
+          }
+        }
+      }
+    },
+    "Opens the app and listens, hands-free, until you turn it off." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abre la app y escucha, en manos libres, hasta que lo apagues."
+          }
+        }
+      }
+    },
+    "Pay, buy, subscribe or move money: the last button is always yours." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pagar, comprar, suscribirse o mover dinero: el último botón es siempre tuyo."
+          }
+        }
+      }
+    },
+    "People, projects or brands, as you write them." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Personas, proyectos o marcas, tal como tú los escribes."
+          }
+        }
+      }
+    },
+    "Save" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Guardar"
+          }
+        }
+      }
+    },
+    "Send" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enviar"
+          }
+        }
+      }
+    },
+    "Settings" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ajustes"
+          }
+        }
+      }
+    },
+    "Spent since the beginning" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gastado desde el principio"
+          }
+        }
+      }
+    },
+    "Steps per task" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pasos por tarea"
+          }
+        }
+      }
+    },
+    "Stop" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Parar"
+          }
+        }
+      }
+    },
+    "Stop Skydive" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Parar Skydive"
+          }
+        }
+      }
+    },
+    "Stops what it is doing or, if it is doing nothing, listening." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Para lo que esté haciendo o, si no hace nada, deja de escuchar."
+          }
+        }
+      }
+    },
+    "Talk" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hablar"
+          }
+        }
+      }
+    },
+    "Talk to Skydive" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hablar con Skydive"
+          }
+        }
+      }
+    },
+    "Test model" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Modelo de pruebas"
+          }
+        }
+      }
+    },
+    "The one of your iPhone, and English." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El de tu iPhone, e inglés."
+          }
+        }
+      }
+    },
+    "Turned off, it neither keeps new recipes nor uses any. The advice it gave itself still counts." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apagado, ni guarda recetas nuevas ni usa ninguna. Los consejos que se ha dado siguen valiendo."
+          }
+        }
+      }
+    },
+    "Type a task…" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escribe una tarea…"
+          }
+        }
+      }
+    },
+    "Unlock the iPhone." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Desbloquear el iPhone."
+          }
+        }
+      }
+    },
+    "Use what came with it" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usar lo que trae de fábrica"
+          }
+        }
+      }
+    },
+    "Version %@" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Versión %@"
+          }
+        }
+      }
+    },
+    "Voice" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Voz"
+          }
+        }
+      }
+    },
+    "What is on the screen, except what is said below, goes to OpenAI with your key, and nowhere else." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lo que hay en la pantalla, salvo lo que se dice abajo, va a OpenAI con tu clave, y a ningún otro sitio."
+          }
+        }
+      }
+    },
+    "What it already knows how to do" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lo que ya sabe hacer"
+          }
+        }
+      }
+    },
+    "What it never does" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lo que nunca hace"
+          }
+        }
+      }
+    },
+    "What it spends on OpenAI" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lo que gasta en OpenAI"
+          }
+        }
+      }
+    },
+    "What touches the screen is the hand, another app that you start from your Mac. When the iPhone restarts, start it again." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quien toca la pantalla es la mano, otra app que arrancas desde tu Mac. Si el iPhone se reinicia, arráncala otra vez."
+          }
+        }
+      }
+    },
+    "What you asked in the last two days" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lo que has pedido en dos días"
+          }
+        }
+      }
+    },
+    "When it runs out of them, it stops." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cuando se le acaban, se para."
+          }
+        }
+      }
+    },
+    "Without limit" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sin límite"
+          }
+        }
+      }
+    },
+    "Write or read a password." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escribir o leer una contraseña."
+          }
+        }
+      }
+    },
+    "You get it at [platform.openai.com](https://platform.openai.com/api-keys), under “API keys”. It is kept in the Keychain of this iPhone, and does not come out again." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La consigues en [platform.openai.com](https://platform.openai.com/api-keys), en «API keys». Se guarda en el llavero de este iPhone, y no vuelve a salir."
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.0"
+}

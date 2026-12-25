@@ -111,6 +111,11 @@ struct Fields {
         return value
     }
 
+    func number(_ name: String) throws -> Double {
+        guard case .number(let value)? = values[name] else { throw Refusal.badRequest("\"\(name)\" has to be a number") }
+        return value
+    }
+
     func list(_ name: String) throws -> [Json] {
         guard case .list(let value)? = values[name] else { throw Refusal.badRequest("\"\(name)\" has to be a list") }
         return value

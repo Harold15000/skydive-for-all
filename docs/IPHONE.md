@@ -1,13 +1,17 @@
 # Drive an iPhone
 
-The app can use an iPhone in the place of the computer it runs on. You talk to the computer, or type, and it taps on the phone: it
-opens apps, reads what is there, fills in, searches and checks how it went, as it does on a desktop. The phone stays on the cable.
+Skydive can use an iPhone in the place of a computer: it opens apps, reads what is there, fills in, searches and checks how it went, as
+it does on a desktop. There are two ways:
+
+- **From the computer.** You talk to the computer, or type, and it taps on the phone, which stays on the cable.
+- **[On the iPhone itself](#on-the-iphone-itself).** You open an app there, say what you want, and it does it, without a cable or a
+  computer. The Mac is only needed to put it there and to start it again when the iPhone restarts.
 
 > It is new. It has been tried on the simulator of iOS 27. **On a real iPhone it has not been tried yet.**
 
-There are two parts. On the phone there is a small program, the *hand* (`phone/ios`), which only takes pictures of the screen, says
-what is on it and makes the gestures it is asked for. All the rest is the usual app, with your key, your spending limit and your
-voice, on the computer.
+In both there is a small program on the phone, the *hand* (`phone/ios/Hand`), which only takes pictures of the screen, says what is on
+it and makes the gestures it is asked for. All the rest is the usual engine, with your key, your spending limit and your voice: in the
+app of the computer, or inside the one of the iPhone.
 
 ## What you need
 
@@ -15,7 +19,9 @@ voice, on the computer.
 - An Apple account in *Xcode → Settings → Accounts*. A free one will do. What it puts on the phone works for seven days, and starting
   the hand again puts it back; an iPhone takes three such apps at a time.
 - An iPhone with iOS 18 or later, and its cable. The hand is built for all of them, but only iOS 27 has been tried.
-- The app [on the Mac](../README.md), with your key, and this repository:
+- To drive it from the computer, the app [on the Mac](../README.md), with your key. For the app of the iPhone, [Rust](https://rustup.rs) with
+  its part for it: `rustup target add aarch64-apple-ios`.
+- This repository:
 
   ```sh
   git clone https://github.com/Harold15000/skydive-for-all
@@ -70,6 +76,34 @@ app, `phone/ios/start` again.
 What it learns on the phone (lessons and recipes) is kept apart from what it learns on the computer, in the folder `phone` of its
 [data folder](CONFIGURATION.md).
 
+## On the iPhone itself
+
+```sh
+phone/ios/start app
+```
+
+It does the same, and also builds the app with the engine inside, puts it on the iPhone and leaves it where the hand is. Then you can
+take the cable away. It is needed again when the iPhone restarts, when you install an app that it should know by its name and, with a
+free account, every seven days.
+
+1. Open Skydive on the iPhone and, in its settings, put your key of OpenAI. It is kept in the Keychain of the iPhone. iOS keeps it there
+   even if you delete the app, and the next one that is installed throws it away.
+2. Hold the button and talk, or type. When you let go, the app goes back to the one you were in and works there. On an iPhone with a home
+   button it goes to the home screen.
+3. What it is doing is seen in the Dynamic Island. Touch it to stop: that opens Skydive, and there *Go on* takes it up again. If you touch
+   and hold it there is a button that stops it without opening anything, but the next thing that Skydive touches closes it. On an iPhone
+   without an island it is with the notices, and to pull those down stops it too.
+4. With *Hands-free* it goes on listening when you leave it, and iOS shows its orange dot all that time. Say *stop* and what it is doing
+   stops. The button stops that first and, when it is doing nothing, the listening. A call turns it off, and it says so. *Talk to Skydive*
+   and *Stop Skydive* can be put on the Action button, in a shortcut or on the back of the phone, and Siri knows them.
+
+The app has no computer behind it, nor any server of ours: it speaks with OpenAI, and with the hand inside the phone. Its settings, what it
+spends and what it learns are its own, apart from those of the computer. The two can be used by turns, not at the same time.
+
+iOS stops an app a moment after another one is in front, and this one works precisely then. It is the hand that keeps it awake, with what
+Apple gives to the programs that test apps. So without the hand it does nothing, and it says so when you open it. If iOS refused that to
+the hand, the app would say it too, and work only with *Hands-free* on: an app that is listening is not stopped.
+
 ## In the simulator
 
 No phone, account or cable needed:
@@ -79,6 +113,8 @@ xcrun simctl boot "iPhone 18 Pro"
 phone/ios/start simulator
 "/Applications/Skydive for All.app/Contents/MacOS/skydive-for-all" phone
 ```
+
+With `phone/ios/start app simulator`, the app is there too. It needs `rustup target add aarch64-apple-ios-sim`.
 
 ## Without a capsule or a voice
 
@@ -115,7 +151,8 @@ With the simulator of that Mac, `ssh -N -L 47630:127.0.0.1:47630 mac` is enough,
   In another language, or if it only says *Confirm*, what is left is what the model has been told.
 
 The hand listens only on the phone itself and on nothing without the key that it gets each time it is started, which is kept on the
-Mac in a file that only you can read. If another app of the phone finds it, it gets nothing.
+Mac in a file that only you can read and, for the app of the iPhone, in its own folder. If another app of the phone finds the hand, it
+gets nothing.
 
 It writes nothing of yours in any log, but iOS does. While the hand works, the part of iOS that tests apps notes in the log of the phone
 what it is asked for: the names of what is on the screen and what is written in the field with the keyboard. Of a password, only dots.
@@ -130,3 +167,5 @@ and does not start if it cannot. What is left there is how it was started, with 
 - Draw on the screen of the phone, or guide you there step by step.
 - Pinch or turn something with two fingers.
 - Be in the App Store: it drives other apps with what Apple gives to test them, so everybody has to build it with their own account.
+- On the iPhone itself, begin to listen from behind another app: iOS only lets the microphone be opened by the one in front.
+- Start the hand from the iPhone: that takes a Mac.

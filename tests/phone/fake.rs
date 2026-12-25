@@ -83,6 +83,9 @@ const STOPS: f64 = 0.1;
 /// A button that does not move with the finger is still pressed if that goes up this close to it.
 const SLIPS: f64 = 70.0;
 
+/// How high the line at the bottom of the screen is.
+const LINE: f64 = 8.0;
+
 const KEYBOARD: &str = "keyboard";
 /// How far out of the keyboard the letter of a key of its first row comes, and how much of what is around a field is covered with it.
 const KEY_POPS: f64 = 80.0;
@@ -321,6 +324,12 @@ pub struct Phone {
     pub apps: Vec<App>,
     /// What the system shows over the app in front: a notice.
     pub over: Vec<Item>,
+    /// There is a line at the bottom of its screen, as in all that have no button there: a finger that goes along it brings the app of before.
+    pub has_line: bool,
+    /// The processes that it was asked not to stop when they are not in front.
+    pub kept_awake: Vec<u32>,
+    /// iOS does not want to keep any.
+    pub keeps_none: bool,
     /// The apps switcher is open. It shows pages of any of them: here, what there is of the app in front.
     pub is_switching: bool,
     /// The id of what has the keyboard.
@@ -365,6 +374,8 @@ pub struct Phone {
     pub failing: Vec<&'static str>,
     /// The identifier of the app in front, whatever the system shows over it.
     front: String,
+    /// The one that was there before it. The home screen is not one.
+    before: Option<String>,
     /// The other one that is seen while it takes its place, or loses it, and until when.
     beside: Option<(String, Instant)>,
     is_all_selected: bool,
@@ -394,6 +405,9 @@ impl Phone {
             is_locked: false,
             apps: vec![App { id: HOME.into(), name: "Home Screen".into(), pid: 41, is_listed: false, items: Vec::new() }],
             over: Vec::new(),
+            has_line: true,
+            kept_awake: Vec::new(),
+            keeps_none: false,
             is_switching: false,
             focus: None,
             focused_at: Instant::now(),
@@ -414,6 +428,7 @@ impl Phone {
             unanswered: Vec::new(),
             failing: Vec::new(),
             front: HOME.into(),
+            before: None,
             beside: None,
             is_all_selected: false,
             last_key: None,
@@ -570,7 +585,11 @@ impl Phone {
         assert!(self.apps.iter().any(|a| a.id == id), "{id} is not installed in the made-up phone");
         if self.front != id {
             self.hide_keyboard();
-            self.beside = Some((std::mem::replace(&mut self.front, id.into()), Instant::now() + ms(self.swaps_ms)));
+            let leaves = std::mem::replace(&mut self.front, id.into());
+            if leaves != HOME {
+                self.before = Some(leaves.clone());
+            }
+            self.beside = Some((leaves, Instant::now() + ms(self.swaps_ms)));
         }
         // The home screen is always upright.
         if id == HOME {
@@ -837,9 +856,22 @@ impl Phone {
         process(&field.id) != self.app().pid.to_string()
     }
 
+    /// Whether a finger goes along the line at the bottom, to the right: it is for the system, whatever there is under it.
+    fn goes_along_the_line(&self, fingers: &[Vec<[f64; 3]>]) -> bool {
+        let is_on_it = |[_, y, _]: &[f64; 3]| *y > self.turned()[1] - LINE;
+        let [finger] = fingers else { return false };
+        let ([from, _], [to, _]) = ends(finger);
+        self.has_line && finger.iter().all(is_on_it) && to - from > 100.0
+    }
+
     /// `reached`: what the first finger came down on, and what that is in.
     fn happen(&mut self, what: &What, reached: &[Item]) {
         match what {
+            What::Touch { fingers, .. } if self.goes_along_the_line(fingers) => {
+                if let Some(before) = self.before.clone() {
+                    self.later(self.opens_ms, move |phone| phone.open(&before));
+                }
+            }
             What::Touch { fingers, .. } => {
                 let (_, to) = ends(&fingers[0]);
                 match gesture(fingers) {
@@ -1046,6 +1078,7 @@ impl Phone {
     /// What this order does, in words, for the tests to read.
     fn words(&self, what: &What) -> String {
         match what {
+            What::Touch { fingers, .. } if self.goes_along_the_line(fingers) => "app of before".into(),
             What::Touch { fingers, .. } => {
                 let [x, y, _] = fingers[0][0];
                 let there = self.at(x, y);
@@ -1306,8 +1339,8 @@ impl What {
 #[derive(Clone, Debug)]
 pub struct Order {
     pub what: What,
-    /// The same in words: `tap Add`, `double Add`, `triple Name`, `hold Mail`, `drag Mail`, `swipe Messages`, `type Buy milk`, `key cmd+a`, `home`,
-    /// `open com.apple.Preferences`. A touch has the name of what was under the finger or, without one, the point.
+    /// The same in words: `tap Add`, `double Add`, `triple Name`, `hold Mail`, `drag Mail`, `swipe Messages`, `app of before`, `type Buy milk`,
+    /// `key cmd+a`, `home`, `open com.apple.Preferences`. A touch has the name of what was under the finger or, without one, the point.
     pub words: String,
     pub came: Instant,
     /// When it began to be done. None: it is still waiting for its turn, or it was refused.
@@ -1717,6 +1750,7 @@ impl Hand {
                 self.question(request)
             }
             "POST" if request.path == "/v1/simulator" => self.simulate(body).unwrap_or_else(|answer| answer),
+            "POST" if request.path == "/v1/awake" => self.keep_awake(body).unwrap_or_else(|answer| answer),
             "POST" => match read_order(&request.path, body) {
                 Ok(what) => self.order(what, from),
                 Err(answer) => answer,
@@ -1734,6 +1768,20 @@ impl Hand {
             (_, Some("lock")) => self.phone().press_side_button(),
             _ => return Err(bad("either \"turn\", from 1 to 4, or \"press\": \"lock\"")),
         }
+        Ok(said(200, &json!({})))
+    }
+
+    /// It is no gesture either.
+    fn keep_awake(&self, body: &[u8]) -> Result<Answer, Answer> {
+        let body: Value = serde_json::from_slice(body).map_err(|e| bad(&format!("the body is not JSON: {e}")))?;
+        parts(&body, &["process"])?;
+        let number = body["process"].as_f64().filter(|n| n.fract() == 0.0 && (1.0..=f64::from(i32::MAX)).contains(n));
+        let process = number.ok_or_else(|| bad("process has to be the number of one"))? as u32;
+        let mut phone = self.phone();
+        if phone.keeps_none {
+            return Err(refusal(500, "failed", "refused"));
+        }
+        phone.kept_awake.push(process);
         Ok(said(200, &json!({})))
     }
 

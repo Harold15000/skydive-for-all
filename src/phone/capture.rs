@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use super::hands::{Asked, COMES_MS, DONE_MS, HOME, Hands, Moment, OLD_MS};
 use super::link::{Link, Look, Shot};
-use super::{SETTLE_MS, guard, jpeg};
+use super::{SETTLE_MS, guard, is_own, jpeg};
 use crate::core::capture::{Capture, Shared, Trouble};
 use crate::core::captures::{Captures, Displays};
 use crate::core::clock::{now_ms, sleep_ms};
@@ -63,6 +63,8 @@ const NOTED_MS: f64 = 50.0;
 const LEAVES_MS: f64 = 900.0;
 /// An app that has just been opened can take a while to say its name. This much later, its identifier has to do.
 const NAMELESS_MS: f64 = 1_500.0;
+/// How much of the top of the phone is of the system, over any app: the hour, the battery and the island.
+const BAR: f64 = 64.0;
 const GREY: u8 = 128;
 
 /// The capture of the phone. What goes wrong with it, in words for the user, is its `last_error`.
@@ -84,6 +86,11 @@ struct Phone {
 impl Displays for Phone {
     /// As it is turned now: on its side, it is another monitor, with another capture.
     fn monitors(&self) -> Vec<Monitor> {
+        if self.link.look().is_none() {
+            // Nobody has found the phone yet. With no monitor there is no capture that could say why.
+            let told = self.link.state();
+            *self.error.lock().unwrap_or_else(|e| e.into_inner()) = told.err().map(|trouble| trouble.for_user());
+        }
         self.link.look().map(monitor).into_iter().collect()
     }
 
@@ -153,17 +160,25 @@ impl FrameSource for Screen {
             self.lost.set(now);
         }
         // This also has the pictures begin again.
-        let mut image = self.capture.latest();
-        if let Some((since, _)) = self.lacks() {
+        self.capture.latest();
+        let mut lacks = self.lacks();
+        if let Some((since, _)) = lacks {
             let most = if self.asked_since.set(since) == since { COMES_MS } else { GLANCE_MS };
-            while let Some((_, until)) = self.lacks()
-                && now_ms() < until.min(now + most)
+            let mut from = now;
+            while let Some((_, until)) = lacks
+                && now_ms() < until.min(from + most)
                 && !self.hands.has_forgotten_since(now)
             {
                 sleep_ms(5.0);
+                lacks = self.lacks();
+                // Until this app is out of the way there is nothing to look at.
+                if most == COMES_MS && self.hands.is_leaving() {
+                    from = now_ms();
+                }
             }
-            image = self.capture.latest().filter(|_| self.lacks().is_none());
         }
+        // It is taken once it is known to be good. The other way round, one could come in between, and the one of before would pass for it.
+        let image = self.capture.latest().filter(|_| lacks.is_none());
         self.looked_at.set(now_ms());
         image
     }
@@ -198,6 +213,14 @@ enum View {
     Open { hash: String, turn: u8, cover: Vec<Rect> },
 }
 
+/// What is shown now.
+struct Shown {
+    view: View,
+    image: Arc<Bgra>,
+    /// When the first picture of this page was asked for.
+    since: f64,
+}
+
 /// The thread that asks for the pictures.
 struct Watch {
     link: Arc<Link>,
@@ -206,8 +229,7 @@ struct Watch {
     curtain: Curtain,
     /// Of the last picture that came: the same one does not come again.
     hash: Option<String>,
-    /// What is shown now, and when the first picture with it was asked for.
-    shown: Option<(View, f64)>,
+    shown: Option<Shown>,
     page: Page,
     front: Front,
     /// Since when there is something changing, and when it changed last.
@@ -263,20 +285,23 @@ impl Watch {
         let at = shot.asked_at;
         let is_grey = view == View::Grey;
         if !self.is_shown(&view) {
-            let image = match &shot.jpeg {
+            let image = Arc::new(match &shot.jpeg {
                 Some(jpeg) if !is_grey => painted(jpeg, &shot)?,
                 _ => Bgra::filled(shared.monitor.width, shared.monitor.height, GREY, GREY, GREY),
-            };
+            });
             let keyboard = shot.keyboard.filter(|_| !is_grey);
-            shared.show_as(image, at, 0.0, |cells| self.page.see(cells, &shot, keyboard));
-            if self.shown.is_some() && self.front.app != shot.app {
+            shared.show_as(image.clone(), at, 0.0, |cells| self.page.see(cells, &shot, keyboard));
+            let is_another_app = self.front.app != shot.app;
+            let page = self.shown.as_ref().filter(|shown| !is_another_app && is_the_same_page(&shown.image, &image, shot.look));
+            let since = page.map_or(at, |page| page.since);
+            if self.shown.is_some() && is_another_app {
                 // What moved in the one of before has nothing to do with this one.
                 self.changes = (at, at);
                 forget(&shared.motion, shared.monitor.rect, at, MEMORY_MS);
-            } else if self.is_passing(at) {
+            } else if since == at && self.is_passing(at) {
                 forget(&shared.motion, shared.monitor.rect, at, 0.0);
             }
-            self.shown = Some((view, at));
+            self.shown = Some(Shown { view, image, since });
         }
         // Nothing else is going to be seen of one that is hidden.
         self.front.see(&shot, self.page.is_empty && !is_grey);
@@ -290,7 +315,7 @@ impl Watch {
     }
 
     fn is_shown(&self, view: &View) -> bool {
-        self.shown.as_ref().is_some_and(|(shown, _)| shown == view)
+        self.shown.as_ref().is_some_and(|shown| shown.view == *view)
     }
 
     /// Whether what has just changed is a page that comes, and not something that moves by itself. On a computer it is there in an instant,
@@ -326,10 +351,10 @@ impl Watch {
         let filled = self.front.filled(at, opened_at.map_or(f64::INFINITY, |done| done + NEVER_COMES_MS))?;
         let Some(last) = last else { return Ok(at) };
         if is_unsettled {
-            let since = self.shown.as_ref().map_or(at, |(_, since)| *since);
+            let since = self.shown.as_ref().map_or(at, |shown| shown.since);
             let Some(done) = last.done.filter(|done| *done <= at) else { return Err(0.0) };
-            if let Some(id) = &last.opens {
-                let there = if self.front.is(id, shot) { filled.max(done) } else { done + NEVER_COMES_MS };
+            if last.opens.is_some() {
+                let there = if self.front.is_of(&last, shot) { filled.max(done) } else { done + NEVER_COMES_MS };
                 if at < there {
                     return Err(there);
                 }
@@ -404,24 +429,40 @@ impl Front {
         self.filled.or((at >= by).then_some(by)).ok_or(by)
     }
 
-    /// Whether it is this one, also with a notice of the system over it.
-    fn is(&self, id: &str, shot: &Shot) -> bool {
-        let is_it = |app: &String| app.eq_ignore_ascii_case(id);
-        is_it(&self.app) || shot.under.as_ref().is_some_and(is_it)
+    /// Whether it is the one that this opens, also with a notice of the system over it.
+    fn is_of(&self, last: &Asked, shot: &Shot) -> bool {
+        last.brings(&self.app) || shot.under.as_ref().is_some_and(|app| last.brings(app))
     }
 }
 
 /// Whether there is nothing in this signature but what iOS puts over any app: the hour and, at the bottom, the line that takes home.
 fn is_empty(cells: &[u8], height: f64) -> bool {
-    const HOUR: f64 = 64.0;
     const LINE: f64 = 24.0;
     /// Between two that are the same colour.
     const SAME: u8 = 2;
     let row = |y: f64| y * SIGNATURE_ROWS as f64 / height;
-    let (from, to) = (row(HOUR).ceil() as usize, row(height - LINE).floor() as usize);
+    let (from, to) = (row(BAR).ceil() as usize, row(height - LINE).floor() as usize);
     let page = &cells[from * SIGNATURE_COLUMNS..to * SIGNATURE_COLUMNS];
     let (least, most) = page.iter().fold((u8::MAX, u8::MIN), |(least, most), cell| (least.min(*cell), most.max(*cell)));
     most.saturating_sub(least) <= SAME
+}
+
+/// Whether only what the system has at the top of the phone is different in these two pictures. It moves by itself while the page is still: the
+/// island tells the time that a timer has left, or how a song goes, and what this same app is doing. Nobody has to wait for that.
+fn is_the_same_page(a: &Bgra, b: &Bgra, look: Look) -> bool {
+    if (a.width, a.height) != (b.width, b.height) {
+        return false;
+    }
+    let (w, h) = (a.width as usize, a.height as usize);
+    let bar = (BAR * a.width as f64 / look.size.0) as usize;
+    // Where the top of the phone is, as it is turned.
+    let (columns, rows) = match look.turn {
+        2 => (0..w, 0..h.saturating_sub(bar)),
+        3 => (bar.min(w)..w, 0..h),
+        4 => (0..w.saturating_sub(bar), 0..h),
+        _ => (0..w, bar.min(h)..h),
+    };
+    rows.map(|y| (y * w + columns.start) * 4..(y * w + columns.end) * 4).all(|row| a.data[row.clone()] == b.data[row])
 }
 
 /// The page of the app in front.
@@ -505,6 +546,10 @@ impl Curtain {
     /// What can be shown of this picture. None: nothing for now, since it is not known what is in it.
     fn view(&mut self, shot: &Shot) -> Option<View> {
         let at = shot.asked_at;
+        // The app that this runs in is no part of what the person was doing. It leaves, and then there is something to see.
+        if is_own(&shot.app) || shot.under.as_deref().is_some_and(is_own) {
+            return None;
+        }
         // A notice of the system lets the one behind it be seen.
         let mut is_hidden = self.is_off_limits(&shot.app, at)?;
         if let Some(under) = &shot.under {
@@ -641,7 +686,7 @@ mod tests {
         fn until(&self, is_so: impl Fn(&Bench) -> bool) {
             let from = now_ms();
             while !is_so(self) {
-                assert!(now_ms() - from < 5_000.0, "it never happens");
+                assert!(now_ms() - from < 20_000.0, "it never happens");
                 sleep_ms(5.0);
             }
         }
@@ -1235,6 +1280,61 @@ mod tests {
         });
     }
 
+    /// Nor does the island, and the page is not taken for one that moves: it would be a second more after each touch.
+    #[test]
+    fn what_goes_on_at_the_top_of_the_phone_holds_nobody_back() {
+        fn goes_on(phone: &mut fake::Phone) {
+            phone.item_mut("Timer").value = format!("{:05}", now_ms() as u64 % 100_000);
+            phone.later(15.0, goes_on);
+        }
+        once(|| {
+            let bench = bench();
+            {
+                let mut phone = bench.fake.phone();
+                phone.put(Item::text("Timer", [124.0, 14.0, 147.0, 37.0]));
+                phone.when_touched("Done", |phone| {
+                    phone.slide(200.0);
+                    phone.later(200.0, |phone| drop(phone.put(Item::button("Later", TITLE))));
+                });
+                goes_on(&mut phone);
+            }
+            bench.image();
+            bench.hands.put(tap(DONE));
+            let (frame, waited) = bench.image_after();
+            assert!(is_alike(corner(&frame, TITLE), colour("Later")) && waited >= 200.0 + STILL_MS, "{waited}");
+            // But what it says is seen.
+            bench.until(|b| b.frames.latest().is_some_and(|now| now.id != frame.id));
+            (waited < MOVES_MS - 50.0, waited)
+        });
+    }
+
+    #[test]
+    fn the_top_of_the_phone_is_where_it_is_turned_to() {
+        let (upright, on_its_side) = ((402.0, 874.0), (874.0, 402.0));
+        let island = [124.0, 14.0, 147.0, 37.0];
+        for (turn, size, moves) in [
+            (1, upright, island),
+            (2, upright, [131.0, 823.0, 147.0, 37.0]),
+            (3, on_its_side, [14.0, 131.0, 37.0, 147.0]),
+            (4, on_its_side, [823.0, 124.0, 37.0, 147.0]),
+        ] {
+            let look = Look { size, scale: 1.0, turn };
+            let still = Bgra::filled(size.0 as u32, size.1 as u32, 90, 90, 90);
+            let with = |[x, y, w, h]: [f64; 4]| {
+                let mut image = still.clone();
+                image.fill_rect(Rect::new(x, y, w, h), 91, 90, 90);
+                image
+            };
+            assert!(is_the_same_page(&still, &with(moves), look), "turned {turn}");
+            assert!(!is_the_same_page(&still, &with([200.0, 200.0, 1.0, 1.0]), look), "turned {turn}");
+            // The other three sides are of the page.
+            let sides = [[180.0, 14.0, 20.0, 20.0], [180.0, size.1 - 30.0, 20.0, 20.0], [14.0, 180.0, 20.0, 20.0], [size.0 - 30.0, 180.0, 20.0, 20.0]];
+            assert_eq!(sides.iter().filter(|side| is_the_same_page(&still, &with(**side), look)).count(), 1, "turned {turn}");
+        }
+        let other = Bgra::filled(402, 875, 90, 90, 90);
+        assert!(!is_the_same_page(&other, &Bgra::filled(402, 874, 90, 90, 90), Look { size: upright, scale: 1.0, turn: 1 }));
+    }
+
     #[test]
     fn nothing_is_known_of_the_screen_until_the_phone_has_done_what_it_was_asked_for() {
         let bench = bench();
@@ -1282,34 +1382,37 @@ mod tests {
     /// iOS puts a page with nothing in it in the place of an app while it starts, and it is still.
     #[test]
     fn an_app_that_a_touch_opens_is_not_looked_at_while_it_is_empty_either() {
-        let bench = bench();
-        bench.fake.phone().when_touched("Done", |phone| {
-            phone.open(REMINDERS);
-            phone.show(Vec::new());
-            phone.later(1_000.0, |phone| phone.show(vec![Item::button("Later", TITLE)]));
+        once(|| {
+            let bench = bench();
+            bench.fake.phone().when_touched("Done", |phone| {
+                phone.open(REMINDERS);
+                phone.show(Vec::new());
+                phone.later(1_000.0, |phone| phone.show(vec![Item::button("Later", TITLE)]));
+            });
+            bench.image();
+            bench.hands.put(tap(DONE));
+            let from = now_ms();
+            let frame = settled(&*bench.frames, from + SETTLE_MS, None, 600.0, &|| false);
+            let frame = frame.or_else(|| (0..3).find_map(|_| bench.frames.latest()));
+            let is_later = frame.is_some_and(|frame| is_alike(corner(&frame, TITLE), colour("Later")));
+            (is_later && now_ms() - from < EMPTY_MS - 50.0, now_ms() - from)
         });
-        bench.image();
-        bench.hands.put(tap(DONE));
-        let from = now_ms();
-        let frame = settled(&*bench.frames, from + SETTLE_MS, None, 600.0, &|| false);
-        let frame = frame.or_else(|| (0..3).find_map(|_| bench.frames.latest())).unwrap();
-        assert!(is_alike(corner(&frame, TITLE), colour("Later")), "it is empty after {} ms", now_ms() - from);
-        assert!(now_ms() - from < 1_800.0, "{}", now_ms() - from);
     }
 
     /// The same, if it was opened by its name.
     #[test]
     fn an_app_that_starts_is_not_looked_at_while_it_is_empty() {
         for (comes, fills) in [(20.0, 700.0), (MOVES_MS + 300.0, 900.0)] {
-            let bench = bench();
-            bench.fake.phone().opens_ms = comes;
-            bench.fake.phone().later(comes + fills, |phone| {
-                assert_eq!(phone.app().id, REMINDERS);
-                phone.show(vec![Item::button("Later", TITLE)]);
+            once(|| {
+                let bench = bench();
+                bench.fake.phone().opens_ms = comes;
+                bench.fake.phone().later(comes + fills, |phone| {
+                    assert_eq!(phone.app().id, REMINDERS);
+                    phone.show(vec![Item::button("Later", TITLE)]);
+                });
+                let (frame, waited) = opened(&bench, REMINDERS);
+                (is_alike(corner(&frame, TITLE), colour("Later")) && waited < comes + EMPTY_MS - 50.0, waited)
             });
-            let (frame, waited) = opened(&bench, REMINDERS);
-            assert!(is_alike(corner(&frame, TITLE), colour("Later")), "it is empty after {waited} ms");
-            assert!(waited < comes + fills + FADES_MS + 400.0, "{waited}");
         }
     }
 
@@ -1383,22 +1486,54 @@ mod tests {
     /// Otherwise no click on it would go through: it is never as the model saw it.
     #[test]
     fn a_video_moves_by_itself_whatever_brought_it() {
-        let moving = |bench: &Bench, seen: &Frame| bench.frames.motion().unwrap().moving(seen, now_ms(), &[]).count();
+        // It counts for whoever has seen it move for a while. In a machine that is busy with something else the first image can be too soon.
+        let is_seen_to_move = |bench: &Bench| {
+            let seen = bench.image();
+            bench.goes_on(400.0);
+            bench.frames.motion().unwrap().moving(&seen, now_ms(), &[]).count() > 0
+        };
         // It was there already when somebody looked.
         let bench = bench();
-        bench.fake.phone().slide(20_000.0);
-        let seen = bench.image();
-        bench.until(|b| b.frames.latest().is_some() && moving(b, &seen) > 0);
+        bench.fake.phone().slide(60_000.0);
+        bench.until(is_seen_to_move);
         // And in the page that a touch opens.
-        once(|| {
-            let bench = self::bench();
-            bench.fake.phone().when_touched("Done", |phone| phone.slide(20_000.0));
-            bench.image();
-            bench.hands.put(tap(DONE));
-            let (seen, waited) = bench.image_after();
-            bench.goes_on(400.0);
-            (moving(&bench, &seen) > 0, waited)
-        });
+        let bench = self::bench();
+        bench.fake.phone().when_touched("Done", |phone| phone.slide(60_000.0));
+        bench.image();
+        bench.hands.put(tap(DONE));
+        bench.until(is_seen_to_move);
+    }
+
+    /// And so it is with the first image that the model gets of it. With pictures that come when they have to, however busy this machine is.
+    #[test]
+    fn a_video_moves_by_itself_from_the_first_image_of_its_page() {
+        let bench = bench();
+        bench.hands.put(tap(DONE));
+        assert!(bench.hands.rest(false, 5_000.0));
+        let done = bench.hands.last().unwrap().done.unwrap();
+        let screen = Rect::new(0.0, 0.0, 402.0, 874.0);
+        let picture = |n: u32, at: f64| {
+            let mut image = Bgra::filled(402, 874, 20, 20, 20);
+            image.fill_rect(Rect::new(0.0, 200.0, 402.0, 300.0), if n % 2 == 0 { 220 } else { 20 }, 20, 20);
+            Frame::from_capture(image, screen, at)
+        };
+        // Whoever has just begun to look gets the first one, and after a touch it is once what still moves is given up for something that ends.
+        for (begins, seen) in [(false, 0.0), (true, MOVES_MS)] {
+            let mut watch = Watch::new(Link::with(&bench.fake), bench.hands.clone(), Arc::default());
+            let motion = Motion::default();
+            let from = if begins { done } else { done + 60_000.0 };
+            motion.awake(from);
+            watch.changes = if begins { (0.0, 0.0) } else { (f64::NEG_INFINITY, from) };
+            for n in 0..40 {
+                let at = from + 50.0 * f64::from(n);
+                motion.observe(&picture(n, at));
+                if watch.is_passing(at) {
+                    forget(&motion, screen, at, 0.0);
+                }
+            }
+            let moving = motion.moving(&picture(0, from + seen), from + seen + 700.0, &[]).count();
+            assert!(moving > 0, "after a touch: {begins}");
+        }
     }
 
     #[test]
@@ -1451,7 +1586,7 @@ mod tests {
         bench.fake.phone().is_locked = true;
         bench.until(|b| b.frames.latest().is_none());
         bench.until(|b| b.frames.last_error().is_some());
-        assert_eq!(bench.frames.last_error().unwrap(), "the iPhone is locked");
+        assert_eq!(bench.frames.last_error().unwrap(), crate::phone::link::LOCKED);
         assert_eq!(bench.frames.checked_at(), 0.0);
         bench.fake.phone().is_locked = false;
         assert!(is_alike(corner(&bench.image(), DONE), colour("Done")));

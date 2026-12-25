@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use super::hands::{HOME, Hands};
 use super::link::{App, Element, Front, Link, Order, State, Trouble, mark};
-use super::{apps, guard, row};
+use super::{apps, guard, is_here, row};
 use crate::core::clock::{now_ms, sleep_ms};
 use crate::core::desktop::{AppInfo, AppLaunch, Control, Desktop, plain_name};
 use crate::core::geometry::{Point, Rect};
@@ -101,7 +101,7 @@ impl PhoneDesktop {
     /// The core asks for the name of an app by its process, and compares it with those that are off limits: the ones that only this
     /// module knows are told to it now.
     fn meet(&self, app: &Front) {
-        let asked = self.hands.last().filter(|last| last.opens.as_ref().is_some_and(|id| id.eq_ignore_ascii_case(&app.id)));
+        let asked = self.hands.last().filter(|last| last.brings(&app.id));
         let mut seen = self.seen();
         let brings = asked.filter(|asked| seen.brought.is_none_or(|(at, _)| at != asked.at));
         if seen.front.is_none_or(|(pid, _)| pid != app.pid) {
@@ -302,6 +302,10 @@ impl Desktop for PhoneDesktop {
             let mut target = target(there, state.focus.as_ref(), &state.app);
             if self.opens_off_limits(there, &state.app) {
                 target.is_password = Some(true);
+            }
+            // It would open the app that this is, and that stops the task.
+            if is_here() && guard::is_the_island(there, &state.app, state.look) {
+                target.pid = Some(self.own_pid());
             }
             target
         });

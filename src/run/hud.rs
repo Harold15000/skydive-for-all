@@ -187,6 +187,11 @@ impl Hud {
         is_under_answer || CONTINUED.contains(&self.phase)
     }
 
+    /// The user knows that it is done, and it is still being checked: there can be more to do, or to say.
+    pub fn is_told(&self) -> bool {
+        self.told.is_some()
+    }
+
     /// Something does not work, and nobody has done anything about it yet.
     pub fn has_failed(&self) -> bool {
         self.phase == Phase::Failed && !self.mended
