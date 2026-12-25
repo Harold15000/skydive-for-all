@@ -1294,7 +1294,9 @@ def of_another_app(sim):
     sim.open_page()
     sim.tap("Your photo")
     sim.tap("Photo Library")
-    sim.tap("Cancel", seconds=10)
+    # Until the other app has come, Safari shows a Cancel of its own that does nothing.
+    sim.find("Collections", 20)
+    sim.tap("Cancel")
     sim.find("First button")
 
 
