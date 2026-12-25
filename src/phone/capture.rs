@@ -26,7 +26,7 @@ pub const MONITOR: &str = "phone";
 /// How long it goes on asking after the last time that somebody looked.
 const IDLE_CLOSE_MS: f64 = 15_000.0;
 /// How long the first one that looks after that waits for a picture. The phone gives one in less than a tenth of a second.
-const WAKE_MS: f64 = 600.0;
+const WAKE_MS: f64 = 1_000.0;
 /// From when a picture is asked for until the next one is: when somebody waits for it, and when nobody does.
 const SOON_MS: f64 = 40.0;
 const CALM_MS: f64 = 100.0;
