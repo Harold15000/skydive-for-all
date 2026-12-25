@@ -60,6 +60,8 @@ const BACK_MS: f64 = 150.0;
 /// moves by itself is looked at in that time.
 pub const PAINTED_MS: f64 = 70.0;
 const PAINTED_EVERY_MS: f64 = 35.0;
+/// Or up to this long after: an image counts as taken a bit before it was copied, and on a still screen what is painted is copied at once.
+pub const COPIED_MS: f64 = 4.0;
 /// For how long it is remembered how the marks were, and how many times at most.
 const PAST_MS: f64 = 2_000.0;
 const PAST: usize = 64;
@@ -1430,7 +1432,7 @@ impl Board {
     fn given_for(&self, image: &Taken) -> (f64, f64) {
         let rest = image.until - BACK_MS;
         let is_still = || out_of_date(&self.shown_at(rest), rest) > image.until;
-        if rest >= image.at && is_still() { (rest, rest) } else { (image.at - PAINTED_MS, image.at) }
+        if rest >= image.at && is_still() { (rest, rest) } else { (image.at - PAINTED_MS, image.at + COPIED_MS) }
     }
 
     /// What the marks covered at that moment in the captures of the `monitor`. None where they do not come out in them.

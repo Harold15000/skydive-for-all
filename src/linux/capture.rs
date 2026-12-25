@@ -26,6 +26,7 @@ use crate::core::capture::{Capture, Shared, Trouble};
 use crate::core::captures::{Captures, Displays};
 use crate::core::clock::{now_ms, sleep_ms};
 use crate::core::geometry::Rect;
+use crate::core::marks::COPIED_MS;
 use crate::core::screen::{Bgra, FrameSource};
 use crate::core::screens::Monitor;
 
@@ -572,7 +573,7 @@ fn run(shared: &Shared, misses_changes: bool) {
             let looked = now_ms();
             match s.grab(shared) {
                 Ok(Some((image, copied))) => {
-                    let composed = copied - 4.0;
+                    let composed = copied - COPIED_MS;
                     shared.show(image, composed, looked.max(composed - LAG_MS));
                     s.delivered = true;
                 }

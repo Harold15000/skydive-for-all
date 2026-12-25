@@ -8,14 +8,15 @@ use super::object::tests::{around, scene};
 use super::print::tests::{blank, fill, page, paint};
 use super::tests::{Paper, is_around};
 use super::*;
-use crate::core::marks::{Extra, Seen, Shape, Shown, out_of_date};
+use crate::core::marks::{COPIED_MS, Extra, Seen, Shape, Shown, out_of_date};
 use crate::core::screen::Frame;
 use crate::core::style::Style;
 use crate::overlay::Fonts;
 
 const DISPLAY: Rect = Rect::new(0.0, 0.0, 1280.0, 720.0);
-/// How long an image is on the screen, and how long after it comes it is looked at.
+/// How long an image is on the screen, how soon there may be another one, and how long after it comes it is looked at.
 const EVERY_MS: f64 = 16.0;
+const AT_ONCE_MS: f64 = 1.0;
 const AFTER_MS: f64 = 5.0;
 /// How often there is an image when only what the app draws moves.
 const SELDOM_MS: f64 = 500.0;
@@ -107,8 +108,10 @@ impl Desk {
 
     /// `is_looked_at`: something is made of what there is on the screen.
     fn next(&mut self, is_looked_at: bool) {
-        self.now += EVERY_MS;
         let lag = self.paper.as_ref().map_or(0, |(_, lag)| *lag);
+        // What is painted when nothing else moves does not wait for anything.
+        let is_at_once = lag == 0 && self.glue.lock().is_poked;
+        self.now += if is_at_once { AT_ONCE_MS } else { EVERY_MS };
         self.given.push_back((self.now, self.board.snapshot(self.now)));
         while self.given.len() > lag + 1 {
             self.given.pop_front();
@@ -125,9 +128,9 @@ impl Desk {
             self.painted = Some((at, marks));
             let mut last = self.captures.0.lock().unwrap();
             if last.as_ref().is_none_or(|(last, _)| **last != image) {
-                let image = Arc::new(image);
-                *last = Some((image.clone(), self.now));
-                self.glue.see(&image, DISPLAY, self.now);
+                let (image, composed) = (Arc::new(image), self.now - COPIED_MS);
+                *last = Some((image.clone(), composed));
+                self.glue.see(&image, DISPLAY, composed);
             }
         }
         let clock = self.now + AFTER_MS;

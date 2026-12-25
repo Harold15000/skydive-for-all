@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use super::clock::now_ms;
 use super::geometry::{Point, Rect};
-use super::marks::{Board, Cover, Follower, PAINTED_MS, Painted, Stuck, Taken, Went};
+use super::marks::{Board, COPIED_MS, Cover, Follower, PAINTED_MS, Painted, Stuck, Taken, Went};
 use super::screen::{Bgra, Eye, FrameSource, capture_at};
 use super::style::Stick;
 use hunt::{Hunt, Memory};
@@ -313,7 +313,7 @@ impl Followed {
         for (look, first) in news {
             let before = last.iter().position(|l| l.display == look.display).map(|i| last.swap_remove(i));
             // What the app moves covers another part of the screen in each image, and once it stops, always the same one.
-            let is_moving = !board.were_still(look.at - PAINTED_MS, look.at, look.display);
+            let is_moving = !board.were_still(look.at - PAINTED_MS, look.at + COPIED_MS, look.display);
             let painted = OnceCell::new();
             for h in held.iter_mut().filter(|h| h.display == look.display && (is_moving || h.is_crossed)) {
                 let painted: &Painted = painted.get_or_init(|| board.painted(&[Taken { at: look.at, until: look.at }], look.display));
