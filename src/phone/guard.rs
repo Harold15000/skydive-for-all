@@ -6,7 +6,7 @@ use std::sync::{LazyLock, RwLock};
 
 use super::apps::words;
 use super::link::{Element, Front};
-use super::pays;
+use super::{OWN, is_own, pays};
 use crate::core::os::Os;
 use crate::core::safety::is_blocked_app;
 
@@ -42,7 +42,7 @@ pub fn is_off_limits(id: &str, name: &str) -> bool {
     if is_blocked_app(Os::Mac, Some(&id)) || is_met(&id) {
         return true;
     }
-    let is_one = id == ANY || KNOWN.contains(id.as_str()) || OF_THE_SYSTEM.contains(&id.as_str()) || sounds_like_one(&id, name);
+    let is_one = is_own(&id) || id == ANY || KNOWN.contains(id.as_str()) || OF_THE_SYSTEM.contains(&id.as_str()) || sounds_like_one(&id, name);
     if is_one {
         meet(id);
     }
@@ -59,8 +59,8 @@ fn meet(id: String) {
         return;
     }
     met.push(id);
-    // In the tests this list is of the whole process, and others look at it.
-    if !cfg!(test) {
+    // In the tests this list is of the whole process, and others look at it, unless there is an app that runs in it.
+    if !cfg!(test) || OWN.get().is_some() {
         let all: Vec<String> = crate::config::current().blocked_apps.iter().chain(met.iter()).cloned().collect();
         crate::core::safety::block_also(&all);
     }
@@ -73,7 +73,8 @@ fn sounds_like_one(id: &str, name: &str) -> bool {
 
 /// Whether an app with this name is off limits, whatever its identifier is.
 pub fn is_called_as_one(name: &str) -> bool {
-    words(name).iter().any(|word| IN_A_WORD.iter().any(|part| word.contains(part)) || A_WORD.contains(&word.as_str()))
+    let is_own = OWN.get().is_some_and(|own| own.name == name);
+    is_own || words(name).iter().any(|word| IN_A_WORD.iter().any(|part| word.contains(part)) || A_WORD.contains(&word.as_str()))
 }
 
 /// The apps of the phone that only keep what the person writes: nothing is sold there, and an event can be called «Pay the rent».

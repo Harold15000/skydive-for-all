@@ -68,7 +68,7 @@ pub enum NoVoice {
 }
 
 impl NoVoice {
-    fn hint(self, lang: Locale) -> &'static str {
+    pub fn hint(self, lang: Locale) -> &'static str {
         match self {
             NoVoice::Simulated => lang.text(
                 "Simulated model, no voice. Click here to type a task.",

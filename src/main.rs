@@ -33,6 +33,9 @@ mod mac_agent;
 mod panel;
 // An iPhone in the place of this computer.
 mod phone;
+// The engine inside the app of the iPhone (`lib.rs`): nothing of it needs one but the microphone, and its tests also run here.
+#[cfg(all(test, unix))]
+mod ios;
 #[cfg(windows)]
 mod win;
 

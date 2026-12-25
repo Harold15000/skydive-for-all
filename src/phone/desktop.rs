@@ -101,7 +101,7 @@ impl PhoneDesktop {
     /// The core asks for the name of an app by its process, and compares it with those that are off limits: the ones that only this
     /// module knows are told to it now.
     fn meet(&self, app: &Front) {
-        let asked = self.hands.last().filter(|last| last.opens.as_ref().is_some_and(|id| id.eq_ignore_ascii_case(&app.id)));
+        let asked = self.hands.last().filter(|last| last.brings(&app.id));
         let mut seen = self.seen();
         let brings = asked.filter(|asked| seen.brought.is_none_or(|(at, _)| at != asked.at));
         if seen.front.is_none_or(|(pid, _)| pid != app.pid) {

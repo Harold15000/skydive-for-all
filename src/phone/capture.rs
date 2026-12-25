@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use super::hands::{Asked, COMES_MS, DONE_MS, HOME, Hands, Moment, OLD_MS};
 use super::link::{Link, Look, Shot};
-use super::{SETTLE_MS, guard, jpeg};
+use super::{SETTLE_MS, guard, is_own, jpeg};
 use crate::core::capture::{Capture, Shared, Trouble};
 use crate::core::captures::{Captures, Displays};
 use crate::core::clock::{now_ms, sleep_ms};
@@ -84,6 +84,11 @@ struct Phone {
 impl Displays for Phone {
     /// As it is turned now: on its side, it is another monitor, with another capture.
     fn monitors(&self) -> Vec<Monitor> {
+        if self.link.look().is_none() {
+            // Nobody has found the phone yet. With no monitor there is no capture that could say why.
+            let told = self.link.state();
+            *self.error.lock().unwrap_or_else(|e| e.into_inner()) = told.err().map(|trouble| trouble.for_user());
+        }
         self.link.look().map(monitor).into_iter().collect()
     }
 
@@ -328,8 +333,8 @@ impl Watch {
         if is_unsettled {
             let since = self.shown.as_ref().map_or(at, |(_, since)| *since);
             let Some(done) = last.done.filter(|done| *done <= at) else { return Err(0.0) };
-            if let Some(id) = &last.opens {
-                let there = if self.front.is(id, shot) { filled.max(done) } else { done + NEVER_COMES_MS };
+            if last.opens.is_some() {
+                let there = if self.front.is_of(&last, shot) { filled.max(done) } else { done + NEVER_COMES_MS };
                 if at < there {
                     return Err(there);
                 }
@@ -404,10 +409,9 @@ impl Front {
         self.filled.or((at >= by).then_some(by)).ok_or(by)
     }
 
-    /// Whether it is this one, also with a notice of the system over it.
-    fn is(&self, id: &str, shot: &Shot) -> bool {
-        let is_it = |app: &String| app.eq_ignore_ascii_case(id);
-        is_it(&self.app) || shot.under.as_ref().is_some_and(is_it)
+    /// Whether it is the one that this opens, also with a notice of the system over it.
+    fn is_of(&self, last: &Asked, shot: &Shot) -> bool {
+        last.brings(&self.app) || shot.under.as_ref().is_some_and(|app| last.brings(app))
     }
 }
 
@@ -505,6 +509,10 @@ impl Curtain {
     /// What can be shown of this picture. None: nothing for now, since it is not known what is in it.
     fn view(&mut self, shot: &Shot) -> Option<View> {
         let at = shot.asked_at;
+        // The app that this runs in is no part of what the person was doing. It leaves, and then there is something to see.
+        if is_own(&shot.app) || shot.under.as_deref().is_some_and(is_own) {
+            return None;
+        }
         // A notice of the system lets the one behind it be seen.
         let mut is_hidden = self.is_off_limits(&shot.app, at)?;
         if let Some(under) = &shot.under {

@@ -47,7 +47,9 @@ pub fn system_language() -> Option<String> {
     let tag = crate::win::ui_language();
     #[cfg(target_os = "macos")]
     let tag = crate::mac::ui_language();
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(target_os = "ios")]
+    let tag = crate::ios::language();
+    #[cfg(not(any(windows, target_os = "macos", target_os = "ios")))]
     let tag = ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|name| std::env::var(name).ok().filter(|v| !v.is_empty()));
     language_of(&tag?)
 }

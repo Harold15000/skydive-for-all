@@ -398,7 +398,10 @@ impl SpeechTarget for HeldSpeech {
     }
 
     fn partial(&self, text: &str, ticket: Option<u64>) {
-        self.bridge.partial(text, ticket, true);
+        // In the phone itself a finger holds a button of the app, and there is nothing else on the screen until it goes up.
+        if !crate::phone::is_here() {
+            self.bridge.partial(text, ticket, true);
+        }
     }
 }
 

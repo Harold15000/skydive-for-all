@@ -18,13 +18,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::scroll::Scroll;
-use super::{guard, select};
+use super::{guard, is_own, select};
 use crate::core::clock::now_ms;
 use crate::core::geometry::{Point, Rect};
 use crate::core::safety::Pid;
 
 /// The version of the contract that is spoken here.
 const VERSION: u32 = 1;
+/// Where the hand listens in the phone, if nobody has said anything else.
+const PORT: u16 = 47_630;
 /// The hand answers a question in two seconds at most, and an order in three more than what it lasts. What is over them is for the way.
 const QUESTION: Duration = Duration::from_millis(2_500);
 const ORDER: Duration = Duration::from_millis(4_000);
@@ -87,6 +89,11 @@ struct Written {
 }
 
 impl Address {
+    /// Where the hand will be, for whoever starts before it: at its usual port. What opens it is in the file, once there is one.
+    pub fn awaited(path: &Path) -> Address {
+        Address { place: Place::Local(PORT), token: String::new(), apps: Vec::new(), file: Some(path.to_path_buf()) }
+    }
+
     /// What `phone/ios/start` left written: `{"place": "local" | "cable", "port": 47630, "device": "…", "token": "…", "apps": […]}`.
     pub fn load(path: &Path) -> Result<Address, String> {
         let text = std::fs::read_to_string(path).map_err(|e| match e.kind() {
@@ -284,6 +291,12 @@ impl Trouble {
 /// Where a finger is, and at which millisecond.
 pub type Finger = Vec<(Point, f64)>;
 
+/// A finger along the line at the bottom of the screen: how far, as a part of its width, and when. And how high that line is, in points.
+const ALONG_THE_LINE: [(f64, f64); 3] = [(0.15, 0.0), (0.82, 120.0), (0.82, 140.0)];
+const ON_THE_LINE: f64 = 6.0;
+/// When the finger is up, the other app is there or on its way for this long at most.
+const PASSES: Duration = Duration::from_millis(600);
+
 /// Something to do in the phone.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Order {
@@ -298,6 +311,8 @@ pub enum Order {
     Home,
     /// The app with this identifier.
     Open(String),
+    /// The app that this runs in leaves the front, for the one that the person was in before.
+    Away,
 }
 
 impl Order {
@@ -339,6 +354,12 @@ impl Order {
             }
             Order::Home => ("/v1/button", json!({"button": "home"}), 0.0),
             Order::Open(id) => ("/v1/open", json!({"id": id}), 0.0),
+            Order::Away => {
+                // Along the line at the bottom, which goes from one app to the one before. There is nothing of the app there.
+                let (w, h) = link.look().map_or_else(|| link.state().map(|state| state.look.size), |look| Ok(look.size))?;
+                let finger = ALONG_THE_LINE.map(|(x, at)| [(x * w).round(), h - ON_THE_LINE, at]);
+                ("/v1/touch", json!({"fingers": [finger]}), finger[2][2])
+            }
         })
     }
 }
@@ -732,6 +753,35 @@ impl Link {
 
     /// The same, if it is still wanted once the phone has said what there is to know before it.
     pub fn order_if(&self, order: &Order, is_wanted: impl Fn() -> bool) -> Result<(), Trouble> {
+        if *order == Order::Away { self.leave(&is_wanted) } else { self.ask_for(order, &is_wanted) }
+    }
+
+    /// The app that this runs in leaves the front, if it is there. If there was none before it, this phone has no line at the bottom or it cannot be
+    /// touched now, since the keyboard of a password covers it, it is for the home screen.
+    fn leave(&self, is_wanted: &dyn Fn() -> bool) -> Result<(), Trouble> {
+        for way in [Order::Away, Order::Home] {
+            if !self.is_own_in_front()? {
+                return Ok(());
+            }
+            match self.ask_for(&way, is_wanted) {
+                Err(Trouble::Refused { .. }) if way == Order::Away => continue,
+                told => told?,
+            }
+            let until = Instant::now() + PASSES;
+            while self.is_own_in_front()? && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        if self.is_own_in_front()? { Err(Trouble::Gone("the app does not leave the front".into())) } else { Ok(()) }
+    }
+
+    /// Also with a notice of the system over it.
+    fn is_own_in_front(&self) -> Result<bool, Trouble> {
+        let state = self.state()?;
+        Ok([Some(&state.app), state.under.as_ref()].into_iter().flatten().any(|app| is_own(&app.id)))
+    }
+
+    fn ask_for(&self, order: &Order, is_wanted: &dyn Fn() -> bool) -> Result<(), Trouble> {
         if order.presses_return() && self.is_return_refused()? {
             let message = "Return could press a button that pays".into();
             return Err(Trouble::Refused { status: 403, code: "secure_field".into(), message });
@@ -745,6 +795,11 @@ impl Link {
         let told = self.exchange(&self.orders, &Request::order(path, &body), ORDER + Duration::from_secs_f64(lasts / 1000.0), false);
         changes();
         told.map(|_| ())
+    }
+
+    /// Asks the hand to keep this process, an app of the phone, from being suspended when it is not in front. To ask for it again does nothing else.
+    pub fn keep_awake(&self, process: u32) -> Result<(), Trouble> {
+        self.exchange(&self.questions, &Request::order("/v1/awake", &json!({"process": process})), QUESTION, true).map(|_| ())
     }
 
     fn saw(&self, at: f64, look: Look) -> Result<(), Trouble> {
