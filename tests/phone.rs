@@ -100,7 +100,7 @@ fn a_drag_is_a_swipe_and_what_is_held_is_taken_where_it_is_released() {
     app.phone().open(REMINDERS);
     app.phone().when_swiped("Row 3", |phone, _| _ = phone.put(Item::button("Delete", [322.0, 280.0, 80.0, 60.0])));
     // It is another app now, and the model has to see it.
-    wait(300);
+    assert!(app.fake.wait_for_pictures());
     app.task("drag 380 310 180 310\nclick_when Delete");
     assert_eq!(app.fake.done()[1..], ["swipe Row 3", "tap Delete"]);
 }

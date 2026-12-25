@@ -9,7 +9,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use super::hands::{Asked, COMES_MS, DONE_MS, HOME, Hands, Moment};
+use super::hands::{Asked, COMES_MS, DONE_MS, HOME, Hands, Moment, OLD_MS};
 use super::link::{Link, Look, Shot};
 use super::{SETTLE_MS, guard, jpeg};
 use crate::core::capture::{Capture, Shared, Trouble};
@@ -301,7 +301,7 @@ impl Watch {
                 if at - since.max(there) < OPENED_MS && at - there < MOVES_MS {
                     return Err(there + FADES_MS);
                 }
-            } else if !is_still(last.at, done, since, at) {
+            } else if !is_still(last.at, done, since, shot) {
                 return Err(0.0);
             }
             self.hands.settle(&last);
@@ -409,15 +409,18 @@ impl Page {
 }
 
 /// Whether the screen shows already what was `asked` for, if it opens nothing, and the phone said then that it was `done`. The pictures
-/// have been the same since `since`, until the one that was asked for at `at`.
-fn is_still(asked: f64, done: f64, since: f64, at: f64) -> bool {
+/// have been the same since `since`, until this one.
+fn is_still(asked: f64, done: f64, since: f64, shot: &Shot) -> bool {
+    let at = shot.asked_at;
     let is_quiet = if since > asked {
         at - since >= STILL_MS
     } else {
         // Nothing has changed, and it still can: what comes from the network begins later. Taken for the end, the model would do it again.
         at - asked >= BEGINS_MS
     };
-    is_quiet || at - done >= MOVES_MS
+    // One that takes long to come tells how it was: the phone is busy, and it can be with another page.
+    let is_of_now = shot.came_at - at < OLD_MS;
+    (is_quiet && is_of_now) || at - done >= MOVES_MS
 }
 
 /// The picture as it is seen, with what must not be seen painted over.
@@ -515,7 +518,6 @@ mod tests {
 
     use super::super::bench::element;
     use super::super::fake::{Fake, HOME, Item, NOTES, PASSWORDS, REMINDERS, SECRET, SETTINGS, colour};
-    use super::super::hands::OLD_MS;
     use super::super::link::Order;
     use super::*;
     use crate::core::brain::CHECK_DELAY;
@@ -768,26 +770,28 @@ mod tests {
     #[test]
     fn an_image_of_a_while_ago_is_not_of_now_if_the_phone_is_busy() {
         const BUSY_MS: f64 = OLD_MS + 300.0;
-        once(|| {
-            let bench = bench();
-            bench.fake.phone().when_touched("Done", |phone| {
-                phone.show(vec![Item::text("Loading", TITLE)]);
-                // One more picture of the same page, that comes when there is another.
-                phone.later(60.0, |phone| phone.pictures_ms = BUSY_MS);
-                phone.later(OLD_MS, |phone| {
-                    phone.pictures_ms = 0.0;
-                    phone.show(vec![Item::button("Later", TITLE)]);
+        // One more picture of the same page, that comes when there is another. It can be the one that would tell that the page is still.
+        for busy_from in [60.0, STILL_MS + 15.0] {
+            once(|| {
+                let bench = bench();
+                bench.fake.phone().when_touched("Done", move |phone| {
+                    phone.show(vec![Item::text("Loading", TITLE)]);
+                    phone.later(busy_from, |phone| phone.pictures_ms = BUSY_MS);
+                    phone.later(OLD_MS, |phone| {
+                        phone.pictures_ms = 0.0;
+                        phone.show(vec![Item::button("Later", TITLE)]);
+                    });
                 });
+                bench.image();
+                bench.hands.put(tap(DONE));
+                assert!(bench.hands.rest(false, 2_000.0));
+                let done = now_ms();
+                sleep_ms(OLD_MS + 100.0);
+                let is_waited_for = bench.frames.latest().is_none();
+                let is_later = bench.frames.latest().is_some_and(|frame| is_alike(corner(&frame, TITLE), colour("Later")));
+                (is_waited_for && is_later, now_ms() - done)
             });
-            bench.image();
-            bench.hands.put(tap(DONE));
-            assert!(bench.hands.rest(false, 2_000.0));
-            let done = now_ms();
-            sleep_ms(OLD_MS + 100.0);
-            let is_waited_for = bench.frames.latest().is_none();
-            let is_later = bench.frames.latest().is_some_and(|frame| is_alike(corner(&frame, TITLE), colour("Later")));
-            (is_waited_for && is_later, now_ms() - done)
-        });
+        }
     }
 
     /// The first picture of what a touch opens can take longer than the screen to be still.
@@ -1292,7 +1296,7 @@ mod tests {
     fn a_picture_that_cannot_be_read_is_not_shown() {
         let look = Look { size: (40.0, 80.0), scale: 1.0, turn: 1 };
         let cover = vec![Rect::new(1.5, 2.5, 10.0, 10.0)];
-        let shot = Shot { jpeg: None, hash: "1".into(), look, app: NOTES.into(), under: None, cover, keyboard: None, asked_at: 1.0 };
+        let shot = Shot { jpeg: None, hash: "1".into(), look, app: NOTES.into(), under: None, cover, keyboard: None, asked_at: 1.0, came_at: 2.0 };
         assert!(painted(b"nothing", &shot).unwrap_err().starts_with("the picture of the iPhone cannot be read"));
         let jpeg = Bgra::filled(40, 80, 200, 200, 200).jpeg(90);
         let image = painted(&jpeg, &shot).unwrap();

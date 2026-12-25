@@ -1999,6 +1999,13 @@ impl Fake {
         self.wait(|| lock(&self.hand.orders).len() >= many)
     }
 
+    /// Waits until whoever looks has had a picture of how the phone is now, 5 seconds at most. False if nobody looks.
+    pub fn wait_for_pictures(&self) -> bool {
+        let before = self.asked("/v1/screen");
+        // There can be one on its way that is from before. When the next one is asked for, the one of now has come.
+        self.wait(|| self.asked("/v1/screen") >= before + 2)
+    }
+
     fn wait(&self, is_so: impl Fn() -> bool) -> bool {
         let until = Instant::now() + Duration::from_secs(5);
         while !is_so() {

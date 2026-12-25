@@ -238,6 +238,7 @@ pub struct Shot {
     pub keyboard: Option<Rect>,
     /// When it was asked for: the screen was so then or a little later.
     pub asked_at: f64,
+    pub came_at: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -444,7 +445,8 @@ impl Answer {
         let look = Look { size: size.into(), scale, turn: self.header("x-turn")?.parse().ok()? };
         let (hash, app) = (self.header("x-hash")?.to_string(), self.header("x-app")?.to_string());
         let under = self.header("x-under").map(String::from);
-        Some(Shot { jpeg: (self.status == 200).then_some(self.body), hash, look, app, under, cover, keyboard, asked_at })
+        let jpeg = (self.status == 200).then_some(self.body);
+        Some(Shot { jpeg, hash, look, app, under, cover, keyboard, asked_at, came_at: now_ms() })
     }
 }
 
