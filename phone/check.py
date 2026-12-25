@@ -20,6 +20,7 @@ import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unicodedata
@@ -293,6 +294,29 @@ def pixels(jpeg):
             break
         at += 2 + length
     raise Wrong(f"the picture is not a baseline JPEG: {jpeg[:4].hex()}")
+
+
+def magenta(jpeg, height):
+    """The left, the top, the right and the bottom of what is of that colour in a picture as high as that. Only on a Mac: `sips` reads it."""
+    with tempfile.TemporaryDirectory() as folder:
+        picture, dots = f"{folder}/picture.jpg", f"{folder}/picture.bmp"
+        with open(picture, "wb") as file:
+            file.write(jpeg)
+        subprocess.run(["sips", "-Z", str(height), "-s", "format", "bmp", picture, "--out", dots], capture_output=True, check=True, timeout=20)
+        with open(dots, "rb") as file:
+            data = file.read()
+    start, width, lines, bits = struct.unpack("<I4xii2xH", data[10:30])
+    found = []
+    for line in range(abs(lines)):
+        y, row = line if lines < 0 else lines - 1 - line, start + line * ((bits * width + 31) // 32 * 4)
+        for x in range(0, width, 3):
+            blue, green, red = data[row + x * bits // 8:][:3]
+            if red > 190 and green < 90 and blue > 190:
+                found.append((x, y))
+    if not found:
+        raise Wrong("there is nothing of that colour in the picture")
+    xs, ys = zip(*found)
+    return min(xs), min(ys), max(xs), max(ys)
 
 
 # MARK: The contract
@@ -703,6 +727,7 @@ PAGE = b"""<!doctype html>
   label { display: block; margin: 0 0 8px }
   label input { display: inline; width: auto; margin: 0 }
   #pad { width: 16em; height: 110px; margin: 0 0 8px; background: #ddd; touch-action: none }
+  #below { background: #f0f; font-size: 12px }
 </style>
 <div id="pad" role="img" aria-label="Pad"></div>
 <button id="first">First button</button>
@@ -714,6 +739,7 @@ PAGE = b"""<!doctype html>
 <label><input id="post" type="checkbox"> By post, to your house</label>
 <label><input id="morning" type="radio" name="when"> In the morning</label>
 <label><input id="evening" type="radio" name="when"> In the evening</label>
+<input id="below" aria-label="Another secret" type="password" autocomplete="off" value="written before">
 <script>
   const [pad, name_, secret] = ['pad', 'name', 'secret'].map(id => document.getElementById(id))
   let n = 0
@@ -1160,6 +1186,35 @@ def password(sim):
     time.sleep(0.3)
     if [e["id"] for e in sim.page.heard("input") if e["id"] != "name"] or sim.page.heard("input")[-1]["value"] != "one":
         raise Wrong("something was written in the password")
+
+
+@check(simulator)
+def password_that_moves(sim):
+    """while the page goes up to show a password over the keyboard, no picture comes with it out of what is to be covered"""
+    sim.open_page()
+    name, height = "Another secret", max(sim.hand.state()["size"])
+    before = sim.find(name)["frame"]
+    touch = threading.Thread(target=sim.tap, args=(name,))
+    touch.start()
+    seen, limit = [], time.monotonic() + 10
+    while len(seen) < 3 and time.monotonic() < limit:
+        asked = time.monotonic()
+        answer = sim.hand.screen()
+        if "x-cover" in answer.headers:
+            seen.append((time.monotonic() - asked, answer))
+    touch.join()
+    if len(seen) < 3:
+        raise Wrong("no picture says that there is something to cover")
+    for _, answer in seen:
+        left, top, right, bottom = magenta(answer.body, height)
+        if not any(x <= left and y <= top and right <= x + w and bottom <= y + h for x, y, w, h in places(answer.headers["x-cover"])):
+            raise Wrong(f"the password is seen from {left},{top} to {right},{bottom}, and this is what is to be covered: {answer.headers['x-cover']}")
+    if sim.focus(name)["frame"][1] > before[1] - 50:
+        raise Wrong("the page has not gone up, so this tells nothing")
+    first, *others = [took for took, _ in seen]
+    if first < 0.6 or min(others) > 0.5:
+        raise Wrong(f"only the first picture has to wait until the page is still, and they take {first:.1f}, {others[0]:.1f} and {others[1]:.1f} s")
+    return f"the first picture takes {first:.1f} s"
 
 
 @check(simulator)

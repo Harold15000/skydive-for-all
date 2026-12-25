@@ -14,6 +14,8 @@ final class Phone {
     private let secret = OSAllocatedUnfairLock(initialState: "")
     /// Who said last that it has the keyboard that is on the screen, and in which app. No password.
     let lastFocus = OSAllocatedUnfairLock<(app: Int32, focus: Focus)?>(uncheckedState: nil)
+    /// The password that has the keyboard, if it is one.
+    private let password = OSAllocatedUnfairLock<Password?>(initialState: nil)
     /// How long a keyboard is given to say who has it, in seconds. One that has just come out takes a little.
     private static let patience = 0.5
     /// How long the app behind is given to say what it is called, in seconds.
@@ -155,11 +157,17 @@ final class Phone {
             switch try keyboard(in: process, heardBy: found["ResponderElement"], turned: turn, until: limit) {
             case .free:
                 secret.withLock { $0 = "" }
+                password.withLock { $0 = nil }
                 lastFocus.withLockUnchecked { $0 = nil }
                 return (name, nil)
             case .of(let focus):
                 secret.withLock { $0 = "" }
-                lastFocus.withLockUnchecked { $0 = focus.element.isSecure ? nil : (process, focus) }
+                let now = focus.element.isSecure ? Password(id: focus.element.id, frame: focus.element.frame, since: .now()) : nil
+                password.withLock { last in
+                    if let now, last?.id == now.id, last?.frame.isAlmost(now.frame) == true { return }
+                    last = now
+                }
+                lastFocus.withLockUnchecked { $0 = now == nil ? (process, focus) : nil }
                 return (name, focus)
             case .secret(let focus):
                 // It is waited for only once, and not each time that this is asked.
@@ -169,6 +177,30 @@ final class Phone {
                 }
                 usleep(20_000)
             }
+        }
+    }
+
+    // MARK: A password that moves
+
+    private struct Password {
+        let id: String
+        /// Where iOS says that it is, and since when it says so.
+        let frame: CGRect
+        let since: DispatchTime
+        /// It has been seen that it is there.
+        var isThere = false
+    }
+
+    /// Whether the password that has the keyboard, if there is one, is where iOS says. While a page goes up to leave room for the keyboard, which takes
+    /// some 0.4 seconds, iOS already says where each thing will be: only the picture tells that it goes on moving. `still`: for how many seconds it has
+    /// been the same. In a page where something always moves, it is taken to be there after a while, or there would never be a picture.
+    func passwordIsThere(still: Double) -> Bool {
+        password.withLock { last in
+            guard let it = last, !it.isThere else { return true }
+            let passed = it.since.passed
+            guard passed > 1.5 || (passed > 0.7 && still > 0.15) else { return false }
+            last?.isThere = true
+            return true
         }
     }
 

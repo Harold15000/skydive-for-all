@@ -1,4 +1,5 @@
 import CryptoKit
+import ImageIO
 import UIKit
 
 /// A picture of the screen, with what was there while it was taken.
@@ -29,18 +30,49 @@ extension Phone {
     /// `quality`: from 0 to 1.
     func picture(quality: Double, until limit: Limit) throws -> Picture {
         var before = try state(until: limit)
+        /// How the screen is, and since when it is so. Only looked at while a password may not be where iOS says.
+        var last: (glimpse: Glimpse, since: DispatchTime)?
         while true {
             guard !before.isLocked else { throw Refusal.locked }
             let jpeg = try Reply({ HandPicture(quality, $0) }, read: { $0 as? Data }).take(until: limit)
             let after = try state(until: limit)
             guard !after.isLocked else { throw Refusal.locked }
             if after.front.process == before.front.process, after.under == before.under, after.turn == before.turn {
-                let hash = SHA256.hash(data: jpeg).prefix(16).map { String(format: "%02x", $0) }.joined()
-                let covers = Phone.cover(before)
-                return Picture(jpeg: jpeg, hash: hash, state: after, cover: covers + Phone.cover(after).filter { !covers.contains($0) })
+                if !passwordIsThere(still: 0), let now = Glimpse(jpeg), last?.glimpse.isAlmost(now) != true { last = (now, .now()) }
+                // One in which it is not known where a password is does not go out.
+                if passwordIsThere(still: last?.since.passed ?? 0) {
+                    let hash = SHA256.hash(data: jpeg).prefix(16).map { String(format: "%02x", $0) }.joined()
+                    let covers = Phone.cover(before)
+                    return Picture(jpeg: jpeg, hash: hash, state: after, cover: covers + Phone.cover(after).filter { !covers.contains($0) })
+                }
+                usleep(20_000)
             }
             // It is not known if it is a picture of one or of the other: another one is taken.
             before = after
+        }
+    }
+
+    /// A picture in small and in grey, to see whether the screen moves.
+    private struct Glimpse {
+        private static let (width, height) = (100, 200)
+        private var dots = [UInt8](repeating: 0, count: width * height)
+
+        init?(_ jpeg: Data) {
+            let small = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 300] as CFDictionary
+            guard let source = CGImageSourceCreateWithData(jpeg as CFData, nil), let image = CGImageSourceCreateThumbnailAtIndex(source, 0, small) else { return nil }
+            let (width, height) = (Glimpse.width, Glimpse.height)
+            let isDrawn = dots.withUnsafeMutableBytes { dots in
+                let context = CGContext(data: dots.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
+                                        space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)
+                context?.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+                return context != nil
+            }
+            if !isDrawn { return nil }
+        }
+
+        /// The cursor comes and goes, and that is not to move.
+        func isAlmost(_ other: Glimpse) -> Bool {
+            zip(dots, other.dots).reduce(0) { $0 + (abs(Int($1.0) - Int($1.1)) > 20 ? 1 : 0) } < 30
         }
     }
 

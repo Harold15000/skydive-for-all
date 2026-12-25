@@ -126,6 +126,9 @@ if it is the same as `seen`. Both bring:
   for the picture paints over them **before keeping it anywhere**. It is looked at before and after taking the picture. iOS often leaves that
   keyboard out of the picture by itself: the cover comes all the same.
 
+When the keyboard comes to a secure field, or that field goes somewhere else, iOS says at once where it will be, and the page is still moving. The
+picture waits until the screen has been still for a moment: that one, and only that one, comes from 0.7 to 1.6 seconds later.
+
 A new picture can bring one more:
 
 - `X-Keyboard`: `x,y,w,h`, all that comes out with the keyboard of the screen and covers what was there: also the words that it proposes, and

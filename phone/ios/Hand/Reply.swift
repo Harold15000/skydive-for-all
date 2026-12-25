@@ -2,6 +2,11 @@ import Foundation
 
 typealias Limit = DispatchTime
 
+extension DispatchTime {
+    /// The seconds since then.
+    var passed: Double { (Double(DispatchTime.now().uptimeNanoseconds) - Double(uptimeNanoseconds)) / 1e9 }
+}
+
 /// What the system was asked for, while it does not answer. It may never do so: whoever takes it says until when it waits.
 final class Reply<Value> {
     private let lock = NSLock()
