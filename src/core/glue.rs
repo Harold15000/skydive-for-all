@@ -380,7 +380,8 @@ impl Followed {
         if hunts.iter().any(|h| h.is_on(now)) || held.iter().any(|h| h.is_in_doubt(now) || now - h.moved_at < RECENT_MS) {
             glue.busy_until.store((now + RECENT_MS).to_bits(), Ordering::SeqCst);
         }
-        board.went(&held.iter().map(Held::news).chain(hunts.iter().map(Hunt::news)).collect::<Vec<_>>(), now);
+        let news: Vec<Went> = held.iter().map(Held::news).chain(hunts.iter().map(Hunt::news)).collect();
+        board.followed(&news, held.iter().filter(|h| h.is_elsewhere(now)).map(|h| (h.id, h.drawn_at)).collect(), now);
     }
 }
 
@@ -455,6 +456,10 @@ impl Since<'_> {
         self.step.get_or_init(|| Step::between(&self.before.image, &self.look.image, self.guess, self.scale, self.seen))
     }
 
+    fn takes_out(&self, place: Rect) -> bool {
+        self.step().takes_out(place, &self.before.image, &self.look.image, self.seen)
+    }
+
     /// What it was known by in the place of something that was `by` further, without what has stayed.
     fn left(&self, core: Rect, by: By) -> Option<Print> {
         Print::left(&self.before.image, &self.look.image, core, by, self.scale, self.seen)
@@ -519,6 +524,8 @@ impl Guide {
 struct Lost {
     since: f64,
     was_moving: bool,
+    /// Its page was going somewhere, and has taken it out of view. Otherwise, there is something else in its place.
+    is_out: bool,
     /// What there is in its place, and when it last changed.
     glimpse: Glimpse,
     changed_at: f64,
@@ -796,6 +803,13 @@ impl Held {
         self.fresh.is_some() && now - self.drawn_at < SOON_MS || self.lost.is_some() && !self.is_away && !self.is_on_video
     }
 
+    /// Its place says nothing now of what it is about: that has gone out of view with its page, or nobody knows where it is.
+    fn is_elsewhere(&self, now: f64) -> bool {
+        let is_unseen = self.plain.as_ref().is_some_and(|p| !p.is_seen());
+        let is_out = self.is_hidden || is_unseen || self.lost.as_ref().is_some_and(|lost| lost.is_out);
+        self.is_away && is_out || self.is_blind || self.is_in_doubt(now)
+    }
+
     /// The marks that were moving did not let it be seen in the last image.
     fn is_missed(&self) -> bool {
         self.worn.is_moving && (self.lost.is_some() || self.is_blind)
@@ -919,7 +933,8 @@ impl Held {
         match &mut self.lost {
             None => {
                 let was_moving = look.at - self.moved_at < MOVING_MS;
-                self.lost = Some(Lost { since: look.at, was_moving, glimpse, changed_at: look.at, changes: 0 });
+                let is_out = was_moving || since.is_some_and(|s| s.takes_out(moved(self.core, self.by)));
+                self.lost = Some(Lost { since: look.at, was_moving, is_out, glimpse, changed_at: look.at, changes: 0 });
             }
             Some(lost) if lost.glimpse.is_another(&glimpse) => {
                 (lost.glimpse, lost.changed_at, lost.changes) = (glimpse, look.at, lost.changes + 1);

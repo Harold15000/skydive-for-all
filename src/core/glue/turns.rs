@@ -8,7 +8,7 @@ use super::object::tests::{around, scene};
 use super::print::tests::{blank, fill, page, paint};
 use super::tests::{Paper, is_around};
 use super::*;
-use crate::core::marks::{COPIED_MS, Extra, Seen, Shape, Shown, out_of_date};
+use crate::core::marks::{COPIED_MS, Extra, Seen, Shape, Shown, UserStep, out_of_date};
 use crate::core::screen::Frame;
 use crate::core::style::Style;
 use crate::overlay::Fonts;
@@ -153,6 +153,11 @@ impl Desk {
         options.split_whitespace().for_each(|w| style.read(w));
         let seen = Seen { image: Arc::new(self.page.clone()), at: self.now, display: DISPLAY, cover: None };
         self.board.draw(Some(name), shape, Extra { style, seen: Some(seen), ..Extra::default() }, self.now)
+    }
+
+    /// Somebody has to look if what the step waits for a click on is still in its place.
+    fn has_to_look(&self) -> bool {
+        self.board.worked_instead(self.now) || self.board.target(self.now).is_some_and(|t| t.is_worked)
     }
 
     /// How far a mark is from where it was drawn. None if it is not seen.
@@ -585,6 +590,79 @@ fn a_mark_goes_with_the_button_that_it_covers() {
         desk.run(700.0);
         is(format!("{name}, words at {far}"), desk.at(id), (0, -196))
     });
+}
+
+/// A guide waits for a click on something, and they go further down to read: it is still there, out of view. Only when there is another
+/// page in its place does somebody have to look if they have done it some other way, and it was not the wheel: that does nothing else.
+#[test]
+fn what_goes_out_of_view_with_its_page_has_not_gone() {
+    let alone = |up: i32| button(90, up);
+    let cases: [(&str, fn(i32) -> Bgra, Shape, &[i32]); 5] = [
+        ("a button, little by little", alone, Shape::Box(ON_BUTTON), &[60, 140, 230, 310, 370, 410, 430, 440]),
+        ("a button, at once", alone, Shape::Box(ON_BUTTON), &[400]),
+        ("a button that its mark covers", alone, Shape::Highlight(ON_BUTTON), &[60, 140, 230, 310, 370, 410, 430, 440]),
+        ("words that go below the bar of a browser", gap, Shape::Box(box_at(WORDS)), &[90, 200, 310, 410, 490, 540, 560]),
+        ("words that go below it at once", gap, Shape::Box(box_at(Point::new(545.0, 205.0))), &[200]),
+    ];
+    let ways = [(None, true), (None, false), (Some(1), true), (Some(1), false)];
+    each(cases.iter().flat_map(|case| ways.map(|way| (case, way))), |((name, view, shape, ups), (lag, keys))| {
+        let Some(mut desk) = awaits_a_click(view(0), shape, lag, keys) else { return Ok(()) };
+        let what = |when: &str| format!("{name}, painted {lag:?}, with the keys {keys}, {when}");
+        let has_to_look = |desk: &Desk, expected: bool, when: &str| {
+            let is_so = desk.has_to_look();
+            if is_so == expected { Ok(()) } else { Err(format!("{}: {is_so}, its mark at {:?}", what(when), desk.at(1))) }
+        };
+        ups.iter().for_each(|up| desk.show(view(*up)));
+        desk.run(2_000.0);
+        has_to_look(&desk, false, "out of view")?;
+        desk.show(view(0));
+        desk.run(300.0);
+        is(what("back"), desk.at(1), (0, 0))?;
+        has_to_look(&desk, true, "back")?;
+        desk.show(page(1280, 720, 0, 7));
+        desk.run(1_000.0);
+        has_to_look(&desk, keys, "on another page")
+    });
+}
+
+/// They press Return instead: there are some words where the button was, and what was below it goes up a bit. Or they press Delete on a
+/// row of a list, and the ones that were below it take its room.
+#[test]
+fn what_is_missing_from_its_page_has_gone() {
+    let sent = || {
+        let mut image = button(90, 0);
+        fill(&mut image, Rect::new(0.0, 330.0, 1280.0, 390.0), [250; 3]);
+        paint(&mut image, Rect::new(560.0, 340.0, 160.0, 24.0), (520, 340), 5);
+        paint(&mut image, Rect::new(80.0, 450.0, 1100.0, 100.0), (80, 450), 4);
+        image
+    };
+    let list = |without: Option<i32>| {
+        let mut image = blank(1280, 720);
+        for (i, row) in (0..11).filter(|row| Some(*row) != without).enumerate() {
+            let top = 100 + 50 * i as i32;
+            paint(&mut image, Rect::new(80.0, f64::from(top), 1100.0, 24.0), (80, top), 11 + row as u32);
+        }
+        image
+    };
+    let row = Shape::Box(Rect::new(70.0, 245.0, 1120.0, 34.0));
+    let cases = [("a button", Shape::Box(ON_BUTTON), button(90, 0), sent()), ("a row", row, list(None), list(Some(3)))];
+    each(cases.iter().flat_map(|case| [None, Some(1)].map(|lag| (case, lag))), |((name, mark, before, after), lag)| {
+        let Some(mut desk) = awaits_a_click(before.clone(), mark, lag, true) else { return Ok(()) };
+        desk.show(after.clone());
+        desk.run(2_000.0);
+        if desk.has_to_look() { Ok(()) } else { Err(format!("{name}, painted {lag:?}: nobody looks, its mark at {:?}", desk.at(1))) }
+    });
+}
+
+/// A guide marks a place and waits for a click on it, and they use the keys instead, or the wheel. `lag`: how many images late its mark
+/// comes out in the captures, if it does.
+fn awaits_a_click(page: Bgra, mark: &Shape, lag: Option<usize>, keys: bool) -> Option<Desk> {
+    let mut desk = lag.map_or_else(|| Some(Desk::bare(page.clone())), |lag| Desk::painted(page.clone(), lag))?;
+    desk.draw("step", mark.clone(), "");
+    desk.board.await_user(UserStep::Click(Some(mark.subject())), desk.now, desk.now);
+    desk.run(1_000.0);
+    desk.board.user_worked(keys, desk.now);
+    Some(desk)
 }
 
 /// The page is seen through the dark.

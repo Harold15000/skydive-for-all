@@ -1102,8 +1102,9 @@ pub enum Progress {
 struct UserWait {
     step: UserStep,
     clicked: bool,
-    /// When they last pressed a key or, if the step is not typing, moved the wheel.
+    /// When they last pressed a key or, if the step is not typing, moved the wheel. And if there has been any key.
     worked_at: Option<f64>,
+    has_typed: bool,
     /// Since when it is awaited, which says which step it is.
     since: f64,
     /// They did it some other way: what they had to click is not there any more.
@@ -1129,7 +1130,7 @@ pub struct Target {
     pub area: Rect,
     /// The image where the model saw it, and where it was there. None if the reply that asks for the step drew nothing.
     pub seen: Option<Arc<(Seen, Rect)>>,
-    /// The user typed or moved the wheel instead of clicking, and paused.
+    /// The user typed or moved the wheel instead of clicking, and paused, and it has not gone out of view with its page.
     pub is_worked: bool,
 }
 
@@ -1153,16 +1154,21 @@ fn hit(area: Option<Rect>, at: Point) -> bool {
     area.is_none_or(|a| a.inset(-CLICK_MARGIN).contains(at))
 }
 
-/// Where a zone is after what the marks are about has gone from one place to another: it goes with the mark that is on it.
-fn goes_with(zone: &Rect, marks: impl Iterator<Item = (Rect, Rect)>) -> Rect {
+/// The mark that is on a zone, if there is one, with what comes with it here.
+fn on_zone<T>(zone: &Rect, marks: impl Iterator<Item = (Rect, T)>) -> Option<(Rect, T)> {
     let size = |r: &Rect| r.w * r.h;
     // How much of the two is of both.
-    let shared = |was: &Rect| {
-        let (a, b) = (was.inset(-CLICK_MARGIN), zone.inset(-CLICK_MARGIN));
+    let shared = |about: &Rect| {
+        let (a, b) = (about.inset(-CLICK_MARGIN), zone.inset(-CLICK_MARGIN));
         a.intersection(&b).map(|both| size(&both) / (size(&a) + size(&b) - size(&both)))
     };
-    let on_it = marks.filter_map(|(was, is)| Some((shared(&was)?, was, is))).max_by(|a, b| a.0.total_cmp(&b.0));
-    let Some((_, was, is)) = on_it else { return *zone };
+    let on_it = marks.filter_map(|(about, with)| Some((shared(&about)?, about, with))).max_by(|a, b| a.0.total_cmp(&b.0));
+    on_it.map(|(_, about, with)| (about, with))
+}
+
+/// Where a zone is after what the marks are about has gone from one place to another: it goes with the mark that is on it.
+fn goes_with(zone: &Rect, marks: impl Iterator<Item = (Rect, Rect)>) -> Rect {
+    let Some((was, is)) = on_zone(zone, marks) else { return *zone };
     let k = if was.w > 0.0 { is.w / was.w } else { 1.0 };
     let (from, to) = (was.middle(), is.middle());
     Rect::new(to.x + (zone.x - from.x) * k, to.y + (zone.y - from.y) * k, zone.w * k, zone.h * k)
@@ -1202,6 +1208,8 @@ struct State {
     /// Somebody follows what the marks are about, and the images where the places of the last ones were chosen, for them.
     is_followed: bool,
     seen: Vec<(u64, Seen)>,
+    /// The ones whose place says nothing now of what they are about (see `Board::followed`).
+    elsewhere: Vec<(u64, f64)>,
     speaking: bool,
     /// When the user last stopped talking.
     spoke_at: f64,
@@ -1290,8 +1298,9 @@ impl State {
 
     /// The ones that do not go with anything any more are seen where they are: nobody will say that what they are about is back.
     fn loosen(&mut self) {
-        let loose: Vec<u64> = self.marks.iter().filter(|m| m.away && self.sticks(m).is_none()).map(|m| m.id).collect();
-        self.marks.iter_mut().filter(|m| loose.contains(&m.id)).for_each(|m| m.away = false);
+        let stuck: Vec<u64> = self.marks.iter().filter(|m| self.sticks(m).is_some()).map(|m| m.id).collect();
+        self.marks.iter_mut().filter(|m| !stuck.contains(&m.id)).for_each(|m| m.away = false);
+        self.elsewhere.retain(|(id, _)| stuck.contains(id));
     }
 
     /// Draws, or replaces the one with the same name in its place. Returns its number.
@@ -1384,6 +1393,16 @@ impl State {
     /// There is a guide waiting for the user.
     fn expects_user(&self) -> bool {
         self.walking || self.waiting.is_some() || self.armed_click().is_some()
+    }
+
+    /// They did something else than what is awaited, and paused, and its place can say whether it was the same step done some other way.
+    fn has_worked_instead(&self, now: f64) -> bool {
+        let Some(wait) = self.waiting.filter(|w| w.paused(now)) else { return false };
+        let UserStep::Click(Some(zone)) = wait.step else { return true };
+        let marks = self.marks.iter().filter(|m| m.is_the_models()).map(|m| (m.subject(), m));
+        let Some((_, mark)) = on_zone(&zone, marks) else { return true };
+        // The wheel only takes it out of view.
+        !(self.elsewhere.contains(&(mark.id, mark.drawn_at)) || mark.away && !wait.has_typed)
     }
 
     /// What the user does now can be a step, also one that nobody has asked for yet.
@@ -1832,8 +1851,15 @@ impl Board {
 
     /// What some marks are about has moved, or has gone out of view.
     pub fn went(&self, news: &[Went], now: f64) {
+        self.followed(news, Vec::new(), now);
+    }
+
+    /// The same. `elsewhere`: the ones whose place says nothing now of what they are about, by their number and when they were drawn.
+    /// It has gone out of view with its page, or nobody knows where it is.
+    pub fn followed(&self, news: &[Went], elsewhere: Vec<(u64, f64)>, now: f64) {
         let any = {
             let mut s = self.lock();
+            s.elsewhere = elsewhere;
             let mut any = false;
             // Where what each mark is about was, and where it is.
             let mut gone: Vec<(Rect, Rect)> = Vec::new();
@@ -2059,7 +2085,7 @@ impl Board {
             let step = if let UserStep::Click(Some(zone)) = step { UserStep::Click(Some(s.zone_now(zone, since))) } else { step };
             let after = seen - SHOWS_MS;
             let worked_at = s.did.typed_at.filter(|t| *t > after);
-            let mut wait = UserWait { step, clicked: false, worked_at, since: now, is_gone: false };
+            let mut wait = UserWait { step, clicked: false, worked_at, has_typed: worked_at.is_some(), since: now, is_gone: false };
             if let Some((at, _)) = s.did.click.filter(|c| c.1 > after) {
                 wait.click(at);
             }
@@ -2103,7 +2129,7 @@ impl Board {
             s.did.typed_at = Some(now);
         }
         if let Some(w) = s.waiting.as_mut().filter(|w| keys || w.step != UserStep::Keys) {
-            w.worked_at = Some(now);
+            (w.worked_at, w.has_typed) = (Some(now), w.has_typed || keys);
         }
     }
 
@@ -2115,7 +2141,7 @@ impl Board {
     /// A click was awaited, and they typed or moved the wheel instead, and paused: it has to be looked whether what was marked is
     /// still there. False where the captures have the marks, as the guide watcher looks at it then: it knows what they paint.
     pub fn worked_instead(&self, now: f64) -> bool {
-        !self.in_captures() && self.lock().waiting.is_some_and(|w| w.paused(now))
+        !self.in_captures() && self.lock().has_worked_instead(now)
     }
 
     /// What the awaited step waits for a click on, where the captures have the marks.
@@ -2126,7 +2152,7 @@ impl Board {
         let s = self.lock();
         let w = s.waiting.filter(|w| !w.clicked)?;
         let UserStep::Click(Some(area)) = w.step else { return None };
-        Some(Target { since: w.since, area, seen: s.asked_on.clone(), is_worked: w.paused(now) })
+        Some(Target { since: w.since, area, seen: s.asked_on.clone(), is_worked: s.has_worked_instead(now) })
     }
 
     /// The target of the step awaited since `since` is not there any more, after the user typed or moved the wheel.

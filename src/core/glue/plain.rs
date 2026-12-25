@@ -94,6 +94,34 @@ impl Step {
         };
         area.contains(place.middle()) && area.w * area.h >= AROUND * place.w * place.h
     }
+
+    /// What was in a place has gone out of view with its page: what was further that way has gone too, and what is in the place now was
+    /// behind it. If what was further is still there, it is only that one that is missing, and the rest takes its room.
+    pub fn takes_out(&self, place: Rect, before: &Bgra, image: &Bgra, seen: Seen) -> bool {
+        let Step::Went(Went { way, was, .. }) = self else { return false };
+        let (whole, to, is_across) = (print::whole(image), moved(place, *way), way.0.abs() > way.1.abs());
+        // As wide as what has gone.
+        let path = place.union(to).union(match is_across {
+            true => Rect::new(place.x, was.y, place.w, was.h),
+            false => Rect::new(was.x, place.y, was.w, place.h),
+        });
+        let far = |e: &Edge| match is_across {
+            true => (place.x - f64::from(e.x)).max(f64::from(e.x) - place.max_x()),
+            false => (place.y - f64::from(e.y)).max(f64::from(e.y) - place.max_y()),
+        };
+        let skips: Skips = &|x, y| seen(x, y).is_none_or(|k| k < THROUGH);
+        let there = print::edges(before, &path, EDGES, 2, |e| far(e) > 0.0 && !e.is_of_the_app(skips));
+        // The nearest of it says more.
+        let (size, mut goes, mut stays) = (if is_across { place.w } else { place.h }, 0.0, 0.0);
+        for e in &there {
+            let sum = if e.is_exactly_at(before, image, (0, 0)) { &mut stays } else { &mut goes };
+            *sum += 1.0 / (far(e) + size).powi(2);
+        }
+        let is_new = |e: &Edge| !e.is_of_the_app(skips) && !e.is_exactly_at(image, before, (0, 0));
+        let new = print::edges(image, &place, EDGES / 4, 2, is_new);
+        let was_behind = new.iter().filter(|e| e.is_exactly_at(image, before, (-way.0, -way.1))).count();
+        2 * was_behind >= new.len() && if there.is_empty() { !whole.contains(to.middle()) } else { goes > stays }
+    }
 }
 
 impl Went {
