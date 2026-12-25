@@ -193,13 +193,13 @@ the keyboard, compared as `on`; otherwise, 409 and nothing is written. Without t
 always 403. `\n` is the Return key. At most 200 characters: whoever has more asks several times, and can stop in between.
 
 A Return or a tab can take the keyboard somewhere else. After each one it is looked at again: in a secure field, 403, and nowhere, 409,
-and what comes after is not written.
+and what comes after is not written. `into` is only for what comes before the first one: in a list, each Return opens another row.
 
 ### `POST /v1/key`
 
 `{"key": "a", "modifiers": ["cmd"]}`: a character, or `return`, `tab`, `space`, `backspace`, `delete`, `escape`, `left`, `right`, `up`,
 `down`. The modifiers are `cmd`, `shift`, `option` and `control`. In a secure field, 403. With another key held, iOS does nothing with
-`backspace` and `delete`: 422.
+`backspace` and `delete`: 422. With one held, and with an arrow, the keyboard of the screen can go away for a second, as if there was one of metal.
 
 ### `POST /v1/button`
 
