@@ -298,6 +298,11 @@ impl Hands {
         queue.waiting.back().or(queue.doing.as_ref()).map(|entry| entry.asked(None)).or_else(|| queue.finished.clone())
     }
 
+    /// Whether the app that this runs in is still going away from the front.
+    pub fn is_leaving(&self) -> bool {
+        self.last().is_some_and(|last| last.done.is_none() && last.opens.as_deref() == Some(ANY_OTHER))
+    }
+
     /// What is shown is as it was when this picture was asked for. The capture says it. `comes_by`: the app that comes is not there yet, and
     /// it is worth waiting for it until then. Otherwise, 0.
     pub fn show(&self, at: f64, comes_by: f64) {

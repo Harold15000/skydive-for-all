@@ -164,12 +164,17 @@ impl FrameSource for Screen {
         let mut lacks = self.lacks();
         if let Some((since, _)) = lacks {
             let most = if self.asked_since.set(since) == since { COMES_MS } else { GLANCE_MS };
+            let mut from = now;
             while let Some((_, until)) = lacks
-                && now_ms() < until.min(now + most)
+                && now_ms() < until.min(from + most)
                 && !self.hands.has_forgotten_since(now)
             {
                 sleep_ms(5.0);
                 lacks = self.lacks();
+                // Until this app is out of the way there is nothing to look at.
+                if most == COMES_MS && self.hands.is_leaving() {
+                    from = now_ms();
+                }
             }
         }
         // It is taken once it is known to be good. The other way round, one could come in between, and the one of before would pass for it.
