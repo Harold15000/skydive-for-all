@@ -413,7 +413,7 @@ impl Executor {
     }
 
     /// The same thing in a newer image, once everything is at rest.
-    fn look_once_more(&self, found: &Found, name: &str, seen: &Frame, then: Option<u64>, ctx: &StepContext) -> Result<Option<Found>, Refusal> {
+    fn look_once_more(&mut self, found: &Found, name: &str, seen: &Frame, then: Option<u64>, ctx: &StepContext) -> Result<Option<Found>, Refusal> {
         let latest = self.capture(seen).and_then(|c| still(&*c, CALM_LEAST_MS, MORE_MS, &|| self.user().is_err()));
         self.user()?;
         if latest.is_none_or(|latest| latest.id == found.frame.id) {
@@ -443,7 +443,7 @@ impl Executor {
     }
 
     /// What has this name and was not in `seen`, if there is no doubt. `then` is the window that was in front.
-    fn came_up(&self, name: &str, seen: &Frame, then: Option<u64>, ctx: &StepContext) -> Result<Found, Refusal> {
+    fn came_up(&mut self, name: &str, seen: &Frame, then: Option<u64>, ctx: &StepContext) -> Result<Found, Refusal> {
         let doubt = |code: &str, message: &str| refuse(code, message, Rejection::NotThere);
         let Some(window) = self.desktop.front_window().filter(|w| then == Some(w.id)) else {
             let message = "another window came to the front; look at the new image";
@@ -453,9 +453,10 @@ impl Executor {
             return Err(refuse("blocked_app", "this app is off limits", Rejection::BlockedApp).with_app(Some(app)));
         }
         let is_the_same_screen = |f: &Arc<Frame>| f.geometry == seen.geometry && size(screen(f).0) == size(screen(seen).0);
-        let Some(frame) = self.latest(seen).filter(is_the_same_screen) else {
+        let Some(frame) = self.latest(seen) else { return Err(self.without_image()) };
+        if !is_the_same_screen(&frame) {
             return Err(Rejection::StreamStalled.into());
-        };
+        }
         let wanted = plain_name(name);
         let is_it = |c: &Control| {
             plain_name(&c.name) == wanted && c.is_enabled && is_clickable(&c.element.role) && !c.bounds.is_empty()
@@ -633,6 +634,24 @@ mod tests {
 
         fn checked_at(&self) -> f64 {
             if now_ms() < self.until { self.since } else { now_ms() }
+        }
+    }
+
+    /// A capture that closes after so many looks and is back after another so many.
+    struct Closing {
+        frames: Arc<Frames>,
+        looks: (usize, usize),
+        looked: AtomicUsize,
+    }
+
+    impl FrameSource for Closing {
+        fn latest(&self) -> Option<Arc<Frame>> {
+            let looked = self.looked.fetch_add(1, Ordering::SeqCst);
+            self.frames.latest().filter(|_| looked < self.looks.0 || looked >= self.looks.0 + self.looks.1)
+        }
+
+        fn checked_at(&self) -> f64 {
+            now_ms()
         }
     }
 
@@ -1271,6 +1290,22 @@ mod tests {
         assert_eq!(page.exec.silence, None);
     }
 
+    /// As any other command, it does not know what there is without an image, and there is another one in a moment.
+    #[test]
+    fn an_image_that_is_lost_while_it_looks_is_waited_for() {
+        let mut again = 0;
+        for looks in 0..60 {
+            let mut page = Page::new();
+            open(&page.desktop, &page.frames, &["December"]);
+            page.exec.frames = Arc::new(Closing { frames: page.frames.clone(), looks: (looks, 1), looked: AtomicUsize::new(0) });
+            let outcome = page.does("click_when December");
+            assert!(outcome.ran(), "lost after {looks} looks: {outcome:?}");
+            assert_eq!(page.clicks(), [FIRST], "lost after {looks} looks");
+            again += usize::from(page.exec.started_again);
+        }
+        assert!(again > 0);
+    }
+
     /// The first image after that can be of a menu on its way to its place.
     #[test]
     fn what_is_still_moving_when_the_capture_goes_on_has_to_be_at_rest() {
@@ -1427,7 +1462,7 @@ mod tests {
     /// The capsule steps aside, as for any other click.
     #[test]
     fn the_capsule_does_not_cover_it() {
-        let page = Page::new();
+        let mut page = Page::new();
         open(&page.desktop, &page.frames, &["Next"]);
         let over = WindowStamp { id: 9, pid: 1, bounds: entry(0), is_own: true, layer: 1 };
         page.desktop.windows.lock().unwrap().insert(0, over);
