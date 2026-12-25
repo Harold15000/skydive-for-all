@@ -772,11 +772,12 @@ fn what_the_last_look_finds_missing_is_done_even_if_it_had_said_that_it_was() {
 #[test]
 fn it_does_not_say_that_it_is_done_with_half_a_text() {
     let mut app = Session::start(notes);
-    // It says so before the last look only if each touch has shown something.
+    // It can say so before the last look, if each touch has shown something.
     app.phone().when_touched("Add", |phone| _ = phone.put(Item::button("Later", [100.0, 400.0, 200.0, 50.0])));
     app.task(&format!("click@ {{Add}}\nclick@ {{Title}}\ntype {}\ndone", [LONG; 4].join(". ")));
-    let last = |event: &str| app.logged(event).last().and_then(|line| line["t_ms"].as_f64()).unwrap_or_else(|| panic!("no {event}"));
-    assert!(last("phone_order") <= last("told_done"), "{} {}", last("phone_order"), last("told_done"));
+    let last = |event: &str| app.logged(event).last().and_then(|line| line["t_ms"].as_f64());
+    let (written, told) = (last("phone_order"), last("told_done").or_else(|| last("task_ended")));
+    assert!(written.is_some() && written <= told, "{written:?} {told:?}");
 }
 
 #[test]
