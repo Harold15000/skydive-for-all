@@ -17,8 +17,10 @@ They talk over HTTP/1.1 with JSON. This file is the contract: the app (`src/phon
 - A request with an `Origin` header comes from a web page: 403.
 - At most 16 KB of headers and 64 KB of body: with more, 400 and the connection is closed. At most 16 connections at a time: one more gets
   a 503 and is closed. Whoever has not shown the token in 10 seconds is cut off, and is the first to leave when there is no room.
-- What is typed, what is read and the token never go to a log. Nothing that is seen stays on the phone: the test that carries the hand would
-  make a video of the screen by itself, and the hand does not start if that is not forbidden.
+- The hand writes neither what is typed, nor what is read, nor the token in a log. iOS does write in that of the phone, where it stays, what its
+  own tools for tests are asked for: how the things on the screen are called and what is written in a field. Of a password they only get dots.
+- Nothing that is seen stays on the phone: the test that carries the hand would make a video of the screen by itself, and the hand does not start
+  if that is not forbidden.
 
 Any other app of a real phone can reach that port. The token is what keeps it closed.
 
