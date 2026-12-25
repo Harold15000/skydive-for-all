@@ -43,8 +43,8 @@ writes another token, so the app reads the file again when the hand is not there
 - A question is answered in 2 seconds at most, and an order in 3 more than what it lasts. If the system takes longer, 504.
 - Points and rectangles are in **points of the screen as it is turned now**, from its top left corner. The hand turns them into those
   of the device. A rectangle is `[x, y, w, h]`.
-- A name that is not here, or something of another kind, is a 400: a check with a letter changed would be a check that nobody makes. In an
-  address, what is not plain goes with `%`: `name=Sign%20in`.
+- In a body, a name that is not here, or something of another kind, is a 400: a check with a letter changed would be a check that nobody
+  makes. In an address, one that is not here changes nothing, and what is not plain goes with `%`: `name=Sign%20in`.
 - What goes wrong comes with its status and `{"error": "<code>", "message": "<for a person>"}`:
 
 | status | code | what it means |
@@ -105,8 +105,8 @@ It is asked all the time: it takes a few milliseconds.
 
 ### `GET /v1/screen?quality=60&seen=<hash>`
 
-The picture, `image/jpeg`, in the pixels of the device and **never turned**: `X-Turn` says how to turn it. 304 without a body if it
-is the same as `seen`. Both bring:
+The picture, `image/jpeg` and baseline, in the pixels of the device and **never turned**: `X-Turn` says how to turn it. 304 without a body
+if it is the same as `seen`. Both bring:
 
 - `X-Hash`: of this picture. The same screen gives the same one.
 - `X-Turn`, `X-Size` (`402x874`, turned) and `X-App` (the id of the app in front).
