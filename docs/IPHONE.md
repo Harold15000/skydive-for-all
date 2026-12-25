@@ -88,18 +88,21 @@ free account, every seven days.
 
 1. Open Skydive on the iPhone and, in its settings, put your key of OpenAI. It is kept in the Keychain of the iPhone. iOS keeps it there
    even if you delete the app, and the next one that is installed throws it away.
-2. Hold the button and talk, or type. When you let go, the app goes back to the one you were in and works there.
-3. What it is doing is seen in the Dynamic Island: touch and hold it for the button that stops it. On an iPhone that has none, it is with
-   the notices. To pull those down stops it too. So does opening Skydive, and there *Go on* takes it up again.
+2. Hold the button and talk, or type. When you let go, the app goes back to the one you were in and works there. On an iPhone with a home
+   button it goes to the home screen.
+3. What it is doing is seen in the Dynamic Island. Touch it to stop: that opens Skydive, and there *Go on* takes it up again. If you touch
+   and hold it there is a button that stops it without opening anything, but the next thing that Skydive touches closes it. On an iPhone
+   without an island it is with the notices, and to pull those down stops it too.
 4. With *Hands-free* it goes on listening when you leave it, and iOS shows its orange dot all that time. Say *stop* and what it is doing
-   stops. The button stops that first and, when it is doing nothing, the listening. *Talk to Skydive* and *Stop Skydive* can be put on the
-   Action button, in a shortcut or on the back of the phone, and Siri knows them.
+   stops. The button stops that first and, when it is doing nothing, the listening. A call turns it off, and it says so. *Talk to Skydive*
+   and *Stop Skydive* can be put on the Action button, in a shortcut or on the back of the phone, and Siri knows them.
 
 The app has no computer behind it, nor any server of ours: it speaks with OpenAI, and with the hand inside the phone. Its settings, what it
 spends and what it learns are its own, apart from those of the computer. The two can be used by turns, not at the same time.
 
 iOS stops an app a moment after another one is in front, and this one works precisely then. It is the hand that keeps it awake, with what
-Apple gives to the programs that test apps. So without the hand it does nothing, and it says so when you open it.
+Apple gives to the programs that test apps. So without the hand it does nothing, and it says so when you open it. If iOS refused that to
+the hand, the app would say it too, and work only with *Hands-free* on: an app that is listening is not stopped.
 
 ## In the simulator
 

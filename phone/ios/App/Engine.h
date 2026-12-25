@@ -4,7 +4,6 @@
 #define SKYDIVE_ENGINE_H
 
 #include <stdbool.h>
-#include <stdint.h>
 
 #pragma clang assume_nonnull begin
 
@@ -14,8 +13,8 @@ typedef struct {
     void *_Nullable context;
     /// There is something to show. It neither waits nor asks the engine for anything.
     void (*told)(void *_Nullable context, const char *what);
-    /// The sound of the phone is for the engine, or no longer. 0: it is there. 1: the person does not allow it. Other: not now.
-    int32_t (*microphone)(void *_Nullable context, bool on);
+    /// The sound of the phone is for the engine, or no longer. False if it cannot be.
+    bool (*microphone)(void *_Nullable context, bool on);
     /// Keeps the key of OpenAI for the next time.
     bool (*keep_key)(void *_Nullable context, const char *key);
 } SkydiveHost;

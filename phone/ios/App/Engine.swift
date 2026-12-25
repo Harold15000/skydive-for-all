@@ -27,7 +27,7 @@ final class Engine {
         var ready = false
         /// Whether iOS lets the app go on when it leaves the front.
         var awake = false
-        /// Why it is not there.
+        /// What it lacks.
         var why: String?
     }
 
@@ -40,10 +40,14 @@ final class Engine {
 
     private var isReady: Bool { trouble == nil && hand.ready }
     private var key: Settings.Key.Kind { settings?.key.is ?? .kept }
+    /// What it does is behind other apps. iOS always lets one that is listening go on there.
+    private var goesOn: Bool { hand.awake || doing.handsFree }
     /// Without a key there is nobody to think.
-    var canAct: Bool { isReady && key != .none }
+    var canAct: Bool { isReady && goesOn && key != .none }
     /// Nor to listen, and the model that only follows a script does not either.
     var canListen: Bool { isReady && key.isReal }
+    /// What is said with the button is done when it is let go.
+    var canTalk: Bool { canListen && goesOn }
 
     func start() {
         live.clean()
@@ -117,6 +121,12 @@ final class Engine {
     func stop() {
         release(isCancelled: true)
         order(["what": "stop"])
+    }
+
+    /// iOS has given the microphone to something else, such as a call. Nobody has turned it off, and whoever is in another app is told.
+    func deafen() {
+        release(isCancelled: true)
+        order(["what": "deafened"])
     }
 
     func resume() { order(["what": "continue"]) }

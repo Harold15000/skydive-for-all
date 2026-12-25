@@ -58,10 +58,8 @@ struct Home: View {
     @ViewBuilder private var lacks: some View {
         if let trouble = engine.trouble {
             Notice(icon: "exclamationmark.triangle.fill", text: trouble)
-        } else if let why = engine.hand.why {
-            Notice(icon: "cable.connector", text: why)
-        } else if engine.hand.ready, !engine.hand.awake {
-            Notice(icon: "moon.zzz.fill", text: String(localized: "iOS does not let it go on when you leave the app: keep it in front."))
+        } else if let why = engine.hand.why, !(engine.hand.ready && engine.doing.handsFree) {
+            Notice(icon: engine.hand.ready ? "moon.zzz.fill" : "cable.connector", text: why)
         }
         if engine.settings?.key.is == Settings.Key.Kind.none {
             Button("Add the key", systemImage: "key.fill") { isInSettings = true }.buttonStyle(.borderedProminent)
@@ -186,7 +184,7 @@ struct TalkButton: View {
     }
 
     /// What is being said is not lost because the hand does not answer for a moment.
-    private var isThere: Bool { engine.canListen || engine.isHeld }
+    private var isThere: Bool { engine.canTalk || engine.isHeld }
 
     private var touch: some Gesture {
         DragGesture(minimumDistance: 0)

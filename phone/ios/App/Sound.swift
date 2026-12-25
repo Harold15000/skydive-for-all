@@ -13,22 +13,22 @@ enum Sound {
 
     static func ask() async { _ = await AVAudioApplication.requestRecordPermission() }
 
-    /// What `microphone` answers in `Engine.h`.
-    static func take(_ isOn: Bool) -> Int32 {
+    /// From here on it is for the engine, or no longer. False if iOS does not give it: the person has not allowed it, or a call has it.
+    static func take(_ isOn: Bool) -> Bool {
         let session = AVAudioSession.sharedInstance()
         do {
             guard isOn else {
                 // What was playing can go on.
                 try session.setActive(false, options: .notifyOthersOnDeactivation)
-                return 0
+                return true
             }
-            guard isAllowed == true else { return 1 }
+            guard isAllowed == true else { return false }
             // Music goes on, and it also listens through headphones.
             try session.setCategory(.playAndRecord, options: [.mixWithOthers, .allowBluetoothHFP, .defaultToSpeaker])
             try session.setActive(true)
-            return 0
+            return true
         } catch {
-            return 2
+            return false
         }
     }
 }

@@ -37,15 +37,15 @@ const STILL_THERE: Duration = Duration::from_millis(5_000);
 const TOLD_BY: Duration = Duration::from_millis(2_000);
 /// And when the phone has not, how long until it is asked again.
 const AGAIN: Duration = Duration::from_millis(250);
-/// Nobody sees that the app goes away and has it open again in less than this, since the phone began to take it away.
-const TOO_SOON: Duration = Duration::from_millis(700);
+/// Nobody sees that the app has gone away and has it open again in less than this.
+const TOO_SOON: Duration = Duration::from_millis(400);
 
 /// What the app does for the engine.
 pub trait Host: Send + Sync {
     /// There is something to show. It must not wait for anything, nor ask the engine for something: it can have its locks taken.
     fn told(&self, what: &Value);
-    /// From here on the sound of the phone is for the app, or no longer. If it cannot be, why not, for the person.
-    fn microphone(&self, on: bool) -> Result<(), String>;
+    /// From here on the sound of the phone is for the app, or no longer. False if it cannot be.
+    fn microphone(&self, on: bool) -> bool;
     /// Keeps the key of OpenAI for the next time. False if it could not.
     fn keep_key(&self, key: &str) -> bool;
 }
@@ -99,7 +99,11 @@ struct Now {
     works: bool,
     /// What they said with the button is not a task yet.
     is_said: bool,
-    /// When the phone began to take the app away from the front, the last time.
+    /// Once it is not in front iOS suspends it, since it has refused not to.
+    is_suspended: bool,
+    /// The phone is taking the app away from the front.
+    is_leaving: bool,
+    /// When it had done it, the last time.
     left_at: Option<Instant>,
 }
 
@@ -111,7 +115,7 @@ impl Now {
 
     /// If they had gone home by themselves, the finger that was to take the app away from there brings it back.
     fn is_brought_back(&self) -> bool {
-        self.left_at.is_some_and(|at| at.elapsed() < TOO_SOON)
+        self.is_leaving || self.left_at.is_some_and(|at| at.elapsed() < TOO_SOON)
     }
 }
 
@@ -265,6 +269,7 @@ impl Engine {
             "task" => {
                 let text = asked["text"].as_str().map(str::trim).filter(|text| !text.is_empty()).ok_or_else(odd)?;
                 self.panel.can_be_told(false)?;
+                self.can_go_on()?;
                 shell.submit(text);
                 done()
             }
@@ -275,6 +280,9 @@ impl Engine {
                     "cancelled" => TalkGesture::Cancelled,
                     _ => return Err(odd()),
                 };
+                if gesture == TalkGesture::Pressed {
+                    self.can_go_on()?;
+                }
                 self.state.change(|now| now.is_held = gesture == TalkGesture::Pressed);
                 shell.talk(gesture);
                 done()
@@ -288,6 +296,12 @@ impl Engine {
                 shell.set_hands_free(is);
                 done()
             }
+            // iOS has given the microphone to something else, such as a call. Whoever talks to it from another app has to know.
+            "deafened" => {
+                self.log.write("phone_deafened", json!({"hands_free": shell.is_hands_free()}));
+                shell.lose_hands_free();
+                done()
+            }
             "stop" => {
                 let seen = shell.status();
                 shell.stop();
@@ -299,6 +313,7 @@ impl Engine {
             }
             "continue" => {
                 self.panel.can_be_told(false)?;
+                self.can_go_on()?;
                 shell.resume();
                 done()
             }
@@ -310,6 +325,15 @@ impl Engine {
         }
     }
 
+    /// What it does is behind other apps. If iOS were to suspend it there it would be left half way, with nobody to say so. An app that listens all the
+    /// time goes on.
+    fn can_go_on(&self) -> Result<(), Wrong> {
+        if !self.state.now().is_suspended || self.session.shell.is_hands_free() {
+            return Ok(());
+        }
+        Err(Wrong { status: 409, code: "awake", message: words::suspended(ui()).into() })
+    }
+
     /// The person has opened the app, or has left it. Whoever opens it takes the phone back, as with a click on a computer: what it was doing can
     /// go on afterwards, and what they had just said is dropped. First that, and then the app is in front: there is nothing to go away for.
     fn front(&self, is: bool) {
@@ -318,6 +342,7 @@ impl Engine {
             self.session.shell.takeover(if now.is_said { Rejection::TakeoverEscape } else { Rejection::TakeoverClick });
         }
         self.state.change(|now| (now.is_open, now.times) = (is, now.times + u64::from(is)));
+        self.session.shell.set_at_hand(is);
     }
 
     /// Takes the app away from the front whenever there is something to do. Each new word makes the phone forget what it has not begun yet, and
@@ -325,8 +350,9 @@ impl Engine {
     fn leave_the_front(&self) {
         loop {
             self.state.wait_until(Now::is_in_the_way);
-            self.state.change(|now| now.left_at = Some(Instant::now()));
+            self.state.change(|now| now.is_leaving = true);
             let most = if self.leaves.leave() { TOLD_BY } else { AGAIN };
+            self.state.change(|now| (now.is_leaving, now.left_at) = (false, Some(Instant::now())));
             self.state.wait_while(most, Now::is_in_the_way);
         }
     }
@@ -353,7 +379,12 @@ impl Engine {
                 }
                 times = opened;
             }
-            let why = hello.as_ref().err().map(|trouble| words::of_the_hand(trouble, ui()));
+            let is_suspended = hello.is_ok() && !is_kept_awake;
+            self.state.change(|now| now.is_suspended = is_suspended);
+            let why = match &hello {
+                Err(trouble) => Some(words::of_the_hand(trouble, ui())),
+                Ok(_) => is_suspended.then(|| words::suspended(ui()).to_string()),
+            };
             let now = json!({"what": "hand", "ready": hello.is_ok(), "awake": is_kept_awake, "why": why});
             if now != told {
                 self.host.told(&now);

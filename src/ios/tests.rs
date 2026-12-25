@@ -57,8 +57,8 @@ extern "C" fn told(_: *mut c_void, what: *const c_char) {
     SEEN.told.lock().unwrap().push(serde_json::from_str(&read(what)).unwrap());
 }
 
-extern "C" fn microphone(_: *mut c_void, _: bool) -> i32 {
-    0
+extern "C" fn microphone(_: *mut c_void, _: bool) -> bool {
+    true
 }
 
 extern "C" fn keep_key(_: *mut c_void, key: *const c_char) -> bool {
@@ -126,7 +126,11 @@ impl App {
 
     /// With this made-up OpenAI, and two seconds of noise in the place of the microphone.
     fn that_hears(openai: &OpenAi) -> App {
-        let app = App::closed(&format!("api_url = {}\ntest_voice = said.wav\nmemory = no\n", openai.base), notes);
+        App::that_hears_in(openai, notes)
+    }
+
+    fn that_hears_in(openai: &OpenAi, lay: impl FnOnce(&mut Phone)) -> App {
+        let app = App::closed(&format!("api_url = {}\ntest_voice = said.wav\nmemory = no\n", openai.base), lay);
         std::fs::write(app.folder.join("said.wav"), noise()).unwrap();
         std::fs::write(app.folder.join("key.txt"), "sk-not-a-real-key").unwrap();
         app.fake.link(&app.folder);
@@ -251,16 +255,28 @@ fn with_nothing_before_the_app_the_task_is_for_the_home_screen() {
 }
 
 /// They have said it, and go home by themselves at the same time. From there, the finger that was to take the app away brings it back.
+fn go_home_as_it_leaves(answers_ms: f64) {
+    let app = App::open(notes);
+    app.phone().answers_ms = answers_ms;
+    app.phone().before_the_next_order(|phone| {
+        phone.answers_ms = 0.0;
+        phone.open(HOME);
+    });
+    app.task(PRESS_SAFARI);
+    let end = app.until("an end", |told| told["what"] == "screen" && told["active"] == false && told["title"] != "Ready");
+    assert_eq!(end["title"], "Done", "{end:#}");
+    assert!(app.fake.done().ends_with(&["home".into(), "tap Safari".into()]), "{:?}", app.fake.done());
+}
+
 #[test]
 fn it_is_not_the_person_who_opens_it_while_it_leaves() {
-    alone("ios::tests::it_is_not_the_person_who_opens_it_while_it_leaves", || {
-        let app = App::open(notes);
-        app.phone().before_the_next_order(|phone| phone.open(HOME));
-        app.task(PRESS_SAFARI);
-        let end = app.until("an end", |told| told["what"] == "screen" && told["active"] == false && told["title"] != "Ready");
-        assert_eq!(end["title"], "Done", "{end:#}");
-        assert!(app.fake.done().ends_with(&["home".into(), "tap Safari".into()]), "{:?}", app.fake.done());
-    });
+    alone("ios::tests::it_is_not_the_person_who_opens_it_while_it_leaves", || go_home_as_it_leaves(0.0));
+}
+
+/// Before it puts a finger, the hand is asked whether the app is still in front, and it can be busy.
+#[test]
+fn nor_when_the_hand_takes_its_time() {
+    alone("ios::tests::nor_when_the_hand_takes_its_time", || go_home_as_it_leaves(1_200.0));
 }
 
 #[test]
@@ -452,6 +468,8 @@ fn without_a_hand_it_says_so_and_finds_it_once_it_is_there() {
     });
 }
 
+const SUSPENDED: &str = "iOS does not let it go on when you leave the app. With Hands-free on, it can.";
+
 #[test]
 fn a_hand_that_cannot_keep_it_awake_is_told() {
     alone("ios::tests::a_hand_that_cannot_keep_it_awake_is_told", || {
@@ -459,11 +477,35 @@ fn a_hand_that_cannot_keep_it_awake_is_told() {
         app.fake.link(&app.folder);
         app.start();
         let hand = app.until("the hand", |told| told["what"] == "hand" && told["ready"] == true);
-        assert_eq!(hand["awake"], false);
+        assert_eq!((&hand["awake"], &hand["why"]), (&json!(false), &json!(SUSPENDED)));
         // It can have been only for a moment, and nobody has to open the app again.
         app.phone().keeps_none = false;
-        app.until("that it can", |told| told["what"] == "hand" && told["ready"] == true && told["awake"] == true);
+        let hand = app.until("that it can", |told| told["what"] == "hand" && told["ready"] == true && told["awake"] == true);
+        assert_eq!(hand["why"], Value::Null);
         assert_eq!(app.logged("phone_awake").iter().map(|line| line["is"].clone()).collect::<Vec<_>>(), [json!(false), json!(true)]);
+    });
+}
+
+/// iOS would suspend it with the task half way, and the phone would say that it goes on. An app that listens all the time is not suspended.
+#[test]
+fn what_would_be_left_half_way_does_not_begin() {
+    alone("ios::tests::what_would_be_left_half_way_does_not_begin", || {
+        let openai = openai("", "click 340 82");
+        let app = App::that_hears_in(&openai, |phone| {
+            notes(phone);
+            phone.keeps_none = true;
+        });
+        for asked in [json!({"what": "task", "text": "Press Done"}), json!({"what": "talk", "is": "pressed"}), json!({"what": "continue"})] {
+            assert_eq!(ask(asked), json!({"wrong": "awake", "message": SUSPENDED}));
+        }
+        ask(json!({"what": "talk", "is": "released"}));
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!((app.fake.done(), app.phone().app().id.as_str()), (Vec::new(), OWN), "{:#?}", app.told());
+
+        assert_eq!(ask(json!({"what": "listen", "is": true})), json!({}));
+        assert_eq!(ask(json!({"what": "task", "text": "Press Done"})), json!({}));
+        app.shows("Done");
+        assert_eq!(app.fake.done(), ["app of before", "tap Done"]);
     });
 }
 
@@ -576,7 +618,7 @@ fn to_come_back_before_it_is_understood_drops_what_was_said() {
         ask(json!({"what": "talk", "is": "released"}));
         assert!(app.fake.wait_for(|phone| phone.app().id == NOTES), "it has words already, and goes away: {:?}", app.fake.done());
 
-        std::thread::sleep(Duration::from_millis(800));
+        std::thread::sleep(Duration::from_millis(1_200));
         app.phone().open(OWN);
         std::thread::sleep(Duration::from_millis(3_000));
         assert_eq!((app.fake.done(), app.phone().app().id.as_str()), (vec!["app of before".into()], OWN), "{:#?}", app.told());
@@ -701,6 +743,71 @@ fn told_to_stop_with_nothing_to_do_it_stops_listening() {
     });
 }
 
+/// A phone in a pocket has no conversation open with nobody at the other end.
+#[test]
+fn it_is_ready_to_hear_only_while_it_is_in_front() {
+    alone("ios::tests::it_is_ready_to_hear_only_while_it_is_in_front", || {
+        let openai = openai_that(vec!["click 340 82"], |what, _| match what {
+            Sound::Comes => Vec::new(),
+            Sound::Ends => vec![closed(1), all(1, "Press the button that says Done")],
+        });
+        let app = App::that_hears(&openai);
+        let voices_are = |how_many: usize| {
+            let until = Instant::now() + LONG;
+            // That of the model is always there.
+            while openai.seen.open.load(Ordering::SeqCst) != 1 + how_many {
+                assert!(Instant::now() < until, "{how_many}: {:?} {:?}", openai.seen.open, openai.seen.paths);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        voices_are(1);
+        app.phone().open(NOTES);
+        voices_are(0);
+
+        // Whoever listens all the time does it from anywhere, with one more for what is said meanwhile. Once it is off, there is nothing again.
+        app.phone().open(OWN);
+        ask(json!({"what": "listen", "is": true}));
+        voices_are(2);
+        app.phone().open(NOTES);
+        std::thread::sleep(Duration::from_millis(300));
+        voices_are(2);
+        ask(json!({"what": "stop"}));
+        voices_are(0);
+        std::thread::sleep(Duration::from_millis(500));
+        voices_are(0);
+
+        app.phone().open(OWN);
+        voices_are(1);
+        ask(json!({"what": "talk", "is": "pressed"}));
+        std::thread::sleep(Duration::from_millis(500));
+        ask(json!({"what": "talk", "is": "released"}));
+        app.shows("Done");
+        assert_eq!(app.fake.done(), ["app of before", "tap Done"]);
+    });
+}
+
+/// Here there is none. In a phone, iOS does not give it.
+#[test]
+fn a_microphone_that_does_not_open_says_what_it_can_be() {
+    alone("ios::tests::a_microphone_that_does_not_open_says_what_it_can_be", || {
+        let openai = openai("", "");
+        let app = App::closed(&format!("api_url = {}\nmemory = no\n", openai.base), notes);
+        std::fs::write(app.folder.join("key.txt"), "sk-not-a-real-key").unwrap();
+        app.fake.link(&app.folder);
+        app.start();
+        app.until("the hand", |told| told["what"] == "hand" && told["ready"] == true);
+        for (asked, said) in [
+            (json!({"what": "listen", "is": true}), "Hands-free did not start: WHY."),
+            (json!({"what": "talk", "is": "pressed"}), "The microphone did not start: WHY. You can type the task."),
+        ] {
+            app.mark();
+            ask(asked);
+            let said = said.replace("WHY", "a call may be using the microphone, or you have not let the app listen");
+            app.until(&said, |told| told["detail"] == said.as_str() && told["hands_free"] == false);
+        }
+    });
+}
+
 /// They are in another app, and would go on talking to nobody.
 #[test]
 fn if_it_does_not_listen_any_more_it_says_so() {
@@ -711,7 +818,38 @@ fn if_it_does_not_listen_any_more_it_says_so() {
         ask(json!({"what": "listen", "is": true}));
         let last = app.until("the end", |told| told["ends"] == 1);
         assert_eq!((&last["hands_free"], &last["open"], &last["ready"]), (&json!(false), &json!(false), &json!(false)), "{last:#}");
-        assert_eq!((&last["title"], &last["detail"]), (&json!("Ready"), &json!("Hands-free stopped. You can type the task.")));
+        assert_eq!((&last["title"], &last["detail"]), (&json!("Ready"), &json!("Hands-free stopped. Turn it on again when you want.")));
+    });
+}
+
+/// A call takes the microphone away, and nobody has touched anything. What it was doing goes on.
+#[test]
+fn if_the_microphone_is_taken_away_it_says_so_too() {
+    alone("ios::tests::if_the_microphone_is_taken_away_it_says_so_too", || {
+        let openai = openai("", "wait 800");
+        let app = App::that_hears(&openai);
+        assert_eq!(ask(json!({"what": "deafened"})), json!({}), "it was not listening");
+        for times in 1..3 {
+            app.mark();
+            ask(json!({"what": "listen", "is": true}));
+            app.shows("Listening");
+            if times == 2 {
+                ask(json!({"what": "task", "text": "wait a moment"}));
+                app.shows("Checking");
+            }
+            assert_eq!(ask(json!({"what": "deafened"})), json!({}));
+            let now = ask(json!({"what": "screen"}));
+            assert_eq!((&now["hands_free"], &now["working"], &now["open"]), (&json!(false), &json!(times == 2), &json!(times == 2)), "{now:#}");
+            let last = app.until("the end", |told| told["ends"] == times);
+            let title = if times == 1 { "Ready" } else { "No action taken" };
+            assert_eq!((&last["title"], &last["working"], &last["detail"]), (&json!(title), &json!(false), &json!("Hands-free stopped. Turn it on again when you want.")));
+        }
+        // It is of that time only.
+        app.mark();
+        ask(json!({"what": "task", "text": "wait once more"}));
+        assert_eq!(app.shows("No action taken"), Value::Null);
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(ask(json!({"what": "screen"}))["ends"], 3);
     });
 }
 

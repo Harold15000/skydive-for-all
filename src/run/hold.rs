@@ -2,6 +2,7 @@
 //! meantime, unless hands-free has its own. Port of `HoldToTalk` from OVC (MIT, commit f343f64). Input is held in the
 //! watcher thread; the microphone opens in its own thread, so it works even while the interface is busy.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -33,6 +34,7 @@ enum Work {
     Gesture(TalkGesture, f64, Option<u64>),
     HandOver(mpsc::Sender<()>),
     KeepReady,
+    Rest,
 }
 
 pub struct HoldToTalk {
@@ -44,6 +46,8 @@ pub struct HoldToTalk {
     queue: Mutex<Option<mpsc::Sender<Work>>>,
     /// The request that enabled hands-free. Its microphone hears everything, so the key does not open another.
     hands_free: Mutex<Option<u64>>,
+    /// The user can press it now. If not, no connection waits for them.
+    is_at_hand: AtomicBool,
     worker: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -58,6 +62,7 @@ impl HoldToTalk {
             notify,
             queue: Mutex::new(Some(tx.clone())),
             hands_free: Mutex::new(None),
+            is_at_hand: AtomicBool::new(true),
             worker: Mutex::new(None),
         });
         let weak = Arc::downgrade(&hold);
@@ -79,10 +84,14 @@ impl HoldToTalk {
                         }
                         Work::KeepReady => {
                             let Some(me) = weak.upgrade() else { return };
-                            if !me.is_hands_free() {
+                            if !me.is_hands_free() && me.is_at_hand.load(Ordering::SeqCst) {
                                 let may = me.may_listen.clone();
                                 input.keep_ready(move || may());
                             }
+                        }
+                        Work::Rest => {
+                            input.retire();
+                            is_open = false;
                         }
                     }
                 }
@@ -132,6 +141,12 @@ impl HoldToTalk {
         if ended {
             self.send(Work::KeepReady);
         }
+    }
+
+    /// Whether the user has where to press it: in a phone, only while the app is in front. A phrase already released is still delivered.
+    pub fn set_at_hand(&self, is: bool) {
+        self.is_at_hand.store(is, Ordering::SeqCst);
+        self.send(if is { Work::KeepReady } else { Work::Rest });
     }
 
     fn is_hands_free(&self) -> bool {

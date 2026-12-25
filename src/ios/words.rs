@@ -19,6 +19,15 @@ const OTHERS: &[([&str; 2], [&str; 2])] = &[
         ["Add your OpenAI API key to start: click here and choose Settings.", "Add your OpenAI API key in Settings to start."],
         ["Falta tu clave de OpenAI: haz clic aquí y ponla en Ajustes.", "Para empezar, pon tu clave de OpenAI en Ajustes."],
     ),
+    (
+        ["Could not open the microphone", "a call may be using the microphone, or you have not let the app listen"],
+        ["No se pudo abrir el micrófono", "puede que una llamada use el micrófono, o que no dejes escuchar a la app"],
+    ),
+    // Whoever was talking to it from another app wants that again, not to write.
+    (["Hands-free stopped. You can type the task.", "Hands-free stopped. Turn it on again when you want."], [
+        "Manos libres se paró. Puedes escribir la tarea.",
+        "Manos libres se paró. Enciéndelo otra vez cuando quieras.",
+    ]),
     (["You clicked.", "You came back to the app."], ["Hiciste clic.", "Volviste a la app."]),
     (["You pressed Esc.", "You came back to the app."], ["Pulsaste Esc.", "Volviste a la app."]),
     (["Stopped: the computer is locked, and nothing is typed on the lock screen.", "The iPhone is locked, or its notices are open."], [
@@ -84,6 +93,14 @@ pub fn of_the_phone(text: &str, lang: Locale, key: &str) -> String {
 pub fn of_the_hand(trouble: &Trouble, lang: Locale) -> String {
     let told = crate::phone::sentence(&lang.diagnostic(&trouble.for_user()));
     of_the_phone(&told, lang, "")
+}
+
+/// Why it begins nothing, if iOS does not let it go on behind other apps.
+pub fn suspended(lang: Locale) -> &'static str {
+    lang.text(
+        "iOS does not let it go on when you leave the app. With Hands-free on, it can.",
+        "iOS no la deja seguir cuando sales de la app. Con Manos libres puesto, sí puede.",
+    )
 }
 
 /// What somebody has said, and not the app.

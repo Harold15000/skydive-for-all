@@ -22,9 +22,9 @@ final class Delegate: NSObject, UIApplicationDelegate {
         // Whoever is on a call does not talk to it. Afterwards they turn it on again.
         when(AVAudioSession.interruptionNotification) { notice in
             guard notice.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue else { return }
-            engine.release(isCancelled: true)
-            if engine.doing.handsFree { Task { await engine.listen(false) } }
+            engine.deafen()
         }
+        when(AVAudioSession.mediaServicesWereResetNotification) { _ in engine.deafen() }
         return true
     }
 

@@ -169,6 +169,13 @@ impl Run {
         self.voice().as_ref().map(|v| v.hold.clone())
     }
 
+    /// Whether the user has where to press the talk key now.
+    pub fn set_at_hand(&self, is: bool) {
+        if let Some(hold) = self.hold() {
+            hold.set_at_hand(is);
+        }
+    }
+
     pub fn has_voice(&self) -> bool {
         self.voice().is_some()
     }

@@ -184,6 +184,10 @@ fn heard_line(text: &str) -> String {
     ui().quote(&format!("…{tail}"))
 }
 
+fn voice_lost() -> &'static str {
+    ui().text("Hands-free stopped. You can type the task.", "Manos libres se paró. Puedes escribir la tarea.")
+}
+
 /// How a task ended, for whoever sent it from outside.
 fn result_of(e: &Event) -> Value {
     let end = match e.kind {
@@ -681,7 +685,9 @@ impl Shell {
             if e.kind == EventKind::Posted {
                 s.acted_at = now_ms();
             }
-            if e.kind.is_terminal() || matches!(e.kind, EventKind::Instruction | EventKind::Told) {
+            // That nobody listens any more is still news when the task that was under way ends.
+            let is_news = e.kind.is_terminal() && s.notice.as_deref() == Some(voice_lost());
+            if !is_news && (e.kind.is_terminal() || matches!(e.kind, EventKind::Instruction | EventKind::Told)) {
                 s.notice = None;
             }
             // A handoff for a new task is not its end: the end is that of the new one.
@@ -857,11 +863,32 @@ impl Shell {
             VoiceStatus::Failed => {
                 s.hands_free = false;
                 s.hud.voice(false);
-                let notice = ui().text("Hands-free stopped. You can type the task.", "Manos libres se paró. Puedes escribir la tarea.");
-                s.notice = Some(notice.into());
+                s.notice = Some(voice_lost().into());
             }
         }
         self.show(&mut s);
+    }
+
+    /// Whether the user has where to press the talk key now.
+    pub fn set_at_hand(&self, is: bool) {
+        if let Some(run) = self.run() {
+            run.set_at_hand(is);
+        }
+    }
+
+    /// The system has given the microphone of hands-free to something else. It is told as when the voice is lost: it is not the
+    /// user who turns it off.
+    pub fn lose_hands_free(&self) {
+        let Some(run) = self.run() else { return };
+        let request = {
+            let s = self.lock();
+            if !s.hands_free {
+                return;
+            }
+            s.hands_request
+        };
+        self.hands_free_status(VoiceStatus::Failed, request);
+        run.stop_voice();
     }
 
     /// Turns hands-free on or off. With the app on hold, or before its voice is back, it listens to nothing: it is for when

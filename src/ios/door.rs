@@ -17,8 +17,7 @@ pub struct SkydiveHost {
     /// It goes in each call, as it came.
     pub context: *mut c_void,
     pub told: extern "C" fn(*mut c_void, *const c_char),
-    /// 0: it is there. 1: the person does not allow it. Any other number: not now, since something else has it.
-    pub microphone: extern "C" fn(*mut c_void, bool) -> i32,
+    pub microphone: extern "C" fn(*mut c_void, bool) -> bool,
     pub keep_key: extern "C" fn(*mut c_void, *const c_char) -> bool,
 }
 
@@ -36,13 +35,8 @@ impl Host for SkydiveHost {
         (self.told)(self.context, written(&what.to_string()).as_ptr());
     }
 
-    fn microphone(&self, on: bool) -> Result<(), String> {
-        let why = match (self.microphone)(self.context, on) {
-            0 => return Ok(()),
-            1 => ("iOS does not let the app listen. Allow it in the settings of the iPhone", "iOS no deja escuchar a la app. Permítelo en los ajustes del iPhone"),
-            _ => ("something else is using it now, such as a call", "ahora lo usa otra cosa, como una llamada"),
-        };
-        Err(ui().text(why.0, why.1).into())
+    fn microphone(&self, on: bool) -> bool {
+        (self.microphone)(self.context, on)
     }
 
     fn keep_key(&self, key: &str) -> bool {

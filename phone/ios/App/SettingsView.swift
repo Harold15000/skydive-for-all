@@ -334,7 +334,7 @@ private struct AboutView: View {
     var body: some View {
         List {
             Section("How it works") {
-                Text("It goes back to the app that you were in, looks at the screen and touches it as you would. To stop it, open this app, or press Stop in its activity at the top of the screen.")
+                Text("It goes back to the app that you were in or, on an iPhone with a home button, to the home screen. There it looks at the screen and touches it as you would. To stop it, open this app: to touch its activity, at the top of the screen, is enough.")
                 Text("What touches the screen is the hand, another app that you start from your Mac. When the iPhone restarts, start it again.")
                 Text("What is on the screen, except what is said below, goes to OpenAI with your key, and nowhere else.")
             }

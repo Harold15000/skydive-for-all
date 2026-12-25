@@ -29,14 +29,16 @@ impl Microphone {
 
 impl AudioSource for Microphone {
     fn start(&self, sink: Box<dyn Fn(Option<Vec<u8>>) + Send + Sync>) -> Result<(), String> {
-        self.host.microphone(true)?;
+        if !self.host.microphone(true) {
+            return Err("iOS does not give the microphone to the app".into());
+        }
         self.queue.start(sink).inspect_err(|_| {
-            let _ = self.host.microphone(false);
+            self.host.microphone(false);
         })
     }
 
     fn stop(&self) {
         self.queue.stop();
-        let _ = self.host.microphone(false);
+        self.host.microphone(false);
     }
 }
