@@ -176,6 +176,7 @@ mod tests {
     use super::super::bench::{self, ROWS, bench, bench_with};
     use super::super::fake::Item;
     use super::*;
+    use crate::core::clock::sleep_ms;
     use crate::core::rejection::Rejection;
 
     const HIGH: f64 = 874.0;
@@ -366,6 +367,19 @@ mod tests {
         bench.does("scroll 200 500 down 5");
         assert!(bench.done().is_empty() && bench.fake.orders().is_empty());
         assert_eq!(bench.run("scroll 200 500 down 5").reason(), Some(Rejection::Unavailable));
+    }
+
+    /// Where it can is asked of the phone before, and that can take a while.
+    #[test]
+    fn a_scroll_that_is_stopped_while_it_looks_for_where_to_begin_does_not() {
+        let mut bench = bench_with(|phone| {
+            phone.show((0..4).map(|n| Item::button(&format!("Button {n}"), [0.0, 480.0 - 48.0 * f64::from(n), 402.0, 48.0])).collect());
+            phone.answers_ms = 150.0;
+        });
+        bench.does("scroll 200 500 down 5");
+        sleep_ms(60.0);
+        bench.gate.advance(false, true);
+        assert!(bench.done().is_empty() && bench.fake.orders().is_empty());
     }
 
     /// There was only a list without rows, and it is still there.

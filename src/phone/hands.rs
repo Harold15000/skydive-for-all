@@ -233,6 +233,10 @@ impl Hands {
     fn add(&self, order: Order, waits: f64) {
         let entry = Entry::new(order, waits);
         let mut queue = self.shared.queue();
+        // It counted on what has just gone wrong, and whoever asks for more is told so.
+        if queue.failed.is_some() {
+            return;
+        }
         if !queue.waiting.back_mut().is_some_and(|last| last.takes_in(&entry)) {
             queue.waiting.push_back(entry);
         }
@@ -395,7 +399,8 @@ fn work(shared: &Shared, link: &Link, log: &Log) {
         queue.doing = queue.waiting.pop_front();
         let Some(entry) = queue.doing.clone() else { continue };
         drop(queue);
-        let told = link.order(&entry.order);
+        // Before some orders the phone is asked things, and by then nobody may want it any more.
+        let told = link.order_if(&entry.order, || !shared.queue().doing.as_ref().is_some_and(|doing| doing.is_forgotten));
         note(log, &entry, now, &told);
         queue = shared.queue();
         queue.end(told);
@@ -584,6 +589,10 @@ mod tests {
         assert_eq!((fake.done().len(), fake.orders().len()), (0, 1));
         let last = hands.last().unwrap();
         assert!(last.done.is_some() && last.opens.is_none(), "the last one is the one that failed: {last:?}");
+        // Nor is what comes before anybody knows of it.
+        hands.put(Order::Home);
+        assert!(hands.rest(false, LONG));
+        assert_eq!(fake.orders().len(), 1);
         let failed = hands.take_trouble().unwrap();
         assert!(!failed.writes && Some(failed.at) == last.done);
         assert_eq!(hands.take_trouble(), None, "it is told once");
