@@ -13,7 +13,7 @@ mod words;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -37,6 +37,8 @@ const STILL_THERE: Duration = Duration::from_millis(5_000);
 const TOLD_BY: Duration = Duration::from_millis(2_000);
 /// And when the phone has not, how long until it is asked again.
 const AGAIN: Duration = Duration::from_millis(250);
+/// Nobody sees that the app goes away and has it open again in less than this, since the phone began to take it away.
+const TOO_SOON: Duration = Duration::from_millis(700);
 
 /// What the app does for the engine.
 pub trait Host: Send + Sync {
@@ -97,12 +99,19 @@ struct Now {
     works: bool,
     /// What they said with the button is not a task yet.
     is_said: bool,
+    /// When the phone began to take the app away from the front, the last time.
+    left_at: Option<Instant>,
 }
 
 impl Now {
     /// What there is to do is behind the app.
     fn is_in_the_way(&self) -> bool {
         self.is_open && self.works && !self.is_held
+    }
+
+    /// If they had gone home by themselves, the finger that was to take the app away from there brings it back.
+    fn is_brought_back(&self) -> bool {
+        self.left_at.is_some_and(|at| at.elapsed() < TOO_SOON)
     }
 }
 
@@ -149,15 +158,19 @@ struct Shown {
 impl Shown {
     /// The shell has its lock taken.
     fn show(&self, screen: &Screen) {
+        let works = words::is_at_work(screen);
         let mut now = words::shown(screen, ui(), self.key);
         now["what"] = json!("screen");
+        // For as long as it is not over there is something to see or to stop from outside of the app. With a finger on the button nobody is there.
+        now["open"] = json!(works || screen.told || screen.hands_free || screen.active && !self.state.now().is_held);
         let mut last = lock(&self.last);
+        now["ends"] = json!(last["ends"].as_u64().unwrap_or_default() + u64::from(words::is_an_end(&last, &now)));
         if *last != now {
             self.host.told(&now);
             *last = now;
         }
         // The app knows it first: what it has to begin while it is in front, it has time to.
-        self.state.change(|now| (now.works, now.is_said) = (words::is_at_work(screen), screen.said));
+        self.state.change(|now| (now.works, now.is_said) = (works, screen.said));
     }
 
     fn last(&self) -> Value {
@@ -300,9 +313,9 @@ impl Engine {
     /// The person has opened the app, or has left it. Whoever opens it takes the phone back, as with a click on a computer: what it was doing can
     /// go on afterwards, and what they had just said is dropped. First that, and then the app is in front: there is nothing to go away for.
     fn front(&self, is: bool) {
-        if is {
-            let is_said = self.state.now().is_said;
-            self.session.shell.takeover(if is_said { Rejection::TakeoverEscape } else { Rejection::TakeoverClick });
+        let now = self.state.now();
+        if is && !now.is_brought_back() {
+            self.session.shell.takeover(if now.is_said { Rejection::TakeoverEscape } else { Rejection::TakeoverClick });
         }
         self.state.change(|now| (now.is_open, now.times) = (is, now.times + u64::from(is)));
     }
@@ -312,6 +325,7 @@ impl Engine {
     fn leave_the_front(&self) {
         loop {
             self.state.wait_until(Now::is_in_the_way);
+            self.state.change(|now| now.left_at = Some(Instant::now()));
             let most = if self.leaves.leave() { TOLD_BY } else { AGAIN };
             self.state.wait_while(most, Now::is_in_the_way);
         }

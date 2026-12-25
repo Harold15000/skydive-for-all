@@ -36,6 +36,7 @@ struct Home: View {
             }
         }
         .sheet(isPresented: $isInSettings) { SettingsView() }
+        .alert(engine.refused ?? "", isPresented: Binding { engine.refused != nil } set: { if !$0 { engine.refused = nil } }) {}
         .sensoryFeedback(.impact, trigger: engine.isHeld) { _, isHeld in isHeld }
     }
 
@@ -63,23 +64,28 @@ struct Home: View {
         if engine.settings?.key.is == Settings.Key.Kind.none {
             Button("Add the key", systemImage: "key.fill") { isInSettings = true }.buttonStyle(.borderedProminent)
         }
-        if engine.canListen, Sound.isAllowed == false {
-            Button("Let it listen", systemImage: "mic.slash.fill") { openURL(URL(string: UIApplication.openSettingsURLString)!) }
-                .buttonStyle(.bordered)
-        }
+        if engine.canListen, engine.isHeard == false { permit("Let it listen", "mic.slash.fill") }
+        if engine.canAct, !engine.isSeen { permit("Let it show what it does", "eye.slash.fill") }
+    }
+
+    /// In the settings of iOS, on the page of the app.
+    private func permit(_ what: LocalizedStringKey, _ icon: String) -> some View {
+        Button(what, systemImage: icon) { openURL(URL(string: UIApplication.openSettingsURLString)!) }.buttonStyle(.bordered)
     }
 
     private var controls: some View {
         VStack(spacing: 16) {
             if !isWriting {
                 HStack(alignment: .top) {
-                    side("Hands-free", engine.doing.handsFree ? "waveform.circle.fill" : "waveform.circle", isThere: engine.canListen) {
-                        Task { await engine.listen(!engine.doing.handsFree) }
+                    // To turn it off it needs nothing.
+                    let isOn = engine.doing.handsFree
+                    side("Hands-free", isOn ? "waveform.circle.fill" : "waveform.circle", isThere: isOn || engine.canListen) {
+                        Task { await engine.listen(!isOn) }
                     }
-                    .accessibilityAddTraits(engine.doing.handsFree ? .isSelected : [])
+                    .accessibilityAddTraits(isOn ? .isSelected : [])
                     TalkButton()
                     if engine.doing.resumable {
-                        side("Go on", "play.circle", isThere: engine.isReady) { engine.resume() }
+                        side("Go on", "play.circle", isThere: engine.canAct) { engine.resume() }
                     } else {
                         side("Stop", "stop.circle", isThere: engine.doing.active) { engine.stop() }
                     }
@@ -125,7 +131,7 @@ struct Home: View {
         .padding(.top, 20)
     }
 
-    private var canSend: Bool { engine.isReady && !task.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var canSend: Bool { engine.canAct && !task.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     private func send() {
         guard canSend else { return }
@@ -151,9 +157,9 @@ struct TalkButton: View {
                 .background(engine.isHeld ? Tone.warning.light : .teal, in: .circle)
                 .scaleEffect(engine.isHeld ? 1.12 : 1)
                 .animation(.snappy(duration: 0.15), value: engine.isHeld)
-                .opacity(engine.canListen ? 1 : 0.35)
+                .opacity(isThere ? 1 : 0.35)
                 .contentShape(.circle)
-                .gesture(touch, isEnabled: engine.canListen)
+                .gesture(touch, isEnabled: isThere)
                 .onChange(of: isTouched) { _, isTouched in
                     if isTouched {
                         isLifted = false
@@ -168,10 +174,17 @@ struct TalkButton: View {
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Talk")
+        .accessibilityValue(engine.isHeld ? Text("Listening") : Text(verbatim: ""))
         .accessibilityHint("Activate it, talk, and activate it again.")
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { engine.isHeld ? engine.release(isCancelled: false) : engine.press() }
+        .disabled(!isThere)
+        // Another finger has gone to write, and this one is on nothing.
+        .onDisappear { engine.release(isCancelled: true) }
     }
+
+    /// What is being said is not lost because the hand does not answer for a moment.
+    private var isThere: Bool { engine.canListen || engine.isHeld }
 
     private var touch: some Gesture {
         DragGesture(minimumDistance: 0)

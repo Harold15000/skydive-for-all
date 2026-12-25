@@ -11,9 +11,7 @@ enum Sound {
         }
     }
 
-    static func ask() {
-        AVAudioApplication.requestRecordPermission { _ in }
-    }
+    static func ask() async { _ = await AVAudioApplication.requestRecordPermission() }
 
     /// What `microphone` answers in `Engine.h`.
     static func take(_ isOn: Bool) -> Int32 {

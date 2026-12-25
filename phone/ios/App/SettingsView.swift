@@ -5,14 +5,17 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     /// What there is to say of the last change.
     @State private var said = ""
+    /// The key is being tried, or a limit is being written. Neither is in place yet, and whoever left now would think that it is.
+    @State private var isTrying = false
+    @FocusState private var isLimiting: Bool
 
     var body: some View {
         NavigationStack {
             Form {
                 if let settings = engine.settings {
-                    KeySection(key: settings.key.is, change: change)
+                    KeySection(key: settings.key.is, isTrying: $isTrying, change: change)
                     voice(settings.voice)
-                    SpendingSection(spending: settings.spending, change: change)
+                    SpendingSection(spending: settings.spending, isWriting: $isLimiting, change: change)
                     Section {
                         Picker("Steps per task", selection: value(settings.general.steps, "steps")) {
                             ForEach(settings.general.stepsChoices, id: \.count) { Text($0.name).tag($0.count) }
@@ -40,9 +43,13 @@ struct SettingsView: View {
             }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .toolbar {
+                // While a limit is written, its own are there.
+                if !isLimiting { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.disabled(isTrying) } }
+            }
             .alert(said, isPresented: Binding { !said.isEmpty } set: { if !$0 { said = "" } }) {}
         }
+        .interactiveDismissDisabled(isTrying || isLimiting)
         .onAppear { engine.read() }
     }
 
@@ -75,9 +82,11 @@ struct SettingsView: View {
 
     /// Whether it is in place.
     @discardableResult
-    private func change(_ name: String, _ value: Any) async -> Bool {
+    private func change(_ name: String, _ value: @autoclosure @escaping () -> Any) async -> Bool {
         do {
-            said = try await engine.change(name, to: value)
+            let news = try await engine.change(name, to: value())
+            // What was wrong with the one before is still to be read.
+            if !news.isEmpty { said = news }
             return true
         } catch {
             said = error.localizedDescription
@@ -86,13 +95,14 @@ struct SettingsView: View {
     }
 }
 
-typealias Change = (String, Any) async -> Bool
+typealias Change = (String, @autoclosure @escaping () -> Any) async -> Bool
 
 private struct KeySection: View {
     let key: Settings.Key.Kind
+    /// OpenAI is being asked whether it is good.
+    @Binding var isTrying: Bool
     let change: Change
     @State private var written = ""
-    @State private var isAsking = false
 
     var body: some View {
         Section {
@@ -104,7 +114,7 @@ private struct KeySection: View {
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
                         .onSubmit(save)
-                    if isAsking { ProgressView() } else { Button("Save", action: save).fixedSize().disabled(written.isEmpty) }
+                    if isTrying { ProgressView() } else { Button("Save", action: save).fixedSize().disabled(written.isEmpty) }
                 }
             }
         } header: {
@@ -123,20 +133,21 @@ private struct KeySection: View {
     }
 
     private func save() {
-        guard !written.isEmpty, !isAsking else { return }
-        isAsking = true
+        let tried = written
+        guard !tried.isEmpty, !isTrying else { return }
+        isTrying = true
         Task {
-            if await change("key", written) { written = "" }
-            isAsking = false
+            if await change("key", tried), written == tried { written = "" }
+            isTrying = false
         }
     }
 }
 
 private struct SpendingSection: View {
     let spending: Settings.Spending
+    let isWriting: FocusState<Bool>.Binding
     let change: Change
     @State private var limit = ""
-    @FocusState private var isWriting: Bool
 
     var body: some View {
         Section {
@@ -145,8 +156,14 @@ private struct SpendingSection: View {
                 TextField("Without limit", text: $limit)
                     .keyboardType(.decimalPad)
                     .multilineTextAlignment(.trailing)
-                    .focused($isWriting)
-                if isWriting { Button("Save", action: save) }
+                    .focused(isWriting)
+                    // Its keyboard has no key to end with, and covers what is next to the field.
+                    .toolbar {
+                        if isWriting.wrappedValue {
+                            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { isWriting.wrappedValue = false } }
+                            ToolbarItem(placement: .confirmationAction) { Button("Save", action: save) }
+                        }
+                    }
             }
         } header: {
             Text("What it spends on OpenAI")
@@ -154,7 +171,7 @@ private struct SpendingSection: View {
             Text("By its own count, in dollars. When it reaches the limit it stops acting and tells you.")
         }
         .onChange(of: spending.limit, initial: true) { limit = written }
-        .onChange(of: isWriting) { _, isWriting in if !isWriting { limit = written } }
+        .onChange(of: isWriting.wrappedValue) { _, isWriting in if !isWriting { limit = written } }
     }
 
     private var written: String {
@@ -165,7 +182,7 @@ private struct SpendingSection: View {
         let new = limit.isEmpty ? "0" : limit
         Task {
             _ = await change("limit", new)
-            isWriting = false
+            isWriting.wrappedValue = false
         }
     }
 }
@@ -179,9 +196,9 @@ private struct LanguagesView: View {
     @Environment(Engine.self) private var engine
     let voice: Settings.Voice
     let change: Change
+    private var chosen: Settings.Voice { engine.settings?.voice ?? voice }
 
     var body: some View {
-        let chosen = engine.settings?.voice ?? voice
         List {
             Section {
                 row("Automatic", isOn: chosen.auto) { [] }
@@ -201,6 +218,7 @@ private struct LanguagesView: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
+    /// `languages`: which ones there will be, worked out when its turn comes.
     private func row(_ name: LocalizedStringKey, isOn: Bool, _ languages: @escaping () -> [String]) -> some View {
         Button {
             Task { _ = await change("voice_languages", languages()) }
@@ -220,34 +238,34 @@ private struct WordsView: View {
     let words: [String]
     let change: Change
     @State private var new = ""
+    private var kept: [String] { engine.settings?.voice.words ?? words }
 
     var body: some View {
-        let words = engine.settings?.voice.words ?? words
         List {
             Section {
                 HStack {
-                    TextField("New name", text: $new).autocorrectionDisabled().onSubmit { add(to: words) }
-                    Button("Add") { add(to: words) }.disabled(new.isEmpty)
+                    TextField("New name", text: $new).autocorrectionDisabled().onSubmit(add)
+                    Button("Add", action: add).disabled(new.isEmpty)
                 }
             } footer: {
                 Text("People, projects or brands, as you write them.")
             }
             Section {
-                ForEach(words, id: \.self) { Text($0) }.onDelete { gone in
-                    var left = words
-                    left.remove(atOffsets: gone)
-                    Task { _ = await change("words", left) }
+                ForEach(kept, id: \.self) { Text($0) }.onDelete { places in
+                    let gone = places.map { kept[$0] }
+                    Task { _ = await change("words", kept.filter { !gone.contains($0) }) }
                 }
             }
         }
         .navigationTitle("Names it should recognize")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar { if !words.isEmpty { EditButton() } }
+        .toolbar { if !kept.isEmpty { EditButton() } }
     }
 
-    private func add(to words: [String]) {
-        guard !new.isEmpty else { return }
-        Task { if await change("words", words + [new]) { new = "" } }
+    private func add() {
+        let added = new
+        guard !added.isEmpty else { return }
+        Task { if await change("words", kept + [added]), new == added { new = "" } }
     }
 }
 

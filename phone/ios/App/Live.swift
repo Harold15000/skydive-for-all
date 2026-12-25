@@ -1,84 +1,96 @@
 import ActivityKit
 import Foundation
 
-/// The activity of iOS that says what it does while another app is in front, with a button to stop it.
+/// The activity of iOS that says what it does while another app is in front, with a button to stop it. There is one for as long as the engine says
+/// that it is not over.
 @MainActor
 final class Live {
-    var isInFront = false
+    /// What the engine said last.
+    private var doing = Doing()
+    private var isInFront = false
     private var activity: Activity<DoingAttributes>?
-    private var shown = Doing()
-    /// The last thing that was asked for the activity: they go one after the other.
+    /// What is asked of iOS goes in its order.
     private var last: Task<Void, Never>?
-    private var pulse: Timer?
+    /// While it is not over, to say that the app is still there. Afterwards, to take away what has been read.
+    private var timer: Timer?
 
-    /// How long the end stays: in the island, to be read, and on the locked screen.
-    private static let staysInTheIsland = Duration.seconds(6)
+    /// How long the end stays, in seconds: in the island, to be read, and on the locked screen.
+    private static let staysInTheIsland = 6.0
     private static let staysOnTheLock = 10.0 * 60
     /// If the app is not there any more nobody ends its activity, which says so by itself when it has heard nothing for this long. For iOS it is
     /// never less.
     private static let isTrueFor = 120.0
 
+    /// Whether the person lets there be one.
+    static var isAllowed: Bool { ActivityAuthorizationInfo().areActivitiesEnabled }
+
     /// Those of a time before, if iOS closed the app with one half way.
     func clean() {
-        last = Task { await Live.endAll() }
+        let old = Activity<DoingAttributes>.activities
+        then { for one in old { await one.end(nil, dismissalPolicy: .immediate) } }
     }
 
     /// The app is being closed, and in a moment there will be nobody to do it.
     nonisolated static func close() {
         let done = DispatchSemaphore(value: 0)
         Task.detached {
-            await endAll()
+            for one in Activity<DoingAttributes>.activities { await one.end(nil, dismissalPolicy: .immediate) }
             done.signal()
         }
         _ = done.wait(timeout: .now() + 2)
     }
 
-    nonisolated private static func endAll() async {
-        for one in Activity<DoingAttributes>.activities { await one.end(nil, dismissalPolicy: .immediate) }
+    /// The person has the app in front, or has left it.
+    func front(_ isIt: Bool) {
+        isInFront = isIt
+        if isIt { show() }
     }
 
-    /// Something is going to happen. iOS only lets it begin while the app is in front.
-    func begin(_ doing: Doing) {
-        guard activity == nil, isInFront, ActivityAuthorizationInfo().areActivitiesEnabled else { return }
-        shown = Doing(title: doing.title, tone: .accent, face: .thinking, active: true)
-        activity = try? Activity.request(attributes: DoingAttributes(), content: Live.content(shown))
-        pulse = Timer.scheduledTimer(withTimeInterval: Live.isTrueFor / 3, repeats: true) { _ in
-            MainActor.assumeIsolated { self.isStillThere() }
+    func follow(_ now: Doing) {
+        let now = now.short
+        guard now != doing else { return }
+        // Whoever is in another app learns how it ended.
+        let alert = now.ends != doing.ends && !isInFront ? Live.alert(now) : nil
+        doing = now
+        show(alert)
+    }
+
+    private func show(_ alert: AlertConfiguration? = nil) {
+        if doing.open {
+            if isThere { tell(alert) } else { begin() }
+            wait(Live.isTrueFor / 3, andAgain: true) { self.tell() }
+        } else if isInFront || doing.ready {
+            end(.immediate)
+        } else if activity != nil {
+            tell(alert)
+            wait(Live.staysInTheIsland, andAgain: false) { self.end(.after(.now + Live.staysOnTheLock)) }
         }
     }
 
-    private func isStillThere() {
-        guard let activity else { return }
-        let doing = shown
-        then { await activity.update(Live.content(doing)) }
+    /// The person can take it away, and iOS does after some hours.
+    private var isThere: Bool { activity?.activityState == .active || activity?.activityState == .stale }
+
+    /// iOS only lets it begin while the app is in front.
+    private func begin() {
+        guard isInFront, Live.isAllowed else { return }
+        activity = try? Activity.request(attributes: DoingAttributes(), content: content)
     }
 
-    func show(_ doing: Doing) {
+    private func tell(_ alert: AlertConfiguration? = nil) {
         guard let activity else { return }
-        let doing = doing.short
-        guard doing != shown else { return }
-        // It has just been asked for, and what is told is still of before.
-        if !shown.isWorking, !doing.active, !doing.handsFree { return end(with: doing) }
-        let isOver = shown.isWorking && !doing.isWorking
-        shown = doing
-        guard isOver else { return then { await activity.update(Live.content(doing)) } }
-        // Whoever is in another app learns how it ended.
-        let alert = isInFront ? nil : Live.alert(doing)
-        then { await activity.update(Live.content(doing), alertConfiguration: alert) }
-        if !doing.handsFree { end(with: doing) }
+        let content = content
+        then { await activity.update(content, alertConfiguration: alert) }
     }
 
-    /// It is no longer the one that is told of what happens, but it can still be read.
-    private func end(with doing: Doing) {
+    private func end(_ policy: ActivityUIDismissalPolicy) {
+        timer?.invalidate()
         guard let activity else { return }
         self.activity = nil
-        pulse?.invalidate()
-        let isRead = !isInFront && doing.face != .idle
-        then {
-            if isRead { try? await Task.sleep(for: Live.staysInTheIsland) }
-            await activity.end(ActivityContent(state: doing, staleDate: nil), dismissalPolicy: isRead ? .after(.now + Live.staysOnTheLock) : .immediate)
-        }
+        let content = content
+        then { await activity.end(content, dismissalPolicy: policy) }
     }
+
+    private var content: ActivityContent<Doing> { ActivityContent(state: doing, staleDate: doing.open ? .now + Live.isTrueFor : nil) }
 
     private func then(_ work: @escaping () async -> Void) {
         let before = last
@@ -88,8 +100,10 @@ final class Live {
         }
     }
 
-    private static func content(_ doing: Doing) -> ActivityContent<Doing> {
-        ActivityContent(state: doing, staleDate: .now + isTrueFor)
+    /// In the place of what was waited for until now.
+    private func wait(_ seconds: Double, andAgain: Bool, _ act: @escaping @MainActor () -> Void) {
+        timer?.invalidate()
+        timer = Timer.scheduledTimer(withTimeInterval: seconds, repeats: andAgain) { _ in MainActor.assumeIsolated { act() } }
     }
 
     private static func alert(_ doing: Doing) -> AlertConfiguration {

@@ -10,12 +10,14 @@ struct Doing: Codable, Hashable {
     var handsFree = false
     /// There is something to stop.
     var active = false
+    /// It is not over: there is something to see or to stop from outside of the app.
+    var open = false
+    /// How many times it has come to an end that whoever is in another app has to be told of.
+    var ends = 0
+    /// There is nothing to say but how to begin.
+    var ready = false
     /// What was stopped can go on.
     var resumable = false
-    var paused = false
-
-    /// It thinks or acts, and there will be an end to tell.
-    var isWorking: Bool { active && (face == .thinking || face == .working) }
 
     /// With what fits in an activity: iOS takes 4 KB in all.
     var short: Doing {

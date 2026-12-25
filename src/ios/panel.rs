@@ -87,8 +87,7 @@ impl Panel {
     /// Whether it can do what it is told. Without a key there is no model. The one that only follows a script hears nothing: `by_voice`.
     pub fn can_be_told(&self, by_voice: bool) -> Result<(), Wrong> {
         match self.live()?.no_voice() {
-            Some(NoVoice::NoKey) => Err(Wrong::say(409, "voice", "key_none")),
-            Some(NoVoice::Simulated) if by_voice => Err(Wrong::say(409, "voice", "simulated_about")),
+            Some(why) if by_voice || why == NoVoice::NoKey => Err(Wrong { status: 409, code: "voice", message: why.hint(ui()).into() }),
             _ => Ok(()),
         }
     }

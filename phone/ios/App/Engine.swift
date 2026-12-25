@@ -15,6 +15,12 @@ final class Engine {
     private(set) var trouble: String?
     /// The button to talk is held.
     private(set) var isHeld = false
+    /// Whether the person lets it hear them. Null: they have not been asked yet.
+    private(set) var isHeard = Sound.isAllowed
+    /// Whether they let it show what it does while another app is in front.
+    private(set) var isSeen = Live.isAllowed
+    /// Why what they have just asked for cannot be.
+    var refused: String?
 
     /// Who touches the phone for it.
     struct Hand: Decodable, Equatable {
@@ -29,10 +35,15 @@ final class Engine {
     /// What is asked for goes in its turn, and what can take seconds in another line: to stop never waits for a change in the settings.
     @ObservationIgnored private let orders = DispatchQueue(label: "skydive.orders", qos: .userInitiated)
     @ObservationIgnored private let changes = DispatchQueue(label: "skydive.changes", qos: .userInitiated)
+    /// The last change that was asked for.
+    @ObservationIgnored private var changing: Task<Void, Never>?
 
-    var isReady: Bool { trouble == nil && hand.ready }
-    /// Without a key there is nobody to listen, nor with the model that only follows a script.
-    var canListen: Bool { isReady && (settings?.key.is ?? .kept).isReal }
+    private var isReady: Bool { trouble == nil && hand.ready }
+    private var key: Settings.Key.Kind { settings?.key.is ?? .kept }
+    /// Without a key there is nobody to think.
+    var canAct: Bool { isReady && key != .none }
+    /// Nor to listen, and the model that only follows a script does not either.
+    var canListen: Bool { isReady && key.isReal }
 
     func start() {
         live.clean()
@@ -73,20 +84,24 @@ final class Engine {
 
     /// They have opened the app, or have left it.
     func front(_ isIt: Bool) {
+        // Out of sight there is no finger on the button.
+        if !isIt { release(isCancelled: true) }
         order(["what": "front", "is": isIt])
-        live.isInFront = isIt
-        if isIt { read() }
+        live.front(isIt)
+        guard isIt else { return }
+        (isHeard, isSeen) = (Sound.isAllowed, Live.isAllowed)
+        read()
     }
 
-    func send(_ task: String) {
-        live.begin(doing)
-        order(["what": "task", "text": task])
-    }
+    func send(_ task: String) { order(["what": "task", "text": task]) }
 
-    /// The finger is on the button.
+    /// The finger is on the button. The first time iOS asks the person whether it can hear them, and takes it away.
     func press() {
         guard !isHeld else { return }
-        guard Sound.isAllowed != nil else { return Sound.ask() }
+        guard isHeard != nil else {
+            Task { await askToHear() }
+            return
+        }
         isHeld = true
         order(["what": "talk", "is": "pressed"])
     }
@@ -95,35 +110,22 @@ final class Engine {
     func release(isCancelled: Bool) {
         guard isHeld else { return }
         isHeld = false
-        // Later the app is not in front any more, and iOS does not let an activity begin.
-        if !isCancelled { live.begin(doing) }
         order(["what": "talk", "is": isCancelled ? "cancelled" : "released"])
     }
 
     func stop() { order(["what": "stop"]) }
 
-    func resume() {
-        live.begin(doing)
-        order(["what": "continue"])
+    func resume() { order(["what": "continue"]) }
+
+    /// Hands-free, on or off.
+    func listen(_ isOn: Bool) async {
+        if isOn { await askToHear() }
+        order(["what": "listen", "is": isOn])
     }
 
-    /// Hands-free, on or off. Null if it is so, or why not.
-    @discardableResult
-    func listen(_ isOn: Bool) async -> String? {
-        if isOn {
-            guard Sound.isAllowed != nil else {
-                Sound.ask()
-                return nil
-            }
-            live.begin(doing)
-        }
-        do {
-            try await change("hands_free", to: isOn)
-            return nil
-        } catch {
-            live.show(doing)
-            return error.localizedDescription
-        }
+    private func askToHear() async {
+        if Sound.isAllowed == nil { await Sound.ask() }
+        isHeard = Sound.isAllowed
     }
 
     // MARK: The settings
@@ -147,9 +149,19 @@ final class Engine {
         }
     }
 
-    /// Changes one thing, and waits until it is in place. With what there is to say of it, if there is something.
-    @discardableResult
-    func change(_ name: String, to value: Any) async throws -> String {
+    /// Changes one thing, and waits until it is in place. With what there is to say of it, if there is something. What to change it to is worked out
+    /// when its turn comes: it can depend on the change before.
+    func change(_ name: String, to value: @autoclosure @escaping () -> Any) async throws -> String {
+        let before = changing
+        let this = Task {
+            await before?.value
+            return try await put(name, value())
+        }
+        changing = Task { _ = await this.result }
+        return try await this.value
+    }
+
+    private func put(_ name: String, _ value: Any) async throws -> String {
         let asked = Engine.written(["what": "change", "name": name, "value": value])
         let told = await withCheckedContinuation { done in changes.async { done.resume(returning: Engine.ask(asked)) } }
         let answer = try? Engine.decoder.decode(Answer.self, from: told)
@@ -176,7 +188,11 @@ final class Engine {
 
     private func order(_ asked: [String: Any]) {
         let asked = Engine.written(asked)
-        orders.async { _ = Engine.ask(asked) }
+        orders.async {
+            let answer = try? Engine.decoder.decode(Answer.self, from: Engine.ask(asked))
+            guard let answer, answer.wrong != nil, let why = answer.message, !why.isEmpty else { return }
+            DispatchQueue.main.async { self.refused = why }
+        }
     }
 
     nonisolated private static func written(_ what: [String: Any]) -> String {
@@ -209,6 +225,6 @@ final class Engine {
 
     private func show(_ doing: Doing) {
         self.doing = doing
-        live.show(doing)
+        live.follow(doing)
     }
 }

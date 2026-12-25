@@ -41,6 +41,8 @@ pub struct Screen {
     pub paused: bool,
     /// The talk key is up, and some of the words that were said with it are known: they are about to be a task.
     pub said: bool,
+    /// The user knows that it is done, and it is still being checked.
+    pub told: bool,
 }
 
 /// How the app is, for the panel. Never what the user says.
@@ -577,6 +579,7 @@ impl Shell {
                 max_turns: s.max_turns,
                 paused: true,
                 said: false,
+                told: false,
             };
         }
         let hint = if s.unheard {
@@ -611,6 +614,7 @@ impl Shell {
             paused: false,
             // After a stop they are still on their way, and mean nothing.
             said: s.held == Heard::Transcribing && s.heard.is_some() && self.run().is_some_and(|run| run.bridge.is_holding_speech()),
+            told: s.hud.is_told(),
         }
     }
 

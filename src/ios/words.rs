@@ -58,12 +58,17 @@ const OTHERS: &[([&str; 2], [&str; 2])] = &[
     (["The iPhone does not answer:", "The hand does not answer:"], ["El iPhone no contesta:", "La mano no contesta:"]),
 ];
 
-/// The same, for whoever has the phone in their hand. `key`: how the key to talk is called on a computer.
+/// How to begin, which is what it says when there is nothing else to say. `key`: how the key to talk is called on a computer.
+fn is_hint(text: &str, lang: Locale, key: &str) -> bool {
+    text == lang.talk_hint(lang.talk_key(key))
+}
+
+/// The same, for whoever has the phone in their hand.
 pub fn of_the_phone(text: &str, lang: Locale, key: &str) -> String {
-    let key = lang.talk_key(key);
-    if text == lang.talk_hint(key) {
+    if is_hint(text, lang, key) {
         return lang.text("Hold the button and talk, or type a task.", "Mantén el botón y habla, o escribe la tarea.").into();
     }
+    let key = lang.talk_key(key);
     if text == format!("{} {key}", lang.text("While you hold", "Mientras mantienes")) {
         return lang.text("While you hold the button", "Mientras mantienes el botón").into();
     }
@@ -91,6 +96,16 @@ pub fn is_at_work(screen: &Screen) -> bool {
     screen.said || (screen.active && matches!(screen.gate, GateState::Thinking | GateState::Working))
 }
 
+/// Whether this is an end that is told to whoever is in another app: the one of what it was doing, that nobody knows whether what it had told is
+/// so, or that it does not listen any more and it was not them who turned it off.
+pub fn is_an_end(was: &Value, is: &Value) -> bool {
+    let is_over = was["working"] == true;
+    let is_not_so = was["told"] == true && is["active"] != true && was["title"] != is["title"];
+    let is_deaf = was["hands_free"] == true && is["hands_free"] != true && is["ready"] != true;
+    let is_said = !is["detail"].is_null() && was["detail"] != is["detail"];
+    is["working"] != true && (is_over || is_not_so || is_deaf && is_said)
+}
+
 /// What the app shows of what happens. What was heard and what was answered go as they are.
 pub fn shown(screen: &Screen, lang: Locale, key: &str) -> Value {
     let detail = screen.detail.as_deref().map(|text| if is_quoted(text) { text.to_string() } else { of_the_phone(text, lang, key) });
@@ -116,6 +131,8 @@ pub fn shown(screen: &Screen, lang: Locale, key: &str) -> Value {
         "hands_free": screen.hands_free,
         "active": screen.active,
         "working": is_at_work(screen),
+        "told": screen.told,
+        "ready": screen.detail.as_deref().is_some_and(|text| is_hint(text, lang, key)),
         "resumable": screen.resumable,
         "paused": screen.paused,
     })
