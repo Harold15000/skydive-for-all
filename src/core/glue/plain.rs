@@ -330,8 +330,8 @@ impl Plain {
         let is_axial = way.0 == 0 || way.1 == 0 && is_in_its_rows();
         let is_as_it_was = is_the_same(before, image, self.core, seen);
         let is_in = self.is_seen && self.is_taken(way, before, image, seen);
-        let is_among = was.contains(middle);
-        let is_by = is_in || is_among || now.contains(middle);
+        let (is_among, is_over) = (was.contains(middle), now.intersection(&self.core).is_some());
+        let is_by = is_in || is_among || is_over;
         let mut other = self.other.take().filter(|o| is_axial && o.is_the_same(was, way));
         // What has already gone without taking it only does if it goes by the place itself.
         if is_by || is_axial && other.is_none() {
@@ -357,7 +357,7 @@ impl Plain {
             }
         }
         // It covers what it goes over, unless it goes below it.
-        self.is_seen = now.intersection(&self.core).is_none() || self.is_seen && is_as_it_was;
+        self.is_seen = !is_over || self.is_seen && is_as_it_was;
         self.other = other.map(|o| o.and(was, way));
         None
     }

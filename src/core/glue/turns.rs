@@ -482,7 +482,7 @@ fn wide(left: i32) -> Bgra {
 #[test]
 fn a_mark_on_a_blank_goes_only_with_what_it_is_on() {
     type Case = (&'static str, (f64, f64), fn(i32) -> Bgra, &'static [i32], (i32, i32));
-    let cases: [Case; 18] = [
+    let cases: [Case; 19] = [
         ("a carousel above it", (500.0, 430.0), carousel, &[12, 24, 36, 48, 60, 72, 84, 96], (0, 0)),
         ("a strip above it, that is the nearest", (200.0, 400.0), strip, &[1, 2, 3, 4, 5, 6], (0, 0)),
         ("a strip beside it", (700.0, 255.0), strip, &[1, 2, 3, 4, 5, 6], (0, 0)),
@@ -497,6 +497,7 @@ fn a_mark_on_a_blank_goes_only_with_what_it_is_on() {
         ("the page behind its panel", (950.0, 480.0), panel, &[20, 40, 60, 80], (0, 0)),
         ("the page below a title", (500.0, 90.0), titled, &[10, 20, 30, 38], (0, -38)),
         ("the page goes back below some lines", (500.0, 130.0), goes_back, &[15, 30, 45, 60, 75, 90, 105, 120], (0, 120)),
+        ("the page goes back, and only its margin is there", (42.0, 120.0), goes_back, &[15, 30, 45, 60, 75, 90, 105, 120], (0, 120)),
         ("the page at once below some lines", (500.0, 130.0), goes_back, &[120], (0, 120)),
         ("the margin of a page", (100.0, 400.0), column, &[25, 50, 75, 100], (0, -100)),
         ("the end of a page", (600.0, 470.0), end, &[30, 60, 90], (0, -90)),
