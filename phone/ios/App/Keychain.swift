@@ -16,6 +16,8 @@ enum Keychain {
         return String(data: data, encoding: .utf8)
     }
 
+    static func forget() { SecItemDelete(item as CFDictionary) }
+
     /// In the place of the one there was.
     static func keep(_ key: String) -> Bool {
         // A task can begin with the phone locked.

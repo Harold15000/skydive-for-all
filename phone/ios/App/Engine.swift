@@ -38,6 +38,8 @@ final class Engine {
         live.clean()
         let files = FileManager.default
         let own = files.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        // Just installed. iOS keeps what a deleted app had in the Keychain, and whoever deleted it wanted no key here.
+        if !files.fileExists(atPath: own.path) { Keychain.forget() }
         let shared = files.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let how = Engine.written([
             "app": Bundle.main.bundleIdentifier ?? "",
