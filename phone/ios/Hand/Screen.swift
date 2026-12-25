@@ -5,17 +5,12 @@ extension Phone {
     /// What a touch there would reach, and what that is in, from the inside out.
     func lineage(at point: CGPoint, of state: State, until limit: Limit) throws -> [Element] {
         let app = state.front.process
-        guard state.turn.screen.contains(point), var next = try hit(point, in: app, turned: state.turn, until: limit) else { return [] }
-        var nodes: [HandNode] = []
-        // No screen goes so deep: it is so that a broken one ends.
-        while nodes.count < 60 {
-            let (node, parent) = try describe(next).take(until: limit)
-            // The window and the app are not things to touch.
-            if node.type == Element.Kind.window.number || node.type == Element.Kind.application.number { break }
-            nodes.append(node)
-            guard let parent else { break }
-            next = parent
+        guard state.turn.screen.contains(point), let there = try hit(point, in: app, turned: state.turn, until: limit) else { return [] }
+        var nodes = try ancestry(of: there, until: limit)
+        let button = try pictured(at: point, not: nodes, in: app, turned: state.turn, until: limit) { other, known in
+            try self.unlessFailed { try self.ancestry(of: other, before: known, until: limit) } ?? []
         }
+        if let button { nodes = try ancestry(of: button.element, until: limit) }
 
         let inTabBar = nodes.contains { $0.type == Element.Kind.tabBar.number }
         var elements = nodes.map { Element($0, inTabBar: inTabBar) }
@@ -34,6 +29,59 @@ extension Phone {
         }
         // A view that only holds others and has no name tells nothing, unless it is what is touched.
         return Array(elements.enumerated().filter { $0.offset == 0 || !$0.element.isBare }.map(\.element).prefix(12))
+    }
+
+    /// This and what it is in, from the inside out, and only what comes before one of those that are known. Without the window and the app, which are
+    /// not things to touch.
+    private func ancestry(of element: Any, before known: Set<String> = [], until limit: Limit) throws -> [HandNode] {
+        var nodes: [HandNode] = []
+        var next = element
+        // No screen goes so deep: it is so that a broken one ends.
+        while nodes.count < 60, !known.contains(HandElementKey(next)) {
+            let (node, parent) = try describe(next).take(until: limit)
+            if node.isWhole { break }
+            nodes.append(node)
+            guard let parent else { break }
+            next = parent
+        }
+        return nodes
+    }
+
+    /// The button that is at a point where iOS says that there is something else. It is wrong at the picture of some of those that float over a page,
+    /// as the ones of its bars, and at that of the icons of the home screen: it tells there of another one, or of what is behind. The finger does
+    /// reach the one with the picture, and beside the picture iOS says so. So it is asked there too, and is wrong if what it said is not at the
+    /// point, or if it is bigger and is also where iOS says that there is the button. Null if it is not.
+    /// `ancestry`: that of something, before one of those that are known.
+    private func pictured(at point: CGPoint, not said: [HandNode], in app: Int32, turned turn: Turn, until limit: Limit,
+                          _ ancestry: (Any, Set<String>) throws -> [HandNode]) throws -> HandNode? {
+        // A page is only one thing for what floats over it. What another app shows in this one is in a window of its own, and says where it is in it.
+        let roles = said.map { Element($0).role }
+        guard let other = roles.firstIndex(of: .document) ?? roles.firstIndex(where: \.isControl) ?? roles.indices.first,
+              said[other].process == app || said[other].window == 0, said[other].frame.isSound else { return nil }
+        let frame = said[other].frame
+        let isElsewhere = !frame.forAFinger.contains(point)
+        guard isElsewhere || frame.contains(point) else { return nil }
+        var known = Set(said.map(\.key))
+        // Out of the picture, that of an icon of the home screen too, which is one of the biggest.
+        for step in [26.0, 44, 70] {
+            for (right, down) in [(-step, 0), (step, 0), (0, -step), (0, step)] {
+                let beside = CGPoint(x: point.x + right, y: point.y + down)
+                guard isElsewhere || frame.contains(beside), turn.screen.contains(beside),
+                      let there = try onTop([beside], in: app, turned: turn, until: limit).first, HandProcess(there) == app else { continue }
+                let nodes = try ancestry(there, known)
+                let place = nodes.firstIndex { Element($0).role.isControl }
+                // Not a link: it can take several lines, and there is more in its frame than it. That of a button is all of it, also what a list or a
+                // menu does not let be seen. Some of those that only hold others have no size.
+                if let place, [.button, .tab].contains(Element(nodes[place]).role), nodes[place].frame.contains(point),
+                   isElsewhere || nodes[place].frame.area < frame.area,
+                   nodes[place...].allSatisfy({ $0.frame.contains(point) || !$0.frame.isSound }) {
+                    return nodes[place]
+                }
+                // It is none of these, wherever else they are found.
+                known.formUnion(nodes.prefix((place ?? nodes.count) + 1).map(\.key))
+            }
+        }
+        return nil
     }
 
     /// A row that is one with its switch: it is called as the row, as in a tree.
@@ -82,6 +130,8 @@ extension Phone {
         }
 
         var found: [Element] = []
+        // Each one that is not where it seems costs several more questions, and there can be a lot of them behind something.
+        let patience = min(limit, .now() + 0.3)
         for (place, frame) in zip(candidates, exact) {
             var element = tree.elements[place]
             if let frame {
@@ -91,8 +141,17 @@ extension Phone {
             }
             guard element.frame.isSound else { continue }
             for frame in element.places where screen.contains(frame.middle) {
-                guard let there = try onTop([frame.middle], in: app, turned: state.turn, until: limit).first else { continue }
-                guard try control(of: there, in: tree, until: limit) == place else { continue }
+                guard let there = try onTop([frame.middle], in: app, turned: state.turn, until: limit).first,
+                      let nearest = try nearest(to: there, in: tree, until: limit) else { continue }
+                if tree.control(of: nearest) != place {
+                    guard [.button, .tab].contains(element.role), .now() < patience else { continue }
+                    let said = tree.ancestry(of: nearest)
+                    let button = try pictured(at: frame.middle, not: said, in: app, turned: state.turn, until: limit) { other, known in
+                        guard let place = tree.place(of: HandElementKey(other)) else { return [] }
+                        return Array(tree.ancestry(of: place).prefix { !known.contains($0.key) })
+                    }
+                    guard button?.key == tree.nodes[place].key else { continue }
+                }
                 element.frame = frame
                 found.append(element)
                 break
@@ -101,13 +160,13 @@ extension Phone {
         return found
     }
 
-    /// Which one of the tree does something when it is touched here, where this is what is on top.
-    private func control(of there: Any, in tree: Tree, until limit: Limit) throws -> Int? {
+    /// Where in the tree this is, or the nearest of what it is in.
+    private func nearest(to there: Any, in tree: Tree, until limit: Limit) throws -> Int? {
         var next: Any? = there
         for _ in 0..<60 {
             guard let now = next else { return nil }
             // Almost always it is in the tree, and there is nothing else to ask.
-            if let found = tree.place(of: HandElementKey(now)) { return tree.control(of: found) }
+            if let found = tree.place(of: HandElementKey(now)) { return found }
             guard let described = try unlessFailed({ try describe(now).take(until: limit) }) else { return nil }
             next = described.parent
         }

@@ -4,8 +4,8 @@
 is not so.
 
   check.py --link FILE               all that can be known without knowing what is on the screen. It changes nothing there.
-  check.py --link FILE --simulator   on a Mac, besides, a trip through Settings, Safari, Contacts, Reminders and Maps of that simulator, which
-                                     has to be one of iOS 27 in English. Maps ends without permission for the location.
+  check.py --link FILE --simulator   on a Mac, besides, a trip through Settings, Safari, Photos, Contacts, Reminders and Maps of that simulator,
+                                     which has to be one of iOS 27 in English. Maps ends without permission for the location.
   check.py --link FILE --answers     only whether there is a hand that answers. If there is, nothing is said.
 
 Nobody else can be speaking with that hand meanwhile. It needs Python 3.9, and nothing else."""
@@ -38,6 +38,7 @@ ROLES = CONTROLS | {"Key", "Keyboard", "Document", "List", "Pane", "Text", "Imag
 NOBODY = {"id": "0.0", "role": "Button", "label": "Nothing is called so", "frame": [1, 1, 1, 1]}
 HOME, SETTINGS, SAFARI = "com.apple.springboard", "com.apple.Preferences", "com.apple.mobilesafari"
 CONTACTS, MAPS, REMINDERS = "com.apple.MobileAddressBook", "com.apple.Maps", "com.apple.reminders"
+PHOTOS = "com.apple.mobileslideshow"
 
 contract, simulator, ending = [], [], []
 
@@ -1040,6 +1041,39 @@ def scroll(sim):
 
 
 @check(simulator)
+def with_a_picture(sim):
+    """a tab, or the icon of an app, is itself at its picture too, where iOS says that there is another one, and is given among what can be touched"""
+
+    def is_itself(e, *points):
+        x, y = middle(e)
+        for right, down in points:
+            there = sim.hand.at(x + right, y + down)
+            if not there or there[0]["id"] != e["id"]:
+                raise Wrong(f"{right}, {down} from the middle of {e['label']} there is {short(there[0]['label']) if there else 'nothing'}")
+
+    sim.start(PHOTOS)
+    # The first time it tells what is new in it, and then it opens where it was left, which can be in a photo of an album.
+    for name in ("Continue", "Back", "Back"):
+        if not sim.hand.controls("Library") and sim.hand.controls(name):
+            sim.tap(name)
+            sim.rest()
+    for name in ("Collections", "Library"):
+        sim.tap(name)
+        chosen = lambda: next((e for e in sim.hand.controls(name) if e["role"] == "TabItem" and e["selected"]), None)
+        is_itself(wait(f"{name} is the tab that is chosen", chosen), (0, 0), (0, -6), (0, -12))
+
+    sim.hand.order("/v1/button", button="home")
+    sim.in_front(HOME)
+    # They are as high as wide, and more with the name under them. A widget is bigger.
+    icons = [e for e in sim.hand.controls() if e["role"] == "Button" and e["frame"][2] < 100 and e["frame"][3] > 50]
+    if len(icons) < 4:
+        raise Wrong(f"there are only {len(icons)} icons")
+    for icon in icons:
+        is_itself(icon, (-24, -12), (0, -12), (24, -12), (0, 24))
+    return f"{len(icons)} icons"
+
+
+@check(simulator)
 def something_else(sim):
     """if what has to be there is another thing, or there had to be nothing, 409, and nothing is touched"""
     sim.start(SETTINGS)
@@ -1060,8 +1094,10 @@ def something_else(sim):
         raise Wrong("it has been touched")
     # Next to the rows, where there is nothing to touch.
     sim.touch([[4, y, 0], [4, y, 30]], on=None)
-    # One that is drawn again gets another id, and is the same one if it is in the same place.
-    sim.touch(finger, on={**e, "id": process + ".1.1"})
+    # One that is drawn again gets another id, and is the same one if it is in the same place. Settings may have put another row over it meanwhile.
+    e = sim.find("General")
+    x, y = middle(e)
+    sim.touch([[x, y, 0], [x, y, 30]], on={**e, "id": process + ".1.1"})
     sim.find("About")
 
 
@@ -1536,7 +1572,7 @@ def as_it_was(sim):
     if sim.has_page:
         close_page(sim)
     # What they had half done goes with them.
-    for app in (SAFARI, SETTINGS, CONTACTS, MAPS, REMINDERS):
+    for app in (SAFARI, SETTINGS, PHOTOS, CONTACTS, MAPS, REMINDERS):
         subprocess.run(["xcrun", "simctl", "terminate", sim.id, app], capture_output=True, timeout=60)
     sim.hand.order("/v1/button", button="home")
     sim.in_front(HOME)

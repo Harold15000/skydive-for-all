@@ -9,6 +9,8 @@ struct Tree {
     private var disguised: Set<Int> = []
 
     private struct Around {
+        /// The one it is in.
+        var parent: Int?
         var isTabBar = false
         var isKeyboard = false
         /// The nearest one that can be touched.
@@ -39,6 +41,7 @@ struct Tree {
         var mine = Around()
         if parent >= 0 {
             mine = around[parent]
+            mine.parent = parent
             let role = elements[parent].role
             if role == .keyboard || role == .key || Tree.wordsOfTheKeyboard.contains(nodes[parent].mark) { mine.isKeyboard = true }
             if role.isControl { mine.control = parent }
@@ -94,6 +97,11 @@ struct Tree {
 
     /// The window that it is in, if another process draws it.
     func window(of place: Int) -> UInt32? { around[place].window }
+
+    /// This and what it is in, from the inside out. Without the window and the app, which are not things to touch.
+    func ancestry(of place: Int) -> [HandNode] {
+        sequence(first: place, next: { around[$0].parent }).lazy.map { nodes[$0] }.prefix { !$0.isWhole }.map { $0 }
+    }
 
     /// What does something when this is touched: it, or the nearest one that it is in.
     func control(of place: Int) -> Int? { elements[place].role.isControl ? place : around[place].control }

@@ -43,7 +43,7 @@ writes another token, so the app reads the file again when the hand is not there
 - The answers stay on the same connection (keep-alive), and the hand does not close one that is idle. One connection answers in
   order; for two things at a time, two connections.
 - A question is answered in 2 seconds at most, and an order in 3 more than what it lasts. If the system takes longer, 504.
-- An app that is leaving, or that has just been opened, does not say what it has. Then the hand asks again for up to a second, and only after
+- An app that is leaving, or that has just been opened, does not say what it has. Then the hand asks again for almost two seconds, and only after
   that it is a 500: no picture is given without having been able to look at what has the keyboard.
 - Points and rectangles are in **points of the screen as it is turned now**, from its top left corner. The hand turns them into those
   of the device. A rectangle is `[x, y, w, h]`.
@@ -139,7 +139,8 @@ A new picture can bring one more:
 ### `GET /v1/at?x=200&y=342`
 
 `{"lineage": [<element>, …]}`: what a touch there would reach, and what it is in, from the inside out: at most 12. `[]` if there is
-nothing.
+nothing. It is what the finger reaches also where iOS says another thing, as it does at the picture of some tabs, of some buttons of a bar
+and of the icons of the home screen.
 
 What another app shows in the one in front, such as the sheet to share or the one to choose a photo, is told as if it were of that one, here
 and in the rest. One that has just come out can take a second or two to say what it has: until then, this gives what is behind it.

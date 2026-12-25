@@ -154,6 +154,11 @@ extension Element.Kind {
     var number: Int { Int(rawValue) }
 }
 
+extension HandNode {
+    /// The window or the app: they are not things to touch.
+    var isWhole: Bool { type == Element.Kind.window.number || type == Element.Kind.application.number }
+}
+
 /// `UIAccessibilityTraits`, with those that Apple does not document. They tell more than the type, which is 0 for many views.
 struct Traits: OptionSet {
     let rawValue: UInt64
@@ -179,6 +184,11 @@ extension CGRect {
     var json: Json { .list([.number(minX), .number(minY), .number(width), .number(height)]) }
 
     var middle: CGPoint { CGPoint(x: midX, y: midY) }
+
+    var area: Double { width * height }
+
+    /// Where a touch can be for it: a small one takes those that fall around it, as if it had the 44 points that a finger needs.
+    var forAFinger: CGRect { insetBy(dx: min(0, width - 44) / 2, dy: min(0, height - 44) / 2) }
 
     /// It is somewhere, and can be seen: what has no place comes with nothing in it, or without end.
     var isSound: Bool { [minX, minY, width, height].allSatisfy(\.isFinite) && width >= 1 && height >= 1 }

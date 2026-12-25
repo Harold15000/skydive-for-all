@@ -218,10 +218,11 @@ final class Phone {
         })
     }
 
-    /// Does it again, from its beginning, while the phone says that it cannot, for a second at most. An app that is leaving does not answer any more,
-    /// and for up to half a second iOS goes on saying that it is the one in front; one that has just been opened does not answer yet.
+    /// Does it again, from its beginning, while the phone says that it cannot, for almost all the time that a question has. An app that is leaving
+    /// does not answer any more, and iOS goes on saying that it is the one in front: for up to half a second, or more than one if it is busy. One
+    /// that has just been opened does not answer yet.
     func insisting<Value>(_ body: () throws -> Value) throws -> Value {
-        let patience = DispatchTime.now() + 1
+        let patience = DispatchTime.now() + 1.8
         while true {
             do { return try body() } catch let refusal as Refusal where refusal.status == 500 && .now() < patience { usleep(20_000) }
         }
