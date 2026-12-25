@@ -735,7 +735,8 @@ mod tests {
     fn what_the_phone_is_doing_is_waited_for() {
         let bench = bench();
         bench.image();
-        bench.fake.phone().confirms_ms = 600.0;
+        // Between what the first one that asks waits, and what the next one does.
+        bench.fake.phone().confirms_ms = AT_ONCE_MS + 50.0 + GLANCE_MS + COMES_MS / 2.0;
         bench.fake.phone().when_touched("Done", |phone| phone.show(vec![Item::button("Later", TITLE)]));
         bench.hands.put(tap(DONE));
         sleep_ms(AT_ONCE_MS + 50.0);

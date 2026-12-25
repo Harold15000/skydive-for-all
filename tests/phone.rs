@@ -449,11 +449,12 @@ fn an_app_that_says_nothing_while_it_opens_is_asked_again() {
     assert_eq!(app.fake.done(), [format!("open {NOTES}").as_str(), "tap Done"]);
 }
 
-/// The person has opened it, and asks for something right away. In a simulator that was busy, it was more than three seconds.
+/// The person has opened it, and asks for something right away. In a simulator that was busy, it was more than three seconds. The core waits
+/// for some four, and then the task ends.
 #[test]
 fn a_task_that_comes_while_an_app_starts_waits_for_it() {
     let mut app = Session::start(notes);
-    app.phone().start_for(4_000.0);
+    app.phone().start_for(3_400.0);
     let end = app.task("click@ {Done}");
     assert_eq!(end["end"], "finished", "{end}");
     assert_eq!(app.fake.done(), ["tap Done"]);

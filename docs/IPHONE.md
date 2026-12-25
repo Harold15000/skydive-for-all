@@ -104,6 +104,10 @@ With the simulator of that Mac, `ssh -N -L 47630:127.0.0.1:47630 mac` is enough,
 The hand listens only on the phone itself and on nothing without the key that it gets each time it is started, which is kept on the
 Mac in a file that only you can read. If another app of the phone finds it, it gets nothing.
 
+It writes nothing of yours in any log, but iOS does. While the hand works, the part of iOS that tests apps notes in the log of the phone
+what it is asked for: the names of what is on the screen and what is written in the field with the keyboard. Of a password, only dots.
+That log does not leave the phone by itself, and whoever connects the phone to a computer that it trusts can read it.
+
 ## What it cannot do
 
 - Unlock the phone, or see it while it is locked.
