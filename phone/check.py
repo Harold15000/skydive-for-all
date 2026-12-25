@@ -1178,8 +1178,13 @@ def passcode(sim):
 
 @check(simulator)
 def hidden(sim):
-    """what the keyboard covers is given only to who asks for the hidden ones too, and a key for another field is not pressed"""
+    """only who asks for the hidden ones gets what the keyboard covers, nobody what is of the keyboard, and a key for another field is not pressed"""
+
+    def buttons(controls):
+        return {e["label"] for e in controls if e["role"] == "Button"}
+
     sim.open_page()
+    of_the_page = buttons(sim.hand.controls(hidden=1)) | {"Previous", "Next", "Done"}
     sim.tap("Full name")
     field = sim.focus("Full name")
     sim.type("ab")
@@ -1191,6 +1196,8 @@ def hidden(sim):
     took = [(b - a) * 1000 for a, b in ((start, middle_time), (middle_time, time.monotonic()))]
     if {e["id"] for e in seen} - {e["id"] for e in whole_page}:
         raise Wrong("there are less with the hidden ones than without them")
+    if buttons(whole_page) - of_the_page:
+        raise Wrong(f"it gives what is of the keyboard: {buttons(whole_page) - of_the_page}")
     if any(e["label"] == "In the evening" for e in seen) or not any(e["label"] == "In the evening" for e in whole_page):
         raise Wrong("what the keyboard covers is given as if it was seen, or is not given to who asks for it")
     if [e["label"] for e in sim.hand.controls("the evening", hidden=1)] != ["In the evening"]:

@@ -40,7 +40,7 @@ struct Tree {
         if parent >= 0 {
             mine = around[parent]
             let role = elements[parent].role
-            if role == .keyboard || role == .key || nodes[parent].mark == Tree.wordsOfTheKeyboard { mine.isKeyboard = true }
+            if role == .keyboard || role == .key || Tree.wordsOfTheKeyboard.contains(nodes[parent].mark) { mine.isKeyboard = true }
             if role.isControl { mine.control = parent }
             if nodes[parent].type == Element.Kind.tabBar.number { mine.isTabBar = true }
         }
@@ -81,8 +81,9 @@ struct Tree {
         }
     }
 
-    /// The bar with the words that the keyboard proposes. They are buttons, and could be taken for one of the app that is called the same.
-    private static let wordsOfTheKeyboard = "inputAssistantView"
+    /// The bar with the words that the keyboard proposes. They are buttons, and could be taken for one of the app that is called the same. In an app
+    /// that has just been started iOS calls it as the second.
+    private static let wordsOfTheKeyboard: Set = ["inputAssistantView", "SystemInputAssistantView"]
 
     /// Where the ones that a person could touch are, on the screen or not. Without what is of the keyboard.
     var touchable: [Int] {
