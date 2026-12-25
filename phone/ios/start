@@ -76,6 +76,8 @@ is not installed\. (To use with Xcode|Please download)|Platform Not Installed
 Xcode lacks its part for the iOS of this iPhone: get it in Xcode → Settings → Components.
  is busy
 Xcode is still getting ready for this iPhone. The first time it takes it some minutes: leave it plugged in and unlocked, and then, this again.
+it cannot listen on the port
+Something else listens on that port there, such as a hand that was started from another Mac. On the iPhone, hold both volume buttons to end it and then, this again.
 errSecInternalComponent|User interaction is not allowed
 macOS has not let it use the key that signs. Run this in a terminal of the Mac itself, and not through ssh.
 END
