@@ -35,6 +35,9 @@ pub trait InputSink: Send + Sync {
     fn keys_held(&self) -> bool {
         false
     }
+    /// What was sent and has not happened yet must not happen any more. For what takes its time to do each thing, such as a phone:
+    /// a computer has already done it. The gate is closed meanwhile, so it cannot wait for anything.
+    fn forget(&self) {}
 }
 
 struct State {
@@ -50,16 +53,26 @@ struct State {
     accepted: Option<u64>,
     /// The mouse button that the app holds: which one and where to release it.
     release_drag: Option<(Arc<dyn InputSink>, Point)>,
+    /// Who is told that what was sent is not wanted any more.
+    sink: Option<Arc<dyn InputSink>>,
 }
 
 impl State {
+    fn forget(&self) {
+        if let Some(sink) = &self.sink {
+            sink.forget();
+        }
+    }
+
     fn end_drag(&mut self) {
         if let Some((sink, at)) = self.release_drag.take() {
+            self.forget();
             let _ = sink.perform(&InputAction::DragUp(at));
         }
     }
 
     fn step(&mut self, held: bool, stop: bool) -> u64 {
+        self.forget();
         self.end_drag();
         self.epoch += 1;
         if stop {
@@ -99,12 +112,18 @@ impl Gate {
                 closed: false,
                 accepted: None,
                 release_drag: None,
+                sink: None,
             }),
         }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Who does what is sent through here. It has to know when that is not wanted any more, whatever there is between the two.
+    pub fn tell(&self, sink: Arc<dyn InputSink>) {
+        self.lock().sink = Some(sink);
     }
 
     pub fn ticket(&self) -> u64 {
@@ -381,6 +400,68 @@ mod tests {
         assert_eq!(rec.0.lock().unwrap().last(), Some(&InputAction::DragUp(Point::new(9.0, 9.0))));
         // With no work, a touch interrupts nothing.
         assert!(gate.take_over(false).is_none());
+    }
+
+    /// It does nothing until somebody asks, and it can still forget it until then.
+    #[derive(Default)]
+    struct Slow(Mutex<Vec<InputAction>>);
+
+    impl InputSink for Slow {
+        fn perform(&self, action: &InputAction) -> Result<(), Rejection> {
+            let mut waiting = self.0.lock().unwrap();
+            // It only knows how to make a drag whole.
+            if !matches!(action, InputAction::DragUp(_)) || waiting.iter().any(|a| matches!(a, InputAction::DragDown(_))) {
+                waiting.push(action.clone());
+            }
+            Ok(())
+        }
+
+        fn forget(&self) {
+            self.0.lock().unwrap().clear();
+        }
+    }
+
+    /// It only knows how to pass on what is sent.
+    struct Through(Arc<Slow>);
+
+    impl InputSink for Through {
+        fn perform(&self, action: &InputAction) -> Result<(), Rejection> {
+            self.0.perform(action)
+        }
+    }
+
+    #[test]
+    fn what_has_not_happened_yet_does_not_happen_after_a_stop() {
+        let gate = Gate::new();
+        let slow = Arc::new(Slow::default());
+        gate.tell(slow.clone());
+        let sink: Arc<dyn InputSink> = Arc::new(Through(slow.clone()));
+        let waiting = || slow.0.lock().unwrap().len();
+        let click = InputAction::Click(Point::new(1.0, 1.0), 1);
+        let (from, to) = (InputAction::DragDown(Point::new(5.0, 5.0)), InputAction::DragMove(Point::new(9.0, 9.0)));
+
+        let run = gate.advance(false, false);
+        gate.accept(run);
+        gate.post(&click, run, &sink).unwrap();
+        // The end of a task is not a stop: the last thing it asked for goes on.
+        gate.finish(run);
+        assert_eq!(waiting(), 1);
+        gate.accept(run);
+        assert!(gate.take_over(true).is_some());
+        assert_eq!(waiting(), 0);
+
+        // The user starts to talk halfway through a drag, and a drag that could not go on is let go.
+        for talks in [true, false] {
+            let run = gate.advance(false, false);
+            gate.post(&from, run, &sink).unwrap();
+            gate.post(&to, run, &sink).unwrap();
+            if talks {
+                gate.advance(true, false);
+            } else {
+                gate.release_run(run);
+            }
+            assert_eq!(waiting(), 0, "half a drag is not a drag");
+        }
     }
 
     #[test]

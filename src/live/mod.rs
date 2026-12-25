@@ -110,6 +110,8 @@ struct State {
 }
 
 pub struct Live {
+    settings: PathBuf,
+    /// Where what is learned and asked is kept: with a phone, apart from what is of the computer.
     data: PathBuf,
     shell: Arc<Shell>,
     run: Arc<Run>,
@@ -132,11 +134,17 @@ pub struct Live {
 impl Live {
     /// From here on the settings can change. The app has already started with the ones of `setup`.
     pub fn start(setup: Setup) -> Result<Arc<Live>, String> {
-        let Setup { data, config, key, shell, run, switch, spend, memory, log, system } = setup;
-        let text = config::read_text(&data).ok().flatten().unwrap_or_default();
+        let data = crate::phone::folder(&setup.data)?;
+        Live::start_with(setup, data)
+    }
+
+    fn start_with(setup: Setup, data: PathBuf) -> Result<Arc<Live>, String> {
+        let Setup { data: settings, config, key, shell, run, switch, spend, memory, log, system } = setup;
+        let text = config::read_text(&settings).ok().flatten().unwrap_or_default();
         let now = Arc::new(config.clone());
         config::set_current(now.clone());
         let live = Arc::new(Live {
+            settings,
             data,
             shell: shell.clone(),
             run,
@@ -210,9 +218,14 @@ impl Live {
         self.spend.total()
     }
 
-    /// The data folder.
+    /// The folder of what is learned and asked.
     pub fn data(&self) -> &Path {
         &self.data
+    }
+
+    /// The folder of the settings.
+    pub fn settings(&self) -> &Path {
+        &self.settings
     }
 
     /// Where the OpenAI that is in use answers.
@@ -265,7 +278,7 @@ impl Live {
             return Ok(());
         }
         let _changing = self.changing.lock().unwrap_or_else(|e| e.into_inner());
-        let text = Config::remember_all(&self.data, settings)?;
+        let text = Config::remember_all(&self.settings, settings)?;
         for (key, _) in settings {
             self.log.write("setting_changed", json!({"key": key}));
         }
@@ -281,7 +294,7 @@ impl Live {
             // Whoever is changing a setting reads the file too, and the disk can keep them for seconds.
             Err(TryLockError::WouldBlock) => return,
         };
-        if let Ok(Some(text)) = config::read_text(&self.data)
+        if let Ok(Some(text)) = config::read_text(&self.settings)
             && text != self.lock().text
         {
             self.take(text);
@@ -305,7 +318,7 @@ impl Live {
     /// Another OpenAI key, kept for the next time. It goes in and never comes out.
     pub fn set_key(&self, key: Key) -> Result<(), String> {
         let _changing = self.changing.lock().unwrap_or_else(|e| e.into_inner());
-        store::save(&self.data, &key)?;
+        store::save(&self.settings, &key)?;
         self.log.write("key_changed", json!({}));
         {
             let mut s = self.lock();
@@ -420,7 +433,7 @@ impl Live {
             self.shell.set_max_turns(now.turns);
         }
         if now.companion != was.companion {
-            self.shell.set_companion(now.companion, Some(self.data.clone()));
+            self.shell.set_companion(now.companion, Some(self.settings.clone()));
         }
         if now.cursor != was.cursor {
             self.shell.show_cursor(now.cursor);

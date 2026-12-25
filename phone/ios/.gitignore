@@ -1,0 +1,4 @@
+/build/
+# What Xcode writes for whoever opens the project.
+/Hand.xcodeproj/project.xcworkspace/
+xcuserdata/

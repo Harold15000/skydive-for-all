@@ -1,0 +1,230 @@
+//! What the phone is never used for, whatever the model writes: password managers, banks and wallets are neither seen nor touched, and
+//! paying, buying or moving money is only for the person.
+
+use std::collections::HashSet;
+use std::sync::{LazyLock, RwLock};
+
+use super::apps::words;
+use super::link::{Element, Front};
+use super::pays;
+use crate::core::os::Os;
+use crate::core::safety::is_blocked_app;
+
+/// The most common ones, by their identifiers.
+static KNOWN: LazyLock<HashSet<&str>> =
+    LazyLock::new(|| include_str!("off_limits.txt").lines().filter(|line| !line.is_empty() && !line.starts_with('#')).collect());
+
+/// Those of this phone that went by their names: the capture only gets the identifier.
+static MET: RwLock<Vec<String>> = RwLock::new(Vec::new());
+
+/// The system asks here for the passcode, the face or a payment.
+const OF_THE_SYSTEM: &[&str] =
+    &["com.apple.coreauthui", "com.apple.passbookuiservice", "com.apple.passbooksecureuiservice", "com.apple.passbookstub"];
+
+/// The apps switcher, which shows pages of any of them.
+const ANY: &str = "*";
+
+/// Anywhere in a word of the name or of the identifier: Bankinter, Kutxabank, com.bancomer.
+const IN_A_WORD: &[&str] = &[
+    "bank", "banco", "banca", "banque", "sparkasse", "raiffeisen", "caixa", "wallet", "billetera", "keepass", "1password", "bitwarden",
+    "paypal", "americanexpress", "santander", "coinbase", "binance", "metamask", "bitcoin",
+];
+
+/// A whole word.
+const A_WORD: &[&str] = &[
+    "pay", "banc", "caja", "ibercaja", "unicaja", "monedero", "carteira", "portefeuille", "bizum", "zelle", "venmo", "pix", "bbva", "hsbc", "ing",
+    "kbc", "ubs", "dkb", "n26", "mbank", "lcl", "citi", "amex", "revolut", "authenticator",
+];
+
+/// Whether this app may neither be seen nor touched. From then on the core refuses it too.
+pub fn is_off_limits(id: &str, name: &str) -> bool {
+    let id = id.to_lowercase();
+    if is_blocked_app(Os::Mac, Some(&id)) || is_met(&id) {
+        return true;
+    }
+    let is_one = id == ANY || KNOWN.contains(id.as_str()) || OF_THE_SYSTEM.contains(&id.as_str()) || sounds_like_one(&id, name);
+    if is_one {
+        meet(id);
+    }
+    is_one
+}
+
+fn is_met(id: &str) -> bool {
+    MET.read().unwrap_or_else(|e| e.into_inner()).iter().any(|its| its == id)
+}
+
+fn meet(id: String) {
+    let mut met = MET.write().unwrap_or_else(|e| e.into_inner());
+    if met.contains(&id) {
+        return;
+    }
+    met.push(id);
+    // In the tests this list is of the whole process, and others look at it.
+    if !cfg!(test) {
+        let all: Vec<String> = crate::config::current().blocked_apps.iter().chain(met.iter()).cloned().collect();
+        crate::core::safety::block_also(&all);
+    }
+}
+
+fn sounds_like_one(id: &str, name: &str) -> bool {
+    // An app that is not of Apple cannot say that it is.
+    !id.starts_with("com.apple.") && (is_called_as_one(id) || is_called_as_one(name))
+}
+
+/// Whether an app with this name is off limits, whatever its identifier is.
+pub fn is_called_as_one(name: &str) -> bool {
+    words(name).iter().any(|word| IN_A_WORD.iter().any(|part| word.contains(part)) || A_WORD.contains(&word.as_str()))
+}
+
+/// The apps of the phone that only keep what the person writes: nothing is sold there, and an event can be called «Pay the rent».
+const SELLS_NOTHING: &[&str] = &[
+    "com.apple.mobilecal", "com.apple.reminders", "com.apple.mobilenotes", "com.apple.mobileaddressbook", "com.apple.documentsapp",
+    "com.apple.mobileslideshow", "com.apple.mobiletimer", "com.apple.journal", "com.apple.freeform", "com.apple.voicememos",
+];
+
+fn is_row(e: &Element) -> bool {
+    matches!(e.role.as_str(), "ListItem" | "Edit" | "CheckBox")
+}
+
+/// Whether Return, in this field, could press something of that. In a form it presses the button that sends it, and nobody says which one that
+/// is: if there is one that pays in the page, it can be that. `all`: what can be touched in the app, each one after those that contain it.
+pub fn is_return_only_for_the_user(field: Option<&Element>, all: &[Element], app: &Front) -> bool {
+    // The address of a browser has nothing to do with the page under it, which another process draws.
+    let pid = app.pid.to_string();
+    let is_of_the_app = field.is_some_and(|field| field.process() == pid);
+    let in_its_row = |at: usize| {
+        let row = all[..at].iter().rev().find(|row| is_row(row) && row.frame.holds(&all[at].frame));
+        std::iter::once(&all[at]).chain(row).cloned().collect::<Vec<_>>()
+    };
+    let mut near = (0..all.len()).filter(|at| !is_of_the_app || all[*at].process() == pid);
+    near.any(|at| is_only_for_the_user(&in_its_row(at), &app.id))
+}
+
+/// Whether a touch there would pay, buy or move money. `lineage`: what is there, and what that is in. `app`: the one in front.
+pub fn is_only_for_the_user(lineage: &[Element], app: &str) -> bool {
+    if SELLS_NOTHING.contains(&app.to_lowercase().as_str()) {
+        return false;
+    }
+    let is_pressed = |e: &&Element| matches!(e.role.as_str(), "Button" | "Hyperlink" | "MenuItem" | "Slider");
+    // What a button says as the row that it is in is the name of the row, and that can be a thing to do or the title of a song.
+    let row = lineage.iter().find(|e| is_row(e)).map_or("", |row| &row.label);
+    let mut inside = lineage.iter().take_while(|e| !is_row(e)).filter(is_pressed);
+    if inside.any(|e| if row.contains(&e.label) { pays::is_only_to_pay(&e.label) } else { pays::is_to_pay(&e.label) }) {
+        return true;
+    }
+    // In many apps, and in the pages, a button is only a text or a picture that can be touched.
+    let named = lineage.iter().find(|e| !e.label.is_empty());
+    named.is_some_and(|e| match e.role.as_str() {
+        "Text" | "Image" | "Group" => pays::is_only_to_pay(&e.label),
+        // Of one word, it is the name that somebody has given to a list: «Comprar».
+        "ListItem" => words(&e.label).len() > 1 && pays::is_only_to_pay(&e.label),
+        _ => false,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::geometry::Rect;
+
+    #[test]
+    fn the_apps_that_keep_passwords_or_money_are_off_limits() {
+        for (id, name) in [
+            ("com.apple.Passwords", "Passwords"),
+            ("com.apple.Passbook", "Wallet"),
+            ("com.8bit.bitwarden", "Bitwarden"),
+            ("D4D2433BGC", "Keeper"),
+            ("com.google.Authenticator", "Authenticator"),
+            ("com.chase", "Chase"),
+            ("com.yourcompany.PPClient", "PayPal"),
+            ("co.nequi.app", "Nequi"),
+            // Of a list that nobody has written: by its name or by its identifier.
+            ("com.example.app", "Banco del Pueblo"),
+            ("com.example.mobilebanking", "Pueblo"),
+            ("com.example.mywallet", "Coins"),
+        ] {
+            assert!(is_off_limits(id, name), "{id}");
+            // The capture only knows the identifier.
+            assert!(is_off_limits(id, ""), "{id}");
+        }
+    }
+
+    #[test]
+    fn the_rest_of_the_phone_can_be_used() {
+        for (id, name) in [
+            ("com.apple.Preferences", "Settings"),
+            ("com.apple.mobilesafari", "Safari"),
+            ("com.apple.springboard", "SpringBoard"),
+            ("net.whatsapp.WhatsApp", "WhatsApp"),
+            ("com.duolingo.DuolingoMobile", "Duolingo"),
+            ("com.google.Maps", "Google Maps"),
+            ("com.apple.DocumentsApp", "Files"),
+            ("com.example.packing", "Shipping list"),
+        ] {
+            assert!(!is_off_limits(id, name), "{id}");
+        }
+    }
+
+    #[test]
+    fn the_list_is_in_order_and_each_app_is_there_once() {
+        let lines: Vec<&str> = include_str!("off_limits.txt").lines().filter(|line| !line.starts_with('#')).collect();
+        assert!(lines.is_sorted_by(|a, b| a < b), "tools/phone/off_limits.py writes it so");
+        assert!(lines.iter().all(|line| *line == line.trim().to_lowercase() && !line.is_empty()));
+    }
+
+    fn at(role: &str, label: &str) -> Element {
+        Element {
+            id: "1.1".into(),
+            role: role.into(),
+            label: label.into(),
+            frame: Rect::new(0.0, 0.0, 100.0, 40.0),
+            is_enabled: true,
+            is_selected: false,
+            is_secure: false,
+            takes_lines: false,
+            is_search: false,
+        }
+    }
+
+    const SHOP: &str = "com.example.shop";
+
+    #[test]
+    fn only_the_person_pays() {
+        for role in ["Button", "Hyperlink", "MenuItem", "Slider"] {
+            assert!(is_only_for_the_user(&[at(role, "Finalizar y pagar")], SHOP), "{role}");
+            assert!(is_only_for_the_user(&[at("Text", "$4.99"), at(role, "Buy, $4.99"), at("Group", "")], SHOP), "{role}");
+        }
+        // What is only drawn, and can be touched all the same.
+        for role in ["Text", "Image", "Group"] {
+            assert!(is_only_for_the_user(&[at(role, "Pay now"), at("Group", "Checkout"), at("Document", "Shop")], SHOP), "{role}");
+        }
+        assert!(is_only_for_the_user(&[at("Image", ""), at("Text", "Pagar 25,00 €")], SHOP));
+        // The button of a row, and the row that is the button.
+        assert!(is_only_for_the_user(&[at("Button", "Buy"), at("ListItem", "A lamp, $20, Buy")], SHOP));
+        assert!(is_only_for_the_user(&[at("Button", "Pay now"), at("ListItem", "Pay now")], SHOP));
+        assert!(is_only_for_the_user(&[at("ListItem", "Pay now"), at("List", "")], SHOP));
+    }
+
+    #[test]
+    fn what_only_talks_about_it_can_be_touched() {
+        for lineage in [
+            // Things to do, songs, and the lists that they are in.
+            vec![at("Button", "Pay the rent"), at("ListItem", "Pay the rent, today")],
+            vec![at("Text", "Pay the rent"), at("ListItem", "Pay the rent")],
+            vec![at("Edit", "Pay the rent"), at("Button", "Pay the rent")],
+            vec![at("Text", "Pay the rent"), at("Group", "")],
+            vec![at("ListItem", "Comprar"), at("List", "")],
+            // How it will be paid, and where that is asked.
+            vec![at("RadioButton", "PayPal"), at("List", "")],
+            vec![at("TabItem", "Pay")],
+            vec![at("CheckBox", "Pay with points")],
+            vec![at("Button", "Add to cart"), at("Document", "Buy now")],
+            vec![],
+        ] {
+            assert!(!is_only_for_the_user(&lineage, SHOP), "{lineage:?}");
+        }
+        // An event of the calendar is a button.
+        let event = [at("Button", "Pay the rent, from 09:30 to 10:30, Calendar")];
+        assert!(is_only_for_the_user(&event, SHOP) && !is_only_for_the_user(&event, "com.apple.mobilecal"));
+    }
+}

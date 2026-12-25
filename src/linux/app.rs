@@ -19,11 +19,12 @@ use super::watch::{Handlers, UserWatch};
 use crate::app::{Choice, Screen, Shell};
 use crate::config::{Config, data_dir, data_path};
 use crate::core::brain::BrainOptions;
-use crate::core::gate::Gate;
+use crate::core::desktop::Desktop;
+use crate::core::gate::{Gate, InputSink};
 use crate::core::lessons::Lessons;
 use crate::core::log::Log;
 use crate::core::memory::Memory;
-use crate::core::os::Os;
+use crate::core::os::{Os, is_phone};
 use crate::entry::{Entry, Looks};
 use crate::live::parts::{self, Maker};
 use crate::live::switch::Switch;
@@ -36,7 +37,7 @@ use crate::run::{Parts, Run};
 
 /// Only one at a time: two watchers and two capsules would get in each other's way. The lock is released when the file is
 /// closed. None if the app is already open.
-fn single_instance() -> Result<Option<OwnedFd>, String> {
+pub fn single_instance() -> Result<Option<OwnedFd>, String> {
     // Without XDG_RUNTIME_DIR there is no Wayland; even so, the folder of the data folders will do.
     let dir = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
@@ -122,7 +123,8 @@ fn open_prompt(compositor: &Compositor, log: &Log) {
 
 /// `show`: with the window of the settings.
 pub fn main(show: bool) -> Result<(), String> {
-    let Some(_single) = crate::ctl::only_one(show, single_instance, data_path)? else { return Ok(()) };
+    // The one that is open shows its settings, but it does not change what it drives.
+    let Some(_single) = crate::ctl::only_one(show && !is_phone(), single_instance, data_path)? else { return crate::phone::is_late() };
     let data = data_dir()?;
     session(&data, show)
 }
@@ -145,8 +147,11 @@ fn session(data: &Path, show: bool) -> Result<(), String> {
     if !config.unknown.is_empty() {
         log.write("config_unknown", json!({"keys": config.unknown}));
     }
-    let lessons = Arc::new(Lessons::load(data.join("lessons.md")));
-    let memory = Arc::new(Memory::load(data.join("recipes.json"), Os::Linux));
+    // With a phone, this computer only has the capsule, the voice and the keys.
+    let phone = crate::phone::chosen(&log)?;
+    let kept = crate::phone::folder(data)?;
+    let lessons = Arc::new(Lessons::load(kept.join("lessons.md")));
+    let memory = Arc::new(Memory::load(kept.join("recipes.json"), crate::phone::system(Os::Linux)));
     memory.start(config.memory);
     let spend = Arc::new(Spend::open(data.join("spend.jsonl"), config.cap_usd));
     let key = if config.is_simulated() { None } else { key::load(data) };
@@ -162,6 +167,7 @@ fn session(data: &Path, show: bool) -> Result<(), String> {
     let picker = compositor.clone();
     let frames = LinFrames::start(Box::new(move || picker.focused_output()))?;
     frames.obey(config.read_rules());
+    let seen = phone.as_ref().map_or_else(|| frames.clone(), |phone| phone.frames.clone());
     let desktop = Arc::new(LinDesktop::new(frames.clone(), compositor.clone(), config.launch_prefix.clone()));
     apps::warm(apps::Languages { system: system_language(), spoken: languages });
 
@@ -175,10 +181,10 @@ fn session(data: &Path, show: bool) -> Result<(), String> {
         })
     };
     let wake = {
-        let frames = frames.clone();
+        let seen = seen.clone();
         Box::new(move || {
             use crate::core::screen::FrameSource;
-            frames.wake();
+            seen.wake();
         })
     };
     let no_voice = parts::no_voice(&config, key.as_ref());
@@ -213,14 +219,21 @@ fn session(data: &Path, show: bool) -> Result<(), String> {
     desktop.set_capsule(capsule.clone());
 
     let (talker, stopper, helper) = (shell.clone(), shell.clone(), shell.clone());
+    // What is done with this mouse is not done on the phone.
+    let on_computer = phone.is_none();
     let watch = UserWatch::start(
         compositor.clone(),
-        config.only_escape,
+        // Who uses this computer does not get in the way of the phone.
+        config.only_escape || phone.is_some(),
         Some((config.talk_key, swallow)),
         Handlers {
             talk: Box::new(move |g| talker.talk(g)),
             stop: Box::new(move |r| stopper.takeover(r)),
-            input: Box::new(move |what| helper.user_input(what)),
+            input: Box::new(move |what| {
+                if on_computer {
+                    helper.user_input(what);
+                }
+            }),
         },
     )?;
     log.write("watch_started", json!({"source": watch.source().name()}));
@@ -229,7 +242,10 @@ fn session(data: &Path, show: bool) -> Result<(), String> {
         "talk_key",
         json!({"key": config.talk_key.label(), "swallowed": swallow, "plan": watch.talk_plan().name()}),
     );
-    let sink = LinInput::start(frames.clone(), watch.clone(), log.clone())?;
+    let sink: Arc<dyn InputSink> = match &phone {
+        Some(phone) => phone.sink.clone(),
+        None => LinInput::start(frames.clone(), watch.clone(), log.clone())?,
+    };
 
     let mut options = BrainOptions::new(Os::Linux);
     options.model.model = config.model.clone();
@@ -242,32 +258,40 @@ fn session(data: &Path, show: bool) -> Result<(), String> {
     if let Some(gate) = &options.only_new_windows {
         log.write("only_new_windows", json!({"folder": gate.folder.is_some()}));
     }
+    if phone.is_some() {
+        crate::phone::adapt(&mut options);
+    }
 
     let voice = maker.voice(&config, key.as_ref(), &shell)?;
 
-    // The marks on the screen: a layer above everything, which steps aside for the captures of the model.
+    // The marks on the screen: a layer above everything, which steps aside for the captures of the model. A phone has none.
     let marks = crate::core::marks::Board::new();
-    match super::overlay::Overlay::start() {
-        Ok(overlay) => marks.set_view(overlay),
-        Err(e) => log.write("marks_failed", json!({"error": e})),
+    match phone.is_none().then(super::overlay::Overlay::start) {
+        Some(Ok(overlay)) => marks.set_view(overlay),
+        Some(Err(e)) => log.write("marks_failed", json!({"error": e})),
+        None => {}
     }
-    let events = shell.clone();
+    let driven: Arc<dyn Desktop> = match &phone {
+        Some(phone) => phone.desktop.clone(),
+        None => desktop.clone(),
+    };
+    let (events, eyes) = (shell.clone(), seen.clone());
     let run = Run::start(Parts {
         options,
         model: switch.clone(),
-        frames: frames.clone(),
-        desktop: desktop.clone(),
+        frames: seen.clone(),
+        desktop: driven,
         sink,
         gate: Arc::new(Gate::new()),
         lessons: lessons.clone(),
         memory: memory.clone(),
         marks,
         log: log.clone(),
-        on_event: Arc::new(move |e| events.event(&e)),
+        on_event: Arc::new(move |e| events.event(&crate::phone::explained(e, &eyes))),
         voice,
     });
     shell.attach(run.clone());
-    if let Some(e) = frames.last_error() {
+    if let Some(e) = seen.last_error() {
         shell.fail(&format!("Screen capture did not start: {e}"));
     }
     // Without a keyboard to watch, there is no talk key or Esc: tasks arrive via the menu or local control.
@@ -297,9 +321,9 @@ fn session(data: &Path, show: bool) -> Result<(), String> {
     // Local control. Without it, the app continues: it only warns.
     let own = std::process::id();
     let (listing, system_watch, system_compositor) = (compositor.clone(), watch.clone(), compositor.clone());
-    let looks = Looks {
-        frames: frames.clone(),
-        windows: Box::new(move || {
+    let windows: Box<dyn Fn() -> serde_json::Value + Send + Sync> = match phone {
+        Some(phone) => crate::phone::windows(phone.desktop),
+        None => Box::new(move || {
             let list: Vec<_> = listing
                 .windows()
                 .into_iter()
@@ -315,6 +339,10 @@ fn session(data: &Path, show: bool) -> Result<(), String> {
                 .collect();
             json!(list)
         }),
+    };
+    let looks = Looks {
+        frames: seen,
+        windows,
         system: Box::new(move || {
             json!({
                 "user_idle_ms": system_watch.user_idle_ms().round(),

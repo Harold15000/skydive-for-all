@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::conversation::Conversation;
-use super::os::Os;
+use super::os::{Os, is_phone};
 
 mod asked;
 mod catalog;
@@ -230,7 +230,8 @@ impl Memory {
 
     /// Reads `recipes.json`, and what goes with it from the same folder.
     pub fn load(path: PathBuf, os: Os) -> Memory {
-        Memory::load_with(path, os, Catalog::of_the_app(os))
+        let catalog = if is_phone() { Catalog::parse(&crate::phone::recipes(), os).unwrap_or_default() } else { Catalog::of_the_app(os) };
+        Memory::load_with(path, os, catalog)
     }
 
     fn load_with(path: PathBuf, os: Os, catalog: Catalog) -> Memory {
@@ -240,9 +241,14 @@ impl Memory {
 
     fn new(path: Option<PathBuf>, os: Os, catalog: Catalog, conversation: Conversation) -> Memory {
         let next_to_it = |name: &str| path.as_ref().map(|p| p.with_file_name(name));
+        // What is kept of a phone has a folder of its own, inside the one with the settings.
+        let settings = match &path {
+            Some(p) if is_phone() => p.parent().map(|folder| folder.with_file_name(crate::brand::CONFIG_FILE)),
+            _ => next_to_it(crate::brand::CONFIG_FILE),
+        };
         let state = State {
             local: Kept::open(next_to_it("catalog.json"), from_json),
-            wanted: Kept::open(next_to_it(crate::brand::CONFIG_FILE), Wanted::parse),
+            wanted: Kept::open(settings, Wanted::parse),
             learned: Kept::open(path, from_json),
         };
         Memory { os, enabled: AtomicBool::new(true), state: Mutex::new(state), catalog, conversation }
@@ -281,6 +287,7 @@ impl Memory {
         match self.os {
             Os::Windows => "windows",
             Os::Linux => "linux",
+            Os::Mac if is_phone() => "iphone",
             Os::Mac => "mac",
         }
     }

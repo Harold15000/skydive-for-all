@@ -147,6 +147,7 @@ impl Run {
         let frames = parts.frames.clone();
         let marks = parts.marks.clone();
         crate::core::glue::start(&marks, frames.clone());
+        parts.gate.tell(parts.sink.clone());
         let brain = Brain::new(
             parts.options,
             parts.model,

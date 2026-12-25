@@ -31,6 +31,8 @@ mod mac_allow;
 #[path = "mac/agent.rs"]
 mod mac_agent;
 mod panel;
+// An iPhone in the place of this computer.
+mod phone;
 #[cfg(windows)]
 mod win;
 
@@ -63,7 +65,7 @@ fn main() {
         }
         Some("--help" | "-h" | "help") => {
             console();
-            println!("{}\n\n{}", brand::fill(USAGE), ctl::usage());
+            println!("{}\n\n{}\n\n{}", brand::fill(USAGE), ctl::usage(), phone::usage());
         }
         Some("ctl") => {
             console();
@@ -93,6 +95,11 @@ fn main() {
             }
         }
         Some("write") => std::process::exit(write_task()),
+        Some("phone") => {
+            console();
+            locale::choose(&config::language());
+            std::process::exit(phone::main(&args[1..], start));
+        }
         None | Some(BACKGROUND) => {
             locale::choose(&config::language());
             start(args.is_empty());
@@ -193,16 +200,20 @@ fn marks_probe(args: &[String]) -> i32 {
     report(&line, args.get(1))
 }
 
-/// `instructions windows|linux|macos [FILE]`: the fixed text that the requests begin with on that system, with no lessons
+/// `instructions windows|linux|macos|phone [FILE]`: the fixed text that the requests begin with on that system, with no lessons
 /// yet, whatever this one is. `tools/first_line.py` measures it.
 fn instructions(args: &[String]) -> i32 {
     let os = match args.first().map(String::as_str) {
         Some("windows") => core::os::Os::Windows,
         Some("linux") => core::os::Os::Linux,
         Some("macos") => core::os::Os::Mac,
+        Some("phone") => {
+            core::os::drive_a_phone();
+            core::os::Os::Mac
+        }
         _ => {
             console();
-            eprintln!("{}: instructions windows|linux|macos [FILE]", brand::TECH);
+            eprintln!("{}: instructions windows|linux|macos|phone [FILE]", brand::TECH);
             return 2;
         }
     };
