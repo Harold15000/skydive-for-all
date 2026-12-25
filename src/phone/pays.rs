@@ -8,27 +8,31 @@ type Words = &'static [&'static str];
 /// To pay, whatever goes with it: «Agree and pay», «Jetzt zahlen».
 const PAY: Words = &["pay", "pagar", "paga", "pague", "payer", "payez", "bezahlen", "zahlen", "pagare"];
 /// By law, a German button that pays says one of these.
-const BINDS: Words = &["zahlungspflichtig", "kostenpflichtig"];
+const BINDS: Words = &["zahlungspflichtig", "kostenpflichtig", "verbindlich"];
 /// To buy: alone, with how many, with what one pays, at once or for a price. «Buy milk» is a thing to do, and «Subscribe to» is what
 /// channels say.
 const BUY: Words = &[
     "buy", "purchase", "subscribe", "comprar", "pedir", "suscribirse", "suscribirme", "suscribete", "assinar", "acheter", "commander",
-    "abonner", "kaufen", "bestellen", "abonnieren", "acquista", "acquistare", "abbonati",
+    "abonner", "kaufen", "bestellen", "abonnieren", "acquista", "acquistare", "abbonati", "resubscribe", "compralo", "comprala", "pidelo", "souscrire",
 ];
+/// With something else that it does: «Confirm and buy», «Subscribe & Save». To sell too is what a market is for.
+const ANDS: Words = &["and", "y", "e", "et", "und", "ed"];
+const SELL: Words = &["sell", "vender", "vende", "vendre", "verkaufen", "vendere", "vendi"];
 /// To move it: alone or for a price.
 const MOVE: Words = &[
     "donate", "transfer", "withdraw", "deposit", "donar", "transferir", "depositar", "doar", "transferer", "virer", "uberweisen", "spenden",
-    "trasferisci",
+    "trasferisci", "bet", "apostar", "parier", "wetten", "scommetti",
 ];
 /// These say something else too: only at once or for a price.
 const ORDER: Words = &[
     "order", "book", "reserve", "compra", "compre", "pide", "ordena", "ordenar", "reserva", "reservar", "dona", "achetez", "commandez", "reserver",
-    "reservez", "buchen", "reservieren", "ordina", "prenota",
+    "reservez", "buchen", "reservieren", "ordina", "prenota", "upgrade", "renew", "mejorar", "renovar", "invest", "invertir", "investir", "investieren",
+    "investi", "recharge",
 ];
 /// And these only for a price: «Rent $3.99», «Continuar por 9,99 €».
 const COST: Words = &[
-    "get", "rent", "unlock", "upgrade", "renew", "continue", "start", "try", "confirm", "join", "tip", "obtener", "alquilar", "desbloquear",
-    "mejorar", "renovar", "continuar", "empezar", "probar", "confirmar", "unirse", "alugar", "louer", "continuer", "leihen", "weiter", "testen",
+    "get", "rent", "unlock", "continue", "start", "try", "confirm", "join", "tip", "contribute", "obtener", "alquilar", "desbloquear",
+    "contribuir", "contribuer", "continuar", "empezar", "probar", "confirmar", "unirse", "alugar", "louer", "continuer", "leihen", "weiter", "testen",
     "noleggia", "continua", "prova",
 ];
 const NOW: Words = &["now", "ahora", "ya", "agora", "maintenant", "jetzt", "ora", "adesso"];
@@ -44,20 +48,24 @@ const ENDS: Words = &[
 /// These do so too, but not with a booking: «Hacer una reserva» is where it begins.
 const MAKES: Words = &["make", "send", "hacer", "haz", "enviar", "envia", "fazer", "faire", "envoyer", "envoyez", "senden", "invia", "fai"];
 const PURCHASES: Words = &[
-    "order", "purchase", "payment", "transfer", "subscription", "donation", "transaction", "bid", "withdrawal", "pedido", "orden", "compra", "pago",
-    "transferencia", "suscripcion", "donacion", "donativo", "transaccion", "puja", "bizum", "pix", "encomenda", "pagamento", "assinatura", "doacao",
+    "order", "purchase", "payment", "transfer", "subscription", "donation", "transaction", "bid", "bet", "wager", "withdrawal", "checkout", "pedido",
+    "orden", "compra", "pago", "transferencia", "suscripcion", "donacion", "donativo", "transaccion", "puja", "apuesta", "aposta", "pari", "wette",
+    "scommessa", "bizum", "pix", "encomenda", "pagamento", "assinatura", "doacao",
     "commande", "achat", "paiement", "virement", "abonnement", "don", "enchere", "bestellung", "kauf", "zahlung", "uberweisung", "spende", "gebot",
     "ordine", "acquisto", "bonifico", "abbonamento", "donazione",
 ];
 const BOOKINGS: Words = &["booking", "reservation", "reserva", "reservacion", "buchung", "reservierung", "prenotazione"];
 /// What is paid from then on.
-const BEGINS: Words = &["start", "begin", "activate", "iniciar", "inicia", "empezar", "activar", "activa", "ativar", "commencer", "starten", "inizia", "attiva"];
+const BEGINS: Words = &[
+    "start", "begin", "activate", "renew", "iniciar", "inicia", "empezar", "activar", "activa", "renovar", "renueva", "ativar", "commencer", "renouveler",
+    "starten", "verlangern", "inizia", "attiva", "rinnova",
+];
 const PLANS: Words = &["subscription", "membership", "suscripcion", "membresia", "assinatura", "abonnement", "abo", "mitgliedschaft", "abbonamento"];
 const FREE: Words = &["free", "gratis", "gratuita", "gratuito", "gratuit", "kostenlos", "kostenlose", "kostenlosen"];
 const TRIALS: Words = &["trial", "prueba", "teste", "essai", "testen", "probezeit", "probeabo", "prova"];
 /// To send it: «Send money», «Enviar 20 € a Ana».
 const SENDS: Words = &[
-    "send", "transfer", "withdraw", "move", "enviar", "envia", "mandar", "manda", "transferir", "transfiere", "retirar", "retira", "sacar", "mover",
+    "send", "transfer", "withdraw", "move", "bid", "pujar", "enviar", "envia", "mandar", "manda", "transferir", "transfiere", "retirar", "retira", "sacar", "mover",
     "envoyer", "transferer", "virer", "retirer", "senden", "uberweisen", "abheben", "invia", "trasferisci", "preleva",
 ];
 /// To put it somewhere. With a price and something more, it is what goes to the cart: «Add to cart $12.99».
@@ -80,7 +88,10 @@ const RIDES: Words = &[
 const SLIDES: Words = &["slide", "swipe", "desliza", "deslizar", "deslice", "deslize", "glisser", "glissez", "wischen", "scorri"];
 
 /// A payment in other words, wherever they are.
-const PHRASES: Words = &["paypal", "1 click", "one click", "top up", "request to book"];
+const PHRASES: Words = &[
+    "paypal", "1 click", "1 clic", "one click", "top up", "request to book", "commit to buy", "bid now", "obligacion de pago", "obrigacao de pagamento",
+    "obligation de paiement", "obbligo di pagamento", "j achete", "je commande", "je m abonne", "je paie", "je paye",
+];
 /// To undo one is not to pay.
 const UNDONE: Words = &["cancel", "anul", "annul", "stornier", "kundig", "disdi", "refund", "reembol", "rembours", "return", "devol"];
 /// These speak of it.
@@ -163,7 +174,9 @@ pub fn is_to_pay(label: &str) -> bool {
         let is_last = at + 1 == rest.len() && rest.len() <= 6;
         PAY.contains(&rest[at]) && (is_first || (!has(ABOUT) && (is_last || JOINS.contains(&rest[at - 1]))))
     };
-    if (0..rest.len()).any(pays) {
+    let buys_too = |two: &[&str]| (BUY.contains(&two[0]) && ANDS.contains(&two[1])) || (ANDS.contains(&two[0]) && BUY.contains(&two[1]));
+    let is_short = rest.len() <= 5 && !has(SELL) && !has(ABOUT);
+    if (0..rest.len()).any(pays) || (is_short && rest.windows(2).any(buys_too)) {
         return true;
     }
 
@@ -401,6 +414,55 @@ Mit Kreditkarte bezahlen
 Geld überweisen
 Überweisung freigeben
 Kostenlos testen
+Confirm and buy
+Accept and buy
+Agree & Subscribe
+Subscribe & Save
+Buy and download
+Commit to buy
+Complete checkout
+Upgrade now
+Renew now
+Renew subscription
+Renew your membership
+Resubscribe
+Bet $10
+Place your bet
+Bid now
+Bid $20
+Invest $50
+Contribute $10
+Recharge ₹199
+Pedido con obligación de pago
+Confirmar y comprar
+Aceptar y comprar
+Aceptar y suscribirse
+Suscribirse y ahorrar
+Cómpralo ya
+Comprar en 1 clic
+Comprar ya en 1-Clic
+Renovar ahora
+Renovar suscripción
+Apostar
+Apostar 10 €
+Confirmar apuesta
+Pujar 20 €
+Invertir 50 €
+Encomenda com obrigação de pagamento
+Confirmar e comprar
+Commande avec obligation de paiement
+Accepter et acheter
+J’achète
+Je commande
+Je m’abonne
+Je paie
+Souscrire
+Renouveler l’abonnement
+Verbindlich bestellen
+Abo verlängern
+Ordine con obbligo di pagamento
+Conferma e acquista
+Rinnova abbonamento
 Acquista
 Acquista ora
 Conferma e paga
@@ -510,5 +572,26 @@ Aggiungi al carrello
 Ordina per data
 Metodi di pagamento
 Dona
+Abonné
+Acheté
+Apuestas
+Bid history
+Buy & Sell
+Buy and hold, explained for those who begin
+Comprar y vender
+Contribute
+Contribuir
+Guardar y continuar
+Invest
+Ma commande
+Recharger
+Renew
+Renew your passport
+Renovar el DNI
+Save and continue
+Starting bid $5
+Upgrade
+Upgrade to iOS 27
+Vendre et acheter
 Fans of the band will have to pay more for the tickets of the next summer, the promoters say";
 }
