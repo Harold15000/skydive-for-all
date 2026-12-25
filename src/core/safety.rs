@@ -29,6 +29,40 @@ const DOCUMENT_ROLES: [&str; 2] = ["Document", "document text"];
 /// What lists, trees and tables are made of, as Windows and macOS call it. For them, the name of a file in a list is a field.
 const ITEM_ROLES: [&str; 6] = ["ListItem", "TreeItem", "DataItem", "AXRow", "AXCell", "AXList"];
 
+/// What does something with one click, as Windows and macOS call it. What a list has in it is not here: programs give it any name.
+const BUTTON_ROLES: [&str; 13] = [
+    "Button", "SplitButton", "MenuItem", "Hyperlink", "CheckBox", "RadioButton", "AXButton", "AXMenuButton", "AXPopUpButton",
+    "AXMenuItem", "AXLink", "AXCheckBox", "AXRadioButton",
+];
+
+/// What is at a point is called like the button that it is in, whatever is written or drawn in it: a browser says at first that
+/// there is a button, and then what it has in it. Without one, it is called like the first thing with a name, from the inside out.
+#[derive(Default)]
+pub struct Label {
+    name: String,
+    is_of_a_button: bool,
+}
+
+impl Label {
+    /// The next thing, from the inside out. Its name is only asked for if it counts.
+    pub fn add(&mut self, role: &str, name: impl FnOnce() -> String) {
+        let is_button = BUTTON_ROLES.contains(&role);
+        if self.is_of_a_button || !is_button && !self.name.is_empty() {
+            return;
+        }
+        let name = name();
+        if !name.is_empty() {
+            self.name = name;
+        }
+        // A button without a name is called like what is in it.
+        self.is_of_a_button = is_button && !self.name.is_empty();
+    }
+
+    pub fn into_name(self) -> String {
+        self.name
+    }
+}
+
 /// What the accessibility of the site where a command would act says. `element == None`: could not be determined, and
 /// the command runs anyway (the log records it).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -361,6 +395,34 @@ pub fn can_copy_any_screen(os: Os, chord: &KeyChord) -> bool {
 mod tests {
     use super::*;
     use crate::core::commands::parse_chord;
+
+    #[test]
+    fn a_click_is_called_like_the_button_and_not_like_what_is_in_it() {
+        let called = |things: &[(&str, &str)]| {
+            let mut label = Label::default();
+            things.iter().for_each(|(role, name)| label.add(role, || name.to_string()));
+            label.into_name()
+        };
+        for (things, name) in [
+            // The two answers of a browser.
+            (&[("Button", "Send")][..], "Send"),
+            (&[("Text", ">>"), ("Button", "Send")], "Send"),
+            (&[("AXStaticText", ">>"), ("AXButton", "Send")], "Send"),
+            (&[("Image", "arrow"), ("Hyperlink", "Next"), ("Button", "Outer")], "Next"),
+            // Without a name, what is in it.
+            (&[("Text", "Send"), ("Button", ""), ("Hyperlink", "Card")], "Send"),
+            (&[("Button", ""), ("ListItem", "Report")], "Report"),
+            // A list can call all that it has the same.
+            (&[("Text", "Report"), ("ListItem", "App.Models.File")], "Report"),
+            (&[("AXStaticText", "Report"), ("AXGroup", "")], "Report"),
+            (&[], ""),
+        ] {
+            assert_eq!(called(things), name, "{things:?}");
+        }
+        let mut label = Label::default();
+        label.add("Button", || "Send".into());
+        label.add("Button", || panic!("it was known already"));
+    }
 
     #[test]
     fn what_can_copy_any_screen() {

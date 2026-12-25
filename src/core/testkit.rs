@@ -10,7 +10,7 @@ use super::gate::{InputAction, InputSink};
 use super::geometry::{Point, Rect};
 use super::motion::Motion;
 use super::rejection::Rejection;
-use super::safety::{ElementRef, Pid, Target, WindowStamp};
+use super::safety::{ElementRef, Label, Pid, Target, WindowStamp};
 use super::screen::{Bgra, Eye, Frame, FrameSource, Screen};
 use super::screens::{Listed, Monitor, places};
 
@@ -267,6 +267,9 @@ pub struct FakeDesktop {
     pub controls: Mutex<Vec<Control>>,
     /// A look for a name finds each one twice, in the same place, and the second time it seems to be another one.
     pub is_found_twice: AtomicBool,
+    /// Like a browser, it answers first with a guess of what is at a point, and later with what the page says: the keys of what it
+    /// guesses, one for each time it is asked.
+    pub guesses: Mutex<Vec<String>>,
     /// The window with the keyboard, when it is not the first one of its app: Windows says which one it is.
     pub keyboard_on: Mutex<Option<u64>>,
     /// Nobody tells what the user does with their hands, as on some Linux.
@@ -358,6 +361,7 @@ impl FakeDesktop {
             moved: Mutex::default(),
             controls: Mutex::default(),
             is_found_twice: AtomicBool::new(false),
+            guesses: Mutex::default(),
             keyboard_on: Mutex::new(None),
             is_deaf: AtomicBool::new(false),
             expected: AtomicUsize::new(0),
@@ -405,10 +409,13 @@ impl Desktop for FakeDesktop {
     fn target(&self, at: Point) -> Target {
         let controls = self.controls.lock().unwrap();
         let mut under = controls.iter().rev().filter(|c| c.bounds.contains(at));
-        let Some(top) = under.next() else { return Target::default() };
+        let guess = self.guesses.lock().unwrap().pop();
+        let Some(top) = under.find(|c| guess.as_ref().is_none_or(|guess| c.element.key == *guess)) else { return Target::default() };
         let around = under.filter(|c| c.bounds.holds(&top.bounds));
-        let lineage = std::iter::once(top).chain(around).map(|c| c.element.clone()).collect();
-        Target::with(top.element.clone(), lineage, false, top.name.clone())
+        let mut label = Label::default();
+        let there = std::iter::once(top).chain(around).inspect(|c| label.add(&c.element.role, || c.name.clone()));
+        let lineage = there.map(|c| c.element.clone()).collect();
+        Target::with(top.element.clone(), lineage, false, label.into_name())
     }
 
     /// Like Windows, which does not look at the names of the rest.

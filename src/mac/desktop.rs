@@ -36,7 +36,7 @@ use crate::core::desktop::{AppInfo, AppLaunch, Control, Desktop};
 use crate::core::geometry::{Point, Rect};
 use crate::core::named::{Node, Tree, Unread, is_same_place, named, with_keyboard};
 use crate::core::rejection::Rejection;
-use crate::core::safety::{ElementRef, Pid, Target, WindowStamp};
+use crate::core::safety::{ElementRef, Label, Pid, Target, WindowStamp};
 use crate::core::screens::{holding, moved};
 
 /// What the app expects from an AX query: a hung app cannot stop the loop (OVC).
@@ -461,7 +461,7 @@ impl MacDesktop {
     fn describe(&self, start: &CFRetained<AXUIElement>) -> Target {
         let first = self.element_ref(start);
         let mut lineage = Vec::new();
-        let mut label = String::new();
+        let mut label = Label::default();
         let mut is_password = false;
         let mut current = Some(start.clone());
         for depth in 0..4 {
@@ -471,17 +471,14 @@ impl MacDesktop {
             if string(&element, "AXSubrole").as_deref() == Some("AXSecureTextField") {
                 is_password = true;
             }
-            if label.is_empty() && LABELLED_ROLES.contains(&role.as_str()) {
+            if LABELLED_ROLES.contains(&role.as_str()) {
                 let last = if role == "AXStaticText" { "AXValue" } else { "AXTitle" };
-                label = ["AXTitle", "AXDescription", "AXHelp", last]
-                    .iter()
-                    .filter_map(|n| string(&element, n))
-                    .find(|s| !s.is_empty())
-                    .unwrap_or_default();
+                let names = ["AXTitle", "AXDescription", "AXHelp", last];
+                label.add(&role, || names.iter().filter_map(|n| string(&element, n)).find(|s| !s.is_empty()).unwrap_or_default());
             }
             current = child(&element, "AXParent");
         }
-        Target::with(first, lineage, is_password, label)
+        Target::with(first, lineage, is_password, label.into_name())
     }
 
     /// Electron and Chromium Embedded apps have their tree off until someone asks for it: ask each app once. One that

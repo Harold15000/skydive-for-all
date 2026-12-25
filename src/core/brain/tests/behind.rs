@@ -840,6 +840,24 @@ fn what_has_got_there_is_not_sent_again() {
     }
 }
 
+/// A browser says first that there is a button, and then what is written in it, which is not always its name. It is the same one,
+/// and it does not go again.
+#[test]
+fn a_button_is_the_same_whatever_is_written_in_it() {
+    let (s, screen) = quiet(slowly(100.0, &[PRESSED, &["click 104 52", "done"]]));
+    s.desktop.puts("Button", "Enviar", Rect::new(80.0, 40.0, 40.0, 20.0));
+    s.desktop.puts("Text", "➤", Rect::new(94.0, 44.0, 12.0, 12.0));
+    *s.desktop.guesses.lock().unwrap() = vec!["Button-0".into()];
+    s.brain.submit("envía el mensaje");
+    until("it is sent", || !s.sent().is_empty());
+    screen.show(Screen::with(60));
+    let end = s.ending();
+    assert_eq!(s.sent(), [click(100.0, 50.0)], "{:?}", s.kinds());
+    assert_eq!((end.kind, end.note.as_deref()), STILL_MISSING);
+    s.brain.shutdown();
+}
+
+
 /// Nor does the second try send again what the first one sent.
 #[test]
 fn what_one_try_has_sent_is_not_sent_again_by_the_next() {

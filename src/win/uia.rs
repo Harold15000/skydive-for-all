@@ -24,7 +24,7 @@ use windows::core::Interface;
 use super::ensure_com;
 use crate::core::desktop::{Control, all_named, plain_name, spellings};
 use crate::core::geometry::{Point, Rect};
-use crate::core::safety::{ElementRef, Pid, Target};
+use crate::core::safety::{ElementRef, Label, Pid, Target};
 
 /// A longer field is not read to check what was typed.
 const MAX_TEXT: i32 = 20_000;
@@ -133,7 +133,7 @@ impl Client {
     /// The element and a few ancestors: if any is a password, the control name.
     fn describe(&mut self, start: IUIAutomationElement) -> Target {
         let Some(first) = self.reference(&start) else { return Target::default() };
-        let (mut lineage, mut label, mut is_password) = (vec![first.clone()], String::new(), false);
+        let (mut lineage, mut label, mut is_password) = (vec![first.clone()], Label::default(), false);
         let mut current = Some(start);
         for depth in 0..LINEAGE {
             let Some(element) = current.take() else { break };
@@ -142,9 +142,9 @@ impl Client {
                 if element.CachedIsPassword().is_ok_and(|b| b.as_bool()) {
                     is_password = true;
                 }
-                let control = element.CachedControlType().map(|c| c.0).unwrap_or(0);
-                if label.is_empty() && LABELLED.contains(&role(control).as_str()) {
-                    label = element.CachedName().map(|n| n.to_string()).unwrap_or_default();
+                let role = role(element.CachedControlType().map(|c| c.0).unwrap_or(0));
+                if LABELLED.contains(&role.as_str()) {
+                    label.add(&role, || element.CachedName().map(|n| n.to_string()).unwrap_or_default());
                 }
             }
             if depth > 0 {
@@ -156,7 +156,7 @@ impl Client {
             // SAFETY: a walk up the control view, with the same cache.
             current = unsafe { self.walker.GetParentElementBuildCache(&element, &self.cache) }.ok();
         }
-        let label: String = label.chars().take(120).collect();
+        let label: String = label.into_name().chars().take(120).collect();
         Target::with(first, lineage, is_password, label)
     }
 
