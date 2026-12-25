@@ -29,14 +29,15 @@ pub struct App {
 }
 
 pub fn app(name: &str, settings: &str, key: Option<&str>) -> App {
-    starting(name, settings, key, |_| {})
+    starting(name, settings, key, "", |_| {})
 }
 
-/// With something that happens before the app has finished starting.
-fn starting(name: &str, settings: &str, key: Option<&str>, meanwhile: impl Fn(&Shell)) -> App {
+/// With something that happens before the app has finished starting. `kept`: where what is learned is, inside the folder of the settings.
+fn starting(name: &str, settings: &str, key: Option<&str>, kept: &str, meanwhile: impl Fn(&Shell)) -> App {
     let data = std::env::temp_dir().join(format!("skydive-live-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&data);
-    std::fs::create_dir_all(&data).unwrap();
+    let kept = data.join(kept);
+    std::fs::create_dir_all(&kept).unwrap();
     std::fs::write(data.join(config::FILE), settings).unwrap();
     let asked = Arc::new(Mutex::new(Vec::new()));
     let voice = Arc::new(fake_voice(&["una"], &[]));
@@ -60,14 +61,14 @@ fn starting(name: &str, settings: &str, key: Option<&str>, meanwhile: impl Fn(&S
     let config = Config::load(&data).unwrap();
     let key = key.and_then(Key::new);
     let switch = Switch::new(Arc::new(ScriptedModel::new(|_| vec!["wait 3000".into()])));
-    let memory = Arc::new(Memory::load(data.join("recipes.json"), Os::Linux));
+    let memory = Arc::new(Memory::load(kept.join("recipes.json"), Os::Linux));
     let session = Session::over(switch.clone(), key.is_some().then(|| voice.parts.clone()), memory.clone());
     let shell = Shell::new(Box::new(|_| {}), Box::new(|| {}), parts::no_voice(&config, key.as_ref()), config.talk_key.label());
     shell.set_companion(config.companion, Some(data.clone()));
     shell.attach(session.run.clone());
     let (log, logged) = Log::memory();
     meanwhile(&shell);
-    let live = Live::start(Setup {
+    let setup = Setup {
         data: data.clone(),
         config,
         key,
@@ -78,8 +79,8 @@ fn starting(name: &str, settings: &str, key: Option<&str>, meanwhile: impl Fn(&S
         memory: memory.clone(),
         log: log.clone(),
         system,
-    })
-    .unwrap();
+    };
+    let live = Live::start_with(setup, kept).unwrap();
     App { live, shell, session, switch, memory, data, asked, voice, log, logged }
 }
 
@@ -203,6 +204,22 @@ fn what_is_forgotten_does_not_come_back_with_the_app() {
     assert!(!a.live.forget_asked());
 }
 
+/// With a phone, what is learned is not next to the settings: there is what was learned with the computer.
+#[test]
+fn what_is_forgotten_is_only_of_what_is_driven_now() {
+    let a = starting("driven", "voice_languages = es\n", Some("one"), "phone", |_| {});
+    let kept = a.data.join("phone");
+    for folder in [&a.data, &kept] {
+        std::fs::write(folder.join(ASKED), "[]").unwrap();
+    }
+    assert!(a.live.forget_asked());
+    assert!(!kept.join(ASKED).exists() && a.data.join(ASKED).exists());
+    // The window of the settings takes the recipes out of here, and everything else is where it was.
+    assert_eq!((a.live.data(), a.live.settings()), (kept.as_path(), a.data.as_path()));
+    a.live.keep("budget_usd", "3.5").unwrap();
+    assert!(a.text().contains("budget_usd = 3.5") && !kept.join(config::FILE).exists());
+}
+
 /// A microphone can take seconds to open, and the key is of the other programs before that.
 #[test]
 fn on_hold_the_key_does_not_wait_for_the_microphone() {
@@ -288,7 +305,7 @@ fn turning_hands_free_off_wins_over_a_voice_that_is_coming() {
 
 #[test]
 fn a_pause_from_before_everything_was_ready_counts() {
-    let a = starting("early", "voice_languages = es\n", Some("one"), |shell| shell.set_paused(true));
+    let a = starting("early", "voice_languages = es\n", Some("one"), "", |shell| shell.set_paused(true));
     assert_eq!(a.news(), ["key None"]);
     assert!(!a.session.run.has_voice());
     a.shell.set_paused(false);

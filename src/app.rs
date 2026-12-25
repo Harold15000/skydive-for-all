@@ -346,7 +346,7 @@ impl Shell {
         let Err(e) = kept else { return };
         if let Some(live) = live {
             let config = live.config();
-            self.set_companion(config.companion, Some(live.data().to_path_buf()));
+            self.set_companion(config.companion, Some(live.settings().to_path_buf()));
             self.show_cursor(config.cursor);
             self.set_max_turns(config.max_turns);
         }

@@ -111,6 +111,8 @@ struct State {
 
 pub struct Live {
     data: PathBuf,
+    /// Where what is learned and asked is kept: with a phone, apart from what is of the computer.
+    kept: PathBuf,
     shell: Arc<Shell>,
     run: Arc<Run>,
     switch: Arc<Switch>,
@@ -132,12 +134,18 @@ pub struct Live {
 impl Live {
     /// From here on the settings can change. The app has already started with the ones of `setup`.
     pub fn start(setup: Setup) -> Result<Arc<Live>, String> {
+        let kept = crate::phone::folder(&setup.data)?;
+        Live::start_with(setup, kept)
+    }
+
+    fn start_with(setup: Setup, kept: PathBuf) -> Result<Arc<Live>, String> {
         let Setup { data, config, key, shell, run, switch, spend, memory, log, system } = setup;
         let text = config::read_text(&data).ok().flatten().unwrap_or_default();
         let now = Arc::new(config.clone());
         config::set_current(now.clone());
         let live = Arc::new(Live {
             data,
+            kept,
             shell: shell.clone(),
             run,
             switch,
@@ -210,8 +218,13 @@ impl Live {
         self.spend.total()
     }
 
-    /// The data folder.
+    /// The folder of what is learned and asked.
     pub fn data(&self) -> &Path {
+        &self.kept
+    }
+
+    /// The folder of the settings.
+    pub fn settings(&self) -> &Path {
         &self.data
     }
 
@@ -319,7 +332,7 @@ impl Live {
     /// Forgets what the user has asked: a task left half way does not go on, and nothing is learned from any. False if it is
     /// still on the disk, and then it stays here too: it would be back the next time.
     pub fn forget_asked(&self) -> bool {
-        let file = self.data.join(ASKED);
+        let file = self.kept.join(ASKED);
         if std::fs::remove_file(&file).is_err() && file.exists() {
             return false;
         }
