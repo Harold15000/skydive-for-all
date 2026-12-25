@@ -454,11 +454,11 @@ mod tests {
         hands.tap_again(touch(1), touch(2));
         assert!(hands.rest(false, LONG));
         assert_eq!(fake.done(), ["double Done", "tap Done", "tap Done"]);
-        // What is before it is something else.
+        // What is before it is something else, whether or not the button is still there after that.
         hands.put(Order::Home);
         hands.tap_again(touch(1), touch(2));
         assert!(hands.rest(false, LONG));
-        assert_eq!(fake.done().len(), 5);
+        assert_eq!(fake.orders().len(), 5);
     }
 
     #[test]
