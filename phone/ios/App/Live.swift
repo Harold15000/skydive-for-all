@@ -9,6 +9,8 @@ final class Live {
     private var doing = Doing()
     private var isInFront = false
     private var activity: Activity<DoingAttributes>?
+    /// The one before, that stays on the locked screen for whoever has not seen how it ended.
+    private var over: Activity<DoingAttributes>?
     /// What is asked of iOS goes in its order.
     private var last: Task<Void, Never>?
     /// While it is not over, to say that the app is still there. Afterwards, to take away what has been read.
@@ -43,7 +45,11 @@ final class Live {
     /// The person has the app in front, or has left it.
     func front(_ isIt: Bool) {
         isInFront = isIt
-        if isIt { show() }
+        guard isIt else { return }
+        // They see it in the app. Without this, there would be one more for each task.
+        if let over { then { await over.end(nil, dismissalPolicy: .immediate) } }
+        over = nil
+        show()
     }
 
     func follow(_ now: Doing) {
@@ -58,7 +64,7 @@ final class Live {
     private func show(_ alert: AlertConfiguration? = nil) {
         if doing.open {
             if isThere { tell(alert) } else { begin() }
-            wait(Live.isTrueFor / 3, andAgain: true) { self.tell() }
+            wait(Live.isTrueFor / 3, andAgain: true) { self.show() }
         } else if isInFront || doing.ready {
             end(.immediate)
         } else if activity != nil {
@@ -85,7 +91,7 @@ final class Live {
     private func end(_ policy: ActivityUIDismissalPolicy) {
         timer?.invalidate()
         guard let activity else { return }
-        self.activity = nil
+        (self.activity, over) = (nil, activity)
         let content = content
         then { await activity.end(content, dismissalPolicy: policy) }
     }

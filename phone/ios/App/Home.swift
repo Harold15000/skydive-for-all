@@ -24,8 +24,10 @@ struct Home: View {
                     .padding(.horizontal, 24)
                     .padding(.bottom, 16)
                 }
-                .scrollBounceBehavior(.basedOnSize)
+                // Under the keyboard is the button to talk. It goes away when this is pulled down, and with a touch outside of the field.
+                .scrollBounceBehavior(isWriting ? .always : .basedOnSize)
                 .scrollDismissesKeyboard(.interactively)
+                .onTapGesture { isWriting = false }
                 controls
             }
             .background { Sky() }

@@ -113,7 +113,11 @@ final class Engine {
         order(["what": "talk", "is": isCancelled ? "cancelled" : "released"])
     }
 
-    func stop() { order(["what": "stop"]) }
+    /// Also what is being said, if the button is held by another finger or by VoiceOver.
+    func stop() {
+        release(isCancelled: true)
+        order(["what": "stop"])
+    }
 
     func resume() { order(["what": "continue"]) }
 
