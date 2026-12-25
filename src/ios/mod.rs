@@ -228,7 +228,12 @@ impl Engine {
                 done()
             }
             "stop" => {
+                let seen = shell.status();
                 shell.stop();
+                // Whoever stops it while it does nothing wants it to stop listening: the button of the island is the only one at hand.
+                if seen["hands_free"] == true && (seen["active"] == false || seen["phase"] == "listening") {
+                    shell.set_hands_free(false);
+                }
                 done()
             }
             "continue" => {

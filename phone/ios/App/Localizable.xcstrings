@@ -441,12 +441,12 @@
         }
       }
     },
-    "Stops whatever it is doing." : {
+    "Stops what it is doing or, if it is doing nothing, listening." : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Para lo que esté haciendo."
+            "value" : "Para lo que esté haciendo o, si no hace nada, deja de escuchar."
           }
         }
       }

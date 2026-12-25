@@ -75,7 +75,7 @@ private struct StopButton: View {
     let doing: Doing
 
     var body: some View {
-        if doing.active {
+        if doing.active || doing.handsFree {
             Button(intent: StopIntent()) { Image(systemName: "stop.fill").font(.title3).padding(6) }
                 .buttonBorderShape(.circle)
                 .tint(.teal)

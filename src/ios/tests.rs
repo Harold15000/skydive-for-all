@@ -123,6 +123,17 @@ impl App {
         App { fake, folder, before: Cell::new(0), tasks: Cell::new(0) }
     }
 
+    /// With this made-up OpenAI, and two seconds of noise in the place of the microphone.
+    fn that_hears(openai: &OpenAi) -> App {
+        let app = App::closed(&format!("api_url = {}\ntest_voice = said.wav\nmemory = no\n", openai.base), notes);
+        std::fs::write(app.folder.join("said.wav"), noise()).unwrap();
+        std::fs::write(app.folder.join("key.txt"), "sk-not-a-real-key").unwrap();
+        app.fake.link(&app.folder);
+        app.start();
+        app.until("the hand", |told| told["what"] == "hand" && told["ready"] == true);
+        app
+    }
+
     fn start(&self) {
         let how = json!({
             "app": OWN, "name": NAME, "folder": self.folder, "link": self.folder.join("link.json"), "language": "en-GB", "key": "",
@@ -397,14 +408,7 @@ fn noise() -> Vec<u8> {
 fn what_is_said_with_a_finger_on_the_button_waits_until_it_is_up() {
     alone("ios::tests::what_is_said_with_a_finger_on_the_button_waits_until_it_is_up", || {
         let openai = openai("Press the button that says Done", "click 340 82");
-        let settings = format!("api_url = {}\ntest_voice = said.wav\nmemory = no\n", openai.base);
-        let app = App::closed(&settings, notes);
-        std::fs::write(app.folder.join("said.wav"), noise()).unwrap();
-        std::fs::write(app.folder.join("key.txt"), "sk-not-a-real-key").unwrap();
-        app.fake.link(&app.folder);
-        app.start();
-        app.until("the hand", |told| told["what"] == "hand" && told["ready"] == true);
-
+        let app = App::that_hears(&openai);
         ask(json!({"what": "talk", "is": "pressed"}));
         app.until("the words", |told| told["detail"].as_str().is_some_and(|words| words.contains("button that says")));
         std::thread::sleep(Duration::from_millis(300));
@@ -414,6 +418,29 @@ fn what_is_said_with_a_finger_on_the_button_waits_until_it_is_up() {
         ask(json!({"what": "talk", "is": "released"}));
         app.shows("Done");
         assert_eq!(app.fake.done(), ["app of before", "tap Done"]);
+    });
+}
+
+/// The button to stop is all that there is while another app is in front: without this, nobody could close the microphone from there.
+#[test]
+fn told_to_stop_with_nothing_to_do_it_stops_listening() {
+    alone("ios::tests::told_to_stop_with_nothing_to_do_it_stops_listening", || {
+        let openai = openai("", "wait 5000");
+        let app = App::that_hears(&openai);
+        let hears = || ask(json!({"what": "screen"}))["hands_free"] == true;
+        assert_eq!(ask(json!({"what": "change", "name": "hands_free", "value": true}))["settings"]["voice"]["hands_free"], true);
+        app.shows("Listening");
+
+        app.mark();
+        ask(json!({"what": "task", "text": "wait a moment"}));
+        app.shows("Checking");
+        ask(json!({"what": "stop"}));
+        app.shows("Stopped");
+        assert!(hears(), "it is what it was doing that stops");
+
+        ask(json!({"what": "stop"}));
+        assert!(!hears());
+        assert_eq!(ask(json!({"what": "settings"}))["voice"]["hands_free"], false);
     });
 }
 

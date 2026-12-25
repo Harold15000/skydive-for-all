@@ -42,7 +42,7 @@ struct DoingAttributes: ActivityAttributes {
 /// The button to stop it that is in the activity, and what the person can say to Siri or put in a button of the phone.
 struct StopIntent: LiveActivityIntent {
     static let title: LocalizedStringResource = "Stop Skydive"
-    static let description = IntentDescription("Stops whatever it is doing.")
+    static let description = IntentDescription("Stops what it is doing or, if it is doing nothing, listening.")
 
     /// How it stops. Only the app knows: iOS runs this in it, and not in the program of the activity.
     @MainActor static var stop: () -> Void = {}
