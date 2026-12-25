@@ -426,8 +426,11 @@ fn a_phone_that_fails_for_a_moment_does_not_end_the_task() {
         let (done, told) = (app.fake.done(), app.refusals());
         assert_eq!(end["end"], "finished", "{status} {which:?}: {end}");
         assert_eq!(done.last().map(String::as_str), Some("tap Done"), "{status} {which:?}");
-        // An order that the phone does not do is told with the one that comes behind it.
-        assert_eq!(done.len() + told.len() + usize::from(which.is_empty()), 4, "{status} {which:?}: {done:?} {told:?}");
+        // An order that the phone does not do is told with the one that comes behind it. If the system does not answer, the hand does none:
+        // it does not know what it would touch.
+        let is_lost = which.is_empty() || status == 504;
+        assert_eq!(done.iter().any(|did| did == "tap Share"), !is_lost, "{status} {which:?}: {done:?}");
+        assert_eq!(done.len() + told.len() + usize::from(is_lost), 4, "{status} {which:?}: {done:?} {told:?}");
     };
     std::thread::scope(|scope| {
         for (status, which) in [(500, &ALL[..1]), (500, &ALL[2..3]), (500, &ALL[3..]), (504, &ALL[..]), (500, &[]), (504, &[])] {

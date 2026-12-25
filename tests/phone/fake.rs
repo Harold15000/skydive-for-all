@@ -58,6 +58,8 @@ const MOST_LETTERS: usize = 200;
 const MOST_LINEAGE: usize = 12;
 /// What the hand gives the system to answer a question.
 const LONGEST_QUESTION_MS: f64 = 2_000.0;
+/// For how long it asks again an app that says nothing of itself, as one that is leaving or has just been opened.
+const INSISTS_MS: f64 = 1_000.0;
 /// The parts of an element, as they come back in `on` and `into`. The last ones are true or false.
 const PARTS: [&str; 9] = ["id", "role", "label", "frame", "enabled", "selected", "secure", "lines", "search"];
 const NAMED_KEYS: [&str; 10] = ["return", "tab", "space", "backspace", "delete", "escape", "left", "right", "up", "down"];
@@ -341,7 +343,8 @@ pub struct Phone {
     pub strangers_ms: f64,
     /// The questions that the system leaves without an answer, by their path: for them there is a 504.
     pub unanswered: Vec<&'static str>,
-    /// The ones that it fails, with a 500: all that are about the screen, for as long as an app that starts says nothing of itself.
+    /// The ones that it fails, with a 500 if they still do after asking again for a second: all that are about the screen, for as long as
+    /// an app that starts says nothing of itself.
     pub failing: Vec<&'static str>,
     /// The identifier of the app in front, whatever the system shows over it.
     front: String,
@@ -1206,6 +1209,15 @@ pub enum What {
 }
 
 impl What {
+    /// What the hand has to know before it does this, by its path.
+    fn looks_at(&self) -> &[&str] {
+        match self {
+            What::Touch { on: Some(_), .. } => &["/v1/state", "/v1/at"],
+            What::Touch { .. } | What::Type { .. } | What::Key { .. } => &["/v1/state"],
+            What::Home | What::Open(_) => &[],
+        }
+    }
+
     /// Until the last finger is up, or the last letter written.
     fn lasts_ms(&self, letter_ms: f64) -> f64 {
         match self {
@@ -1647,14 +1659,30 @@ impl Hand {
         Ok(said(200, &json!({})))
     }
 
+    /// The phone, once it can answer all of this, by its path. An error if it does not in the time that there is.
+    fn insist(&self, paths: &[&str]) -> Result<MutexGuard<'_, Phone>, Answer> {
+        let until = Instant::now() + ms(INSISTS_MS);
+        loop {
+            let phone = self.phone();
+            if paths.iter().any(|path| phone.unanswered.contains(path)) {
+                return Err(refusal(504, "timeout", "the system did not answer"));
+            }
+            if !paths.iter().any(|path| phone.failing.contains(path)) {
+                return Ok(phone);
+            }
+            if Instant::now() > until {
+                return Err(refusal(500, "failed", "there is no server of accessibility"));
+            }
+            drop(phone);
+            sleep(20.0);
+        }
+    }
+
     fn question(&self, request: &Request) -> Answer {
-        let phone = self.phone();
-        if phone.unanswered.contains(&request.path.as_str()) {
-            return refusal(504, "timeout", "the system did not answer");
-        }
-        if phone.failing.contains(&request.path.as_str()) {
-            return refusal(500, "failed", "there is no server of accessibility");
-        }
+        let phone = match self.insist(&[&request.path]) {
+            Ok(phone) => phone,
+            Err(answer) => return answer,
+        };
         let elements = |name: &str, all: Vec<Item>| said(200, &json!({name: all.iter().map(Item::json).collect::<Vec<_>>()}));
         match request.path.as_str() {
             "/v1/hello" => said(200, &json!({"hand": 1, "system": "iOS 27.0", "model": "iPhone18,1", "simulator": true})),
@@ -1767,7 +1795,10 @@ impl Hand {
         let mut left = Some(what.clone());
         while let Some(what) = left.take() {
             let (now, reached, lasts_ms, lands_ms, confirms_ms) = {
-                let mut phone = self.phone();
+                let mut phone = match self.insist(what.looks_at()) {
+                    Ok(phone) => phone,
+                    Err(answer) => return answer,
+                };
                 if let Some(refusal) = phone.objection(&what) {
                     return refusal;
                 }

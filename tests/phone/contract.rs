@@ -649,12 +649,19 @@ fn what_the_system_does_not_say_is_told_in_time() {
     let mut line = Line::with(&fake);
     fake.phone().failing = vec!["/v1/state"];
     fake.phone().unanswered = vec!["/v1/at"];
+    let asked = Instant::now();
+    assert_eq!((line.tap(340.0, 80.0, None).status, line.tap(340.0, 80.0, Some(&Value::Null)).status), (500, 504));
+    assert!(fake.done().is_empty(), "without knowing what has the keyboard, nothing is touched");
     let mut said = |path: &str| {
         let answer = line.ask(path);
         (answer.status, answer.json()["error"].as_str().map(str::to_string))
     };
     assert_eq!(said("/v1/state"), (500, Some("failed".into())));
     assert_eq!(said("/v1/at?x=1&y=1"), (504, Some("timeout".into())));
+    // It is asked again for a second, and that is enough for most of them.
+    assert!(asked.elapsed() >= Duration::from_secs(2), "{:?}", asked.elapsed());
+    fake.phone().later(300.0, |phone| phone.failing.clear());
+    assert_eq!(said("/v1/state"), (200, None));
     fake.phone().pictures_ms = 60_000.0;
     let asked = Instant::now();
     assert_eq!(said("/v1/screen"), (504, Some("timeout".into())));
