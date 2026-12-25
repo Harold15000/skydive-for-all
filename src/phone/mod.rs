@@ -15,6 +15,7 @@ mod hands;
 mod input;
 mod jpeg;
 mod link;
+mod pays;
 pub mod prompt;
 mod row;
 #[cfg(unix)]

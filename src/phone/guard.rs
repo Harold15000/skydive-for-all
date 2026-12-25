@@ -6,6 +6,7 @@ use std::sync::{LazyLock, RwLock};
 
 use super::apps::words;
 use super::link::Element;
+use super::pays;
 use crate::core::os::Os;
 use crate::core::safety::is_blocked_app;
 
@@ -71,80 +72,33 @@ fn sounds_like_one(id: &str, name: &str) -> bool {
     words(id).iter().chain(words(name).iter()).any(is_one)
 }
 
-/// To press what begins like this pays, with up to three more words: «Pay», «Pay with card», «Pagar factura».
-const PAYS: &[&str] = &[
-    // English
-    "pay", "buy now", "buy it now", "buy with", "place order", "place your order", "place my order", "submit order", "confirm order",
-    "complete order", "confirm and pay", "complete purchase", "confirm purchase", "confirm payment", "make payment", "make a payment",
-    "submit payment", "send payment", "start subscription", "send money", "transfer money", "make transfer", "confirm transfer",
-    "send transfer", "withdraw money", "add money", "top up", "book and pay", "confirm uber", "confirm uberx", "request ride", "confirm ride",
-    // Spanish
-    "pagar", "paga ahora", "comprar ahora", "comprar ya", "comprar con", "compra ahora", "compra ya", "realizar pedido", "hacer pedido",
-    "confirmar pedido", "finalizar pedido", "finalizar compra", "completar compra", "confirmar compra", "confirmar la compra", "confirmar pago",
-    "confirmar el pago", "realizar pago", "confirmar y pagar", "enviar dinero", "hacer transferencia", "confirmar transferencia", "retirar dinero",
-    "ingresar dinero", "anadir dinero", "reservar y pagar", "confirmar uber", "confirmar uberx", "pedir uber",
-    // Portuguese
-    "comprar agora", "compre agora", "finalizar a compra", "fazer pedido", "finalizar pedido", "confirmar pagamento", "enviar dinheiro",
-    // French
-    "payer", "acheter maintenant", "passer la commande", "passer commande", "valider la commande", "confirmer l achat",
-    "confirmer le paiement", "commander et payer", "envoyer de l argent", "faire un don",
-    // German
-    "bezahlen", "jetzt kaufen", "jetzt bezahlen", "zahlungspflichtig bestellen", "kostenpflichtig bestellen", "kauf bestatigen",
-    "zahlung bestatigen", "geld senden",
-    // Italian
-    "paga", "acquista ora", "compra ora", "effettua ordine", "invia ordine", "conferma acquisto", "conferma pagamento", "invia denaro",
+/// The apps of the phone that only keep what the person writes: nothing is sold there, and an event can be called «Pay the rent».
+const SELLS_NOTHING: &[&str] = &[
+    "com.apple.mobilecal", "com.apple.reminders", "com.apple.mobilenotes", "com.apple.mobileaddressbook", "com.apple.documentsapp",
+    "com.apple.mobileslideshow", "com.apple.mobiletimer", "com.apple.journal", "com.apple.freeform", "com.apple.voicememos",
 ];
 
-/// These, only alone, with a number or with a price. «Buy milk» is a reminder, and «Subscribe to» is what channels say.
-const BUYS: &[&str] = &[
-    "buy", "purchase", "subscribe", "subscribe now", "transfer", "withdraw", "deposit", "donate", "donate now", "comprar", "compra", "suscribirse",
-    "suscribirme", "suscribete", "transferir", "retirar", "recargar", "donar", "assinar", "assinar agora", "doar", "acheter", "s abonner",
-    "transferer", "virer", "kaufen", "abonnieren", "uberweisen", "spenden", "acquista", "abbonati", "trasferisci", "dona",
-];
-
-/// These, only with a price: «Rent $3.99», «Continuar por 9,99 €».
-const COSTS: &[&str] = &[
-    "get", "order", "rent", "book", "unlock", "upgrade", "renew", "continue", "start", "try", "confirm", "join", "add", "obtener", "pedir",
-    "alquilar", "reservar", "desbloquear", "mejorar", "renovar", "continuar", "empezar", "probar", "confirmar", "alugar", "louer", "reserver",
-    "continuer", "leihen", "buchen", "weiter", "bestellen", "noleggia", "prenota", "continua",
-];
-
-/// Wherever a button says it.
-const ANYWHERE: &[&str] = &["apple pay", "google pay", "paypal", "1 click", "swipe to pay", "slide to pay"];
-
-const CURRENCIES: &[char] = &['$', '€', '£', '¥', '₹', '₩', '₽', '₺', '₴', '₪', '₫', '฿', '₱', '₦'];
-
-/// Whether a touch there would pay, buy or move money. `lineage`: what is there, and what that is in. Only what one presses counts, and
-/// not what it is in when that is a row or a field.
-pub fn is_only_for_the_user(lineage: &[Element]) -> bool {
-    let is_row = |e: &&Element| matches!(e.role.as_str(), "ListItem" | "Edit" | "CheckBox");
-    let is_pressed = |e: &&Element| matches!(e.role.as_str(), "Button" | "Hyperlink" | "MenuItem");
-    lineage.iter().take_while(|e| !is_row(e)).filter(is_pressed).any(|e| takes_money(&e.label))
-}
-
-fn takes_money(label: &str) -> bool {
-    let said = words(label);
-    let has_price = label.contains(CURRENCIES) && said.iter().any(|w| w.starts_with(|c: char| c.is_ascii_digit()));
-    // Without the price or the number of things, and without the letters of a currency next to it: «US$ 4.99».
-    let is_number = |w: &str| w.chars().all(|c| c.is_ascii_digit()) || (has_price && matches!(w, "us" | "usd" | "eur" | "mx" | "r"));
-    let asks: Vec<&str> = said.iter().map(String::as_str).filter(|w| !is_number(w)).collect();
-    if has_price && asks.is_empty() {
-        // The button of a shop. Next to the name of something, a price only shows it.
+/// Whether a touch there would pay, buy or move money. `lineage`: what is there, and what that is in. `app`: the one in front.
+pub fn is_only_for_the_user(lineage: &[Element], app: &str) -> bool {
+    if SELLS_NOTHING.contains(&app.to_lowercase().as_str()) {
+        return false;
+    }
+    let is_row = |e: &Element| matches!(e.role.as_str(), "ListItem" | "Edit" | "CheckBox");
+    let is_pressed = |e: &&Element| matches!(e.role.as_str(), "Button" | "Hyperlink" | "MenuItem" | "Slider");
+    // What a button says as the row that it is in is the name of the row, and that can be a thing to do or the title of a song.
+    let row = lineage.iter().find(|e| is_row(e)).map_or("", |row| &row.label);
+    let mut inside = lineage.iter().take_while(|e| !is_row(e)).filter(is_pressed);
+    if inside.any(|e| if row.contains(&e.label) { pays::is_only_to_pay(&e.label) } else { pays::is_to_pay(&e.label) }) {
         return true;
     }
-    // How many words come after one of these phrases.
-    let after = |phrases: &[&str]| {
-        let rest = |phrase: &&str| {
-            let phrase: Vec<&str> = phrase.split(' ').collect();
-            asks.starts_with(&phrase).then(|| asks.len() - phrase.len())
-        };
-        phrases.iter().filter_map(rest).min()
-    };
-    let has = |phrase: &str| said.windows(phrase.split(' ').count()).any(|part| part.join(" ") == phrase);
-    ANYWHERE.iter().any(|phrase| has(phrase))
-        || after(PAYS).is_some_and(|more| more <= 3)
-        || after(BUYS).is_some_and(|more| more == 0 || has_price)
-        || (has_price && after(COSTS).is_some())
+    // In many apps, and in the pages, a button is only a text or a picture that can be touched.
+    let named = lineage.iter().find(|e| !e.label.is_empty());
+    named.is_some_and(|e| match e.role.as_str() {
+        "Text" | "Image" | "Group" => pays::is_only_to_pay(&e.label),
+        // Of one word, it is the name that somebody has given to a list: «Comprar».
+        "ListItem" => words(&e.label).len() > 1 && pays::is_only_to_pay(&e.label),
+        _ => false,
+    })
 }
 
 #[cfg(test)]
@@ -210,69 +164,45 @@ mod tests {
         }
     }
 
+    const SHOP: &str = "com.example.shop";
+
     #[test]
     fn only_the_person_pays() {
-        for label in [
-            "Buy",
-            "Buy Now",
-            "Pay",
-            "Pay $12.99",
-            "Pay with card",
-            "$4.99",
-            "US$ 4.99",
-            "4,99 €",
-            "Place your order",
-            "Check out with Apple Pay",
-            "Buy with  Pay",
-            "Subscribe for $9.99/month",
-            "Send money",
-            "Comprar ahora",
-            "COMPRAR",
-            "Pagar 25,00 €",
-            "Realizar pedido",
-            "Confirmar compra",
-            "Transferir",
-            "Suscríbete",
-            "Jetzt kaufen",
-            "Kauf bestätigen",
-            "Acheter",
-            "S’abonner",
-            "Finalizar compra",
-            "Buy 2",
-            "Rent $3.99",
-            "Continuar por 9,99 €/mes",
-            "Confirm UberX",
-            "Subscribe",
-        ] {
-            assert!(is_only_for_the_user(&[at("Button", label)]), "{label}");
-            assert!(is_only_for_the_user(&[at("Text", label), at("Hyperlink", label), at("Group", "")]), "{label}");
+        for role in ["Button", "Hyperlink", "MenuItem", "Slider"] {
+            assert!(is_only_for_the_user(&[at(role, "Finalizar y pagar")], SHOP), "{role}");
+            assert!(is_only_for_the_user(&[at("Text", "$4.99"), at(role, "Buy, $4.99"), at("Group", "")], SHOP), "{role}");
         }
+        // What is only drawn, and can be touched all the same.
+        for role in ["Text", "Image", "Group"] {
+            assert!(is_only_for_the_user(&[at(role, "Pay now"), at("Group", "Checkout"), at("Document", "Shop")], SHOP), "{role}");
+        }
+        assert!(is_only_for_the_user(&[at("Image", ""), at("Text", "Pagar 25,00 €")], SHOP));
+        // The button of a row, and the row that is the button.
+        assert!(is_only_for_the_user(&[at("Button", "Buy"), at("ListItem", "A lamp, $20, Buy")], SHOP));
+        assert!(is_only_for_the_user(&[at("Button", "Pay now"), at("ListItem", "Pay now")], SHOP));
+        assert!(is_only_for_the_user(&[at("ListItem", "Pay now"), at("List", "")], SHOP));
     }
 
     #[test]
     fn what_only_talks_about_it_can_be_touched() {
-        for label in [
-            "Add to cart",
-            "Add",
-            "Done",
-            "Payment methods",
-            "Purchases",
-            "Echo Dot, 5th generation, smart speaker, $49.99",
-            "Buyer reviews of this product and more",
-            "Subscriptions",
-            "Transfer or Reset iPhone",
-            "Subscribe to a channel",
-            "Rent",
-            "Continue",
-            "Order again",
-            "",
+        for lineage in [
+            // Things to do, songs, and the lists that they are in.
+            vec![at("Button", "Pay the rent"), at("ListItem", "Pay the rent, today")],
+            vec![at("Text", "Pay the rent"), at("ListItem", "Pay the rent")],
+            vec![at("Edit", "Pay the rent"), at("Button", "Pay the rent")],
+            vec![at("Text", "Pay the rent"), at("Group", "")],
+            vec![at("ListItem", "Comprar"), at("List", "")],
+            // How it will be paid, and where that is asked.
+            vec![at("RadioButton", "PayPal"), at("List", "")],
+            vec![at("TabItem", "Pay")],
+            vec![at("CheckBox", "Pay with points")],
+            vec![at("Button", "Add to cart"), at("Document", "Buy now")],
+            vec![],
         ] {
-            assert!(!is_only_for_the_user(&[at("Button", label)]), "{label}");
+            assert!(!is_only_for_the_user(&lineage, SHOP), "{lineage:?}");
         }
-        // A list of things to do.
-        assert!(!is_only_for_the_user(&[at("Button", "Buy milk"), at("ListItem", "Buy milk")]));
-        assert!(!is_only_for_the_user(&[at("Text", "Pay the rent"), at("ListItem", "Pay the rent")]));
-        assert!(!is_only_for_the_user(&[at("Edit", "Pay the rent"), at("Button", "Pay the rent")]));
-        assert!(!is_only_for_the_user(&[]));
+        // An event of the calendar is a button.
+        let event = [at("Button", "Pay the rent, from 09:30 to 10:30, Calendar")];
+        assert!(is_only_for_the_user(&event, SHOP) && !is_only_for_the_user(&event, "com.apple.mobilecal"));
     }
 }

@@ -216,9 +216,10 @@ fn is_secret(lineage: &[Element], focus: Option<&Element>) -> bool {
 
 /// What a touch would reach. Whatever only the person may press is told as a password is: the core refuses both, and says that the user
 /// must do it.
-fn target(lineage: &[Element], focus: Option<&Element>, pid: Pid) -> Target {
+fn target(lineage: &[Element], focus: Option<&Element>, app: &Front) -> Target {
+    let pid = app.pid;
     let Some(first) = lineage.first() else { return Target { pid: Some(pid), ..Target::default() } };
-    let is_refused = is_secret(lineage, focus) || guard::is_only_for_the_user(lineage);
+    let is_refused = is_secret(lineage, focus) || guard::is_only_for_the_user(lineage, &app.id);
     // The picture of a button has no name, and the button does.
     let label = lineage.iter().map(|e| &e.label).find(|label| !label.is_empty()).cloned().unwrap_or_default();
     let all = lineage.iter().map(|e| reference(e, pid)).collect();
@@ -272,7 +273,7 @@ impl Desktop for PhoneDesktop {
         let lineage = self.link.at(at).map_err(|trouble| unseen(&trouble));
         let now = lineage.as_deref().unwrap_or_default();
         let is_unseen = before.is_some_and(|before| !before.is_ok_and(|before| reach_the_same(&before, now)));
-        let target = state.map_or_else(Target::default, |state| target(now, state.focus.as_ref(), state.app.pid));
+        let target = state.map_or_else(Target::default, |state| target(now, state.focus.as_ref(), &state.app));
         keep(&mut self.seen().places, Place { at, lineage, is_unseen });
         target
     }
@@ -401,6 +402,10 @@ mod tests {
 
     const APP: Pid = 501;
 
+    fn shop() -> Front {
+        Front { id: "com.example.shop".into(), name: "Shop".into(), pid: APP }
+    }
+
     fn element(id: &str, role: &str, label: &str) -> Element {
         Element {
             id: id.into(),
@@ -421,7 +426,7 @@ mod tests {
     #[test]
     fn a_touch_reaches_what_is_there_and_what_that_is_in() {
         let lineage = [element("1", "Image", ""), element("2", "Button", "Add"), element("3", "Group", "Toolbar")];
-        let target = target(&lineage, None, APP);
+        let target = target(&lineage, None, &shop());
         assert_eq!((target.label.as_str(), target.is_password, target.pid), ("Add", Some(false), Some(APP)));
         assert_eq!(target.element, Some(reference(&lineage[0], APP)));
         assert_eq!(target.lineage.iter().map(|e| e.key.as_str()).collect::<Vec<_>>(), ["1", "2", "3"]);
@@ -429,13 +434,13 @@ mod tests {
 
     #[test]
     fn where_there_is_nothing_is_not_known_and_nothing_is_refused() {
-        let target = target(&[], Some(&password()), APP);
+        let target = target(&[], Some(&password()), &shop());
         assert_eq!((target.is_known(), target.is_password, target.pid), (false, None, Some(APP)));
     }
 
     #[test]
     fn a_password_and_the_keys_that_write_in_it_are_only_for_the_person() {
-        let is_refused = |lineage: &[Element], focus: Option<&Element>| target(lineage, focus, APP).is_password == Some(true);
+        let is_refused = |lineage: &[Element], focus: Option<&Element>| target(lineage, focus, &shop()).is_password == Some(true);
         let (field, name) = (password(), element("1", "Edit", "Name"));
         assert!(is_refused(std::slice::from_ref(&field), None));
         // The keys of the system, and those that an app draws.
@@ -450,8 +455,8 @@ mod tests {
 
     #[test]
     fn paying_is_refused_as_a_password_is() {
-        assert_eq!(target(&[element("1", "Button", "Pay €9.99")], None, APP).is_password, Some(true));
-        assert_eq!(target(&[element("1", "Button", "Add to cart")], None, APP).is_password, Some(false));
+        assert_eq!(target(&[element("1", "Button", "Pay €9.99")], None, &shop()).is_password, Some(true));
+        assert_eq!(target(&[element("1", "Button", "Add to cart")], None, &shop()).is_password, Some(false));
     }
 
     #[test]
