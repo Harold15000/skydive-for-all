@@ -14,7 +14,7 @@ pub const MOST_COMMANDS: usize = 12;
 /// with several numbers and says which one to put.
 fn edition(os: Os) -> Option<u32> {
     match os {
-        Os::Windows => None,
+        Os::Windows => Some(5140),
         Os::Linux => None,
         Os::Mac => Some(101),
     }
