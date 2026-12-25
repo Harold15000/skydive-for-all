@@ -1853,6 +1853,7 @@ mod several;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::commands::Modifier;
     use crate::core::desktop::{AppInfo, AppLaunch};
     use crate::core::geometry::Rect;
     use crate::core::motion::Motion;
@@ -2943,11 +2944,16 @@ mod tests {
     /// Far from what the tests below click.
     const NOTICE: Rect = Rect::new(150.0, 98.0, 100.0, 12.0);
 
+    /// The step of a line. `mod` is the key that selects all with A in this system: with another one, it is just any chord.
+    fn step(line: &str) -> Step {
+        Step::parse(&line.replace("mod+", &format!("{}+", Modifier::primary().name()))).unwrap()
+    }
+
     /// Whether what comes up after these commands, which go one right after the other, answers to the last one.
     fn is_answer_to_the_last(lines: &[&str]) -> bool {
         let (mut exec, _, _, ctx, frames) = one_monitor_with();
         for line in lines {
-            let outcome = exec.perform(&Step::parse(line).unwrap(), &ctx);
+            let outcome = exec.perform(&step(line), &ctx);
             assert!(outcome.ran(), "{lines:?}, {line}: {outcome:?}");
         }
         assert!(!exec.has_answered(), "{lines:?}");
@@ -2961,16 +2967,16 @@ mod tests {
         for lines in [
             &["click 100 50", "click 300 150"][..],
             &["click 100 50", "key enter"],
-            &["key ctrl+s", "click 300 150"],
+            &["key mod+s", "click 300 150"],
             &["click 100 50", "click 300 50", "type hello"],
-            &["click 100 50", "click 300 50", "key ctrl+a", "type hello"],
+            &["click 100 50", "click 300 50", "key mod+a", "type hello"],
             // A key that sends something is not one to write after it.
             &["type hello", "key enter", "click 300 150"],
             &["type hello", "key enter", "type bye"],
             &["type hello\\n", "click 300 150"],
             &["hold 100 50", "release 100 150", "click 300 150"],
             // It ends with one that does nothing on its own.
-            &["click 100 50", "key ctrl+a"],
+            &["click 100 50", "key mod+a"],
         ] {
             assert!(!is_answer_to_the_last(lines), "{lines:?}");
         }
@@ -2983,13 +2989,13 @@ mod tests {
             &["click 100 50"][..],
             &["click 100 50", "type hello"],
             &["click 100 50", "type hello", "key enter"],
-            &["click 100 50", "key ctrl+a", "type hello", "key enter"],
-            &["click 100 50", "key ctrl+a", "key delete", "type hello", "key enter"],
-            &["click 100 50", "key ctrl+a", "type Budget", "click 300 50", "type hello"],
-            &["click 100 50", "key ctrl+a", "type Budget", "key ctrl+s"],
-            &["key ctrl+l", "type example.com", "key enter"],
-            &["key ctrl+t", "type example.com"],
-            &["type Ana", "key tab", "type Ruiz", "key tab", "type hello", "key ctrl+return"],
+            &["click 100 50", "key mod+a", "type hello", "key enter"],
+            &["click 100 50", "key mod+a", "key delete", "type hello", "key enter"],
+            &["click 100 50", "key mod+a", "type Budget", "click 300 50", "type hello"],
+            &["click 100 50", "key mod+a", "type Budget", "key mod+s"],
+            &["key mod+l", "type example.com", "key enter"],
+            &["key mod+t", "type example.com"],
+            &["type Ana", "key tab", "type Ruiz", "key tab", "type hello", "key mod+return"],
             &["click 100 50", "type hello", "click 300 150"],
             &["open_app calculator", "type 12"],
             // Holding the button, moving it and letting it go are one thing.
@@ -3012,8 +3018,8 @@ mod tests {
 
         // With a key between them, that came up of one of the two, and the other one has still to show something.
         let (mut exec, _, frames, ctx) = setup(7);
-        for line in ["click 100 50", "key ctrl+a"] {
-            assert!(exec.perform(&Step::parse(line).unwrap(), &ctx).ran(), "{line}");
+        for line in ["click 100 50", "key mod+a"] {
+            assert!(exec.perform(&step(line), &ctx).ran(), "{line}");
         }
         show(&frames, NOTICE);
         assert!(exec.perform(&Step::parse("click 300 150").unwrap(), &ctx).ran());
@@ -3031,12 +3037,12 @@ mod tests {
     /// `click_when` clicks what the command before it brought, so that one has its answer, also when it is no bigger than a label.
     #[test]
     fn what_click_when_finds_is_the_answer_to_the_one_before() {
-        let with_a_key = &["click 100 50", "key ctrl+a"][..];
+        let with_a_key = &["click 100 50", "key mod+a"][..];
         for (first, is_known) in [(&["click 100 50"][..], true), (with_a_key, true), (&["click 300 150", "click 100 50"], false)] {
             let (mut exec, _, desktop, mut ctx, frames) = one_monitor_with();
             ctx.around.in_front = desktop.front_window();
             for line in first {
-                assert!(exec.perform(&Step::parse(line).unwrap(), &ctx).ran(), "{line}");
+                assert!(exec.perform(&step(line), &ctx).ran(), "{line}");
             }
             let entry = Rect::new(80.0, 55.0, 50.0, 15.0);
             desktop.puts("MenuItem", "Rename", entry);
