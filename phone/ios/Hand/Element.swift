@@ -170,6 +170,23 @@ extension CGRect {
     }
 }
 
+/// What there has to be where a finger goes down, for it to do so.
+enum There {
+    /// It does not matter.
+    case anything
+    /// Nothing that does something when it is touched.
+    case nothing
+    case this(Expected)
+
+    func isSo(_ lineage: [Element]) -> Bool {
+        switch self {
+        case .anything: return true
+        case .nothing: return !lineage.contains { $0.role.isControl || $0.role == .key }
+        case .this(let one): return lineage.contains(where: one.isSame)
+        }
+    }
+}
+
 /// An element that the computer gives back, to be found again before touching it or writing in it.
 struct Expected {
     private let id: String

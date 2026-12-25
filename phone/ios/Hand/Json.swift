@@ -96,6 +96,9 @@ struct Fields {
         self.place = place
     }
 
+    /// Whether it comes, be it `null` or not.
+    func has(_ name: String) -> Bool { values[name] != nil }
+
     /// Null also if it comes as `null`.
     func optional(_ name: String) -> Json? {
         guard let value = values[name] else { return nil }

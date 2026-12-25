@@ -115,7 +115,8 @@ final class Routes {
         let fields = try body(request, ["fingers", "on"])
         let fingers = try fields.list("fingers").map(Routes.finger)
         guard (1...Routes.mostFingers).contains(fingers.count) else { throw Refusal.badRequest("from 1 to \(Routes.mostFingers) fingers") }
-        return try gestures.touch(fingers, on: try fields.optional("on").map { try Expected($0, in: "on") }, for: request)
+        let there = try fields.optional("on").map { There.this(try Expected($0, in: "on")) } ?? (fields.has("on") ? .nothing : .anything)
+        return try gestures.touch(fingers, on: there, for: request)
     }
 
     private static func finger(_ json: Json) throws -> Gestures.Finger {

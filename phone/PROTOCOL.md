@@ -166,6 +166,9 @@ is in. It is the same one if it has that role and that label, and besides that `
 again can get another id, and another row can get this one. If something else is there, 409 and nothing is touched. The hand keeps no
 memory of what it gave.
 
+`"on": null`, written, is for a place where there was nothing to touch. If there is now something of the first ten roles, from `Button` to
+`Slider`, or a `Key`, 409 and nothing is touched. Without `on`, it is touched whatever there is.
+
 At most 10 seconds and 10 fingers.
 
 With the keyboard in a secure field, a touch on the keyboard of the screen or on a key with one digit is refused: 403.

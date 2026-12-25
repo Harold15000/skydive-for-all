@@ -513,8 +513,8 @@ def not_there(hand):
     """what is not there is neither touched, nor written in, nor read: 409, or 403 in a password"""
     now = hand.state()
     width, height = now["size"]
-    for point in ([width + 5, 5], [5, height + 5], [-5, 5]):
-        hand.refuses(409, "moved", "POST", "/v1/touch", {"fingers": [[[*point, 0], [*point, 20]]]})
+    for point, on in (([width + 5, 5], {}), ([5, height + 5], {"on": NOBODY}), ([-5, 5], {"on": None})):
+        hand.refuses(409, "moved", "POST", "/v1/touch", {"fingers": [[[*point, 0], [*point, 20]]], **on})
     focus = now["focus"]
     no = (403, "secure_field") if focus and focus["secure"] else (409, "moved")
     hand.refuses(*no, "POST", "/v1/type", {"text": "a", "into": NOBODY})
@@ -868,16 +868,18 @@ def scroll(sim):
 
 @check(simulator)
 def something_else(sim):
-    """if what has to be there is another thing, 409, and nothing is touched"""
+    """if what has to be there is another thing, or there had to be nothing, 409, and nothing is touched"""
     sim.start(SETTINGS)
     e = sim.find("General")
     x, y = middle(e)
     finger = [[x, y, 0], [x, y, 30]]
-    for wrong in ({"label": "Camera"}, {"role": "Edit"}, {"id": "1.1", "frame": [1, 1, 50, 50]}):
-        sim.hand.refuses(409, "moved", "POST", "/v1/touch", {"fingers": [finger], "on": {**e, **wrong}})
+    for wrong in ({**e, "label": "Camera"}, {**e, "role": "Edit"}, {**e, "id": "1.1", "frame": [1, 1, 50, 50]}, None):
+        sim.hand.refuses(409, "moved", "POST", "/v1/touch", {"fingers": [finger], "on": wrong})
     sim.rest()
     if sim.hand.controls("About"):
         raise Wrong("it has been touched")
+    # Next to the rows, where there is nothing to touch.
+    sim.touch([[4, y, 0], [4, y, 30]], on=None)
     # One that is drawn again gets another id, and is the same one if it is in the same place.
     sim.touch(finger, on={**e, "id": "1.1"})
     sim.find("About")

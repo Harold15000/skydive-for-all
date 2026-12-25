@@ -15,7 +15,7 @@ final class Gestures {
 
     typealias Finger = [(point: CGPoint, at: Double)]
 
-    func touch(_ fingers: [Finger], on expected: Expected?, for request: Request) throws -> Answer {
+    func touch(_ fingers: [Finger], on expected: There, for request: Request) throws -> Answer {
         let lasts = fingers.compactMap(\.last?.at).max() ?? 0
         return try inTurn(request, lasts: lasts) { limit in
             let turn = try self.phone.insisting { try self.allow(fingers, on: expected, until: limit) }
@@ -30,7 +30,7 @@ final class Gestures {
     }
 
     /// Ends if these fingers must not touch the screen as it is now, and says how it is turned if they can.
-    private func allow(_ fingers: [Finger], on expected: Expected?, until limit: Limit) throws -> Turn {
+    private func allow(_ fingers: [Finger], on expected: There, until limit: Limit) throws -> Turn {
         let state = try look(until: limit)
         guard fingers.joined().allSatisfy({ state.turn.holds($0.point) }) else { throw Refusal.moved("there is no such point on the screen as it is now") }
         if state.focus?.element.isSecure == true {
@@ -39,9 +39,9 @@ final class Gestures {
                 guard !there.contains(where: \.writes) else { throw Refusal.secureField }
             }
         }
-        if let expected, let down = fingers.first?.first {
-            let there = try phone.lineage(at: down.point, of: state, until: limit)
-            guard there.contains(where: expected.isSame) else { throw Refusal.moved("something else is there now") }
+        if case .anything = expected { return state.turn }
+        guard let down = fingers.first?.first, expected.isSo(try phone.lineage(at: down.point, of: state, until: limit)) else {
+            throw Refusal.moved("something else is there now")
         }
         return state.turn
     }
