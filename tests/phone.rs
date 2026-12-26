@@ -8,6 +8,8 @@ mod fake;
 mod picture;
 #[path = "phone/session.rs"]
 mod session;
+#[path = "phone/start.rs"]
+mod start;
 #[path = "phone/contract.rs"]
 mod the_made_up_phone;
 

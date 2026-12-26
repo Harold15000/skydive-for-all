@@ -133,6 +133,11 @@ answers() {
   python "$HERE/../check.py" --link "$1" --answers 2>"$BUILD/answer.log"
 }
 
+# Once it does not answer, whether that is because it has ended: the iPhone says that nobody listens there. One that is out of reach may go on.
+is_over() {
+  grep -q 'nothing listens in that port' "$BUILD/answer.log"
+}
+
 # Before starting it: one that was started from here before goes on writing in the file that it had.
 clear_log() {
   rm -f "$BUILD/start.log" "$BUILD/answer.log"
@@ -324,15 +329,21 @@ stop_alone() {
     # It can have ended by itself.
     ! answers "$file" || return 1
   fi
-  ! grep -q 'is not plugged in' "$BUILD/answer.log" || return 1
+  is_over || return 1
   rm -f "$file"
 }
 
-# Why that one could not be ended.
+# Why that one could not be ended: it answers or, if it does not, nobody knows.
 goes_on() {
-  ! grep -q 'is not plugged in' "$BUILD/answer.log" ||
-    stop "the hand may go on in the iPhone $1, that is not plugged in. Plug it in and then, this again, or hold its two volume buttons."
-  stop "the hand goes on in the iPhone $1: hold its two volume buttons."
+  local why
+  why=$(cat "$BUILD/answer.log")
+  case $why in
+    '') stop "the hand goes on in the iPhone $1: hold its two volume buttons." ;;
+    *'is not plugged in'*)
+      stop "the hand may go on in the iPhone $1, that is not plugged in. Plug it in and then, this again, or hold its two volume buttons."
+      ;;
+    *) stop "the hand may go on in the iPhone $1: hold its two volume buttons. $why" ;;
+  esac
 }
 
 start_phone() {
@@ -390,16 +401,22 @@ start_phone() {
 
 # The one that begins so or, without an identifier, all of them.
 stop_phone() {
-  local file udid tries left=''
+  local file udid tries left='' found='' ended=''
   for file in "$BUILD"/keeper-*.pid; do
     udid=${file##*/keeper-}
     udid=${udid%.pid}
-    ! grep -qi "^$1" <<<"$udid" || stop_keeper "$udid"
+    { [ -f "$file" ] && grep -qi "^$1" <<<"$udid"; } || continue
+    found=yes
+    # The hand that it keeps going ends with it, wherever the iPhone is. The link can be of another one, or of one that somebody else started since.
+    { ! keeper "$udid" >/dev/null || ! grep -qsF "\"$udid\"" "$LINK"; } || ended=yes
+    stop_keeper "$udid"
   done
   for file in "$BUILD"/alone-*.json; do
     udid=${file##*/alone-}
     udid=${udid%.json}
-    ! grep -qi "^$1" <<<"$udid" || stop_alone "$udid" || (goes_on "$udid") || left=1
+    { [ -f "$file" ] && grep -qi "^$1" <<<"$udid"; } || continue
+    found=yes
+    stop_alone "$udid" || (goes_on "$udid") || left=1
   done
   # It has said which one, and the others are stopped.
   [ -z "$left" ] || exit 1
@@ -409,9 +426,14 @@ stop_phone() {
       answers "$LINK" || break
       sleep 1
     done
-    ! answers "$LINK" || stop 'the hand goes on in the iPhone: hold its two volume buttons'
+    # Started from another copy of this, or before `build` was deleted, the link is all that is known of it.
+    udid=$(sed -n 's/.*"device": "\([^"]*\)".*/\1/p' "$LINK")
+    ! answers "$LINK" || goes_on "$udid"
+    [ -n "$ended" ] || is_over || goes_on "$udid"
     rm -f "$LINK"
+    found=yes
   fi
+  [ -n "$found" ] || stop 'nothing is known here of such a hand. In the iPhone, its two volume buttons end it.'
   echo 'The hand is stopped.'
 }
 
