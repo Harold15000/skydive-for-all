@@ -35,8 +35,10 @@
 - `screens = all, -ID` leaves a screen out also with a long dash or with the name that you know it by, and a list that the app does
   not understand leaves every screen out. `budget_usd` also counts the replies that are cut or that fail, and an answer that never
   ends is cut.
-- On a Mac, a click waits for the menu that Esc or the click before it has closed, and the app asks the system to keep it awake
-  while it is open.
+- **The spending limit stops the voice too.** Once it was reached, hands-free went on sending what it heard, and that costs money.
+- On a Mac, a click waits for the menu that Esc or the click before it has closed, and the capsule steps aside for a click on what
+  is under it. The app leaves KeePassXC, Proton Pass, NordPass, Enpass and Keeper alone too, as on Windows. macOS does not make it
+  sleep while it is open; the Mac itself sleeps as always.
 - Building it needs Rust 1.88.
 
 ## 0.3.0
