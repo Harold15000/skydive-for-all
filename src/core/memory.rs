@@ -946,7 +946,9 @@ pub fn private_words(typed: &[String], said: &str) -> HashSet<String> {
                 let (path, query) = url_parts(token);
                 out.extend(words(&as_read(path)).filter(|w| said.contains(w)));
                 for value in url_values(query) {
-                    out.extend(words(&as_read(value)));
+                    // One this short can stay in a recipe, and most are of the page: «tbm=nws».
+                    let is_short = value.chars().count() <= 3;
+                    out.extend(words(&as_read(value)).filter(|w| !is_short || said.contains(w)));
                 }
             } else {
                 out.extend(words(&as_read(token)));
@@ -1283,6 +1285,21 @@ mod tests {
         for w in ["youtube", "com", "results", "search", "query", "facebook", "perez"] {
             assert!(!private.contains(w), "{w}");
         }
+    }
+
+    /// It is in the address because the page wants it, and without it the recipe leads somewhere else.
+    #[test]
+    fn a_fixed_part_of_an_address_is_nobodys() {
+        for (typed, said, step) in [
+            ("https://www.google.com/search?q=gatos&tbm=vid\\n", "busca en Google vídeos de gatos", "type https://www.google.com/search?q={tema}&tbm=vid\\n"),
+            ("https://duckduckgo.com/?q=gatos&ia=web\\n", "busca gatos en DuckDuckGo", "type https://duckduckgo.com/?q={tema}&ia=web\\n"),
+            ("https://www.google.com/maps/dir/?api=1&destination=Toledo\\n", "llévame a Toledo", "type https://www.google.com/maps/dir/?api=1&destination={place}\\n"),
+        ] {
+            assert_eq!(check_text(step, &private_words(&[typed.to_string()], said)), Ok(()), "{step}");
+        }
+        // Of three letters too, what they have said is of them.
+        let private = private_words(&["https://example.org/?to=Ana&hl=eng".to_string()], "escribe a Ana");
+        assert_eq!(check_text("type https://example.org/?to=Ana&hl=eng", &private), Err("typed_text"));
     }
 
     #[test]

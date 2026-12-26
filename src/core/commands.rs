@@ -229,16 +229,39 @@ pub enum CueOn {
     After(f64),
 }
 
-/// The name of an app and the link that goes after it, in `open_app YouTube https://…`. Of any kind: which ones are good, the system knows.
+/// The name of an app and the link that goes after it, in `open_app YouTube https://…`. Of any kind, and also without its beginning: which ones are
+/// good, the system knows, and in all of them there can be something that is of the user.
 pub fn app_and_link(asked: &str) -> (&str, Option<&str>) {
-    let Some(mark) = asked.find("://") else { return (asked, None) };
     let is_of_a_scheme = |c: char| c.is_ascii_alphanumeric() || "+-.".contains(c);
-    let at = asked[..mark].rfind(|c| !is_of_a_scheme(c)).map_or(0, |before| before + asked[before..].chars().next().map_or(0, char::len_utf8));
+    let from = |mark: usize| {
+        asked[..mark].rfind(|c| !is_of_a_scheme(c)).map_or(0, |before| before + asked[before..].chars().next().map_or(0, char::len_utf8))
+    };
+    let Some(at) = asked.find("://").map(from).or_else(|| bare_link(asked)) else { return (asked, None) };
     let (name, link) = asked.split_at(at);
     // As it can be written after a dash, or in brackets.
     let is_around = |c: char| c.is_whitespace() || "([<:-–—\"".contains(c);
     let link = if name.trim_end().ends_with('(') { link.trim_end().trim_end_matches(')') } else { link.trim_end() };
     (name.trim_end_matches(is_around), Some(link))
+}
+
+/// Where a link begins that has no `://`: «wa.me/447700900123», «https:/wa.me/447700900123» or «sms:+447700900123».
+fn bare_link(asked: &str) -> Option<usize> {
+    let is_host = |host: &str| {
+        let parts: Vec<&str> = host.split('.').collect();
+        parts.len() > 1 && parts.iter().all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+    };
+    // A disk has one letter: «C:/».
+    let is_scheme = |scheme: &str| scheme.len() > 1 && scheme.chars().all(|c| c.is_ascii_alphanumeric());
+    let is_one = |word: &str| {
+        word.split_once('/').is_some_and(|(host, _)| is_host(host))
+            || word.split_once(':').is_some_and(|(scheme, rest)| is_scheme(scheme) && rest.starts_with(|c: char| c.is_ascii_digit() || "/+?".contains(c)))
+    };
+    let mut end = 0;
+    asked.split_inclusive(char::is_whitespace).find_map(|word| {
+        end += word.len();
+        let word = word.trim_start_matches(|c: char| !c.is_alphanumeric());
+        is_one(word).then_some(end - word.len())
+    })
 }
 
 /// A part of a link as it is read, with what goes as a number in it. A `%` that begins none is a `%`: the model writes them too. None if
@@ -1318,7 +1341,15 @@ mod tests {
             // As it is written after a dash or in brackets.
             ("Waze (https://waze.com/ul?q=Toledo)", "Waze", Some("https://waze.com/ul?q=Toledo")),
             ("YouTube: HTTPS://www.youtube.com/results?search_query=a", "YouTube", Some("HTTPS://www.youtube.com/results?search_query=a")),
-            ("Mensajes — sms:7700900123", "Mensajes — sms:7700900123", None),
+            // Without its beginning it is one too, and what it says is as much of the user.
+            ("WhatsApp wa.me/447700900123?text=a b", "WhatsApp", Some("wa.me/447700900123?text=a b")),
+            ("WhatsApp https:/wa.me/447700900123?text=a b", "WhatsApp", Some("https:/wa.me/447700900123?text=a b")),
+            ("WhatsApp (wa.me/447700900123)", "WhatsApp", Some("wa.me/447700900123")),
+            ("Mensajes — sms:7700900123", "Mensajes", Some("sms:7700900123")),
+            ("AC/DC", "AC/DC", None),
+            ("draw.io", "draw.io", None),
+            ("Half-Life: Alyx", "Half-Life: Alyx", None),
+            ("C:/Games/a.exe", "C:/Games/a.exe", None),
             // Whatever the scheme is, it is a link and not a part of the name.
             ("WhatsApp whatsapp://send?phone=447700900123", "WhatsApp", Some("whatsapp://send?phone=447700900123")),
             ("Música «itms-apps://a»", "Música «", Some("itms-apps://a»")),
