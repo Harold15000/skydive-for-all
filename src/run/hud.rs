@@ -373,6 +373,11 @@ impl Hud {
         self.of_the_app = true;
     }
 
+    /// Why it failed, if it was not a task but the app.
+    pub fn own_failure(&self) -> Option<&str> {
+        self.detail().filter(|_| self.phase == Phase::Failed && self.of_the_app)
+    }
+
     /// The key is another one: why a task failed is no longer true, and it was left half way.
     pub fn forget_failure(&mut self) {
         let half_way = Card { phase: Phase::Paused, detail: None, left_half_way: true, mended: false, of_the_app: false };

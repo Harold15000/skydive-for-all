@@ -149,6 +149,7 @@ fn companion_probe(args: &[String]) -> i32 {
         said: false,
         told: false,
         unseen: false,
+        lost: None,
     };
     if gate == companion::GateState::Voice {
         companion::fake_voice(crate::core::clock::now_ms() + (seconds + 1.0) * 1000.0);

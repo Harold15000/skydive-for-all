@@ -1271,6 +1271,7 @@ fn at_the_limit_it_does_not_listen_any_more_and_says_why() {
         let last = app.until("the end", |told| told["ends"] == 1);
         assert_eq!((&last["hands_free"], &last["open"], &last["face"]), (&json!(false), &json!(false), &json!("worried")), "{last:#}");
         assert_eq!((&last["title"], &last["detail"]), (&json!("Failed"), &json!("Spending limit reached. Raise it in Settings.")));
+        assert_eq!(last["lost"], last["detail"]);
         // Neither with a finger on the button.
         app.mark();
         ask(json!({"what": "talk", "is": "pressed"}));
@@ -1403,10 +1404,31 @@ fn if_a_call_ends_hands_free_while_it_works_it_is_said_with_what_it_answers() {
         let last = app.until("its end", |told| told["ends"] == 1);
         let said = "Hands-free stopped. Turn it on again when you want.\nIt is sent";
         assert_eq!((&last["title"], &last["detail"]), (&json!("Done"), &json!(said)), "{last:#}");
+        // Alone it goes apart, for where what it answers cannot be read.
+        assert_eq!(last["lost"], "Hands-free stopped. Turn it on again when you want.");
         // It is of that time only.
         app.mark();
         ask(json!({"what": "task", "text": "wait once more"}));
         assert_eq!(app.shows("No action taken"), Value::Null);
+        assert_eq!(ask(json!({"what": "screen"}))["lost"], Value::Null);
+    });
+}
+
+/// With the phone locked the title is all that can be read of how a task ended, and it goes on saying that it is done.
+#[test]
+fn if_a_call_ends_hands_free_once_it_is_done_that_can_be_read_apart() {
+    alone("ios::tests::if_a_call_ends_hands_free_once_it_is_done_that_can_be_read_apart", || {
+        let openai = openai_that(vec!["click 340 82"], |_, _| Vec::new());
+        let app = App::that_hears(&openai);
+        ask(json!({"what": "listen", "is": true}));
+        app.until("that it hears", |told| told["hands_free"] == true);
+        ask(json!({"what": "task", "text": "Press the button that says Done"}));
+        app.shows("Done");
+        assert_eq!(ask(json!({"what": "screen"}))["lost"], Value::Null);
+        app.mark();
+        ask(json!({"what": "deafened"}));
+        let last = app.until("the end", |told| told["ends"] == 2);
+        assert_eq!((&last["title"], &last["lost"]), (&json!("Done"), &json!("Hands-free stopped. Turn it on again when you want.")), "{last:#}");
     });
 }
 
@@ -1452,6 +1474,8 @@ fn only_the_ends_are_told_to_whoever_is_in_another_app() {
         (&talks_over, screen("Done", "Sent", "hands_free")),
         (&screen("Ready", "No words heard.", "told"), screen("Done", "Sent", "")),
         (&hears, screen("Ready", "Hands-free stopped.", "")),
+        // The task said it first.
+        (&screen("Failed", "Spending limit reached.", "hands_free"), screen("Failed", "Spending limit reached.", "lost")),
     ];
     let others = [
         (&Value::Null, screen("Ready", "How to begin", "ready")),

@@ -121,6 +121,7 @@ pub fn checking(done: &Screen, lang: Locale) -> Screen {
         tone: Tone::Accent,
         active: true,
         gate: GateState::Working,
+        lost: None,
         ..done.clone()
     }
 }
@@ -131,8 +132,9 @@ pub fn is_an_end(was: &Value, is: &Value) -> bool {
     let is_over = was["working"] == true && is["told"] != true;
     let was_talked_over = was["told"] == true && is["active"] != true && was["title"] != is["title"];
     let is_deaf = was["hands_free"] == true && is["hands_free"] != true && is["ready"] != true;
-    let is_said = !is["detail"].is_null() && was["detail"] != is["detail"];
-    is["working"] != true && (is_over || was_talked_over || is_deaf && is_said)
+    // The spending limit stops the task first and then the voice, with the same words.
+    let is_said = |what: &str| !is[what].is_null() && was[what] != is[what];
+    is["working"] != true && (is_over || was_talked_over || is_deaf && (is_said("detail") || is_said("lost")))
 }
 
 /// Where the app stops talking of itself in the detail, and it is what somebody has said: the person, or the model, which can speak of a computer.
@@ -158,6 +160,8 @@ pub fn shown(screen: &Screen, lang: Locale, key: &str) -> Value {
     json!({
         "title": screen.title,
         "detail": detail,
+        // Never what somebody has said: it can be read with the phone locked.
+        "lost": screen.lost.as_deref().map(|text| of_the_phone(text, lang, key)),
         "tone": match screen.tone {
             Tone::Neutral => "neutral",
             Tone::Accent => "accent",

@@ -50,6 +50,9 @@ pub struct Screen {
     pub told: bool,
     /// That check has just been left, for something else that came, and nobody has seen whether it was so.
     pub unseen: bool,
+    /// That nobody listens any more, once there is nothing under way: the sentence of the app that says it, alone. In a phone that is locked,
+    /// what goes with it cannot be read.
+    pub lost: Option<String>,
 }
 
 /// How the app is, for the panel. Never what the user says.
@@ -631,6 +634,7 @@ impl Shell {
                 said: false,
                 told: false,
                 unseen: false,
+                lost: None,
             };
         }
         let hint = if s.unheard {
@@ -654,6 +658,7 @@ impl Shell {
             (None, None, Phase::Ready) => hint,
             _ => None,
         };
+        let lost = s.notice.as_deref().into_iter().chain(s.hud.own_failure()).find(|said| is_of_the_voice(said) && !s.hud.is_active());
         // Why there is no voice is always said: nobody finds out by talking.
         let has_news = s.heard.is_some() || s.hud.detail().is_some() || s.notice.is_some() || s.no_voice.is_some();
         Screen {
@@ -675,6 +680,7 @@ impl Shell {
             said: s.held == Heard::Transcribing && s.heard.is_some() && self.run().is_some_and(|run| run.bridge.is_holding_speech()),
             told: s.hud.is_told(),
             unseen: s.hud.is_unseen(),
+            lost: lost.map(str::to_string),
         }
     }
 
@@ -1372,15 +1378,19 @@ mod tests {
         let voice = listening(&s);
         s.event(&Event::new(EventKind::Instruction, 1).note("open the calculator"));
         voice(VoiceStatus::Failed);
-        assert!(!last(&seen).detail.unwrap().contains(voice_lost()), "what it does is what there is to see");
+        let shown = last(&seen);
+        assert!(!shown.detail.unwrap().contains(voice_lost()) && shown.lost.is_none(), "what it does is what there is to see");
         for kind in [EventKind::Told, EventKind::Finished] {
             s.event(&Event::new(kind, 1).note("Calculator open"));
-            assert_eq!(last(&seen).detail.unwrap(), format!("{}\nCalculator open", voice_lost()));
+            let shown = last(&seen);
+            assert_eq!(shown.detail.unwrap(), format!("{}\nCalculator open", voice_lost()));
+            assert_eq!(shown.lost.as_deref(), Some(voice_lost()));
         }
         // It is of that time only.
         s.event(&Event::new(EventKind::Instruction, 2).note("close it"));
         s.event(&Event::new(EventKind::Finished, 2).note("Calculator closed"));
-        assert_eq!(last(&seen).detail.as_deref(), Some("Calculator closed"));
+        let shown = last(&seen);
+        assert_eq!((shown.detail.as_deref(), shown.lost), (Some("Calculator closed"), None));
     }
 
     #[test]
@@ -1607,6 +1617,7 @@ mod tests {
         let shown = last(&seen);
         assert_eq!((shown.title.as_str(), shown.detail.as_deref()), (ui().text("Failed", "Falló"), Some(why)));
         assert!(!shown.hands_free && shown.gate == GateState::Worried);
+        assert_eq!(shown.lost.as_deref(), Some(why));
         // With the key, before it opens, also over an answer.
         for answered in [false, true] {
             let (s, seen) = shell(true);
@@ -1626,10 +1637,15 @@ mod tests {
             s.event(&Event::new(EventKind::Instruction, 1).note("open the calculator"));
             s.voice_event(&VoiceEvent::Failed(spent()));
             voice(VoiceStatus::Failed);
-            assert!(last(&seen).active);
+            assert!(last(&seen).active && last(&seen).lost.is_none());
             s.event(&end);
-            assert_eq!(last(&seen).detail, Some(detail));
+            assert_eq!((last(&seen).detail, last(&seen).lost.as_deref()), (Some(detail), Some(why)));
         }
+        // With nobody who listened, it is only of the task.
+        let (s, seen) = shell(true);
+        s.event(&Event::new(EventKind::Instruction, 1).note("open the calculator"));
+        s.event(&Event::new(EventKind::Failed, 1).reason(Rejection::BudgetSpent));
+        assert_eq!((last(&seen).detail.as_deref(), last(&seen).lost), (Some(why), None));
     }
 
     #[test]

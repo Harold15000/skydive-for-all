@@ -182,7 +182,7 @@ impl Unchecked {
             (true, true) => None,
             (true, false) | (false, true) => Some(screen.clone()),
             // They pressed the button and said nothing, and it has not been told yet.
-            (false, false) => Some(Screen { told: false, hands_free: screen.hands_free, ..done }),
+            (false, false) => Some(Screen { told: false, hands_free: screen.hands_free, lost: screen.lost.clone(), ..done }),
         }
     }
 }
