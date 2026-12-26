@@ -3210,7 +3210,11 @@ have changed things since, so only the new image counts. Never repeat what was s
                     is_chosen: stage.as_deref().is_some_and(|stage| stage.is_chosen()),
                     open_at: stage.as_deref().and_then(|stage| stage.open_at(&s.open_on)),
                     said: s.ledger.instructions.clone(),
-                    tested: if matches!(step.command, Command::OpenApp(_)) { self.memory.tested_steps(&s.draft.given) } else { vec![] },
+                    tested: if matches!(step.command, Command::OpenApp(_)) {
+                        self.memory.tested_steps(&s.draft.given, &s.draft.said.join(" "))
+                    } else {
+                        vec![]
+                    },
                 },
             };
             self.command_cancel.store(false, Ordering::SeqCst);

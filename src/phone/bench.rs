@@ -64,7 +64,7 @@ pub const RECIPES: &str = include_str!("../../tools/catalog/phone/pending.json")
 pub fn tested(words: &str) -> Vec<String> {
     static MEMORY: LazyLock<Memory> = LazyLock::new(|| Memory::in_memory_with(Os::Mac, &numbered(RECIPES)));
     let found: Vec<String> = MEMORY.search(words, None, &[]).recipes.into_iter().map(|recipe| recipe.id).collect();
-    MEMORY.tested_steps(&found)
+    MEMORY.tested_steps(&found, words)
 }
 
 /// The ones that wait have no number yet, and without one they are not in the catalog.

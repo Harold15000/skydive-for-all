@@ -165,6 +165,11 @@ impl State {
     fn is_forgotten(&self, e: &catalog::Entry) -> bool {
         self.local.value.is_forgotten(e) || (self.local.value.corrected_by(e).is_some() && self.correction(e).is_none())
     }
+
+    /// Whether this one of the user goes in the place of that one of the app, for who says these words.
+    fn has_the_place_of(&self, e: &catalog::Entry, own: &Learned, spoken: &HashSet<String>) -> bool {
+        self.local.value.corrected_by(e) == Some(own.recipe.id.as_str()) || e.leaves_its_place_to(own, spoken)
+    }
 }
 
 /// A file of the data folder and what it says.
@@ -323,13 +328,19 @@ impl Memory {
     }
 
     /// The steps of those of these that came with the app, as they came. What has been learned is not one of them: a model wrote it, and it had read
-    /// what was on the screen.
-    pub fn tested_steps(&self, ids: &[String]) -> Vec<String> {
+    /// what was on the screen. But the one of the app that these words ask for, and in whose place it goes, is.
+    pub fn tested_steps(&self, ids: &[String], words: &str) -> Vec<String> {
         if ids.is_empty() {
             return vec![];
         }
         let s = self.lock();
-        let given = self.catalog.entries().iter().filter(|e| ids.iter().any(|id| e.is_called(id)));
+        let own: Vec<Learned> = s.learned.value.recipes.iter().filter(|r| ids.contains(&r.id)).map(Learned::new).collect();
+        let asked = if own.is_empty() { vec![] } else { self.catalog.search(words, None) };
+        let spoken: HashSet<String> = terms(words).into_iter().collect();
+        let is_behind_one = |e: &catalog::Entry| {
+            asked.iter().any(|(_, a)| a.number() == e.number()) && !s.is_forgotten(e) && own.iter().any(|l| s.has_the_place_of(e, l, &spoken))
+        };
+        let given = self.catalog.entries().iter().filter(|e| ids.iter().any(|id| e.is_called(id)) || is_behind_one(e));
         given.flat_map(|e| s.local.value.recipe(e).steps).collect()
     }
 
@@ -372,7 +383,7 @@ impl Memory {
             }
             let recipe = s.local.value.recipe(entry);
             let corrects = |l: &Learned| s.local.value.corrected_by(entry) == Some(l.recipe.id.as_str());
-            let is_mine = |l: &&Learned| corrects(l) || entry.leaves_its_place_to(l, &spoken);
+            let is_mine = |l: &&Learned| s.has_the_place_of(entry, l, &spoken);
             if skip.contains(&recipe.id) || s.is_forgotten(entry) || given.iter().any(|l| is_mine(&l)) {
                 continue;
             }
@@ -1302,6 +1313,36 @@ mod tests {
         for w in ["youtube", "com", "results", "search", "query", "facebook", "perez"] {
             assert!(!private.contains(w), "{w}");
         }
+    }
+
+    /// It learns its own one from the one that comes with the app, with the same link, and gives that one from then on.
+    #[test]
+    fn a_learned_recipe_does_not_take_away_the_link_of_the_tested_one_that_it_is_in_the_place_of() {
+        const SAID: &str = "Dile a +44 7700 900123 por WhatsApp que llego tarde";
+        const LINK: &str = "open_app WhatsApp https://wa.me/{number}?text={text}";
+        let catalog = json!({"recipes": [{
+            "id": "f1", "name": "whatsapp-message", "when": "send a WhatsApp message", "said": {"es": ["manda un WhatsApp", "dile a {nombre} por WhatsApp"]},
+            "app": "whatsapp", "steps": [LINK]
+        }]});
+        let m = Memory::in_memory_with(Os::Mac, &catalog.to_string());
+        let given = |said: &str| m.search(said, None, &[]).recipes.into_iter().map(|r| r.id).collect::<Vec<_>>();
+        let tested = given(SAID);
+        assert_eq!((tested.len(), m.tested_steps(&tested, SAID)), (1, vec![LINK.to_string()]));
+        let own = Change::Recipe {
+            id: None,
+            when: "send a WhatsApp message".into(),
+            said: "manda un WhatsApp".into(),
+            app: "whatsapp".into(),
+            steps: vec![LINK.into(), "click Send".into()],
+            avoid: vec![],
+        };
+        m.apply(own, &none(), "reflection").unwrap();
+        let learned = given(SAID);
+        assert_ne!(learned, tested, "it is in its place");
+        assert_eq!(m.tested_steps(&learned, SAID), [LINK], "only what came with the app is tested");
+        // With words that do not ask for it, there is none in whose place it is.
+        assert!(m.tested_steps(&learned, "abre WhatsApp").is_empty());
+        assert!(m.tested_steps(&[], SAID).is_empty());
     }
 
     /// It is in the address because the page wants it, and without it the recipe leads somewhere else.
