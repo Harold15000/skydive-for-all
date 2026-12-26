@@ -176,8 +176,9 @@ With the simulator of that Mac, `ssh -N -L 47630:127.0.0.1:47630 mac` is enough,
 - **Open a link that you have not asked for.** Of the ones that take you straight to a place in an app, it only opens those of a closed
   list (`src/phone/links.rs`), always `https`, and only if what you ask for is one of the tasks that it knows from the start, that task has
   the link, and in the last thing that you have said you name the app and say what goes there. What it reads on the screen is not enough,
-  nor are words that you have said for somebody else. None of them sends, calls, buys or deletes anything: a message is left written. After
-  one, it gives the page some four seconds to come and touches nothing if it has changed since it looked.
+  nor are words that you have said for somebody else, or about somebody: a message only goes to who you say that it is for. None of them
+  sends, calls, buys or deletes anything: a message is left written. After one, it gives the page some four seconds to come, and it touches
+  nothing, nor says that it is done, before it has seen where the link led.
 
 The hand listens only on the phone itself and on nothing without the key that it gets each time it is started, which is kept on the
 Mac in a file that only you can read and, for the app of the iPhone, in its own folder. If another app of the phone finds the hand, it
