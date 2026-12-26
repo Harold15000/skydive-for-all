@@ -92,7 +92,8 @@ free account, every seven days.
    button it goes to the home screen.
 3. What it is doing is seen in the Dynamic Island. Touch it to stop: that opens Skydive, and there *Go on* takes it up again. If you touch
    and hold it there is a button that stops it without opening anything, but the next thing that Skydive touches closes it. On an iPhone
-   without an island it is with the notices, and to pull those down stops it too.
+   without an island it is with the notices: pull them down and press that button, or open Skydive. To pull them down and nothing else does
+   not stop it: with them open it neither looks nor touches, and once you close them it can go on.
 4. With *Hands-free* it goes on listening when you leave it, and iOS shows its orange dot all that time. Say *stop* and what it is doing
    stops. The button stops that first and, when it is doing nothing, the listening. A call turns it off, and it says so.
 
