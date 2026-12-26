@@ -739,12 +739,13 @@ impl Link {
     fn return_refused(&self, order: &Order) -> Result<Option<&'static str>, Trouble> {
         let state = self.state()?;
         let field = state.focus.as_ref();
-        if let Some(field) = field.filter(|field| guard::finds_apps(field, &state.app.id)) {
+        if let Some(field) = field.filter(|_| guard::has_icons(&state.app.id)) {
             // What the order writes before it is not there yet.
             let more = if let Order::Type { text, .. } = order { text.split('\n').next().unwrap_or_default() } else { "" };
             let written = self.value(&field.id)? + more;
-            let is_one = guard::is_found_by_return(&written, field, &state.app.id, &self.every_control()?, &self.apps().unwrap_or_default());
-            return Ok(is_one.then_some("Return could open an app that is off limits"));
+            if guard::is_found_by_return(&written, field, &state.app.id, &self.every_control()?, &self.apps().unwrap_or_default()) {
+                return Ok(Some("Return could open an app that is off limits"));
+            }
         }
         if field.is_some_and(|field| field.is_search || field.takes_lines) {
             return Ok(None);

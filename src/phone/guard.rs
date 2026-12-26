@@ -154,7 +154,7 @@ fn sounds(name: &str) -> bool {
     is_own || all.iter().any(|word| IN_A_WORD.iter().any(|part| word.contains(part)) || A_WORD.contains(&word.as_str())) || SOME_WORDS.iter().any(has)
 }
 
-/// Whether what is seen in this app opens others: their icons, and what the search finds.
+/// Whether what is seen in this app opens others: their icons, and what the search of the phone finds, or that of the page with all of them.
 pub fn has_icons(app: &str) -> bool {
     [HOME, SEARCH].iter().any(|id| app.eq_ignore_ascii_case(id))
 }
@@ -170,11 +170,6 @@ pub fn is_the_icon_of_one(label: &str, apps: &[App]) -> bool {
         || OF_APPLE.contains(&called.as_str())
         || (is_new && BY_THEIR_ICON.contains(&called.as_str()))
         || known.any(|app| is_off_limits(&app.id, &app.name))
-}
-
-/// Whether Return, in this field, opens something of the phone: in its search, or in that of the page with all the apps.
-pub fn finds_apps(field: &Element, app: &str) -> bool {
-    app.eq_ignore_ascii_case(SEARCH) || (field.is_search && app.eq_ignore_ascii_case(HOME))
 }
 
 /// Whether Return, in a search of the phone, could open an app that is off limits. It opens the first thing that is found, and the phone does not

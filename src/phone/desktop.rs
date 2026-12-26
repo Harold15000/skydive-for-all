@@ -984,6 +984,8 @@ mod with_a_phone {
         const FIRST: [f64; 4] = [30.0, 200.0, 66.0, 84.0];
         const SECOND: [f64; 4] = [130.0, 200.0, 66.0, 84.0];
         const BOTTOM: [f64; 4] = [16.0, 440.0, 370.0, 44.0];
+        // Over the home screen, iOS may not say that it is one to search in.
+        let field = |app: &str| if app == HOME { Item::field("Search", BOTTOM) } else { Item::search("Search", BOTTOM) };
         for (app, written, found, can_be) in [
             (SEARCH, "chase", ["Chase", "Notes"], false),
             (HOME, "Cart", ["Notes", "Cartera"], false),
@@ -1003,7 +1005,7 @@ mod with_a_phone {
                     phone.open(app);
                     let title = Item::text("Top hit", [16.0, 160.0, 200.0, 20.0]);
                     let icons = [Item::button(found[0], FIRST), Item::button(found[1], SECOND)];
-                    phone.show([title].into_iter().chain(icons).chain([Item::search("Search", BOTTOM)]).collect());
+                    phone.show([title].into_iter().chain(icons).chain([field(app)]).collect());
                     phone.keyboard_to("Search");
                 });
                 if !how.starts_with("type") {
