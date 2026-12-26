@@ -326,6 +326,13 @@ mod tests {
         }
     }
 
+    /// With `capsule_in_captures`, whoever compares two captures has to know that what the capsule says is no change of the page.
+    #[test]
+    fn windows_says_that_its_captures_have_the_capsule() {
+        let app = include_str!("../win/app.rs");
+        assert!(app.contains("options.app_in_captures = config.capsule_in_captures;"));
+    }
+
     #[test]
     fn a_word_in_a_title_there_is_worth_less_than_the_app_itself_elsewhere() {
         // «code», with «Code review - Chrome» there and code.exe on another monitor.

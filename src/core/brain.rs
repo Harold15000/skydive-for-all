@@ -118,6 +118,8 @@ pub struct BrainOptions {
     pub rules: ReadRules,
     /// The date and the time where the user is, in words.
     pub local_time: fn() -> Option<String>,
+    /// The captures have the windows of the app, also where they do not have its marks (`capsule_in_captures`).
+    pub app_in_captures: bool,
 }
 
 impl BrainOptions {
@@ -136,6 +138,7 @@ impl BrainOptions {
             only_new_windows: None,
             rules: Arc::new(Rules::default),
             local_time: super::clock::local_time,
+            app_in_captures: false,
         }
     }
 }
@@ -589,6 +592,7 @@ impl Brain {
         });
         let marks = inner.marks.clone();
         executor.drawn = Box::new(move |display| marks.in_captures().then(|| marks.occupied(now_ms(), display)));
+        executor.app_in_captures = inner.options.app_in_captures;
         let user = inner.clone();
         executor.is_handed_over = Box::new(move || user.is_handed_over());
         // Reflection asks if something is running without taking its own lock; to cut it immediately, the brain warns
@@ -2442,6 +2446,7 @@ have changed things since, so only the new image counts. Never repeat what was s
         let (front, in_front) = self.in_front();
         let focus = self.desktop.focused_element();
         let windows = Arc::new(self.desktop.windows());
+        exec.note_own(&windows);
         let app = front.as_ref().and_then(|f| f.name.clone());
         let blocked = is_blocked_app(options.os, app.as_deref());
         let is_check = self.lock().verifying;
@@ -2530,7 +2535,7 @@ have changed things since, so only the new image counts. Never repeat what was s
         // A scroll that moved nothing is how the model knows it reached the end.
         if let Some((old, then)) = s.scrolled_from.take().filter(|(old, _)| is_of(&old.geometry.display)) {
             // Where the captures do not have the app, what changes under it is of the page.
-            let is_captured = self.marks.in_captures();
+            let is_captured = self.marks.in_captures() || options.app_in_captures;
             let own: Vec<Rect> = then.iter().chain(windows.iter()).filter(|w| is_captured && w.is_own).map(|w| w.bounds).collect();
             if !old.signature.is_empty() && !frame.signature.is_empty() && !frame.differs_out_of(&old, &own) {
                 focus_text += " The screen did not change after your last scroll: you may be at the end of it.";
@@ -3327,7 +3332,7 @@ have changed things since, so only the new image counts. Never repeat what was s
                 let now = now_ms();
                 let is_only = commands == 1 && outcome.ran();
                 let pixel = step.coordinates().first().copied();
-                let is_captured = self.marks.in_captures();
+                let is_captured = self.marks.in_captures() || options.app_in_captures;
                 pacing.click = exec.before_click.clone().zip(pixel).filter(|_| is_only).map(|(before, pixel)| {
                     let (then, desktop) = (exec.own_then(), self.desktop.clone());
                     let own = move || {

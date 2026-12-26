@@ -161,6 +161,8 @@ pub struct Executor {
     /// Fails when the user stopped, took control, or a new instruction arrived.
     pub check_user: UserCheck,
     pub drawn: Drawn,
+    /// The captures have the windows of the app, also where they do not have its marks.
+    pub app_in_captures: bool,
     /// The user knows that it is done, and has the computer in their hands or can have it. Not to be asked with the state locked.
     pub is_handed_over: Box<dyn Fn() -> bool + Send>,
     /// How long the last quick guard took.
@@ -201,6 +203,8 @@ pub struct Executor {
     woke_at: Option<f64>,
     early_wakes: usize,
     sent: Option<Sent>,
+    /// Where the windows of the app were by the image that the model is looking at.
+    own_seen: Vec<Rect>,
     last_click: Option<Click>,
     /// The menus that the last Esc or click found open, and when it went out.
     closing: Option<(Vec<u64>, f64)>,
@@ -361,6 +365,7 @@ impl Executor {
             os,
             check_user: Box::new(|| Ok(())),
             drawn: Box::new(|_| None),
+            app_in_captures: false,
             is_handed_over: Box::new(|| false),
             guard_ms: None,
             posted: None,
@@ -382,6 +387,7 @@ impl Executor {
             woke_at: None,
             early_wakes: 0,
             sent: None,
+            own_seen: Vec::new(),
             last_click: None,
             closing: None,
             staying: Vec::new(),
@@ -1254,7 +1260,7 @@ where it should be",
         let then = self.windows_with(ctx, &ctx.frame).unwrap_or(&ctx.windows);
         let seen: Vec<WindowStamp> = then.iter().filter(|w| !w.is_own).cloned().collect();
         // Where it does not, what they cover says nothing of the page: the capsule gets bigger or smaller with what it says.
-        let is_captured = (self.drawn)(ctx.frame.geometry.display).is_some();
+        let is_captured = self.is_captured(&ctx.frame);
         let own: Vec<Rect> = then.iter().chain(&now).filter(|w| is_captured && w.is_own).map(|w| w.bounds).collect();
         let Some(latest) = self.latest(&ctx.frame) else { return Err(self.without_image()) };
         let moving = self.moving_since(&ctx.frame);
@@ -3393,6 +3399,7 @@ mod tests {
     #[test]
     fn the_windows_of_the_app_answer_nothing() {
         let (mut exec, _, frames, ctx, desktop) = setup_with(7, &[]);
+        exec.app_in_captures = true;
         desktop.windows.lock().unwrap().push(capsule(Rect::new(150.0, 0.0, 100.0, 30.0)));
         assert!(exec.perform(&Step::parse("key enter").unwrap(), &ctx).ran());
         show(&frames, Rect::new(160.0, 8.0, 80.0, 12.0));
@@ -3412,6 +3419,7 @@ mod tests {
         const BOTTOM: Rect = Rect::new(140.0, 180.0, 120.0, 14.0);
         for lines in [&["click 200 10"][..], &["click 200 10", "type hello"]] {
             let (mut exec, _, frames, mut ctx, desktop) = setup_with(7, &[]);
+            exec.app_in_captures = true;
             desktop.windows.lock().unwrap().insert(0, capsule(TOP));
             *desktop.aside.lock().unwrap() = Some(BOTTOM);
             show(&frames, TOP);
@@ -3435,6 +3443,7 @@ mod tests {
         const WORKING: Rect = Rect::new(170.0, 4.0, 60.0, 14.0);
         const BELOW: Rect = Rect::new(100.0, 170.0, 200.0, 24.0);
         let (mut exec, _, frames, mut ctx, desktop) = setup_with(7, &[]);
+        exec.app_in_captures = true;
         desktop.windows.lock().unwrap().insert(0, capsule(THINKING));
         show(&frames, THINKING);
         (ctx.frame, ctx.windows) = (frames.latest().unwrap(), Arc::new(desktop.windows()));
@@ -3445,6 +3454,7 @@ mod tests {
         assert!(exec.is_as_seen(&ctx.frame), "the user has done nothing either");
         // It was below by then, whatever there was in the image of the model and wherever it is now.
         let (mut exec, _, frames, ctx, desktop) = setup_with(7, &[]);
+        exec.app_in_captures = true;
         desktop.windows.lock().unwrap().insert(0, capsule(BELOW));
         assert!(exec.perform(&Step::parse("key enter").unwrap(), &ctx).ran());
         desktop.windows.lock().unwrap()[0] = capsule(WORKING);
@@ -3484,6 +3494,20 @@ mod tests {
         board.lock().unwrap().extend(drawn);
         show(&frames, page);
         (exec, frames, ctx, board)
+    }
+
+    /// Windows and the Mac leave the app out of the captures: what changes where the capsule is can only be of the page, as a notice at the
+    /// top of a web.
+    #[test]
+    fn what_comes_up_under_the_capsule_is_news_where_the_captures_do_not_have_it() {
+        for place in [CLOSED, OPEN] {
+            let (mut exec, _, frames, ctx, desktop) = setup_with(7, &[]);
+            desktop.windows.lock().unwrap().insert(0, capsule(OPEN));
+            assert!(exec.perform(&Step::parse("key enter").unwrap(), &ctx).ran());
+            assert!(exec.is_as_seen(&ctx.frame) && !exec.has_news(&ctx.frame), "nothing has changed yet");
+            show(&frames, place);
+            assert_eq!((exec.has_news(&ctx.frame), exec.is_as_seen(&ctx.frame)), (true, false), "{place:?}");
+        }
     }
 
     #[test]

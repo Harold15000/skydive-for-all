@@ -277,16 +277,24 @@ impl Executor {
         self.desktop.windows().iter().filter(|w| w.is_own).map(|w| w.bounds).collect()
     }
 
-    /// What the windows of the app cover in this image, as they are now and as they were by the last thing that was sent.
+    /// These are the windows by the image that the model is about to look at.
+    pub fn note_own(&mut self, windows: &[WindowStamp]) {
+        self.own_seen = windows.iter().filter(|w| w.is_own).map(|w| w.bounds).collect();
+    }
+
+    /// What the windows of the app cover in this image, if it has them: as they are now, as they were by the last thing that was sent, and
+    /// as they were by the image of the model. The capsule closes by itself some time after it says something.
     fn own_places(&self, frame: &Frame) -> Vec<Rect> {
-        let then = self.sent.iter().flat_map(|s| &s.own).copied();
+        if !self.is_captured(frame) {
+            return vec![];
+        }
+        let then = self.sent.iter().flat_map(|s| &s.own).chain(&self.own_seen).copied();
         then.chain(self.own_windows()).map(|w| frame.cells_under(&w)).collect()
     }
 
-    /// Whether the captures of this screen have what the app paints: its marks and its windows, which are in them in the same systems.
-    /// Where they are not, what changes under them is of the page.
-    fn is_captured(&self, frame: &Frame) -> bool {
-        (self.drawn)(frame.geometry.display).is_some()
+    /// Whether the captures of this screen have the windows of the app. Where they do not, what changes under them is of the page.
+    pub(super) fn is_captured(&self, frame: &Frame) -> bool {
+        self.app_in_captures || (self.drawn)(frame.geometry.display).is_some()
     }
 
     /// The windows of the app that this image can have, as they are now and as they were by the last thing that was sent.

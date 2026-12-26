@@ -185,6 +185,7 @@ fn session(show: bool) -> Result<(), String> {
     options.model.tier = config.tier.clone();
     options.max_turns = config.turn_limit();
     options.rules = config.read_rules();
+    options.app_in_captures = config.capsule_in_captures;
     options.only_new_windows = config.new_windows_gate(&data);
     if let Some(gate) = &options.only_new_windows {
         log.write("only_new_windows", json!({"folder": gate.folder.is_some()}));

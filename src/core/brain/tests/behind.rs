@@ -1691,3 +1691,51 @@ fn done_after_a_long_answer_goes_by_the_screen_as_it_is_then() {
         s.brain.shutdown();
     }
 }
+
+/// The layer of the capsule on a monitor of 1920×1080, at the scale of this screen.
+fn layer(w: f64, h: f64) -> Rect {
+    let (across, down) = (400.0 / 1920.0, 200.0 / 1080.0);
+    Rect::new((1920.0 - w) / 2.0 * across, 5.0 * down, w * across, h * down)
+}
+
+/// The screen with this shade on its right half and the capsule over it, as the captures of Linux have it.
+fn with_capsule(shade: u8, capsule: Rect) -> Arc<Frame> {
+    let mut image = Screen::with(shade).image.clone();
+    image.fill_rect(capsule, 30, 30, 30);
+    Arc::new(Frame::from_image(image, DISPLAY, now_ms()))
+}
+
+/// It says that it is done with what it has done, and some seconds later it closes by itself, with the check still on its way. Nobody has
+/// touched anything: what is missing is put right.
+#[test]
+fn the_capsule_that_closes_by_itself_is_not_the_user() {
+    let (working, done, closed) = (layer(354.0, 70.0), layer(454.0, 151.0), layer(64.0, 64.0));
+    let mut model = ScriptedModel::new({
+        let turn = AtomicUsize::new(0);
+        move |_| match turn.fetch_add(1, Ordering::SeqCst) {
+            0 => vec!["click 100 150".into(), "done".into()],
+            1 => {
+                sleep_ms(300.0);
+                vec!["key enter".into(), "done".into()]
+            }
+            _ => vec!["done".into()],
+        }
+    });
+    model.line_ms = 5.0;
+    let (s, screen) = quiet(model);
+    s.drawn.captured.store(true, Ordering::SeqCst);
+    s.desktop.capsule(working);
+    screen.show(with_capsule(200, working));
+    s.brain.submit("pulsa el botón y acepta");
+    until("the click", || !s.sent().is_empty());
+    screen.show(with_capsule(60, working));
+    until("told", || s.has(EventKind::Told));
+    s.desktop.capsule(done);
+    screen.show(with_capsule(60, done));
+    until("the check", || s.model.requests.lock().unwrap().len() == 2);
+    s.desktop.capsule(closed);
+    screen.show(with_capsule(60, closed));
+    let end = s.ending();
+    assert!(s.sent().contains(&key("return")), "{:?} {:?}", end.kind, end.note);
+    s.brain.shutdown();
+}
