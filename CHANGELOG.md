@@ -9,9 +9,9 @@
   for thirty of the apps that people use most are written, but the app does not have them yet: they wait to be proven on a real
   iPhone, with `tools/catalog/phone.py`.
 - **With those steps, an iPhone will go straight to a search, a chat, a route or a new post** in sixteen of those apps, with a
-  link. Not before: it only opens one if the steps for what you ask have it, you have named the app and you have said what goes in
-  it. None of those links sends, calls or buys anything, and after one it looks at the screen before it touches it. None has been
-  tried in its app yet. [Which ones](docs/IPHONE.md#each-time).
+  link. Not before: it only opens one if the steps for what you ask have it and, in the last thing that you have said, you name the
+  app and say what goes there. None of those links sends, calls or buys anything, and after one it looks at the screen before it
+  touches it. None has been tried in its app yet. [Which ones](docs/IPHONE.md#each-time).
 - **On an iPhone, the button that calls a car is yours**, in Uber, Cabify, Bolt and eight more, also when it only says *Confirm*.
   And in the settings of the app of the iPhone you can put another one off limits by its usual name too, such as *Google Photos*,
   whatever is under its icon.

@@ -183,7 +183,7 @@ impl Session {
         self.begin_with(&format!("Do number {}", self.tasks + 1), script);
     }
 
-    fn begin_with(&mut self, words: &str, script: &str) {
+    pub fn begin_with(&mut self, words: &str, script: &str) {
         fs::write(self.folder.data("script.txt"), self.filled(script)).expect("the folder of the tests can be written");
         self.tasks += 1;
         let taken = self.ctl(&["task", words]);
