@@ -117,8 +117,9 @@ If you do not want it moving, or do not want it at all, choose it in the setting
 
 ## What it can do
 
-- **Start early.** Your words are transcribed as you say them, and safe steps such as opening an app or clicking begin
-  before you finish. What cannot be undone waits for the whole sentence.
+- **Start early.** Your words are transcribed as you say them, and steps such as opening an app or clicking begin before you
+  finish. The keys that send, delete or close something wait for the whole sentence. For the buttons that do it, it relies on the
+  model, which is told to wait.
 - **Check before it acts.** Each click is compared with the newest image of the screen. If the target moved or another window
   came up, it looks again instead of clicking blindly. A video playing behind does not confuse it.
 - **Work with several monitors.** “Open YouTube on the right screen” opens it there. It sees all your monitors when you ask, and
