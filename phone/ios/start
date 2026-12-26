@@ -44,7 +44,8 @@ undo() {
   echo
   # Nothing may have been launched yet.
   set +u
-  rm -f "$BUILD/app-link.json"
+  # What Xcode tells of the devices of this person and of their apps is only for a moment.
+  rm -f "$BUILD/app-link.json" "$BUILD/devices.json" "$BUILD/apps.json"
   [ -z "$FRESH" ] || rm -f "$FRESH"
   # By its number, and not as `keeper` looks for it: just launched, it is not called that yet.
   [ -z "$PHONE" ] || finish "$!"
@@ -203,9 +204,10 @@ link_for_the_app() {
 # The one that is plugged in, or the one with this identifier: what `found.py` tells of it.
 phone() {
   local found plug='Connect it with its cable, unlock it and, if it asks whether to trust this computer, say yes.'
-  quietly list xcrun devicectl list devices --timeout 30 --json-output "$BUILD/devices.json"
+  # Without `--quiet` it says them all here too, and the step leaves what is said in a file.
+  quietly list xcrun devicectl list devices --quiet --timeout 30 --json-output "$BUILD/devices.json"
   found=$(python "$HERE/found.py" phones "$BUILD/devices.json" 2>>"$BUILD/list.log") ||
-    stop "what Xcode says of the devices cannot be read. It is in $BUILD/devices.json, and why, in $BUILD/list.log"
+    stop "what Xcode says of the devices cannot be read. Why is in $BUILD/list.log"
   [ -z "$1" ] || found=$(grep -i "^$1" <<<"$found") || stop "the iPhone $1 is not plugged in. $plug"
   case $(grep -c . <<<"$found") in
     0) stop "no iPhone is plugged in. $plug" ;;
@@ -237,8 +239,8 @@ security find-certificate -c "Apple Development" -p | openssl x509 -noout -subje
 
 # The apps that it has, for the link: iOS does not tell the hand.
 apps() {
-  xcrun devicectl device info apps --device "$1" --include-default-apps --timeout 60 --json-output "$BUILD/apps.json" >"$BUILD/apps.log" 2>&1 &&
-    python "$HERE/found.py" apps "$BUILD/apps.json" 2>>"$BUILD/apps.log"
+  xcrun devicectl device info apps --quiet --device "$1" --include-default-apps --timeout 60 --json-output "$BUILD/apps.json" \
+    >"$BUILD/apps.log" 2>&1 && python "$HERE/found.py" apps "$BUILD/apps.json" 2>>"$BUILD/apps.log"
 }
 
 # The number of the program that keeps the hand going in this iPhone, if it is still that one: it can be that of another by now.

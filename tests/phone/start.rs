@@ -102,6 +102,21 @@ impl Mac {
     fn link(&self) -> PathBuf {
         self.path("data/skydive-for-all/phone/link.json")
     }
+
+    /// The files that tell, in the folder where it is built, how the iPhone is called or which apps it has.
+    fn tell_of_the_person(&self) -> Vec<PathBuf> {
+        let (mut folders, mut found) = (vec![self.path("phone/ios/build")], Vec::new());
+        while let Some(folder) = folders.pop() {
+            for file in fs::read_dir(folder).expect("it has been made").flatten().map(|file| file.path()) {
+                if file.is_dir() {
+                    folders.push(file);
+                } else if fs::read_to_string(&file).is_ok_and(|text| text.contains(NAME) || text.contains(BANK)) {
+                    found.push(file);
+                }
+            }
+        }
+        found
+    }
 }
 
 /// The program of macOS that speaks with what is on a cable. It takes one question in each connection, and to open a port turns it into that port.
@@ -164,4 +179,16 @@ fn a_hand_that_was_started_from_here_ends_without_the_cable_too() {
     mac.is_plugged.store(false, Ordering::SeqCst);
     let (is_done, said) = mac.start(&["stop"]);
     assert!(is_done && said.contains("The hand is stopped.") && !mac.link().exists(), "{said}");
+}
+
+#[test]
+fn what_xcode_tells_of_the_iphone_does_not_stay_where_the_hand_is_built() {
+    let mac = Mac::new();
+    // It is ready, it cannot be built, and the window is closed meanwhile.
+    for how in [BUILT, "exit 65", "kill -HUP $PPID"] {
+        mac.builds(how);
+        let (is_done, said) = mac.start(&[]);
+        assert!(is_done == (how == BUILT) && said.contains(&format!("Building it for {NAME}")), "{how}: {said}");
+        assert_eq!(mac.tell_of_the_person(), Vec::<PathBuf>::new(), "{how}");
+    }
 }
