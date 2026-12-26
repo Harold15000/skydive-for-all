@@ -1348,6 +1348,28 @@ fn what_they_had_finished_saying_before_the_call_is_done() {
     });
 }
 
+/// Whoever is in another app talks to it again when it is done, and reads both things: what it says, and that nobody listens.
+#[test]
+fn if_a_call_ends_hands_free_while_it_works_it_is_said_with_what_it_answers() {
+    alone("ios::tests::if_a_call_ends_hands_free_while_it_works_it_is_said_with_what_it_answers", || {
+        let openai = openai_that(vec!["wait 1000", "click 340 82\ndone It is sent"], |_, _| Vec::new());
+        let app = App::that_hears(&openai);
+        app.phone().when_touched("Done", |phone| phone.show(vec![Item::text("One moment", [16.0, 200.0, 370.0, 300.0])]));
+        ask(json!({"what": "listen", "is": true}));
+        app.mark();
+        ask(json!({"what": "task", "text": "Press the button that says Done"}));
+        app.shows("Checking");
+        assert_eq!(ask(json!({"what": "deafened"})), json!({}));
+        let last = app.until("its end", |told| told["ends"] == 1);
+        let said = "Hands-free stopped. Turn it on again when you want.\nIt is sent";
+        assert_eq!((&last["title"], &last["detail"]), (&json!("Done"), &json!(said)), "{last:#}");
+        // It is of that time only.
+        app.mark();
+        ask(json!({"what": "task", "text": "wait once more"}));
+        assert_eq!(app.shows("No action taken"), Value::Null);
+    });
+}
+
 #[test]
 fn only_the_ends_are_told_to_whoever_is_in_another_app() {
     let screen = |title: &str, detail: &str, are: &str| {

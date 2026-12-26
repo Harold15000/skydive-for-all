@@ -17,6 +17,7 @@ use crate::core::rejection::Rejection;
 use crate::core::talk::TalkGesture;
 use crate::live::Live;
 use crate::locale::{Locale, ui};
+use crate::openai::reply::error;
 use crate::openai::voice::{VoiceEvent, VoiceStatus};
 use crate::run::Run;
 use crate::run::hold::TalkKeyEvent;
@@ -193,13 +194,21 @@ fn heard_line(text: &str) -> String {
     ui().quote(&format!("…{tail}"))
 }
 
-fn voice_lost() -> &'static str {
+/// That nobody listens any more. Below it goes how the task that was under way ended.
+pub(crate) fn voice_lost() -> &'static str {
     ui().text("Hands-free stopped. You can type the task.", "Manos libres se paró. Puedes escribir la tarea.")
 }
 
 /// What can be spent is over, for the voice and for the tasks.
+const OF_THE_LIMIT: [&str; 2] = ["budget_spent", "spend_unreadable"];
+
 fn is_of_the_limit(e: &ModelError) -> bool {
-    matches!(e.code.as_str(), "budget_spent" | "spend_unreadable")
+    OF_THE_LIMIT.contains(&e.code.as_str())
+}
+
+/// That nobody listens any more, for whatever it is: it is still news when the task that was under way ends.
+fn is_of_the_voice(notice: &str) -> bool {
+    notice == voice_lost() || OF_THE_LIMIT.iter().any(|code| ui().message(&error(code).hint) == notice)
 }
 
 /// Nothing is heard any more. It is told as it is of a task, and not that this one can be typed. The one that is under way tells it by
@@ -621,6 +630,8 @@ impl Shell {
         let detail = match (s.hud.detail(), &s.notice, s.hud.phase()) {
             // While speaking, what has been heard so far; the title says if it is already acting.
             _ if s.heard.is_some() => s.heard.as_deref().map(heard_line),
+            // Whoever reads how it ended may go on talking. It goes first: where there is little room, what is long is cut at its end.
+            (Some(d), Some(n), _) if n != d && is_of_the_voice(n) && !s.hud.is_active() => Some(format!("{n}\n{d}")),
             (Some(d), _, _) => Some(d.to_string()),
             (None, Some(n), _) => Some(lang.diagnostic(n)),
             (None, None, Phase::Listening) if s.holding => {
@@ -724,8 +735,8 @@ impl Shell {
                 s.acted_at = now_ms();
             }
             // That nobody listens any more is still news when the task that was under way ends.
-            let is_news = e.kind.is_terminal() && s.notice.as_deref() == Some(voice_lost());
-            if !is_news && (e.kind.is_terminal() || matches!(e.kind, EventKind::Instruction | EventKind::Told)) {
+            let ends = e.kind.is_terminal() || e.kind == EventKind::Told;
+            if e.kind == EventKind::Instruction || ends && !s.notice.as_deref().is_some_and(is_of_the_voice) {
                 s.notice = None;
             }
             // A handoff for a new task is not its end: the end is that of the new one.
@@ -908,9 +919,11 @@ impl Shell {
                 s.hud.voice(false);
             }
             VoiceStatus::Failed => {
-                s.hands_free = false;
+                // Whoever has said why has turned it off too.
+                if std::mem::take(&mut s.hands_free) {
+                    s.notice = Some(voice_lost().into());
+                }
                 s.hud.voice(false);
-                s.notice = Some(voice_lost().into());
             }
         }
         self.show(&mut s);
@@ -965,7 +978,7 @@ impl Shell {
         let Some(run) = self.run().cloned() else { return };
         s.hands_request += 1;
         let request = s.hands_request;
-        if s.notice.as_deref() == Some(voice_lost()) {
+        if s.notice.as_deref().is_some_and(is_of_the_voice) {
             s.notice = None;
         }
         self.show(s);
@@ -1326,6 +1339,24 @@ mod tests {
         assert_eq!(s.summary().trouble, None, "on hold nothing is missing");
     }
 
+    /// Regression test: with something to say of the task that was under way, nobody said that the voice had stopped meanwhile.
+    #[test]
+    fn a_voice_that_is_lost_while_it_works_is_said_with_how_it_ended() {
+        let (s, seen) = shell(true);
+        let voice = listening(&s);
+        s.event(&Event::new(EventKind::Instruction, 1).note("open the calculator"));
+        voice(VoiceStatus::Failed);
+        assert!(!last(&seen).detail.unwrap().contains(voice_lost()), "what it does is what there is to see");
+        for kind in [EventKind::Told, EventKind::Finished] {
+            s.event(&Event::new(kind, 1).note("Calculator open"));
+            assert_eq!(last(&seen).detail.unwrap(), format!("{}\nCalculator open", voice_lost()));
+        }
+        // It is of that time only.
+        s.event(&Event::new(EventKind::Instruction, 2).note("close it"));
+        s.event(&Event::new(EventKind::Finished, 2).note("Calculator closed"));
+        assert_eq!(last(&seen).detail.as_deref(), Some("Calculator closed"));
+    }
+
     #[test]
     fn whoever_waits_for_something_new_is_woken_up() {
         let (s, _) = shell(true);
@@ -1446,7 +1477,7 @@ mod tests {
     #[test]
     fn when_the_limit_stops_the_voice_it_says_why() {
         let why = Rejection::BudgetSpent.user_text(ui());
-        let spent = || crate::openai::reply::error("budget_spent");
+        let spent = || error("budget_spent");
         // Turned off by it, with what it had begun to hear.
         let (s, seen) = shell(true);
         let voice = listening(&s);
@@ -1466,13 +1497,20 @@ mod tests {
             s.talk_key(TalkKeyEvent::Failed(spent()));
             assert_eq!(last(&seen).detail.as_deref(), Some(why), "answered: {answered}");
         }
-        // A task that goes on says it by itself, when it asks for more.
-        let (s, seen) = shell(true);
-        let voice = listening(&s);
-        s.event(&Event::new(EventKind::Instruction, 1).note("open the calculator"));
-        s.voice_event(&VoiceEvent::Failed(spent()));
-        voice(VoiceStatus::Failed);
-        assert!(last(&seen).active, "it can still be stopped");
+        // A task that goes on can still be stopped, and says it by itself if it asks for more. If not, it is said with how it ends.
+        for (end, detail) in [
+            (Event::new(EventKind::Finished, 1).note("Calculator open"), format!("{why}\nCalculator open")),
+            (Event::new(EventKind::Failed, 1).reason(Rejection::BudgetSpent), why.to_string()),
+        ] {
+            let (s, seen) = shell(true);
+            let voice = listening(&s);
+            s.event(&Event::new(EventKind::Instruction, 1).note("open the calculator"));
+            s.voice_event(&VoiceEvent::Failed(spent()));
+            voice(VoiceStatus::Failed);
+            assert!(last(&seen).active);
+            s.event(&end);
+            assert_eq!(last(&seen).detail, Some(detail));
+        }
     }
 
     #[test]
