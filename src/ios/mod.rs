@@ -14,7 +14,7 @@ mod words;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -44,7 +44,7 @@ const STILL_THERE: Duration = Duration::from_millis(5_000);
 const TOLD_BY: Duration = Duration::from_millis(2_000);
 /// And when the phone has not, how long until it is asked again.
 const AGAIN: Duration = Duration::from_millis(250);
-/// Nobody sees that the app has gone away and has it open again in less than this.
+/// The finger that takes the app away can still bring it back this long after it is up. Nobody sees that it has gone and has it open again in less.
 const TOO_SOON: Duration = Duration::from_millis(400);
 
 /// What the app does for the engine.
@@ -114,21 +114,12 @@ struct Now {
     is_said: bool,
     /// Once it is not in front iOS suspends it, since it has refused not to.
     is_suspended: bool,
-    /// The phone is taking the app away from the front.
-    is_leaving: bool,
-    /// When it had done it, the last time.
-    left_at: Option<Instant>,
 }
 
 impl Now {
     /// What there is to do is behind the app.
     fn is_in_the_way(&self) -> bool {
         self.is_open && self.works && !self.is_held
-    }
-
-    /// If they had gone home by themselves, the finger that was to take the app away from there brings it back.
-    fn is_brought_back(&self) -> bool {
-        self.is_leaving || self.left_at.is_some_and(|at| at.elapsed() < TOO_SOON)
     }
 }
 
@@ -468,7 +459,7 @@ impl Engine {
     /// go on afterwards, and what they had just said is dropped. First that, and then the app is in front: there is nothing to go away for.
     fn front(&self, is: bool) {
         let now = self.state.now();
-        if is && !now.is_brought_back() {
+        if is && !self.link.brings_back(TOO_SOON) {
             self.session.shell.takeover(if now.is_said { Rejection::TakeoverEscape } else { Rejection::TakeoverClick });
         }
         let talks_on = !is && now.is_held;
@@ -484,9 +475,7 @@ impl Engine {
     fn leave_the_front(&self) {
         loop {
             self.state.wait_until(Now::is_in_the_way);
-            self.state.change(|now| now.is_leaving = true);
             let most = if self.leaves.leave() { TOLD_BY } else { AGAIN };
-            self.state.change(|now| (now.is_leaving, now.left_at) = (false, Some(Instant::now())));
             self.state.wait_while(most, Now::is_in_the_way);
         }
     }

@@ -353,6 +353,36 @@ fn to_open_the_app_stops_what_it_does_and_it_can_go_on() {
     });
 }
 
+/// They touch the island to stop it, this long after the app has gone away.
+fn stops_for_who_opens_it(after: Duration, lay: impl FnOnce(&App)) {
+    let app = App::open(notes);
+    lay(&app);
+    app.task(&format!("wait 1000\n---\n{PRESS_DONE}"));
+    assert!(app.fake.wait_for(|phone| phone.app().id != OWN));
+    std::thread::sleep(after);
+    app.phone().open(OWN);
+    assert_eq!(app.shows("Paused"), "You came back to the app.");
+    std::thread::sleep(Duration::from_millis(1_500));
+    assert_eq!((app.fake.done(), app.phone().app().id.as_str()), (vec!["app of before".to_string()], OWN));
+}
+
+#[test]
+fn to_open_it_as_soon_as_it_has_gone_stops_it_too() {
+    alone("ios::tests::to_open_it_as_soon_as_it_has_gone_stops_it_too", || stops_for_who_opens_it(Duration::from_millis(600), |_| {}));
+}
+
+/// Until that one is there it is still seen to that this one leaves, but no finger is taking it away any more.
+#[test]
+fn and_while_the_app_of_before_is_starting() {
+    alone("ios::tests::and_while_the_app_of_before_is_starting", || {
+        stops_for_who_opens_it(Duration::from_millis(1_200), |app| {
+            let mut phone = app.phone();
+            phone.opens_ms = 3_000.0;
+            phone.before_the_next_order(|phone| phone.later(400.0, |phone| phone.open(HOME)));
+        });
+    });
+}
+
 /// It has done what it was asked, the screen has answered, and it looks at how it is. What it says then, on a phone.
 fn checks(app: &App) -> Value {
     app.phone().when_touched("Done", |phone| {

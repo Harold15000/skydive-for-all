@@ -640,6 +640,8 @@ pub struct Link {
     /// Of the last picture.
     keyboard: Mutex<Option<Rect>>,
     is_locked: AtomicBool,
+    /// When the finger that takes this app away was up, the last time, as bits: never yet, or infinity while it is on its way.
+    finger_at: AtomicU64,
 }
 
 impl Link {
@@ -655,6 +657,7 @@ impl Link {
             look: Mutex::default(),
             keyboard: Mutex::default(),
             is_locked: AtomicBool::new(false),
+            finger_at: AtomicU64::new(f64::NEG_INFINITY.to_bits()),
         })
     }
 
@@ -780,14 +783,22 @@ impl Link {
             if seen != Ahead::Own {
                 break;
             }
-            let most = match self.ask_for(&way, is_wanted) {
-                Err(Trouble::Refused { .. }) if way == Order::Away => Duration::ZERO,
+            let is_finger = way == Order::Away;
+            if is_finger {
+                self.finger_at.store(f64::INFINITY.to_bits(), Ordering::SeqCst);
+            }
+            let told = self.ask_for(&way, is_wanted);
+            if is_finger {
+                self.finger_at.store(now_ms().to_bits(), Ordering::SeqCst);
+            }
+            let most = match told {
+                Err(Trouble::Refused { .. }) if is_finger => Duration::ZERO,
                 told => told.map(|()| PASSES)?,
             };
             let mut since = Instant::now();
             seen = self.ahead_now()?;
             // One that has to start again is on its way for as long as there is only the home screen.
-            while (seen == Ahead::Own || seen == Ahead::Home && way == Order::Away) && since.elapsed() < most {
+            while (seen == Ahead::Own || seen == Ahead::Home && is_finger) && since.elapsed() < most {
                 std::thread::sleep(Duration::from_millis(20));
                 let now = self.ahead_now()?;
                 if now != seen {
@@ -796,6 +807,12 @@ impl Link {
             }
         }
         if seen == Ahead::Own { Err(Trouble::Gone("the app does not leave the front".into())) } else { Ok(()) }
+    }
+
+    /// Whether the finger that takes this app away can be what has just brought it to the front: if the person had gone home by themselves, the app of
+    /// before is this one. `within`: how long it can take since that finger was up.
+    pub fn brings_back(&self, within: Duration) -> bool {
+        now_ms() - f64::from_bits(self.finger_at.load(Ordering::SeqCst)) < within.as_secs_f64() * 1000.0
     }
 
     /// Also with a notice of the system over it.
