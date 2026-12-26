@@ -5,9 +5,9 @@
 - **It knows four more tasks from the start**, on the computer: a message on Instagram, one on Messenger, a post on X or Threads,
   and a search on Wallapop with its price and its order. They are proven with the real model on Linux, the one of Wallapop on its
   page and the others on a copy of theirs.
-- **A message or a post that is for later, or that you will send yourself, is left written**, and one that you take back is not sent. The
-  app does not give the model the steps that send it, and tells it to leave it there. It does not wait until that time: then you press
-  the button, or ask again. It is still a model who decides, and it can get it wrong.
+- **A message or a post that is for later, or that you will send yourself, is left written**, and one that you take back is not
+  sent. When the app sees that you have said so, it does not give the model the steps that send it, and tells it to leave it there.
+  It does not wait until that time: then you press the button, or ask again. It is the model who decides, and it can get it wrong.
 - **On an iPhone, it finds an app by what people call it**, such as Google Photos or Twitter, whatever is under its icon. The steps
   for thirty of the apps that people use most are written, but the app does not have them yet: they wait to be proven on a real
   iPhone, with `tools/catalog/phone.py`.
@@ -18,11 +18,12 @@
 - **On an iPhone, the button that calls a car is yours**, in Uber, Cabify, Bolt and eight more, also when it only says *Confirm*.
   And in the settings of the app of the iPhone you can put another one off limits by its usual name too, such as *Google Photos*,
   whatever is under its icon.
-- **A mark on the button of a row stays on it more often when you scroll** a list with the names at one side and the buttons at the other,
-  such as a page of settings. In 0.4.0 it nearly always went to the button of another row, with its own still in view. It still can, above
-  all if the page goes a whole row or more in one go, or if its own button goes out of view. In a page of products it is less often too.
-- **Dragging the window of a list still loses some of its marks**, about as many as in 0.4.0: one goes away, or ends up on another row.
-  On Linux, with a spotlight on, it can also happen when you drag it slowly and with the screen at 100 %, which in 0.4.0 it did not.
+- **A mark on the button of a row stays on it more often when you scroll** a list with the names at one side and the buttons at
+  the other, such as a page of settings. In 0.4.0 it nearly always went to the button of another row, with its own still in view.
+  It still can, above all if the page goes a whole row or more in one go, or if its own button goes out of view. In a page of
+  products it happens less often too.
+- **Dragging the window of a list still loses some of its marks**, about as many as in 0.4.0: one goes away, or ends up on another
+  row. On Linux, with a spotlight on, it can happen also when you drag it slowly, and with the screen at 100 %.
 
 ## 0.4.0
 
