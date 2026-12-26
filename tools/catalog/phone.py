@@ -207,7 +207,7 @@ class Bench(prove.Bench):
         kept = self.args.work / MISSING
         prove.save(kept, {**(prove.load(kept) if kept.exists() else {}), **missing})
         if not (left := [name for name in names if name not in self.shut]):
-            sys.exit("nothing was run: none of them has all its apps on this iPhone")
+            sys.exit("nothing was run: none of their apps can be tested on this iPhone")
         super().look(left)
 
     def _trouble(self, app):
@@ -218,6 +218,10 @@ class Bench(prove.Bench):
             return str(e)
         except (prove.NotRun, check.Wrong, OSError) as e:
             sys.exit(f"nothing was run, because it would not count. {e}")
+
+    def run(self, name, with_it, turn):
+        # Without an app there is less to ask for than when it was planned.
+        return super().run(name, with_it, turn) if self.args.runs or turn < prove.times(self.tasks[name]) else None
 
     def interrupted(self):
         # Whoever has the phone wants it back.

@@ -462,7 +462,6 @@ class TheLook(OnAPhone):
         self.assertIn("did not close", said)
         self.assertEqual(code, 1)
 
-
     def test_before_paying_it_is_not_kept_as_one_of_the_runs(self):
         bench = self.bench()
         bench.run(RECIPE["name"], False, 0)
@@ -492,11 +491,27 @@ class TheLook(OnAPhone):
         self.assertIn("chat-message without one of its apps: com.example.chat did not close in the apps switcher", said)
         self.assertEqual([run["ok"] for run in prove.lines_of(self.work / "prove/runs.jsonl")], [True])
 
+    def test_nothing_is_paid_for_what_is_not_asked(self):
+        say = self.task()["say"][0]
+        self.write([RECIPE], say=[say, *[{**say, "app": "com.example.nobody"}] * 4])
+        self.main("--arms=with")
+        self.assertEqual([run["turn"] for run in prove.lines_of(self.work / "prove/runs.jsonl")], [0, 1, 2])
+
+    def test_one_without_any_of_its_apps_does_not_stop_the_others(self):
+        self.write([RECIPE, {**RECIPE, "name": "other", "when": "another"}])
+        tasks = prove.load(self.tasks)
+        tasks["other"]["say"][0]["app"] = "com.example.nobody"
+        prove.save(self.tasks, tasks)
+        said, _ = self.main("--arms=with")
+        self.assertIn("left out: other: com.example.nobody is not on this iPhone", said)
+        self.assertEqual({run["recipe"] for run in prove.lines_of(self.work / "prove/runs.jsonl")}, {RECIPE["name"]})
+        self.assertRegex(said, r"\?      other +tested 0 times")
+
     def test_with_none_of_the_apps_nothing_is_run(self):
         self.fake.apps.discard(CHAT)
         said, code = self.main("--runs=1", "--arms=with")
         self.assertIn("com.example.chat is not on this iPhone", said)
-        self.assertIn("nothing was run", code)
+        self.assertEqual(code, "nothing was run: none of their apps can be tested on this iPhone")
 
 
 class WhatToRun(OnAPhone):

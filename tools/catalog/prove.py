@@ -993,13 +993,18 @@ def choose(args, recipes, tasks):
     return chosen
 
 
+def times(task):
+    """How many it takes to ask for it with every sentence, and enough times."""
+    return max(ENOUGH, len(task["say"]))
+
+
 def plan(args, chosen, tasks):
     """What to run, turn by turn, so that a bad moment does not catch all the runs of one. Each time it is another way that goes
     first: an app of a phone remembers what was looked for in it."""
     jobs = []
     for recipe in chosen:
         task = tasks[recipe["name"]]
-        last = max(ENOUGH, len(task["say"])) if args.runs is None else args.first + args.runs
+        last = times(task) if args.runs is None else args.first + args.runs
         arms = args.arms or (["with"] if known(recipe, task, args.where) else ["with", "without"])
         jobs += [(recipe["name"], arm == "with", turn) for turn in range(args.first, last) for arm in arms[::-1 if turn % 2 else 1]]
     return sorted(jobs, key=lambda job: job[2])
