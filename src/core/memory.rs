@@ -229,6 +229,12 @@ impl Memory {
         Memory::new(None, os, Catalog::default(), Conversation::in_memory())
     }
 
+    /// The same, with these recipes as the ones that come with the app.
+    #[cfg(test)]
+    pub fn in_memory_with(os: Os, catalog: &str) -> Memory {
+        Memory::new(None, os, Catalog::parse(catalog, os).unwrap(), Conversation::in_memory())
+    }
+
     /// Reads `recipes.json`, and what goes with it from the same folder.
     pub fn load(path: PathBuf, os: Os) -> Memory {
         let catalog = if is_phone() { Catalog::parse(&crate::phone::recipes(), os).unwrap_or_default() } else { Catalog::of_the_app(os) };
@@ -314,6 +320,17 @@ impl Memory {
         let recipes = fit.iter().map(|&i| all.recipes[i].clone()).collect();
         let scores = fit.iter().map(|&i| all.scores[i]).collect();
         Found { recipes, scores, micros: started.elapsed().as_micros() as u64 }
+    }
+
+    /// The steps of those of these that came with the app, as they came. What has been learned is not one of them: a model wrote it, and it had read
+    /// what was on the screen.
+    pub fn tested_steps(&self, ids: &[String]) -> Vec<String> {
+        if ids.is_empty() {
+            return vec![];
+        }
+        let s = self.lock();
+        let given = self.catalog.entries().iter().filter(|e| ids.iter().any(|id| e.is_called(id)));
+        given.flat_map(|e| s.local.value.recipe(e).steps).collect()
     }
 
     /// Of the ones that were given, those of the catalog that these words do not ask for. They were found with the first ones, and

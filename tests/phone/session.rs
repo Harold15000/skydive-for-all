@@ -76,6 +76,17 @@ impl Folder {
         app
     }
 
+    /// A catalog with the recipes for a phone that wait: they have no number yet, and without one they are not in it.
+    fn recipes(&self) -> PathBuf {
+        let mut all: Value = serde_json::from_str(include_str!("../../tools/catalog/phone/pending.json")).expect("it is a catalog");
+        for recipe in all["recipes"].as_array_mut().expect("it has recipes") {
+            recipe["id"] = recipe["name"].clone();
+        }
+        let file = self.0.join("recipes-that-wait.json");
+        fs::write(&file, all.to_string()).expect("the folder of the tests can be written");
+        file
+    }
+
     /// What it has written in its log.
     fn log(&self) -> Vec<Value> {
         let days = fs::read_dir(self.data("logs")).into_iter().flatten().flatten();
@@ -106,8 +117,17 @@ impl Session {
         Session::start_with("memory = no", prepare)
     }
 
+    /// The same, with the recipes that wait to be proven on a real one, as whoever tries them has it.
+    pub fn with_recipes(prepare: impl FnOnce(&mut Phone)) -> Session {
+        Session::open("memory = yes", true, prepare)
+    }
+
     /// The same, with these settings besides.
     pub fn start_with(settings: &str, prepare: impl FnOnce(&mut Phone)) -> Session {
+        Session::open(settings, false, prepare)
+    }
+
+    fn open(settings: &str, has_recipes: bool, prepare: impl FnOnce(&mut Phone)) -> Session {
         let place = Place::wait();
         let (fake, folder) = (Fake::start(), Folder::new());
         // What goes wrong because an answer comes long after the finger has gone down is only seen at this pace.
@@ -120,6 +140,9 @@ impl Session {
         fs::write(folder.data("skydive-for-all.conf"), settings).expect("the folder of the tests can be written");
         let words = fs::File::create(folder.path().join("words.txt")).expect("the folder of the tests can be written");
         let mut app = folder.run(&["phone", "serve", "--link", link.to_str().expect("it is plain text")]);
+        if has_recipes {
+            app.env("SKYDIVE_CATALOG", folder.recipes());
+        }
         let app = app.stdout(Stdio::null()).stderr(words).spawn().expect("the app starts");
         let mut session = Session { fake, app, tasks: 0, after: 0, folder, _place: place };
         let until = Instant::now() + Duration::from_secs(LONGEST_S);

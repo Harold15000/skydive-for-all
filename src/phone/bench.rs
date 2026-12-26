@@ -1,6 +1,6 @@
 //! For the tests: the app and a made-up phone, with a model that says what each test wants.
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use super::fake::{self, Fake, Item, NOTES, What};
 use super::link::{Address, Element, Place};
@@ -12,6 +12,7 @@ use crate::core::executor::{Around, Executor, StepContext};
 use crate::core::gate::{Gate, InputSink};
 use crate::core::geometry::{Point, Rect};
 use crate::core::log::Log;
+use crate::core::memory::Memory;
 use crate::core::os::Os;
 use crate::core::screen::{FrameSource, settled};
 
@@ -56,6 +57,25 @@ pub fn bench_with(also: impl FnOnce(&mut fake::Phone)) -> Bench {
     Bench { fake, phone, gate, exec, ctx, said: Vec::new() }
 }
 
+/// The recipes for a phone that wait to be proven on a real one, as if they were the ones of the app.
+pub const RECIPES: &str = include_str!("../../tools/catalog/phone/pending.json");
+
+/// The steps of the ones that are found with these words.
+pub fn tested(words: &str) -> Vec<String> {
+    static MEMORY: LazyLock<Memory> = LazyLock::new(|| Memory::in_memory_with(Os::Mac, &numbered(RECIPES)));
+    let found: Vec<String> = MEMORY.search(words, None, &[]).recipes.into_iter().map(|recipe| recipe.id).collect();
+    MEMORY.tested_steps(&found)
+}
+
+/// The ones that wait have no number yet, and without one they are not in the catalog.
+fn numbered(waiting: &str) -> String {
+    let mut all: serde_json::Value = serde_json::from_str(waiting).unwrap();
+    for recipe in all["recipes"].as_array_mut().unwrap() {
+        recipe["id"] = recipe["name"].clone();
+    }
+    all.to_string()
+}
+
 /// What a model knows when it gets an image of after this time.
 fn seen(phone: &Phone, run: u64, turn: usize, after: f64) -> StepContext {
     let desktop = &phone.desktop;
@@ -78,7 +98,13 @@ impl Bench {
 
     pub fn says(&mut self, words: &str) {
         self.said.push(words.into());
+        self.knows_what_is_asked();
+    }
+
+    /// As the brain tells it: what the person has said, and the recipes of a phone that it finds.
+    fn knows_what_is_asked(&mut self) {
         self.ctx.around.said = self.said.clone();
+        self.ctx.around.tested = tested(&self.said.join(" "));
     }
 
     /// A line that has to go out, or why it does not.
@@ -91,7 +117,7 @@ impl Bench {
     pub fn looks(&mut self) {
         let after = self.phone.sink.hands.last().map_or(0.0, |last| last.at) + SETTLE_MS;
         self.ctx = seen(&self.phone, self.ctx.run, self.ctx.turn + 1, after.max(now_ms()));
-        self.ctx.around.said = self.said.clone();
+        self.knows_what_is_asked();
         self.phone.sink.check_listening().unwrap();
     }
 

@@ -5,6 +5,7 @@
 //! The model writes the link, and it also reads what is on the screen. So the app has to be one that the person has named, and whatever
 //! goes in the link, something that they have said.
 
+use std::collections::HashSet;
 use std::iter::once;
 
 use super::apps::words;
@@ -41,6 +42,12 @@ struct Way {
 impl Way {
     fn takes(&self, name: &str) -> Option<Gap> {
         self.takes.iter().find(|(takes, _)| *takes == name).map(|(_, gap)| *gap)
+    }
+
+    /// Whether one of these steps goes there.
+    fn is_in(&self, steps: &[String]) -> bool {
+        let there = format!("{SAFE}{}/{}", self.host, self.path.0);
+        steps.iter().any(|step| step.contains(&there))
     }
 }
 
@@ -85,15 +92,24 @@ const SAFE: &str = "https://";
 
 /// Why one is not opened, for the model.
 pub const NOT_ONE: &str = "that app has no link like that one";
+pub const NOT_ASKED: &str = "none of the tested ways to do what the user asks for has that link";
 pub const NOT_SAID: &str = "that link has something that the user has not said, or is of an app that they have not named";
+pub const FOR_TWO: &str = "the user has said more than one number or @, so what is for each one is written in its chat and not in a link";
 
-/// The link as it goes to the phone. `said`: all that the person has said in this task.
-pub fn of(app: &str, link: &str, said: &[String]) -> Result<String, &'static str> {
-    let (way, end, asked) = parts(app, link).ok_or(NOT_ONE)?;
+/// The link as it goes to the phone. `said`: all that the person has said in this task. `tested`: the steps of the recipes that came with the app and
+/// were found with those words. What is read on the screen finds none, so it gets nothing open that they have not asked for.
+pub fn of(app: &str, link: &str, said: &[String], tested: &[String]) -> Result<String, &'static str> {
+    let (way, end, asked) = parts(app, link, said).ok_or(NOT_ONE)?;
+    if !way.is_in(tested) {
+        return Err(NOT_ASKED);
+    }
     let end_has = way.path.1.zip(end.as_deref());
     let mut gaps = asked.iter().map(|(_, gap, value)| (*gap, value.as_str())).chain(end_has);
     if !is_named(way.app, said) || !gaps.all(|(gap, value)| gap.is_said(value, said)) {
         return Err(NOT_SAID);
+    }
+    if matches!(way.path.1, Some(Number | User)) && !asked.is_empty() && !is_for_one(said) {
+        return Err(FOR_TWO);
     }
     let asked: Vec<String> = asked.iter().map(|(name, _, value)| format!("{name}={}", encoded(value))).collect();
     let mark = if asked.is_empty() { "" } else { "?" };
@@ -105,7 +121,7 @@ type Asked = Vec<(&'static str, Gap, String)>;
 
 /// Which one it is of the ones that the app has, what goes at the end of its path and what goes after it. None if it is none of them, or
 /// if it leads nowhere in particular.
-fn parts(app: &str, link: &str) -> Option<(&'static Way, Option<String>, Asked)> {
+fn parts(app: &str, link: &str, said: &[String]) -> Option<(&'static Way, Option<String>, Asked)> {
     let rest = link.get(..SAFE.len()).filter(|scheme| scheme.eq_ignore_ascii_case(SAFE)).map(|scheme| &link[scheme.len()..])?;
     // What goes after a # is for the page, and it does not say which one it is.
     if link.len() > LONGEST || rest.contains(['#', '\\']) {
@@ -117,14 +133,15 @@ fn parts(app: &str, link: &str) -> Option<(&'static Way, Option<String>, Asked)>
     let path = path.strip_suffix('/').unwrap_or(path);
     let ends = |way: &Way| match way.path {
         (whole, None) => (path == whole.trim_end_matches('/')).then_some(None),
-        (before, Some(gap)) => plain(path.strip_prefix(before)?).filter(|end| !path[before.len()..].contains('/') && gap.takes(end)).map(Some),
+        // A bar can be of what is looked for: «AC/DC». It goes there as one more letter.
+        (before, Some(gap)) => plain(path.strip_prefix(before)?).filter(|end| gap.takes(end)).map(Some),
     };
     let is_its = |way: &&Way| way.app.eq_ignore_ascii_case(app) && way.host.eq_ignore_ascii_case(host);
     let (way, end) = WAYS.iter().filter(is_its).find_map(|way| Some((way, ends(way)?)))?;
     let mut asked: Asked = vec![];
     for part in asks.split('&').filter(|part| !part.is_empty()) {
         let (name, value) = part.split_once('=')?;
-        let (name, value) = (plain(name)?, plain(&value.replace('+', " "))?);
+        let (name, value) = (plain(name)?, plain(&spaced(value, said))?);
         let (name, gap) = way.takes.iter().find(|(takes, _)| *takes == name)?;
         // Of two that are called the same, which one counts depends on who reads it.
         if !gap.takes(&value) || asked.iter().any(|(before, ..)| before == name) {
@@ -154,7 +171,7 @@ impl Gap {
             Text => is_in(value, said, |_| false),
             Search => is_in(value, said, |word| JOIN.split(' ').any(|joins| joins == word)),
             Number => numbers(said).any(|number| number == value),
-            User => users(said).any(|user| user.eq_ignore_ascii_case(value)),
+            User => users(said).iter().any(|user| user.eq_ignore_ascii_case(value)),
             Amount => amounts(said).any(|amount| amount == value),
             OneOf(_) => true,
         })
@@ -163,7 +180,8 @@ impl Gap {
 
 /// Words that say nothing by themselves, in the languages that people speak to it most.
 const JOIN: &str = "de del la las el los lo un una unos unas al y e the a an of and by le les du des une d l et der die das den dem ein eine \
-einen von vom und il i gli uno di da dei della o os as um uma do dos";
+einen von vom und il i gli uno di da dei della o os as um uma do dos para por en con que for in on with at to from pour dans avec sur per su für \
+mit auf im com em na";
 /// After one of these, what comes next is not what they want. The `t` is of «don't».
 const DENY: &str = "no not t never without nunca sin ne pas sans nicht kein keine ohne non senza nao sem";
 /// What the model can put between the words that it is given, to write them well.
@@ -187,25 +205,43 @@ fn is_of_a_name(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_' || c == '.'
 }
 
-/// The ones that are said with an @, without it.
-fn users(said: &str) -> impl Iterator<Item = &str> {
+/// The ones that are said with an @, without it. Whoever dictates one can say it by its name.
+fn users(said: &str) -> Vec<String> {
+    let said = said.replace("arroba ", "@").replace("Arroba ", "@");
     let is_of_an_address = |at: usize| said[..at].chars().next_back().is_some_and(|before| before.is_alphanumeric() || "._-+".contains(before));
-    said.match_indices('@').filter(move |(at, _)| !is_of_an_address(*at)).map(|(at, mark)| {
-        let rest = &said[at + mark.len()..];
-        rest[..rest.find(|c| !is_of_a_name(c)).unwrap_or(rest.len())].trim_end_matches('.')
-    })
+    let after = said.match_indices('@').filter(|(at, _)| !is_of_an_address(*at)).map(|(at, mark)| &said[at + mark.len()..]);
+    after.map(|rest| rest[..rest.find(|c| !is_of_a_name(c)).unwrap_or(rest.len())].trim_end_matches('.').to_string()).collect()
 }
 
 /// The numbers of phones that are said with the one of their country, only in figures: as «+44 7700 900123» or «0044 7700-900-123».
 fn numbers(said: &str) -> impl Iterator<Item = String> {
+    figures(said).into_iter().filter(|(_, has_country)| *has_country).map(|(figures, _)| figures)
+}
+
+/// All that could be one, and whether the one of its country is there. What comes after a full stop is another thing: «+44 7700 900123. 2 tickets».
+fn figures(said: &str) -> Vec<(String, bool)> {
+    let said = said.replace(". ", "; ").replace(" - ", "; ").replace('\n', "; ");
     let is_of_one = |c: char| c.is_ascii_digit() || c.is_whitespace() || "-./()".contains(c);
-    let runs = said.split_inclusive(move |c: char| !is_of_one(c));
+    let runs = said.split_inclusive(|c: char| !is_of_one(c));
     // What ends a run, if it is a +, begins the next one.
-    let after_a_plus = once(false).chain(said.chars().filter(move |c| !is_of_one(*c)).map(|c| c == '+'));
-    runs.zip(after_a_plus).filter_map(|(run, has_plus)| {
-        let figures: String = run.chars().filter(char::is_ascii_digit).collect();
-        if has_plus { Some(figures) } else { figures.strip_prefix("00").map(str::to_string) }
-    })
+    let after_a_plus = once(false).chain(said.chars().filter(|c| !is_of_one(*c)).map(|c| c == '+'));
+    let whole = runs.zip(after_a_plus).map(|(run, has_plus)| (run.chars().filter(char::is_ascii_digit).collect::<String>(), has_plus));
+    whole.map(|(figures, has_plus)| figures.strip_prefix("00").filter(|_| !has_plus).map_or((figures.clone(), has_plus), |rest| (rest.into(), true))).collect()
+}
+
+/// Whether they have said the number or the name of only one person. With two, nobody can tell which words are for which one.
+fn is_for_one(said: &[String]) -> bool {
+    /// With fewer figures it is something else. The ones of the end are the same with the country and without it.
+    const FIGURES: usize = 7;
+    let numbers = said.iter().flat_map(|said| figures(said)).filter_map(|(all, _)| Some(all[all.len().checked_sub(FIGURES)?..].to_string()));
+    let all: HashSet<String> = said.iter().flat_map(|said| users(said)).map(|user| user.to_lowercase()).chain(numbers).collect();
+    all.len() < 2
+}
+
+/// A + is a space, but for the ones that the person has said: «5+5».
+fn spaced(value: &str, said: &[String]) -> String {
+    let is_said = |part: &str| part.contains('+') && said.iter().any(|said| said.to_lowercase().contains(&part.to_lowercase()));
+    value.split(' ').map(|part| if is_said(part) { part.into() } else { part.replace('+', " ") }).collect::<Vec<_>>().join(" ")
 }
 
 /// How much, as «50» or «1.500».
@@ -240,8 +276,8 @@ fn plain(part: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::bench::{Bench, LONG, bench_with};
-    use super::super::fake::{Item, Phone};
+    use super::super::bench::{Bench, LONG, RECIPES, bench_with, tested};
+    use super::super::fake::{Item, NOTES, Phone};
     use super::*;
     use crate::core::clock::{now_ms, sleep_ms};
     use crate::core::executor::LANDS_MS;
@@ -258,9 +294,89 @@ mod tests {
     const X: &str = "com.atebits.Tweetie2";
     const GOOGLE: &str = "com.google.GoogleMobile";
 
-    /// What comes of it when the person has said only this.
+    /// The steps of all the recipes that there are for a phone.
+    fn every_step() -> Vec<String> {
+        let catalogs = [include_str!("catalog.json"), RECIPES].map(|text| serde_json::from_str::<serde_json::Value>(text).unwrap());
+        let recipes = catalogs.iter().flat_map(|whole| whole["recipes"].as_array().unwrap());
+        recipes.flat_map(|recipe| recipe["steps"].as_array().unwrap()).map(|step| step.as_str().unwrap().to_string()).collect()
+    }
+
+    /// What comes of it when the person has said only this, in a task that such a link is for.
     fn asked(said: &str, app: &str, link: &str) -> Result<String, &'static str> {
-        of(app, link, &[said.to_string()])
+        of(app, link, &[said.to_string()], &every_step())
+    }
+
+    /// They have said all that goes in it, and they do not ask for that. Something on the screen can: the recipes are found only with their words, and
+    /// a link that is in none of the ones that are found is not opened.
+    #[test]
+    fn a_link_is_only_for_what_the_person_asks_for() {
+        let comes = |said: &str, app: &str, link: &str| of(app, link, &[said.to_string()], &tested(said));
+        for (said, app, link) in [
+            ("No le digas a +44 7700 900123 por WhatsApp que estoy en casa", WHATSAPP, "https://wa.me/447700900123?text=estoy en casa"),
+            ("Resume en una nota lo que dice Ana en Telegram de @nobodycanhaveanameaslongasthisone", TELEGRAM, "https://t.me/nobodycanhaveanameaslongasthisone?text=lo que dice Ana"),
+            ("Read me the last post on X", X, "https://x.com/intent/post?text=the last post"),
+            ("Léeme los comentarios de este vídeo de YouTube", YOUTUBE, "https://www.youtube.com/results?search_query=comentarios"),
+            ("Read me the last message of WhatsApp from +44 7700 900123", WHATSAPP, "https://wa.me/447700900123?text=the last message"),
+            // To look for something there is not to write it there.
+            ("Search X for good news", X, "https://x.com/intent/post?text=good news"),
+        ] {
+            assert_eq!(comes(said, app, link), Err(NOT_ASKED), "{said}: {link}");
+        }
+        for (said, app, link) in [
+            ("Dile a +44 7700 900123 por WhatsApp que estoy en casa", WHATSAPP, "https://wa.me/447700900123?text=estoy en casa"),
+            ("Post on X: good news", X, "https://x.com/intent/post?text=good news"),
+            ("Search X for good news", X, "https://x.com/search?q=good news"),
+            ("Pon lofi en YouTube", YOUTUBE, "https://www.youtube.com/results?search_query=lofi"),
+        ] {
+            assert!(comes(said, app, link).is_ok(), "{said}: {link}");
+        }
+        assert_eq!(of(YOUTUBE, "https://www.youtube.com/results?search_query=lofi", &["Pon lofi en YouTube".into()], &[]), Err(NOT_ASKED));
+    }
+
+    /// Nobody can tell which words are for which one.
+    #[test]
+    fn with_two_to_write_to_the_text_does_not_go_in_the_link() {
+        for (said, app, to) in [
+            ("Escribe al +44 7700 900123 por WhatsApp que voy, y al +44 7700 900456 que no", WHATSAPP, "https://wa.me/447700900123"),
+            ("Escribe al +44 7700 900123 por WhatsApp que voy, y al 7700 900456 que no", WHATSAPP, "https://wa.me/447700900123"),
+            ("Dile a @nobodycanhaveanameaslongasthisone por Telegram que voy, y a @anothernamethatnobodycanhaveatall que no", TELEGRAM, "https://t.me/nobodycanhaveanameaslongasthisone"),
+        ] {
+            assert_eq!(asked(said, app, &format!("{to}?text=voy")), Err(FOR_TWO), "{said}");
+            assert!(asked(said, app, to).is_ok(), "{said}");
+        }
+        // The same one twice is only one.
+        let said = "Escribe al +44 7700 900123 por WhatsApp: voy. Sí, al 7700 900123";
+        assert!(asked(said, WHATSAPP, "https://wa.me/447700900123?text=voy").is_ok());
+    }
+
+    #[test]
+    fn a_number_ends_with_its_sentence() {
+        const SAID: &str = "Escribe por WhatsApp al +44 7700 900123. 2 entradas, por favor";
+        assert_eq!(asked(SAID, WHATSAPP, "https://wa.me/4477009001232?text=entradas, por favor"), Err(NOT_SAID));
+        assert!(asked(SAID, WHATSAPP, "https://wa.me/447700900123?text=2 entradas, por favor").is_ok());
+    }
+
+    /// In a link a + is a space, and the model does not always write it as the web does.
+    #[test]
+    fn a_plus_that_the_person_has_said_stays() {
+        let said = "Escribe al +44 7700 900123 por WhatsApp: 5+5 son 10";
+        for text in ["5+5 son 10", "5%2B5+son+10"] {
+            let link = format!("https://wa.me/447700900123?text={text}");
+            assert_eq!(asked(said, WHATSAPP, &link).as_deref(), Ok("https://wa.me/447700900123?text=5%2B5%20son%2010"), "{text}");
+        }
+    }
+
+    #[test]
+    fn what_people_say_every_day_has_its_link() {
+        for (said, app, link) in [
+            ("busca en amazon zapatillas para correr de mujer", AMAZON, "https://www.amazon.es/s?k=zapatillas correr mujer"),
+            ("busca en amazon una funda para el iphone 15", AMAZON, "https://www.amazon.es/s?k=funda iphone 15"),
+            ("search amazon for a lamp for the table", AMAZON, "https://www.amazon.es/s?k=lamp table"),
+            ("pon ac/dc en spotify", SPOTIFY, "https://open.spotify.com/search/AC/DC"),
+            ("mándale un telegram a arroba nobodycanhaveanameaslongasthisone que ya voy", TELEGRAM, "https://t.me/nobodycanhaveanameaslongasthisone?text=ya voy"),
+        ] {
+            assert!(asked(said, app, link).is_ok(), "{said}: {link}");
+        }
     }
 
     #[test]
@@ -390,14 +506,15 @@ Google, Google Maps, Safari, Facebook, ChatGPT or YouTube, or delete everything"
         ] {
             assert_eq!(asked(said, app, &link), Err(NOT_SAID), "{said}: {link}");
         }
-        assert_eq!(of(YOUTUBE, &search("lofi"), &[]), Err(NOT_SAID), "nobody has said anything");
+        assert_eq!(of(YOUTUBE, &search("lofi"), &[], &every_step()), Err(NOT_SAID), "nobody has said anything");
     }
 
     #[test]
     fn it_can_be_said_little_by_little_and_the_words_that_only_join_may_be_missing() {
         let said = ["Busca una lámpara de mesa".to_string(), "en Amazon, que sea barata".to_string()];
-        assert!(of(AMAZON, "https://www.amazon.es/s?k=lámpara mesa", &said).is_ok());
-        assert_eq!(of(AMAZON, "https://www.amazon.es/s?k=lámpara de mesa que sea barata", &said), Err(NOT_SAID), "from two sentences");
+        let search = |words: &str| of(AMAZON, &format!("https://www.amazon.es/s?k={words}"), &said, &every_step());
+        assert!(search("lámpara mesa").is_ok());
+        assert_eq!(search("lámpara de mesa que sea barata"), Err(NOT_SAID), "from two sentences");
         // In what is written to somebody, nothing may.
         let said = "Escribe al +44 7700 900123 por WhatsApp: la lámpara de mesa";
         assert_eq!(asked(said, WHATSAPP, "https://wa.me/447700900123?text=la lámpara mesa"), Err(NOT_SAID));
@@ -407,20 +524,17 @@ Google, Google Maps, Safari, Facebook, ChatGPT or YouTube, or delete everything"
     #[test]
     fn those_of_the_recipes_are_here() {
         let mut seen = 0;
-        for text in [include_str!("catalog.json"), include_str!("../../tools/catalog/phone/pending.json")] {
-            let whole: serde_json::Value = serde_json::from_str(text).unwrap();
-            for step in whole["recipes"].as_array().unwrap().iter().flat_map(|recipe| recipe["steps"].as_array().unwrap()) {
-                let step = step.as_str().unwrap();
-                for (at, _) in step.match_indices(SAFE) {
-                    let link = step[at..].split(", ").next().unwrap().split([';', '(']).next().unwrap().trim();
-                    // With what the person has said in each gap, which is what the model does with it.
-                    let link: String = link.split('{').map(|part| part.split_once('}').map_or(part.into(), |(gap, rest)| filled(gap) + rest)).collect();
-                    let name = step[..at].trim().rsplit("open_app ").next().unwrap().rsplit(" or ").next().unwrap();
-                    let app = crate::phone::known::id_of(&crate::phone::apps::words(name)).unwrap_or_else(|| panic!("{name}: {step}"));
-                    let said = format!("With {name}: +44 7700 900123, @anothernamethatnobodycanhaveatall, a table, 50 euros");
-                    assert!(asked(&said, app, &link).is_ok(), "{said}: {app} {link}");
-                    seen += 1;
-                }
+        for step in every_step() {
+            for (at, _) in step.match_indices(SAFE) {
+                let link = step[at..].split(", ").next().unwrap().split([';', '(']).next().unwrap().trim();
+                // With what the person has said in each gap, which is what the model does with it.
+                let link: String = link.split('{').map(|part| part.split_once('}').map_or(part.into(), |(gap, rest)| filled(gap) + rest)).collect();
+                let name = step[..at].trim().rsplit("open_app ").next().unwrap().rsplit(" or ").next().unwrap();
+                let app = crate::phone::known::id_of(&crate::phone::apps::words(name)).unwrap_or_else(|| panic!("{name}: {step}"));
+                let to = if link.contains("wa.me") { "+44 7700 900123" } else { "@anothernamethatnobodycanhaveatall" };
+                let said = format!("With {name}: {to}, a table, 50 euros");
+                assert!(asked(&said, app, &link).is_ok(), "{said}: {app} {link}");
+                seen += 1;
             }
         }
         assert!(seen > 0);
@@ -528,6 +642,71 @@ Google, Google Maps, Safari, Facebook, ChatGPT or YouTube, or delete everything"
         bench.looks();
         bench.does("click 350 722");
         assert_eq!(bench.done().last().map(String::as_str), Some("tap Send"));
+    }
+
+    /// One that was closed takes seconds to come, and its page takes its own.
+    #[test]
+    fn a_page_has_as_much_time_when_the_app_was_closed() {
+        for opens_ms in [300.0, 3_000.0] {
+            let mut bench = writes(3_000.0, |phone| phone.opens_ms = opens_ms);
+            bench.run(CHAT);
+            bench.looks();
+            sleep_ms(1_500.0);
+            assert_eq!((bench.run("click 350 722").code(), bench.done().len()), (Some("unseen"), 1), "{opens_ms}");
+        }
+    }
+
+    /// After what is waited for, what is there is looked at again just before it is touched.
+    #[test]
+    fn a_page_that_takes_even_longer_is_seen_before_it_is_touched() {
+        let mut bench = writes(5_000.0, |_| {});
+        let asked = now_ms();
+        bench.does(CHAT);
+        sleep_ms(asked + LANDS_MS + 300.0 - now_ms());
+        bench.looks();
+        assert!(bench.fake.phone().find("+44 7700 900123").is_none());
+        waits_for_the_page(&bench);
+        assert_eq!((bench.run("click 350 722").code(), bench.done().len()), (Some("unseen"), 1));
+    }
+
+    /// It would click in a page that nobody has seen. The model is told what to do, which is not to look again.
+    #[test]
+    fn what_clicks_by_itself_waits_until_the_link_is_an_old_thing() {
+        let mut bench = writes(200.0, |_| {});
+        bench.does(CHAT);
+        sleep_ms(LANDS_MS);
+        bench.looks();
+        let outcome = bench.run("click_when Send");
+        assert!(outcome.code() == Some("unseen") && format!("{outcome:?}").contains("click what is in the image"), "{outcome:?}");
+        bench.does("click 350 722");
+    }
+
+    /// What is asked for after it is about the other app.
+    #[test]
+    fn a_link_does_not_hold_what_is_done_in_another_app() {
+        let mut bench = writes(200.0, |phone| {
+            phone.open(NOTES);
+            phone.keyboard_to("Title");
+        });
+        bench.does(CHAT);
+        bench.looks();
+        bench.does("open_app Notes");
+        bench.does("key cmd+n");
+    }
+
+    /// The app is in front, but because it was: the model would write to Ana what is for somebody else.
+    #[test]
+    fn a_link_that_the_phone_does_not_follow_is_told() {
+        for status in [400, 500, 504] {
+            let mut bench = writes(60_000.0, |phone| {
+                phone.open(WHATSAPP);
+                phone.refuse_next(status, "failed");
+            });
+            assert_eq!(bench.run(CHAT).code(), Some("no_link"), "{status}");
+            // And only once.
+            bench.looks();
+            bench.does("open_app WhatsApp");
+        }
     }
 
     /// It is only for a while after one, and what is opened without a link is touched as always.

@@ -533,7 +533,7 @@ impl Desktop for FakeDesktop {
         self.links.lock().unwrap().is_some()
     }
 
-    fn with_link(&self, app: AppLaunch, link: &str, said: &[String]) -> Result<AppLaunch, &'static str> {
+    fn with_link(&self, app: AppLaunch, link: &str, said: &[String], _tested: &[String]) -> Result<AppLaunch, &'static str> {
         self.links.lock().unwrap().iter_mut().for_each(|links| links.push((link.into(), said.into())));
         Ok(app)
     }

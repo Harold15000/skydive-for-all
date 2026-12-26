@@ -83,6 +83,8 @@ pub struct Around {
     pub open_at: Option<OpenAt>,
     /// All that the user has said in this task, in their words. Nothing of what is on the screen.
     pub said: Vec<String>,
+    /// The steps of the recipes that came with the app and were found with those words, if it opens an app.
+    pub tested: Vec<String>,
 }
 
 impl Around {
@@ -125,9 +127,12 @@ struct Click {
 
 /// An app that was opened with a link.
 struct Led {
+    app: String,
     /// None if it was in another task.
     turn: Option<usize>,
     at: f64,
+    /// The app was not there yet when the model was told so.
+    is_late: bool,
 }
 
 /// An app that was opened with a link can take this long to go where it leads. If nothing has changed by then, it was there already.
@@ -509,11 +514,18 @@ impl Executor {
     /// After a link, nothing is touched until the model has seen the page that it leads to. The app can take seconds to go there, and it
     /// shows meanwhile the one that it had, with the same buttons in the same places. So it is given time, and if the page comes now the
     /// model has not seen it.
-    fn wait_for_link(&self, command: &Command, ctx: &StepContext) -> Result<(), Refusal> {
+    fn wait_for_link(&mut self, command: &Command, ctx: &StepContext) -> Result<(), Refusal> {
+        // One that starts takes its time to come, and its page has the same time from the first image of it on.
+        if let Some(led) = self.led.as_mut().filter(|led| led.is_late && led.turn != Some(ctx.turn)) {
+            (led.at, led.is_late) = (led.at.max(ctx.frame.captured_at), false);
+        }
         let Some(led) = self.led.as_ref().filter(|led| now_ms() < led.at + LED_MS) else { return Ok(()) };
-        // `click_when` looks at the page by itself, and it would click in one that nobody has seen.
-        if led.turn == Some(ctx.turn) || matches!(command, Command::ClickWhen(_)) {
+        if led.turn == Some(ctx.turn) {
             return Err(unseen_link());
+        }
+        // It looks at the page by itself, and it would click in one that nobody has seen.
+        if matches!(command, Command::ClickWhen(_)) {
+            return Err(refuse("unseen", "right after a link nothing is clicked without having seen it; click what is in the image", Rejection::FocusChanged));
         }
         while !matches!(command, Command::OpenApp(_)) && now_ms() < led.at + LANDS_MS {
             self.check_link(ctx)?;
@@ -1741,7 +1753,7 @@ it is for that one",
         if let Some(link) = link {
             // Without it the app would show something else, and the model would take it for what it asked for.
             let no_link = |why| refuse("no_link", &format!("{why}; nothing was opened: open {short} without it"), Rejection::Invalid);
-            app = self.desktop.with_link(app, link, &ctx.around.said).map_err(no_link)?;
+            app = self.desktop.with_link(app, link, &ctx.around.said, &ctx.around.tested).map_err(no_link)?;
         }
         self.before_launch = self.frames.screens().iter().filter_map(|s| s.frames.as_ref()?.latest()).collect();
         // `open_on` is for what opens now: a window that is already open stays where the user has it.
@@ -1761,9 +1773,12 @@ it is for that one",
             self.placing = None;
         }
         started?;
+        let which = app.launch.split(' ').next().unwrap_or_default().to_string();
         if link.is_some() {
             // Also if it does not come to the front in time: it can still be coming.
-            self.led = Some(Led { turn: Some(ctx.turn), at: asked_at });
+            self.led = Some(Led { app: which, turn: Some(ctx.turn), at: asked_at, is_late: false });
+        } else if self.led.as_ref().is_some_and(|led| led.app != which) {
+            self.led = None;
         }
         self.launched_at = Some(asked_at);
         self.note_post();
@@ -1773,7 +1788,13 @@ it is for that one",
         // The next command usually writes, and until the change ends another app still has the keyboard.
         let until = now_ms() + COMES_UP_MS;
         for _ in 0..150 {
-            if self.has_come_up(&app)? {
+            let is_up = self.has_come_up(&app)?;
+            // It can be in front because it was already, and what is asked for is where the link leads.
+            if link.is_some() && self.desktop.has_lost_link() {
+                let why = format!("the phone did not follow that link; look at the new image, and go on in {short} without it");
+                return Err(refuse("no_link", &why, Rejection::Invalid));
+            }
+            if is_up {
                 return Ok(());
             }
             sleep_ms(10.0);
@@ -1789,6 +1810,9 @@ it is for that one",
             return Err(out_of_sight(&short));
         }
         let elsewhere = if self.is_hidden(app.only) { ", and the window it has open is on a screen you may not see" } else { "" };
+        if let Some(led) = &mut self.led {
+            led.is_late = true;
+        }
         Err(refuse(
             "not_in_front",
             &format!("{short} did not come to the front yet{elsewhere}; look at the new image"),

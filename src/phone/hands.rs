@@ -433,6 +433,12 @@ impl Hands {
         self.shared.queue().failed.take()
     }
 
+    /// Whether the last thing was not done, and it is only that: the phone is there, and not locked. Once.
+    pub fn take_refusal(&self) -> bool {
+        let is_only_that = |failed: &mut Failed| matches!(failed.trouble, Trouble::Refused { status: 400 | 404 | 500 | 504, .. });
+        self.shared.queue().failed.take_if(is_only_that).is_some()
+    }
+
     /// The core has the image that there is now.
     pub fn see_trouble(&self) {
         if let Some(failed) = &mut self.shared.queue().failed {

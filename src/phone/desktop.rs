@@ -448,9 +448,13 @@ impl Desktop for PhoneDesktop {
     }
 
     /// `launch` is then the identifier and the link, which has no spaces in it.
-    fn with_link(&self, app: AppLaunch, link: &str, said: &[String]) -> Result<AppLaunch, &'static str> {
-        let link = links::of(&app.launch, link, said)?;
+    fn with_link(&self, app: AppLaunch, link: &str, said: &[String], tested: &[String]) -> Result<AppLaunch, &'static str> {
+        let link = links::of(&app.launch, link, said, tested)?;
         Ok(AppLaunch { launch: format!("{} {link}", app.launch), ..app })
+    }
+
+    fn has_lost_link(&self) -> bool {
+        self.hands.take_refusal()
     }
 
     /// Not over something that was not done: the app would take away the screen where that can be seen, and the model would go on as if it

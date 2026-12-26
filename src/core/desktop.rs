@@ -149,10 +149,15 @@ pub trait Desktop: Send + Sync {
     fn takes_links(&self) -> bool {
         false
     }
-    /// The same app, to go where this link leads. `said`: all that the user has said in this task, in their words. The model reads what is
-    /// on the screen too, and that can ask for a link that they did not. Err: why it is not followed, for the model.
-    fn with_link(&self, _app: AppLaunch, _link: &str, _said: &[String]) -> Result<AppLaunch, &'static str> {
+    /// The same app, to go where this link leads. `said`: all that the user has said in this task, in their words. `tested`: the steps of the
+    /// recipes that came with the app and were found with them. The model reads what is on the screen too, and that can ask for a link that
+    /// they did not. Err: why it is not followed, for the model.
+    fn with_link(&self, _app: AppLaunch, _link: &str, _said: &[String], _tested: &[String]) -> Result<AppLaunch, &'static str> {
         Err("this system has no links")
+    }
+    /// Whether the link of the app that has just been opened could not be followed, once: whoever asks tells the model.
+    fn has_lost_link(&self) -> bool {
+        false
     }
     fn launch(&self, app: &AppLaunch) -> Result<(), String>;
     /// With several monitors, the app with that name to have it on the one at `display`: the window it has there or, if it has
