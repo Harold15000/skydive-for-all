@@ -36,9 +36,10 @@
   not understand leaves every screen out. `budget_usd` also counts the replies that are cut or that fail, and an answer that never
   ends is cut.
 - **The spending limit stops the voice too.** Once it was reached, hands-free went on sending what it heard, and that costs money.
+- **It leaves the same password managers alone on the three systems.** On a Mac it acted on KeePassXC, Proton Pass, NordPass, Enpass
+  and Keeper, and on Linux, on KeePass, NordPass and Enpass.
 - On a Mac, a click waits for the menu that Esc or the click before it has closed, and the capsule steps aside for a click on what
-  is under it. The app leaves KeePassXC, Proton Pass, NordPass, Enpass and Keeper alone too, as on Windows. macOS does not make it
-  sleep while it is open; the Mac itself sleeps as always.
+  is under it. macOS does not make the app sleep while it is open; the Mac itself sleeps as always.
 - Building it needs Rust 1.88.
 
 ## 0.3.0
