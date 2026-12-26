@@ -8,21 +8,26 @@ struct Home: View {
     @State private var task = ""
     @State private var page: SettingsView.Page?
     @State private var canGoOn = false
+    /// How much there is below the drop: what is being written can be some lines, and the type of the person very large.
+    @State private var below = 0.0
     @FocusState private var isWriting: Bool
 
     var body: some View {
         GeometryReader { box in
-            // The drop does not move from under the finger, whatever is around it: where it is depends only on the room that the keyboard leaves.
+            // The drop does not move from under the finger, whatever it says: where it is depends only on the room that the keyboard and the field leave.
             let isLarge = typeSize.isAccessibilitySize
             let size = min(box.size.width * 0.75, box.size.height * (isLarge ? 0.25 : 0.39), 300)
-            let middle = box.size.height * (isLarge ? 0.7 : 0.555)
+            let middle = min(box.size.height * (isLarge ? 0.7 : 0.555), box.size.height - below - size * 0.52)
             VStack(spacing: 0) {
                 top
                 words.frame(height: max(0, middle - size * 0.46 - Home.bar), alignment: .top)
                 Spacer(minLength: 0)
-                bottom
+                bottom.onGeometryChange(for: Double.self) { $0.size.height } action: { height in withAnimation(.smooth(duration: 0.2)) { below = height } }
             }
-            .overlay { TalkButton(size: size, isStill: isWriting).position(x: box.size.width / 2, y: middle) }
+            .overlay {
+                // With no room left for it, they are writing.
+                TalkButton(size: size, isStill: isWriting).position(x: box.size.width / 2, y: middle).aside(middle - size * 0.5 < Home.bar)
+            }
         }
         .background { Color.paper.ignoresSafeArea().onTapGesture { isWriting = false } }
         .sheet(item: $page) { SettingsView(page: $0) }
@@ -138,7 +143,7 @@ struct Home: View {
                 .padding(.leading, 20)
                 .padding(.vertical, 15)
             Group {
-                if engine.doing.active, task.isEmpty {
+                if engine.doing.active, !isWriting || task.isEmpty {
                     round("Stop", "stop.fill", isThere: true) { engine.stop() }
                 } else {
                     round("Send", "arrow.up", isThere: canSend, act: send)
@@ -222,7 +227,7 @@ private extension Doing {
     /// What there is to read. What the person has said, without its quotes: while they talk, its last word can still be another one.
     var words: AttributedString? {
         guard var said = detail else { return nil }
-        guard let quoted else { return face == .listening ? nil : AttributedString(said) }
+        guard let quoted else { return AttributedString(said) }
         said = quoted
         guard face == .listening, let gap = said.lastIndex(where: \.isWhitespace) else { return AttributedString(said) }
         var last = AttributedString(said[gap...])
@@ -258,6 +263,8 @@ struct TalkButton: View {
             .accessibilityHint("Activate it, talk, and activate it again.")
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { engine.isHeld ? engine.release(isCancelled: false) : engine.press() }
+            .accessibilityAction(.escape) { engine.release(isCancelled: true) }
+            .accessibilityActions { if engine.isHeld { Button("Cancel") { engine.release(isCancelled: true) } } }
             .disabled(!isThere)
     }
 
