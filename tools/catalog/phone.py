@@ -62,6 +62,10 @@ def instead():
         vars(prove).update(was)
 
 
+class Odd(prove.NotRun):
+    """An app that does not do as the others: it is left out, and they go on."""
+
+
 class Phone:
     """The iPhone of the tests, by its hand: `phone/PROTOCOL.md`. `go_on` does not let it, if whoever has it wants it back."""
 
@@ -90,7 +94,7 @@ class Phone:
         until = time.monotonic() + TO_MOVE
         while not so(self._state()):
             if time.monotonic() > until:
-                raise prove.NotRun(trouble)
+                raise trouble
             time.sleep(0.2)
 
     def begin(self, app, looked=()):
@@ -99,14 +103,14 @@ class Phone:
         is given, and seeing it in the end says nothing."""
         name = self._open(app)["app"]["name"]
         if not name:
-            raise prove.NotRun(f"the iPhone does not say what {app} is called, and it could not be closed")
+            raise Odd(f"the iPhone does not say what {app} is called, and it could not be closed")
         # Opened from an app, the switcher has the one before it in the middle, and the home button goes back to that app.
         self._go_home()
         width, height = self._state()["size"]
         middle = width / 2
         # From the edge to the middle, and there for a while: the switcher, with the last app that was open in the middle.
         self._touch([middle, height - 2, 0], [middle, height * 0.6, 400], [middle, height * 0.6, 1300])
-        self._until(lambda state: (state["under"] or {}).get("id") == "*", "the apps switcher did not open")
+        self._until(lambda state: (state["under"] or {}).get("id") == "*", prove.NotRun("the apps switcher did not open"))
         time.sleep(A_MOMENT)
         was_there = is_there = self._is_the_card(name, middle, height / 2)
         if was_there:
@@ -116,9 +120,9 @@ class Phone:
             is_there = self._is_the_card(name, middle, height / 2)
         self._go_home()
         if not was_there:
-            raise prove.NotRun(f"{app} was not in the middle of the apps switcher, and nothing was closed")
+            raise Odd(f"{app} was not in the middle of the apps switcher, and nothing was closed")
         if is_there:
-            raise prove.NotRun(f"{app} did not close in the apps switcher")
+            raise Odd(f"{app} did not close in the apps switcher")
         there = frozenset()
         if looked:
             self._open(app)
@@ -136,15 +140,15 @@ class Phone:
             raise prove.Shut(f"{app} is not on this iPhone")
         # One that is late may be opening it.
         if answer.status not in (200, 504):
-            raise prove.NotRun(f"{app} did not open: {check.told(answer)}")
-        self._until(lambda state: state["app"]["id"] == app, f"{app} did not come to the front")
+            raise Odd(f"{app} did not open: {check.told(answer)}")
+        self._until(lambda state: state["app"]["id"] == app, Odd(f"{app} did not come to the front"))
         time.sleep(A_MOMENT)
         return self._state()
 
     def _go_home(self):
         self.go_on()
         self.hand.order("/v1/button", button="home")
-        self._until(lambda state: state["app"]["id"] == check.HOME and not state["under"], "the home screen did not come")
+        self._until(lambda state: state["app"]["id"] == check.HOME and not state["under"], prove.NotRun("the home screen did not come"))
 
     def _is_the_card(self, name, x, y):
         # By what is there: iOS does not say that the cards can be touched. And Google is not Google Maps.
@@ -192,27 +196,28 @@ class Bench(prove.Bench):
         down, and nothing is paid for one without any of its apps."""
         missing = {}
         for name in names:
-            missing[name] = [app for app in dict.fromkeys(say["app"] for say in self.tasks[name]["say"]) if not self._is_there(app)]
+            troubles = {app: self._trouble(app) for app in dict.fromkeys(say["app"] for say in self.tasks[name]["say"])}
+            missing[name] = [app for app, trouble in troubles.items() if trouble]
             self.tasks[name] = here(self.tasks[name], missing[name])
             if not self.tasks[name]["say"]:
-                print(f"left out: {name}: {', '.join(missing[name])} is not on this iPhone", flush=True)
                 self.shut.add(name)
-            elif missing[name]:
-                print(f"{name}: tested without {', '.join(missing[name])}, which is not on this iPhone", flush=True)
+            if missing[name]:
+                told = f"left out: {name}" if name in self.shut else f"{name} without one of its apps"
+                print(f"{told}: {'; '.join(filter(None, troubles.values()))}", flush=True)
         kept = self.args.work / MISSING
         prove.save(kept, {**(prove.load(kept) if kept.exists() else {}), **missing})
         if not (left := [name for name in names if name not in self.shut]):
             sys.exit("nothing was run: none of them has all its apps on this iPhone")
         super().look(left)
 
-    def _is_there(self, app):
+    def _trouble(self, app):
+        """Why nothing can be tested with it, if it cannot."""
         try:
             self.phone.begin(app)
-        except prove.Shut:
-            return False
+        except (prove.Shut, Odd) as e:
+            return str(e)
         except (prove.NotRun, check.Wrong, OSError) as e:
             sys.exit(f"nothing was run, because it would not count. {e}")
-        return True
 
     def interrupted(self):
         # Whoever has the phone wants it back.

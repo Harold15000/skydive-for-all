@@ -478,11 +478,19 @@ class TheLook(OnAPhone):
                 self.fake.did.clear()
                 self.write([RECIPE], say=[{**self.task()["say"][0], "app": app} for app in apps])
                 said, _ = self.main("--runs=2", "--arms=with")
-                self.assertIn("chat-message: tested without com.example.nobody, which is not on this iPhone", said)
+                self.assertIn("chat-message without one of its apps: com.example.nobody is not on this iPhone", said)
                 runs = prove.lines_of(self.work / "prove/runs.jsonl")[-2:]
                 self.assertEqual([(run["turn"], run["ok"]) for run in runs], [(0, True), (1, True)])
                 opened = [body["id"] for path, body in self.fake.did if path == "/v1/open"]
                 self.assertEqual(opened.count("com.example.nobody"), 1, "it is known before anything is asked for")
+
+    def test_an_app_that_does_not_close_does_not_stop_the_others(self):
+        self.fake.stuck = 1
+        calls = [[self.fake.url("/v1/open"), {"id": SHOP}], [self.fake.url("/v1/type"), {"text": "to {me}, test {code}"}]]
+        self.write([RECIPE], say=[self.task()["say"][0], {**self.task(calls=calls)["say"][0], "app": SHOP}])
+        said, _ = self.main("--runs=1", "--arms=with")
+        self.assertIn("chat-message without one of its apps: com.example.chat did not close in the apps switcher", said)
+        self.assertEqual([run["ok"] for run in prove.lines_of(self.work / "prove/runs.jsonl")], [True])
 
     def test_with_none_of_the_apps_nothing_is_run(self):
         self.fake.apps.discard(CHAT)
