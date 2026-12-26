@@ -11,7 +11,8 @@
 //!   `{event} and add … Google Calendar` is «I see the dentist on Monday, add it to Google Calendar».
 //! - Its first word is a verb, in any of its forms, unless there is an article before it: `the page as a PDF`.
 //! - In that order there is none of the words that the recipe has in `not`: they say that it is another task. With a `…`
-//!   before them, there are none in the whole request.
+//!   before them, there are none in the whole request. With a `…` after them, there are none before what somebody is told, which
+//!   can be anything: «tell Ana on WhatsApp the door is to the left».
 //! - Nowhere in it do they ask not to do it, or not yet: «write to Ana with Gmail, but don't send it». Nor something in its
 //!   place: «instead of a WhatsApp, …». Nor to write it down for later: «put on my to-do list to write to Ana with Gmail».
 //! - It is not done yet: «I created a Google Doc, open it». Nor do they take it back: «send a WhatsApp to Ana, no wait, …».
@@ -64,7 +65,7 @@ const SMALL: &[&str] = &[
 /// The small words that are also the name of something, when they are all that is said of it: «play Hello on YouTube».
 const NAMES: &[&str] = &[
     "hello", "hey", "help", "gotta", "wanna", "maybe", "moment", "hola", "apetece", "vale", "venga", "gracias", "salut", "bonjour", "merci", "hallo", "danke",
-    "ola", "obrigado", "obrigada", "ciao", "dai", "grazie", "allora",
+    "ola", "obrigado", "obrigada", "ciao", "dai", "grazie", "allora", "via", "through",
 ];
 
 /// Names as some hear them or say them, with the space before them. Whose they are says nothing.
@@ -149,6 +150,9 @@ const ASKED_OF_THEM: &[&str] = &[
     "qual", "quanto", "quanta", "come", "cosa", "dove", "chi", "perche", "quale",
 ];
 
+/// Before the name of who is told something.
+const TO: &[&str] = &["to", "a", "al", "an", "au", "aux", "ao", "aos", "pra", "pro", "para", "ad", "allo", "alla", "agli", "alle", "ai"];
+
 /// How many words that count can be in it.
 const MOST_OF_A_NAME: usize = 3;
 
@@ -171,11 +175,19 @@ const NOTED: &[&str] = &[
 /// These say so if they come before it, or after a comma and are not of something else: «I have to create a folder, make me a note».
 const A_NOTE: &[&str] = &["make me a note", "hazme una nota", "fais moi une note", "mach mir eine Notiz", "faz me uma nota", "fammi una nota"];
 
+/// After it, before what there is to do.
+const LATER: &[&str] = &["de", "para", "que", "d", "pour", "di", "per", "a"];
+
 /// Before one of these, «no» is Portuguese: on YouTube, and not without it. Also where the messages of an app are.
 const PLACES: &[&str] = &[
     "whatsapp", "youtube", "gmail", "google", "drive", "meet", "netflix", "chrome", "edge", "browser", "navegador", "telegram", "instagram",
-    "insta", "messenger", "facebook", "twitter", "x", "threads", "wallapop", "spotify", "prime", "hbo", "disney", "tiktok",
+    "insta", "ig", "walla", "messenger", "facebook", "twitter", "x", "threads", "wallapop", "spotify", "prime", "hbo", "disney", "tiktok",
     "pinterest", "linkedin", "reddit", "amazon", "vinted", "temu", "chatgpt", "gemini", "claude", "maps", "waze", "glovo", "direct", "dm", "privado",
+];
+
+/// After «a ver», one of these says what somebody wants to see.
+const SEEN: &[&str] = &[
+    " qu", " si ", " cua", " cuá", " el ", " la ", " los ", " las ", " un ", " una ", " unos ", " unas ", " algún ", " alguna ", " algo ", " vídeo", " video",
 ];
 
 /// What only Portuguese has, of the six languages. There, «no» before one of those is always «on».
@@ -266,8 +278,8 @@ impl Said {
         // And with no dots «über», which is one of the small ones in German, is a car.
         let text = format!(" {}", text.to_lowercase()).replace("pôr", "põe").replace(" é ", " est ").replace(" è ", " est ");
         let text = text.replace(" uber", " appuber");
-        // «A ver, ponle…» only draws the attention to it, and «a ver qué hay…» wants to see something.
-        let is_seen = |rest: &str| !rest.starts_with(' ') || [" qu", " si ", " cua", " cuá"].iter().any(|what| rest.starts_with(what));
+        // «A ver, ponle…» only draws the attention to it, and «a ver qué hay…» or «a ver un vídeo…» wants to see something.
+        let is_seen = |rest: &str| !rest.starts_with(' ') || SEEN.iter().any(|what| rest.starts_with(what));
         let text = text.strip_prefix(" a ver").filter(|rest| !is_seen(rest)).map_or(text.clone(), str::to_string);
         let text = text.replace("'è ", " est ").replace("’è ", " est ").replace(" no sé ", " know ").replace(" non so ", " know ");
         // A word with its accents apart is the same one.
@@ -455,16 +467,33 @@ impl Said {
         })
     }
 
-    /// Whether what is asked for from this place on is only to be written down.
-    fn is_noted(&self, first: usize) -> bool {
+    /// Whether what is asked for from one place to another is only to be written down.
+    fn is_noted(&self, first: usize, last: usize) -> bool {
         static NOTES: LazyLock<[Vec<Not>; 2]> = LazyLock::new(|| [NOTED, A_NOTE].map(|some| some.iter().map(|n| Not::new(n)).collect()));
         let [noted, a_note] = &*NOTES;
         let is_of_it = |at: usize, end: usize| {
             let is_all = end == self.all.len() || self.ends.binary_search(&end).is_ok();
-            // «Send it and make me a note» is to do both.
-            at < first || (is_all && at.checked_sub(1).is_some_and(|it| !AND.contains(&self.all[it].as_str())))
+            // «Send it and make me a note» is to do both, and «make me a note and send it» too. Not «make me a note to buy it and send it».
+            let is_to_do = || {
+                let [to, what, ..] = &self.all[end..] else { return false };
+                to == "to" || (LATER.contains(&to.as_str()) && ["ar", "er", "ir", "re"].iter().any(|end| what.ends_with(end)))
+            };
+            let is_joined = || self.all[at..=last].iter().any(|word| AND.contains(&word.as_str())) && !is_to_do();
+            (at < first && !is_joined()) || (is_all && at.checked_sub(1).is_some_and(|it| !AND.contains(&self.all[it].as_str())))
         };
         noted.iter().any(|n| n.is_in(&self.all)) || a_note.iter().any(|n| n.places(&self.all).any(|at| is_of_it(at, at + n.words.len())))
+    }
+
+    /// Where what somebody is told begins, in an order whose words go from one place to another: after their name, which is
+    /// between them (`is_named`, if the phrase says so) or follows them. At the end of all, if it does not say who it is for.
+    fn told(&self, first: usize, last: usize, is_named: bool) -> usize {
+        let is_to = |mut places: std::ops::Range<usize>| places.any(|place| TO.contains(&self.all[place].as_str()));
+        // Not the «a» of «a WhatsApp».
+        if is_named || is_to(first + 1..last.saturating_sub(1)) {
+            return last + 1;
+        }
+        let next = self.counted.get(self.counted.partition_point(|&place| place <= last)).copied();
+        next.filter(|&next| is_to(last + 1..next)).map_or(self.all.len(), |next| next + 1)
     }
 
     /// The words of the order that goes from one place to another, up to what is dictated.
@@ -524,18 +553,37 @@ fn same_verb(word: &str, said: &str) -> bool {
     if word.as_bytes().first() != said.as_bytes().first() || (said == STOP && word != STOP) {
         return false;
     }
-    let root = word.strip_suffix(['a', 'e', 'i', 'o']).filter(|root| root.len() > 2).unwrap_or(word);
-    let length = root.chars().count();
-    if length > 4 {
-        // Its last letter can change: «envoie» and «envoyer».
-        return root.chars().zip(said.chars()).take_while(|(a, b)| a == b).count() >= length - 1;
+    // A name is not a verb: «Twitter öffnen» does not tweet, and «instala» is not «insta».
+    if [word, said].iter().any(|one| PLACES.contains(one)) {
+        return word == said;
     }
-    // A short one is also the beginning of other words: «pare», «parle», «parece».
+    // It is also the beginning of other words: «pare», «parle», «parece»; «publica» and «publicaciones».
     fn is_ending(end: &str, whole: bool, more: usize) -> bool {
         let with_it = || WITH_IT.iter().filter_map(|it| end.strip_suffix(it)).any(|end| is_ending(end, whole, more - 1));
         ENDINGS.contains(&end) || (whole && end.is_empty()) || (more > 0 && with_it())
     }
-    said == root || said == word || said.strip_prefix(root).is_some_and(|end| is_ending(end, root == word, 2))
+    let root = word.strip_suffix(['a', 'e', 'i', 'o']).filter(|root| root.len() > 2).unwrap_or(word);
+    let is_end = |end: &str| is_ending(end, root == word, 2);
+    if said == root || said == word || said.strip_prefix(root).is_some_and(is_end) {
+        return true;
+    }
+    if root.chars().count() < 5 {
+        return false;
+    }
+    // In a long one there can be one letter more, «twittern», «pubblichi», or its last one can be another: «envoie» and «envoyer»,
+    // «publica» and «publique», «écris» and «écrire», «hacer», «haces» and «haceme», «wandle» and «wandel».
+    let same: usize = root.chars().zip(said.chars()).take_while(|(a, b)| a == b).map(|(a, _)| a.len_utf8()).sum();
+    let (gone, rest) = (&root[same..], &said[same..]);
+    let after = |first: &str| rest.strip_prefix(first);
+    match gone {
+        "" => rest == "n" || after("h").or(after("u")).is_some_and(is_end),
+        "i" => after("y").is_some_and(is_end),
+        "c" => after("qu").is_some_and(is_end),
+        "s" => rest.chars().next().is_some_and(|c| rest[c.len_utf8()..] == *"re" || is_end(&rest[c.len_utf8()..])),
+        "r" if ["s", "n"].contains(&rest) || WITH_IT.contains(&rest) => true,
+        "l" | "r" => after("e").and_then(|end| end.strip_prefix(gone)).is_some_and(|end| ["", "n"].contains(&end)),
+        _ => false,
+    }
 }
 
 enum Part {
@@ -569,8 +617,8 @@ impl Ways {
     /// can have the words of other tasks.
     pub fn asked(&self, said: &Said, dictated: bool) -> HashSet<usize> {
         let asked: HashSet<usize> = self.phrases.iter().filter_map(|p| p.asked(said, &self.not, dictated)).flatten().collect();
-        let is_for_now = |&first: &usize| !said.is_noted(first) && !said.refuses(&self.verbs);
-        if asked.iter().min().is_some_and(is_for_now) { asked } else { HashSet::new() }
+        let is_for_now = |(&first, &last): (&usize, &usize)| !said.is_noted(first, last) && !said.refuses(&self.verbs);
+        if asked.iter().min().zip(asked.iter().max()).is_some_and(is_for_now) { asked } else { HashSet::new() }
     }
 
     /// Whether some of the first things that were said ask for it, and nothing after them is against it. Whoever adds something else
@@ -594,11 +642,13 @@ pub struct Not {
     words: Vec<String>,
     /// In the whole request, and not only in the order that asks for it.
     anywhere: bool,
+    /// Only before what somebody is told.
+    before: bool,
 }
 
 impl Not {
     pub fn new(text: &str) -> Not {
-        Not { words: Said::new(text).all, anywhere: text.starts_with('…') }
+        Not { words: Said::new(text).all, anywhere: text.starts_with('…'), before: text.ends_with('…') }
     }
 
     fn is_in(&self, words: &[String]) -> bool {
@@ -665,6 +715,13 @@ impl Phrase {
         self.0.iter().filter(|p| matches!(p, Part::Word { needed: true, .. } | Part::Gap { needed: true, .. })).count()
     }
 
+    /// Whether it has somebody's name before its last word.
+    fn has_who(&self) -> bool {
+        let is_word = |p: &Part| matches!(p, Part::Word { .. });
+        let last = self.0.iter().rposition(is_word).unwrap_or(0);
+        self.0[..last].iter().any(|p| matches!(p, Part::Gap { is_who: true, .. }))
+    }
+
     /// What it begins with, and what follows an «and», if it is a verb.
     fn verbs(&self) -> impl Iterator<Item = &String> {
         self.0.iter().flat_map(|p| if let Part::Word { options, is_verb: true, .. } = p { &options[..] } else { &[] })
@@ -680,7 +737,9 @@ impl Phrase {
             let taken = follow(parts, said, start)?;
             let (first, last) = (*taken.first()?, *taken.last()?);
             let order = said.order(first, last, dictated);
-            let is_other = not.iter().any(|n| n.is_in(if n.anywhere { &said.all } else { order }));
+            let told = if dictated { said.told(first, last, self.has_who()) } else { said.all.len() };
+            let before = &order[..order.len().min(told - said.begins(first))];
+            let is_other = not.iter().any(|n| n.is_in(if n.anywhere { &said.all } else if n.before { before } else { order }));
             let is_against = said.is_turned(first, last) || said.against.iter().any(|place| (said.begins(first)..last).contains(place));
             let is_dictated = said.dictated.is_some_and(|place| (first + 1..=last).contains(&place));
             // «Publica que cerramos, no X». If nothing says which language it is, it is a no only to write to somebody.
@@ -774,6 +833,36 @@ mod tests {
         }
         // The first thing that is said can be both.
         assert!(asks(&["make … Google Doc"], &[], "Make me a note, a Google Doc"));
+    }
+
+    /// Of what somebody is told, nothing says that it is another task.
+    #[test]
+    fn what_somebody_is_told_can_be_anything() {
+        let (ways, not) = (["tell|send {=name} on WhatsApp", "manda un WhatsApp", "abre WhatsApp y manda|ponle"], ["to the left …", "a la izquierda …", "screenshot"]);
+        let asks = |request| asks_for(&ways, &not, request, true);
+        for request in ["Tell Ana on WhatsApp the door is to the left", "Manda un WhatsApp a Ana la puerta está a la izquierda"] {
+            assert!(asks(request), "{request}");
+        }
+        // Nobody is told anything, or it is before that.
+        for request in ["Manda WhatsApp a la izquierda", "Abre WhatsApp y ponlo a la izquierda", "Send it to the left on WhatsApp", "Tell Ana on WhatsApp the screenshot is there"] {
+            assert!(!asks(request), "{request}");
+        }
+    }
+
+    #[test]
+    fn a_verb_is_said_in_any_of_its_forms_and_is_no_other_word() {
+        for (verb, said) in [
+            ("publica", "publicalo"), ("publica", "publique"), ("pubblica", "pubblichi"), ("envoie", "envoyer"), ("ecris", "ecrire"), ("hacer", "haces"),
+            ("hacer", "haceme"), ("twittere", "twittern"), ("wandle", "wandel"),
+        ] {
+            assert!(same_verb(verb, said), "{verb} {said}");
+        }
+        for (verb, said) in [
+            ("publica", "publicaciones"), ("comparte", "compara"), ("avvisa", "avvia"), ("cuentale", "cuenta"), ("twitta", "twitch"), ("twittere", "twitter"),
+            ("insta", "instala"), ("walla", "wallet"),
+        ] {
+            assert!(!same_verb(verb, said), "{verb} {said}");
+        }
     }
 
     /// There people also stop before saying where. In the others, what is said after the comma is that they do not want that one.

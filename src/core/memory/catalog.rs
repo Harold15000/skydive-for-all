@@ -1658,4 +1658,87 @@ mod tests {
         let dir = Folder::new("wrong");
         assert_eq!(ids(&dir.open(Os::Linux, &text), "directions to Bilbao on Google Maps"), ["f3"]);
     }
+
+    /// Of these requests, the ones that do not find the recipe that is theirs, or that find another one too.
+    fn lost(its_own: &str, requests: &[&str]) -> Vec<String> {
+        let requests: Vec<_> = requests.iter().map(|request| (its_own, *request)).collect();
+        let lost = finds(Os::Linux, &requests).into_iter().filter(|(found, its_own, _)| found != its_own);
+        lost.map(|(found, _, what)| format!("{what} finds {found:?}")).collect()
+    }
+
+    /// Nor does it go to anybody else: that is in `requests.txt`.
+    #[test]
+    fn who_asks_to_publish_finds_how() {
+        assert_eq!(lost("social-post", &[
+            "Post good morning everyone on X",
+            "Write on X that we're closed on Monday",
+            "Put on Twitter that we're closed on Monday",
+            "Share on Threads that we're closed on Monday",
+            "Open X and post that we're closed",
+            "Write a post on Threads about the fair",
+            "Tweet it was a great day",
+            "Publica en X que cerramos el lunes",
+            "Escribe en X que cerramos el lunes",
+            "Pon en Twitter que cerramos el lunes",
+            "Comparte en Threads que cerramos el lunes",
+            "Pon un tuit que diga hola a todos",
+            "Haz un tuit para anunciar que abrimos el sábado",
+            "Abre X y publica que cerramos",
+            "Écris sur X que nous sommes fermés lundi",
+            "Mets sur Twitter qu'on est fermés lundi",
+            "Fais un tweet pour dire bonjour à tous",
+            "Fais un tweet à propos de la foire",
+            "Ouvre X et publie que nous sommes fermés",
+            "Schreib auf X, dass wir am Montag zu haben",
+            "Kannst du auf X posten, dass wir am Montag zu haben",
+            "Öffne X und poste, dass wir zu haben",
+            "Escreve no X que fechamos na segunda",
+            "Faz um tweet a dizer que fechamos na segunda",
+            "Faz um tweet para o aniversário da loja",
+            "Abre o X e publica que fechamos",
+            "Scrivi su X che lunedì siamo chiusi",
+            "Metti su Twitter che lunedì siamo chiusi",
+            "Apri X e pubblica che siamo chiusi",
+        ]), Vec::<String>::new());
+    }
+
+    /// Also without a «that», and whatever it is about. In 0.4.0 all of these found it.
+    #[test]
+    fn what_somebody_is_told_does_not_take_the_recipe_away() {
+        assert_eq!(lost("whatsapp-message", &[
+            "Tell my boss on WhatsApp I'll be back to the office on Monday",
+            "Tell my son on WhatsApp to turn the volume down",
+            "Tell my mum on WhatsApp the entrance is to the left",
+            "Text Ana on WhatsApp tell people to wait",
+            "Dile a mi hijo por WhatsApp baja el volumen",
+            "Dile a Ana por WhatsApp la tienda está a la izquierda",
+            "Mándale un WhatsApp a Luis hoy hay videollamada a las cinco",
+            "Escribe a Ana por WhatsApp cuenta los días que faltan",
+            "Diz à Rita no WhatsApp a videochamada é às cinco",
+            "Scrivi a Giulia su WhatsApp videochiamata alle cinque",
+            "Schreib Lena auf WhatsApp Videoanruf um fünf",
+            "Sag Lena per WhatsApp geh auf die rechte Seite",
+        ]), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_note_before_it_is_another_thing_to_do() {
+        assert_eq!(lost("whatsapp-message", &[
+            "Hazme una nota con la lista de la compra y mándale un WhatsApp a Ana",
+            "Fais-moi une note sur la réunion et envoie un WhatsApp à Julie",
+            "Fammi una nota sulla riunione e manda un WhatsApp a Giulia",
+        ]), Vec::<String>::new());
+        assert_eq!(lost("docs-new", &["Make me a note about the meeting and create a Google Doc called Minutes"]), Vec::<String>::new());
+        // Unless what is in it is what there is to do.
+        assert_eq!(lost("-", &[
+            "Make me a note to buy bread and send a WhatsApp to Ana",
+            "Hazme una nota de comprar pan y mandar un WhatsApp a Ana",
+            "Fais-moi une note pour acheter du pain et envoyer un WhatsApp à Julie",
+        ]), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_title_with_a_small_word_and_what_somebody_wants_to_see_find_youtube() {
+        assert_eq!(lost("youtube-play", &["Play Through It All on YouTube", "Metti Via con me su YouTube", "A ver vídeos de gatos en YouTube"]), Vec::<String>::new());
+    }
 }

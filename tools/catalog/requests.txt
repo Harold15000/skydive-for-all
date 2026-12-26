@@ -5426,3 +5426,285 @@ wallapop-search|estou à procura de uma bicicleta no Wallapop
 -|Tu YouTube in einen Ordner
 -|estoy buscando curro en Wallapop
 -|ya no busco nada en Wallapop
+
+# What publishes is only for who asks to publish: not for writing to one person, opening or moving the window, reading what others say,
+# asking how, writing it somewhere else, nor for the x of a sum.
+-|Escríbele en X a Marta que mañana no puedo
+-|Abre Twitter y escríbele a Marta que mañana no puedo
+-|Abre X y escribe a Marta que mañana no puedo
+-|Mándale un tuit a Marta diciendo que ya voy
+-|Manda un tuit a Marta
+-|Ponle un tuit a Marta para felicitarla
+-|Comparte esto con Marta en X
+-|Comparte mi ubicación en X
+-|Write on X to Tom that I can't make it
+-|Open Twitter and write to Tom that I'm running late
+-|Open Threads and write to Tom
+-|Share this with Tom on Twitter
+-|Share my location on X
+-|Écris sur Twitter à Paul que c'est bon
+-|Ouvre Twitter et écris à Paul que c'est bon
+-|Envoie un tweet à Paul
+-|Partage ça avec Paul sur X
+-|Partage ma position sur X
+-|Schreib auf X an Jonas, dass es klappt
+-|Öffne Twitter und schreib Jonas, dass es klappt
+-|Schreib einen Tweet an Jonas
+-|Teile das mit Jonas auf X
+-|Teile meinen Standort auf X
+-|Escreve no Twitter ao Pedro que está tudo bem
+-|Abre o X e escreve ao Pedro que está tudo bem
+-|Manda um tweet ao Pedro
+-|Partilha isto com o Pedro no X
+-|Partilha a minha localização no X
+-|Scrivi su X a Marco che va bene
+-|Apri Twitter e scrivi a Marco che va bene
+-|Manda un tweet a Marco
+-|Condividi questo con Marco su X
+-|Condividi la mia posizione su X
+-|Pon Twitter
+-|Lanza Twitter
+-|Pon Twitter a la izquierda
+-|Pon Threads en grande
+-|Abre Twitter y ponlo a la izquierda
+-|Abre Twitter y pon el volumen al máximo
+-|Abre Twitter y ponme las tendencias
+-|Abre X y escribe feria en el buscador
+-|Abre Twitter y escribe mi contraseña
+-|Put Twitter on the left
+-|Drop Twitter to the side
+-|Stick Threads on the right half
+-|Open X and write in the search box football
+-|Open Twitter and write my password
+-|Mets Twitter à gauche
+-|Ouvre X et écris foire dans la recherche
+-|Twitter öffnen
+-|Twitter schließen
+-|Twitch öffnen
+-|Öffne Twitter und schreib Messe ins Suchfeld
+-|Twitter abrir
+-|Põe o Twitter à esquerda
+-|Abre o X e escreve feira na pesquisa
+-|Metti Twitter a sinistra
+-|Apri X e scrivi fiera nella ricerca
+-|Twitter notifications please
+-|Color Twitter blue
+-|Tuits de Marta de esta semana
+-|Publicaciones de Marta en X
+-|Compara lo que dicen de la feria en Twitter
+-|Sueldo de un tuitero en Twitter
+-|Posts from Tom on X
+-|Tweets about the storm
+-|Tweets from Tom about the match
+-|Publications de Paul sur X
+-|Tweets de Paul
+-|Tweets von Jonas
+-|Zeig mir, was die Leute auf X posten
+-|Publicações do Pedro no X
+-|Tweets do Pedro
+-|Post di Marco su X
+-|Tweet di Marco sulla partita
+-|Metti un post su X di Marco
+-|En Twitter busca a Marta
+-|¿Qué publico en X?
+-|¿Qué tuiteo hoy?
+-|¿Publica Marta algo en X?
+-|Se puede publicar en Threads desde el ordenador
+-|Can I post on X without an account
+-|Qu'est-ce que je publie sur X aujourd'hui
+-|Was soll ich auf X posten
+-|Wie kann man auf X posten
+-|Wann soll man auf X posten
+-|Ich wollte gestern auf X posten, ging aber nicht
+-|O que publico no X hoje
+-|Dá para publicar no Threads sem conta
+-|Escribe un tuit en el Word
+-|Abre Twitter y escribe en un documento lo que dice Marta
+-|Write a tweet in Notepad
+-|Write a tweet in a Google Doc
+-|Open Twitter and write down how many followers I have
+-|Écris un tweet dans Word
+-|Schreib einen Tweet in Word
+-|Escreve um tweet no Word
+-|Scrivi un tweet in Word
+-|Scrivi un tweet nel blocco note
+-|Pon en x el valor 5
+-|Escribe en x el número 3
+-|Pon threads en 8
+-|Write on X the number 3
+-|Put threads at 8 in the settings
+-|Post X-ray appointment to the calendar
+-|Schreib auf X-Achse die Monate
+-|Metti threads a 8
+-|Tweezers for eyebrows, buy them on Amazon
+-|Make a tweet bigger
+-|Publica en X que cerramos. No, déjalo
+-|Publica en X que cerramos, mejor no
+-|Post on X that we are closed. Never mind
+-|Publie sur X que nous sommes fermés. Non, laisse tomber
+-|Poste auf X, dass wir zu haben. Nein, vergiss es
+-|Publica no X que fechamos. Não, deixa pra lá
+-|Pubblica su X che siamo chiusi. No, lascia stare
+social-post|Publica en X que cerramos el lunes
+social-post|Escribe en X que cerramos el lunes
+social-post|Pon en Twitter que cerramos el lunes
+social-post|Comparte en Threads que cerramos el lunes
+social-post|Pon un tuit que diga hola a todos
+social-post|Haz un tuit sobre la feria
+social-post|Abre X y publica que cerramos
+social-post|Tuitea buenos días a todos
+social-post|Pon un post en Threads sobre la feria
+social-post|Write on X that we're closed on Monday
+social-post|Put on Twitter that we're closed on Monday
+social-post|Share on Threads that we're closed on Monday
+social-post|Post good morning everyone on X
+social-post|Tweet good morning everyone
+social-post|Open X and post that we're closed
+social-post|Write a post on Threads about the fair
+social-post|Post to X: we are closed on Monday
+social-post|Écris sur X que nous sommes fermés lundi
+social-post|Mets sur Twitter qu'on est fermés lundi
+social-post|Fais un tweet pour dire bonjour à tous
+social-post|Ouvre X et publie que nous sommes fermés
+social-post|Tweete bonne année à tous
+social-post|Schreib auf X, dass wir am Montag zu haben
+social-post|Kannst du auf X posten, dass wir am Montag zu haben
+social-post|Mach einen Post auf Threads über das Fest
+social-post|Twittere guten Morgen an alle
+social-post|Öffne X und poste, dass wir zu haben
+social-post|Escreve no X que fechamos na segunda
+social-post|Faz um tweet a dizer que fechamos na segunda
+social-post|Abre o X e publica que fechamos
+social-post|Partilha no Threads que fechamos na segunda
+social-post|Scrivi su X che lunedì siamo chiusi
+social-post|Fai un tweet per dire che lunedì siamo chiusi
+social-post|Apri X e pubblica che siamo chiusi
+social-post|Metti su Twitter che lunedì siamo chiusi
+social-post|Haz un tuit para anunciar que abrimos el sábado
+social-post|Haz un tuit para dar las gracias a todos
+social-post|Fais un tweet à propos de la foire
+social-post|Faz um tweet para o aniversário da loja
+social-post|Tweet it was a great day
+social-post|Post on X it was a great day
+social-post|Twittere wie schön das Fest war
+social-post|Haz un tuit con lo de la feria
+social-post|Escribe un tuit que diga que hoy abrimos
+social-post|Tuitea que ya tenemos los documentos
+social-post|Post on X: the document is ready
+social-post|Write a tweet about the fair and post it
+social-post|Fai un tweet sulla fiera
+social-post|Mach einen Tweet über das Fest
+social-post|Publica en Threads que mi jefe me ha escrito
+
+# A message goes by the app that was named, and only if it is a message. What there is of mine in a shop is not a search.
+-|Instálalo y dile a Marta que ya está
+-|Instala y avisa a Marta
+-|Instala isso e avisa o Pedro
+-|Instala e diz ao Pedro que já está
+-|Apri Instagram e avvia una diretta
+-|Apri Messenger e avvia una chiamata con Giulia
+-|Abre Instagram y ponle un like a Marta
+-|Abre Instagram y ponle un corazón a Marta
+-|Öffne Instagram und schick Jonas eine Anfrage
+-|Ouvre Instagram et demande à suivre Julie
+-|Apri Instagram e manda una richiesta di amicizia a Giulia
+-|Manda una solicitud de amistad a Marta en Instagram
+-|Manda un like a Marta por Instagram
+-|Abre o Instagram e manda um pedido para seguir a Rita
+-|Conta do Pedro no Instagram
+-|Cuenta de Marta en Instagram
+-|Preguntas de Marta en Instagram
+-|Perguntas da Rita no Instagram
+-|Racconti horror su Instagram
+-|En Instagram a ver qué ha subido Marta
+-|Instagram al máximo
+-|Su Instagram a che ora pubblica Giulia
+-|Pregúntale a Marta por su Instagram
+-|Dile a Marta que me escriba por Instagram
+-|Dile a Marta que me hable por Messenger
+-|Let Tom know I'm on Instagram
+-|Sag Jonas, er soll mir auf Instagram schreiben
+-|Wallet, show me my cards
+-|Wallet, zeig mir meine Karten
+-|Cuánto he gastado en Wallapop
+-|Cuántas visitas tiene mi bici en Wallapop
+-|Mira si alguien ha preguntado por la bici en Wallapop
+-|Busca cómo se paga en Wallapop
+-|How much have I spent on Wallapop
+-|How many listings do I have on Wallapop
+-|What is my rating on Wallapop
+-|Combien j'ai dépensé sur Wallapop
+-|Was habe ich auf Wallapop ausgegeben
+-|Quanto gastei no Wallapop
+-|Quanto ho speso su Wallapop
+-|WhatsApp update to the latest version
+-|Chama um táxi no WhatsApp
+instagram-message|Dile a Ana por Instagram que me llame
+instagram-message|Dile a Ana por Instagram que me escriba
+instagram-message|Tell Ana on Instagram I'm on my way
+instagram-message|Tell Ana on Instagram to ask me
+instagram-message|Schreib Lena auf Instagram, sie soll mir das Rezept schicken
+instagram-message|Sag Lena auf Instagram sie soll mir das Rezept schicken
+instagram-message|Tell Ana on Instagram I owe her 20 euros
+instagram-message|Dile a Ana por Instagram que le debo dinero
+instagram-message|Diz à Rita no Instagram paga as contas
+instagram-message|Text Ana on Instagram the money is in the drawer
+instagram-message|Scrivi a Giulia su Instagram che arrivo
+instagram-message|Écris à Julie sur Instagram que j'arrive
+wallapop-search|Find a case for my phone on Wallapop
+wallapop-search|Search Wallapop for a cover for my bike
+wallapop-search|Busca en Wallapop juguetes para mis hijos
+wallapop-search|Busca en Wallapop un sillín para mi bici
+wallapop-search|Busca un teléfono en Wallapop
+wallapop-search|Busca ofertas de bicis en Wallapop
+wallapop-search|Suche auf Wallapop ein Fahrrad mit Versand
+wallapop-search|Busca botas para trabajadores en Wallapop
+wallapop-search|Find a better price for this bike on Wallapop
+wallapop-search|Mira en Wallapop si hay bicis de segunda mano
+wallapop-search|Cuánto cuesta una bici en Wallapop
+wallapop-search|How much is a used bike on Wallapop
+wallapop-search|Mira qué bicis hay en Wallapop
+wallapop-search|Was kostet ein Fahrrad auf Wallapop
+wallapop-search|Combien coûte un vélo sur Wallapop
+wallapop-search|Quanto costa una bici su Wallapop
+wallapop-search|Quanto custa uma bicicleta no Wallapop
+wallapop-search|Busca una consola de tiempo limitado en Wallapop
+wallapop-search|Anything for my kitchen on Wallapop
+
+# What somebody is told can be anything, and a note before it is another thing to do.
+whatsapp-message|Hazme una nota con la lista de la compra y mándale un WhatsApp a Ana
+whatsapp-message|Hazme una nota de la reunión y manda un WhatsApp a Ana
+whatsapp-message|Fais-moi une note sur la réunion et envoie un WhatsApp à Julie
+whatsapp-message|Fammi una nota sulla riunione e manda un WhatsApp a Giulia
+docs-new|Make me a note about the meeting and create a Google Doc called Minutes
+whatsapp-message|Tell my boss on WhatsApp I'll be back to the office on Monday
+whatsapp-message|Text my mum on WhatsApp we are back to the hotel
+whatsapp-message|Tell my son on WhatsApp to turn the volume down
+whatsapp-message|Tell my mum on WhatsApp the entrance is to the left
+whatsapp-message|Text Ana on WhatsApp tell people to wait
+whatsapp-message|Tell Ana on WhatsApp to talk to people
+whatsapp-message|Tell Ana on WhatsApp I'll be at the main menu
+whatsapp-message|Tell my boss on WhatsApp the font size is too small
+whatsapp-message|Dile a mi hijo por WhatsApp baja el volumen
+whatsapp-message|Dile a Ana por WhatsApp la tienda está a la izquierda
+whatsapp-message|Dile a Ana por WhatsApp habla más bajo
+whatsapp-message|Mándale un WhatsApp a Ana estoy a la izquierda del todo
+whatsapp-message|Avisa a Ana por WhatsApp aparca a la derecha
+whatsapp-message|Escribe a Ana por WhatsApp cuenta los días que faltan
+whatsapp-message|Mándale un WhatsApp a Luis hoy hay videollamada a las cinco
+whatsapp-message|Diz à Rita no WhatsApp a videochamada é às cinco
+whatsapp-message|Diz à Rita no WhatsApp conta os dias
+whatsapp-message|Scrivi a Giulia su WhatsApp videochiamata alle cinque
+whatsapp-message|Schreib Lena auf WhatsApp Videoanruf um fünf
+whatsapp-message|Sag Lena per WhatsApp geh auf die rechte Seite
+instagram-message|Tell Tom on Instagram the door is to the left
+instagram-message|Dile a Marta por Instagram la puerta está a la izquierda
+youtube-play|Play Through It All on YouTube
+youtube-play|Metti Via con me su YouTube
+youtube-play|A ver vídeos de gatos en YouTube
+youtube-play|A ver un vídeo de recetas en YouTube
+whatsapp-message|Dile a Ana por WhatsApp hablamos por videollamada a las cinco
+whatsapp-message|Tell Ana on WhatsApp I'm on my way
+whatsapp-message|Ask Ana on WhatsApp is it open
+whatsapp-message|Ask Ana on WhatsApp is it down
+whatsapp-message|Diz à Rita no WhatsApp chama um táxi
