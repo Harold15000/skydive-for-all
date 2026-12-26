@@ -20,6 +20,7 @@ use crate::config::{self, Config};
 use crate::core::clock::{now_ms, sleep_ms};
 use crate::core::log::Log;
 use crate::core::memory::Memory;
+use crate::core::model::ModelError;
 use crate::core::talk::TalkKey;
 #[cfg(target_os = "ios")]
 use crate::ios::key as store;
@@ -232,6 +233,10 @@ impl Live {
     /// What it has spent on OpenAI, in dollars.
     pub fn spent(&self) -> f64 {
         self.spend.total()
+    }
+
+    pub fn may_spend(&self) -> Result<(), ModelError> {
+        self.spend.allow()
     }
 
     /// The folder of what is learned and asked.

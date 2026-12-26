@@ -33,6 +33,7 @@ use crate::phone::link::{Address, Link};
 use crate::phone::session::{Around, Session, begin, windows};
 use crate::phone::{self, Leaves};
 use crate::run::Run;
+use crate::run::hold::TalkKeyEvent;
 use crate::run::hud::Tone;
 use panel::{Panel, STARTUP, Wrong};
 
@@ -381,6 +382,7 @@ impl Engine {
                 };
                 if gesture == TalkGesture::Pressed {
                     self.can_go_on()?;
+                    self.can_be_paid()?;
                 }
                 self.state.change(|now| (now.is_held, now.is_let_go) = (gesture == TalkGesture::Pressed, gesture == TalkGesture::Released));
                 shell.talk(gesture);
@@ -448,6 +450,19 @@ impl Engine {
             return Ok(());
         }
         Err(Wrong { status: 409, code: "awake", message: words::suspended(ui()).into() })
+    }
+
+    /// What is said is paid for as well. The screen tells it, but it may be telling it since the last time, and whoever asks for it from another app
+    /// has to know why nothing listens to them. Hands-free finds it out by itself, and until then it does listen.
+    fn can_be_paid(&self) -> Result<(), Wrong> {
+        let shell = &self.session.shell;
+        let Err(e) = self.session.live.may_spend() else { return Ok(()) };
+        if shell.is_hands_free() {
+            return Ok(());
+        }
+        let message = ui().message(&e.hint).into();
+        shell.talk_key(TalkKeyEvent::Failed(e));
+        Err(Wrong { status: 409, code: "limit", message })
     }
 
     /// The person has opened the app, or has left it. Whoever opens it takes the phone back, as with a click on a computer: what it was doing can

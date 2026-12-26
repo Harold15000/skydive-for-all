@@ -1287,6 +1287,33 @@ fn at_the_limit_it_does_not_listen_any_more_and_says_why() {
     });
 }
 
+/// It is on the screen since the first time, and whoever asks for it from another app sees nothing new there.
+#[test]
+fn at_the_limit_whoever_wants_to_talk_is_told_why_every_time() {
+    alone("ios::tests::at_the_limit_whoever_wants_to_talk_is_told_why_every_time", || {
+        let openai = openai_that(Vec::new(), |_, _| Vec::new());
+        let app = App::that_hears_in(&openai, |phone| {
+            notes(phone);
+            let folder = std::env::temp_dir().join(format!("skydive-ios-{}", std::process::id()));
+            std::fs::write(folder.join("spend.jsonl"), "{\"usd\": 6.0}\n").unwrap();
+        });
+        let why = json!("Spending limit reached. Raise it in Settings.");
+        for times in 1..4 {
+            let told = ask(json!({"what": "talk", "is": "pressed"}));
+            assert!(told["wrong"].is_string() && told["message"] == why, "{times}: {told}");
+            let screen = app.until("why", |told| told["what"] == "screen" && told["detail"] == why);
+            assert_eq!((&screen["title"], &screen["active"]), (&json!("Failed"), &json!(false)), "{times}: {screen:#}");
+            assert_eq!(ask(json!({"what": "talk", "is": if times == 2 { "released" } else { "cancelled" }})), json!({}));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(app.told().iter().all(|told| told["face"] != "listening"), "{:#?}", app.told());
+        // With another one they are heard.
+        ask(json!({"what": "change", "name": "limit", "value": 50.0}));
+        assert_eq!(ask(json!({"what": "talk", "is": "pressed"})), json!({}));
+        app.shows("Listening");
+    });
+}
+
 /// A call takes the microphone away, and nobody has touched anything. What it was doing goes on.
 #[test]
 fn if_the_microphone_is_taken_away_it_says_so_too() {
