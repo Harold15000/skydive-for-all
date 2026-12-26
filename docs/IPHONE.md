@@ -68,7 +68,7 @@ stop it first.
 It asks only for the permission of Accessibility, to hear the talk key: it does not look at the screen of the Mac.
 
 While the hand is working, iOS says *Automation Running* on top of whatever there is. Only you see it: it is not in the pictures that
-the model gets. To end it, `phone/ios/start stop` or, on the phone, hold both volume buttons.
+the model gets. To end it, `phone/ios/start stop` with the iPhone connected or, on the phone, hold both volume buttons.
 
 An iPhone does not tell the hand which apps it has, so it is the Mac that looks at it when the hand starts. After you install a new
 app, `phone/ios/start` again.
