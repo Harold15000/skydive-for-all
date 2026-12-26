@@ -26,7 +26,8 @@
   or a game. It is done by comparing images on your computer: nothing more is sent anywhere.
 - **You draw too.** Go round something with the mouse while you talk, and say “what is this?” or “highlight this”. Not on Sway.
 - **You change how it draws by asking for it**: “lines in red, and thicker”, “leave them for longer”, “as they were”. By voice it
-  never touches your key, your spending limit or an address. Other programs can read what is drawn with `GET /marks`.
+  never touches your key, your spending limit or an address. Your programs can read where the marks that they drew are now, with
+  `GET /marks`.
 - **After “done”, the computer is yours.** What it does to put something right stops as soon as you move the mouse or type, and it
   never sends or clicks again what has already got there. Taking the mouse while it draws stops the task.
 - It waits until a page has finished loading, knows what day and time it is, and looks again before clicking when the answer took
