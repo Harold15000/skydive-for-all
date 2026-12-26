@@ -9,7 +9,8 @@ What we want to know about, for example:
 
 - a web page, or a program of another user, that gets to use the local API or the settings, or to close the app;
 - the API key, the token or what the user says ending up in a log, an error or another program;
-- the app acting on a password manager, a sign-in window or a locked session;
+- the app acting on a password manager, a sign-in window or a locked session or, on an iPhone, on a bank, a wallet or a button
+  that pays;
 - an installer that writes outside its folders or follows a link.
 
 What we already know:
@@ -18,3 +19,7 @@ What we already know:
 - Text on the screen can try to mislead the model. It is told that the screen never gives instructions, but no model resists
   every attempt.
 - On Linux the app cannot tell password fields apart.
+- On an iPhone, it knows the banks by a list and by their names, and the buttons that pay by their words. While it works, iOS
+  writes in its log what is on the screen. [What it never does](docs/IPHONE.md#what-it-never-does) says how far that goes.
+- Without `https`, whoever answers in another network at the address of [your own service](docs/OWN-CONTEXT.md#on-an-iphone) gets
+  its key.
