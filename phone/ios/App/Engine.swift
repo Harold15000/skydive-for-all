@@ -351,6 +351,11 @@ final class Engine {
             let why = (try? Engine.decoder.decode(Answer.self, from: told))?.message ?? ""
             throw Refused(errorDescription: why.isEmpty ? String(localized: "It did not work. Try again.") : why)
         }
+        // Its key is in a file, and does not go with the rest into the copies that are made of the phone.
+        var kept = Engine.own.appendingPathComponent("phone/context-key.txt")
+        var here = URLResourceValues()
+        here.isExcludedFromBackup = true
+        try? kept.setResourceValues(here)
         self.agent = agent
     }
 
