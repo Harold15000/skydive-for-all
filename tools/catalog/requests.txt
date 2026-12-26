@@ -5248,6 +5248,10 @@ whatsapp-message|Ask Siri on WhatsApp
 whatsapp-message|Abre WhatsApp y dile a Siri que pare
 instagram-message|Write to customer support on Instagram
 youtube-play|Pon en YouTube cómo hacer una carpeta en el iPhone
+wallapop-search|busco una bici de segunda mano en Wallapop
+wallapop-search|estoy buscando una bici en Wallapop
+wallapop-search|cerco una bici su Wallapop
+wallapop-search|estou à procura de uma bicicleta no Wallapop
 -|Manda un mail desde Gmail a Pablo con el resumen
 -|Hazme una nota en Google Docs con la lista de la compra
 -|Make me a note in Google Docs with the shopping list
@@ -5420,3 +5424,5 @@ youtube-play|Pon en YouTube cómo hacer una carpeta en el iPhone
 -|Põe o YouTube numa pasta
 -|Put YouTube in a folder
 -|Tu YouTube in einen Ordner
+-|estoy buscando curro en Wallapop
+-|ya no busco nada en Wallapop

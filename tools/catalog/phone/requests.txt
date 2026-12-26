@@ -1480,6 +1480,22 @@ social-search|Pull up tattoo ideas on Pinterest
 spotify-play|Pon mi carpeta de favoritos en Spotify
 google-search|Search Google for how to make a folder on the iPhone
 youtube-play|Pon en YouTube cómo hacer una carpeta en el iPhone
+shop-search|busco una bici de segunda mano en Wallapop
+shop-search|estoy buscando una bici en Wallapop
+shop-search|busco un abrigo verde de lana en Vinted
+shop-search|cerco una bici su Wallapop
+shop-search|sto cercando un cappotto su Vinted
+shop-search|estou à procura de uma bicicleta no Wallapop
+shop-search|procuro um casaco verde na Vinted
+social-search|busco ideas para un baño pequeño en Pinterest
+watch-search|busco una peli de miedo en Netflix
+ride|prepárame un Uber al aeropuerto
+ride|necesito un Uber que me deje en la calle Mayor
+ride|sort me an Uber to the station
+food|I fancy a curry from Glovo
+food|ich hab Lust auf Sushi von Glovo
+ask-ai|usa ChatGPT para hacerme un menú semanal
+ask-ai|use Claude to work out how many tiles I need
 -|Manda un mail desde Gmail a Pablo con el resumen
 -|Hazme una nota en Google Docs con la lista de la compra
 -|Make me a note in Google Docs with the shopping list
@@ -1703,3 +1719,23 @@ youtube-play|Pon en YouTube cómo hacer una carpeta en el iPhone
 -|Muestra Spotify en la pantalla de bloqueo
 -|Show WhatsApp on the lock screen
 -|Put Prime Video next to Netflix
+-|busco trabajo en Amazon
+-|estoy buscando curro en Wallapop
+-|sto cercando lavoro da Amazon
+-|procuro trabalho na Amazon
+-|estou à procura de emprego na Amazon
+-|I'm looking for a job at Amazon
+-|je cherche du travail chez Amazon
+-|ich suche Arbeit bei Amazon
+-|quiero hablar con alguien en Glovo
+-|quiero un reembolso de Glovo
+-|quiero trabajar en Glovo
+-|quiero cancelar en Glovo
+-|quiero poner una reclamación en Glovo
+-|quiero la factura de Glovo
+-|me apetece borrar Glovo
+-|I fancy a job at Glovo
+-|no me apetece nada de Glovo
+-|ya no quiero nada en Glovo
+-|usa ChatGPT para todo mi hijo
+-|ya no busco nada en Wallapop

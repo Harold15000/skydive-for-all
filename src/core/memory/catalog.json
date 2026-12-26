@@ -5089,7 +5089,9 @@
      "echa|échale|echar ojo|vistazo … Wallapop|walla",
      "saca|sácame {cosa} =en Wallapop|walla",
      "=en|por Wallapop|walla {cosa} barato|barata|baratos|baratas|menos|máximo|pase|pasen|cerca|recientes",
-     "Wallapop|walla busca|búscame|mira|enséñame {cosa}"
+     "Wallapop|walla busca|búscame|mira|enséñame {cosa}",
+     "busco|buscaba {cosa} =en Wallapop|walla",
+     "estoy|ando|estaba|estamos buscando {cosa} =en Wallapop|walla"
     ],
     "fr": [
      "cherche {objet} sur Wallapop",
@@ -5127,7 +5129,9 @@
      "uma olhada … no Wallapop|walla",
      "veja =no|na Wallapop|walla {coisa}",
      "{coisa} =no|na Wallapop|walla … barato|barata|baratos|baratas|menos|perto",
-     "Wallapop|walla procura|busca|mostra {coisa}"
+     "Wallapop|walla procura|busca|mostra {coisa}",
+     "procuro|procurava {coisa} =no|na Wallapop|walla",
+     "estou|ando|estava|estamos procurando|procura {coisa} =no|na Wallapop|walla"
     ],
     "it": [
      "cerca {cosa} su Wallapop",
@@ -5139,7 +5143,9 @@
      "{cosa} cerchi|cerca|cercalo|cercala|cercamelo =su Wallapop|walla",
      "un'occhiata … Wallapop|walla",
      "=su Wallapop|walla {cosa} meno|economico|economica|economici|vicino|usato|usata|recenti",
-     "Wallapop|walla cerco|cerca|cercami|trova|trovami|mostrami {cosa}"
+     "Wallapop|walla cerco|cerca|cercami|trova|trovami|mostrami {cosa}",
+     "cerco|cercavo {cosa} =su Wallapop|walla",
+     "sto|stavo|stiamo cercando {cosa} =su Wallapop|walla"
     ]
    },
    "not": [
@@ -5393,7 +5399,29 @@
     "condiciones",
     "the terms",
     "the cart",
-    "carrito"
+    "carrito",
+    "a job",
+    "job at",
+    "jobs at",
+    "busco trabajo",
+    "busco curro",
+    "busco empleo",
+    "buscando trabajo",
+    "buscando curro",
+    "buscando empleo",
+    "du travail",
+    "un travail",
+    "un emploi",
+    "un job",
+    "suche arbeit",
+    "such arbeit",
+    "einen job",
+    "trabalho na",
+    "trabalho no",
+    "emprego",
+    "cerco lavoro",
+    "cercando lavoro",
+    "cerca lavoro"
    ],
    "app": "browser",
    "steps": [
