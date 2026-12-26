@@ -307,6 +307,23 @@ fn words_that_another_phrase_overtakes_are_not_lost() {
     s.brain.shutdown();
 }
 
+/// The settings say, below the switch, what stops counting. In Spanish too.
+#[test]
+fn with_learning_off_the_advice_does_not_count_and_the_settings_say_so() {
+    use crate::locale::Locale;
+    let advice = "The reports are under File, Export.";
+    let (lessons, memory) = (Lessons::in_memory(), Memory::in_memory(Os::Windows));
+    lessons.learn(advice);
+    let counts = |on: bool| {
+        memory.set_enabled(on);
+        fixed_text(Os::Windows, &lessons, &memory).contains(advice)
+    };
+    assert!(counts(true) && !counts(false));
+    for (lang, says) in [(Locale::En, "uses neither the recipes nor the advice"), (Locale::Es, "ni usa las recetas ni los consejos")] {
+        assert!(lang.panel("learn_about").contains(says), "{}", lang.panel("learn_about"));
+    }
+}
+
 #[test]
 fn lessons_last_until_the_next_task() {
     let s = session(

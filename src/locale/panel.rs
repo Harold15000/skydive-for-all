@@ -118,8 +118,8 @@ const TEXTS: &[(&str, &str, &str)] = &[
     ("learn", "Learn from what you do", "Aprender de lo que haces"),
     (
         "learn_about",
-        "Turned off, it neither keeps new recipes nor uses any. The advice it gave itself still counts.",
-        "Apagado, ni guarda recetas nuevas ni usa ninguna. Los consejos que se ha dado siguen valiendo.",
+        "Turned off, it keeps nothing new and uses neither the recipes nor the advice it gave itself. What you had asked is deleted.",
+        "Apagado, no guarda nada nuevo ni usa las recetas ni los consejos que se ha dado. Lo que le habías pedido se borra.",
     ),
     ("catalog", "Use what came with it", "Usar lo que trae de fábrica"),
     ("asked", "What you asked in the last two days", "Lo que has pedido en dos días"),
