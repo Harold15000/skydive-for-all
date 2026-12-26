@@ -958,8 +958,11 @@ fn as_read(part: &str) -> String {
     unescaped(part).unwrap_or_else(|| part.to_string())
 }
 
-fn url_values(query: &str) -> impl Iterator<Item = &str> {
-    query.split(['&', '#', '?']).filter_map(|part| part.split_once('=').map(|(_, v)| v))
+/// The names, in an address, of what some pages want to be told of themselves: which part of them it is, or in which language.
+const OF_THE_PAGE: [&str; 5] = ["gl", "hl", "ia", "tbm", "view"];
+
+fn url_pairs(query: &str) -> impl Iterator<Item = (&str, &str)> {
+    query.split(['&', '#', '?']).filter_map(|part| part.split_once('='))
 }
 
 /// What the task typed with `type` and cannot remain in a recipe. From a URL, count values after `=` and path words
@@ -973,10 +976,10 @@ pub fn private_words(typed: &[String], said: &str) -> HashSet<String> {
             if is_url(token) {
                 let (path, query) = url_parts(token);
                 out.extend(words(&as_read(path)).filter(|w| said.contains(w)));
-                for value in url_values(query) {
-                    // One this short can stay in a recipe, and most are of the page: «tbm=nws».
-                    let is_short = value.chars().count() <= 3;
-                    out.extend(words(&as_read(value)).filter(|w| !is_short || said.contains(w)));
+                for (name, value) in url_pairs(query) {
+                    // Without it the recipe leads somewhere else: «tbm=nws».
+                    let is_of_the_page = OF_THE_PAGE.contains(&name) && value.chars().count() <= 3;
+                    out.extend(words(&as_read(value)).filter(|w| !is_of_the_page || said.contains(w)));
                 }
             } else {
                 out.extend(words(&as_read(token)));
@@ -1017,7 +1020,7 @@ pub fn check_text(text: &str, private: &HashSet<String>) -> Result<(), &'static 
             if words(&as_read(path)).any(|w| private.contains(&w)) {
                 return Err("typed_text");
             }
-            for value in url_values(query) {
+            for (_, value) in url_pairs(query) {
                 let value = value.trim_end_matches("\\n");
                 if !(value.is_empty() || value.chars().count() <= 3) {
                     return Err("value_in_url");
@@ -1355,9 +1358,12 @@ mod tests {
         ] {
             assert_eq!(check_text(step, &private_words(&[typed.to_string()], said)), Ok(()), "{step}");
         }
-        // Of three letters too, what they have said is of them.
-        let private = private_words(&["https://example.org/?to=Ana&hl=eng".to_string()], "escribe a Ana");
-        assert_eq!(check_text("type https://example.org/?to=Ana&hl=eng", &private), Err("typed_text"));
+        // Of three letters too, what goes anywhere else is of them, also what they have not said: the model can have read it.
+        for said in ["escribe a Ana", "escríbele"] {
+            let private = private_words(&["https://example.org/?to=Ana&hl=eng".to_string()], said);
+            assert_eq!(check_text("type https://example.org/?to=Ana&hl=eng", &private), Err("typed_text"), "{said}");
+            assert_eq!(check_text("click Ana", &private), Err("typed_text"), "{said}");
+        }
     }
 
     #[test]

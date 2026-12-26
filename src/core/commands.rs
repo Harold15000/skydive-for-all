@@ -244,7 +244,7 @@ pub fn app_and_link(asked: &str) -> (&str, Option<&str>) {
     (name.trim_end_matches(is_around), Some(link))
 }
 
-/// Where a link begins that has no `://`: «wa.me/447700900123», «https:/wa.me/447700900123» or «sms:+447700900123».
+/// Where a link begins that has no `://`: «wa.me/447700900123», «https:/wa.me/447700900123», «sms:+447700900123» or «mailto:ana@example.org».
 fn bare_link(asked: &str) -> Option<usize> {
     let is_host = |host: &str| {
         let parts: Vec<&str> = host.split('.').collect();
@@ -252,9 +252,12 @@ fn bare_link(asked: &str) -> Option<usize> {
     };
     // A disk has one letter: «C:/».
     let is_scheme = |scheme: &str| scheme.len() > 1 && scheme.chars().all(|c| c.is_ascii_alphanumeric());
+    // Nor is «Re:Zero» one, that is written as a name.
+    let is_small = |scheme: &str| scheme.chars().all(|c| c.is_ascii_lowercase());
+    let goes_on = |scheme: &str, c: char| c.is_ascii_digit() || "/+?".contains(c) || (is_small(scheme) && !c.is_whitespace());
     let is_one = |word: &str| {
         word.split_once('/').is_some_and(|(host, _)| is_host(host))
-            || word.split_once(':').is_some_and(|(scheme, rest)| is_scheme(scheme) && rest.starts_with(|c: char| c.is_ascii_digit() || "/+?".contains(c)))
+            || word.split_once(':').is_some_and(|(scheme, rest)| is_scheme(scheme) && rest.starts_with(|c| goes_on(scheme, c)))
     };
     let mut end = 0;
     asked.split_inclusive(char::is_whitespace).find_map(|word| {
@@ -1346,9 +1349,15 @@ mod tests {
             ("WhatsApp https:/wa.me/447700900123?text=a b", "WhatsApp", Some("https:/wa.me/447700900123?text=a b")),
             ("WhatsApp (wa.me/447700900123)", "WhatsApp", Some("wa.me/447700900123")),
             ("Mensajes — sms:7700900123", "Mensajes", Some("sms:7700900123")),
+            ("Mail mailto:ana@example.org?subject=a b", "Mail", Some("mailto:ana@example.org?subject=a b")),
+            ("WhatsApp whatsapp:send?text=a b", "WhatsApp", Some("whatsapp:send?text=a b")),
+            ("FaceTime (facetime:ana@example.org)", "FaceTime", Some("facetime:ana@example.org")),
+            ("Telegram tg:resolve?domain=nobodycanhaveanameaslongasthisone", "Telegram", Some("tg:resolve?domain=nobodycanhaveanameaslongasthisone")),
             ("AC/DC", "AC/DC", None),
             ("draw.io", "draw.io", None),
             ("Half-Life: Alyx", "Half-Life: Alyx", None),
+            ("Re:Zero", "Re:Zero", None),
+            ("notas: compra", "notas: compra", None),
             ("C:/Games/a.exe", "C:/Games/a.exe", None),
             // Whatever the scheme is, it is a link and not a part of the name.
             ("WhatsApp whatsapp://send?phone=447700900123", "WhatsApp", Some("whatsapp://send?phone=447700900123")),
