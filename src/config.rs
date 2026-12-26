@@ -56,7 +56,7 @@ pub struct Config {
     /// (the monitor where the pointer is) or the name of one.
     pub open_on: OpenOn,
     /// `blocked_apps`: apps where it never acts, besides the built-in ones (password managers, sign-in screens), by
-    /// process or app name and separated by commas.
+    /// process name or, on a Mac, by identifier, and separated by commas.
     pub blocked_apps: Vec<String>,
     /// `blocked_keys`: shortcuts it never presses, besides the built-in ones (lock the session), separated by commas. A
     /// modifier alone (`win`) blocks that key and every combination with it.
@@ -245,8 +245,8 @@ const TEMPLATE: &[(&str, &str, &str)] = &[
     ),
     (
         "blocked_apps =",
-        "apps where it never acts, e.g. whatsapp, chrome (besides the built-in ones)",
-        "apps donde no actúa nunca: «whatsapp, chrome» (además de las de siempre)",
+        "apps where it never acts, e.g. whatsapp, chrome; on a Mac, com.google.Chrome (besides the built-in ones)",
+        "apps donde no actúa nunca: «whatsapp, chrome»; en un Mac, «com.google.Chrome» (además de las de siempre)",
     ),
     (
         "blocked_keys =",

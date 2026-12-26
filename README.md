@@ -171,9 +171,9 @@ automatic update.
 on the screen, the shortcuts that it presses and the names of the apps that it opens, never what you say, type or see. On Windows the
 API key is encrypted for your user; on macOS and Linux it is a file that only your user can read.
 
-**What it refuses.** It does not act on password managers, sign-in windows or a locked session, nor on the apps and shortcuts
-that you [block](docs/CONFIGURATION.md#safety). On Windows and macOS it does not click or type in the fields that the system marks
-as passwords.
+**What it refuses.** It does not act on the usual password managers, on sign-in windows or on a locked session, nor on the apps and
+shortcuts that you [block](docs/CONFIGURATION.md#safety): if your password manager is not a usual one, put it there. On Windows and
+macOS it does not click or type in the fields that the system marks as passwords.
 **On Linux it cannot tell a password field from any other**, so it relies on the model, which is told never to enter passwords.
 
 **What to keep in mind.** The model can make mistakes, and text on the screen could try to mislead it. Close what you would

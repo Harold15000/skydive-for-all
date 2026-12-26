@@ -62,7 +62,7 @@ Yes/no settings accept `yes`, `no`, `on`, `off`, `true` and `false`. Lists are s
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `only_esc_stops` | `no` | By default any click, key press or real mouse movement of yours pauses the task. With `yes`, only Esc does, as is always the case while it guides you step by step. |
-| `blocked_apps` | | Apps where it never acts, by process or app name. Password managers and sign-in screens are always blocked. |
+| `blocked_apps` | | Apps where it never acts, besides the usual password managers and the sign-in screens. Each one by its `program` in `skydive-for-all ctl windows` or, on a Mac, by its identifier, such as `com.apple.Notes`: by any other name it only refuses to open it. |
 | `blocked_keys` | | Shortcuts it never presses, such as `alt+tab`. A modifier alone (`win`) blocks every shortcut that uses it. |
 
 ## Appearance
