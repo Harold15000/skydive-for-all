@@ -1,0 +1,354 @@
+# What people ask an iPhone for, in six languages: the recipe that each request is for, «-» if there is none, and its words.
+# `cargo test` sees that they find that recipe and no other, with the ones that wait as if they were in.
+
+whatsapp-message|Mándale un WhatsApp a mi hermana y dile que llego a las nueve
+whatsapp-message|Escríbele a Marcos por WhatsApp que ya he aparcado
+whatsapp-message|Abre WhatsApp y dile a Lucía que compre pan
+whatsapp-message|Text Laura on WhatsApp that I'm running ten minutes late
+whatsapp-message|WhatsApp Mum and tell her we landed fine
+whatsapp-message|Dis à Camille sur WhatsApp que c'est bon pour samedi soir
+whatsapp-message|Schreib Jonas auf WhatsApp, dass ich später komme
+whatsapp-message|Manda um WhatsApp para a Rita a dizer que já saí
+whatsapp-message|Scrivi a Marco su WhatsApp che la cena è alle otto
+
+telegram-message|Mándale un mensaje por Telegram a Pablo y dile que mañana no puedo
+telegram-message|Escríbele a Irene en Telegram que ya tengo las entradas
+telegram-message|Send Tom a message on Telegram saying the match is at five
+telegram-message|Dis à Hugo sur Telegram que le cours est annulé
+telegram-message|Schick Lena eine Nachricht auf Telegram, dass der Zug Verspätung hat
+telegram-message|Manda uma mensagem para o Tiago no Telegram: já cheguei
+telegram-message|Manda un messaggio a Giulia su Telegram e dille che la aspetto
+
+instagram-message|Mándale un mensaje a Alba por Instagram y dile que me encanta la foto
+instagram-message|Escribe a Dani por Instagram que nos vemos el sábado
+instagram-message|Send Mia a message on Instagram saying congrats
+instagram-message|Envoie un message à Chloé sur Instagram pour lui dire merci
+instagram-message|Schreib Felix auf Instagram, dass das Konzert super war
+instagram-message|Manda uma mensagem para a Sofia no Instagram a dizer parabéns
+instagram-message|Manda un messaggio a Luca su Instagram: a che ora ci vediamo?
+
+messenger-message|Mándale un mensaje por Messenger a mi tía y dile que estamos bien
+messenger-message|Dile a Rosa por Facebook que la reunión es el lunes
+messenger-message|Send Grandma a message on Messenger saying we will call tonight
+messenger-message|Écris à Paul sur Messenger que je serai en retard
+messenger-message|Schick Oma eine Nachricht auf Messenger, dass wir am Sonntag kommen
+messenger-message|Manda uma mensagem para o Rui no Messenger
+messenger-message|Manda un messaggio a zia Anna su Messenger
+
+gmail-write|Escribe un correo con Gmail a ana@example.com diciendo que el pedido ha llegado
+gmail-write|Manda un email a mi jefa con Gmail y dile que hoy trabajo desde casa
+gmail-write|Write an email with Gmail to sam@example.com about the meeting
+gmail-write|Send an email from Gmail to the landlord saying the heating is broken
+gmail-write|Écris un mail avec Gmail à la mairie pour demander un rendez-vous
+gmail-write|Schreib eine E-Mail mit Gmail an die Schule, dass Emma krank ist
+gmail-write|Escreve um e-mail no Gmail para o professor
+gmail-write|Scrivi una mail con Gmail all'idraulico
+
+social-post|Publica en X que el tren de las ocho va con retraso
+social-post|Pon un tuit que diga que mañana cerramos
+social-post|Publica en Threads que ya está abierto el plazo
+social-post|Post on X that the shop opens at ten
+social-post|Tweet that we are live in five minutes
+social-post|Publie sur X que la boulangerie est fermée demain
+social-post|Poste auf Threads, dass wir umgezogen sind
+social-post|Publica no X que o concerto foi adiado
+social-post|Pubblica su Threads che il museo è gratis domenica
+
+youtube-play|Pon la última canción de Rosalía en YouTube
+youtube-play|Ponme un vídeo de cómo atar una corbata en YouTube
+youtube-play|Busca en YouTube un tutorial de guitarra y ponlo
+youtube-play|Play some lofi music on YouTube
+youtube-play|Search YouTube for the moon landing and play it
+youtube-play|Mets une recette de crêpes sur YouTube
+youtube-play|Spiel den Trailer von Dune auf YouTube ab
+youtube-play|Põe um vídeo de ioga no YouTube
+youtube-play|Metti l'ultima canzone dei Maneskin su YouTube
+
+spotify-play|Pon a Rosalía en Spotify
+spotify-play|Ponme música para estudiar en Spotify
+spotify-play|Busca Clandestino de Manu Chao en Spotify
+spotify-play|Abre Spotify y pon algo de jazz
+spotify-play|Quiero escuchar el último disco de Vetusta Morla en Spotify
+spotify-play|Play some jazz on Spotify
+spotify-play|Put on Abbey Road on Spotify
+spotify-play|Open Spotify and play Taylor Swift
+spotify-play|Mets du Stromae sur Spotify
+spotify-play|Lance la playlist du matin sur Spotify
+spotify-play|Spiel Rammstein auf Spotify
+spotify-play|Mach entspannte Musik auf Spotify an
+spotify-play|Toca Marisa Monte no Spotify
+spotify-play|Põe música calma no Spotify
+spotify-play|Metti i Pinguini Tattici Nucleari su Spotify
+spotify-play|Riproduci Battisti su Spotify
+
+watch-search|Busca El caso Asunta en Netflix
+watch-search|Pon Cuéntame en HBO Max
+watch-search|Quiero ver Encanto en Disney Plus
+watch-search|Ponme La que se avecina en Prime Video
+watch-search|Abre Netflix y busca documentales de pulpos
+watch-search|Find Succession on HBO Max
+watch-search|Play Reacher on Prime Video
+watch-search|Put on Bluey on Disney Plus
+watch-search|Search for Black Mirror on Netflix
+watch-search|Cherche Lupin sur Netflix
+watch-search|Mets Ratatouille sur Disney Plus
+watch-search|Such Dark auf Netflix
+watch-search|Zeig mir Krimis auf Prime Video
+watch-search|Procura Rabo de Peixe na Netflix
+watch-search|Põe Tartarugas Ninja no Prime Video
+watch-search|Cerca Gomorra su Netflix
+watch-search|Metti Encanto su Disney Plus
+
+social-search|Busca bailes de salsa en TikTok
+social-search|Enséñame vídeos de gatos en TikTok
+social-search|Busca a Rosalía en Instagram
+social-search|Encuentra a mi primo Javier Molina en Facebook
+social-search|Mira qué dicen de la nevada en X
+social-search|Abre Pinterest y busca ideas para la cocina
+social-search|Busca ofertas de camarero en LinkedIn
+social-search|Find the Tate gallery on Instagram
+social-search|Look up the storm on Twitter
+social-search|Search TikTok for bread recipes
+social-search|Show me tattoo ideas on Pinterest
+social-search|Cherche des recettes sur TikTok
+social-search|Trouve la page de la mairie sur Facebook
+social-search|Such Tanzvideos auf TikTok
+social-search|Zeig mir Ideen für den Balkon auf Pinterest
+social-search|Procura receitas de bacalhau no TikTok
+social-search|Procura a Joana Ribeiro no LinkedIn
+social-search|Cerca idee per il bagno su Pinterest
+social-search|Trova Chiara Ferragni su Instagram
+
+shop-search|Busca unas zapatillas del 42 en Vinted
+shop-search|Mira si hay una cuna en Wallapop por menos de cien euros
+shop-search|Encuentra un cargador para el iPhone en Amazon
+shop-search|Búscame fundas de sofá en Temu
+shop-search|Abre Amazon y busca pilas recargables
+shop-search|¿Cuánto cuesta una freidora de aire en Amazon?
+shop-search|Find a winter coat on Vinted
+shop-search|Search Amazon for a desk lamp
+shop-search|Look for a guitar on Wallapop
+shop-search|Show me phone cases on Temu
+shop-search|Cherche un manteau sur Vinted
+shop-search|Trouve une perceuse sur Amazon
+shop-search|Such eine Regenjacke auf Vinted
+shop-search|Finde Batterien auf Amazon
+shop-search|Procura uns ténis na Vinted
+shop-search|Procura uma mochila no Amazon
+shop-search|Cerca un passeggino su Vinted
+shop-search|Quanto costa un tostapane su Amazon?
+
+ask-ai|Pregunta a ChatGPT cuántos días tiene febrero
+ask-ai|Pregúntale a Gemini qué puedo cocinar con calabacín
+ask-ai|Dile a ChatGPT que me haga una lista de la compra
+ask-ai|Abre ChatGPT y pregunta cómo se quita una mancha de vino
+ask-ai|Abre Claude y pídele un poema para mi abuela
+ask-ai|Ask ChatGPT what the weather is usually like in Oslo in March
+ask-ai|Open Claude and ask for a packing list
+ask-ai|Use Gemini to translate good morning into Japanese
+ask-ai|Demande à ChatGPT une idée de cadeau
+ask-ai|Ouvre Gemini et demande la recette du gratin
+ask-ai|Frag ChatGPT, wie man Reis kocht
+ask-ai|Öffne Claude und frag nach einem Gedicht
+ask-ai|Pergunta ao ChatGPT quantos ossos tem o corpo
+ask-ai|Chiedi a ChatGPT come si pulisce il forno
+ask-ai|Apri Gemini e chiedi una ricetta veloce
+
+route|Llévame al aeropuerto con Google Maps
+route|¿Cómo llego a la plaza Mayor con Google Maps?
+route|Busca la farmacia más cercana en Google Maps
+route|Pon la ruta a casa de mis padres en Waze
+route|Abre Waze y llévame a Toledo
+route|Dime cómo ir al estadio en transporte público con Google Maps
+route|Take me to the station with Google Maps
+route|Find a petrol station on Waze
+route|Open Google Maps and get directions to the zoo
+route|How do I get to the hospital with Google Maps?
+route|Emmène-moi à la gare avec Waze
+route|Cherche une boulangerie sur Google Maps
+route|Navigier mich mit Google Maps zum Bahnhof
+route|Zeig mir den Weg zum Zoo in Google Maps
+route|Leva-me ao hospital com o Waze
+route|Procura um supermercado no Google Maps
+route|Portami allo stadio con Google Maps
+route|Cerca un parcheggio su Waze
+
+ride|Pídeme un Uber al aeropuerto
+ride|Búscame un Uber para ir a casa
+ride|¿Cuánto cuesta un Uber hasta la estación?
+ride|Get me an Uber to the airport
+ride|Call an Uber to 12 Main Street
+ride|How much is an Uber to the stadium?
+ride|Commande-moi un Uber pour la gare
+ride|Combien coûte un Uber jusqu'à l'aéroport ?
+ride|Bestell mir ein Uber zum Flughafen
+ride|Was kostet ein Uber zum Bahnhof?
+ride|Chama um Uber para o hospital
+ride|Quanto custa um Uber até ao aeroporto?
+ride|Chiamami un Uber per la stazione
+ride|Quanto costa un Uber fino all'aeroporto?
+
+food|Busca una hamburguesa en Glovo
+food|Pídeme una pizza por Glovo
+food|Abre Glovo y busca comida china
+food|Mira qué farmacias hay en Glovo
+food|Order a poke bowl on Glovo
+food|Find ice cream on Glovo
+food|Cherche des tacos sur Glovo
+food|Such Sushi auf Glovo
+food|Procura comida indiana no Glovo
+food|Ordina una pizza su Glovo
+food|Cerca un gelato su Glovo
+
+google-search|Busca en Google qué tiempo hace en Soria
+google-search|Busca recetas de lentejas en Google
+google-search|Mira en Google a qué hora cierra el Mercadona
+google-search|Abre Chrome y busca vuelta ciclista a España
+google-search|Google the capital of Australia
+google-search|Search Google for the nearest dentist
+google-search|Look up the train strike on Google
+google-search|Cherche les horaires de la piscine sur Google
+google-search|Such auf Google nach einem Klempner
+google-search|Procura no Google a farmácia de serviço
+google-search|Cerca su Google gli orari del museo
+
+# Of the same apps, or of the phone, and for none of them.
+-|Abre WhatsApp
+-|Abre Spotify
+-|Open Netflix
+-|Ouvre TikTok
+-|Öffne Google Maps
+-|Abre o Instagram
+-|Apri Amazon
+-|Cierra Spotify
+-|Close YouTube
+-|Enséñame las recetas que tengo en Notas
+-|Pausa la música
+-|Pausa Spotify
+-|Siguiente canción en Spotify
+-|Skip this song on Spotify
+-|Nächstes Lied auf Spotify
+-|Añade esta canción a mi lista de Spotify
+-|Add this song to my running playlist on Spotify
+-|Descarga mi lista de Spotify
+-|Sube el volumen de Spotify
+-|Enséñame la letra de esta canción en Spotify
+-|Cancela mi suscripción de Netflix
+-|Cancel my Netflix subscription
+-|Borra mi historial de YouTube
+-|Pon los subtítulos en Netflix
+-|Turn on the subtitles on Netflix
+-|Mets les sous-titres sur Netflix
+-|Pon Netflix en modo oscuro
+-|Pon el siguiente capítulo en Netflix
+-|Descarga el último capítulo en Netflix
+-|Sube una historia a Instagram
+-|Post this photo on Instagram
+-|Upload a video to TikTok
+-|Sube este vídeo a TikTok
+-|Mira mis mensajes de Instagram
+-|Enséñame mis mensajes en Instagram
+-|Read my messages on Facebook
+-|Zeig mir meine Nachrichten auf Instagram
+-|Mira los comentarios de mi última publicación en Instagram
+-|Enséñame mi perfil de Instagram
+-|Mira las solicitudes de amistad en Facebook
+-|Quita las notificaciones de TikTok
+-|Turn off notifications for Instagram
+-|Borra mi cuenta de Facebook
+-|Delete my Twitter account
+-|Cambia la contraseña de Instagram
+-|Busca una mesa en Facebook Marketplace
+-|Vende mi bicicleta en Wallapop
+-|Sube un anuncio a Vinted
+-|Contesta al comprador de Wallapop
+-|Mira dónde está mi pedido de Amazon
+-|Where is my Amazon order?
+-|Où est ma commande Amazon ?
+-|Wo ist meine Bestellung bei Amazon?
+-|Compra unas pilas en Amazon
+-|Buy batteries on Amazon
+-|Pon esto en el carrito de Amazon
+-|Devuelve las zapatillas a Amazon
+-|Enséñame mis favoritos de Vinted
+-|Pon música en Amazon Music
+-|Borra el chat de ChatGPT
+-|Pregunta a ChatGPT por esta foto
+-|Ask ChatGPT about this picture
+-|Dis à Claude que j'arrive dans dix minutes
+-|Dile a Claude que le llamo luego
+-|Tell Claude that dinner is ready
+-|Demande à Claude s'il vient ce soir
+-|Abre mis chats de ChatGPT
+-|Guarda este sitio en Google Maps
+-|Comparte mi ubicación con Google Maps
+-|Share my location on Google Maps
+-|Descarga el mapa de Asturias en Google Maps
+-|Escribe una reseña en Google Maps
+-|Avisa de un radar en Waze
+-|Report an accident on Waze
+-|Cancela el Uber
+-|Cancel my Uber
+-|Escribe al conductor de Uber
+-|Descarga la factura del último Uber
+-|Pide un Uber para mañana a las ocho
+-|Book an Uber for tomorrow at eight
+-|Pídeme algo en Uber Eats
+-|Deja una propina al conductor de Uber
+-|¿Dónde está mi pedido de Glovo?
+-|Where is the Glovo rider?
+-|Cambia la dirección en Glovo
+-|Cancela el pedido de Glovo
+-|Borra el historial de Google
+-|Pon Google en modo oscuro
+-|Abre una pestaña nueva en Chrome
+-|Open a new tab in Chrome
+-|Cierra las pestañas de Chrome
+-|Busca vuelos a Roma en Google Flights
+-|Busca un documento en Google Drive
+-|Traduce esto con Google Translate
+-|Busca las fotos de la playa en Google Fotos
+-|Crea un evento en Google Calendar
+-|Mándame un WhatsApp cuando llegues
+-|Mándale una foto a Laura por WhatsApp
+-|Send the photo to Laura on WhatsApp
+-|Llama a Laura por WhatsApp
+-|Call Laura on WhatsApp
+-|Lee el último mensaje de Laura en WhatsApp
+-|Silencia el grupo de WhatsApp
+-|Crea un grupo de Telegram para el viaje
+-|Únete al canal de Telegram de la universidad
+-|Lee mis correos de Gmail
+-|Borra los correos de Gmail
+-|Busca el correo de la luz en Gmail
+-|Escribe en Notas que Netflix sube de precio
+-|Apunta en la lista de la compra: papel, pilas y Amazon
+-|Recuérdame poner Netflix a las diez
+-|Remind me to check Vinted tonight
+-|No busques nada en Amazon
+-|Don't open Spotify, just tell me the time
+-|¿Qué es TikTok?
+-|What is Vinted?
+-|Quanto costa Netflix?
+-|¿Cuánto cuesta Spotify Premium?
+-|Instala Spotify
+-|Install Waze
+-|Desinstala TikTok
+-|Actualiza Instagram
+-|Pon el modo avión
+-|Turn on airplane mode
+-|Pon una alarma a las siete
+-|Set a timer for ten minutes
+-|Llama a mi madre
+-|Call the dentist
+-|Abre Ajustes y activa el Bluetooth
+-|Haz una foto
+-|Take a screenshot
+-|Manda un SMS a Laura
+-|Lee mis mensajes
+-|Enciende la linterna
+-|¿Qué tiempo hace mañana?
+-|Mets une alarme à sept heures
+-|Stell einen Timer auf zehn Minuten
+-|Põe um alarme para as sete
+-|Metti una sveglia alle sette

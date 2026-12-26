@@ -1158,6 +1158,11 @@ mod tests {
 
     /// What is wrong in a catalog: nothing, in the one of the app.
     fn problems(text: &str) -> Vec<String> {
+        problems_of(text, &["windows", "mac", "linux"])
+    }
+
+    /// `systems`: where its recipes can be proven.
+    fn problems_of(text: &str, systems: &[&str]) -> Vec<String> {
         #[derive(Deserialize)]
         struct Whole {
             next: u64,
@@ -1275,7 +1280,7 @@ mod tests {
             if origin.proof.is_empty() || !origin.proof.iter().all(|p| dated(p) && better(&p.with, &p.without)) {
                 say("not proven: three clean runs out of three, and better than without it");
             }
-            if origin.proof.iter().any(|p| !["windows", "mac", "linux"].contains(&p.system.as_str())) {
+            if origin.proof.iter().any(|p| !systems.contains(&p.system.as_str())) {
                 say("proven on a system that is not one");
             }
             given.push(Entry::new(r, Os::Windows, &RandomState::new()).recipe);
@@ -1350,22 +1355,84 @@ mod tests {
     /// All that they can lack is their proof, and that is seen before paying for it.
     #[test]
     fn the_ones_that_wait_could_go_in() {
-        let mut waiting: Value = serde_json::from_str(include_str!("../../../tools/catalog/pending.json")).unwrap();
+        for waiting in [include_str!("../../../tools/catalog/pending.json"), include_str!("../../../tools/catalog/phone/pending.json")] {
+            let wrong: Vec<String> = problems(&as_if_they_were_in(waiting)).into_iter().filter(|w| !w.contains("not proven")).collect();
+            assert_eq!(wrong, Vec::<String>::new());
+        }
+    }
+
+    /// These recipes that wait, each one with a number.
+    fn as_if_they_were_in(waiting: &str) -> String {
+        let mut waiting: Value = serde_json::from_str(waiting).unwrap();
         let recipes = waiting["recipes"].as_array_mut().unwrap();
         for (n, r) in recipes.iter_mut().enumerate() {
             r["id"] = json!(format!("f{}", n + 1));
             r["proof"] = json!([]);
         }
         waiting["next"] = json!(recipes.len() + 1);
-        let wrong: Vec<String> = problems(&waiting.to_string()).into_iter().filter(|w| !w.contains("not proven")).collect();
-        assert_eq!(wrong, Vec::<String>::new());
+        waiting.to_string()
     }
 
-    /// What the catalog finds with each request, and what it should: the names of the recipes. On a Mac, where the shortcuts
-    /// are others, the one for the same task has the name with `-mac`.
+    #[test]
+    fn the_catalog_of_the_iphone_is_right() {
+        assert_eq!(problems_of(include_str!("../../phone/catalog.json"), &["iphone"]), Vec::<String>::new());
+    }
+
+    /// What a finger cannot do is in none of its steps, and what ends a reply ends the step.
+    #[test]
+    fn the_ones_of_the_iphone_are_for_a_finger() {
+        let both = [include_str!("../../phone/catalog.json"), include_str!("../../../tools/catalog/phone/pending.json")];
+        let whole: Vec<Value> = both.iter().map(|text| serde_json::from_str(text).unwrap()).collect();
+        for r in whole.iter().flat_map(|w| w["recipes"].as_array().unwrap()) {
+            assert!(r.get("systems").is_none(), "{}: a phone is none of them", r["name"]);
+            for step in r["steps"].as_array().unwrap().iter().map(|s| s.as_str().unwrap()) {
+                let of_a_computer = ["mod+", "ctrl+", "key ", "right click", "mouse", "window"].iter().any(|w| step.contains(w));
+                assert!(!of_a_computer, "{}: {step}", r["name"]);
+                assert!(!step.contains("open_app ") || !step.contains("; "), "{}: {step}", r["name"]);
+            }
+        }
+    }
+
+    /// The ones of the iPhone that go with the app and the ones that wait for somebody who has one: together, as they would be.
+    #[test]
+    fn what_anybody_asks_an_iphone_finds_its_recipe_and_no_other() {
+        let mut whole: Value = serde_json::from_str(include_str!("../../phone/catalog.json")).unwrap();
+        let waiting: Value = serde_json::from_str(&as_if_they_were_in(include_str!("../../../tools/catalog/phone/pending.json"))).unwrap();
+        for r in waiting["recipes"].as_array().unwrap() {
+            let mut r = r.clone();
+            r["id"] = json!(format!("f9{}", &r["id"].as_str().unwrap()[1..]));
+            whole["recipes"].as_array_mut().unwrap().push(r);
+        }
+        let whole = whole.to_string();
+        let tasks: Value = serde_json::from_str(include_str!("../../../tools/catalog/phone/tasks.json")).unwrap();
+        let filled = |text: &str| text.replace("{me}", "Laura Gil").replace("{code}", "4821");
+        let mut tested = vec![];
+        for (name, task) in tasks.as_object().unwrap() {
+            tested.extend(task["say"].as_array().unwrap().iter().map(|s| (name.as_str(), filled(s["text"].as_str().unwrap()))));
+        }
+        let tested: Vec<(&str, &str)> = tested.iter().map(|(name, text)| (*name, text.as_str())).collect();
+        let lines = include_str!("../../../tools/catalog/phone/requests.txt").lines().filter(|l| !l.starts_with('#'));
+        let all: Vec<(&str, &str)> = lines.filter_map(|l| l.split_once('|')).collect();
+        let wrong = |requests: &[(&str, &str)], missed_too: bool| -> Vec<String> {
+            let mut found = finds_in(&whole, Os::Mac, requests);
+            found.retain(|(found, its_own, _)| found != its_own && (missed_too || !found.is_empty()));
+            found.iter().map(|(found, its_own, what)| format!("{what} finds {found:?}, not {its_own:?}")).collect()
+        };
+        assert_eq!(wrong(&tested, true), Vec::<String>::new());
+        assert_eq!(wrong(&all, false), Vec::<String>::new());
+        let (missed, theirs) = (wrong(&all, true), all.iter().filter(|(name, _)| *name != "-").count());
+        assert!(theirs > 100 && missed.len() * 20 < theirs, "{} of {theirs}:\n{}", missed.len(), missed.join("\n"));
+    }
+
     fn finds(os: Os, requests: &[(&str, &str)]) -> Vec<(Vec<String>, Vec<String>, String)> {
-        let whole: Value = serde_json::from_str(OF_THE_APP).unwrap();
-        let catalog = Catalog::parse(OF_THE_APP, os).unwrap();
+        finds_in(OF_THE_APP, os, requests)
+    }
+
+    /// What a catalog finds with each request, and what it should: the names of the recipes. On a Mac, where the shortcuts
+    /// are others, the one for the same task has the name with `-mac`.
+    fn finds_in(whole: &str, os: Os, requests: &[(&str, &str)]) -> Vec<(Vec<String>, Vec<String>, String)> {
+        let catalog = Catalog::parse(whole, os).unwrap();
+        let whole: Value = serde_json::from_str(whole).unwrap();
         let task = |name: &str| name.trim_end_matches("-mac").to_string();
         let names: HashMap<&str, String> =
             whole["recipes"].as_array().unwrap().iter().map(|r| (r["id"].as_str().unwrap(), task(r["name"].as_str().unwrap()))).collect();

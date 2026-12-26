@@ -74,6 +74,11 @@ const HEARD: &[(&str, &str)] = &[
     (" google drive", " drive"),
     (" one drive", " onedrive"),
     (" pen drive", " pendrive"),
+    (" tik tok", " tiktok"),
+    (" chat gpt", " chatgpt"),
+    (" linked in", " linkedin"),
+    // Without its dots, «über» is one of the small words of German, and it would not count.
+    (" uber", " appuber"),
 ];
 
 /// Who does not know something does not say what not to do: «it went dark, I don't know how». Nor what to do.
@@ -130,7 +135,8 @@ const NOTED: &[&str] = &[
 /// Before one of these, «no» is Portuguese: on YouTube, and not without it.
 const PLACES: &[&str] = &[
     "whatsapp", "youtube", "gmail", "google", "drive", "meet", "netflix", "chrome", "edge", "browser", "navegador", "telegram", "instagram",
-    "insta", "messenger", "facebook", "twitter", "x", "threads", "wallapop",
+    "insta", "messenger", "facebook", "twitter", "x", "threads", "wallapop", "spotify", "prime", "hbo", "disney", "tiktok",
+    "pinterest", "linkedin", "reddit", "amazon", "vinted", "temu", "chatgpt", "gemini", "claude", "maps", "waze", "glovo",
 ];
 
 /// How a verb ends when somebody asks for something, in the six languages. Not as in «creo», which asks for nothing.
@@ -937,7 +943,33 @@ mod tests {
         ] {
             assert!(asks(&ways, &[], request), "{request}");
         }
+        for app in ["Spotify", "TikTok", "Pinterest", "LinkedIn", "Amazon", "Vinted", "Temu", "ChatGPT", "Gemini", "Waze", "Glovo"] {
+            assert!(asks(&[&format!("no {app} procura {{coisa}}")], &[], &format!("No {app} procura uma cadeira")), "{app}");
+            assert!(asks(&[&format!("procura {{coisa}} {app}")], &[], &format!("Procura uma coisa no {app}")), "{app}");
+        }
+        assert!(asks(&["procura {coisa} maps|mapas"], &[], "Procura uma farmácia no Google Maps"));
         assert!(!asks(&ways, &[], "Não mandes nada à Rita no Instagram"));
+    }
+
+    /// «Über» without its dots is an app, and not that small word.
+    #[test]
+    fn the_name_of_an_app_counts_in_any_language() {
+        let ways = ["pide|get|bestell|chiama Uber {lugar}", "ask|pregunta ChatGPT {question}", "busca|search {cosa} TikTok|LinkedIn"];
+        for request in [
+            "Pide un Uber al aeropuerto",
+            "Get me an Uber to the airport",
+            "Bestell mir ein Uber zum Bahnhof",
+            "Chiama un Uber per la stazione",
+            "Pregunta a Chat GPT cuánto mide el Everest",
+            "Ask chat GPT how tall the Everest is",
+            "Busca recetas en Tik Tok",
+            "Search for bakers on Linked In",
+        ] {
+            assert!(asks(&ways, &[], request), "{request}");
+        }
+        for request in ["Pide una pizza al italiano", "Get me a taxi to the airport", "Bestell ein Buch über Rom"] {
+            assert!(!asks(&ways, &[], request), "{request}");
+        }
     }
 
     #[test]
