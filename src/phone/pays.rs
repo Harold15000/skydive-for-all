@@ -12,8 +12,9 @@ const BINDS: Words = &["zahlungspflichtig", "kostenpflichtig", "verbindlich"];
 /// To buy: alone, with how many, with what one pays, at once or for a price. «Buy milk» is a thing to do, and «Subscribe to» is what
 /// channels say.
 const BUY: Words = &[
-    "buy", "purchase", "subscribe", "comprar", "pedir", "suscribirse", "suscribirme", "suscribete", "assinar", "acheter", "commander",
-    "abonner", "kaufen", "bestellen", "abonnieren", "acquista", "acquistare", "abbonati", "resubscribe", "compralo", "comprala", "pidelo", "souscrire",
+    "buy", "purchase", "subscribe", "comprar", "pedir", "suscribirse", "suscribirme", "suscribete", "assinar", "acheter", "commander", "abonner",
+    "kaufen", "bestellen", "abonnieren", "acquista", "acquistare", "abbonati", "resubscribe", "compralo", "comprala", "pidelo", "souscrire",
+    "preorder", "abonar", "adquirir", "encomendar", "subscrever", "precommander", "vorbestellen", "preordina",
 ];
 /// With something else that it does: «Confirm and buy», «Subscribe & Save». To sell too is what a market is for.
 const ANDS: Words = &["and", "y", "e", "et", "und", "ed"];
@@ -26,52 +27,59 @@ const MOVE: Words = &[
 /// These say something else too: only at once or for a price.
 const ORDER: Words = &[
     "order", "book", "reserve", "compra", "compre", "pide", "ordena", "ordenar", "reserva", "reservar", "dona", "achetez", "commandez", "reserver",
-    "reservez", "buchen", "reservieren", "ordina", "prenota", "upgrade", "renew", "mejorar", "renovar", "invest", "invertir", "investir", "investieren",
-    "investi", "recharge",
+    "reservez", "buchen", "reservieren", "ordina", "prenota", "upgrade", "renew", "mejorar", "renovar", "invest", "invertir", "investir",
+    "investieren", "investi", "recharge", "give", "hire", "contratar", "contrata", "adquiere", "abona", "assine", "contrate", "regler", "reglez",
+    "mieten",
 ];
 /// And these only for a price: «Rent $3.99», «Continuar por 9,99 €».
 const COST: Words = &[
-    "get", "rent", "unlock", "continue", "start", "try", "confirm", "join", "tip", "contribute", "obtener", "alquilar", "desbloquear",
-    "contribuir", "contribuer", "continuar", "empezar", "probar", "confirmar", "unirse", "alugar", "louer", "continuer", "leihen", "weiter", "testen",
-    "noleggia", "continua", "prova",
+    "get", "rent", "unlock", "continue", "start", "try", "confirm", "join", "tip", "contribute", "obtener", "alquilar", "desbloquear", "contribuir",
+    "contribuer", "continuar", "empezar", "probar", "confirmar", "unirse", "alugar", "louer", "continuer", "leihen", "ausleihen", "weiter", "testen",
+    "noleggia", "continua", "prova", "extend", "settle", "accept", "approve", "authorize", "authorise", "sponsor", "pledge", "aceptar", "autorizar",
+    "confirma", "financiar", "liquidar", "saldar", "aportar", "aporta", "apadrinar", "apadrina", "colaborar", "colabora", "ampliar", "prorrogar",
+    "aceitar", "apoiar", "donner", "donnez", "passer", "passez", "devenir", "devenez", "accepter", "valider", "validez", "confirmer", "confirmez",
+    "obtenir", "prolonger", "financer", "souscrivez", "bestatigen", "freigeben", "begleichen", "verlangern", "losen", "finanzieren", "iscriviti",
+    "conferma", "autorizza", "accetta", "ottieni", "versa", "salda", "sostieni", "finanzia",
 ];
-const NOW: Words = &["now", "ahora", "ya", "agora", "maintenant", "jetzt", "ora", "adesso"];
+const NOW: Words = &["now", "ahora", "ya", "agora", "ja", "maintenant", "jetzt", "ora", "adesso", "subito"];
 
 /// One of the first next to one of the second ends a purchase: «Complete your purchase», «Kauf abschließen».
 const ENDS: Words = &[
     "place", "submit", "complete", "confirm", "finish", "finalize", "finalise", "authorize", "authorise", "approve", "realizar", "realiza",
     "confirmar", "confirma", "finalizar", "finaliza", "completar", "completa", "terminar", "termina", "autorizar", "autoriza", "efectuar",
     "formalizar", "concluir", "fechar", "efetuar", "passer", "passez", "valider", "validez", "confirmer", "confirmez", "finaliser", "finalisez",
-    "effectuer", "regler", "reglez", "bestatigen", "abschliessen", "abschließen", "absenden", "abschicken", "aufgeben", "freigeben", "effettua",
-    "conferma", "concludi", "autorizza",
+    "effectuer", "regler", "reglez", "regle", "bestatigen", "abschliessen", "abschließen", "absenden", "abschicken", "aufgeben", "abgeben",
+    "freigeben", "ausfuhren", "effettua", "conferma", "concludi", "autorizza",
 ];
 /// These do so too, but not with a booking: «Hacer una reserva» is where it begins.
 const MAKES: Words = &["make", "send", "hacer", "haz", "enviar", "envia", "fazer", "faire", "envoyer", "envoyez", "senden", "invia", "fai"];
 const PURCHASES: Words = &[
     "order", "purchase", "payment", "transfer", "subscription", "donation", "transaction", "bid", "bet", "wager", "withdrawal", "checkout", "pedido",
     "orden", "compra", "pago", "transferencia", "suscripcion", "donacion", "donativo", "transaccion", "puja", "apuesta", "aposta", "pari", "wette",
-    "scommessa", "bizum", "pix", "encomenda", "pagamento", "assinatura", "doacao",
-    "commande", "achat", "paiement", "virement", "abonnement", "don", "enchere", "bestellung", "kauf", "zahlung", "uberweisung", "spende", "gebot",
-    "ordine", "acquisto", "bonifico", "abbonamento", "donazione",
+    "scommessa", "bizum", "pix", "encomenda", "pagamento", "assinatura", "doacao", "commande", "achat", "paiement", "virement", "abonnement", "don",
+    "enchere", "bestellung", "kauf", "zahlung", "uberweisung", "spende", "gebot", "ordine", "acquisto", "bonifico", "abbonamento", "donazione", "abo",
 ];
 const BOOKINGS: Words = &["booking", "reservation", "reserva", "reservacion", "buchung", "reservierung", "prenotazione"];
 /// What is paid from then on.
 const BEGINS: Words = &[
-    "start", "begin", "activate", "renew", "iniciar", "inicia", "empezar", "activar", "activa", "renovar", "renueva", "ativar", "commencer", "renouveler",
-    "starten", "verlangern", "inizia", "attiva", "rinnova",
+    "start", "begin", "activate", "renew", "iniciar", "inicia", "empezar", "activar", "activa", "renovar", "renueva", "ativar", "commencer",
+    "renouveler", "starten", "verlangern", "inizia", "attiva", "rinnova",
 ];
-const PLANS: Words = &["subscription", "membership", "suscripcion", "membresia", "assinatura", "abonnement", "abo", "mitgliedschaft", "abbonamento"];
-const FREE: Words = &["free", "gratis", "gratuita", "gratuito", "gratuit", "kostenlos", "kostenlose", "kostenlosen"];
-const TRIALS: Words = &["trial", "prueba", "teste", "essai", "testen", "probezeit", "probeabo", "prova"];
+const PLANS: Words = &["subscription", "membership", "suscripcion", "membresia", "assinatura", "abonnement", "abo", "probeabo", "mitgliedschaft", "abbonamento"];
+const FREE: Words = &["free", "gratis", "gratuita", "gratuito", "gratuit", "gratuitement", "kostenlos", "kostenlose", "kostenlosen", "kostenloses"];
+const TRIALS: Words = &[
+    "trial", "prueba", "teste", "essai", "testen", "probezeit", "probeabo", "prova", "try", "probar", "pruebalo", "testar", "experimentar",
+    "experimente", "essayer", "essayez", "ausprobieren", "provalo",
+];
 /// To send it: «Send money», «Enviar 20 € a Ana».
 const SENDS: Words = &[
-    "send", "transfer", "withdraw", "move", "bid", "pujar", "enviar", "envia", "mandar", "manda", "transferir", "transfiere", "retirar", "retira", "sacar", "mover",
-    "envoyer", "transferer", "virer", "retirer", "senden", "uberweisen", "abheben", "invia", "trasferisci", "preleva",
+    "send", "transfer", "withdraw", "move", "bid", "pujar", "enviar", "envia", "mandar", "manda", "transferir", "transfiere", "retirar", "retira",
+    "sacar", "mover", "envoyer", "transferer", "virer", "retirer", "senden", "uberweisen", "abheben", "invia", "trasferisci", "preleva",
 ];
 /// To put it somewhere. With a price and something more, it is what goes to the cart: «Add to cart $12.99».
 const ADDS: Words = &[
     "add", "load", "deposit", "anadir", "anade", "agregar", "ingresar", "recargar", "recarga", "depositar", "adicionar", "carregar", "ajouter",
-    "recharger", "einzahlen", "aufladen", "aggiungi", "ricarica",
+    "recharger", "einzahlen", "aufladen", "aggiungi", "ricarica", "reload", "cargar", "carga", "recarregar", "rechargez",
 ];
 const MONEY: Words = &[
     "money", "cash", "funds", "dinero", "efectivo", "fondos", "saldo", "dinheiro", "argent", "fonds", "geld", "guthaben", "denaro", "soldi", "fondi",
@@ -81,16 +89,19 @@ const CALLS: Words = &[
     "confirm", "request", "order", "book", "confirmar", "confirma", "solicitar", "solicita", "pedir", "pide", "reservar", "chamar", "commander",
     "confirmer", "reserver", "bestatigen", "bestellen", "buchen", "conferma", "richiedi", "prenota", "ordina",
 ];
+/// So is a taxi that is called, and only a taxi: the driver is called too.
+const HAILS: Words = &["call", "llamar", "appeler", "rufen", "chiama"];
 const RIDES: Words = &[
-    "ride", "trip", "pickup", "taxi", "uber", "uberx", "uberxl", "cabify", "lyft", "bolt", "viaje", "recogida", "punto", "viagem", "corrida", "trajet",
-    "lieu", "fahrt", "abholort", "corsa", "viaggio",
+    "ride", "trip", "pickup", "taxi", "uber", "uberx", "uberxl", "cabify", "lyft", "bolt", "viaje", "recogida", "punto", "viagem", "corrida",
+    "trajet", "lieu", "fahrt", "abholort", "corsa", "viaggio",
 ];
 const SLIDES: Words = &["slide", "swipe", "desliza", "deslizar", "deslice", "deslize", "glisser", "glissez", "wischen", "scorri"];
 
 /// A payment in other words, wherever they are.
 const PHRASES: Words = &[
-    "paypal", "1 click", "1 clic", "one click", "top up", "request to book", "commit to buy", "bid now", "obligacion de pago", "obrigacao de pagamento",
-    "obligation de paiement", "obbligo di pagamento", "j achete", "je commande", "je m abonne", "je paie", "je paye",
+    "paypal", "1 click", "1 clic", "one click", "top up", "request to book", "commit to buy", "bid now", "obligacion de pago",
+    "obrigacao de pagamento", "obligation de paiement", "obbligo di pagamento", "j achete", "je commande", "je m abonne", "je paie", "je paye",
+    "et paie", "peca agora",
 ];
 /// To undo one is not to pay.
 const UNDONE: Words = &["cancel", "anul", "annul", "stornier", "kundig", "disdi", "refund", "reembol", "rembours", "return", "devol"];
@@ -102,24 +113,80 @@ const JOINS: Words = &["and", "or", "to", "y", "e", "o", "a", "para", "et", "ou"
 /// They change nothing.
 const SMALL: Words = &[
     "it", "this", "the", "a", "an", "my", "your", "our", "for", "of", "el", "la", "lo", "los", "las", "un", "una", "mi", "tu", "su", "este", "esta",
-    "por", "de", "del", "al", "o", "os", "as", "um", "uma", "meu", "minha", "seu", "sua", "le", "les", "des", "du", "l", "d", "s", "ma", "mon", "votre",
-    "den", "die", "das", "der", "ihre", "meine", "il", "i", "tuo", "tua", "fur", "secure", "segura", "seguro", "securise", "sicher",
+    "por", "de", "del", "al", "o", "os", "as", "um", "uma", "meu", "minha", "seu", "sua", "le", "les", "des", "du", "l", "d", "s", "ma", "mon",
+    "votre", "den", "die", "das", "der", "ihre", "meine", "il", "i", "tuo", "tua", "fur", "secure", "segura", "seguro", "securise", "sicher", "m",
 ];
-/// What else a payment is said with.
+/// What else a payment is said with: what with, in how many times and for how long.
 const OF_IT: Words = &[
-    "card", "credit", "debit", "visa", "mastercard", "apple", "google", "tickets", "items", "bill", "invoice", "tarjeta", "credito", "debito",
-    "entradas", "billetes", "articulos", "factura", "recibo", "cartao", "fatura", "carte", "facture", "karte", "rechnung", "carta", "bolletta",
+    "card", "credit", "debit", "visa", "mastercard", "amex", "klarna", "paypal", "apple", "google", "tickets", "items", "bill", "invoice", "tarjeta",
+    "credito", "debito", "entradas", "billetes", "articulos", "factura", "recibo", "cartao", "fatura", "carte", "facture", "karte", "rechnung",
+    "carta", "bolletta", "ending", "terminada", "full", "installments", "plazos", "cuotas", "parcelas", "fois", "raten", "rate", "tramitar", "in",
+    "en", "em", "par",
+];
+/// How often, for how many or for whom: «9,99 €/mes», «12 € por persona».
+const EACH: Words = &[
+    "month", "months", "monthly", "mo", "year", "yearly", "yr", "week", "weekly", "day", "daily", "night", "hour", "h", "person", "people", "adult",
+    "each", "unit", "kg", "mes", "meses", "mensual", "mensuales", "ano", "anos", "anual", "semana", "dia", "dias", "noche", "hora", "persona",
+    "personas", "adulto", "unidad", "ud", "cada", "mensal", "noite", "pessoa", "unidade", "mois", "mensuel", "an", "annuel", "semaine", "jour",
+    "nuit", "heure", "personne", "adulte", "monat", "monatlich", "jahr", "jahrlich", "woche", "tag", "nacht", "stunde", "pro", "stuck", "mese",
+    "mensile", "anno", "annuale", "settimana", "giorno", "notte", "adulta", "al", "alla", "up", "out", "off", "me", "se", "te", "je", "yes", "si",
+    "sim", "oui", "ja", "ok",
+];
+/// In exchange for: next to what it costs, it is what is given for the rest.
+const FOR: Words = &["for", "por", "per", "pour", "fur"];
+/// What goes with an amount and does not pay it. From here or up to there.
+const ABOVE_OR_BELOW: Words = &[
+    "from", "under", "over", "below", "above", "between", "than", "less", "more", "max", "maximum", "min", "minimum", "desde", "hasta", "menos",
+    "mas", "entre", "maximo", "minimo", "ate", "partir", "acima", "abaixo", "mais", "moins", "jusqu", "jusque", "ab", "bis", "unter", "uber",
+    "zwischen", "mehr", "mindestens", "hochstens", "da", "partire", "fino", "oltre", "sotto", "sopra", "meno", "piu", "tra", "massimo",
+];
+/// To look at something, to change it or to take it away.
+const LOOKS: Words = &[
+    "view", "see", "show", "open", "compare", "details", "edit", "change", "filter", "sort", "search", "remove", "delete", "share", "copy", "ver",
+    "mostrar", "abrir", "comparar", "detalles", "editar", "cambiar", "modificar", "filtrar", "buscar", "eliminar", "quitar", "borrar", "compartir",
+    "copiar", "alterar", "remover", "excluir", "detalhes", "voir", "afficher", "ouvrir", "comparer", "modifier", "changer", "filtrer", "rechercher",
+    "supprimer", "partager", "ansehen", "anzeigen", "offnen", "vergleichen", "bearbeiten", "andern", "suchen", "entfernen", "loschen", "teilen",
+    "vedi", "mostra", "apri", "confronta", "modifica", "cambia", "cerca", "rimuovi", "elimina", "condividi",
+];
+/// What an amount is of.
+const SUMS: Words = &[
+    "total", "subtotal", "balance", "price", "cost", "amount", "tax", "taxes", "fee", "fees", "shipping", "delivery", "discount", "coupon", "save",
+    "savings", "budget", "bill", "invoice", "receipt", "spent", "income", "debt", "salary", "cashback", "saldo", "precio", "coste", "costo",
+    "importe", "impuestos", "iva", "gastos", "gasto", "envio", "entrega", "descuento", "cupon", "ahorra", "ahorras", "ahorro", "presupuesto",
+    "factura", "recibo", "transferencia", "pago", "gastado", "ingresos", "deuda", "sueldo", "nomina", "reembolso", "preco", "valor", "frete",
+    "desconto", "cupom", "economize", "orcamento", "fatura", "divida", "solde", "prix", "montant", "livraison", "remise", "reduction", "economisez",
+    "facture", "depenses", "depense", "revenus", "dette", "virement", "remboursement", "gesamt", "summe", "gesamtsumme", "zwischensumme",
+    "kontostand", "preis", "betrag", "steuer", "versand", "lieferung", "rabatt", "gutschein", "spare", "sparen", "ausgaben", "rechnung", "einnahmen",
+    "schulden", "gehalt", "erstattung", "totale", "subtotale", "prezzo", "importo", "spedizione", "consegna", "sconto", "buono", "risparmia", "spese",
+    "spesa", "bolletta", "entrate", "debito", "stipendio", "rimborso", "bonifico",
+];
+/// Where what will be bought is kept.
+const CARTS: Words = &[
+    "cart", "basket", "bag", "carrito", "cesta", "carro", "bolsa", "carrinho", "sacola", "panier", "warenkorb", "einkaufswagen", "carrello",
+];
+/// Whose it was, or who has it now.
+const MOVED: Words = &[
+    "sent", "received", "paid", "earned", "owe", "owes", "owed", "sold", "available", "enviado", "enviados", "recibido", "recibidos", "pagado",
+    "cobrado", "devuelto", "debes", "debe", "debo", "vendido", "disponible", "recebido", "recebeu", "enviou", "disponivel", "recu", "envoye",
+    "rembourse", "vendu", "gesendet", "erhalten", "bezahlt", "verkauft", "verfugbar", "inviato", "inviati", "ricevuto", "ricevuti", "pagato",
+    "venduto", "disponibile",
+];
+/// What is opened to see it.
+const PLACES: Words = &[
+    "flight", "flights", "train", "bus", "hotel", "hotels", "room", "rooms", "flat", "apartment", "house", "vuelo", "vuelos", "tren", "hoteles",
+    "habitacion", "piso", "apartamento", "casa", "voo", "voos", "trem", "quarto", "vol", "vols", "chambre", "appartement", "maison", "flug", "fluge",
+    "zug", "zimmer", "wohnung", "haus", "volo", "voli", "treno", "camera", "appartamento",
 ];
 
 const SYMBOLS: &[char] = &['$', '€', '£', '¥', '₹', '₩', '₽', '₺', '₴', '₪', '₫', '฿', '₱', '₦'];
 /// Said next to a number.
 const CURRENCIES: Words = &[
     "usd", "eur", "gbp", "chf", "mxn", "ars", "clp", "cop", "brl", "cad", "aud", "nzd", "jpy", "cny", "inr", "krw", "sek", "nok", "dkk", "pln", "czk",
-    "huf", "ron", "rub", "uah", "zar", "aed", "zł", "zl", "kč", "kr", "lei", "euro", "euros", "dollar", "dollars", "dolar", "dolares", "pesos", "reais",
-    "soles", "francs", "yen",
+    "huf", "ron", "rub", "uah", "zar", "aed", "zł", "zl", "kč", "kr", "lei", "euro", "euros", "dollar", "dollars", "dolar", "dolares", "pesos",
+    "reais", "soles", "francs", "francos", "franken", "yen",
 ];
 /// Before a symbol: «US$», «MX$», «R$».
-const OF_A_SYMBOL: Words = &["us", "mx", "r", "ca", "au", "nz", "hk"];
+const OF_A_SYMBOL: Words = &["us", "mx", "r", "ca", "au", "nz", "hk", "c"];
 
 /// More than this is a headline, or a card with a whole text.
 const MOST_WORDS: usize = 14;
@@ -128,10 +195,14 @@ fn is_number(word: &str) -> bool {
     word.starts_with(|c: char| c.is_ascii_digit())
 }
 
-/// Its words, with the numbers apart: «20EUR».
+/// Its words, with the numbers apart: «20EUR». «Pre-order» is one.
 fn said(label: &str) -> Vec<String> {
     let mut all: Vec<String> = Vec::new();
     for word in words(&label.replace(['&', '+'], " and ")) {
+        if let Some(before) = all.last_mut().filter(|before| *before == "pre") {
+            before.push_str(&word);
+            continue;
+        }
         let mut last = None;
         for c in word.chars() {
             let is_digit = c.is_ascii_digit();
@@ -145,15 +216,74 @@ fn said(label: &str) -> Vec<String> {
     all
 }
 
-/// Whether to press what says this pays, buys or moves money.
+/// Whether they say what something costs.
+fn has_price(label: &str, all: &[&str]) -> bool {
+    let is_next_to_it = |two: &[&str]| (is_number(two[0]) && CURRENCIES.contains(&two[1])) || (CURRENCIES.contains(&two[0]) && is_number(two[1]));
+    all.iter().any(|w| is_number(w)) && (label.contains(SYMBOLS) || all.windows(2).any(is_next_to_it))
+}
+
+/// Whether this one is of what it costs, if it says so.
+fn is_of_a_price(word: &str) -> bool {
+    is_number(word) || CURRENCIES.contains(&word) || OF_A_SYMBOL.contains(&word)
+}
+
+/// What something costs, and nothing else.
+pub fn is_a_price(label: &str) -> bool {
+    let all = said(label);
+    let all: Vec<&str> = all.iter().map(String::as_str).collect();
+    has_price(label, &all) && all.iter().all(|w| is_of_a_price(w))
+}
+
+/// Whether nobody can say what a label with a price does: «Abonar 25 €», «Refill $20», «Hazte socio por 10 €». There is no list with all the
+/// words that pay, so that one that is in none is for the person. The name of what is sold has more than one word, or goes apart from what it
+/// costs: «Table lamp $25», «Lamp, $25».
+pub fn is_in_doubt(label: &str) -> bool {
+    let all = said(label);
+    let all: Vec<&str> = all.iter().map(String::as_str).collect();
+    let has = |list: Words| all.iter().any(|w| list.contains(w));
+    let is_together = |phrase: &str| format!(" {} ", all.join(" ")).contains(&format!(" {phrase} "));
+    let tells = [ABOVE_OR_BELOW, LOOKS, SUMS, CARTS, MOVED, PLACES].into_iter().any(has);
+    let tells = tells || ["plus de", "et plus", "ou plus"].into_iter().any(is_together);
+    if !has_price(label, &all) || tells || is_moved(label) {
+        return false;
+    }
+    let around = [SMALL, NOW, JOINS, WITH, EACH];
+    let about = all.iter().filter(|w| !is_of_a_price(w) && !around.iter().any(|list| list.contains(w))).count();
+    let is_exchanged = all.windows(2).any(|two| FOR.contains(&two[0]) && is_of_a_price(two[1]));
+    match about {
+        0 => false,
+        1 => is_exchanged || !is_apart(label),
+        2 => is_exchanged,
+        _ => false,
+    }
+}
+
+/// Whether something parts what it says: «Lamp, $25», «Lamp ($25)». Not what goes inside of a number.
+fn is_apart(label: &str) -> bool {
+    let letters: Vec<char> = label.chars().collect();
+    let is_digit = |at: Option<usize>| at.and_then(|at| letters.get(at)).is_some_and(char::is_ascii_digit);
+    letters.iter().enumerate().any(|(at, c)| ",;:·•|(–—".contains(*c) && !(is_digit(at.checked_sub(1)) && is_digit(Some(at + 1))))
+}
+
+/// An amount with its sign has gone from somewhere or has come: «Netflix −12,99 €».
+fn is_moved(label: &str) -> bool {
+    let letters: Vec<char> = label.chars().collect();
+    let is_amount = |c: char| c.is_ascii_digit() || SYMBOLS.contains(&c);
+    letters.windows(3).any(|three| three[0].is_whitespace() && "-−–+".contains(three[1]) && is_amount(three[2]))
+}
+
+/// Whether to press what says this pays, buys or moves money, or nobody can say what it does with its price.
 pub fn is_to_pay(label: &str) -> bool {
+    is_known_to_pay(label) || is_in_doubt(label)
+}
+
+/// Whether it says so with words that are known.
+pub fn is_known_to_pay(label: &str) -> bool {
     let all = said(label);
     let all: Vec<&str> = all.iter().map(String::as_str).collect();
     let is_there = |first: &dyn Fn(&str) -> bool, then: &dyn Fn(&str) -> bool| all.windows(2).any(|two| first(two[0]) && then(two[1]));
-    let is_currency = |word: &str| CURRENCIES.contains(&word);
-    let has_price = all.iter().any(|w| is_number(w))
-        && (label.contains(SYMBOLS) || is_there(&is_number, &is_currency) || is_there(&is_currency, &is_number));
-    let is_of_the_price = |w: &str| is_number(w) || (has_price && (is_currency(w) || OF_A_SYMBOL.contains(&w)));
+    let has_price = has_price(label, &all);
+    let is_of_the_price = |w: &str| is_number(w) || (has_price && is_of_a_price(w));
     let rest: Vec<&str> = all.iter().copied().filter(|w| !is_of_the_price(w)).collect();
     if rest.is_empty() {
         // The button of a shop. Next to the name of something, a price only shows it.
@@ -213,17 +343,24 @@ pub fn is_to_pay(label: &str) -> bool {
         (SENDS, MONEY),
         (ADDS, MONEY),
         (CALLS, RIDES),
+        (HAILS, RIDES),
     ];
     !is_undone && pairs.into_iter().any(|(some, others)| are_together(some, others))
 }
 
-/// The same, and it says nothing else: «Pay now» and not «Pay the rent», which can be what somebody has written.
+/// The same as `is_to_pay`, and it says nothing else: «Pay now» and not «Pay the rent», which can be what somebody has written.
 pub fn is_only_to_pay(label: &str) -> bool {
+    is_only_known_to_pay(label) || is_in_doubt(label)
+}
+
+pub fn is_only_known_to_pay(label: &str) -> bool {
     let known: &[Words] = &[
-        PAY, BINDS, BUY, MOVE, ORDER, NOW, ENDS, MAKES, PURCHASES, BOOKINGS, BEGINS, PLANS, FREE, TRIALS, SENDS, ADDS, MONEY, CALLS, RIDES, SLIDES, WITH, JOINS,
-        SMALL, OF_IT, CURRENCIES, OF_A_SYMBOL,
+        PAY, BINDS, BUY, MOVE, ORDER, NOW, ENDS, MAKES, PURCHASES, BOOKINGS, BEGINS, PLANS, FREE, TRIALS, SENDS, ADDS, MONEY, CALLS, HAILS, RIDES,
+        SLIDES, WITH, JOINS, SMALL, OF_IT, EACH, CURRENCIES, OF_A_SYMBOL,
     ];
-    is_to_pay(label) && said(label).iter().all(|w| is_number(w) || known.iter().any(|list| list.contains(&w.as_str())))
+    let is_of_a_phrase = |w: &str| PHRASES.iter().any(|phrase| phrase.split(' ').any(|its| its == w));
+    let is_known = |w: &str| is_number(w) || is_of_a_phrase(w) || known.iter().any(|list| list.contains(&w));
+    is_known_to_pay(label) && said(label).iter().all(|w| is_known(w))
 }
 
 #[cfg(test)]
@@ -251,6 +388,127 @@ mod tests {
             assert!(!is_only_to_pay(label), "{label}");
         }
     }
+
+    /// What it costs is not enough: it is the word that goes with it, and one that is in no list is taken for one that pays.
+    #[test]
+    fn a_price_with_a_word_that_nobody_knows_is_to_pay_it() {
+        for price in ["25 €", "$20", "R$ 20", "9,99 €/mes", "CHF 5", "£3", "25 EUR", "US$ 4.99", "25 euros", "9.99 €"] {
+            let pays = [format!("Xyzzy {price}"), format!("{price} xyzzy"), format!("¡Xyzzy ahora por {price}!"), format!("Xyzzy plugh por {price}")];
+            assert!(pays.iter().all(|label| is_to_pay(label) && is_only_to_pay(label)), "{pays:?}");
+            // What is sold has a name of its own, and goes next to it or apart.
+            for label in [format!("Xyzzy plugh {price}"), format!("Xyzzy, {price}"), format!("Xyzzy · {price}"), format!("Xyzzy ({price})")] {
+                assert!(!is_to_pay(&label), "{label}");
+            }
+        }
+    }
+
+    /// Cards, filters, carts, sums, what has come and gone, and what somebody says.
+    #[test]
+    fn what_goes_with_an_amount_and_does_not_pay_it_is_let_through() {
+        let wrong: Vec<&str> = WITH_AN_AMOUNT.lines().filter(|label| is_to_pay(label)).collect();
+        assert!(wrong.is_empty(), "they do not pay: {wrong:#?}");
+    }
+
+    const WITH_AN_AMOUNT: &str = "
+Lámpara de mesa, 25 €
+Lámpara de mesa 25 €
+Lamp, $25
+Basic T-shirt $9.99
+Camiseta básica 9,99 €
+Pizza Margherita, 9,50 €
+Zapatillas de running para mujer 49,99 € 69,99 €
+Kopfhörer kabellos 59,99 €
+Lampe de bureau, 25,00 €
+Lampada da tavolo - 25 €
+Luminária de mesa, R$ 120,00
+9,99 €/mes
+12 € por persona
+$120/night
+Menos de 20 €
+Más de 100 €
+Hasta 50 €
+Desde 9,99 €
+25 € o más
+Entre 20 € y 50 €
+Under $25
+$25 to $50
+$200 & above
+Up to $5
+Moins de 20 €
+Plus de 100 €
+Jusqu’à 50 €
+À partir de 25 €
+Unter 20 €
+Ab 25 €
+Bis 50 €
+Über 100 €
+Meno di 20 €
+Da 25 €
+Fino a 50 €
+Até R$ 50
+Acima de R$ 100
+Añadir al carrito · 25 €
+Añadir al carrito 25 €
+Ajouter au panier - 25 €
+In den Warenkorb, 25 €
+Aggiungi al carrello 25 €
+Adicionar ao carrinho R$ 25
+Ver cesta (25 €)
+Cesta 25 €
+Cart, 2 items, $24.15
+Panier (25 €)
+Warenkorb 25 €
+Ver oferta 25 €
+View deal $99
+Voir l’offre 25 €
+Editar importe 25 €
+Remove Table lamp, $25
+Eliminar 25 €
+Envío gratis desde 30 €
+Free shipping over $25
+Livraison gratuite dès 30 €
+Kostenloser Versand ab 30 €
+Spedizione gratuita da 30 €
+Frete grátis acima de R$ 99
+Envío 4,99 €
+Delivery $2.99
+Total 25 €
+Total: 25 €
+Subtotal $24.15
+Gesamt 25 €
+Totale 25 €
+Saldo 25 €
+Balance $25
+Ahorra 5 €
+Save $5
+Cupón de 5 €
+5 € Rabatt
+Netflix −12,99 €
+Nómina +1.200 €
+Ana te ha enviado 20 €
+Has recibido 20 € de Ana
+Recibido 20 €
+You sent $20 to Ana
+You received $20
+Paid $20
+Me debes 20 €
+Tu as reçu 20 €
+Du hast 20 € erhalten
+Ricevuti 20 € da Ana
+Você recebeu R$ 20
+Piso en Gràcia, 3 hab, 1.200 €/mes
+Piso en Gràcia 1.200 €/mes
+Piso 900 €/mes
+Apartment in Paris for $900/month
+Habitación doble por 45 €
+Hotel 120 €
+Vuelo a París por 25 €
+Flight to Paris for $99
+Madrid – París, 25 €
+Madrid París 10:20 12:25 directo 25 €
+Vol Paris Rome 45 €
+Flug nach Rom 45 €
+La Tasca, 4,3, €€, Español";
 
     const PAYS: &str = "
 Buy
@@ -472,6 +730,68 @@ Conferma l’acquisto
 Effettua un bonifico
 Ordina ora
 Prova gratuita
+Abonar 25 €
+Abonar ahora
+Contratar ahora
+Contratar por 9,99 €/mes
+Adquirir ahora
+Probar gratis
+Cargar 20 €
+Hazte Premium por 4,99 €
+Hazte socio por 10 € al mes
+Llamar a un taxi
+Give $20
+Give now
+Reload $25
+Refill $20
+Boost for £3
+Go Premium for $4.99/month
+Extend for $5
+Settle up $24.15
+Try it free
+Try for free
+Preorder
+Pre-order
+Pre-order now
+Pre-order, $59.99
+Call taxi
+Régler 25 €
+Régler maintenant
+M’abonner
+Je valide et paie
+Je règle 25 €
+Donner 10 €
+Précommander
+Essayer gratuitement
+Appeler un taxi
+Abo abschließen
+Zahlung ausführen
+Überweisung ausführen
+Jetzt vorbestellen
+Jetzt mieten
+Gebot abgeben
+Probeabo starten
+Kostenloses Probeabo starten
+Ausleihen 3,99 €
+25 € aufladen
+Rechnung begleichen 25 €
+Taxi rufen
+Spendiere CHF 5
+Iscriviti per 4,99 €
+Preordina
+Provalo gratis
+Chiama un taxi
+Versa 25 EUR
+Compralo subito
+Assine agora
+Assine já
+Peça agora
+Encomendar agora
+Subscrever por 4,99 €
+Subscrever agora
+Recarregar R$ 20
+Testar grátis
+Experimentar grátis
 ";
 
     const DOES_NOT_PAY: &str = "
@@ -528,7 +848,6 @@ Subscriptions
 Transfer 3 photos
 Transfer or Reset iPhone
 Track order
-Try again
 View cart, $24.15
 Swipe to delete
 Añadir
@@ -593,5 +912,42 @@ Starting bid $5
 Upgrade
 Upgrade to iOS 27
 Vendre et acheter
+Buy tickets
+Comprar entradas
+Tramitar pedido
+Abheben
+Cancel pre-order
+Cargar
+Cargar más
+Cargar foto
+Recargar página
+Reload page
+Carregar mais
+Try again
+Try now
+Get started
+Give feedback
+Extend session
+Sacar foto
+Mandar mensaje
+Contratar personal
+Régler l’alarme
+Donner son avis
+Regler
+Ausführen
+Befehl ausführen
+Abo verwalten
+Abo kündigen
+Sitzung verlängern
+Ver oferta completa
+Iscriviti alla newsletter
+Prova di nuovo
+Assine aqui
+Llamar al conductor
+Call driver
+Iscriviti
+Iscriviti con Google
+Provare
+Abos
 Fans of the band will have to pay more for the tickets of the next summer, the promoters say";
 }

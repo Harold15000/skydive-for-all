@@ -120,11 +120,21 @@ pub fn is_return_only_for_the_user(field: Option<&Element>, all: &[Element], app
         std::iter::once(&all[at]).chain(row).cloned().collect::<Vec<_>>()
     };
     let mut near = (0..all.len()).filter(|at| !is_of_the_app || all[*at].process() == pid);
-    near.any(|at| is_only_for_the_user(&in_its_row(at), &app.id))
+    near.any(|at| {
+        let what = in_its_row(at);
+        // Return presses a button. A text or a card with a price is what is sold there or, in a chat, what somebody has written about money.
+        let is_a_button = what[0].role == "Button" && !what[1..].iter().any(|row| row.label.contains(&what[0].label));
+        is_theirs(&what, &app.id, is_a_button)
+    })
 }
 
 /// Whether a touch there would pay, buy or move money. `lineage`: what is there, and what that is in. `app`: the one in front.
 pub fn is_only_for_the_user(lineage: &[Element], app: &str) -> bool {
+    is_theirs(lineage, app, true)
+}
+
+/// `is_doubt_enough`: whether what nobody can say what it does with its price is for the person too.
+fn is_theirs(lineage: &[Element], app: &str, is_doubt_enough: bool) -> bool {
     if SELLS_NOTHING.contains(&app.to_lowercase().as_str()) {
         return false;
     }
@@ -132,15 +142,20 @@ pub fn is_only_for_the_user(lineage: &[Element], app: &str) -> bool {
     // What a button says as the row that it is in is the name of the row, and that can be a thing to do or the title of a song.
     let row = lineage.iter().find(|e| is_row(e)).map_or("", |row| &row.label);
     let mut inside = lineage.iter().take_while(|e| !is_row(e)).filter(is_pressed);
-    if inside.any(|e| if row.contains(&e.label) { pays::is_only_to_pay(&e.label) } else { pays::is_to_pay(&e.label) }) {
+    let pays = |label: &str| if is_doubt_enough { pays::is_to_pay(label) } else { pays::is_known_to_pay(label) };
+    let only_pays = |label: &str| if is_doubt_enough { pays::is_only_to_pay(label) } else { pays::is_only_known_to_pay(label) };
+    if inside.any(|e| if row.contains(&e.label) { only_pays(&e.label) } else { pays(&e.label) }) {
         return true;
     }
-    // In many apps, and in the pages, a button is only a text or a picture that can be touched.
+    // In many apps, and in the pages, a button is only a text or a picture that can be touched. What something costs, in what says that and more, is
+    // of what it is in.
     let named = lineage.iter().find(|e| !e.label.is_empty());
-    named.is_some_and(|e| match e.role.as_str() {
-        "Text" | "Image" | "Group" => pays::is_only_to_pay(&e.label),
+    let price = named.filter(|e| pays::is_a_price(&e.label));
+    let sold = price.and_then(|price| lineage.iter().find(|e| e.label != price.label && e.label.contains(&price.label)));
+    sold.or(named).is_some_and(|e| match e.role.as_str() {
+        "Text" | "Image" | "Group" => only_pays(&e.label),
         // Of one word, it is the name that somebody has given to a list: «Comprar».
-        "ListItem" => words(&e.label).len() > 1 && pays::is_only_to_pay(&e.label),
+        "ListItem" => words(&e.label).len() > 1 && only_pays(&e.label),
         _ => false,
     })
 }
@@ -271,6 +286,58 @@ mod tests {
         assert!(is_only_for_the_user(&[at("Button", "Buy"), at("ListItem", "A lamp, $20, Buy")], SHOP));
         assert!(is_only_for_the_user(&[at("Button", "Pay now"), at("ListItem", "Pay now")], SHOP));
         assert!(is_only_for_the_user(&[at("ListItem", "Pay now"), at("List", "")], SHOP));
+    }
+
+    /// In whatever it is drawn, and in the form that Return would send.
+    #[test]
+    fn what_costs_something_and_nobody_knows_is_only_for_the_person() {
+        let all = [
+            "Abonar 25 €", "Give $20", "Cargar 20 €", "Régler 25 €", "Recarregar R$ 20", "25 € aufladen", "Versa CHF 5", "Contratar por 9,99 €/mes",
+            "Hazte socio por £3", "Refill 25 EUR", "Pagar en 3 plazos", "Tramitar y pagar", "Obtener por 4,99 €", "Suscribirme por 4,99 € al mes",
+            "Pay $25.00 with Visa ending in 1234", "Pay in full", "Pay Now with Klarna", "Pre-order $59.99", "Get Premium for $4.99", "Je m'abonne",
+            "Payer par carte", "Jetzt mit PayPal bezahlen", "Encomendar e pagar", "Contratar ahora", "Zahlung ausführen",
+        ];
+        let app = Front { id: SHOP.into(), name: String::new(), pid: 1 };
+        for role in ["Button", "Hyperlink", "Text", "Image", "Group", "ListItem"] {
+            let wrong: Vec<&str> = all.into_iter().filter(|label| !is_only_for_the_user(&[at(role, label)], SHOP)).collect();
+            assert!(wrong.is_empty(), "{role}: {wrong:?}");
+        }
+        assert!(all.iter().all(|label| is_return_only_for_the_user(Some(&at("Edit", "Email")), &[at("Edit", "Email"), at("Button", label)], &app)));
+    }
+
+    #[test]
+    fn what_is_sold_can_be_opened_to_see_it() {
+        for label in ["Lámpara de mesa, 25 €", "Table lamp $25", "Under $25", "Añadir al carrito · 25 €", "Ver cesta (25 €)", "Envío gratis desde 30 €"] {
+            for role in ["Button", "Hyperlink", "Text", "Image", "Group", "ListItem"] {
+                assert!(!is_only_for_the_user(&[at(role, label)], SHOP), "{role} {label}");
+            }
+        }
+        // By what it costs too, which goes in it as a text of its own. A button that says nothing else is the one of a shop.
+        for role in ["Text", "Image", "Group", "ListItem"] {
+            assert!(!is_only_for_the_user(&[at(role, "25,00 €"), at("Hyperlink", "Table lamp, 25,00 €")], SHOP), "{role}");
+        }
+        assert!(is_only_for_the_user(&[at("Text", "6,99 €"), at("Button", "6,99 €"), at("ListItem", "A game, 6,99 €")], SHOP));
+        // Nor does it if nothing around says what it is of: it can be the button, drawn as a text.
+        for around in [&[][..], &[at("Group", "Products"), at("Window", "Shop")]] {
+            assert!(is_only_for_the_user(&[&[at("Text", "6,99 €")], around].concat(), SHOP), "{around:?}");
+        }
+    }
+
+    /// Somebody has written about money, or there are things for sale: that is not what Return presses.
+    #[test]
+    fn return_can_be_pressed_in_a_chat_about_money() {
+        let app = Front { id: "com.example.chat".into(), name: String::new(), pid: 1 };
+        let field = at("Edit", "Message");
+        let is_refused = |what: &[Element]| is_return_only_for_the_user(Some(&field), &[std::slice::from_ref(&field), what].concat(), &app);
+        for label in ["Vale 20 €", "Son 25 €", "It costs $20", "Tablet 199 €"] {
+            for role in ["Text", "Image", "Group", "ListItem", "Hyperlink"] {
+                assert!(!is_refused(&[at(role, label)]), "{role} {label}");
+            }
+            assert!(!is_refused(&[at("ListItem", label), at("Button", label)]), "{label}, in its row");
+        }
+        for (role, label) in [("Button", "Refill 25 EUR"), ("Text", "Pay $25"), ("Hyperlink", "Pagar 25 €")] {
+            assert!(is_refused(&[at(role, label)]), "{role} {label}");
+        }
     }
 
     #[test]
