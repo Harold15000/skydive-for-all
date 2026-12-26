@@ -15,7 +15,7 @@
 - **On an iPhone, the button that calls a car is yours**, in Uber, Cabify, Bolt and eight more, also when it only says *Confirm*.
   And you can put an app off limits by its usual name too, such as *Google Photos*, whatever is under its icon.
 - **With the screen at 150 %, the marks in a list go with the window when you drag it.** In 0.4.0 they went away. With a very quick
-  pull one of them still can.
+  pull one of them still can and, on Linux, a spotlight.
 
 ## 0.4.0
 
