@@ -149,8 +149,13 @@ The [app of the iPhone](IPHONE.md#on-the-iphone-itself) is connected in its sett
 and the key, or scan a QR code that has both, the address, `#` and the key:
 
 ```sh
-qrencode -t ansiutf8 'http://192.168.1.20:8080#THE-KEY'
+qrencode -t ansiutf8 "http://192.168.1.20:8080#$(cat ~/.local/share/skydive-for-all/context-key.txt)"
 ```
 
-On your network at home, the service has to listen on the address of the computer, not only on `127.0.0.1` as the one of the
-example does. Away from home it needs `https`.
+The key comes from its file, so it does not stay in the history of the terminal. On your network at home, the service has to
+listen on the address of the computer, not only on `127.0.0.1` as the one of the example does.
+
+**If the iPhone leaves home, use `https`,** even if you do not need your service there. With `http` it cannot tell who answers: in
+another network that address belongs to something else and, if it answers, it gets the key, what you ask and the orders that your
+service has not been told of yet, and the model reads what it says. A VPN of your own is fine too, with the address that your
+computer has in it, as long as it is on: with it off, it is the same as without one. A laptop is in the same case.

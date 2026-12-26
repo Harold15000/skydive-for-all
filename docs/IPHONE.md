@@ -101,7 +101,7 @@ free account, every seven days.
    Action button (*Settings → Action Button → Shortcut*), on two taps on the back of the phone (*Settings → Accessibility → Touch → Back
    Tap*) or say it to Siri. *Ask Skydive for something* asks you in words what you want. *Stop Skydive* stops it.
 5. In its settings, *Connect your agent* takes the address and the key of [your own context](OWN-CONTEXT.md). It is only kept if it
-   answers.
+   answers. If the iPhone leaves home, [use `https`](OWN-CONTEXT.md#on-an-iphone).
 
 The app has no computer behind it, nor any server of ours: it speaks with OpenAI, and with the hand inside the phone. Its settings, what it
 spends and what it learns are its own, apart from those of the computer. The two can be used by turns, not at the same time.
