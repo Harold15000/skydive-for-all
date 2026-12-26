@@ -587,8 +587,8 @@ impl Curtain {
         if guard::is_off_limits(id, "") {
             return Some(true);
         }
-        // Those of Apple are known by their identifiers.
-        if id.starts_with("com.apple.") || self.cleared.contains(id) {
+        // Those of Apple are known by their identifiers, but for the person, who can have put one off limits by its name.
+        if self.cleared.contains(id) || id.starts_with("com.apple.") && !guard::goes_by_its_name(id) {
             return Some(false);
         }
         let Some(names) = self.names(id) else {
@@ -1057,6 +1057,29 @@ mod tests {
         bench.hands.put(Order::Open("com.example.lists".into()));
         bench.until(|b| b.frames.latest().is_some_and(|frame| !is_grey(original(&frame))));
         assert!(!bench.has_been_seen(colour("Bank")));
+    }
+
+    /// Those of Apple are told by their identifiers, but the person only knows what is written under the icon.
+    #[test]
+    #[cfg(unix)]
+    fn nor_is_one_of_apple_that_the_person_has_put_off_limits_by_its_name() {
+        crate::ios::tests::alone("phone::capture::tests::nor_is_one_of_apple_that_the_person_has_put_off_limits_by_its_name", || {
+            crate::phone::runs_in("com.example.own", "Own");
+            crate::config::set_current(Arc::new(crate::config::Config::parse("blocked_apps = diario")));
+            let bench = bench();
+            assert!(!is_grey(original(&bench.image())));
+            {
+                let mut phone = bench.fake.phone();
+                phone.install_untold("com.apple.journal", "Diario");
+                phone.open("com.apple.journal");
+                phone.show(vec![Item::button("Bank", DONE)]);
+            }
+            bench.until(|b| b.frames.latest().is_some_and(|frame| is_grey(original(&frame))));
+            assert!(!bench.has_been_seen(colour("Bank")));
+            // The icons can be seen.
+            bench.fake.phone().open(HOME);
+            bench.until(|b| b.frames.latest().is_some_and(|frame| !is_grey(original(&frame))));
+        });
     }
 
     /// Its picture comes, and it is in no list. An app that starts can say nothing of itself for seconds.

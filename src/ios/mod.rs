@@ -9,7 +9,7 @@ pub mod key;
 mod microphone;
 pub mod panel;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod words;
 
 use std::path::PathBuf;

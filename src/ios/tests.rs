@@ -1650,6 +1650,51 @@ fn an_app_can_be_put_off_limits_by_its_name_and_it_can_be_taken_away() {
     });
 }
 
+/// Nor is it seen, from the first picture on. Those of Apple are told by their identifiers, but not by the person.
+#[test]
+fn one_that_is_put_off_limits_by_its_name_is_never_seen() {
+    alone("ios::tests::one_that_is_put_off_limits_by_its_name_is_never_seen", || {
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let its = sent.clone();
+        let openai = OpenAi::start(true, move |body| match body["type"].as_str() {
+            Some("response.create") => {
+                its.lock().unwrap().push(body.to_string());
+                reply_events("resp_1", "answer Yes")
+            }
+            _ => Vec::new(),
+        });
+        let settings = format!("api_url = {}\nmemory = no\nblocked_apps = diario, Cáudal\n", openai.base);
+        let app = App::closed(&settings, |phone| {
+            // An iPhone does not tell of all the apps that it has.
+            for (id, name) in [("com.apple.journal", "Diario"), ("com.example.two", "Caudal"), ("com.example.pueblo", "Banco del Pueblo")] {
+                phone.install_untold(id, name);
+            }
+        });
+        std::fs::write(app.folder.join("key.txt"), "sk-not-a-real-key").unwrap();
+        app.fake.link(&app.folder);
+        app.phone().open("com.apple.journal");
+        app.phone().open(OWN);
+        app.start();
+        app.until("the hand", |told| told["what"] == "hand" && told["ready"] == true);
+        let picture_of = |id: &str| {
+            for id in [id, OWN] {
+                app.phone().open(id);
+                // iOS tells the app that it is in front.
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            sent.lock().unwrap().clear();
+            app.mark();
+            ask(json!({"what": "task", "text": format!("What does it say in {id}")}));
+            app.shows("Answer");
+            let sent = sent.lock().unwrap().join("");
+            sent.split("data:image/jpeg;base64,").nth(1).expect("a picture is sent").split('"').next().unwrap().to_string()
+        };
+        // All of them are the same grey, and this one is known without being told.
+        let [diary, two, bank, notes] = ["com.apple.journal", "com.example.two", "com.example.pueblo", NOTES].map(picture_of);
+        assert_eq!([diary == bank, two == bank, notes == bank], [true, true, false]);
+    });
+}
+
 /// iOS gives an app its texts in the first of the languages of the person that it has, and that may not be the one of the phone.
 #[test]
 fn it_talks_as_the_app_and_hears_as_the_phone() {
