@@ -21,7 +21,7 @@ use crate::openai::reply::error;
 use crate::openai::voice::{VoiceEvent, VoiceStatus};
 use crate::run::Run;
 use crate::run::hold::TalkKeyEvent;
-use crate::run::hud::{Hud, Phase, Tone, half_done};
+use crate::run::hud::{DONE_MS, Hud, Phase, Tone, half_done};
 
 /// What the capsule displays.
 #[derive(Clone, Debug, PartialEq)]
@@ -673,7 +673,7 @@ impl Shell {
 
     fn show(&self, s: &mut State) {
         // The capsule of a computer has taken it away by itself, and what comes now is about something else. In a phone it stays.
-        if now_ms() - s.done_at >= crate::capsule::DONE_MS && !crate::phone::is_here() {
+        if now_ms() - s.done_at >= DONE_MS && !crate::phone::is_here() {
             s.hud.put_done_away();
         }
         s.shown += 1;
@@ -1542,7 +1542,7 @@ mod tests {
         let voice = listening(&s);
         let five_seconds_later = |screen: Screen| {
             let mut said = Said::new(View::of(screen, Rect::new(0.0, 0.0, 1920.0, 1080.0)), 0.0);
-            said.say(View::back_to_ready, crate::capsule::DONE_MS);
+            said.say(View::back_to_ready, DONE_MS);
             // Nobody has the pointer on it.
             (said.view.title.clone(), said.view.tone, said.view.active, said.view.gate, said.is_open(60_000.0))
         };
@@ -1559,7 +1559,7 @@ mod tests {
     /// The capsule has taken it away by itself after a while. A setting says nothing of the last task, and still less «Forget it all».
     #[test]
     fn what_was_said_of_a_task_does_not_come_back_with_a_setting() {
-        use crate::capsule::{DONE_MS, Said, View};
+        use crate::capsule::{Said, View};
         use crate::core::geometry::Rect;
         let display = Rect::new(0.0, 0.0, 1920.0, 1080.0);
         let settings: [(&str, fn(&Shell)); 3] =

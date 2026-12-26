@@ -5,6 +5,9 @@ use crate::core::event::{Event, EventKind};
 use crate::core::rejection::Rejection;
 use crate::locale::ui;
 
+/// «Done» stays for a while in the capsule of a computer, then goes back to «Ready».
+pub const DONE_MS: f64 = 5_000.0;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
     Ready,

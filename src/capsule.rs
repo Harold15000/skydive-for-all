@@ -6,10 +6,9 @@ use crate::app::Screen;
 use crate::companion::{self, Companion, GateState, Picture};
 use crate::core::geometry::Rect;
 use crate::locale::ui;
+pub use crate::run::hud::DONE_MS;
 use crate::run::hud::Tone;
 
-/// «Done» stays for a while, then goes back to «Ready».
-pub const DONE_MS: f64 = 5_000.0;
 /// What it says at rest, before it closes.
 const HINT_MS: f64 = 5_000.0;
 /// And how long it takes to close when the pointer leaves it.
