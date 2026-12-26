@@ -24,6 +24,8 @@ const NEXT: f64 = 100.0;
 /// If it has gone, this much of what was around it has gone too. And with this much of it where it was, nothing has.
 const WITH_IT: f64 = 0.3;
 const STILL: f64 = 0.8;
+/// If what is written in a place looks this much like what was, it is the same.
+const WRITTEN: f64 = 0.7;
 /// In points: less than this, in all of a row, can be a caret that blinks.
 const CARET: f64 = 3.0;
 /// The row of a list that is under the pointer, or that is chosen, is this much darker or brighter than the others, at the most.
@@ -133,7 +135,12 @@ impl Known {
         // If the page has moved, that is another one. If only that place has changed, it may be the same one with another look.
         let next = NEXT * self.point;
         let [up, down, ..] = self.around(&now, FAINT, next, 3.0 * next);
-        let has_moved = up.max(down) >= SOME && rest.is_none_or(|like| like < STILL);
+        // Something may have come out at one side of it, or gone, and there it is, in other colours or underlined.
+        let is_beside = || {
+            let [above, below, ..] = self.around(&now, FAINT, 0.0, AROUND * self.point);
+            above.min(below) < SOME && self.own.inside.written(&*image) >= WRITTEN
+        };
+        let has_moved = up.max(down) >= SOME && rest.is_none_or(|like| like < STILL) && !is_beside();
         if is_empty() || print.is_some() && has_moved { Whereabouts::Gone } else { Whereabouts::Changed }
     }
 
@@ -360,6 +367,21 @@ impl Patch {
         all.filter(move |by| by.abs() >= least).filter(may_be).filter(|by| self.is_at(image, (0, *by))).filter(is_new)
     }
 
+    /// How much what is written there now looks like what was, from 0 to 1, whatever the colours are: light on dark is the same as dark on
+    /// light.
+    fn written(&self, image: &impl Light) -> f64 {
+        let both = || {
+            let seen = self.px.iter().enumerate().filter(|(_, was)| **was != 0);
+            seen.filter_map(|(i, was)| Some((f64::from(*was), f64::from(self.now(image, i, (0, 0))?))))
+        };
+        let (n, a, b) = both().fold((0.0, 0.0, 0.0), |(n, a, b), (was, is)| (n + 1.0, a + was, b + is));
+        let (a, b) = (a / f64::max(n, 1.0), b / f64::max(n, 1.0));
+        let (all, of_was, of_is) = both()
+            .map(|(was, is)| (was - a, is - b))
+            .fold((0.0, 0.0, 0.0), |(all, x, y), (was, is)| (all + was * is, x + was * was, y + is * is));
+        if of_was * of_is > 0.0 { (all / (of_was * of_is).sqrt()).abs() } else { 0.0 }
+    }
+
     /// In how many of its columns something is not as it was.
     fn columns_changed(&self, image: &Bgra, lit: i32) -> usize {
         let mut columns: Vec<i32> = self.changed(image, (0, 0), lit).map(|i| i as i32 % self.w).collect();
@@ -393,7 +415,7 @@ impl Patch {
 
 #[cfg(test)]
 mod tests {
-    use super::super::print::tests::{page, paint};
+    use super::super::print::tests::{fill, page, paint};
     use super::*;
 
     const DISPLAY: Rect = Rect::new(0.0, 0.0, 1280.0, 720.0);
@@ -650,5 +672,57 @@ mod tests {
         let cover = Cover { area: ours, px, across };
         let known = Known::of(LINE, &seen(&at(then, 1.0), Some(cover)), None);
         assert_eq!(known.place_in(&at(page(1280, 720, 48, 1), 2.0)), Whereabouts::Moved(Point::new(0.0, -48.0)));
+    }
+
+    /// The card with what there is behind a link, or a menu, over the page.
+    fn opens(image: &mut Bgra, at: Rect) {
+        fill(image, at.inset(-1.0), [190; 3]);
+        paint(image, at, (at.x as i32 - 30, at.y as i32), 40);
+        fill(image, Rect { h: at.h / 3.0, ..at.inset(12.0) }, [120, 90, 60]);
+    }
+
+    /// A page with a link, that is underlined under the pointer, and a card comes out above it.
+    fn link(is_open: bool) -> Bgra {
+        let mut image = page(1280, 720, 0, 3);
+        if is_open {
+            fill(&mut image, Rect::new(302.0, 311.0, 256.0, 2.0), [160, 60, 20]);
+            opens(&mut image, Rect::new(290.0, 24.0, 340.0, 260.0));
+        }
+        image
+    }
+
+    /// A page with a bar of menus at the top. The third one, if it is open, is in white on blue.
+    fn bar(is_open: bool) -> Bgra {
+        let mut image = page(1280, 720, 0, 3);
+        fill(&mut image, Rect::new(0.0, 0.0, 1280.0, 60.0), [245; 3]);
+        for i in 0..8 {
+            let x = 60.0 + 130.0 * f64::from(i);
+            let (ground, ink) = if is_open && i == 2 { ([200, 90, 20], [255; 3]) } else { ([245; 3], [40; 3]) };
+            fill(&mut image, Rect::new(x, 14.0, 110.0, 32.0), ground);
+            for k in 0..9 {
+                let at = x + 16.0 + 8.0 * f64::from(k);
+                fill(&mut image, Rect::new(at, 24.0, 2.0, 12.0), ink);
+                fill(&mut image, Rect::new(at, 24.0 + f64::from((k * 5 + 3 * i) % 10), 5.0, 2.0), ink);
+            }
+        }
+        if is_open {
+            opens(&mut image, Rect::new(320.0, 62.0, 560.0, 330.0));
+        }
+        image
+    }
+
+    /// The pointer stays on a link that they have gone round, and a card comes out, or it goes from a menu that was open. It may be
+    /// another one, but it has not gone.
+    #[test]
+    fn what_looks_another_way_under_the_pointer_has_not_gone() {
+        let goes = |area: Rect, then: Bgra, now: Bgra| Known::of(area, &seen(&at(then, 1.0), None), None).place_in(&at(now, 2.0));
+        let (on_link, on_bar) = (Rect::new(300.0, 292.0, 260.0, 22.0), Rect::new(318.0, 12.0, 114.0, 36.0));
+        assert_eq!(goes(on_link, link(false), link(true)), Whereabouts::Changed);
+        assert_eq!(goes(on_link, link(true), link(false)), Whereabouts::Changed);
+        assert_eq!(goes(on_bar, bar(true), bar(false)), Whereabouts::Changed);
+        assert_eq!(goes(on_bar, bar(false), bar(true)), Whereabouts::Changed);
+        // With other words in its place, it has.
+        assert_eq!(goes(on_link, link(false), page(1280, 720, 48, 3)), Whereabouts::Moved(Point::new(0.0, -48.0)));
+        assert_eq!(goes(on_link, link(false), page(1280, 720, 1_200, 3)), Whereabouts::Gone);
     }
 }
