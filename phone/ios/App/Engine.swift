@@ -55,6 +55,8 @@ final class Engine {
     @ObservationIgnored private var isInFront = false
     /// It has been asked to listen from outside of the app, and is seeing whether it can.
     @ObservationIgnored private var isComing = false
+    /// How many times they have stopped it or have taken the phone back. What was still getting ready to listen, or to be sent, does not go on.
+    @ObservationIgnored private var stops = 0
     /// How many times it has done it.
     @ObservationIgnored private var times = 0
     /// It has known by itself that they had finished, and what they said is still to come: until then it says that it listens.
@@ -123,7 +125,7 @@ final class Engine {
         // Out of sight there is no finger on the drop, and whoever opens it takes the phone back. Who leaves goes to where it is to act, and goes on
         // talking.
         release(isCancelled: true)
-        if isIt { hang(isCancelled: true) } else { news = nil }
+        if isIt { drop() } else { news = nil }
         order(["what": "front", "is": isIt])
         live.front(isIt)
         guard isIt else { return }
@@ -143,7 +145,7 @@ final class Engine {
             Task { await askToHear() }
             return
         }
-        hang(isCancelled: true)
+        drop()
         (isHeld, news) = (true, nil)
         order(["what": "talk", "is": "pressed"])
     }
@@ -155,17 +157,17 @@ final class Engine {
         order(["what": "talk", "is": isCancelled ? "cancelled" : "released"])
     }
 
-    /// Also what is being said, if the drop is held by another finger or by VoiceOver, or nobody holds it.
+    /// Also what is being said, or is about to be, if the drop is held by another finger or by VoiceOver, or nobody holds it.
     func stop() {
         release(isCancelled: true)
-        hang(isCancelled: true)
+        drop()
         order(["what": "stop"])
     }
 
     /// iOS has given the microphone to something else, such as a call. Nobody has turned it off, and whoever is in another app is told.
     func deafen() {
         release(isCancelled: true)
-        hang(isCancelled: true)
+        drop()
         order(["what": "deafened"])
     }
 
@@ -173,7 +175,9 @@ final class Engine {
 
     /// Hands-free, on or off. Only its button turns it on: whoever asks for anything else has not asked to be heard until they turn it off.
     func listen(_ isOn: Bool) async {
+        let turn = stops
         if isOn { await askToHear() }
+        guard turn == stops else { return }
         order(["what": "listen", "is": isOn])
     }
 
@@ -207,30 +211,33 @@ final class Engine {
         guard !isHeld, !isComing, doing.face != .listening, Date.now.timeIntervalSince(finished) > Engine.isTheSame else { return nil }
         isComing = true
         defer { isComing = false }
-        let isBusy = doing.open
-        if let why = await lacks(toHear: true) { return Missed(why: why, isBusy: isBusy) }
+        let (isBusy, turn) = (doing.open, stops)
+        let lacking = await lacks(toHear: true)
+        guard turn == stops else { return nil }
+        if let lacking { return Missed(why: lacking, isBusy: isBusy) }
         let here = Missed(why: String(localized: "iOS does not let it listen from outside of the app. Here it can: talk."), isBusy: isBusy)
         // First what there is to see of it: iOS takes the sound away from who listens there without it. In the app there is no need, and it is the
         // engine who asks for the sound, as with the drop: it says what is wrong if it does not get it.
         live.call(Doing(title: String(localized: "Listening"), face: .listening, active: true, open: true))
-        if !isInFront {
-            guard live.isThere, await Sound.isGiven() else {
-                live.hang(isAwaited: false)
-                return here
-            }
-        }
-        // They have opened it in the meantime, and talk to it there.
-        guard !isHeld, !doing.handsFree else {
+        var isGiven = false
+        if !isInFront, live.isThere { isGiven = await Sound.isGiven() }
+        // They have stopped it in the meantime, or they have opened it and talk to it there.
+        guard turn == stops, !doing.handsFree else {
             live.hang(isAwaited: false)
+            if isGiven { await giveBack() }
             return nil
+        }
+        guard isGiven || isInFront else {
+            live.hang(isAwaited: false)
+            return here
         }
         isCalled = true
         let before = doing
         if let why = await answer(["what": "talk", "is": "pressed"]).why {
             isCalled = false
             live.hang(isAwaited: false)
-            await Sound.giveBack()
-            return Missed(why: why, isBusy: isBusy)
+            await giveBack()
+            return turn == stops ? Missed(why: why, isBusy: isBusy) : nil
         }
         guard await follow() else {
             hang(isCancelled: true)
@@ -243,14 +250,16 @@ final class Engine {
 
     /// What they have said to Siri, or written in a shortcut. Why it cannot be, if it cannot.
     func ask(_ task: String) async -> Missed? {
-        let isBusy = doing.open
-        if let why = await lacks(toHear: false) { return Missed(why: why, isHeard: false, isBusy: isBusy) }
+        let (isBusy, turn) = (doing.open, stops)
+        let lacking = await lacks(toHear: false)
+        guard turn == stops else { return nil }
+        if let lacking { return Missed(why: lacking, isHeard: false, isBusy: isBusy) }
         live.call(Doing(title: String(localized: "One moment…"), face: .thinking, active: true, open: true))
         let why = await answer(["what": "task", "text": task]).why
         // Until the engine says that it has something to do, nothing else keeps there what there is to see of it.
-        if why == nil { await wait(2) { self.doing.open } }
-        live.hang(isAwaited: why == nil)
-        return why.map { Missed(why: $0, isHeard: false, isBusy: isBusy) }
+        if why == nil { await wait(2) { self.doing.open || turn != self.stops } }
+        live.hang(isAwaited: why == nil && turn == stops)
+        return turn == stops ? why.map { Missed(why: $0, isHeard: false, isBusy: isBusy) } : nil
     }
 
     /// In the app what could not be out of it. It is said why, and whoever wanted to talk is heard here as they would have been there: until they
@@ -261,9 +270,11 @@ final class Engine {
         // To open the app ends what was being said, and this comes after it.
         await wait(2) { self.isInFront }
         if isHeard == nil {
+            let turn = stops
             await askToHear()
             // That was why.
             news = nil
+            guard turn == stops else { return }
         }
         if let still = await call() { tell(still.why) }
     }
@@ -277,6 +288,18 @@ final class Engine {
         isCalled = false
         order(["what": "talk", "is": isCancelled ? "cancelled" : "released"])
         live.hang(isAwaited: !isCancelled)
+    }
+
+    /// Nor does what was still getting ready: whoever waits for something before listening, or before sending a task, looks at `stops` afterwards.
+    private func drop() {
+        stops += 1
+        hang(isCancelled: true)
+        if isComing { live.drop() }
+    }
+
+    /// The sound that iOS had given to listen. Not from under who talks to it in the app by now.
+    private func giveBack() async {
+        if !isHeld, !doing.handsFree { await Sound.giveBack() }
     }
 
     /// Hears when they have finished. It comes back once it is known whether iOS lets it listen here.

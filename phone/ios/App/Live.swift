@@ -79,6 +79,12 @@ final class Live {
         show()
     }
 
+    /// They have stopped it before it began: nothing of it stays, and what there was before is not news again.
+    func drop() {
+        (first, isCalled, isAwaited) = (nil, false, false)
+        if doing.open { show() } else { end(.immediate) }
+    }
+
     func follow(_ now: Doing) {
         let now = now.short
         guard now != doing else { return }
