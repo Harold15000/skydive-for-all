@@ -176,14 +176,16 @@ impl Unchecked {
             // They can be talking meanwhile.
             return Some(if says_it { words::checking(screen, ui()) } else { screen.clone() });
         }
+        let done = self.done.take();
+        // To stop it, or to ask for something else, ends the check with the same words as if it had seen that it was so. That is what comes now.
+        if screen.unseen && says_it {
+            return None;
+        }
         let has_ended = was.is_some_and(|was| was.told && was.title == screen.title);
-        let Some(done) = self.done.take().filter(|_| has_ended) else { return Some(screen.clone()) };
-        // To stop it, or to ask for something else, ends the check with the same words as if it had seen that it was so.
-        match (screen.unseen, says_it) {
-            (true, true) => None,
-            (true, false) | (false, true) => Some(screen.clone()),
+        match done.filter(|_| has_ended && !screen.unseen && !says_it) {
             // They pressed the button and said nothing, and it has not been told yet.
-            (false, false) => Some(Screen { told: false, hands_free: screen.hands_free, lost: screen.lost.clone(), ..done }),
+            Some(done) => Some(Screen { told: false, hands_free: screen.hands_free, lost: screen.lost.clone(), ..done }),
+            None => Some(screen.clone()),
         }
     }
 }

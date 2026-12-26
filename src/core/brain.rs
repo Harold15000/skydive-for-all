@@ -1292,8 +1292,11 @@ if it is still to be done, or end the task."
             self.gate.advance(false, true);
         }
         if s.told.is_some() {
-            // There is nothing left to stop. If it is the model that leaves the check, nobody else is going to say how that ended.
-            if reason == Rejection::CancelledByUser {
+            // There is nothing left to stop. If it is the model that leaves the check, or the app is put on hold, nobody else is going to say
+            // how that ended.
+            if matches!(reason, Rejection::CancelledByUser | Rejection::AppPaused) {
+                self.replan(s, "told");
+                self.command_cancel.store(true, Ordering::SeqCst);
                 self.conclude_unchecked(s);
             } else {
                 self.end_told(s);

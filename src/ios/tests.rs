@@ -502,6 +502,25 @@ fn a_check_that_the_model_leaves_is_not_said_to_be_done_and_ends() {
     });
 }
 
+/// Put on hold it is left as well, and nobody goes back to it afterwards.
+#[test]
+fn nor_is_one_that_was_left_to_put_the_app_on_hold() {
+    alone("ios::tests::nor_is_one_that_was_left_to_put_the_app_on_hold", || {
+        let openai = openai_that(vec!["click 340 82\ndone It is sent"], |_, _| Vec::new());
+        let app = App::that_hears(&openai);
+        checks(&app);
+        let hold = |is: bool| ask(json!({"what": "change", "name": "paused", "value": is}));
+        assert_eq!(hold(true)["settings"]["app"]["paused"], true);
+        app.until("that it is on hold", |told| told["paused"] == true);
+        assert_eq!(app.logged("task_ended").len(), 1);
+        assert_eq!(hold(false)["settings"]["app"]["paused"], false);
+        std::thread::sleep(Duration::from_millis(500));
+        let last = ask(json!({"what": "screen"}));
+        assert_eq!((&last["title"], &last["paused"], &last["open"]), (&json!("Sent · unverified"), &json!(false), &json!(false)), "{last:#}");
+        assert!(!titles(&app).contains(&"Done".into()), "{:?}", titles(&app));
+    });
+}
+
 /// Nobody else is going to say how that one ended.
 #[test]
 fn if_nothing_is_said_over_a_check_it_says_that_it_is_done_afterwards() {
