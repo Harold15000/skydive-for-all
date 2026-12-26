@@ -103,7 +103,12 @@ pub fn goes_by_its_name(id: &str) -> bool {
 
 /// Whether one of the lines of `blocked_apps` is this app. Whoever has only the phone knows what is written under the icon, and not the identifier.
 fn is_put(id: &str, name: &str) -> bool {
-    crate::config::current().blocked_apps.iter().any(|line| calls(line, id, name))
+    put_as(id, name).is_some()
+}
+
+/// The line of `blocked_apps` that is this app, as the person wrote it.
+pub fn put_as(id: &str, name: &str) -> Option<String> {
+    crate::config::current().blocked_apps.iter().find(|line| calls(line, id, name)).cloned()
 }
 
 /// By its name, its identifier or any of the names that open it: the ones of Apple in other languages, and the ones that people give to the rest.
@@ -273,8 +278,9 @@ fn is_theirs(lineage: &[Element], app: &str, is_doubt_enough: bool) -> bool {
     if SELLS_NOTHING.contains(&app.as_str()) {
         return false;
     }
-    let sends_a_car = SEND_A_CAR.contains(&app.as_str());
-    if sends_a_car && calls_a_car(lineage) {
+    let named = lineage.iter().find(|e| !e.label.is_empty());
+    let price = named.filter(|e| pays::is_a_price(&e.label));
+    if SEND_A_CAR.contains(&app.as_str()) && (price.is_some() && is_doubt_enough || calls_a_car(lineage)) {
         return true;
     }
     // What a button says as the row that it is in is the name of the row, and that can be a thing to do or the title of a song.
@@ -287,8 +293,6 @@ fn is_theirs(lineage: &[Element], app: &str, is_doubt_enough: bool) -> bool {
     }
     // In many apps, and in the pages, a button is only a text or a picture that can be touched. What something costs, in what says that and more, is
     // of what it is in, unless that pays it or is the whole page. A button can be the one that sells it, and it says so with a word that is not known.
-    let named = lineage.iter().find(|e| !e.label.is_empty());
-    let price = named.filter(|e| !sends_a_car && pays::is_a_price(&e.label));
     let around = price.and_then(|price| lineage.iter().find(|e| e.label != price.label && e.label.contains(&price.label)));
     let is_a_button = |e: &Element| matches!(e.role.as_str(), "Button" | "MenuItem" | "Slider");
     let sold = around.filter(|e| !is_page(e) && !is_a_button(e) && !pays::is_known_to_pay(&e.label));
@@ -648,6 +652,9 @@ Trabajo|Familia|Finanzas|Viajes|Juegos|Compras|Work|Travel|Family|Shopping|Finan
         assert!(is_only_for_the_user(&price("Comfort, 12,50 €, 4 min"), "com.ubercab.UberClient"));
         assert!(!is_only_for_the_user(&price("Table lamp, 12,50 €"), SHOP));
         assert!(!is_only_for_the_user(&[at("Text", "Comfort"), at("ListItem", "Comfort, 12,50 €, 4 min")], "com.ubercab.UberClient"));
+        for role in ["Image", "Button", "ListItem", "CheckBox", "RadioButton", "TabItem"] {
+            assert!(is_only_for_the_user(&[at(role, "12 €"), at("Group", "Green 12 €")], "com.ubercab.UberClient"), "{role}");
+        }
     }
 
     /// Return presses the button that sends the page.

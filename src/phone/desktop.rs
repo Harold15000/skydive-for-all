@@ -438,7 +438,9 @@ impl Desktop for PhoneDesktop {
         let app = apps::find(name, &self.link.apps().unwrap_or_default())?;
         // From here on the core knows it too, and refuses it.
         guard::is_off_limits(&app.id, &app.name);
-        Some(AppLaunch { name: app.name, process: Some(app.id.to_lowercase()), launch: app.id, window: None, only: None })
+        // On a computer the core only knows the lines of the person, and not that they are other names of what is under this icon.
+        let name = guard::put_as(&app.id, &app.name).unwrap_or(app.name);
+        Some(AppLaunch { name, process: Some(app.id.to_lowercase()), launch: app.id, window: None, only: None })
     }
 
     fn takes_links(&self) -> bool {
@@ -1051,6 +1053,23 @@ mod with_a_phone {
         bench.does("click 200 222");
         assert_eq!(bench.run("click_when Abonar 25 €").reason(), Some(Rejection::SecureField));
         assert_eq!(bench.done(), ["tap Continue"]);
+    }
+
+    /// Whoever has it on a computer writes there the name that they know, and it can be another one under the icon.
+    #[test]
+    fn one_that_the_person_puts_off_limits_is_not_opened_by_another_of_its_names() {
+        // That list is of the whole process.
+        crate::ios::tests::alone("phone::desktop::with_a_phone::one_that_the_person_puts_off_limits_is_not_opened_by_another_of_its_names", || {
+            crate::core::safety::block_also(&["WhatsApp Business".into(), "Twitter".into()]);
+            crate::config::set_current(std::sync::Arc::new(crate::config::Config::parse("blocked_apps = WhatsApp Business, Twitter")));
+            let mut bench = bench_with(|phone| {
+                phone.install("net.whatsapp.WhatsAppSMB", "WA Business");
+                phone.install("com.atebits.Tweetie2", "X");
+            });
+            for line in ["open_app WhatsApp", "open_app WA Business", "open_app X", "open_app Twitter"] {
+                assert_eq!((bench.run(line).reason(), bench.done()), (Some(Rejection::BlockedApp), vec![]), "{line}");
+            }
+        });
     }
 
     /// It covers what the model saw at the bottom, and a key would write one more letter.

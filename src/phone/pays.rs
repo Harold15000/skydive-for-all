@@ -101,7 +101,19 @@ const CALLS_THERE: Words = &[
     "reserve", "schedule", "accept", "hail", "confirme", "solicite", "pida", "reserva", "programar", "programa", "aceptar", "acepta", "commandez",
     "confirmez", "reservez", "demander", "demandez", "programmer", "programmez", "accepter", "acceptez", "reservieren", "anfordern", "vorbestellen",
     "annehmen", "akzeptieren", "programma", "accetta", "chame", "peca", "agendar", "agende", "aceitar", "aceite",
+    // The same, as it is said to somebody or of oneself.
+    "rebook", "reservalo", "pidelo", "pidalo", "programe", "acepte", "pede", "chama", "valider", "validez", "valide", "commande",
+    "demande", "programme", "accepte", "planifier", "planifiez", "bestatige", "bestelle", "bestell", "buche", "reserviere", "anfragen", "akzeptiere",
+    "vorbuchen", "confermare", "confermo", "richiedere", "chiedi", "prenotare", "ordinare", "accettare", "programmare",
 ];
+/// Some of them are the name of a place too: «Restaurante La Reserva», «Calle del Aceite». They ask for a car where an order goes, at the beginning or
+/// after «and», «to» or «make».
+const NAMES_TOO: Words = &["reserve", "reserva", "aceite", "programa", "programma", "programme", "valide", "commande", "demande", "peca"];
+/// What is sent there: «Enviar solicitud».
+const ASKED: Words = &["solicitud", "solicitacao", "pedido", "demande", "anfrage", "richiesta"];
+/// These call a car there with the word of one, and in another app they can be of a phone.
+const HAILS_THERE: Words = &["llama", "llame", "appelez", "appelle", "ruf", "rufe", "chame", "chiamare"];
+const CARS: Words = &["cab", "car", "coche", "carro", "voiture", "auto", "macchina"];
 /// And there, to look for one of these is to call them.
 const FINDS: Words = &[
     "find", "buscar", "busca", "encontrar", "encuentra", "trouver", "trouvez", "chercher", "finden", "suchen", "trova", "cerca", "procurar", "procure",
@@ -393,11 +405,35 @@ fn is_undone(words: &[&str]) -> bool {
 /// Whether it may call a car, in an app where one comes as soon as it is asked for: there, the last button of all may only say «Confirm», or
 /// «Request Comfort». Before it says how it is undone, it asks for it: «Confirm Comfort, free cancellation».
 pub fn is_to_call(label: &str) -> bool {
-    let all = said(label);
-    let asks = all.iter().map(String::as_str).filter(|w| !is_of_a_price(w)).take_while(|w| !undoes(w)).take(MOST_WORDS);
-    let asks: Vec<&str> = asks.collect();
-    let has = |list: Words| asks.iter().any(|w| list.contains(w));
-    has(CALLS) || has(CALLS_THERE) || (has(HAILS) && has(RIDES)) || (has(FINDS) && has(DRIVERS))
+    // Each word, and whether it begins what is said there: «Comfort, 4 min, reserve».
+    let mut asks: Vec<(String, bool)> = Vec::new();
+    for part in label.split([',', ';', ':', '·', '•', '|', '(', ')', '–', '—', '\n']) {
+        let part: Vec<String> = said(part).into_iter().filter(|w| !is_of_a_price(w)).collect();
+        if is_to_cancel(&part) {
+            continue;
+        }
+        let is_undone = part.iter().any(|w| undoes(w));
+        asks.extend(part.into_iter().take_while(|w| !undoes(w)).enumerate().map(|(at, w)| (w, at == 0)));
+        if is_undone {
+            break;
+        }
+    }
+    asks.truncate(MOST_WORDS);
+    let has = |list: Words| asks.iter().any(|(w, _)| list.contains(&w.as_str()));
+    let is_an_order = |at: usize| asks[at].1 || [NOW, JOINS, MAKES, ENDS].iter().any(|list| list.contains(&asks[at - 1].0.as_str()));
+    let is_to_ask = |at: usize| CALLS_THERE.contains(&asks[at].0.as_str()) && (!NAMES_TOO.contains(&asks[at].0.as_str()) || is_an_order(at));
+    has(CALLS)
+        || (0..asks.len()).any(is_to_ask)
+        || (has(MAKES) && has(ASKED))
+        || ((has(HAILS) || has(HAILS_THERE)) && (has(RIDES) || has(CARS)))
+        || (has(FINDS) && (has(DRIVERS) || has(RIDES) || has(CARS)))
+}
+
+/// «Confirm cancellation»: what is confirmed is that none comes.
+fn is_to_cancel(part: &[String]) -> bool {
+    const CONFIRMS: Words = &["confirm", "confirmar", "confirma", "confirme", "confirmer", "confirmez", "conferma", "confermare", "confermo"];
+    let mut rest = part.iter().map(String::as_str).skip_while(|w| CONFIRMS.contains(w)).skip_while(|w| SMALL.contains(w));
+    part.first().is_some_and(|w| CONFIRMS.contains(&w.as_str())) && rest.next().is_some_and(|w| ["cancel", "anul", "annul"].iter().any(|undo| w.starts_with(undo)))
 }
 
 /// The same as `is_to_pay`, and it says nothing else: «Pay now» and not «Pay the rent», which can be what somebody has written.
@@ -461,14 +497,21 @@ Buscar conductor|Buscar un conductor|Encontrar conductor|Buscar ofertas|Aceptar|
 Commander Berline|Commandez|Confirmer|Confirmez|Réserver|Réservez|Demander une course|Programmer|Accepter|Trouver un chauffeur|Appeler un taxi
 Comfort bestellen|Bestätigen|Buchen|Reservieren|Comfort anfordern|Vorbestellen|Annehmen|Fahrer finden|Taxi rufen
 Conferma|Richiedi Comfort|Prenota|Ordina|Programma|Accetta|Trova un autista|Chiama un taxi
-Confirme a viagem|Solicitar|Chamar|Chame um carro|Peça já|Agendar|Agende|Aceitar|Encontrar motorista|Procurar motorista";
+Confirme a viagem|Solicitar|Chamar|Chame um carro|Peça já|Agendar|Agende|Aceitar|Encontrar motorista|Procurar motorista
+Rebook|Resérvalo|Programe su viaje|Acepte la oferta|Pede já|Chama já|Valider la course|Commande ton taxi|Demande une course|Accepte l'offre
+Fahrt anfragen|Jetzt anfragen|Bestätige deinen Abholort|Bestelle jetzt|Buche deine Fahrt|Reserviere jetzt|Confermare|Scorri per confermare
+Richiedere una corsa|Prenotare ora|Call a cab|Llama a un taxi|Appelez un taxi|Enviar solicitud|Envoyer la demande|Anfrage senden|Buscar taxi
+Comfort, 4 min, reserve|Comfort 4 min accept|Hacer reserva|Confirm, Cancel|Book return trip";
 
     const CALLS_NONE: &str = "
 Where to?|Choose Comfort|Comfort, 12,50 €, 4 min|Cancel request|Cancel|Back|Home|Search|Add stop|Set location on map|Activity|Account|Contact driver
 ¿A dónde vas?|Elegir Comfort|Cancelar solicitud|Cancelar|Atrás|Inicio|Buscar|Buscar destino|Añadir parada|Actividad|Cuenta|Casa|Trabajo|Efectivo
 Où allez-vous ?|Choisir Berline|Annuler la course|Retour|Accueil|Rechercher|Ajouter un arrêt|Compte
 Wohin?|Comfort wählen|Fahrt stornieren|Zurück|Suchen|Konto|Dove vuoi andare?|Scegli Comfort|Annulla|Indietro|Cerca
-Para onde?|Escolher Comfort|Cancelar viagem|Voltar|Procurar destino|Conta";
+Para onde?|Escolher Comfort|Cancelar viagem|Voltar|Procurar destino|Conta
+Restaurante La Reserva, Calle Mayor 3|Hotel Reserva del Higuerón, Fuengirola|Praia da Reserva, Rio de Janeiro|Calle del Aceite 5, Cádiz
+Federal Reserve Bank of New York|La Réserve Paris, Avenue Gabriel|Contact driver|Llamar al conductor
+Confirm cancellation|Confirmar cancelación|Confirmar la cancelación|Confirmar cancelamento|Confirmer l'annulation|Conferma annullamento";
 
     /// What it costs is not enough: it is the word that goes with it, and one that is in no list is taken for one that pays.
     #[test]
