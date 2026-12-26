@@ -44,6 +44,8 @@ cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 python3 packaging/test_installers.py
 python3 tools/test_documents.py
+python3 tools/test_first_line.py
+python3 tools/catalog/test_prove.py
 (cd sdk/python && python3 -m unittest discover -s tests)
 ```
 
@@ -99,7 +101,7 @@ Release 0.3.0 was built with Rust 1.99.1, and the one for macOS with Rust 1.100.
 | `src/win/`, `src/linux/`, `src/mac/` | Capture, input, windows, microphone and capsule of each system |
 | `src/phone/`, `src/ios/`, `phone/` | To [drive an iPhone](IPHONE.md): from the computer, the engine inside its own app, and what goes on the phone |
 | `src/companion.rs`, `src/capsule.rs` | The drop, with its light in each state, and what the capsules of the three systems share |
-| `src/locale.rs` | The texts of the app in each language |
+| `src/locale.rs`, `src/locale/` | The texts of the app in each language |
 | `packaging/`, `tools/` | The installers and the release |
 | `sdk/python/` | The Python SDK |
 
@@ -108,5 +110,7 @@ its commands.
 
 ## Add a language to the app
 
-Everything the app says is in `src/locale.rs`, in English, with its translations next to it. Add your language to `Locale`
-and the compiler will take you to each missing text. People can already talk to it in any language.
+What the app says is in English, with its translations next to it: in `src/locale.rs`, in `src/locale/panel.rs` for the settings
+and, for what is only said once, where it is said. Add your language to `Locale` and the compiler will take you to each missing
+text. The app of the iPhone has its own in the two `Localizable.xcstrings` of `phone/ios`. People can already talk to it in any
+language.

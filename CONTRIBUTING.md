@@ -14,7 +14,7 @@ A few rules of the code:
   to know what day and time it is.
 - Nothing the user says, types or sees goes to the logs: only times, sizes, fixed names, positions on the screen, shortcuts and
   names of apps.
-- What the model reads is in English. What the user reads is in `src/locale.rs`.
+- What the model reads is in English. What the user reads is in all the languages of `src/locale.rs`.
 - A change to the local API changes the app, `ctl`, the SDK and `docs/LOCAL-API.md` at the same time.
 
 By contributing you agree that your work is under the [MIT License](LICENSE).
