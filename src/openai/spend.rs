@@ -119,6 +119,11 @@ impl Spend {
 
     /// Whether more can be sent. Without knowing what has been spent there is no saying that the cap has not been reached.
     pub fn allow(&self) -> Result<(), ModelError> {
+        self.allow_after(0.0)
+    }
+
+    /// The same, with `sent` dollars that are not written down yet.
+    pub fn allow_after(&self, sent: f64) -> Result<(), ModelError> {
         let cap = self.cap();
         if cap <= 0.0 {
             return Ok(());
@@ -127,7 +132,7 @@ impl Spend {
         if count.is_partial {
             return Err(error("spend_unreadable"));
         }
-        if count.total >= cap { Err(error("budget_spent")) } else { Ok(()) }
+        if count.total + sent >= cap { Err(error("budget_spent")) } else { Ok(()) }
     }
 
     fn append(&self, mut entry: Value, usd: f64) -> f64 {

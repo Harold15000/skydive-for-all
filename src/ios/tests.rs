@@ -1214,6 +1214,38 @@ fn if_it_does_not_listen_any_more_it_says_so() {
     });
 }
 
+/// What is heard is paid for as well. With a higher limit it listens again.
+#[test]
+fn at_the_limit_it_does_not_listen_any_more_and_says_why() {
+    alone("ios::tests::at_the_limit_it_does_not_listen_any_more_and_says_why", || {
+        let openai = openai_that(Vec::new(), |_, _| Vec::new());
+        let app = App::that_hears_in(&openai, |phone| {
+            notes(phone);
+            let folder = std::env::temp_dir().join(format!("skydive-ios-{}", std::process::id()));
+            std::fs::write(folder.join("spend.jsonl"), "{\"usd\": 1.0}\n").unwrap();
+        });
+        let limit = |usd: f64| ask(json!({"what": "change", "name": "limit", "value": usd}));
+        ask(json!({"what": "listen", "is": true}));
+        assert_eq!(app.shows("Listening"), Value::Null);
+        limit(0.5);
+        let last = app.until("the end", |told| told["ends"] == 1);
+        assert_eq!((&last["hands_free"], &last["open"], &last["face"]), (&json!(false), &json!(false), &json!("worried")), "{last:#}");
+        assert_eq!((&last["title"], &last["detail"]), (&json!("Failed"), &json!("Spending limit reached. Raise it in Settings.")));
+        // Neither with a finger on the button.
+        app.mark();
+        ask(json!({"what": "talk", "is": "pressed"}));
+        ask(json!({"what": "talk", "is": "released"}));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(app.told().iter().all(|told| told["face"] != "listening"), "{:#?}", app.told());
+        limit(5.0);
+        ask(json!({"what": "listen", "is": true}));
+        assert_eq!(app.shows("Listening"), Value::Null);
+        std::thread::sleep(Duration::from_millis(300));
+        let last = ask(json!({"what": "screen"}));
+        assert_eq!((&last["title"], &last["hands_free"]), (&json!("Listening"), &json!(true)), "{last:#}");
+    });
+}
+
 /// A call takes the microphone away, and nobody has touched anything. What it was doing goes on.
 #[test]
 fn if_the_microphone_is_taken_away_it_says_so_too() {

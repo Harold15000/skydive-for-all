@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use crate::companion::{Companion, GateState};
 use crate::core::clock::now_ms;
 use crate::core::event::{Event, EventKind};
+use crate::core::model::ModelError;
 use crate::core::rejection::Rejection;
 use crate::core::talk::TalkGesture;
 use crate::live::Live;
@@ -194,6 +195,20 @@ fn heard_line(text: &str) -> String {
 
 fn voice_lost() -> &'static str {
     ui().text("Hands-free stopped. You can type the task.", "Manos libres se paró. Puedes escribir la tarea.")
+}
+
+/// What can be spent is over, for the voice and for the tasks.
+fn is_of_the_limit(e: &ModelError) -> bool {
+    matches!(e.code.as_str(), "budget_spent" | "spend_unreadable")
+}
+
+/// Nothing is heard any more. It is told as it is of a task, and not that this one can be typed. The one that is under way tells it by
+/// itself, when it asks for more.
+fn tell_the_limit(s: &mut State, e: &ModelError) {
+    let why = ui().message(&e.hint);
+    (s.heard, s.hands_free) = (None, false);
+    s.hud.voice(false);
+    if s.hud.is_active() { s.notice = Some(why.into()) } else { s.hud.fail(why) }
 }
 
 /// How a task ended, for whoever sent it from outside.
@@ -783,6 +798,14 @@ impl Shell {
                     "El micrófono no está disponible. Mira la privacidad del micrófono de Windows.",
                 )
                 .to_string(),
+            TalkKeyEvent::Failed(e) if is_of_the_limit(&e) => {
+                let mut s = self.lock();
+                if !self.is_paused() {
+                    tell_the_limit(&mut s, &e);
+                    self.show(&mut s);
+                }
+                return;
+            }
             TalkKeyEvent::Failed(e) => {
                 let why = if e.hint.is_empty() { &e.code } else { &e.hint };
                 let why = lang.message(why).trim_end_matches('.');
@@ -819,6 +842,7 @@ impl Shell {
                     s.hud.whole_words(text);
                 }
             }
+            VoiceEvent::Failed(e) if is_of_the_limit(e) => tell_the_limit(&mut s, e),
             VoiceEvent::Empty | VoiceEvent::Closed | VoiceEvent::Failed(_) => {
                 if s.heard.take().is_none() {
                     return;
@@ -959,6 +983,11 @@ impl Shell {
                     let mut s = shell.lock();
                     if s.hands_request == request && e.code != "cancelled" {
                         s.hands_free = false;
+                        s.hud.voice(false);
+                        if is_of_the_limit(&e) {
+                            tell_the_limit(&mut s, &e);
+                            return shell.show(&mut s);
+                        }
                         let lang = ui();
                         let why = if e.hint.is_empty() { &e.code } else { &e.hint };
                         let why = lang.message(why).trim_end_matches('.');
@@ -1399,6 +1428,51 @@ mod tests {
         assert_eq!(last(&seen).title, ui().text("Thinking", "Pensando"));
         s.event(&Event::new(EventKind::Finished, 1));
         assert_eq!((last(&seen).title.as_str(), last(&seen).tone), (ui().text("Done", "Hecho"), Tone::Success));
+    }
+
+    /// Hands-free on, and its microphone open.
+    fn listening(seen_by: &Arc<Shell>) -> impl Fn(VoiceStatus) {
+        let request = {
+            let mut s = seen_by.lock();
+            s.hands_free = true;
+            s.hands_request
+        };
+        seen_by.hands_free_status(VoiceStatus::Listening, request);
+        let shell = seen_by.clone();
+        move |status| shell.hands_free_status(status, request)
+    }
+
+    /// Neither typing nor talking again gets round it.
+    #[test]
+    fn when_the_limit_stops_the_voice_it_says_why() {
+        let why = Rejection::BudgetSpent.user_text(ui());
+        let spent = || crate::openai::reply::error("budget_spent");
+        // Turned off by it, with what it had begun to hear.
+        let (s, seen) = shell(true);
+        let voice = listening(&s);
+        voice(VoiceStatus::Speaking);
+        s.voice_event(&VoiceEvent::Partial("open the".into(), Some(1)));
+        s.voice_event(&VoiceEvent::Failed(spent()));
+        voice(VoiceStatus::Failed);
+        let shown = last(&seen);
+        assert_eq!((shown.title.as_str(), shown.detail.as_deref()), (ui().text("Failed", "Falló"), Some(why)));
+        assert!(!shown.hands_free && shown.gate == GateState::Worried);
+        // With the key, before it opens, also over an answer.
+        for answered in [false, true] {
+            let (s, seen) = shell(true);
+            if answered {
+                s.event(&Event::new(EventKind::Answered, 1).note("It is ten"));
+            }
+            s.talk_key(TalkKeyEvent::Failed(spent()));
+            assert_eq!(last(&seen).detail.as_deref(), Some(why), "answered: {answered}");
+        }
+        // A task that goes on says it by itself, when it asks for more.
+        let (s, seen) = shell(true);
+        let voice = listening(&s);
+        s.event(&Event::new(EventKind::Instruction, 1).note("open the calculator"));
+        s.voice_event(&VoiceEvent::Failed(spent()));
+        voice(VoiceStatus::Failed);
+        assert!(last(&seen).active, "it can still be stopped");
     }
 
     #[test]

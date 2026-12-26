@@ -7,7 +7,8 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::openai::fake::Fake;
-use crate::openai::fake_voice::{self, Mic, transcriber};
+use crate::openai::fake_voice::{self, Mic, late_transcriber, transcriber};
+use crate::openai::spend::AUDIO_SECOND;
 use crate::run::tests::until;
 
 #[derive(Default)]
@@ -208,12 +209,15 @@ struct Setup {
     events: Arc<Mutex<Vec<VoiceEvent>>>,
     sent: Arc<Mutex<Vec<Value>>>,
     spend: Arc<Spend>,
-    _fake: Fake,
+    fake: Fake,
 }
 
 impl Setup {
     fn new(texts: &[&str], finals: bool, options: VoiceOptions) -> Setup {
-        let (fake, sent) = transcriber(texts, finals);
+        Setup::over(transcriber(texts, finals), options, Spend::in_memory(0.0))
+    }
+
+    fn over((fake, sent): (Fake, Arc<Mutex<Vec<Value>>>), options: VoiceOptions, spend: Spend) -> Setup {
         let connect = fake_voice::connect(&fake);
         let target = Arc::new(Recorder::default());
         let mic = Arc::new(Mic::default());
@@ -224,9 +228,9 @@ impl Setup {
             on_event: Arc::new(move |e| seen.lock().unwrap().push(e)),
             on_level: Arc::new(|_| {}),
         };
-        let spend = Arc::new(Spend::in_memory(0.0));
+        let spend = Arc::new(spend);
         let input = VoiceInput::new(target.clone(), options, mic.clone(), connect, callbacks, Some(spend.clone()));
-        Setup { input, target, mic, events, sent, spend, _fake: fake }
+        Setup { input, target, mic, events, sent, spend, fake }
     }
 
     fn wait_event(&self, wanted: impl Fn(&VoiceEvent) -> bool) -> VoiceEvent {
@@ -242,6 +246,30 @@ impl Setup {
     fn kinds(&self) -> Vec<String> {
         self.sent.lock().unwrap().iter().map(|b| b["type"].as_str().unwrap_or("").to_string()).collect()
     }
+
+    fn audio_sent(&self) -> usize {
+        self.kinds().iter().filter(|k| *k == "input_audio_buffer.append").count()
+    }
+
+    /// From here on nothing else can be paid for. Returns what has been spent.
+    fn reach_the_limit(&self) -> f64 {
+        spend_it_all(&self.spend);
+        self.spend.total()
+    }
+
+    /// Why it ended.
+    fn failure(&self) -> String {
+        match self.wait_event(|e| matches!(e, VoiceEvent::Failed(_))) {
+            VoiceEvent::Failed(e) => e.code,
+            _ => unreachable!(),
+        }
+    }
+}
+
+fn spend_it_all(spend: &Spend) {
+    spend.set_cap(0.01);
+    spend.add_audio("gpt-live-transcribe", 200.0, None);
+    assert_eq!(spend.allow().unwrap_err().code, "budget_spent");
 }
 
 #[test]
@@ -337,6 +365,138 @@ fn hands_free_hears_each_sentence() {
     assert!(s.input.is_hands_free());
     s.input.finish();
     s.input.until_over();
+}
+
+/// With the talk key, and turning hands-free on.
+#[test]
+fn once_the_limit_is_reached_nothing_is_heard_until_it_is_higher() {
+    for hands_free in [false, true] {
+        let s = Setup::new(&["pon un vídeo"], true, VoiceOptions::default());
+        let spent = s.reach_the_limit();
+        s.input.keep_ready(|| true);
+        assert_eq!(s.input.start(hands_free).unwrap_err().code, "budget_spent", "hands-free: {hands_free}");
+        sleep_ms(100.0);
+        // Not even a connection.
+        let paths = s.fake.seen.paths.lock().unwrap().len();
+        assert_eq!((s.mic.opened.load(Ordering::SeqCst), paths, s.target.lines().len(), s.spend.total()), (0, 0, 0, spent));
+        // Higher, or with none, and without starting anything again.
+        s.spend.set_cap(if hands_free { 0.0 } else { 1.0 });
+        s.input.start(hands_free).unwrap();
+        s.mic.speak(0.4, true);
+        s.mic.speak(0.1, false);
+        s.input.finish();
+        s.target.wait_for("submit pon un vídeo");
+        s.input.abort();
+    }
+}
+
+/// What is said in the room, or on the television, was sent for as long as nobody turned it off.
+#[test]
+fn hands_free_turns_off_at_the_limit_and_says_why() {
+    let s = Setup::new(&["pon un vídeo", "hablan en la tele", "y siguen hablando"], true, VoiceOptions::default());
+    s.input.start(true).unwrap();
+    s.wait_event(|e| *e == VoiceEvent::Connected);
+    s.mic.speak(0.3, true);
+    s.mic.speak(0.1, false);
+    s.target.wait_for("submit pon un vídeo");
+    let (spent, sent) = (s.reach_the_limit(), s.audio_sent());
+    assert!(until(|| !s.mic.is_open()), "its microphone");
+    for _ in 0..2 {
+        s.mic.speak(0.3, true);
+        s.mic.speak(0.1, false);
+    }
+    assert_eq!((s.failure().as_str(), s.audio_sent() - sent, s.spend.total() - spent), ("budget_spent", 0, 0.0));
+    s.input.until_over();
+    // What was said before it goes on: nobody was talking.
+    assert_eq!(s.target.lines(), ["hold 1", "submit pon un vídeo | false Some(1) with_end"]);
+}
+
+/// It could have ended in anything, also in a stop.
+#[test]
+fn what_is_half_said_at_the_limit_is_no_order() {
+    for hands_free in [false, true] {
+        let s = Setup::new(&["borra las notas viejas"], true, VoiceOptions::default());
+        s.input.start(hands_free).unwrap();
+        s.wait_event(|e| *e == VoiceEvent::Connected);
+        s.mic.speak(0.4, true);
+        assert!(until(|| s.target.lines() == ["hold 1"] && s.audio_sent() >= 15), "hands-free: {hands_free}");
+        s.reach_the_limit();
+        assert!(until(|| !s.mic.is_open()), "hands-free: {hands_free}");
+        s.input.finish();
+        assert_eq!(s.failure(), "budget_spent");
+        s.input.until_over();
+        assert_eq!(s.target.lines(), ["hold 1", "stop Voice input failed. Some(1)"], "hands-free: {hands_free}");
+    }
+}
+
+/// It is paid for already.
+#[test]
+fn what_was_said_whole_before_the_limit_is_delivered() {
+    for hands_free in [false, true] {
+        let s = Setup::over(late_transcriber(&["pon un vídeo"], 500.0), VoiceOptions::default(), Spend::in_memory(0.0));
+        s.input.start(hands_free).unwrap();
+        s.wait_event(|e| *e == VoiceEvent::Connected);
+        s.mic.speak(0.3, true);
+        s.mic.speak(0.1, false);
+        if !hands_free {
+            s.input.finish();
+        }
+        s.reach_the_limit();
+        assert!(until(|| !s.mic.is_open()), "hands-free: {hands_free}");
+        assert_eq!(s.target.lines(), ["hold 1"], "it is still being written down");
+        assert_eq!(s.target.wait_for("submit"), "submit pon un vídeo | false Some(1) with_end");
+        assert!(!s.target.lines().iter().any(|l| l.starts_with("stop")));
+        if hands_free {
+            assert_eq!(s.failure(), "budget_spent");
+            s.input.until_over();
+        }
+        s.input.abort();
+    }
+}
+
+/// Music, or a key that something holds down: it is written down when it ends, and it can take hours.
+#[test]
+fn a_sentence_with_no_end_does_not_go_past_the_limit() {
+    for hands_free in [false, true] {
+        let s = Setup::new(&["la la la"], true, VoiceOptions::default());
+        s.spend.set_cap(0.5 * AUDIO_SECOND);
+        s.input.start(hands_free).unwrap();
+        s.wait_event(|e| *e == VoiceEvent::Connected);
+        s.mic.speak(3.0, true);
+        assert!(!s.mic.is_open(), "hands-free: {hands_free}");
+        assert_eq!(s.failure(), "budget_spent");
+        let seconds = s.spend.total() / AUDIO_SECOND;
+        assert!((0.5..1.5).contains(&seconds), "hands-free: {hands_free}, {seconds} seconds");
+    }
+}
+
+/// Its sound is paid for as well. Hands-free still hears the sentence, if it can.
+#[test]
+fn the_live_ear_does_not_listen_at_the_limit() {
+    let s = EarSetup::new(&["abre la calculadora"], &["abre la calculadora"]);
+    spend_it_all(&s.ear_spend);
+    s.start();
+    s.mic.speak(0.6, true);
+    s.mic.speak(0.1, false);
+    assert_eq!(s.target.wait_for("submit"), "submit abre la calculadora | false Some(1) with_end");
+    assert!(s.live_sent.lock().unwrap().is_empty(), "{:?}", s.live_kinds());
+    s.close();
+}
+
+/// Another program has `spend.jsonl`, or it belongs to someone else. A folder in its place cannot be read on any system.
+#[test]
+fn nothing_is_heard_without_knowing_what_has_been_spent() {
+    let path = std::env::temp_dir().join(format!("skydive-voice-unread-{}", std::process::id()));
+    std::fs::create_dir_all(&path).unwrap();
+    let s = Setup::over(transcriber(&["una"], true), VoiceOptions::default(), Spend::open(path.clone(), 5.0));
+    s.input.keep_ready(|| true);
+    let refused = [false, true].map(|hands_free| s.input.start(hands_free).map_err(|e| e.code));
+    let _ = std::fs::remove_dir(&path);
+    assert_eq!(refused, [Err("spend_unreadable".to_string()), Err("spend_unreadable".to_string())]);
+    assert_eq!((s.mic.opened.load(Ordering::SeqCst), s.fake.seen.paths.lock().unwrap().len()), (0, 0));
+    // It can be read now.
+    s.input.start(false).unwrap();
+    s.input.abort();
 }
 
 #[test]

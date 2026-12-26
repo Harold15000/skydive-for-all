@@ -518,6 +518,53 @@ pub(crate) fn fake_voice(texts: &[&str], languages: &[&str]) -> FakeVoice {
     FakeVoice { parts, mic, sent, connected, talk, _service: service }
 }
 
+/// From the microphone to the capsule. With a higher limit it is turned on again, and nothing has to start again.
+#[test]
+fn the_limit_turns_hands_free_off_until_it_is_higher() {
+    use crate::app::{Shell, voice_callbacks};
+    use crate::core::talk::TalkGesture;
+    use crate::openai::spend::Spend;
+
+    let (voice, spend) = (fake_voice(&["una"], &[]), Arc::new(Spend::in_memory(5.0)));
+    let shell = Shell::new(Box::new(|_| {}), Box::new(|| {}), None, "Right Ctrl");
+    let told = shell.clone();
+    let parts = VoiceParts {
+        callbacks: voice_callbacks(&shell),
+        spend: Some(spend.clone()),
+        notify: Arc::new(move |e| told.talk_key(e)),
+        ..voice.parts.clone()
+    };
+    let s = Session::with_voice(&["done"], Some(parts));
+    shell.attach(s.run.clone());
+    let why = Rejection::BudgetSpent.user_text(crate::locale::ui());
+    let says_why = || shell.status()["detail"] == why;
+    shell.set_hands_free(true);
+    assert!(until(|| voice.mic.is_open()));
+    spend.add_audio("gpt-transcribe", 60_000.0, None);
+    assert!(until(|| !shell.is_hands_free() && !voice.mic.is_open() && says_why()), "{}", shell.status());
+    // Turned on again, or with the key, over what there is to read of a task: it opens nothing and says why.
+    let opened = voice.mic.opened.load(Ordering::SeqCst);
+    let tries: [&dyn Fn(); 2] = [&|| shell.set_hands_free(true), &|| {
+        s.run.bridge.talk(TalkGesture::Pressed);
+        s.run.bridge.talk(TalkGesture::Released);
+    }];
+    for (run, talk) in (1_000..).zip(tries) {
+        shell.event(&Event::new(EventKind::Answered, run).note("It is ten"));
+        assert!(!says_why());
+        talk();
+        assert!(until(|| says_why() && !shell.is_hands_free()), "{}", shell.status());
+    }
+    assert_eq!(voice.mic.opened.load(Ordering::SeqCst), opened);
+    // As the settings do it.
+    spend.set_cap(10.0);
+    shell.mend();
+    shell.set_hands_free(true);
+    assert!(until(|| voice.mic.is_open() && shell.status()["phase"] == "listening" && !says_why()), "{}", shell.status());
+    assert!(shell.is_hands_free());
+    shell.set_hands_free(false);
+    s.run.shutdown();
+}
+
 #[test]
 fn the_voice_can_be_taken_away_and_given_back() {
     use crate::core::talk::TalkGesture;

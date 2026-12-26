@@ -18,7 +18,7 @@ use base64::Engine as _;
 use serde_json::{Value, json};
 
 use super::reply::{self, error};
-use super::spend::Spend;
+use super::spend::{AUDIO_SECOND, Spend};
 use super::ws::{Ws, WsError};
 use crate::core::clock::{now_ms, sleep_ms};
 use crate::core::model::ModelError;
@@ -276,6 +276,7 @@ fn stays_until_fixed(code: &str) -> bool {
             | "rate_limited"
             | "bad_request"
             | "budget_spent"
+            | "spend_unreadable"
     )
 }
 
@@ -943,6 +944,24 @@ impl Engine {
         }
     }
 
+    /// Whether what is heard can still be paid for. A phrase is written down when it ends, and it can take hours: what has been sent of it
+    /// counts already.
+    fn may_go_on(&self, s: &State) -> Result<(), ModelError> {
+        let Some(spend) = &self.spend else { return Ok(()) };
+        let sent: usize = s.utterances.iter().filter(|u| u.result.is_none()).map(|u| u.audio_bytes).sum();
+        spend.allow_after(sent as f64 / BYTES_PER_SECOND * AUDIO_SECOND)
+    }
+
+    /// The limit is reached with the microphone open: it closes here. What was said whole is paid for already, and it is delivered. Half a
+    /// sentence is no order, and as it could have been a stop, what was under way stops.
+    fn stop_paying(&self, s: &mut State, why: ModelError) {
+        if s.utterances.is_empty() || Self::open_index(s).is_some() {
+            return self.fail(s, why);
+        }
+        (s.is_ending, s.lost) = (true, Some(why));
+        self.close_microphone(s);
+    }
+
     /// The device has been sleeping since it opened, or it is about to expire.
     fn is_spent(&self, s: &State) -> bool {
         asleep_ms() - s.asleep_at_start > 1000.0 || s.expires_at - now_ms() <= self.options.expiry_margin
@@ -1374,8 +1393,11 @@ impl Engine {
         }
         if s.utterances.is_empty() {
             if s.is_ending || s.lost.is_some() {
-                let lost = s.lost.clone();
-                return self.close(s, lost);
+                return match s.lost.clone() {
+                    // Nobody has turned hands-free off: it is told.
+                    Some(lost) if self.continuous => self.fail(s, lost),
+                    lost => self.close(s, lost),
+                };
             }
             self.set_status(s, VoiceStatus::Listening);
         }
@@ -1434,6 +1456,15 @@ impl Engine {
         if self.is_idle(&s) {
             self.keep_alive(&mut s);
             return s.is_over;
+        }
+        // Here, and not with each chunk of sound. The last word of a key that has been let go is still heard.
+        if s.is_microphone_open && s.released_at.is_none() {
+            if let Err(why) = self.may_go_on(&s) {
+                self.stop_paying(&mut s, why);
+                if s.is_over {
+                    return true;
+                }
+            }
         }
         if let Some(released) = s.released_at {
             if now - released >= self.options.release_tail {
@@ -1533,7 +1564,16 @@ impl VoiceInput {
         self.open_ahead();
     }
 
+    /// What is said is paid for as well: at the limit nothing opens, neither a connection nor the microphone.
+    fn may_spend(&self) -> Result<(), ModelError> {
+        self.spend.as_ref().map_or(Ok(()), |spend| spend.allow())
+    }
+
     fn open_ahead(&self) {
+        if self.may_spend().is_err() {
+            // The next press asks again, and tells the user.
+            return;
+        }
         let engine = {
             let mut c = self.lock();
             let allowed = c.may_connect.clone();
@@ -1599,6 +1639,7 @@ impl VoiceInput {
     /// Opens the microphone and a connection. `continuous: false` is push-to-talk: input is held from now until the
     /// speech is transcribed.
     pub fn start(&self, continuous: bool) -> Result<(), ModelError> {
+        self.may_spend()?;
         if !continuous {
             let current = self.lock().engine.clone();
             if let Some(engine) = current {

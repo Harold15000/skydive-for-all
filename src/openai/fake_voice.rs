@@ -67,6 +67,8 @@ struct Transcriber {
     live: bool,
     /// The live phrase: its element, its words, how many it has emitted, and the chunks heard.
     current: Option<(String, Vec<String>, usize, usize)>,
+    /// What it takes to say what it has heard, in milliseconds.
+    late: f64,
 }
 
 const LIVE_CHUNKS: usize = 5;
@@ -90,6 +92,7 @@ fn finish(state: &mut Transcriber, id: String, finals: bool, hands_free: bool) -
     }
     events.push(json!({"type": "input_audio_buffer.committed", "item_id": id}));
     if finals {
+        events.push(json!({"type": "_wait", "ms": state.late}));
         let (a, b) = text.split_at(text.find(' ').unwrap_or(text.len()));
         events.push(json!({"type": format!("{EVENT_PREFIX}delta"), "item_id": id, "delta": a}));
         events.push(json!({"type": format!("{EVENT_PREFIX}delta"), "item_id": id, "delta": b}));
@@ -102,15 +105,20 @@ fn finish(state: &mut Transcriber, id: String, finals: bool, hands_free: bool) -
 /// A fake transcription service. In hands-free mode, loud audio opens a phrase and silence closes it. Without
 /// `finals`, the transcription never arrives. Also returns what it received.
 pub fn transcriber(texts: &[&str], finals: bool) -> (Fake, Arc<Mutex<Vec<Value>>>) {
-    transcriber_with(texts, finals, false)
+    transcriber_with(texts, finals, false, 0.0)
+}
+
+/// The same, but it takes `ms` to say what it has heard.
+pub fn late_transcriber(texts: &[&str], ms: f64) -> (Fake, Arc<Mutex<Vec<Value>>>) {
+    transcriber_with(texts, true, false, ms)
 }
 
 /// Like the talk key live model: words arrive as audio arrives, without waiting for the close.
 pub fn live_transcriber(texts: &[&str]) -> (Fake, Arc<Mutex<Vec<Value>>>) {
-    transcriber_with(texts, true, true)
+    transcriber_with(texts, true, true, 0.0)
 }
 
-fn transcriber_with(texts: &[&str], finals: bool, live: bool) -> (Fake, Arc<Mutex<Vec<Value>>>) {
+fn transcriber_with(texts: &[&str], finals: bool, live: bool, late: f64) -> (Fake, Arc<Mutex<Vec<Value>>>) {
     let state = Arc::new(Mutex::new(Transcriber {
         audio: 0,
         items: 0,
@@ -119,6 +127,7 @@ fn transcriber_with(texts: &[&str], finals: bool, live: bool) -> (Fake, Arc<Mute
         hands_free: false,
         live,
         current: None,
+        late,
     }));
     let fake = Fake::start(true, move |body| {
         let mut st = state.lock().unwrap();

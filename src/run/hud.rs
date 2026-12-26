@@ -304,6 +304,10 @@ impl Hud {
     pub fn voice_waiting(&mut self) {
         let listening = self.covered.is_none() && !KEPT.contains(&self.phase);
         self.voice(listening);
+        // What failed was not a task but the app, and the user has seen to it: it hears again.
+        if self.phase == Phase::Failed && self.of_the_app && self.mended {
+            self.set(Phase::Listening, None);
+        }
     }
 
     /// The full phrase of what started acting with its first words: if the capsule still shows the command, show the
