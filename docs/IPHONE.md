@@ -151,16 +151,17 @@ With the simulator of that Mac, `ssh -N -L 47630:127.0.0.1:47630 mac` is enough,
 
 - **Passwords.** It neither writes nor reads what is in a password field, and while the keyboard is in one, the picture that the
   model gets has the field and the keyboard covered.
-- **Banks, wallets and password managers.** They come off limits: it does not open them, by their icon either, does not touch them
-  and, with one in front, the model gets a grey picture. So it does with the apps switcher, which shows pages of any of them. The list is
-  `src/phone/off_limits.txt`, and one that is not in it is known only if its name says what it is. If yours is missing, add it: on the
-  iPhone itself, in the settings of the app, under *Apps it stays out of*, by the name under its icon or by its identifier; to drive the
-  iPhone from the computer, put its identifier in [`blocked_apps`](CONFIGURATION.md#safety).
+- **Banks, wallets and password managers.** They come off limits: it does not open them, not even by their icon or from the search of
+  the phone, does not touch them and, with one in front, the model gets a grey picture. So it does with the apps switcher, which shows
+  pages of any of them. The list is `src/phone/off_limits.txt`, and one that is not in it is known only if its name says what it is. If
+  yours is missing, add it: on the iPhone itself, in the settings of the app, under *Apps it stays out of*, by the name under its icon or
+  by its identifier; to drive the iPhone from the computer, put its identifier in [`blocked_apps`](CONFIGURATION.md#safety). One that you
+  have installed since the hand started may open by its icon, but then the picture is grey too, and nothing in it is touched.
 - **Pay, buy, subscribe, order or move money.** It gets things ready up to the last button, and that one is yours. Where there is
   one, it does not press Return in a form either, since that could press it. It knows those buttons by the words in them, in English,
   Spanish, Portuguese, French, German and Italian, or by a price next to a word that it does not know. When in doubt it leaves them to
-  you: the one of a booking that costs nothing too. With none of that, as in another language without a price or if it only says
-  *Confirm*, what is left is what the model has been told.
+  you: the one of a booking that costs nothing too, or a dish with its price. With none of that, as in another language without a price
+  or if it only says *Confirm*, what is left is what the model has been told.
 
 The hand listens only on the phone itself and on nothing without the key that it gets each time it is started, which is kept on the
 Mac in a file that only you can read and, for the app of the iPhone, in its own folder. If another app of the phone finds the hand, it
