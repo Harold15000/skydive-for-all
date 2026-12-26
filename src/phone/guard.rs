@@ -114,7 +114,9 @@ pub fn put_as(id: &str, name: &str) -> Option<String> {
 /// By its name, its identifier or any of the names that open it: the ones of Apple in other languages, and the ones that people give to the rest.
 fn calls(line: &str, id: &str, name: &str) -> bool {
     let line_is = plain(line);
-    let opens = || apps::find(line, &[]).is_some_and(|its| its.id.eq_ignore_ascii_case(id)) || known::is_also(&words(line), id);
+    // The same app can have another identifier in another country.
+    let is_the_same = || known::id_of(&words(line)).is_some_and(|its| known::id_of(&words(name)) == Some(its));
+    let opens = || apps::find(line, &[]).is_some_and(|its| its.id.eq_ignore_ascii_case(id)) || is_the_same() || known::is_also(&words(line), id);
     !line_is.is_empty() && (line_is == plain(name) || line_is == plain(id)) || opens()
 }
 
@@ -305,11 +307,12 @@ fn is_theirs(lineage: &[Element], app: &str, is_doubt_enough: bool) -> bool {
 }
 
 /// Whether a touch there may call a car, in an app that sends them. What is there can be a piece of what does: the button that it is in, or
-/// whatever says that and more, unless it is the page.
+/// whatever says that and more, unless it is the page. If nothing in the page has a name, the one of the page is all that is known.
 fn calls_a_car(lineage: &[Element]) -> bool {
-    let named = lineage.iter().find(|e| !e.label.is_empty()).map_or("", |e| &e.label);
+    let first = lineage.iter().position(|e| !e.label.is_empty());
+    let named = first.map_or("", |at| &lineage[at].label);
     let row = lineage.iter().position(is_row).unwrap_or(lineage.len());
-    let is_of_it = |at: usize, e: &Element| (at < row && is_pressed(e)) || (e.label.contains(named) && !is_page(e));
+    let is_of_it = |at: usize, e: &Element| (at < row && is_pressed(e)) || (e.label.contains(named) && (!is_page(e) || first == Some(at)));
     lineage.iter().enumerate().any(|(at, e)| is_of_it(at, e) && pays::is_to_call(&e.label))
 }
 
@@ -350,6 +353,8 @@ mod tests {
     fn a_line_of_the_person_is_what_the_app_is_called_or_its_identifier() {
         for (line, id, name) in [
             ("monzo", "co.uk.getmondo", "Monzo"),
+            // `open_app` opens with it the one of another country too.
+            ("Amazon Shopping", "com.amazon.Amazon", "Amazon"),
             (" CAJA  del sür ", "com.example.one", "CajaDelSur"),
             ("com.example.Caudal", "com.example.caudal", "Two"),
             // The phone and its list of apps can be in two languages.
@@ -654,6 +659,48 @@ Trabajo|Familia|Finanzas|Viajes|Juegos|Compras|Work|Travel|Family|Shopping|Finan
         assert!(!is_only_for_the_user(&[at("Text", "Comfort"), at("ListItem", "Comfort, 12,50 €, 4 min")], "com.ubercab.UberClient"));
         for role in ["Image", "Button", "ListItem", "CheckBox", "RadioButton", "TabItem"] {
             assert!(is_only_for_the_user(&[at(role, "12 €"), at("Group", "Green 12 €")], "com.ubercab.UberClient"), "{role}");
+        }
+    }
+
+    /// The hand calls a button without a name as the texts that it has inside, one after the other: how it is undone can go first.
+    #[test]
+    fn a_car_is_called_also_by_what_says_first_how_it_is_undone() {
+        let wrong: Vec<String> = [
+            "Free cancellation, Confirm Comfort", "Non-refundable, Confirm UberX", "Return trip, Request UberX", "Cancelación gratis, Pedir Cabify",
+            "No reembolsable, Reservar", "Annulation gratuite, Commander Berline", "Kostenlose Stornierung, Comfort bestellen",
+            "Cancellazione gratuita, Richiedi Comfort", "Cancelamento grátis, Pedir Comfort", "Sí, confirmo", "Acepto", "Aceito", "Accetto",
+            "Pre-order a taxi", "Pré-commander un taxi",
+        ]
+        .iter()
+        .flat_map(|label| ["Button", "Text", "ListItem"].map(|role| (role, *label)))
+        .filter(|(role, label)| !is_only_for_the_user(&[at(role, label), at("Group", "")], "com.ubercab.UberClient"))
+        .map(|(role, label)| format!("{role} {label}"))
+        .collect();
+        assert!(wrong.is_empty(), "they call one: {wrong:#?}");
+    }
+
+    /// Whatever it is called, and also the field where it is looked for.
+    #[test]
+    fn a_place_can_be_looked_for_and_chosen_in_an_app_that_sends_cars() {
+        let wrong: Vec<(&str, &str)> = [
+            ("ListItem", "Rio Chama, 414 Old Santa Fe Trail, Santa Fe"),
+            ("Edit", "Buscar punto de recogida"),
+            ("Edit", "Chercher un lieu"),
+            ("Edit", "Abholort suchen"),
+            ("Edit", "Find pickup location"),
+        ]
+        .into_iter()
+        .filter(|(role, label)| is_only_for_the_user(&[at(role, label)], "com.ubercab.UberClient"))
+        .collect();
+        assert!(wrong.is_empty(), "nothing is asked for there: {wrong:#?}");
+    }
+
+    /// Then what is under the finger says nothing, and nobody knows that it is not the button.
+    #[test]
+    fn a_page_that_calls_a_car_is_not_touched_where_nothing_else_has_a_name() {
+        for role in ["Window", "Document", "Pane", "List"] {
+            let is_refused = |label: &str| is_only_for_the_user(&[at("Group", ""), at(role, label)], "com.ubercab.UberClient");
+            assert!(is_refused("Confirm your pickup") && !is_refused("Choose a trip"), "{role}");
         }
     }
 

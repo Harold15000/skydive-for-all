@@ -104,11 +104,14 @@ const CALLS_THERE: Words = &[
     // The same, as it is said to somebody or of oneself.
     "rebook", "reservalo", "pidelo", "pidalo", "programe", "acepte", "pede", "chama", "valider", "validez", "valide", "commande",
     "demande", "programme", "accepte", "planifier", "planifiez", "bestatige", "bestelle", "bestell", "buche", "reserviere", "anfragen", "akzeptiere",
-    "vorbuchen", "confermare", "confermo", "richiedere", "chiedi", "prenotare", "ordinare", "accettare", "programmare",
+    "vorbuchen", "confermare", "confermo", "richiedere", "chiedi", "prenotare", "ordinare", "accettare", "programmare", "confirmo", "acepto",
+    "aceito", "accetto",
+    // Before the day of the trip. In two words, the second one says it.
+    "preorder", "prebook", "precommander", "preordina",
 ];
 /// Some of them are the name of a place too: «Restaurante La Reserva», «Calle del Aceite». They ask for a car where an order goes, at the beginning or
-/// after «and», «to» or «make».
-const NAMES_TOO: Words = &["reserve", "reserva", "aceite", "programa", "programma", "programme", "valide", "commande", "demande", "peca"];
+/// after «and», «to», «make» or «pre».
+const NAMES_TOO: Words = &["reserve", "reserva", "aceite", "programa", "programma", "programme", "valide", "commande", "demande", "peca", "chama"];
 /// What is sent there: «Enviar solicitud».
 const ASKED: Words = &["solicitud", "solicitacao", "pedido", "demande", "anfrage", "richiesta"];
 /// These call a car there with the word of one, and in another app they can be of a phone.
@@ -118,6 +121,8 @@ const CARS: Words = &["cab", "car", "coche", "carro", "voiture", "auto", "macchi
 const FINDS: Words = &[
     "find", "buscar", "busca", "encontrar", "encuentra", "trouver", "trouvez", "chercher", "finden", "suchen", "trova", "cerca", "procurar", "procure",
 ];
+/// But for where one goes to take it, which is looked for in a field.
+const STOPS: Words = &["pickup", "recogida", "punto", "lieu", "abholort"];
 const DRIVERS: Words = &[
     "driver", "drivers", "offers", "conductor", "conductores", "chofer", "ofertas", "chauffeur", "chauffeurs", "offres", "fahrer", "angebote",
     "autista", "autisti", "offerte", "motorista", "motoristas",
@@ -403,30 +408,28 @@ fn is_undone(words: &[&str]) -> bool {
 }
 
 /// Whether it may call a car, in an app where one comes as soon as it is asked for: there, the last button of all may only say «Confirm», or
-/// «Request Comfort». Before it says how it is undone, it asks for it: «Confirm Comfort, free cancellation».
+/// «Request Comfort». It can say also how it is undone, before it or after it: «Confirm Comfort, free cancellation».
 pub fn is_to_call(label: &str) -> bool {
     // Each word, and whether it begins what is said there: «Comfort, 4 min, reserve».
     let mut asks: Vec<(String, bool)> = Vec::new();
-    for part in label.split([',', ';', ':', '·', '•', '|', '(', ')', '–', '—', '\n']) {
+    for part in label.replace(" - ", "|").split([',', ';', ':', '·', '•', '|', '(', ')', '–', '—', '\n']) {
         let part: Vec<String> = said(part).into_iter().filter(|w| !is_of_a_price(w)).collect();
         if is_to_cancel(&part) {
             continue;
         }
-        let is_undone = part.iter().any(|w| undoes(w));
         asks.extend(part.into_iter().take_while(|w| !undoes(w)).enumerate().map(|(at, w)| (w, at == 0)));
-        if is_undone {
-            break;
-        }
     }
     asks.truncate(MOST_WORDS);
     let has = |list: Words| asks.iter().any(|(w, _)| list.contains(&w.as_str()));
-    let is_an_order = |at: usize| asks[at].1 || [NOW, JOINS, MAKES, ENDS].iter().any(|list| list.contains(&asks[at - 1].0.as_str()));
+    let goes_after = |w: &str| w == "pre" || [NOW, JOINS, MAKES, ENDS].iter().any(|list| list.contains(&w));
+    let is_an_order = |at: usize| asks[at].1 || goes_after(&asks[at - 1].0);
     let is_to_ask = |at: usize| CALLS_THERE.contains(&asks[at].0.as_str()) && (!NAMES_TOO.contains(&asks[at].0.as_str()) || is_an_order(at));
+    let comes = |w: &str| [DRIVERS, CARS, RIDES].iter().any(|list| list.contains(&w)) && !STOPS.contains(&w);
     has(CALLS)
         || (0..asks.len()).any(is_to_ask)
         || (has(MAKES) && has(ASKED))
         || ((has(HAILS) || has(HAILS_THERE)) && (has(RIDES) || has(CARS)))
-        || (has(FINDS) && (has(DRIVERS) || has(RIDES) || has(CARS)))
+        || (has(FINDS) && asks.iter().any(|(w, _)| comes(w)))
 }
 
 /// «Confirm cancellation»: what is confirmed is that none comes.
