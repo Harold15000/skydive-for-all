@@ -1292,8 +1292,12 @@ if it is still to be done, or end the task."
             self.gate.advance(false, true);
         }
         if s.told.is_some() {
-            // There is nothing left to stop.
-            self.end_told(s);
+            // There is nothing left to stop. If it is the model that leaves the check, nobody else is going to say how that ended.
+            if reason == Rejection::CancelledByUser {
+                self.conclude_unchecked(s);
+            } else {
+                self.end_told(s);
+            }
             self.speaking.store(self.gate.is_speaking(), Ordering::SeqCst);
             // By then their hands stop nothing, but for words that were on their way here.
             if reason == Rejection::ListeningLost || reason.is_takeover() {
