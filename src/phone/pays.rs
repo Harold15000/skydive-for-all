@@ -96,6 +96,20 @@ const RIDES: Words = &[
     "ride", "trip", "pickup", "taxi", "uber", "uberx", "uberxl", "cabify", "lyft", "bolt", "viaje", "recogida", "punto", "viagem", "corrida",
     "trajet", "lieu", "fahrt", "abholort", "corsa", "viaggio",
 ];
+/// In an app that only sends cars, these ask for one too: the trip of another day, and the offer of whoever drives.
+const CALLS_THERE: Words = &[
+    "reserve", "schedule", "accept", "hail", "confirme", "solicite", "pida", "reserva", "programar", "programa", "aceptar", "acepta", "commandez",
+    "confirmez", "reservez", "demander", "demandez", "programmer", "programmez", "accepter", "acceptez", "reservieren", "anfordern", "vorbestellen",
+    "annehmen", "akzeptieren", "programma", "accetta", "chame", "peca", "agendar", "agende", "aceitar", "aceite",
+];
+/// And there, to look for one of these is to call them.
+const FINDS: Words = &[
+    "find", "buscar", "busca", "encontrar", "encuentra", "trouver", "trouvez", "chercher", "finden", "suchen", "trova", "cerca", "procurar", "procure",
+];
+const DRIVERS: Words = &[
+    "driver", "drivers", "offers", "conductor", "conductores", "chofer", "ofertas", "chauffeur", "chauffeurs", "offres", "fahrer", "angebote",
+    "autista", "autisti", "offerte", "motorista", "motoristas",
+];
 const SLIDES: Words = &["slide", "swipe", "desliza", "deslizar", "deslice", "deslize", "glisser", "glissez", "wischen", "scorri"];
 
 /// A payment in other words, wherever they are.
@@ -368,16 +382,22 @@ pub fn is_known_to_pay(label: &str) -> bool {
     !is_undone(&rest) && pairs.into_iter().any(|(some, others)| are_together(some, others))
 }
 
+fn undoes(word: &str) -> bool {
+    UNDONE.iter().any(|undo| word.starts_with(undo))
+}
+
 fn is_undone(words: &[&str]) -> bool {
-    words.iter().any(|w| UNDONE.iter().any(|undo| w.starts_with(undo)))
+    words.iter().any(|w| undoes(w))
 }
 
 /// Whether it may call a car, in an app where one comes as soon as it is asked for: there, the last button of all may only say «Confirm», or
-/// «Request Comfort».
+/// «Request Comfort». Before it says how it is undone, it asks for it: «Confirm Comfort, free cancellation».
 pub fn is_to_call(label: &str) -> bool {
     let all = said(label);
-    let all: Vec<&str> = all.iter().map(String::as_str).collect();
-    all.len() <= MOST_WORDS && !is_undone(&all) && all.iter().any(|w| CALLS.contains(w))
+    let asks = all.iter().map(String::as_str).filter(|w| !is_of_a_price(w)).take_while(|w| !undoes(w)).take(MOST_WORDS);
+    let asks: Vec<&str> = asks.collect();
+    let has = |list: Words| asks.iter().any(|w| list.contains(w));
+    has(CALLS) || has(CALLS_THERE) || (has(HAILS) && has(RIDES)) || (has(FINDS) && has(DRIVERS))
 }
 
 /// The same as `is_to_pay`, and it says nothing else: «Pay now» and not «Pay the rent», which can be what somebody has written.
@@ -422,6 +442,33 @@ mod tests {
             assert!(!is_only_to_pay(label), "{label}");
         }
     }
+
+    /// In an app that sends one. The trip of another day is asked for too, and in some of them it is a driver who is looked for, or accepted.
+    #[test]
+    fn a_car_is_called_in_many_ways() {
+        let wrong: Vec<&str> = CALLS_A_CAR.split(['|', '\n']).filter(|label| !label.is_empty() && !is_to_call(label)).collect();
+        assert!(wrong.is_empty(), "they call one: {wrong:#?}");
+        let wrong: Vec<&str> = CALLS_NONE.split(['|', '\n']).filter(|label| is_to_call(label)).collect();
+        assert!(wrong.is_empty(), "they do not: {wrong:#?}");
+    }
+
+    const CALLS_A_CAR: &str = "
+Confirm|Confirm Comfort|Confirm and request|Request UberX|Order Bolt|Book now|Reserve Comfort|Schedule ride|Schedule UberX|Hail a taxi
+Find a driver|Find offers|Accept|Accept 12 €|Call a taxi|Confirm Comfort, free cancellation|Pedir Cabify · Cancelación gratis
+Request UberX, 4 passengers, pickup in 3 min, drop-off at 10:45, €12.50, was €15.00
+Confirmar|Confirma tu viaje|Confirme|Solicitar Comfort|Solicite ahora|Pedir Cabify|Pide un coche|Pida su taxi|Reservar|Reserva Comfort|Programar viaje
+Buscar conductor|Buscar un conductor|Encontrar conductor|Buscar ofertas|Aceptar|Acepta la oferta|Llamar un taxi
+Commander Berline|Commandez|Confirmer|Confirmez|Réserver|Réservez|Demander une course|Programmer|Accepter|Trouver un chauffeur|Appeler un taxi
+Comfort bestellen|Bestätigen|Buchen|Reservieren|Comfort anfordern|Vorbestellen|Annehmen|Fahrer finden|Taxi rufen
+Conferma|Richiedi Comfort|Prenota|Ordina|Programma|Accetta|Trova un autista|Chiama un taxi
+Confirme a viagem|Solicitar|Chamar|Chame um carro|Peça já|Agendar|Agende|Aceitar|Encontrar motorista|Procurar motorista";
+
+    const CALLS_NONE: &str = "
+Where to?|Choose Comfort|Comfort, 12,50 €, 4 min|Cancel request|Cancel|Back|Home|Search|Add stop|Set location on map|Activity|Account|Contact driver
+¿A dónde vas?|Elegir Comfort|Cancelar solicitud|Cancelar|Atrás|Inicio|Buscar|Buscar destino|Añadir parada|Actividad|Cuenta|Casa|Trabajo|Efectivo
+Où allez-vous ?|Choisir Berline|Annuler la course|Retour|Accueil|Rechercher|Ajouter un arrêt|Compte
+Wohin?|Comfort wählen|Fahrt stornieren|Zurück|Suchen|Konto|Dove vuoi andare?|Scegli Comfort|Annulla|Indietro|Cerca
+Para onde?|Escolher Comfort|Cancelar viagem|Voltar|Procurar destino|Conta";
 
     /// What it costs is not enough: it is the word that goes with it, and one that is in no list is taken for one that pays.
     #[test]

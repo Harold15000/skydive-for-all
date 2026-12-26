@@ -234,6 +234,14 @@ fn is_row(e: &Element) -> bool {
     matches!(e.role.as_str(), "ListItem" | "Edit" | "CheckBox")
 }
 
+fn is_pressed(e: &Element) -> bool {
+    matches!(e.role.as_str(), "Button" | "Hyperlink" | "MenuItem" | "Slider")
+}
+
+fn is_page(e: &Element) -> bool {
+    matches!(e.role.as_str(), "Window" | "Document" | "Pane" | "List")
+}
+
 /// Whether Return, in this field, could press something of that. In a form it presses the button that sends it, and nobody says which one that
 /// is: if there is one that pays in the page, it can be that. `all`: what can be touched in the app, each one after those that contain it.
 pub fn is_return_only_for_the_user(field: Option<&Element>, all: &[Element], app: &Front) -> bool {
@@ -264,10 +272,13 @@ fn is_theirs(lineage: &[Element], app: &str, is_doubt_enough: bool) -> bool {
     if SELLS_NOTHING.contains(&app.as_str()) {
         return false;
     }
-    let is_pressed = |e: &&Element| matches!(e.role.as_str(), "Button" | "Hyperlink" | "MenuItem" | "Slider");
+    let sends_a_car = SEND_A_CAR.contains(&app.as_str());
+    if sends_a_car && calls_a_car(lineage) {
+        return true;
+    }
     // What a button says as the row that it is in is the name of the row, and that can be a thing to do or the title of a song.
     let row = lineage.iter().find(|e| is_row(e)).map_or("", |row| &row.label);
-    let mut inside = lineage.iter().take_while(|e| !is_row(e)).filter(is_pressed);
+    let mut inside = lineage.iter().take_while(|e| !is_row(e)).filter(|e| is_pressed(e));
     let pays = |label: &str| if is_doubt_enough { pays::is_to_pay(label) } else { pays::is_known_to_pay(label) };
     let only_pays = |label: &str| if is_doubt_enough { pays::is_only_to_pay(label) } else { pays::is_only_known_to_pay(label) };
     if inside.any(|e| if row.contains(&e.label) { only_pays(&e.label) } else { pays(&e.label) }) {
@@ -276,20 +287,25 @@ fn is_theirs(lineage: &[Element], app: &str, is_doubt_enough: bool) -> bool {
     // In many apps, and in the pages, a button is only a text or a picture that can be touched. What something costs, in what says that and more, is
     // of what it is in, unless that pays it or is the whole page. A button can be the one that sells it, and it says so with a word that is not known.
     let named = lineage.iter().find(|e| !e.label.is_empty());
-    let price = named.filter(|e| pays::is_a_price(&e.label));
+    let price = named.filter(|e| !sends_a_car && pays::is_a_price(&e.label));
     let around = price.and_then(|price| lineage.iter().find(|e| e.label != price.label && e.label.contains(&price.label)));
-    let is_page = |e: &Element| matches!(e.role.as_str(), "Window" | "Document" | "Pane" | "List");
     let is_a_button = |e: &Element| matches!(e.role.as_str(), "Button" | "MenuItem" | "Slider");
     let sold = around.filter(|e| !is_page(e) && !is_a_button(e) && !pays::is_known_to_pay(&e.label));
-    if SEND_A_CAR.contains(&app.as_str()) && named.is_some_and(|e| pays::is_to_call(&e.label)) {
-        return true;
-    }
     sold.or(named).is_some_and(|e| match e.role.as_str() {
         "Text" | "Image" | "Group" => only_pays(&e.label),
         // Of one word, it is the name that somebody has given to a list: «Comprar».
         "ListItem" => words(&e.label).len() > 1 && only_pays(&e.label),
         _ => false,
     })
+}
+
+/// Whether a touch there may call a car, in an app that sends them. What is there can be a piece of what does: the button that it is in, or
+/// whatever says that and more, unless it is the page.
+fn calls_a_car(lineage: &[Element]) -> bool {
+    let named = lineage.iter().find(|e| !e.label.is_empty()).map_or("", |e| &e.label);
+    let row = lineage.iter().position(is_row).unwrap_or(lineage.len());
+    let is_of_it = |at: usize, e: &Element| (at < row && is_pressed(e)) || (e.label.contains(named) && !is_page(e));
+    lineage.iter().enumerate().any(|(at, e)| is_of_it(at, e) && pays::is_to_call(&e.label))
 }
 
 #[cfg(test)]
@@ -587,6 +603,47 @@ Trabajo|Familia|Finanzas|Viajes|Juegos|Compras|Work|Travel|Family|Shopping|Finan
         for label in ["Confirm", "Request Comfort"] {
             assert!(!is_only_for_the_user(&[at("Button", label)], SHOP), "{label}");
         }
+    }
+
+    /// The button can be drawn in pieces, and the finger is on one of them.
+    #[test]
+    fn the_button_that_calls_a_car_is_known_by_any_piece_of_it() {
+        const UBER: &str = "com.ubercab.UberClient";
+        for (piece, says, whole) in [
+            ("Text", "Comfort", "Button"),
+            ("Image", "Arrow", "Button"),
+            ("Text", "4 min", "ListItem"),
+            ("Button", "Comfort", "ListItem"),
+            ("Text", "Comfort", "Group"),
+        ] {
+            let is_refused = |label: &str| is_only_for_the_user(&[at(piece, says), at(whole, label), at("Window", "Uber")], UBER);
+            assert!(is_refused("Request Comfort, 4 min") && !is_refused("Choose Comfort, 4 min"), "{piece} {says}, in a {whole}");
+        }
+        // Not all that there is where a car is confirmed confirms it.
+        for lineage in [
+            [at("Button", "Back"), at("Group", "Confirm your pickup")],
+            [at("Button", "Comfort"), at("Window", "Confirm Comfort")],
+            [at("ListItem", "Comfort, 4 min"), at("List", "Comfort, 4 min, Confirm")],
+        ] {
+            assert!(!is_only_for_the_user(&lineage, UBER), "{lineage:?}");
+        }
+    }
+
+    /// In a shop, to touch what something costs only opens it. Here nobody says that it does not ask for it.
+    #[test]
+    fn what_a_car_costs_is_only_for_the_person() {
+        let price = |around: &str| [at("Text", "12,50 €"), at("ListItem", around)];
+        assert!(is_only_for_the_user(&price("Comfort, 12,50 €, 4 min"), "com.ubercab.UberClient"));
+        assert!(!is_only_for_the_user(&price("Table lamp, 12,50 €"), SHOP));
+        assert!(!is_only_for_the_user(&[at("Text", "Comfort"), at("ListItem", "Comfort, 12,50 €, 4 min")], "com.ubercab.UberClient"));
+    }
+
+    /// Return presses the button that sends the page.
+    #[test]
+    fn return_does_not_call_a_car() {
+        let page = [at("Edit", "Note for the driver"), at("Button", "Confirm")];
+        let is_refused = |app: &str| is_return_only_for_the_user(Some(&page[0]), &page, &Front { id: app.into(), name: String::new(), pid: 1 });
+        assert!(is_refused("com.ubercab.UberClient") && !is_refused(SHOP));
     }
 
     #[test]
