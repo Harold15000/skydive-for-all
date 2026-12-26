@@ -51,7 +51,7 @@ struct SettingsView: View {
                             NavigationLink {
                                 NamesView(
                                     title: "Apps it stays out of",
-                                    about: "It already stays out of banks, wallets and password managers: it does not open them, look at them or touch them. Add here those that are missing, by the name under their icon.",
+                                    about: "It already stays out of banks, wallets and password managers: it does not open them, look at them or touch them. Add here those that are missing, by the whole name under their icon.",
                                     name: "blocked_apps", list: { $0.blockedApps ?? [] }, change: change)
                             } label: {
                                 LabeledContent("Apps it stays out of", value: apps.count.formatted())
