@@ -53,9 +53,11 @@ final class Engine {
 
     @ObservationIgnored private let live = Live()
     @ObservationIgnored private var isInFront = false
-    /// How many times they have stopped it or have taken the phone back. What was still getting ready to listen, or to be sent, does not go on.
+    /// How many times they have stopped it or have taken the phone back. What was still getting ready to be sent does not go on.
     @ObservationIgnored private var stops = 0
-    /// It has been asked to listen from outside of the app, and is seeing whether it can: how many `stops` there were then. With more of them it does
+    /// Those, and how many times the microphone has gone to something else. What was still getting ready to listen does not go on.
+    @ObservationIgnored private var hushes = 0
+    /// It has been asked to listen from outside of the app, and is seeing whether it can: how many `hushes` there were then. With more of them it does
     /// not count any more, and is only still to end.
     @ObservationIgnored private var coming: Int?
     /// How many times it has done it.
@@ -165,10 +167,11 @@ final class Engine {
         order(["what": "stop"])
     }
 
-    /// iOS has given the microphone to something else, such as a call. Nobody has turned it off, and whoever is in another app is told.
+    /// iOS has given the microphone to something else, such as a call. Nobody has turned it off, and whoever is in another app is told. What they had
+    /// asked for goes on, also if it was still to be sent.
     func deafen() {
         release(isCancelled: true)
-        drop()
+        hush()
         order(["what": "deafened"])
     }
 
@@ -176,9 +179,9 @@ final class Engine {
 
     /// Hands-free, on or off. Only its button turns it on: whoever asks for anything else has not asked to be heard until they turn it off.
     func listen(_ isOn: Bool) async {
-        let turn = stops
+        let turn = hushes
         if isOn { await askToHear() }
-        guard turn == stops else { return }
+        guard turn == hushes else { return }
         order(["what": "listen", "is": isOn])
     }
 
@@ -208,17 +211,17 @@ final class Engine {
             await listen(false)
             return nil
         }
-        let turn = stops
+        let turn = hushes
         // Whoever has stopped one and asks again wants another. Not both at once: the one that ends gives back the sound that the other is given.
-        await wait(2) { self.coming == nil || self.coming == self.stops }
+        await wait(2) { self.coming == nil || self.coming == self.hushes }
         // Whoever asks again because it takes a moment has it on its way. And whoever wanted to end it, just as it ended by itself, has ended it.
-        guard turn == stops, coming != turn, !isHeld, doing.face != .listening, Date.now.timeIntervalSince(finished) > Engine.isTheSame else { return nil }
+        guard turn == hushes, coming != turn, !isHeld, doing.face != .listening, Date.now.timeIntervalSince(finished) > Engine.isTheSame else { return nil }
         let isBusy = doing.open
         guard coming == nil else { return Missed(why: String(localized: "It did not work. Try again."), isHeard: false, isBusy: isBusy) }
         coming = turn
         defer { coming = nil }
         let lacking = await lacks(toHear: true)
-        guard turn == stops else { return nil }
+        guard turn == hushes else { return nil }
         if let lacking { return Missed(why: lacking, isBusy: isBusy) }
         let here = Missed(why: String(localized: "iOS does not let it listen from outside of the app. Here it can: talk."), isBusy: isBusy)
         // First what there is to see of it: iOS takes the sound away from who listens there without it. In the app there is no need, and it is the
@@ -227,7 +230,7 @@ final class Engine {
         var isGiven = false
         if !isInFront, live.isThere { isGiven = await Sound.isGiven() }
         // They have stopped it in the meantime, or they have opened it and talk to it there.
-        guard turn == stops, !doing.handsFree else {
+        guard turn == hushes, !doing.handsFree else {
             live.hang(isAwaited: false)
             if isGiven { await giveBack() }
             return nil
@@ -242,7 +245,7 @@ final class Engine {
             isCalled = false
             live.hang(isAwaited: false)
             await giveBack()
-            return turn == stops ? Missed(why: why, isBusy: isBusy) : nil
+            return turn == hushes ? Missed(why: why, isBusy: isBusy) : nil
         }
         guard await follow() else {
             hang(isCancelled: true)
@@ -275,11 +278,11 @@ final class Engine {
         // To open the app ends what was being said, and this comes after it.
         await wait(2) { self.isInFront }
         if isHeard == nil {
-            let turn = stops
+            let turn = hushes
             await askToHear()
             // That was why.
             news = nil
-            guard turn == stops else { return }
+            guard turn == hushes else { return }
         }
         if let still = await call() { tell(still.why) }
     }
@@ -295,9 +298,15 @@ final class Engine {
         live.hang(isAwaited: !isCancelled)
     }
 
-    /// Nor does what was still getting ready: whoever waits for something before listening, or before sending a task, looks at `stops` afterwards.
+    /// Nor does what was still getting ready: whoever waits for something before sending a task looks at `stops` afterwards.
     private func drop() {
         stops += 1
+        hush()
+    }
+
+    /// Only what was being said, or was about to be: whoever waits for something before listening looks at `hushes` afterwards.
+    private func hush() {
+        hushes += 1
         hang(isCancelled: true)
         if coming != nil { live.drop() }
     }
