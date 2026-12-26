@@ -171,7 +171,7 @@ final class Engine {
 
     func resume() { order(["what": "continue"]) }
 
-    /// Hands-free, on or off.
+    /// Hands-free, on or off. Only its button turns it on: whoever asks for anything else has not asked to be heard until they turn it off.
     func listen(_ isOn: Bool) async {
         if isOn { await askToHear() }
         order(["what": "listen", "is": isOn])
@@ -210,11 +210,14 @@ final class Engine {
         let isBusy = doing.open
         if let why = await lacks(toHear: true) { return Missed(why: why, isBusy: isBusy) }
         let here = Missed(why: String(localized: "iOS does not let it listen from outside of the app. Here it can: talk."), isBusy: isBusy)
-        // First what there is to see of it: iOS takes the sound away from who listens there without it.
+        // First what there is to see of it: iOS takes the sound away from who listens there without it. In the app there is no need, and it is the
+        // engine who asks for the sound, as with the drop: it says what is wrong if it does not get it.
         live.call(Doing(title: String(localized: "Listening"), face: .listening, active: true, open: true))
-        guard live.isThere || isInFront, await Sound.isGiven() else {
-            live.hang(isAwaited: false)
-            return here
+        if !isInFront {
+            guard live.isThere, await Sound.isGiven() else {
+                live.hang(isAwaited: false)
+                return here
+            }
         }
         // They have opened it in the meantime, and talk to it there.
         guard !isHeld, !doing.handsFree else {
@@ -250,11 +253,23 @@ final class Engine {
         return why.map { Missed(why: $0, isHeard: false, isBusy: isBusy) }
     }
 
-    /// In the app what could not be out of it. It is said why, unless it is there already. It listens until it is turned off.
+    /// In the app what could not be out of it. It is said why, and whoever wanted to talk is heard here as they would have been there: until they
+    /// have finished, and no longer.
     func open(_ missed: Missed) async {
-        news = canAct && doing.detail != missed.why ? missed.why : nil
-        if missed.isHeard, canListen { await listen(true) }
+        tell(missed.why)
+        guard missed.isHeard, canTalk else { return }
+        // To open the app ends what was being said, and this comes after it.
+        await wait(2) { self.isInFront }
+        if isHeard == nil {
+            await askToHear()
+            // That was why.
+            news = nil
+        }
+        if let still = await call() { tell(still.why) }
     }
+
+    /// Why they are in the app, unless it is there already.
+    private func tell(_ why: String) { news = canAct && doing.detail != why ? why : nil }
 
     /// They have finished, or what they were saying does not count.
     private func hang(isCancelled: Bool) {
@@ -302,7 +317,7 @@ final class Engine {
         while !isSo(), Date.now.timeIntervalSince(began) < most { try? await Task.sleep(for: .milliseconds(20)) }
     }
 
-    /// What it lacks to do something while another app is in front. iOS may have just started this one for that, and then nobody has looked for the hand.
+    /// What it lacks to do something from where they are. iOS may have just started the app for that, and then nobody has looked for the hand.
     private func lacks(toHear: Bool) async -> String? {
         let told = await withCheckedContinuation { done in
             // After it has started. The hand can take seconds to answer, or not to.
@@ -314,7 +329,9 @@ final class Engine {
         if !hand.ready || !goesOn { return hand.why ?? String(localized: "It did not work. Try again.") }
         if toHear ? !key.isReal : key == .none { return String(localized: "It needs your OpenAI API key.") }
         if toHear, Sound.isAllowed != true { return String(localized: "It needs you to let it listen.") }
-        if toHear, !Live.isAllowed { return String(localized: "To listen from outside of the app, it needs you to let it show what it does.") }
+        if toHear, !isInFront, !Live.isAllowed {
+            return String(localized: "To listen from outside of the app, it needs you to let it show what it does.")
+        }
         return nil
     }
 
