@@ -87,6 +87,25 @@ fn typed_words_run_a_task() {
     s.run.shutdown();
 }
 
+/// A phone writes later than it is asked to, and only it knows what it has not written.
+#[test]
+fn how_much_is_not_written_is_asked_of_what_writes() {
+    struct Late(Option<usize>);
+    impl InputSink for Late {
+        fn perform(&self, _: &InputAction) -> Result<(), Rejection> {
+            Ok(())
+        }
+
+        fn unwritten(&self) -> Option<usize> {
+            self.0
+        }
+    }
+    for lost in [None, Some(3)] {
+        let input = GivesWay { sink: Arc::new(Late(lost)), marks: crate::core::marks::Board::new() };
+        assert_eq!(input.unwritten(), lost);
+    }
+}
+
 #[test]
 fn a_takeover_pauses_and_continue_goes_on() {
     let s = Session::new(&["wait 2000", "click 20 20", "done"]);

@@ -11,6 +11,7 @@ use serde_json::json;
 use super::is_own;
 use super::link::{Link, Order, Trouble};
 use crate::core::clock::now_ms;
+use crate::core::executor::clusters;
 use crate::core::log::Log;
 
 /// How long a tap waits for the other one of a double tap, which comes right behind it: the phone only takes both as one gesture if they
@@ -111,6 +112,15 @@ impl Entry {
         if let Order::Type { text, .. } = &self.order { text.chars().count() } else { 0 }
     }
 
+    /// As the core counts them, for which a Return or a tab of a text is one too.
+    fn characters(&self) -> usize {
+        match &self.order {
+            Order::Type { text, .. } => clusters(text).len(),
+            Order::Key { key, modifiers, .. } => usize::from(modifiers.is_empty() && matches!(key.as_str(), "return" | "tab")),
+            _ => 0,
+        }
+    }
+
     /// Takes in the text that comes behind it, if both can go in one order.
     fn takes_in(&mut self, next: &Entry) -> bool {
         let fits = self.is_text() && next.is_text() && self.letters() + next.letters() <= MOST_LETTERS;
@@ -132,6 +142,9 @@ struct Queue {
     doing: Option<Entry>,
     finished: Option<Asked>,
     failed: Option<Failed>,
+    /// How many characters were not written since something was not done, and whether it is sure.
+    lost: usize,
+    is_unsure: bool,
     /// Nobody will ask for anything else.
     is_over: bool,
 }
@@ -144,6 +157,11 @@ impl Queue {
         letters > MOST_LETTERS || self.doing.iter().chain(&self.waiting).any(|entry| !but_text || !entry.is_text())
     }
 
+    /// Nothing of what waits is done any more.
+    fn drop_waiting(&mut self) {
+        self.lost += self.waiting.drain(..).map(|entry| entry.characters()).sum::<usize>();
+    }
+
     fn end(&mut self, told: Result<(), Trouble>) {
         let Some(done) = self.doing.take() else { return };
         let at = now_ms();
@@ -151,13 +169,15 @@ impl Queue {
         // Nobody has to wait for what is not coming.
         finished.opens.take_if(|_| told.is_err());
         self.finished = Some(finished);
+        let Err(trouble) = told else { return };
+        // What the phone refuses it has not begun. Of the rest, nobody knows.
+        let has_not_begun = !done.is_forgotten && matches!(trouble, Trouble::Refused { status: 400..500, .. });
+        self.is_unsure |= done.characters() > 0 && !has_not_begun;
         // The core did not ask for the app to go away, and what comes behind does not count on it: whoever did sees whether it has to again.
-        if let Err(trouble) = told
-            && !done.is_forgotten
-            && done.order != Order::Away
-        {
+        if !done.is_forgotten && done.order != Order::Away {
+            self.lost = done.characters();
             // What was behind it counted on it.
-            self.waiting.clear();
+            self.drop_waiting();
             let writes = matches!(done.order, Order::Type { .. } | Order::Key { .. });
             self.failed = Some(Failed { at, trouble, writes, is_shown: false, is_seen: false });
         }
@@ -250,8 +270,10 @@ impl Hands {
         let mut queue = self.shared.queue();
         // It counted on what has just gone wrong, and whoever asks for more is told so.
         if queue.failed.is_some() {
+            queue.lost += entry.characters();
             return;
         }
+        (queue.lost, queue.is_unsure) = (0, false);
         if !queue.waiting.back_mut().is_some_and(|last| last.takes_in(&entry)) {
             queue.waiting.push_back(entry);
         }
@@ -263,7 +285,7 @@ impl Hands {
     pub fn forget(&self) {
         self.forgotten.set(now_ms());
         let mut queue = self.shared.queue();
-        queue.waiting.clear();
+        queue.drop_waiting();
         // Whoever asks for something from now on has nothing to do with it.
         queue.failed = None;
         if let Some(doing) = &mut queue.doing {
@@ -393,6 +415,14 @@ impl Hands {
             Some(done) => (done + SETTLES_MS).max(self.comes_by().unwrap_or_default()),
         };
         now_ms() < until && self.shared.queue().failed.is_none()
+    }
+
+    /// How many of the last characters that were asked for are not written, since something was not done. None: they can be there or not, or they
+    /// can still come.
+    pub fn unwritten(&self) -> Option<usize> {
+        let queue = self.shared.queue();
+        let can_come = queue.doing.iter().chain(&queue.waiting).any(|entry| entry.characters() > 0);
+        (!can_come && !queue.is_unsure).then_some(queue.lost)
     }
 
     /// The last thing that was not done, once.

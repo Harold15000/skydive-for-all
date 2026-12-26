@@ -138,6 +138,10 @@ impl InputSink for GivesWay {
     fn keys_held(&self) -> bool {
         self.sink.keys_held() || self.marks.is_pointing(now_ms())
     }
+
+    fn unwritten(&self) -> Option<usize> {
+        self.sink.unwritten()
+    }
 }
 
 pub struct Run {

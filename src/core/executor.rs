@@ -1875,13 +1875,14 @@ it is for that one",
         let mut typed = 0;
         match self.type_pieces(text, target, run, &mut typed) {
             Ok(()) => Ok(()),
-            Err(e) if typed > 0 => Err(Refusal {
-                code: e.code,
-                message: format!("only the first {typed} of {total} characters were typed: {}", e.message),
-                reason: e.reason,
-                changed: None,
-                app: e.app,
-            }),
+            Err(e) if typed > 0 => {
+                let written = match self.sink.unwritten().map(|lost| typed.saturating_sub(lost)) {
+                    Some(0) => "none of it was typed".to_string(),
+                    Some(typed) => format!("only the first {typed} of {total} characters were typed"),
+                    None => "it is not known how much of it was typed, maybe nothing; look at the field before you go on".to_string(),
+                };
+                Err(Refusal { code: e.code, message: format!("{written}: {}", e.message), reason: e.reason, changed: None, app: e.app })
+            }
             Err(e) => Err(e),
         }
     }

@@ -35,6 +35,11 @@ pub trait InputSink: Send + Sync {
     fn keys_held(&self) -> bool {
         false
     }
+    /// How many of the last characters that it has taken are not written, once something has not gone well. None: nobody knows. For what takes
+    /// its time to write them, such as a phone: a computer has already done it.
+    fn unwritten(&self) -> Option<usize> {
+        Some(0)
+    }
     /// What was sent and has not happened yet must not happen any more. For what takes its time to do each thing, such as a phone:
     /// a computer has already done it. The gate is closed meanwhile, so it cannot wait for anything.
     fn forget(&self) {}

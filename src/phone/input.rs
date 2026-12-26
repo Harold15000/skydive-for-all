@@ -199,6 +199,10 @@ impl InputSink for PhoneInput {
         }
     }
 
+    fn unwritten(&self) -> Option<usize> {
+        self.hands.unwritten()
+    }
+
     /// The core asks for it just before each input, and once before each request, with the image for the model in its hands. What the phone
     /// did not do is seen in that one, so it is no news for what the model says next. `keys_held` tells one from the other.
     fn check_listening(&self) -> Result<(), Rejection> {
@@ -616,5 +620,43 @@ mod tests {
             bench.does(line);
         }
         assert_eq!(bench.done(), ["tap Title", "type Milk", "tap Amount", "type 2 litres", "tap Done"]);
+    }
+
+    /// What the core has sent is only in a queue: how much of it is written, the phone says later.
+    #[test]
+    fn only_what_the_phone_has_written_is_said_to_be_typed() {
+        let text = "one two three four five six seven ".repeat(6);
+        let total = text.chars().count();
+        // It refuses the first letters, or those that come after some, since the keyboard is somewhere else.
+        for before in [0, 1] {
+            let mut bench = bench_with(|phone| {
+                phone.keyboard_to("Title");
+                phone.confirms_ms = 60.0;
+            });
+            let fake = bench.fake.clone();
+            let refuses = move || {
+                assert!(before == 0 || fake.wait_for_orders(before));
+                fake.phone().refuse_next(409, "moved");
+            };
+            let outcome = std::thread::scope(|scope| {
+                if before == 0 {
+                    refuses();
+                } else {
+                    scope.spawn(refuses);
+                }
+                bench.run(&format!("type {text}"))
+            });
+            bench.done();
+            let written = bench.fake.phone().item("Title").value.chars().count();
+            let said = outcome.for_model();
+            assert_eq!(written > 0, before > 0, "{written}");
+            assert_eq!(said.contains(&format!("only the first {written} of {total} characters were typed")), written > 0, "{said}");
+            assert_eq!(said.contains("none of it was typed"), written == 0, "{said}");
+        }
+        // Nobody knows how much of it is there.
+        let mut bench = bench_with(|phone| phone.keyboard_to("Title"));
+        bench.fake.phone().refuse_next(504, "timeout");
+        let said = bench.run(&format!("type {text}")).for_model();
+        assert!(said.contains("look at the field") && !said.contains("characters were typed"), "{said}");
     }
 }
