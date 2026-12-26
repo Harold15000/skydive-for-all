@@ -107,13 +107,15 @@ for `--arms with,without`, because there it may take more without it too.
 `phone.py` tests them, with the same rule. It needs the hand of the iPhone running, as the app does, and the apps with an account
 in them:
 
+    python3 tools/catalog/phone.py --app APP --pending --look
     python3 tools/catalog/phone.py --app APP --key-file key.txt --pending --only shop-search,watch-search --budget 0.60
     python3 tools/catalog/phone.py --app APP --pending --only shop-search,watch-search --runs 0 --write
 
 - Before: the app that drives the iPhone, closed; the iPhone without its lock, in Do Not Disturb, and each app opened once by hand,
   past what it asks the first time. Nobody touches it meanwhile. The model sees what there is in those apps, as always.
 - It closes the app in the apps switcher before each run: where it was left would be the beginning of the next one. One that is
-  not on the phone leaves out its recipe, and nothing else.
+  not on the phone leaves out its recipe, and nothing else. `--look` opens and closes them all once, for free, and says which ones
+  are there.
 - The ones that write to somebody need to know to whom, with `--me "WhatsApp=NAME"`: whoever has the phone, as that app calls them,
   or somebody who knows. That name is not written down. What everybody would see, as a post, is only done with its name in
   `--only`.

@@ -266,6 +266,28 @@ class WhatIsSeen(OnAPhone):
             phone.Phone(self.link).holds({"app": CHAT}, "")
 
 
+class TheLook(OnAPhone):
+    """Before any of it is paid for."""
+
+    def test_it_says_which_apps_can_be_tested_and_writes_nothing(self):
+        self.write([RECIPE, {**RECIPE, "name": "other", "when": "another"}])
+        tasks = prove.load(self.tasks)
+        tasks["other"]["say"].append({**tasks["other"]["say"][0], "app": "com.example.nobody"})
+        prove.save(self.tasks, tasks)
+        said, code = self.main("--look")
+        self.assertEqual(said.splitlines(), [f"{CHAT}: it opens and closes", "com.example.nobody is not on this iPhone"])
+        self.assertEqual(code, 0)
+        # Each one once, whichever the recipes that need it.
+        self.assertEqual([path for path, _ in self.fake.did], ["/v1/open", "/v1/touch", "/v1/touch", "/v1/button", "/v1/open"])
+        self.assertFalse((self.work / "prove").exists())
+
+    def test_one_that_does_not_close_does_not_go_well(self):
+        self.fake.stuck = True
+        said, code = self.main("--look")
+        self.assertIn("did not close", said)
+        self.assertEqual(code, 1)
+
+
 class WhatToRun(OnAPhone):
     def test_who_to_write_to_has_to_be_said(self):
         said, _ = self.main("--runs=1", "--arms=with")

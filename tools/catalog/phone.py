@@ -2,6 +2,7 @@
 `prove.py`, which does the counting: the same request with the recipe and without it, and one goes out when it works three
 times out of three and is better than having none. See README.md.
 
+    python3 tools/catalog/phone.py --app APP --pending --look                                     which of its apps are there, for free
     python3 tools/catalog/phone.py --app APP --key-file KEY --pending --only shop-search --budget 0.40
     python3 tools/catalog/phone.py --app APP --pending --only shop-search --runs 0 --write        after looking at its pictures
 """
@@ -162,6 +163,8 @@ def options():
                         help='who to write to in that app: you, as you are called in it, or somebody who knows. --me "WhatsApp=Ana"')
     parser.add_argument("--bad", action="append", default=[], metavar="RUN",
                         help="one that was not done, as you have seen in its picture: --bad shop-search-with-1")
+    parser.add_argument("--look", action="store_true",
+                        help="only open and close the apps of those recipes, without a model and without writing anything in them")
     args = prove.answered_to(parser)
     if any("=" not in line for line in args.me):
         parser.error("--me is 'app = name'")
@@ -189,6 +192,20 @@ def choose(args, recipes, tasks):
     return chosen
 
 
+def look(args):
+    """Every app of those recipes, opened and closed as before a run. Whether it went well: one that is not there is only told."""
+    recipes, tasks = prove.load(prove.PENDING if args.pending else prove.CATALOG)["recipes"], prove.tasks_of(prove.SYSTEM)
+    its, well = Phone(args.link), True
+    for app in dict.fromkeys(say["app"] for recipe in prove.choose(args, recipes, tasks) for say in tasks[recipe["name"]]["say"]):
+        try:
+            its.begin(app)
+            print(f"{app}: it opens and closes", flush=True)
+        except prove.NotRun as e:
+            print(e, flush=True)
+            well = well and isinstance(e, prove.Shut)
+    return well
+
+
 def corrected(record, bad):
     """What somebody saw in the picture of a run counts more than what was read in it."""
     runs = prove.lines_of(record)
@@ -203,6 +220,8 @@ def corrected(record, bad):
 def main():
     with instead():
         args = options()
+        if args.look:
+            sys.exit(0 if look(args) else 1)
         if args.bad:
             corrected(args.work / "runs.jsonl", args.bad)
         prove.main(args, choose, Bench)
