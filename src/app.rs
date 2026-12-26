@@ -654,7 +654,8 @@ impl Shell {
             hands_free: s.hands_free,
             active: s.hud.is_active(),
             resumable: s.hud.is_resumable(),
-            gate: s.hud.gate(),
+            // In a phone, iOS says whether something listens.
+            gate: if crate::phone::is_here() { s.hud.gate() } else { s.hud.light() },
             companion: s.companion,
             cursor: s.cursor,
             max_turns: s.max_turns,
@@ -693,12 +694,13 @@ impl Shell {
         let halfway = !paused && s.hud.phase() == Phase::Paused;
         let busy = !paused && matches!(s.hud.phase(), Phase::Planning | Phase::Checking | Phase::Blocked);
         let shown = (paused || failed || halfway || s.hud.is_active()).then(|| self.screen(&s));
+        let (calm, light) = if s.hud.hears() { (ui().text("Listening", "Escuchando"), GateState::Voice) } else { (ui().ready(), GateState::Idle) };
         Summary {
-            gate: shown.as_ref().map_or(GateState::Idle, |s| s.gate),
+            gate: shown.as_ref().map_or(light, |s| s.gate),
             title: match shown {
                 _ if halfway => half_done().into(),
                 Some(shown) => shown.title,
-                None => ui().ready().into(),
+                None => calm.into(),
             },
             trouble: match failed {
                 _ if paused => None,
@@ -892,8 +894,8 @@ impl Shell {
             s.notice = None;
             s.hud.voice(true);
         } else if was_heard && s.held == Heard::Idle {
-            // Listening lasts while transcribing; what was covered returns when it ends.
-            s.hud.voice(false);
+            // Listening lasts while transcribing; what was covered returns when it ends. Hands-free can have been turned on meanwhile.
+            if s.hands_free && !s.voice_coming { s.hud.voice_waiting() } else { s.hud.voice(false) }
         }
         if status == VoiceStatus::Failed {
             let lang = ui();
@@ -1475,6 +1477,70 @@ mod tests {
         seen_by.hands_free_status(VoiceStatus::Listening, request);
         let shell = seen_by.clone();
         move |status| shell.hands_free_status(status, request)
+    }
+
+    /// Whoever looks only at the drop knows by its light whether what they say is heard. What there is to read stays.
+    #[test]
+    fn with_the_microphone_of_hands_free_open_the_light_always_says_so() {
+        let calm = [
+            Event::new(EventKind::Finished, 1).note("Calculator open"),
+            Event::new(EventKind::Stopped, 1).reason(Rejection::TakeoverEscape),
+            Event::new(EventKind::Stopped, 1).reason(Rejection::Stuck),
+            Event::new(EventKind::Failed, 1).reason(Rejection::Stuck),
+            Event::new(EventKind::Asked, 1).note("To which of the two?"),
+            Event::new(EventKind::Answered, 1).note("It is ten"),
+            Event::new(EventKind::FinishedWithoutAction, 1),
+            Event::new(EventKind::FinishedUnverified, 1).note("The list is empty"),
+            Event::new(EventKind::Waiting, 1),
+        ];
+        for end in calm {
+            let (s, seen) = shell(true);
+            // How it would be with nobody listening.
+            s.event(&Event::new(EventKind::Instruction, 1).note("open the calculator"));
+            s.event(&end);
+            let deaf = last(&seen);
+            let (s, seen) = shell(true);
+            let voice = listening(&s);
+            voice(VoiceStatus::Speaking);
+            s.event(&Event::new(EventKind::Instruction, 1).note("open the calculator"));
+            voice(VoiceStatus::Listening);
+            s.event(&end);
+            let shown = last(&seen);
+            assert!(deaf.gate != GateState::Voice && shown.gate == GateState::Voice, "{:?}: {:?}", end.kind, shown.gate);
+            assert_eq!((&shown.title, &shown.detail, shown.tone), (&deaf.title, &deaf.detail, deaf.tone), "{:?}", end.kind);
+            assert_eq!(s.summary().gate, GateState::Voice, "{:?}, in the settings", end.kind);
+            // And it stops saying so when it closes.
+            voice(VoiceStatus::Off);
+            assert_eq!(last(&seen).gate, deaf.gate, "{:?}", end.kind);
+        }
+        // On hold it does not listen, and does not look as if it did.
+        let (s, seen) = shell(true);
+        let _voice = listening(&s);
+        s.set_paused(true);
+        assert_eq!(last(&seen).gate, GateState::Resting);
+    }
+
+    /// Hands-free is still on when a task ends. Five seconds later the capsule closed by itself and said «Ready».
+    #[test]
+    fn after_done_the_capsule_says_that_it_goes_on_listening() {
+        use crate::capsule::{Said, View};
+        use crate::core::geometry::Rect;
+        let (s, seen) = shell(true);
+        let voice = listening(&s);
+        let five_seconds_later = |screen: Screen| {
+            let mut said = Said::new(View::of(screen, Rect::new(0.0, 0.0, 1920.0, 1080.0)), 0.0);
+            said.say(View::back_to_ready, crate::capsule::DONE_MS);
+            // Nobody has the pointer on it.
+            (said.view.title.clone(), said.view.tone, said.view.active, said.view.gate, said.is_open(60_000.0))
+        };
+        let before = five_seconds_later(last(&seen));
+        assert_eq!(before, (ui().text("Listening", "Escuchando").to_string(), Tone::Accent, true, GateState::Voice, true));
+        voice(VoiceStatus::Speaking);
+        s.event(&Event::new(EventKind::Instruction, 1).note("open the notepad"));
+        voice(VoiceStatus::Listening);
+        s.event(&Event::new(EventKind::Finished, 1).note("Notepad open"));
+        assert_eq!(last(&seen).detail.as_deref(), Some("Notepad open"), "first there is something to read");
+        assert_eq!(five_seconds_later(last(&seen)), before);
     }
 
     /// Neither typing nor talking again gets round it.

@@ -60,6 +60,8 @@ pub struct Hud {
     covered: Option<Card>,
     /// The talk key is pressed.
     pub holding: bool,
+    /// The microphone is open, the one of the key or the one of hands-free.
+    hears: bool,
     /// The task was left half way, and not by the user taking control: by the pause of the whole app, which is over by the time
     /// this shows, or by a key that is no longer the one in use.
     left_half_way: bool,
@@ -82,6 +84,7 @@ impl Default for Hud {
             run: 0,
             covered: None,
             holding: false,
+            hears: false,
             left_half_way: false,
             mended: false,
             of_the_app: false,
@@ -182,6 +185,19 @@ impl Hud {
             // Calm: it is the turn of the user.
             Phase::Ready | Phase::Asking | Phase::Waiting | Phase::NoAction | Phase::Unverified => GateState::Idle,
         }
+    }
+
+    /// The microphone is open.
+    pub fn hears(&self) -> bool {
+        self.hears
+    }
+
+    /// The light of the drop where nothing else says whether it listens: with the microphone open it says so over all that has ended and all
+    /// that waits. What there is to read stays.
+    pub fn light(&self) -> crate::companion::GateState {
+        use crate::companion::GateState;
+        let gate = self.gate();
+        if self.hears && !matches!(gate, GateState::Thinking | GateState::Working) { GateState::Voice } else { gate }
     }
 
     /// A task is in progress: Stop has something to stop.
@@ -287,6 +303,7 @@ impl Hud {
     /// Voice runs separately from tasks. Listening covers a Failed or Stopped state while the microphone hears
     /// something, and the notice returns when it stops hearing without anything else happening.
     pub fn voice(&mut self, listening: bool) {
+        self.hears = listening;
         if self.is_active() && self.phase != Phase::Listening {
             return;
         }
@@ -317,6 +334,7 @@ impl Hud {
         if self.phase == Phase::Failed && self.of_the_app && self.mended {
             self.set(Phase::Listening, None);
         }
+        self.hears = true;
     }
 
     /// The full phrase of what started acting with its first words: if the capsule still shows the command, show the
@@ -573,6 +591,32 @@ mod tests {
         h.voice(true);
         assert_eq!(h.title(), ui().text("Answer", "Respuesta"));
         assert_eq!(h.detail(), Some(error), "answers of the model are shown as they are");
+    }
+
+    /// What the app has asked or answered stays to be read, and its light fills with the voice all the same.
+    #[test]
+    fn the_light_listens_over_what_there_is_to_read_while_the_key_is_held() {
+        use crate::companion::GateState;
+        for kind in [EventKind::Asked, EventKind::Answered, EventKind::FinishedUnverified, EventKind::FinishedWithoutAction] {
+            let mut h = Hud::default();
+            h.apply(&ev(EventKind::Instruction, 1).note("send the mail"));
+            h.apply(&ev(kind, 1).note("To which of the two?"));
+            let (calm, title, text) = (h.light(), h.title(), h.detail().map(str::to_string));
+            assert_ne!(calm, GateState::Voice);
+            h.holding = true;
+            h.voice(true);
+            assert_eq!((h.light(), h.title(), h.detail()), (GateState::Voice, title, text.as_deref()), "{kind:?}");
+            // In the phone, a question is told from an answer by this one.
+            assert_eq!(h.gate(), calm, "{kind:?}");
+            h.holding = false;
+            h.voice(false);
+            assert_eq!((h.light(), h.title()), (calm, title), "{kind:?}");
+        }
+        // While it works, the light says what it does.
+        let mut h = Hud::default();
+        h.apply(&ev(EventKind::Instruction, 1).note("send the mail"));
+        h.voice(true);
+        assert_eq!(h.light(), GateState::Thinking);
     }
 
     #[test]

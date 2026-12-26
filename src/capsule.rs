@@ -110,14 +110,15 @@ impl View {
         }
     }
 
-    /// «Done» has been on screen long enough: back to «Ready», at rest.
+    /// «Done» has been on screen long enough: back to «Ready», at rest, or to «Listening» if the microphone of hands-free is still open.
     pub fn back_to_ready(&mut self) {
         if self.tone == Tone::Success {
-            self.title = ui().ready().into();
+            let hears = self.gate == GateState::Voice;
+            self.title = if hears { ui().text("Listening", "Escuchando") } else { ui().ready() }.into();
             self.detail = None;
-            self.rests = true;
-            self.tone = Tone::Neutral;
-            self.gate = GateState::Idle;
+            (self.rests, self.active) = (!hears, hears);
+            self.tone = if hears { Tone::Accent } else { Tone::Neutral };
+            self.gate = if hears { GateState::Voice } else { GateState::Idle };
         }
     }
 
@@ -587,7 +588,7 @@ pub(crate) mod tests {
 
     #[test]
     fn after_a_while_done_goes_back_to_the_drop() {
-        let mut v = view(Some("125 + 375 = 500"));
+        let mut v = View { hands_free: false, active: false, ..view(Some("125 + 375 = 500")) };
         (v.tone, v.gate) = (Tone::Success, GateState::Happy);
         let done = v.clone();
         v.back_to_ready();
