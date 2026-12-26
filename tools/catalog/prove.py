@@ -658,7 +658,11 @@ class Bench:
             self._go_on()
             self.busy.add(app)
         try:
-            return app.call("POST", "/task", {"text": text, "wait": True, "max_s": 150}, seconds=170)
+            answer = app.call("POST", "/task", {"text": text, "wait": True, "max_s": 150}, seconds=170)
+            if "result" not in answer:
+                # It takes too long and nobody waits for it any more: what it goes on doing would be with the next one.
+                app.call("POST", "/stop", seconds=5)
+            return answer
         finally:
             with self.turn:
                 self.busy.discard(app)
@@ -780,7 +784,9 @@ class Bench:
             self.halt(why, now=True)
         self._go_on()
         result = answer.get("result") or {"end": answer.get("error"), "note": answer.get("message")}
-        end, reason, note = result.get("end"), result.get("reason") or "", result.get("note") or ""
+        # With a phone, the app tells some of the reasons with words, and they are still in its log.
+        ended = [e.get("reason") for e in log_of(app.data) if e.get("event") == "task_ended"]
+        end, reason, note = result.get("end"), result.get("reason") or (ended and ended[-1]) or "", result.get("note") or ""
         if reason == "cancelledByUser" or reason.startswith("takeover"):
             self.halt("Somebody stopped it.")
             raise NotRun(f"{reason}: {note}")
@@ -859,9 +865,9 @@ class Bench:
 
 
 def made(folder):
-    """What is kept of the runs has pictures of the screen: a folder that begins here ignores itself, wherever it is."""
-    if not folder.exists():
-        folder.mkdir(parents=True)
+    """What is kept of the runs has pictures of the screen: that folder ignores itself, wherever it is, if nothing else is in it."""
+    folder.mkdir(parents=True, exist_ok=True)
+    if all(file.name in ("runs", "runs.jsonl") or file.name.startswith("lane") for file in folder.iterdir()):
         (folder / ".gitignore").write_text("*\n", encoding="utf-8")
 
 

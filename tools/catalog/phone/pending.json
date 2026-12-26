@@ -1653,7 +1653,7 @@
     "click Messages (Mensajes) at the bottom",
     "click Compose (Escribir) at the top right; type {name}, wait 1500",
     "click {name}, and Chat if it comes up",
-    "click Message… (Envía un mensaje…) at the bottom, type {text}, and click Send (Enviar)"
+    "read the name on top; click Message… (Envía un mensaje…) at the bottom, type {text}, and click Send (Enviar)"
    ],
    "avoid": ["the magnifying glass by Send: it sends it with an effect"],
    "tested": "app",
@@ -5175,7 +5175,7 @@
    "sources": [
     "https://help.uber.com/en/riders/article/how-to-request-a-ride--get-a-price-estimate?nodeId=67f41961-e0aa-4670-af32-58be02c7c492"
    ],
-   "why": "needs an iPhone with the app and an account in it, in a city with Uber. Nothing is ordered: the app refuses the last button"
+   "why": "needs an iPhone with the app and an account in it, in a city with Uber. Only the price is asked for: nobody calls a car to test it"
   },
   {
    "name": "food",

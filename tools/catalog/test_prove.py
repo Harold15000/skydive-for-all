@@ -673,6 +673,7 @@ class Door(http.server.BaseHTTPRequestHandler):
             self.say({{"ok": True}})
             os._exit(0)
         if self.path == "/stop":
+            note("stopped.jsonl", {{"it": "was"}})
             stopped.set()
             return self.say({{"ok": True}})
         asked = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -692,7 +693,7 @@ class Door(http.server.BaseHTTPRequestHandler):
         model = settings.get("model", "gpt-6.1-terra")
         note("logs/app.jsonl", {{"event": "session_started", "model": model, "version": "0.2.1"}},
              {{"event": "task_started", "t_ms": 1000}}, {{"event": "recipes_searched", "found": found}},
-             {{"event": "request_sent"}}, *told.get("log", []), {{"event": "task_ended", "t_ms": 42913.6}})
+             {{"event": "request_sent"}}, *told.get("log", []), {{"event": "task_ended", "t_ms": 42913.6, **told.get("ended", {{}})}})
         if told.get("closes"):
             os._exit(1)
         self.say(told.get("instead") or {{"ok": True, "result": told["result"]}})
@@ -1137,7 +1138,13 @@ class ARun(unittest.TestCase):
     def test_what_is_kept_ignores_itself_in_a_folder_of_its_own(self):
         prove.made(self.work / "new")
         self.assertEqual((self.work / "new/.gitignore").read_text(encoding="utf-8"), "*\n")
+        # Also in one that began without it.
+        (self.work / "old/runs").mkdir(parents=True)
+        (self.work / "old/runs.jsonl").touch()
+        prove.made(self.work / "old")
+        self.assertTrue((self.work / "old/.gitignore").exists())
         # One of somebody stays as it is.
+        (self.work / "of somebody").touch()
         prove.made(self.work)
         self.assertFalse((self.work / ".gitignore").exists())
 

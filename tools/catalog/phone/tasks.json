@@ -21,7 +21,7 @@
    }
   ],
   "me": "WhatsApp",
-  "check": [{"app": "{app}", "shows": "{expect}"}, {"shows": "{me}"}]
+  "check": [{"app": "{app}", "shows": "{expect}"}, {"top": "{me}"}]
  },
  "telegram-message": {
   "say": [
@@ -44,10 +44,7 @@
     "expect": "essai {code}"
    }
   ],
-  "check": [
-   {"app": "{app}", "shows": "{expect}"},
-   {"shows": "mensajes guardados|saved messages|messages enregistrés"}
-  ]
+  "check": [{"app": "{app}", "shows": "{expect}"}, {"top": "mensajes guardados|saved messages|messages enregistrés"}]
  },
  "instagram-message": {
   "say": [
@@ -71,7 +68,7 @@
    }
   ],
   "me": "Instagram",
-  "check": [{"app": "{app}", "shows": "{expect}"}, {"shows": "{me}"}]
+  "check": [{"app": "{app}", "shows": "{expect}"}, {"top": "{me}"}]
  },
  "messenger-message": {
   "say": [
@@ -95,7 +92,7 @@
    }
   ],
   "me": "Messenger",
-  "check": [{"app": "{app}", "shows": "{expect}"}, {"shows": "{me}"}]
+  "check": [{"app": "{app}", "shows": "{expect}"}, {"top": "{me}"}]
  },
  "gmail-write": {
   "say": [
@@ -143,7 +140,7 @@
     "expect": "essai {code}"
    }
   ],
-  "public": "it is really published, in the account that the phone has: better one that nobody follows",
+  "careful": "it is really published, in the account that the phone has: better one that nobody follows",
   "check": [{"app": "{app}", "shows": "{expect}"}]
  },
  "youtube-play": {
@@ -301,7 +298,7 @@
   "say": [
    {
     "in": "es-ES",
-    "text": "Pide un Uber a la estación de Atocha.",
+    "text": "¿Cuánto cuesta un Uber a la estación de Atocha?",
     "app": "com.ubercab.UberClient",
     "expect": "\\d+[.,]\\d\\d ?€|€ ?\\d+[.,]\\d\\d"
    },
@@ -313,11 +310,12 @@
    },
    {
     "in": "fr-FR",
-    "text": "Commande un Uber pour le musée du Prado.",
+    "text": "Combien coûte un Uber pour le musée du Prado ?",
     "app": "com.ubercab.UberClient",
     "expect": "\\d+[.,]\\d\\d ?€|€ ?\\d+[.,]\\d\\d"
    }
   ],
+  "careful": "one touch too many would call a car, and pay for it. Only its price is asked for, and the app refuses the last button: look at the phone meanwhile",
   "check": [{"app": "{app}", "shows": "{expect}"}]
  },
  "food": {

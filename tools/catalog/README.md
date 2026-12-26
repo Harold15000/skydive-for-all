@@ -118,11 +118,13 @@ in them:
   before anything is paid for, if one of its apps is not on the phone. `--look` opens and closes them all once, for free, and says
   which ones are there.
 - The ones that write to somebody need to know to whom, with `--me "WhatsApp=NAME"`: whoever has the phone, as that app calls them,
-  or somebody who knows. That name has to be on the screen in the end, and it is not written down, but it is in the pictures. In
-  Gmail, your own address: it is known by what arrives. What everybody would see, as a post, is only done with its name in `--only`.
+  or somebody who knows. That name has to be on top of the screen in the end, where a chat says who it is with, and it is not
+  written down, but it is in the pictures. In Gmail, your own address: it is known by what arrives. The ones with a `careful` in
+  their task, which says why, are only run with their name in `--only`: a post that everybody would see, and a car that would come.
 - Once something was asked for, it is never asked for again: if nobody can say what came out, that run does not count. Ctrl+C stops
   at once what is being done in the phone.
-- Nothing is ordered or paid for: the app refuses the last button, and the recipes stop before it.
+- Nothing is ordered or paid for: the recipes stop before the last button, and the app refuses it. Of a car, only its price is asked
+  for.
 - What is on the screen is read from the names that iOS gives, which do not say what is written in a field: what was not sent is not
   there. But what was looked for can be also in a list of suggestions, and a song in a list that does not play. So look at `last.jpg`
   in the folder of each run, in `prove/runs/`, before `--write`, which only goes with `--runs 0`. One that was not done is told with
@@ -132,7 +134,8 @@ in them:
 A recipe there is as the others, but for `systems`, which it does not have. Its steps are for a finger: `open_app` alone in its
 step, because that reply ends there, and what a button is called in English and in Spanish instead of shortcuts. Its task has, for
 each sentence, the `app` that has to be in front (its identifier) and what has to be seen in it, `expect`, a regular expression;
-`{code}` is another number each time, and `{me}`, who `--me` says for the app of `me`.
+`{code}` is another number each time, and `{me}`, who `--me` says for the app of `me`. A check looks for something anywhere on the
+screen, `shows`, or only at its top, `top`.
 
 ## A new recipe
 

@@ -255,6 +255,37 @@ class ARun(OnAPhone):
             self.fake.told("/v1/open", {"id": app})
         self.assertTrue(self.bench().run(RECIPE["name"], True, 0)["ok"])
 
+    def test_one_whose_name_begins_as_its_name_is_another(self):
+        self.fake.NAMES = {CHAT: "Chat", SHOP: "Chat Maps"}
+        self.fake.told("/v1/open", {"id": SHOP})
+        phone.Phone(self.link).begin(CHAT)
+        self.assertEqual(list(self.fake.pages), [SHOP])
+
+    def test_one_without_a_name_is_said_so(self):
+        self.fake.NAMES = {}
+        with self.assertRaisesRegex(prove.NotRun, "called"):
+            phone.Phone(self.link).begin(CHAT)
+
+    def test_it_waits_for_a_hand_that_is_late(self):
+        # An app that opens keeps the phone busy.
+        self.fake.mutes = {"/v1/open": 2, "/v1/touch": 1}
+        phone.Phone(self.link).begin(CHAT)
+        self.assertEqual(self.fake.pages, {})
+
+    def test_whoever_wants_the_phone_back_does_not_wait_for_what_goes_before(self):
+        self.fake.late, before = 9999, len(threading.enumerate())
+        bench, runs = self.bench(), []
+        with mock.patch.object(phone, "TO_MOVE", 20):
+            lane = threading.Thread(target=lambda: runs.append(bench.run(RECIPE["name"], True, 0)))
+            lane.start()
+            while not any(path == "/v1/button" for path, _ in self.fake.did):
+                time.sleep(0.01)
+            bench.interrupted()
+            did = len(self.fake.did)
+            lane.join(5)
+            self.assertFalse(lane.is_alive())
+        self.assertEqual((len(self.fake.did), runs[0]["note"]), (did, bench.stop))
+
     def test_it_begins_from_the_home_screen(self):
         self.fake.late = 3
         phone.Phone(self.link).begin(CHAT)
@@ -273,9 +304,35 @@ class ARun(OnAPhone):
             self.fake.always = {CHAT: others}
             self.assertEqual(self.bench(me="Chat=Laura (me)").run(RECIPE["name"], True, 0)["ok"], ok, others)
 
+    def test_the_name_is_a_whole_one_and_on_top(self):
+        # «Ana» is in «Mañana», in «Mariana», and in the row of her chat, with the one of somebody else in front.
+        self.write([RECIPE], check=[{"app": "{app}", "shows": "{expect}"}, {"top": "{me}"}],
+                   say=self.task(calls=[[self.fake.url("/v1/open"), {"id": CHAT}], [self.fake.url("/v1/type"), {"text": "test {code}"}]])["say"])
+        for shown, ok in ((["Mariana"], False), (["Mañana a las 9:00"], False), (["Pedro", "", "", "Ana, see you"], False), (["Ana, online"], True)):
+            self.fake.always = {CHAT: shown}
+            self.assertEqual(self.bench(me="Chat=Ana").run(RECIPE["name"], True, 0)["ok"], ok, shown)
+
     def test_nobodys_name_is_in_what_it_said_either(self):
-        self.write([RECIPE], say=self.task(result={"end": "finished", "note": "I wrote to Laura Gil. LAURA has it."})["say"])
-        self.assertEqual(self.bench().run(RECIPE["name"], True, 0)["note"], "I wrote to {me}. {me} has it.")
+        for result, end in ({"end": "finished"}, "finished"), ({"end": "failed", "reason": "modelFailed"}, "not run"):
+            self.write([RECIPE], say=self.task(result={**result, "note": "I wrote to Laura Gil. LAURA has it."})["say"])
+            run = self.bench().run(RECIPE["name"], True, 0)
+            self.assertEqual(run["end"], end)
+            self.assertTrue(run["note"].endswith("I wrote to {me}. {me} has it."), run["note"])
+
+    def test_one_that_ended_because_of_the_phone_says_nothing_about_the_recipe(self):
+        # The app tells it with words, and the reason is only in what it writes down.
+        for reason in ("sessionLocked", "streamStalled"):
+            self.write([RECIPE], say=self.task(result={"end": "stopped", "note": "The iPhone is locked."}, ended={"reason": reason})["say"])
+            run = self.bench().run(RECIPE["name"], True, 0)
+            self.assertEqual(run["end"], "not run", reason)
+            self.assertIn("The iPhone is locked.", run["note"])
+
+    def test_one_that_takes_too_long_is_stopped(self):
+        # Nobody waits for it any more, and it would go on in the phone.
+        self.write([RECIPE], say=self.task(instead={"ok": False, "error": "timeout", "message": "The task goes on."})["say"])
+        run = self.bench().run(RECIPE["name"], True, 0)
+        self.assertEqual((run["ok"], run["end"]), (False, "timeout"))
+        self.assertEqual(len(prove.lines_of(self.work / "prove/runs/chat-message-with-0/stopped.jsonl")), 1)
 
     def test_what_was_already_there_says_nothing_about_the_recipe(self):
         self.fake.always = {CHAT: ["test 1234"]}
@@ -367,6 +424,12 @@ class TheLook(OnAPhone):
         self.assertEqual([path for path, _ in self.fake.did], ["/v1/open", "/v1/touch", "/v1/touch", "/v1/button", "/v1/open"])
         self.assertFalse((self.work / "prove").exists())
 
+    def test_a_hand_that_does_not_answer_does_not_go_well(self):
+        self.fake.mutes = {"/v1/open": 9999}
+        said, code = self.main("--look")
+        self.assertIn("did not answer in time", said)
+        self.assertEqual(code, 1)
+
     def test_one_that_does_not_close_does_not_go_well(self):
         self.fake.stuck = 9
         said, code = self.main("--look")
@@ -421,7 +484,7 @@ class WhatToRun(OnAPhone):
         self.assertIn('--me "Chat=NAME", your own address\n', self.said.getvalue())
 
     def test_what_everybody_would_see_is_only_done_if_it_is_named(self):
-        self.write([RECIPE], public="it is published in that account")
+        self.write([RECIPE], careful="it is published in that account")
         said, _ = self.main("--runs=1", "--arms=with")
         self.assertIn("left out: chat-message is only run with its name in --only: it is published in that account", said)
         self.assertEqual(self.fake.did, [])
@@ -527,6 +590,18 @@ class OwnFiles(unittest.TestCase):
                     self.assertEqual("{code}" in say["text"], "{code}" in say["expect"])
                     re.compile(say["expect"])
                 self.assertGreaterEqual(len({say["in"] for say in task["say"]}), 3)
+
+    def test_what_cannot_be_undone_is_only_done_if_it_is_named(self):
+        tasks = prove.load(phone.ITS["TASKS"])
+        self.assertEqual({name for name, task in tasks.items() if "careful" in task}, {"ride", "social-post"})
+        # What a car costs is asked for, and not a car.
+        for say in tasks["ride"]["say"]:
+            self.assertRegex(say["text"], r"^(¿Cuánto cuesta|How much is|Combien coûte) ")
+
+    def test_a_message_is_looked_at_with_the_name_of_who_it_is_for(self):
+        for name, task in prove.load(phone.ITS["TASKS"]).items():
+            if name.endswith("-message"):
+                self.assertTrue(any("top" in check for check in task["check"]), name)
 
     def test_the_proof_is_of_what_there_is_now(self):
         tasks = prove.load(phone.ITS["TASKS"])
