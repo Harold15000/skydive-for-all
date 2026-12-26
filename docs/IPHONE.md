@@ -73,8 +73,8 @@ the model gets. To end it, `phone/ios/start stop` or, on the phone, hold both vo
 An iPhone does not tell the hand which apps it has, so it is the Mac that looks at it when the hand starts. After you install a new
 app, `phone/ios/start` again.
 
-What it learns on the phone (lessons and recipes) is kept apart from what it learns on the computer, in the folder `phone` of its
-[data folder](CONFIGURATION.md).
+What it learns on the phone (lessons and recipes) and what you ask of it are kept apart from those of the computer, in the folder `phone`
+of its [data folder](CONFIGURATION.md#the-other-files-of-the-data-folder). If you make it forget what you asked, it forgets both.
 
 ## On the iPhone itself
 
@@ -93,19 +93,22 @@ free account, every seven days.
 3. What it is doing is seen in the Dynamic Island. Touch it to stop: that opens Skydive, and there *Go on* takes it up again. If you touch
    and hold it there is a button that stops it without opening anything, but the next thing that Skydive touches closes it. On an iPhone
    without an island it is with the notices: pull them down and press that button, or open Skydive. To pull them down and nothing else does
-   not stop it: with them open it neither looks nor touches, and once you close them it can go on.
+   not stop it: with them open it neither looks nor touches, and once you close them it can go on. With the iPhone locked, only how it
+   goes can be read, not what you said or what it answers.
 4. With *Hands-free* it goes on listening when you leave it, and iOS shows its orange dot all that time. Say *stop* and what it is doing
    stops. The button stops that first and, when it is doing nothing, the listening. A call turns it off, and it says so.
 
    You do not have to open it to talk to it. *Talk to Skydive* listens where you are, stops by itself when you finish, and acts on what you
-   were looking at; ask for it again to finish sooner. Where iOS does not let it listen from there, it opens and listens. Put it on the
+   were looking at; ask for it again to finish sooner. Where iOS does not let it listen from there, it opens and hears it there. Put it on the
    Action button (*Settings → Action Button → Shortcut*), on two taps on the back of the phone (*Settings → Accessibility → Touch → Back
    Tap*) or say it to Siri. *Ask Skydive for something* asks you in words what you want. *Stop Skydive* stops it.
 5. In its settings, *Connect your agent* takes the address and the key of [your own context](OWN-CONTEXT.md). It is only kept if it
    answers. If the iPhone leaves home, [use `https`](OWN-CONTEXT.md#on-an-iphone).
 
 The app has no computer behind it, nor any server of ours: it speaks with OpenAI, and with the hand inside the phone. Its settings, what it
-spends and what it learns are its own, apart from those of the computer. The two can be used by turns, not at the same time.
+spends and what it learns are its own, apart from those of the computer. The two can be used by turns, not at the same time. What you
+asked in the last two days, what it learned and its settings also go in the backups of the iPhone, in iCloud or on a computer: what you
+make it forget is still in those that were made before.
 
 iOS stops an app a moment after another one is in front, and this one works precisely then. It is the hand that keeps it awake, with what
 Apple gives to the programs that test apps. So without the hand it does nothing, and it says so when you open it. If iOS refused that to
