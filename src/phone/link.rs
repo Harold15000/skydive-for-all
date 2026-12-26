@@ -31,6 +31,8 @@ const PORT: u16 = 47_630;
 /// The hand answers a question in two seconds at most, and an order in three more than what it lasts. What is over them is for the way.
 const QUESTION: Duration = Duration::from_millis(2_500);
 const ORDER: Duration = Duration::from_millis(4_000);
+/// How often whoever waits for an order that can be left halfway looks at whether it is still wanted.
+const ASKS_EVERY: Duration = Duration::from_millis(100);
 /// What a letter takes to be written, at the very most.
 const LETTER_MS: f64 = 25.0;
 const CONNECTS: Duration = Duration::from_secs(1);
@@ -509,7 +511,8 @@ impl Connection {
         is_quiet.then_some(self)
     }
 
-    fn exchange(&mut self, request: &[u8], until: Instant) -> io::Result<Answer> {
+    /// `is_wanted`: with it, the answer is waited for only as long as somebody wants it.
+    fn exchange(&mut self, request: &[u8], until: Instant, is_wanted: Option<&dyn Fn() -> bool>) -> io::Result<Answer> {
         self.carrier.wait_at_most(until.saturating_duration_since(Instant::now()).max(Duration::from_millis(1)))?;
         self.carrier.write_all(request)?;
         let odd = || io::Error::from(ErrorKind::InvalidData);
@@ -520,12 +523,12 @@ impl Connection {
             if self.got.len() > MOST_HEAD {
                 return Err(odd());
             }
-            self.more(until)?;
+            self.more(until, is_wanted)?;
         };
         let mut answer = std::str::from_utf8(&self.got[..end]).ok().and_then(Answer::begun).ok_or_else(odd)?;
         let whole = end + 4 + answer.length().ok_or_else(odd)?;
         while self.got.len() < whole {
-            self.more(until)?;
+            self.more(until, is_wanted)?;
         }
         answer.body = self.got[end + 4..whole].to_vec();
         self.got.drain(..whole);
@@ -533,12 +536,12 @@ impl Connection {
         if answer.status == 503 { Err(ErrorKind::ConnectionAborted.into()) } else { Ok(answer) }
     }
 
-    fn more(&mut self, until: Instant) -> io::Result<()> {
+    fn more(&mut self, until: Instant, is_wanted: Option<&dyn Fn() -> bool>) -> io::Result<()> {
         let left = until.saturating_duration_since(Instant::now());
         if left.is_zero() {
             return Err(ErrorKind::TimedOut.into());
         }
-        self.carrier.wait_at_most(left)?;
+        self.carrier.wait_at_most(if is_wanted.is_some() { left.min(ASKS_EVERY) } else { left })?;
         let mut piece = [0; 64 * 1024];
         match self.carrier.read(&mut piece) {
             Ok(0) => Err(ErrorKind::UnexpectedEof.into()),
@@ -547,6 +550,7 @@ impl Connection {
                 Ok(())
             }
             Err(e) if e.kind() == ErrorKind::Interrupted => Ok(()),
+            Err(e) if is_slow(&e) && is_wanted.is_some_and(|is_wanted| is_wanted()) => Ok(()),
             Err(e) => Err(e),
         }
     }
@@ -557,15 +561,17 @@ struct Request {
     /// `GET /v1/state`
     line: String,
     body: Option<String>,
+    /// Halfway through, the hand looks at whether somebody still waits for it. The rest is done whole once it has begun.
+    can_be_left: bool,
 }
 
 impl Request {
     fn question(what: &str) -> Request {
-        Request { line: format!("GET {what}"), body: None }
+        Request { line: format!("GET {what}"), body: None, can_be_left: false }
     }
 
     fn order(path: &str, body: &Value) -> Request {
-        Request { line: format!("POST {path}"), body: Some(body.to_string()) }
+        Request { line: format!("POST {path}"), body: Some(body.to_string()), can_be_left: false }
     }
 
     fn written(&self, token: &str) -> Vec<u8> {
@@ -861,7 +867,8 @@ impl Link {
         let changes = || self.changed_at.store(now_ms().to_bits(), Ordering::SeqCst);
         changes();
         let most = ORDER + Duration::from_secs_f64(lasts / 1000.0);
-        let told = self.exchange(&self.orders, &Request::order(path, &body), most, Some(is_wanted));
+        let request = Request { can_be_left: matches!(order, Order::Follow { .. }), ..Request::order(path, &body) };
+        let told = self.exchange(&self.orders, &request, most, Some(is_wanted));
         changes();
         told.map(|_| ())
     }
@@ -932,7 +939,7 @@ impl Link {
                     wire.connection = Some(connection);
                     return Err(unwanted());
                 }
-                Ok(mut connection) => match connection.exchange(&request.written(&address.token), until) {
+                Ok(mut connection) => match connection.exchange(&request.written(&address.token), until, is_wanted.filter(|_| request.can_be_left)) {
                     // It does not even look at what comes with another token.
                     Ok(answer) if answer.status == 401 && std::mem::take(&mut can_move) && self.has_moved_since(times) => continue,
                     Ok(answer) => {
@@ -940,6 +947,8 @@ impl Link {
                         self.is_locked.fetch_or(answer.status == 423, Ordering::SeqCst);
                         return answer.wanted();
                     }
+                    // The hand sees that the connection is closed.
+                    Err(_) if request.can_be_left && is_wanted.is_some_and(|is_wanted| !is_wanted()) => return Err(unwanted()),
                     Err(e) => {
                         self.has_moved_since(times);
                         if is_cut(&e) && std::mem::take(&mut can_repeat) {
@@ -1301,6 +1310,31 @@ mod tests {
         let apps = link.apps().unwrap();
         assert!(apps.iter().any(|a| a.id == "new") && apps.iter().all(|a| a.id != "old"), "{apps:?}");
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// The hand opens the app first and then the link, if whoever asked for it is still there: that it is not is seen in the connection.
+    #[test]
+    fn a_link_is_left_as_soon_as_nobody_wants_it_and_the_rest_ends_by_itself() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let link = Link::new(Address { place: Place::Local(listener.local_addr().unwrap().port()), token: TOKEN.into(), apps: Vec::new(), file: None });
+        let left_after = |order: Order| {
+            let is_wanted = AtomicBool::new(true);
+            std::thread::scope(|all| {
+                let asks = all.spawn(|| link.order_if(&order, || is_wanted.load(Ordering::SeqCst)));
+                let (mut hand, _) = listener.accept().unwrap();
+                assert!(hand.read(&mut [0; 4_096]).unwrap() > 0, "it has the order");
+                sleep_ms(300.0);
+                is_wanted.store(false, Ordering::SeqCst);
+                hand.set_read_timeout(Some(Duration::from_millis(1_000))).unwrap();
+                let is_left = matches!(hand.read(&mut [0; 4_096]), Ok(0));
+                drop(hand);
+                (is_left, asks.join().unwrap())
+            })
+        };
+        let follow = Order::Follow { id: "net.whatsapp.WhatsApp".into(), link: "https://wa.me/447700900123?text=voy".into() };
+        assert_eq!(left_after(follow), (true, Err(unwanted())));
+        // Half a word is not better than the whole of it.
+        assert!(!left_after(Order::Type { text: "hello".into(), into: None }).0);
     }
 
     /// To find the hand again, or to open the cable, takes a while, and the person can have said stop by then.
