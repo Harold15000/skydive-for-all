@@ -862,6 +862,30 @@ fn a_scroll_is_only_compared_with_an_image_of_its_own_screen() {
     s.brain.shutdown();
 }
 
+/// Where the capsule comes out in the captures, it is one thing while the scroll is done and another one after it.
+#[test]
+fn the_end_of_a_page_is_told_whatever_the_app_says_of_itself() {
+    let several = Several::three();
+    let mut model = turns(&[&["scroll 30 60 down 5"], &["wait 100"]]);
+    model.first_ms = 200.0;
+    let s = over(&several, model);
+    let (desktop, main) = (s.desktop.clone(), several.one("main"));
+    let (closed, open) = (Rect::new(80.0, 0.0, 40.0, 25.0), Rect::new(20.0, 0.0, 160.0, 35.0));
+    let say = |bounds: Rect| {
+        desktop.capsule(bounds);
+        main.shows(&[bounds]);
+    };
+    say(open);
+    s.brain.submit("baja");
+    until("the first request", || s.requests().len() == 1);
+    say(closed);
+    s.ending();
+    let end = " The screen did not change after your last scroll: you may be at the end of it.";
+    let requests = s.requests();
+    assert!(shown(&requests[1])[0].ends_with(end), "{:?}", shown(&requests[1]));
+    s.brain.shutdown();
+}
+
 #[test]
 fn going_from_screen_to_screen_without_doing_anything_is_told() {
     let several = Several::three();

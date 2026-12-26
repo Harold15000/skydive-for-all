@@ -4,7 +4,7 @@
 use std::cell::{Cell, RefCell};
 
 use super::*;
-use crate::core::screen::{SIGNATURE_CELLS, SIGNATURE_COLUMNS, SIGNATURE_ROWS, monitor_of};
+use crate::core::screen::{SIGNATURE_CELLS, SIGNATURE_COLUMNS, SIGNATURE_ROWS, cell_of, is_in, monitor_of, place_of};
 use crate::core::screens::Monitor;
 
 /// How much of the screen has to change, in cells. A word that shows up is enough.
@@ -85,21 +85,6 @@ pub(super) struct Sent {
     seen: Option<Arc<Frame>>,
     /// The last image that was compared, and whether it had an answer.
     looked: Cell<(u64, bool)>,
-}
-
-/// The cell that this point of the image is in.
-fn cell_of(frame: &Frame, p: Point) -> Point {
-    let column = p.x * SIGNATURE_COLUMNS as f64 / f64::from(frame.width().max(1));
-    let row = p.y * SIGNATURE_ROWS as f64 / f64::from(frame.height().max(1));
-    Point::new(column.floor(), row.floor())
-}
-
-fn place_of(cell: usize) -> Point {
-    Point::new((cell % SIGNATURE_COLUMNS) as f64, (cell / SIGNATURE_COLUMNS) as f64)
-}
-
-fn is_in(places: &[Rect], cell: usize) -> bool {
-    places.iter().any(|r| r.contains(place_of(cell)))
 }
 
 /// A key that leaves the keyboard where it is, to write there.
@@ -283,6 +268,11 @@ impl Executor {
         Self::cells_but(&self.moving_by(seen, seen.captured_at), seen, &now, &hidden).count() >= MATERIAL_CELLS
     }
 
+    /// Where the windows of the app were by the last thing that was sent.
+    pub fn own_then(&self) -> Vec<Rect> {
+        self.sent.as_ref().map(|s| s.own.clone()).unwrap_or_default()
+    }
+
     pub(super) fn own_windows(&self) -> Vec<Rect> {
         self.desktop.windows().iter().filter(|w| w.is_own).map(|w| w.bounds).collect()
     }
@@ -290,7 +280,21 @@ impl Executor {
     /// What the windows of the app cover in this image, as they are now and as they were by the last thing that was sent.
     fn own_places(&self, frame: &Frame) -> Vec<Rect> {
         let then = self.sent.iter().flat_map(|s| &s.own).copied();
-        then.chain(self.own_windows()).map(|w| Self::cells_under(frame, &w)).collect()
+        then.chain(self.own_windows()).map(|w| frame.cells_under(&w)).collect()
+    }
+
+    /// Whether two images are different, out of what moves on its own and of the windows of the app, as they are and as they have been:
+    /// `own` has the ones that are known, and gets the ones of now. It only asks for them when something has changed.
+    pub(super) fn is_different(&self, before: &Frame, now: &Frame, own: &mut Vec<Rect>) -> bool {
+        let moving = self.moving_since(before);
+        if moving.changed_still(before, now) < MATERIAL_CELLS {
+            return false;
+        }
+        let new: Vec<Rect> = self.own_windows().into_iter().filter(|w| !own.contains(w)).collect();
+        own.extend(new);
+        let earlier = self.sent.iter().flat_map(|s| &s.own);
+        let places: Vec<Rect> = earlier.chain(own.iter()).map(|w| now.cells_under(w)).collect();
+        Self::cells_but(&moving, before, now, &places).count() >= MATERIAL_CELLS
     }
 
     /// What the app draws covers this in this image, as it is now and as it has been since the last thing that was sent.
@@ -302,14 +306,7 @@ impl Executor {
             so_far.append(&mut drawn);
             drawn = so_far.clone();
         }
-        drawn.iter().map(|mark| Self::cells_under(frame, mark)).collect()
-    }
-
-    /// The cells that a window covers, and the ones around it, for its shadow.
-    fn cells_under(frame: &Frame, window: &Rect) -> Rect {
-        let first = cell_of(frame, frame.geometry.to_image(Point::new(window.x, window.y)));
-        let last = cell_of(frame, frame.geometry.to_image(Point::new(window.max_x(), window.max_y())));
-        Rect::new(first.x - 1.0, first.y - 1.0, last.x - first.x + 3.0, last.y - first.y + 3.0)
+        drawn.iter().map(|mark| frame.cells_under(mark)).collect()
     }
 
     /// How many cells are different between two images, out of these places and of what moves on its own.

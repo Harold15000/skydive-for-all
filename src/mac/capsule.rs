@@ -28,7 +28,7 @@ use objc2_app_kit::{
 use objc2_foundation::{NSArray, NSAttributedString, NSDictionary, NSObject, NSPoint, NSRect, NSSize, NSString};
 
 use crate::app::{Choice, next_turns};
-use crate::capsule::{DETAIL_EM, DETAIL_H, DONE_MS, DOT, Ink, KEY, KEY_EM, KEY_PAD, Look, Plan, Rest, TITLE_EM, View, dot};
+use crate::capsule::{DETAIL_EM, DETAIL_H, DONE_MS, DOT, Ink, KEY, KEY_EM, KEY_PAD, Look, Plan, Said, TITLE_EM, View, dot};
 use crate::companion::{self, Companion, Pose};
 use crate::core::clock::now_ms;
 use crate::core::geometry::Rect;
@@ -83,33 +83,26 @@ impl Item {
 
 /// How it is on the screen.
 struct Face {
-    rest: Rest,
-    /// Its menu is open, and so is it.
-    menu: bool,
-    /// Whether it was open when it was placed, and where everything went.
+    /// What it said when it was placed, whether it was open and for the pointer, and where everything went.
+    view: View,
     open: bool,
+    hints: bool,
     plan: Plan,
     clock: companion::Clock,
     /// The last drop painted.
     pose: Option<Pose>,
 }
 
-impl Face {
-    fn is_open(&self) -> bool {
-        self.menu || self.rest.is_open(now_ms())
-    }
-
-    fn is_pointed(&self) -> bool {
-        self.menu || self.rest.pointed
-    }
-}
-
 struct Shared {
-    view: Mutex<View>,
+    /// One of these two locks at a time, and not while it paints.
+    said: Mutex<Said>,
     on_choice: OnChoice,
     /// Moved down, because the model wanted what was covering the top.
     bottom: AtomicBool,
     face: Mutex<Face>,
+    /// What the main thread has been asked for, and has not begun: to put it in its place, and to paint it.
+    to_place: AtomicBool,
+    to_paint: AtomicBool,
     /// The drop without motion: requested by configuration or the Mac has «Reduce motion».
     still: AtomicBool,
     /// How many times the drop was drawn, to measure what it costs.
@@ -122,35 +115,28 @@ struct Shared {
 }
 
 impl Shared {
+    fn said(&self) -> MutexGuard<'_, Said> {
+        self.said.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn view(&self) -> View {
-        self.view.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.said().view.clone()
     }
 
     fn face(&self) -> MutexGuard<'_, Face> {
         self.face.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// It says something else. Returns whether it does.
-    fn say(&self, change: impl FnOnce(&mut View)) -> bool {
-        let (before, view) = {
-            let mut view = self.view.lock().unwrap_or_else(|e| e.into_inner());
-            let before = view.clone();
-            change(&mut view);
-            (before, view.clone())
-        };
-        if before != view {
-            self.face().rest.view(&before, &view, now_ms());
-        }
-        before != view
-    }
-
     /// The drop now, and how long until it has to be painted again, if it moves.
     fn drop_now(&self) -> (Pose, Option<f64>) {
-        let view = self.view();
+        let (gate, shown) = {
+            let said = self.said();
+            (said.view.gate, said.view.companion)
+        };
         let (now, still) = (now_ms(), self.still.load(Ordering::SeqCst));
         let mut face = self.face();
-        let next = face.clock.next(view.gate, now, if still && view.companion.shown() { Companion::Still } else { view.companion });
-        (face.clock.pose(view.gate, now, still), next)
+        let next = face.clock.next(gate, now, if still && shown.shown() { Companion::Still } else { shown });
+        (face.clock.pose(gate, now, still), next)
     }
 
     /// What is chosen in the menu, in another thread: what the app does can wait for the disk, and this is the one that draws.
@@ -203,8 +189,8 @@ fn measure(text: &NSAttributedString, width: f64) -> NSSize {
     text.boundingRectWithSize_options_context(NSSize::new(width, f64::MAX), NSStringDrawingOptions::UsesLineFragmentOrigin, None).size
 }
 
-fn detail_text(view: &View, pointed: bool, look: Look) -> Option<Retained<NSAttributedString>> {
-    let text = view.says(pointed).filter(|d| !d.trim().is_empty())?;
+fn detail_text(view: &View, hints: bool, look: Look) -> Option<Retained<NSAttributedString>> {
+    let text = view.says(hints).filter(|d| !d.trim().is_empty())?;
     Some(styled(text, &NSFont::systemFontOfSize(DETAIL_EM), look.soft(), false))
 }
 
@@ -212,14 +198,14 @@ fn key_text(look: Look) -> Retained<NSAttributedString> {
     styled(KEY, &NSFont::systemFontOfSize(KEY_EM), look.soft(), true)
 }
 
-fn plan(view: &View, open: bool, pointed: bool) -> Plan {
+fn plan(view: &View, open: bool, hints: bool) -> Plan {
     if !open {
         return Plan::closed(view.companion);
     }
-    let detail = detail_text(view, pointed, Look::Day);
+    let detail = detail_text(view, hints, Look::Day);
     let key = view.active.then(|| measure(&key_text(Look::Day), f64::MAX).width.ceil());
     let tall = |width: f64| detail.as_ref().map_or(0.0, |text| (measure(text, width).height / DETAIL_H).round().max(1.0) * DETAIL_H);
-    Plan::open(view.companion, key, tall)
+    Plan::open(view.companion, key, DETAIL_H, tall)
 }
 
 /// The drop as it is now, and where it goes (in points).
@@ -235,10 +221,9 @@ fn drop_image(shared: &Shared, sign: Rect, scale: f64) -> Option<(Retained<NSIma
 
 /// Draws the whole capsule in the view (top to bottom).
 fn paint(shared: &Shared, look: Look, scale: f64) {
-    let view = shared.view();
-    let (plan, pointed) = {
+    let (view, hints, plan) = {
         let face = shared.face();
-        (face.plan, face.is_pointed())
+        (face.view.clone(), face.hints, face.plan)
     };
     let paper = Rect::new(0.0, 0.0, plan.w, plan.h);
     color(look.paper()).setFill();
@@ -270,7 +255,7 @@ fn paint(shared: &Shared, look: Look, scale: f64) {
         let font = NSFont::systemFontOfSize_weight(TITLE_EM, unsafe { NSFontWeightSemibold });
         write(&styled(&view.title, &font, look.ink(), true), r);
     }
-    if let Some((r, text)) = plan.detail.zip(detail_text(&view, pointed, look)) {
+    if let Some((r, text)) = plan.detail.zip(detail_text(&view, hints, look)) {
         write(&text, r);
     }
     if let Some(r) = plan.key {
@@ -359,11 +344,20 @@ impl CapsuleView {
     /// The pointer comes to it, or leaves.
     fn point(&self, pointed: bool) {
         let shared = self.ivars();
-        shared.face().rest.point(pointed, now_ms());
-        if let Some(panel) = self.window() {
+        let is_new = shared.said().point(pointed, now_ms());
+        if let Some(panel) = self.window().filter(|_| is_new) {
             place(&panel, self, shared, self.mtm());
         }
     }
+}
+
+/// A menu and a dialog keep the events to themselves: nobody says afterwards that the pointer left the capsule meanwhile.
+fn look_for_pointer(shared: &Shared, mtm: MainThreadMarker) {
+    let number = shared.window.load(Ordering::SeqCst) as isize;
+    let Some(panel) = NSApplication::sharedApplication(mtm).windowWithWindowNumber(number) else { return };
+    let (at, size) = (panel.mouseLocationOutsideOfEventStream(), panel.frame().size);
+    let is_on_it = (0.0..size.width).contains(&at.x) && (0.0..size.height).contains(&at.y);
+    shared.said().point(is_on_it, now_ms());
 }
 
 define_class!(
@@ -465,7 +459,7 @@ fn open_menu(view: &CapsuleView) {
     add(Item::Quit, texts.quit, false, true);
     // It stays open while its menu is.
     let keep = |is_open: bool| {
-        shared.face().menu = is_open;
+        shared.said().menu = is_open;
         if let Some(panel) = view.window() {
             place(&panel, view, &shared, mtm);
         }
@@ -473,6 +467,7 @@ fn open_menu(view: &CapsuleView) {
     keep(true);
     let below = NSPoint::new(0.0, view.bounds().size.height + 6.0);
     menu.popUpMenuPositioningItem_atLocation_inView(None, below, Some(view));
+    look_for_pointer(&shared, mtm);
     keep(false);
 }
 
@@ -510,6 +505,7 @@ fn write_task(shared: &Shared, mtm: MainThreadMarker) {
     if let Some(app) = before.filter(|a| a.processIdentifier() != std::process::id() as i32) {
         app.activateWithOptions(NSApplicationActivationOptions(0));
     }
+    look_for_pointer(shared, mtm);
     if let Some(text) = task {
         (shared.on_choice)(Choice::Task(text));
     }
@@ -529,14 +525,17 @@ impl Ui {
 
 /// Places the panel for the current view and repaints it.
 fn place(panel: &NSWindow, capsule: &CapsuleView, shared: &Shared, mtm: MainThreadMarker) {
-    let view = shared.view();
-    let (w, h) = {
-        let mut face = shared.face();
-        face.open = face.is_open();
-        face.plan = plan(&view, face.open, face.is_pointed());
-        (face.plan.w, face.plan.h)
+    let (view, open, hints) = {
+        let (said, now) = (shared.said(), now_ms());
+        (said.view.clone(), said.is_open(now), said.hints(now))
     };
-    let screen = super::monitors::screen_at(view.display, mtm);
+    let plan = plan(&view, open, hints);
+    let (w, h, display) = (plan.w, plan.h, view.display);
+    {
+        let mut face = shared.face();
+        (face.view, face.open, face.hints, face.plan) = (view, open, hints, plan);
+    }
+    let screen = super::monitors::screen_at(display, mtm);
     let visible = screen.map_or(NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1440.0, 900.0)), |s| s.visibleFrame());
     let x = (visible.origin.x + (visible.size.width - w) / 2.0).round();
     let y = if shared.bottom.load(Ordering::SeqCst) {
@@ -554,7 +553,8 @@ fn place(panel: &NSWindow, capsule: &CapsuleView, shared: &Shared, mtm: MainThre
 }
 
 fn open(shared: Arc<Shared>, mtm: MainThreadMarker) -> Ui {
-    let frame = rect(Rect::new(0.0, 0.0, shared.face().plan.w, shared.face().plan.h));
+    let plan = shared.face().plan;
+    let frame = rect(Rect::new(0.0, 0.0, plan.w, plan.h));
     let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
         NSPanel::alloc(mtm),
         frame,
@@ -594,18 +594,20 @@ impl Capsule {
     /// Opens the capsule on the main thread, which must be running its loop (or be this one).
     pub fn start(view: View, on_choice: OnChoice) -> Result<Arc<Capsule>, String> {
         let face = Face {
-            rest: Rest::of(&view, now_ms()),
-            menu: false,
+            view: view.clone(),
             open: true,
+            hints: false,
             plan: Plan::closed(view.companion),
             clock: companion::Clock::default(),
             pose: None,
         };
         let shared = Arc::new(Shared {
-            view: Mutex::new(view),
+            said: Mutex::new(Said::new(view, now_ms())),
             on_choice,
             bottom: AtomicBool::new(false),
             face: Mutex::new(face),
+            to_place: AtomicBool::new(false),
+            to_paint: AtomicBool::new(false),
             still: AtomicBool::new(false),
             frames: AtomicU64::new(0),
             generation: AtomicU64::new(0),
@@ -630,14 +632,18 @@ impl Capsule {
                     return;
                 }
                 let (pose, next) = capsule.shared.drop_now();
-                let (closes, moved) = {
-                    let face = capsule.shared.face();
-                    (face.open != face.is_open(), face.pose.is_some_and(|painted| painted != pose))
+                let (open, shown) = {
+                    let said = capsule.shared.said();
+                    (said.is_open(now_ms()), said.view.companion.shown())
                 };
-                if closes {
-                    capsule.on_main(Ui::place);
-                } else if moved {
-                    capsule.on_main(|ui, _, _| ui.view.setNeedsDisplay(true));
+                let (was_open, painted) = {
+                    let face = capsule.shared.face();
+                    (face.open, face.pose)
+                };
+                if open != was_open {
+                    capsule.place();
+                } else if shown && painted.is_some_and(|painted| painted != pose) {
+                    capsule.once(|shared| &shared.to_paint, |ui, _, _| ui.view.setNeedsDisplay(true));
                 }
                 drop(capsule);
                 std::thread::sleep(Duration::from_millis(next.unwrap_or(CALM_MS) as u64));
@@ -661,24 +667,45 @@ impl Capsule {
         });
     }
 
+    /// The same, unless it has been asked for and has not begun: when it does, it finds the newest. The main thread can be busy for
+    /// minutes, with a dialog, and all that would be left for it to do afterwards.
+    fn once(self: &Arc<Self>, asked: fn(&Shared) -> &AtomicBool, work: fn(&Ui, &Shared, MainThreadMarker)) {
+        if !asked(&self.shared).swap(true, Ordering::SeqCst) {
+            self.on_main(move |ui, shared, mtm| {
+                asked(shared).store(false, Ordering::SeqCst);
+                work(ui, shared, mtm);
+            });
+        }
+    }
+
+    fn place(self: &Arc<Self>) {
+        self.once(|shared| &shared.to_place, Ui::place);
+    }
+
     pub fn show(self: &Arc<Self>, view: View) {
         let done = view.tone == Tone::Success;
-        if !self.shared.say(|v| *v = view) {
-            return;
-        }
-        let generation = self.shared.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let generation = {
+            let mut said = self.shared.said();
+            if !said.say(|v| *v = view, now_ms()) {
+                return;
+            }
+            self.shared.generation.fetch_add(1, Ordering::SeqCst) + 1
+        };
         self.update_motion();
-        self.on_main(Ui::place);
+        self.place();
         if done {
             let weak = Arc::downgrade(self);
             let _ = std::thread::Builder::new().name("capsule-done".into()).spawn(move || {
                 std::thread::sleep(Duration::from_millis(DONE_MS as u64));
                 let Some(capsule) = weak.upgrade() else { return };
-                if capsule.shared.generation.load(Ordering::SeqCst) != generation {
-                    return;
+                {
+                    let mut said = capsule.shared.said();
+                    if capsule.shared.generation.load(Ordering::SeqCst) != generation {
+                        return;
+                    }
+                    said.say(View::back_to_ready, now_ms());
                 }
-                capsule.shared.say(View::back_to_ready);
-                capsule.on_main(Ui::place);
+                capsule.place();
             });
         }
     }
@@ -693,7 +720,7 @@ impl Capsule {
 
     pub fn move_aside(self: &Arc<Self>) {
         self.shared.bottom.fetch_xor(true, Ordering::SeqCst);
-        self.on_main(Ui::place);
+        self.place();
     }
 
     pub fn open_task_box(self: &Arc<Self>) {

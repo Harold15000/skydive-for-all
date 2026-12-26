@@ -1,5 +1,5 @@
 //! Whether the desktop is light or dark, as its user chose it: `color-scheme` in the settings that GNOME, Hyprland and the rest share.
-//! There is no notice of a change without a bus: when the file that keeps them is another one, it is asked again.
+//! There is no notice of a change without a bus: when the file that keeps them is another one, it has to be asked again.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -7,22 +7,17 @@ use std::time::SystemTime;
 
 use crate::capsule::Look;
 
-/// The last answer, and the settings that it was for.
+/// The settings that the last answer was for.
 #[derive(Default)]
-pub struct Watched {
-    look: Look,
-    seen: Option<Vec<Option<SystemTime>>>,
-}
+pub struct Watched(Option<Vec<Option<SystemTime>>>);
 
 impl Watched {
-    /// Reads two dates, and asks only if one is new.
-    pub fn now(&mut self) -> Look {
+    /// Whether there are new settings since the last time, or it is the first one. It only reads two dates.
+    pub fn is_new(&mut self) -> bool {
         let dates = Some(files().iter().map(|f| std::fs::metadata(f).and_then(|m| m.modified()).ok()).collect());
-        if self.seen != dates {
-            self.seen = dates;
-            self.look = ask();
-        }
-        self.look
+        let is_new = self.0 != dates;
+        self.0 = dates;
+        is_new
     }
 }
 
@@ -33,7 +28,8 @@ fn files() -> Vec<PathBuf> {
     config.map(|c| vec![c.join("dconf/user"), c.join("glib-2.0/settings/keyfile")]).unwrap_or_default()
 }
 
-fn ask() -> Look {
+/// Runs a program: not where somebody waits.
+pub fn ask() -> Look {
     let answer = Command::new("gsettings").args(["get", "org.gnome.desktop.interface", "color-scheme"]).output();
     read(&answer.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default())
 }
@@ -57,9 +53,9 @@ mod tests {
     #[test]
     fn it_only_asks_again_when_the_settings_are_new() {
         let mut watched = Watched::default();
-        watched.now();
-        // Nothing new: it stays with what it has.
-        watched.look = Look::Night;
-        assert_eq!(watched.now(), Look::Night);
+        assert!(watched.is_new());
+        assert!(!watched.is_new());
+        watched.0 = Some(Vec::new());
+        assert!(watched.is_new());
     }
 }

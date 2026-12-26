@@ -1107,10 +1107,14 @@ where it should be",
         let start = now_ms();
         let deadline = at + OPEN_WAIT_MS;
         let mut changed = false;
+        let mut checked = before.id;
         while now_ms() < deadline {
-            if self.latest(&before).is_some_and(|f| f.differs_materially(&before)) {
-                changed = true;
-                break;
+            if let Some(latest) = self.latest(&before).filter(|f| f.id != checked) {
+                checked = latest.id;
+                if latest.differs_out_of(&before, &[self.own_then(), self.own_windows()].concat()) {
+                    changed = true;
+                    break;
+                }
             }
             sleep_ms(10.0);
             self.user()?;
@@ -1530,7 +1534,7 @@ it is for that one",
     ) -> Result<(), Refusal> {
         let run = ctx.run;
         match command {
-            Command::Wait { ms } => self.wait(*ms, seen, ctx.around.in_front.as_ref()),
+            Command::Wait { ms } => self.wait(*ms, seen, ctx),
             Command::OpenApp(name) => {
                 self.open_app(name, ctx.around.open_at, seen.geometry.display, run)?;
                 if !self.gate.is_current(run) {
@@ -1756,10 +1760,12 @@ it is for that one",
 
     /// Wait for the screen to differ from `seen` and for what changed to be at rest, at most `ms`. A screen that never rests
     /// cannot spend all the turns: after two early ends with no other action in between, a wait runs fully. With several
-    /// monitors, a window that comes to the front on another one, instead of `in_front`, ends it too: what it waits for may be
-    /// there.
-    fn wait(&mut self, ms: u32, seen: &Arc<Frame>, in_front: Option<&WindowStamp>) -> Result<(), Refusal> {
+    /// monitors, a window that comes to the front on another one, instead of the one that the model saw there, ends it too: what it
+    /// waits for may be there. What the app says of itself meanwhile does not.
+    fn wait(&mut self, ms: u32, seen: &Arc<Frame>, ctx: &StepContext) -> Result<(), Refusal> {
         self.woke_early = false;
+        let in_front = ctx.around.in_front.as_ref();
+        let mut own: Vec<Rect> = ctx.windows.iter().filter(|w| w.is_own).map(|w| w.bounds).collect();
         let ms = ms as f64;
         let deadline = now_ms() + ms;
         let calm = (ms * CALM_SHARE).clamp(CALM_LEAST_MS, CALM_MOST_MS);
@@ -1788,7 +1794,7 @@ it is for that one",
                 if let Some(latest) = self.latest(seen).filter(|f| f.id != checked) {
                     checked = latest.id;
                     // A video that follows is not the page that just loaded: what moves on its own is not a change.
-                    if self.moving_since(&last).changed_still(&last, &latest) >= MATERIAL_CELLS {
+                    if self.is_different(&last, &latest, &mut own) {
                         // What was sent last may not show yet.
                         let since = self.acted.back().map_or(latest.captured_at, |sent| sent.max(latest.captured_at));
                         changing = Some((changing.map_or(now, |(first, _)| first), since));
@@ -1798,7 +1804,7 @@ it is for that one",
                 if let Some((first, since)) = changing {
                     let is_at_rest = self.capture(seen).is_some_and(|c| c.checked_at() >= since + calm);
                     if is_at_rest || now >= (first + restless).min(deadline) {
-                        if self.moving_since(seen).changed_still(seen, &last) >= MATERIAL_CELLS {
+                        if self.is_different(seen, &last, &mut own) {
                             self.early_wakes += 1;
                             self.woke_early = true;
                             return Ok(());
@@ -2109,6 +2115,20 @@ mod tests {
         ctx.run = gate.advance(false, false);
         gate.accept(ctx.run);
         (Executor::new(recorder.clone(), gate, desktop.clone(), frames.clone(), Os::Windows), recorder, desktop, ctx, frames)
+    }
+
+    /// Regression test: a key went out as soon as the app said that it was writing, before the folder that it was for had opened.
+    #[test]
+    fn what_the_app_says_of_itself_is_not_what_a_double_click_opens() {
+        let (mut exec, _, frames, mut ctx, desktop) = setup_with(7, &[]);
+        let nothing = Rect::new(0.0, 0.0, 0.0, 0.0);
+        show_capsule(&frames, &desktop, CLOSED, nothing);
+        ctx.frame = frames.0.lock().unwrap().clone().unwrap();
+        ctx.windows = Arc::new(desktop.windows());
+        assert!(exec.perform(&Step::parse("click 100 150 double").unwrap(), &ctx).ran());
+        show_capsule(&frames, &desktop, OPEN, nothing);
+        assert!(exec.perform(&Step::parse("key ctrl+v").unwrap(), &ctx).ran());
+        assert!(exec.open_wait.is_some_and(|(changed, ms)| !changed && ms >= 900.0), "{:?}", exec.open_wait);
     }
 
     /// The model looks again: these are the windows, and the app in front, that its new image shows.
@@ -2960,6 +2980,49 @@ mod tests {
         let (mut exec, _, frames, ctx) = setup(7);
         let took = wait_while_it_paints(&mut exec, &frames, &ctx, 600, &[(0.0, 100), (100.0, 200)]);
         assert!(!exec.woke_early && took >= 600.0, "{took:.0} ms");
+    }
+
+    /// The capsule where it comes out in the captures, closed and open: it is as large as a dialog.
+    const CLOSED: Rect = Rect::new(185.0, 5.0, 30.0, 25.0);
+    const OPEN: Rect = Rect::new(100.0, 5.0, 200.0, 35.0);
+
+    /// It is like that from now on, over a grey page with something dark there.
+    fn show_capsule(frames: &Frames, desktop: &FakeDesktop, bounds: Rect, page: Rect) {
+        let mut windows = desktop.windows.lock().unwrap();
+        windows.retain(|w| w.id != CAPSULE);
+        windows.insert(0, capsule(bounds));
+        drop(windows);
+        show_all(frames, &[bounds, page]);
+    }
+
+    /// Regression test: a wait ended with the first thing that the app said of itself, and what came after it did not run.
+    #[test]
+    fn what_the_app_says_of_itself_ends_no_wait() {
+        let (nothing, dialog) = (Rect::new(0.0, 0.0, 0.0, 0.0), Rect::new(250.0, 100.0, 100.0, 60.0));
+        for (from, to) in [(CLOSED, OPEN), (OPEN, CLOSED)] {
+            let (mut exec, _, frames, mut ctx, desktop) = setup_with(7, &[]);
+            show_capsule(&frames, &desktop, from, nothing);
+            ctx.frame = frames.0.lock().unwrap().clone().unwrap();
+            ctx.windows = Arc::new(desktop.windows());
+            let wait = |exec: &mut Executor, steps: Vec<(f64, Rect, Rect)>| {
+                let started = now_ms();
+                let (shown, desktop) = (frames.clone(), desktop.clone());
+                let painting = std::thread::spawn(move || {
+                    for (at, bounds, page) in steps {
+                        sleep_ms((started + at - now_ms()).max(0.0));
+                        show_capsule(&shown, &desktop, bounds, page);
+                    }
+                });
+                assert!(exec.perform(&Step::parse("wait 500").unwrap(), &ctx).ran());
+                painting.join().unwrap();
+                (exec.woke_early, now_ms() - started >= 500.0)
+            };
+            // It says something, and something else, and then it is as it was.
+            assert_eq!(wait(&mut exec, vec![(50.0, to, nothing)]), (false, true), "{from:?}");
+            assert_eq!(wait(&mut exec, vec![(50.0, from, nothing), (200.0, to, nothing)]), (false, true), "{from:?}");
+            // What comes up in the page meanwhile does end it.
+            assert_eq!(wait(&mut exec, vec![(50.0, from, dialog)]), (true, false), "{from:?}");
+        }
     }
 
     /// From now on the screen is grey, with something dark there.

@@ -206,6 +206,22 @@ pub fn signature(img: &Bgra) -> Vec<u8> {
     sums.iter().zip(counts.iter()).map(|(s, c)| (s / (*c).max(1)) as u8).collect()
 }
 
+/// The cell of the signature that this point of the image is in.
+pub fn cell_of(frame: &Frame, p: Point) -> Point {
+    let column = p.x * SIGNATURE_COLUMNS as f64 / f64::from(frame.width().max(1));
+    let row = p.y * SIGNATURE_ROWS as f64 / f64::from(frame.height().max(1));
+    Point::new(column.floor(), row.floor())
+}
+
+pub fn place_of(cell: usize) -> Point {
+    Point::new((cell % SIGNATURE_COLUMNS) as f64, (cell / SIGNATURE_COLUMNS) as f64)
+}
+
+/// Whether it is in one of these places, which are in cells too.
+pub fn is_in(places: &[Rect], cell: usize) -> bool {
+    places.iter().any(|r| r.contains(place_of(cell)))
+}
+
 pub fn changed_cells(a: &[u8], b: &[u8]) -> usize {
     a.iter().zip(b.iter()).filter(|(x, y)| (**x as i32 - **y as i32).abs() > 12).count()
 }
@@ -294,6 +310,24 @@ impl Frame {
     /// Six cells are roughly a small button. A blinking cursor or the clock stays below that.
     pub fn differs_materially(&self, old: &Frame) -> bool {
         self.changed_cells(old) >= MATERIAL_CELLS
+    }
+
+    /// The cells that a window covers, and the ones around it, for its shadow.
+    pub fn cells_under(&self, window: &Rect) -> Rect {
+        let first = cell_of(self, self.geometry.to_image(Point::new(window.x, window.y)));
+        let last = cell_of(self, self.geometry.to_image(Point::new(window.max_x(), window.max_y())));
+        Rect::new(first.x - 1.0, first.y - 1.0, last.x - first.x + 3.0, last.y - first.y + 3.0)
+    }
+
+    /// The same as `differs_materially`, out of these windows: where the ones of the app are and were. They come out in the captures of
+    /// some systems, and the capsule goes from a drop to a pill as large as a dialog.
+    pub fn differs_out_of(&self, old: &Frame, windows: &[Rect]) -> bool {
+        if !self.differs_materially(old) {
+            return false;
+        }
+        let hidden: Vec<Rect> = windows.iter().map(|w| self.cells_under(w)).collect();
+        let pairs = self.signature.iter().zip(&old.signature).enumerate();
+        pairs.filter(|(c, (a, b))| changed_cells(&[**a], &[**b]) > 0 && !is_in(&hidden, *c)).count() >= MATERIAL_CELLS
     }
 
     /// What was around a point in the model image, with the point marked, so the reflection knows what was clicked.
@@ -553,6 +587,8 @@ pub struct ClickResult {
     pub before: Arc<Frame>,
     pub pixel: Point,
     pub at: f64,
+    /// Where the windows of the app are and were. What it says of itself is no result, and some captures have it.
+    pub own: Arc<dyn Fn() -> Vec<Rect> + Send + Sync>,
 }
 
 impl ClickResult {
@@ -569,15 +605,19 @@ impl ClickResult {
         }
         let column = (self.pixel.x as i64) * SIGNATURE_COLUMNS as i64 / (now.width().max(1) as i64);
         let row = (self.pixel.y as i64) * SIGNATURE_ROWS as i64 / (now.height().max(1) as i64);
-        let away = (0..SIGNATURE_CELLS)
+        let mut away: Vec<usize> = (0..SIGNATURE_CELLS)
             .filter(|i| {
                 let c = (*i % SIGNATURE_COLUMNS) as i64;
                 let r = (*i / SIGNATURE_COLUMNS) as i64;
                 (c - column).abs() > 3 || (r - row).abs() > 1
             })
             .filter(|i| (now.signature[*i] as i32 - self.before.signature[*i] as i32).abs() > 12)
-            .count();
-        away >= 6
+            .collect();
+        if away.len() >= MATERIAL_CELLS {
+            let own: Vec<Rect> = (self.own)().iter().map(|w| now.cells_under(w)).collect();
+            away.retain(|cell| !is_in(&own, *cell));
+        }
+        away.len() >= MATERIAL_CELLS
     }
 }
 
@@ -717,12 +757,18 @@ mod tests {
         assert!(f > MAX_CHANGED_FRACTION);
         assert_eq!(changed_fraction(&a, &b, Point::new(100.0, 100.0)).unwrap(), 0.0);
         // Only the click site changed: no result yet.
-        let click = ClickResult { before: a.clone(), pixel: Point::new(640.0, 400.0), at: 5.0 };
+        let own: Arc<std::sync::Mutex<Vec<Rect>>> = Arc::default();
+        let windows = own.clone();
+        let own_now = Arc::new(move || windows.lock().unwrap().clone());
+        let click = ClickResult { before: a.clone(), pixel: Point::new(640.0, 400.0), at: 5.0, own: own_now };
         assert!(!click.shows_in(&b));
-        // And something far away (a menu opening): yes.
-        changed.fill_rect(Rect::new(0.0, 0.0, 300.0, 200.0), 255, 255, 255);
+        // And something far away (a menu opening): yes. Not if it is the app itself, which says what it is doing.
+        let far = Rect::new(0.0, 0.0, 300.0, 200.0);
+        changed.fill_rect(far, 255, 255, 255);
         let c = Frame::from_image(changed, display, 10.0);
         assert!(click.shows_in(&c));
+        own.lock().unwrap().push(far);
+        assert!(!click.shows_in(&c));
     }
 
     #[test]

@@ -132,13 +132,15 @@ impl View {
 pub struct Rest {
     rests: bool,
     /// The pointer is on it.
-    pub pointed: bool,
+    pointed: bool,
+    /// It has been: what it says for that stays until it closes.
+    was_pointed: bool,
     until: f64,
 }
 
 impl Rest {
     pub fn of(view: &View, now: f64) -> Rest {
-        Rest { rests: view.rests, pointed: false, until: now + HINT_MS }
+        Rest { rests: view.rests, pointed: false, was_pointed: false, until: now + HINT_MS }
     }
 
     /// It says something else.
@@ -148,23 +150,77 @@ impl Rest {
             self.until = now;
         } else if !before.rests || before.detail != view.detail {
             self.until = now + HINT_MS;
+            self.was_pointed = self.pointed;
         }
     }
 
-    pub fn point(&mut self, pointed: bool, now: f64) {
-        if self.pointed && !pointed {
+    /// The pointer comes to it, or leaves. Returns whether that is new.
+    pub fn point(&mut self, pointed: bool, now: f64) -> bool {
+        if self.pointed == pointed {
+            return false;
+        }
+        if !pointed {
             self.until = self.until.max(now + LEAVE_MS);
         }
-        self.pointed = pointed;
+        (self.pointed, self.was_pointed) = (pointed, true);
+        true
     }
 
     pub fn is_open(&self, now: f64) -> bool {
         !self.rests || self.pointed || now < self.until
     }
 
+    /// Whether it says how it is used, for whoever has the pointer on it.
+    pub fn hints(&self, now: f64) -> bool {
+        self.pointed || self.was_pointed && now < self.until
+    }
+
     /// When it closes by itself, if it has to.
     pub fn closes_at(&self, now: f64) -> Option<f64> {
         (self.rests && !self.pointed && now < self.until).then_some(self.until)
+    }
+}
+
+/// What it says and whether it is open, which change together. Whoever has something to tell leaves it here, and does not wait for the
+/// one that paints it.
+pub struct Said {
+    pub view: View,
+    rest: Rest,
+    /// Its menu is open, and so is it.
+    pub menu: bool,
+}
+
+impl Said {
+    pub fn new(view: View, now: f64) -> Said {
+        Said { rest: Rest::of(&view, now), view, menu: false }
+    }
+
+    /// It says something else. Returns whether it does.
+    pub fn say(&mut self, change: impl FnOnce(&mut View), now: f64) -> bool {
+        let before = self.view.clone();
+        change(&mut self.view);
+        let is_new = before != self.view;
+        if is_new {
+            self.rest.view(&before, &self.view, now);
+        }
+        is_new
+    }
+
+    /// The pointer comes to it, or leaves. Returns whether that is new.
+    pub fn point(&mut self, pointed: bool, now: f64) -> bool {
+        self.rest.point(pointed, now)
+    }
+
+    pub fn is_open(&self, now: f64) -> bool {
+        self.menu || self.rest.is_open(now)
+    }
+
+    pub fn hints(&self, now: f64) -> bool {
+        self.menu || self.rest.hints(now)
+    }
+
+    pub fn closes_at(&self, now: f64) -> Option<f64> {
+        self.rest.closes_at(now).filter(|_| !self.menu)
     }
 }
 
@@ -189,20 +245,20 @@ impl Plan {
         Plan { w, h: w, sign: Rect::new(at, at, side, side), title: None, detail: None, key: None }
     }
 
-    /// With letters. `key` is the width of the name of the key, if a task can be stopped, and `tall` says how high the detail is in a
-    /// width: 0 if there is none.
-    pub fn open(companion: Companion, key: Option<f64>, mut tall: impl FnMut(f64) -> f64) -> Plan {
+    /// With letters. `key` is the width of the name of the key, if a task can be stopped, `line` is how high each line of the detail is
+    /// on this system, and `tall` says how high all of it is in a width: 0 if there is none.
+    pub fn open(companion: Companion, key: Option<f64>, line: f64, mut tall: impl FnMut(f64) -> f64) -> Plan {
         let (lead, side) = if companion.shown() { (LEFT, companion::SIZE) } else { (LEFT + GAP, DOT) };
         let left = lead + side + GAP;
         let key_w = key.map_or(0.0, |w| w + 2.0 * KEY_PAD);
         let room = |w: f64| w - left - RIGHT - if key.is_some() { key_w + GAP } else { 0.0 };
         let mut w = NARROW;
         let mut detail = tall(room(w));
-        if detail > 2.5 * DETAIL_H {
+        if detail > 2.5 * line {
             w = WIDE;
             detail = tall(room(w));
         }
-        let detail = detail.min(MAX_LINES * DETAIL_H);
+        let detail = detail.min(MAX_LINES * line);
         let h = (2.0 * AIR + TITLE_H + detail).max(LOW).ceil();
         let top = (h - TITLE_H - detail) / 2.0;
         // With a long answer the drop stays by its title.
@@ -397,8 +453,49 @@ impl Canvas {
         }
     }
 
-    pub fn whole(&self) -> PixelRect {
+    fn whole(&self) -> PixelRect {
         (0, 0, self.w, self.h)
+    }
+}
+
+/// What covers both.
+fn joined(a: PixelRect, b: PixelRect) -> PixelRect {
+    let (x, y) = (a.0.min(b.0), a.1.min(b.1));
+    (x, y, (a.0 + a.2).max(b.0 + b.2) - x, (a.1 + a.3).max(b.1 + b.3) - y)
+}
+
+/// The capsule without its drop, and the last frame: each one only has to paint the drop.
+pub struct Backdrop {
+    canvas: Canvas,
+    bytes: Vec<u8>,
+    frame: Canvas,
+    /// Where the drop of the last frame is.
+    painted: Option<PixelRect>,
+}
+
+impl Backdrop {
+    pub fn new(canvas: Canvas) -> Backdrop {
+        let mut bytes = vec![0; canvas.w * canvas.h * 4];
+        canvas.write(&mut bytes, canvas.whole());
+        Backdrop { frame: canvas.clone(), canvas, bytes, painted: None }
+    }
+
+    pub fn size(&self) -> (usize, usize) {
+        (self.canvas.w, self.canvas.h)
+    }
+
+    /// The next frame, whole, into `out`: with its drop on top, if it is shown. Returns the only part that is not as in the last one.
+    pub fn paint(&mut self, drop: Option<&Picture>, out: &mut [u8]) -> Option<PixelRect> {
+        out.copy_from_slice(&self.bytes);
+        let drop = drop?;
+        let rect = self.frame.clip(drop);
+        // The one of before could be bigger, with its waves: what is left of it goes away too.
+        let all = self.painted.map_or(rect, |before| joined(before, rect));
+        self.frame.restore(&self.canvas, all);
+        self.frame.put(drop);
+        self.frame.write(out, all);
+        self.painted = Some(rect);
+        Some(all)
     }
 }
 
@@ -457,6 +554,37 @@ pub(crate) mod tests {
         assert!(!rest.is_open(200_000.0 + HINT_MS));
     }
 
+    /// It said nothing for the last moment that it was open, and its title jumped to the middle.
+    #[test]
+    fn what_it_says_to_the_pointer_stays_until_it_closes() {
+        let quiet = View { detail: None, ..ready() };
+        let mut said = Said::new(quiet, -HINT_MS);
+        let says = |said: &Said, now: f64| (said.is_open(now), said.view.says(said.hints(now)).map(str::to_string));
+        let hint = Some("Mantén Ctrl derecho y habla".to_string());
+        assert_eq!(says(&said, 1_000.0), (false, None));
+        assert!(said.point(true, 1_000.0) && !said.point(true, 1_100.0));
+        assert_eq!(says(&said, 1_100.0), (true, hint.clone()));
+        assert!(said.point(false, 2_000.0));
+        assert_eq!(says(&said, 2_000.0 + LEAVE_MS - 1.0), (true, hint));
+        assert_eq!(says(&said, 2_000.0 + LEAVE_MS), (false, None));
+        // What comes meanwhile is said, and not that.
+        said.point(true, 3_000.0);
+        said.point(false, 3_100.0);
+        assert!(said.say(|v| v.detail = Some("La clave no vale".into()), 3_200.0));
+        assert_eq!(says(&said, 3_300.0), (true, Some("La clave no vale".to_string())));
+    }
+
+    #[test]
+    fn it_stays_open_with_its_menu() {
+        let mut said = Said::new(ready(), 0.0);
+        said.menu = true;
+        assert!(said.is_open(900_000.0) && said.hints(900_000.0) && said.closes_at(1.0).is_none());
+        said.menu = false;
+        assert!(!said.is_open(900_000.0));
+        // Nothing new is nothing to paint.
+        assert!(!said.say(|_| {}, 900_000.0) && !said.say(View::back_to_ready, 900_000.0));
+    }
+
     #[test]
     fn after_a_while_done_goes_back_to_the_drop() {
         let mut v = view(Some("125 + 375 = 500"));
@@ -480,7 +608,7 @@ pub(crate) mod tests {
         assert_eq!((closed.w, closed.h, closed.round()), (50.0, 50.0, 25.0));
         assert_eq!((closed.title, closed.detail, closed.key), (None, None, None));
         // One line, two, and what does not fit in two: only two widths.
-        let [none, one, two, more, long] = [0, 30, 60, 100, 2_000].map(|n| Plan::open(shown, None, lines(n)));
+        let [none, one, two, more, long] = [0, 30, 60, 100, 2_000].map(|n| Plan::open(shown, None, DETAIL_H, lines(n)));
         assert_eq!([none.h, one.h, two.h], [56.0, 56.0, 69.0]);
         assert_eq!([none.w, one.w, two.w, more.w, long.w], [NARROW, NARROW, NARROW, WIDE, WIDE]);
         assert_eq!(long.h, 2.0 * AIR + TITLE_H + 6.0 * DETAIL_H);
@@ -489,7 +617,8 @@ pub(crate) mod tests {
         assert_eq!(one.sign.y, (56.0 - companion::SIZE) / 2.0);
         assert_eq!(long.sign.y, AIR + TITLE_H / 2.0);
         // Everything inside, and nothing over another thing.
-        for plan in [none, one, two, more, long, Plan::open(shown, Some(20.0), lines(60)), Plan::open(Companion::Hidden, Some(20.0), lines(60))] {
+        let with_key = [shown, Companion::Hidden].map(|shown| Plan::open(shown, Some(20.0), DETAIL_H, lines(60)));
+        for plan in [none, one, two, more, long].into_iter().chain(with_key) {
             let title = plan.title.unwrap();
             assert!(plan.sign.x >= 0.0 && plan.sign.y >= 0.0 && plan.sign.max_x() < title.x, "{plan:?}");
             assert!(title.y >= AIR && plan.detail.is_none_or(|d| d.y >= title.max_y() && d.max_y() <= plan.h - AIR + 0.5), "{plan:?}");
@@ -497,9 +626,12 @@ pub(crate) mod tests {
             assert!(title.max_x() < end && plan.key.is_none_or(|k| k.max_x() < plan.w && k.y > 0.0 && k.max_y() < plan.h), "{plan:?}");
         }
         // Without the drop there is a dot, and the letters are closer.
-        let hidden = Plan::open(Companion::Hidden, None, lines(30));
+        let hidden = Plan::open(Companion::Hidden, None, DETAIL_H, lines(30));
         assert!(hidden.title.unwrap().x < one.title.unwrap().x);
         assert_eq!(Plan::closed(Companion::Hidden).w, DOT_CIRCLE);
+        // Where the letters are taller, six lines are still six, and two are still the narrow one.
+        let tall = |text: usize| Plan::open(shown, None, 19.0, move |w| lines(text)(w) / DETAIL_H * 19.0);
+        assert_eq!((tall(2_000).detail.unwrap().h, tall(60).w), (6.0 * 19.0, NARROW));
     }
 
     #[test]
@@ -507,7 +639,7 @@ pub(crate) mod tests {
         let (side, top, bottom) = SHADE;
         for look in [Look::Day, Look::Night] {
             let s = 2.0;
-            let plan = Plan::open(Companion::Moving, None, lines(30));
+            let plan = Plan::open(Companion::Moving, None, DETAIL_H, lines(30));
             let (w, h) = (((plan.w + 2.0 * side) * s) as usize, ((plan.h + top + bottom) * s) as usize);
             let mut c = Canvas::new(w, h);
             c.paper(Rect::new(side * s, top * s, plan.w * s, plan.h * s), plan.round() * s, look, s);
@@ -544,5 +676,27 @@ pub(crate) mod tests {
         assert_ne!(bytes[(30 * 120 + 28) * 4], 7);
         c.restore(&base, rect);
         assert!(c.px == base.px);
+    }
+
+    #[test]
+    fn each_frame_is_whole_and_tells_what_is_new_in_it() {
+        let mut c = Canvas::new(120, 60);
+        c.rounded(Rect::new(0.0, 0.0, 120.0, 60.0), 30.0, Look::Day.paper());
+        let whole = |drop: &Picture| {
+            let (mut painted, mut out) = (c.clone(), vec![0u8; 120 * 60 * 4]);
+            painted.put(drop);
+            painted.write(&mut out, painted.whole());
+            out
+        };
+        let mut backdrop = Backdrop::new(c.clone());
+        let mut out = vec![7u8; 120 * 60 * 4];
+        assert_eq!((backdrop.size(), backdrop.paint(None, &mut out)), ((120, 60), None));
+        // One, and then a smaller one in another place: nothing of the first is left, and it is part of what is new.
+        let first = companion::draw(&companion::Pose::idle(), 8.0, 8.0, companion::SIZE);
+        let second = companion::draw(&companion::Pose::idle(), 60.0, 20.0, 20.0);
+        let rect = backdrop.paint(Some(&first), &mut out);
+        assert!(rect == Some(c.clip(&first)) && out == whole(&first));
+        let rect = backdrop.paint(Some(&second), &mut out);
+        assert!(rect == Some(joined(c.clip(&first), c.clip(&second))) && out == whole(&second));
     }
 }

@@ -45,7 +45,7 @@ use super::pen::PenChange;
 use super::prompt;
 use super::reflect::{self, Reflector, TaskRecord};
 use super::rejection::Rejection;
-use super::safety::is_blocked_app;
+use super::safety::{WindowStamp, is_blocked_app};
 use super::screen::{capture_of, settled, still, Bgra, ClickResult, Frame, FrameSource, Pacing, VIEW_QUALITY};
 use super::screens::{Monitor, OpenOn, ReadRules, Rules, Seen};
 use super::stage::{Acted, Choice, Stage};
@@ -284,7 +284,8 @@ struct State {
     interrupted: Option<(Ledger, String)>,
     /// The part that `inspect` asked for, and the monitor it is of.
     close_up: Option<(Option<Rect>, Rect)>,
-    scrolled_from: Option<Arc<Frame>>,
+    /// The image that a scroll was done on, and the windows there were.
+    scrolled_from: Option<(Arc<Frame>, Arc<Vec<WindowStamp>>)>,
     wrote_note: bool,
     earlier_screens: EarlierScreens,
     idle_switches: usize,
@@ -2505,8 +2506,9 @@ have changed things since, so only the new image counts. Never repeat what was s
             }
         }
         // A scroll that moved nothing is how the model knows it reached the end.
-        if let Some(old) = s.scrolled_from.take().filter(|old| is_of(&old.geometry.display)) {
-            if !old.signature.is_empty() && !frame.signature.is_empty() && !frame.differs_materially(&old) {
+        if let Some((old, then)) = s.scrolled_from.take().filter(|(old, _)| is_of(&old.geometry.display)) {
+            let own: Vec<Rect> = then.iter().chain(windows.iter()).filter(|w| w.is_own).map(|w| w.bounds).collect();
+            if !old.signature.is_empty() && !frame.signature.is_empty() && !frame.differs_out_of(&old, &own) {
                 focus_text += " The screen did not change after your last scroll: you may be at the end of it.";
             }
         }
@@ -3284,7 +3286,7 @@ have changed things since, so only the new image counts. Never repeat what was s
                 }
             }
             s.scrolled_from = if outcome.ran() && step.name == "scroll" {
-                Some(frame.clone())
+                Some((frame.clone(), windows.clone()))
             } else if step.name == "wait" {
                 s.scrolled_from.take()
             } else {
@@ -3298,11 +3300,14 @@ have changed things since, so only the new image counts. Never repeat what was s
                 let now = now_ms();
                 let is_only = commands == 1 && outcome.ran();
                 let pixel = step.coordinates().first().copied();
-                pacing.click = if is_only {
-                    exec.before_click.clone().and_then(|before| pixel.map(|p| ClickResult { before, pixel: p, at: now }))
-                } else {
-                    None
-                };
+                pacing.click = exec.before_click.clone().zip(pixel).filter(|_| is_only).map(|(before, pixel)| {
+                    let (then, desktop) = (exec.own_then(), self.desktop.clone());
+                    let own = move || {
+                        let windows = desktop.windows();
+                        then.iter().copied().chain(windows.iter().filter(|w| w.is_own).map(|w| w.bounds)).collect()
+                    };
+                    ClickResult { before, pixel, at: now, own: Arc::new(own) }
+                });
                 pacing.input = Some(now);
             }
             // A rejected command means the plan no longer fits: drop the rest and look again.

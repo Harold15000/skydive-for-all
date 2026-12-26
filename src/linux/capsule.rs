@@ -33,7 +33,7 @@ use super::outputs::{Output, Outputs};
 use super::shm::Shm;
 use crate::app::{Choice, Screen, next_turns};
 use crate::capsule::{
-    Canvas, DETAIL_EM, DETAIL_H, DONE_MS, DOT, Ink, KEY, KEY_EM, KEY_PAD, Look, PixelRect, Plan, Rest, SHADE, TITLE_EM, View, dot,
+    Backdrop, Canvas, DETAIL_EM, DETAIL_H, DONE_MS, DOT, Ink, KEY, KEY_EM, KEY_PAD, Look, Plan, Rest, SHADE, TITLE_EM, View, dot,
 };
 use crate::companion::{self, Companion, Pose};
 use crate::core::clock::now_ms;
@@ -48,6 +48,8 @@ pub const NAMESPACE: &str = tech_name!();
 const MENU_LEAVE_MS: f64 = 1_500.0;
 /// If the compositor closes it, it opens again when at least this long has gone by since the last time.
 const REOPEN_MS: f64 = 1_000.0;
+/// The most that it waits, before it comes up, to know if the desktop is light or dark.
+const FIRST_LOOK: std::time::Duration = std::time::Duration::from_millis(300);
 const MAX_DETAIL_LINES: usize = 6;
 const ITEM_H: f64 = 28.0;
 const ITEM_EM: f64 = 13.5;
@@ -286,6 +288,8 @@ impl Item {
 struct Held {
     /// With letters, or only the drop.
     open: bool,
+    /// It says how it is used: the pointer is on it, or has just left.
+    hints: bool,
     /// The pointer is on it.
     pointed: bool,
     menu: bool,
@@ -318,9 +322,9 @@ fn layout(fonts: &Fonts, view: &View, held: Held) -> Layout {
     }
     let mut detail = Vec::new();
     let key = view.active.then(|| f64::from(measure(&fonts.regular, KEY_EM as f32, KEY)));
-    let plan = Plan::open(view.companion, key, |width| {
+    let plan = Plan::open(view.companion, key, DETAIL_H, |width| {
         detail = view
-            .says(held.pointed || held.menu)
+            .says(held.hints || held.menu)
             .map(|d| wrap(&fonts.regular, DETAIL_EM as f32, d, width as f32, MAX_DETAIL_LINES))
             .unwrap_or_default();
         DETAIL_H * detail.len() as f64
@@ -405,6 +409,8 @@ fn draw(fonts: &Fonts, view: &View, held: Held, look: Look, s: f64) -> (Canvas, 
 struct Wanted {
     view: View,
     bottom: bool,
+    /// Light or dark, as the desktop.
+    look: Look,
     quit: bool,
 }
 
@@ -424,6 +430,21 @@ impl Shared {
     fn poke(&self) {
         let _ = rustix::io::write(&self.wake, &1u64.to_ne_bytes());
     }
+}
+
+/// Whether the desktop is light or dark. To know it a program has to run, in another thread: the capsule waits for nothing, for
+/// somebody can be waiting for it to go away from where it is.
+fn ask_look(shared: &Arc<Shared>, told: Option<std::sync::mpsc::Sender<()>>) -> Option<JoinHandle<()>> {
+    let shared = shared.clone();
+    let asks = move || {
+        let look = super::look::ask();
+        shared.wanted.lock().unwrap_or_else(|e| e.into_inner()).look = look;
+        shared.poke();
+        if let Some(told) = told {
+            let _ = told.send(());
+        }
+    };
+    std::thread::Builder::new().name("capsule-look".into()).spawn(asks).ok()
 }
 
 /// What it is like on the screen.
@@ -453,21 +474,11 @@ fn home(monitors: &[Monitor], now: Option<&str>, display: Rect) -> Option<String
     user.or(same).or(monitors.first()).map(|m| m.id.clone())
 }
 
-/// The capsule drawn without the drop: the canvas, its bytes, and where everything goes; and the canvas of the last frame.
+/// The capsule drawn without the drop, and where everything goes in it.
 struct Base {
-    canvas: Canvas,
-    bytes: Vec<u8>,
+    backdrop: Backdrop,
     layout: Layout,
-    frame: Canvas,
-    /// Where the drop of the last frame is.
-    painted: Option<PixelRect>,
     scale: f64,
-}
-
-/// What covers both.
-fn joined(a: PixelRect, b: PixelRect) -> PixelRect {
-    let (x, y) = (a.0.min(b.0), a.1.min(b.1));
-    (x, y, (a.0 + a.2).max(b.0 + b.2) - x, (a.1 + a.3).max(b.1 + b.3) - y)
 }
 
 struct State {
@@ -488,9 +499,12 @@ struct State {
     /// How it is open, and when it closes.
     held: Held,
     rest: Rest,
-    /// Light or dark, as the desktop.
+    /// By itself, if it does.
+    closes: Option<f64>,
+    /// Light or dark, as the desktop; when that has to be asked again, and who is asking.
     look: Look,
     watched: Watched,
+    asks_look: Option<JoinHandle<()>>,
     /// The pointer, from the corner of the paper.
     pointer_at: Option<(f64, f64)>,
     menu_close_at: Option<f64>,
@@ -551,12 +565,8 @@ impl State {
     /// The pointer comes to it, or leaves.
     fn point(&mut self, at: Option<(f64, f64)>) {
         self.pointer_at = at.map(|(x, y)| (x - SHADE.0, y - SHADE.1));
-        if at.is_some() != self.held.pointed {
-            self.held.pointed = at.is_some();
-            self.rest.point(at.is_some(), now_ms());
-            // At rest it says something else.
-            self.dirty = true;
-        }
+        self.held.pointed = at.is_some();
+        self.rest.point(at.is_some(), now_ms());
         self.hover_at();
     }
 
@@ -777,8 +787,10 @@ fn open(shared: Arc<Shared>, view: View, pick: Option<String>) -> Result<Ui, Str
         view,
         bottom: false,
         held: Held { open: true, ..Held::default() },
+        closes: None,
         look: Look::default(),
         watched: Watched::default(),
+        asks_look: None,
         pointer_at: None,
         menu_close_at: None,
         done_at: None,
@@ -895,37 +907,26 @@ impl Ui {
         let s = self.state.scale();
         if !gate_only || self.state.base.is_none() {
             let (canvas, layout) = draw(&self.state.fonts, &self.state.view, self.state.held, self.state.look, s);
-            let mut bytes = vec![0u8; canvas.w * canvas.h * 4];
-            canvas.write(&mut bytes, canvas.whole());
             // Its shadow takes no clicks.
             let region = self.compositor.create_region(&qh, ());
             let whole = |v: f64| v.round() as i32;
             region.add(whole(SHADE.0), whole(SHADE.1), whole(layout.plan.w), whole(layout.height));
             open.surface.set_input_region(Some(&region));
             region.destroy();
-            self.state.base = Some(Base { frame: canvas.clone(), canvas, bytes, layout, painted: None, scale: s });
+            self.state.base = Some(Base { backdrop: Backdrop::new(canvas), layout, scale: s });
         }
         let base = self.state.base.as_mut().expect("just drawn");
-        let (w, h, size) = (base.canvas.w, base.canvas.h, base.layout.size());
+        let ((w, h), size) = (base.backdrop.size(), base.layout.size());
         let stride = w * 4;
         let mut shm = Shm::new(stride * h)?;
-        shm.bytes_mut().copy_from_slice(&base.bytes);
-        let mut gate_rect = None;
         let view = &self.state.view;
-        if view.companion.shown() {
+        let drop = view.companion.shown().then(|| {
             let pose = self.state.clock.pose(view.gate, now_ms(), view.companion == Companion::Still);
             let (x, y, side) = sign_box(&base.layout.plan, s);
-            let drop = companion::draw(&pose, x, y, side);
-            let rect = base.frame.clip(&drop);
-            // The one of before could be bigger, with its waves: what is left of it goes away too.
-            let all = base.painted.map_or(rect, |before| joined(before, rect));
-            base.frame.restore(&base.canvas, all);
-            base.frame.put(&drop);
-            base.frame.write(shm.bytes_mut(), all);
-            gate_rect = Some(all);
-            base.painted = Some(rect);
             self.state.pose = Some(pose);
-        }
+            companion::draw(&pose, x, y, side)
+        });
+        let gate_rect = base.backdrop.paint(drop.as_ref(), shm.bytes_mut());
         let pool = self.shm.create_pool(shm.fd(), shm.len() as i32, &qh, ());
         let released = Arc::new(AtomicBool::new(false));
         let buffer =
@@ -971,13 +972,15 @@ impl Ui {
 
     /// It opens and closes by itself, and it is light or dark as the desktop: it looks when it is about to say something.
     fn hold(&mut self) {
-        let open = self.state.rest.is_open(now_ms());
-        if open != self.state.held.open {
-            self.state.held.open = open;
-            self.state.dirty = true;
+        let (now, s) = (now_ms(), &mut self.state);
+        let is = (s.rest.is_open(now), s.rest.hints(now));
+        if is != (s.held.open, s.held.hints) {
+            (s.held.open, s.held.hints) = is;
+            s.dirty = true;
         }
-        if self.state.dirty {
-            self.state.look = self.state.watched.now();
+        s.closes = s.rest.closes_at(now);
+        if s.dirty && s.asks_look.as_ref().is_none_or(|asks| asks.is_finished()) && s.watched.is_new() {
+            s.asks_look = ask_look(&s.shared, None);
         }
     }
 
@@ -993,8 +996,8 @@ impl Ui {
             self.state.done_at = (w.view.tone == Tone::Success).then(|| now_ms() + DONE_MS);
             self.state.dirty = true;
         }
-        if w.bottom != self.state.bottom {
-            self.state.bottom = w.bottom;
+        if (w.bottom, w.look) != (self.state.bottom, self.state.look) {
+            (self.state.bottom, self.state.look) = (w.bottom, w.look);
             self.state.dirty = true;
         }
         true
@@ -1017,13 +1020,19 @@ impl Ui {
     }
 
     fn next_timeout_ms(&self) -> Option<i32> {
-        let closes = self.state.rest.closes_at(now_ms());
-        let timers = [self.state.done_at, self.state.menu_close_at, self.state.next_frame, closes, self.reopen_at()];
+        // It can be past by now: it closes at once, and not when something else wakes it up.
+        let timers = [self.state.done_at, self.state.menu_close_at, self.state.next_frame, self.state.closes, self.reopen_at()];
         let next = timers.into_iter().flatten().fold(None, |a: Option<f64>, t| Some(a.map_or(t, |a| a.min(t))))?;
         Some(((next - now_ms()).max(0.0).ceil() as i32).min(60_000))
     }
 
     fn run(&mut self) -> Result<(), String> {
+        // It is already light or dark when it comes up, unless the answer takes too long.
+        if self.state.watched.is_new() {
+            let (told, answer) = std::sync::mpsc::channel();
+            self.state.asks_look = ask_look(&self.state.shared, Some(told));
+            let _ = answer.recv_timeout(FIRST_LOOK);
+        }
         loop {
             self.queue.dispatch_pending(&mut self.state).map_err(|e| format!("capsule: {e}"))?;
             self.timers();
@@ -1100,7 +1109,7 @@ impl LinCapsule {
         view.title = ui().message(&view.title).into();
         let wake = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).map_err(|e| format!("capsule: {e}"))?;
         let shared = Arc::new(Shared {
-            wanted: Mutex::new(Wanted { view: view.clone(), bottom: false, quit: false }),
+            wanted: Mutex::new(Wanted { view: view.clone(), bottom: false, look: Look::default(), quit: false }),
             wake,
             visible: AtomicBool::new(false),
             shown: Mutex::new(Drawn { size: (0.0, 0.0), is_bottom: false, display: view.display }),
@@ -1200,7 +1209,7 @@ mod tests {
     use crate::capsule::tests::view;
     use crate::companion::GateState;
 
-    const OPEN: Held = Held { open: true, pointed: false, menu: false, hover: None };
+    const OPEN: Held = Held { open: true, hints: false, pointed: false, menu: false, hover: None };
 
     /// What it looks like in a moment: title, detail, tone, state, milliseconds in it, voice level and companion mode.
     type Case<'a> = (&'a str, &'a str, Tone, GateState, f64, f64, Companion);

@@ -343,7 +343,7 @@ impl Executor {
         let mut has_caught_up = false;
         let found = 'again: loop {
             self.early_wakes = 0;
-            self.wait((deadline - now_ms()).max(0.0) as u32, &since, ctx.around.in_front.as_ref())?;
+            self.wait((deadline - now_ms()).max(0.0) as u32, &since, ctx)?;
             let at_rest = self.latest(seen);
             let mut found = self.came_up(name, seen, then, ctx);
             let is_missing = |found: &Result<Found, Refusal>| found.as_ref().is_err_and(|refusal| refusal.code == NOT_THERE);
@@ -424,7 +424,7 @@ impl Executor {
 
     /// Something is different now, apart from what moves on its own.
     fn has_moved_on(&self, before: &Frame) -> bool {
-        self.latest(before).is_some_and(|now| self.moving_since(before).changed_still(before, &now) >= MATERIAL_CELLS)
+        self.latest(before).is_some_and(|now| self.is_different(before, &now, &mut Vec::new()))
     }
 
     /// If the capture has said nothing for a while, waits for it to go on. If it does, the last image there was until then.

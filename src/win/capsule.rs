@@ -32,7 +32,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     IDC_ARROW, KillTimer, LoadCursorW, MA_NOACTIVATE, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR,
     MF_STRING, MSG,
     PostMessageW, RegisterClassExW, SPI_GETCLIENTAREAANIMATION, SW_HIDE, SW_SHOWNOACTIVATE, SW_SHOWNORMAL,
-    SWP_NOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW, SetForegroundWindow, SetTimer,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW, SetForegroundWindow, SetTimer,
     SetWindowDisplayAffinity, SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW, TPM_RETURNCMD,
     TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, ULW_ALPHA, UpdateLayeredWindow, WA_INACTIVE, WDA_EXCLUDEFROMCAPTURE,
     WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_CTLCOLOREDIT, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP,
@@ -44,7 +44,7 @@ use windows::core::{BOOL, PCWSTR, w};
 use super::ensure_com_sta;
 use crate::app::{Choice, Screen, TURN_CHOICES};
 use crate::capsule::{
-    Canvas, DETAIL_EM, DONE_MS, DOT, Ink, KEY, KEY_EM, Look, Plan, Rest, SHADE, TITLE_EM, View, WIDE, dot,
+    Backdrop, Canvas, DETAIL_EM, DONE_MS, DOT, Ink, KEY, KEY_EM, Look, Plan, SHADE, Said, TITLE_EM, View, WIDE, dot,
 };
 use crate::companion::{self, Companion, Pose};
 use crate::core::clock::now_ms;
@@ -72,12 +72,9 @@ const MARGIN_BOTTOM: f64 = 56.0;
 /// The box where a task is written.
 const BOX_H: f64 = 40.0;
 
-/// What is on the screen, and what it takes to paint the next frame.
+/// What is on the screen, and what it takes to paint the next frame. Only of its own thread, which can take long to paint.
 #[derive(Default)]
 struct Face {
-    rest: Rest,
-    /// Its menu is open, and so is it.
-    menu: bool,
     look: Look,
     clock: companion::Clock,
     /// The last thing painted.
@@ -89,7 +86,7 @@ struct Face {
 
 /// The capsule without its drop.
 struct Base {
-    canvas: Canvas,
+    backdrop: Backdrop,
     /// The square of the drop in it, in whole pixels.
     sign: (f64, f64, f64),
     /// Where it is on the screen.
@@ -124,7 +121,7 @@ fn look() -> Look {
 type OnChoice = Box<dyn Fn(Choice) + Send + Sync>;
 
 struct Shared {
-    view: Mutex<View>,
+    said: Mutex<Said>,
     bottom: AtomicBool,
     capsule: AtomicIsize,
     task_box: AtomicIsize,
@@ -147,8 +144,9 @@ struct Shared {
 }
 
 impl Shared {
-    fn view(&self) -> MutexGuard<'_, View> {
-        self.view.lock().unwrap_or_else(|e| e.into_inner())
+    /// Not while it paints: whoever acts on the screen has to be able to say so at once.
+    fn said(&self) -> MutexGuard<'_, Said> {
+        self.said.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn face(&self) -> MutexGuard<'_, Face> {
@@ -285,12 +283,13 @@ fn write(c: &mut Canvas, text: &str, r: Rect, (px, strong): (f64, bool), how: DR
 }
 
 /// Paints what `view` says, without the drop, at `s` pixels per point.
-fn draw(view: &View, open: bool, pointed: bool, look: Look, s: f64) -> (Canvas, Plan) {
-    let detail = view.says(pointed).unwrap_or_default();
+fn draw(view: &View, open: bool, hints: bool, look: Look, s: f64) -> (Canvas, Plan) {
+    let detail = view.says(hints).unwrap_or_default();
     let plan = if open {
         let key = view.active.then(|| measure(KEY, KEY_EM * s, 1000.0).0 / s);
         let tall = |width: f64| if detail.is_empty() { 0.0 } else { measure(detail, DETAIL_EM * s, width * s).1 / s };
-        Plan::open(view.companion, key, tall)
+        // Its lines are as tall as its letters say, which is not the same at every scale.
+        Plan::open(view.companion, key, measure(KEY, DETAIL_EM * s, 1000.0).1 / s, tall)
     } else {
         Plan::closed(view.companion)
     };
@@ -324,17 +323,20 @@ fn layout(sh: &Shared) {
     if h.0.is_null() {
         return;
     }
-    let view = sh.view().clone();
+    let now = now_ms();
+    let (view, open, hints, closes) = {
+        let said = sh.said();
+        (said.view.clone(), said.is_open(now), said.hints(now), said.closes_at(now))
+    };
     // It may be going to a monitor with another scale.
     let s = super::monitors::room_at(view.display).map_or_else(|| scale(h), |room| room.scale);
     let is_bottom = sh.bottom.load(Ordering::SeqCst);
-    let now = now_ms();
     sh.still.store(view.companion == Companion::Still || !animations_on(), Ordering::SeqCst);
     let (side, top, bottom) = SHADE;
     let d = view.display;
     let mut face = sh.face();
     face.look = look();
-    let (canvas, plan) = draw(&view, face.menu || face.rest.is_open(now), face.menu || face.rest.pointed, face.look, s);
+    let (canvas, plan) = draw(&view, open, hints, face.look, s);
     let (w, high) = (canvas.w as i32, canvas.h as i32);
     let x = (d.x + (d.w - f64::from(w)) / 2.0).round() as i32;
     let y = if is_bottom {
@@ -343,14 +345,14 @@ fn layout(sh: &Shared) {
         (d.y + (MARGIN_TOP - top) * s).round() as i32
     };
     let sign = (((plan.sign.x + side) * s).round(), ((plan.sign.y + top) * s).round(), plan.sign.w * s);
-    face.base = Some(Base { canvas, sign, at: POINT { x, y } });
+    face.base = Some(Base { backdrop: Backdrop::new(canvas), sign, at: POINT { x, y } });
     // Whatever was painted, it is not this.
     face.pose = None;
-    let closes = face.rest.closes_at(now);
     drop(face);
     // SAFETY: calls on its own window, from its thread.
     unsafe {
-        let _ = SetWindowPos(h, Some(HWND_TOPMOST), x, y, w, high, SWP_NOACTIVATE);
+        // Its place, its size and what is in it change at once, with the frame.
+        let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         frame(h, sh);
         let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
         let timer = |id, ms: Option<f64>| match ms {
@@ -386,8 +388,8 @@ fn layout(sh: &Shared) {
 /// A frame: the drop on top of the rest, if it does not look as it did, and when the next one is due.
 fn frame(h: HWND, sh: &Shared) {
     let (gate, shown) = {
-        let view = sh.view();
-        (view.gate, view.companion)
+        let said = sh.said();
+        (said.view.gate, said.view.companion)
     };
     let (now, still) = (now_ms(), sh.still.load(Ordering::SeqCst));
     let mut face = sh.face();
@@ -406,15 +408,15 @@ fn frame(h: HWND, sh: &Shared) {
     if face.pose.as_ref() == Some(&pose) {
         return;
     }
-    let Some(base) = &face.base else { return };
-    let mut canvas = base.canvas.clone();
-    if shown.shown() {
+    let Some(base) = &mut face.base else { return };
+    let drop = shown.shown().then(|| {
         let (x, y, side) = base.sign;
-        canvas.put(&companion::draw(&pose, x, y, side));
-    }
-    with_picture(canvas.w, canvas.h, |dc, bytes| {
-        canvas.write(bytes, canvas.whole());
-        let size = SIZE { cx: canvas.w as i32, cy: canvas.h as i32 };
+        companion::draw(&pose, x, y, side)
+    });
+    let (w, high) = base.backdrop.size();
+    with_picture(w, high, |dc, bytes| {
+        base.backdrop.paint(drop.as_ref(), bytes);
+        let size = SIZE { cx: w as i32, cy: high as i32 };
         let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
         let (at, origin) = (base.at, POINT::default());
         // SAFETY: the window belongs to this thread, and the picture lives until it has been sent.
@@ -426,12 +428,8 @@ fn frame(h: HWND, sh: &Shared) {
 
 /// The pointer comes to the capsule, or leaves it.
 fn point(h: HWND, sh: &Shared, pointed: bool) {
-    {
-        let mut face = sh.face();
-        if face.rest.pointed == pointed {
-            return;
-        }
-        face.rest.point(pointed, now_ms());
+    if !sh.said().point(pointed, now_ms()) {
+        return;
     }
     if pointed {
         let mut track = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
@@ -469,12 +467,15 @@ fn choose(choice: Choice) {
 }
 
 fn menu(h: HWND, sh: &Shared) {
-    let view = sh.view().clone();
     // It stays open while its menu is.
-    sh.face().menu = true;
+    let view = {
+        let mut said = sh.said();
+        said.menu = true;
+        said.view.clone()
+    };
     layout(sh);
     pick(h, sh, &view);
-    sh.face().menu = false;
+    sh.said().menu = false;
     layout(sh);
 }
 
@@ -599,7 +600,7 @@ fn submit(sh: &Shared) {
     };
     let text = text.trim().to_string();
     // On hold nothing starts: what is written stays here, below the capsule, which says it, until the app goes on.
-    if !text.is_empty() && sh.view().paused {
+    if !text.is_empty() && sh.said().view.paused {
         return;
     }
     close_box(sh);
@@ -638,13 +639,7 @@ unsafe extern "system" fn capsule_proc(h: HWND, msg: u32, wparam: WPARAM, lparam
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == DONE_TIMER => {
-            let (before, view) = {
-                let mut view = sh.view();
-                let before = view.clone();
-                view.back_to_ready();
-                (before, view.clone())
-            };
-            sh.face().rest.view(&before, &view, now_ms());
+            sh.said().say(View::back_to_ready, now_ms());
             layout(sh);
             LRESULT(0)
         }
@@ -733,10 +728,9 @@ impl Capsule {
     /// Opens the capsule in its thread. One per process.
     pub fn start(mut view: View, on_choice: OnChoice, in_captures: bool) -> Result<Arc<Capsule>, String> {
         view.title = locale::ui().message(&view.title).into();
-        let face = Face { rest: Rest::of(&view, now_ms()), ..Face::default() };
         let sh = Arc::new(Shared {
             in_captures,
-            view: Mutex::new(view),
+            said: Mutex::new(Said::new(view, now_ms())),
             bottom: AtomicBool::new(false),
             capsule: AtomicIsize::new(0),
             task_box: AtomicIsize::new(0),
@@ -746,7 +740,7 @@ impl Capsule {
             before_box: AtomicIsize::new(0),
             thread: AtomicU32::new(0),
             on_choice,
-            face: Mutex::new(face),
+            face: Mutex::default(),
             still: AtomicBool::new(false),
             frames: AtomicU64::new(0),
         });
@@ -761,15 +755,9 @@ impl Capsule {
     }
 
     pub fn show(&self, view: View) {
-        let before = {
-            let mut v = self.shared.view();
-            if *v == view {
-                return;
-            }
-            std::mem::replace(&mut *v, view.clone())
-        };
-        self.shared.face().rest.view(&before, &view, now_ms());
-        self.post(UPDATE);
+        if self.shared.said().say(|v| *v = view, now_ms()) {
+            self.post(UPDATE);
+        }
     }
 
     /// How many times the drop was painted.

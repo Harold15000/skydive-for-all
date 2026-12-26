@@ -112,6 +112,13 @@ impl OneScreen {
         self.image.lock().unwrap().clone().unwrap()
     }
 
+    /// From now on it is grey, with something dark in these places.
+    pub fn shows(&self, areas: &[Rect]) {
+        let mut image = Bgra::filled(self.monitor.width, self.monitor.height, 200, 200, 200);
+        areas.iter().for_each(|area| image.fill_rect(*area, 40, 40, 40));
+        *self.image.lock().unwrap() = Some(Arc::new(Frame::from_image(image, self.monitor.rect, now_ms())));
+    }
+
     /// From now on this is drawn over the grey: the part that goes from `from` to `to` of its width, in this shade.
     pub fn paint(&self, from: f64, to: f64, shade: u8) {
         let (w, h) = (self.monitor.width as f64, self.monitor.height as f64);
@@ -402,6 +409,13 @@ impl FakeDesktop {
         windows.retain(|w| w.id != id);
         windows.insert(0, WindowStamp { id, pid, bounds, is_own: false, layer: 0 });
         *self.front.lock().unwrap() = Some(AppInfo { pid, name: Some(name.into()) });
+    }
+
+    /// The capsule of the app is there from now on.
+    pub fn capsule(&self, bounds: Rect) {
+        let mut windows = self.windows.lock().unwrap();
+        windows.retain(|w| !w.is_own);
+        windows.insert(0, WindowStamp { id: 9, pid: 1, bounds, is_own: true, layer: 1 });
     }
 
     /// A window that opens without the keyboard.
