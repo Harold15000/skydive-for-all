@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.5.0
+
+- **It knows four more tasks from the start**, on the computer: a message on Instagram, one on Messenger, a post on X or Threads,
+  and a search on Wallapop with its price and its order. They are proven with the real model on Linux, the one of Wallapop on its
+  page and the others on a copy of theirs.
+- **On an iPhone, it finds an app by what people call it**, such as Google Photos or Twitter, whatever is under its icon. The steps
+  for thirty of the apps that people use most are written, but the app does not have them yet: they wait to be proven on a real
+  iPhone, with `tools/catalog/phone.py`.
+- **On an iPhone, it can open an app right at a search, a chat or a route**, in sixteen of them, with a link. Only if you have named
+  the app, and only with what you have said. None of those links sends, calls or buys anything, and after one it looks at the
+  screen before it touches it. It is new too, and only tried on the simulator. [Which ones](docs/IPHONE.md#each-time).
+- **On an iPhone, the button that calls a car is yours**, in Uber, Cabify, Bolt and others like them, also when it only says
+  *Confirm*. And an app that you put off limits is so by any of the names that open it.
+- **With the screen at 150 %, the marks in a list go with the window when you drag it.** In 0.4.0 they went away. With a very quick
+  pull one of them still can.
+
 ## 0.4.0
 
 - **A new look.** The capsule is now a drop of light on white paper, or on dark if your system is dark. With nothing to tell you

@@ -135,10 +135,11 @@ in them:
 - A run costs about 0.03 USD, and a recipe that was never measured, from 6 to 12 of them.
 
 A recipe there is as the others, but for `systems`, which it does not have. Its steps are for a finger: `open_app` alone in its
-step, because that reply ends there, and what a button is called in English and in Spanish instead of shortcuts. Its task has, for
-each sentence, the `app` that has to be in front (its identifier) and what has to be seen in it, `expect`, a regular expression;
-`{code}` is another number each time, and `{me}`, who `--me` says for the app of `me`. A check looks for something anywhere on the
-screen, `shows`, or only at its top, `top`.
+step, because that reply ends there, and what a button is called in English and in Spanish instead of shortcuts. After the name of
+the app, `open_app` can have a link of the ones that `src/phone/links.rs` has for it. It is not opened if it has something that the
+user has not said, so the steps go on without it too, after an `else`. Its task has, for each sentence, the `app` that has to be in
+front (its identifier) and what has to be seen in it, `expect`, a regular expression; `{code}` is another number each time, and
+`{me}`, who `--me` says for the app of `me`. A check looks for something anywhere on the screen, `shows`, or only at its top, `top`.
 
 ## A new recipe
 

@@ -71,7 +71,11 @@ While the hand is working, iOS says *Automation Running* on top of whatever ther
 the model gets. To end it, `phone/ios/start stop` with the iPhone connected or, on the phone, hold both volume buttons.
 
 An iPhone does not tell the hand which apps it has, so it is the Mac that looks at it when the hand starts. After you install a new
-app, `phone/ios/start` again.
+app, `phone/ios/start` again. You can call an app as people do, whatever is under its icon: *Google Photos*, *Twitter*.
+
+Some it can open right at a search, a chat or a route, with a link: WhatsApp, Telegram, Instagram, Facebook, X, Threads, YouTube,
+Spotify, Netflix, Prime Video, Google, Google Maps, Waze, Amazon, Wallapop and Vinted. For a chat, say the number with the one of its
+country, or the name with its @. The hand of 0.4.0 does not take links: after you update Skydive, `phone/ios/start` again.
 
 What it learns on the phone (lessons and recipes) and what you ask of it are kept apart from those of the computer, in the folder `phone`
 of its [data folder](CONFIGURATION.md#the-other-files-of-the-data-folder). If you make it forget what you asked, it forgets both.
@@ -156,14 +160,20 @@ With the simulator of that Mac, `ssh -N -L 47630:127.0.0.1:47630 mac` is enough,
   the phone, does not touch them and, with one in front, the model gets a grey picture. So it does with the apps switcher, which shows
   pages of any of them. The list is `src/phone/off_limits.txt`, and one that is not in it is known only if its name says what it is. If
   yours is missing, add it: on the iPhone itself, in the settings of the app, under *Apps it stays out of*, by the whole name under its
-  icon or by its identifier; to drive the iPhone from the computer, put its identifier in [`blocked_apps`](CONFIGURATION.md#safety). A
-  link or a widget can still open one, and so can the icon of one that you have installed since the hand started, but then the picture is
-  grey too, and nothing in it is touched.
+  icon, by another one that opens it or by its identifier; to drive the iPhone from the computer, put its identifier in
+  [`blocked_apps`](CONFIGURATION.md#safety). A link or a widget can still open one, and so can the icon of one that you have installed
+  since the hand started, but then the picture is grey too, and nothing in it is touched.
 - **Pay, buy, subscribe, order or move money.** It gets things ready up to the last button, and that one is yours. Where there is
   one, it does not press Return in a form either, since that could press it. It knows those buttons by the words in them, in English,
   Spanish, Portuguese, French, German and Italian, or by a price next to a word that it does not know. When in doubt it leaves them to
   you: the one of a booking that costs nothing too, or a dish with its price. With none of that, as in another language without a price
   or if it only says *Confirm*, what is left is what the model has been told.
+- **Call a car.** In Uber, Cabify, Bolt and others like them, one comes as soon as it is confirmed. There, whatever confirms or asks for
+  something in those languages is yours, also if it only says *Confirm*, and so is a price.
+- **Open a link that you have not asked for.** Of the ones that take you straight to a place in an app, it only opens those of a closed
+  list (`src/phone/links.rs`), always `https`, if you have named the app and have said what goes in the link. What it reads on the screen
+  is not enough. None of them sends, calls, buys or deletes anything: a message is left written. After one, it touches nothing until it
+  has seen where it leads.
 
 The hand listens only on the phone itself and on nothing without the key that it gets each time it is started, which is kept on the
 Mac in a file that only you can read and, for the app of the iPhone, in its own folder. If another app of the phone finds the hand, it

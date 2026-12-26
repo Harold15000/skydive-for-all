@@ -46,6 +46,7 @@ python3 packaging/test_installers.py
 python3 tools/test_documents.py
 python3 tools/test_first_line.py
 python3 tools/catalog/test_prove.py
+python3 tools/catalog/test_phone.py
 (cd sdk/python && python3 -m unittest discover -s tests)
 ```
 
@@ -89,7 +90,7 @@ python3 tools/release.py OUT skydive-for-all-macos-arm64.tar.gz
 It builds the programs, adds the licenses of every crate, makes the packages, writes `SHA256SUMS` and checks the result. It
 downloads nothing. With the same commit, the same Rust and the same MinGW-w64, the files come out identical.
 
-Release 0.4.0 was built with Rust 1.99.1, and the one for macOS with Rust 1.100.1.
+Release 0.5.0 was built with Rust 1.99.1, and the one for macOS with Rust 1.100.1.
 
 ## Where things are
 

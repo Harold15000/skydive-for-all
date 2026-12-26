@@ -10,7 +10,8 @@ What we want to know about, for example:
 - a web page, or a program of another user, that gets to use the local API or the settings, or to close the app;
 - the API key, the token or what the user says ending up in a log, an error or another program;
 - the app acting on a password manager, a sign-in window or a locked session or, on an iPhone, on a bank, a wallet or a button
-  that pays;
+  that pays or calls a car;
+- on an iPhone, a text on the screen that gets it to open a link that the user has not asked for;
 - an installer that writes outside its folders or follows a link.
 
 What we already know:
