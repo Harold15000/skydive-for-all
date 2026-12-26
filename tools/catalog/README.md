@@ -114,9 +114,11 @@ in them:
 - Before: the app that drives the iPhone, closed; the iPhone without its lock, in Do Not Disturb, and each app opened once by hand,
   past what it asks the first time. Nobody touches it meanwhile. The model sees what there is in those apps, as always.
 - It closes the app in the apps switcher before each run: where it was left would be the beginning of the next one. And it looks at
-  its first page: if what the run looks for is already there, it says nothing and is not run. A recipe goes out of the ones to run,
-  before anything is paid for, if one of its apps is not on the phone. `--look` opens and closes them all once, for free, and says
-  which ones are there.
+  its first page: if what the run looks for is already there, as in a shop that shows what was looked for the last time, it has to
+  be seen in the end in something that was not there. An app that opens where it was left may end as it began: that run comes out
+  as `BAD` and says so, and if its picture shows that it was done, `--runs 0 --good google-search-with-2` corrects it. A recipe
+  goes out of the ones to run, before anything is paid for, if one of its apps is not on the phone. `--look` opens and closes them
+  all once, for free, and says which ones are there.
 - The ones that write to somebody need to know to whom, with `--me "WhatsApp=NAME"`: whoever has the phone, as that app calls them,
   or somebody who knows. That name has to be on top of the screen in the end, where a chat says who it is with, and it is not
   written down, but it is in the pictures. In Gmail, your own address: it is known by what arrives. The ones with a `careful` in

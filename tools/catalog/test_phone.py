@@ -356,12 +356,16 @@ class ARun(OnAPhone):
         self.assertEqual((run["ok"], run["end"], bench.stop), (False, "timeout", None))
         self.assertEqual(len(prove.lines_of(self.work / "prove/runs/chat-message-with-0/stopped.jsonl")), 1)
 
-    def test_what_was_already_there_says_nothing_about_the_recipe(self):
-        self.fake.always = {CHAT: ["test 1234"]}
-        self.write([RECIPE], say=[{**self.task()["say"][0], "expect": "test"}])
-        run = self.bench().run(RECIPE["name"], True, 0)
-        self.assertEqual((run["end"], run["requests"], self.sent()), ("not run", 0, []))
-        self.assertIn("already", run["note"])
+    def test_what_was_already_there_is_not_what_was_asked_for(self):
+        # The first page of a shop has what was looked for the last time, so the second run would find it there without doing anything.
+        self.fake.always = {CHAT: ["test 1234", "Pause"]}
+        opens, writes = self.task(calls=[[self.fake.url("/v1/open"), {"id": CHAT}]]), self.task()
+        for task, is_done in ((opens, False), (writes, True)):
+            with self.subTest(is_done=is_done):
+                self.write([RECIPE], say=[{**task["say"][0], "expect": "test"}], check=[{"app": "{app}"}, {"shows": "{expect}"}, {"shows": "pause"}])
+                run = self.bench().run(RECIPE["name"], True, 0)
+                self.assertEqual((run["end"], run["check"], run["ok"], run.get("same", False)), ("finished", is_done, is_done, not is_done))
+                self.assertEqual("--good" in prove.line_of(run), not is_done, "whoever sees its picture can tell")
 
     def sent(self):
         return [body["text"] for path, body in self.fake.did if path == "/v1/type"]
@@ -524,7 +528,8 @@ class WhatToRun(OnAPhone):
         self.assertEqual(self.options().where, {"system": "iphone", "model": prove.MODEL, "tier": "standard"})
         with contextlib.redirect_stderr(io.StringIO()):
             for wrong in (["--me=Laura"], ["--arms=both"], ["--write"], ["--write", "--runs=3"], ["--set=budget_usd = 9"],
-                          ["--bad=chat-message-with-0"], ["--runs=0", "--bad=chat-message"]):
+                          ["--bad=chat-message-with-0"], ["--runs=0", "--bad=chat-message"],
+                          ["--good=chat-message-with-0"], ["--runs=0", "--good=chat-message"]):
                 with self.assertRaises(SystemExit, msg=wrong):
                     self.options(*wrong)
 
@@ -572,6 +577,22 @@ class WhatComesOut(OnAPhone):
         record.write_text("".join(json.dumps(r) + "\n" for r in [runs[0], *runs]), encoding="utf-8")
         self.main("--runs=0", "--bad=chat-message-with-0")
         self.assertEqual([n for n, r in enumerate(prove.lines_of(record)) if not r["ok"]], [1])
+
+    def test_somebody_can_say_that_one_that_nobody_could_tell_was_done(self):
+        self.three()
+        record = self.work / "prove/runs.jsonl"
+        runs = prove.lines_of(record)
+        for run in runs[:2]:
+            run.update(ok=False, check=False)
+        runs[1].update(same=True, looked="nobody could tell")
+        record.write_text("".join(json.dumps(r) + "\n" for r in runs), encoding="utf-8")
+        name, other = (f"chat-message-{'with' if r['with'] else 'without'}-{r['turn']}" for r in (runs[1], runs[0]))
+        self.main("--runs=0", f"--good={name}")
+        self.assertEqual([n for n, r in enumerate(prove.lines_of(record)) if not r["ok"]], [0])
+        # Not of one that was seen not to be done.
+        with self.assertRaisesRegex(SystemExit, other):
+            with mock.patch.object(phone, "options", lambda args=self.options("--runs=0", f"--good={other}"): args):
+                phone.main()
 
     def test_a_picture_of_nothing_is_said(self):
         self.three()

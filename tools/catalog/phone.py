@@ -45,6 +45,8 @@ OF_A_CHECK = {"app", "shows", "top", "answer"}
 TO_MOVE, A_MOMENT, A_PAGE = 10, 0.6, 2.5
 #: How much of the screen is its top, where a chat says who it is with. The rows of the other ones begin under it.
 TOP = 0.2
+#: What is told of a run that ended as it began, in an app that opens where it was left: it was done, or it was not.
+SAME = "what it looks for was there before it began, and nothing else says that it was done: if its picture does, --good RUN"
 
 
 @contextlib.contextmanager
@@ -90,8 +92,9 @@ class Phone:
             time.sleep(0.2)
 
     def begin(self, app, looked=()):
-        """That app closed, and the home screen in front. Where it was left would be the beginning of the next one, with what was
-        looked for in it already there. `looked`: the checks of the run. If they are so before it begins, they would say nothing."""
+        """That app closed, and the home screen in front: where it was left would be the beginning of the next one. `looked`: the checks
+        of the run. If they are so before it begins, as in a shop that shows what was looked for the last time, what its first page has
+        is given, and seeing it in the end says nothing."""
         name = self._open(app)["app"]["name"]
         if not name:
             raise prove.NotRun(f"the iPhone does not say what {app} is called, and it could not be closed")
@@ -114,13 +117,14 @@ class Phone:
             raise prove.NotRun(f"{app} was not in the middle of the apps switcher, and nothing was closed")
         if is_there:
             raise prove.NotRun(f"{app} did not close in the apps switcher")
+        there = frozenset()
         if looked:
             self._open(app)
             time.sleep(A_PAGE)
-            is_so = all(self.holds(asked, "") for asked in looked)
+            if all(self.holds(asked, "") for asked in looked):
+                there = frozenset(label for label, _ in self._labels())
             self._go_home()
-            if is_so:
-                raise prove.NotRun(f"what this looks for is already on the first page of {app}: it would say nothing")
+        return there
 
     def _open(self, app):
         """In front, and what the phone says then."""
@@ -148,25 +152,28 @@ class Phone:
         self.go_on()
         self.hand.order("/v1/touch", fingers=[list(points)])
 
-    def holds(self, asked, note):
-        """Whether what a check asks for is so. All of its parts have to be."""
+    def holds(self, asked, note, there=frozenset()):
+        """Whether what a check asks for is so. All of its parts have to be, and what was `there` before does not count."""
         state = self._state()
         if "app" in asked and state["app"]["id"] != asked["app"]:
             return False
         if "answer" in asked and not re.search(asked["answer"], note, re.I):
             return False
-        width, height = state["size"]
-        looks = {"shows": lambda e: True, "top": lambda e: e["frame"][1] + e["frame"][3] / 2 < height * TOP}
-        return all(any(re.search(asked[part], label, re.I) for label in self._labels(width, height, is_there))
-                   for part, is_there in looks.items() if part in asked)
+        lowest = {"shows": float("inf"), "top": TOP}
+        return all(any(middle < lowest[part] and label not in there and re.search(asked[part], label, re.I) for label, middle in self._labels())
+                   for part in lowest if part in asked)
 
-    def _labels(self, width, height, is_there):
-        """What can be read: first what can be touched, which comes all at once, and then the rest, here and there. Not what is
-        written in a field, which the hand never gives: something that was not sent is not there."""
-        yield from (e["label"] for e in self._asked(self.hand.controls) if is_there(e))
+    def _labels(self):
+        """What can be read, and how far from the top, from 0 to 1: first what can be touched, which comes all at once, and then the
+        rest, here and there. Not what is written in a field, which the hand never gives: something that was not sent is not there."""
+        width, height = self._state()["size"]
+
+        def told(elements):
+            return ((e["label"], (e["frame"][1] + e["frame"][3] / 2) / height) for e in elements)
+        yield from told(self._asked(self.hand.controls))
         for y in range(70, int(height), 36):
             for x in (0.2, 0.5, 0.8):
-                yield from (e["label"] for e in self._asked(lambda: self.hand.at(width * x, y)) if is_there(e))
+                yield from told(self._asked(lambda: self.hand.at(width * x, y)))
 
 
 class Bench(prove.Bench):
@@ -229,29 +236,33 @@ class Bench(prove.Bench):
         words = {"code": random.randrange(1000, 10000), "me": me}
         # What is looked at is a pattern, and «Ana» is not «Mañana».
         looked = prove.fill(its["check"], {**words, "me": whole(me)})
-        self.phone.begin(say["app"], looked)
+        there = self.phone.begin(say["app"], looked)
         # On Linux, its lock would be the one of the app that is installed.
         (folder / "run").mkdir(mode=0o700)
         env = dict(os.environ, XDG_DATA_HOME=str(folder / "data"), XDG_RUNTIME_DIR=str(folder / "run"))
         with contextlib.closing(self._open(folder, settings, env)) as app:
             names.update(self._known(app, given))
             end, note = self._answered(app, prove.fill(say["text"], words), settings)
-            good = self._came_out(looked, note)
+            good, is_same = self._came_out(looked, note, there)
             with contextlib.suppress(OSError):
                 (app.data / "last.jpg").write_bytes(app.ask("GET", "/screen"))
-        return {"check": good, "ok": good and end in ("finished", "answered"), "end": end, "note": note}
+        done = {"check": good, "ok": good and end in ("finished", "answered"), "end": end, "note": note}
+        return {**done, "same": True, "looked": SAME} if is_same else done
 
-    def _came_out(self, looked, note):
-        """Whether it is so on the phone. What was done is done: a question without an answer is asked again."""
+    def _came_out(self, looked, note, there):
+        """Whether it is so on the phone, and whether all of it is as before it began. What was done is done: a question without an
+        answer is asked again."""
         def seen():
             try:
-                return all(self.phone.holds(c, note) for c in looked), None
+                is_so = all(self.phone.holds(asked, note) for asked in looked)
+                is_new = not there or any(self.phone.holds(asked, note, there) for asked in looked if {"shows", "top"} & asked.keys())
+                return is_so and is_new, is_so and not is_new, None
             except (check.Wrong, OSError) as e:
-                return False, e
+                return False, False, e
         for _ in range(3):
-            good, trouble = prove.settled(seen)
+            good, is_same, trouble = prove.settled(seen)
             if not trouble:
-                return good
+                return good, is_same
         raise prove.NotRun(f"what came out could not be read on the iPhone: {trouble}")
 
 
@@ -275,15 +286,17 @@ def options():
                         help='who to write to in that app: you, as you are called in it, or somebody who knows. --me "WhatsApp=Ana"')
     parser.add_argument("--bad", action="append", default=[], metavar="RUN",
                         help="one that was not done, as you have seen in its picture: --bad shop-search-with-1")
+    parser.add_argument("--good", action="append", default=[], metavar="RUN",
+                        help="one that was done, as you have seen in its picture, when what it looked for was there before it began")
     parser.add_argument("--look", action="store_true",
                         help="only open and close the apps of those recipes, without a model and without writing anything in them")
     args = prove.answered_to(parser)
     if any("=" not in line for line in args.me):
         parser.error("--me is 'app = name'")
     args.me = {k.strip(): v.strip() for k, v in (line.split("=", 1) for line in args.me)}
-    if wrong := [name for name in args.bad if not re.fullmatch(r".+-(with|without)-\d+", name)]:
-        parser.error(f"--bad {wrong[0]}: it is the name of a folder of {args.work / 'runs'}")
-    if (args.write or args.bad) and args.runs != 0:
+    if wrong := [name for name in (*args.bad, *args.good) if not re.fullmatch(r".+-(with|without)-\d+", name)]:
+        parser.error(f"{wrong[0]}: it is not the name of a folder of {args.work / 'runs'}")
+    if (args.write or args.bad or args.good) and args.runs != 0:
         parser.error("look first at the last picture of each run, last.jpg, in the folders of runs/. Then, --runs 0 --write")
     return args
 
@@ -318,14 +331,19 @@ def look(args):
     return well
 
 
-def corrected(record, bad):
+def corrected(record, bad, good):
     """What somebody saw in the picture of a run counts more than what was read in it."""
     runs = prove.lines_of(record)
-    for name in bad:
+    for name in (*bad, *good):
         its = [r for r in runs if name == f"{r['recipe']}-{'with' if r['with'] else 'without'}-{r['turn']}"]
         if not its:
             sys.exit(f"there is no run {name} in {record}")
-        its[-1].update(ok=False, check=False, looked="somebody saw that it was not done")
+        if name in bad:
+            its[-1].update(ok=False, check=False, looked="somebody saw that it was not done")
+        elif its[-1].get("same") and its[-1]["end"] in ("finished", "answered"):
+            its[-1].update(ok=True, check=True, looked="somebody saw that it was done")
+        else:
+            sys.exit(f"--good {name}: that one was seen not to be done. It is only for what was the same before it began")
     record.write_text("".join(json.dumps(run) + "\n" for run in runs), encoding="utf-8")
 
 
@@ -334,8 +352,8 @@ def main():
         args = options()
         if args.look:
             sys.exit(0 if look(args) else 1)
-        if args.bad:
-            corrected(args.work / "runs.jsonl", args.bad)
+        if args.bad or args.good:
+            corrected(args.work / "runs.jsonl", args.bad, args.good)
         prove.main(args, choose, Bench)
 
 
