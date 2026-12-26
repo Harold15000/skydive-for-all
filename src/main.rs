@@ -117,14 +117,14 @@ fn main() {
     }
 }
 
-/// `companion STATE SECONDS [yes|still|no] [FILE]`: the capsule alone, with the companion in one state, and what the
+/// `companion STATE SECONDS [yes|still|no] [FILE] [TEXT]`: the capsule alone, with the drop in one state, and what the
 /// process spends meanwhile. STATE: ready, listening (with a made-up voice), thinking, working, done,
-/// failed or paused. Started in the desktop session of Windows, it writes the result to FILE.
+/// failed or paused. Started in the desktop session of Windows, it writes the result to FILE. TEXT goes under the title.
 fn companion_probe(args: &[String]) -> i32 {
     let Some((gate, tone, title)) = args.first().and_then(|s| companion::probe_state(s)) else {
         console();
         eprintln!(
-            "usage: {} companion ready|listening|thinking|working|done|failed|paused SECONDS [yes|still|no] [FILE]",
+            "usage: {} companion ready|listening|thinking|working|done|failed|paused SECONDS [yes|still|no] [FILE] [TEXT]",
             brand::TECH
         );
         return 2;
@@ -133,8 +133,9 @@ fn companion_probe(args: &[String]) -> i32 {
     let mode = args.get(2).and_then(|v| companion::Companion::parse(v)).unwrap_or_default();
     let screen = app::Screen {
         title: title.into(),
-        detail: Some("Measuring the drop".into()),
-        rests: false,
+        detail: Some(args.get(4).cloned().unwrap_or_else(|| "Measuring the drop".into())),
+        // As in the app: with nothing to tell, it closes after a moment.
+        rests: matches!(gate, companion::GateState::Idle | companion::GateState::Resting),
         hint: String::new(),
         tone,
         hands_free: false,

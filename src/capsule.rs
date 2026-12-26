@@ -239,8 +239,9 @@ impl Look {
         if self == Look::Day { day } else { night }
     }
 
+    /// Nearly solid: nothing can blur what is behind on every system, and large letters would be read through the menu.
     pub fn paper(self) -> Ink {
-        self.pick(([255, 255, 255], 0.95), ([27, 30, 37], 0.95))
+        self.pick(([255, 255, 255], 0.985), ([27, 30, 37], 0.975))
     }
 
     pub fn ink(self) -> Ink {
@@ -512,8 +513,8 @@ pub(crate) mod tests {
             c.paper(Rect::new(side * s, top * s, plan.w * s, plan.h * s), plan.round() * s, look, s);
             let at = |x: usize, y: usize| c.px[y * w + x];
             let middle = at(w / 2, h / 2);
-            // As transparent as it was, and the colour is not dirty with its shadow.
-            assert!((middle[3] - 0.95).abs() < 1e-3);
+            // What is behind is not read through it, and the colour is not dirty with its shadow.
+            assert!((middle[3] - look.paper().1).abs() < 1e-3 && middle[3] > 0.97, "{middle:?}");
             assert!((middle[0] / middle[3] - f32::from(look.paper().0[0]) / 255.0).abs() < 1e-3, "{middle:?}");
             // The shadow is under it, and it is gone before the edge of the window: nothing is cut.
             let under = at(w / 2, ((top + plan.h + 2.0) * s) as usize);
