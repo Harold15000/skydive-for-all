@@ -10,7 +10,7 @@ mod tests;
 pub mod window;
 
 use std::borrow::Cow;
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 
 use serde_json::{Value, json};
 
@@ -50,6 +50,12 @@ const PIECES: [(&str, &str, &[u8]); 3] = [
 const DROP: &str = "/panel/drop/";
 /// As big as the page shows it, with a screen at 300 %.
 const DROP_SIDE: f64 = 3.0 * 104.0;
+
+/// The drop with that light, painted the first time that somebody asks for it.
+fn drop_in(state: GateState) -> &'static [u8] {
+    static PAINTED: [OnceLock<Vec<u8>>; GateState::ALL.len()] = [const { OnceLock::new() }; GateState::ALL.len()];
+    PAINTED[state as usize].get_or_init(|| companion::picture(state, DROP_SIDE))
+}
 
 /// The page runs only what comes from here, asks only here, and nobody can put it inside another one.
 const HEADERS: [(&str, &str); 7] = [
@@ -214,7 +220,7 @@ impl Panel {
                 return Ok(Answer::Piece(kind, (*bytes).into()));
             }
             if let Some(state) = path.strip_prefix(DROP).and_then(GateState::of) {
-                return Ok(Answer::Piece("application/octet-stream", companion::picture(state, DROP_SIDE).into()));
+                return Ok(Answer::Piece("application/octet-stream", drop_in(state).into()));
             }
             if path == "/panel/texts" {
                 return Ok(Answer::Json(json!({"lang": ui().code(), "texts": ui().panel_texts()})));

@@ -111,7 +111,7 @@ impl Panel {
         let mut said = None;
         match what {
             "paused" => self.shell.set_paused(is_on(value)?),
-            "stop" => self.shell.stop(),
+            "stop" => self.shell.stop_task(),
             "hands_free" => {
                 let on = is_on(value)?;
                 match live.no_voice().filter(|_| on) {

@@ -611,15 +611,26 @@ fn the_page_stops_what_it_is_doing() {
     let r = Room::new("stops", "voice_languages = es\n", Some("one"));
     let key = r.enter();
     let app = &r.state(&key)["app"];
-    assert_eq!((&app["busy"], &app["light"]), (&json!(false), &json!("idle")));
+    assert_eq!((&app["busy"], &app["stops"], &app["light"]), (&json!(false), &json!(false), &json!("idle")));
     r.a.shell.submit("wait for me");
     r.a.session.wait_for(EventKind::Command);
     r.a.session.events.lock().unwrap().iter().for_each(|e| r.a.shell.event(e));
     let app = &r.state(&key)["app"];
-    assert_eq!((&app["busy"], &app["light"]), (&json!(true), &json!("working")));
+    assert_eq!((&app["busy"], &app["stops"], &app["light"]), (&json!(true), &json!(true), &json!("working")));
     let app = &r.changed(&key, "stop", json!(true))["app"];
-    assert_eq!((&app["busy"], &app["paused"]), (&json!(false), &json!(false)));
+    assert_eq!((&app["busy"], &app["stops"], &app["paused"]), (&json!(false), &json!(false), &json!(false)));
     r.a.session.wait_for(EventKind::Stopped);
+    assert_eq!(r.a.shell.status()["phase"], "stopped");
+    // The hand that goes to the button takes the computer on its way.
+    r.a.shell.event(&Event::new(EventKind::Instruction, 98));
+    r.a.shell.event(&Event::new(EventKind::Stopped, 98).reason(Rejection::TakeoverMove));
+    assert_eq!(r.state(&key)["app"]["stops"], true);
+    assert_eq!(r.changed(&key, "stop", json!(true))["app"]["stops"], false);
+    assert_eq!((&r.a.shell.status()["phase"], &r.a.shell.status()["resumable"]), (&json!("stopped"), &json!(false)));
+    // It ended just before they pressed: how it ended stays.
+    r.a.shell.event(&Event::new(EventKind::Finished, 99).note("Calculator open"));
+    r.changed(&key, "stop", json!(true));
+    assert_eq!(r.a.shell.status()["phase"], "done");
     assert_eq!(r.changed(&key, "paused", json!(true))["app"]["light"], "resting");
 }
 
@@ -630,6 +641,9 @@ fn the_page_gets_the_drop_that_the_app_paints() {
     for word in ["idle", "listening", "thinking", "working", "happy", "worried", "resting"] {
         let answer = r.page("", "GET", &format!("/panel/drop/{word}"), "");
         assert!(answer.status == 200 && answer.head.contains("application/octet-stream"), "{word}: {}", answer.head);
+        // Whoever has no key can ask for it as many times as they want: it is painted once.
+        let state = GateState::of(word).unwrap();
+        assert!(std::ptr::eq(drop_in(state), drop_in(state)) && drop_in(state) == companion::picture(state, DROP_SIDE), "{word}");
     }
     let key = r.enter();
     assert_eq!(r.page(&key, "GET", "/panel/drop/asleep", "").status, 404);

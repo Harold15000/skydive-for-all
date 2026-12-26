@@ -92,6 +92,11 @@ const KEPT: [Phase; 2] = [Phase::Failed, Phase::Stopped];
 /// From these, the user can make the task go on.
 const CONTINUED: [Phase; 3] = [Phase::Paused, Phase::Failed, Phase::Unverified];
 
+/// What a task that was left half way is called where «Paused» would be the whole app.
+pub fn half_done() -> &'static str {
+    ui().text("Half done", "A medias")
+}
+
 /// Why something was not done, for the user.
 fn reason_text(reason: Rejection) -> &'static str {
     reason.user_text(ui())
@@ -134,7 +139,7 @@ impl Hud {
             Phase::Planning => lang.text("Thinking", "Pensando"),
             Phase::Checking => lang.text("Checking", "Comprobando"),
             // Not «Paused»: whoever has just resumed the app would think that it did not work.
-            Phase::Paused if self.left_half_way => lang.text("Half done", "A medias"),
+            Phase::Paused if self.left_half_way => half_done(),
             Phase::Paused => lang.text("Paused", "En pausa"),
             Phase::Blocked => lang.text("Blocked · checking again", "Bloqueado · mirando otra vez"),
             Phase::Stopped => lang.text("Stopped", "Parado"),

@@ -19,7 +19,7 @@ use crate::locale::{Locale, ui};
 use crate::openai::voice::{VoiceEvent, VoiceStatus};
 use crate::run::Run;
 use crate::run::hold::TalkKeyEvent;
-use crate::run::hud::{Hud, Phase, Tone};
+use crate::run::hud::{Hud, Phase, Tone, half_done};
 
 /// What the capsule displays.
 #[derive(Clone, Debug, PartialEq)]
@@ -58,6 +58,9 @@ pub struct Summary {
     pub trouble: Option<String>,
     /// The model is using the computer.
     pub busy: bool,
+    /// There is a task to stop: one that goes on, that waits for the user, or that they have just taken over with the mouse, maybe on
+    /// their way to the button that stops it.
+    pub stops: bool,
     pub paused: bool,
     /// On hold, whether it comes back with the app.
     pub hands_free: bool,
@@ -657,16 +660,23 @@ impl Shell {
         let paused = self.is_paused();
         // How the last task ended is for the capsule, unless something does not work: that may be fixed in the panel.
         let failed = s.hud.has_failed();
-        let shown = (paused || failed || s.hud.is_active()).then(|| self.screen(&s));
+        let halfway = !paused && s.hud.phase() == Phase::Paused;
+        let busy = !paused && matches!(s.hud.phase(), Phase::Planning | Phase::Checking | Phase::Blocked);
+        let shown = (paused || failed || halfway || s.hud.is_active()).then(|| self.screen(&s));
         Summary {
             gate: shown.as_ref().map_or(GateState::Idle, |s| s.gate),
-            title: shown.map_or_else(|| ui().ready().into(), |s| s.title),
+            title: match shown {
+                _ if halfway => half_done().into(),
+                Some(shown) => shown.title,
+                None => ui().ready().into(),
+            },
             trouble: match failed {
                 _ if paused => None,
                 true => s.hud.detail().map(str::to_string),
                 false => s.notice.as_deref().or(s.lacking).map(|n| ui().diagnostic(n)),
             },
-            busy: !paused && matches!(s.hud.phase(), Phase::Planning | Phase::Checking | Phase::Blocked),
+            busy,
+            stops: busy || halfway || (!paused && s.hud.phase() == Phase::Waiting),
             paused,
             hands_free: s.hands_free,
             cursor: s.cursor,
@@ -1066,6 +1076,16 @@ impl Shell {
         self.choose(Choice::Stop);
     }
 
+    /// The same, for a button that can still be there when the task has just ended: how it ended is not covered.
+    pub fn stop_task(&self) {
+        if self.summary().stops {
+            self.stop();
+        } else if let Some(run) = self.run() {
+            // The user knows that it is done, but it can still be being checked.
+            run.stop();
+        }
+    }
+
     /// Takes the app off its hold or, if it is not on hold, goes on with the task that was interrupted.
     pub fn resume(&self) {
         if self.is_paused() {
@@ -1190,7 +1210,30 @@ mod tests {
         assert!(!shown.paused && shown.resumable);
         assert_eq!(shown.detail.as_deref(), Some(Rejection::AppPaused.user_text(ui())));
         assert_eq!(s.status()["paused"], false);
-        assert_eq!((s.summary().title.as_str(), s.summary().trouble), (ui().ready(), None));
+        assert_eq!((s.summary().title.as_str(), s.summary().trouble), (ui().text("Half done", "A medias"), None));
+    }
+
+    /// Regression test: the hand that goes to the button of the panel to stop a task pauses it on its way, and there it found another
+    /// button, the one that puts the whole app on hold.
+    #[test]
+    fn what_a_hand_pauses_on_its_way_to_stop_it_can_still_be_stopped() {
+        let (s, _) = shell(true);
+        let how = || {
+            let now = s.summary();
+            (now.title, now.busy, now.stops)
+        };
+        assert_eq!(how(), (ui().ready().to_string(), false, false));
+        s.event(&Event::new(EventKind::Instruction, 1));
+        assert_eq!(how(), (ui().text("Thinking", "Pensando").to_string(), true, true));
+        s.event(&Event::new(EventKind::Stopped, 1).reason(Rejection::TakeoverMove));
+        // Not «Paused»: there, that is the whole app.
+        assert_eq!(how(), (ui().text("Half done", "A medias").to_string(), false, true));
+        assert_eq!(s.summary().gate, GateState::Resting);
+        s.event(&Event::new(EventKind::Instruction, 2));
+        s.event(&Event::new(EventKind::Waiting, 2));
+        assert_eq!(how(), (ui().text("Your turn", "Tu turno").to_string(), false, true));
+        s.choose(Choice::Pause(true));
+        assert_eq!(how(), (ui().text("Paused", "En pausa").to_string(), false, false));
     }
 
     #[test]
@@ -1212,7 +1255,7 @@ mod tests {
         s.another_key();
         assert_eq!((last(&seen).title.as_str(), last(&seen).detail.clone()), (ui().text("Half done", "A medias"), None));
         assert!(last(&seen).resumable);
-        assert_eq!((s.summary().title.as_str(), s.summary().trouble), (ui().ready(), None));
+        assert_eq!((s.summary().title.as_str(), s.summary().trouble), (ui().text("Half done", "A medias"), None));
     }
 
     #[test]

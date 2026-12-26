@@ -30,7 +30,7 @@ pub enum GateState {
 }
 
 impl GateState {
-    const ALL: [GateState; 7] = [
+    pub const ALL: [GateState; 7] = [
         GateState::Idle,
         GateState::Voice,
         GateState::Thinking,

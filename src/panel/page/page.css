@@ -37,14 +37,17 @@ p { margin: 0 }
 .drop canvas.on { opacity: 1 }
 .state { text-align: center; font-size: 23px; line-height: 28px; font-weight: 600; letter-spacing: -.02em; overflow-wrap: anywhere; text-wrap: balance }
 .state.long { font-size: 19px; line-height: 24px }
-.how { margin-top: 3px; min-height: 36px; text-align: center; text-wrap: balance; font-size: 13.5px; line-height: 18px; color: var(--soft); overflow-wrap: anywhere }
+.how { flex: none; margin-top: 3px; min-height: 36px; text-align: center; text-wrap: balance; font-size: 13.5px; line-height: 18px; color: var(--soft); overflow-wrap: anywhere }
+/* In a low window the tabs move, and what the app is doing and the button stay. Up to the edges, or it would cut the shadow of the tabs. */
+.nav { min-height: 0; margin: 0 -16px; padding: 0 16px; overflow-y: auto; scrollbar-width: thin }
 .tabs { display: flex; flex-direction: column; gap: 3px; margin: 16px 0 18px }
 .tabs button {
   display: flex; align-items: center; gap: 11px; height: 38px; padding: 0 12px; border: 0; border-radius: 11px; background: none;
   font-size: 14.5px; font-weight: 500; text-align: left; white-space: nowrap;
 }
 .tabs button:hover { background: var(--press) }
-.tabs [aria-selected=true], .tabs [aria-selected=true]:hover { background: var(--card); box-shadow: var(--lift) }
+.tabs [aria-selected=true], .tabs [aria-selected=true]:hover { background: var(--card); box-shadow: var(--lift); font-weight: 600 }
+.tabs [aria-selected=true] svg { stroke: var(--blue) }
 .tabs button:focus-visible { outline-offset: -2px }
 .tabs svg { flex: none; width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round }
 /* Only what goes wrong with the button below. */
@@ -94,7 +97,7 @@ select option { background: Canvas; color: CanvasText }
 .btn.strong, .btn.strong:enabled:hover { background: var(--ink); color: var(--paper) }
 .txt::placeholder { color: var(--soft); opacity: 1 }
 .secret { -webkit-text-security: disc }
-.sw { flex: none; width: 42px; height: 26px; padding: 0; border: 0; border-radius: 13px; background: var(--off); position: relative; transition: background .16s }
+.sw { flex: none; width: 42px; height: 26px; padding: 0; border: 0; border-radius: 13px; background: var(--field); position: relative; transition: background .16s }
 .sw::after {
   content: ""; position: absolute; left: 2px; top: 2px; width: 22px; height: 22px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px #0003;
   transition: transform .16s cubic-bezier(.36, 0, .22, 1);
@@ -142,11 +145,11 @@ button.mon:hover { filter: brightness(1.04) }
 .colors input:checked { box-shadow: 0 0 0 2.5px var(--paper), 0 0 0 4.5px var(--ink) }
 .colors input:focus-visible { outline-offset: 6px }
 input[type=range] { width: 190px; height: 30px; margin: 0; appearance: none; background: none; cursor: pointer }
-input[type=range]::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: var(--off) }
+input[type=range]::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: var(--field) }
 input[type=range]::-webkit-slider-thumb {
   appearance: none; width: 22px; height: 22px; margin-top: -9px; border-radius: 50%; background: #fff; border: 0; box-shadow: 0 1px 5px #0004, 0 0 0 .5px #0002;
 }
-input[type=range]::-moz-range-track { height: 4px; border-radius: 2px; background: var(--off) }
+input[type=range]::-moz-range-track { height: 4px; border-radius: 2px; background: var(--field) }
 input[type=range]::-moz-range-thumb { width: 22px; height: 22px; border: 0; border-radius: 50%; background: #fff; box-shadow: 0 1px 5px #0004, 0 0 0 .5px #0002 }
 
 /* What it has learned. */
@@ -175,6 +178,10 @@ details .know { padding-left: 16px }
 .alone h1 { margin: 10px 0 4px; font-size: 25px; line-height: 31px; font-weight: 600; letter-spacing: -.021em }
 .alone p { color: var(--soft) }
 
+@media (min-width: 721px) and (max-height: 620px) {
+  .side { padding: 20px 16px 16px }
+  .side .drop { width: 64px; height: 64px; margin-bottom: 8px }
+}
 @media (max-width: 720px) {
   .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr }
   .side {
@@ -187,7 +194,7 @@ details .know { padding-left: 16px }
   .main { grid-column: 3; grid-row: 1 / 3 }
   .esc { grid-column: 1 / -1; grid-row: 4; margin: 0; text-align: left }
   .esc:not(:empty) { margin-bottom: 10px }
-  .nav { grid-column: 1 / -1; min-width: 0 }
+  .nav { grid-column: 1 / -1; min-width: 0; margin: 0; padding: 0; overflow: visible }
   .tabs { flex-direction: row; margin: 12px -10px 0; padding-bottom: 10px; overflow-x: auto; scrollbar-width: none }
   .tabs::-webkit-scrollbar { display: none }
   .tabs button { flex: none; height: 34px }
@@ -206,6 +213,7 @@ details .know { padding-left: 16px }
   .row.wrap select, .row.wrap input[type=range] { width: 100%; max-width: none }
 }
 @media (prefers-reduced-motion: reduce) { .drop canvas, .sw, .sw::after { transition: none } }
+@media (prefers-contrast: more) { .tabs [aria-selected=true], .tabs [aria-selected=true]:hover { box-shadow: inset 0 0 0 1.5px var(--ink) } }
 @media (forced-colors: active) {
   select { appearance: auto; background-image: none }
   .sw { border: 1px solid ButtonText; background: Canvas }

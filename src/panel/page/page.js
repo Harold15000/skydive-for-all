@@ -33,6 +33,8 @@ let tab = '', updates = [], rows = 0;
 let learned = null, monitors = null;
 /** The drop with the light of each state, as the app paints it. */
 const lights = {};
+/** The tabs are in a row, and not in a column: the same width as in the style. */
+const narrow = matchMedia('(max-width: 720px)');
 
 const $ = id => document.getElementById(id);
 const pause = ms => new Promise(done => setTimeout(done, ms));
@@ -206,7 +208,9 @@ function end(why) {
 function build() {
   const focused = document.activeElement?.id;
   updates = [];
-  const tabs = el('div', {id: 'tabs', className: 'tabs', role: 'tablist', 'aria-orientation': 'vertical', 'aria-label': t('settings'), onkeydown: move});
+  const tabs = el('div', {id: 'tabs', className: 'tabs', role: 'tablist', 'aria-label': t('settings'), onkeydown: move});
+  narrow.onchange = () => tabs.setAttribute('aria-orientation', narrow.matches ? 'horizontal' : 'vertical');
+  narrow.onchange();
   const sections = Object.entries(TABS).map(([name, [text, make]]) => {
     const icon = $('icons').content.querySelector('.i-' + name).cloneNode(true);
     icon.setAttribute('aria-hidden', true);
@@ -295,14 +299,20 @@ function side(state) {
     : state.key.is === 'test' ? t('simulated_about')
     : voice.hands_free ? t('just_talk')
     : t('hold_and_talk', {key: name});
-  // One button, with what makes sense now.
-  const stops = app.busy && !app.paused;
+  // One button, with what makes sense now. The hand that goes to «Stop» pauses the task on its way, and it still says the same.
+  const stops = app.stops;
   button.textContent = app.paused ? t('resume') : missing ? t('key_add') : stops ? t('stop') : t('pause');
   button.classList.toggle('strong', app.paused || missing || stops);
   button.classList.toggle('stops', stops && !missing);
   // What fails can be the keyboard, and then Esc stops nothing.
   button.title = app.paused ? t('key_is_free', {key: name}) : missing || app.trouble ? '' : t('esc_stops');
-  button.onclick = () => missing ? askForKey() : stops ? change('stop', true, {said: $('esc')}) : change('paused', !app.paused, {said: $('esc')});
+  button.onclick = event => {
+    // The second click of a double one was for what it said before.
+    if (event.detail > 1) return;
+    if (missing) askForKey();
+    else if (stops) change('stop', true, {said: $('esc')});
+    else change('paused', !app.paused, {said: $('esc')});
+  };
   // What went wrong with it stays there until it is read.
   if ($('esc').wrong) return;
   $('esc').textContent = '';
