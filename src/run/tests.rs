@@ -561,8 +561,16 @@ fn the_limit_turns_hands_free_off_until_it_is_higher() {
     assert!(until(|| voice.mic.is_open()));
     spend.add_audio("gpt-transcribe", 60_000.0, None);
     assert!(until(|| !shell.is_hands_free() && !voice.mic.is_open() && says_why()), "{}", shell.status());
-    // Turned on again, or with the key, over what there is to read of a task: it opens nothing and says why.
     let opened = voice.mic.opened.load(Ordering::SeqCst);
+    // The key is also part of standard shortcuts, and whoever uses one goes on reading.
+    shell.event(&Event::new(EventKind::Answered, 999).note("It is ten"));
+    for gesture in [TalkGesture::Tapped, TalkGesture::Cancelled] {
+        s.run.bridge.talk(TalkGesture::Pressed);
+        s.run.bridge.talk(gesture);
+    }
+    sleep_ms(150.0);
+    assert_eq!(shell.status()["detail"], "It is ten");
+    // Turned on again, or with the key, over what there is to read of a task: it opens nothing and says why.
     let tries: [&dyn Fn(); 2] = [&|| shell.set_hands_free(true), &|| {
         s.run.bridge.talk(TalkGesture::Pressed);
         s.run.bridge.talk(TalkGesture::Released);

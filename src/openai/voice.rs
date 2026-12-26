@@ -1565,7 +1565,7 @@ impl VoiceInput {
     }
 
     /// What is said is paid for as well: at the limit nothing opens, neither a connection nor the microphone.
-    fn may_spend(&self) -> Result<(), ModelError> {
+    pub fn may_spend(&self) -> Result<(), ModelError> {
         self.spend.as_ref().map_or(Ok(()), |spend| spend.allow())
     }
 

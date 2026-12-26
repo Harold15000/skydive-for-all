@@ -168,7 +168,10 @@ impl HoldToTalk {
                 // A press that did not become a phrase.
                 self.speech.release_prepared();
                 if let Err(e) = started {
-                    (self.notify)(TalkKeyEvent::Failed(e));
+                    // That there is nothing left to spend is told when the key is let go. In a phone nobody presses it for anything else.
+                    if self.input.may_spend().is_ok() || crate::phone::is_here() {
+                        (self.notify)(TalkKeyEvent::Failed(e));
+                    }
                     return false;
                 }
                 // Hands-free was enabled while this microphone was opening.
@@ -181,9 +184,13 @@ impl HoldToTalk {
                 if is_open {
                     self.log.write_at("talk_released", at, json!({}));
                     self.input.finish();
-                } else if !self.is_hands_free() && !(self.may_listen)() {
+                } else if !self.is_hands_free() {
                     // Only a real press asks: the key is also part of standard shortcuts.
-                    (self.notify)(TalkKeyEvent::NeedsMicrophone);
+                    if !(self.may_listen)() {
+                        (self.notify)(TalkKeyEvent::NeedsMicrophone);
+                    } else if let Err(e) = self.input.may_spend() {
+                        (self.notify)(TalkKeyEvent::Failed(e));
+                    }
                 }
             }
             TalkGesture::Tapped | TalkGesture::DoubleTapped | TalkGesture::Cancelled => {

@@ -433,7 +433,7 @@ fn what_is_half_said_at_the_limit_is_no_order() {
 #[test]
 fn what_was_said_whole_before_the_limit_is_delivered() {
     for hands_free in [false, true] {
-        let s = Setup::over(late_transcriber(&["pon un vídeo"], 500.0), VoiceOptions::default(), Spend::in_memory(0.0));
+        let s = Setup::over(late_transcriber(&["pon un vídeo"], 1_000.0), VoiceOptions::default(), Spend::in_memory(0.0));
         s.input.start(hands_free).unwrap();
         s.wait_event(|e| *e == VoiceEvent::Connected);
         s.mic.speak(0.3, true);
