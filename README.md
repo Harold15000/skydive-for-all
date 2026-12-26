@@ -48,7 +48,7 @@ It installs for your user only, without administrator rights. The files are not 
    curl -LO \
      https://github.com/Harold15000/skydive-for-all/releases/latest/download/skydive-for-all-macos-arm64.tar.gz
    tar -xzf skydive-for-all-macos-arm64.tar.gz
-   ./skydive-for-all-0.4.0/install.sh
+   ./skydive-for-all-0.5.0/install.sh
    ```
 
 2. Open **Skydive for All** from Applications. macOS asks for two permissions: *Accessibility*, to use the mouse and the
@@ -64,7 +64,7 @@ installer signs the app with a certificate that it makes on your Mac, so that th
 curl -LO \
   https://github.com/Harold15000/skydive-for-all/releases/latest/download/skydive-for-all-linux-x64.tar.gz
 tar -xzf skydive-for-all-linux-x64.tar.gz
-./skydive-for-all-0.4.0/install.sh
+./skydive-for-all-0.5.0/install.sh
 ```
 
 Then open **Skydive for All** from your launcher. Voice needs `pw-record` (PipeWire) or `parecord` (PulseAudio).
