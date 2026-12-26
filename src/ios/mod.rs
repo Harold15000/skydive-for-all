@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use crate::app::Screen;
 use crate::companion::GateState;
 use crate::config::Config;
+use crate::core::gate::Gate;
 use crate::core::log::Log;
 use crate::core::rejection::Rejection;
 use crate::core::talk::TalkGesture;
@@ -33,6 +34,7 @@ use crate::phone::link::{Address, Link};
 use crate::phone::session::{Around, Session, begin, windows};
 use crate::phone::{self, Leaves};
 use crate::run::Run;
+use crate::run::hud::Tone;
 use panel::{Panel, STARTUP, Wrong};
 
 /// While the app is in front, the hand is looked for this often: until it is there, and to know that it still is.
@@ -161,12 +163,48 @@ impl State {
     }
 }
 
+/// That it is done, until it has been checked. A computer says it as soon as the screen answers, and whoever is there sees whether it goes on after
+/// all. Here they look at something else once they have been told, and there is a notice.
+#[derive(Default)]
+struct Unchecked {
+    /// What the engine showed the last time.
+    was: Option<Screen>,
+    /// When it said that it was done, and the turn of then.
+    done: Option<(Screen, u64)>,
+}
+
+impl Unchecked {
+    /// What there is to show here for this. None if it is nothing: there is something newer, and it comes now.
+    fn seen(&mut self, screen: &Screen, gate: &Gate) -> Option<Screen> {
+        let was = self.was.replace(screen.clone());
+        let says_it = screen.tone == Tone::Success;
+        if screen.told {
+            if was.is_none_or(|was| !was.told) {
+                self.done = Some((screen.clone(), gate.ticket()));
+            }
+            // They can be talking meanwhile.
+            return Some(if says_it { words::checking(screen, ui()) } else { screen.clone() });
+        }
+        let has_ended = was.is_some_and(|was| was.told && was.title == screen.title);
+        let Some((done, turn)) = self.done.take().filter(|_| has_ended) else { return Some(screen.clone()) };
+        // To stop it, or to ask for something else, ends the check as if it had seen that it was so.
+        let is_dropped = gate.is_working() || gate.was_stopped_since(turn);
+        match (is_dropped, says_it) {
+            (true, true) => None,
+            (true, false) | (false, true) => Some(screen.clone()),
+            // They pressed the button and said nothing, and it has not been told yet.
+            (false, false) => Some(Screen { told: false, hands_free: screen.hands_free, ..done }),
+        }
+    }
+}
+
 /// What the engine says that happens, for the app: only when it is something else than the last time.
 struct Shown {
     host: Arc<dyn Host>,
     /// How the key to talk is called on a computer.
     key: &'static str,
     last: Mutex<Value>,
+    unchecked: Mutex<Unchecked>,
     state: Arc<State>,
     /// What does the tasks, once there is one.
     run: OnceLock<Arc<Run>>,
@@ -175,7 +213,13 @@ struct Shown {
 impl Shown {
     /// The shell has its lock taken.
     fn show(&self, screen: &Screen) {
+        // To check it, it only looks at what it has seen: there is nothing to go away for.
         let works = words::is_at_work(screen);
+        let seen = match self.run.get() {
+            Some(run) => lock(&self.unchecked).seen(screen, &run.bridge.gate),
+            None => Some(screen.clone()),
+        };
+        let Some(screen) = &seen else { return };
         let mut now = words::shown(screen, ui(), self.key);
         now["what"] = json!("screen");
         let state = self.state.now();
@@ -244,7 +288,14 @@ pub fn start(how: &Start, host: Arc<dyn Host>) -> Result<(), String> {
     let link = Link::new(Address::load(&how.link).unwrap_or_else(|_| Address::awaited(&how.link)));
     let phone = phone::put_to_work(link.clone(), &log);
     let (state, leaves) = (Arc::new(State::default()), phone.leaves());
-    let shown = Arc::new(Shown { host: host.clone(), key: config.talk_key.label(), last: Mutex::default(), state: state.clone(), run: OnceLock::new() });
+    let shown = Arc::new(Shown {
+        host: host.clone(),
+        key: config.talk_key.label(),
+        last: Mutex::default(),
+        unchecked: Mutex::default(),
+        state: state.clone(),
+        run: OnceLock::new(),
+    });
     let (shows, heard, hears) = (shown.clone(), host.clone(), state.clone());
     let said = config.test_voice.as_ref().map(|said| how.folder.join(said));
     let is_said = said.is_some();
@@ -369,10 +420,10 @@ impl Engine {
                 done()
             }
             "stop" => {
-                let seen = shell.status();
+                let (seen, checks) = (shell.status(), self.shown.last()["told"] == true);
                 shell.stop();
                 // Whoever stops it while it does nothing wants it to stop listening: the button of the island is the only one at hand.
-                if seen["hands_free"] == true && (seen["active"] == false || seen["phase"] == "listening") {
+                if seen["hands_free"] == true && (seen["active"] == false && !checks || seen["phase"] == "listening") {
                     shell.set_hands_free(false);
                 }
                 done()
