@@ -323,7 +323,8 @@ impl Said {
                 }
             }
         }
-        said.is_portuguese |= said.all.iter().any(|w| PORTUGUESE.contains(&w.as_str()));
+        // An English «um…» is how somebody begins.
+        said.is_portuguese |= said.all.iter().enumerate().any(|(at, w)| PORTUGUESE.contains(&w.as_str()) && (at > 0 || w != "um"));
         said.against.extend((0..said.all.len()).filter(|&at| INSTEAD.iter().any(|n| starts(&said.all[at..], n))));
         let turns = |&at: &usize| {
             let is_how_much = said.all.get(at + 1).is_some_and(|w| HOW_MUCH.contains(&w.as_str()));
@@ -461,7 +462,7 @@ impl Said {
         let is_of_it = |at: usize, end: usize| {
             let is_all = end == self.all.len() || self.ends.binary_search(&end).is_ok();
             // «Send it and make me a note» is to do both.
-            at < first || (is_all && !AND.contains(&self.all[at - 1].as_str()))
+            at < first || (is_all && at.checked_sub(1).is_some_and(|it| !AND.contains(&self.all[it].as_str())))
         };
         noted.iter().any(|n| n.is_in(&self.all)) || a_note.iter().any(|n| n.places(&self.all).any(|at| is_of_it(at, at + n.words.len())))
     }
@@ -718,7 +719,9 @@ fn follow(parts: &[Part], said: &Said, at: usize) -> Option<Vec<usize>> {
             }
         }
         Some((Part::Gap { needed, is_who }, rest)) => {
-            let is_there = !needed || (!is_who && place.is_some_and(|place| said.all[after..place].iter().any(|w| NAMES.contains(&w.as_str()))));
+            // Not after a comma: «pon, venga, YouTube».
+            let is_name = |place: usize| said.ends.binary_search(&after).is_err() && said.all[after..place].iter().any(|w| NAMES.contains(&w.as_str()));
+            let is_there = !needed || (!is_who && place.is_some_and(is_name));
             (at + usize::from(!is_there)..=said.end())
                 .take_while(|&next| !is_who || said.is_name(at, next))
                 .find_map(|next| follow(rest, said, next))
@@ -769,6 +772,8 @@ mod tests {
         for request in ["Hazme una nota para mandar un WhatsApp a Ana", "Make me a note to create a Google Doc", "Tengo que mandar un WhatsApp a Ana, hazme una nota"] {
             assert!(!asks(&ways, &[], request), "{request}");
         }
+        // The first thing that is said can be both.
+        assert!(asks(&["make … Google Doc"], &[], "Make me a note, a Google Doc"));
     }
 
     /// There people also stop before saying where. In the others, what is said after the comma is that they do not want that one.
@@ -781,6 +786,7 @@ mod tests {
         for request in ["Pon el fado, no YouTube", "Pon un fado en Spotify, no YouTube"] {
             assert!(!asks(&ways, &[], request), "{request}");
         }
+        assert!(!asks_to_write(&["text|message {=name} WhatsApp"], "Um, text Ana, no WhatsApp"));
         // It may be any of them. What nobody sees is done, and to somebody nothing is sent.
         assert!(asks(&["toca {música} YouTube"], &[], "Toca Garota de Ipanema, no YouTube"));
         assert!(!asks_to_write(&ways, "Avisa a Rita, no WhatsApp") && asks_to_write(&ways, "Avisa a Rita no WhatsApp"));
@@ -789,10 +795,10 @@ mod tests {
     #[test]
     fn a_courtesy_can_be_the_name_of_a_song() {
         let ways = ["play {song} on YouTube", "pon {canción} en YouTube", "metti {canzone} su YouTube"];
-        for request in ["Play Hello on YouTube", "Can you play Gotta Go on YouTube, please?", "Pon Apetece en YouTube", "Metti Dai Dai Dai su YouTube"] {
+        for request in ["Play Hello on YouTube", "Play Help! on YouTube", "Can you play Gotta Go on YouTube, please?", "Pon Apetece en YouTube", "Metti Dai Dai Dai su YouTube"] {
             assert!(asks(&ways, &[], request), "{request}");
         }
-        for request in ["Play it now on YouTube", "Play on YouTube", "Ponlo ya en YouTube", "Pon esto en YouTube"] {
+        for request in ["Play it now on YouTube", "Play on YouTube", "Ponlo ya en YouTube", "Pon esto en YouTube", "Pon, venga, YouTube"] {
             assert!(!asks(&ways, &[], request), "{request}");
         }
     }
