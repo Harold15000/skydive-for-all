@@ -253,6 +253,11 @@ impl Pose {
 pub fn pose(state: GateState, t: f64, amplitude: f64, still: bool) -> Pose {
     let t = t.max(0.0);
     let rest = Pose::idle();
+    // Whoever talks while it works sees that it hears them: the waves go out of it too.
+    let over = |work: Pose| {
+        let voice = pose(GateState::Voice, t, amplitude, false);
+        Pose { even: work.even.max(0.65 * voice.echo), echo: voice.echo, wave: voice.wave, ..work }
+    };
     match state {
         GateState::Idle if still || t >= BREATHS * BREATH_MS => rest,
         GateState::Idle => Pose { light: rest.light + 0.07 * (TAU * t / BREATH_MS).sin(), ..rest },
@@ -269,13 +274,14 @@ pub fn pose(state: GateState, t: f64, amplitude: f64, still: bool) -> Pose {
                 ..rest
             }
         }
-        GateState::Thinking => Pose { light: 1.05, even: 0.0, from: 45.0 + if still { 180.0 } else { 360.0 * (t / ROUND_MS).fract() }, ..rest },
+        GateState::Thinking if still => Pose { light: 1.05, even: 0.0, from: 225.0, ..rest },
+        GateState::Thinking => over(Pose { light: 1.05, even: 0.0, from: 45.0 + 360.0 * (t / ROUND_MS).fract(), ..rest }),
         // Half way: pressed, and with its ring open.
         GateState::Working if still => Pose { light: 1.05, scale: 0.95, ring: 0.5, ..rest },
         GateState::Working => {
             let k = (t / BEAT_MS).fract();
             let press = if k > 0.42 && k < 0.66 { ((k - 0.42) / 0.24 * TAU / 2.0).sin() } else { 0.0 };
-            Pose { light: 0.85 + 0.3 * press, scale: 1.0 - 0.1 * press, ring: ((k - 0.5) / 0.5).max(0.0), ..rest }
+            over(Pose { light: 0.85 + 0.3 * press, scale: 1.0 - 0.1 * press, ring: ((k - 0.5) / 0.5).max(0.0), ..rest })
         }
         GateState::Happy => Pose { light: 1.3, even: 0.95, fill: 0.2, ..rest },
         GateState::Worried => Pose { light: 0.2, even: 0.0, glow: 0.3, colour: 0.55, ..rest },
@@ -618,8 +624,8 @@ impl Clock {
     /// The pose for `state` at `now_ms`.
     pub fn pose(&mut self, state: GateState, now_ms: f64, still: bool) -> Pose {
         self.enter(state, now_ms);
-        let heard = if state == GateState::Voice { amplitude() } else { 0.0 };
-        let level = self.voice.next(heard, now_ms);
+        // With the microphone closed there is none.
+        let level = self.voice.next(amplitude(), now_ms);
         let t = now_ms - self.since;
         let now = pose(state, t, level, still);
         let seen = match self.before.filter(|_| !still && t < TURN_MS) {
@@ -721,12 +727,14 @@ mod tests {
     #[test]
     fn it_fills_with_the_voice_and_the_waves_go_out_of_it() {
         assert!(brightness(&drawn(Voice, 50.0, 1.0)) > brightness(&drawn(Voice, 50.0, 0.0)) * 1.05);
-        // Outside of the drop there is something only while somebody talks.
-        let outside = |level: f64| {
-            let p = drawn(Voice, 600.0, level);
-            p.px[(50 - p.top) as usize * p.size..][..(8 - p.left) as usize].iter().map(|p| p[3]).fold(0.0, f32::max)
-        };
-        assert!(outside(1.0) > 0.1 && outside(0.0) < 0.01, "{} {}", outside(1.0), outside(0.0));
+        // Outside of the drop there is something only while somebody talks, also over what it is doing.
+        for state in [Voice, Thinking, Working] {
+            let outside = |level: f64| {
+                let p = drawn(state, 600.0, level);
+                p.px[(50 - p.top) as usize * p.size..][..(8 - p.left) as usize].iter().map(|p| p[3]).fold(0.0, f32::max)
+            };
+            assert!(outside(1.0) > 0.1 && outside(0.0) < 0.01, "{state:?}: {} {}", outside(1.0), outside(0.0));
+        }
         // In silence it is always the same, and there is nothing to paint.
         assert_eq!(pose(Voice, 50.0, 0.0, false), pose(Voice, 900.0, 0.0, false));
         assert_ne!(pose(Voice, 50.0, 0.5, false), pose(Voice, 900.0, 0.5, false));
