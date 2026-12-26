@@ -36,6 +36,8 @@ const OPENS_IN_BLOCKED_APP: &str = "that would open a file in an app that is off
 const OWN_WINDOW: &str = concat!(app_name!(), "'s own window is at the target");
 const OWN_KEYBOARD: &str = concat!(app_name!(), " has the keyboard; type into the target app");
 
+const ANOTHER_ROW: &str = "the list has moved and another row is at the target; look at the new image";
+
 /// What is told to the model when the keys would go to a screen it may not see.
 const KEYBOARD_HIDDEN: &str = "the app with the keyboard is on a screen you may not see; click or open the one you need first";
 
@@ -231,6 +233,10 @@ pub struct Executor {
     readings: VecDeque<Reading>,
     /// Knows if another row of a list has come to the target: round their buttons, all of them look the same.
     rows: rows::Guard,
+    /// The same, of where what is dragged is dropped.
+    drops: rows::Guard,
+    /// Where the button was pressed, and the last image before what is held began to move: from then on, what changes can be its own doing.
+    taken: Option<(Point, Arc<Frame>)>,
 }
 
 /// What accessibility said about a point (in the model image) and when.
@@ -392,6 +398,8 @@ impl Executor {
             acted: VecDeque::new(),
             readings: VecDeque::new(),
             rows: rows::Guard::default(),
+            drops: rows::Guard::default(),
+            taken: None,
         }
     }
 
@@ -533,6 +541,7 @@ impl Executor {
         }
         // While the button is held, the dragged item moves with the pointer: what is in front says nothing.
         let holding = self.gate.is_holding();
+        self.taken = self.taken.take().filter(|_| holding);
         match command {
             Command::Move { .. } | Command::Wait { .. } => {}
             Command::Release { .. } => {
@@ -556,6 +565,9 @@ impl Executor {
             let (worst, at) = self.guard_point(step, ctx)?;
             changed = Some(worst);
             moved = at;
+        }
+        if holding && !points.is_empty() {
+            self.guard_drop(step, points[0], ctx)?;
         }
         self.wait_for_open(step, ctx.turn)?;
         self.wait_for_focus(step, ctx.turn)?;
@@ -1264,14 +1276,19 @@ where it should be",
             let hidden: Vec<Rect> = own.iter().filter(|_| !is_covered).map(|w| place_in(&ctx.frame, w)).collect();
             let top = window_top(point, &seen);
             let verdict = quick_check(&ctx.frame, &latest, p, top, found.top.as_ref(), &moving, &hidden);
+            // Where it is pressed, and where what is dragged is dropped.
+            let guard = match step.command {
+                _ if step.pressed_at() == Some(p) => Some(&mut self.rows),
+                Command::Drag { .. } => Some(&mut self.drops),
+                _ => None,
+            };
+            let window = found.top.map(|w| w.bounds);
             match verdict {
                 Verdict::Clear(_)
-                    if step.pressed_at() == Some(p)
-                        && self.rows.refuses(&ctx.frame, latest.clone(), p, found.top.map(|w| w.bounds), || self.desktop.pointer()) =>
+                    if guard.is_some_and(|rows| rows.refuses(&ctx.frame, latest.clone(), p, window, || self.desktop.pointer())) =>
                 {
                     self.guard_ms = Some(now_ms() - started);
-                    let message = "the list has moved and another row is at the target; look at the new image";
-                    return Err(fail("stale", message, Rejection::StaleTarget));
+                    return Err(fail("stale", ANOTHER_ROW, Rejection::StaleTarget));
                 }
                 Verdict::Clear(f) => worst = worst.max(f),
                 Verdict::Moving(f) if other_page => {
@@ -1305,6 +1322,24 @@ where it should be",
         }
         self.guard_ms = Some(now_ms() - started);
         Ok((worst, changed))
+    }
+
+    /// What is held goes to `to`. If another row of a list has come there since the model looked, it is not dropped on it: it goes back to
+    /// where it was taken, as the end of the reply lets it go wherever it is.
+    fn guard_drop(&mut self, step: &Step, to: Point, ctx: &StepContext) -> Result<(), Refusal> {
+        if self.taken.is_none() {
+            self.taken = self.latest(&ctx.frame).map(|now| (self.held_at, now));
+        }
+        let Some((from, now)) = self.taken.clone() else { return Err(self.without_image()) };
+        // Not the ones that there are now: the picture of what is dragged can be one of them.
+        let window = window_top(to, self.windows_with(ctx, &ctx.frame).unwrap_or(&ctx.windows)).map(|w| w.bounds);
+        let there = step.coordinates().first().copied();
+        if !there.is_some_and(|there| self.drops.refuses(&ctx.frame, now, there, window, || Some(from))) {
+            return Ok(());
+        }
+        self.slide(self.held_at, from, ctx.run)?;
+        self.post(&InputAction::DragUp(from), ctx.run)?;
+        Err(refuse("stale", &format!("{ANOTHER_ROW}. What was held is back where it was"), Rejection::StaleTarget))
     }
 
     /// A click where the image changed since the model looked. If only self-moving things changed (a video), pixels
@@ -2458,6 +2493,66 @@ mod tests {
         assert!(does("click 340 30", &more[1], &more[2]).ran());
         assert!(does("click 340 30", &more[2], &more[3]).ran());
         assert_eq!(rec.0.lock().unwrap().len(), 4);
+    }
+
+    /// Two files at the left, that do not move, and a list of folders beside them, each one with its icon and its name. `first`: the number
+    /// of the one at the top.
+    fn folders(first: u32) -> Arc<Frame> {
+        let mut image = Bgra::filled(400, 200, 240, 240, 240);
+        for (x, y) in [(20.0, 12.0), (32.0, 104.0)] {
+            image.fill_rect(Rect::new(x, y, 40.0, 14.0), 200, 90, 60);
+        }
+        for i in 3..10 {
+            let y = 20.0 * f64::from(i) + 4.0;
+            image.fill_rect(Rect::new(160.0, y, 16.0, 12.0), 90, 200, 240);
+            for letter in 0..11 {
+                let bits = ((first + i) * 977 + letter).wrapping_mul(0x9E37_79B1) >> 20;
+                for part in (0..9).filter(|part| bits >> part & 1 == 1) {
+                    let (across, down) = (f64::from(part % 3), f64::from(part / 3));
+                    image.fill_rect(Rect::new(240.0 + 9.0 * f64::from(letter) + 2.0 * across, y + 4.0 * down, 2.0, 4.0), 40, 45, 50);
+                }
+            }
+        }
+        Arc::new(Frame::from_image(image, DISPLAY, now_ms()))
+    }
+
+    /// «Put this file in that folder», and another folder comes in at the top while the model thinks.
+    #[test]
+    fn what_is_dragged_is_not_dropped_on_another_row() {
+        // Each command, and the folder at the top when it comes: the model has seen the list with the second one there. How the last one
+        // ends, and what is sent last.
+        let does = |commands: &[(&str, u32)]| {
+            let (mut exec, rec, frames, ctx) = setup(7);
+            let ctx = StepContext { frame: folders(2), ..ctx };
+            let mut code = None;
+            for (what, first) in commands {
+                *frames.0.lock().unwrap() = Some(folders(*first));
+                code = exec.perform(&Step::parse(what).unwrap(), &ctx).code().map(String::from);
+            }
+            // Nothing is left in the air, to fall wherever the pointer is.
+            assert!(!exec.gate.is_holding(), "{commands:?}");
+            let last = rec.0.lock().unwrap().last().cloned();
+            (code, last)
+        };
+        let up = |x: f64, y: f64| Some(InputAction::DragUp(Point::new(x, y)));
+        let dropped = (None, up(168.0, 110.0));
+        let stale = |last: Option<InputAction>| (Some("stale".to_string()), last);
+        assert_eq!(does(&[("drag 40 18 168 110", 2)]), dropped);
+        assert_eq!(does(&[("drag 40 18 168 110", 1)]), stale(None));
+        // The model has been told, and that is still what it wants.
+        assert_eq!(does(&[("drag 40 18 168 110", 1), ("drag 40 18 168 110", 1)]), dropped);
+        // The same in several commands, also with both places at the same height: when it is pressed, the list has not moved yet.
+        for (x, y) in [(40.0, 18.0), (40.0, 110.0)] {
+            let hold = &*format!("hold {x} {y}");
+            assert_eq!(does(&[(hold, 2), ("release 168 110", 2)]), dropped, "{hold}");
+            assert_eq!(does(&[(hold, 2), ("release 168 110", 1)]), stale(up(x, y)), "{hold}");
+            assert_eq!(does(&[(hold, 2), ("move 168 110", 1)]), stale(up(x, y)), "{hold}");
+            assert_eq!(does(&[(hold, 2), ("release 168 110", 1), (hold, 2), ("release 168 110", 1)]), dropped, "{hold}");
+        }
+        // It has gone a part of the way.
+        assert_eq!(does(&[("hold 40 18", 2), ("move 100 4", 1), ("release 168 110", 1)]), stale(up(40.0, 18.0)));
+        // Once it is there, a list can make room for it.
+        assert_eq!(does(&[("hold 40 18", 2), ("move 168 110", 2), ("release 168 110", 1)]), dropped);
     }
 
     #[test]
