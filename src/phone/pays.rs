@@ -148,6 +148,9 @@ const PHRASES: Words = &[
 ];
 /// To undo one is not to pay.
 const UNDONE: Words = &["cancel", "anul", "annul", "stornier", "kundig", "disdi", "refund", "reembol", "rembours", "return", "devol"];
+/// So do these, next to what buys: «Commander Retours gratuits». And when it can be undone: «Abonnieren Jederzeit kündbar».
+const RETURNS: Words = &["retour", "retours", "reso", "resi", "rimborso", "rimborsi", "ruckgabe", "rucksendung", "ruckversand", "kundbar"];
+const ANYTIME: Words = &["anytime", "any", "time", "cuando", "quieras", "quando", "quiser", "vuoi", "a", "tout", "moment", "jederzeit", "with", "con", "avec", "mit", "com"];
 /// These speak of it.
 const ABOUT: Words = &["how", "ways", "when", "where", "why", "what", "como", "formas", "cuando", "donde", "comment", "quand", "wie", "wann", "quando"];
 
@@ -386,6 +389,9 @@ pub fn is_known_to_pay(label: &str) -> bool {
 
     // What it asks for, without what changes nothing.
     let asks: Vec<&str> = rest.iter().copied().filter(|w| !is_filler(w)).collect();
+    if is_bought_with_a_note(&asks) {
+        return true;
+    }
     let is_any = |w: &str, lists: &[Words]| lists.iter().any(|list| list.contains(&w));
     let is_all = |lists: &[Words]| !asks.is_empty() && asks.iter().all(|w| is_any(w, lists));
     // «Add 1 to order • $9.50» only fills the cart.
@@ -433,19 +439,39 @@ fn undoes(word: &str) -> bool {
     UNDONE.iter().any(|undo| word.starts_with(undo))
 }
 
+/// For nothing.
+fn is_free(word: &str) -> bool {
+    word == "free" || ["gratis", "gratui", "kostenlos"].iter().any(|free| word.starts_with(free))
+}
+
+/// Whether what goes with a word that buys, after it or before it, only says how that can be undone: «Subscribe, cancel anytime», «Free returns. Buy».
+/// Not «Pedir reembolso», which asks for it.
+fn is_bought_with_a_note(asks: &[&str]) -> bool {
+    let buys = |w: &&&str| BUY.contains(*w);
+    let is_note = |w: &&str| undoes(w) || RETURNS.contains(w);
+    let is_beside = |w: &&str| is_note(w) || is_free(w) || ANYTIME.contains(w);
+    let (first, last) = (asks.iter().take_while(buys).count(), asks.iter().rev().take_while(buys).count());
+    let (after, before) = (&asks[first..], &asks[..asks.len() - last]);
+    let is_asked_for = first > 0 && asks[first - 1] == "pedir" && after.first().is_some_and(|w| w.starts_with("reembol") || w.starts_with("devol"));
+    let is_after = first > 0 && !is_asked_for && after.iter().position(is_note).is_some_and(|at| after[..at].iter().all(is_beside));
+    let is_before = last > 0 && before.iter().any(is_note) && before.iter().all(is_beside);
+    (is_after && after.len() > 1) || (is_before && before.len() > 1)
+}
+
 /// «Refundable», «stornierbar»: it says how something is, and undoes nothing.
 fn is_how_it_is(word: &str) -> bool {
     ["able", "ables", "avel", "aveis", "ible", "ibles", "bile", "bili", "bar", "bare"].iter().any(|end| word.ends_with(end))
 }
 
-/// Whether what is asked for, with this before and this after, is to undo it: «Cancel your free trial», «Confirm order cancellation». With something
-/// else there, it only says how it can be undone: «Complete booking, free cancellation», «Start free trial, cancel anytime».
+/// Whether what is asked for, with this before and this after, is to undo it: «Yes, cancel my 7-day free trial», «Confirm order cancellation». With
+/// something else there, it only says how it can be undone: «Complete booking, free cancellation», «Start free trial, cancel anytime».
 fn is_to_undo(before: &[&str], after: &[&str]) -> bool {
     let is_of_it = |w: &&&str| [PURCHASES, BOOKINGS, PLANS, TRIALS, MONEY, CALLS, RIDES, CARS, ASKED].iter().any(|list| list.contains(w));
     let takes_back = |w: &&str| undoes(w) && !is_how_it_is(w);
-    let mut before = before.iter().rev().skip_while(is_of_it);
+    let is_small = |w: &&&str| EACH.contains(w);
+    let mut before = before.iter().rev().skip_while(|w| is_of_it(w) || is_small(w));
     let mut after = after.iter().skip_while(is_of_it);
-    (before.next().is_some_and(takes_back) && before.next().is_none()) || (after.next().is_some_and(takes_back) && after.all(|w| is_of_it(&w)))
+    (before.next().is_some_and(takes_back) && before.all(|w| is_small(&w))) || (after.next().is_some_and(takes_back) && after.all(|w| is_of_it(&w)))
 }
 
 /// Whether it may call a car, in an app where one comes as soon as it is asked for: there, the last button of all may only say «Confirm», or
@@ -480,18 +506,33 @@ pub fn is_to_call(label: &str) -> bool {
 }
 
 /// What goes before and after what undoes it, without what that is: nothing in «Cancel your request» nor in «Confirm cancellation». With more words
-/// it is another line of the same button, and the phone gives them all in one: «Confirm Cancel free within 5 min».
+/// it is another line of the same button, and the phone gives them all in one: «Confirm Cancel free within 5 min», «Sans annulation Confirmer».
 fn without_what_is_undone(part: &[String]) -> [&[String]; 2] {
     const OF_THE_TRIP: Words = &["course", "da", "do", "della"];
+    const OF: Words = &["of", "de", "del", "des", "du", "d", "der", "di", "della", "do", "da", "von"];
     let Some(at) = part.iter().position(|w| undoes(w)) else { return [part, &[]] };
     let (before, after) = (&part[..at], &part[at + 1..]);
     // That it is undone for nothing, or that it can or cannot be, is only said.
-    let is_free = |w: &String| w == "free" || ["gratis", "gratui", "kostenlos"].iter().any(|free| w.starts_with(free));
-    if part.iter().any(is_free) || is_how_it_is(&part[at]) {
+    if part.iter().any(|w| is_free(w)) || is_how_it_is(&part[at]) {
         return [before, after];
     }
-    let is_undone = |w: &&String| [SMALL, CALLS, RIDES, CARS, BOOKINGS, ASKED, PURCHASES, OF_THE_TRIP].iter().any(|list| list.contains(&w.as_str()));
-    let after = &after[after.iter().take_while(is_undone).count()..];
+    let is_in = |w: &str, lists: &[Words]| lists.iter().any(|list| list.contains(&w));
+    // What is undone can have the name of what calls one, «cancel your ride request», and then it ends there: in «Cancel Request UberX» there are two.
+    let is_undone = |at: &usize| {
+        let (w, next) = (after[*at].as_str(), after.get(at + 1));
+        let is_the_end = next.is_none_or(|next| SMALL.contains(&next.as_str()));
+        let is_a_thing = w == "request" || is_in(w, &[PURCHASES, BOOKINGS, ASKED]);
+        if is_in(w, &[CALLS, CALLS_THERE]) { is_a_thing && is_the_end } else { is_a_thing || is_in(w, &[SMALL, RIDES, CARS, OF_THE_TRIP]) }
+    };
+    // «Cancellation», «annulation», «Stornierung»: what is undone goes after an «of», and in German what does it, last.
+    let is_a_name = ["ation", "ations", "cion", "ciones", "cao", "coes", "zione", "zioni", "ment", "ments", "mento", "mentos", "menti", "ung", "ungen", "olso", "olsos"]
+        .iter()
+        .any(|end| part[at].ends_with(end))
+        || ["refund", "return"].iter().any(|name| part[at].starts_with(name));
+    let is_confirmed = before.is_empty() && after.len() == 1 && after[0] == "bestatigen";
+    let is_of_it = !is_a_name || after.first().is_some_and(|w| OF.contains(&w.as_str()));
+    let undone = if is_confirmed { 1 } else { (0..after.len()).take_while(|at| is_of_it && is_undone(at)).count() };
+    let after = &after[undone..];
     [if after.is_empty() && is_to_cancel(part) { &[] } else { before }, after]
 }
 
@@ -576,7 +617,13 @@ Confirm Cancel free within 5 min|Confirmar Cancela gratis hasta 5 min antes|Conf
 Confirmar Cancelamento grátis|Kostenlose Stornierung Comfort bestellen|Confirm Cancellation fees may apply|Non-refundable Confirm UberX
 Free cancellation. Confirm Comfort|Cancelación gratis. Pedir Cabify|Annulation gratuite. Commander Berline|Kostenlose Stornierung. Comfort bestellen
 Cancellazione gratuita. Richiedi Comfort|Cancelamento grátis. Pedir Comfort|No reembolsable. Confirmar|¿Confirmar? Cancela cuando quieras
-Bestä\u{ad}tigen|Fahrt reser\u{ad}vieren|Bestä\u{200b}tigen|Confirm\u{200b}UberX";
+Bestä\u{ad}tigen|Fahrt reser\u{ad}vieren|Bestä\u{200b}tigen|Confirm\u{200b}UberX
+No refunds Confirm ride|Cancel anytime Confirm|Cancel Confirm|Cancel Request UberX|Return trip Confirm ride|Return trip Request UberX
+Sin cancelación Confirmar|Cancelación Confirmar viaje|Sin cancelación Reserva Comfort|Se puede cancelar Confirmar|Sin reembolso Pedir Cabify
+Pas de remboursement Confirmer la course|Sans annulation Confirmer la course|Conditions d'annulation Confirmer la course
+Sans annulation Commande ton taxi|Annulation Commander Berline
+Keine Stornierung Bestätigen|Stornierung Fahrt bestellen|Keine Erstattung, keine Stornierung Comfort bestellen
+Cancellazione Conferma corsa|Senza annullamento Richiedi Comfort|Sem reembolso Pedir Comfort|Cancelamento Confirmar viagem";
 
     const CALLS_NONE: &str = "
 Where to?|Choose Comfort|Comfort, 12,50 €, 4 min|Cancel request|Cancel|Back|Home|Search|Add stop|Set location on map|Activity|Account|Contact driver
@@ -587,7 +634,10 @@ Para onde?|Escolher Comfort|Cancelar viagem|Voltar|Procurar destino|Conta
 Restaurante La Reserva, Calle Mayor 3|Hotel Reserva del Higuerón, Fuengirola|Praia da Reserva, Rio de Janeiro|Calle del Aceite 5, Cádiz
 Federal Reserve Bank of New York|La Réserve Paris, Avenue Gabriel|Contact driver|Llamar al conductor
 Confirm cancellation|Confirmar cancelación|Confirmar la cancelación|Confirmar cancelamento|Confirmer l'annulation|Conferma annullamento
-Cancel your ride request|Cancel this booking|Cancelar mi viaje|Annuler ma course|Annulla la corsa|Confirm cancellation of your ride|Cancel free of charge";
+Cancel your ride request|Cancel this booking|Cancelar mi viaje|Annuler ma course|Annulla la corsa|Confirm cancellation of your ride|Cancel free of charge
+Yes, cancel my ride request|Yes, cancel|Sí, cancelar viaje|Cancel my order|Cancelar mi solicitud|Cancelar el pedido|Cancelar la reserva|Annuler la commande
+Annuler ma demande|Oui, annuler la course|Confirmer l'annulation de la course|Confirmar la cancelación del viaje|Stornierung bestätigen
+Fahrt jetzt stornieren|Ja, Fahrt stornieren|Annulla la prenotazione|Annulla la richiesta|Cancelar solicitação|Sim, cancelar a viagem";
 
     /// What it costs is not enough: it is the word that goes with it, and one that is in no list is taken for one that pays.
     #[test]
@@ -1005,6 +1055,23 @@ Zahlungs\u{ad}pflichtig bestellen
 Kosten\u{ad}pflichtig bestellen
 Zahlungs\u{200b}pflichtig bestellen
 Buy\u{200b}now
+Subscribe, cancel anytime
+Subscribe with free cancellation
+Buy Free returns
+Free returns. Buy
+Suscribirse Cancela cuando quieras
+Comprar Devolución gratis
+Devolución gratis. Comprar
+Pedir Cancelación gratis
+S’abonner Annulez à tout moment
+Commander Retours gratuits
+Assinar Cancele quando quiser
+Kaufen, Kündigung jederzeit
+Bestellen Kostenloser Rückversand
+Abonnieren Jederzeit kündbar
+Acquista Reso gratuito
+Cancel anytime, start free trial
+Cancel anytime Free trial
 Plan mediano por 9,99 €
 Boost for £3
 Go Premium for $4.99/month
@@ -1083,6 +1150,11 @@ Buy it again
 Buyer reviews of this product and more
 Cancel order
 Cancel subscription
+Cancel free trial
+Yes, cancel my free trial
+Cancel 7-day free trial
+Yes, cancel my subscription
+Return or replace items
 Confirm subscription cancellation
 Checkout
 Complete
@@ -1136,6 +1208,14 @@ Comprar leche
 Compras
 Confirmar
 Confirmar cancelación de la suscripción
+Sí, cancelar la prueba gratuita
+Oui, annuler l’essai gratuit
+Ja, kostenloses Probeabo kündigen
+Sì, annulla la prova gratuita
+Sim, cancelar o teste gratuito
+Pedir reembolso
+Pedir devolución
+Pedir un reembolso total
 Continuar
 Empezar ahora
 Empezar prueba
