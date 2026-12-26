@@ -60,11 +60,13 @@ pub struct Event {
     pub changed: Option<f64>,
     /// For the endings: the task reached sending real input.
     pub posted: bool,
+    /// For the end of what the user had been told: something else came before the check could see whether it was so.
+    pub unseen: bool,
 }
 
 impl Event {
     pub fn new(kind: EventKind, run: u64) -> Event {
-        Event { kind, run, turn: None, reason: None, note: None, point: None, verb: None, ms: None, changed: None, posted: false }
+        Event { kind, run, turn: None, reason: None, note: None, point: None, verb: None, ms: None, changed: None, posted: false, unseen: false }
     }
 
     pub fn note(mut self, note: impl Into<String>) -> Event {

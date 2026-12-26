@@ -158,6 +158,7 @@ impl Told {
         event.run = self.run;
         if event.kind == EventKind::Finished {
             event.note = Some(self.note);
+            event.unseen = self.is_dropped;
         }
     }
 }

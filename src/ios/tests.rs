@@ -462,6 +462,33 @@ fn told_to_stop_while_it_checks_it_stops_that() {
     });
 }
 
+/// They ask for something in two breaths while it checks what it had done: with the first one it still does not know what they want.
+#[test]
+fn nor_does_one_that_is_dropped_while_they_go_on_talking() {
+    alone("ios::tests::nor_does_one_that_is_dropped_while_they_go_on_talking", || {
+        let talks = Arc::new(AtomicUsize::new(0));
+        let its = talks.clone();
+        let openai = openai_that(vec!["click 340 82\ndone It is sent", "wait 5000", "wait 5000"], move |what, _| match what {
+            Sound::Comes if its.compare_exchange(1, 2, Ordering::SeqCst, Ordering::SeqCst).is_ok() => {
+                let is_over = json!({"type": "input_audio_buffer.speech_stopped", "item_id": "item_1"});
+                vec![begins(1), takes(600), is_over, closed(1), takes(150), begins(2), takes(450), all(1, "Open the settings")]
+            }
+            _ => Vec::new(),
+        });
+        let app = App::that_hears(&openai);
+        ask(json!({"what": "listen", "is": true}));
+        checks(&app);
+        talks.store(1, Ordering::SeqCst);
+        let until = Instant::now() + LONG;
+        while app.logged("check_dropped").is_empty() {
+            assert!(Instant::now() < until, "{:?}", titles(&app));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!((titles(&app).contains(&"Done".into()), &ask(json!({"what": "screen"}))["ends"]), (false, &json!(0)), "{:?}", titles(&app));
+    });
+}
+
 /// Nobody else is going to say how that one ended.
 #[test]
 fn if_nothing_is_said_over_a_check_it_says_that_it_is_done_afterwards() {

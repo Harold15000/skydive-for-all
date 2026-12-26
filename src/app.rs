@@ -48,6 +48,8 @@ pub struct Screen {
     pub said: bool,
     /// The user knows that it is done, and it is still being checked.
     pub told: bool,
+    /// That check has just been left, for something else that came, and nobody has seen whether it was so.
+    pub unseen: bool,
 }
 
 /// How the app is, for the panel. Never what the user says.
@@ -618,6 +620,7 @@ impl Shell {
                 paused: true,
                 said: false,
                 told: false,
+                unseen: false,
             };
         }
         let hint = if s.unheard {
@@ -659,6 +662,7 @@ impl Shell {
             // After a stop they are still on their way, and mean nothing.
             said: s.held == Heard::Transcribing && s.heard.is_some() && self.run().is_some_and(|run| run.bridge.is_holding_speech()),
             told: s.hud.is_told(),
+            unseen: s.hud.is_unseen(),
         }
     }
 

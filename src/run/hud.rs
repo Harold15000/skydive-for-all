@@ -70,6 +70,8 @@ pub struct Hud {
     /// The task that the user knows is done, while it is checked. If the check finds nothing, its end changes nothing: they can
     /// be talking already.
     told: Option<u64>,
+    /// That check has just ended without having seen whether it was so.
+    is_unseen: bool,
 }
 
 impl Default for Hud {
@@ -84,6 +86,7 @@ impl Default for Hud {
             mended: false,
             of_the_app: false,
             told: None,
+            is_unseen: false,
         }
     }
 }
@@ -197,6 +200,11 @@ impl Hud {
         self.told.is_some()
     }
 
+    /// It is not being checked any more, and nobody has seen whether it was so.
+    pub fn is_unseen(&self) -> bool {
+        self.is_unseen
+    }
+
     /// Something does not work, and nobody has done anything about it yet.
     pub fn has_failed(&self) -> bool {
         self.phase == Phase::Failed && !self.mended
@@ -218,6 +226,7 @@ impl Hud {
             return;
         }
         let was_told = self.told.take() == Some(event.run);
+        self.is_unseen = was_told && event.unseen;
         match event.kind {
             EventKind::Finished if was_told => {}
             EventKind::Instruction => self.set(Phase::Planning, event.note.as_ref().map(|n| ui().quote(n))),

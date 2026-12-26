@@ -22,7 +22,6 @@ use serde_json::{Value, json};
 use crate::app::Screen;
 use crate::companion::GateState;
 use crate::config::Config;
-use crate::core::gate::Gate;
 use crate::core::log::Log;
 use crate::core::rejection::Rejection;
 use crate::core::talk::TalkGesture;
@@ -160,27 +159,26 @@ impl State {
 struct Unchecked {
     /// What the engine showed the last time.
     was: Option<Screen>,
-    /// When it said that it was done, and the turn of then.
-    done: Option<(Screen, u64)>,
+    /// When it said that it was done.
+    done: Option<Screen>,
 }
 
 impl Unchecked {
     /// What there is to show here for this. None if it is nothing: there is something newer, and it comes now.
-    fn seen(&mut self, screen: &Screen, gate: &Gate) -> Option<Screen> {
+    fn seen(&mut self, screen: &Screen) -> Option<Screen> {
         let was = self.was.replace(screen.clone());
         let says_it = screen.tone == Tone::Success;
         if screen.told {
             if was.is_none_or(|was| !was.told) {
-                self.done = Some((screen.clone(), gate.ticket()));
+                self.done = Some(screen.clone());
             }
             // They can be talking meanwhile.
             return Some(if says_it { words::checking(screen, ui()) } else { screen.clone() });
         }
         let has_ended = was.is_some_and(|was| was.told && was.title == screen.title);
-        let Some((done, turn)) = self.done.take().filter(|_| has_ended) else { return Some(screen.clone()) };
-        // To stop it, or to ask for something else, ends the check as if it had seen that it was so.
-        let is_dropped = gate.is_working() || gate.was_stopped_since(turn);
-        match (is_dropped, says_it) {
+        let Some(done) = self.done.take().filter(|_| has_ended) else { return Some(screen.clone()) };
+        // To stop it, or to ask for something else, ends the check with the same words as if it had seen that it was so.
+        match (screen.unseen, says_it) {
             (true, true) => None,
             (true, false) | (false, true) => Some(screen.clone()),
             // They pressed the button and said nothing, and it has not been told yet.
@@ -206,10 +204,7 @@ impl Shown {
     fn show(&self, screen: &Screen) {
         // To check it, it only looks at what it has seen: there is nothing to go away for.
         let works = words::is_at_work(screen);
-        let seen = match self.run.get() {
-            Some(run) => lock(&self.unchecked).seen(screen, &run.bridge.gate),
-            None => Some(screen.clone()),
-        };
+        let seen = lock(&self.unchecked).seen(screen);
         let Some(screen) = &seen else { return };
         let mut now = words::shown(screen, ui(), self.key);
         now["what"] = json!("screen");
