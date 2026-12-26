@@ -480,6 +480,9 @@ class App:
             raise
 
     def _answers(self):
+        # Any connection of the computer can have its port by now: the app takes another one, and writes it down.
+        with contextlib.suppress(OSError, ValueError):
+            self.url = f"http://127.0.0.1:{int((self.data / 'port').read_text(encoding='utf-8'))}"
         with contextlib.suppress(OSError, ValueError):
             return self.call("GET", "/status").get("ok")
 

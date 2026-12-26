@@ -1019,6 +1019,14 @@ class ARun(unittest.TestCase):
         self.assertEqual(run["end"], "not run")
         self.assertIn("the app did not start", run["note"])
 
+    def test_an_app_that_took_another_port_is_found(self):
+        # Any connection of the computer can have the one of its settings. The app says which one it took.
+        own, door = free_port(), '(home / "token")'
+        app = self.app.read_text(encoding="utf-8").replace('int(settings["port"])', str(own))
+        self.app.write_text(app.replace(door, f'(home / "port").write_text("{own}")\n{door}'), encoding="utf-8")
+        with mock.patch.object(prove, "TO_OPEN", 3):
+            self.assertEqual(self.bench().run("open-files", True, 0)["end"], "finished")
+
     def test_an_app_that_takes_long_to_open_is_not_waited_for_without_end(self):
         self.app.write_text("#!/bin/sh\nexec sleep 40\n", encoding="utf-8")
         with mock.patch.object(prove, "TO_OPEN", 0.3):
