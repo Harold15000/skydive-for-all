@@ -380,6 +380,8 @@ start_phone() {
   write_link cable "$udid" "$token"
   echo 'Starting it. If the iPhone asks for your passcode, put it: nothing can drive it without that.'
   hold "$udid" "$token"
+  # It has taken the place of any other, and what is written of that one is not true any more.
+  rm -f "$BUILD/alone-$udid.json"
   if [ -n "$WITH_APP" ]; then
     token=$(openssl rand -hex 32)
     let_go "$udid" "$token" "$ID.$team.xctrunner"
@@ -417,6 +419,8 @@ stop_phone() {
     udid=${file##*/alone-}
     udid=${udid%.json}
     { [ -f "$file" ] && grep -qi "^$1" <<<"$udid"; } || continue
+    # It was cut as it launched it, and this is what devicectl said. With no token, that one cannot be asked, now or ever: it is not a known one.
+    grep -q '"place"' "$file" || { rm -f "$file"; continue; }
     found=yes
     stop_alone "$udid" || (goes_on "$udid") || left=1
   done

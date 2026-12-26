@@ -186,6 +186,27 @@ fn a_hand_that_was_started_from_here_ends_without_the_cable_too() {
     assert!(is_done && said.contains("The hand is stopped.") && !mac.link().exists(), "{said}");
 }
 
+/// It was cut as it launched the one that goes on without Xcode. Where how to reach it goes, there is only what devicectl said of it.
+#[test]
+fn what_devicectl_left_half_way_does_not_keep_it_from_being_stopped() {
+    let mac = Mac::new();
+    let left = mac.path(&format!("phone/ios/build/alone-{IPHONE}.json"));
+    fs::create_dir_all(left.parent().unwrap()).unwrap();
+    // Nobody knows its token: it can go on, and it is not said to be stopped. The next time it is the same.
+    fs::write(&left, r#"{"result":{"process":{"processIdentifier":77}}}"#).unwrap();
+    for _ in 0..2 {
+        let (is_done, said) = mac.start(&["stop"]);
+        assert!(!is_done && said.contains("nothing is known here of such a hand") && !said.contains("is stopped"), "{said}");
+    }
+    // The next one takes its place, and that one ends without the cable too.
+    fs::write(&left, r#"{"result":{"process":{"processIdentifier":77}}}"#).unwrap();
+    let (is_done, said) = mac.start(&[]);
+    assert!(is_done && !left.exists(), "{said}");
+    mac.is_plugged.store(false, Ordering::SeqCst);
+    let (is_done, said) = mac.start(&["stop"]);
+    assert!(is_done && said.contains("The hand is stopped.") && !mac.link().exists(), "{said}");
+}
+
 #[test]
 fn what_xcode_tells_of_the_iphone_does_not_stay_where_the_hand_is_built() {
     let mac = Mac::new();
