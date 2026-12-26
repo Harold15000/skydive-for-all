@@ -433,6 +433,16 @@ impl Desktop for FakeDesktop {
         !self.is_deaf.load(Ordering::SeqCst)
     }
 
+    fn capsule_window(&self) -> Option<u64> {
+        self.windows.lock().unwrap().iter().find(|w| w.is_own).map(|w| w.id)
+    }
+
+    /// From one end of the screen to the other, each time.
+    fn move_capsule_aside(&self) {
+        let upside_down = |w: &mut WindowStamp| w.bounds.y = DISPLAY.y + DISPLAY.max_y() - w.bounds.max_y();
+        self.windows.lock().unwrap().iter_mut().filter(|w| w.is_own).for_each(upside_down);
+    }
+
     fn target(&self, at: Point) -> Target {
         let controls = self.controls.lock().unwrap();
         let mut under = controls.iter().rev().filter(|c| c.bounds.contains(at));

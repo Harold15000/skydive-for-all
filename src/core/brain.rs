@@ -1042,6 +1042,20 @@ impl Inner {
         self.desktop.expect_user();
     }
 
+    /// The capsule is over what the user has to click, and a click there would open its menu: it goes to the other end of the screen. Not
+    /// with the pointer on it, that may be about to press it, nor if it would be over that there too. Returns whether it goes.
+    fn capsule_gives_way(&self, area: Rect, screen: Rect, pointer: Option<Point>) -> bool {
+        let is_over = |w: &WindowStamp| w.is_own && w.bounds.intersection(&area).is_some();
+        let over: Vec<WindowStamp> = self.desktop.windows().into_iter().filter(is_over).collect();
+        let Some(at) = over.iter().find(|w| self.desktop.capsule_window() == Some(w.id)).map(|w| w.bounds) else { return false };
+        let there = Rect { y: screen.y + screen.max_y() - at.max_y(), ..at };
+        if there.intersection(&area).is_some() || pointer.is_some_and(|pointer| at.contains(pointer)) {
+            return false;
+        }
+        self.desktop.move_capsule_aside();
+        true
+    }
+
     /// `wait_user` and `wait_keys`: until the user takes a step, speaks, or stops, or `USER_WAIT_MS` elapses. `seen`: the
     /// image that the model asked for it from, and until when that one shows what the user did. `is_one_of_several`: when it
     /// asked, there were more screens. Returns since when the screen shows what came of the step, to look at it from that point.
@@ -1092,6 +1106,9 @@ impl Inner {
         let started = now_ms();
         let display = seen.0.geometry.display;
         let mut found = started;
+        // When it was last looked at whether the capsule is over it, and whether it has got out of the way. Once is enough: it takes more or
+        // less room with what it says, and it would come and go.
+        let (mut uncovered, mut has_given_way) = (f64::NEG_INFINITY, false);
         // From when on the screen is looked at again, the last image that was, and when the pointer moved for the last time.
         let (mut look_at, mut compared, mut moved_at) = (started, 0, started);
         let mut now = started;
@@ -1103,6 +1120,10 @@ impl Inner {
                     break "unplugged";
                 }
                 found = now;
+            }
+            if !has_given_way && now - uncovered >= STILL_THERE_MS {
+                uncovered = now;
+                has_given_way = self.marks.awaited_area().is_some_and(|area| self.capsule_gives_way(area, display, pointer));
             }
             // With Ctrl or Shift down, there is more to come.
             if self.marks.is_typing() && self.sink.keys_held() {

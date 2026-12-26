@@ -2096,6 +2096,34 @@ fn a_walk_waits_for_the_user_and_their_click_does_not_take_over() {
     s.brain.shutdown();
 }
 
+/// A click on the capsule opens its menu, so it gives way to what they have to click, as it does to a click of the app. Not with the pointer
+/// on it, which may be about to press it, nor if it would be over that in its other place too. And only once.
+#[test]
+fn the_capsule_does_not_cover_what_a_guide_asks_them_to_click() {
+    let (above, below) = (Rect::new(60.0, 5.0, 200.0, 35.0), Rect::new(60.0, 160.0, 200.0, 35.0));
+    let asked = |line: &'static str, pointer: Point| {
+        let s = session(move |_| vec![line.into()], Arc::new(Lessons::in_memory()));
+        s.desktop.capsule(above);
+        *s.desktop.pointer.lock().unwrap() = Some(pointer);
+        s.brain.submit("show me where the address goes");
+        waiting(&s, 1);
+        s
+    };
+    let s = asked("wait_user 100 10 60 24", Point::new(200.0, 20.0));
+    sleep_ms(700.0);
+    assert_eq!(s.desktop.bounds_of(9), above, "they have the pointer on it");
+    *s.desktop.pointer.lock().unwrap() = Some(Point::new(300.0, 100.0));
+    until("it gives way", || s.desktop.bounds_of(9) == below);
+    s.desktop.capsule(above);
+    sleep_ms(700.0);
+    assert_eq!(s.desktop.bounds_of(9), above, "it comes and goes");
+    s.brain.shutdown();
+    let s = asked("wait_user 100 10 60 180", Point::new(300.0, 100.0));
+    sleep_ms(700.0);
+    assert_eq!(s.desktop.bounds_of(9), above, "it would be over it there too");
+    s.brain.shutdown();
+}
+
 #[test]
 fn stopping_a_walk_takes_its_marks_away() {
     let s = session(
