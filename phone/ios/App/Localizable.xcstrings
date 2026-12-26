@@ -71,6 +71,16 @@
         }
       }
     },
+    "Apps it stays out of" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apps en las que no entra"
+          }
+        }
+      }
+    },
     "Ask" : {
       "localizations" : {
         "es" : {
@@ -277,6 +287,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Si conectas un agente tuyo, se le cuenta lo que pides y lo que se ha hecho, con lo que se escribió."
+          }
+        }
+      }
+    },
+    "It already stays out of banks, wallets and password managers: it does not open them, look at them or touch them. Add here those that are missing, by the name under their icon." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ya no abre, ni mira, ni toca bancos, carteras y gestores de contraseñas. Añade aquí los que falten, con el nombre que se ve debajo de su icono."
           }
         }
       }

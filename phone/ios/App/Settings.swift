@@ -4,6 +4,8 @@ import Foundation
 struct Settings: Decodable, Equatable {
     var version: String
     var key: Key
+    /// The apps that the person has added to those that it stays out of by itself. Null if the engine is one of before, that does not take them.
+    var blockedApps: [String]?
     var voice: Voice
     var memory: Memory
     var spending: Spending

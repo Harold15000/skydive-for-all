@@ -46,6 +46,16 @@ struct SettingsView: View {
                         } label: {
                             LabeledContent("Steps per task", value: settings.general.name)
                         }
+                        if let apps = settings.blockedApps {
+                            NavigationLink {
+                                NamesView(
+                                    title: "Apps it stays out of",
+                                    about: "It already stays out of banks, wallets and password managers: it does not open them, look at them or touch them. Add here those that are missing, by the name under their icon.",
+                                    name: "blocked_apps", list: { $0.blockedApps ?? [] }, change: change)
+                            } label: {
+                                LabeledContent("Apps it stays out of", value: apps.count.formatted())
+                            }
+                        }
                         NavigationLink(value: Page.agent) {
                             let isThere = engine.agent?.address.isEmpty == false
                             LabeledContent(isThere ? "Your agent" : "Connect your agent", value: isThere ? String(localized: "Connected") : "")
@@ -89,7 +99,9 @@ struct SettingsView: View {
                 LabeledContent("Languages you speak", value: voice.auto ? String(localized: "Automatic") : voice.languages.count.formatted())
             }
             NavigationLink {
-                WordsView(words: voice.words, change: change)
+                NamesView(
+                    title: "Names it should recognize", about: "People, projects or brands, as you write them.", name: "words", list: \.voice.words,
+                    change: change)
             } label: {
                 LabeledContent("Names it should recognize", value: voice.words.count.formatted())
             }
@@ -409,12 +421,17 @@ private struct LanguagesView: View {
     }
 }
 
-private struct WordsView: View {
+/// Names that the person adds, and takes away, one by one.
+private struct NamesView: View {
     @Environment(Engine.self) private var engine
-    let words: [String]
+    let title: LocalizedStringKey
+    let about: LocalizedStringKey
+    /// How the engine calls them all, and where they are in what it tells.
+    let name: String
+    let list: (Settings) -> [String]
     let change: Change
     @State private var new = ""
-    private var kept: [String] { engine.settings?.voice.words ?? words }
+    private var kept: [String] { engine.settings.map(list) ?? [] }
 
     var body: some View {
         List {
@@ -424,16 +441,16 @@ private struct WordsView: View {
                     Button("Add", action: add).disabled(new.isEmpty)
                 }
             } footer: {
-                Text("People, projects or brands, as you write them.")
+                Text(about)
             }
             Section {
                 ForEach(kept, id: \.self) { Text($0) }.onDelete { places in
                     let gone = places.map { kept[$0] }
-                    Task { _ = await change("words", kept.filter { !gone.contains($0) }) }
+                    Task { _ = await change(name, kept.filter { !gone.contains($0) }) }
                 }
             }
         }
-        .navigationTitle("Names it should recognize")
+        .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { if !kept.isEmpty { EditButton() } }
     }
@@ -441,7 +458,7 @@ private struct WordsView: View {
     private func add() {
         let added = new
         guard !added.isEmpty else { return }
-        Task { if await change("words", kept + [added]), new == added { new = "" } }
+        Task { if await change(name, kept + [added]), new == added { new = "" } }
     }
 }
 
