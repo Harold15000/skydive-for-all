@@ -306,6 +306,17 @@ fn the_page_is_empty_and_nobody_can_frame_it() {
     }
 }
 
+/// With forced colours (the high contrast of Windows) there are no shadows, and the edge of the fields and of the lists is one.
+#[test]
+fn everything_that_is_written_or_pressed_has_an_edge_in_high_contrast() {
+    let css = include_str!("page/page.css");
+    let forced = css.split("@media (forced-colors: active) {").nth(1).unwrap().split("\n}").next().unwrap();
+    let rules = || forced.lines().filter_map(|line| line.split_once('{'));
+    let has_edge = |what: &str| rules().any(|(whom, how)| whom.split(',').any(|w| w.trim() == what) && how.contains("border: 1px solid"));
+    let without: Vec<&str> = [".btn", ".main", ".sw", ".txt", "select"].into_iter().filter(|what| !has_edge(what)).collect();
+    assert!(without.is_empty(), "nobody sees where these are: {without:?}");
+}
+
 #[test]
 fn a_ticket_opens_once_and_each_door_has_its_own_key() {
     let r = Room::new("doors", "", Some("one"));

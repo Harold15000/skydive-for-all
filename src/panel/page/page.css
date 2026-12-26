@@ -220,6 +220,8 @@ details .know { padding-left: 16px }
 }
 @media (forced-colors: active) {
   select { appearance: auto; background-image: none }
+  /* Their edge is a shadow, and here there are none. */
+  select, .txt { border: 1px solid ButtonText }
   .sw { border: 1px solid ButtonText; background: Canvas }
   .sw::after { background: ButtonText; top: 1px; left: 1px }
   .sw[aria-checked=true] { background: Highlight }
