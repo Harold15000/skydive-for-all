@@ -138,7 +138,10 @@ pub fn is_an_end(was: &Value, is: &Value) -> bool {
 /// Where the app stops talking of itself in the detail, and it is what somebody has said: the person, or the model, which can speak of a computer.
 fn said_from(screen: &Screen, text: &str, lang: Locale) -> usize {
     let lost = if text.starts_with(voice_lost()) { voice_lost().len() } else { 0 };
-    let is_all_said = [("Done", "Hecho"), ("Answer", "Respuesta"), ("Question", "Pregunta")].iter().any(|(en, es)| screen.title == lang.text(en, es));
+    let is = |en, es| screen.title == lang.text(en, es);
+    // What has failed is told with one of the sentences of the app, or it is the model that says why it could not go on.
+    let is_of_the_app = || OTHERS.iter().any(|(en, es)| text[lost..].trim_start().starts_with(if lang == Locale::En { en[0] } else { es[0] }));
+    let is_all_said = is("Done", "Hecho") || is("Answer", "Respuesta") || is("Question", "Pregunta") || is("Failed", "Falló") && !is_of_the_app();
     if is_all_said || is_quoted(text) {
         return lost;
     }

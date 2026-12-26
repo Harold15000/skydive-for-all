@@ -1416,9 +1416,15 @@ fn what_the_model_says_is_not_changed_for_a_phone() {
     alone("ios::tests::what_the_model_says_is_not_changed_for_a_phone", || {
         let said = "The note says: wait for the green light before clicking on Start.";
         let app = App::open(notes);
-        for (how, title) in [("answer", "Answer"), ("ask_user", "Question"), ("click@ 340 82\n---\ndone", "Done")] {
+        for (script, title) in [
+            (format!("answer {said}"), "Answer"),
+            (format!("ask_user {said}"), "Question"),
+            (format!("click@ 340 82\n---\ndone {said}"), "Done"),
+            // It is asked to try in another way first.
+            (format!("finish stuck {said}\n---\n").repeat(3), "Failed"),
+        ] {
             app.mark();
-            app.task(&format!("{how} {said}"));
+            app.task(&script);
             assert_eq!(app.shows(title), said);
         }
         // Also where the app says something before it.
