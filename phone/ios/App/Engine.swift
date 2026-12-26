@@ -53,10 +53,11 @@ final class Engine {
 
     @ObservationIgnored private let live = Live()
     @ObservationIgnored private var isInFront = false
-    /// It has been asked to listen from outside of the app, and is seeing whether it can.
-    @ObservationIgnored private var isComing = false
     /// How many times they have stopped it or have taken the phone back. What was still getting ready to listen, or to be sent, does not go on.
     @ObservationIgnored private var stops = 0
+    /// It has been asked to listen from outside of the app, and is seeing whether it can: how many `stops` there were then. With more of them it does
+    /// not count any more, and is only still to end.
+    @ObservationIgnored private var coming: Int?
     /// How many times it has done it.
     @ObservationIgnored private var times = 0
     /// It has known by itself that they had finished, and what they said is still to come: until then it says that it listens.
@@ -207,11 +208,15 @@ final class Engine {
             await listen(false)
             return nil
         }
+        let turn = stops
+        // Whoever has stopped one and asks again wants another. Not both at once: the one that ends gives back the sound that the other is given.
+        await wait(2) { self.coming == nil || self.coming == self.stops }
         // Whoever asks again because it takes a moment has it on its way. And whoever wanted to end it, just as it ended by itself, has ended it.
-        guard !isHeld, !isComing, doing.face != .listening, Date.now.timeIntervalSince(finished) > Engine.isTheSame else { return nil }
-        isComing = true
-        defer { isComing = false }
-        let (isBusy, turn) = (doing.open, stops)
+        guard turn == stops, coming != turn, !isHeld, doing.face != .listening, Date.now.timeIntervalSince(finished) > Engine.isTheSame else { return nil }
+        let isBusy = doing.open
+        guard coming == nil else { return Missed(why: String(localized: "It did not work. Try again."), isHeard: false, isBusy: isBusy) }
+        coming = turn
+        defer { coming = nil }
         let lacking = await lacks(toHear: true)
         guard turn == stops else { return nil }
         if let lacking { return Missed(why: lacking, isBusy: isBusy) }
@@ -294,7 +299,7 @@ final class Engine {
     private func drop() {
         stops += 1
         hang(isCancelled: true)
-        if isComing { live.drop() }
+        if coming != nil { live.drop() }
     }
 
     /// The sound that iOS had given to listen. Not from under who talks to it in the app by now.
