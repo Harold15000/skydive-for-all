@@ -12,7 +12,8 @@
     --blue: #3d92ff; --faint: #3d92ff24; --bad: #ff9088;
   }
 }
-@media (prefers-contrast: more) { :root { --soft: var(--ink); --line: var(--field); --edge: var(--ink); --field: var(--ink); --off: var(--field) } }
+/* Not `--off`: it goes under the letters of a button with the pointer on it. */
+@media (prefers-contrast: more) { :root { --soft: var(--ink); --line: var(--field); --edge: var(--ink); --field: var(--ink) } }
 * { box-sizing: border-box }
 [hidden] { display: none !important }
 html, body { height: 100% }
@@ -213,7 +214,10 @@ details .know { padding-left: 16px }
   .row.wrap select, .row.wrap input[type=range] { width: 100%; max-width: none }
 }
 @media (prefers-reduced-motion: reduce) { .drop canvas, .sw, .sw::after { transition: none } }
-@media (prefers-contrast: more) { .tabs [aria-selected=true], .tabs [aria-selected=true]:hover { box-shadow: inset 0 0 0 1.5px var(--ink) } }
+@media (prefers-contrast: more) {
+  .tabs [aria-selected=true], .tabs [aria-selected=true]:hover { box-shadow: inset 0 0 0 1.5px var(--ink) }
+  .sw::after { background: var(--paper) }
+}
 @media (forced-colors: active) {
   select { appearance: auto; background-image: none }
   .sw { border: 1px solid ButtonText; background: Canvas }
@@ -225,6 +229,7 @@ details .know { padding-left: 16px }
   input[type=range]::-moz-range-track { background: ButtonText }
   input[type=range]::-moz-range-thumb { background: Highlight }
   .btn, .main, .chips li { border: 1px solid ButtonText }
+  .main.stops::before { background: ButtonText }
   .colors input, .draw .mark, .draw .word, .draw .pill { forced-color-adjust: none }
   .colors input:checked { outline: 3px solid Highlight; outline-offset: 2px }
   .bar i { forced-color-adjust: none; background: Highlight }
