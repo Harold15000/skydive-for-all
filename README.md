@@ -166,9 +166,9 @@ give it files or a service of your own, OpenAI also receives what they say. Ther
 automatic update.
 
 **What stays.** Your API key, your settings, what it learned and those orders of the last two days are in one folder.
-`skydive-for-all ctl forget` deletes the orders, and with `memory = no` they are never on the disk. Logs have times, sizes, fixed names and
-positions on the screen, never what you say, type or see. On Windows the API key is encrypted for your user; on macOS and Linux it
-is a file that only your user can read.
+`skydive-for-all ctl forget` deletes the orders, and with `memory = no` they are never on the disk. Logs have times, sizes, positions
+on the screen, the shortcuts that it presses and the names of the apps that it opens, never what you say, type or see. On Windows the
+API key is encrypted for your user; on macOS and Linux it is a file that only your user can read.
 
 **What it refuses.** It does not act on password managers, sign-in windows or a locked session, nor on the apps and shortcuts
 that you [block](docs/CONFIGURATION.md#safety). On Windows and macOS it does not click or type in the fields that the system marks

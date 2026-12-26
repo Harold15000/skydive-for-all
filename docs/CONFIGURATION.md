@@ -124,4 +124,4 @@ things open, without sending any of that to the model.
 | `phone/` | What it learns and what you ask with an [iPhone](IPHONE.md), in files with the names of these ones, and `link.json`: where the iPhone is and the secret to use it. |
 | `spend.jsonl` | What each request cost, by the estimate of the app. Delete it to start the budget again. While it cannot be read, nothing is asked for, unless `budget_usd` is 0. |
 | `idle.json` (Windows) | When you last touched the mouse or the keyboard, so that the app still knows it when it opens again. |
-| `logs/` | Technical logs: times, sizes, fixed names and positions on the screen. They never contain what you say, type or see. |
+| `logs/` | Technical logs: times, sizes, positions on the screen, the shortcuts that it presses and the names of the apps that it opens. They never contain what you say, type or see. |
