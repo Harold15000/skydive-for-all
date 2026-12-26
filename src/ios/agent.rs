@@ -77,8 +77,10 @@ fn meet(service: &Service) -> Result<(), Wrong> {
         Err("not_there") => Err(wrong(
             502,
             "not_there",
-            "Nobody answers at that address. Nothing has changed.",
-            "Nadie contesta en esa dirección. No ha cambiado nada.",
+            "Nobody answers at that address. If it is in your network, this iPhone has to be in it too, with leave to use the local network. Nothing has \
+             changed.",
+            "Nadie contesta en esa dirección. Si está en tu red, este iPhone tiene que estar en ella y tener permiso para usar la red local. No ha \
+             cambiado nada.",
         )),
         Err("key_refused") => {
             Err(wrong(401, "key", "Your agent does not accept that key. Nothing has changed.", "Tu agente no acepta esa clave. No ha cambiado nada."))

@@ -66,8 +66,8 @@ struct SettingsView: View {
                 if one == .agent {
                     AgentView(isTrying: $isTrying, said: $said)
                 } else {
-                    // Whoever has come only for this has finished.
-                    KeyView(isTrying: $isTrying, change: change) { if page == .key { dismiss() } else { path = [] } }
+                    // Whoever has come only for this has finished, unless there is something to read.
+                    KeyView(isTrying: $isTrying, change: change) { if page == .key, said.isEmpty { dismiss() } else { path = [] } }
                 }
             }
             .toolbar {
@@ -189,11 +189,14 @@ private struct AgentView: View {
                     LabeledContent("Address", value: agent.address)
                     if agent.hasKey { LabeledContent("Key", value: Settings.Key.Kind.kept.name) }
                 } else {
-                    TextField("Address", text: $address, prompt: Text(verbatim: "http://192.168.1.20:8080"))
-                        .keyboardType(.URL)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                    SecureField("Key, if it has one", text: $key).textContentType(.password).onSubmit { connect(address, key) }
+                    // Both are seen until it is connected: whoever has scanned them can read what they are. And iOS would take a hidden key for the
+                    // password of an account, and would want to keep it.
+                    Group {
+                        TextField("Address", text: $address, prompt: Text(verbatim: "http://192.168.1.20:8080")).keyboardType(.URL)
+                        TextField("Key, if it has one", text: $key).onSubmit { connect(address, key) }
+                    }
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
                 }
             } footer: {
                 Text("A program of yours: it can give it texts about you, search your things and take the long jobs. It is told what you ask for and what was done.")
