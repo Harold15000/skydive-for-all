@@ -83,6 +83,11 @@ pub trait Desktop: Send + Sync {
     /// A guide waits for what the user does, or may be about to: where that is not always heard (Linux), listen to it for
     /// some seconds more.
     fn expect_user(&self) {}
+    /// Whether what the user does on it can be heard at all. If not, once they are told that it is done nothing else is done, nor looked
+    /// at: it could be over something of theirs.
+    fn feels_user(&self) -> bool {
+        true
+    }
     /// Whether somebody would know that the user is using the mouse or the keyboard, at least after `expect_user`.
     fn hears_user(&self) -> bool {
         true

@@ -281,6 +281,11 @@ fn told(apps: Vec<App>) -> Vec<String> {
 }
 
 impl Desktop for PhoneDesktop {
+    /// Nobody hears a finger on the phone. The app that runs in it tells them once it has been checked, and until then it is at work.
+    fn feels_user(&self) -> bool {
+        is_here()
+    }
+
     /// A finger on the phone is heard by nobody, but what it does is seen. If another app comes to the front long after the last order,
     /// it is the person who went there, and the phone is theirs. This is asked with the brain waiting, so it goes by what was last seen.
     fn hears_user(&self) -> bool {

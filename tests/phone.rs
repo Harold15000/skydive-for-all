@@ -793,6 +793,30 @@ fn once_the_person_goes_to_another_app_nothing_else_is_touched() {
     assert_eq!(app.fake.done(), ["tap Share"]);
 }
 
+/// Nobody hears a finger there. They have been told that it is done, and they go on with something else in the same app: what is missing is
+/// said, and nothing else is touched.
+#[test]
+fn once_the_person_has_been_told_that_it_is_done_nothing_else_is_touched() {
+    for missing in ["key cmd+a\ntype Milk", "click@ {Add}"] {
+        let mut app = Session::start(|phone| {
+            notes(phone);
+            phone.when_touched("Share", |phone| _ = phone.put(Item::text("Shared", [16.0, 400.0, 370.0, 44.0])));
+        });
+        app.begin(&format!("click@ {{Share}}\ndone\n---\n{missing}\ndone"));
+        let until = Instant::now() + Duration::from_secs(10);
+        while app.logged("told_done").is_empty() && Instant::now() < until {
+            wait(5);
+        }
+        assert_eq!(app.logged("told_done").len(), 1, "it is told before it is checked");
+        app.phone().keyboard_to("Title");
+        app.phone().item_mut("Title").value = "Bread for the party".into();
+        let end = app.end();
+        wait(300);
+        assert_eq!(app.phone().item("Title").value, "Bread for the party", "{end}");
+        assert_eq!(app.fake.done(), ["tap Share"], "{end}");
+    }
+}
+
 #[test]
 fn at_the_pace_of_a_real_one_nothing_gets_ahead_of_the_phone() {
     let mut app = Session::start(|phone| {

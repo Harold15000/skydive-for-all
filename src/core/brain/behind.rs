@@ -183,7 +183,7 @@ enum Since {
     Nothing,
     /// Another window is in front and nobody has touched anything: the task can have opened it.
     AnotherWindow,
-    /// The user has done something in the window that was in front.
+    /// The user has done something in the window that was in front, or nobody would know.
     Touched,
     /// The user has gone to another window.
     Gone,
@@ -202,7 +202,7 @@ impl Inner {
 
     /// The screen when it has reacted and is at rest, for the check. The user is told as soon as it answers, with `remark`,
     /// which is what the model said with its `done`. If they then touch something before it is at rest, it is the screen as it
-    /// was until that.
+    /// was until that. Where nobody would know that they do, they are told when it is at rest, and it is not looked at again.
     pub(super) fn calm_frame(
         &self,
         frames: &dyn FrameSource,
@@ -213,7 +213,7 @@ impl Inner {
         // Some Linux takes a moment to be able to tell of the user, and by the time that they are told it has to be.
         self.desktop.expect_user();
         let untouched: RefCell<Option<Arc<Frame>>> = RefCell::new(None);
-        let (is_theirs, asked) = (Cell::new(false), Cell::new(0.0));
+        let (is_theirs, asked, is_at_rest) = (Cell::new(false), Cell::new(0.0), Cell::new(false));
         let look = || {
             // The image first: what they do is known before anything can show it.
             let now = frames.latest();
@@ -225,7 +225,7 @@ impl Inner {
             }
         };
         let stop = || {
-            if let Some(answer) = self.tell_if_answered(frames, exec, remark) {
+            if let Some(answer) = self.tell_if_answered(frames, exec, remark, is_at_rest.get()) {
                 *untouched.borrow_mut() = Some(answer);
             }
             if !is_theirs.get() && (self.is_touched() || now_ms() - asked.get() >= ASK_FRONT_MS) {
@@ -236,6 +236,7 @@ impl Inner {
         let _ = settled(frames, since + CHECK_DELAY, None, 600.0, &stop);
         let calm = still(frames, CHECK_QUIET, CHECK_TIMEOUT, &stop);
         // Where nothing else can come, there was nothing to wait for, and nobody has been told yet.
+        is_at_rest.set(true);
         stop();
         look();
         if is_theirs.get() { untouched.take().or(calm) } else { calm }
@@ -279,7 +280,8 @@ impl Inner {
         match is_another {
             true if self.is_free(told.at) => Since::AnotherWindow,
             true => Since::Gone,
-            false if self.hands.have_touched(told.at) => Since::Touched,
+            // Where nobody hears them, they have had time to go on with something.
+            false if self.hands.have_touched(told.at) || !self.would_know() => Since::Touched,
             false => Since::Nothing,
         }
     }
@@ -293,12 +295,7 @@ impl Inner {
     /// again.
     pub(super) fn is_out_of_sight(&self, display: &Rect) -> bool {
         let (since, now) = self.since_told();
-        let is_theirs = match since {
-            Since::Touched | Since::Gone => true,
-            Since::AnotherWindow => false,
-            // They have had time to go on with something, and nobody would know.
-            Since::Nothing => self.has_told() && !self.desktop.hears_user(),
-        };
+        let is_theirs = matches!(since, Since::Touched | Since::Gone);
         // By its middle: the edges of a maximized window can be on the monitor next to it. Without a window, it can be any.
         let middle = now.map(|w| Point::new(w.bounds.x + w.bounds.w / 2.0, w.bounds.y + w.bounds.h / 2.0));
         is_theirs && middle.is_none_or(|middle| display.contains(middle))
@@ -330,7 +327,12 @@ impl Inner {
 
     /// Nobody has touched the computer since the user was told, and it would be known.
     fn is_free(&self, told: f64) -> bool {
-        self.desktop.hears_user() && !self.hands.are_on(told)
+        self.would_know() && !self.hands.are_on(told)
+    }
+
+    /// If the user did something now, it would be known.
+    fn would_know(&self) -> bool {
+        self.desktop.feels_user() && self.desktop.hears_user()
     }
 
     /// The image with the answer, when it has just told them.
@@ -339,8 +341,14 @@ impl Inner {
         frames: &dyn FrameSource,
         exec: &Executor,
         remark: &RefCell<Option<String>>,
+        is_at_rest: bool,
     ) -> Option<Arc<Frame>> {
         if remark.borrow().is_none() || !exec.has_answered() {
+            return None;
+        }
+        // It is the last image that there will be, and what is missing in it will not be put right. That an app has come up does not say
+        // that it is the one, or that it is ready: that is checked first.
+        if !self.would_know() && (!is_at_rest || exec.has_switched_app(self.lock().turn_count)) {
             return None;
         }
         let answer = frames.latest();

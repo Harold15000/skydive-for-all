@@ -578,11 +578,41 @@ fn the_check_does_not_look_again_at_what_the_user_does_in_the_same_window() {
     }
 }
 
+/// They go to another tab before the check has its image. If nobody can tell, already when they are told or once they use a finger, the
+/// check only gets what there was when they were told.
+#[test]
+fn the_check_does_not_look_at_what_the_user_does_where_nobody_hears_them() {
+    for is_deaf_already in [true, false] {
+        let looked = Arc::new(Mutex::new(vec![]));
+        let seen = looked.clone();
+        let mut model = ScriptedModel::new(move |r| {
+            if !is_check(r) {
+                return vec!["click 100 50".into(), "done".into()];
+            }
+            seen.lock().unwrap().push(r.frame.signature[0]);
+            vec!["done".into()]
+        });
+        model.line_ms = 5.0;
+        let (s, screen) = quiet(model);
+        s.desktop.is_deaf.store(is_deaf_already, Ordering::SeqCst);
+        s.brain.submit("pulsa el botón");
+        until("the click", || !s.sent().is_empty());
+        screen.show(Screen::with(60));
+        until("told", || s.has(EventKind::Told));
+        s.desktop.is_deaf.store(true, Ordering::SeqCst);
+        sleep_ms(100.0);
+        screen.show(Arc::new(Frame::from_image(Bgra::filled(400, 200, 5, 5, 5), DISPLAY, now_ms())));
+        assert_eq!(s.ending().kind, EventKind::Finished, "{is_deaf_already}: {:?}", s.kinds());
+        assert_eq!(*looked.lock().unwrap(), [200], "{is_deaf_already}");
+        s.brain.shutdown();
+    }
+}
+
 /// On Linux what is drawn shows in the captures, so it is taken away for the image of the check. What there was until the user
 /// went to their mail has it, and what there is without it is the mail. Or another tab of the same window.
 #[test]
 fn with_a_mark_the_check_does_not_look_at_where_the_user_went_either() {
-    for goes_to in ["another window", "another tab"] {
+    for goes_to in ["another window", "another tab", "another tab, and nobody hears it"] {
         with_a_mark_the_user_goes_to(goes_to);
     }
 }
@@ -600,7 +630,7 @@ fn with_a_mark_the_user_goes_to(goes_to: &str) {
     model.line_ms = 5.0;
     let (s, screen) = quiet(model);
     s.drawn.captured.store(true, Ordering::SeqCst);
-    s.desktop.is_deaf.store(goes_to == "another window", Ordering::SeqCst);
+    s.desktop.is_deaf.store(goes_to != "another tab", Ordering::SeqCst);
     s.brain.submit("pulsa el botón y rodéame el otro");
     until("the click", || !s.sent().is_empty());
     screen.show(Screen::with(60));
@@ -608,7 +638,9 @@ fn with_a_mark_the_user_goes_to(goes_to: &str) {
     if goes_to == "another window" {
         goes_elsewhere(&s, &screen);
     } else {
-        s.brain.user_input(Rejection::TakeoverClick, true);
+        if goes_to == "another tab" {
+            s.brain.user_input(Rejection::TakeoverClick, true);
+        }
         screen.show(Arc::new(Frame::from_image(Bgra::filled(400, 200, 5, 5, 5), DISPLAY, now_ms())));
     }
     assert_eq!(s.ending().kind, EventKind::Finished, "{goes_to}: {:?}", s.kinds());
