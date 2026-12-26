@@ -663,13 +663,26 @@ class Bench:
             with self.turn:
                 self.busy.discard(app)
 
-    def look(self, name):
-        """On the screen of somebody, before paying for anything: whether what is on it would spoil every run."""
-        lane, self.running = self.lanes.get(), 1
-        run = self._run(name, False, 0, *lane, model="simulated")
+    def interrupted(self):
+        """Ctrl+C. What had begun is already paid for."""
+        self.halt("Interrupted: what had begun ended, and nothing else began.")
+
+    def look(self, names):
+        """On the screen of somebody, before paying for anything: whether what is on it would spoil every run. The first of these
+        whose site lets it in says it."""
+        lane = self.lanes.get()
+        for name in names:
+            self.running = 1
+            run = self._run(name, False, 0, *lane, model="simulated")
+            if name not in self.shut:
+                break
         self.lanes.put(lane)
         if run["end"] == "not run":
             sys.exit(f"nothing was run, because it would not count. {run['note']}")
+
+    def _can_repeat(self):
+        """Whether one that was spoiled can be run once more. Here nothing is left of it."""
+        return True
 
     def run(self, name, with_it, turn):
         """One request, from zero, and once more if it was spoiled. None, if nothing else can begin."""
@@ -679,7 +692,7 @@ class Bench:
                 if name in self.shut or not self._begins():
                     break
                 run = self._run(name, with_it, turn, *lane)
-                if run["end"] != "not run":
+                if run["end"] != "not run" or not self._can_repeat():
                     break
             if run:
                 self._keep(run)
@@ -742,7 +755,8 @@ class Bench:
             self.halt(why, now=True)
             done = {**done, "ok": False, "end": "not run", "note": why}
         if data:
-            self._copy(data, f"{name}-{'with' if with_it else 'without'}-{turn}")
+            # The look before paying is not one of the runs, and it takes the place of none.
+            self._copy(data, f"{name}-look" if model else f"{name}-{'with' if with_it else 'without'}-{turn}")
         return {"recipe": name, "with": with_it, "turn": turn, "mark": mark(recipe if with_it else None, task),
                 **self.args.where, "build": self.build, "in": say["in"], "text": say["text"],
                 "date": datetime.date.today().isoformat(), "usd": round(usd, 5), **figures(events, names), **done}
@@ -842,6 +856,13 @@ class Bench:
         }
         more = {k: f"{settings[k]}, {v}" if k in OF_THE_PLACE & settings.keys() else v for k, v in self.args.set.items()}
         return {**settings, **more, **({"model": model} if model else {})}
+
+
+def made(folder):
+    """What is kept of the runs has pictures of the screen: a folder that begins here ignores itself, wherever it is."""
+    if not folder.exists():
+        folder.mkdir(parents=True)
+        (folder / ".gitignore").write_text("*\n", encoding="utf-8")
 
 
 def own_key(file):
@@ -980,7 +1001,7 @@ def play(args, recipes, tasks, jobs, record, bench=None):
         sys.exit("hide the Dock, in the settings of the system: it shows the windows that are minimized. README.md says how")
     bench = (bench or Bench)(args, recipes, tasks, record)
     if SYSTEM != "linux":
-        bench.look(jobs[0][0])
+        bench.look([*dict.fromkeys(name for name, *_ in jobs)])
     if not args.simulated and not ask_openai(bench.key):
         sys.exit("no credit")
     with concurrent.futures.ThreadPoolExecutor(args.lanes) as lanes:
@@ -992,7 +1013,7 @@ def play(args, recipes, tasks, jobs, record, bench=None):
                 for future in done:
                     future.result()
             except KeyboardInterrupt:
-                bench.halt("Interrupted: what had begun ended, and nothing else began.")
+                bench.interrupted()
     print(f"spent {bench.spent:.4f} USD. {bench.stop or ''}")
     # What was run counts all the same: each one knows whether it was refused. After one that was, nobody asks again.
     if not args.simulated and not bench.cut and not ask_openai(bench.key):
@@ -1019,7 +1040,7 @@ def main(args=None, chosen=None, bench=None):
                 signal.signal(getattr(signal, name), signal.default_int_handler)
         usually = 0 if args.simulated else len(jobs) * USUALLY * SHARE[args.tier] / SHARE["standard"]
         print(f"{len(jobs)} runs: about {usually:.2f} USD, of --budget {args.budget}", flush=True)
-        args.work.mkdir(parents=True, exist_ok=True)
+        made(args.work)
         play(args, catalog + [r for r in chosen if r not in catalog], tasks, jobs, record, bench)
     # The ones of the version before are still there, and they say nothing about this one.
     runs, came_out, out = [r for r in lines_of(record) if r.get("build") == build_of(args.app)], [], 0

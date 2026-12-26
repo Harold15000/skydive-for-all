@@ -113,17 +113,20 @@ in them:
 
 - Before: the app that drives the iPhone, closed; the iPhone without its lock, in Do Not Disturb, and each app opened once by hand,
   past what it asks the first time. Nobody touches it meanwhile. The model sees what there is in those apps, as always.
-- It closes the app in the apps switcher before each run: where it was left would be the beginning of the next one. One that is
-  not on the phone leaves out its recipe, and nothing else. `--look` opens and closes them all once, for free, and says which ones
-  are there.
+- It closes the app in the apps switcher before each run: where it was left would be the beginning of the next one. And it looks at
+  its first page: if what the run looks for is already there, it says nothing and is not run. A recipe goes out of the ones to run,
+  before anything is paid for, if one of its apps is not on the phone. `--look` opens and closes them all once, for free, and says
+  which ones are there.
 - The ones that write to somebody need to know to whom, with `--me "WhatsApp=NAME"`: whoever has the phone, as that app calls them,
-  or somebody who knows. That name is not written down. What everybody would see, as a post, is only done with its name in
-  `--only`.
+  or somebody who knows. That name has to be on the screen in the end, and it is not written down, but it is in the pictures. In
+  Gmail, your own address: it is known by what arrives. What everybody would see, as a post, is only done with its name in `--only`.
+- Once something was asked for, it is never asked for again: if nobody can say what came out, that run does not count. Ctrl+C stops
+  at once what is being done in the phone.
 - Nothing is ordered or paid for: the app refuses the last button, and the recipes stop before it.
 - What is on the screen is read from the names that iOS gives, which do not say what is written in a field: what was not sent is not
   there. But what was looked for can be also in a list of suggestions, and a song in a list that does not play. So look at `last.jpg`
   in the folder of each run, in `prove/runs/`, before `--write`, which only goes with `--runs 0`. One that was not done is told with
-  `--bad shop-search-with-1`. Those pictures are of somebody's phone: delete the folder in the end.
+  `--bad shop-search-with-1`. Those pictures are of somebody's phone: git ignores the folder, and it is to be deleted in the end.
 - A run costs about 0.03 USD, and a recipe that was never measured, from 6 to 12 of them.
 
 A recipe there is as the others, but for `systems`, which it does not have. Its steps are for a finger: `open_app` alone in its

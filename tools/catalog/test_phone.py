@@ -13,6 +13,7 @@ import re
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.parse
 from unittest import mock
@@ -38,11 +39,14 @@ class Fake:
     """In the place of an iPhone and of its hand. An app goes on with the page that it had until somebody closes it."""
 
     SIZE = [400, 800]
+    NAMES = {CHAT: "Chat", SHOP: "Shop"}
 
     def __init__(self, *apps):
         self.apps, self.pages, self.front, self.switcher, self.locked = {HOME, *apps}, {}, HOME, False, False
-        #: Whether a card of the switcher stays where it is, and the texts that no finger can touch.
-        self.stuck, self.only_read = False, False
+        #: How many times a card of the switcher stays where it is, the texts that no finger can touch, and what an app always shows.
+        self.stuck, self.only_read, self.always = 0, False, {}
+        #: How many questions have no answer after each order, and how many the home screen takes to come.
+        self.mutes, self.mute, self.late, self.leaving = {}, 0, 0, 0
         self.did = []
         fake = self
 
@@ -61,6 +65,9 @@ class Fake:
                 self.wfile.write(body)
 
             def do_GET(self):
+                if fake.mute:
+                    fake.mute -= 1
+                    return self.answer(504, {"error": "late", "message": "the phone did not answer in time"})
                 path, _, query = self.path.partition("?")
                 self.answer(200, fake.asked(path, dict(urllib.parse.parse_qsl(query))))
 
@@ -81,14 +88,17 @@ class Fake:
         return f"http://127.0.0.1:{self.link['port']}{path}"
 
     def elements(self):
-        shown = [app for app in self.pages] if self.switcher else self.pages.get(self.front, [])
+        # Two cards fit in the switcher, and the first one is of the app that was in front.
+        cards = [self.NAMES.get(app, app) for app in sorted(self.pages, key=lambda app: app != self.front)][:2]
+        shown = cards if self.switcher else [*self.always.get(self.front, []), *self.pages.get(self.front, [])]
         return [{"id": f"1.{n}", "role": "Button", "label": label, "frame": [0, 100 + 40 * n, 400, 40], "enabled": True,
                  "selected": False, "secure": False, "lines": False, "search": False} for n, label in enumerate(shown)]
 
     def asked(self, path, query):
         if path == "/v1/state":
-            under = {"id": "*", "name": "", "pid": 0} if self.switcher else None
-            return {"app": {"id": self.front, "name": "", "pid": 1}, "under": under, "size": self.SIZE, "scale": 3, "turn": 1,
+            under = {"id": "*", "name": "", "pid": 0} if self.switcher or self.leaving else None
+            self.leaving = max(0, self.leaving - 1)
+            return {"app": {"id": self.front, "name": self.NAMES.get(self.front, ""), "pid": 1}, "under": under, "size": self.SIZE, "scale": 3, "turn": 1,
                     "locked": self.locked, "focus": None}
         if path == "/v1/controls":
             return {"controls": [] if self.only_read else [e for e in self.elements() if query.get("name", "") in e["label"]]}
@@ -98,20 +108,23 @@ class Fake:
     def told(self, path, body):
         """The code of what goes wrong, if anything does."""
         self.did.append((path, body))
+        self.mute = self.mutes.get(path, self.mute)
         if path == "/v1/open":
             if body["id"] not in self.apps:
                 return "no_app"
             self.front, self.switcher = body["id"], False
             self.pages.setdefault(self.front, ["New message"])
         elif path == "/v1/button":
-            self.front, self.switcher = HOME, False
+            self.leaving, self.front, self.switcher = self.late, HOME, False
         elif path == "/v1/type":
             self.pages[self.front].append(body["text"])
         elif path == "/v1/touch":
             (_, start, _), *_, (_, end, _) = body["fingers"][0]
             if start > self.SIZE[1] - 10 and end > 200:
                 self.switcher = True
-            elif self.switcher and end < 100 and not self.stuck:
+            elif self.switcher and end < 100 and self.stuck:
+                self.stuck -= 1
+            elif self.switcher and end < 100:
                 # The one that was in front the last time is the first of all.
                 self.pages.pop(self.front, None)
                 self.front = HOME
@@ -134,7 +147,7 @@ class OnAPhone(unittest.TestCase):
         self.write([RECIPE])
         files = {"CATALOG": self.catalog, "PENDING": self.pending, "TASKS": self.tasks}
         for patch in (phone.instead(), mock.patch.multiple(prove, TO_SETTLE=0.3, **files), contextlib.redirect_stdout(self.said),
-                      mock.patch.multiple(phone, TO_MOVE=1, A_MOMENT=0, ITS={**phone.ITS, **files}),
+                      mock.patch.multiple(phone, TO_MOVE=1, A_MOMENT=0, A_PAGE=0, ITS={**phone.ITS, "TO_SETTLE": 0.3, **files}),
                       mock.patch.dict(os.environ, {"SEEN": json.dumps({"end": "finished"})})):
             patch.__enter__()
             self.addCleanup(patch.__exit__, None, None, None)
@@ -191,6 +204,7 @@ class ARun(OnAPhone):
         bench.run(RECIPE["name"], True, 0)
         kept = self.work / "prove/runs/chat-message-with-0"
         self.assertEqual(prove.lines_of(kept / "started.jsonl"), [{"with": ["phone", "serve", "--link", str(self.link)]}])
+        self.assertTrue((kept / "last.jpg").exists())
         folder, *_ = bench.lanes.get()
         # What says of which systems it is would leave it out: a phone is none of them.
         self.assertNotIn("systems", prove.load(folder / "recipes.json")["recipes"][0])
@@ -222,7 +236,7 @@ class ARun(OnAPhone):
         self.assertFalse(self.bench().run(RECIPE["name"], True, 0)["ok"])
 
     def test_one_that_does_not_close_is_not_measured(self):
-        self.fake.stuck = True
+        self.fake.stuck = 9
         run = self.bench().run(RECIPE["name"], True, 0)
         self.assertEqual(run["end"], "not run")
         self.assertIn("did not close", run["note"])
@@ -233,6 +247,78 @@ class ARun(OnAPhone):
         run = self.bench().run(RECIPE["name"], True, 0)
         self.assertEqual((run["end"], self.fake.did), ("not run", []))
         self.assertIn("locked", run["note"])
+
+    def test_the_card_of_that_app_is_the_one_that_goes(self):
+        # With more of them open, another one takes its place, and there are as many as before.
+        for app in (SHOP, "com.example.third", HOME):
+            self.fake.apps.add(app)
+            self.fake.told("/v1/open", {"id": app})
+        self.assertTrue(self.bench().run(RECIPE["name"], True, 0)["ok"])
+
+    def test_it_begins_from_the_home_screen(self):
+        self.fake.late = 3
+        phone.Phone(self.link).begin(CHAT)
+        self.assertEqual(self.fake.leaving, 0, "it did not wait for it")
+
+    def test_a_task_that_went_wrong_is_not_done_whatever_is_seen(self):
+        self.write([RECIPE], say=self.task(result={"end": "failed", "note": "I could not."})["say"])
+        run = self.bench().run(RECIPE["name"], True, 0)
+        self.assertEqual((run["ok"], run["check"], run["end"]), (False, True, "failed"))
+
+    def test_it_is_looked_at_who_it_was_for(self):
+        # Another chat was open: the words are on the screen, and the name is not.
+        self.write([RECIPE], check=[{"app": "{app}", "shows": "{expect}"}, {"shows": "{me}"}],
+                   say=self.task(calls=[[self.fake.url("/v1/open"), {"id": CHAT}], [self.fake.url("/v1/type"), {"text": "test {code}"}]])["say"])
+        for others, ok in (["Laura (work)"], False), (["Laura (me)"], True):
+            self.fake.always = {CHAT: others}
+            self.assertEqual(self.bench(me="Chat=Laura (me)").run(RECIPE["name"], True, 0)["ok"], ok, others)
+
+    def test_nobodys_name_is_in_what_it_said_either(self):
+        self.write([RECIPE], say=self.task(result={"end": "finished", "note": "I wrote to Laura Gil. LAURA has it."})["say"])
+        self.assertEqual(self.bench().run(RECIPE["name"], True, 0)["note"], "I wrote to {me}. {me} has it.")
+
+    def test_what_was_already_there_says_nothing_about_the_recipe(self):
+        self.fake.always = {CHAT: ["test 1234"]}
+        self.write([RECIPE], say=[{**self.task()["say"][0], "expect": "test"}])
+        run = self.bench().run(RECIPE["name"], True, 0)
+        self.assertEqual((run["end"], run["requests"], self.sent()), ("not run", 0, []))
+        self.assertIn("already", run["note"])
+
+    def sent(self):
+        return [body["text"] for path, body in self.fake.did if path == "/v1/type"]
+
+    def test_what_it_did_in_the_phone_is_never_done_twice(self):
+        # Whatever goes wrong once it was asked for: that nobody can say what came out, or that the app closes.
+        for mutes, told, why in ({"/v1/type": 9999}, {}, "could not be read"), ({}, {"closes": True}, ""):
+            with self.subTest(told):
+                self.fake.did.clear()
+                self.fake.mutes, self.fake.mute = mutes, 0
+                self.write([RECIPE], say=self.task(**told)["say"])
+                run = self.bench().run(RECIPE["name"], True, 0)
+                self.assertEqual((run["end"], len(self.sent())), ("not run", 1))
+                self.assertIn(why, run["note"])
+
+    def test_what_went_wrong_before_asking_is_tried_again(self):
+        self.fake.stuck = 1
+        self.assertTrue(self.bench().run(RECIPE["name"], True, 0)["ok"])
+        self.assertEqual(len(self.sent()), 1)
+
+    def test_the_hand_is_asked_again_when_it_does_not_answer(self):
+        self.fake.mutes = {"/v1/type": 2}
+        self.assertTrue(self.bench().run(RECIPE["name"], True, 0)["ok"])
+
+    def test_whoever_has_the_phone_gets_it_back_at_once(self):
+        self.write([RECIPE], say=self.task(lasts=20)["say"])
+        bench, runs, began = self.bench(), [], time.monotonic()
+        lane = threading.Thread(target=lambda: runs.append(bench.run(RECIPE["name"], True, 0)))
+        lane.start()
+        while not self.sent():
+            time.sleep(0.01)
+        bench.interrupted()
+        lane.join()
+        self.assertLess(time.monotonic() - began, 15)
+        self.assertEqual((runs[0]["end"], runs[0]["note"]), ("not run", bench.stop))
+        self.assertIn("nterrupted", bench.stop)
 
     def test_an_app_that_is_not_there_leaves_out_its_recipe_and_not_the_others(self):
         self.write([RECIPE, {**RECIPE, "name": "other", "when": "another"}])
@@ -282,21 +368,57 @@ class TheLook(OnAPhone):
         self.assertFalse((self.work / "prove").exists())
 
     def test_one_that_does_not_close_does_not_go_well(self):
-        self.fake.stuck = True
+        self.fake.stuck = 9
         said, code = self.main("--look")
         self.assertIn("did not close", said)
         self.assertEqual(code, 1)
 
 
+    def test_before_paying_it_is_not_kept_as_one_of_the_runs(self):
+        bench = self.bench()
+        bench.run(RECIPE["name"], False, 0)
+        kept = self.work / "prove/runs/chat-message-without-0"
+        (kept / "last.jpg").write_text("the one that counts", encoding="utf-8")
+        bench.look([RECIPE["name"]])
+        self.assertEqual((kept / "last.jpg").read_text(encoding="utf-8"), "the one that counts")
+
+    def test_a_recipe_without_all_its_apps_is_left_out_before_paying(self):
+        for apps in ([CHAT, "com.example.nobody"], ["com.example.nobody", CHAT]):
+            with self.subTest(apps):
+                self.fake.did.clear()
+                self.write([RECIPE, {**RECIPE, "name": "other", "when": "another"}])
+                tasks = prove.load(self.tasks)
+                tasks[RECIPE["name"]]["say"] = [{**tasks["other"]["say"][0], "app": app} for app in apps]
+                prove.save(self.tasks, tasks)
+                said, _ = self.main("--runs=1", "--arms=with")
+                self.assertIn("left out: chat-message: com.example.nobody is not on this iPhone", said)
+                runs = [run["recipe"] for run in prove.lines_of(self.work / "prove/runs.jsonl")]
+                self.assertEqual(set(runs), {"other"})
+
+    def test_with_none_of_the_apps_nothing_is_run(self):
+        self.fake.apps.discard(CHAT)
+        said, code = self.main("--runs=1", "--arms=with")
+        self.assertIn("com.example.chat is not on this iPhone", said)
+        self.assertIn("nothing was run", code)
+
+
 class WhatToRun(OnAPhone):
     def test_who_to_write_to_has_to_be_said(self):
         said, _ = self.main("--runs=1", "--arms=with")
-        self.assertIn("1 runs", said)
+        self.assertIn("1 runs: about 0.03 USD, of --budget 1", said)
+        # There are pictures of a phone in it.
+        self.assertEqual((self.work / "prove/.gitignore").read_text(encoding="utf-8"), "*\n")
         with mock.patch.object(sys, "argv", ["phone.py", "--app", str(self.app()), "--link", str(self.link), "--pending", "--runs=1",
                                              "--work", str(self.work / "other")]):
             with self.assertRaises(SystemExit):
                 phone.main()
-        self.assertIn('left out: chat-message writes to somebody: --me "Chat=NAME"', self.said.getvalue())
+        self.assertIn('left out: chat-message writes to somebody: --me "Chat=NAME"\n', self.said.getvalue())
+
+    def test_it_says_when_only_ones_own_address_is_of_use(self):
+        self.write([RECIPE], mine="your own address")
+        args = self.options("--runs=1", me=None)
+        self.assertEqual(phone.choose(args, [RECIPE], prove.tasks_of("iphone")), [])
+        self.assertIn('--me "Chat=NAME", your own address\n', self.said.getvalue())
 
     def test_what_everybody_would_see_is_only_done_if_it_is_named(self):
         self.write([RECIPE], public="it is published in that account")
@@ -355,6 +477,16 @@ class WhatComesOut(OnAPhone):
         # There is only one place where it can fail.
         self.assertNotIn("not_on", recipe)
         self.assertEqual(prove.load(self.catalog)["recipes"], [])
+        record = prove.lines_of(self.work / "prove/runs.jsonl")
+        self.assertEqual([(r["with"], r["turn"]) for r in record if not r["ok"]], [(True, 1)])
+
+    def test_of_two_with_the_same_name_the_picture_is_of_the_last_one(self):
+        self.three()
+        record = self.work / "prove/runs.jsonl"
+        runs = prove.lines_of(record)
+        record.write_text("".join(json.dumps(r) + "\n" for r in [runs[0], *runs]), encoding="utf-8")
+        self.main("--runs=0", "--bad=chat-message-with-0")
+        self.assertEqual([n for n, r in enumerate(prove.lines_of(record)) if not r["ok"]], [1])
 
     def test_a_picture_of_nothing_is_said(self):
         self.three()
@@ -365,6 +497,12 @@ class WhatComesOut(OnAPhone):
 
 class OwnFiles(unittest.TestCase):
     """The ones of the repository."""
+
+    def test_what_is_of_a_phone_does_not_stay_in_the_tool_of_a_computer(self):
+        was = {name: getattr(prove, name) for name in phone.ITS}
+        with phone.instead():
+            self.assertEqual({name: getattr(prove, name) for name in phone.ITS}, phone.ITS)
+        self.assertEqual({name: getattr(prove, name) for name in phone.ITS}, was)
 
     def test_every_recipe_has_a_task_that_can_be_tested(self):
         catalog, pending, tasks = (prove.load(phone.ITS[name]) for name in ("CATALOG", "PENDING", "TASKS"))

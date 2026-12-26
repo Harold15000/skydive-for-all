@@ -1121,12 +1121,25 @@ class ARun(unittest.TestCase):
     def test_what_is_on_the_screen_is_looked_at_before_paying(self):
         bench = self.bench()
         with mock.patch.dict(os.environ, {"SEEN": '{"end": "finished"}'}):
-            bench.look("open-files")
+            bench.look(["open-files"])
         self.assertEqual((bench.running, bench.lanes.qsize()), (0, 1))
         seen = '{"end": "failed", "reason": "foreignScreen", "note": "explorer (Shell_TrayWnd)"}'
         with mock.patch.dict(os.environ, {"SEEN": seen}), self.assertRaisesRegex(SystemExit, "Shell_TrayWnd"):
-            bench.look("open-files")
+            bench.look(["open-files", "other"])
         self.assertEqual(self.written(), [])
+        # A site that shows nothing to a robot says it only of its own recipe.
+        bench.tasks["other"] = {**bench.tasks["open-files"], "check": []}
+        Page.robot = [True, None]
+        with mock.patch.dict(os.environ, {"SEEN": '{"end": "finished"}'}):
+            bench.look(["open-files", "other"])
+        self.assertEqual(bench.shut, {"open-files"})
+
+    def test_what_is_kept_ignores_itself_in_a_folder_of_its_own(self):
+        prove.made(self.work / "new")
+        self.assertEqual((self.work / "new/.gitignore").read_text(encoding="utf-8"), "*\n")
+        # One of somebody stays as it is.
+        prove.made(self.work)
+        self.assertFalse((self.work / ".gitignore").exists())
 
     def test_a_picture_of_what_is_not_of_the_test_is_not_kept(self):
         self.bench().run("open-files", True, 0)
@@ -1212,6 +1225,9 @@ class SeveralRuns(unittest.TestCase):
                 go_on.wait(1)
                 if turns[turn] is not None:
                     raise turns[turn]
+
+            def interrupted(self):
+                self.stop = "Interrupted"
 
             def halt(self, why):
                 self.stop = why

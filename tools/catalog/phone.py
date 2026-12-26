@@ -31,15 +31,16 @@ ITS = {
     "SYSTEM": "iphone",
     "SYSTEMS": ("iphone",),
     "MOST_REQUESTS": 18,
+    "TO_SETTLE": 12,
     "USUALLY": 0.03,
     "A_RUN": 0.08,
 }
 #: Where `iPhone.command` leaves how to speak with the hand.
 LINK = "~/.local/share/skydive-for-all/phone/link.json"
-OF_A_TASK = {"say", "me", "public", "check"}
+OF_A_TASK = {"say", "me", "mine", "public", "check"}
 OF_A_CHECK = {"app", "shows", "answer"}
-#: In seconds: the most that an app takes to come or to go, and what a view needs to stop.
-TO_MOVE, A_MOMENT = 10, 0.6
+#: In seconds: the most that an app takes to come or to go, what a view needs to stop, and what the first page of an app takes.
+TO_MOVE, A_MOMENT, A_PAGE = 10, 0.6, 2.5
 
 
 @contextlib.contextmanager
@@ -72,9 +73,34 @@ class Phone:
                 raise prove.NotRun(trouble)
             time.sleep(0.2)
 
-    def begin(self, app):
+    def begin(self, app, looked=()):
         """That app closed, and the home screen in front. Where it was left would be the beginning of the next one, with what was
-        looked for in it already there."""
+        looked for in it already there. `looked`: the checks of the run. If they are so before it begins, they would say nothing."""
+        name = self._open(app)["app"]["name"]
+        width, height = self._state()["size"]
+        middle = width / 2
+        # From the edge to the middle, and there for a while: the switcher, with that app in front of the others.
+        self._touch([middle, height - 2, 0], [middle, height * 0.6, 400], [middle, height * 0.6, 1300])
+        self._until(lambda state: (state["under"] or {}).get("id") == "*", "the apps switcher did not open")
+        time.sleep(A_MOMENT)
+        was_there = self._is_a_card(name)
+        self._touch([middle, height / 2, 0], [middle, height * 0.05, 250])
+        time.sleep(A_MOMENT)
+        # Its own one: others take its place.
+        is_there = self._is_a_card(name)
+        self._go_home()
+        if is_there or not was_there:
+            raise prove.NotRun(f"{app} did not close in the apps switcher")
+        if looked:
+            self._open(app)
+            time.sleep(A_PAGE)
+            is_so = all(self.holds(asked, "") for asked in looked)
+            self._go_home()
+            if is_so:
+                raise prove.NotRun(f"what this looks for is already on the first page of {app}: it would say nothing")
+
+    def _open(self, app):
+        """In front, and what the phone says then."""
         self._state()
         answer = self.hand.ask("POST", "/v1/open", {"id": app})
         if answer.status == 404:
@@ -83,20 +109,14 @@ class Phone:
             raise prove.NotRun(f"{app} did not open: {check.told(answer)}")
         self._until(lambda state: state["app"]["id"] == app, f"{app} did not come to the front")
         time.sleep(A_MOMENT)
-        width, height = self._state()["size"]
-        middle = width / 2
-        # From the edge to the middle, and there for a while: the switcher, with that app in front of the others.
-        self._touch([middle, height - 2, 0], [middle, height * 0.6, 400], [middle, height * 0.6, 1300])
-        self._until(lambda state: (state["under"] or {}).get("id") == "*", "the apps switcher did not open")
-        time.sleep(A_MOMENT)
-        cards = self._names()
-        self._touch([middle, height / 2, 0], [middle, height * 0.05, 250])
-        time.sleep(A_MOMENT)
-        left = self._names()
+        return self._state()
+
+    def _go_home(self):
         self.hand.order("/v1/button", button="home")
         self._until(lambda state: state["app"]["id"] == check.HOME and not state["under"], "the home screen did not come")
-        if len(left) >= len(cards):
-            raise prove.NotRun(f"{app} did not close in the apps switcher")
+
+    def _is_a_card(self, name):
+        return any(name in label for label in self._names())
 
     def _touch(self, *points):
         self.hand.order("/v1/touch", fingers=[list(points)])
@@ -128,6 +148,39 @@ class Bench(prove.Bench):
     def __init__(self, args, *more):
         super().__init__(args, *more)
         self.phone = Phone(args.link)
+        #: Whether what is being run has been asked for: from then on, something may be done in the phone.
+        self.asked = False
+
+    def look(self, names):
+        """Besides, every app of each one: without one of them its recipe cannot be proven, and nothing is paid for it."""
+        for name in names:
+            try:
+                for app in dict.fromkeys(say["app"] for say in self.tasks[name]["say"]):
+                    self.phone.begin(app)
+            except prove.Shut as e:
+                print(f"left out: {name}: {e}", flush=True)
+                self.shut.add(name)
+            except (prove.NotRun, check.Wrong, OSError) as e:
+                sys.exit(f"nothing was run, because it would not count. {e}")
+        if not (left := [name for name in names if name not in self.shut]):
+            sys.exit("nothing was run: none of them has all its apps on this iPhone")
+        super().look(left)
+
+    def interrupted(self):
+        # Whoever has the phone wants it back.
+        self.halt("Interrupted: what was being done in the iPhone was stopped.", now=True)
+
+    def _can_repeat(self):
+        # What was asked for may be done, though nobody could say it: somebody would get the message twice.
+        return not self.asked
+
+    def _run(self, *what, **more):
+        self.asked = False
+        return super()._run(*what, **more)
+
+    def _ask(self, app, text):
+        self.asked = True
+        return super()._ask(app, text)
 
     def _as_given(self, recipe):
         # The app takes a phone for none of the systems of a computer.
@@ -140,19 +193,41 @@ class Bench(prove.Bench):
     def _do(self, task, say, its, given, folder, settings, debug_port, names):
         # Another number each time, so that the message of before is not taken for this one. The name of whoever has the phone is
         # only in what is asked for: what is written down may go to the repository.
-        words = {"code": random.randrange(1000, 10000), "me": self.args.me.get(task.get("me"), "")}
-        self.phone.begin(say["app"])
+        me = self.args.me.get(task.get("me"), "")
+        words = {"code": random.randrange(1000, 10000), "me": me}
+        # What is looked at is a pattern, and a name is not one.
+        looked = prove.fill(its["check"], {**words, "me": re.escape(me)})
+        self.phone.begin(say["app"], looked)
         # On Linux, its lock would be the one of the app that is installed.
         (folder / "run").mkdir(mode=0o700)
         env = dict(os.environ, XDG_DATA_HOME=str(folder / "data"), XDG_RUNTIME_DIR=str(folder / "run"))
         with contextlib.closing(self._open(folder, settings, env)) as app:
             names.update(self._known(app, given))
             end, note = self._answered(app, prove.fill(say["text"], words), settings)
-            looked = prove.fill(its["check"], words)
-            good, _ = prove.settled(lambda: (all(self.phone.holds(c, note) for c in looked), None))
+            good = self._came_out(looked, note)
             with contextlib.suppress(OSError):
                 (app.data / "last.jpg").write_bytes(app.ask("GET", "/screen"))
-        return {"check": good, "ok": good and end in ("finished", "answered"), "end": end, "note": note[:300]}
+        return {"check": good, "ok": good and end in ("finished", "answered"), "end": end, "note": without(me, note)[:300]}
+
+    def _came_out(self, looked, note):
+        """Whether it is so on the phone. What was done is done: a question without an answer is asked again."""
+        def seen():
+            try:
+                return all(self.phone.holds(c, note) for c in looked), None
+            except (check.Wrong, OSError) as e:
+                return False, e
+        for _ in range(3):
+            good, trouble = prove.settled(seen)
+            if not trouble:
+                return good
+        raise prove.NotRun(f"what came out could not be read on the iPhone: {trouble}")
+
+
+def without(me, note):
+    """What the app said, without the name of whoever has the phone, whole or in part."""
+    for name in (me, *me.split()):
+        note = re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", "{me}", note, flags=re.I) if len(name) > 2 else note
+    return note
 
 
 def options():
@@ -186,7 +261,7 @@ def choose(args, recipes, tasks):
         elif "public" in task and name not in args.only:
             print(f"left out: {name} is only run with its name in --only: {task['public']}")
         elif "me" in task and not args.me.get(task["me"]):
-            print(f'left out: {name} writes to somebody: --me "{task["me"]}=NAME"')
+            print(f'left out: {name} writes to somebody: --me "{task["me"]}=NAME"{", " * ("mine" in task)}{task.get("mine", "")}')
         else:
             chosen.append(recipe)
     return chosen

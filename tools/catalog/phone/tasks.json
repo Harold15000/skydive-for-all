@@ -21,7 +21,7 @@
    }
   ],
   "me": "WhatsApp",
-  "check": [{"app": "{app}", "shows": "{expect}"}]
+  "check": [{"app": "{app}", "shows": "{expect}"}, {"shows": "{me}"}]
  },
  "telegram-message": {
   "say": [
@@ -44,7 +44,10 @@
     "expect": "essai {code}"
    }
   ],
-  "check": [{"app": "{app}", "shows": "{expect}"}]
+  "check": [
+   {"app": "{app}", "shows": "{expect}"},
+   {"shows": "mensajes guardados|saved messages|messages enregistrés"}
+  ]
  },
  "instagram-message": {
   "say": [
@@ -68,7 +71,7 @@
    }
   ],
   "me": "Instagram",
-  "check": [{"app": "{app}", "shows": "{expect}"}]
+  "check": [{"app": "{app}", "shows": "{expect}"}, {"shows": "{me}"}]
  },
  "messenger-message": {
   "say": [
@@ -92,7 +95,7 @@
    }
   ],
   "me": "Messenger",
-  "check": [{"app": "{app}", "shows": "{expect}"}]
+  "check": [{"app": "{app}", "shows": "{expect}"}, {"shows": "{me}"}]
  },
  "gmail-write": {
   "say": [
@@ -116,6 +119,7 @@
    }
   ],
   "me": "Gmail",
+  "mine": "your own address, of the account that Gmail has there: it is known by what arrives",
   "check": [{"app": "{app}", "shows": "{expect}"}]
  },
  "social-post": {
@@ -181,7 +185,7 @@
     "expect": "La Vie en rose"
    }
   ],
-  "check": [{"app": "{app}", "shows": "{expect}"}]
+  "check": [{"app": "{app}", "shows": "{expect}"}, {"shows": "\\bpaus"}]
  },
  "watch-search": {
   "say": [
@@ -216,7 +220,7 @@
     "in": "es-ES",
     "text": "Busca la Agencia Espacial Europea en X.",
     "app": "com.atebits.Tweetie2",
-    "expect": "(agencia espacial|european space|esa)"
+    "expect": "agencia espacial europea|european space agency"
    },
    {"in": "en-US", "text": "Look for small balcony ideas on Pinterest.", "app": "pinterest", "expect": "balc"},
    {"in": "es-ES", "text": "Busca Telefónica en LinkedIn.", "app": "com.linkedin.LinkedIn", "expect": "telef[oó]nica"}
@@ -235,13 +239,13 @@
     "in": "en-US",
     "text": "Find a folding bike on Wallapop.",
     "app": "com.secondhanding.WallaPop",
-    "expect": "(bici|bike|plegable|folding)"
+    "expect": "plegable|folding"
    },
    {
     "in": "fr-FR",
     "text": "Cherche une veste en jean sur Vinted.",
     "app": "lt.manodrabuziai.fr",
-    "expect": "(veste|jean|chaqueta|vaquer)"
+    "expect": "(veste|chaqueta|cazadora).{0,30}(jean|vaquer|denim)"
    },
    {
     "in": "es-ES",
@@ -330,7 +334,7 @@
     "in": "es-ES",
     "text": "Busca el horario de la biblioteca de Alcalá en Google.",
     "app": "com.google.GoogleMobile",
-    "expect": "abierto|cerrado|abre|cierra"
+    "expect": "alcal[aá]"
    },
    {
     "in": "en-US",
