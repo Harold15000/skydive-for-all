@@ -120,6 +120,15 @@ fn have_moved(then: &Frame, now: &Frame, at: Point, window: Option<Rect>, pointe
     let own: Vec<Rect> = SIDES.into_iter().filter_map(|side| pieces(0, side).next()).filter(|p| !patch(was, *p).is_plain()).collect();
     let next = own.iter().filter_map(|piece| rows.next_like(*piece)).min();
     let far = next.map_or(ROW, |next| (f64::from(next) / point - 2.0 * OWN).min(ABOVE));
+    // A list moves above and below a row of its own. What has no other like it and is as it was on one of the two is what goes under a chat or
+    // over a log: the box to write in and its button.
+    let beyond = |way: f64| {
+        let [from, to] = [OWN, ABOVE].map(|away| y + way * away * point);
+        Rect { y: from.min(to), h: (ABOVE - OWN) * point, ..window }.intersection(&window)
+    };
+    if next.is_none() && SIDES.into_iter().any(|way| beyond(way).is_none_or(|there| rows.is_still(there))) {
+        return false;
+    }
     let says = |line: i32| SIDES.map(|side| look(line, side, &mut { UNKNOWN }));
     let mut unknown = UNKNOWN;
     let is_another = SIDES.into_iter().any(|way| {
@@ -485,6 +494,40 @@ mod tests {
             for (way, names) in ways.into_iter().filter(|(way, _)| tall.high < 200.0 || *way != "the wheel") {
                 let now = tall.list(names);
                 wrong.extend([FAR, there].iter().filter(|p| !tall.has_moved(&then, &now, **p)).map(|p| format!("{way}, {p:?}: {tall:?}")));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// The lines of a chat or of a log, `high` each, that go up when another one comes in. Under them, `gap` further down, a box with something
+    /// written and its button, that stay where they are.
+    fn chat(lines: std::ops::Range<i32>, high: f64, gap: f64) -> Bgra {
+        let mut image = Bgra::filled(1280, 720, 250, 250, 250);
+        for (i, line) in (0..).zip(lines.rev()).take(((UNDER - gap - 20.0) / high) as usize) {
+            letters(&mut image, (340.0, UNDER - gap - 12.0 - high * f64::from(i)), 420.0, line);
+        }
+        letters(&mut image, (340.0, UNDER - 6.0), 180.0, 500);
+        image.fill_rect(Rect::new(1120.0, UNDER - 12.0, 80.0, 24.0), 200, 90, 60);
+        letters(&mut image, (1135.0, UNDER - 6.0), 50.0, 77);
+        image
+    }
+
+    /// How far down the box is.
+    const UNDER: f64 = 640.0;
+
+    /// Somebody writes while the model thinks, and what it was going to press is still the button to send it.
+    #[test]
+    fn what_is_under_a_chat_is_not_one_of_its_lines() {
+        let mut wrong = Vec::new();
+        for (high, gap, more) in [18.0, 24.0, 44.0].into_iter().flat_map(|h| [16.0, 24.0, 34.0].map(|gap| (h, gap, 1)).into_iter().chain([(h, 20.0, 3)])) {
+            let [then, now] = [0, more].map(|more| Frame::from_capture(chat(1..40 + more, high, gap), DISPLAY, 1.0));
+            let k = f64::from(then.image.width) / DISPLAY.w;
+            for (on, x) in [("the button", 1160.0), ("the box", 700.0), ("what is written", 420.0)] {
+                for pointer in [FAR, Some(Point::new(500.0, UNDER)), Some(Point::new(x, UNDER)), None] {
+                    if have_moved(&then, &now, Point::new(x * k, UNDER * k), None, || pointer) {
+                        wrong.push(format!("{on}, {pointer:?}: lines of {high}, {gap} over it, {more} more"));
+                    }
+                }
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
