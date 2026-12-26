@@ -168,9 +168,9 @@ store them. On hold, nothing leaves. If you give it files or a service of your o
 no other server, no telemetry and no automatic update.
 
 **What stays.** Your API key, your settings, what it learned and those orders of the last two days are in one folder.
-`skydive-for-all ctl forget` deletes the orders, and with `memory = no` they are never on the disk. Logs have times, sizes, positions
-on the screen, the shortcuts that it presses and the names of the apps that it opens, never what you say, type or see. On Windows the
-API key is encrypted for your user; on macOS and Linux it is a file that only your user can read.
+`skydive-for-all ctl forget` deletes the orders, those for an iPhone too, and with `memory = no` they are never on the disk. Logs have
+times, sizes, positions on the screen, the shortcuts that it presses and the names of the apps that it opens, never what you say, type
+or see. On Windows the API key is encrypted for your user; on macOS and Linux it is a file that only your user can read.
 
 **What it refuses.** It does not act on the usual password managers, on sign-in windows or on a locked session, nor on the apps and
 shortcuts that you [block](docs/CONFIGURATION.md#safety): if your password manager is not a usual one, put it there. On Windows and
