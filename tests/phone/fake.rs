@@ -37,6 +37,23 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+/// The tests keep many made-up servers open at once: more files than the 256 that a Mac gives a process, or the 1024 of
+/// many Linux. Without them, connections fail and some test waits for ever.
+pub fn more_files() {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        // SAFETY: two calls of the system, with a structure of its own size.
+        ONCE.call_once(|| unsafe {
+            let mut limit: libc::rlimit = std::mem::zeroed();
+            if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) == 0 && limit.rlim_cur < 8192 {
+                limit.rlim_cur = limit.rlim_max.min(8192);
+                libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
+            }
+        });
+    }
+}
+
 pub const HOME: &str = "com.apple.springboard";
 pub const SETTINGS: &str = "com.apple.Preferences";
 pub const SAFARI: &str = "com.apple.mobilesafari";
@@ -1991,6 +2008,7 @@ pub struct Fake {
 impl Fake {
     /// In a free port of 127.0.0.1, with a token of its own and the home screen in front.
     pub fn start() -> Arc<Fake> {
+        more_files();
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("there is a free port");
         let port = listener.local_addr().expect("it has just been given").port();
         // Each one is born with other numbers.
@@ -2116,8 +2134,12 @@ impl Fake {
     pub fn unplug(&self) {
         let Some(door) = lock(&self.door).take() else { return };
         self.hand.is_plugged.store(false, Ordering::SeqCst);
-        // It is waiting for somebody to come.
-        let _ = TcpStream::connect((Ipv4Addr::LOCALHOST, self.port));
+        // It is waiting for somebody to come. With many tests at once a connection can fail for lack of files (a Mac
+        // lets a process have 256): again, until it has left.
+        while !door.is_finished() {
+            let _ = TcpStream::connect((Ipv4Addr::LOCALHOST, self.port));
+            sleep(5.0);
+        }
         let _ = door.join();
         for open in lock(&self.hand.open).iter() {
             let _ = open.stream.shutdown(Shutdown::Both);

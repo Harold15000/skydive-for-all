@@ -25,6 +25,23 @@ pub struct Seen {
     pub open: Arc<AtomicUsize>,
 }
 
+/// The tests keep many made-up servers open at once: more files than the 256 that a Mac gives a process, or the 1024 of
+/// many Linux. Without them, connections fail and some test waits for ever.
+pub fn more_files() {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        // SAFETY: two calls of the system, with a structure of its own size.
+        ONCE.call_once(|| unsafe {
+            let mut limit: libc::rlimit = std::mem::zeroed();
+            if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) == 0 && limit.rlim_cur < 8192 {
+                limit.rlim_cur = limit.rlim_max.min(8192);
+                libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
+            }
+        });
+    }
+}
+
 pub struct Fake {
     /// `http://127.0.0.1:PUERTO/v1`
     pub base: String,
@@ -35,6 +52,7 @@ pub struct Fake {
 impl Fake {
     /// `sockets: false` rejects WebSockets with a 404, like a server that does not support them.
     pub fn start(sockets: bool, script: impl Fn(&Value) -> Vec<Value> + Send + Sync + 'static) -> Fake {
+        more_files();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let seen = Seen::default();
