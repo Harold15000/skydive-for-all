@@ -45,7 +45,7 @@ gmail-write|Escreve um e-mail no Gmail para o professor
 gmail-write|Scrivi una mail con Gmail all'idraulico
 
 social-post|Publica en X que el tren de las ocho va con retraso
-social-post|Pon un tuit que diga que mañana cerramos
+-|Pon un tuit que diga que mañana cerramos
 social-post|Publica en Threads que ya está abierto el plazo
 social-post|Post on X that the shop opens at ten
 social-post|Tweet that we are live in five minutes
@@ -407,15 +407,15 @@ gmail-write|je voudrais envoyer un mail à mon assureur avec Gmail pour déclare
 gmail-write|mit Gmail bitte eine Mail an die Hausverwaltung, im Treppenhaus ist schon wieder das Licht kaputt
 gmail-write|pelo Gmail manda um e-mail ao Vasco a perguntar se agosto lhe dá jeito para as férias
 gmail-write|mi scrivi una mail alla segreteria con Gmail? devo disdire la visita di mercoledì
-social-post|pon en Twitter que vaya golazo acaba de meter Lamine
+-|pon en Twitter que vaya golazo acaba de meter Lamine
 social-post|publícame esto en Threads, hoy he corrido mis primeros 10 kilómetros
-social-post|quiero soltar un tuit en X que diga que las entradas han volado en cinco minutos
+-|quiero soltar un tuit en X que diga que las entradas han volado en cinco minutos
 social-post|tweet on X that the trains are a mess again this morning
-social-post|put this on Threads, my sourdough finally worked
-social-post|balance sur Twitter que le concert de ce soir était complètement dingue
-social-post|setz mal einen Post auf Threads ab, guten Morgen aus dem verschneiten Leipzig
+-|put this on Threads, my sourdough finally worked
+-|balance sur Twitter que le concert de ce soir était complètement dingue
+-|setz mal einen Post auf Threads ab, guten Morgen aus dem verschneiten Leipzig
 social-post|posta no X que caiu a luz de novo aqui no bairro
-social-post|condividi un post su Threads con scritto finalmente è arrivata la primavera
+-|condividi un post su Threads con scritto finalmente è arrivata la primavera
 youtube-play|ponme en YouTube Hijo de la Luna de Mecano
 youtube-play|YouTube, el vídeo ese del gato que toca el piano
 youtube-play|reproduce en YouTube una clase de yoga para la espalda de esas de media hora
@@ -631,15 +631,15 @@ gmail-write|fais un mail au syndic avec Gmail pour dire que l'ascenseur est enco
 gmail-write|eine Mail über Gmail an Frau Petersen ich muss den Termin am Montag leider absagen
 gmail-write|preciso de enviar um e-mail pelo Gmail ao Rodrigo a dizer que o contrato segue assinado amanhã
 gmail-write|apri Gmail e manda due righe all'avvocato Conti per chiedergli a che punto è la pratica
-social-post|pon en Twitter que por fin ha dejado de llover en Santander y que ya era hora
-social-post|cuelga esto en Threads hoy he corrido mis primeros 10 kilómetros y sigo viva
-social-post|escribe un tuit en X que diga vaya partidazo el de anoche todavía no me lo creo
+-|pon en Twitter que por fin ha dejado de llover en Santander y que ya era hora
+-|cuelga esto en Threads hoy he corrido mis primeros 10 kilómetros y sigo viva
+-|escribe un tuit en X que diga vaya partidazo el de anoche todavía no me lo creo
 social-post|tweet this on X the new ramen place on Dock Street is worth every penny
-social-post|can you stick something on Threads for me it should say decaf is just sad bean water
-social-post|balance sur Twitter que le métro est encore en rade et que c'est la troisième fois cette semaine
-social-post|mach mal einen Post auf Threads erster Schnee in Leipzig und ich natürlich ohne Handschuhe
+-|can you stick something on Threads for me it should say decaf is just sad bean water
+-|balance sur Twitter que le métro est encore en rade et que c'est la troisième fois cette semaine
+-|mach mal einen Post auf Threads erster Schnee in Leipzig und ich natürlich ohne Handschuhe
 social-post|posta aí no X que o show de ontem foi o melhor do ano sem discussão
-social-post|metti su Threads oggi ho finito di scrivere il mio primo romanzo e sto ancora tremando
+-|metti su Threads oggi ho finito di scrivere il mio primo romanzo e sto ancora tremando
 youtube-play|ponme en YouTube algún vídeo de cómo arreglar una cisterna que pierde agua
 youtube-play|YouTube el videoclip de Despechá
 youtube-play|quiero ver a Bluey en YouTube porfa porfa
@@ -867,14 +867,14 @@ gmail-write|me haces un mail en gmail para el casero Don Eusebio que la caldera 
 gmail-write|gmail Simone at the gym and tell them I won't be renewing in January
 gmail-write|escreve um email no Gmail para a doutora Leonor a pedir a segunda via da receita
 social-post|publica en twitter que el metro lleva media hora parado y nadie dice nada
-social-post|pon un tuit que ponga por fin he aprobado el práctico a la quinta
-social-post|en threads quiero soltar que las torrijas deberían venderse todo el año
+-|pon un tuit que ponga por fin he aprobado el práctico a la quinta
+-|en threads quiero soltar que las torrijas deberían venderse todo el año
 social-post|tweet this the sunset over the car park was weirdly beautiful tonight
 social-post|I want to post on Threads asking if anyone else's sourdough just refuses to rise
 social-post|poste sur X que la boulangerie de ma rue a enfin rouvert
-social-post|hau auf Threads raus dass Montage abgeschafft gehören
+-|hau auf Threads raus dass Montage abgeschafft gehören
 social-post|posta no X que hoje o mar estava um espelho
-social-post|metti un post su Threads con scritto cercasi quarto per calcetto giovedì sera
+-|metti un post su Threads con scritto cercasi quarto per calcetto giovedì sera
 youtube-play|ponme en youtube cómo se cambia la rueda de una bici
 youtube-play|quiero ver vídeos de gatos cayéndose en el tubo ese youtube vamos
 youtube-play|throw on a YouTube video of someone restoring an old rusty knife

@@ -1666,39 +1666,80 @@ mod tests {
         lost.map(|(found, _, what)| format!("{what} finds {found:?}")).collect()
     }
 
-    /// Nor does it go to anybody else: that is in `requests.txt`.
+    /// Only with one of the words that say so: it is for everybody to see.
     #[test]
     fn who_asks_to_publish_finds_how() {
         assert_eq!(lost("social-post", &[
             "Post good morning everyone on X",
-            "Write on X that we're closed on Monday",
-            "Put on Twitter that we're closed on Monday",
-            "Share on Threads that we're closed on Monday",
+            "Publish on Threads that we're closed on Monday",
             "Open X and post that we're closed",
-            "Write a post on Threads about the fair",
+            "Post a tweet saying that we're closed",
             "Tweet it was a great day",
             "Publica en X que cerramos el lunes",
-            "Escribe en X que cerramos el lunes",
-            "Pon en Twitter que cerramos el lunes",
-            "Comparte en Threads que cerramos el lunes",
-            "Pon un tuit que diga hola a todos",
-            "Haz un tuit para anunciar que abrimos el sábado",
+            "Postea en Threads que cerramos el lunes",
+            "Publica un tuit diciendo que cerramos el lunes",
+            "Tuitea que abrimos el sábado",
+            "Publica en X que mañana a las nueve abrimos",
             "Abre X y publica que cerramos",
-            "Écris sur X que nous sommes fermés lundi",
-            "Mets sur Twitter qu'on est fermés lundi",
-            "Fais un tweet pour dire bonjour à tous",
-            "Fais un tweet à propos de la foire",
+            "Publie sur X que nous sommes fermés lundi",
+            "Tweete bonne année à tous",
             "Ouvre X et publie que nous sommes fermés",
-            "Schreib auf X, dass wir am Montag zu haben",
+            "Poste auf X, dass wir am Montag zu haben",
             "Kannst du auf X posten, dass wir am Montag zu haben",
             "Öffne X und poste, dass wir zu haben",
-            "Escreve no X que fechamos na segunda",
-            "Faz um tweet a dizer que fechamos na segunda",
-            "Faz um tweet para o aniversário da loja",
+            "Publica no X que fechamos na segunda",
             "Abre o X e publica que fechamos",
-            "Scrivi su X che lunedì siamo chiusi",
-            "Metti su Twitter che lunedì siamo chiusi",
+            "Pubblica su X che lunedì siamo chiusi",
             "Apri X e pubblica che siamo chiusi",
+        ]), Vec::<String>::new());
+    }
+
+    /// Nor who takes it back.
+    #[test]
+    fn who_only_wants_a_tweet_written_or_reads_them_does_not_publish() {
+        assert_eq!(lost("-", &[
+            "Write a tweet about the fair",
+            "Haz un tuit para anunciar que abrimos el sábado",
+            "Fais un tweet pour dire bonjour à tous",
+            "Schreib auf X, dass wir am Montag zu haben",
+            "Faz um tweet a dizer que fechamos na segunda",
+            "Metti su Twitter che lunedì siamo chiusi",
+            "Open ChatGPT and write a tweet about my bakery",
+            "Escribe un tuit sobre la feria en Notion",
+            "Ponme lo que dicen en Twitter del partido",
+            "Comparte lo que acabo de ver en Twitter con Ana",
+            "Share that thing I saw on Twitter with Ana",
+            "Mets-moi ce qu'ils disent sur Twitter du match",
+            "Tuits sobre el terremoto de ayer",
+            // It would be published now.
+            "Publica en X mañana a las nueve que abrimos",
+            "Post on X tomorrow at nine that we open",
+            "Post on X that we're closed, cancel that",
+            "Post on X that we're closed actually don't",
+            "Pubblica su X che chiudiamo anzi no",
+        ]), Vec::<String>::new());
+    }
+
+    #[test]
+    fn who_leaves_it_unread_or_unsent_or_takes_it_back_writes_to_nobody() {
+        assert_eq!(lost("-", &[
+            "Leave Ana's message on WhatsApp unread",
+            "Deja el mensaje de Ana en WhatsApp sin leer",
+            "Laisse le message de Julie non lu sur WhatsApp",
+            "Deixa a mensagem da Rita no WhatsApp por ler",
+            "Lascia il messaggio di Giulia su WhatsApp non letto",
+            "Leave Ana's message on Messenger for later",
+            "Deja el mensaje de Ana en Instagram sin leer",
+            "Write Ana a message on Instagram but leave it unsent",
+            "Escribe un mensaje a Ana por Instagram y enséñamelo",
+            "Escribe un mensaje a Ana por Instagram y ya lo mando yo",
+            "Text Ana on Instagram never mind",
+            "Text Ana on Instagram, no, make that Telegram",
+            "Escribe a Ana por Instagram bueno déjalo",
+            // Nor is it to write about it, or in another place.
+            "Escribe en la nota que Ana me habla por Instagram",
+            "Schreib einen Artikel über Instagram",
+            "Sag mir Bescheid wenn Lena auf WhatsApp schreibt",
         ]), Vec::<String>::new());
     }
 
@@ -1718,7 +1759,16 @@ mod tests {
             "Scrivi a Giulia su WhatsApp videochiamata alle cinque",
             "Schreib Lena auf WhatsApp Videoanruf um fünf",
             "Sag Lena per WhatsApp geh auf die rechte Seite",
+            // Before the name of the app, or with no «to» before the one of whoever it is for.
+            "Open WhatsApp and tell Ana to turn the volume down",
+            "Open WhatsApp and tell the plumber the tap is to the left of the door",
+            "Send my wife a WhatsApp I'm on my way back to the car",
+            "Tell my son to turn the volume down on WhatsApp",
+            "Dile a mi hijo que baje el volumen por WhatsApp",
+            "Mándale un WhatsApp a Ana para una videollamada mañana",
+            "Sag Lena per WhatsApp Bescheid wenn das Paket da ist",
         ]), Vec::<String>::new());
+        assert_eq!(lost("gmail-write", &["Écris à Julie sur Gmail de ne pas venir demain"]), Vec::<String>::new());
     }
 
     #[test]

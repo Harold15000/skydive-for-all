@@ -4395,16 +4395,16 @@ social-post|Tweet that the road to the beach is closed
 social-post|Publish a post on Threads saying thanks to everybody who came
 social-post|Publica en Twitter que hemos llegado a los mil socios
 social-post|Tuitea que esta noche hay luna llena
-social-post|Pon un tuit diciendo que el perro ya ha aparecido
+-|Pon un tuit diciendo que el perro ya ha aparecido
 social-post|Publica en Threads que el taller empieza el lunes
 social-post|Publie sur X que la boutique rouvre lundi
-social-post|Écris un tweet pour dire que le marché est annulé
+-|Écris un tweet pour dire que le marché est annulé
 social-post|Poste auf X, dass der Laden morgen zu ist
-social-post|Schreib einen Tweet, dass wir gewonnen haben
+-|Schreib einen Tweet, dass wir gewonnen haben
 social-post|Publica no X que a feira mudou para sábado
 social-post|Posta no Threads que hoje tem música ao vivo
 social-post|Pubblica su X che domani la biblioteca è chiusa
-social-post|Scrivi un tweet per dire che il concerto è rimandato
+-|Scrivi un tweet per dire che il concerto è rimandato
 -|Read me the latest tweets from the weather service
 -|Borra mi último tuit
 -|Reply to Ana's tweet saying that I agree
@@ -4847,14 +4847,14 @@ gmail-write|me haces un mail en gmail para el casero Don Eusebio que la caldera 
 gmail-write|gmail Simone at the gym and tell them I won't be renewing in January
 gmail-write|escreve um email no Gmail para a doutora Leonor a pedir a segunda via da receita
 social-post|publica en twitter que el metro lleva media hora parado y nadie dice nada
-social-post|pon un tuit que ponga por fin he aprobado el práctico a la quinta
-social-post|en threads quiero soltar que las torrijas deberían venderse todo el año
+-|pon un tuit que ponga por fin he aprobado el práctico a la quinta
+-|en threads quiero soltar que las torrijas deberían venderse todo el año
 social-post|tweet this the sunset over the car park was weirdly beautiful tonight
 social-post|I want to post on Threads asking if anyone else's sourdough just refuses to rise
 social-post|poste sur X que la boulangerie de ma rue a enfin rouvert
-social-post|hau auf Threads raus dass Montage abgeschafft gehören
+-|hau auf Threads raus dass Montage abgeschafft gehören
 social-post|posta no X que hoje o mar estava um espelho
-social-post|metti un post su Threads con scritto cercasi quarto per calcetto giovedì sera
+-|metti un post su Threads con scritto cercasi quarto per calcetto giovedì sera
 youtube-play|ponme en youtube cómo se cambia la rueda de una bici
 youtube-play|quiero ver vídeos de gatos cayéndose en el tubo ese youtube vamos
 youtube-play|throw on a YouTube video of someone restoring an old rusty knife
@@ -5546,54 +5546,54 @@ wallapop-search|estou à procura de uma bicicleta no Wallapop
 -|Publica no X que fechamos. Não, deixa pra lá
 -|Pubblica su X che siamo chiusi. No, lascia stare
 social-post|Publica en X que cerramos el lunes
-social-post|Escribe en X que cerramos el lunes
-social-post|Pon en Twitter que cerramos el lunes
-social-post|Comparte en Threads que cerramos el lunes
-social-post|Pon un tuit que diga hola a todos
-social-post|Haz un tuit sobre la feria
+-|Escribe en X que cerramos el lunes
+-|Pon en Twitter que cerramos el lunes
+-|Comparte en Threads que cerramos el lunes
+-|Pon un tuit que diga hola a todos
+-|Haz un tuit sobre la feria
 social-post|Abre X y publica que cerramos
 social-post|Tuitea buenos días a todos
-social-post|Pon un post en Threads sobre la feria
-social-post|Write on X that we're closed on Monday
-social-post|Put on Twitter that we're closed on Monday
-social-post|Share on Threads that we're closed on Monday
+-|Pon un post en Threads sobre la feria
+-|Write on X that we're closed on Monday
+-|Put on Twitter that we're closed on Monday
+-|Share on Threads that we're closed on Monday
 social-post|Post good morning everyone on X
 social-post|Tweet good morning everyone
 social-post|Open X and post that we're closed
-social-post|Write a post on Threads about the fair
+-|Write a post on Threads about the fair
 social-post|Post to X: we are closed on Monday
-social-post|Écris sur X que nous sommes fermés lundi
-social-post|Mets sur Twitter qu'on est fermés lundi
-social-post|Fais un tweet pour dire bonjour à tous
+-|Écris sur X que nous sommes fermés lundi
+-|Mets sur Twitter qu'on est fermés lundi
+-|Fais un tweet pour dire bonjour à tous
 social-post|Ouvre X et publie que nous sommes fermés
 social-post|Tweete bonne année à tous
-social-post|Schreib auf X, dass wir am Montag zu haben
+-|Schreib auf X, dass wir am Montag zu haben
 social-post|Kannst du auf X posten, dass wir am Montag zu haben
-social-post|Mach einen Post auf Threads über das Fest
+-|Mach einen Post auf Threads über das Fest
 social-post|Twittere guten Morgen an alle
 social-post|Öffne X und poste, dass wir zu haben
-social-post|Escreve no X que fechamos na segunda
-social-post|Faz um tweet a dizer que fechamos na segunda
+-|Escreve no X que fechamos na segunda
+-|Faz um tweet a dizer que fechamos na segunda
 social-post|Abre o X e publica que fechamos
-social-post|Partilha no Threads que fechamos na segunda
-social-post|Scrivi su X che lunedì siamo chiusi
-social-post|Fai un tweet per dire che lunedì siamo chiusi
+-|Partilha no Threads que fechamos na segunda
+-|Scrivi su X che lunedì siamo chiusi
+-|Fai un tweet per dire che lunedì siamo chiusi
 social-post|Apri X e pubblica che siamo chiusi
-social-post|Metti su Twitter che lunedì siamo chiusi
-social-post|Haz un tuit para anunciar que abrimos el sábado
-social-post|Haz un tuit para dar las gracias a todos
-social-post|Fais un tweet à propos de la foire
-social-post|Faz um tweet para o aniversário da loja
+-|Metti su Twitter che lunedì siamo chiusi
+-|Haz un tuit para anunciar que abrimos el sábado
+-|Haz un tuit para dar las gracias a todos
+-|Fais un tweet à propos de la foire
+-|Faz um tweet para o aniversário da loja
 social-post|Tweet it was a great day
 social-post|Post on X it was a great day
 social-post|Twittere wie schön das Fest war
-social-post|Haz un tuit con lo de la feria
-social-post|Escribe un tuit que diga que hoy abrimos
+-|Haz un tuit con lo de la feria
+-|Escribe un tuit que diga que hoy abrimos
 social-post|Tuitea que ya tenemos los documentos
 social-post|Post on X: the document is ready
-social-post|Write a tweet about the fair and post it
-social-post|Fai un tweet sulla fiera
-social-post|Mach einen Tweet über das Fest
+-|Write a tweet about the fair and post it
+-|Fai un tweet sulla fiera
+-|Mach einen Tweet über das Fest
 social-post|Publica en Threads que mi jefe me ha escrito
 
 # A message goes by the app that was named, and only if it is a message. What there is of mine in a shop is not a search.

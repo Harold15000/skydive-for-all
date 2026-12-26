@@ -124,7 +124,7 @@ const INSTEAD: &[&[&str]] = &[
 const TAKEN_BACK: &[&[&str]] = &[
     &["no", "wait"], &["no", "better"], &["no", "actually"], &["actually", "no"], &["scratch", "that"], &["on", "second", "thought"],
     &["no", "espera"], &["no", "mejor"], &["bueno", "no"], &["nao", "espera"], &["nao", "melhor"], &["no", "aspetta"], &["no", "meglio"],
-    &["non", "attends"], &["non", "plutot"], &["nein", "warte"], &["nein", "lieber"],
+    &["non", "attends"], &["non", "plutot"], &["nein", "warte"], &["nein", "lieber"], &["no", "make", "that"],
 ];
 
 /// Before one of these, «nicht» only says how much: «nicht zu teuer», «nicht so laut».
@@ -151,7 +151,7 @@ const ASKED_OF_THEM: &[&str] = &[
 ];
 
 /// Before the name of who is told something.
-const TO: &[&str] = &["to", "a", "al", "an", "au", "aux", "ao", "aos", "pra", "pro", "para", "ad", "allo", "alla", "agli", "alle", "ai"];
+const TO: &[&str] = &["to", "a", "al", "an", "au", "aux", "ao", "aos", "pra", "pro", "para", "ad", "all", "allo", "alla", "agli", "alle", "ai"];
 
 /// How many words that count can be in it.
 const MOST_OF_A_NAME: usize = 3;
@@ -462,8 +462,10 @@ impl Said {
             let next = self.counted.partition_point(|&place| place <= at);
             let before = self.counted[..next].iter().rfind(|&&place| place < at && goes_after);
             let is_dictated = |it: usize| self.all[it..at].iter().any(|w| SAYING.contains(&w.as_str()));
+            // «Écris à Julie sur Gmail de ne pas venir».
+            let is_app = |it: usize| PLACES.contains(&self.all[it].as_str());
             self.counted.get(next).is_some_and(|&next| self.is_together(at + 1..=next) && is_verb(next))
-                || before.is_some_and(|&it| self.is_together(it + 1..=at) && is_verb(it) && !is_dictated(it))
+                || before.is_some_and(|&it| self.is_together(it + 1..=at) && is_verb(it) && !is_app(it) && !is_dictated(it))
         })
     }
 
@@ -485,15 +487,21 @@ impl Said {
     }
 
     /// Where what somebody is told begins, in an order whose words go from one place to another: after their name, which is
-    /// between them (`is_named`, if the phrase says so) or follows them. At the end of all, if it does not say who it is for.
+    /// between them (`is_named`, if the phrase says so) or follows them.
     fn told(&self, first: usize, last: usize, is_named: bool) -> usize {
-        let is_to = |mut places: std::ops::Range<usize>| places.any(|place| TO.contains(&self.all[place].as_str()));
-        // Not the «a» of «a WhatsApp».
-        if is_named || is_to(first + 1..last.saturating_sub(1)) {
+        // After the next word that counts: whoever is told, or what is moved.
+        let after = |place: usize| self.counted.get(self.counted.partition_point(|&at| at <= place)).map_or(self.all.len(), |next| next + 1);
+        if is_named {
             return last + 1;
         }
-        let next = self.counted.get(self.counted.partition_point(|&place| place <= last)).copied();
-        next.filter(|&next| is_to(last + 1..next)).map_or(self.all.len(), |next| next + 1)
+        // Not the «a» of «a WhatsApp».
+        let to = (first + 1..last.saturating_sub(1)).find(|&place| TO.contains(&self.all[place].as_str()));
+        match to {
+            Some(to) => after(to).min(last + 1),
+            // «WhatsApp Web to the left»: what follows its name is not somebody.
+            None if first == last => self.all.len(),
+            None => after(last),
+        }
     }
 
     /// The words of the order that goes from one place to another, up to what is dictated.
