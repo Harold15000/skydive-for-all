@@ -471,18 +471,18 @@ class TheLook(OnAPhone):
         bench.look([RECIPE["name"]])
         self.assertEqual((kept / "last.jpg").read_text(encoding="utf-8"), "the one that counts")
 
-    def test_a_recipe_without_all_its_apps_is_left_out_before_paying(self):
+    def test_a_recipe_is_tested_with_the_apps_that_are_there(self):
+        # Nobody has all the ones where a film can be looked for.
         for apps in ([CHAT, "com.example.nobody"], ["com.example.nobody", CHAT]):
             with self.subTest(apps):
                 self.fake.did.clear()
-                self.write([RECIPE, {**RECIPE, "name": "other", "when": "another"}])
-                tasks = prove.load(self.tasks)
-                tasks[RECIPE["name"]]["say"] = [{**tasks["other"]["say"][0], "app": app} for app in apps]
-                prove.save(self.tasks, tasks)
-                said, _ = self.main("--runs=1", "--arms=with")
-                self.assertIn("left out: chat-message: com.example.nobody is not on this iPhone", said)
-                runs = [run["recipe"] for run in prove.lines_of(self.work / "prove/runs.jsonl")]
-                self.assertEqual(set(runs), {"other"})
+                self.write([RECIPE], say=[{**self.task()["say"][0], "app": app} for app in apps])
+                said, _ = self.main("--runs=2", "--arms=with")
+                self.assertIn("chat-message: tested without com.example.nobody, which is not on this iPhone", said)
+                runs = prove.lines_of(self.work / "prove/runs.jsonl")[-2:]
+                self.assertEqual([(run["turn"], run["ok"]) for run in runs], [(0, True), (1, True)])
+                opened = [body["id"] for path, body in self.fake.did if path == "/v1/open"]
+                self.assertEqual(opened.count("com.example.nobody"), 1, "it is known before anything is asked for")
 
     def test_with_none_of_the_apps_nothing_is_run(self):
         self.fake.apps.discard(CHAT)
@@ -543,6 +543,9 @@ class WhatComesOut(OnAPhone):
             for turn in range(3):
                 run = record.run(RECIPE["name"], with_it, turn)
                 assert run["ok"], run
+        self.fewer()
+
+    def fewer(self):
         runs = prove.lines_of(self.work / "prove/runs.jsonl")
         (self.work / "prove/runs.jsonl").write_text(
             "".join(json.dumps({**r, "requests": 2 if r["with"] else 4}) + "\n" for r in runs), encoding="utf-8")
@@ -557,6 +560,19 @@ class WhatComesOut(OnAPhone):
         self.assertEqual([p["system"] for p in recipe["proof"]], ["iphone"])
         self.assertLessEqual({"systems", "not_on", "why"} & set(recipe), set())
         self.assertEqual(prove.load(self.pending)["recipes"], [])
+
+    def test_the_apps_that_were_not_there_are_written_down(self):
+        self.write([RECIPE], say=[{**self.task()["say"][0], "app": app} for app in (CHAT, "com.example.nobody")])
+        self.main("--runs=3")
+        self.fewer()
+        # The iPhone is not needed any more, and what it did not have is still known.
+        said, code = self.main("--runs=0", "--write")
+        self.assertIn("proven chat-message", said)
+        (recipe,), task = prove.load(self.catalog)["recipes"], prove.load(self.tasks)[RECIPE["name"]]
+        proof, = recipe["proof"]
+        self.assertEqual(proof["missing"], ["com.example.nobody"])
+        self.assertEqual(proof["task"], prove.mark(None, phone.here(task, proof["missing"])))
+        self.assertNotEqual(proof["task"], prove.mark(None, task))
 
     def test_what_somebody_saw_in_its_picture_counts_more_than_what_was_read(self):
         self.three()
@@ -649,9 +665,9 @@ class OwnFiles(unittest.TestCase):
     def test_the_proof_is_of_what_there_is_now(self):
         tasks = prove.load(phone.ITS["TASKS"])
         for recipe in prove.load(phone.ITS["CATALOG"])["recipes"]:
-            marks = [(p["recipe"], p["task"]) for p in recipe["proof"]]
-            task = tasks[recipe["name"]]
-            self.assertEqual(marks, [(prove.mark(recipe, task), prove.mark(None, task))] * len(marks), recipe["name"])
+            for proof in recipe["proof"]:
+                task = phone.here(tasks[recipe["name"]], proof.get("missing", []))
+                self.assertEqual((proof["recipe"], proof["task"]), (prove.mark(recipe, task), prove.mark(None, task)), recipe["name"])
 
 
 if __name__ == "__main__":

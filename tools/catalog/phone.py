@@ -45,6 +45,8 @@ OF_A_CHECK = {"app", "shows", "top", "answer"}
 TO_MOVE, A_MOMENT, A_PAGE = 10, 0.6, 2.5
 #: How much of the screen is its top, where a chat says who it is with. The rows of the other ones begin under it.
 TOP = 0.2
+#: In the work folder, the apps of each recipe that the iPhone did not have.
+MISSING = "missing.json"
 #: What is told of a run that ended as it began, in an app that opens where it was left: it was done, or it was not.
 SAME = "what it looks for was there before it began, and nothing else says that it was done: if its picture does, --good RUN"
 
@@ -186,19 +188,31 @@ class Bench(prove.Bench):
         self.asked = False
 
     def look(self, names):
-        """Besides, every app of each one: without one of them its recipe cannot be proven, and nothing is paid for it."""
+        """Besides, every app of each one. Few people have them all: a recipe is tested with the ones that are there, which is written
+        down, and nothing is paid for one without any of its apps."""
+        missing = {}
         for name in names:
-            try:
-                for app in dict.fromkeys(say["app"] for say in self.tasks[name]["say"]):
-                    self.phone.begin(app)
-            except prove.Shut as e:
-                print(f"left out: {name}: {e}", flush=True)
+            missing[name] = [app for app in dict.fromkeys(say["app"] for say in self.tasks[name]["say"]) if not self._is_there(app)]
+            self.tasks[name] = here(self.tasks[name], missing[name])
+            if not self.tasks[name]["say"]:
+                print(f"left out: {name}: {', '.join(missing[name])} is not on this iPhone", flush=True)
                 self.shut.add(name)
-            except (prove.NotRun, check.Wrong, OSError) as e:
-                sys.exit(f"nothing was run, because it would not count. {e}")
+            elif missing[name]:
+                print(f"{name}: tested without {', '.join(missing[name])}, which is not on this iPhone", flush=True)
+        kept = self.args.work / MISSING
+        prove.save(kept, {**(prove.load(kept) if kept.exists() else {}), **missing})
         if not (left := [name for name in names if name not in self.shut]):
             sys.exit("nothing was run: none of them has all its apps on this iPhone")
         super().look(left)
+
+    def _is_there(self, app):
+        try:
+            self.phone.begin(app)
+        except prove.Shut:
+            return False
+        except (prove.NotRun, check.Wrong, OSError) as e:
+            sys.exit(f"nothing was run, because it would not count. {e}")
+        return True
 
     def interrupted(self):
         # Whoever has the phone wants it back.
@@ -266,6 +280,11 @@ class Bench(prove.Bench):
         raise prove.NotRun(f"what came out could not be read on the iPhone: {trouble}")
 
 
+def here(task, missing):
+    """What of a task can be asked for on an iPhone without those apps. It is another one, and its runs say so in their mark."""
+    return {**task, "say": [say for say in task["say"] if say["app"] not in missing], "missing": sorted(missing)} if missing else task
+
+
 def whole(name):
     """The pattern of that name, and not of a longer word that it is in."""
     return rf"(?<!\w){re.escape(name)}(?!\w)"
@@ -303,6 +322,9 @@ def options():
 
 def choose(args, recipes, tasks):
     """The ones that can be tested without surprises for whoever has the phone."""
+    if args.runs == 0 and (kept := args.work / MISSING).exists():
+        # What was tested is looked at, and the phone may not be here any more.
+        tasks.update({name: here(tasks[name], missing) for name, missing in prove.load(kept).items() if name in tasks})
     chosen = []
     for recipe in prove.choose(args, recipes, tasks):
         name, task = recipe["name"], tasks[recipe["name"]]
