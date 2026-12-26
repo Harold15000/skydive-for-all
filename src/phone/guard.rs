@@ -98,8 +98,7 @@ fn is_of_the_person(id: &str, name: &str) -> bool {
 /// Whether this one, of Apple, can be off limits by its name: the person has put some app, and it may be this. Where the icons are there is no name
 /// to wait for.
 pub fn goes_by_its_name(id: &str) -> bool {
-    let has_icons = [HOME, "com.apple.Spotlight"].iter().any(|its| its.eq_ignore_ascii_case(id));
-    is_here() && !has_icons && !crate::config::current().blocked_apps.is_empty()
+    is_here() && !has_icons(id) && !crate::config::current().blocked_apps.is_empty()
 }
 
 /// Whether one of the lines of `blocked_apps` is this app. Whoever has only the phone knows what is written under the icon, and not the identifier.
