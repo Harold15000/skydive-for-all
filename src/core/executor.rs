@@ -171,6 +171,8 @@ pub struct Executor {
     pub before_click: Option<Arc<Frame>>,
     /// The name of what the last command clicked, if the system says it.
     pub clicked: Option<String>,
+    /// The last command clicked a field, and that only puts the cursor in it.
+    pub is_to_write: bool,
     /// Accessibility could not describe what is in the target. The command runs anyway.
     pub unreadable: bool,
     pub evidence: Evidence,
@@ -364,6 +366,7 @@ impl Executor {
             posted: None,
             before_click: None,
             clicked: None,
+            is_to_write: false,
             unreadable: false,
             evidence: Evidence::None,
             held_back: 0,
@@ -424,6 +427,7 @@ impl Executor {
         self.posted = None;
         self.before_click = None;
         self.clicked = None;
+        self.is_to_write = false;
         self.evidence = Evidence::None;
         self.unreadable = false;
         self.guard_ms = None;
@@ -667,6 +671,7 @@ impl Executor {
                     self.evidence = Evidence::Focusing;
                 }
                 self.clicked = Some(target.label.trim().to_string()).filter(|name| !name.is_empty());
+                self.is_to_write = target.is_itself_a_field();
                 self.last_click = Some(Click {
                     turn: ctx.turn,
                     is_in_field: target.is_field() && !(*kind == ClickKind::Double && target.opens()),

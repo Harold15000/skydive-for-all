@@ -271,7 +271,9 @@ struct State {
     verifying: bool,
     /// The user knows that it is done, and what is left is the check.
     told: Option<Told>,
-    /// What had been sent for these words each time that the model said that it was done.
+    /// What has been sent for these words since the model last said that it was done.
+    went: Vec<Gone>,
+    /// And what had been sent by then, each time that it said so.
     gone: Vec<Gone>,
     /// How many times the check found something missing, and the task went on.
     mended: usize,
@@ -418,7 +420,6 @@ struct Unseen {
     what: String,
     /// It did something with the pointer, and nobody knows the name of what it was on.
     is_nameless: bool,
-    gone: Option<Gone>,
 }
 
 /// With several monitors, an image of the one at `here` would not show everything it did. The last thing that a reply did shows
@@ -499,6 +500,7 @@ impl Brain {
                 unseen: vec![],
                 verifying: false,
                 told: None,
+                went: vec![],
                 gone: vec![],
                 mended: 0,
                 looks: 0,
@@ -1716,10 +1718,9 @@ if it is still to be done, or end the task."
             s.effort = options.model.effort.clone();
             // Continue: what was sent earlier still needs to be seen.
             if s.posted {
-                s.unseen =
-                    vec![Unseen { action: 0, evidence: Evidence::None, on: None, what: String::new(), is_nameless: false, gone: None }];
+                s.unseen = vec![Unseen { action: 0, evidence: Evidence::None, on: None, what: String::new(), is_nameless: false }];
             }
-            s.gone.clear();
+            (s.went, s.gone) = (vec![], vec![]);
             // A task starts from the text of previous ones, never from their images.
             s.chain = None;
             s.socket_failed = false;
@@ -2074,8 +2075,8 @@ if it is still to be done, or end the task."
                             let clicked = s.unseen.last().filter(|u| u.is_nameless).and_then(|u| u.on);
                             let as_it_was = Some(&*result.frame).filter(|f| clicked == Some(f.geometry.display));
                             s.earlier_screens.keep(as_it_was.map(|f| (f, stage.as_ref().map(Stage::number))));
-                            let gone: Vec<Gone> = s.unseen.iter().filter_map(|u| u.gone.clone()).collect();
-                            s.gone.extend(gone);
+                            let went = std::mem::take(&mut s.went);
+                            s.gone.extend(went);
                             let sent: Vec<String> = s.unseen.iter().map(|u| u.what.clone()).filter(|w| !w.is_empty()).collect();
                             s.history.push(Message::user(behind::check(&sent)));
                             continue;
@@ -2258,7 +2259,7 @@ have changed things since, so only the new image counts. Never repeat what was s
             s.earlier_screens = EarlierScreens::default();
             s.idle_switches = 0;
             self.hands.are_awaited();
-            s.gone.clear();
+            (s.went, s.gone) = (vec![], vec![]);
         }
         let pending = merge_more(std::mem::take(&mut s.pending));
         for (index, words) in pending.iter().enumerate() {
@@ -2831,7 +2832,7 @@ have changed things since, so only the new image counts. Never repeat what was s
             if !s.gone.is_empty() && self.hands.told().is_some() {
                 let gone = s.gone.clone();
                 drop(s);
-                let is_again = self.is_sent_again(&gone, &step, &line, &frame);
+                let is_again = self.is_sent_again(&gone, &step, &frame);
                 s = self.lock();
                 if is_again {
                     ending = Some(Ending::Missing);
@@ -3218,8 +3219,11 @@ have changed things since, so only the new image counts. Never repeat what was s
                     let what = behind::sent(&line, exec.clicked.as_deref());
                     let is_nameless = step.command.is_pointer() && exec.clicked.is_none();
                     let at = exec.found_at.or(step.pressed_at().and_then(|p| frame.geometry.point(p.x, p.y)));
-                    let gone = Gone::by(&step, &line, at, exec.clicked.as_deref());
-                    s.unseen.push(Unseen { action, evidence, on: Some(on), what, is_nameless, gone });
+                    // To put the cursor in a field sends nothing, not even what was written in another one, and it can go there again.
+                    if !exec.is_to_write {
+                        s.went.extend(Gone::by(&step, at, exec.clicked.as_deref()));
+                    }
+                    s.unseen.push(Unseen { action, evidence, on: Some(on), what, is_nameless });
                 }
             }
             if exec.posted.is_some() {

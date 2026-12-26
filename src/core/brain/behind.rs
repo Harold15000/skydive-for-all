@@ -11,8 +11,8 @@ use serde_json::json;
 
 use super::{CHECK_DELAY, CHECK_QUIET, CHECK_TIMEOUT, Ending, Inner, State};
 use crate::core::clock::{now_ms, sleep_ms};
-use crate::core::commands::{ClickKind, Command, Step};
-use crate::core::desktop::{AppInfo, plain_name};
+use crate::core::commands::{ClickKind, Command, Step, is_newline};
+use crate::core::desktop::{AppInfo, Control, plain_name};
 use crate::core::event::{Event, EventKind};
 use crate::core::executor::Executor;
 use crate::core::geometry::{Point, Rect};
@@ -80,19 +80,63 @@ pub(super) fn sent(line: &str, clicked: Option<&str>) -> String {
 pub(super) enum Gone {
     /// Where on the desktop, and what is there is called, if the system says it.
     Click(Point, Option<String>),
-    /// The keys and the texts that send.
-    Line(String),
+    /// From where. What is there now is another thing.
+    Drag(Point),
+    /// The button was held there. It can have been let go in the same place, which is a click, or in another one, which is a drag.
+    Hold(Point),
+    /// A key that sends, deletes or closes, or a text, that goes with whatever sends it.
+    Keys(Command),
 }
 
 impl Gone {
     /// `at` is where it clicked, and `clicked` the name of what was there.
-    pub(super) fn by(step: &Step, line: &str, at: Option<Point>, clicked: Option<&str>) -> Option<Gone> {
+    pub(super) fn by(step: &Step, at: Option<Point>, clicked: Option<&str>) -> Option<Gone> {
         match &step.command {
             Command::Click { kind: ClickKind::Right, .. } => None,
-            Command::Click { .. } | Command::ClickWhen(_) => at.map(|at| Gone::Click(at, clicked.map(plain_name))),
-            command => command.commits().then(|| Gone::Line(line.to_string())),
+            Command::Click { .. } => at.map(|at| Gone::Click(at, clicked.map(plain_name))),
+            Command::ClickWhen(name) => at.map(|at| Gone::Click(at, Some(plain_name(clicked.unwrap_or(name))))),
+            Command::Drag { .. } => at.map(Gone::Drag),
+            Command::Hold { .. } => at.map(Gone::Hold),
+            command => (matches!(command, Command::Type(_)) || final_key(command).is_some()).then(|| Gone::Keys(command.clone())),
         }
     }
+}
+
+/// The key that sends, deletes or closes, by a single name. Whatever is held with it, it does the same or nobody knows. Return is also the
+/// one of the number pad and the line break at the end of a text, and what deletes a message on a Mac is backspace.
+fn final_key(command: &Command) -> Option<&str> {
+    match command {
+        Command::Type(text) => text.ends_with(is_newline).then_some("return"),
+        Command::Key(chord) if chord.key == "numpadenter" => Some("return"),
+        Command::Key(chord) if chord.key == "backspace" => Some("delete"),
+        Command::Key(chord) => chord.commits().then_some(chord.key.as_str()),
+        _ => None,
+    }
+}
+
+/// This text went: with a line break of its own, or with the Return or the click that came after it, which can have sent it. It can have
+/// been written bit by bit.
+fn has_gone(text: &str, gone: &[Gone]) -> bool {
+    let is_it = |piece: &str| piece.trim() == text.trim();
+    let mut written: Vec<&str> = vec![];
+    for g in gone {
+        let sends = match g {
+            Gone::Keys(Command::Type(piece)) => {
+                written.push(piece);
+                piece.contains(is_newline)
+            }
+            Gone::Keys(key) => final_key(key) == Some("return"),
+            Gone::Click(..) | Gone::Hold(_) => true,
+            Gone::Drag(_) => false,
+        };
+        if sends {
+            if written.iter().any(|piece| is_it(piece)) || is_it(&written.concat()) {
+                return true;
+            }
+            written.clear();
+        }
+    }
+    false
 }
 
 /// The user knows that the task is done, and it is still being checked.
@@ -421,22 +465,42 @@ impl Inner {
 
     /// This went already, and the screen answered, so it got there: once more, it would be done twice. The model is told not to, and
     /// it can still take it for not sent. What is clicked is the same if it is in the same place or, where the system says what
-    /// things are called, if it is called the same.
-    pub(super) fn is_sent_again(&self, gone: &[Gone], step: &Step, line: &str, frame: &Frame) -> bool {
-        let clicks = || gone.iter().filter_map(|g| if let Gone::Click(at, name) = g { Some((*at, name.as_deref())) } else { None });
+    /// things are called, if it is called the same. What is dragged is the same if it is taken from the same place, and what is
+    /// written, if it is the same text.
+    pub(super) fn is_sent_again(&self, gone: &[Gone], step: &Step, frame: &Frame) -> bool {
         match &step.command {
             Command::Click { kind: ClickKind::Right, .. } => false,
-            Command::Click { x, y, .. } => {
+            Command::Click { x, y, .. } | Command::Drag { x, y, .. } | Command::Hold { x, y } => {
                 let Some(at) = frame.geometry.point(*x, *y) else { return false };
-                let there = plain_name(&self.desktop.target_with_its_name(at).label);
                 let (near_x, near_y) = (SAME_PLACE * frame.geometry.scale_x(), SAME_PLACE * frame.geometry.scale_y());
-                clicks().any(|(was, name)| match name.filter(|_| !there.is_empty()) {
-                    Some(name) => name == there,
-                    None => (was.x - at.x).abs() <= near_x && (was.y - at.y).abs() <= near_y,
+                let is_near = |was: &Point| (was.x - at.x).abs() <= near_x && (was.y - at.y).abs() <= near_y;
+                let is_click = matches!(step.command, Command::Click { .. });
+                let is_drag = matches!(step.command, Command::Drag { .. });
+                let there = if is_drag { String::new() } else { plain_name(&self.desktop.target_with_its_name(at).label) };
+                gone.iter().any(|g| match g {
+                    Gone::Click(_, Some(name)) if !is_drag && !there.is_empty() => *name == there,
+                    Gone::Click(was, _) => !is_drag && is_near(was),
+                    Gone::Drag(was) => !is_click && is_near(was),
+                    Gone::Hold(was) => is_near(was),
+                    Gone::Keys(_) => false,
                 })
             }
-            Command::ClickWhen(name) => clicks().any(|(_, its)| its == Some(plain_name(name).as_str())),
-            command => command.commits() && gone.iter().any(|g| matches!(g, Gone::Line(sent) if sent == line)),
+            Command::ClickWhen(name) => {
+                let name = plain_name(name);
+                if gone.iter().any(|g| matches!(g, Gone::Click(_, Some(its)) if *its == name)) {
+                    return true;
+                }
+                // Nobody knew what this was called when it was clicked, and it can be that.
+                let nameless = |g: &Gone| if let Gone::Click(was, None) | Gone::Hold(was) = g { Some(*was) } else { None };
+                let nameless: Vec<Point> = gone.iter().filter_map(nameless).collect();
+                let is_it = |c: &Control| plain_name(&c.name) == name && nameless.iter().any(|was| c.bounds.contains(*was));
+                !nameless.is_empty() && self.desktop.named(&name).iter().any(is_it)
+            }
+            Command::Type(text) if !text.trim().is_empty() => has_gone(text, gone),
+            command => {
+                let key = final_key(command);
+                key.is_some() && gone.iter().any(|g| matches!(g, Gone::Keys(sent) if final_key(sent) == key))
+            }
         }
     }
 
@@ -492,13 +556,28 @@ mod tests {
 
     #[test]
     fn what_cannot_be_taken_back_is_what_presses_or_sends() {
-        let is_gone = |line: &&str| Gone::by(&step(line), line, Some(Point::new(1.0, 2.0)), None).is_some();
-        let sends = ["click 1 2", "click 1 2 double", "click_when Send", "key enter", "type hello\\n"];
+        let is_gone = |line: &&str| Gone::by(&step(line), Some(Point::new(1.0, 2.0)), None).is_some();
+        let sends = ["click 1 2", "click 1 2 double", "click_when Send", "drag 1 2 3 4", "hold 1 2", "key enter", "key backspace", "type hello\\n"];
         // The menu of the right button does nothing by itself.
-        let others = ["click 1 2 right", "key tab", "type hello", "scroll 1 2 down 3", "wait 100", "circle 1 2 3"];
+        let others = ["click 1 2 right", "key tab", "move 1 2", "release 1 2", "scroll 1 2 down 3", "wait 100", "circle 1 2 3"];
         assert_eq!((sends.iter().all(is_gone), others.iter().any(is_gone)), (true, false));
         // A click that nobody knows where it went.
-        assert!(Gone::by(&step("click 1 2"), "click 1 2", None, None).is_none());
+        assert!(Gone::by(&step("click 1 2"), None, None).is_none());
+    }
+
+    #[test]
+    fn a_text_goes_with_what_sends_it() {
+        let has_gone = |sent: &[&str], text: &str| {
+            let gone: Vec<Gone> = sent.iter().filter_map(|line| Gone::by(&step(line), Some(Point::new(1.0, 2.0)), None)).collect();
+            super::has_gone(text, &gone)
+        };
+        for sent in [&["type hola\\n"][..], &["type hola", "key enter"], &["type hola", "key tab", "click 1 2"], &["type ho", "type la\\n"]] {
+            assert!(has_gone(sent, "hola") && has_gone(sent, "hola\n") && !has_gone(sent, "adiós\n"), "{sent:?}");
+        }
+        // Nothing has sent it: it can have been written nowhere.
+        for sent in [&["type hola"][..], &["click 1 2", "type hola", "key tab"], &["type adiós\\n", "type hola", "drag 1 2 3 4"]] {
+            assert!(!has_gone(sent, "hola"), "{sent:?}");
+        }
     }
 
     #[test]

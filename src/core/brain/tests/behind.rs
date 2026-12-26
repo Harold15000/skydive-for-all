@@ -942,28 +942,91 @@ fn what_one_try_has_sent_is_not_sent_again_by_the_next() {
     s.brain.shutdown();
 }
 
+/// By any other name it is the same. Return has two of them, and goes also at the end of a text; a text has gone with whatever sent it;
+/// and what was dragged can be held and taken there, or the thing that has come to its place would go too. The model has seen since what
+/// some of them did.
+#[test]
+fn what_has_got_there_is_not_sent_again_in_another_way() {
+    const RETURN: &[&[&str]] = &[&["key return", "done"], &["key enter", "done"]];
+    const LINE_BREAK: &[&[&str]] = &[&["type hola\\n", "done"], &["type hola", "key return", "done"]];
+    const TEXT: &[&[&str]] = &[&["type hola"], &["key enter", "done"], &["type hola\\n", "done"]];
+    const BUTTON: &[&[&str]] = &[&["type hola"], &["click 100 50", "done"], &["type hola\\n", "done"]];
+    const EARLIER: &[&[&str]] = &[&["key enter"], &["key tab", "done"], &["key enter", "done"]];
+    const CLICKED_EARLIER: &[&[&str]] = &[&["click 100 50"], &["key tab", "done"], &["click 104 52", "done"]];
+    const DRAG: &[&[&str]] = &[&["drag 100 50 300 150", "done"], &["drag 104 52 300 150", "done"]];
+    const HELD: &[&[&str]] = &[&["drag 100 50 300 150", "done"], &["hold 104 52", "move 300 150", "release 300 150", "done"]];
+    for replies in [RETURN, LINE_BREAK, TEXT, BUTTON, EARLIER, CLICKED_EARLIER, DRAG, HELD] {
+        let (end, sent, after) = checked(replies);
+        assert_eq!((end.kind, end.note.as_deref()), STILL_MISSING, "{replies:?}: {after:?}");
+        assert!(!sent.is_empty() && after.is_empty(), "{replies:?}: {after:?}");
+    }
+}
+
+/// What has never been sent is still missing: another text, or one that nothing sent and that may have gone nowhere, as in a form in which
+/// it wrote also in the next field.
+#[test]
+fn what_has_never_been_sent_is_put_right() {
+    const ANOTHER: &[&[&str]] = &[&["type hola\\n", "done"], &["type adiós\\n", "done"]];
+    const NOT_SENT: &[&[&str]] = &[&["click 100 50"], &["type hola", "done"], &["type hola\\n", "done"]];
+    const NOT_DRAGGED: &[&[&str]] = &[&["click 100 50", "done"], &["drag 100 50 300 150", "done"]];
+    const FORM: &[&[&str]] =
+        &[&["click 330 30"], &["type Ana"], &["click 330 60"], &["type Ruiz", "done"], &["click 330 30"], &["type Ana", "done"]];
+    for replies in [ANOTHER, NOT_SENT, NOT_DRAGGED, FORM] {
+        let (end, _, after) = checked(replies);
+        assert_eq!(end.kind, EventKind::Finished, "{replies:?}");
+        assert!(!after.is_empty(), "{replies:?}");
+    }
+}
+
+/// How a task ends in which each thing that is sent shows, with what was sent until the user was told and what was sent after that.
+fn checked(replies: &'static [&'static [&'static str]]) -> (Event, Vec<InputAction>, Vec<InputAction>) {
+    let s = answering(slowly(100.0, replies));
+    s.desktop.puts("Edit", "Nombre", Rect::new(300.0, 20.0, 60.0, 20.0));
+    s.desktop.puts("Edit", "Apellido", Rect::new(300.0, 50.0, 60.0, 20.0));
+    s.brain.submit("envía el mensaje");
+    until("told", || s.has(EventKind::Told));
+    let mut sent = s.sent();
+    let end = s.ending();
+    s.brain.shutdown();
+    let after = s.sent().split_off(sent.len());
+    sent.truncate(s.sent().len());
+    (end, sent, after)
+}
+
 /// Almost the same place is so in the image of the model, which has one pixel for each two or three of a big screen. What is beside
 /// it or under it is something else, and a right click sends nothing. With names, they decide.
 #[test]
 fn only_what_was_sent_is_sent_again() {
     let (s, _) = quiet(in_turns(&[]));
-    let are_again = |gone: Gone, scale: f64, lines: &[&str]| {
+    let are_again = |gone: &[Gone], scale: f64, lines: &[&str]| {
         let display = Rect::new(0.0, 0.0, 400.0 * scale, 200.0 * scale);
         let frame = Frame::from_image(Bgra::filled(400, 200, 200, 200, 200), display, now_ms());
-        let is_again = |line: &&str| s.brain.inner.is_sent_again(std::slice::from_ref(&gone), &Step::parse(line).unwrap(), line, &frame);
+        let is_again = |line: &&str| s.brain.inner.is_sent_again(gone, &Step::parse(line).unwrap(), &frame);
         lines.iter().map(is_again).collect::<Vec<bool>>()
     };
     let sent = |scale: f64, name: Option<&str>| Gone::Click(Point::new(100.0 * scale, 50.0 * scale), name.map(str::to_string));
     for scale in [1.0, 3.0] {
-        let told = are_again(sent(scale, None), scale, &["click 100 50", "click 112 60 double", "click 130 50", "click 100 80", "click 100 50 right"]);
+        let told = are_again(&[sent(scale, None)], scale, &["click 100 50", "click 112 60 double", "click 130 50", "click 100 80", "click 100 50 right"]);
         assert_eq!(told, [true, true, false, false, false], "{scale}");
     }
-    let lines = ["key enter", "key ctrl+enter", "type hola\\n", "click 100 50"];
-    assert_eq!(are_again(Gone::Line("key enter".into()), 1.0, &lines), [true, false, false, false]);
+    let by = |line: &str| Step::parse(line).map(|step| Gone::by(&step, step.pressed_at(), None).unwrap()).unwrap();
+    for enter in ["key enter", "key ctrl+enter", "type hola\\n"] {
+        let lines = ["key return", "key numpadenter", "key cmd+enter", "type \\n", "type adiós\\n", "key delete", "click 100 50"];
+        assert_eq!(are_again(&[by(enter)], 1.0, &lines), [true, true, true, true, false, false, false], "{enter}");
+    }
+    assert_eq!(are_again(&[by("key backspace")], 1.0, &["key delete", "key cmd+backspace", "key enter"]), [true, true, false]);
+    // What is held can be let go in the same place, and that is a click.
+    let lines = ["click 104 52", "hold 104 52", "drag 104 52 300 150", "drag 300 150 104 52"];
+    assert_eq!(are_again(&[by("drag 100 50 300 150")], 1.0, &lines), [false, true, true, false]);
+    assert_eq!(are_again(&[by("hold 100 50")], 1.0, &lines), [true, true, true, false]);
+    assert_eq!(are_again(&[by("click 100 50")], 1.0, &lines), [true, true, false, false]);
     // Another button where that one was, and that one in another place.
     s.desktop.puts("Button", "Cancelar", Rect::new(80.0, 40.0, 40.0, 20.0));
     s.desktop.puts("Button", "Enviar…", Rect::new(280.0, 140.0, 40.0, 20.0));
-    assert_eq!(are_again(sent(1.0, Some("enviar")), 1.0, &["click 100 50", "click 300 150", "click 200 100"]), [false, true, false]);
+    let lines = ["click 100 50", "click 300 150", "click 200 100", "click_when Enviar", "click_when Cancelar"];
+    assert_eq!(are_again(&[sent(1.0, Some("enviar"))], 1.0, &lines), [false, true, false, true, false]);
+    // Nobody knew what that was called when it was clicked.
+    assert_eq!(are_again(&[sent(1.0, None)], 1.0, &["click_when Cancelar", "click_when Enviar"]), [true, false]);
     s.brain.shutdown();
 }
 

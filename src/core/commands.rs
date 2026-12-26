@@ -234,12 +234,13 @@ pub fn is_newline(c: char) -> bool {
 }
 
 impl KeyChord {
-    /// Sends (Enter), deletes (Delete), or closes (alt+F4, ctrl+F4, ctrl+w, ctrl+q, and super+w/q, which closes the
-    /// window in Omarchy).
+    /// Sends (Enter), deletes (Delete, and cmd+backspace in the Finder), or closes (alt+F4, ctrl+F4, ctrl+w, ctrl+q, and
+    /// super+w/q, which closes the window in Omarchy).
     pub fn commits(&self) -> bool {
         let has = |m: Modifier| self.modifiers.contains(&m);
         match self.key.as_str() {
             "return" | "numpadenter" | "delete" => true,
+            "backspace" => has(Modifier::Win),
             "f4" => has(Modifier::Alt) || has(Modifier::Ctrl),
             "w" | "q" => has(Modifier::Ctrl) || has(Modifier::Win),
             _ => false,
@@ -1284,7 +1285,7 @@ mod tests {
 
     #[test]
     fn what_cannot_be_undone_waits_for_the_end_of_the_sentence() {
-        for line in ["key return", "key enter", "key ctrl+enter", "key shift+return", "key numpadenter", "key del", "key alt+f4", "key ctrl+w", "key ctrl+q", "key super+w", "type hola\\n"] {
+        for line in ["key return", "key enter", "key ctrl+enter", "key shift+return", "key numpadenter", "key del", "key alt+f4", "key ctrl+w", "key ctrl+q", "key super+w", "key super+backspace", "type hola\\n"] {
             assert!(step(line).commits(), "{line}");
         }
         for line in ["key backspace", "key ctrl+l", "key tab", "key w", "key f4", "type hola", "click 1 2", "open_app Calculadora", "scroll 1 2 down 3"] {

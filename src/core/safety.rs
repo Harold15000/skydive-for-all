@@ -98,6 +98,11 @@ impl Target {
         is_document || self.outer(&FIELD_ROLES).is_some()
     }
 
+    /// It is a field itself, and not something in one, as the button of a search box, nor the name of a file in a list.
+    pub fn is_itself_a_field(&self) -> bool {
+        self.element.as_ref().is_some_and(|e| FIELD_ROLES.contains(&e.role.as_str())) && !self.is_item()
+    }
+
     /// A double click on it opens something, unless it is on a text: there, it selects a word.
     pub fn opens(&self) -> bool {
         self.is_item() || !self.is_text_input()
