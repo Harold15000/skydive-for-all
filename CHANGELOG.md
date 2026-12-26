@@ -12,8 +12,8 @@
   cable, or to the iPhone itself, with an app of its own that goes away and works in the other apps without a cable or a computer.
   The Dynamic Island shows what it is doing, and a touch on it stops it. You can talk to it from the Action button, two taps on the
   back or Siri without opening it, and connect it to an agent of your own. It does not touch password fields, nor the banks, the
-  wallets and the password managers that it knows, and the button that pays is yours: it knows it by its words, in six languages.
-  [Drive an iPhone](docs/IPHONE.md).
+  wallets and the password managers that it knows, and the button that pays is yours: it knows it by its words, in six languages, or
+  by its price. [Drive an iPhone](docs/IPHONE.md).
 - **Tasks end sooner.** The app says that it is done as soon as the screen answers to the last command, and checks the result
   behind you. If something is missing, it fixes it or tells you. If you have gone on with something else, it touches nothing. The
   app of the iPhone says it once it has checked. In 20 everyday tasks on Windows, half took 3.5 s or less, against 4.9 s with 0.3.0.
