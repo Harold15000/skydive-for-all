@@ -7,10 +7,11 @@ struct Activities: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: DoingAttributes.self) { context in
             // It is there with the phone locked and without it, and nothing here says which: `privacySensitive` hides something only if the person has
-            // asked for it in the settings of iOS. What they said and what it answers is in the island and in the app.
+            // asked for it in the settings of iOS. What they said and what it answers is in the island, which is empty while it is locked, and in the
+            // app.
             HStack(spacing: 14) {
                 Sign(pose: Pose(context.doing.face), size: 57)
-                Text(context.doing.inSight).font(.headline).lineLimit(4).frame(maxWidth: .infinity, alignment: .leading)
+                Said(title: context.doing.inSight, detail: context.doing.inSightToo)
                 StopButton(doing: context.doing)
             }
             .padding(16)
@@ -19,7 +20,7 @@ struct Activities: Widget {
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) { Sign(pose: Pose(context.doing.face), size: 57) }
-                DynamicIslandExpandedRegion(.center) { Said(doing: context.doing).padding(.horizontal, 6) }
+                DynamicIslandExpandedRegion(.center) { Said(title: context.doing.title, detail: context.doing.detail).padding(.horizontal, 6) }
                 DynamicIslandExpandedRegion(.trailing) { StopButton(doing: context.doing).frame(minHeight: 57) }
             } compactLeading: {
                 Still()
@@ -61,15 +62,16 @@ private struct Listens: View {
     }
 }
 
-/// Only for the island, which is not there while the phone is locked.
 private struct Said: View {
-    let doing: Doing
+    let title: String
+    let detail: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
-            Text(doing.title).font(.headline)
-            if let detail = doing.detail { Text(detail).font(.subheadline).foregroundStyle(.secondary).lineLimit(4) }
+            Text(title).font(.headline)
+            if let detail { Text(detail).font(.subheadline).foregroundStyle(.secondary) }
         }
+        .lineLimit(4)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

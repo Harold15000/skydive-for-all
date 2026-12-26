@@ -18,6 +18,8 @@ struct Doing: Codable, Hashable {
     var ready = false
     /// What was stopped can go on.
     var resumable = false
+    /// Nobody hears the person any more, and they have not turned it off: how the app says it. It is in the detail too, before how the task ended.
+    var lost: String?
 
     /// What the person has said, if that is what there is to read: the engine puts it in quotes.
     var quoted: String? {
@@ -35,6 +37,9 @@ struct Doing: Codable, Hashable {
         guard tone == .neutral, face == .idle, !ready, let detail, let first = detail.first, !"“«".contains(first) else { return title }
         return detail
     }
+
+    /// And under it: whoever goes on talking has to know that nobody hears them.
+    var inSightToo: String? { lost == inSight ? nil : lost }
 
     /// With what fits in an activity: iOS takes 4 KB in all.
     var short: Doing {

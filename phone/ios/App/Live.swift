@@ -162,7 +162,7 @@ final class Live {
 
     /// It is also seen on the locked screen, and on a watch.
     private static func alert(_ doing: Doing) -> AlertConfiguration {
-        AlertConfiguration(title: "\(doing.inSight)", body: "", sound: .default)
+        AlertConfiguration(title: "\(doing.inSight)", body: "\(doing.inSightToo ?? "")", sound: .default)
     }
 }
 
