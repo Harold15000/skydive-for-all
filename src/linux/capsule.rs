@@ -122,7 +122,15 @@ fn px_scale(font: &FontVec, em: f32) -> PxScale {
     PxScale::from(em * font.height_unscaled() / units)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many letters have been measured on this thread, for the tests of what it costs: the time depends on the computer.
+    static MEASURED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn measure(font: &FontVec, em: f32, text: &str) -> f32 {
+    #[cfg(test)]
+    MEASURED.set(MEASURED.get() + text.chars().count());
     let scaled = font.as_scaled(px_scale(font, em));
     let mut width = 0.0;
     let mut prev = None;
@@ -137,14 +145,42 @@ fn measure(font: &FontVec, em: f32, text: &str) -> f32 {
     width
 }
 
+/// `text` without its last letter, as whoever reads it counts them: with its accents, or a whole emoji.
+fn without_last(text: &str) -> &str {
+    const JOINER: char = '\u{200d}';
+    let is_flag = |c: char| matches!(c, '\u{1f1e6}'..='\u{1f1ff}');
+    // Accents and marks, what says how an emoji looks, and the tones of skin: they go with what is before them.
+    let goes_with = |c: char| {
+        matches!(c, JOINER | '\u{300}'..='\u{36f}' | '\u{1ab0}'..='\u{1aff}' | '\u{1dc0}'..='\u{1dff}' | '\u{20d0}'..='\u{20ff}'
+            | '\u{fe00}'..='\u{fe0f}' | '\u{fe20}'..='\u{fe2f}' | '\u{1f3fb}'..='\u{1f3ff}' | '\u{e0020}'..='\u{e01ef}')
+    };
+    let mut rest = text;
+    while let Some(last) = rest.chars().next_back() {
+        rest = &rest[..rest.len() - last.len_utf8()];
+        // Two letters are a flag: the first of a pair is alone only if it is cut there.
+        let is_half = is_flag(last) && rest.chars().rev().take_while(|c| is_flag(*c)).count() % 2 == 1;
+        if !goes_with(last) && !is_half && !rest.ends_with(JOINER) {
+            break;
+        }
+    }
+    rest
+}
+
 /// What fits of `text` in `width`, with «…» if truncated.
 fn ellipsize(font: &FontVec, em: f32, text: &str, width: f32) -> String {
     if measure(font, em, text) <= width {
         return text.to_string();
     }
-    let mut out: String = text.to_string();
+    // Up to where it fits alone, and from there back: it can be a whole page.
+    let scaled = font.as_scaled(px_scale(font, em));
+    let mut long = 0.0;
+    let fits = text.char_indices().find(|(_, c)| {
+        long += scaled.h_advance(scaled.glyph_id(*c));
+        long > width + em
+    });
+    let mut out = &text[..fits.map_or(text.len(), |(at, c)| at + c.len_utf8())];
     while !out.is_empty() {
-        out.pop();
+        out = without_last(out);
         let candidate = format!("{}…", out.trim_end());
         if measure(font, em, &candidate) <= width {
             return candidate;
@@ -1227,6 +1263,42 @@ mod tests {
             c.put(&companion::draw(&companion::pose(gate, t, level, still), x, y, side));
         }
         c
+    }
+
+    /// What somebody pastes in the box of the tasks can be a single word: an address, or a picture made of letters.
+    #[test]
+    fn a_word_as_long_as_a_page_is_cut_at_once() {
+        let fonts = Fonts::load().unwrap();
+        // How many letters are measured to write it.
+        let cost = |text: &str| {
+            MEASURED.set(0);
+            (layout(&fonts, &view(Some(text)), OPEN).detail, MEASURED.get())
+        };
+        let page = "abcdefghi ".repeat(200);
+        let (lines, usual) = cost(&page);
+        assert_eq!(lines.len(), MAX_DETAIL_LINES);
+        let (lines, long) = cost(&page.replace(' ', "x"));
+        assert!(lines.len() == 1 && lines[0].ends_with('…'), "{lines:?}");
+        assert!(long < 2 * usual, "{long} letters without spaces, {usual} with them");
+        // As it was cut before: as many letters as fit.
+        let (font, em) = (&fonts.regular, DETAIL_EM as f32);
+        let cut = ellipsize(font, em, &page, 300.0);
+        let longer = format!("{}{}…", cut.trim_end_matches('…'), &page[cut.len() - '…'.len_utf8()..][..2]);
+        assert!(measure(font, em, &cut) <= 300.0 && measure(font, em, &longer) > 300.0, "{cut}");
+        assert_eq!((ellipsize(font, em, "short", 300.0), ellipsize(font, em, "word", 1.0)), ("short".into(), "…".into()));
+    }
+
+    /// An accent can be a letter of its own for the computer, and a family is five.
+    #[test]
+    fn what_is_cut_ends_in_a_whole_letter() {
+        let fonts = Fonts::load().unwrap();
+        for letter in ["e\u{301}", "👨\u{200d}👩\u{200d}👧", "👍🏽", "❤\u{fe0f}", "🇪🇸"] {
+            for width in [120.0, 125.0, 130.0, 300.0] {
+                let cut = ellipsize(&fonts.regular, DETAIL_EM as f32, &letter.repeat(200), width);
+                let left = cut.strip_suffix('…').unwrap();
+                assert!(!left.is_empty() && left.replace(letter, "").is_empty(), "{letter} in {width}: {cut}");
+            }
+        }
     }
 
     /// To look at it: the capsule in each state, by day and by night, in the JPEG named by `CAPSULE_SHEET`.
