@@ -150,6 +150,7 @@ front (its identifier) and what has to be seen in it, `expect`, a regular expres
    | `name` | how the tool and the tasks call it |
    | `systems` | `windows`, `mac`, `linux`; without it, all of them. The tool takes out the ones where it fails, and `not_on` says why |
    | `many` | `true` if it is for many tasks, as the keys of a player: what the user learned for one of them does not hide it for the others |
+   | `sends` | `true` if what it does goes out to somebody and cannot be called back: it is not given to whoever takes it back, wants it later or will press the last button themselves, and the model is told to leave it written |
    | `when` | what it is for, in English: the model reads it |
    | `said` | how people ask for it, in `en`, `es`, `fr`, `de`, `pt` and `it`. The first one is a sentence, with gaps for what changes: `play {song} on YouTube`. The others can be shorter and have several words for the same: `play\|put\|watch {song} on YouTube`, `write\|send … Gmail`. The small words, `on`, can be said or not, unless they have a `=`: one of `=on\|by` has to be there. `{=name}` is only what somebody can be called: `tell {=name} =on\|by WhatsApp` is not for «tell Ana that I saw it on WhatsApp» |
    | `not` | the words that say that it is another task, in any language: `full screen`, for the one that plays a song. They count in the order that asks for it; with `…` before them, `… as a draft`, in the whole request; with `…` after them, `to the left …`, only before what somebody is told, which can be anything |

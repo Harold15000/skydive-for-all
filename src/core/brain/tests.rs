@@ -747,6 +747,26 @@ fn a_recipe_leaves_when_the_sentence_ends_up_asking_for_something_else() {
     }
 }
 
+/// No recipe is given to send what is for later, and nothing else would tell the model that writing it is all there is to do now.
+#[test]
+fn that_something_may_be_to_be_sent_later_is_told_once_and_leaves_with_its_task() {
+    let folder = std::env::temp_dir().join(format!("{}-later-{}", crate::brand::TECH, std::process::id()));
+    let memory = Arc::new(Memory::load(folder.join("recipes.json"), Os::Windows));
+    let s = session_with(ScriptedModel::new(answers_the_whole_sentence), Arc::new(Lessons::in_memory()), memory);
+    let told = || {
+        let texts = s.model.requests.lock().unwrap().last().map(texts_of).unwrap_or_default();
+        texts.iter().filter(|t| t.starts_with(RECIPES_LEAD) && t.contains("that may not be for now")).count()
+    };
+    let held = s.speak("publica en X que abrimos, pero no hasta las seis");
+    until("that it may be for later", || told() == 1);
+    s.brain.end_live(held, Some(("que es cuando llega el jefe".into(), Said::More)), None);
+    assert_eq!(s.ending().kind, EventKind::Answered);
+    assert_eq!(told(), 1);
+    s.next_task("abre la calculadora");
+    assert!(s.asked("abre la calculadora") && told() == 0);
+    s.brain.shutdown();
+}
+
 /// The wait was for the app, which has come up: what is for it is written without asking again.
 #[test]
 fn after_a_wait_that_an_app_ends_the_text_for_it_is_written() {

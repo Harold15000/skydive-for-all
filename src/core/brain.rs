@@ -218,6 +218,8 @@ struct Draft {
     /// The recipes for all of `said` have been looked for.
     is_searched: bool,
     given: Vec<String>,
+    /// The model has been told that what is to be sent may not be for now.
+    is_held: bool,
     /// All the apps that were in front, and the one that is now.
     apps: Vec<String>,
     front: String,
@@ -2506,6 +2508,10 @@ have changed things since, so only the new image counts. Never repeat what was s
             if let Some(text) = memory::given_text(&found.recipes, options.os.owner_machine()) {
                 s.draft.given.extend(ids);
                 s.history.push(Message::user(text));
+            }
+            if !s.draft.is_held && self.memory.is_held(&said) {
+                s.draft.is_held = true;
+                s.history.push(Message::user(memory::held_text()));
             }
         }
         s.history.extend(self.lessons.context.found().map(Message::user));

@@ -242,6 +242,7 @@
    "name": "slack-message",
    "systems": ["windows", "mac"],
    "not_on": {"linux": "no better than without it: 5 requests against 4 (once each)"},
+   "sends": true,
    "when": "send a message to {name} on Slack",
    "said": {
     "en": [
@@ -636,6 +637,7 @@
   {
    "name": "whatsapp-message-mac",
    "systems": ["mac"],
+   "sends": true,
    "when": "send a WhatsApp message to {name}",
    "said": {
     "en": [
@@ -1210,6 +1212,7 @@
   },
   {
    "name": "telegram-message",
+   "sends": true,
    "when": "send a Telegram message to {name}",
    "said": {
     "en": [

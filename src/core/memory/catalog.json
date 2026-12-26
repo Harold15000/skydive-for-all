@@ -5,6 +5,7 @@
    "id": "f1",
    "name": "whatsapp-message",
    "systems": ["windows", "linux"],
+   "sends": true,
    "when": "send a WhatsApp message to {name}",
    "said": {
     "en": [
@@ -607,6 +608,7 @@
   {
    "id": "f2",
    "name": "gmail-write",
+   "sends": true,
    "when": "write and send an email with Gmail",
    "said": {
     "en": [
@@ -3907,6 +3909,7 @@
   {
    "id": "f15",
    "name": "instagram-message",
+   "sends": true,
    "when": "send a message to {name} on Instagram",
    "said": {
     "en": [
@@ -4529,7 +4532,7 @@
     "click Compose, the pencil on top of the chats, wait 1500",
     "click the box To, type {name}, wait 1500",
     "click {name}, click Chat below, wait 1500",
-    "click the message box, type {text}; then click Send"
+    "click the message box, type {text}; Send sends it"
    ],
    "avoid": ["the search box of the chats"],
    "tested": "replica",
@@ -4539,11 +4542,11 @@
      "system": "linux",
      "model": "gpt-6.1-terra",
      "tier": "standard",
-     "app": "0.3.0",
+     "app": "0.5.0",
      "date": "2026-12-26",
-     "recipe": "901d27db7471",
+     "recipe": "89724d2da1f7",
      "task": "251f461c5d10",
-     "with": {"runs": 3, "wins": 3, "requests": 8, "seconds": 10.2},
+     "with": {"runs": 3, "wins": 3, "requests": 7, "seconds": 12.28},
      "without": {"runs": 3, "wins": 3, "requests": 9, "seconds": 11.96}
     }
    ]
@@ -4551,6 +4554,7 @@
   {
    "id": "f16",
    "name": "messenger-message",
+   "sends": true,
    "when": "send a message to {name} on Messenger",
    "said": {
     "en": [
@@ -5677,6 +5681,7 @@
   {
    "id": "f18",
    "name": "social-post",
+   "sends": true,
    "when": "publish a post on X or Threads",
    "said": {
     "en": [
@@ -5949,13 +5954,79 @@
     "… cancel that",
     "… scratch that",
     "… actually don't",
-    "… anzi no"
+    "… anzi no",
+    "es pública",
+    "é pública",
+    "è pubblica",
+    "respondiendo",
+    "contestando",
+    "citando",
+    "replying",
+    "responding",
+    "quoting",
+    "en réponse",
+    "en citant",
+    "respondendo",
+    "rispondendo",
+    "solo para mis",
+    "solo para los",
+    "solo para las",
+    "only for my",
+    "only to my",
+    "juste pour mes",
+    "nur für meine",
+    "só para os",
+    "só para as",
+    "solo per i",
+    "solo per gli",
+    "comunidad",
+    "community",
+    "communauté",
+    "comunidade",
+    "comunità",
+    "devo",
+    "… sin cuenta",
+    "… sin tener cuenta",
+    "… without an account",
+    "… without a account",
+    "… sans compte",
+    "… ohne konto",
+    "… sem conta",
+    "… senza account",
+    "… senza un account",
+    "… or not",
+    "… o mejor esperamos",
+    "… o mejor no",
+    "… o no",
+    "… ou pas",
+    "… ou não",
+    "… oder nicht",
+    "… oder lieber nicht",
+    "… o meglio",
+    "… bórralo",
+    "… bórrala",
+    "… delete it",
+    "… take it down",
+    "… supprime le",
+    "… lösch ihn",
+    "… lösch es",
+    "… apaga o",
+    "… cancellalo",
+    "… mira cuántos",
+    "… mira cuántas",
+    "… see how many",
+    "… regarde combien",
+    "… schau wie viele",
+    "… vê quantos",
+    "… guarda quanti",
+    "zu posten",
+    "zu veröffentlichen"
    ],
    "app": "browser",
    "steps": [
     "key mod+t, type https://x.com/intent/tweet?text={text}\\n (Threads: https://www.threads.com/intent/post?text={text}\\n), wait 5000",
-    "in {text}, # goes as %23, & as %26 and a new line as %0A",
-    "the box comes with the text written: read it and click Post"
+    "in {text}, # goes as %23, & as %26, + as %2B, % as %25 and a new line as %0A",
+    "the box comes with the text written: read it; Post publishes it"
    ],
    "avoid": ["opening the page and writing in it: the address already writes the text"],
    "tested": "replica",
@@ -5968,11 +6039,11 @@
      "system": "linux",
      "model": "gpt-6.1-terra",
      "tier": "standard",
-     "app": "0.3.0",
+     "app": "0.5.0",
      "date": "2026-12-26",
-     "recipe": "35eaa36d22f2",
+     "recipe": "af3f036a9eb8",
      "task": "a674543dfefe",
-     "with": {"runs": 3, "wins": 3, "requests": 4, "seconds": 5.66},
+     "with": {"runs": 3, "wins": 3, "requests": 4, "seconds": 7.11},
      "without": {"runs": 3, "wins": 3, "requests": 5, "seconds": 6.58}
     }
    ]

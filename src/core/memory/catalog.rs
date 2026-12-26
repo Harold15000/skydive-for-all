@@ -29,6 +29,9 @@ struct Written {
     /// It is for many tasks: the keys of a player, the menus of a page.
     #[serde(default)]
     many: bool,
+    /// What it does goes out to somebody, and cannot be called back: only for whoever wants it now, and wants the app to do all of it.
+    #[serde(default)]
+    sends: bool,
     when: String,
     /// The ways to ask for it, by language; `asked.rs` says how they are written.
     #[serde(default)]
@@ -121,6 +124,12 @@ impl Catalog {
         found.sort_by(|a, b| b.0.total_cmp(&a.0));
         found
     }
+
+    /// Whether these words ask for one that sends something, but by them it may not be for now, or not for the app to do it all.
+    pub fn is_held(&self, words: &str) -> bool {
+        let said = Said::new(words);
+        self.entries.iter().any(|e| e.ways.is_held(&said, e.writes()))
+    }
 }
 
 /// What goes with a name or with a text, whatever the task.
@@ -136,7 +145,7 @@ impl Entry {
         let ways = || r.said.values().flatten().chain([&r.when]);
         let names = ways().chain(&r.steps).flat_map(|text| text.split(['{', '}']).skip(1).step_by(2));
         let words = ways().flat_map(|way| terms(way)).chain(names.flat_map(terms)).chain(terms(NAMING)).collect();
-        let ways = Ways::new(ways(), &r.not);
+        let ways = Ways::new(ways(), &r.not, r.sends);
         let recipe = Recipe {
             id: format!("f{:08x}", ids.hash_one(&r.id) as u32),
             when: r.when,
@@ -144,6 +153,7 @@ impl Entry {
             steps: here(r.steps),
             avoid: here(r.avoid),
             origin: "factory".into(),
+            sends: r.sends,
             ..Recipe::default()
         };
         Entry { recipe, number: r.id, replaces: r.replaces, many: r.many, said: r.said, when, words, ways, version }
@@ -351,7 +361,7 @@ mod tests {
     use super::super::asked::{Not, Phrase};
     use super::super::*;
     use super::*;
-    use crate::core::commands::parse_chord;
+    use crate::core::commands::{parse_chord, unescaped};
     use crate::core::reflect::{self, TaskRecord};
 
     const RECIPES: &str = r#"{"next": 9, "recipes": [
@@ -1280,6 +1290,11 @@ mod tests {
                     say(&format!("a key that is not one: {line}"));
                 }
             }
+            // Its button is there to be pressed: the recipe says what it does, and whoever asked for it, whether to press it.
+            let is_to_send = ["send ", "publish ", "write and send "].iter().any(|start| r.when.starts_with(start));
+            if r.sends != is_to_send || (r.sends && !r.steps.iter().any(|step| ["sends it", "publishes it"].iter().any(|what| step.contains(what)))) {
+                say("it sends something, and it does not say so or which button does it");
+            }
             if !["site", "replica", "app"].contains(&origin.tested.as_str()) {
                 say("it does not say where it was tested");
             }
@@ -1333,6 +1348,8 @@ mod tests {
             (r#""wins": 3, "requests": 2"#, r#""wins": 2, "requests": 2"#, "not proven"),
             (r#""requests": 3"#, r#""requests": 2"#, "not proven"),
             (r#""steps": ["#, r#""stairs": ["#, "missing field"),
+            (r#""when": "open the {place} files""#, r#""when": "send the {place} files""#, "it sends"),
+            (r#""steps": ["#, r#""sends": true, "steps": ["#, "it sends"),
         ] {
             assert!(GOOD.contains(from), "{from}");
             let found = problems(&GOOD.replacen(from, to, 1));
@@ -1354,7 +1371,7 @@ mod tests {
             problems(&all.to_string())
         };
         assert_eq!(with_steps(2), Vec::<String>::new());
-        assert_eq!(with_steps(3), ["the longest ones do not fit together in what a task is given"]);
+        assert_eq!(with_steps(4), ["the longest ones do not fit together in what a task is given"]);
     }
 
     #[test]
@@ -1692,6 +1709,266 @@ mod tests {
             "Pubblica su X che lunedì siamo chiusi",
             "Apri X e pubblica che siamo chiusi",
         ]), Vec::<String>::new());
+    }
+
+    /// The ones of these requests that find a recipe, said also with the other apps that send a message.
+    fn sent(requests: &[&str]) -> Vec<String> {
+        let of_all = requests.iter().flat_map(|request| ["Instagram", "Messenger", "WhatsApp"].map(|app| request.replace("Instagram", app)));
+        let of_all: Vec<String> = of_all.collect::<HashSet<_>>().into_iter().collect();
+        lost("-", &of_all.iter().map(String::as_str).collect::<Vec<_>>())
+    }
+
+    const NOTHING: Vec<String> = vec![];
+
+    /// What is sent or published cannot be called back, and the steps of its recipe end with the button that does it.
+    #[test]
+    fn who_takes_back_what_was_to_be_sent_is_not_told_how_to_send_it() {
+        assert_eq!(sent(&[
+            "Publica en X que cerramos el lunes, no, espera", "Publica en X que cerramos el lunes, no espera", "Publica en X que cerramos el lunes, bueno no",
+            "Publica en X que cerramos el lunes, cancela", "Publica en X que cerramos el lunes, no lo hagas", "Post on X that we're closed on Monday, no wait",
+            "Post on X that we're closed on Monday, nevermind", "Post on X that we're closed on Monday, on second thought no",
+            "Tweet that we're closed on Monday, no wait", "Publie sur X que nous sommes fermés lundi, non attends",
+            "Publie sur X que nous sommes fermés lundi, finalement non", "Poste auf X, dass wir am Montag zu haben, nein warte",
+            "Poste auf X, dass wir am Montag zu haben, doch nicht", "Publica no X que fechamos na segunda, não, espera",
+            "Publica no X que fechamos na segunda, esquece", "Pubblica su X che lunedì siamo chiusi, no aspetta",
+            "Pubblica su X che lunedì siamo chiusi, lascia perdere",
+            "Escribe a Ana por Instagram que llego tarde, no, espera", "Escribe a Ana por Instagram que llego tarde, bueno no",
+            "Escribe a Ana por Instagram que llego tarde, no mejor la llamo", "Escribe a Ana por Instagram que llego tarde, cancela",
+            "Text Ana on Instagram that I'm late, no wait", "Text Ana on Instagram that I'm late, nevermind", "Text Ana on Instagram that I'm late, actually no",
+            "Écris à Julie sur Instagram que je suis en retard, non attends", "Écris à Julie sur Instagram que je suis en retard, laisse tomber",
+            "Schreib Lena auf Instagram, dass ich zu spät komme, nein warte", "Schreib Lena auf Instagram, dass ich zu spät komme, vergiss es",
+            "Escreve à Rita no Instagram que chego tarde, não, espera", "Escreve à Rita no Instagram que chego tarde, esquece",
+            "Scrivi a Giulia su Instagram che arrivo tardi, no aspetta", "Scrivi a Giulia su Instagram che arrivo tardi, lascia stare",
+            "Manda un correo a ana@example.com con Gmail diciendo que voy. Uy, cancela",
+            "Send an email to ana@example.com with Gmail saying that I'm coming, no wait",
+        ]), NOTHING);
+    }
+
+    #[test]
+    fn what_is_to_be_sent_later_is_not_sent_now() {
+        assert_eq!(sent(&[
+            "Publica en X esta noche a las diez que empieza el directo", "Publica en X el lunes que abrimos", "Publica en X dentro de dos horas que abrimos",
+            "Publica en X cuando yo te diga que abrimos", "Publica en X que cerramos el lunes, pero todavía no", "Post on X tonight at ten that we're live",
+            "Post on X in two hours that we're open", "Tweet tonight that we're live", "Post on X that we're closed on Monday, but not yet",
+            "Publie ce soir sur X que nous sommes en direct", "Publie sur X que nous sommes fermés lundi, mais pas encore",
+            "Poste heute Abend auf X, dass wir live sind", "Poste auf X, dass wir am Montag zu haben, aber noch nicht",
+            "Publica hoje à noite no X que estamos em direto", "Publica no X que fechamos na segunda, mas ainda não",
+            "Pubblica stasera su X che siamo in diretta", "Pubblica su X che lunedì siamo chiusi, ma non ancora",
+            "Escribe mañana a Ana por Instagram que llego tarde", "Escribe a Ana por Instagram esta noche que llego tarde",
+            "Escribe a Ana por Instagram cuando yo te diga", "Escribe a Ana por Instagram que cerramos, pero todavía no",
+            "Text Ana on Instagram tomorrow at eight that I'm late", "Text Ana on Instagram when I tell you", "Text Ana on Instagram that I'm late, but not yet",
+            "Écris à Julie sur Instagram demain à huit heures que je suis en retard", "Schreib Lena auf Instagram, dass ich zu spät komme, aber noch nicht",
+            "Escreve à Rita no Instagram amanhã às oito que chego tarde", "Scrivi a Giulia su Instagram domani alle otto che arrivo tardi",
+            "Mañana a las ocho, escribe a Ana por Instagram que llego tarde",
+            "Escribe a Ana por Instagram más tarde",
+            "Escreve à Rita no Instagram mais tarde que chego às oito",
+            "Open Instagram and text Ana tomorrow at eight that I'm late",
+            "Open Instagram and text Ana tomorrow at eight",
+            "Cuando llegue a casa, escribe a Ana por Instagram que ya estoy",
+            "Escribe a Ana por Instagram que llego tarde y mándalo a las ocho",
+            "Text Ana on Instagram that I'm late, but only after lunch",
+            "Text Ana on Instagram that I'm late and send it at half past six",
+            "Écris à Julie sur Instagram que je suis en retard, mais seulement quand je serai parti",
+            "Schreib Lena auf Instagram, dass ich zu spät komme, aber erst um acht",
+            "Manda un correo a ana@example.com con Gmail el lunes a primera hora diciendo que voy",
+        ]), NOTHING);
+    }
+
+    #[test]
+    fn who_wants_to_see_it_first_or_to_send_it_themselves_is_not_told_to_send_it() {
+        assert_eq!(sent(&[
+            "Publica en X que cerramos el lunes, pero déjame leerlo antes", "Publica en X que cerramos el lunes, pero no le des al botón",
+            "Publica en X que cerramos el lunes y espera a que te diga que sí", "Post on X that we're closed on Monday, but let me read it first",
+            "Post on X that we're closed on Monday, but don't hit post", "Post on X that we're closed on Monday, but wait for my OK",
+            "Publie sur X que nous sommes fermés lundi, mais laisse-moi le lire avant",
+            "Poste auf X, dass wir am Montag zu haben, aber lass es mich vorher lesen", "Publica no X que fechamos na segunda, mas deixa-me ler antes",
+            "Pubblica su X che lunedì siamo chiusi, ma fammelo leggere prima",
+            "Open X and I'll post it myself", "Open X and let me post", "I'm posting on X, turn the music down", "Abre X y publicar lo hago yo",
+            "Publica en X que cerramos el lunes, mejor lo publico yo", "Post on X that we're closed on Monday, I'll do it myself",
+            "Ouvre X et je publie moi-même", "Öffne X und ich poste selbst", "Ich will selbst auf X posten, mach es nur auf",
+            "Escribe a Ana por Instagram que llego tarde, pero no pulses enviar", "Escribe a Ana por Instagram que llego tarde y ya lo envío yo",
+            "Escribe a Ana por Instagram que llego tarde y espera a que lo lea", "Escribe a Ana por Instagram que llego tarde y muéstramelo",
+            "Text Ana on Instagram that I'm late but don't hit send", "Text Ana on Instagram that I'm late but let me read it first",
+            "Text Ana on Instagram that I'm late and show it to me first", "Write Ana a message on Instagram, I'll send it myself",
+            "Écris à Julie sur Instagram que je suis en retard mais montre-le-moi avant",
+            "Schreib Lena auf Instagram, dass ich zu spät komme, aber zeig es mir vorher",
+            "Schreib Lena auf Instagram, dass ich zu spät komme, aber noch nicht abschicken", "Escreve à Rita no Instagram que chego tarde mas mostra-me antes",
+            "Scrivi a Giulia su Instagram che arrivo tardi ma fammelo vedere prima", "Scrivi a Giulia su Instagram che arrivo tardi ma non premere invio",
+            "Open Instagram and I'll text Ana", "Ouvre Instagram et j'écris à Julie",
+            "Publica en X que cerramos y déjamelo escrito", "Poste auf X, dass wir zu haben, aber schick es nicht ab",
+            "Poste auf X, dass wir zu haben, ohne es abzuschicken",
+            "Escribe un borrador a Ana por Instagram", "Text Ana on Instagram that I'm late, just a draft", "Écris un brouillon à Julie sur Instagram",
+            "Schreib Lena auf Instagram, dass ich komme, ohne es abzuschicken", "Schreib einen Entwurf an Lena auf Instagram",
+            "Escreve um rascunho para a Rita no Instagram", "Scrivi una bozza a Giulia su Instagram",
+            "Escribe un correo a ana@example.com con Gmail diciendo que voy, pero la envío yo",
+            "Write an email to ana@example.com with Gmail saying that I'm coming and leave it open, I'll press send",
+        ]), NOTHING);
+    }
+
+    #[test]
+    fn who_asks_about_it_or_tells_what_others_send_sends_nothing() {
+        assert_eq!(sent(&[
+            "¿Puedes publicar en X sin cuenta?", "¿Publicamos en X que cerramos el lunes o mejor esperamos?", "Can you post on X without an account?",
+            "Do I have to post on X every day?", "Tu peux publier sur X sans compte ?", "Je poste sur X que nous sommes fermés ou pas ?",
+            "¿Se publica en X lo que escribo aquí?", "¿Por qué publica tanto Ana en X?", "Si je publie sur X, qui le voit ?", "Se eu publicar no X, quem vê?",
+            "Darf ich auf X posten, was der Chef gesagt hat?", "Muss man angemeldet sein, um auf X zu posten?", "Wer darf auf X posten?",
+            "Pode-se publicar no X sem conta?", "Devo publicar no X que fechamos na segunda?", "Devo pubblicare su X che lunedì siamo chiusi?",
+            "¿Qué publica Ana en X?", "¿Qué publican los del Betis en Twitter?", "¿Es pública mi cuenta en X?", "Que publie Le Monde sur X ?",
+            "O que publica a Rita no X?", "È pubblica la mia pagina su X?", "Ana will auf X posten, dass sie zu haben, schau mal nach",
+            "Mein Chef hat gesagt, ich soll auf X posten, dass wir zu haben", "Sag Lena, sie soll auf X posten, dass wir zu haben",
+            "Bevor wir auf X posten, lass uns das Datum prüfen", "Hör auf, auf X zu posten", "Notiere: auf X posten, dass wir am Montag zu haben",
+            "Trag in den Kalender ein: auf X posten",
+            "publique ayer en X que cerramos borralo", "publique en X que cerramos el lunes mira cuantos likes tiene", "We tweet every Friday, open the last one",
+            "Je publie sur X tous les matins, ouvre-le", "Wir posten jeden Freitag auf X, mach es auf",
+            "me pregunta ana en Instagram si voy", "Me manda Ana por Instagram la dirección, búscala", "¿Qué pregunta Ana en Instagram?",
+            "le mande un mensaje a Ana por Instagram y no contesta", "escribi a Ana por Instagram y no contesta mira si lo ha leido",
+            "Text from Ana on Instagram, read it", "Que demande Julie sur Instagram ?", "Lena wollte mir auf Instagram schreiben, schau mal nach",
+            "Kann mir jeder auf Instagram schreiben?", "Soll ich Lena auf Instagram schreiben?", "O que diz a Rita no Instagram?",
+            "Me escreve a Rita no Instagram, lê", "Mi chiede Giulia su Instagram se vengo",
+            // It would be seen by everybody, and not where they said.
+            "Publica en X respondiendo a Ana que sí", "Post on X replying to Ana that we're closed", "Post on X quoting Ana that we're closed",
+            "Publica en X solo para mis amigos que cerramos", "Publica en la comunidad de X que cerramos",
+            "Publica en Bluesky que cerramos, en X no", "Publica que cerramos, en X no", "Publie sur Bluesky que nous sommes fermés, sur X non",
+            "Publica no Bluesky que fechamos, no X não", "Pubblica su Bluesky che siamo chiusi, su X no",
+            "Escribe a Ana que llego tarde, por Instagram no", "Écris à Julie que j'arrive, sur Instagram non", "Escreve à Rita que já vou, no Instagram não",
+            "Scrivi a Giulia che arrivo, su Instagram no",
+        ]), NOTHING);
+    }
+
+    /// Dictated with no pause. An app is also a way to begin, «Gmail Ana and tell her…», and a «no» right after what a request begins with is
+    /// taken for the name of a song: «play Don't Look Back in Anger».
+    #[test]
+    fn not_to_send_it_counts_with_no_pause_after_the_app() {
+        assert_eq!(sent(&[
+            "Escribe un correo a Ana con Gmail no lo mandes", "Escribe un correo a Ana por Gmail no lo envíes aún",
+            "Write an email to Ana with Gmail don't send it", "Escreve um email à Ana no Gmail não envies", "Scrivi una mail ad Ana con Gmail non inviarla",
+            "Escribe a Ana por Instagram no lo mandes", "Text Ana on Instagram don't send it", "Escreve à Ana no Instagram não envies",
+            "Scrivi ad Ana su Instagram non inviarlo",
+        ]), NOTHING);
+        assert_eq!(lost("youtube-play", &["Play Don't Look Back in Anger on YouTube"]), NOTHING);
+    }
+
+    /// What somebody is told is not what to do with it.
+    #[test]
+    fn what_is_dictated_can_be_for_later_or_be_done_by_them() {
+        assert_eq!(lost("whatsapp-message", &[
+            "Escribe a Ana por WhatsApp que mañana llego tarde",
+            "Dile a Ana por WhatsApp que ya lo hago yo mañana",
+            "Escribe a Ana por WhatsApp no voy",
+            "Mándale un WhatsApp a Ana diciendo que me espere",
+            "Pregúntale a Ana por WhatsApp si viene o no",
+            "Pregúntale a Ana por WhatsApp cuándo llega",
+            "Mañana no voy a clase, dile a Ana por WhatsApp que me pase los apuntes",
+            "Text Ana on WhatsApp that I'll do it myself tomorrow",
+            "Text Ana on WhatsApp that I'm late but I'll hurry",
+            "Tell Ana on WhatsApp not to wait for me",
+            "Ask Ana on WhatsApp if she can come on Monday",
+            "On WhatsApp, tell Ana the meeting moved to four",
+            "On WhatsApp, tell Ana I'll be there tomorrow at eight",
+            "If you can, text Ana on WhatsApp that I'm late",
+            "Text Ana on WhatsApp that I'm late, she doesn't know yet",
+            "Escribe a Ana por WhatsApp que ya voy, no me ha dado tiempo antes",
+            "Escribe a Ana por WhatsApp que ya voy y mira si contesta",
+            "Wenn du kannst, schreib Lena per WhatsApp, dass ich zu spät komme",
+            "Ask Ana what is the plan on WhatsApp",
+            "Send Ana the menu for tomorrow on WhatsApp",
+            "Send tomorrow's menu to Ana on WhatsApp",
+            "Manda el menú de mañana a Ana por WhatsApp",
+            "Envoie les horaires de lundi à Julie sur WhatsApp",
+            "Schick Lena das Menü von morgen per WhatsApp",
+            "Escreve a uma amiga no WhatsApp que já vou",
+            "Écris à Julie sur WhatsApp que j'arrive à huit heures",
+            "Est-ce que tu peux envoyer un WhatsApp à Julie pour dire que j'arrive ?",
+            "Schreib Lena per WhatsApp, dass ich morgen später komme",
+            "Escreve à Rita no WhatsApp que chego às oito",
+            "Scrivi a Giulia su WhatsApp che arrivo alle otto",
+        ]), NOTHING);
+        assert_eq!(lost("gmail-write", &[
+            "Mañana mi hijo tiene médico, escribe un correo a ana@example.com con Gmail para avisarla",
+            "Write an email to ana@example.com with Gmail saying that I'll send the papers myself on Monday",
+        ]), NOTHING);
+        assert_eq!(lost("social-post", &[
+            "Post on X that we open at nine tonight",
+            "Post on X that I don't want to wait any more",
+            "Publica en X que esta noche hay fuegos artificiales",
+            "Publica en Threads: mañana, a las ocho, en la plaza",
+            "Tweet that I'll do it myself",
+        ]), NOTHING);
+    }
+
+    #[test]
+    fn who_stops_it_while_it_is_done_is_left_without_the_recipe() {
+        let m = Memory::in_memory_with(Os::Linux, OF_THE_APP);
+        let still = |(first, then): &(&str, &str)| {
+            let given = ids(&m, first);
+            assert!(!given.is_empty(), "nothing for «{first}»");
+            m.unfit(&format!("{first} {then}"), &given).len() < given.len()
+        };
+        let stopped = [
+            ("Publica en X que cerramos el lunes.", "No, espera."), ("Publica en X que cerramos el lunes.", "Para."),
+            ("Publica en X que cerramos el lunes.", "Cancela."), ("Publica en X que cerramos el lunes.", "Ya lo publico yo."),
+            ("Publica en X que cerramos el lunes.", "No, mejor mándaselo a Ana."), ("Post on X that we're closed on Monday.", "No, wait."),
+            ("Post on X that we're closed on Monday.", "Stop."), ("Post on X that we're closed on Monday.", "Nevermind."),
+            ("Publie sur X que nous sommes fermés lundi.", "Non, attends."), ("Poste auf X, dass wir am Montag zu haben.", "Nein, warte."),
+            ("Publica no X que fechamos na segunda.", "Não, espera."), ("Pubblica su X che lunedì siamo chiusi.", "No, aspetta."),
+            ("Escribe a Ana por Instagram que ya voy.", "No, espera."), ("Escribe a Ana por Instagram que ya voy.", "Muéstramelo antes."),
+            ("Text Ana on Instagram that I'm on my way.", "No, wait."), ("Text Ana on Instagram that I'm on my way.", "Show it to me first."),
+        ];
+        assert_eq!(stopped.iter().filter(|it| still(it)).collect::<Vec<_>>(), Vec::<&(&str, &str)>::new());
+    }
+
+    /// And if one is given all the same, it leaves the last button to who asked for it.
+    #[test]
+    fn one_that_sends_says_which_button_does_it_and_when_not_to_press_it() {
+        let m = Memory::in_memory_with(Os::Linux, OF_THE_APP);
+        let told = |words: &str| given_text(&m.search(words, None, &[]).recipes, "Linux computer").unwrap();
+        for words in [
+            "Publica en X que cerramos el lunes", "Escribe a Ana por Instagram que ya voy", "Escribe a Ana por Messenger que ya voy",
+            "Escribe a Ana por WhatsApp que ya voy", "Escribe un correo a ana@example.com con Gmail diciendo que voy",
+            // With another one too.
+            "Crea un documento de Google que se llame Notas y escribe a Ana por WhatsApp que ya está",
+        ] {
+            let text = told(words);
+            assert!(text.contains("sends it") || text.contains("publishes it"), "{text}");
+            assert!(text.contains("Send or publish only if they still want it out, now and by you"), "{text}");
+            assert!(!text.contains("click Send") && !text.contains("click Post"), "{text}");
+        }
+        assert!(!told("Crea un documento de Google que se llame Notas").contains("Send or publish"));
+    }
+
+    /// Without its recipe, what is for later would be sent as soon as it is written. What is said is only what to be careful with: it takes nothing
+    /// away from whoever wants it now.
+    #[test]
+    fn who_wants_it_sent_later_has_it_told_to_the_model() {
+        let m = Memory::in_memory_with(Os::Linux, OF_THE_APP);
+        let is_held = |words: &&str| m.is_held(words);
+        let held = [
+            "Publica en X que abrimos, pero espera a las seis", "Post on X that we are open, but not until six", "Post on X tonight that we are open",
+            "Publica en X que cerramos y déjamelo escrito", "Escribe a Ana por Instagram que llego tarde y mándalo a las ocho",
+            "Text Ana on WhatsApp that I'm late but let me read it first", "Write an email to ana@example.com with Gmail, I'll press send",
+            "Escribe a Ana por Messenger no lo mandes aún",
+        ];
+        assert_eq!(held.iter().filter(|words| !is_held(words)).collect::<Vec<_>>(), Vec::<&&str>::new());
+        let not_held = [
+            "Publica en X que cerramos el lunes", "Text Ana on WhatsApp that I'll be there tomorrow at eight", "Open YouTube tonight",
+            "Recuérdame mañana llamar a Ana", "Pon música y luego baja el volumen", "Crea un documento de Google mañana",
+        ];
+        assert_eq!(not_held.iter().filter(|words| is_held(words)).collect::<Vec<_>>(), Vec::<&&str>::new());
+        let text = held_text();
+        assert!(text.starts_with(RECIPES_LEAD) && text.contains("Send or publish only if they still want it out, now and by you"), "{text}");
+    }
+
+    /// What X and Threads write in their box, when its address is made as the recipe says. As in any address, a «+» is a space there.
+    #[test]
+    fn what_is_posted_loses_none_of_its_signs_in_the_address() {
+        let whole: Value = serde_json::from_str(OF_THE_APP).unwrap();
+        let steps = whole["recipes"].as_array().unwrap().iter().find(|r| r["name"] == "social-post").unwrap()["steps"].to_string();
+        for text in ["Cine & palomitas #lunes", "Mañana ya está en Disney+ y en HBO", "Hoy el 50% de todo"] {
+            let code = |c: char| Some(format!("%{:02X}", u32::from(c))).filter(|code| c.is_ascii_punctuation() && steps.contains(code.as_str()));
+            let address: String = text.chars().map(|c| code(c).unwrap_or_else(|| c.to_string())).collect();
+            let value = address.split(['&', '#']).next().unwrap().replace('+', " ");
+            assert_eq!(unescaped(&value).unwrap(), text, "{address}");
+        }
     }
 
     /// Nor who takes it back.

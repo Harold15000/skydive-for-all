@@ -2,6 +2,7 @@
  "recipes": [
   {
    "name": "whatsapp-message",
+   "sends": true,
    "when": "send a WhatsApp message to {name}",
    "said": {
     "en": [
@@ -617,7 +618,7 @@
     "else: open_app WhatsApp",
     "click the search bar, type {name}, wait 1000; click {name} under Chats or Contacts",
     "read the name on top; if the text is not there, click the field at the bottom, type {text}",
-    "click Send (Enviar), the green arrow"
+    "Send (Enviar), the green arrow, sends it"
    ],
    "tested": "app",
    "sources": [
@@ -629,6 +630,7 @@
   },
   {
    "name": "telegram-message",
+   "sends": true,
    "when": "send a Telegram message to {name}",
    "said": {
     "en": [
@@ -1203,7 +1205,7 @@
     "else: open_app Telegram",
     "click Search (Buscar) on top, type {name}, wait 1500; click {name}, not one of Global Search",
     "read the name on top; if the text is not there, click Message (Mensaje) at the bottom, type {text}",
-    "click Send (Enviar), the arrow at its right"
+    "Send (Enviar), the arrow at its right, sends it"
    ],
    "tested": "app",
    "sources": [
@@ -1215,6 +1217,7 @@
   },
   {
    "name": "instagram-message",
+   "sends": true,
    "when": "send a message to {name} on Instagram",
    "said": {
     "en": [
@@ -1821,7 +1824,7 @@
     "with a @user: open_app Instagram https://ig.me/m/{user}",
     "else: open_app Instagram",
     "click Messages (Mensajes), Compose (Escribir), type {name}, wait 1500, click {name}, and Chat if it comes up",
-    "read the name on top; click the box at the bottom, type {text}, and click Send (Enviar)"
+    "read the name on top; click the box at the bottom, type {text}; Send (Enviar) sends it"
    ],
    "avoid": ["the magnifying glass by Send: it adds an effect"],
    "tested": "app",
@@ -1833,6 +1836,7 @@
   },
   {
    "name": "messenger-message",
+   "sends": true,
    "when": "send a message to {name} on Messenger",
    "said": {
     "en": [
@@ -2468,7 +2472,7 @@
     "in Chats, click Search (Buscar) on top, type {name}, wait 1500",
     "click {name}, wait 1500",
     "read the name on top; click the text box at the bottom, type {text}",
-    "click Send (Enviar), the arrow at its right"
+    "Send (Enviar), the arrow at its right, sends it"
    ],
    "tested": "app",
    "sources": [
@@ -2479,6 +2483,7 @@
   },
   {
    "name": "gmail-write",
+   "sends": true,
    "when": "write and send an email with Gmail",
    "said": {
     "en": [
@@ -2839,7 +2844,7 @@
     "click Compose (Redactar) at the bottom right, wait 1500",
     "click To (Para), type {address}, and click it in the list below, wait 500",
     "click Subject (Asunto), type {subject}; click the space under it, type {text}",
-    "read it all, and click Send (Enviar), the arrow on top"
+    "read it all; Send (Enviar), the arrow on top, sends it"
    ],
    "tested": "app",
    "sources": ["https://support.google.com/mail/answer/2819488?co=GENIE.Platform%3DiOS"],
@@ -2847,6 +2852,7 @@
   },
   {
    "name": "social-post",
+   "sends": true,
    "when": "publish a post on X or Threads",
    "said": {
     "en": [
@@ -3183,7 +3189,7 @@
     "open_app X https://x.com/intent/post?text={text}, or Threads https://www.threads.com/intent/post?text={text}",
     "else: open_app",
     "click the button to post at the bottom, wait 1000, type {text}",
-    "read what is written, and click Post (Publicar)"
+    "read what is written; Post (Publicar) publishes it"
    ],
    "tested": "app",
    "sources": [

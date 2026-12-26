@@ -31,7 +31,11 @@ use catalog::{Catalog, Local, Wanted};
 pub const RECIPES_LEAD: &str = "Recipes from earlier tasks";
 /// Recipes given to a task, and their text at most (about 400 tokens).
 pub const MAX_GIVEN: usize = 3;
-pub const GIVEN_CHARS: usize = 1600;
+pub const GIVEN_CHARS: usize = 1800;
+
+/// What is sent cannot be called back, and the button that does it is there to be pressed whatever they said.
+const ONLY_IF_WANTED: &str = "Send or publish only if they still want it out, now and by you: if it is for later, or they will press it \
+themselves, leave it written and say so.";
 /// An app data item, about 80 tokens.
 pub const FACT_CHARS: usize = 320;
 pub const MAX_STEPS: usize = 6;
@@ -79,6 +83,9 @@ pub struct Recipe {
     /// `reflection`, `entry` (local control), `hand` or `factory` (it came with the app).
     #[serde(default)]
     pub origin: String,
+    /// One of the app that ends by sending something to somebody, or by publishing it.
+    #[serde(skip)]
+    pub sends: bool,
 }
 
 impl Recipe {
@@ -356,6 +363,12 @@ impl Memory {
         let is_unfit = |e: &&catalog::Entry| given.iter().any(|id| e.is_called(id)) && !is_asked(e);
         let s = self.lock();
         self.catalog.entries().iter().filter(is_unfit).map(|e| s.local.value.recipe(e)).collect()
+    }
+
+    /// Whether these words ask to send something, but by them it may not be for now, or not for the app to do it all.
+    pub fn is_held(&self, words: &str) -> bool {
+        let has_factory = !self.factory(&mut self.lock()).is_empty();
+        has_factory && self.catalog.is_held(words)
     }
 
     fn find(&self, words: &str, app: Option<&str>, skip: &[String]) -> Found {
@@ -759,6 +772,12 @@ pub fn taken_back_text(recipes: &[Recipe]) -> Option<String> {
     })
 }
 
+/// What goes after words that ask to send something, if by them it may be for later or for them to do the last of it: no recipe is given for that,
+/// and without any, what is for six o'clock is sent as soon as it is written.
+pub fn held_text() -> String {
+    format!("{RECIPES_LEAD} that send or publish end by pressing the button, and here that may not be for now, or not for you. {ONLY_IF_WANTED}")
+}
+
 /// The recipes that fit in the message, by their place in the list, and the message.
 fn message(recipes: &[Recipe], owner: &str) -> (Vec<usize>, String) {
     let own_lead = format!(
@@ -778,6 +797,7 @@ follow it when it differs."
     let tested_end = format!(
         "\nIf a tested one fits, begin with its first step, not with a button. {address} A step is one reply: all of its lines together."
     );
+    let sent_end = format!("{tested_end} {ONLY_IF_WANTED}");
     let (mut lead, mut end) = (&own_lead, "");
     let mut items = String::new();
     let mut given = vec![];
@@ -803,7 +823,9 @@ follow it when it differs."
         if !r.avoid.is_empty() {
             item += &format!("\n   Avoid: {}", r.avoid.join(" | "));
         }
-        let (its_lead, its_end) = if r.is_factory() { (&tested_lead, tested_end.as_str()) } else { (&own_lead, "") };
+        let sends = r.sends || given.iter().any(|&it: &usize| recipes[it].sends);
+        let its_end = if sends { sent_end.as_str() } else { tested_end.as_str() };
+        let (its_lead, its_end) = if r.is_factory() { (&tested_lead, its_end) } else { (&own_lead, "") };
         if [its_lead, &items, &item, its_end].iter().map(|t| t.chars().count()).sum::<usize>() > GIVEN_CHARS {
             continue;
         }
