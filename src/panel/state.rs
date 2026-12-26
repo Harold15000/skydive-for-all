@@ -48,7 +48,7 @@ impl Panel {
         let offered = TalkKey::choices().into_iter().map(|k| json!([k.word(), lang.talk_key(k.label())]));
         let own = Some(config.max_turns).filter(|t| !TURN_CHOICES.contains(t));
         let steps = TURN_CHOICES.into_iter().chain(own).map(|t| json!([t, lang.turn_option(t)]));
-        Ok(json!({
+        let mut all = json!({
             "now": now,
             "old": self.door.is_old(window),
             "lang": lang.code(),
@@ -94,7 +94,11 @@ impl Panel {
                 "language_env": crate::locale::env_wins(),
             },
             "open_on": live.raw("open_on").filter(|v| !v.is_empty()).unwrap_or_else(|| "usual".into()),
-        }))
+        });
+        if crate::phone::is_here() {
+            all["blocked_apps"] = json!(config.blocked_apps);
+        }
+        Ok(all)
     }
 
     /// What it has learned and how much it remembers of what was asked. With names for people, not for the model.

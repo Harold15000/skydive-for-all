@@ -1,13 +1,13 @@
-//! What the phone is never used for, whatever the model writes: password managers, banks and wallets are neither seen nor touched, and
-//! paying, buying or moving money is only for the person.
+//! What the phone is never used for, whatever the model writes: password managers, banks, wallets and what the person says are neither seen nor
+//! touched, and paying, buying or moving money is only for the person.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::{LazyLock, RwLock};
 
-use super::apps::words;
+use super::apps::{self, words};
 use super::hands::HOME;
 use super::link::{App, Element, Front, Look};
-use super::{OWN, is_own, pays};
+use super::{OWN, is_here, is_own, pays};
 use crate::core::os::Os;
 use crate::core::safety::is_blocked_app;
 
@@ -15,8 +15,15 @@ use crate::core::safety::is_blocked_app;
 static KNOWN: LazyLock<HashSet<&str>> =
     LazyLock::new(|| include_str!("off_limits.txt").lines().filter(|line| !line.is_empty() && !line.starts_with('#')).collect());
 
-/// Those of this phone that went by their names: the capture only gets the identifier.
-static MET: RwLock<Vec<String>> = RwLock::new(Vec::new());
+/// The apps of this phone that are off limits by their names: the capture and the core only get the identifiers.
+struct Met {
+    /// Those that are for everybody. They stay.
+    ours: BTreeSet<String>,
+    /// All of the others, with what they are called: the person can put any of them off limits, or no longer, once it has been seen.
+    others: BTreeSet<(String, String)>,
+}
+
+static MET: RwLock<Met> = RwLock::new(Met { ours: BTreeSet::new(), others: BTreeSet::new() });
 
 /// The system asks here for the passcode, the face or a payment.
 const OF_THE_SYSTEM: &[&str] =
@@ -62,40 +69,75 @@ const SEARCH: &str = "com.apple.Spotlight";
 /// Whether this app may neither be seen nor touched. From then on the core refuses it too.
 pub fn is_off_limits(id: &str, name: &str) -> bool {
     let id = id.to_lowercase();
-    if is_blocked_app(Os::Mac, Some(&id)) || is_met(&id) {
+    if MET.read().unwrap_or_else(|e| e.into_inner()).ours.contains(&id) {
         return true;
     }
+    // This first: what the person puts they can take away, and not these.
     let is_one = is_own(&id) || id == ANY || KNOWN.contains(id.as_str()) || OF_THE_SYSTEM.contains(&id.as_str()) || sounds_like_one(&id, name);
     if is_one {
-        meet(id);
+        let mut met = MET.write().unwrap_or_else(|e| e.into_inner());
+        met.ours.insert(id);
+        met.tell();
+        return true;
+    }
+    is_here() && is_of_the_person(&id, name) || is_blocked_app(Os::Mac, Some(&id))
+}
+
+fn is_of_the_person(id: &str, name: &str) -> bool {
+    let is_one = is_put(id, name);
+    let mut met = MET.write().unwrap_or_else(|e| e.into_inner());
+    if met.others.insert((id.to_string(), name.to_string())) && is_one {
+        met.tell();
     }
     is_one
 }
 
-fn is_met(id: &str) -> bool {
-    MET.read().unwrap_or_else(|e| e.into_inner()).iter().any(|its| its == id)
+/// Whether one of the lines of `blocked_apps` is this app. Whoever has only the phone knows what is written under the icon, and not the identifier.
+fn is_put(id: &str, name: &str) -> bool {
+    crate::config::current().blocked_apps.iter().any(|line| calls(line, id, name))
 }
 
-fn meet(id: String) {
-    let mut met = MET.write().unwrap_or_else(|e| e.into_inner());
-    if met.contains(&id) {
-        return;
-    }
-    met.push(id);
-    // In the tests this list is of the whole process, and others look at it, unless there is an app that runs in it.
-    if !cfg!(test) || OWN.get().is_some() {
-        let all: Vec<String> = crate::config::current().blocked_apps.iter().chain(met.iter()).cloned().collect();
+/// By its name, its identifier or, if it is one of Apple, the name that it has in another language.
+fn calls(line: &str, id: &str, name: &str) -> bool {
+    let line_is = plain(line);
+    !line_is.is_empty() && (line_is == plain(name) || line_is == plain(id)) || apps::find(line, &[]).is_some_and(|its| its.id.eq_ignore_ascii_case(id))
+}
+
+/// Without capitals, accents or spaces, unless there is nothing else.
+fn plain(text: &str) -> String {
+    let plain = words(text).concat();
+    if plain.is_empty() { text.trim().to_string() } else { plain }
+}
+
+/// `blocked_apps` is another one now: what it says counts from here on, and what it does not say any more no longer does.
+pub fn off_limits_changed() {
+    MET.write().unwrap_or_else(|e| e.into_inner()).tell();
+}
+
+impl Met {
+    /// The core refuses these too.
+    fn tell(&self) {
+        // In the tests this list is of the whole process, and others look at it, unless there is an app that runs in it.
+        if cfg!(test) && OWN.get().is_none() {
+            return;
+        }
+        let theirs = self.others.iter().filter(|(id, name)| is_put(id, name)).map(|(id, _)| id);
+        let all: Vec<String> = crate::config::current().blocked_apps.iter().chain(&self.ours).chain(theirs).cloned().collect();
         crate::core::safety::block_also(&all);
     }
 }
 
 fn sounds_like_one(id: &str, name: &str) -> bool {
     // An app that is not of Apple cannot say that it is.
-    !id.starts_with("com.apple.") && (is_called_as_one(id) || is_called_as_one(name))
+    !id.starts_with("com.apple.") && (sounds(id) || sounds(name))
 }
 
 /// Whether an app with this name is off limits, whatever its identifier is.
 pub fn is_called_as_one(name: &str) -> bool {
+    sounds(name) || is_here() && is_put("", name)
+}
+
+fn sounds(name: &str) -> bool {
     let is_own = OWN.get().is_some_and(|own| own.name == name);
     let all = words(name);
     let has = |some: &&str| format!(" {} ", all.join(" ")).contains(&format!(" {some} "));
@@ -261,6 +303,23 @@ mod tests {
             assert!(is_off_limits(id, name), "{id}");
             // The capture only knows the identifier.
             assert!(is_off_limits(id, ""), "{id}");
+        }
+    }
+
+    #[test]
+    fn a_line_of_the_person_is_what_the_app_is_called_or_its_identifier() {
+        for (line, id, name) in [
+            ("monzo", "co.uk.getmondo", "Monzo"),
+            (" CAJA  del sür ", "com.example.one", "CajaDelSur"),
+            ("com.example.Caudal", "com.example.caudal", "Two"),
+            // The phone and its list of apps can be in two languages.
+            ("Notas", "com.apple.mobilenotes", "Notes"),
+            ("★", "com.example.star", "★"),
+        ] {
+            assert!(calls(line, id, name), "{line}");
+        }
+        for (line, id, name) in [("Caudal", "com.example.two", "Caudal Kids"), ("Notes", "cat.notes", "Notes de classe"), ("★", "com.example.two", ""), ("", "", "")] {
+            assert!(!calls(line, id, name), "{line}: {name}");
         }
     }
 

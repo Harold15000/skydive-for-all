@@ -582,6 +582,8 @@ fn nonsense_changes_nothing() {
         ("words", json!(["a # b"])),
         ("words", json!(["a\nbudget_usd = 9"])),
         ("words", json!([1])),
+        // Only in the phone itself: here it is for the file, with other names.
+        ("blocked_apps", json!(["caudal"])),
         ("mark_color", json!("#ff0000")),
         ("mark_color", json!("red; }")),
         ("mark_width", json!(99)),
@@ -613,7 +615,7 @@ fn nonsense_changes_nothing() {
         assert!(!answer.json()["message"].as_str().unwrap().is_empty(), "{what} says nothing");
     }
     assert_eq!((r.a.text(), r.a.live.config().cap_usd), (before, limit));
-    assert!(!r.a.shell.is_paused() && r.a.news().is_empty());
+    assert!(!r.a.shell.is_paused() && r.a.news().is_empty() && r.state(&key)["blocked_apps"].is_null());
 }
 
 /// The button of the page while it acts.

@@ -20,6 +20,7 @@ use crate::locale::ui;
 use crate::openai::key::Key;
 use crate::openai::voice::{connector, takes_the_key};
 use crate::openai::ws::WsError;
+use crate::phone;
 
 const MOST_WORDS: usize = 100;
 const WORD_CHARS: usize = 60;
@@ -138,6 +139,11 @@ impl Panel {
                 keep("voice_languages", &if codes.is_empty() { "auto".to_string() } else { codes.join(", ") })?;
             }
             "words" => keep("words", &names(value, &live.config().words)?)?,
+            // On a computer it is for the file: there they are other names.
+            "blocked_apps" if phone::is_here() => {
+                keep("blocked_apps", &names(value, &live.config().blocked_apps)?)?;
+                phone::off_limits_changed();
+            }
             "mark_color" => {
                 let color = Pen::parse_color(text(value)?).ok_or_else(not_understood)?;
                 keep("mark_color", &Pen { color, ..Pen::default() }.color_word())?;

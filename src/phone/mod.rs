@@ -25,6 +25,7 @@ mod serve;
 pub mod session;
 #[cfg(unix)]
 mod usb;
+pub use guard::off_limits_changed;
 #[cfg(all(unix, not(target_os = "ios")))]
 pub use session::windows;
 

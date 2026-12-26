@@ -1584,6 +1584,72 @@ fn the_settings_are_seen_and_changed_through_the_door() {
     });
 }
 
+/// Whoever has only the phone knows what is written under the icon of their bank, and not what it is called inside.
+#[test]
+fn an_app_can_be_put_off_limits_by_its_name_and_it_can_be_taken_away() {
+    alone("ios::tests::an_app_can_be_put_off_limits_by_its_name_and_it_can_be_taken_away", || {
+        let app = App::open(|phone| {
+            phone.install("com.example.pueblo", "Banco del Pueblo");
+            phone.install("com.example.Two", "Cáudal");
+            phone.open("com.example.Two");
+            phone.show(vec![Item::button("Done", [300.0, 60.0, 80.0, 44.0])]);
+        });
+        let ends = |script: &str| {
+            app.mark();
+            app.task(script);
+            app.until("an end", |told| told["what"] == "screen" && told["active"] == false && told["title"] != "Ready");
+        };
+        // They go to the settings, and back to that app. Just after a task nothing is changed yet.
+        let put = |lines: Value| {
+            app.phone().open(OWN);
+            let until = Instant::now() + LONG;
+            let told = loop {
+                let told = ask(json!({"what": "change", "name": "blocked_apps", "value": lines}));
+                if told["wrong"] != "busy" || Instant::now() > until {
+                    break told;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            };
+            app.phone().open("com.example.Two");
+            assert!(app.fake.wait_for_pictures());
+            told
+        };
+        assert_eq!(ask(json!({"what": "settings"}))["blocked_apps"], json!([]));
+        ends(PRESS_DONE);
+        assert_eq!(app.fake.done(), ["app of before", "tap Done"], "it has been seen, and touched");
+
+        for line in ["  caudal ", "COM.example.two"] {
+            assert_eq!(put(json!([line]))["settings"]["blocked_apps"], json!([line.trim()]));
+            ends(PRESS_DONE);
+            assert_eq!(app.logged("command_refused").last().unwrap()["reason"], "blocked_app", "{line}");
+            // Neither by its name nor by its icon.
+            app.phone().open(HOME);
+            assert!(app.fake.wait_for_pictures());
+            let [x, y, w, h] = app.phone().item("Cáudal").frame;
+            for script in ["open_app Caudal", &format!("click@ {} {}", x + w / 2.0, y + h / 2.0)] {
+                ends(script);
+                assert_eq!(app.phone().app().id, HOME, "{line}: {script}");
+            }
+        }
+        assert_eq!(app.fake.done().len(), 2, "{:?}", app.fake.done());
+
+        // Nothing else gets into the file with it.
+        for odd in [json!(["a, b"]), json!(["a # b"]), json!(["a\nmemory = yes"]), json!(["x".repeat(61)]), json!("caudal")] {
+            assert!(put(odd.clone())["wrong"].is_string(), "{odd}");
+        }
+        assert_eq!(ask(json!({"what": "settings"}))["blocked_apps"], json!(["COM.example.two"]));
+
+        // The ones that it knows by itself are not of this list, and stay when the others go.
+        put(json!(["Banco del Pueblo"]));
+        ends("open_app Banco del Pueblo");
+        assert_eq!(put(json!([]))["settings"]["blocked_apps"], json!([]));
+        ends("open_app Banco del Pueblo");
+        assert_eq!(app.phone().app().id, "com.example.Two");
+        ends(PRESS_DONE);
+        assert_eq!(app.fake.done(), ["app of before", "tap Done", "tap Done"], "{:?}", app.logged("command_refused"));
+    });
+}
+
 /// iOS gives an app its texts in the first of the languages of the person that it has, and that may not be the one of the phone.
 #[test]
 fn it_talks_as_the_app_and_hears_as_the_phone() {
