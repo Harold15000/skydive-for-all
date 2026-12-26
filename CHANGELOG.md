@@ -27,8 +27,8 @@
   width and size, filled or not. Drawings can move, darken everything but one area or magnify it.
 - **What it draws stays on its place** when you scroll the page or move the window, and it follows something that moves in a video
   or a game. In a list, a mark goes with its row, and if the app does not find its place any more, it goes away. With the screen at
-  150 % or more it can still end up on the same button of another row when the list jumps. It is done by comparing images on your
-  computer: nothing more is sent anywhere.
+  150 % or more, a mark in a list can still go away when the window is dragged, or end up on the same button of another row when
+  the list jumps. It is done by comparing images on your computer: nothing more is sent anywhere.
 - **You draw too.** Go round something with the mouse while you talk, and say “what is this?” or “highlight this”. Not on Sway.
 - **You change how it draws by asking for it**: “lines in red, and thicker”, “leave them for longer”, “as they were”. By voice it
   never touches your key, your spending limit or an address. Your programs can read where the marks that they drew are now, with
