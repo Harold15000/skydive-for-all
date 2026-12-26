@@ -354,9 +354,7 @@ impl Gate {
                 }
             }
         }
-        if matches!(action, InputAction::DragUp(_)) {
-            s.release_drag = None;
-        }
+        // If it fails, the button is still as it was, and somebody has to let go of it.
         sink.check_listening()?;
         sink.perform(action)?;
         s.release_drag = release;
@@ -366,6 +364,8 @@ impl Gate {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     use super::*;
 
     #[derive(Default)]
@@ -405,6 +405,49 @@ mod tests {
         assert_eq!(rec.0.lock().unwrap().last(), Some(&InputAction::DragUp(Point::new(9.0, 9.0))));
         // With no work, a touch interrupts nothing.
         assert!(gate.take_over(false).is_none());
+    }
+
+    /// While it `fails`, nothing can be sent. Without ears, because nobody listens to the user.
+    #[derive(Default)]
+    struct Failing {
+        has_ears: bool,
+        fails: AtomicBool,
+        sent: Recorder,
+    }
+
+    impl InputSink for Failing {
+        fn check_listening(&self) -> Result<(), Rejection> {
+            if !self.has_ears && self.fails.load(Ordering::SeqCst) { Err(Rejection::ListeningLost) } else { Ok(()) }
+        }
+
+        fn perform(&self, action: &InputAction) -> Result<(), Rejection> {
+            if self.fails.load(Ordering::SeqCst) { Err(Rejection::InputFailed) } else { self.sent.perform(action) }
+        }
+    }
+
+    #[test]
+    fn a_button_that_could_not_come_up_is_still_to_be_let_go() {
+        let at = Point::new(5.0, 5.0);
+        for has_ears in [false, true] {
+            for is_stopped in [false, true] {
+                let gate = Gate::new();
+                let failing = Arc::new(Failing { has_ears, ..Failing::default() });
+                let sink: Arc<dyn InputSink> = failing.clone();
+                let run = gate.advance(false, false);
+                assert!(gate.accept(run));
+                gate.post(&InputAction::DragDown(at), run, &sink).unwrap();
+                failing.fails.store(true, Ordering::SeqCst);
+                assert!(gate.post(&InputAction::DragUp(at), run, &sink).is_err());
+                failing.fails.store(false, Ordering::SeqCst);
+                if is_stopped {
+                    assert!(gate.take_over(false).is_some());
+                } else {
+                    gate.release_run(run);
+                }
+                assert_eq!(failing.sent.0.lock().unwrap().last(), Some(&InputAction::DragUp(at)), "{has_ears}, {is_stopped}");
+                assert!(!gate.is_holding());
+            }
+        }
     }
 
     /// It does nothing until somebody asks, and it can still forget it until then.
