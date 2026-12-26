@@ -73,26 +73,28 @@ async function ask(path, body) {
   return {status: 0};
 }
 
-/** The pixels of the drop with that light, asked for once. */
-async function pixels(face) {
+/** The pixels of the drop in that state, asked for once. */
+async function pixels(state) {
   try {
-    const answer = await fetch('/panel/drop/' + face, {cache: 'no-store'});
+    const answer = await fetch('/panel/drop/' + state, {cache: 'no-store'});
     const all = new Uint8ClampedArray(await answer.arrayBuffer());
     if (answer.ok) return new ImageData(all, Math.sqrt(all.length / 4));
   } catch { /* Nobody is there. */ }
-  delete lights[face];
+  delete lights[state];
 }
 
-/** Puts that light in a drop. The one that was there goes little by little. */
-async function light(drop, face) {
-  if (drop.dataset.face === face) return;
-  drop.dataset.face = face;
-  const picture = await (lights[face] ??= pixels(face));
+/** Puts in a drop the light of a state. The one that was there goes little by little. */
+async function light(drop, state) {
+  if (drop.dataset.light === state) return;
+  drop.dataset.light = state;
+  const picture = await (lights[state] ??= pixels(state));
   // Another one may have been asked for since.
-  if (!picture || drop.dataset.face !== face) return;
-  let shown = [...drop.children].find(one => one.dataset.of === face);
+  if (drop.dataset.light !== state) return;
+  // It did not come: the next time, it is asked for again.
+  if (!picture) return void delete drop.dataset.light;
+  let shown = [...drop.children].find(one => one.dataset.of === state);
   if (!shown) {
-    shown = el('canvas', {width: picture.width, height: picture.height, 'data-of': face});
+    shown = el('canvas', {width: picture.width, height: picture.height, 'data-of': state});
     shown.getContext('2d').putImageData(picture, 0, 0);
     drop.append(shown);
     // From nothing: without this, it would be there at once.
@@ -284,7 +286,7 @@ function side(state) {
   // The same words again would be read out loud again.
   if (title.textContent !== said) title.textContent = said;
   title.classList.toggle('long', said.length > 18);
-  light($('drop'), missing ? 'resting' : app.face);
+  light($('drop'), missing ? 'resting' : app.light);
   // A part can take its time to stop, or to start: until it does, it is not said that it has.
   how.textContent = !state.settled ? t('settling')
     : app.paused ? t('on_hold')

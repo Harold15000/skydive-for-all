@@ -611,16 +611,16 @@ fn the_page_stops_what_it_is_doing() {
     let r = Room::new("stops", "voice_languages = es\n", Some("one"));
     let key = r.enter();
     let app = &r.state(&key)["app"];
-    assert_eq!((&app["busy"], &app["face"]), (&json!(false), &json!("idle")));
+    assert_eq!((&app["busy"], &app["light"]), (&json!(false), &json!("idle")));
     r.a.shell.submit("wait for me");
     r.a.session.wait_for(EventKind::Command);
     r.a.session.events.lock().unwrap().iter().for_each(|e| r.a.shell.event(e));
     let app = &r.state(&key)["app"];
-    assert_eq!((&app["busy"], &app["face"]), (&json!(true), &json!("working")));
+    assert_eq!((&app["busy"], &app["light"]), (&json!(true), &json!("working")));
     let app = &r.changed(&key, "stop", json!(true))["app"];
     assert_eq!((&app["busy"], &app["paused"]), (&json!(false), &json!(false)));
     r.a.session.wait_for(EventKind::Stopped);
-    assert_eq!(r.changed(&key, "paused", json!(true))["app"]["face"], "resting");
+    assert_eq!(r.changed(&key, "paused", json!(true))["app"]["light"], "resting");
 }
 
 /// The page has no picture of the drop: it asks for each light.

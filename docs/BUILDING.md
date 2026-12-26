@@ -96,7 +96,7 @@ Release 0.3.0 was built with Rust 1.99.1, and the one for macOS with Rust 1.100.
 | `src/run/` | From the voice and the watcher to the task loop, and what the capsule says |
 | `src/openai/` | The model, the live transcription and the spending |
 | `src/win/`, `src/linux/`, `src/mac/` | Capture, input, windows, microphone and capsule of each system |
-| `src/companion.rs` | Pilot: its sprite and its faces |
+| `src/companion.rs` | The drop: its shape, and its light in each state |
 | `src/locale.rs` | The texts of the app in each language |
 | `packaging/`, `tools/` | The installers and the release |
 | `sdk/python/` | The Python SDK |

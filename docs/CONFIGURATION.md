@@ -69,9 +69,9 @@ Yes/no settings accept `yes`, `no`, `on`, `off`, `true` and `false`. Lists are s
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `companion` | `yes` | The animated face of the capsule. `still` keeps its expressions without motion; `no` shows a plain dot. |
+| `companion` | `yes` | The drop of the capsule, whose light says how the app is. `still` keeps its lights without motion; `no` shows a plain dot. |
 | `cursor` | `no` | Windows only: a second cursor that flies to every click, to follow what it does. |
-| `mark_color` | `red` | What it draws on the screen when you ask it to show you something: `red`, `yellow`, `green`, `blue`, `orange`, or any colour as six digits, such as `ff3b30`. |
+| `mark_color` | `blue` | What it draws on the screen when you ask it to show you something: `blue`, `red`, `yellow`, `green`, `orange`, or any colour as six digits, such as `ff3b30`. |
 | `mark_width` | `3.5` | Thickness of those lines, from 2 to 11. |
 | `mark_text` | `1` | Size of the letters it draws, from 0.7 to 3. |
 | `mark_seconds` | `8` | How long what it draws stays, in seconds, from 2 to 600. |

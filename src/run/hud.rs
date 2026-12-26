@@ -161,7 +161,7 @@ impl Hud {
         }
     }
 
-    /// The companion's face: listening, thinking, or acting; when done, happy or worried; when paused, half asleep.
+    /// The light of the drop: listening, thinking or acting; when done, full or nearly out; when paused, grey.
     pub fn gate(&self) -> crate::companion::GateState {
         use crate::companion::GateState;
         match self.phase {
@@ -171,7 +171,7 @@ impl Hud {
             Phase::Done | Phase::Answered => GateState::Happy,
             Phase::Failed => GateState::Worried,
             Phase::Paused | Phase::Stopped => GateState::Resting,
-            // Eyes open, on the user: it is their turn.
+            // Calm: it is the turn of the user.
             Phase::Ready | Phase::Asking | Phase::Waiting | Phase::NoAction | Phase::Unverified => GateState::Idle,
         }
     }

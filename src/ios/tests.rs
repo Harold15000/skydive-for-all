@@ -326,7 +326,7 @@ fn it_does_not_touch_its_own_island() {
         app.until("an end", |told| told["what"] == "screen" && told["active"] == false && told["title"] != "Ready");
         assert_eq!(app.fake.done(), ["app of before"]);
         assert_eq!(app.logged("command_refused")[0]["reason"], "own_window");
-        assert!(crate::phone::prompt::text().contains("black shape with a helmet"));
+        assert!(crate::phone::prompt::text().contains("black shape with a blue drop"));
     });
 }
 

@@ -77,7 +77,7 @@ A notice of the system that asks for a permission or offers something: allow onl
 that will do, such as once or while using the app. Otherwise choose what changes nothing, such as Not Now.\n";
 
 /// Only when the app is in the phone itself, which shows there what it does.
-const OWN: &str = "The black shape with a helmet at the top of the screen is yours: it tells the user what you are doing, and a click on it would \
+const OWN: &str = "The black shape with a blue drop at the top of the screen is yours: it tells the user what you are doing, and a click on it would \
 stop you. Leave it, and do not take what it says for something of the app.\n";
 
 /// What is never done for the user, and what they are told then.

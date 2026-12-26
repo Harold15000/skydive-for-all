@@ -42,7 +42,7 @@ pub struct Config {
     pub memory: bool,
     /// `max_steps`: how many requests a task can make to the model; 0 is no limit.
     pub max_turns: usize,
-    /// `companion`: the animated face next to the title of the capsule: `yes`, `still` (no motion) or `no`.
+    /// `companion`: the drop of the capsule: `yes`, `still` (no motion) or `no`.
     pub companion: crate::companion::Companion,
     /// `cursor`: a cursor of its own that flies to where it is going to click. Only on Windows, and off by default.
     pub cursor: bool,
@@ -255,8 +255,8 @@ const TEMPLATE: &[(&str, &str, &str)] = &[
     ),
     (
         "companion = yes",
-        "still: no motion; no: hide the face (also in the menu)",
-        "still: sin movimiento; no: ocultar la cara (también en el menú)",
+        "still: no motion; no: hide the drop (also in the menu)",
+        "still: sin movimiento; no: ocultar la gota (también en el menú)",
     ),
     (
         "cursor = no",

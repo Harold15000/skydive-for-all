@@ -53,7 +53,7 @@ impl Panel {
             "old": self.door.is_old(window),
             "lang": lang.code(),
             "version": env!("CARGO_PKG_VERSION"),
-            "app": {"title": app.title, "face": app.gate.word(), "trouble": app.trouble, "busy": app.busy, "paused": app.paused},
+            "app": {"title": app.title, "light": app.gate.word(), "trouble": app.trouble, "busy": app.busy, "paused": app.paused},
             // Whether all that has been asked for is in place.
             "settled": live.wait(0.0),
             "key": {"is": key, "sealed": cfg!(windows)},

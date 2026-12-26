@@ -142,7 +142,7 @@ use key end, then key shift+home, then type.\n",
     // On Linux, the capsule appears in captures (wlr-screencopy does not allow excluding a window).
     if os == Os::Linux {
         text.push_str(
-            "The small dark rounded box at the top center of the screen, with a small symbol and a short status, is your own \
+            "The small rounded box at the top center of the screen, with a blue drop and sometimes a short status, is your own \
 status display, not part of any app: ignore it. If you click where it is, it moves out of the way first.\n",
         );
     }
@@ -194,7 +194,7 @@ mod tests {
         assert!(!l.contains("ctrl+a selects nothing"));
         // On Linux, the capsule appears in the image and the prompt says so, right before the commands; on Windows,
         // it does not.
-        assert!(l.contains("means the place under the pointer.\nThe small dark rounded box at the top center"));
+        assert!(l.contains("means the place under the pointer.\nThe small rounded box at the top center"));
         assert!(l.contains("it moves out of the way first.\nCommands:\n\n"));
         assert!(!w.contains("rounded box"));
     }
