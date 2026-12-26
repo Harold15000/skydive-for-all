@@ -15,7 +15,9 @@
      "open|launch WhatsApp … and send|write|message|text|tell|ask",
      "WhatsApp and send|write|message|text|tell|ask",
      "WhatsApp send|write|message|text",
-     "let {name} know on WhatsApp"
+     "let {name} know on WhatsApp",
+     "WhatsApp tell|ask|ping {name}",
+     "say {something} to {name} on WhatsApp"
     ],
     "es": [
      "manda un WhatsApp a {nombre}",
@@ -24,7 +26,11 @@
      "ponle un WhatsApp|wasap|guasap",
      "abre|abrir|entra WhatsApp … y manda|envía|escribe|dile|diles|pregunta|avisa|ponle",
      "WhatsApp y manda|envía|escribe|dile|diles|pregunta|avisa|ponle",
-     "WhatsApp manda|envía|escribe|dile|pregúntale|avisa"
+     "WhatsApp manda|envía|escribe|dile|pregúntale|avisa",
+     "{nombre} dile|diles|ponle|ponles|escríbele|mándale|pregúntale|avísale|cuéntale por WhatsApp|wasap|guasap",
+     "ponle|cuéntale|dígale|decir|decirle|preguntar|preguntarle|avisar {nombre} por WhatsApp|wasap|guasap",
+     "dile|diles|dígale|pregunta|avisa|ponle|cuéntale por WhatsApp|wasap|guasap a {nombre}",
+     "un privado|mensajito a {nombre} por WhatsApp|wasap|guasap"
     ],
     "fr": [
      "envoie un WhatsApp à {nom}",
@@ -32,7 +38,10 @@
      "dis|dire|demande|préviens|prévenir {nom} sur WhatsApp",
      "ouvre|ouvrir WhatsApp … et envoie|écris|dis|demande|préviens|mets",
      "WhatsApp et envoie|écris|dis|demande|préviens",
-     "WhatsApp envoie|écris|dis|demande"
+     "WhatsApp envoie|écris|dis|demande",
+     "fais|faire savoir à {nom} sur WhatsApp",
+     "dis|dire|demande|préviens sur WhatsApp à {nom}",
+     "laisse|passe message … WhatsApp"
     ],
     "de": [
      "schick {Name} eine WhatsApp",
@@ -43,7 +52,10 @@
      "… WhatsApp bescheid geben|sagen",
      "öffne WhatsApp … und schick|sende|schreib|sag|frag",
      "WhatsApp und schick|sende|schreib|sag|frag",
-     "gib {Name} … WhatsApp bescheid"
+     "gib {Name} … WhatsApp bescheid",
+     "sag|frag auf WhatsApp {Name}",
+     "lass {Name} … WhatsApp wissen",
+     "richte {Name} … WhatsApp aus"
     ],
     "pt": [
      "manda um WhatsApp para {nome}",
@@ -52,7 +64,9 @@
      "abre|abrir WhatsApp … e manda|envia|escreve|diz|diga|avisa|pergunta",
      "WhatsApp e manda|envia|escreve|diz|diga|avisa|pergunta",
      "WhatsApp manda|envia|escreve|diz|avisa",
-     "avisa|avise WhatsApp"
+     "avisa|avise WhatsApp",
+     "fala|fale|conta {nome} no WhatsApp|zap|whats",
+     "diz|diga|avisa|pergunta|fala no WhatsApp|zap|whats {nome}"
     ],
     "it": [
      "manda un WhatsApp a {nome}",
@@ -60,7 +74,10 @@
      "chiedi|avvisa|digli|dille {nome} su WhatsApp",
      "apri|aprire WhatsApp … e manda|invia|scrivi|chiedi|avvisa|digli|dille",
      "WhatsApp e manda|invia|scrivi|chiedi|avvisa|digli|dille",
-     "WhatsApp manda|invia|scrivi|chiedi|avvisa|digli|dille"
+     "WhatsApp manda|invia|scrivi|chiedi|avvisa|digli|dille",
+     "fai|fare sapere a {nome} su WhatsApp",
+     "chiedi|avvisa|digli|dille su WhatsApp a {nome}",
+     "racconta|comunica {nome} su WhatsApp"
     ]
    },
    "not": [
@@ -344,7 +361,24 @@
     "in Teams",
     "su Teams",
     "no Teams",
-    "pelo Teams"
+    "pelo Teams",
+    "tono",
+    "fondo",
+    "fondo de pantalla",
+    "sonido",
+    "candado",
+    "wallpaper",
+    "ringtone",
+    "fond d'écran",
+    "sonnerie",
+    "hintergrund",
+    "klingelton",
+    "toque",
+    "papel de parede",
+    "sfondo",
+    "suoneria",
+    "privado de",
+    "mensajito de"
    ],
    "app": "WhatsApp",
    "steps": [
@@ -387,7 +421,8 @@
      "make|start|create new| email|mail|message … Gmail",
      "open Gmail … and write|send|compose|email",
      "a Gmail and write|send|compose|email",
-     "a Gmail write|send|compose|email"
+     "a Gmail write|send|compose|email",
+     "fire|shoot|drop … Gmail"
     ],
     "es": [
      "escribe un correo con Gmail",
@@ -398,7 +433,8 @@
      "crea|haz|hazme|hacer nuevo| correo|email|mail|mensaje … Gmail",
      "abre|abrir|entra Gmail … y escribe|manda|envía|redacta",
      "un Gmail y escribe|manda|envía|redacta",
-     "un Gmail escribe|escríbele|manda|mándale|envía|envíale|redacta"
+     "un Gmail escribe|escríbele|manda|mándale|envía|envíale|redacta",
+     "un Gmail dile|diles|pregúntale|avísale|contéstale {nombre}"
     ],
     "fr": [
      "écris un e-mail avec Gmail",
@@ -697,7 +733,8 @@
      "a YouTube and play|put|watch|listen|start",
      "a YouTube play|watch",
      "get {song} playing on YouTube",
-     "stick|chuck {song} on YouTube"
+     "stick|chuck {song} on YouTube",
+     "pull {song} on YouTube"
     ],
     "es": [
      "pon {canción} en YouTube",
@@ -706,7 +743,9 @@
      "busca|búscame … YouTube … y pon|reproduce|dale|escucha",
      "abre|abrir|entra YouTube … y pon|reproduce|escucha",
      "un YouTube y pon|reproduce|escucha",
-     "un YouTube pon|ponme|reproduce"
+     "un YouTube pon|ponme|reproduce",
+     "dale play {canción} en YouTube",
+     "dale play en YouTube {canción}"
     ],
     "fr": [
      "mets {chanson} sur YouTube",
@@ -725,7 +764,9 @@
      "such … YouTube … und spiel|mach|start|lass",
      "öffne YouTube … und spiel|hör|schau|mach|start|lass",
      "ein YouTube und spiel|hör|schau|mach|start|lass",
-     "ein YouTube spiel"
+     "ein YouTube spiel",
+     "lass {Lied} auf YouTube laufen",
+     "zeig {Lied} auf YouTube"
     ],
     "pt": [
      "toca {música} no YouTube",
@@ -3647,7 +3688,9 @@
      "Instagram|insta|ig and send|write|message|text|tell|ask",
      "Instagram|insta|ig send|write|message|text",
      "let {name} know on Instagram|insta|ig",
-     "dm {name} on Instagram|insta|ig"
+     "dm {name} on Instagram|insta|ig",
+     "Instagram|insta|ig tell|ask|ping {name}",
+     "say {something} to {name} on Instagram|insta|ig"
     ],
     "es": [
      "manda un mensaje a {nombre} por Instagram",
@@ -3656,7 +3699,11 @@
      "ponle un Instagram|insta|ig",
      "abre|abrir|entra Instagram|insta|ig … y manda|envía|escribe|dile|diles|pregunta|avisa|ponle",
      "Instagram|insta|ig y manda|envía|escribe|dile|diles|pregunta|avisa|ponle",
-     "Instagram|insta|ig manda|envía|escribe|dile|pregúntale|avisa"
+     "Instagram|insta|ig manda|envía|escribe|dile|pregúntale|avisa",
+     "{nombre} dile|diles|ponle|ponles|escríbele|mándale|pregúntale|avísale|cuéntale por Instagram|insta|ig",
+     "ponle|cuéntale|dígale|decir|decirle|preguntar|preguntarle|avisar {nombre} por Instagram|insta|ig",
+     "dile|diles|dígale|pregunta|avisa|ponle|cuéntale por Instagram|insta|ig a {nombre}",
+     "un privado|mensajito a {nombre} por Instagram|insta|ig"
     ],
     "fr": [
      "envoie un message à {nom} sur Instagram",
@@ -3664,7 +3711,10 @@
      "dis|dire|demande|préviens|prévenir {nom} sur Instagram|insta|ig",
      "ouvre|ouvrir Instagram|insta|ig … et envoie|écris|dis|demande|préviens|mets",
      "Instagram|insta|ig et envoie|écris|dis|demande|préviens",
-     "Instagram|insta|ig envoie|écris|dis|demande"
+     "Instagram|insta|ig envoie|écris|dis|demande",
+     "fais|faire savoir à {nom} sur Instagram|insta|ig",
+     "dis|dire|demande|préviens sur Instagram|insta|ig à {nom}",
+     "laisse|passe message … Instagram|insta|ig"
     ],
     "de": [
      "schick {Name} eine Nachricht auf Instagram",
@@ -3675,7 +3725,10 @@
      "… Instagram|insta|ig bescheid geben|sagen",
      "öffne Instagram|insta|ig … und schick|sende|schreib|sag|frag",
      "Instagram|insta|ig und schick|sende|schreib|sag|frag",
-     "gib {Name} … Instagram|insta|ig bescheid"
+     "gib {Name} … Instagram|insta|ig bescheid",
+     "sag|frag auf Instagram|insta|ig {Name}",
+     "lass {Name} … Instagram|insta|ig wissen",
+     "richte {Name} … Instagram|insta|ig aus"
     ],
     "pt": [
      "manda uma mensagem para {nome} no Instagram",
@@ -3684,7 +3737,9 @@
      "abre|abrir Instagram|insta|ig … e manda|envia|escreve|diz|diga|avisa|pergunta",
      "Instagram|insta|ig e manda|envia|escreve|diz|diga|avisa|pergunta",
      "Instagram|insta|ig manda|envia|escreve|diz|avisa",
-     "avisa|avise Instagram|insta|ig"
+     "avisa|avise Instagram|insta|ig",
+     "fala|fale|conta {nome} no Instagram|insta|ig",
+     "diz|diga|avisa|pergunta|fala no Instagram|insta|ig {nome}"
     ],
     "it": [
      "manda un messaggio a {nome} su Instagram",
@@ -3692,7 +3747,10 @@
      "chiedi|avvisa|digli|dille {nome} su Instagram|insta|ig",
      "apri|aprire Instagram|insta|ig … e manda|invia|scrivi|chiedi|avvisa|digli|dille",
      "Instagram|insta|ig e manda|invia|scrivi|chiedi|avvisa|digli|dille",
-     "Instagram|insta|ig manda|invia|scrivi|chiedi|avvisa|digli|dille"
+     "Instagram|insta|ig manda|invia|scrivi|chiedi|avvisa|digli|dille",
+     "fai|fare sapere a {nome} su Instagram|insta|ig",
+     "chiedi|avvisa|digli|dille su Instagram|insta|ig a {nome}",
+     "racconta|comunica {nome} su Instagram|insta|ig"
     ]
    },
    "not": [
@@ -4011,7 +4069,24 @@
     "pinnwand",
     "mural",
     "bacheca",
-    "marketplace"
+    "marketplace",
+    "tono",
+    "fondo",
+    "fondo de pantalla",
+    "sonido",
+    "candado",
+    "wallpaper",
+    "ringtone",
+    "fond d'écran",
+    "sonnerie",
+    "hintergrund",
+    "klingelton",
+    "toque",
+    "papel de parede",
+    "sfondo",
+    "suoneria",
+    "privado de",
+    "mensajito de"
    ],
    "app": "Instagram",
    "steps": [
@@ -4056,7 +4131,9 @@
      "send|write|drop|shoot Facebook message|dm",
      "dm {name} on Facebook|Messenger",
      "send|write|drop|shoot {name} message|dm … Facebook",
-     "message|text|tell|ask {name} on Facebook"
+     "message|text|tell|ask {name} on Facebook",
+     "Messenger tell|ask|ping {name}",
+     "say {something} to {name} on Messenger"
     ],
     "es": [
      "manda un mensaje a {nombre} por Messenger",
@@ -4068,7 +4145,11 @@
      "Messenger manda|envía|escribe|dile|pregúntale|avisa",
      "manda|envía|escribe mensaje|privado … Facebook",
      "manda|envía|escribe por Facebook mensaje|privado",
-     "dile|diles|pregunta|avisa {nombre} por Facebook"
+     "dile|diles|pregunta|avisa {nombre} por Facebook",
+     "{nombre} dile|diles|ponle|ponles|escríbele|mándale|pregúntale|avísale|cuéntale por Messenger",
+     "ponle|cuéntale|dígale|decir|decirle|preguntar|preguntarle|avisar {nombre} por Messenger",
+     "dile|diles|dígale|pregunta|avisa|ponle|cuéntale por Messenger a {nombre}",
+     "un privado|mensajito a {nombre} por Messenger"
     ],
     "fr": [
      "envoie un message à {nom} sur Messenger",
@@ -4078,7 +4159,10 @@
      "Messenger et envoie|écris|dis|demande|préviens",
      "Messenger envoie|écris|dis|demande",
      "envoie|écris message|mp … Facebook",
-     "dis|dire|demande|préviens {nom} sur Facebook"
+     "dis|dire|demande|préviens {nom} sur Facebook",
+     "fais|faire savoir à {nom} sur Messenger",
+     "dis|dire|demande|préviens sur Messenger à {nom}",
+     "laisse|passe message … Messenger"
     ],
     "de": [
      "schick {Name} eine Nachricht auf Messenger",
@@ -4093,7 +4177,10 @@
      "schick|sende|schreib {Name} nachricht … Facebook",
      "schick|sende|schreib nachricht … Facebook",
      "sag|frag {Name} auf Facebook",
-     "… Facebook … nachricht schicken|senden|schreiben"
+     "… Facebook … nachricht schicken|senden|schreiben",
+     "sag|frag auf Messenger {Name}",
+     "lass {Name} … Messenger wissen",
+     "richte {Name} … Messenger aus"
     ],
     "pt": [
      "manda uma mensagem para {nome} no Messenger",
@@ -4104,7 +4191,9 @@
      "Messenger manda|envia|escreve|diz|avisa",
      "avisa|avise Messenger",
      "manda|envia|escreve mensagem … Facebook",
-     "diz|diga|avisa|pergunta {nome} no Facebook"
+     "diz|diga|avisa|pergunta {nome} no Facebook",
+     "fala|fale|conta {nome} no Messenger",
+     "diz|diga|avisa|pergunta|fala no Messenger {nome}"
     ],
     "it": [
      "manda un messaggio a {nome} su Messenger",
@@ -4114,7 +4203,10 @@
      "Messenger e manda|invia|scrivi|chiedi|avvisa|digli|dille",
      "Messenger manda|invia|scrivi|chiedi|avvisa|digli|dille",
      "manda|invia|scrivi messaggio … Facebook",
-     "chiedi|avvisa|digli|dille {nome} su Facebook"
+     "chiedi|avvisa|digli|dille {nome} su Facebook",
+     "fai|fare sapere a {nome} su Messenger",
+     "chiedi|avvisa|digli|dille su Messenger a {nome}",
+     "racconta|comunica {nome} su Messenger"
     ]
    },
    "not": [
@@ -4432,7 +4524,24 @@
     "pinnwand",
     "mural",
     "bacheca",
-    "marketplace"
+    "marketplace",
+    "tono",
+    "fondo",
+    "fondo de pantalla",
+    "sonido",
+    "candado",
+    "wallpaper",
+    "ringtone",
+    "fond d'écran",
+    "sonnerie",
+    "hintergrund",
+    "klingelton",
+    "toque",
+    "papel de parede",
+    "sfondo",
+    "suoneria",
+    "privado de",
+    "mensajito de"
    ],
    "app": "Messenger",
    "steps": [
@@ -4473,7 +4582,9 @@
      "search|check Wallapop {thing}",
      "open|launch Wallapop … and find|search|look|show",
      "Wallapop and find|search|look",
-     "what|which|how … on Wallapop"
+     "what|which|how … on Wallapop",
+     "see|check … Wallapop",
+     "{thing} search|look|check on Wallapop"
     ],
     "es": [
      "busca {cosa} en Wallapop",
@@ -4482,7 +4593,10 @@
      "abre|abrir|entra Wallapop … y busca|encuentra|mira|enséñame",
      "Wallapop y busca|encuentra|mira",
      "Wallapop busca|búscame",
-     "cuánto|cuánta|cuántos … en Wallapop"
+     "cuánto|cuánta|cuántos … en Wallapop",
+     "{cosa} busca|búscalo|búscala|búscalos|búscalas|búscamelo|búscamela|mira|míralo|mírala en Wallapop",
+     "echa|échale|echar ojo|vistazo … Wallapop",
+     "saca|sácame {cosa} de Wallapop"
     ],
     "fr": [
      "cherche {objet} sur Wallapop",
@@ -4491,7 +4605,9 @@
      "cherche|regarde sur Wallapop",
      "ouvre|ouvrir Wallapop … et cherche|trouve|regarde",
      "Wallapop et cherche|trouve",
-     "combien|quels|quelles … sur Wallapop"
+     "combien|quels|quelles … sur Wallapop",
+     "{chose} cherche|regarde sur Wallapop",
+     "jette œil … Wallapop"
     ],
     "de": [
      "such {Sache} auf Wallapop",
@@ -4499,7 +4615,10 @@
      "such|find|zeig|schau auf Wallapop {Sache}",
      "… Wallapop … suchen|finden|schauen",
      "öffne Wallapop … und such|find|schau",
-     "was|welche … auf Wallapop"
+     "was|welche … auf Wallapop",
+     "{Sache} such|schau|guck auf Wallapop",
+     "guck|gibt {Sache} auf Wallapop",
+     "guck|gibt auf Wallapop {Sache}"
     ],
     "pt": [
      "procura {coisa} no Wallapop",
@@ -4507,7 +4626,9 @@
      "procura|busca|encontra|acha|pesquisa|mostra|ver no Wallapop {coisa}",
      "abre|abrir Wallapop … e procura|busca|encontra|pesquisa",
      "Wallapop e procura|busca|pesquisa",
-     "quanto|quais … no Wallapop"
+     "quanto|quais … no Wallapop",
+     "{coisa} procura|busca no Wallapop",
+     "uma olhada … no Wallapop"
     ],
     "it": [
      "cerca {cosa} su Wallapop",
@@ -4515,7 +4636,11 @@
      "cerca|trova|guarda|mostra|mostrami su Wallapop {cosa}",
      "apri|aprire Wallapop … e cerca|trova|guarda",
      "Wallapop e cerca|trova",
-     "quanto|quali … su Wallapop"
+     "quanto|quali … su Wallapop",
+     "{cosa} cerchi|cerca|cercalo|cercala|cercamelo su Wallapop",
+     "vedi {cosa} su Wallapop",
+     "vedi su Wallapop {cosa}",
+     "un'occhiata … Wallapop"
     ]
    },
    "not": [

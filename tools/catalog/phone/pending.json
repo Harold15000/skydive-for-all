@@ -12,7 +12,9 @@
      "open|launch WhatsApp … and send|write|message|text|tell|ask",
      "WhatsApp and send|write|message|text|tell|ask",
      "WhatsApp send|write|message|text",
-     "let {name} know on WhatsApp"
+     "let {name} know on WhatsApp",
+     "WhatsApp tell|ask|ping {name}",
+     "say {something} to {name} on WhatsApp"
     ],
     "es": [
      "manda un WhatsApp a {nombre}",
@@ -21,7 +23,11 @@
      "ponle un WhatsApp|wasap|guasap",
      "abre|abrir|entra WhatsApp … y manda|envía|escribe|dile|diles|pregunta|avisa|ponle",
      "WhatsApp y manda|envía|escribe|dile|diles|pregunta|avisa|ponle",
-     "WhatsApp manda|envía|escribe|dile|pregúntale|avisa"
+     "WhatsApp manda|envía|escribe|dile|pregúntale|avisa",
+     "{nombre} dile|diles|ponle|ponles|escríbele|mándale|pregúntale|avísale|cuéntale por WhatsApp|wasap|guasap",
+     "ponle|cuéntale|dígale|decir|decirle|preguntar|preguntarle|avisar {nombre} por WhatsApp|wasap|guasap",
+     "dile|diles|dígale|pregunta|avisa|ponle|cuéntale por WhatsApp|wasap|guasap a {nombre}",
+     "un privado|mensajito a {nombre} por WhatsApp|wasap|guasap"
     ],
     "fr": [
      "envoie un WhatsApp à {nom}",
@@ -29,7 +35,10 @@
      "dis|dire|demande|préviens|prévenir {nom} sur WhatsApp",
      "ouvre|ouvrir WhatsApp … et envoie|écris|dis|demande|préviens|mets",
      "WhatsApp et envoie|écris|dis|demande|préviens",
-     "WhatsApp envoie|écris|dis|demande"
+     "WhatsApp envoie|écris|dis|demande",
+     "fais|faire savoir à {nom} sur WhatsApp",
+     "dis|dire|demande|préviens sur WhatsApp à {nom}",
+     "laisse|passe message … WhatsApp"
     ],
     "de": [
      "schick {Name} eine WhatsApp",
@@ -40,7 +49,10 @@
      "… WhatsApp bescheid geben|sagen",
      "öffne WhatsApp … und schick|sende|schreib|sag|frag",
      "WhatsApp und schick|sende|schreib|sag|frag",
-     "gib {Name} … WhatsApp bescheid"
+     "gib {Name} … WhatsApp bescheid",
+     "sag|frag auf WhatsApp {Name}",
+     "lass {Name} … WhatsApp wissen",
+     "richte {Name} … WhatsApp aus"
     ],
     "pt": [
      "manda um WhatsApp para {nome}",
@@ -49,7 +61,9 @@
      "abre|abrir WhatsApp … e manda|envia|escreve|diz|diga|avisa|pergunta",
      "WhatsApp e manda|envia|escreve|diz|diga|avisa|pergunta",
      "WhatsApp manda|envia|escreve|diz|avisa",
-     "avisa|avise WhatsApp"
+     "avisa|avise WhatsApp",
+     "fala|fale|conta {nome} no WhatsApp|zap|whats",
+     "diz|diga|avisa|pergunta|fala no WhatsApp|zap|whats {nome}"
     ],
     "it": [
      "manda un WhatsApp a {nome}",
@@ -57,7 +71,10 @@
      "chiedi|avvisa|digli|dille {nome} su WhatsApp",
      "apri|aprire WhatsApp … e manda|invia|scrivi|chiedi|avvisa|digli|dille",
      "WhatsApp e manda|invia|scrivi|chiedi|avvisa|digli|dille",
-     "WhatsApp manda|invia|scrivi|chiedi|avvisa|digli|dille"
+     "WhatsApp manda|invia|scrivi|chiedi|avvisa|digli|dille",
+     "fai|fare sapere a {nome} su WhatsApp",
+     "chiedi|avvisa|digli|dille su WhatsApp a {nome}",
+     "racconta|comunica {nome} su WhatsApp"
     ]
    },
    "not": [
@@ -341,7 +358,24 @@
     "in Teams",
     "su Teams",
     "no Teams",
-    "pelo Teams"
+    "pelo Teams",
+    "tono",
+    "fondo",
+    "fondo de pantalla",
+    "sonido",
+    "candado",
+    "wallpaper",
+    "ringtone",
+    "fond d'écran",
+    "sonnerie",
+    "hintergrund",
+    "klingelton",
+    "toque",
+    "papel de parede",
+    "sfondo",
+    "suoneria",
+    "privado de",
+    "mensajito de"
    ],
    "app": "WhatsApp",
    "steps": [
@@ -372,7 +406,9 @@
      "open|launch Telegram … and send|write|message|text|tell|ask",
      "Telegram and send|write|message|text|tell|ask",
      "Telegram send|write|message|text",
-     "let {name} know on Telegram"
+     "let {name} know on Telegram",
+     "Telegram tell|ask|ping {name}",
+     "say {something} to {name} on Telegram"
     ],
     "es": [
      "manda un mensaje a {nombre} por Telegram",
@@ -381,7 +417,11 @@
      "ponle un Telegram",
      "abre|abrir|entra Telegram … y manda|envía|escribe|dile|diles|pregunta|avisa|ponle",
      "Telegram y manda|envía|escribe|dile|diles|pregunta|avisa|ponle",
-     "Telegram manda|envía|escribe|dile|pregúntale|avisa"
+     "Telegram manda|envía|escribe|dile|pregúntale|avisa",
+     "{nombre} dile|diles|ponle|ponles|escríbele|mándale|pregúntale|avísale|cuéntale por Telegram",
+     "ponle|cuéntale|dígale|decir|decirle|preguntar|preguntarle|avisar {nombre} por Telegram",
+     "dile|diles|dígale|pregunta|avisa|ponle|cuéntale por Telegram a {nombre}",
+     "un privado|mensajito a {nombre} por Telegram"
     ],
     "fr": [
      "envoie un message à {nom} sur Telegram",
@@ -389,7 +429,10 @@
      "dis|dire|demande|préviens|prévenir {nom} sur Telegram",
      "ouvre|ouvrir Telegram … et envoie|écris|dis|demande|préviens|mets",
      "Telegram et envoie|écris|dis|demande|préviens",
-     "Telegram envoie|écris|dis|demande"
+     "Telegram envoie|écris|dis|demande",
+     "fais|faire savoir à {nom} sur Telegram",
+     "dis|dire|demande|préviens sur Telegram à {nom}",
+     "laisse|passe message … Telegram"
     ],
     "de": [
      "schick {Name} eine Nachricht auf Telegram",
@@ -400,7 +443,10 @@
      "… Telegram bescheid geben|sagen",
      "öffne Telegram … und schick|sende|schreib|sag|frag",
      "Telegram und schick|sende|schreib|sag|frag",
-     "gib {Name} … Telegram bescheid"
+     "gib {Name} … Telegram bescheid",
+     "sag|frag auf Telegram {Name}",
+     "lass {Name} … Telegram wissen",
+     "richte {Name} … Telegram aus"
     ],
     "pt": [
      "manda uma mensagem para {nome} no Telegram",
@@ -409,7 +455,9 @@
      "abre|abrir Telegram … e manda|envia|escreve|diz|diga|avisa|pergunta",
      "Telegram e manda|envia|escreve|diz|diga|avisa|pergunta",
      "Telegram manda|envia|escreve|diz|avisa",
-     "avisa|avise Telegram"
+     "avisa|avise Telegram",
+     "fala|fale|conta {nome} no Telegram",
+     "diz|diga|avisa|pergunta|fala no Telegram {nome}"
     ],
     "it": [
      "manda un messaggio a {nome} su Telegram",
@@ -417,7 +465,10 @@
      "chiedi|avvisa|digli|dille {nome} su Telegram",
      "apri|aprire Telegram … e manda|invia|scrivi|chiedi|avvisa|digli|dille",
      "Telegram e manda|invia|scrivi|chiedi|avvisa|digli|dille",
-     "Telegram manda|invia|scrivi|chiedi|avvisa|digli|dille"
+     "Telegram manda|invia|scrivi|chiedi|avvisa|digli|dille",
+     "fai|fare sapere a {nome} su Telegram",
+     "chiedi|avvisa|digli|dille su Telegram a {nome}",
+     "racconta|comunica {nome} su Telegram"
     ]
    },
    "not": [
@@ -706,7 +757,24 @@
     "canal",
     "kanal",
     "canale",
-    "bot"
+    "bot",
+    "tono",
+    "fondo",
+    "fondo de pantalla",
+    "sonido",
+    "candado",
+    "wallpaper",
+    "ringtone",
+    "fond d'écran",
+    "sonnerie",
+    "hintergrund",
+    "klingelton",
+    "toque",
+    "papel de parede",
+    "sfondo",
+    "suoneria",
+    "privado de",
+    "mensajito de"
    ],
    "app": "Telegram",
    "steps": [
@@ -738,7 +806,9 @@
      "Instagram|insta|ig and send|write|message|text|tell|ask",
      "Instagram|insta|ig send|write|message|text",
      "let {name} know on Instagram|insta|ig",
-     "dm {name} on Instagram|insta|ig"
+     "dm {name} on Instagram|insta|ig",
+     "Instagram|insta|ig tell|ask|ping {name}",
+     "say {something} to {name} on Instagram|insta|ig"
     ],
     "es": [
      "manda un mensaje a {nombre} por Instagram",
@@ -747,7 +817,11 @@
      "ponle un Instagram|insta|ig",
      "abre|abrir|entra Instagram|insta|ig … y manda|envía|escribe|dile|diles|pregunta|avisa|ponle",
      "Instagram|insta|ig y manda|envía|escribe|dile|diles|pregunta|avisa|ponle",
-     "Instagram|insta|ig manda|envía|escribe|dile|pregúntale|avisa"
+     "Instagram|insta|ig manda|envía|escribe|dile|pregúntale|avisa",
+     "{nombre} dile|diles|ponle|ponles|escríbele|mándale|pregúntale|avísale|cuéntale por Instagram|insta|ig",
+     "ponle|cuéntale|dígale|decir|decirle|preguntar|preguntarle|avisar {nombre} por Instagram|insta|ig",
+     "dile|diles|dígale|pregunta|avisa|ponle|cuéntale por Instagram|insta|ig a {nombre}",
+     "un privado|mensajito a {nombre} por Instagram|insta|ig"
     ],
     "fr": [
      "envoie un message à {nom} sur Instagram",
@@ -755,7 +829,10 @@
      "dis|dire|demande|préviens|prévenir {nom} sur Instagram|insta|ig",
      "ouvre|ouvrir Instagram|insta|ig … et envoie|écris|dis|demande|préviens|mets",
      "Instagram|insta|ig et envoie|écris|dis|demande|préviens",
-     "Instagram|insta|ig envoie|écris|dis|demande"
+     "Instagram|insta|ig envoie|écris|dis|demande",
+     "fais|faire savoir à {nom} sur Instagram|insta|ig",
+     "dis|dire|demande|préviens sur Instagram|insta|ig à {nom}",
+     "laisse|passe message … Instagram|insta|ig"
     ],
     "de": [
      "schick {Name} eine Nachricht auf Instagram",
@@ -766,7 +843,10 @@
      "… Instagram|insta|ig bescheid geben|sagen",
      "öffne Instagram|insta|ig … und schick|sende|schreib|sag|frag",
      "Instagram|insta|ig und schick|sende|schreib|sag|frag",
-     "gib {Name} … Instagram|insta|ig bescheid"
+     "gib {Name} … Instagram|insta|ig bescheid",
+     "sag|frag auf Instagram|insta|ig {Name}",
+     "lass {Name} … Instagram|insta|ig wissen",
+     "richte {Name} … Instagram|insta|ig aus"
     ],
     "pt": [
      "manda uma mensagem para {nome} no Instagram",
@@ -775,7 +855,9 @@
      "abre|abrir Instagram|insta|ig … e manda|envia|escreve|diz|diga|avisa|pergunta",
      "Instagram|insta|ig e manda|envia|escreve|diz|diga|avisa|pergunta",
      "Instagram|insta|ig manda|envia|escreve|diz|avisa",
-     "avisa|avise Instagram|insta|ig"
+     "avisa|avise Instagram|insta|ig",
+     "fala|fale|conta {nome} no Instagram|insta|ig",
+     "diz|diga|avisa|pergunta|fala no Instagram|insta|ig {nome}"
     ],
     "it": [
      "manda un messaggio a {nome} su Instagram",
@@ -783,7 +865,10 @@
      "chiedi|avvisa|digli|dille {nome} su Instagram|insta|ig",
      "apri|aprire Instagram|insta|ig … e manda|invia|scrivi|chiedi|avvisa|digli|dille",
      "Instagram|insta|ig e manda|invia|scrivi|chiedi|avvisa|digli|dille",
-     "Instagram|insta|ig manda|invia|scrivi|chiedi|avvisa|digli|dille"
+     "Instagram|insta|ig manda|invia|scrivi|chiedi|avvisa|digli|dille",
+     "fai|fare sapere a {nome} su Instagram|insta|ig",
+     "chiedi|avvisa|digli|dille su Instagram|insta|ig a {nome}",
+     "racconta|comunica {nome} su Instagram|insta|ig"
     ]
    },
    "not": [
@@ -1102,7 +1187,24 @@
     "pinnwand",
     "mural",
     "bacheca",
-    "marketplace"
+    "marketplace",
+    "tono",
+    "fondo",
+    "fondo de pantalla",
+    "sonido",
+    "candado",
+    "wallpaper",
+    "ringtone",
+    "fond d'écran",
+    "sonnerie",
+    "hintergrund",
+    "klingelton",
+    "toque",
+    "papel de parede",
+    "sfondo",
+    "suoneria",
+    "privado de",
+    "mensajito de"
    ],
    "app": "Instagram",
    "steps": [
@@ -1137,7 +1239,9 @@
      "send|write|drop|shoot Facebook message|dm",
      "dm {name} on Facebook|Messenger",
      "send|write|drop|shoot {name} message|dm … Facebook",
-     "message|text|tell|ask {name} on Facebook"
+     "message|text|tell|ask {name} on Facebook",
+     "Messenger tell|ask|ping {name}",
+     "say {something} to {name} on Messenger"
     ],
     "es": [
      "manda un mensaje a {nombre} por Messenger",
@@ -1149,7 +1253,11 @@
      "Messenger manda|envía|escribe|dile|pregúntale|avisa",
      "manda|envía|escribe mensaje|privado … Facebook",
      "manda|envía|escribe por Facebook mensaje|privado",
-     "dile|diles|pregunta|avisa {nombre} por Facebook"
+     "dile|diles|pregunta|avisa {nombre} por Facebook",
+     "{nombre} dile|diles|ponle|ponles|escríbele|mándale|pregúntale|avísale|cuéntale por Messenger",
+     "ponle|cuéntale|dígale|decir|decirle|preguntar|preguntarle|avisar {nombre} por Messenger",
+     "dile|diles|dígale|pregunta|avisa|ponle|cuéntale por Messenger a {nombre}",
+     "un privado|mensajito a {nombre} por Messenger"
     ],
     "fr": [
      "envoie un message à {nom} sur Messenger",
@@ -1159,7 +1267,10 @@
      "Messenger et envoie|écris|dis|demande|préviens",
      "Messenger envoie|écris|dis|demande",
      "envoie|écris message|mp … Facebook",
-     "dis|dire|demande|préviens {nom} sur Facebook"
+     "dis|dire|demande|préviens {nom} sur Facebook",
+     "fais|faire savoir à {nom} sur Messenger",
+     "dis|dire|demande|préviens sur Messenger à {nom}",
+     "laisse|passe message … Messenger"
     ],
     "de": [
      "schick {Name} eine Nachricht auf Messenger",
@@ -1174,7 +1285,10 @@
      "schick|sende|schreib {Name} nachricht … Facebook",
      "schick|sende|schreib nachricht … Facebook",
      "sag|frag {Name} auf Facebook",
-     "… Facebook … nachricht schicken|senden|schreiben"
+     "… Facebook … nachricht schicken|senden|schreiben",
+     "sag|frag auf Messenger {Name}",
+     "lass {Name} … Messenger wissen",
+     "richte {Name} … Messenger aus"
     ],
     "pt": [
      "manda uma mensagem para {nome} no Messenger",
@@ -1185,7 +1299,9 @@
      "Messenger manda|envia|escreve|diz|avisa",
      "avisa|avise Messenger",
      "manda|envia|escreve mensagem … Facebook",
-     "diz|diga|avisa|pergunta {nome} no Facebook"
+     "diz|diga|avisa|pergunta {nome} no Facebook",
+     "fala|fale|conta {nome} no Messenger",
+     "diz|diga|avisa|pergunta|fala no Messenger {nome}"
     ],
     "it": [
      "manda un messaggio a {nome} su Messenger",
@@ -1195,7 +1311,10 @@
      "Messenger e manda|invia|scrivi|chiedi|avvisa|digli|dille",
      "Messenger manda|invia|scrivi|chiedi|avvisa|digli|dille",
      "manda|invia|scrivi messaggio … Facebook",
-     "chiedi|avvisa|digli|dille {nome} su Facebook"
+     "chiedi|avvisa|digli|dille {nome} su Facebook",
+     "fai|fare sapere a {nome} su Messenger",
+     "chiedi|avvisa|digli|dille su Messenger a {nome}",
+     "racconta|comunica {nome} su Messenger"
     ]
    },
    "not": [
@@ -1513,7 +1632,24 @@
     "pinnwand",
     "mural",
     "bacheca",
-    "marketplace"
+    "marketplace",
+    "tono",
+    "fondo",
+    "fondo de pantalla",
+    "sonido",
+    "candado",
+    "wallpaper",
+    "ringtone",
+    "fond d'écran",
+    "sonnerie",
+    "hintergrund",
+    "klingelton",
+    "toque",
+    "papel de parede",
+    "sfondo",
+    "suoneria",
+    "privado de",
+    "mensajito de"
    ],
    "app": "Messenger",
    "steps": [
@@ -1543,7 +1679,8 @@
      "make|start|create new| email|mail|message … Gmail",
      "open Gmail … and write|send|compose|email",
      "a Gmail and write|send|compose|email",
-     "a Gmail write|send|compose|email"
+     "a Gmail write|send|compose|email",
+     "fire|shoot|drop … Gmail"
     ],
     "es": [
      "escribe un correo con Gmail",
@@ -1554,7 +1691,8 @@
      "crea|haz|hazme|hacer nuevo| correo|email|mail|mensaje … Gmail",
      "abre|abrir|entra Gmail … y escribe|manda|envía|redacta",
      "un Gmail y escribe|manda|envía|redacta",
-     "un Gmail escribe|escríbele|manda|mándale|envía|envíale|redacta"
+     "un Gmail escribe|escríbele|manda|mándale|envía|envíale|redacta",
+     "un Gmail dile|diles|pregúntale|avísale|contéstale {nombre}"
     ],
     "fr": [
      "écris un e-mail avec Gmail",
@@ -1840,7 +1978,10 @@
      "send|write|publish|make tweet {text}",
      "write|publish|make post on X|Twitter|Threads {text}",
      "write|publish|make X|Twitter|Threads post {text}",
-     "open X|Twitter|Threads … and post|publish|tweet|write"
+     "open X|Twitter|Threads … and post|publish|tweet|write",
+     "put|stick|drop {text} on Twitter|Threads",
+     "put|stick|drop on Twitter|Threads",
+     "post|publish on X|Twitter|Threads"
     ],
     "es": [
      "publica {texto} en X",
@@ -1849,7 +1990,11 @@
      "tuitea {texto}",
      "escribe|pon|publica|manda|haz tuit|tweet|tuiteo {texto}",
      "escribe|pon|haz post|publicación en X|Twitter|Threads {texto}",
-     "abre|entra X|Twitter|Threads … y publica|postea|tuitea|pon|escribe"
+     "abre|entra X|Twitter|Threads … y publica|postea|tuitea|pon|escribe",
+     "pon|suelta|lanza|cuelga en Twitter|Threads",
+     "pon|suelta|lanza|cuelga {texto} en Twitter|Threads",
+     "publica|postea en X|Twitter|Threads",
+     "suelta|soltar|lanza|sube tuit|tweet {texto}"
     ],
     "fr": [
      "publie {texte} sur X",
@@ -1858,7 +2003,10 @@
      "tweete {texte}",
      "écris|publie|envoie|fais|mets tweet {texte}",
      "écris|fais|mets post|publication sur X|Twitter|Threads {texte}",
-     "ouvre X|Twitter|Threads … et publie|poste|tweete|écris"
+     "ouvre X|Twitter|Threads … et publie|poste|tweete|écris",
+     "balance|mets|écris sur Twitter|Threads {texte}",
+     "publie|poste sur X|Twitter|Threads",
+     "balance|lance|poste tweet {texte}"
     ],
     "de": [
      "poste {Text} auf X",
@@ -1869,7 +2017,9 @@
      "schreib|poste|mach tweet",
      "schreib|mach post|beitrag auf X|Twitter|Threads",
      "… X|Twitter|Threads posten|veröffentlichen|twittern",
-     "öffne X|Twitter|Threads … und poste|schreib|twittere"
+     "öffne X|Twitter|Threads … und poste|schreib|twittere",
+     "setz|hau|pack post|tweet|beitrag … X|Twitter|Threads",
+     "setz|hau|pack tweet"
     ],
     "pt": [
      "publica {texto} no X",
@@ -1878,7 +2028,9 @@
      "tuíta {texto}",
      "escreve|publica|manda|faz tweet|tuíte {texto}",
      "escreve|faz post|publicação no X|Twitter|Threads {texto}",
-     "abre X|Twitter|Threads … e publica|posta|escreve|tuíta"
+     "abre X|Twitter|Threads … e publica|posta|escreve|tuíta",
+     "põe|coloca|bota|mete no Twitter|Threads {texto}",
+     "publica|posta no X|Twitter|Threads"
     ],
     "it": [
      "pubblica {testo} su X",
@@ -1887,7 +2039,9 @@
      "twitta {testo}",
      "scrivi|pubblica|manda|fai tweet {testo}",
      "scrivi|fai post su X|Twitter|Threads {testo}",
-     "apri X|Twitter|Threads … e pubblica|posta|twitta|scrivi"
+     "apri X|Twitter|Threads … e pubblica|posta|twitta|scrivi",
+     "metti|scrivi su Twitter|Threads {testo}",
+     "pubblica|posta su X|Twitter|Threads"
     ]
    },
    "not": [
@@ -2010,7 +2164,8 @@
      "a YouTube and play|put|watch|listen|start",
      "a YouTube play|watch",
      "get {song} playing on YouTube",
-     "stick|chuck {song} on YouTube"
+     "stick|chuck {song} on YouTube",
+     "pull {song} on YouTube"
     ],
     "es": [
      "pon {canción} en YouTube",
@@ -2019,7 +2174,9 @@
      "busca|búscame … YouTube … y pon|reproduce|dale|escucha",
      "abre|abrir|entra YouTube … y pon|reproduce|escucha",
      "un YouTube y pon|reproduce|escucha",
-     "un YouTube pon|ponme|reproduce"
+     "un YouTube pon|ponme|reproduce",
+     "dale play {canción} en YouTube",
+     "dale play en YouTube {canción}"
     ],
     "fr": [
      "mets {chanson} sur YouTube",
@@ -2038,7 +2195,9 @@
      "such … YouTube … und spiel|mach|start|lass",
      "öffne YouTube … und spiel|hör|schau|mach|start|lass",
      "ein YouTube und spiel|hör|schau|mach|start|lass",
-     "ein YouTube spiel"
+     "ein YouTube spiel",
+     "lass {Lied} auf YouTube laufen",
+     "zeig {Lied} auf YouTube"
     ],
     "pt": [
      "toca {música} no YouTube",
@@ -2454,46 +2613,54 @@
    "said": {
     "en": [
      "play {song} on Spotify",
-     "play|put|find|search|listen|start|hear {song} on Spotify",
-     "play|put|find|search|listen|start|hear on Spotify {song}",
-     "open|launch Spotify … and play|put|find|search|listen|start|hear",
-     "Spotify and play|put|find|search|listen|start|hear"
+     "play|put|find|search|listen|start|hear|pull|stick|chuck {song} on Spotify",
+     "play|put|find|search|listen|start|hear|pull|stick|chuck on Spotify {song}",
+     "open|launch Spotify … and play|put|find|search|listen|start|hear|pull|stick|chuck",
+     "Spotify and play|put|find|search|listen|start|hear|pull|stick|chuck",
+     "music|something {artist} on Spotify"
     ],
     "es": [
      "pon {canción} en Spotify",
      "pon|ponme|poner|reproduce|busca|búscame|escucha|escuchar|oír {canción} en Spotify",
      "pon|ponme|poner|reproduce|busca|búscame|escucha|escuchar|oír en Spotify {canción}",
      "abre|abrir|entra Spotify … y pon|ponme|poner|reproduce|busca|búscame|escucha|escuchar|oír",
-     "Spotify y pon|ponme|poner|reproduce|busca|búscame|escucha|escuchar|oír"
+     "Spotify y pon|ponme|poner|reproduce|busca|búscame|escucha|escuchar|oír",
+     "dale play {canción} en Spotify",
+     "algo|música|canciones {artista} en Spotify"
     ],
     "fr": [
      "mets {chanson} sur Spotify",
      "mets|mettre|joue|lance|cherche|écoute|écouter|passe {chanson} sur Spotify",
      "mets|mettre|joue|lance|cherche|écoute|écouter|passe sur Spotify {chanson}",
      "ouvre|ouvrir Spotify … et mets|mettre|joue|lance|cherche|écoute|écouter|passe",
-     "Spotify et mets|mettre|joue|lance|cherche|écoute|écouter|passe"
+     "Spotify et mets|mettre|joue|lance|cherche|écoute|écouter|passe",
+     "du musique {artiste} sur Spotify"
     ],
     "de": [
      "spiel {Lied} auf Spotify",
-     "spiel|mach|such|hör|starte {Lied} auf Spotify",
-     "spiel|mach|such|hör|starte auf Spotify {Lied}",
-     "öffne Spotify … und spiel|mach|such|hör|starte",
-     "Spotify und spiel|mach|such|hör|starte",
-     "… Spotify … abspielen|spielen|hören|anhören|suchen"
+     "spiel|mach|such|hör|starte|lass {Lied} auf Spotify",
+     "spiel|mach|such|hör|starte|lass auf Spotify {Lied}",
+     "öffne Spotify … und spiel|mach|such|hör|starte|lass",
+     "Spotify und spiel|mach|such|hör|starte|lass",
+     "… Spotify … abspielen|spielen|hören|anhören|suchen",
+     "was|musik {Lied} auf Spotify"
     ],
     "pt": [
      "toca {música} no Spotify",
      "toca|toque|põe|coloca|bota|procura|ouvir|reproduz {música} no Spotify",
      "toca|toque|põe|coloca|bota|procura|ouvir|reproduz no Spotify {música}",
      "abre|abrir Spotify … e toca|toque|põe|coloca|bota|procura|ouvir|reproduz",
-     "Spotify e toca|toque|põe|coloca|bota|procura|ouvir|reproduz"
+     "Spotify e toca|toque|põe|coloca|bota|procura|ouvir|reproduz",
+     "algo|música {artista} no Spotify"
     ],
     "it": [
      "metti {canzone} su Spotify",
      "metti|mettimi|mettere|riproduci|cerca|ascolta|ascoltare|suona|sentire {canzone} su Spotify",
      "metti|mettimi|mettere|riproduci|cerca|ascolta|ascoltare|suona|sentire su Spotify {canzone}",
      "apri|aprire Spotify … e metti|mettimi|mettere|riproduci|cerca|ascolta|ascoltare|suona|sentire",
-     "Spotify e metti|mettimi|mettere|riproduci|cerca|ascolta|ascoltare|suona|sentire"
+     "Spotify e metti|mettimi|mettere|riproduci|cerca|ascolta|ascoltare|suona|sentire",
+     "fai partire|sentire {canzone} su Spotify",
+     "qualcosa|musica {artista} su Spotify"
     ]
    },
    "not": [
@@ -2688,46 +2855,58 @@
    "said": {
     "en": [
      "find {title} on Netflix",
-     "find|search|look|play|watch|put|show|start {title} on Netflix|Prime|HBO|Disney",
-     "find|search|look|play|watch|put|show|start on Netflix|Prime|HBO|Disney {title}",
-     "open|launch Netflix|Prime|HBO|Disney … and find|search|look|play|watch|put|show|start",
-     "Netflix|Prime|HBO|Disney and find|search|look|play|watch|put|show|start"
+     "find|search|look|play|watch|put|show|start|pull|stick|see|check {title} on Netflix|Prime|HBO|Disney",
+     "find|search|look|play|watch|put|show|start|pull|stick|see|check on Netflix|Prime|HBO|Disney {title}",
+     "open|launch Netflix|Prime|HBO|Disney … and find|search|look|play|watch|put|show|start|pull|stick|see|check",
+     "Netflix|Prime|HBO|Disney and find|search|look|play|watch|put|show|start|pull|stick|see|check",
+     "{thing} search|look|check on Netflix|Prime|HBO|Disney"
     ],
     "es": [
      "busca {título} en Netflix",
-     "busca|búscame|pon|ponme|reproduce|encuentra|ver {título} en Netflix|Prime|HBO|Disney",
-     "busca|búscame|pon|ponme|reproduce|encuentra|ver en Netflix|Prime|HBO|Disney {título}",
-     "abre|abrir|entra Netflix|Prime|HBO|Disney … y busca|búscame|pon|ponme|reproduce|encuentra|ver",
-     "Netflix|Prime|HBO|Disney y busca|búscame|pon|ponme|reproduce|encuentra|ver"
+     "busca|búscame|pon|ponme|reproduce|encuentra|ver|mira|saca {título} en Netflix|Prime|HBO|Disney",
+     "busca|búscame|pon|ponme|reproduce|encuentra|ver|mira|saca en Netflix|Prime|HBO|Disney {título}",
+     "abre|abrir|entra Netflix|Prime|HBO|Disney … y busca|búscame|pon|ponme|reproduce|encuentra|ver|mira|saca",
+     "Netflix|Prime|HBO|Disney y busca|búscame|pon|ponme|reproduce|encuentra|ver|mira|saca",
+     "{cosa} busca|búscalo|búscala|búscalos|búscalas|búscamelo|búscamela|mira|míralo|mírala en Netflix|Prime|HBO|Disney",
+     "echa|échale|echar ojo|vistazo … Netflix|Prime|HBO|Disney",
+     "dale play {título} en Netflix|Prime|HBO|Disney"
     ],
     "fr": [
      "cherche {titre} sur Netflix",
      "cherche|mets|lance|trouve|regarde|regarder|voir {titre} sur Netflix|Prime|HBO|Disney",
      "cherche|mets|lance|trouve|regarde|regarder|voir sur Netflix|Prime|HBO|Disney {titre}",
      "ouvre|ouvrir Netflix|Prime|HBO|Disney … et cherche|mets|lance|trouve|regarde|regarder|voir",
-     "Netflix|Prime|HBO|Disney et cherche|mets|lance|trouve|regarde|regarder|voir"
+     "Netflix|Prime|HBO|Disney et cherche|mets|lance|trouve|regarde|regarder|voir",
+     "{chose} cherche|regarde sur Netflix|Prime|HBO|Disney",
+     "jette œil … Netflix|Prime|HBO|Disney"
     ],
     "de": [
      "such {Titel} auf Netflix",
-     "such|spiel|find|zeig|schau|starte {Titel} auf Netflix|Prime|HBO|Disney",
-     "such|spiel|find|zeig|schau|starte auf Netflix|Prime|HBO|Disney {Titel}",
-     "öffne Netflix|Prime|HBO|Disney … und such|spiel|find|zeig|schau|starte",
-     "Netflix|Prime|HBO|Disney und such|spiel|find|zeig|schau|starte",
-     "… Netflix|Prime|HBO|Disney … suchen|abspielen|schauen|anschauen|ansehen|finden"
+     "such|spiel|find|zeig|schau|starte|läuft|gibt|guck|mach {Titel} auf Netflix|Prime|HBO|Disney",
+     "such|spiel|find|zeig|schau|starte|läuft|gibt|guck|mach auf Netflix|Prime|HBO|Disney {Titel}",
+     "öffne Netflix|Prime|HBO|Disney … und such|spiel|find|zeig|schau|starte|läuft|gibt|guck|mach",
+     "Netflix|Prime|HBO|Disney und such|spiel|find|zeig|schau|starte|läuft|gibt|guck|mach",
+     "… Netflix|Prime|HBO|Disney … suchen|abspielen|schauen|anschauen|ansehen|finden",
+     "{Sache} such|schau|guck auf Netflix|Prime|HBO|Disney"
     ],
     "pt": [
      "procura {título} no Netflix",
-     "procura|põe|bota|coloca|busca|encontra|ver|assistir {título} no Netflix|Prime|HBO|Disney",
-     "procura|põe|bota|coloca|busca|encontra|ver|assistir no Netflix|Prime|HBO|Disney {título}",
-     "abre|abrir Netflix|Prime|HBO|Disney … e procura|põe|bota|coloca|busca|encontra|ver|assistir",
-     "Netflix|Prime|HBO|Disney e procura|põe|bota|coloca|busca|encontra|ver|assistir"
+     "procura|põe|bota|coloca|busca|encontra|ver|assistir|passa {título} no Netflix|Prime|HBO|Disney",
+     "procura|põe|bota|coloca|busca|encontra|ver|assistir|passa no Netflix|Prime|HBO|Disney {título}",
+     "abre|abrir Netflix|Prime|HBO|Disney … e procura|põe|bota|coloca|busca|encontra|ver|assistir|passa",
+     "Netflix|Prime|HBO|Disney e procura|põe|bota|coloca|busca|encontra|ver|assistir|passa",
+     "{coisa} procura|busca no Netflix|Prime|HBO|Disney",
+     "uma olhada … no Netflix|Prime|HBO|Disney"
     ],
     "it": [
      "cerca {titolo} su Netflix",
-     "cerca|metti|mettimi|trova|guarda|guardare|vedere|riproduci {titolo} su Netflix|Prime|HBO|Disney",
-     "cerca|metti|mettimi|trova|guarda|guardare|vedere|riproduci su Netflix|Prime|HBO|Disney {titolo}",
-     "apri|aprire Netflix|Prime|HBO|Disney … e cerca|metti|mettimi|trova|guarda|guardare|vedere|riproduci",
-     "Netflix|Prime|HBO|Disney e cerca|metti|mettimi|trova|guarda|guardare|vedere|riproduci"
+     "cerca|metti|mettimi|trova|guarda|guardare|vedere|vedi|riproduci {titolo} su Netflix|Prime|HBO|Disney",
+     "cerca|metti|mettimi|trova|guarda|guardare|vedere|vedi|riproduci su Netflix|Prime|HBO|Disney {titolo}",
+     "apri|aprire Netflix|Prime|HBO|Disney … e cerca|metti|mettimi|trova|guarda|guardare|vedere|vedi|riproduci",
+     "Netflix|Prime|HBO|Disney e cerca|metti|mettimi|trova|guarda|guardare|vedere|vedi|riproduci",
+     "{cosa} cerchi|cerca|cercalo|cercala|cercamelo su Netflix|Prime|HBO|Disney",
+     "un'occhiata … Netflix|Prime|HBO|Disney",
+     "fai partire|vedere {titolo} su Netflix|Prime|HBO|Disney"
     ]
    },
    "not": [
@@ -2915,46 +3094,58 @@
    "said": {
     "en": [
      "find {thing} on TikTok",
-     "find|search|look|show|check|get {thing} on TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit",
-     "find|search|look|show|check|get on TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit {thing}",
-     "open|launch TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit … and find|search|look|show|check|get",
-     "TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit and find|search|look|show|check|get"
+     "find|search|look|show|check|get|see|pull|browse {thing} on TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit",
+     "find|search|look|show|check|get|see|pull|browse on TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit {thing}",
+     "open|launch TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit … and find|search|look|show|check|get|see|pull|browse",
+     "TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit and find|search|look|show|check|get|see|pull|browse",
+     "{thing} search|look|check on TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit",
+     "what … X|Twitter|Threads|Reddit say|saying|think|thinking"
     ],
     "es": [
      "busca {cosa} en TikTok",
-     "busca|búscame|encuentra|mira|enséñame|muéstrame|ver {cosa} en TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit",
-     "busca|búscame|encuentra|mira|enséñame|muéstrame|ver en TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit {cosa}",
-     "abre|abrir|entra TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit … y busca|búscame|encuentra|mira|enséñame|muéstrame|ver",
-     "TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit y busca|búscame|encuentra|mira|enséñame|muéstrame|ver"
+     "busca|búscame|encuentra|mira|enséñame|muéstrame|ver|saca|sácame {cosa} en TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit",
+     "busca|búscame|encuentra|mira|enséñame|muéstrame|ver|saca|sácame en TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit {cosa}",
+     "abre|abrir|entra TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit … y busca|búscame|encuentra|mira|enséñame|muéstrame|ver|saca|sácame",
+     "TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit y busca|búscame|encuentra|mira|enséñame|muéstrame|ver|saca|sácame",
+     "{cosa} busca|búscalo|búscala|búscalos|búscalas|búscamelo|búscamela|mira|míralo|mírala en TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit",
+     "echa|échale|echar ojo|vistazo … TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit",
+     "qué dice|dicen|opinan … X|Twitter|Threads|Reddit"
     ],
     "fr": [
      "cherche {chose} sur TikTok",
-     "cherche|trouve|recherche|regarde|montre|voir {chose} sur TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit",
-     "cherche|trouve|recherche|regarde|montre|voir sur TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit {chose}",
-     "ouvre|ouvrir TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit … et cherche|trouve|recherche|regarde|montre|voir",
-     "TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit et cherche|trouve|recherche|regarde|montre|voir"
+     "cherche|trouve|recherche|regarde|montre|voir|sors {chose} sur TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit",
+     "cherche|trouve|recherche|regarde|montre|voir|sors sur TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit {chose}",
+     "ouvre|ouvrir TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit … et cherche|trouve|recherche|regarde|montre|voir|sors",
+     "TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit et cherche|trouve|recherche|regarde|montre|voir|sors",
+     "{chose} cherche|regarde sur TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit",
+     "jette œil … TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit"
     ],
     "de": [
      "such {Sache} auf TikTok",
-     "such|find|zeig|schau {Sache} auf TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit",
-     "such|find|zeig|schau auf TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit {Sache}",
-     "öffne TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit … und such|find|zeig|schau",
-     "TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit und such|find|zeig|schau",
-     "… TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit … suchen|finden|schauen|ansehen"
+     "such|find|zeig|schau|guck|gibt|hol {Sache} auf TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit",
+     "such|find|zeig|schau|guck|gibt|hol auf TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit {Sache}",
+     "öffne TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit … und such|find|zeig|schau|guck|gibt|hol",
+     "TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit und such|find|zeig|schau|guck|gibt|hol",
+     "… TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit … suchen|finden|schauen|ansehen",
+     "{Sache} such|schau|guck auf TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit"
     ],
     "pt": [
      "procura {coisa} no TikTok",
      "procura|busca|busque|encontra|acha|pesquisa|mostra|ver {coisa} no TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit",
      "procura|busca|busque|encontra|acha|pesquisa|mostra|ver no TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit {coisa}",
      "abre|abrir TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit … e procura|busca|busque|encontra|acha|pesquisa|mostra|ver",
-     "TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit e procura|busca|busque|encontra|acha|pesquisa|mostra|ver"
+     "TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit e procura|busca|busque|encontra|acha|pesquisa|mostra|ver",
+     "{coisa} procura|busca no TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit",
+     "uma olhada … no TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit"
     ],
     "it": [
      "cerca {cosa} su TikTok",
-     "cerca|cercami|trova|guarda|mostra|mostrami|vedere {cosa} su TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit",
-     "cerca|cercami|trova|guarda|mostra|mostrami|vedere su TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit {cosa}",
-     "apri|aprire TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit … e cerca|cercami|trova|guarda|mostra|mostrami|vedere",
-     "TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit e cerca|cercami|trova|guarda|mostra|mostrami|vedere"
+     "cerca|cercami|trova|guarda|mostra|mostrami|vedere|vedi {cosa} su TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit",
+     "cerca|cercami|trova|guarda|mostra|mostrami|vedere|vedi su TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit {cosa}",
+     "apri|aprire TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit … e cerca|cercami|trova|guarda|mostra|mostrami|vedere|vedi",
+     "TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit e cerca|cercami|trova|guarda|mostra|mostrami|vedere|vedi",
+     "{cosa} cerchi|cerca|cercalo|cercala|cercamelo su TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit",
+     "un'occhiata … TikTok|Instagram|insta|Facebook|X|Twitter|Threads|Pinterest|LinkedIn|Reddit"
     ]
    },
    "not": [
@@ -3085,7 +3276,27 @@
     "gruppen",
     "gruppi",
     "live",
-    "directo"
+    "directo",
+    "bookmark",
+    "bookmarks",
+    "marcador",
+    "marcadores",
+    "tablero",
+    "tableros",
+    "board",
+    "boards",
+    "pinnwand",
+    "tableau",
+    "tableaux",
+    "bacheca",
+    "guárdame",
+    "guárdalo",
+    "guarda me",
+    "guardar",
+    "save",
+    "get back",
+    "talk to",
+    "reply"
    ],
    "app": "TikTok, Instagram, Facebook, X, LinkedIn",
    "steps": [
@@ -3110,34 +3321,40 @@
    "said": {
     "en": [
      "find {thing} on Amazon",
-     "find|search|look|show|check|get {thing} on Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay",
-     "find|search|look|show|check|get on Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay {thing}",
-     "open|launch Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay … and find|search|look|show|check|get",
-     "Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay and find|search|look|show|check|get"
+     "find|search|look|show|check|get|see|pull|browse {thing} on Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay",
+     "find|search|look|show|check|get|see|pull|browse on Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay {thing}",
+     "open|launch Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay … and find|search|look|show|check|get|see|pull|browse",
+     "Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay and find|search|look|show|check|get|see|pull|browse",
+     "{thing} search|look|check on Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay"
     ],
     "es": [
      "busca {cosa} en Amazon",
-     "busca|búscame|encuentra|mira|enséñame|muéstrame|ver {cosa} en Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay",
-     "busca|búscame|encuentra|mira|enséñame|muéstrame|ver en Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay {cosa}",
-     "abre|abrir|entra Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay … y busca|búscame|encuentra|mira|enséñame|muéstrame|ver",
-     "Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay y busca|búscame|encuentra|mira|enséñame|muéstrame|ver",
-     "cuánto|cuánta … en Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay"
+     "busca|búscame|encuentra|mira|enséñame|muéstrame|ver|saca|sácame {cosa} en Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay",
+     "busca|búscame|encuentra|mira|enséñame|muéstrame|ver|saca|sácame en Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay {cosa}",
+     "abre|abrir|entra Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay … y busca|búscame|encuentra|mira|enséñame|muéstrame|ver|saca|sácame",
+     "Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay y busca|búscame|encuentra|mira|enséñame|muéstrame|ver|saca|sácame",
+     "cuánto|cuánta … en Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay",
+     "{cosa} busca|búscalo|búscala|búscalos|búscalas|búscamelo|búscamela|mira|míralo|mírala en Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay",
+     "echa|échale|echar ojo|vistazo … Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay"
     ],
     "fr": [
      "cherche {chose} sur Amazon",
-     "cherche|trouve|recherche|regarde|montre|voir {chose} sur Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay",
-     "cherche|trouve|recherche|regarde|montre|voir sur Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay {chose}",
-     "ouvre|ouvrir Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay … et cherche|trouve|recherche|regarde|montre|voir",
-     "Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay et cherche|trouve|recherche|regarde|montre|voir",
-     "combien … sur Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay"
+     "cherche|trouve|recherche|regarde|montre|voir|sors {chose} sur Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay",
+     "cherche|trouve|recherche|regarde|montre|voir|sors sur Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay {chose}",
+     "ouvre|ouvrir Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay … et cherche|trouve|recherche|regarde|montre|voir|sors",
+     "Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay et cherche|trouve|recherche|regarde|montre|voir|sors",
+     "combien … sur Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay",
+     "{chose} cherche|regarde sur Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay",
+     "jette œil … Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay"
     ],
     "de": [
      "such {Sache} auf Amazon",
-     "such|find|zeig|schau {Sache} auf Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay",
-     "such|find|zeig|schau auf Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay {Sache}",
-     "öffne Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay … und such|find|zeig|schau",
-     "Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay und such|find|zeig|schau",
-     "… Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay … suchen|finden|schauen"
+     "such|find|zeig|schau|guck|gibt|hol {Sache} auf Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay",
+     "such|find|zeig|schau|guck|gibt|hol auf Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay {Sache}",
+     "öffne Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay … und such|find|zeig|schau|guck|gibt|hol",
+     "Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay und such|find|zeig|schau|guck|gibt|hol",
+     "… Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay … suchen|finden|schauen",
+     "{Sache} such|schau|guck auf Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay"
     ],
     "pt": [
      "procura {coisa} no Amazon",
@@ -3145,15 +3362,19 @@
      "procura|busca|busque|encontra|acha|pesquisa|mostra|ver no Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay {coisa}",
      "abre|abrir Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay … e procura|busca|busque|encontra|acha|pesquisa|mostra|ver",
      "Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay e procura|busca|busque|encontra|acha|pesquisa|mostra|ver",
-     "quanto … no Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay"
+     "quanto … no Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay",
+     "{coisa} procura|busca no Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay",
+     "uma olhada … no Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay"
     ],
     "it": [
      "cerca {cosa} su Amazon",
-     "cerca|cercami|trova|guarda|mostra|mostrami|vedere {cosa} su Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay",
-     "cerca|cercami|trova|guarda|mostra|mostrami|vedere su Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay {cosa}",
-     "apri|aprire Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay … e cerca|cercami|trova|guarda|mostra|mostrami|vedere",
-     "Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay e cerca|cercami|trova|guarda|mostra|mostrami|vedere",
-     "quanto … su Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay"
+     "cerca|cercami|trova|guarda|mostra|mostrami|vedere|vedi {cosa} su Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay",
+     "cerca|cercami|trova|guarda|mostra|mostrami|vedere|vedi su Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay {cosa}",
+     "apri|aprire Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay … e cerca|cercami|trova|guarda|mostra|mostrami|vedere|vedi",
+     "Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay e cerca|cercami|trova|guarda|mostra|mostrami|vedere|vedi",
+     "quanto … su Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay",
+     "{cosa} cerchi|cerca|cercalo|cercala|cercamelo su Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay",
+     "un'occhiata … Amazon|Wallapop|Vinted|Temu|AliExpress|Shein|eBay"
     ]
    },
    "not": [
@@ -3371,46 +3592,59 @@
    "said": {
     "en": [
      "ask ChatGPT {question}",
-     "ask|tell ChatGPT|Gemini {question}",
+     "ask|tell ChatGPT|Gemini",
      "ask|search|look {question} on ChatGPT|Gemini|Claude",
      "use ChatGPT|Gemini|Claude … and|to ask|find|write|get|explain|translate|summarize",
-     "open|launch ChatGPT|Gemini|Claude … and ask|tell|write|type|search|say"
+     "open|launch ChatGPT|Gemini|Claude … and ask|tell|write|type|search|say",
+     "a ChatGPT|Gemini write|explain|tell|give|make|come|summarize|translate|suggest {question}",
+     "what … ChatGPT|Gemini say|says|think|thinks {question}",
+     "get ChatGPT|Gemini … write|explain|tell|give|make|come|summarize|translate|suggest"
     ],
     "es": [
      "pregunta a ChatGPT {pregunta}",
-     "pregunta|pregúntale|dile|pídele|pide|consulta ChatGPT|Gemini|Géminis {pregunta}",
+     "pregunta|pregúntale|dile|pídele|pide|consulta ChatGPT|Gemini|Géminis",
      "pregunta|busca|consulta|mira {pregunta} en|a ChatGPT|Gemini|Claude",
      "usa ChatGPT|Gemini|Claude … y|para preguntar|buscar|escribir|saber|traducir|explicar|resumir",
-     "abre|abrir|entra ChatGPT|Gemini|Claude … y pregunta|pregúntale|dile|pídele|pide|escribe|busca"
+     "abre|abrir|entra ChatGPT|Gemini|Claude … y pregunta|pregúntale|dile|pídele|pide|escribe|busca",
+     "que ChatGPT|Gemini|Géminis explique|diga|haga|escriba|cuente|busque|ayude|traduzca|resuma|prepare|monte {pregunta}",
+     "qué dice|opina|piensa|cree ChatGPT|Gemini|Géminis {pregunta}"
     ],
     "fr": [
      "demande à ChatGPT {question}",
-     "demande|dis|dire ChatGPT|Gemini {question}",
+     "demande|dis|dire ChatGPT|Gemini",
      "cherche|demande {question} sur|à ChatGPT|Gemini",
      "utilise ChatGPT|Gemini|Claude pour demander|chercher|écrire|savoir|traduire|expliquer|résumer",
-     "ouvre|ouvrir ChatGPT|Gemini|Claude … et demande|dis|écris|cherche"
+     "ouvre|ouvrir ChatGPT|Gemini|Claude … et demande|dis|écris|cherche",
+     "que dit|pense ChatGPT|Gemini {question}",
+     "que ChatGPT|Gemini explique|dise|fasse|écrive|donne|traduise|résume {question}"
     ],
     "de": [
      "frag ChatGPT {Frage}",
-     "frag ChatGPT|Gemini {Frage}",
+     "frag ChatGPT|Gemini",
      "such|frag {Frage} bei|auf|in ChatGPT|Gemini|Claude",
      "nutz|benutz ChatGPT|Gemini|Claude … fragen|suchen|schreiben|übersetzen",
      "öffne ChatGPT|Gemini|Claude … und frag|such|schreib|sag",
-     "… ChatGPT|Gemini … fragen"
+     "… ChatGPT|Gemini … fragen",
+     "was meint|sagt|denkt ChatGPT|Gemini",
+     "lass ChatGPT|Gemini {Frage}"
     ],
     "pt": [
      "pergunta ao ChatGPT {pergunta}",
-     "pergunta|pergunte|diz|diga|pede ChatGPT|Gemini {pergunta}",
+     "pergunta|pergunte|diz|diga|pede ChatGPT|Gemini",
      "pergunta|busca|procura {pergunta} no|ao ChatGPT|Gemini",
      "usa ChatGPT|Gemini|Claude … para perguntar|procurar|escrever|saber|traduzir",
-     "abre|abrir ChatGPT|Gemini|Claude … e pergunta|pergunte|diz|pede|escreve|procura"
+     "abre|abrir ChatGPT|Gemini|Claude … e pergunta|pergunte|diz|pede|escreve|procura",
+     "que ChatGPT|Gemini explique|diga|faça|escreva|conte|ajude|traduza|resuma {pergunta}",
+     "que diz|acha|pensa ChatGPT|Gemini {pergunta}"
     ],
     "it": [
      "chiedi a ChatGPT {domanda}",
-     "chiedi|domanda|digli ChatGPT|Gemini {domanda}",
+     "chiedi|domanda|digli ChatGPT|Gemini",
      "cerca|chiedi {domanda} su|a ChatGPT|Gemini",
      "usa ChatGPT|Gemini|Claude … per chiedere|cercare|scrivere|sapere|tradurre",
-     "apri|aprire ChatGPT|Gemini|Claude … e chiedi|scrivi|cerca|digli"
+     "apri|aprire ChatGPT|Gemini|Claude … e chiedi|scrivi|cerca|digli",
+     "fatti dire|spiegare|scrivere|aiutare da ChatGPT|Gemini {domanda}",
+     "che dice|pensa ChatGPT|Gemini {domanda}"
     ]
    },
    "not": [
@@ -3546,44 +3780,53 @@
      "take|navigate|drive|guide|get|give|find|show {place} … maps|Waze",
      "how … get {place} … maps|Waze",
      "find|search|look|show {place} on|in|with maps|Waze",
-     "use|open|launch maps|Waze … and|to take|navigate|drive|guide|search|find|get|look|show"
+     "use|open|launch … maps|Waze … and|to take|navigate|drive|guide|search|find|get|look|show",
+     "take|navigate|drive|guide … maps|Waze {place}",
+     "what|which … way|route|directions {place} … maps|Waze"
     ],
     "es": [
      "dime cómo llegar a {lugar} con Google Maps",
      "llévame|llevar|navega|guíame|ir {lugar} … maps|mapas|Waze",
      "cómo llegar|llego|ir|voy {lugar} … maps|mapas|Waze",
+     "dime|dinos|mira cómo llegar|llego|ir|voy {lugar} … maps|mapas|Waze",
      "pon|ponme|traza|calcula|busca|dime|mira ruta|camino|llegar {lugar} … maps|mapas|Waze",
      "busca|búscame|encuentra|mira|enséñame|muéstrame {lugar} en|con maps|mapas|Waze",
-     "abre|abrir|entra|usa maps|mapas|Waze … y|para llévame|ir|busca|buscar|pon|navega|guíame|mira"
+     "abre|abrir|entra|usa … maps|mapas|Waze … y|para llévame|ir|busca|buscar|pon|navega|guíame|mira",
+     "pon|ponme|mete|llévame|guíame … maps|mapas|Waze {lugar}",
+     "por dónde … ir|voy {lugar} … maps|mapas|Waze"
     ],
     "fr": [
      "emmène-moi à {lieu} avec Google Maps",
      "emmène|guide|conduis|aller {lieu} … maps|Waze",
      "comment aller {lieu} … maps|Waze",
      "cherche|trouve|mets|montre|donne|calcule {lieu} … maps|Waze",
-     "ouvre|ouvrir|utilise maps|Waze … et|pour cherche|emmène|trouve|guide|mets|aller"
+     "ouvre|ouvrir|utilise … maps|Waze … et|pour cherche|emmène|trouve|guide|mets|aller",
+     "emmène|guide|conduis|mets … maps|Waze {lieu}"
     ],
     "de": [
      "bring mich zu {Ort} mit Google Maps",
      "bring|navigier|führ|leite {Ort} … maps|Waze",
      "wie komme {Ort} … maps|Waze",
      "zeig|such|find|berechne {Ort} … maps|Waze",
-     "öffne|nutz maps|Waze … und such|navigier|bring|zeig|führ",
-     "… maps|Waze … navigieren|suchen|finden|fahren"
+     "öffne|nutz … maps|Waze … und such|navigier|bring|zeig|führ",
+     "… maps|Waze … navigieren|suchen|finden|fahren",
+     "bring|navigier|führ|gib … maps|Waze {Ort}"
     ],
     "pt": [
      "leva-me a {lugar} com o Google Maps",
      "leva|leve|navega|guia|ir {lugar} … maps|Waze",
      "como chegar|chego|ir|vou {lugar} … maps|Waze",
      "procura|busca|encontra|mostra|traça {lugar} no|com maps|Waze",
-     "abre|abrir|usa maps|Waze … e|para procura|leva|busca|navega|ir"
+     "abre|abrir|usa … maps|Waze … e|para procura|leva|busca|navega|ir",
+     "mete|põe|coloca|leva|leve … maps|Waze {lugar}"
     ],
     "it": [
      "portami a {luogo} con Google Maps",
      "porta|portami|naviga|guida|guidami|andare {luogo} … maps|Waze",
      "come arrivo|arrivare|andare|vado {luogo} … maps|Waze",
      "cerca|trova|mostra|mostrami|calcola {luogo} su|con maps|Waze",
-     "apri|aprire|usa maps|Waze … e|per cerca|porta|portami|trova|naviga|andare"
+     "apri|aprire|usa … maps|Waze … e|per cerca|porta|portami|trova|naviga|andare",
+     "porta|portami|guidami|metti … maps|Waze {luogo}"
     ]
    },
    "not": [
@@ -3748,21 +3991,24 @@
      "get|call|book|order|find|request Uber {place}",
      "an Uber to {place}",
      "how much … Uber {place}",
-     "open|launch Uber … and get|book|order|find|look|check|request"
+     "open|launch Uber … and get|book|order|find|look|check|request",
+     "tell|see|check how much … Uber {place}"
     ],
     "es": [
      "pide un Uber a {lugar}",
      "pide|pídeme|pedir|busca|búscame|consígueme|mira|reserva|resérvame|llama Uber {lugar}",
      "un Uber a {lugar}",
      "cuánto … Uber {lugar}",
-     "abre|abrir|entra Uber … y pide|pídeme|busca|mira|pon"
+     "abre|abrir|entra Uber … y pide|pídeme|busca|mira|pon",
+     "mira|dime|sabes|saber cuánto … Uber {lugar}"
     ],
     "fr": [
      "commande un Uber pour {lieu}",
      "commande|appelle|réserve|trouve|prends|cherche Uber {lieu}",
      "un Uber pour {lieu}",
      "combien … Uber {lieu}",
-     "ouvre|ouvrir Uber … et commande|cherche|réserve|regarde"
+     "ouvre|ouvrir Uber … et commande|cherche|réserve|regarde",
+     "dis|regarde combien … Uber {lieu}"
     ],
     "de": [
      "bestell mir ein Uber zu {Ort}",
@@ -3776,14 +4022,16 @@
      "chama|chame|pede|peça|pega|reserva|procura Uber {lugar}",
      "um Uber para {lugar}",
      "quanto … Uber {lugar}",
-     "abre|abrir Uber … e chama|pede|procura"
+     "abre|abrir Uber … e chama|pede|procura",
+     "diz|ver quanto … Uber {lugar}"
     ],
     "it": [
      "chiama un Uber per {luogo}",
      "chiama|chiamami|prenota|ordina|trova|prendi|cerca Uber {luogo}",
      "un Uber per {luogo}",
      "quanto … Uber {luogo}",
-     "apri|aprire Uber … e chiama|prenota|cerca|guarda"
+     "apri|aprire Uber … e chiama|prenota|cerca|guarda",
+     "dimmi|vedi|guarda quanto … Uber {luogo}"
     ]
    },
    "not": [
@@ -3903,7 +4151,26 @@
     "share",
     "comparte",
     "lost",
-    "perdido"
+    "perdido",
+    "last night",
+    "yesterday",
+    "anoche",
+    "ayer",
+    "costó",
+    "hier",
+    "gestern",
+    "gekostet",
+    "ontem",
+    "custou",
+    "ieri",
+    "costato",
+    "a coûté",
+    "last uber",
+    "último",
+    "dernier",
+    "letzte",
+    "letztes",
+    "ultimo"
    ],
    "app": "Uber",
    "steps": [
@@ -3927,37 +4194,53 @@
      "find {food} on Glovo",
      "find|search|look|order|get|show {food} on|from Glovo",
      "find|search|look|order|get on|from Glovo {food}",
-     "open|launch Glovo … and find|search|look|order|get"
+     "open|launch Glovo … and find|search|look|order|get",
+     "see|check … Glovo",
+     "what … Glovo",
+     "{food} search|look|check on Glovo"
     ],
     "es": [
      "busca {comida} en Glovo",
      "busca|búscame|pide|pídeme|encuentra|mira|enséñame|consígueme {comida} en|por|con Glovo",
      "busca|pide|mira en|por Glovo {comida}",
-     "abre|abrir|entra Glovo … y busca|pide|mira|encuentra"
+     "abre|abrir|entra Glovo … y busca|pide|mira|encuentra",
+     "algo|algún|alguna {comida} en Glovo",
+     "saca|sácame {comida} en Glovo",
+     "{comida} busca|mira|pide|pídelo|pídeme en Glovo",
+     "echa|échale ojo|vistazo … Glovo"
     ],
     "fr": [
      "cherche {plat} sur Glovo",
      "cherche|commande|trouve|montre {plat} sur|avec Glovo",
      "cherche|commande|trouve sur Glovo {plat}",
-     "ouvre|ouvrir Glovo … et cherche|commande|trouve"
+     "ouvre|ouvrir Glovo … et cherche|commande|trouve",
+     "regarde|vois … Glovo",
+     "{plat} cherche|regarde|commande sur Glovo"
     ],
     "de": [
      "such {Essen} auf Glovo",
      "such|bestell|find|zeig {Essen} auf|bei|mit Glovo",
      "such|bestell|find auf|bei Glovo {Essen}",
-     "öffne Glovo … und such|bestell|find"
+     "öffne Glovo … und such|bestell|find",
+     "gibt|schau|guck {Essen} bei Glovo",
+     "gibt|schau|guck bei Glovo {Essen}",
+     "{Essen} such|schau|guck|bestell bei Glovo"
     ],
     "pt": [
      "procura {comida} no Glovo",
      "procura|busca|pede|peça|encontra|mostra {comida} no|na|pela Glovo",
      "procura|busca|pede no|na Glovo {comida}",
-     "abre|abrir Glovo … e procura|busca|pede"
+     "abre|abrir Glovo … e procura|busca|pede",
+     "o Glovo onde|quem {comida}",
+     "{comida} procura|busca|pede no|na Glovo"
     ],
     "it": [
      "cerca {cibo} su Glovo",
      "cerca|ordina|trova|mostrami|prendi {cibo} su|con Glovo",
      "cerca|ordina|trova su Glovo {cibo}",
-     "apri|aprire Glovo … e cerca|ordina|trova"
+     "apri|aprire Glovo … e cerca|ordina|trova",
+     "guarda|vedi … Glovo",
+     "{cibo} cerca|guarda|ordina su Glovo"
     ]
    },
    "not": [
@@ -4083,36 +4366,49 @@
    "said": {
     "en": [
      "find {thing} on Google",
-     "find|search|look|show|check|get {thing} on Google|Chrome",
-     "find|search|look|show|check|get on Google|Chrome {thing}",
-     "open|launch Google|Chrome … and find|search|look|show|check|get",
-     "Google|Chrome and find|search|look|show|check|get",
-     "google {thing}"
+     "find|search|look|show|check|get|see|pull|browse {thing} on Google|Chrome",
+     "find|search|look|show|check|get|see|pull|browse on Google|Chrome {thing}",
+     "open|launch Google|Chrome … and find|search|look|show|check|get|see|pull|browse",
+     "Google|Chrome and find|search|look|show|check|get|see|pull|browse",
+     "google {thing}",
+     "type {thing} into Google|Chrome",
+     "type into Google|Chrome {thing}",
+     "{thing} search|look|check on Google|Chrome"
     ],
     "es": [
      "busca {cosa} en Google",
-     "busca|búscame|encuentra|mira|enséñame|muéstrame|ver {cosa} en Google|Chrome",
-     "busca|búscame|encuentra|mira|enséñame|muéstrame|ver en Google|Chrome {cosa}",
-     "abre|abrir|entra Google|Chrome … y busca|búscame|encuentra|mira|enséñame|muéstrame|ver",
-     "Google|Chrome y busca|búscame|encuentra|mira|enséñame|muéstrame|ver",
-     "googlea {cosa}"
+     "busca|búscame|encuentra|mira|enséñame|muéstrame|ver|saca|sácame {cosa} en Google|Chrome",
+     "busca|búscame|encuentra|mira|enséñame|muéstrame|ver|saca|sácame en Google|Chrome {cosa}",
+     "abre|abrir|entra Google|Chrome … y busca|búscame|encuentra|mira|enséñame|muéstrame|ver|saca|sácame",
+     "Google|Chrome y busca|búscame|encuentra|mira|enséñame|muéstrame|ver|saca|sácame",
+     "googlea {cosa}",
+     "escribe|pon en Google|Chrome {cosa}",
+     "{cosa} busca|búscalo|búscala|búscalos|búscalas|búscamelo|búscamela|mira|míralo|mírala en Google|Chrome",
+     "echa|échale|echar ojo|vistazo … Google|Chrome"
     ],
     "fr": [
      "cherche {chose} sur Google",
-     "cherche|trouve|recherche|regarde|montre|voir {chose} sur Google|Chrome",
-     "cherche|trouve|recherche|regarde|montre|voir sur Google|Chrome {chose}",
-     "ouvre|ouvrir Google|Chrome … et cherche|trouve|recherche|regarde|montre|voir",
-     "Google|Chrome et cherche|trouve|recherche|regarde|montre|voir",
-     "google {chose}"
+     "cherche|trouve|recherche|regarde|montre|voir|sors {chose} sur Google|Chrome",
+     "cherche|trouve|recherche|regarde|montre|voir|sors sur Google|Chrome {chose}",
+     "ouvre|ouvrir Google|Chrome … et cherche|trouve|recherche|regarde|montre|voir|sors",
+     "Google|Chrome et cherche|trouve|recherche|regarde|montre|voir|sors",
+     "google {chose}",
+     "tape {chose} dans Google|Chrome",
+     "tape dans Google|Chrome {chose}",
+     "{chose} cherche|regarde sur Google|Chrome",
+     "jette œil … Google|Chrome"
     ],
     "de": [
      "such {Sache} auf Google",
-     "such|find|zeig|schau {Sache} auf Google|Chrome",
-     "such|find|zeig|schau auf Google|Chrome {Sache}",
-     "öffne Google|Chrome … und such|find|zeig|schau",
-     "Google|Chrome und such|find|zeig|schau",
+     "such|find|zeig|schau|guck|gibt|hol {Sache} auf Google|Chrome",
+     "such|find|zeig|schau|guck|gibt|hol auf Google|Chrome {Sache}",
+     "öffne Google|Chrome … und such|find|zeig|schau|guck|gibt|hol",
+     "Google|Chrome und such|find|zeig|schau|guck|gibt|hol",
      "… Google|Chrome … suchen|googeln|nachschauen",
-     "google {Sache}"
+     "google {Sache}",
+     "gib {Sache} bei Google|Chrome ein",
+     "gib bei Google|Chrome {Sache}",
+     "{Sache} such|schau|guck auf Google|Chrome"
     ],
     "pt": [
      "procura {coisa} no Google",
@@ -4120,15 +4416,21 @@
      "procura|busca|busque|encontra|acha|pesquisa|mostra|ver no Google|Chrome {coisa}",
      "abre|abrir Google|Chrome … e procura|busca|busque|encontra|acha|pesquisa|mostra|ver",
      "Google|Chrome e procura|busca|busque|encontra|acha|pesquisa|mostra|ver",
-     "googla {coisa}"
+     "googla {coisa}",
+     "escreve|põe no Google|Chrome {coisa}",
+     "{coisa} procura|busca no Google|Chrome",
+     "uma olhada … no Google|Chrome"
     ],
     "it": [
      "cerca {cosa} su Google",
-     "cerca|cercami|trova|guarda|mostra|mostrami|vedere {cosa} su Google|Chrome",
-     "cerca|cercami|trova|guarda|mostra|mostrami|vedere su Google|Chrome {cosa}",
-     "apri|aprire Google|Chrome … e cerca|cercami|trova|guarda|mostra|mostrami|vedere",
-     "Google|Chrome e cerca|cercami|trova|guarda|mostra|mostrami|vedere",
-     "googla {cosa}"
+     "cerca|cercami|trova|guarda|mostra|mostrami|vedere|vedi {cosa} su Google|Chrome",
+     "cerca|cercami|trova|guarda|mostra|mostrami|vedere|vedi su Google|Chrome {cosa}",
+     "apri|aprire Google|Chrome … e cerca|cercami|trova|guarda|mostra|mostrami|vedere|vedi",
+     "Google|Chrome e cerca|cercami|trova|guarda|mostra|mostrami|vedere|vedi",
+     "googla {cosa}",
+     "scrivi su Google|Chrome {cosa}",
+     "{cosa} cerchi|cerca|cercalo|cercala|cercamelo su Google|Chrome",
+     "un'occhiata … Google|Chrome"
     ]
    },
    "not": [

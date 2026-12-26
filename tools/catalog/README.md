@@ -185,7 +185,8 @@ each reply. So a step of a recipe is one reply:
 What the model already does well needs no recipe, and most of what looks useful turns out to be that. These were measured
 without one and are left out: a WhatsApp to a number, finding mail and marking it as read, clearing the history of the
 browser, the permissions of the sites, reopening closed tabs, counting the words of a document, a timer, looking for flights,
-the way to a place in Maps.
+the way to a place in Maps. And, once each, looking for something in Amazon, Vinted, Spotify or Prime Video and asking ChatGPT:
+it knows the addresses of their searches.
 
 The numbers (`f12`) are for ever: the app remembers with them what each user forgot. The tool gives them; `next` is the
 one that nobody has had. If a recipe takes the place of others, `replaces` has their numbers.
