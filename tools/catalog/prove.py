@@ -784,7 +784,9 @@ class Bench:
         if why := self._no_more(log_of(app.data), settings):
             self.halt(why, now=True)
         self._go_on()
-        result = answer.get("result") or {"end": answer.get("error"), "note": answer.get("message")}
+        if not (result := answer.get("result")):
+            # It took too long, or the app did not take it. Its log would tell that it was stopped, which was from here.
+            return answer.get("error"), answer.get("message") or ""
         # With a phone, the app tells some of the reasons with words, and they are still in its log.
         ended = [e.get("reason") for e in log_of(app.data) if e.get("event") == "task_ended"]
         end, reason, note = result.get("end"), result.get("reason") or (ended and ended[-1]) or "", result.get("note") or ""

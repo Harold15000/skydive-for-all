@@ -328,10 +328,12 @@ class ARun(OnAPhone):
             self.assertIn("The iPhone is locked.", run["note"])
 
     def test_one_that_takes_too_long_is_stopped(self):
-        # Nobody waits for it any more, and it would go on in the phone.
-        self.write([RECIPE], say=self.task(instead={"ok": False, "error": "timeout", "message": "The task goes on."})["say"])
-        run = self.bench().run(RECIPE["name"], True, 0)
-        self.assertEqual((run["ok"], run["end"]), (False, "timeout"))
+        # Nobody waits for it any more, and it would go on in the phone. The app takes that for somebody who stops it, and it is not.
+        self.write([RECIPE], say=self.task(instead={"ok": False, "error": "timeout", "message": "The task goes on."},
+                                           ended={"reason": "cancelledByUser"})["say"])
+        bench = self.bench()
+        run = bench.run(RECIPE["name"], True, 0)
+        self.assertEqual((run["ok"], run["end"], bench.stop), (False, "timeout", None))
         self.assertEqual(len(prove.lines_of(self.work / "prove/runs/chat-message-with-0/stopped.jsonl")), 1)
 
     def test_what_was_already_there_says_nothing_about_the_recipe(self):
