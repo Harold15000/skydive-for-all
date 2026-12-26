@@ -929,7 +929,7 @@ impl Held {
             if is_there {
                 if plain.by() != (0, 0) && (self.by == (0, 0) || self.print.is_none()) {
                     // If it gets lost, what goes with it says where it is.
-                    self.print = since.left(self.core, self.by);
+                    self.print = since.left(self.core, self.by).map(|print| print.instead_of(self.print.as_ref()));
                 }
                 self.goes_along(look, seen);
             }
@@ -948,7 +948,7 @@ impl Held {
                 None => since.left(self.core, self.by),
             };
             if let Some(print) = left {
-                (self.print, self.usual) = (Some(print), 1.0);
+                (self.print, self.usual) = (Some(print.instead_of(self.print.as_ref())), 1.0);
             } else if self.by == (0, 0) {
                 return self.goes_along(look, seen);
             }
@@ -977,6 +977,16 @@ impl Held {
         // Nothing has gone from there to that one: it is the one of another row. What has changed is what is around it, as in a row that is
         // lit under the pointer, or how it looks itself, and then nobody knows.
         let is_another = |p: Place| (p.by.0 - self.by.0).abs().max((p.by.1 - self.by.1).abs()) > 1;
+        // The page has gone another way, and it is all there: the closest one is the one of another row.
+        let is_astray = |p: Place| self.lost.is_none() && is_another(p) && !has_gone(p.by);
+        if let Some(since) = since.filter(|_| place.is_some_and(is_astray)) {
+            let is_it = |by: &By| {
+                let is_whole = print.core_at(&look.image, coats, *by).is_some_and(|like| like >= print::WHOLE);
+                is_whole && print.can_go(&look.image, coats, *by, &[self.by, (0, 0)])
+            };
+            let gone = since.step().ways().map(|way| (self.by.0 + way.0, self.by.1 + way.1)).find(is_it);
+            place = gone.map(|by| Place { by, like: 1.0 }).or(place);
+        }
         if let Some(other) = place.filter(|p| (self.lost.is_none() || self.is_changed) && is_another(*p)) {
             let is_whole = print.core_at(&look.image, coats, self.by).is_some_and(|like| like >= print::WHOLE);
             if (is_whole || print.is_still(&look.image, coats, self.by)) && !has_gone(other.by) {
@@ -992,7 +1002,7 @@ impl Held {
         let was_seen = self.lost.is_none() && since.is_none_or(|s| self.seen_at >= s.before.at);
         if was_seen && self.whole >= SAME && !place.is_some_and(|p| is_in(p.by, SURE) != Some(false)) {
             let is_all_in = |by: &By| is_in(*by, SAME) == Some(true);
-            let left = || since.and_then(|s| s.left(self.core, self.by));
+            let left = || since.and_then(|s| s.left(self.core, self.by)).map(|print| print.instead_of(self.print.as_ref()));
             if is_all_in(&self.by) {
                 return self.found(Place { by: self.by, like: 1.0 }, look);
             }

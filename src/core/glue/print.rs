@@ -437,6 +437,8 @@ pub struct Print {
     steady: Vec<Edge>,
     /// The ones of what is at its height.
     row: Vec<Edge>,
+    /// What was right beside it when it was drawn. In a print that is taken on the way there can be what was behind its window.
+    drawn: Vec<Edge>,
     /// It has gone out of view with its page since it was last seen.
     pub is_out: bool,
     /// What it is about, in the image it comes from.
@@ -470,7 +472,17 @@ impl Print {
     /// what the app itself has painted, and will be once it paints the mark. None if there is nothing to know it by.
     pub fn take(image: &Bgra, core: Rect, scale: f64, seen: Seen) -> Option<Print> {
         let print = Print::of(image, core, scale, false, &|e| e.shade(1, seen).is_some(), &|e| e.shade(SHRINK, seen).is_some());
-        print.map(|print| print.bare(seen))
+        print.map(|print| print.bare(seen)).map(|print| Print { drawn: print.beside(), ..print })
+    }
+
+    /// The same mark, with a print that has been taken on the way: it was drawn where it was.
+    pub fn instead_of(self, first: Option<&Print>) -> Print {
+        Print { drawn: first.map(|print| print.drawn.clone()).unwrap_or_default(), ..self }
+    }
+
+    /// What is clear right beside it.
+    fn beside(&self) -> Vec<Edge> {
+        self.own.iter().filter(|e| !e.is_core && e.is_clear(CLEAR)).copied().collect()
     }
 
     /// The one of a place that was `by` further in the image `before`, only of what is not where it was in the next one: what stays
@@ -567,7 +579,7 @@ impl Print {
         let is_clear = |e: &Edge| e.is_clear(CLEAR) && !is_alone && !is_in(&around, e);
         let further = edges(image, &far, FURTHER_EDGES, reach, |e| is_clear(e) && counts(e));
         let row = edges(image, &Rect { x: 0.0, w: whole.w, ..core }, ROW_EDGES, reach, |e| !is_in(&core, e) && counts(e));
-        Some(Print { own: mixed(own), small: mixed(small), wide, steady: further.clone(), further, row, is_out: false, core, scale })
+        Some(Print { own: mixed(own), small: mixed(small), wide, steady: further.clone(), further, row, drawn: Vec::new(), is_out: false, core, scale })
     }
 
     /// As it is with nothing over it, from how it was seen through what the app had painted.
@@ -693,20 +705,21 @@ impl Print {
     /// there more can be missing: letters that fall between two pixels are not as they were.
     fn is_beside_the_same(&self, seen: (&Bgra, &Coats), before: Option<Before>, last: By, by: By) -> bool {
         let (image, coats) = seen;
-        let beside: Vec<Edge> = self.own.iter().filter(|e| !e.is_core && e.is_clear(CLEAR)).copied().collect();
         let most = if self.is_far(by, last) { LOST } else { LOST_FAINT };
         let is_there = |edges: &[Edge]| {
             let all: Vec<&Edge> = edges.iter().filter(|e| is_in_view(e, image, by)).collect();
             let gone = all.iter().filter(|e| ![by, last, (0, 0)].iter().any(|at| is_near(e, image, *at))).count();
             all.len() < A_COUPLE || gone as f64 <= most * all.len() as f64
         };
-        let is_all_there = || if coats.is_empty() { is_there(&beside) } else { coats.iter().any(|seen| is_there(&through(&beside, by, seen))) };
+        let is_all_there =
+            |beside: &[Edge]| if coats.is_empty() { is_there(beside) } else { coats.iter().any(|seen| is_there(&through(beside, by, seen))) };
         let has_gone = |before: Before| {
             let core = Rect { x: self.core.x + f64::from(last.0), y: self.core.y + f64::from(last.1), ..self.core };
             let window = || Window::beside(before.image, image, coats, core, self.scale);
             self.core_at(before.image, &[], last).is_some_and(|like| like >= SURE) && window().went((by.0 - last.0, by.1 - last.1)).is_sure()
         };
-        by == last || is_all_there() || before.is_some_and(has_gone)
+        let is_as_drawn = || !self.drawn.is_empty() && is_all_there(&self.drawn);
+        by == last || is_all_there(&self.beside()) || is_as_drawn() || before.is_some_and(has_gone)
     }
 
     /// What is further from it has gone there too, if it is far: the same line can be somewhere else in the page.

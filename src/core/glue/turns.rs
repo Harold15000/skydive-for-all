@@ -1194,6 +1194,98 @@ fn the_marks_on_a_list_go_with_its_window_when_it_is_dragged() {
     });
 }
 
+/// Where the marks on those rows are once their window, which has gone down by those steps and out of view, is there again, `back` from where it was.
+/// None: there are no fonts here.
+fn once_it_is_back(per: f64, at: Point, rows: &[usize], steps: &[f64], back: (i32, i32)) -> Option<Vec<Option<(i32, i32)>>> {
+    const NAMES: [&str; 10] = [
+        "Sales report.docx",
+        "Budget for next year.xlsx",
+        "Photo of the beach.jpg",
+        "Rent contract.pdf",
+        "Notes of the meeting.txt",
+        "Electricity bill.pdf",
+        "Shopping list.txt",
+        "Holiday plan.docx",
+        "Recipe of the cake.pdf",
+        "Insurance of the car.pdf",
+    ];
+    let fonts = Fonts::load().ok()?;
+    let window = |x: f64, y: f64| window_with_a_list(&fonts, per, Point::new(at.x + x, at.y + y), &|row| NAMES[row].into());
+    let on = |row: usize| Rect { x: at.x + button_of(row).x, y: at.y + button_of(row).y, ..button_of(row) };
+    let mut desk = Desk::bare(window(0.0, 0.0));
+    desk.run(200.0);
+    let ids: Vec<u64> = rows.iter().map(|row| desk.draw(&format!("row{row}"), Shape::Box(on(*row).inset(-6.0)), "")).collect();
+    desk.run(900.0);
+    steps.iter().for_each(|down| desk.show(window(0.0, *down)));
+    desk.show(page((1280.0 * per) as u32, (720.0 * per) as u32, 0, 77));
+    desk.run(400.0);
+    desk.show(window(f64::from(back.0), f64::from(back.1)));
+    desk.run(1_200.0);
+    Some(ids.iter().map(|id| desk.at(*id)).collect())
+}
+
+/// By the edge of a window, what is beside it on the way out can be what was behind: the mark still knows what there was when it was drawn.
+#[test]
+fn the_marks_on_a_window_come_back_with_it() {
+    let Some(marks) = once_it_is_back(1.5, Point::new(180.0, 60.0), &[0, 2, 4], &[180.0, 360.0, 540.0], (0, 0)) else { return };
+    assert_eq!(marks, [Some((0, 0)); 3], "all is as when they were drawn");
+    // As a dialog that is closed and opened again.
+    let marks = once_it_is_back(1.0, Point::new(250.0, 90.0), &[0], &[], (-40, 30)).unwrap();
+    assert_eq!(marks, [Some((-40, 30))]);
+}
+
+/// A list as wide as the page, `up` pixels further up: each row has its title at the top left and its button at the bottom right.
+fn with_the_title_above(fonts: &Fonts, up: i32) -> Bgra {
+    let mut image = Bgra::filled(1280, 720, 255, 255, 255);
+    let say = |image: &mut Bgra, at: Point, em: f64, text: &str, ink: u8| {
+        fonts.say(&mut Canvas::over(1280, 720, &mut image.data[..]), em, at, text, [ink; 3]);
+    };
+    const TITLES: [&str; 12] = [
+        "Sales report",
+        "Budget for next year",
+        "Photo of the beach",
+        "Rent contract",
+        "Notes of the meeting",
+        "Electricity bill",
+        "Shopping list",
+        "Holiday plan",
+        "Recipe of the cake",
+        "Insurance of the car",
+        "Letter to the bank",
+        "Guests of the wedding",
+    ];
+    for (row, title) in TITLES.iter().enumerate() {
+        let line = 90.0 + 84.0 * row as f64 - f64::from(up);
+        fill(&mut image, Rect::new(60.0, line, 1160.0, 1.0), [225; 3]);
+        say(&mut image, Point::new(70.0, line + 26.0), 17.0, title, 30);
+        say(&mut image, Point::new(70.0, line + 50.0), 13.0, "Shared with you", 110);
+        fill(&mut image, Rect::new(1090.0, line + 42.0, 110.0, 30.0), [60, 60, 200]);
+        say(&mut image, Point::new(1121.0, line + 62.0), 14.0, "Delete", 255);
+    }
+    fill(&mut image, Rect::new(0.0, 0.0, 1280.0, 64.0), [40, 44, 52]);
+    image
+}
+
+/// With a step of more than half a row, the button of the next one is closer to where this one was than itself, and nothing close by tells one from the
+/// other. The page does: it has gone the other way.
+#[test]
+fn a_mark_does_not_go_to_the_button_of_the_next_row_while_its_own_is_in_view() {
+    let Ok(fonts) = Fonts::load() else { return };
+    each([50, 60, 100, 126], |up| {
+        [("all at once", vec![up]), ("and back", vec![up, 0])].into_iter().try_for_each(|(name, steps)| {
+            let mut desk = Desk::bare(with_the_title_above(&fonts, 0));
+            desk.run(200.0);
+            let id = desk.draw("delete", Shape::Box(Rect::new(1084.0, 90.0 + 84.0 * 4.0 + 36.0, 122.0, 42.0)), "");
+            desk.run(900.0);
+            for step in &steps {
+                desk.show(with_the_title_above(&fonts, *step));
+                desk.run(1_200.0);
+            }
+            is(format!("{up} pixels {name}"), desk.at(id), (0, -steps[steps.len() - 1]))
+        })
+    });
+}
+
 /// Where nothing in the rows says which one is which, no other one can be clearly the one that has gone with its window.
 #[test]
 fn with_the_same_words_in_every_row_a_window_has_not_gone_to_another_one() {
