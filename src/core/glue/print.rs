@@ -770,8 +770,10 @@ impl Print {
     }
 
     /// The same button can be in every row of a list, and then it does not say by itself which one it is. If what was at its height is not
-    /// there any more, and it is at the height of another one like it, that is the one. `has_gone`: something that was here went there.
-    pub fn with_its_row(&self, image: &Bgra, coats: &Coats, last: By, has_gone: &dyn Fn(By) -> bool) -> Option<By> {
+    /// there any more, and it is at the height of another one like it, that is the one. `before`: the image before that one. `has_gone`:
+    /// something that was here went there.
+    pub fn with_its_row(&self, seen: (&Bgra, &Coats), before: Option<&Bgra>, last: By, has_gone: &dyn Fn(By) -> bool) -> Option<By> {
+        let (image, coats) = seen;
         let row = self.row.iter().filter(|e| is_clean(e, coats, last)).map(|e| (e, is_near(e, image, last)));
         let row: Vec<(&Edge, bool)> = row.collect();
         if row.iter().filter(|(_, is_here)| !is_here).count() < A_FEW {
@@ -779,12 +781,13 @@ impl Print {
         }
         let is_its_row = |by: &By| {
             let known = row.iter().filter(|(e, _)| is_in_view(e, image, *by) && is_clean(e, coats, *by));
-            let both: Vec<(bool, bool)> = known.map(|(e, is_here)| (*is_here, is_near(e, image, *by))).collect();
-            let count = |here: bool, there: bool| both.iter().filter(|both| **both == (here, there)).count();
-            let (went, neither, stays) = (count(false, true), count(false, false), count(true, false));
+            let both: Vec<(&Edge, bool, bool)> = known.map(|(e, is_here)| (*e, *is_here, is_near(e, image, *by))).collect();
+            let of = |here: bool, there: bool| both.iter().filter(move |both| (both.1, both.2) == (here, there));
+            let (went, neither, stays) = (of(false, true).count(), of(false, false).count(), of(true, false).count());
             // What is beside the list stays, as a menu. But if nothing has gone there, it is its name that stays, and only its state has
-            // changed.
-            went >= A_FEW && went as f64 >= GOES * (went + neither) as f64 && (stays < A_FEW || has_gone(*by))
+            // changed. Nor does what all the rows say, such as «Pending», come there when it is no longer here: it was there before.
+            let has_come = || of(false, true).filter(|both| before.is_none_or(|before| !is_near(both.0, before, *by))).count() >= A_FEW;
+            went >= A_FEW && went as f64 >= GOES * (went + neither) as f64 && (has_gone(*by) || stays < A_FEW && has_come())
         };
         let core: Vec<Edge> = self.own.iter().filter(|e| e.is_core).copied().collect();
         let along = around(&core, &self.core, image, last, last, MANY).places.into_iter().map(|place| place.by);

@@ -943,6 +943,19 @@ fn airy_table(numbers: std::ops::Range<u32>) -> Bgra {
     browser(image)
 }
 
+/// Each one is high: its name is at the top of it, and the button is further down.
+fn tall_table(numbers: std::ops::Range<u32>) -> Bgra {
+    let mut image = Bgra::filled(1280, 720, 255, 255, 255);
+    for (i, number) in (0..7).zip(numbers) {
+        let y = 56.0 + 96.0 * f64::from(i);
+        written(&mut image, (60.0, y + 14.0), 12 + number % 5, number, 30);
+        fill(&mut image, Rect::new(0.0, y + 95.0, 1280.0, 1.0), [225; 3]);
+        fill(&mut image, Rect::new(974.0, y + 56.0, 86.0, 29.0), [40, 40, 198]);
+        written(&mut image, (986.0, y + 64.0), 7, 52, 255);
+    }
+    browser(image)
+}
+
 /// «Press here» on the button of the fourth one. Another one comes in at the top, or the first one goes, and in its place there is the
 /// button of another one.
 #[test]
@@ -1007,16 +1020,18 @@ fn a_mark_on_a_button_stays_in_its_row_whatever_changes_at_its_height() {
         }),
         // It was as in the other ones, and now it is another one.
         ("its state changes", &|image, row, step| {
-            for i in 0..12 {
+            let line = if row.h > 90.0 { 64.0 } else { 18.0 };
+            for (i, y) in (0..12).map(|i| (i, row.y + row.h * f64::from(i - 3) + line)).filter(|(_, y)| *y < 700.0) {
                 let is_done = i == 3 && step > 9;
-                written(image, (760.0, row.y + row.h * f64::from(i - 3) + 18.0), 8, 3 + u32::from(is_done), 30);
+                written(image, (760.0, y), 8, 3 + u32::from(is_done), 30);
             }
         }),
     ];
     type List = fn(std::ops::Range<u32>) -> Bgra;
-    let lists: [(&str, List, Rect, Rect); 2] = [
+    let lists: [(&str, List, Rect, Rect); 3] = [
         ("its name is close", table, Rect::new(860.0, 192.0, 80.0, 28.0), Rect::new(0.0, 182.0, 1080.0, 48.0)),
         ("its name is at the other side", airy_table, Rect::new(974.0, 227.0, 86.0, 29.0), Rect::new(0.0, 215.0, 1080.0, 53.0)),
+        ("its name is in another line", tall_table, Rect::new(974.0, 400.0, 86.0, 29.0), Rect::new(0.0, 344.0, 1080.0, 96.0)),
     ];
     each(lists.iter().flat_map(|list| changes.iter().map(move |change| (list, change))), |((name, list, on, row), (what, change))| {
         let at = |step: i32| {
