@@ -223,7 +223,9 @@ details .know { padding-left: 16px }
   .sw { border: 1px solid ButtonText; background: Canvas }
   .sw::after { background: ButtonText; top: 1px; left: 1px }
   .sw[aria-checked=true] { background: Highlight }
+  .sw[aria-checked=true]::after { background: HighlightText }
   .tabs [aria-selected=true], .tabs [aria-selected=true]:hover { forced-color-adjust: none; background: Highlight; color: HighlightText }
+  .tabs [aria-selected=true] svg { stroke: currentColor }
   input[type=range]::-webkit-slider-runnable-track { background: ButtonText }
   input[type=range]::-webkit-slider-thumb { background: Highlight }
   input[type=range]::-moz-range-track { background: ButtonText }
