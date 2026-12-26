@@ -12,6 +12,8 @@ final class Live {
     private var isCalled = false
     /// And nothing has come of it yet.
     private var isAwaited = false
+    /// What there is to see of it until the engine has said something of it.
+    private var first: Doing?
     private var activity: Activity<DoingAttributes>?
     /// The one before, that stays on the locked screen for whoever has not seen how it ended.
     private var over: Activity<DoingAttributes>?
@@ -62,10 +64,12 @@ final class Live {
         over = nil
     }
 
-    /// With a button of the phone or with Siri. Then iOS lets it begin from outside of the app, and there has to be one for it to listen there.
-    func call(_ isIt: Bool) {
-        isCalled = isIt
-        if isIt {
+    /// With a button of the phone or with Siri. Then iOS lets it begin from outside of the app, and there has to be one for it to listen there. Null
+    /// when it is over.
+    func call(_ first: Doing?) {
+        self.first = first
+        isCalled = first != nil
+        if isCalled {
             isAwaited = true
             forget()
         }
@@ -78,6 +82,8 @@ final class Live {
         // Whoever is in another app learns how it ended or, if they have asked for it from there, that it did not even begin: nothing was heard.
         let isOver = now.ends != doing.ends || isAwaited && !now.active && !now.ready
         doing = now
+        // How to begin is not what whoever has begun has to see.
+        if !now.ready { first = nil }
         if !now.active { isAwaited = false }
         show(isOver && !isInFront ? Live.alert(now) : nil)
     }
@@ -117,7 +123,14 @@ final class Live {
         then { await activity.end(content, dismissalPolicy: policy) }
     }
 
-    private var content: ActivityContent<Doing> { ActivityContent(state: doing, staleDate: doing.open ? .now + Live.isTrueFor : nil) }
+    private var content: ActivityContent<Doing> {
+        var shown = first ?? doing
+        // Out of the app nobody holds a button that ends it when it is let go.
+        if !isInFront, shown.face == .listening, !shown.handsFree, shown.detail == nil {
+            shown.detail = String(localized: "Talk: it does it when you stop.")
+        }
+        return ActivityContent(state: shown, staleDate: shown.open || isCalled ? .now + Live.isTrueFor : nil)
+    }
 
     private func then(_ work: @escaping () async -> Void) {
         let before = last

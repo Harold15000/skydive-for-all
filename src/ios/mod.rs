@@ -20,11 +20,14 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::app::Screen;
+use crate::companion::GateState;
+use crate::config::Config;
 use crate::core::log::Log;
 use crate::core::rejection::Rejection;
 use crate::core::talk::TalkGesture;
 use crate::entry::{Entry, Looks};
 use crate::locale::{self, ui};
+use crate::openai::file_audio::FileAudio;
 use crate::openai::voice::AudioSource;
 use crate::phone::link::{Address, Link};
 use crate::phone::session::{Around, Session, begin, windows};
@@ -96,6 +99,8 @@ struct Now {
     times: u64,
     /// They have a finger on the button to talk.
     is_held: bool,
+    /// The microphone is open.
+    hears: bool,
     /// There is something to do, or there is about to be.
     works: bool,
     /// What they said with the button is not a task yet.
@@ -166,8 +171,18 @@ impl Shown {
         let works = words::is_at_work(screen);
         let mut now = words::shown(screen, ui(), self.key);
         now["what"] = json!("screen");
+        let state = self.state.now();
+        // While somebody talks, a computer still shows what it had asked, what it had answered or what it is doing. Here the whole screen listens,
+        // and whoever has pressed a button in another app has nothing else to know it by.
+        if state.is_held && state.hears || screen.said {
+            (now["title"], now["face"], now["active"]) = (json!(ui().text("Listening", "Escuchando")), json!("listening"), json!(true));
+        }
+        // Whoever holds the button knows it. What there is to read then is what they say or, until they say something, what they answer to.
+        if screen.gate == GateState::Voice && !screen.hands_free && !now["detail"].as_str().is_some_and(|said| said.starts_with(['«', '“'])) {
+            now["detail"] = Value::Null;
+        }
         // For as long as it is not over there is something to see or to stop from outside of the app. With a finger on the button nobody is there.
-        now["open"] = json!(works || screen.told || screen.hands_free || screen.active && !self.state.now().is_held);
+        now["open"] = json!(works || screen.told || screen.hands_free || screen.active && !state.is_held);
         let mut last = lock(&self.last);
         now["ends"] = json!(last["ends"].as_u64().unwrap_or_default() + u64::from(words::is_an_end(&last, &now)));
         if *last != now {
@@ -221,13 +236,20 @@ pub fn start(how: &Start, host: Arc<dyn Host>) -> Result<(), String> {
     let phone = phone::put_to_work(link.clone(), &log);
     let (state, leaves) = (Arc::new(State::default()), phone.leaves());
     let shown = Arc::new(Shown { host: host.clone(), key: config.talk_key.label(), last: Mutex::default(), state: state.clone() });
-    let (shows, heard) = (shown.clone(), host.clone());
+    let (shows, heard, hears) = (shown.clone(), host.clone(), state.clone());
+    let said = config.test_voice.as_ref().map(|said| how.folder.join(said));
+    let is_said = said.is_some();
     let around = Around {
         key: key::first(&how.key, &how.folder),
-        microphone: Some(Box::new(move || microphone(&heard))),
+        microphone: Some(Box::new(move || {
+            let source = said.clone().map_or_else(|| microphone(&heard), |said| Arc::new(FileAudio::new(said)));
+            Arc::new(Watched { source, state: hears.clone() })
+        })),
         render: Box::new(move |screen| shows.show(&screen)),
     };
-    let session = Session::start(&how.folder, &config, &log, &phone, around)?;
+    // The one of the tests goes in as the other.
+    let session = Session::start(&how.folder, &Config { test_voice: None, ..config.clone() }, &log, &phone, around)?;
+    session.shell.set_test_voice(is_said);
 
     let (shell, lessons, memory) = (session.shell.clone(), session.lessons.clone(), session.memory.clone());
     let entry = if cfg!(any(target_abi = "sim", test)) {
@@ -246,6 +268,25 @@ pub fn start(how: &Start, host: Arc<dyn Host>) -> Result<(), String> {
     Ok(())
 }
 
+/// A microphone of which it is known whether it is open.
+struct Watched {
+    source: Arc<dyn AudioSource>,
+    state: Arc<State>,
+}
+
+impl AudioSource for Watched {
+    fn start(&self, sink: Box<dyn Fn(Option<Vec<u8>>) + Send + Sync>) -> Result<(), String> {
+        self.source.start(sink)?;
+        self.state.change(|now| now.hears = true);
+        Ok(())
+    }
+
+    fn stop(&self) {
+        self.source.stop();
+        self.state.change(|now| now.hears = false);
+    }
+}
+
 #[cfg(target_os = "ios")]
 fn microphone(host: &Arc<dyn Host>) -> Arc<dyn AudioSource> {
     Arc::new(microphone::Microphone::new(host.clone()))
@@ -254,7 +295,7 @@ fn microphone(host: &Arc<dyn Host>) -> Arc<dyn AudioSource> {
 /// The tests run on a computer: there, one that does not open.
 #[cfg(not(target_os = "ios"))]
 fn microphone(_: &Arc<dyn Host>) -> Arc<dyn AudioSource> {
-    Arc::new(crate::openai::file_audio::FileAudio::new(PathBuf::new()))
+    Arc::new(FileAudio::new(PathBuf::new()))
 }
 
 /// What the app asks for: `{"what": …}`, with what goes with it. To change a setting can take seconds, and the rest waits for nothing.

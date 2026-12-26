@@ -176,9 +176,15 @@ final class Engine {
 
     // MARK: From outside of the app
 
+    /// Why what was asked for from outside of the app has to be in it.
+    struct Missed {
+        let why: String
+        /// There it can listen.
+        var isHeard = true
+    }
+
     /// With a button of the phone or with Siri. It listens in the app that they are in, until they have finished talking or until they ask for it again.
-    /// If it cannot be there, why not: it has to be in the app.
-    func call() async -> String? {
+    func call() async -> Missed? {
         if isCalled {
             hang(isCancelled: false)
             return nil
@@ -191,48 +197,51 @@ final class Engine {
         guard !isHeld, !isComing else { return nil }
         isComing = true
         defer { isComing = false }
-        if let why = await lacks(toHear: true) { return why }
-        let here = String(localized: "iOS does not let it listen from outside of the app. Here it can: talk.")
+        if let why = await lacks(toHear: true) { return Missed(why: why) }
+        let here = Missed(why: String(localized: "iOS does not let it listen from outside of the app. Here it can: talk."))
         // First what there is to see of it: iOS takes the sound away from who listens there without it.
-        live.call(true)
+        live.call(Doing(title: String(localized: "Listening"), face: .listening, active: true, open: true))
         guard live.isThere || isInFront, await Sound.isGiven() else {
-            live.call(false)
+            live.call(nil)
             return here
         }
         // They have opened it in the meantime, and talk to it there.
         guard !isHeld, !doing.handsFree else {
-            live.call(false)
+            live.call(nil)
             return nil
         }
         isCalled = true
+        let before = doing
         if let why = await answer(["what": "talk", "is": "pressed"]).why {
             isCalled = false
-            live.call(false)
+            live.call(nil)
             await Sound.giveBack()
-            return why
+            return Missed(why: why)
         }
         guard await follow() else {
             hang(isCancelled: true)
-            return here
+            // iOS had given the sound. It is something else, such as the connection, and the engine says what it knows of it.
+            let news = doing == before || doing.ready ? nil : doing.detail
+            return Missed(why: news ?? String(localized: "It did not work. Try again."), isHeard: false)
         }
         return nil
     }
 
     /// What they have said to Siri, or written in a shortcut. Why it cannot be, if it cannot.
-    func ask(_ task: String) async -> String? {
-        if let why = await lacks(toHear: false) { return why }
-        live.call(true)
+    func ask(_ task: String) async -> Missed? {
+        if let why = await lacks(toHear: false) { return Missed(why: why, isHeard: false) }
+        live.call(Doing(title: String(localized: "One moment…"), face: .thinking, active: true, open: true))
         let why = await answer(["what": "task", "text": task]).why
         // Until the engine says that it has something to do, nothing else keeps there what there is to see of it.
         if why == nil { await wait(2) { self.doing.open } }
-        live.call(false)
-        return why
+        live.call(nil)
+        return why.map { Missed(why: $0, isHeard: false) }
     }
 
-    /// In the app what could not be out of it. It is said why, unless it can do nothing: that is there already. It listens until it is turned off.
-    func open(toHear: Bool, because why: String) async {
-        news = canAct ? why : nil
-        if toHear, canListen { await listen(true) }
+    /// In the app what could not be out of it. It is said why, unless it is there already. It listens until it is turned off.
+    func open(_ missed: Missed) async {
+        news = canAct && doing.detail != missed.why ? missed.why : nil
+        if missed.isHeard, canListen { await listen(true) }
     }
 
     /// They have finished, or what they were saying does not count.
@@ -240,24 +249,30 @@ final class Engine {
         guard isCalled else { return }
         isCalled = false
         order(["what": "talk", "is": isCancelled ? "cancelled" : "released"])
-        live.call(false)
+        live.call(nil)
     }
 
     /// Hears when they have finished. It comes back once it is known whether iOS lets it listen here.
     private func follow() async -> Bool {
         times += 1
         let this = times
+        // What they had said the time before can still be there to be read.
+        var old = doing.quoted
         await wait(2) { self.doing.face == .listening || !self.isCalled }
-        // The engine says at once that it listens and, if the microphone does not open, right after that it does not.
+        // The engine says at once that it listens and, if the connection fails, right after that it does not.
         await wait(1) { self.doing.face != .listening || skydive_level() > 0 }
         guard isCalled else { return true }
-        guard doing.face == .listening || doing.active else { return false }
+        guard doing.face == .listening else { return false }
         Task {
             let began = Date.now
             var ear = Ear()
             while isCalled, times == this {
+                // It was not them who ended it, and the engine has said why.
+                guard doing.face == .listening else { return hang(isCancelled: true) }
+                if doing.quoted != old { old = nil }
                 // With nothing heard it is also the engine who says so.
-                if ear.hear(skydive_level(), doing.quoted, at: Date.now.timeIntervalSince(began)) != .more { return hang(isCancelled: false) }
+                let understood = old == nil ? doing.quoted : nil
+                if ear.hear(skydive_level(), understood, at: Date.now.timeIntervalSince(began)) != .more { return hang(isCancelled: false) }
                 try? await Task.sleep(for: .milliseconds(50))
             }
         }

@@ -701,6 +701,16 @@
         }
       }
     },
+    "Talk: it does it when you stop." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Habla: lo hace cuando te calles."
+          }
+        }
+      }
+    },
     "Task" : {
       "localizations" : {
         "es" : {

@@ -779,6 +779,40 @@ fn what_is_said_with_a_finger_on_the_button_waits_until_it_is_up() {
     });
 }
 
+/// On a computer what it has answered stays there while somebody talks over it. Whoever has pressed a button in another app has to see that they are heard.
+#[test]
+fn over_an_answer_it_says_that_it_listens() {
+    alone("ios::tests::over_an_answer_it_says_that_it_listens", || {
+        let words = "Press the button that says Done";
+        let openai = openai_that(vec!["answer It is ten", "click 340 82"], move |what, times| match (what, times) {
+            (Sound::Comes, 40) => vec![some(1, words)],
+            (Sound::Ends, _) => vec![closed(1), takes(300), all(1, words)],
+            _ => Vec::new(),
+        });
+        let app = App::that_hears(&openai);
+        ask(json!({"what": "task", "text": "What time is it?"}));
+        assert_eq!(app.shows("Answer"), "It is ten");
+
+        // A touch that does not come to be a phrase: the answer is there again.
+        app.mark();
+        ask(json!({"what": "talk", "is": "pressed"}));
+        let heard = app.until("that it listens", |told| told["face"] == "listening");
+        assert_eq!((&heard["title"], &heard["detail"], &heard["active"]), (&json!("Listening"), &json!("It is ten"), &json!(true)));
+        app.mark();
+        ask(json!({"what": "talk", "is": "cancelled"}));
+        assert_eq!(app.shows("Answer"), "It is ten");
+
+        app.mark();
+        ask(json!({"what": "talk", "is": "pressed"}));
+        app.until("the words", |told| told["title"] == "Listening" && told["detail"].as_str().is_some_and(|heard| heard.contains(words)));
+        app.mark();
+        ask(json!({"what": "talk", "is": "released"}));
+        app.shows("Done");
+        assert!(app.told().iter().all(|told| told["title"] != "Answer"), "{:#?}", app.told());
+        assert_eq!(app.fake.done().last().map(String::as_str), Some("tap Done"));
+    });
+}
+
 /// What was said with the button is still being written down, and there is no task yet.
 #[test]
 fn to_come_back_before_it_is_understood_drops_what_was_said() {
@@ -981,6 +1015,7 @@ fn a_microphone_that_does_not_open_says_what_it_can_be() {
             ask(asked);
             let said = said.replace("WHY", "a call may be using the microphone, or you have not let the app listen");
             app.until(&said, |told| told["detail"] == said.as_str() && told["hands_free"] == false);
+            assert!(app.told().iter().all(|told| told["face"] != "listening"), "{:#?}", app.told());
         }
     });
 }

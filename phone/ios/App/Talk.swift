@@ -9,8 +9,7 @@ struct TalkIntent: AudioRecordingIntent, LiveActivityIntent {
     @available(iOS 26, *) static var supportedModes: IntentModes { [.background, .foreground(.dynamic)] }
 
     @MainActor func perform() async throws -> some IntentResult {
-        guard let why = await Engine.shared.call() else { return .result() }
-        try await come(because: why) { await Engine.shared.open(toHear: true, because: why) }
+        if let missed = await Engine.shared.call() { try await come(because: missed) }
         return .result()
     }
 }
@@ -26,8 +25,7 @@ struct AskIntent: LiveActivityIntent {
     @Parameter(title: "Task", requestValueDialog: "What do you want?") var task: String
 
     @MainActor func perform() async throws -> some IntentResult {
-        guard let why = await Engine.shared.ask(task) else { return .result() }
-        try await come(because: why) { await Engine.shared.open(toHear: false, because: why) }
+        if let missed = await Engine.shared.ask(task) { try await come(because: missed) }
         return .result()
     }
 }
@@ -37,10 +35,12 @@ struct AskIntent: LiveActivityIntent {
 
 private extension ForegroundContinuableIntent {
     /// It has to be in the app. iOS opens it or, if it wants the person to say so, asks them with these words.
-    @MainActor func come(because why: String, _ then: @escaping @MainActor () async -> Void) async throws {
-        guard #available(iOS 26, *) else { throw needsToContinueInForegroundError("\(why)", continuation: then) }
-        try await continueInForeground("\(why)", alwaysConfirm: false)
-        await then()
+    @MainActor func come(because missed: Engine.Missed) async throws {
+        guard #available(iOS 26, *) else {
+            throw needsToContinueInForegroundError("\(missed.why)") { await Engine.shared.open(missed) }
+        }
+        try await continueInForeground("\(missed.why)", alwaysConfirm: false)
+        await Engine.shared.open(missed)
     }
 }
 
