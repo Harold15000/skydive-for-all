@@ -313,6 +313,19 @@ pub fn menu_entry(label: &str) -> (Option<&'static str>, Vec<String>) {
 mod tests {
     use super::*;
 
+    /// What the trait does by itself is nothing, and then what the capsule covers can never be clicked.
+    #[test]
+    fn every_system_takes_its_capsule_out_of_the_way() {
+        let systems = [
+            ("Linux", include_str!("../linux/desktop.rs")),
+            ("macOS", include_str!("../mac/desktop.rs")),
+            ("Windows", include_str!("../win/desktop.rs")),
+        ];
+        for (system, source) in systems {
+            assert!(source.contains("fn capsule_window(&self)") && source.contains("fn move_capsule_aside(&self)"), "{system}");
+        }
+    }
+
     #[test]
     fn a_word_in_a_title_there_is_worth_less_than_the_app_itself_elsewhere() {
         // «code», with «Code review - Chrome» there and code.exe on another monitor.

@@ -212,7 +212,7 @@ fn session(data: &Path, show: bool) -> Result<(), String> {
     let chooser = shell.clone();
     let capsule = Capsule::start(first, Box::new(move |choice| chooser.choose(choice)))?;
     let _ = capsule_slot.set(capsule.clone());
-    *desktop.capsule.lock().unwrap_or_else(|e| e.into_inner()) = capsule.window();
+    desktop.set_capsule(capsule.clone());
 
     let (talker, stopper, helper) = (shell.clone(), shell.clone(), shell.clone());
     // What is done with this mouse is not done on the phone.

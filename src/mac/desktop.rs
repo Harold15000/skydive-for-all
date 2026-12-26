@@ -10,7 +10,7 @@ use std::collections::{HashSet, VecDeque};
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use block2::RcBlock;
@@ -31,6 +31,7 @@ use objc2_foundation::{
 };
 
 use super::Sendable;
+use super::capsule::Capsule;
 use super::capture::MacFrames;
 use super::monitors::rooms;
 use crate::core::clock::{now_ms, sleep_ms};
@@ -436,8 +437,8 @@ pub struct MacDesktop {
     /// attribute.
     asked_manual: Mutex<HashSet<Pid>>,
     asked_voice_over: Mutex<HashSet<Pid>>,
-    /// The capsule, while on screen.
-    pub capsule: Mutex<Option<u64>>,
+    /// The capsule arrives later: it is created with the desktop already running.
+    capsule: OnceLock<Arc<Capsule>>,
 }
 
 impl MacDesktop {
@@ -448,8 +449,12 @@ impl MacDesktop {
             elements: Mutex::new(VecDeque::new()),
             asked_manual: Mutex::new(HashSet::new()),
             asked_voice_over: Mutex::new(HashSet::new()),
-            capsule: Mutex::new(None),
+            capsule: OnceLock::new(),
         }
+    }
+
+    pub fn set_capsule(&self, capsule: Arc<Capsule>) {
+        let _ = self.capsule.set(capsule);
     }
 
     fn element_ref(&self, element: &CFRetained<AXUIElement>) -> ElementRef {
@@ -882,7 +887,13 @@ impl Desktop for MacDesktop {
     }
 
     fn capsule_window(&self) -> Option<u64> {
-        *self.capsule.lock().unwrap_or_else(|e| e.into_inner())
+        self.capsule.get().and_then(|c| c.window())
+    }
+
+    fn move_capsule_aside(&self) {
+        if let Some(c) = self.capsule.get() {
+            c.move_aside();
+        }
     }
 
     /// With `only_new_windows`: everything visible, front to back, including the desktop background and icons, must
