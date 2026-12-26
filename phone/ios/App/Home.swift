@@ -304,6 +304,7 @@ private extension View {
     }
 }
 
-private extension URL {
+extension URL {
+    /// The page of this app in the settings of iOS.
     static var systemSettings: URL { URL(string: UIApplication.openSettingsURLString)! }
 }

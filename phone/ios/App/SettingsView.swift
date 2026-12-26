@@ -3,7 +3,7 @@ import SwiftUI
 struct SettingsView: View {
     /// What it opens with.
     enum Page: Identifiable {
-        case all, key
+        case all, key, agent
         var id: Self { self }
     }
 
@@ -14,7 +14,7 @@ struct SettingsView: View {
     @State private var path: [Page]
     /// What there is to say of the last change.
     @State private var said = ""
-    /// The key is being tried, or a limit is being written. Neither is in place yet, and whoever left now would think that it is.
+    /// The key or the agent is being tried, or a limit is being written. It is not in place yet, and whoever left now would think that it is.
     @State private var isTrying = false
     @FocusState private var isLimiting: Bool
 
@@ -46,6 +46,10 @@ struct SettingsView: View {
                         } label: {
                             LabeledContent("Steps per task", value: settings.general.name)
                         }
+                        NavigationLink(value: Page.agent) {
+                            let isThere = engine.agent?.address.isEmpty == false
+                            LabeledContent(isThere ? "Your agent" : "Connect your agent", value: isThere ? String(localized: "Connected") : "")
+                        }
                         NavigationLink("How it works, and what it never does") { AboutView() }
                     } footer: {
                         Text("Version \(settings.version)").frame(maxWidth: .infinity).padding(.top, 8)
@@ -58,9 +62,13 @@ struct SettingsView: View {
             .listSectionSpacing(18)
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
-            .navigationDestination(for: Page.self) { _ in
-                // Whoever has come only for this has finished.
-                KeyView(isTrying: $isTrying, change: change) { if page == .key { dismiss() } else { path = [] } }
+            .navigationDestination(for: Page.self) { one in
+                if one == .agent {
+                    AgentView(isTrying: $isTrying, said: $said)
+                } else {
+                    // Whoever has come only for this has finished.
+                    KeyView(isTrying: $isTrying, change: change) { if page == .key { dismiss() } else { path = [] } }
+                }
             }
             .toolbar {
                 // While a limit is written, its own are there.
@@ -157,6 +165,89 @@ private struct KeyView: View {
             let isGood = await change("key", tried)
             isTrying = false
             if isGood { done() }
+        }
+    }
+}
+
+/// Where the agent of the person is. What it is and what it does is theirs.
+private struct AgentView: View {
+    @Environment(Engine.self) private var engine
+    @Environment(\.openURL) private var openURL
+    /// It is being asked whether it is there.
+    @Binding var isTrying: Bool
+    @Binding var said: String
+    @State private var address = ""
+    @State private var key = ""
+    @State private var isScanning = false
+    /// They do not let it use the camera.
+    @State private var isBlind = false
+
+    var body: some View {
+        Form {
+            Section {
+                if let agent = engine.agent, !agent.address.isEmpty {
+                    LabeledContent("Address", value: agent.address)
+                    if agent.hasKey { LabeledContent("Key", value: Settings.Key.Kind.kept.name) }
+                } else {
+                    TextField("Address", text: $address, prompt: Text(verbatim: "http://192.168.1.20:8080"))
+                        .keyboardType(.URL)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                    SecureField("Key, if it has one", text: $key).textContentType(.password).onSubmit { connect(address, key) }
+                }
+            } footer: {
+                Text("A program of yours: it can give it texts about you, search your things and take the long jobs. It is told what you ask for and what was done.")
+            }
+            Section {
+                if engine.agent?.address.isEmpty == false {
+                    Button("Disconnect", role: .destructive) { connect("", "") }
+                } else {
+                    Button { connect(address, key) } label: {
+                        HStack {
+                            Text("Connect")
+                            Spacer()
+                            if isTrying { ProgressView() }
+                        }
+                    }
+                    .disabled(address.isEmpty || isTrying)
+                    if Scanner.isThere {
+                        if isBlind {
+                            Button("Let it use the camera", systemImage: "camera") { openURL(.systemSettings) }
+                        } else {
+                            Button("Scan its QR code", systemImage: "qrcode.viewfinder", action: scan).disabled(isTrying)
+                        }
+                    }
+                }
+                if let guide = engine.agent?.guide { Link("How to make one", destination: guide) }
+            }
+        }
+        .navigationTitle("Your agent")
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(isTrying)
+        .sheet(isPresented: $isScanning) {
+            // Whoever has scanned it sees what it says before it is connected.
+            ScannerView { (address, key) = ($0.address, $0.key) }
+        }
+    }
+
+    private func connect(_ address: String, _ key: String) {
+        guard !isTrying else { return }
+        isTrying = true
+        Task {
+            do {
+                try await engine.connect(address, key: key)
+                (self.address, self.key) = ("", "")
+            } catch {
+                said = error.localizedDescription
+            }
+            isTrying = false
+        }
+    }
+
+    private func scan() {
+        Task {
+            isScanning = await Scanner.isAllowed()
+            isBlind = !isScanning
         }
     }
 }
@@ -420,6 +511,7 @@ private struct AboutView: View {
                 Text("Without opening this app, it listens with the Action button, with two taps on the back of the iPhone or with Siri. In the settings of the iPhone, give them the shortcut “Talk to Skydive”.")
                 Text("What touches the screen is the hand, another app that you start from your Mac. When the iPhone restarts, start it again.")
                 Text("What is on the screen, except what is said below, goes to OpenAI with your key, and nowhere else.")
+                Text("If you connect an agent of yours, it is told what you ask for and what was done, with what was typed.")
             }
             Section("What it never does") {
                 Text("Write or read a password.")

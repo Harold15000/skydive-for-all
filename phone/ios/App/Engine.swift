@@ -11,6 +11,8 @@ final class Engine {
     private(set) var hand = Hand()
     /// Null until they are read.
     private(set) var settings: Settings?
+    /// The program of the person that knows more of them, if they have connected one. Null until it is read.
+    private(set) var agent: Agent?
     /// Why it has not started, if it has not.
     private(set) var trouble: String?
     /// A finger is on the drop.
@@ -33,6 +35,15 @@ final class Engine {
         var awake = false
         /// What it lacks.
         var why: String?
+    }
+
+    /// Where it is (`docs/OWN-CONTEXT.md`). Its key does not come out again.
+    struct Agent: Decodable, Equatable {
+        /// Empty if there is none.
+        var address: String
+        var hasKey: Bool
+        /// How to make one.
+        var guide: URL
     }
 
     @ObservationIgnored private let live = Live()
@@ -284,8 +295,20 @@ final class Engine {
         changes.async {
             let told = Engine.ask(["what": "settings"])
             guard let settings = try? Engine.decoder.decode(Settings.self, from: told) else { return }
-            DispatchQueue.main.async { self.settings = settings }
+            let agent = try? Engine.decoder.decode(Agent.self, from: Engine.ask(["what": "agent"]))
+            DispatchQueue.main.async { (self.settings, self.agent) = (settings, agent) }
         }
+    }
+
+    /// Connects an agent, if it answers. With no address, there is none any more.
+    func connect(_ address: String, key: String) async throws {
+        let asked = Engine.written(["what": "agent", "address": address, "key": key])
+        let told = await withCheckedContinuation { done in changes.async { done.resume(returning: Engine.ask(asked)) } }
+        guard let agent = try? Engine.decoder.decode(Agent.self, from: told) else {
+            let why = (try? Engine.decoder.decode(Answer.self, from: told))?.message ?? ""
+            throw Refused(errorDescription: why.isEmpty ? String(localized: "It did not work. Try again.") : why)
+        }
+        self.agent = agent
     }
 
     /// Changes one thing, and waits until it is in place. With what there is to say of it, if there is something. What to change it to is worked out

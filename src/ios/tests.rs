@@ -16,6 +16,7 @@ use super::door::{SkydiveHost, skydive_ask, skydive_free, skydive_start};
 use super::{TOO_SOON, words};
 use crate::app::NoVoice;
 use crate::core::rejection::Rejection;
+use crate::http::{Server, listen};
 use crate::locale::Locale;
 use crate::openai::fake::{Fake as OpenAi, reply_events};
 use crate::phone::fake::{Fake, HOME, Item, NOTES, Phone};
@@ -1071,6 +1072,98 @@ fn only_the_ends_are_told_to_whoever_is_in_another_app() {
     for (was, is) in &others {
         assert!(!words::is_an_end(was, is), "{was} → {is}");
     }
+}
+
+// MARK: The agent of the person
+
+/// One of theirs, that wants this key.
+struct Agent {
+    address: String,
+    /// The paths that it has been asked for.
+    asked: Arc<Mutex<Vec<String>>>,
+    _server: Server,
+}
+
+impl Agent {
+    fn that_wants(key: &'static str) -> Agent {
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let noted = asked.clone();
+        let server = Server::start(listen(0).unwrap(), move |mut request| {
+            let _ = request.text(1 << 20);
+            let is_theirs = request.headers("Authorization").next() == Some(&format!("Bearer {key}"));
+            let path = request.url().to_string();
+            let (status, answer) = match path.strip_prefix("/desk") {
+                Some(_) if !is_theirs => (401, json!({})),
+                Some("/context") => (200, json!({"files": [{"name": "people", "text": "Alma is the sister."}]})),
+                Some(_) => (200, json!({})),
+                None => (404, json!({})),
+            };
+            noted.lock().unwrap().push(path);
+            request.answer(status, &[], answer.to_string().as_bytes());
+        });
+        let server = server.unwrap();
+        Agent { address: format!("http://127.0.0.1:{}/desk", server.port()), asked, _server: server }
+    }
+
+    fn asked(&self, path: &str) -> usize {
+        self.asked.lock().unwrap().iter().filter(|one| one.ends_with(path)).count()
+    }
+}
+
+#[test]
+fn the_agent_of_the_person_is_connected_once_it_has_answered() {
+    alone("ios::tests::the_agent_of_the_person_is_connected_once_it_has_answered", || {
+        let app = App::open(notes);
+        // All the files that have to do with it, wherever they are.
+        let kept = || {
+            let folders = [app.folder.clone(), crate::phone::folder(&app.folder).unwrap()];
+            folders.map(|folder| [crate::config::FILE, "context-key.txt"].map(|name| std::fs::read_to_string(folder.join(name)).ok()))
+        };
+        let works = || {
+            app.task(PRESS_DONE);
+            app.until("an end", |told| told["what"] == "screen" && told["active"] == false && told["title"] == "Done");
+            // Whoever has just acted changes nothing.
+            std::thread::sleep(Duration::from_millis(1_500));
+        };
+        let connect = |address: &str, key: &str| ask(json!({"what": "agent", "address": address, "key": key}));
+        let is = |told: Value, address: &str, has_key: bool| assert_eq!((&told["address"], &told["has_key"]), (&json!(address), &json!(has_key)), "{told}");
+        let before = kept();
+        is(ask(json!({"what": "agent"})), "", false);
+
+        let agent = Agent::that_wants("the key");
+        let another = agent.address.replace("/desk", "/other");
+        let nobody = format!("http://127.0.0.1:{}", std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port());
+        for (address, key, code) in [
+            ("http://example.org", "the key", "address"),
+            ("127.0.0.1", "the key", "address"),
+            (&format!("{}#the key", agent.address), "", "address"),
+            (&format!("{}\nmemory = no", agent.address), "the key", "address"),
+            (&agent.address, "the\nkey", "address"),
+            (&nobody, "the key", "not_there"),
+            (&agent.address, "", "key"),
+            (&agent.address, "another", "key"),
+            (&another, "the key", "not_an_agent"),
+        ] {
+            let told = connect(address, key);
+            assert!(told["wrong"] == code && told["message"].as_str().is_some_and(|why| !why.is_empty()), "{address} {key}: {told}");
+            assert_eq!(kept(), before, "{address} {key}");
+        }
+        works();
+        assert_eq!(agent.asked("/desk/done"), 0);
+
+        is(connect(&format!(" {} ", agent.address), " the key\n"), &agent.address, true);
+        let asked = agent.asked("/desk/context");
+        works();
+        assert!(agent.asked("/desk/context") > asked, "each order asks it");
+        assert_eq!(app.logged("context_carried").len(), 1, "and has what it says");
+
+        // Nothing of it is left.
+        is(connect("", ""), "", false);
+        assert_eq!(kept(), before);
+        let asked = agent.asked("");
+        works();
+        assert_eq!(agent.asked(""), asked);
+    });
 }
 
 // MARK: The settings

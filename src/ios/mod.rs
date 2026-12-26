@@ -2,6 +2,7 @@
 //! the hand, as they do from a computer. The app is only what the person sees and touches. It comes in through `door`, and what there is to show,
 //! to listen with or to keep goes out to its `Host`.
 
+mod agent;
 mod door;
 pub mod key;
 #[cfg(target_os = "ios")]
@@ -190,6 +191,7 @@ struct Met {
 }
 
 struct Engine {
+    folder: PathBuf,
     session: Session,
     panel: Arc<Panel>,
     shown: Arc<Shown>,
@@ -235,7 +237,8 @@ pub fn start(how: &Start, host: Arc<dyn Host>) -> Result<(), String> {
         None
     };
     let panel = Panel::new((0, String::new()), shell, lessons, memory, log.clone(), STARTUP);
-    let engine = Arc::new(Engine { session, panel, shown, link, leaves, host, log, state, met: Mutex::default(), _entry: Mutex::new(entry) });
+    let (folder, met) = (how.folder.clone(), Mutex::default());
+    let engine = Arc::new(Engine { folder, session, panel, shown, link, leaves, host, log, state, met, _entry: Mutex::new(entry) });
     let (looks, goes) = (engine.clone(), engine.clone());
     std::thread::Builder::new().name("hand".into()).spawn(move || looks.look_for_the_hand()).map_err(|e| e.to_string())?;
     std::thread::Builder::new().name("front".into()).spawn(move || goes.leave_the_front()).map_err(|e| e.to_string())?;
@@ -331,6 +334,17 @@ impl Engine {
             "settings" => self.panel.all(),
             "learned" => Ok(self.panel.known()),
             "change" => self.panel.put(asked["name"].as_str().unwrap_or_default(), &asked["value"]),
+            // The one that the person has of their own, and, with an address, the one that there will be. It can take seconds.
+            "agent" => {
+                if let Some(address) = asked["address"].as_str() {
+                    // As with the settings: the model sees the app like any other, and nothing that it reads gets it to change this.
+                    if shell.summary().busy || shell.has_just_acted() {
+                        return Err(Wrong { status: 409, code: "busy", message: ui().panel("busy").into() });
+                    }
+                    agent::connect(&self.folder, address, asked["key"].as_str().unwrap_or_default())?;
+                }
+                Ok(agent::now(&self.folder))
+            }
             _ => Err(odd()),
         }
     }

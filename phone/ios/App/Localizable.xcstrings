@@ -1,6 +1,16 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "A program of yours: it can give it texts about you, search your things and take the long jobs. It is told what you ask for and what was done." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un programa tuyo: puede darle textos sobre ti, buscar en tus cosas y encargarse de los trabajos largos. Se le cuenta lo que pides y lo que se ha hecho."
+          }
+        }
+      }
+    },
     "About your apps" : {
       "localizations" : {
         "es" : {
@@ -37,6 +47,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Poner la clave"
+          }
+        }
+      }
+    },
+    "Address" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dirección"
           }
         }
       }
@@ -121,6 +141,46 @@
         }
       }
     },
+    "Connect" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conectar"
+          }
+        }
+      }
+    },
+    "Connect your agent" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conectar tu agente"
+          }
+        }
+      }
+    },
+    "Connected" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conectado"
+          }
+        }
+      }
+    },
+    "Disconnect" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Desconectar"
+          }
+        }
+      }
+    },
     "Done" : {
       "localizations" : {
         "es" : {
@@ -197,6 +257,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Cómo funciona y lo que nunca hace"
+          }
+        }
+      }
+    },
+    "How to make one" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cómo hacer uno"
+          }
+        }
+      }
+    },
+    "If you connect an agent of yours, it is told what you ask for and what was done, with what was typed." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Si conectas un agente tuyo, se le cuenta lo que pides y lo que se ha hecho, con lo que se escribió."
           }
         }
       }
@@ -291,6 +371,26 @@
         }
       }
     },
+    "Key" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clave"
+          }
+        }
+      }
+    },
+    "Key, if it has one" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clave, si tiene"
+          }
+        }
+      }
+    },
     "Languages you speak" : {
       "localizations" : {
         "es" : {
@@ -347,6 +447,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Dejar que muestre lo que hace"
+          }
+        }
+      }
+    },
+    "Let it use the camera" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dejar que use la cámara"
           }
         }
       }
@@ -491,6 +601,16 @@
         }
       }
     },
+    "Scan its QR code" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escanear su código QR"
+          }
+        }
+      }
+    },
     "Send" : {
       "localizations" : {
         "es" : {
@@ -597,6 +717,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Modelo de pruebas"
+          }
+        }
+      }
+    },
+    "The QR code of your agent" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El código QR de tu agente"
           }
         }
       }
@@ -777,6 +907,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "La consigues en [platform.openai.com](https://platform.openai.com/api-keys), en «API keys». Se guarda en el llavero de este iPhone, y no vuelve a salir."
+          }
+        }
+      }
+    },
+    "Your agent" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tu agente"
           }
         }
       }
