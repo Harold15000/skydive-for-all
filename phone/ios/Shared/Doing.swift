@@ -28,6 +28,13 @@ struct Doing: Codable, Hashable {
     /// What there is to read is for the person to answer, or to do.
     var isQuestion: Bool { tone == .accent && face == .idle }
 
+    /// What can be read of it with the phone locked, by whoever picks it up: how it goes, and neither what the person has said nor what it answers.
+    /// While it does nothing, “Ready” would be taken for done, and what there is to read then is of the app: that it has heard no words, for example.
+    var inSight: String {
+        guard tone == .neutral, face == .idle, !ready, quoted == nil, let detail else { return title }
+        return detail
+    }
+
     /// With what fits in an activity: iOS takes 4 KB in all.
     var short: Doing {
         var short = self

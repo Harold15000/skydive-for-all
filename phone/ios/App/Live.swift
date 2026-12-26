@@ -160,8 +160,9 @@ final class Live {
         timer = Timer.scheduledTimer(withTimeInterval: seconds, repeats: andAgain) { _ in MainActor.assumeIsolated { act() } }
     }
 
+    /// It is also seen on the locked screen, and on a watch.
     private static func alert(_ doing: Doing) -> AlertConfiguration {
-        AlertConfiguration(title: "\(doing.title)", body: "\(doing.detail ?? "")", sound: .default)
+        AlertConfiguration(title: "\(doing.inSight)", body: "", sound: .default)
     }
 }
 

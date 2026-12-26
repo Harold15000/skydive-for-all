@@ -6,9 +6,11 @@ import WidgetKit
 struct Activities: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: DoingAttributes.self) { context in
+            // It is there with the phone locked and without it, and nothing here says which: `privacySensitive` hides something only if the person has
+            // asked for it in the settings of iOS. What they said and what it answers is in the island and in the app.
             HStack(spacing: 14) {
                 Sign(pose: Pose(context.doing.face), size: 57)
-                Said(doing: context.doing)
+                Text(context.doing.inSight).font(.headline).frame(maxWidth: .infinity, alignment: .leading)
                 StopButton(doing: context.doing)
             }
             .padding(16)
@@ -59,6 +61,7 @@ private struct Listens: View {
     }
 }
 
+/// Only for the island, which is not there while the phone is locked.
 private struct Said: View {
     let doing: Doing
 
