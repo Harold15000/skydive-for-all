@@ -88,14 +88,20 @@ free account, every seven days.
 
 1. Open Skydive on the iPhone and, in its settings, put your key of OpenAI. It is kept in the Keychain of the iPhone. iOS keeps it there
    even if you delete the app, and the next one that is installed throws it away.
-2. Hold the button and talk, or type. When you let go, the app goes back to the one you were in and works there. On an iPhone with a home
+2. Hold the drop and talk, or type. When you let go, the app goes back to the one you were in and works there. On an iPhone with a home
    button it goes to the home screen.
 3. What it is doing is seen in the Dynamic Island. Touch it to stop: that opens Skydive, and there *Go on* takes it up again. If you touch
    and hold it there is a button that stops it without opening anything, but the next thing that Skydive touches closes it. On an iPhone
    without an island it is with the notices, and to pull those down stops it too.
 4. With *Hands-free* it goes on listening when you leave it, and iOS shows its orange dot all that time. Say *stop* and what it is doing
-   stops. The button stops that first and, when it is doing nothing, the listening. A call turns it off, and it says so. *Talk to Skydive*
-   and *Stop Skydive* can be put on the Action button, in a shortcut or on the back of the phone, and Siri knows them.
+   stops. The button stops that first and, when it is doing nothing, the listening. A call turns it off, and it says so.
+
+   You do not have to open it to talk to it. *Talk to Skydive* listens where you are, stops by itself when you finish, and acts on what you
+   were looking at; ask for it again to finish sooner. Where iOS does not let it listen from there, it opens and listens. Put it on the
+   Action button (*Settings → Action Button → Shortcut*), on two taps on the back of the phone (*Settings → Accessibility → Touch → Back
+   Tap*) or say it to Siri. *Ask Skydive for something* asks you in words what you want. *Stop Skydive* stops it.
+5. In its settings, *Connect your agent* takes the address and the key of [your own context](OWN-CONTEXT.md). It is only kept if it
+   answers.
 
 The app has no computer behind it, nor any server of ours: it speaks with OpenAI, and with the hand inside the phone. Its settings, what it
 spends and what it learns are its own, apart from those of the computer. The two can be used by turns, not at the same time.
@@ -167,5 +173,4 @@ and does not start if it cannot. What is left there is how it was started, with 
 - Draw on the screen of the phone, or guide you there step by step.
 - Pinch or turn something with two fingers.
 - Be in the App Store: it drives other apps with what Apple gives to test them, so everybody has to build it with their own account.
-- On the iPhone itself, begin to listen from behind another app: iOS only lets the microphone be opened by the one in front.
 - Start the hand from the iPhone: that takes a Mac.

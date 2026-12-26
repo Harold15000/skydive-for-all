@@ -142,3 +142,15 @@ class Service(BaseHTTPRequestHandler):
 
 ThreadingHTTPServer(("127.0.0.1", 8080), Service).serve_forever()
 ```
+
+## On an iPhone
+
+The [app of the iPhone](IPHONE.md#on-the-iphone-itself) is connected in its settings, under *Connect your agent*: type the address
+and the key, or scan a QR code that has both, the address, `#` and the key:
+
+```sh
+qrencode -t ansiutf8 'http://192.168.1.20:8080#THE-KEY'
+```
+
+On your network at home, the service has to listen on the address of the computer, not only on `127.0.0.1` as the one of the
+example does. Away from home it needs `https`.

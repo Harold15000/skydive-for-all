@@ -1,5 +1,8 @@
 <p align="center">
-  <img src="assets/banner.png" alt="Skydive for All: say what you want to do. Windows, macOS and Linux (Hyprland)." width="860">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.png">
+    <img src="assets/banner.png" alt="Skydive for All: say what you want to do. Windows, macOS, Linux and iPhone." width="860">
+  </picture>
 </p>
 
 <p align="center">
@@ -45,7 +48,7 @@ It installs for your user only, without administrator rights. The files are not 
    curl -LO \
      https://github.com/Harold15000/skydive-for-all/releases/latest/download/skydive-for-all-macos-arm64.tar.gz
    tar -xzf skydive-for-all-macos-arm64.tar.gz
-   ./skydive-for-all-0.3.0/install.sh
+   ./skydive-for-all-0.4.0/install.sh
    ```
 
 2. Open **Skydive for All** from Applications. macOS asks for two permissions: *Accessibility*, to use the mouse and the
@@ -61,7 +64,7 @@ installer signs the app with a certificate that it makes on your Mac, so that th
 curl -LO \
   https://github.com/Harold15000/skydive-for-all/releases/latest/download/skydive-for-all-linux-x64.tar.gz
 tar -xzf skydive-for-all-linux-x64.tar.gz
-./skydive-for-all-0.3.0/install.sh
+./skydive-for-all-0.4.0/install.sh
 ```
 
 Then open **Skydive for All** from your launcher. Voice needs `pw-record` (PipeWire) or `parecord` (PulseAudio).
@@ -103,11 +106,12 @@ you: it marks one step, waits for *you* to do it, and marks the next. A step can
 While it guides you, your mouse and keyboard do not stop it, because you need them for each step. **Esc** ends the guide and
 removes its marks. If it does not notice that you did a step, tell it.
 
-### Pilot
+### The drop
 
-The face in the capsule is Pilot. Its eyes tell you what is going on, so you do not have to read anything.
+When it has nothing to tell you, the capsule is only a drop. Its light tells you what is going on, so you do not have to read
+anything.
 
-<p align="center"><img src="docs/images/pilot.png" alt="Pilot when it is ready, listening, thinking, checking, done, failed and paused." width="860"></p>
+<p align="center"><img src="docs/images/states.png" alt="The drop when it is ready, listening, thinking, working, done, failed and paused." width="860"></p>
 
 If you do not want it moving, or do not want it at all, choose it in the settings or in the menu of the capsule.
 
@@ -129,6 +133,8 @@ If you do not want it moving, or do not want it at all, choose it in the setting
 - **Stay in your budget.** It stops for good at 5 USD in total, by its own estimate, until you raise the limit in the settings.
 - **Take orders from your programs**, with a [command line](#use-it-from-your-programs), a [local API](docs/LOCAL-API.md) and a
   [Python SDK](sdk/python/README.md).
+- **Drive an iPhone,** from your Mac or from an app on the phone itself: [how](docs/IPHONE.md). It is new, and only tried on the
+  simulator.
 
 ## How fast, how good, how much
 
@@ -176,7 +182,7 @@ not show to somebody else, and do not leave it alone with accounts that matter.
 Open the app, and its settings are in front of you. Every change works at once.
 
 <p align="center">
-  <img src="docs/images/settings.png" alt="The settings: the state of the app with a button to pause it, and a tab for the screens, the voice, the drawing, the memory, the spending and the rest. It shows two monitors, and a click on one leaves it out." width="860">
+  <img src="docs/images/settings.png" alt="The settings: at the left, the drop, the state of the app, a tab for the screens, the voice, the drawing, the memory, the spending and the rest, and a button to pause it. It shows two monitors, and a click on one leaves it out." width="860">
 </p>
 
 Close the window and the app goes on. It comes back with *Settings…* in the menu of the capsule, or when you open the app again.
@@ -221,6 +227,7 @@ print(answer["result"]["note"])  # prints 500
 | Linux x64 with Hyprland | Works. Tested on Omarchy. With several monitors it needs Hyprland 0.42 or newer. The download needs glibc 2.39 or newer (Arch, Fedora 40, Ubuntu 24.04…) |
 | Linux compositors based on wlroots, such as Sway | Screen, mouse and typing work. The talk key and Esc only work if your user can read `/dev/input` (group `input`), which also lets any other program of yours read the keyboard |
 | GNOME and KDE on Linux | Do not work: they lack the protocols it needs |
+| iPhone with iOS 18 or later | New: tried on the simulator, not yet on a real iPhone. You build it with your own Apple account: [how](docs/IPHONE.md) |
 
 ## If something does not work
 
