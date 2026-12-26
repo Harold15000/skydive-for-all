@@ -284,7 +284,7 @@ const TEMPLATE: &[(&str, &str, &str)] = &[
     ("port = 47613", "local control for your other programs (127.0.0.1)", "la entrada local para otros programas tuyos (127.0.0.1)"),
 ];
 
-/// The settings for test runs: they work, but the file does not offer them. See `docs/TESTING.md`.
+/// The settings for test runs: they work, but the file does not offer them. `docs/CONFIGURATION.md` explains them.
 #[cfg(test)]
 const TEST_KEYS: [&str; 10] = [
     "api_url",
