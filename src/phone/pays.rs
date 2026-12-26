@@ -178,6 +178,13 @@ const PLACES: Words = &[
     "zug", "zimmer", "wohnung", "haus", "volo", "voli", "treno", "camera", "appartamento",
 ];
 
+/// Which one of them, before it is bought: the size of a drink or the class of a seat.
+const SIZES: Words = &[
+    "small", "medium", "large", "regular", "xs", "xl", "xxl", "grande", "mediano", "mediana", "pequeno", "pequena", "chico", "chica", "medio", "media",
+    "grand", "petit", "petite", "moyen", "moyenne", "gross", "groß", "klein", "mittel", "piccolo", "piccola", "economy", "economica", "economique",
+    "turista", "parking", "aparcamiento", "estacionamiento", "parkplatz", "parcheggio",
+];
+
 const SYMBOLS: &[char] = &['$', '€', '£', '¥', '₹', '₩', '₽', '₺', '₴', '₪', '₫', '฿', '₱', '₦'];
 /// Said next to a number.
 const CURRENCIES: Words = &[
@@ -195,11 +202,11 @@ fn is_number(word: &str) -> bool {
     word.starts_with(|c: char| c.is_ascii_digit())
 }
 
-/// Its words, with the numbers apart: «20EUR». «Pre-order» is one.
+/// Its words, with the numbers apart: «20EUR». «Pre-order» is one, and «Pre-pay» is to pay.
 fn said(label: &str) -> Vec<String> {
     let mut all: Vec<String> = Vec::new();
     for word in words(&label.replace(['&', '+'], " and ")) {
-        if let Some(before) = all.last_mut().filter(|before| *before == "pre") {
+        if let Some(before) = all.last_mut().filter(|before| *before == "pre" && BUY.contains(&format!("pre{word}").as_str())) {
             before.push_str(&word);
             continue;
         }
@@ -236,26 +243,21 @@ pub fn is_a_price(label: &str) -> bool {
 
 /// Whether nobody can say what a label with a price does: «Abonar 25 €», «Refill $20», «Hazte socio por 10 €». There is no list with all the
 /// words that pay, so that one that is in none is for the person. The name of what is sold has more than one word, or goes apart from what it
-/// costs: «Table lamp $25», «Lamp, $25».
+/// costs, as in a chat what somebody says goes apart from who says it: «Table lamp $25», «Lamp, $25», «Ana, For $25».
 pub fn is_in_doubt(label: &str) -> bool {
     let all = said(label);
     let all: Vec<&str> = all.iter().map(String::as_str).collect();
     let has = |list: Words| all.iter().any(|w| list.contains(w));
     let is_together = |phrase: &str| format!(" {} ", all.join(" ")).contains(&format!(" {phrase} "));
-    let tells = [ABOVE_OR_BELOW, LOOKS, SUMS, CARTS, MOVED, PLACES].into_iter().any(has);
+    let tells = [ABOVE_OR_BELOW, LOOKS, SUMS, CARTS, MOVED, PLACES, SIZES].into_iter().any(has);
     let tells = tells || ["plus de", "et plus", "ou plus"].into_iter().any(is_together);
-    if !has_price(label, &all) || tells || is_moved(label) {
+    if !has_price(label, &all) || tells || is_moved(label) || is_apart(label) {
         return false;
     }
     let around = [SMALL, NOW, JOINS, WITH, EACH];
     let about = all.iter().filter(|w| !is_of_a_price(w) && !around.iter().any(|list| list.contains(w))).count();
-    let is_exchanged = all.windows(2).any(|two| FOR.contains(&two[0]) && is_of_a_price(two[1]));
-    match about {
-        0 => false,
-        1 => is_exchanged || !is_apart(label),
-        2 => is_exchanged,
-        _ => false,
-    }
+    let is_exchanged = || all.windows(2).any(|two| FOR.contains(&two[0]) && is_of_a_price(two[1]));
+    about == 1 || (about == 2 && is_exchanged())
 }
 
 /// Whether something parts what it says: «Lamp, $25», «Lamp ($25)». Not what goes inside of a number.
@@ -360,7 +362,9 @@ pub fn is_only_known_to_pay(label: &str) -> bool {
     ];
     let is_of_a_phrase = |w: &str| PHRASES.iter().any(|phrase| phrase.split(' ').any(|its| its == w));
     let is_known = |w: &str| is_number(w) || is_of_a_phrase(w) || known.iter().any(|list| list.contains(&w));
-    is_known_to_pay(label) && said(label).iter().all(|w| is_known(w))
+    let all = said(label);
+    // The name of who takes the money is also what is chosen to pay with.
+    is_known_to_pay(label) && all.iter().all(|w| is_known(w)) && all != ["paypal"]
 }
 
 #[cfg(test)]
@@ -410,6 +414,14 @@ mod tests {
     }
 
     const WITH_AN_AMOUNT: &str = "
+Ana, Te lo dejo por 25 €, 10:20
+Mamá, ayer, Por 25 €
+Ana, For $20
+Grande 5 €
+Medium $4
+Economy $199
+Turista 45 €
+Parking 2 €/h
 Lámpara de mesa, 25 €
 Lámpara de mesa 25 €
 Lamp, $25
@@ -754,6 +766,14 @@ Preorder
 Pre-order
 Pre-order now
 Pre-order, $59.99
+Pre-pay
+Reserve and pre-pay
+Pre-book now
+Pre-authorize payment
+Pre-confirm order
+Pre-pagar
+Pre-comprar ahora
+Pré-payer
 Call taxi
 Régler 25 €
 Régler maintenant

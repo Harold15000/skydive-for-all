@@ -268,10 +268,12 @@ fn is_theirs(lineage: &[Element], app: &str, is_doubt_enough: bool) -> bool {
         return true;
     }
     // In many apps, and in the pages, a button is only a text or a picture that can be touched. What something costs, in what says that and more, is
-    // of what it is in.
+    // of what it is in, unless that pays it or is the whole page.
     let named = lineage.iter().find(|e| !e.label.is_empty());
     let price = named.filter(|e| pays::is_a_price(&e.label));
-    let sold = price.and_then(|price| lineage.iter().find(|e| e.label != price.label && e.label.contains(&price.label)));
+    let around = price.and_then(|price| lineage.iter().find(|e| e.label != price.label && e.label.contains(&price.label)));
+    let is_page = |e: &Element| matches!(e.role.as_str(), "Window" | "Document" | "Pane" | "List");
+    let sold = around.filter(|e| !is_page(e) && !pays::is_known_to_pay(&e.label));
     sold.or(named).is_some_and(|e| match e.role.as_str() {
         "Text" | "Image" | "Group" => only_pays(&e.label),
         // Of one word, it is the name that somebody has given to a list: «Comprar».
@@ -528,8 +530,14 @@ Trabajo|Familia|Finanzas|Viajes|Juegos|Compras|Work|Travel|Family|Shopping|Finan
             assert!(!is_only_for_the_user(&[at(role, "25,00 €"), at("Hyperlink", "Table lamp, 25,00 €")], SHOP), "{role}");
         }
         assert!(is_only_for_the_user(&[at("Text", "6,99 €"), at("Button", "6,99 €"), at("ListItem", "A game, 6,99 €")], SHOP));
-        // Nor does it if nothing around says what it is of: it can be the button, drawn as a text.
-        for around in [&[][..], &[at("Group", "Products"), at("Window", "Shop")]] {
+        // Nor does it if nothing around says what it is of, or if that is what pays it: it can be the button, drawn as a text.
+        for around in [
+            &[][..],
+            &[at("Group", "Products"), at("Window", "Shop")],
+            &[at("Window", "A game, 6,99 €")],
+            &[at("Group", "Total, 6,99 €, Pay")],
+            &[at("ListItem", "Subscribe, 6,99 € per month, cancel anytime in the settings")],
+        ] {
             assert!(is_only_for_the_user(&[&[at("Text", "6,99 €")], around].concat(), SHOP), "{around:?}");
         }
     }
@@ -562,6 +570,8 @@ Trabajo|Familia|Finanzas|Viajes|Juegos|Compras|Work|Travel|Family|Shopping|Finan
             vec![at("ListItem", "Comprar"), at("List", "")],
             // How it will be paid, and where that is asked.
             vec![at("RadioButton", "PayPal"), at("List", "")],
+            vec![at("Text", "PayPal"), at("ListItem", "PayPal")],
+            vec![at("Image", "PayPal"), at("Group", "")],
             vec![at("TabItem", "Pay")],
             vec![at("CheckBox", "Pay with points")],
             vec![at("Button", "Add to cart"), at("Document", "Buy now")],
@@ -569,6 +579,7 @@ Trabajo|Familia|Finanzas|Viajes|Juegos|Compras|Work|Travel|Family|Shopping|Finan
         ] {
             assert!(!is_only_for_the_user(&lineage, SHOP), "{lineage:?}");
         }
+        assert!(is_only_for_the_user(&[at("Button", "PayPal")], SHOP));
         // An event of the calendar is a button.
         let event = [at("Button", "Pay the rent, from 09:30 to 10:30, Calendar")];
         assert!(is_only_for_the_user(&event, SHOP) && !is_only_for_the_user(&event, "com.apple.mobilecal"));
