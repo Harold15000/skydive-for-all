@@ -247,7 +247,7 @@ them, and never share your API key or the file `token`.
 
 ## Credits
 
-Skydive for All builds on ideas from other open source projects. Their licence notices are in [NOTICE](NOTICE).
+Skydive for All adapts code and ideas from other open source projects. Their licence notices are in [NOTICE](NOTICE).
 
 It is an independent project, not affiliated with OpenAI.
 
