@@ -1991,7 +1991,7 @@ fn a_magnifier_shows_what_the_model_saw_and_a_mark_goes_along_its_way() {
     let shown = s.drawn.shows.lock().unwrap().last().cloned().unwrap();
     let picture = shown[0].mark.picture.clone().expect("the piece of the image");
     assert_eq!((picture.image.width, picture.image.height), (40, 30));
-    assert_eq!((&shown[0].mark.shape, shown[0].pen.color), (&Shape::Zoom { area: Rect::new(20.0, 20.0, 40.0, 30.0), by: 3.0 }, [23, 135, 255]));
+    assert_eq!((&shown[0].mark.shape, shown[0].pen.color), (&Shape::Zoom { area: Rect::new(20.0, 20.0, 40.0, 30.0), by: 3.0 }, [15, 111, 255]));
     assert_eq!(shown[1].mark.glide.as_ref().map(|g| (g.path.clone(), g.ms)), Some((vec![Point::new(50.0, 50.0), Point::new(100.0, 50.0)], 2000.0)));
     s.brain.shutdown();
 }

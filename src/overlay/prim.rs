@@ -5,12 +5,17 @@ use std::sync::Arc;
 
 use super::Fonts;
 use super::canvas::{Canvas, Rgb, around, points_bounds};
+use crate::companion::Pointer;
 use crate::core::geometry::{Point, Rect};
+use crate::core::pen::is_light;
 use crate::core::screen::Bgra;
 
-/// The dark border of what is drawn: with it, it is seen on light and on dark.
-pub const HALO: Rgb = [0, 0, 0];
-pub const HALO_ALPHA: f64 = 0.45;
+/// The white around what is drawn: with it, it is seen on anything. Around a light colour, which would be lost in it, it is dark.
+/// Whoever watches the page still sees through it: with more, or wider, it loses the little things that a mark is on.
+pub const HALO: Rgb = [255, 255, 255];
+const HALO_ALPHA: f64 = 0.6;
+const DARK_HALO: Rgb = [11, 13, 18];
+const DARK_HALO_ALPHA: f64 = 0.55;
 /// In points.
 pub const HALO_W: f64 = 1.5;
 /// A stroke is compared by pieces of about this size, in desktop units.
@@ -37,6 +42,9 @@ pub enum Prim {
     Poly { pts: Vec<Point>, color: Rgb, alpha: f64 },
     /// Everything inside an outline of any shape.
     Area { pts: Vec<Point>, color: Rgb, alpha: f64 },
+    /// The drop of the capsule, pointing: its corner is at `tip`, and its body, `across` wide, to one side and the other as `towards`
+    /// says (1 or -1), with so much `casing` around.
+    Drop { tip: Point, across: f64, casing: f64, towards: Point, color: Rgb, alpha: f64 },
     Panel { r: Rect, radius: f64, color: Rgb, alpha: f64 },
     Frame { r: Rect, radius: f64, w: f64, color: Rgb, alpha: f64 },
     /// Everything `within` but the holes, which start little by little along `soft`.
@@ -66,6 +74,12 @@ impl Prim {
             Prim::Line { a, b, w, .. } => points_bounds(&[*a, *b], w / 2.0 + 1.0),
             Prim::Path { pts, w, .. } => points_bounds(pts, w / 2.0 + 1.0),
             Prim::Poly { pts, .. } | Prim::Area { pts, .. } => points_bounds(pts, 1.0),
+            Prim::Drop { tip, across, casing, towards, .. } => {
+                // Its round corner goes a little further than its tip.
+                let (before, after) = (0.05 * across + casing + 1.0, 0.97 * across + casing + 1.0);
+                let from = |at: f64, way: f64| if way > 0.0 { at - before } else { at - after };
+                Rect::new(from(tip.x, towards.x), from(tip.y, towards.y), before + after, before + after)
+            }
             Prim::Panel { r, .. } => r.inset(-1.0),
             Prim::Frame { r, w, .. } => r.inset(-(w / 2.0 + 1.0)),
             Prim::Shade { within, .. } => *within,
@@ -143,7 +157,7 @@ impl Prim {
             r.y += by.y;
         };
         match &mut self {
-            Prim::Ring { c, .. } | Prim::Disc { c, .. } => go(c),
+            Prim::Ring { c, .. } | Prim::Disc { c, .. } | Prim::Drop { tip: c, .. } => go(c),
             Prim::Line { a, b, .. } => {
                 go(a);
                 go(b);
@@ -180,6 +194,11 @@ impl Prim {
                 *w *= k;
             }
             Prim::Poly { pts, .. } | Prim::Area { pts, .. } => pts.iter_mut().for_each(far),
+            Prim::Drop { tip, across, casing, .. } => {
+                far(tip);
+                *across *= k;
+                *casing *= k;
+            }
             Prim::Panel { r, radius, .. } | Prim::Picture { r, radius, .. } => {
                 grow(r);
                 *radius *= k;
@@ -208,6 +227,7 @@ impl Prim {
             | Prim::Path { alpha, .. }
             | Prim::Poly { alpha, .. }
             | Prim::Area { alpha, .. }
+            | Prim::Drop { alpha, .. }
             | Prim::Panel { alpha, .. }
             | Prim::Frame { alpha, .. }
             | Prim::Shade { alpha, .. }
@@ -232,6 +252,10 @@ impl Prim {
             Prim::Path { pts, w, color, alpha } => canvas.stroke(&points(pts), w * ppu, *color, alpha * opacity),
             Prim::Poly { pts, color, alpha } => canvas.poly(&points(pts), *color, alpha * opacity),
             Prim::Area { pts, color, alpha } => canvas.area(&points(pts), *color, alpha * opacity),
+            Prim::Drop { tip, across, casing, towards, color, alpha } => {
+                let drop = Pointer::new(across * ppu, casing * ppu, *color, false);
+                canvas.pointer(&drop, to(*tip), *towards, rect(&self.bounds()), alpha * opacity);
+            }
             Prim::Panel { r, radius, color, alpha } => canvas.panel(rect(r), radius * ppu, None, *color, alpha * opacity),
             Prim::Frame { r, radius, w, color, alpha } => {
                 canvas.panel(rect(r), radius * ppu, Some(w * ppu), *color, alpha * opacity);
@@ -293,37 +317,28 @@ pub fn merged(rects: Vec<Rect>) -> Vec<Rect> {
     join(join(rects))
 }
 
-/// A stroke with a dark outline underneath.
+/// A stroke with its casing underneath.
 pub fn stroked(out: &mut Vec<Prim>, main: Prim, pt: f64) {
     out.push(halo(&main, pt));
     out.push(main);
 }
 
-/// The dark outline of a stroke.
+/// The casing of a stroke: white, or dark if the stroke is of a light colour.
 pub fn halo(main: &Prim, pt: f64) -> Prim {
     let wide = |w: &f64| w + 2.0 * HALO_W * pt;
+    let around = |c: &Rgb| if is_light(*c) { (DARK_HALO, DARK_HALO_ALPHA) } else { (HALO, HALO_ALPHA) };
+    let (color, alpha) = match main {
+        Prim::Ring { color, .. } | Prim::Disc { color, .. } | Prim::Line { color, .. } | Prim::Path { color, .. } | Prim::Frame { color, .. } => around(color),
+        _ => return main.clone(),
+    };
     match main {
-        Prim::Ring { c, r, w, .. } => Prim::Ring { c: *c, r: *r, w: wide(w), color: HALO, alpha: HALO_ALPHA },
-        Prim::Disc { c, r, .. } => Prim::Disc { c: *c, r: r + HALO_W * pt, color: HALO, alpha: HALO_ALPHA },
-        Prim::Line { a, b, w, .. } => Prim::Line { a: *a, b: *b, w: wide(w), color: HALO, alpha: HALO_ALPHA },
-        Prim::Path { pts, w, .. } => Prim::Path { pts: pts.clone(), w: wide(w), color: HALO, alpha: HALO_ALPHA },
-        Prim::Poly { pts, .. } => Prim::Poly { pts: grow(pts, HALO_W * pt), color: HALO, alpha: HALO_ALPHA },
-        Prim::Frame { r, radius, w, .. } => Prim::Frame { r: *r, radius: *radius, w: wide(w), color: HALO, alpha: HALO_ALPHA },
+        Prim::Ring { c, r, w, .. } => Prim::Ring { c: *c, r: *r, w: wide(w), color, alpha },
+        Prim::Disc { c, r, .. } => Prim::Disc { c: *c, r: r + HALO_W * pt, color, alpha },
+        Prim::Line { a, b, w, .. } => Prim::Line { a: *a, b: *b, w: wide(w), color, alpha },
+        Prim::Path { pts, w, .. } => Prim::Path { pts: pts.clone(), w: wide(w), color, alpha },
+        Prim::Frame { r, radius, w, .. } => Prim::Frame { r: *r, radius: *radius, w: wide(w), color, alpha },
         other => other.clone(),
     }
-}
-
-/// A convex polygon, scaled up by `d` from its center.
-fn grow(pts: &[Point], d: f64) -> Vec<Point> {
-    let n = pts.len().max(1) as f64;
-    let c = Point::new(pts.iter().map(|p| p.x).sum::<f64>() / n, pts.iter().map(|p| p.y).sum::<f64>() / n);
-    pts.iter()
-        .map(|p| {
-            let (dx, dy) = (p.x - c.x, p.y - c.y);
-            let len = dx.hypot(dy).max(1e-6);
-            Point::new(p.x + dx / len * d * 1.6, p.y + dy / len * d * 1.6)
-        })
-        .collect()
 }
 
 #[cfg(test)]

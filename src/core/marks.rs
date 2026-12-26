@@ -113,7 +113,7 @@ pub enum Shape {
     Card { at: Point, text: String },
     /// A text pill.
     Pill { at: Point, text: String },
-    /// The green «now» pill, which disappears on its own.
+    /// The «now» pill, which disappears on its own.
     Now { at: Point, text: String },
     /// A numbered step: the center of its number.
     Step { at: Point, n: u32, text: Option<String> },

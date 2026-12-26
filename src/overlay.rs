@@ -18,6 +18,7 @@ use prim::{Prim, merged};
 
 use crate::core::geometry::{Point, Rect};
 use crate::core::marks::{APPEAR_MS, Cover, Mark, Shape, Shown};
+use crate::core::pen::Pen;
 use crate::core::style::Anim;
 
 /// While something moves, there is another image of it each time this passes.
@@ -436,12 +437,13 @@ pub fn red_center(frame: &crate::core::screen::Bgra, before: &crate::core::scree
     (n > 0).then(|| Point::new(sx / n as f64, sy / n as f64))
 }
 
-/// The overlay test mark: a large red circle, already whole, outside the center of `display` (in the center, a scale
-/// deviation would not be visible). Also returns its center.
+/// The overlay test mark: a large circle, red whatever the pen of the user, already whole, outside the center of `display` (in the
+/// center, a scale deviation would not be visible). Also returns its center.
 pub fn probe_mark(display: Rect) -> (Vec<Shown>, Point) {
     let center = Point::new(display.x + display.w * 0.3, display.y + display.h * 0.4);
     let shape = Shape::Circle { center, r: (display.h / 6.0).max(60.0) };
-    (vec![Shown::plain(shape, crate::core::clock::now_ms() - 10_000.0)], center)
+    let red = Shown::plain(shape, crate::core::clock::now_ms() - 10_000.0);
+    (vec![Shown { pen: Pen { color: layout::RED, ..red.pen }, ..red }], center)
 }
 
 /// How far the red is from where the app thinks the mark is, in image pixels, with one decimal.
@@ -463,7 +465,6 @@ mod tests {
     use super::prim::{HALO, HALO_W};
     use super::*;
     use crate::core::marks::{Join, Lit};
-    use crate::core::pen::Pen;
 
     fn shown(shape: Shape) -> Shown {
         Shown::plain(shape, 0.0)
@@ -484,34 +485,36 @@ mod tests {
     #[test]
     fn the_pen_of_the_settings_draws_and_never_covers_what_it_surrounds() {
         let Some(fonts) = fonts() else { return };
-        let blue = Pen { color: [23, 135, 255], width: 9.0, ..Pen::default() };
+        let own = Pen { color: [25, 179, 91], width: 9.0, ..Pen::default() };
         let circle = shown(Shape::Circle { center: Point::new(200.0, 200.0), r: 40.0 });
         let frame = shown(Shape::Box(Rect::new(100.0, 100.0, 80.0, 40.0)));
         for (mark, inside, on, beyond) in [(circle, 237, 243, 250), (frame, 177, 183, 190)] {
             let y = if inside == 237 { 200 } else { 120 };
-            let (usual, thick) = (painted(mark.clone(), 1000.0, &fonts), with_pen(blue, mark.clone(), 1000.0, &fonts));
-            assert_eq!((thick.at(on, y), usual.at(on, y).0), ((blue.color, 255), HALO), "{:?}", mark.mark.shape);
+            let (usual, thick) = (painted(mark.clone(), 1000.0, &fonts), with_pen(own, mark.clone(), 1000.0, &fonts));
+            assert_eq!((thick.at(on, y), usual.at(on, y).0), ((own.color, 255), HALO), "{:?}", mark.mark.shape);
             assert!((inside - 20..=inside).all(|x| usual.at(x, y) == thick.at(x, y)), "what is inside is seen the same");
             assert_eq!((usual.at(beyond, y).1, thick.at(beyond, y).1), (0, 0));
             // Also while it is being drawn.
-            let half = with_pen(blue, mark, 200.0, &fonts);
-            assert!(count(&half, |rgb, a| rgb == blue.color && a == 255) > 100);
+            let half = with_pen(own, mark, 200.0, &fonts);
+            assert!(count(&half, |rgb, a| rgb == own.color && a == 255) > 100);
         }
     }
 
     #[test]
-    fn a_thick_arrow_still_has_its_head_and_a_thick_point_its_dot() {
+    fn a_thick_arrow_still_has_its_head_and_a_point_shows_what_it_points_at() {
         let Some(fonts) = fonts() else { return };
         for width in [2.0, 3.5, 6.0, 11.0] {
             let pen = Pen { width, ..Pen::default() };
             let arrow = with_pen(pen, shown(Shape::Arrow { from: Point::new(100.0, 300.0), to: Point::new(400.0, 300.0) }), 1000.0, &fonts);
-            let tall = |x: usize| (0..720).filter(|y| arrow.at(x, *y) == (ACCENT, 255)).count();
+            let tall = |x: usize| (0..720).filter(|y| arrow.at(x, *y) == (BLUE, 255)).count();
             let head = (300..400).map(tall).max().unwrap();
             assert!(head as f64 > 2.2 * tall(200) as f64, "{width}: head {head}, shaft {}", tall(200));
             let point = with_pen(pen, shown(Shape::Point { at: Point::new(400.0, 300.0), label: None }), 1000.0, &fonts);
-            assert_eq!(point.at(400, 300), (ACCENT, 255));
-            // Between the dot and the ring there is something of what is below.
-            assert!((400..440).any(|x| point.at(x, 300).1 == 0 && (x..440).any(|x| point.at(x, 300) == (ACCENT, 255))), "{width}");
+            // The drop is below and to the right of the spot, with its corner on it.
+            assert!(point.at(410, 310).1 == 255 && point.at(401, 301).1 > 200, "{width}");
+            // On the other side, up to the ring, there is what is below.
+            let is_free = |x: usize| point.at(x, 290).1 == 0;
+            assert!((370..396).any(|x| is_free(x) && (350..x).any(|x| point.at(x, 290) == (BLUE, 255))), "{width}");
         }
     }
 
@@ -520,7 +523,7 @@ mod tests {
         let Some(fonts) = fonts() else { return };
         let yellow = Pen { color: [255, 196, 0], width: 6.0, ..Pen::default() };
         let at = Point::new(300.0, 100.0);
-        assert_eq!(with_pen(yellow, shown(Shape::Cross { at }), 10_000.0, &fonts).at(300, 100).0, ACCENT);
+        assert_eq!(with_pen(yellow, shown(Shape::Cross { at }), 10_000.0, &fonts).at(300, 100).0, RED);
         let check = with_pen(yellow, shown(Shape::Check { at }), 10_000.0, &fonts);
         assert!(count(&check, |rgb, a| rgb == GREEN && a == 255) > 30 && count(&check, |rgb, _| rgb == yellow.color) == 0);
         let step = shown(Shape::Step { at, n: 1, text: None });
@@ -561,29 +564,29 @@ mod tests {
     }
 
     #[test]
-    fn a_word_has_its_tick_and_lights_up_cyan() {
+    fn a_word_has_its_tick_and_lights_up() {
         let Some(fonts) = fonts() else { return };
         let mut word = shown(Shape::Word { at: Point::new(400.0, 300.0), text: "Hold".into() });
         let off = painted(word.clone(), 10_000.0, &fonts);
         // The little line, right at its x, on top of the word.
         assert!(off.at(400, 293).1 > 200 && off.at(400, 293).0[2] > 180, "{:?}", off.at(400, 293));
-        let cyan = |[r, g, b]: Rgb, a: u8| a > 230 && r < 110 && g > 170 && b > 200;
+        let lit = |rgb: Rgb, a: u8| a == 255 && rgb == BLUE;
         word.mark.lit = Lit::Now(9_000.0);
         let on = painted(word, 10_000.0, &fonts);
-        assert!(count(&on, cyan) > 3 * count(&off, cyan), "{} {}", count(&on, cyan), count(&off, cyan));
+        assert!(count(&on, lit) > 3 * count(&off, lit), "{} {}", count(&on, lit), count(&off, lit));
     }
 
     #[test]
     fn a_step_a_check_a_cross_and_a_struck_pill() {
         let Some(fonts) = fonts() else { return };
         let step = painted(shown(Shape::Step { at: Point::new(100.0, 100.0), n: 2, text: Some("Abre".into()) }), 10_000.0, &fonts);
-        assert_eq!(step.at(100 - 10, 100).0, ACCENT);
+        assert_eq!(step.at(100 - 10, 100).0, BLUE);
         assert!(step.at(100 + 40, 100).1 > 200, "the pill goes to the right");
         let green = |[r, g, _]: Rgb, a: u8| a > 200 && g > 180 && r < 100;
         let check = painted(shown(Shape::Check { at: Point::new(300.0, 100.0) }), 10_000.0, &fonts);
         assert!(count(&check, green) > 30);
         let cross = painted(shown(Shape::Cross { at: Point::new(300.0, 100.0) }), 10_000.0, &fonts);
-        assert_eq!(cross.at(300, 100).0, ACCENT);
+        assert_eq!(cross.at(300, 100).0, RED);
         let mut pill = shown(Shape::Pill { at: Point::new(500.0, 100.0), text: "Exportar".into() });
         let before = painted(pill.clone(), 10_000.0, &fonts);
         pill.mark.struck_at = Some(0.0);
@@ -604,7 +607,7 @@ mod tests {
         let mut alone = Canvas::new(800, 600);
         plan(&[word], &fonts, 10_000.0, |_| monitor()).paint(&mut alone, &fonts, Point::new(0.0, 0.0), 1.0);
         let inside = (405..430).filter(|&x| alone.at(x, 312).1 > 0).count();
-        let same = (405..430).filter(|&x| alone.at(x, 312).1 > 0 && c.at(x, 312).0 != ACCENT).count();
+        let same = (405..430).filter(|&x| alone.at(x, 312).1 > 0 && c.at(x, 312).0 != BLUE).count();
         assert!(inside > 10 && same == inside, "{same} de {inside}");
     }
 
@@ -698,7 +701,7 @@ mod tests {
                 plan(&marks, &fonts, 10_000.0 + ms, |_| monitor()).paint(&mut real, &fonts, Point::new(0.0, 0.0), 1.0);
                 let said = cover(&marks, &fonts, monitor(), area, 1.0, 10_000.0 + ms);
                 // The end of a piece of a line can touch, barely, some pixel beside the ones of the whole one.
-                let out = real.px.chunks(4).zip(said.px.chunks(4)).filter(|(is, said)| is[3] > 24 && said[3] == 0).count();
+                let out = real.px.chunks(4).zip(said.px.chunks(4)).filter(|(is, said)| is[3] > 32 && said[3] == 0).count();
                 assert_eq!(out, 0, "{:?}, after {ms} ms", marks[0].mark.shape);
             }
         }
@@ -825,19 +828,20 @@ mod tests {
     }
 
     #[test]
-    fn a_circle_is_a_red_ring_with_a_dark_edge_and_nothing_inside() {
+    fn a_circle_is_a_blue_ring_in_white_with_nothing_inside() {
         let Some(fonts) = fonts() else { return };
         let d = plan(&[shown(Shape::Circle { center: Point::new(100.0, 100.0), r: 40.0 })], &fonts, 1000.0, |_| monitor());
         let b = d.bounds.unwrap();
-        // The ring, its stroke and its border: 40 + 3.5/2 + 1.5 + 1.
+        // The ring, its stroke and its casing: 40 + 3.5/2 + 1.5 + 1.
         assert!((b.x - (100.0 - 40.0 - 1.75 - 1.5 - 1.0)).abs() < 0.01, "{b:?}");
         let mut c = Canvas::new(200, 200);
         d.paint(&mut c, &fonts, Point::new(0.0, 0.0), 1.0);
         let (rgb, a) = c.at(140, 100);
-        assert_eq!((rgb, a), (ACCENT, 255));
-        // The dark border, outside the stroke (which ends at 141.75).
+        assert_eq!((rgb, a), (Pen::default().color, 255));
+        assert_eq!(Pen::default().color, BLUE);
+        // The white, outside the stroke (which ends at 141.75).
         let (rgb, a) = c.at(142, 100);
-        assert!(rgb[0] < 60 && a > 60, "{rgb:?} {a}");
+        assert!(rgb[0] > 240 && a > 130, "{rgb:?} {a}");
         assert_eq!(c.at(100, 100).1, 0);
         assert_eq!(c.at(10, 10).1, 0);
     }
@@ -849,7 +853,7 @@ mod tests {
         let d = plan(&[shown(Shape::Circle { center: Point::new(2020.0, 100.0), r: 40.0 })], &fonts, 1000.0, |_| monitor());
         let mut c = Canvas::new(400, 400);
         d.paint(&mut c, &fonts, Point::new(1920.0, 0.0), 2.0);
-        assert_eq!(c.at(280, 200), (ACCENT, 255));
+        assert_eq!(c.at(280, 200), (BLUE, 255));
         assert_eq!(c.at(200, 200).1, 0);
     }
 
@@ -861,9 +865,9 @@ mod tests {
         let half = plan(&[s.clone()], &fonts, 1000.0 + crate::core::marks::FADE_MS / 2.0, |_| monitor());
         let mut c = Canvas::new(200, 200);
         half.paint(&mut c, &fonts, Point::new(0.0, 0.0), 1.0);
-        // At half opacity, the stroke and its border: 0.5 + 0.45 × 0.5 × 0.5.
+        // At half opacity, the stroke and its casing: 0.5 + 0.6 × 0.5 × 0.5.
         let (_, a) = c.at(20, 45);
-        assert!((150..=162).contains(&a), "{a}");
+        assert!((160..=171).contains(&a), "{a}");
         let gone = plan(&[s], &fonts, 1000.0 + crate::core::marks::FADE_MS, |_| monitor());
         assert!(gone.is_empty() && gone.bounds.is_none());
     }
@@ -871,12 +875,14 @@ mod tests {
     #[test]
     fn a_highlight_lets_the_text_below_show() {
         let Some(fonts) = fonts() else { return };
-        let d = plan(&[shown(Shape::Highlight(Rect::new(10.0, 10.0, 100.0, 20.0)))], &fonts, 1000.0, |_| monitor());
-        let mut c = Canvas::new(200, 100);
-        d.paint(&mut c, &fonts, Point::new(0.0, 0.0), 1.0);
-        let (rgb, a) = c.at(50, 20);
-        assert_eq!(rgb, MARKER);
-        assert!((100..=115).contains(&a), "{a}");
+        let marker = |pen: Pen| with_pen(pen, shown(Shape::Highlight(Rect::new(10.0, 10.0, 100.0, 20.0))), 1000.0, &fonts).at(50, 20);
+        let is_near = |a: Rgb, b: Rgb| a.iter().zip(b).all(|(a, b)| a.abs_diff(b) < 4);
+        let (rgb, a) = marker(Pen::default());
+        assert!(is_near(rgb, BLUE) && (66..=76).contains(&a), "{rgb:?} {a}");
+        // A light one needs more to be seen.
+        let yellow = Pen { color: [255, 196, 0], ..Pen::default() };
+        let (rgb, a) = marker(yellow);
+        assert!(is_near(rgb, yellow.color) && (100..=115).contains(&a), "{rgb:?} {a}");
     }
 
     #[test]
@@ -885,9 +891,12 @@ mod tests {
         let d = plan(&[shown(Shape::Arrow { from: Point::new(10.0, 50.0), to: Point::new(150.0, 50.0) })], &fonts, 1000.0, |_| monitor());
         let mut c = Canvas::new(200, 100);
         d.paint(&mut c, &fonts, Point::new(0.0, 0.0), 1.0);
-        assert_eq!(c.at(60, 50).0, ACCENT);
-        // The tip is wider than the shaft.
-        assert!(c.at(138, 54).1 > 200 && c.at(60, 54).1 < 100, "{:?} {:?}", c.at(138, 54), c.at(60, 54));
+        assert_eq!(c.at(60, 50).0, BLUE);
+        // Its head opens to both sides of the line, which goes on up to the tip.
+        for (x, y) in [(142, 44), (142, 55), (147, 50)] {
+            assert_eq!(c.at(x, y), (BLUE, 255), "{x} {y}");
+        }
+        assert_eq!(c.at(60, 55).1, 0);
         assert_eq!(c.at(170, 50).1, 0);
     }
 
@@ -897,12 +906,13 @@ mod tests {
         let label = Shape::Point { at: Point::new(100.0, 100.0), label: Some("Precio".into()) };
         let d = plan(&[shown(label)], &fonts, 1000.0, |_| monitor());
         let b = d.bounds.unwrap();
-        // To the right of the ring.
-        assert!(b.max_x() > 100.0 + RING + GAP + 30.0, "{b:?}");
+        // To the right of the drop, at its height.
+        assert!(b.max_x() > 100.0 + POINTER + GAP + 30.0, "{b:?}");
         let mut c = Canvas::new(400, 300);
         d.paint(&mut c, &fonts, Point::new(0.0, 0.0), 1.0);
-        let dark = (130..b.max_x() as usize).filter(|x| c.at(*x, 100).0 == PANEL).count();
-        let light = (130..b.max_x() as usize).filter(|x| c.at(*x, 100).0[0] > 200 && c.at(*x, 100).0[1] > 200).count();
+        let y = 114;
+        let dark = (137..b.max_x() as usize).filter(|x| c.at(*x, y).0 == PANEL).count();
+        let light = (137..b.max_x() as usize).filter(|x| c.at(*x, y).0[0] > 200 && c.at(*x, y).0[1] > 200).count();
         assert!(dark > 5 && light > 0, "dark {dark} light {light}");
         // Near the right edge, the label moves to the left.
         let edge = Shape::Point { at: Point::new(790.0, 300.0), label: Some("Precio".into()) };

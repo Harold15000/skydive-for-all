@@ -6,6 +6,7 @@
 use std::f64::consts::TAU;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use crate::core::pen::is_light;
 use crate::run::hud::Tone;
 
 /// What the light of the drop says.
@@ -81,7 +82,7 @@ pub(crate) const EASE_ENTRANCE: [f64; 4] = [0.19, 0.72, 0.28, 1.0];
 pub(crate) const EASE_STATE: [f64; 4] = [0.36, 0.0, 0.22, 1.0];
 
 /// The only colour of the app: what is on, what goes on and what is pointed at.
-pub(crate) const BLUE: [u8; 3] = [31, 125, 255];
+pub(crate) const BLUE: [u8; 3] = [15, 111, 255];
 
 /// The square of the drop in the capsule, in points. The drop takes up three quarters of it: the rest is for its shadow.
 pub const SIZE: f64 = 44.0;
@@ -370,7 +371,7 @@ pub fn draw(p: &Pose, x: f64, y: f64, side: f64) -> Picture {
 
 /// What is the same for all the pixels of a pose.
 struct Paint {
-    /// Pixels in a unit.
+    /// Pixels in a unit: the drop is 74 across.
     q: f32,
     drop: Shape,
     deep: Rgb,
@@ -479,6 +480,42 @@ impl Paint {
             half_way + (1.0 - half_way) * (along - 0.48) / 0.52
         };
         mix(color, [1.0; 3], light * seen * self.glow)
+    }
+}
+
+/// The drop when it points at something: its corner is on the spot, its body down and to the right, and there is white around it.
+pub(crate) struct Pointer {
+    paint: Paint,
+    casing: f32,
+    around: Rgb,
+    is_shaded: bool,
+}
+
+impl Pointer {
+    /// `across` and `casing`: how big it is and how wide the white around it, in pixels. In another colour than the one of the app, it
+    /// is as deep at its corner and as pale at its foot.
+    pub(crate) fn new(across: f64, casing: f64, color: [u8; 3], is_shaded: bool) -> Pointer {
+        let mut paint = Paint::new(&Pose::pointing(), (across / 74.0) as f32);
+        if color != BLUE {
+            let ink = color.map(|c| f32::from(c) / 255.0);
+            (paint.deep, paint.mid) = (mix(ink, [0.0; 3], 0.24), mix(ink, [1.0; 3], 0.08));
+            (paint.pale, paint.outline) = (mix(ink, [1.0; 3], 0.6), ink);
+        }
+        let around = if is_light(color) { [0.04, 0.05, 0.07] } else { [1.0; 3] };
+        Pointer { paint, casing: casing as f32, around, is_shaded }
+    }
+
+    /// What there is at so many pixels from its corner.
+    pub(crate) fn at(&self, x: f64, y: f64) -> [f32; 4] {
+        let (q, corner) = (self.paint.q, self.paint.drop.corner());
+        let (u, v) = (x as f32 / q + corner, y as f32 / q + corner);
+        let far = self.paint.drop.distance(u, v) * q;
+        let mut px = [0.0; 4];
+        if self.is_shaded || far < self.casing + 0.5 {
+            self.paint.at(u, v, &mut px);
+            over(&mut px, self.around, line(far - self.casing / 2.0, self.casing));
+        }
+        px
     }
 }
 

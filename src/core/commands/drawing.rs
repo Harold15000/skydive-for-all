@@ -246,7 +246,7 @@ mod tests {
         // Also before the numbers or among them, and then the text goes on as it is.
         let step = parsed("callout color=blue 10 stay=20 20 Escribe color=red y pulsa");
         assert_eq!(step.command, Command::Mark(Shape::Callout { at: p(10.0, 20.0), text: "Escribe color=red y pulsa".into() }));
-        assert_eq!((step.style.color, step.style.stay), (Some([23, 135, 255]), Some(20_000.0)));
+        assert_eq!((step.style.color, step.style.stay), (Some([15, 111, 255]), Some(20_000.0)));
         assert_eq!(parsed("card 10 20 3 cosas").command, Command::Mark(Shape::Card { at: p(10.0, 20.0), text: "3 cosas".into() }));
         assert_eq!(parsed("box 1 2 30 40 stick=object").style.stick, Some(Stick::Object));
         // What is not understood is not a reason not to draw.

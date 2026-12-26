@@ -530,7 +530,7 @@ fn how_things_are_drawn_changes_by_asking_and_goes_back() {
     assert_eq!(undo(3).unwrap(), Pen { text: 1.3, ..pen });
     let again = super::pen::Keeper::new(&a.live);
     assert_eq!(again.keep(&PenChange::Undo(1), 1).unwrap(), usual);
-    assert!(a.text().contains("mark_color = red") && a.text().contains("mark_width = 3.5"), "{}", a.text());
+    assert!(a.text().contains("mark_color = blue") && a.text().contains("mark_width = 3.5"), "{}", a.text());
     assert!(undo(5).unwrap_err().contains("nothing"));
 
     // As it comes, which can be undone too.
@@ -538,8 +538,8 @@ fn how_things_are_drawn_changes_by_asking_and_goes_back() {
     assert_eq!(board.ask_pen(&PenChange::Usual, 7, now_ms()).unwrap(), usual);
     assert_eq!(undo(8).unwrap().color, [25, 179, 91]);
     // What the panel or the file changes is seen at once as well.
-    a.live.keep("mark_color", "blue").unwrap();
-    assert_eq!(board.pen().color, [23, 135, 255]);
+    a.live.keep("mark_color", "red").unwrap();
+    assert_eq!(board.pen().color, [255, 59, 48]);
     assert_eq!(a.live.config().cap_usd, 3.0);
 }
 
@@ -549,7 +549,7 @@ fn the_same_words_read_again_leave_everything_drawn_the_same_way() {
     use crate::core::pen::{Amount, PenChange, PenOption};
     let a = app("pen-again", "budget_usd = 3\n", Some("one"));
     let board = a.session.run.marks.clone();
-    let (usual, green, blue) = (Pen::default(), [25, 179, 91], [23, 135, 255]);
+    let (usual, green, blue) = (Pen::default(), [25, 179, 91], [20, 45, 130]);
     let ask = |change: &PenChange, order: u64| board.ask_pen(change, order, now_ms()).unwrap();
     let color = |rgb: [u8; 3]| PenChange::Set(vec![PenOption::Color(rgb)]);
     let thicker = PenChange::Set(vec![PenOption::Width(Amount::More)]);
@@ -580,10 +580,10 @@ fn the_same_words_read_again_leave_everything_drawn_the_same_way() {
 fn going_back_touches_only_how_things_are_drawn() {
     use crate::core::pen::PenChange;
     let a = app("pen-only", "budget_usd = 3\n", Some("one"));
-    let before = r#"[{"budget_usd": "100", "openai_url": "http://example.com", "mark_width": "900", "mark_color": "blue"}, "nothing"]"#;
+    let before = r#"[{"budget_usd": "100", "openai_url": "http://example.com", "mark_width": "900", "mark_color": "red"}, "nothing"]"#;
     std::fs::write(a.data.join("drawn_before.json"), before).unwrap();
     let pen = a.session.run.marks.ask_pen(&PenChange::Undo(1), 1, now_ms()).unwrap();
-    assert_eq!(pen, Pen { color: [23, 135, 255], ..Pen::default() });
+    assert_eq!(pen, Pen { color: [255, 59, 48], ..Pen::default() });
     assert_eq!(a.live.config().cap_usd, 3.0);
     assert!(!a.text().contains("100") && !a.text().contains("example.com"), "{}", a.text());
     // A file that is not one is as if nothing had been changed.

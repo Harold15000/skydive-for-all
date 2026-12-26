@@ -6,7 +6,7 @@
 //! starts when the command is parsed, and it may arrive after the click.
 
 use crate::companion::{
-    self, AMBIENT_MS, BLUE, EASE_ENTRANCE, EASE_STATE, EXPRESSIVE_MS, Pose, STANDARD_MS, Shape, byte, ease, lerp, line, over,
+    AMBIENT_MS, BLUE, EASE_ENTRANCE, EASE_STATE, EXPRESSIVE_MS, Pointer, STANDARD_MS, byte, ease, lerp, line, over,
 };
 use crate::core::geometry::Point;
 
@@ -109,10 +109,7 @@ pub fn presses(verb: &str) -> bool {
 pub fn draw(pose: &CursorPose, scale: f64) -> (usize, Vec<u8>) {
     let side = (BOX * scale).round().max(1.0) as usize;
     let center = side as f64 / 2.0;
-    let drop = Shape::new((ACROSS * scale) as f32);
-    // From the tip to the middle of the drop.
-    let middle = center - f64::from(drop.corner());
-    let body = companion::draw(&Pose::pointing(), middle - ACROSS * scale / 1.48, middle - ACROSS * scale / 1.48, ACROSS * scale / 0.74);
+    let drop = Pointer::new(ACROSS * scale, CASING * scale, BLUE, true);
     let blue = BLUE.map(|c| f32::from(c) / 255.0);
     let mut pixels = vec![0u8; side * side * 4];
     for (i, out) in pixels.chunks_exact_mut(4).enumerate() {
@@ -123,16 +120,9 @@ pub fn draw(pose: &CursorPose, scale: f64) -> (usize, Vec<u8>) {
             over(&mut px, blue, line((x.hypot(y) - radius * scale) as f32, (RING_WIDTH * scale) as f32) * opacity as f32);
         }
         // The drop is on top of the ring, with its white around.
-        let (from_x, from_y) = (col as i32 - body.left, row as i32 - body.top);
-        if (0..body.size as i32).contains(&from_x) && (0..body.size as i32).contains(&from_y) {
-            let mut new = body.px[from_y as usize * body.size + from_x as usize];
-            let far = drop.distance((col as f64 + 0.5 - middle) as f32, (row as f64 + 0.5 - middle) as f32);
-            let width = (CASING * scale) as f32;
-            over(&mut new, [1.0; 3], line(far - width / 2.0, width));
-            let seen = pose.opacity as f32;
-            for (v, n) in px.iter_mut().zip(new) {
-                *v = n * seen + *v * (1.0 - new[3] * seen);
-            }
+        let (new, seen) = (drop.at(x, y), pose.opacity as f32);
+        for (v, n) in px.iter_mut().zip(new) {
+            *v = n * seen + *v * (1.0 - new[3] * seen);
         }
         out.copy_from_slice(&[px[2], px[1], px[0], px[3]].map(byte));
     }

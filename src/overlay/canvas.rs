@@ -8,6 +8,7 @@ use std::sync::Mutex;
 use ab_glyph::{Font, FontVec, PxScale, ScaleFont, point};
 
 use super::prim::Hole;
+use crate::companion::Pointer;
 use crate::core::geometry::{Point, Rect};
 use crate::core::screen::Bgra;
 
@@ -168,6 +169,19 @@ impl<P: AsRef<[u8]> + AsMut<[u8]>> Canvas<P> {
             self.edges(y, (c.x - far, c.x - full), (c.x + full, c.x + far), color, alpha, 1.0, |x| {
                 (r + 0.5 - (x - c.x).hypot(dy)).clamp(0.0, 1.0)
             });
+        }
+    }
+
+    /// The drop, with its corner at `tip` and its body to one side and the other of it, as `towards` says: 1 or -1.
+    pub fn pointer(&mut self, drop: &Pointer, tip: Point, towards: Point, r: Rect, alpha: f64) {
+        let Some((x0, y0, x1, y1)) = self.span(r).filter(|_| alpha > 0.0) else { return };
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let [r, g, b, a] = drop.at((x as f64 + 0.5 - tip.x) * towards.x, (y as f64 + 0.5 - tip.y) * towards.y);
+                if a > 0.0 {
+                    self.blend(x, y, [r, g, b].map(|c| (c / a * 255.0 + 0.5) as u8), a * alpha as f32);
+                }
+            }
         }
     }
 

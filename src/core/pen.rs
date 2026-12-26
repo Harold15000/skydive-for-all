@@ -15,22 +15,22 @@ pub struct Pen {
     pub follows: bool,
 }
 
-/// The colours that can be chosen by name in the settings, the usual one first.
+/// The colours that can be chosen by name in the settings, the usual one first: the blue of the app.
 pub const COLORS: [(&str, [u8; 3]); 5] = [
+    ("blue", [15, 111, 255]),
     ("red", [255, 59, 48]),
     ("yellow", [255, 196, 0]),
     ("green", [25, 179, 91]),
-    ("blue", [23, 135, 255]),
     ("orange", [255, 106, 10]),
 ];
 
 /// The rest of the ones that have a name when they are asked for in words, and how the model can write the first ones in the
 /// language of the user.
 const NAMES: [(&str, [u8; 3]); 52] = [
-    ("rojo", COLORS[0].1),
-    ("amarillo", COLORS[1].1),
-    ("verde", COLORS[2].1),
-    ("azul", COLORS[3].1),
+    ("azul", COLORS[0].1),
+    ("rojo", COLORS[1].1),
+    ("amarillo", COLORS[2].1),
+    ("verde", COLORS[3].1),
     ("naranja", COLORS[4].1),
     ("white", [255, 255, 255]),
     ("blanco", [255, 255, 255]),
@@ -310,7 +310,7 @@ mod tests {
 
     #[test]
     fn in_words_there_are_more_colours_and_the_file_keeps_them_as_numbers() {
-        for (word, color) in [("pink", [255, 105, 180]), ("#FF8800", [255, 136, 0]), ("Light Blue", [120, 200, 255]), ("verde", COLORS[2].1)] {
+        for (word, color) in [("pink", [255, 105, 180]), ("#FF8800", [255, 136, 0]), ("Light Blue", [120, 200, 255]), ("verde", COLORS[3].1)] {
             assert_eq!(any_color(word), Some(color), "{word}");
             let written = Pen { color, ..Pen::default() }.color_word();
             assert_eq!(Pen::parse_color(&written), Some(color), "{word}: {written}");
@@ -361,7 +361,7 @@ mod tests {
     #[test]
     fn what_is_asked_without_its_name_is_understood_too_and_nothing_else_is() {
         assert_eq!(parse_option("thicker"), Some(PenOption::Width(Amount::More)));
-        assert_eq!(parse_option("green,"), Some(PenOption::Color(COLORS[2].1)));
+        assert_eq!(parse_option("green,"), Some(PenOption::Color([25, 179, 91])));
         assert_eq!(parse_option("longer"), Some(PenOption::Seconds(Amount::More)));
         for wrong in ["budget_usd=100", "openai_api_key=sk-1", "base_url=http://a", "key=1", "width=very", "color=", "seconds=-3", "hello", "tier=fast"] {
             assert_eq!(parse_option(wrong), None, "{wrong}");

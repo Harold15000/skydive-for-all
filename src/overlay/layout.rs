@@ -2,7 +2,7 @@
 //! animation has got. It only depends on the mark and the moment: whoever paints it, on a monitor or on a table, gets the same.
 
 use super::canvas::{Rgb, px_scale};
-use super::prim::{Hole, Pixels, Prim, halo, stroked};
+use super::prim::{HALO_W, Hole, Pixels, Prim, halo, stroked};
 use super::{Fonts, ellipsize, measure, wrap};
 use crate::core::geometry::{Point, Rect};
 use crate::core::marks::{Join, LIT_MS, Lit, Mark, STRIKE_MS, Shape, Shown};
@@ -10,23 +10,24 @@ use crate::core::pen::{Pen, is_light};
 use crate::core::style::{Anim, Fill, REST_MS, Style, dash};
 use ab_glyph::{Font, ScaleFont};
 
-/// Vivid red, with a thin dark border: visible on light and dark backgrounds. A cross is always of this colour; the rest, of
-/// the one of the pen, which is this one until the user chooses another.
-pub const ACCENT: Rgb = [255, 59, 48];
-/// The highlighter.
-pub const MARKER: Rgb = [255, 214, 10];
-const MARKER_ALPHA: f64 = 0.42;
-/// Text boxes, in the capsule color.
-pub const PANEL: Rgb = [28, 28, 30];
-const PANEL_ALPHA: f64 = 0.94;
-pub const TEXT: Rgb = [245, 245, 247];
-/// Guides: near-black cards and pills, the «now» in green, and words in cyan.
-const CARD: Rgb = [14, 14, 16];
-const CARD_ALPHA: f64 = 0.95;
-const SOFT_TEXT: Rgb = [214, 214, 220];
+/// Everything is drawn in the colour of the pen, which is the blue of the app until the user chooses another. Only a cross is always
+/// red, and a tick, green.
+pub const RED: Rgb = [255, 59, 48];
 pub const GREEN: Rgb = [48, 209, 100];
-const CYAN: Rgb = [64, 200, 240];
-pub const INK: Rgb = [8, 22, 30];
+/// A highlighter lets the words below be read; the one of a light colour needs more of it to be seen.
+const MARKER_ALPHA: f64 = 0.28;
+const LIGHT_MARKER_ALPHA: f64 = 0.42;
+/// What is written goes on ink: labels, cards, pills and words.
+pub const PANEL: Rgb = [11, 13, 18];
+const PANEL_ALPHA: f64 = 0.95;
+/// The line inside their edge, to see them on something as dark as they are.
+const EDGE_ALPHA: f64 = 0.17;
+pub const TEXT: Rgb = [245, 247, 250];
+const SOFT_TEXT: Rgb = [206, 210, 218];
+/// The blue of the app: what is happening now, and, paler, what is written with it on ink.
+pub const BLUE: Rgb = crate::companion::BLUE;
+const SKY: Rgb = [116, 184, 255];
+pub const INK: Rgb = [11, 13, 18];
 /// What has passed or is struck through appears dimmer.
 const DIM: f64 = 0.55;
 /// A shape filled with its own colour, letting what is below show.
@@ -36,29 +37,31 @@ const SHADE_ALPHA: f64 = 0.62;
 
 // Sizes, in points.
 pub const STROKE: f64 = 3.5;
-pub const RING: f64 = 16.0;
+pub const RING: f64 = 18.0;
 const DOT: f64 = 3.5;
-const POINTER_LEN: f64 = 30.0;
-const HEAD_LEN: f64 = 14.0;
-const HEAD_W: f64 = 13.0;
+/// The drop that points.
+pub const POINTER: f64 = 27.0;
+/// The head of an arrow, open.
+const HEAD_LEN: f64 = 11.0;
+const HEAD_W: f64 = 20.0;
 const LABEL_EM: f64 = 14.0;
 const LABEL_MAX_W: f64 = 280.0;
 pub const CALLOUT_EM: f64 = 15.0;
 pub const CALLOUT_W: f64 = 320.0;
 const CALLOUT_LINES: usize = 6;
-pub const PAD_X: f64 = 10.0;
-const PAD_Y: f64 = 6.0;
-const RADIUS: f64 = 9.0;
+pub const PAD_X: f64 = 13.0;
+const PAD_Y: f64 = 7.0;
+const RADIUS: f64 = 16.0;
 pub const GAP: f64 = 10.0;
 pub const LINE_H: f64 = 1.3;
-const BORDER: f64 = 1.5;
+const BOX_RADIUS: f64 = 10.0;
 const CARD_TITLE_EM: f64 = 17.0;
 const CARD_EM: f64 = 15.0;
 const CARD_MAX_W: f64 = 380.0;
 const CARD_LINES: usize = 12;
-const CARD_PAD_X: f64 = 14.0;
-const CARD_PAD_Y: f64 = 10.0;
-const CARD_RADIUS: f64 = 14.0;
+const CARD_PAD_X: f64 = 18.0;
+const CARD_PAD_Y: f64 = 14.0;
+const CARD_RADIUS: f64 = 18.0;
 const PILL_EM: f64 = 15.0;
 const PILL_PAD_X: f64 = 14.0;
 const PILL_PAD_Y: f64 = 6.0;
@@ -91,6 +94,7 @@ struct Ink {
     out: f64,
     ring: f64,
     dot: f64,
+    /// How big the drop that points is.
     pointer: f64,
     head_len: f64,
     head_w: f64,
@@ -110,7 +114,6 @@ impl Ink {
         let w = pen.width;
         // It is painted where the page has taken it.
         let by = mark.offset(now);
-        let head_len = HEAD_LEN.max(3.2 * w);
         let style = &mark.style;
         let still = (now - mark.drawn_at).clamp(0.0, REST_MS);
         Ink {
@@ -120,9 +123,9 @@ impl Ink {
             out: (w - STROKE).max(0.0) / 2.0 * pt,
             ring: RING.max(2.5 * w) * pt,
             dot: DOT.max(w) * pt,
-            pointer: POINTER_LEN.max(head_len + 3.0 * w) * pt,
-            head_len: head_len * pt,
-            head_w: HEAD_W.max(3.0 * w) * pt,
+            pointer: POINTER.max(4.6 * w) * pt,
+            head_len: HEAD_LEN.max(2.9 * w) * pt,
+            head_w: HEAD_W.max(5.2 * w) * pt,
             pt,
             fill: style.fill.map(|fill| match fill {
                 Fill::Soft => (pen.color, SOFT_ALPHA),
@@ -385,36 +388,42 @@ fn oval(out: &mut Vec<Prim>, c: Point, rx: f64, ry: f64, p: f64, ink: &Ink) {
     line(out, &pts, p, ink);
 }
 
-/// An arrow along some points, with its head at the last one, drawn up to fraction `p`.
+/// An arrow along some points, with its open head at the last one, drawn up to fraction `p`.
 fn arrow(out: &mut Vec<Prim>, pts: &[Point], p: f64, ink: &Ink) {
-    let Some(to) = pts.last().copied() else { return };
+    let Some(end) = pts.last().copied() else { return };
     let len = length(pts);
     if len < 1.0 {
         return;
     }
     let head = ink.head_len.min(len);
     // Where the head starts, on the line: the direction it comes from.
-    let base = partial(pts, (len - head) / len).last().copied().unwrap_or(to);
-    let far = (to.x - base.x).hypot(to.y - base.y).max(1e-6);
-    let (ux, uy) = ((to.x - base.x) / far, (to.y - base.y) / far);
-    let base = Point::new(to.x - ux * head, to.y - uy * head);
-    if len > head + 1.0 {
-        // The shaft ends inside the head to avoid a gap.
-        let shaft = partial(pts, (len - 0.7 * head) / len);
-        let k = (p / 0.75).min(1.0);
-        if ink.is_plain() && pts.len() == 2 {
-            let end = partial(&shaft, k)[1];
-            stroked(out, Prim::Line { a: pts[0], b: end, w: ink.w, color: ink.color, alpha: 1.0 }, ink.pt);
-        } else {
-            line(out, &shaft, k, ink);
-        }
+    let base = partial(pts, (len - head) / len).last().copied().unwrap_or(end);
+    let far = (end.x - base.x).hypot(end.y - base.y).max(1e-6);
+    let (ux, uy) = ((end.x - base.x) / far, (end.y - base.y) / far);
+    // Its round tip ends where the arrow does.
+    let tip = (ink.w / 2.0).min(len / 2.0);
+    let to = Point::new(end.x - ux * tip, end.y - uy * tip);
+    let shaft = partial(pts, (len - tip) / len);
+    let k = (p / 0.75).min(1.0);
+    let mut own = Vec::new();
+    if ink.is_plain() && pts.len() == 2 {
+        stroked(&mut own, Prim::Line { a: pts[0], b: partial(&shaft, k)[1], w: ink.w, color: ink.color, alpha: 1.0 }, ink.pt);
+    } else {
+        line(&mut own, &shaft, k, ink);
     }
-    if p >= 0.75 {
-        let half = ink.head_w / 2.0;
-        let left = Point::new(base.x - uy * half, base.y + ux * half);
-        let right = Point::new(base.x + uy * half, base.y - ux * half);
-        stroked(out, Prim::Poly { pts: vec![to, left, right], color: ink.color, alpha: 1.0 }, ink.pt);
+    // The head opens from the tip.
+    let open = ((p - 0.75) / 0.25).clamp(0.0, 1.0);
+    if open <= 0.0 {
+        out.append(&mut own);
+        return;
     }
+    let (back, half) = (head * open, ink.head_w / 2.0 * open);
+    let arm = |side: f64| Point::new(to.x - ux * back - uy * half * side, to.y - uy * back + ux * half * side);
+    let head = Prim::Path { pts: vec![arm(1.0), to, arm(-1.0)], w: ink.w, color: ink.color, alpha: 1.0 };
+    // Its casing below everything: it does not cut the line.
+    out.push(halo(&head, ink.pt));
+    out.append(&mut own);
+    out.push(head);
 }
 
 /// The baseline of a line with height `line_h` starting at `top`.
@@ -430,12 +439,18 @@ fn text(out: &mut Vec<Prim>, at: Point, em: f64, line: &str, bold: bool, color: 
     out.push(Prim::Text { at, em, text: line.to_string(), bold, width, color, alpha: 1.0 });
 }
 
-/// A dark text box with a border of the colour of the pen: its rectangle, background, border, and lines.
-#[allow(clippy::too_many_arguments)]
-fn panel(out: &mut Vec<Prim>, r: Rect, lines: &[String], em: f64, bold: bool, fonts: &Fonts, color: Rgb, pt: f64) {
-    let radius = (RADIUS * pt).min(r.h / 2.0);
+/// A piece of ink to write on, with the line inside its edge.
+fn paper(out: &mut Vec<Prim>, r: Rect, radius: f64, pt: f64) {
+    let radius = radius.min(r.h / 2.0).min(r.w / 2.0);
     out.push(Prim::Panel { r, radius, color: PANEL, alpha: PANEL_ALPHA });
-    out.push(Prim::Frame { r, radius, w: BORDER * pt, color, alpha: 1.0 });
+    let inside = 0.5 * pt;
+    let round = (radius - inside).max(0.0);
+    out.push(Prim::Frame { r: r.inset(inside), radius: round, w: pt, color: [255, 255, 255], alpha: EDGE_ALPHA });
+}
+
+/// A text box: its ink and its lines.
+fn panel(out: &mut Vec<Prim>, r: Rect, lines: &[String], em: f64, bold: bool, fonts: &Fonts, pt: f64) {
+    paper(out, r, RADIUS * pt, pt);
     let line_h = em * LINE_H;
     let first = baseline(fonts, bold, em, r.y + PAD_Y * pt, line_h);
     for (i, line) in lines.iter().enumerate() {
@@ -494,7 +509,7 @@ fn card(out: &mut Vec<Prim>, at: Point, content: &str, p: f64, fonts: &Fonts, w:
     let width = lines.iter().map(|(l, b)| measure(fonts.font(*b), size(*b), l)).fold(0.0, f64::max);
     let height: f64 = lines.iter().map(|(_, b)| size(*b) * LINE_H).sum();
     let r = fit(at, width + 2.0 * CARD_PAD_X * pt, height + 2.0 * CARD_PAD_Y * pt, w.monitor);
-    out.push(Prim::Panel { r, radius: (CARD_RADIUS * pt).min(r.h / 2.0), color: CARD, alpha: CARD_ALPHA });
+    paper(out, r, CARD_RADIUS * pt, pt);
     let total: usize = lines.iter().map(|(l, _)| l.chars().count()).sum();
     let mut left = (p * total as f64).round() as usize;
     let mut top = r.y + CARD_PAD_Y * pt;
@@ -510,7 +525,7 @@ fn card(out: &mut Vec<Prim>, at: Point, content: &str, p: f64, fonts: &Fonts, w:
         let typed = shown.chars().count();
         if p < 1.0 && typed < line.chars().count() {
             let end = x + measure(fonts.font(*bold), em, &shown);
-            out.push(Prim::Disc { c: Point::new(end + 5.0 * pt, top + line_h / 2.0), r: 3.5 * pt, color: TEXT, alpha: 1.0 });
+            out.push(Prim::Disc { c: Point::new(end + 6.0 * pt, top + line_h / 2.0), r: 3.5 * pt, color: SKY, alpha: 1.0 });
             break;
         }
         left -= typed;
@@ -529,7 +544,7 @@ fn pill(out: &mut Vec<Prim>, at: Point, content: &str, color: Rgb, fonts: &Fonts
     let line = ellipsize(fonts.font(true), em, &one_line(content), CARD_MAX_W * pt);
     let (bw, bh) = (measure(fonts.font(true), em, &line) + 2.0 * PILL_PAD_X * pt, em * LINE_H + 2.0 * PILL_PAD_Y * pt);
     let r = fit(at, bw, bh, w.monitor);
-    out.push(Prim::Panel { r, radius: r.h / 2.0, color: CARD, alpha: CARD_ALPHA });
+    paper(out, r, r.h / 2.0, pt);
     let y = baseline(fonts, true, em, r.y + PILL_PAD_Y * pt, em * LINE_H);
     text(out, Point::new(r.x + PILL_PAD_X * pt, y), em, &line, true, color, fonts);
     r
@@ -556,10 +571,10 @@ fn word(out: &mut Vec<Prim>, mark: &Mark, at: Point, content: &str, now: f64, fo
     };
     let back = Rect::new(at.x - 6.0 * pt, at.y, tw + 12.0 * pt, line_h + 2.0 * pt).inset(-grow);
     let tick = Point::new(at.x, at.y - TICK_H * pt);
-    stroked(out, Prim::Line { a: tick, b: Point::new(at.x, at.y - 2.0 * pt), w: 2.0 * pt, color: CYAN, alpha: 1.0 }, pt);
+    stroked(out, Prim::Line { a: tick, b: Point::new(at.x, at.y - 2.0 * pt), w: 2.0 * pt, color: BLUE, alpha: 1.0 }, pt);
     let (fill, fill_alpha, ink) = match mark.lit {
-        Lit::Now(_) => (CYAN, 1.0, INK),
-        _ => (CARD, 0.82, CYAN),
+        Lit::Now(_) => (BLUE, 1.0, TEXT),
+        _ => (PANEL, 0.86, SKY),
     };
     out.push(Prim::Panel { r: back, radius: back.h / 2.0, color: fill, alpha: fill_alpha });
     let y = baseline(fonts, true, em, at.y + pt, line_h);
@@ -645,7 +660,7 @@ pub fn beside(area: Rect, by: f64, w: &Where) -> Rect {
 fn zoom(out: &mut Vec<Prim>, mark: &Mark, area: Rect, by: f64, ink: &Ink, w: &Where) {
     let pt = w.pt;
     let thin = Ink { w: (ink.w * 0.6).max(1.5 * pt), ..Ink { fill: None, hand: None, march: None, ..*ink } };
-    let source = Prim::Frame { r: area, radius: 4.0 * pt, w: thin.w, color: ink.color, alpha: 1.0 };
+    let source = Prim::Frame { r: area, radius: 6.0 * pt, w: thin.w, color: ink.color, alpha: 1.0 };
     let Some(picture) = &mark.picture else {
         stroked(out, source, pt);
         return;
@@ -668,7 +683,7 @@ fn zoom(out: &mut Vec<Prim>, mark: &Mark, area: Rect, by: f64, ink: &Ink, w: &Wh
             stroked(out, Prim::Line { a, b, w: thin.w, color: ink.color, alpha: 0.9 }, pt);
         }
     }
-    let radius = 10.0 * pt;
+    let radius = 14.0 * pt;
     out.push(Prim::Panel { r: r.inset(-ink.w / 2.0), radius: radius + ink.w / 2.0, color: PANEL, alpha: 1.0 });
     out.push(Prim::Picture { r, radius, image: Pixels(picture.image.clone()), from: picture.from, alpha: 1.0 });
     stroked(out, Prim::Frame { r, radius, w: ink.w, color: ink.color, alpha: 1.0 }, pt);
@@ -678,7 +693,7 @@ fn zoom(out: &mut Vec<Prim>, mark: &Mark, area: Rect, by: f64, ink: &Ink, w: &Wh
 fn countdown(out: &mut Vec<Prim>, at: Point, left: f64, seconds: f64, label: Option<&str>, ink: &Ink, fonts: &Fonts, w: &Where) {
     let pt = w.pt;
     let r = COUNT_R * pt;
-    out.push(Prim::Disc { c: at, r: r + ink.w, color: CARD, alpha: 0.9 });
+    out.push(Prim::Disc { c: at, r: r + 1.8 * ink.w, color: PANEL, alpha: PANEL_ALPHA });
     out.push(Prim::Ring { c: at, r, w: ink.w, color: TEXT, alpha: 0.18 });
     let part = (left / seconds.max(1e-3)).clamp(0.0, 1.0);
     if part > 0.0 {
@@ -703,7 +718,7 @@ fn countdown(out: &mut Vec<Prim>, at: Point, left: f64, seconds: f64, label: Opt
     if let Some(label) = label.filter(|l| !l.trim().is_empty()) {
         let line = ellipsize(fonts.font(true), PILL_EM * pt, &one_line(label), CARD_MAX_W * pt);
         let width = measure(fonts.font(true), PILL_EM * pt, &line) + 2.0 * PILL_PAD_X * pt;
-        pill(out, Point::new(at.x - width / 2.0, at.y + r + ink.w + GAP * pt), label, TEXT, fonts, w);
+        pill(out, Point::new(at.x - width / 2.0, at.y + r + 1.8 * ink.w + GAP * pt), label, TEXT, fonts, w);
     }
 }
 
@@ -745,28 +760,24 @@ pub fn layout(shown: &Shown, fonts: &Fonts, w: &Where, now: f64) -> Vec<Prim> {
         Shape::Point { at, label } => {
             let at = *at;
             ring(&mut out, at, ink.ring, p, ink);
-            stroked(&mut out, Prim::Disc { c: at, r: ink.dot, color: ink.color, alpha: 1.0 }, pt);
-            // The arrow comes from the top left, or from wherever there is room.
-            let room = ink.ring + ink.pointer + 20.0 * pt;
-            let sx = if at.x - m.x >= room { -1.0 } else { 1.0 };
-            let sy = if at.y - m.y >= room { -1.0 } else { 1.0 };
-            let d = std::f64::consts::FRAC_1_SQRT_2;
-            let away = ink.ring + ink.out + 5.0 * pt;
-            let tip = Point::new(at.x + sx * d * away, at.y + sy * d * away);
-            let tail = Point::new(tip.x + sx * d * ink.pointer, tip.y + sy * d * ink.pointer);
-            arrow(&mut out, &[tail, tip], p, ink);
+            // The drop touches the spot with its corner, from below and from the right, or from wherever there is room.
+            let towards = |at: f64, end: f64| if at + ink.pointer + 4.0 * pt <= end { 1.0 } else { -1.0 };
+            let towards = Point::new(towards(at.x, m.max_x()), towards(at.y, m.max_y()));
+            let grown = 0.6 + 0.4 * p;
+            let (across, casing) = (ink.pointer * grown, HALO_W * pt * grown);
+            out.push(Prim::Drop { tip: at, across, casing, towards, color: ink.color, alpha: p.sqrt() });
             if let Some(label) = label.as_deref().filter(|l| !l.trim().is_empty()) {
                 let pt = sized(LABEL_EM).pt;
                 let em = LABEL_EM * pt;
                 let text = ellipsize(fonts.font(true), em, &one_line(label), LABEL_MAX_W * pt);
                 let tw = measure(fonts.font(true), em, &text);
                 let (bw, bh) = (tw + 2.0 * PAD_X * pt, em * LINE_H + 2.0 * PAD_Y * pt);
-                // To the right of the ring, on the side opposite the arrow; if it does not fit, the other side.
-                let aside = ink.ring + ink.out + GAP * w.pt;
-                let right = at.x + aside;
-                let x = if right + bw <= m.max_x() { right } else { at.x - aside - bw };
-                let y = (at.y - bh / 2.0).clamp(m.y, (m.max_y() - bh).max(m.y));
-                panel(&mut out, Rect::new(x, y, bw, bh), &[text], em, true, fonts, ink.color, pt);
+                // To the right of the drop, at its height; if it does not fit, on the other side.
+                let far = |has_drop: bool| if has_drop { ink.pointer.max(ink.ring + ink.out) } else { ink.ring + ink.out } + GAP * w.pt;
+                let right = at.x + far(towards.x > 0.0);
+                let x = if right + bw <= m.max_x() { right } else { at.x - far(towards.x < 0.0) - bw };
+                let y = (at.y + towards.y * 0.52 * ink.pointer - bh / 2.0).clamp(m.y, (m.max_y() - bh).max(m.y));
+                panel(&mut out, Rect::new(x, y, bw, bh), &[text], em, true, fonts, pt);
             }
         }
         Shape::Circle { center, r } => {
@@ -780,7 +791,7 @@ pub fn layout(shown: &Shown, fonts: &Fonts, w: &Where, now: f64) -> Vec<Prim> {
         }
         Shape::Box(r) => {
             let r = r.inset(-ink.out);
-            let radius = (6.0 * pt + ink.out).min(r.w / 2.0).min(r.h / 2.0);
+            let radius = (BOX_RADIUS * pt + ink.out).min(r.w / 2.0).min(r.h / 2.0);
             out.extend(ink.filled(p, |color, alpha| Prim::Panel { r, radius, color, alpha }));
             if p >= 1.0 && ink.is_plain() {
                 stroked(&mut out, Prim::Frame { r, radius, w: ink.w, color: ink.color, alpha: 1.0 }, pt);
@@ -789,9 +800,10 @@ pub fn layout(shown: &Shown, fonts: &Fonts, w: &Where, now: f64) -> Vec<Prim> {
             }
         }
         Shape::Highlight(r) => {
-            let radius = (3.0 * pt).min(r.w / 2.0).min(r.h / 2.0);
+            let radius = (5.0 * pt).min(r.w / 2.0).min(r.h / 2.0);
             let grown = Rect::new(r.x, r.y, (r.w * p).max(2.0 * radius), r.h);
-            out.push(Prim::Panel { r: grown, radius, color: style.color.unwrap_or(MARKER), alpha: MARKER_ALPHA });
+            let alpha = if is_light(ink.color) { LIGHT_MARKER_ALPHA } else { MARKER_ALPHA };
+            out.push(Prim::Panel { r: grown, radius, color: ink.color, alpha });
         }
         Shape::Arrow { from, to } => arrow(&mut out, &[*from, *to], p, ink),
         Shape::Stroke { pts, join } => {
@@ -838,7 +850,7 @@ pub fn layout(shown: &Shown, fonts: &Fonts, w: &Where, now: f64) -> Vec<Prim> {
             let thin = (2.0 * w.pt).max(ink.w / 2.0);
             stroked(&mut out, Prim::Line { a: at, b: Point::new(cx, cy), w: thin, color: ink.color, alpha: 1.0 }, w.pt);
             stroked(&mut out, Prim::Disc { c: at, r: ink.dot + 0.5 * w.pt, color: ink.color, alpha: 1.0 }, w.pt);
-            panel(&mut out, r, &written(&lines, typed), em, false, fonts, ink.color, pt);
+            panel(&mut out, r, &written(&lines, typed), em, false, fonts, pt);
         }
         Shape::Card { at, text: content } => card(&mut out, *at, content, typed, fonts, &sized(CARD_EM)),
         Shape::Pill { at, text: content } => {
@@ -846,7 +858,7 @@ pub fn layout(shown: &Shown, fonts: &Fonts, w: &Where, now: f64) -> Vec<Prim> {
         }
         Shape::Now { at, text: content } => {
             // Grows slightly on exit.
-            let color = style.color.unwrap_or(GREEN);
+            let color = style.color.unwrap_or(SKY);
             let r = pill(&mut out, *at, content, color, fonts, &sized(PILL_EM));
             let pop = 1.0 - ((now - mark.drawn_at) / LIT_MS).clamp(0.0, 1.0);
             if pop > 0.0 {
@@ -874,15 +886,20 @@ pub fn layout(shown: &Shown, fonts: &Fonts, w: &Where, now: f64) -> Vec<Prim> {
         Shape::Check { at } => tick_sign(&mut out, *at, SIGN * pt, p, style.color.unwrap_or(GREEN), pt),
         Shape::Cross { at } => {
             let s = SIGN * pt * 0.8;
-            let color = style.color.unwrap_or(ACCENT);
+            let color = style.color.unwrap_or(RED);
+            // The casing of the second one below the first one: it does not cut it.
+            let mut strokes = Vec::new();
             for (k, (a, b)) in [((-s, -s), (s, s)), ((s, -s), (-s, s))].into_iter().enumerate() {
                 let q = ((p - 0.5 * k as f64) * 2.0).clamp(0.0, 1.0);
                 if q > 0.0 {
                     let from = Point::new(at.x + a.0, at.y + a.1);
                     let to = Point::new(at.x + a.0 + (b.0 - a.0) * q, at.y + a.1 + (b.1 - a.1) * q);
-                    stroked(&mut out, Prim::Line { a: from, b: to, w: STROKE * 1.2 * pt, color, alpha: 1.0 }, pt);
+                    let stroke = Prim::Line { a: from, b: to, w: STROKE * 1.2 * pt, color, alpha: 1.0 };
+                    out.push(halo(&stroke, pt));
+                    strokes.push(stroke);
                 }
             }
+            out.append(&mut strokes);
         }
         Shape::Word { at, text: content } => word(&mut out, mark, *at, content, now, fonts, sized(WORD_EM).pt),
     }

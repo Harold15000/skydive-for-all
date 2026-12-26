@@ -425,7 +425,7 @@ mod tests {
         // It ends at the edge of the display, and its size in points is its size in pixels by the scale.
         assert_eq!(p.at.max_x(), 400.0);
         assert_eq!((p.canvas.w as f64, p.canvas.h as f64), (p.at.w * 2.0, p.at.h * 2.0));
-        assert!(p.canvas.px.chunks_exact(4).any(|px| px[2] > 200 && px[3] == 255), "the red of the ring");
+        assert!(p.canvas.px.chunks_exact(4).any(|px| px[0] > 200 && px[2] < 60 && px[3] == 255), "the blue of the ring");
         assert!(picture(&[], &fonts, 0.0, display, 2.0).is_none());
     }
 

@@ -437,7 +437,7 @@ impl CommandSpec {
             // Live guides.
             spec("card", "A dark card of text with its top left corner at x y: the first line is its title, more lines after \\n. For lyrics, notes, instructions or a summary, placed on an empty part of the screen.", with_text(vec![])),
             spec("pill", "A short label in a dark pill with its top left corner at x y.", with_text(vec![])),
-            spec("now", "A green pill that says it is the moment, NOW by default, and goes away by itself.", {
+            spec("now", "A pill that says it is the moment, NOW by default, and goes away by itself.", {
                 let mut v = xy();
                 v.push(opt("text", Kind::Rest, ""));
                 v

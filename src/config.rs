@@ -264,9 +264,9 @@ const TEMPLATE: &[(&str, &str, &str)] = &[
         "yes: un cursor propio va a cada clic (solo en Windows; también en el menú)",
     ),
     (
-        "mark_color = red",
-        "what it draws on the screen: red, yellow, green, blue, orange, or six digits such as ff3b30",
-        "lo que pinta en la pantalla: red, yellow, green, blue, orange, o seis cifras como ff3b30",
+        "mark_color = blue",
+        "what it draws on the screen: blue, red, yellow, green, orange, or six digits such as ff3b30",
+        "lo que pinta en la pantalla: blue, red, yellow, green, orange, o seis cifras como ff3b30",
     ),
     ("mark_width = 3.5", "thickness of its lines, from 2 to 11", "grosor de sus líneas, de 2 a 11"),
     ("mark_text = 1", "size of its letters, from 0.7 to 3", "tamaño de sus letras, de 0.7 a 3"),
