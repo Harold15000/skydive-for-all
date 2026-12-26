@@ -36,7 +36,7 @@ Yes/no settings accept `yes`, `no`, `on`, `off`, `true` and `false`. Lists are s
 | `model` | `gpt-6.1-terra` | The OpenAI model that looks at the screen and acts. `simulated` makes no requests: it answers what `script` says. |
 | `effort` | `low` | Reasoning effort: `none`, `low`, `medium`, `high`. More effort is slower. |
 | `tier` | `fast` | OpenAI service tier. Leave it blank to use the standard one, at half the price and slower. |
-| `budget_usd` | `5` | The most the app spends in total, over all its sessions, by its own estimate. When it gets there it stops sending requests and says so. `0` removes the limit. |
+| `budget_usd` | `5` | The most the app spends in total, over all its sessions, by its own estimate. When it gets there it sends no more requests, nor what you say, and tells you. `0` removes the limit. |
 | `max_steps` | `0` | Requests to the model per task; `0` is no limit. |
 | `memory` | `yes` | Learn from finished tasks and use what was learned, and remember what you asked after the app is closed. `no` turns all of it off and deletes what you had asked: from then on, that is only remembered while the app is open. |
 | `catalog` | `yes` | Use the recipes that come with the app for the usual tasks (messages, mail, videos, documents, meetings), besides what it learned. What it learned comes first, one that fails twice in a row is not used any more, and one that you delete does not come back. With `memory = no` they are not used either. |
@@ -122,6 +122,6 @@ things open, without sending any of that to the model.
 | `catalog.json` | How the recipes that come with the app did on this computer: uses, successes, the ones you deleted and the ones that a recipe of yours corrects. Delete it with the app closed, and they are all as they came. The recipes themselves go inside the executable. |
 | `conversation.json` | What you asked in the last two days, what the app sent, how each task ended and its notes, so that a new order can go on from there. Only your user can read it. Delete it, or use `skydive-for-all ctl forget`, and it is forgotten, also while the app is open. What you ask of an iPhone is in another one, in `phone/`: that command and `memory = no` delete both. |
 | `phone/` | What it learns and what you ask with an [iPhone](IPHONE.md), in files with the names of these ones, and `link.json`: where the iPhone is and the secret to use it. |
-| `spend.jsonl` | What each request cost, by the estimate of the app. Delete it to start the budget again. While it cannot be read, nothing is asked for, unless `budget_usd` is 0. |
+| `spend.jsonl` | What each request cost, by the estimate of the app. Delete it to start the budget again. While it cannot be read, nothing is asked for and it does not listen, unless `budget_usd` is 0. |
 | `idle.json` (Windows) | When you last touched the mouse or the keyboard, so that the app still knows it when it opens again. |
 | `logs/` | Technical logs: times, sizes, positions on the screen, the shortcuts that it presses and the names of the apps that it opens. They never contain what you say, type or see. |
