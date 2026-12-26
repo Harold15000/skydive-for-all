@@ -19,6 +19,12 @@ struct Doing: Codable, Hashable {
     /// What was stopped can go on.
     var resumable = false
 
+    /// What the person has said, if that is what there is to read: the engine puts it in quotes.
+    var quoted: String? {
+        guard let detail, detail.count > 2, let first = detail.first, "“«".contains(first), let last = detail.last, "”»".contains(last) else { return nil }
+        return String(detail.dropFirst().dropLast())
+    }
+
     /// With what fits in an activity: iOS takes 4 KB in all.
     var short: Doing {
         var short = self

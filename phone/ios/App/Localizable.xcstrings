@@ -131,12 +131,12 @@
         }
       }
     },
-    "Hold and talk" : {
+    "Hold the drop and talk." : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mantén y habla"
+            "value" : "Mantén pulsada la gota y habla."
           }
         }
       }
@@ -201,12 +201,22 @@
         }
       }
     },
-    "It only hears you while you hold the button, except in hands-free." : {
+    "It neither keeps new recipes nor uses any. The advice it gave itself still counts." : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Solo oye mientras mantienes el botón, salvo en manos libres."
+            "value" : "Ni guarda recetas nuevas ni usa ninguna. Los consejos que se ha dado siguen valiendo."
+          }
+        }
+      }
+    },
+    "It only hears you while you hold the drop, except in hands-free." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solo oye mientras mantienes la gota, salvo en manos libres."
           }
         }
       }
@@ -247,6 +257,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Aprendido aquí"
+          }
+        }
+      }
+    },
+    "Let go when you finish" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Suelta cuando termines"
           }
         }
       }
@@ -301,6 +321,16 @@
         }
       }
     },
+    "Missing" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Falta"
+          }
+        }
+      }
+    },
     "Names it should recognize" : {
       "localizations" : {
         "es" : {
@@ -347,16 +377,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Abrir o mirar bancos, carteras y gestores de contraseñas."
-          }
-        }
-      }
-    },
-    "OpenAI" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "OpenAI"
           }
         }
       }
@@ -431,12 +451,12 @@
         }
       }
     },
-    "Spent since the beginning" : {
+    "Spent on OpenAI" : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Gastado desde el principio"
+            "value" : "Gastado en OpenAI"
           }
         }
       }
@@ -521,16 +541,6 @@
         }
       }
     },
-    "Turned off, it neither keeps new recipes nor uses any. The advice it gave itself still counts." : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Apagado, ni guarda recetas nuevas ni usa ninguna. Los consejos que se ha dado siguen valiendo."
-          }
-        }
-      }
-    },
     "Type a task…" : {
       "localizations" : {
         "es" : {
@@ -607,16 +617,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Lo que nunca hace"
-          }
-        }
-      }
-    },
-    "What it spends on OpenAI" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Lo que gasta en OpenAI"
           }
         }
       }

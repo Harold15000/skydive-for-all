@@ -7,27 +7,26 @@ struct Activities: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: DoingAttributes.self) { context in
             HStack(spacing: 14) {
-                Helmet(doing: context.doing).frame(width: 56, height: 56)
+                Sign(pose: Pose(context.doing.face), size: 57)
                 Said(doing: context.doing)
-                Spacer(minLength: 0)
                 StopButton(doing: context.doing)
             }
             .padding(16)
-            .activityBackgroundTint(.ink)
-            .activitySystemActionForegroundColor(.white)
+            .activityBackgroundTint(Color.card)
+            .activitySystemActionForegroundColor(Color.ink)
         } dynamicIsland: { context in
             DynamicIsland {
-                DynamicIslandExpandedRegion(.leading) { Helmet(doing: context.doing).frame(width: 56, height: 56) }
-                DynamicIslandExpandedRegion(.center) { Said(doing: context.doing) }
-                DynamicIslandExpandedRegion(.trailing) { StopButton(doing: context.doing) }
+                DynamicIslandExpandedRegion(.leading) { Sign(pose: Pose(context.doing.face), size: 57) }
+                DynamicIslandExpandedRegion(.center) { Said(doing: context.doing).padding(.horizontal, 6) }
+                DynamicIslandExpandedRegion(.trailing) { StopButton(doing: context.doing).frame(minHeight: 57) }
             } compactLeading: {
-                StillHelmet()
+                Still()
             } compactTrailing: {
-                EmptyView()
+                Listens(doing: context.doing)
             } minimal: {
-                StillHelmet()
+                Still()
             }
-            .keylineTint(.teal)
+            .keylineTint(Color.sky)
         }
     }
 }
@@ -40,21 +39,22 @@ private extension ActivityViewContext<DoingAttributes> {
     }
 }
 
-private struct Helmet: View {
-    let doing: Doing
-
+/// The small form of the island never changes while it works, and iOS does not fade it into itself each time that there is something to tell: it is on
+/// the screen that the engine looks at, and each picture that is different takes work.
+private struct Still: View {
     var body: some View {
-        Image(.pilot).resizable().scaledToFit()
-            .overlay { Eyes(doing.face).fill(doing.tone.light) }
-            .accessibilityHidden(true)
+        Sign(pose: .rest, size: 31).contentTransition(.identity)
     }
 }
 
-/// The small form of the island never changes, and iOS does not fade it into itself each time that there is something to tell: it is on the screen
-/// that the engine looks at, and each picture that is different takes work.
-private struct StillHelmet: View {
+/// Whoever talks to it from another app sees whether it hears them. It moves no more than the drop.
+private struct Listens: View {
+    let doing: Doing
+
     var body: some View {
-        Helmet(doing: Doing()).contentTransition(.identity)
+        if doing.face == .listening {
+            Image(systemName: "waveform").foregroundStyle(Color.sky).contentTransition(.identity).accessibilityLabel(doing.title)
+        }
     }
 }
 
@@ -62,11 +62,10 @@ private struct Said: View {
     let doing: Doing
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 1) {
             Text(doing.title).font(.headline)
-            if let detail = doing.detail { Text(detail).font(.subheadline).foregroundStyle(.white.opacity(0.8)).lineLimit(4) }
+            if let detail = doing.detail { Text(detail).font(.subheadline).foregroundStyle(.secondary).lineLimit(4) }
         }
-        .foregroundStyle(.white)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
@@ -76,10 +75,11 @@ private struct StopButton: View {
 
     var body: some View {
         if doing.active || doing.handsFree {
-            Button(intent: StopIntent()) { Image(systemName: "stop.fill").font(.title3).padding(6) }
-                .buttonBorderShape(.circle)
-                .tint(.teal)
-                .accessibilityLabel("Stop")
+            Button(intent: StopIntent()) {
+                RoundedRectangle(cornerRadius: 2.5).frame(width: 14, height: 14).frame(width: 44, height: 44).background(.fill.secondary, in: .circle)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Stop")
         }
     }
 }
