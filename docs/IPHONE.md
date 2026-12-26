@@ -96,7 +96,8 @@ free account, every seven days.
    not stop it: with them open it neither looks nor touches, and once you close them it can go on. With the iPhone locked, only how it
    goes can be read, not what you said or what it answers.
 4. With *Hands-free* it goes on listening when you leave it, and iOS shows its orange dot all that time. Say *stop* and what it is doing
-   stops. The button stops that first and, when it is doing nothing, the listening. A call turns it off, and it says so.
+   stops. The button stops that first and, when it is doing nothing, the listening. A call turns it off, and it says so: what you were
+   saying then does not count, and what you had already asked for goes on.
 
    You do not have to open it to talk to it. *Talk to Skydive* listens where you are, stops by itself when you finish, and acts on what you
    were looking at; ask for it again to finish sooner. Where iOS does not let it listen from there, it opens and hears it there. Put it on the
