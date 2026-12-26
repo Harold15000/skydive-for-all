@@ -4,10 +4,10 @@
 
 - **A new look.** The capsule is now a drop of light on white paper, or on dark if your system is dark. With nothing to tell you
   it is only the drop, and it opens when there is something to say or when you point at it. Its light says what is going on: it
-  breathes when it is ready, fills with your voice, goes round while it thinks, presses when it acts, fills with light when it is
-  done and nearly goes out when it fails. The settings have the same drop, their tabs at the side and one button that says what it
-  does. What it draws is blue with a white edge; a colour that you had chosen stays. The icons are new on the three systems, and
-  Pilot, the robot, has retired.
+  breathes when it is ready, fills with your voice whenever the microphone is open, goes round while it thinks, presses when it
+  acts, fills with light when it is done and nearly goes out when it fails. The settings have the same drop, their tabs at the side
+  and one button that says what it does. What it draws is blue with a white edge; a colour that you had chosen stays. The icons are
+  new on the three systems, and Pilot, the robot, has retired.
 - **It can drive an iPhone**, new: tried on the simulator, not yet on a real iPhone. Say it to your Mac, with the phone on its
   cable, or to the iPhone itself, with an app of its own that goes away and works in the other apps without a cable or a computer.
   The Dynamic Island shows what it is doing, and a touch on it stops it. You can talk to it from the Action button, two taps on the
@@ -44,7 +44,7 @@
 - **It leaves the same password managers alone on the three systems.** On a Mac it acted on KeePassXC, Proton Pass, NordPass, Enpass
   and Keeper, and on Linux, on KeePass, NordPass and Enpass.
 - **The capsule steps aside** for a click on what is under it: now on a Mac too, and also when the app is guiding you and the click
-  is yours.
+  is yours. On Linux, a word as long as a page does not freeze it any more.
 - On a Mac, a click waits for the menu that Esc or the click before it has closed. macOS does not make the app sleep while it is
   open; the Mac itself sleeps as always.
 - Building it needs Rust 1.88.

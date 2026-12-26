@@ -109,7 +109,7 @@ removes its marks. If it does not notice that you did a step, tell it.
 ### The drop
 
 When it has nothing to tell you, the capsule is only a drop. Its light tells you what is going on, so you do not have to read
-anything.
+anything. While the microphone is open, it moves with your voice, whatever else it is telling you.
 
 <p align="center"><img src="docs/images/states.png" alt="The drop when it is ready, listening, thinking, working, done, failed and paused." width="860"></p>
 
