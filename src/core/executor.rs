@@ -1111,7 +1111,7 @@ where it should be",
         while now_ms() < deadline {
             if let Some(latest) = self.latest(&before).filter(|f| f.id != checked) {
                 checked = latest.id;
-                if latest.differs_out_of(&before, &[self.own_then(), self.own_windows()].concat()) {
+                if latest.differs_materially(&before) && latest.differs_out_of(&before, &self.own_in(&latest)) {
                     changed = true;
                     break;
                 }
@@ -1951,7 +1951,7 @@ mod tests {
     use crate::core::screen::{Bgra, SIGNATURE_CELLS};
     use crate::core::testkit;
     use std::sync::Mutex;
-    use std::sync::atomic::Ordering;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
     fn splits_text_like_ovc() {
@@ -2004,6 +2004,8 @@ mod tests {
         asked: Mutex<Vec<Opening>>,
         /// Where the capsule goes when it steps aside. None: there is no capsule.
         aside: Mutex<Option<Rect>>,
+        /// How many times it was asked for its windows.
+        looks: AtomicUsize,
     }
 
     const CAPSULE: u64 = 9;
@@ -2034,6 +2036,7 @@ mod tests {
             Some(if pid == 9 { "keepassxc".into() } else { "notepad".into() })
         }
         fn windows(&self) -> Vec<WindowStamp> {
+            self.looks.fetch_add(1, Ordering::SeqCst);
             self.windows.lock().unwrap().clone()
         }
         fn owns_keyboard(&self) -> bool {
@@ -2089,6 +2092,7 @@ mod tests {
             opens: opens.iter().map(|s| s.to_string()).collect(),
             asked: Mutex::new(Vec::new()),
             aside: Mutex::default(),
+            looks: AtomicUsize::new(0),
         });
         let recorder = Arc::new(Recorder::default());
         let gate = Arc::new(Gate::new());
@@ -2117,18 +2121,23 @@ mod tests {
         (Executor::new(recorder.clone(), gate, desktop.clone(), frames.clone(), Os::Windows), recorder, desktop, ctx, frames)
     }
 
-    /// Regression test: a key went out as soon as the app said that it was writing, before the folder that it was for had opened.
+    /// Regression test: a key went out as soon as the app said that it was writing, before the folder that it was for had opened. Where
+    /// the captures do not have the app, what changes there is the folder.
     #[test]
     fn what_the_app_says_of_itself_is_not_what_a_double_click_opens() {
-        let (mut exec, _, frames, mut ctx, desktop) = setup_with(7, &[]);
-        let nothing = Rect::new(0.0, 0.0, 0.0, 0.0);
-        show_capsule(&frames, &desktop, CLOSED, nothing);
-        ctx.frame = frames.0.lock().unwrap().clone().unwrap();
-        ctx.windows = Arc::new(desktop.windows());
-        assert!(exec.perform(&Step::parse("click 100 150 double").unwrap(), &ctx).ran());
-        show_capsule(&frames, &desktop, OPEN, nothing);
-        assert!(exec.perform(&Step::parse("key ctrl+v").unwrap(), &ctx).ran());
-        assert!(exec.open_wait.is_some_and(|(changed, ms)| !changed && ms >= 900.0), "{:?}", exec.open_wait);
+        for is_captured in [true, false] {
+            let (mut exec, _, frames, mut ctx, desktop) = setup_with(7, &[]);
+            exec.drawn = Box::new(move |_| is_captured.then(Vec::new));
+            let nothing = Rect::new(0.0, 0.0, 0.0, 0.0);
+            show_capsule(&frames, &desktop, CLOSED, nothing);
+            ctx.frame = frames.0.lock().unwrap().clone().unwrap();
+            ctx.windows = Arc::new(desktop.windows());
+            assert!(exec.perform(&Step::parse("click 100 150 double").unwrap(), &ctx).ran());
+            show_capsule(&frames, &desktop, OPEN, nothing);
+            assert!(exec.perform(&Step::parse("key ctrl+v").unwrap(), &ctx).ran());
+            let (has_opened, ms) = exec.open_wait.unwrap();
+            assert_eq!((has_opened, ms < 900.0), (!is_captured, !is_captured), "{ms}");
+        }
     }
 
     /// The model looks again: these are the windows, and the app in front, that its new image shows.
@@ -3001,6 +3010,7 @@ mod tests {
         let (nothing, dialog) = (Rect::new(0.0, 0.0, 0.0, 0.0), Rect::new(250.0, 100.0, 100.0, 60.0));
         for (from, to) in [(CLOSED, OPEN), (OPEN, CLOSED)] {
             let (mut exec, _, frames, mut ctx, desktop) = setup_with(7, &[]);
+            exec.drawn = Box::new(|_| Some(vec![]));
             show_capsule(&frames, &desktop, from, nothing);
             ctx.frame = frames.0.lock().unwrap().clone().unwrap();
             ctx.windows = Arc::new(desktop.windows());
@@ -3023,6 +3033,44 @@ mod tests {
             // What comes up in the page meanwhile does end it.
             assert_eq!(wait(&mut exec, vec![(50.0, from, dialog)]), (true, false), "{from:?}");
         }
+    }
+
+    /// Regression test: in the systems whose captures do not have the app, what the page showed under the capsule was taken for something
+    /// that the app said, and the key that came after the wait went out before the model had seen it.
+    #[test]
+    fn what_comes_up_under_the_capsule_ends_a_wait_where_the_captures_do_not_have_it() {
+        let (mut exec, _, frames, mut ctx, desktop) = setup_with(7, &[]);
+        desktop.windows.lock().unwrap().insert(0, capsule(OPEN));
+        ctx.windows = Arc::new(desktop.windows());
+        let page = frames.clone();
+        let painting = std::thread::spawn(move || {
+            sleep_ms(50.0);
+            show(&page, OPEN);
+        });
+        assert!(exec.perform(&Step::parse("wait 500").unwrap(), &ctx).ran());
+        painting.join().unwrap();
+        assert!(exec.woke_early);
+    }
+
+    /// The drop moves while it says something, and with each of its images the desktop was asked for all its windows.
+    #[test]
+    fn a_wait_asks_for_the_windows_only_when_it_does_not_know_what_has_changed() {
+        let (mut exec, _, frames, mut ctx, desktop) = setup_with(7, &[]);
+        exec.drawn = Box::new(|_| Some(vec![]));
+        let nothing = Rect::new(0.0, 0.0, 0.0, 0.0);
+        show_capsule(&frames, &desktop, CLOSED, nothing);
+        ctx.frame = frames.0.lock().unwrap().clone().unwrap();
+        ctx.windows = Arc::new(desktop.windows());
+        let asked = desktop.looks.load(Ordering::SeqCst);
+        let (page, shown) = (frames.clone(), desktop.clone());
+        let painting = std::thread::spawn(move || (0..15).for_each(|_| {
+            sleep_ms(20.0);
+            show_capsule(&page, &shown, OPEN, nothing);
+        }));
+        assert!(exec.perform(&Step::parse("wait 500").unwrap(), &ctx).ran());
+        painting.join().unwrap();
+        let asked = desktop.looks.load(Ordering::SeqCst) - asked;
+        assert!(!exec.woke_early && asked <= 3, "{asked}");
     }
 
     /// From now on the screen is grey, with something dark there.

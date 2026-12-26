@@ -2507,7 +2507,9 @@ have changed things since, so only the new image counts. Never repeat what was s
         }
         // A scroll that moved nothing is how the model knows it reached the end.
         if let Some((old, then)) = s.scrolled_from.take().filter(|(old, _)| is_of(&old.geometry.display)) {
-            let own: Vec<Rect> = then.iter().chain(windows.iter()).filter(|w| w.is_own).map(|w| w.bounds).collect();
+            // Where the captures do not have the app, what changes under it is of the page.
+            let is_captured = self.marks.in_captures();
+            let own: Vec<Rect> = then.iter().chain(windows.iter()).filter(|w| is_captured && w.is_own).map(|w| w.bounds).collect();
             if !old.signature.is_empty() && !frame.signature.is_empty() && !frame.differs_out_of(&old, &own) {
                 focus_text += " The screen did not change after your last scroll: you may be at the end of it.";
             }
@@ -3300,9 +3302,13 @@ have changed things since, so only the new image counts. Never repeat what was s
                 let now = now_ms();
                 let is_only = commands == 1 && outcome.ran();
                 let pixel = step.coordinates().first().copied();
+                let is_captured = self.marks.in_captures();
                 pacing.click = exec.before_click.clone().zip(pixel).filter(|_| is_only).map(|(before, pixel)| {
                     let (then, desktop) = (exec.own_then(), self.desktop.clone());
                     let own = move || {
+                        if !is_captured {
+                            return vec![];
+                        }
                         let windows = desktop.windows();
                         then.iter().copied().chain(windows.iter().filter(|w| w.is_own).map(|w| w.bounds)).collect()
                     };

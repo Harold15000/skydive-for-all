@@ -498,6 +498,8 @@ pub fn settled(
     stop: &dyn Fn() -> bool,
 ) -> Option<Arc<Frame>> {
     let mut result: Option<Arc<Frame>> = None;
+    // The last image that was judged. To judge it again would be to ask again where the windows of the app are.
+    let mut judged = None;
     while frames.checked_at() < time && now_ms() < time + timeout {
         let checked = frames.checked_at();
         if let (Some(click), Some(now)) = (click, frames.latest()) {
@@ -506,7 +508,8 @@ pub fn settled(
                     return Some(now);
                 }
             }
-            if result.as_ref().is_none_or(|r| now.differs_materially(r)) {
+            if judged != Some(now.id) && result.as_ref().is_none_or(|r| now.differs_materially(r)) {
+                judged = Some(now.id);
                 result = if click.shows_in(&now) { Some(now) } else { None };
             }
         }
@@ -587,7 +590,7 @@ pub struct ClickResult {
     pub before: Arc<Frame>,
     pub pixel: Point,
     pub at: f64,
-    /// Where the windows of the app are and were. What it says of itself is no result, and some captures have it.
+    /// Where the windows of the app are and were, if the captures have them. What it says of itself is no result.
     pub own: Arc<dyn Fn() -> Vec<Rect> + Send + Sync>,
 }
 
@@ -769,6 +772,34 @@ mod tests {
         assert!(click.shows_in(&c));
         own.lock().unwrap().push(far);
         assert!(!click.shows_in(&c));
+    }
+
+    /// While there was no result, the same image was judged again every 5 ms, and the desktop was asked for all its windows each time.
+    #[test]
+    fn an_image_is_judged_once_for_the_result_of_a_click() {
+        struct Behind(Arc<Frame>);
+        impl FrameSource for Behind {
+            fn latest(&self) -> Option<Arc<Frame>> {
+                Some(self.0.clone())
+            }
+            fn checked_at(&self) -> f64 {
+                0.0
+            }
+        }
+        let (display, far) = (Rect::new(0.0, 0.0, 1280.0, 800.0), Rect::new(0.0, 0.0, 300.0, 200.0));
+        let before = Arc::new(Frame::from_image(Bgra::filled(1280, 800, 0, 0, 0), display, 1.0));
+        let mut image = before.image.clone();
+        [Rect::new(612.0, 386.0, 56.0, 28.0), far].into_iter().for_each(|lit| image.fill_rect(lit, 255, 255, 255));
+        let now = Behind(Arc::new(Frame::from_image(image, display, 10.0)));
+        let asked = Arc::new(std::sync::Mutex::new(0));
+        let count = asked.clone();
+        let own = Arc::new(move || {
+            *count.lock().unwrap() += 1;
+            vec![far]
+        });
+        let click = ClickResult { before, pixel: Point::new(640.0, 400.0), at: 5.0, own };
+        settled(&now, now_ms(), Some(&click), 100.0, &|| false);
+        assert_eq!(*asked.lock().unwrap(), 1);
     }
 
     #[test]

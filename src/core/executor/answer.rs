@@ -283,18 +283,38 @@ impl Executor {
         then.chain(self.own_windows()).map(|w| frame.cells_under(&w)).collect()
     }
 
-    /// Whether two images are different, out of what moves on its own and of the windows of the app, as they are and as they have been:
-    /// `own` has the ones that are known, and gets the ones of now. It only asks for them when something has changed.
+    /// Whether the captures of this screen have what the app paints: its marks and its windows, which are in them in the same systems.
+    /// Where they are not, what changes under them is of the page.
+    fn is_captured(&self, frame: &Frame) -> bool {
+        (self.drawn)(frame.geometry.display).is_some()
+    }
+
+    /// The windows of the app that this image can have, as they are now and as they were by the last thing that was sent.
+    pub(super) fn own_in(&self, frame: &Frame) -> Vec<Rect> {
+        if self.is_captured(frame) { [self.own_then(), self.own_windows()].concat() } else { vec![] }
+    }
+
+    /// Whether two images are different, out of what moves on its own and of the windows of the app that they have, as they are and as
+    /// they have been: `own` has the ones that are known, and gets the ones of now if those do not account for what has changed.
     pub(super) fn is_different(&self, before: &Frame, now: &Frame, own: &mut Vec<Rect>) -> bool {
         let moving = self.moving_since(before);
         if moving.changed_still(before, now) < MATERIAL_CELLS {
             return false;
         }
+        if !self.is_captured(now) {
+            return true;
+        }
+        let differs_out_of = |own: &[Rect]| {
+            let earlier = self.sent.iter().flat_map(|s| &s.own);
+            let places: Vec<Rect> = earlier.chain(own).map(|w| now.cells_under(w)).collect();
+            Self::cells_but(&moving, before, now, &places).count() >= MATERIAL_CELLS
+        };
+        if !differs_out_of(own) {
+            return false;
+        }
         let new: Vec<Rect> = self.own_windows().into_iter().filter(|w| !own.contains(w)).collect();
         own.extend(new);
-        let earlier = self.sent.iter().flat_map(|s| &s.own);
-        let places: Vec<Rect> = earlier.chain(own.iter()).map(|w| now.cells_under(w)).collect();
-        Self::cells_but(&moving, before, now, &places).count() >= MATERIAL_CELLS
+        differs_out_of(own)
     }
 
     /// What the app draws covers this in this image, as it is now and as it has been since the last thing that was sent.
