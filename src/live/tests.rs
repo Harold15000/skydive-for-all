@@ -204,16 +204,57 @@ fn what_is_forgotten_does_not_come_back_with_the_app() {
     assert!(!a.live.forget_asked());
 }
 
+/// What was asked of the computer and what was asked of a phone are in two folders, and whoever makes the app forget it means both.
+#[test]
+fn what_is_forgotten_is_of_the_computer_and_of_the_phone() {
+    let a = app("both", "voice_languages = es\n", Some("one"));
+    let phone = a.data.join("phone");
+    let both = [a.data.join(ASKED), phone.join(ASKED)];
+    let write = || {
+        std::fs::create_dir_all(&phone).unwrap();
+        both.iter().for_each(|file| std::fs::write(file, "[]").unwrap());
+    };
+    write();
+    assert!(a.live.forget_asked());
+    assert!(both.iter().all(|file| !file.exists()));
+    // Nor is it kept with the memory turned off.
+    write();
+    a.live.keep("memory", "no").unwrap();
+    assert!(a.live.wait(5000.0));
+    assert!(both.iter().all(|file| !file.exists()));
+    // Something keeps that of the phone on the disk: whoever asked has to know.
+    std::fs::create_dir(&both[1]).unwrap();
+    assert!(!a.live.forget_asked());
+    std::fs::remove_dir_all(&phone).unwrap();
+    assert!(a.live.forget_asked(), "no phone has been driven");
+    // Without the folder where it is, nobody knows what there is.
+    std::fs::remove_dir_all(&a.data).unwrap();
+    assert!(!a.live.forget_asked());
+}
+
+/// It was turned off by hand with the app closed, or in one of before that only emptied its own.
+#[test]
+fn an_app_that_starts_with_the_memory_off_leaves_nothing_of_either_on_the_disk() {
+    let data = std::env::temp_dir().join(format!("skydive-live-starts-off-{}", std::process::id()));
+    let both = [data.join(ASKED), data.join("phone").join(ASKED)];
+    let a = starting("starts-off", "memory = no\n", None, "", |_| {
+        std::fs::create_dir_all(data.join("phone")).unwrap();
+        both.iter().for_each(|file| std::fs::write(file, "[]").unwrap());
+    });
+    assert_eq!(a.data, data);
+    assert!(both.iter().all(|file| !file.exists()));
+}
+
 /// With a phone, what is learned is not next to the settings: there is what was learned with the computer.
 #[test]
-fn what_is_forgotten_is_only_of_what_is_driven_now() {
+fn what_is_kept_of_a_phone_has_its_own_folder() {
     let a = starting("driven", "voice_languages = es\n", Some("one"), "phone", |_| {});
     let kept = a.data.join("phone");
     for folder in [&a.data, &kept] {
         std::fs::write(folder.join(ASKED), "[]").unwrap();
     }
     assert!(a.live.forget_asked());
-    assert!(!kept.join(ASKED).exists() && a.data.join(ASKED).exists());
+    assert!(!kept.join(ASKED).exists() && !a.data.join(ASKED).exists());
     // The window of the settings takes the recipes out of here, and everything else is where it was.
     assert_eq!((a.live.data(), a.live.settings()), (kept.as_path(), a.data.as_path()));
     a.live.keep("budget_usd", "3.5").unwrap();

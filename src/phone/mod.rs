@@ -166,6 +166,11 @@ pub fn folder(data: &Path) -> Result<PathBuf, String> {
     Ok(folder)
 }
 
+/// Where what was asked is kept, with the computer and with a phone: whoever makes the app forget it, or keep nothing, means both.
+pub fn asked(data: &Path) -> [PathBuf; 2] {
+    [data.to_path_buf(), data.join(FOLDER)].map(|folder| folder.join(crate::live::ASKED))
+}
+
 /// What the core takes the system that is driven for: a phone, for a Mac, whose shortcuts and names of apps it has.
 pub fn system(own: Os) -> Os {
     if os::is_phone() { Os::Mac } else { own }

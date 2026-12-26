@@ -6,6 +6,7 @@ pub mod parts;
 mod pen;
 pub mod switch;
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, TryLockError};
 use std::thread::JoinHandle;
@@ -133,6 +134,15 @@ pub struct Live {
     panel: OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
+/// What was asked leaves the disk, of the computer and of a phone. False if any of it can still be there: if it cannot be deleted, or if there is
+/// not even the folder where it has to be.
+fn leaves_the_disk(settings: &Path) -> bool {
+    let is_there = |file: &PathBuf| std::fs::remove_file(file).is_err_and(|e| e.kind() != ErrorKind::NotFound);
+    // Both, whatever happens with the first one.
+    let left = crate::phone::asked(settings).iter().filter(|file| is_there(file)).count();
+    left == 0 && settings.is_dir()
+}
+
 impl Live {
     /// From here on the settings can change. The app has already started with the ones of `setup`.
     pub fn start(setup: Setup) -> Result<Arc<Live>, String> {
@@ -145,6 +155,10 @@ impl Live {
         let text = config::read_text(&settings).ok().flatten().unwrap_or_default();
         let now = Arc::new(config.clone());
         config::set_current(now.clone());
+        if !config.memory {
+            // The memory only has what was asked of what is driven now.
+            leaves_the_disk(&settings);
+        }
         let live = Arc::new(Live {
             settings,
             data,
@@ -331,11 +345,10 @@ impl Live {
         Ok(())
     }
 
-    /// Forgets what the user has asked: a task left half way does not go on, and nothing is learned from any. False if it is
-    /// still on the disk, and then it stays here too: it would be back the next time.
+    /// Forgets what the user has asked, of the computer and of a phone: a task left half way does not go on, and nothing is learned from any.
+    /// False if some of it is still on the disk, and then it stays here too: it would be back the next time.
     pub fn forget_asked(&self) -> bool {
-        let file = self.data.join(ASKED);
-        if std::fs::remove_file(&file).is_err() && file.exists() {
+        if !leaves_the_disk(&self.settings) {
             return false;
         }
         self.memory.conversation.clear();
@@ -344,7 +357,7 @@ impl Live {
         // away in their place.
         self.switch.none_waits();
         self.cut_learning();
-        !file.exists()
+        leaves_the_disk(&self.settings)
     }
 
     /// Nothing is learned any more from what was asked until now: what the user makes it forget would come back with it.
@@ -443,6 +456,9 @@ impl Live {
         if now.memory != was.memory {
             // Turned off, what was asked leaves the disk too.
             self.memory.start(now.memory);
+            if !now.memory {
+                leaves_the_disk(&self.settings);
+            }
         }
         if now.spoken != was.spoken {
             (self.system.languages)(now.spoken.clone());
