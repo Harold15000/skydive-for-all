@@ -613,13 +613,12 @@
    ],
    "app": "WhatsApp",
    "steps": [
-    "open_app WhatsApp",
-    "in Chats, at the bottom, click the search bar, type {name}, wait 1000",
-    "click {name} under Chats or Contacts, wait 1000; the user is You (Tú)",
-    "read the name on top; click the text field at the bottom, type {text}",
-    "click Send (Enviar), the green arrow next to it"
+    "with a number that has its country: open_app WhatsApp https://wa.me/{number}?text={text}",
+    "else: open_app WhatsApp",
+    "click the search bar, type {name}, wait 1000; click {name} under Chats or Contacts",
+    "read the name on top; if the text is not there, click the field at the bottom, type {text}",
+    "click Send (Enviar), the green arrow"
    ],
-   "avoid": ["the results under Messages: other chats"],
    "tested": "app",
    "sources": [
     "https://faq.whatsapp.com/1131773267485499/?cms_platform=iphone",
@@ -1200,13 +1199,12 @@
    ],
    "app": "Telegram",
    "steps": [
-    "open_app Telegram",
-    "in Chats, click Search (Buscar) on top, type {name}, wait 1500",
-    "click {name}, not one of Global Search (Búsqueda global), wait 1000",
-    "read the name on top; click Message (Mensaje) at the bottom, type {text}",
+    "with a @user: open_app Telegram https://t.me/{user}?text={text}",
+    "else: open_app Telegram",
+    "click Search (Buscar) on top, type {name}, wait 1500; click {name}, not one of Global Search",
+    "read the name on top; if the text is not there, click Message (Mensaje) at the bottom, type {text}",
     "click Send (Enviar), the arrow at its right"
    ],
-   "avoid": ["Send media (Enviar multimedia), the paper clip: it attaches"],
    "tested": "app",
    "sources": [
     "https://telegram.org/faq",
@@ -1820,13 +1818,12 @@
    ],
    "app": "Instagram",
    "steps": [
-    "open_app Instagram",
-    "click Messages (Mensajes) at the bottom",
-    "click Compose (Escribir) at the top right; type {name}, wait 1500",
-    "click {name}, and Chat if it comes up",
-    "read the name on top; click Message… (Envía un mensaje…) at the bottom, type {text}, and click Send (Enviar)"
+    "with a @user: open_app Instagram https://ig.me/m/{user}",
+    "else: open_app Instagram",
+    "click Messages (Mensajes), Compose (Escribir), type {name}, wait 1500, click {name}, and Chat if it comes up",
+    "read the name on top; click the box at the bottom, type {text}, and click Send (Enviar)"
    ],
-   "avoid": ["the magnifying glass by Send: it sends it with an effect"],
+   "avoid": ["the magnifying glass by Send: it adds an effect"],
    "tested": "app",
    "sources": [
     "https://help.instagram.com/155540431448273/?cms_platform=iphone-app",
@@ -3155,10 +3152,10 @@
    ],
    "app": "X, Threads",
    "steps": [
-    "open_app X or Threads, the one that they say",
-    "click the button to post: in X, the round one at the bottom right; in Threads, the + at the bottom, wait 1000",
-    "type {text}: the box already has the keyboard",
-    "read it, and click Post (Publicar)"
+    "open_app X https://x.com/intent/post?text={text}, or Threads https://www.threads.com/intent/post?text={text}",
+    "else: open_app",
+    "click the button to post at the bottom, wait 1000, type {text}",
+    "read what is written, and click Post (Publicar)"
    ],
    "tested": "app",
    "sources": [
@@ -3680,8 +3677,9 @@
    ],
    "app": "YouTube",
    "steps": [
-    "open_app YouTube",
-    "click the magnifying glass on top, Search (Buscar), type {words}\\n, wait 2500",
+    "open_app YouTube https://www.youtube.com/results?search_query={words}",
+    "else: open_app YouTube",
+    "click the magnifying glass on top, type {words}\\n, wait 2500",
     "click the title of the right video, not one marked Sponsored (Patrocinado), wait 3000: it plays by itself"
    ],
    "avoid": ["clicking the video once it plays: that pauses it or hides it"],
@@ -4008,9 +4006,9 @@
    ],
    "app": "Spotify",
    "steps": [
-    "open_app Spotify",
-    "click Search (Buscar) at the bottom, wait 1000",
-    "click the box on top, type {song}, wait 2000",
+    "open_app Spotify https://open.spotify.com/search/{song}",
+    "else: open_app Spotify",
+    "click Search (Buscar) at the bottom and the box on top, type {song}, wait 2000",
     "click the song in the list: it begins at once; of an artist, an album or a list, the green button of its page",
     "the bar above the tabs says what plays: with the pause sign in it, it is done"
    ],
@@ -4341,11 +4339,11 @@
    ],
    "app": "Netflix, Prime Video, HBO Max, Disney+",
    "steps": [
-    "open_app the one that they say",
-    "if it asks who is watching, click the first profile",
-    "click the magnifying glass, Search (Buscar), at the bottom or on top",
-    "click the box on top, type {title}, wait 2500",
-    "to watch it, click its cover and then Play (Reproducir)"
+    "open_app Netflix https://www.netflix.com/search?q={title}, or Prime Video https://www.primevideo.com/search?phrase={title}",
+    "else: open_app",
+    "who watches: the first profile",
+    "click the magnifying glass and the box on top, type {title}, wait 2500",
+    "to watch it: Play (Reproducir)"
    ],
    "tested": "app",
    "sources": [
@@ -4690,9 +4688,9 @@
    ],
    "app": "TikTok, Instagram, Facebook, X, LinkedIn",
    "steps": [
-    "open_app the one that they say",
-    "click the magnifying glass, Search (Buscar), at the bottom or on top",
-    "click the box on top, type {thing}\\n, wait 2500",
+    "open_app X https://x.com/search?q={thing}, or Facebook https://www.facebook.com/search/top?q={thing}",
+    "else: open_app",
+    "click the magnifying glass and the box on top, type {thing}\\n, wait 2500",
     "for a person: Accounts, People or Users (Cuentas, Personas, Usuarios)"
    ],
    "tested": "app",
@@ -5219,10 +5217,12 @@
    ],
    "app": "Amazon, Wallapop, Vinted, Temu",
    "steps": [
-    "open_app the one that they say",
-    "click the search box on top, type {thing}\\n, wait 2500",
-    "a price or an order: Filters (Filtros), and then Apply or Show results (Aplicar, Ver resultados)",
-    "the first ones can be adverts: Sponsored (Patrocinado)"
+    "open_app Amazon https://www.amazon.es/s?k={thing}, or Vinted https://www.vinted.es/catalog?search_text={thing}",
+    "open_app Wallapop https://es.wallapop.com/search?keywords={thing}",
+    "with a price, &max_sale_price={euros}",
+    "else: open_app",
+    "click the box on top, type {thing}\\n",
+    "the first can be adverts"
    ],
    "tested": "app",
    "sources": [
@@ -5756,11 +5756,12 @@
    ],
    "app": "Google Maps, Waze",
    "steps": [
-    "open_app the one that they say",
-    "click the search box, type {place}\\n, wait 2500; of a list, click the right one",
-    "click Directions (Cómo llegar); in Waze, View routes (Ver rutas)",
-    "by bus, on foot or by bike: the icons on top",
-    "only to leave now: Start (Iniciar); in Waze, Go now (Ir ahora)"
+    "open_app Google Maps https://www.google.com/maps/dir/?api=1&destination={place}&travelmode=driving (or transit, walking)",
+    "open_app Waze https://waze.com/ul?q={place}",
+    "else: open_app",
+    "click the search box, type {place}\\n",
+    "Directions (Cómo llegar), View routes (Ver rutas)",
+    "to leave now: Start (Iniciar, Ir ahora)"
    ],
    "tested": "app",
    "sources": [
@@ -6620,7 +6621,8 @@
    ],
    "app": "Google, Chrome",
    "steps": [
-    "open_app Google, or Chrome if they say it",
+    "open_app Google https://www.google.com/search?q={thing}",
+    "else, and in Chrome: open_app",
     "click the box on top, type {thing}\\n, wait 2500",
     "to go to a page, click its title, not one marked Sponsored (Patrocinado)",
     "if they ask something, answer with what it says there"
