@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use super::brain::context::Context;
+use super::os::is_phone;
 
 pub const LESSONS_LIMIT: usize = 4000;
 pub const LESSON_LIMIT: usize = 300;
@@ -24,7 +25,7 @@ pub enum Learned {
 pub struct Lessons {
     path: Option<PathBuf>,
     state: Mutex<State>,
-    /// What the user brings of their own, with its settings in the same folder.
+    /// What the user brings of their own, with its settings.
     pub context: Arc<Context>,
 }
 
@@ -59,7 +60,11 @@ impl Lessons {
     pub fn load(path: PathBuf) -> Lessons {
         let seen = modified(&path);
         let items = parse(&std::fs::read_to_string(&path).unwrap_or_default());
-        let context = Context::new(path.parent().map(Path::to_path_buf));
+        // What is learned with a phone has a folder of its own, inside the one with the settings of the computer. In the phone itself, what the
+        // person says of their agent is in that one (`ios::agent`).
+        let is_inside = is_phone() && !crate::phone::is_here();
+        let settings = path.parent().map(|folder| folder.parent().filter(|_| is_inside).unwrap_or(folder));
+        let context = Context::new(settings.map(Path::to_path_buf));
         Lessons { path: Some(path), state: Mutex::new(State { items, seen }), context }
     }
 

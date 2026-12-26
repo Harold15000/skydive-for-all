@@ -892,6 +892,23 @@ fn what_was_asked_is_forgotten_and_a_pause_is_one_without_a_capsule_too() {
     assert!(app.quit().success());
 }
 
+/// The files and the service that are in the settings of the computer go with the orders for a phone too (`docs/OWN-CONTEXT.md`).
+#[test]
+fn what_the_user_brings_of_their_own_goes_with_an_order_for_the_phone() {
+    let mine = Folder::new();
+    let file = mine.path().join("about-me.md");
+    std::fs::write(&file, "The sister of the user is called Ana.").unwrap();
+    // That it is called is known without answering: the app goes on without it.
+    let service = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    service.set_nonblocking(true).unwrap();
+    let settings = format!("memory = no\ncontext_files = {}\ncontext_service = http://{}", file.display(), service.local_addr().unwrap());
+    let mut app = Session::start_with(&settings, notes);
+    let end = app.task("click@ {Done}");
+    assert_eq!((app.fake.done(), &end["end"]), (vec!["tap Done".to_string()], &json!("finished")));
+    assert!(!app.logged("context_carried").is_empty(), "the order went without the files");
+    assert!(service.accept().is_ok(), "the service was not asked for anything");
+}
+
 // MARK: For `phone/check.py`
 
 /// A hand for `phone/check.py`, which looks at whether one does what `phone/PROTOCOL.md` says: this one has to do it as the real one
