@@ -105,6 +105,12 @@ const SELLS_NOTHING: &[&str] = &[
     "com.apple.mobileslideshow", "com.apple.mobiletimer", "com.apple.journal", "com.apple.freeform", "com.apple.voicememos",
 ];
 
+/// The ones where a car comes as soon as it is confirmed, and is paid for: there, no button that confirms or asks for something is pressed.
+const SEND_A_CAR: &[&str] = &[
+    "com.ubercab.uberclient", "com.cabify.iosrider", "ee.mtakso.client", "de.intelligentapps.ott.client", "com.zimride.instant",
+    "es.sooft.pidetaxi", "es.joinup.taxi.passenger", "id.ud.microtek.apptaxi", "ru.indriver-ru", "com.grabtaxi.iphone", "ru.yandex.yango",
+];
+
 fn is_row(e: &Element) -> bool {
     matches!(e.role.as_str(), "ListItem" | "Edit" | "CheckBox")
 }
@@ -125,7 +131,8 @@ pub fn is_return_only_for_the_user(field: Option<&Element>, all: &[Element], app
 
 /// Whether a touch there would pay, buy or move money. `lineage`: what is there, and what that is in. `app`: the one in front.
 pub fn is_only_for_the_user(lineage: &[Element], app: &str) -> bool {
-    if SELLS_NOTHING.contains(&app.to_lowercase().as_str()) {
+    let app = app.to_lowercase();
+    if SELLS_NOTHING.contains(&app.as_str()) {
         return false;
     }
     let is_pressed = |e: &&Element| matches!(e.role.as_str(), "Button" | "Hyperlink" | "MenuItem" | "Slider");
@@ -138,6 +145,7 @@ pub fn is_only_for_the_user(lineage: &[Element], app: &str) -> bool {
     // In many apps, and in the pages, a button is only a text or a picture that can be touched.
     let named = lineage.iter().find(|e| !e.label.is_empty());
     named.is_some_and(|e| match e.role.as_str() {
+        _ if SEND_A_CAR.contains(&app.as_str()) && pays::is_to_call(&e.label) => true,
         "Text" | "Image" | "Group" => pays::is_only_to_pay(&e.label),
         // Of one word, it is the name that somebody has given to a list: «Comprar».
         "ListItem" => words(&e.label).len() > 1 && pays::is_only_to_pay(&e.label),
@@ -271,6 +279,25 @@ mod tests {
         assert!(is_only_for_the_user(&[at("Button", "Buy"), at("ListItem", "A lamp, $20, Buy")], SHOP));
         assert!(is_only_for_the_user(&[at("Button", "Pay now"), at("ListItem", "Pay now")], SHOP));
         assert!(is_only_for_the_user(&[at("ListItem", "Pay now"), at("List", "")], SHOP));
+    }
+
+    /// Its last button may not say what it does, and in another app the same word can be about anything.
+    #[test]
+    fn only_the_person_calls_a_car() {
+        const TAXIS: [&str; 4] = ["com.ubercab.UberClient", "com.cabify.iosrider", "ee.mtakso.client", "de.intelligentapps.ott.client"];
+        for app in TAXIS {
+            for label in ["Confirm", "Confirmar", "Request Comfort", "Pedir Green, 12,50 €", "Comfort bestellen", "Confirmer", "Book now"] {
+                for role in ["Button", "Text", "ListItem"] {
+                    assert!(is_only_for_the_user(&[at(role, label), at("Group", "")], app), "{app}: {role} {label}");
+                }
+            }
+            for label in ["Where to?", "¿A dónde vas?", "Choose Comfort", "Comfort, 12,50 €, 4 min", "Cancel request", "Back", ""] {
+                assert!(!is_only_for_the_user(&[at("Button", label)], app), "{app}: {label}");
+            }
+        }
+        for label in ["Confirm", "Request Comfort"] {
+            assert!(!is_only_for_the_user(&[at("Button", label)], SHOP), "{label}");
+        }
     }
 
     #[test]
