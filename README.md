@@ -156,7 +156,8 @@ Hyprland. Your tasks, your network and your account will give other numbers.
 ## Privacy and safety
 
 **What leaves your computer.** While a task runs, OpenAI receives images of your monitors, your words, where the pointer was
-while you said them, and what the app has learned that applies. Each order starts with one image of every monitor and goes
+while you said them, and what the app has learned that applies. If the model asks which apps there are, it gets the names of
+those that are open or, on an iPhone, of those that it has. Each order starts with one image of every monitor and goes
 on with the one it works on. In the settings you choose which ones it may see: it never captures the others. So that it can
 go on from there, it also receives your orders of the last two days with how they ended: what the app answered and, of the
 newest, what it typed and noted. While you hold the talk key it also receives your voice; in hands-free mode, the microphone
