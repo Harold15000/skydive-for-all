@@ -1755,8 +1755,8 @@ fn one_that_is_put_off_limits_by_its_name_is_never_seen() {
         let picture_of = |id: &str| {
             for id in [id, OWN] {
                 app.phone().open(id);
-                // iOS tells the app that it is in front.
-                std::thread::sleep(Duration::from_millis(100));
+                // It has been seen there, but for the first time: nobody looks before there is something to do.
+                assert!(app.fake.asked("/v1/screen") == 0 || app.fake.wait_for_pictures());
             }
             sent.lock().unwrap().clear();
             app.mark();
