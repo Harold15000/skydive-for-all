@@ -40,6 +40,8 @@ const BEGINS_MS: f64 = 450.0;
 const OPENED_MS: f64 = 300.0;
 /// This long after it is there, whoever wants an image gets the one that there is.
 const FADES_MS: f64 = 600.0;
+/// With a link, the app shows first the page that it had, and this long after it is there it goes where the link leads, or a bit later.
+const LEADS_MS: f64 = 1_000.0;
 /// Until it is there, iOS shows an empty page in its place. This long after it is in front, empty is how it is.
 const EMPTY_MS: f64 = 2_000.0;
 /// And this long after the phone has said that it has opened one, it is taken as it is, in front or not, empty or not. The ones that were
@@ -372,8 +374,9 @@ impl Watch {
                 if at < there {
                     return Err(there);
                 }
-                if at - since.max(there) < OPENED_MS && at - there < MOVES_MS {
-                    return Err(there + FADES_MS);
+                let (still, fades) = if last.has_link && since <= there { (LEADS_MS, MOVES_MS) } else { (OPENED_MS, FADES_MS) };
+                if at - since.max(there) < still && at - there < MOVES_MS {
+                    return Err(there + fades);
                 }
             } else if last.is_on_focus && at < done + MENU_MS || !is_still(last.at, done, since, (at, shot.came_at)) {
                 return Err(0.0);

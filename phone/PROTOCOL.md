@@ -231,6 +231,12 @@ until all is, for up to three seconds, and otherwise says 422 (`not_selected`). 
 `{"id": "com.apple.Preferences"}`: opens it, or brings it to the front as it was. It does not wait for it to be there: `state` tells. One
 that is not in `/v1/apps` is tried all the same, and it is the system that says that it is not there (404).
 
+With `"link": "https://maps.apple.com/search?query=toledo"`, that link is opened after it as if somebody had touched it in a page: iOS gives it to
+the app if its web says that it is for it, and the app goes where it says, if it knows it. Otherwise it opens in the browser, and `state` tells.
+Those are two things, so it can take three seconds more than another order.
+Only links that begin with `https://`, written as the web does, without spaces or letters with accents: anything else is a 400. The hand does not
+know which ones an app takes, nor what it does with them: who asks for one has to (`src/phone/links.rs`).
+
 ### `POST /v1/awake`
 
 `{"process": 54824}`: iOS stops an app a moment after it leaves the front. This one it will not, for as long as the hand runs: it is for the app

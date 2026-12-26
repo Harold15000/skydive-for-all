@@ -294,6 +294,8 @@ pub struct FakeDesktop {
     pub is_deaf: AtomicBool,
     /// How many times it was asked to listen to the user.
     pub expected: AtomicUsize,
+    /// Its apps take links, and these are the ones that it was asked for, each with what the user had said.
+    pub links: Mutex<Option<Vec<(String, Vec<String>)>>>,
 }
 
 /// The process of the calculator, and the first window it opens.
@@ -385,6 +387,7 @@ impl FakeDesktop {
             keyboard_on: Mutex::new(None),
             is_deaf: AtomicBool::new(false),
             expected: AtomicUsize::new(0),
+            links: Mutex::new(None),
         }
     }
 
@@ -524,6 +527,15 @@ impl Desktop for FakeDesktop {
             window: self.calculator(|_| !self.is_secretive.load(Ordering::SeqCst)).map(|w| w.id),
             only: None,
         })
+    }
+
+    fn takes_links(&self) -> bool {
+        self.links.lock().unwrap().is_some()
+    }
+
+    fn with_link(&self, app: AppLaunch, link: &str, said: &[String]) -> Result<AppLaunch, &'static str> {
+        self.links.lock().unwrap().iter_mut().for_each(|links| links.push((link.into(), said.into())));
+        Ok(app)
     }
 
     fn find_app_on(&self, name: &str, display: Rect) -> Option<AppLaunch> {

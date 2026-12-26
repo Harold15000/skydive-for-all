@@ -16,6 +16,7 @@ mod input;
 mod jpeg;
 mod known;
 pub mod link;
+mod links;
 mod pays;
 pub mod prompt;
 mod row;

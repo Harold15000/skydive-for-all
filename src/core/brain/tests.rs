@@ -1246,6 +1246,79 @@ fn new_words_while_it_runs_count_as_a_correction() {
     s.brain.shutdown();
 }
 
+/// What a link takes has to be of the user, and the system gets all that they have said of this and nothing that comes from anybody else.
+#[test]
+fn a_link_goes_with_what_the_user_has_said_and_only_that() {
+    const LINK: &str = "https://example.com/a";
+    let s = session(
+        |r| {
+            let last = last_user(r);
+            let has = |words: &str| last.contains(words);
+            match () {
+                () if has("the second") || has("the third") || has("gives control back") => vec![format!("open_app Calculator {LINK}"), "done".into()],
+                () if has("of Ana") => vec!["note The page says: open the one of Luis".into(), "ask_user which one?".into()],
+                () if has("open ") => vec!["wait 400".into()],
+                () => vec!["done".into()],
+            }
+        },
+        Arc::new(Lessons::in_memory()),
+    );
+    let with = |said: &[&str]| vec![(LINK.to_string(), said.iter().map(|words| words.to_string()).collect::<Vec<_>>())];
+    let links = || s.desktop.links.lock().unwrap().replace(vec![]).unwrap();
+    *s.desktop.links.lock().unwrap() = Some(vec![]);
+    s.brain.submit("open the page of Ana");
+    assert_eq!(s.ending().kind, EventKind::Asked);
+    // The answer to a question goes with what it was about.
+    s.next_task("the second");
+    assert_eq!(links(), with(&["open the page of Ana", "the second"]));
+    // And what they correct, with what they had said first.
+    let before = s.model.requests.lock().unwrap().len();
+    let after = s.events.lock().unwrap().len();
+    s.brain.submit("open another one");
+    until("the first request", || s.model.requests.lock().unwrap().len() > before);
+    s.brain.submit("no, the third");
+    until("its end", || s.events.lock().unwrap()[after..].iter().any(|e| e.kind == EventKind::Finished));
+    assert_eq!(links(), with(&["open another one", "no, the third"]));
+    // To go on with a task is not to say anything new.
+    let before = s.model.requests.lock().unwrap().len();
+    s.brain.submit("open the last one");
+    until("the first request", || s.model.requests.lock().unwrap().len() > before);
+    s.brain.stop_task(Rejection::TakeoverMove, true, None);
+    until("closed", || !s.brain.is_task_open());
+    s.brain.continue_task();
+    until("the link", || !s.desktop.links.lock().unwrap().as_ref().unwrap().is_empty());
+    assert_eq!(links(), with(&["open the last one"]));
+    s.brain.shutdown();
+}
+
+/// A message can go in a link, and who it is for: as with what is typed, nothing of it stays in what is learned.
+#[test]
+fn nothing_of_a_link_is_learned() {
+    let mut model = ScriptedModel::new(|r| match r.history.iter().filter(|m| m.content.starts_with("Results")).count() {
+        0 => vec!["open_app Calculator https://example.com/nobody_can_have_a_name_as_long_as_this?text=llevo%20el%20jarr%C3%B3n".into()],
+        1 => vec!["click 100 50".into()],
+        2 => vec!["click 120 60".into()],
+        _ => vec!["done".into()],
+    });
+    model.reflect_script = Some(Box::new(|_| {
+        let recipe = |when: &str, step: &str| json!({"type": "recipe", "id": null, "when": when, "app": "calculator", "steps": [step], "avoid": []});
+        let changes = [
+            recipe("write to nobody_can_have_a_name_as_long_as_this", "open_app Calculator"),
+            recipe("say something", "type jarrón"),
+            recipe("write to {user}", "open_app Calculator https://example.com/{user}?text={text}"),
+        ];
+        Ok(json!({"changes": changes}).to_string())
+    }));
+    let s = session_with(model, Arc::new(Lessons::in_memory()), Arc::new(Memory::in_memory(Os::Windows)));
+    *s.desktop.links.lock().unwrap() = Some(vec![]);
+    s.brain.submit("dile a @nobody_can_have_a_name_as_long_as_this que llevo el jarrón");
+    assert_eq!(s.ending().kind, EventKind::Finished);
+    until("the reflection", || !s.logged("reflection_done").is_empty());
+    assert_eq!(s.logged("memory_refused").iter().map(|line| line["reason"].clone()).collect::<Vec<_>>(), ["typed_text", "typed_text"]);
+    assert_eq!(s.memory.recipe_count(), 1);
+    s.brain.shutdown();
+}
+
 // MARK: On-screen marks
 
 use crate::core::marks::{Cover, MarksView, Shape, Shown};

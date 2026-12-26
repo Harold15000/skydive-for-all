@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use super::hands::Hands;
 use super::link::{App, Element, Front, Link, Order, State, Trouble, mark};
-use super::{apps, guard, is_here, row};
+use super::{apps, guard, is_here, links, row};
 use crate::core::clock::{now_ms, sleep_ms};
 use crate::core::desktop::{AppInfo, AppLaunch, Control, Desktop, plain_name};
 use crate::core::geometry::{Point, Rect};
@@ -441,13 +441,26 @@ impl Desktop for PhoneDesktop {
         Some(AppLaunch { name: app.name, process: Some(app.id.to_lowercase()), launch: app.id, window: None, only: None })
     }
 
+    fn takes_links(&self) -> bool {
+        true
+    }
+
+    /// `launch` is then the identifier and the link, which has no spaces in it.
+    fn with_link(&self, app: AppLaunch, link: &str, said: &[String]) -> Result<AppLaunch, &'static str> {
+        let link = links::of(&app.launch, link, said)?;
+        Ok(AppLaunch { launch: format!("{} {link}", app.launch), ..app })
+    }
+
     /// Not over something that was not done: the app would take away the screen where that can be seen, and the model would go on as if it
     /// were.
     fn launch(&self, app: &AppLaunch) -> Result<(), String> {
         if self.hands.take_trouble().is_some() {
             return Err("what was asked for before it was not done".into());
         }
-        self.hands.put(Order::Open(app.launch.clone()));
+        self.hands.put(match app.launch.split_once(' ') {
+            None => Order::Open(app.launch.clone()),
+            Some((id, link)) => Order::Follow { id: id.into(), link: link.into() },
+        });
         Ok(())
     }
 
@@ -456,7 +469,7 @@ impl Desktop for PhoneDesktop {
         let Ok(state) = self.link.state() else { return false };
         self.meet(&state.app);
         let is_awaited = || self.hands.is_opening() && self.seen().brought.is_none_or(|(_, came)| now_ms() < came + SEEN_MS);
-        if !state.app.id.eq_ignore_ascii_case(&app.launch) {
+        if !state.app.id.eq_ignore_ascii_case(app.launch.split(' ').next().unwrap_or_default()) {
             return false;
         }
         // Whoever asks does it again and again, and only so many times.

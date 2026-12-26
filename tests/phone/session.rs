@@ -148,12 +148,22 @@ impl Session {
         self.end()
     }
 
+    /// A task that the person asks for with these words, and what the model answers to them.
+    pub fn asked(&mut self, words: &str, script: &str) -> Value {
+        self.begin_with(words, script);
+        self.end()
+    }
+
     /// The same, without waiting.
     pub fn begin(&mut self, script: &str) {
+        // With the words of the one before, the model would go on from where it was.
+        self.begin_with(&format!("Do number {}", self.tasks + 1), script);
+    }
+
+    fn begin_with(&mut self, words: &str, script: &str) {
         fs::write(self.folder.data("script.txt"), self.filled(script)).expect("the folder of the tests can be written");
         self.tasks += 1;
-        // With the words of the one before, the model would go on from where it was.
-        let taken = self.ctl(&["task", &format!("Do number {}", self.tasks)]);
+        let taken = self.ctl(&["task", words]);
         self.after = taken["after"].as_u64().unwrap_or_else(|| panic!("the task was not taken: {taken}"));
     }
 
@@ -184,6 +194,11 @@ impl Session {
     /// The lines of its log with this event.
     pub fn logged(&self, event: &str) -> Vec<Value> {
         self.folder.log().into_iter().filter(|line| line["event"] == event).collect()
+    }
+
+    /// All that there is in its log, as it is written.
+    pub fn whole_log(&self) -> String {
+        self.folder.log().iter().map(|line| format!("{line}\n")).collect()
     }
 
     /// Why each command that it did not do was not done, for the model.

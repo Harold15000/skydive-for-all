@@ -19,6 +19,8 @@ pub fn drive_a_phone() {
     PHONE.store(true, Ordering::SeqCst);
 }
 
+pub const IPHONE: &str = "iPhone";
+
 pub fn is_phone() -> bool {
     PHONE.load(Ordering::SeqCst)
 }
@@ -47,7 +49,7 @@ impl Os {
     /// «Every command really happens on the user's …».
     pub fn owner_machine(self) -> &'static str {
         match self {
-            Os::Mac if is_phone() => "iPhone",
+            Os::Mac if is_phone() => IPHONE,
             Os::Windows => "PC",
             Os::Linux => "computer",
             Os::Mac => "Mac",

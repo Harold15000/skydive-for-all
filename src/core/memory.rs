@@ -18,8 +18,9 @@ use std::time::{Instant, SystemTime};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use super::commands::unescaped;
 use super::conversation::Conversation;
-use super::os::{Os, is_phone};
+use super::os::{IPHONE, Os, is_phone};
 
 mod asked;
 mod catalog;
@@ -741,8 +742,14 @@ screen and follow it when it differs."
 follow it when it differs."
     );
     // Without this it goes for the buttons first, types addresses in whatever is in front, and looks after each line.
-    let tested_end = "\nIf a tested one fits, begin with its first step, not with a button. One that opens an address needs a \
-browser in front: open it first. A step is one reply: all of its lines together.";
+    let address = if owner == IPHONE {
+        "In a link goes only what the user has said, in the same words."
+    } else {
+        "One that opens an address needs a browser in front: open it first."
+    };
+    let tested_end = format!(
+        "\nIf a tested one fits, begin with its first step, not with a button. {address} A step is one reply: all of its lines together."
+    );
     let (mut lead, mut end) = (&own_lead, "");
     let mut items = String::new();
     let mut given = vec![];
@@ -768,7 +775,7 @@ browser in front: open it first. A step is one reply: all of its lines together.
         if !r.avoid.is_empty() {
             item += &format!("\n   Avoid: {}", r.avoid.join(" | "));
         }
-        let (its_lead, its_end) = if r.is_factory() { (&tested_lead, tested_end) } else { (&own_lead, "") };
+        let (its_lead, its_end) = if r.is_factory() { (&tested_lead, tested_end.as_str()) } else { (&own_lead, "") };
         if [its_lead, &items, &item, its_end].iter().map(|t| t.chars().count()).sum::<usize>() > GIVEN_CHARS {
             continue;
         }
@@ -919,6 +926,10 @@ fn url_parts(token: &str) -> (&str, &str) {
     (place.split_once('/').map_or("", |(_, path)| path), query)
 }
 
+fn as_read(part: &str) -> String {
+    unescaped(part).unwrap_or_else(|| part.to_string())
+}
+
 fn url_values(query: &str) -> impl Iterator<Item = &str> {
     query.split(['&', '#', '?']).filter_map(|part| part.split_once('=').map(|(_, v)| v))
 }
@@ -929,16 +940,16 @@ pub fn private_words(typed: &[String], said: &str) -> HashSet<String> {
     let said: HashSet<String> = words(said).collect();
     let mut out = HashSet::new();
     for text in typed {
-        let text = text.replace("\\n", " ").replace("\\t", " ").replace("%20", " ");
+        let text = text.replace("\\n", " ").replace("\\t", " ");
         for token in text.split_whitespace() {
             if is_url(token) {
                 let (path, query) = url_parts(token);
-                out.extend(words(path).filter(|w| said.contains(w)));
+                out.extend(words(&as_read(path)).filter(|w| said.contains(w)));
                 for value in url_values(query) {
-                    out.extend(words(value));
+                    out.extend(words(&as_read(value)));
                 }
             } else {
-                out.extend(words(token));
+                out.extend(words(&as_read(token)));
             }
         }
     }
@@ -973,7 +984,7 @@ pub fn check_text(text: &str, private: &HashSet<String>) -> Result<(), &'static 
         }
         if is_url(token) {
             let (path, query) = url_parts(token);
-            if words(path).any(|w| private.contains(&w)) {
+            if words(&as_read(path)).any(|w| private.contains(&w)) {
                 return Err("typed_text");
             }
             for value in url_values(query) {
@@ -981,10 +992,13 @@ pub fn check_text(text: &str, private: &HashSet<String>) -> Result<(), &'static 
                 if !(value.is_empty() || value.chars().count() <= 3) {
                     return Err("value_in_url");
                 }
+                if words(value).any(|w| private.contains(&w)) {
+                    return Err("typed_text");
+                }
             }
             continue;
         }
-        if words(token).any(|w| private.contains(&w)) {
+        if words(&as_read(token)).any(|w| private.contains(&w)) {
             return Err("typed_text");
         }
     }
@@ -1258,6 +1272,13 @@ mod tests {
         for w in ["ariana", "grande", "hola", "mama", "llego", "tarde", "lucia"] {
             assert!(private.contains(w), "{w}");
         }
+        // As the web writes them, they are the same words.
+        let written = private_words(&["https://example.org/luc%C3%ADa?q=jarr%C3%B3n%20azul+sol%26mar&size=100%".to_string()], said);
+        assert_eq!(written, ["lucia", "jarron", "azul", "sol", "mar"].map(String::from).into());
+        for step in ["type https://example.org/luc%C3%ADa", "open_app Maps https://example.org/luc%C3%ADa?q={place}", "type jarr%C3%B3n", "type example.org/?q=mar"] {
+            assert_eq!(check_text(step, &written), Err("typed_text"), "{step}");
+        }
+        assert_eq!(check_text("type example.org/?q={place}&size=100&hl=eng", &written), Ok(()));
         // Neither the site nor the fixed parts of the URL belong to anyone; «perez» was not said by the user.
         for w in ["youtube", "com", "results", "search", "query", "facebook", "perez"] {
             assert!(!private.contains(w), "{w}");

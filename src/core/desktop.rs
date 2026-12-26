@@ -145,6 +145,15 @@ pub trait Desktop: Send + Sync {
     /// Names of open apps, front one first.
     fn apps(&self) -> Vec<String>;
     fn find_app(&self, name: &str) -> Option<AppLaunch>;
+    /// Whether a link after the name of an app takes it somewhere, as on a phone. On a computer it is one more part of the name.
+    fn takes_links(&self) -> bool {
+        false
+    }
+    /// The same app, to go where this link leads. `said`: all that the user has said in this task, in their words. The model reads what is
+    /// on the screen too, and that can ask for a link that they did not. Err: why it is not followed, for the model.
+    fn with_link(&self, _app: AppLaunch, _link: &str, _said: &[String]) -> Result<AppLaunch, &'static str> {
+        Err("this system has no links")
+    }
     fn launch(&self, app: &AppLaunch) -> Result<(), String>;
     /// With several monitors, the app with that name to have it on the one at `display`: the window it has there or, if it has
     /// none, another one. An app that can only have one window gives that one, wherever it is.

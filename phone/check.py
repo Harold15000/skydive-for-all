@@ -399,7 +399,8 @@ def unreadable(hand):
         "/v1/key": ["", {}, {"key": 1}, {"key": "a", "modifiers": "cmd"}, {"key": "a", "modifiers": [1]}, {"key": "a", "with": ["cmd"]},
                     {"key": "a", "into": "Name"}],
         "/v1/button": ["", {}, {"button": "none"}, {"button": "home", "times": 2}],
-        "/v1/open": ["", {}, {"id": 1}, {"id": "com.example.nothing", "name": "Nothing"}],
+        "/v1/open": ["", {}, {"id": 1}, {"id": "com.example.nothing", "name": "Nothing"}, {"id": SETTINGS, "link": 1},
+                     {"id": SETTINGS, "link": "sms:7700900123"}, {"id": SETTINGS, "link": "https://example.com/a b"}],
         "/v1/awake": ["", {}, {"process": "1"}, {"process": 0}, {"process": -1}, {"process": 1.5}, {"process": 1, "id": "com.example.nothing"}],
     }
     for path, all_of_them in bodies.items():

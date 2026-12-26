@@ -150,11 +150,12 @@ final class Gestures {
         }
     }
 
-    func open(_ id: String, for request: Request) throws -> Answer {
-        try inTurn(request, lasts: 0) { limit in
+    func open(_ id: String, link: String?, for request: Request) throws -> Answer {
+        // The app, and then the link: two things to wait for.
+        try inTurn(request, lasts: link == nil ? 0 : Gestures.margin) { limit in
             try self.play(until: limit) {
                 guard try !self.phone.isLocked() else { throw Refusal.locked }
-                return { HandOpen(id, $0) }
+                return { if let link { HandOpenLink(link, id, $0) } else { HandOpen(id, $0) } }
             }
         }
     }

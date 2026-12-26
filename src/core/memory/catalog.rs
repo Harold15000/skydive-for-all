@@ -1124,6 +1124,16 @@ mod tests {
         assert!(!text.contains("ested") && !text.contains("one reply"), "{mine}: {text}");
     }
 
+    /// There, a link goes after the name of its app, and it takes nothing that the user has not said.
+    #[test]
+    fn an_iphone_is_told_of_no_browser() {
+        let dir = Folder::new("iphone");
+        let m = dir.open(Os::Mac, RECIPES);
+        let text = given_text(&m.search("directions to Bilbao on Google Maps", None, &[]).recipes, "iPhone").unwrap();
+        assert!(text.contains("on this iPhone or tested on others") && !text.contains("browser"), "{text}");
+        assert!(text.contains(" In a link goes only what the user has said, in the same words. A step is one reply"), "{text}");
+    }
+
     /// What has to be said with one of the catalog takes room too.
     #[test]
     fn one_of_the_catalog_takes_no_place_of_the_ones_of_the_user() {

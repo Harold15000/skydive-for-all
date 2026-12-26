@@ -392,6 +392,8 @@ pub struct Phone {
     reactions: Vec<(Deed, String, Reaction)>,
     refusals: VecDeque<(u16, String)>,
     surprises: VecDeque<Box<dyn FnOnce(&mut Phone) + Send>>,
+    /// The page that a link leads to, and how long after the app is in front it is there.
+    leads: Option<(f64, Vec<Item>)>,
     made: u64,
 }
 
@@ -440,6 +442,7 @@ impl Phone {
             reactions: Vec::new(),
             refusals: VecDeque::new(),
             surprises: VecDeque::new(),
+            leads: None,
             made: 0,
         };
         for (id, name) in [(SETTINGS, "Settings"), (SAFARI, "Safari"), (NOTES, "Notes"), (REMINDERS, "Reminders"), (PASSWORDS, "Passwords")] {
@@ -658,6 +661,11 @@ impl Phone {
         self.surprises.push_back(Box::new(happens));
     }
 
+    /// The app that is opened with a link shows this, so long after it is in front. Until then, what it had.
+    pub fn leads_to(&mut self, after_ms: f64, items: Vec<Item>) {
+        self.leads = Some((after_ms, items));
+    }
+
     /// The screen moves for this long, and no two pictures of it that come one after another are the same.
     pub fn slide(&mut self, for_ms: f64) {
         self.slides_until = Some(Instant::now() + ms(for_ms));
@@ -842,7 +850,7 @@ impl Phone {
                 None if into.is_some() || matches!(what, What::Type { .. }) => moved("nothing has the keyboard"),
                 _ => None,
             },
-            What::Open(id) if self.apps.iter().all(|a| a.id != *id) => Some(refusal(404, "no_app", "there is no app with that id")),
+            What::Open(id, _) if self.apps.iter().all(|a| a.id != *id) => Some(refusal(404, "no_app", "there is no app with that id")),
             _ => None,
         }
     }
@@ -918,7 +926,10 @@ impl Phone {
                 self.press(key, modifiers.iter().any(|m| m == "cmd"));
             }
             What::Home => self.later(self.opens_ms, |phone| phone.open(HOME)),
-            What::Open(id) => {
+            What::Open(id, link) => {
+                if let Some((after, page)) = self.leads.clone().filter(|_| link.is_some()) {
+                    self.later(self.opens_ms + after, move |phone| phone.show(page));
+                }
                 let (id, coming) = (id.clone(), id.clone());
                 self.later(self.opens_ms - self.swaps_ms, move |phone| phone.beside = Some((coming, Instant::now() + ms(phone.swaps_ms))));
                 self.later(self.opens_ms, move |phone| phone.open(&id));
@@ -1088,7 +1099,8 @@ impl Phone {
             What::Type { text, .. } => format!("type {text}"),
             What::Key { key, modifiers, .. } => format!("key {}", modifiers.iter().chain([key]).cloned().collect::<Vec<_>>().join("+")),
             What::Home => "home".into(),
-            What::Open(id) => format!("open {id}"),
+            What::Open(id, None) => format!("open {id}"),
+            What::Open(id, Some(link)) => format!("open {id} {link}"),
         }
     }
 
@@ -1302,7 +1314,8 @@ pub enum What {
     Type { text: String, into: Option<Value> },
     Key { key: String, modifiers: Vec<String>, into: Option<Value> },
     Home,
-    Open(String),
+    /// The app, and the link that takes it somewhere if there is one.
+    Open(String, Option<String>),
 }
 
 impl What {
@@ -1311,7 +1324,7 @@ impl What {
         match self {
             What::Touch { on: Some(_), .. } => &["/v1/state", "/v1/at"],
             What::Touch { .. } | What::Type { .. } | What::Key { .. } => &["/v1/state"],
-            What::Home | What::Open(_) => &[],
+            What::Home | What::Open(..) => &[],
         }
     }
 
@@ -1457,7 +1470,7 @@ fn read_order(path: &str, body: &[u8]) -> Result<What, Answer> {
         "/v1/type" => &["text", "into"],
         "/v1/key" => &["key", "modifiers", "into"],
         "/v1/button" => &["button"],
-        "/v1/open" => &["id"],
+        "/v1/open" => &["id", "link"],
         _ => return Err(not_found()),
     };
     let body: Value = serde_json::from_slice(body).map_err(|e| bad(&format!("the body is not JSON: {e}")))?;
@@ -1499,7 +1512,15 @@ fn read_order(path: &str, body: &[u8]) -> Result<What, Answer> {
         }
         "/v1/button" if text("button")? == "home" => Ok(What::Home),
         "/v1/button" => Err(bad("there is no such button")),
-        _ => Ok(What::Open(text("id")?)),
+        _ => {
+            let link = if body["link"].is_null() { None } else { Some(text("link")?) };
+            // As what comes from a page: with nothing that is not of a link.
+            let is_one = |link: &String| link.starts_with("https://") && link.bytes().all(|b| b.is_ascii_graphic());
+            if link.as_ref().is_some_and(|link| !is_one(link)) {
+                return Err(bad("link has to be one of the web"));
+            }
+            Ok(What::Open(text("id")?, link))
+        }
     }
 }
 

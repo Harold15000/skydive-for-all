@@ -322,6 +322,8 @@ pub enum Order {
     Home,
     /// The app with this identifier.
     Open(String),
+    /// The same, where a link of it leads: one of `links`.
+    Follow { id: String, link: String },
     /// The app that this runs in leaves the front, for the one that the person was in before.
     Away,
 }
@@ -365,6 +367,7 @@ impl Order {
             }
             Order::Home => ("/v1/button", json!({"button": "home"}), 0.0),
             Order::Open(id) => ("/v1/open", json!({"id": id}), 0.0),
+            Order::Follow { id, link } => ("/v1/open", json!({"id": id, "link": link}), 3_000.0),
             Order::Away => {
                 // Along the line at the bottom, which goes from one app to the one before. There is nothing of the app there.
                 let (w, h) = link.look().map_or_else(|| link.state().map(|state| state.look.size), |look| Ok(look.size))?;
@@ -576,7 +579,7 @@ impl Request {
 }
 
 /// For a part of a question: whatever is not a letter or a digit goes as its number.
-fn encoded(text: &str) -> String {
+pub fn encoded(text: &str) -> String {
     let is_plain = |b: u8| b.is_ascii_alphanumeric() || b"-._~".contains(&b);
     text.bytes().map(|b| if is_plain(b) { char::from(b).to_string() } else { format!("%{b:02X}") }).collect()
 }

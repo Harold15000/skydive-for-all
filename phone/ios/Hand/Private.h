@@ -110,6 +110,10 @@ void HandButton(unsigned page, unsigned usage, double seconds, HandReply reply);
 /// Opens an app, or brings it to the front as it was.
 void HandOpen(NSString *identifier, HandReply reply);
 
+/// Opens that app, and then this link of the web as if somebody had touched it: iOS gives it to the app if its web says that it is for it, and
+/// otherwise to the browser. The app decides what it does with it.
+void HandOpenLink(NSString *link, NSString *identifier, HandReply reply);
+
 /// Asks iOS not to stop the app of this process while it is not in front, for as long as this program runs. An error if it does not want to.
 void HandKeepAwake(int process, HandReply reply);
 

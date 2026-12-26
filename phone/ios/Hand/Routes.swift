@@ -167,10 +167,16 @@ final class Routes {
     }
 
     private func open(_ request: Request) throws -> Answer {
-        let id = try body(request, ["id"]).text("id")
+        let fields = try body(request, ["id", "link"])
+        let id = try fields.text("id")
+        let link = try fields.optional("link") == nil ? nil : fields.text("link")
+        // As what comes from a page: with nothing that is not of a link of the web. Which ones are for this, whoever asks knows.
+        if let link, !link.hasPrefix("https://") || !link.utf8.allSatisfy({ (0x21...0x7E).contains($0) }) || URL(string: link) == nil {
+            throw Refusal.badRequest("\"link\" has to be one of the web")
+        }
         // This program is not for people, and opening it again could end it.
         guard id != Apps.own else { throw Refusal.noApp }
-        return try gestures.open(id, for: request)
+        return try gestures.open(id, link: link, for: request)
     }
 
     /// It is no gesture: it waits for none.

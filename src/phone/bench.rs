@@ -28,6 +28,8 @@ pub struct Bench {
     pub gate: Arc<Gate>,
     exec: Executor,
     pub ctx: StepContext,
+    /// What the person has asked for.
+    said: Vec<String>,
 }
 
 /// Notes in front, with a field, a button and a long list, and a model that has just seen it.
@@ -51,7 +53,7 @@ pub fn bench_with(also: impl FnOnce(&mut fake::Phone)) -> Bench {
     gate.accept(run);
     let exec = Executor::new(phone.sink.clone(), gate.clone(), phone.desktop.clone(), phone.frames.clone(), Os::Mac);
     let ctx = seen(&phone, run, 1, now_ms());
-    Bench { fake, phone, gate, exec, ctx }
+    Bench { fake, phone, gate, exec, ctx, said: Vec::new() }
 }
 
 /// What a model knows when it gets an image of after this time.
@@ -74,6 +76,11 @@ impl Bench {
         self.exec.perform(&Step::parse(line).unwrap(), &self.ctx)
     }
 
+    pub fn says(&mut self, words: &str) {
+        self.said.push(words.into());
+        self.ctx.around.said = self.said.clone();
+    }
+
     /// A line that has to go out, or why it does not.
     pub fn does(&mut self, line: &str) {
         let outcome = self.run(line);
@@ -84,6 +91,7 @@ impl Bench {
     pub fn looks(&mut self) {
         let after = self.phone.sink.hands.last().map_or(0.0, |last| last.at) + SETTLE_MS;
         self.ctx = seen(&self.phone, self.ctx.run, self.ctx.turn + 1, after.max(now_ms()));
+        self.ctx.around.said = self.said.clone();
         self.phone.sink.check_listening().unwrap();
     }
 

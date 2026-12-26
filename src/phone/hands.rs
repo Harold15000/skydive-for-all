@@ -49,6 +49,8 @@ pub struct Asked {
     pub done: Option<f64>,
     /// What it brings to the front, an app or the home screen, by its identifier. The phone says that it is done before it comes.
     pub opens: Option<Arc<str>>,
+    /// And there, it goes where a link leads.
+    pub has_link: bool,
     /// It only writes, and what that changes is there as soon as it is done.
     pub is_text: bool,
     /// It touches the field that has the keyboard already, and iOS can bring the menu of the field.
@@ -96,11 +98,12 @@ impl Entry {
     fn asked(&self, done: Option<f64>) -> Asked {
         let opens = match &self.order {
             Order::Home => Some(HOME.into()),
-            Order::Open(id) => Some(id.as_str().into()),
+            Order::Open(id) | Order::Follow { id, .. } => Some(id.as_str().into()),
             Order::Away => Some(ANY_OTHER.into()),
             _ => None,
         };
-        Asked { at: self.at, done, opens, is_text: self.is_text(), is_on_focus: self.is_on_focus }
+        let has_link = matches!(self.order, Order::Follow { .. });
+        Asked { at: self.at, done, opens, has_link, is_text: self.is_text(), is_on_focus: self.is_on_focus }
     }
 
     /// It writes more in the same place, and leaves the keyboard there. Return can take it somewhere else.
@@ -482,6 +485,7 @@ fn note(log: &Log, entry: &Entry, began: f64, told: &Result<(), Trouble>) {
         Order::Key { .. } => "key",
         Order::Home => "home",
         Order::Open(_) => "open",
+        Order::Follow { .. } => "follow",
         Order::Away => "away",
     };
     let status = match told {

@@ -229,6 +229,32 @@ pub enum CueOn {
     After(f64),
 }
 
+/// The name of an app and the link that goes after it, in `open_app YouTube https://…`. Of any kind: which ones are good, the system knows.
+pub fn app_and_link(asked: &str) -> (&str, Option<&str>) {
+    let Some(mark) = asked.find("://") else { return (asked, None) };
+    let is_of_a_scheme = |c: char| c.is_ascii_alphanumeric() || "+-.".contains(c);
+    let at = asked[..mark].rfind(|c| !is_of_a_scheme(c)).map_or(0, |before| before + asked[before..].chars().next().map_or(0, char::len_utf8));
+    let (name, link) = asked.split_at(at);
+    // As it can be written after a dash, or in brackets.
+    let is_around = |c: char| c.is_whitespace() || "([<:-–—\"".contains(c);
+    let link = if name.trim_end().ends_with('(') { link.trim_end().trim_end_matches(')') } else { link.trim_end() };
+    (name.trim_end_matches(is_around), Some(link))
+}
+
+/// A part of a link as it is read, with what goes as a number in it. A `%` that begins none is a `%`: the model writes them too. None if
+/// that is no text.
+pub fn unescaped(part: &str) -> Option<String> {
+    let (bytes, mut found) = (part.as_bytes(), Vec::with_capacity(part.len()));
+    let mut at = 0;
+    while at < bytes.len() {
+        let hex = |n: usize| char::from(*bytes.get(at + n)?).to_digit(16);
+        let byte = if bytes[at] == b'%' { hex(1).zip(hex(2)).map(|(a, b)| (a * 16 + b) as u8) } else { None };
+        found.push(byte.unwrap_or(bytes[at]));
+        at += if byte.is_some() { 3 } else { 1 };
+    }
+    String::from_utf8(found).ok()
+}
+
 pub fn is_newline(c: char) -> bool {
     matches!(c, '\n' | '\r' | '\u{0B}' | '\u{0C}' | '\u{85}' | '\u{2028}' | '\u{2029}')
 }
@@ -1281,6 +1307,26 @@ mod tests {
 
     fn step(line: &str) -> Command {
         Step::parse(line).unwrap().command
+    }
+
+    #[test]
+    fn a_link_goes_after_the_name_of_the_app() {
+        for (asked, name, link) in [
+            ("Reminders", "Reminders", None),
+            ("Google Maps", "Google Maps", None),
+            ("WhatsApp https://wa.me/447700900123?text=a b", "WhatsApp", Some("https://wa.me/447700900123?text=a b")),
+            // As it is written after a dash or in brackets.
+            ("Waze (https://waze.com/ul?q=Toledo)", "Waze", Some("https://waze.com/ul?q=Toledo")),
+            ("YouTube: HTTPS://www.youtube.com/results?search_query=a", "YouTube", Some("HTTPS://www.youtube.com/results?search_query=a")),
+            ("Mensajes — sms:7700900123", "Mensajes — sms:7700900123", None),
+            // Whatever the scheme is, it is a link and not a part of the name.
+            ("WhatsApp whatsapp://send?phone=447700900123", "WhatsApp", Some("whatsapp://send?phone=447700900123")),
+            ("Música «itms-apps://a»", "Música «", Some("itms-apps://a»")),
+            ("https://wa.me/447700900123", "", Some("https://wa.me/447700900123")),
+            ("://", "", Some("://")),
+        ] {
+            assert_eq!(app_and_link(asked), (name, link), "{asked}");
+        }
     }
 
     #[test]

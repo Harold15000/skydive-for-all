@@ -6,7 +6,7 @@ use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 
 use super::clock::{now_ms, sleep_ms};
-use super::commands::{ClickKind, Command, Direction, KeyChord, Step, is_newline};
+use super::commands::{ClickKind, Command, Direction, KeyChord, Step, app_and_link, is_newline};
 use super::desktop::{AppLaunch, Desktop, Opening, Outcome, Refusal};
 use super::gate::{Gate, InputAction, InputSink};
 use super::geometry::{Geometry, Point, Rect};
@@ -81,6 +81,8 @@ pub struct Around {
     pub is_chosen: bool,
     /// Where an app opened now has to be. None: wherever it opens.
     pub open_at: Option<OpenAt>,
+    /// All that the user has said in this task, in their words. Nothing of what is on the screen.
+    pub said: Vec<String>,
 }
 
 impl Around {
@@ -98,6 +100,8 @@ pub enum Evidence {
     Focusing,
     /// The text is confirmed when the same field contains it one more time than before.
     Typed(String, ElementRef, usize),
+    /// An app is there, and only its page says whether it is where its link leads. What was sent in this turn, the model sees in the next one.
+    Shown(usize),
 }
 
 #[derive(Clone)]
@@ -117,6 +121,22 @@ struct Click {
     told: Option<(usize, Option<ElementRef>)>,
     /// When it was told that another app has the keyboard since this click, and which one.
     told_app: Option<(usize, Pid)>,
+}
+
+/// An app that was opened with a link.
+struct Led {
+    /// None if it was in another task.
+    turn: Option<usize>,
+    at: f64,
+}
+
+/// An app that was opened with a link can take this long to go where it leads. If nothing has changed by then, it was there already.
+pub const LANDS_MS: f64 = 4_000.0;
+/// And this long after, what comes is not of the link: one that starts can take longer.
+const LED_MS: f64 = 15_000.0;
+
+fn unseen_link() -> Refusal {
+    refuse("unseen", "you have not seen yet where that link leads; look at the new image first", Rejection::FocusChanged)
 }
 
 /// The most a key waits to see what a double click from the same response opened.
@@ -225,6 +245,8 @@ pub struct Executor {
     placing: Option<Placing>,
     /// The turn of the last `click_when` that clicked. The model has seen nothing of what came of it.
     unseen_click: Option<usize>,
+    /// The last time that an app was opened with a link, until something is done in the page that it leads to.
+    led: Option<Led>,
     came_up: Option<when::Clicked>,
     /// Where the last reply that clicked did it and what was there, with what that was in. Each one with its turn.
     clicks: Vec<(usize, Point, Vec<ElementRef>)>,
@@ -399,6 +421,7 @@ impl Executor {
             placed: None,
             placing: None,
             unseen_click: None,
+            led: None,
             came_up: None,
             clicks: Vec::new(),
             aimed_at: None,
@@ -483,6 +506,35 @@ impl Executor {
         is_blocked_app(self.os, name.as_deref()).then(|| name.unwrap_or_default())
     }
 
+    /// After a link, nothing is touched until the model has seen the page that it leads to. The app can take seconds to go there, and it
+    /// shows meanwhile the one that it had, with the same buttons in the same places. So it is given time, and if the page comes now the
+    /// model has not seen it.
+    fn wait_for_link(&self, command: &Command, ctx: &StepContext) -> Result<(), Refusal> {
+        let Some(led) = self.led.as_ref().filter(|led| now_ms() < led.at + LED_MS) else { return Ok(()) };
+        // `click_when` looks at the page by itself, and it would click in one that nobody has seen.
+        if led.turn == Some(ctx.turn) || matches!(command, Command::ClickWhen(_)) {
+            return Err(unseen_link());
+        }
+        while !matches!(command, Command::OpenApp(_)) && now_ms() < led.at + LANDS_MS {
+            self.check_link(ctx)?;
+            sleep_ms(20.0);
+            self.user()?;
+        }
+        Ok(())
+    }
+
+    fn check_link(&self, ctx: &StepContext) -> Result<(), Refusal> {
+        if self.led.as_ref().is_none_or(|led| now_ms() >= led.at + LED_MS) {
+            return Ok(());
+        }
+        let mut own: Vec<Rect> = ctx.windows.iter().filter(|w| w.is_own).map(|w| w.bounds).collect();
+        own.extend(self.marks_on(&ctx.frame));
+        match self.latest(&ctx.frame) {
+            Some(now) if self.is_different(&ctx.frame, &now, &mut own) => Err(unseen_link()),
+            _ => Ok(()),
+        }
+    }
+
     /// The first blocked app that would open a file this way.
     fn blocked_opening(&self, how: &Opening) -> Option<String> {
         self.desktop.opened_with(how).into_iter().find(|name| is_blocked_app(self.os, Some(name)))
@@ -513,6 +565,9 @@ impl Executor {
     fn check_and_send(&mut self, step: &Step, ctx: &StepContext) -> Result<Outcome, Refusal> {
         self.user()?;
         let command = &step.command;
+        if command.sends_input() {
+            self.wait_for_link(command, ctx)?;
+        }
         if command.uses_keyboard() && self.unseen_click == Some(ctx.turn) {
             let message = "you have not seen what click_when opened; look at the new image before you write";
             return Err(refuse("unseen", message, Rejection::FocusChanged));
@@ -637,6 +692,10 @@ impl Executor {
         if command.sends_input() && latest.is_none() {
             return Err(self.without_image());
         }
+        if command.sends_input() && !matches!(command, Command::OpenApp(_)) {
+            self.check_link(ctx)?;
+            self.led = None;
+        }
         if let Command::Click { kind: ClickKind::Left, .. } = command {
             self.before_click = latest.clone();
         }
@@ -704,7 +763,9 @@ impl Executor {
             }
             Command::OpenApp(_) => {
                 self.last_click = None;
-                self.evidence = Evidence::Confirmed;
+                // That it is in front does not say that it is where its link leads.
+                let is_led = self.led.as_ref().is_some_and(|led| led.turn == Some(ctx.turn));
+                self.evidence = if is_led { Evidence::Shown(ctx.turn) } else { Evidence::Confirmed };
             }
             _ => self.last_click = None,
         }
@@ -731,6 +792,9 @@ impl Executor {
         self.held_back = 0;
         self.placing = None;
         self.unseen_click = None;
+        if let Some(led) = &mut self.led {
+            led.turn = None;
+        }
         self.came_up = None;
         self.clicks.clear();
     }
@@ -1586,7 +1650,7 @@ it is for that one",
         match command {
             Command::Wait { ms } => self.wait(*ms, seen, ctx),
             Command::OpenApp(name) => {
-                self.open_app(name, ctx.around.open_at, seen.geometry.display, run)?;
+                self.open_app(name, ctx, seen.geometry.display)?;
                 if !self.gate.is_current(run) {
                     return Err(Rejection::Superseded.into());
                 }
@@ -1649,7 +1713,9 @@ it is for that one",
     }
 
     /// `here` is the monitor it works on.
-    fn open_app(&mut self, name: &str, at: Option<OpenAt>, here: Rect, run: u64) -> Result<(), Refusal> {
+    fn open_app(&mut self, asked: &str, ctx: &StepContext, here: Rect) -> Result<(), Refusal> {
+        let (run, at) = (ctx.run, ctx.around.open_at);
+        let (name, link) = if self.desktop.takes_links() { app_and_link(asked) } else { (asked, None) };
         let short: String = name.chars().take(40).collect();
         if is_blocked_app(self.os, Some(name)) {
             return Err(refuse("blocked_app", "this app is off limits", Rejection::BlockedApp).with_app(Some(short)));
@@ -1662,7 +1728,7 @@ it is for that one",
         if !is_asked && self.is_hidden(found.as_ref().and_then(|app| app.window)) {
             found = self.desktop.find_app_on(name, place);
         }
-        let Some(app) = found else {
+        let Some(mut app) = found else {
             return Err(refuse("no_app", &format!("no app named {short}"), Rejection::UnknownTarget));
         };
         if is_blocked_app(self.os, app.process.as_deref()) || is_blocked_app(self.os, Some(&app.name)) {
@@ -1671,6 +1737,11 @@ it is for that one",
         }
         if !is_asked && self.is_hidden(app.window) {
             return Err(out_of_sight(&short));
+        }
+        if let Some(link) = link {
+            // Without it the app would show something else, and the model would take it for what it asked for.
+            let no_link = |why| refuse("no_link", &format!("{why}; nothing was opened: open {short} without it"), Rejection::Invalid);
+            app = self.desktop.with_link(app, link, &ctx.around.said).map_err(no_link)?;
         }
         self.before_launch = self.frames.screens().iter().filter_map(|s| s.frames.as_ref()?.latest()).collect();
         // `open_on` is for what opens now: a window that is already open stays where the user has it.
@@ -1690,6 +1761,10 @@ it is for that one",
             self.placing = None;
         }
         started?;
+        if link.is_some() {
+            // Also if it does not come to the front in time: it can still be coming.
+            self.led = Some(Led { turn: Some(ctx.turn), at: asked_at });
+        }
         self.launched_at = Some(asked_at);
         self.note_post();
         self.note_action();

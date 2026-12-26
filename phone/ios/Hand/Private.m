@@ -31,6 +31,7 @@
 - (void)performDeviceEvent:(id)event completion:(void (^)(BOOL, NSError *))completion;
 - (void)launchApplicationWithPath:(NSString *)path bundleID:(NSString *)identifier arguments:(NSArray *)arguments
                       environment:(NSDictionary *)environment completion:(void (^)(BOOL, NSError *))completion;
+- (void)openDefaultApplicationForURL:(NSURL *)link completion:(void (^)(BOOL, NSError *))completion;
 - (void)requestBackgroundAssertionForPID:(int)process reply:(void (^)(BOOL))reply;
 @end
 
@@ -471,6 +472,23 @@ void HandOpen(NSString *identifier, HandReply reply) {
         [session launchApplicationWithPath:nil bundleID:identifier arguments:@[] environment:@{} completion:^(BOOL done, NSError *error) {
             reply(done ? @YES : nil, done ? nil : error ?: problem(@"refused"));
         }];
+    });
+}
+
+void HandOpenLink(NSString *link, NSString *identifier, HandReply reply) {
+    // The app first: it is iOS that says that it is not there, and without it the link would open its page in the browser.
+    HandOpen(identifier, ^(id done, NSError *error) {
+        if (!done) {
+            reply(nil, error);
+            return;
+        }
+        // As when somebody touches it in a page. With `openURL:usingApplication:` the app gets it as an address to open, like the ones that
+        // begin with its own name, and that is not how it expects the ones of its web.
+        attempt(reply, ^(XCTRunnerDaemonSession *session) {
+            [session openDefaultApplicationForURL:[NSURL URLWithString:link] completion:^(BOOL done, NSError *error) {
+                reply(done ? @YES : nil, done ? nil : error ?: problem(@"refused"));
+            }];
+        });
     });
 }
 

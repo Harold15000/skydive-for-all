@@ -178,6 +178,10 @@ fn what_it_cannot_read_changes_nothing() {
         ("/v1/key", json!({"key": "backspace", "modifiers": ["option"]}), 422),
         ("/v1/button", json!({"button": "power"}), 400),
         ("/v1/open", json!({"id": "com.example.nothing"}), 404),
+        ("/v1/open", json!({"id": "com.example.nothing", "link": "https://example.com/a"}), 404),
+        ("/v1/open", json!({"id": NOTES, "link": 1}), 400),
+        ("/v1/open", json!({"id": NOTES, "link": "sms:7700900123"}), 400),
+        ("/v1/open", json!({"id": NOTES, "link": "https://example.com/a b"}), 400),
         ("/v1/what", json!({}), 404),
     ] {
         assert_eq!(refused(path, body.clone()), (status, body));

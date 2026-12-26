@@ -24,7 +24,7 @@ use serde_json::json;
 use super::clock::{now_ms, sleep_ms, wall_ms};
 pub use super::allow::NewWindows;
 use super::commands::{
-    capped_scroll, chosen_screen, known_name, reads_as_text, ClickKind, Command, FinishKind, Step, NOT_A_COMMAND,
+    app_and_link, capped_scroll, chosen_screen, known_name, reads_as_text, ClickKind, Command, FinishKind, Step, NOT_A_COMMAND,
 };
 use super::desktop::{Desktop, Outcome, Refusal};
 use super::event::{Event, EventKind};
@@ -1480,7 +1480,11 @@ if it is still to be done, or end the task."
         let from = draft.from.min(s.history.len());
         let mut lines = vec![];
         // Also what was typed before the history was summed up, because the summary has it.
-        let written = |line: &str| line.strip_prefix("type ").or_else(|| context::written(line)).map(str::to_string);
+        // What goes in a link is of the user too: a message, or who it is for.
+        let written = |line: &str| match Step::parse(line).map(|step| step.command) {
+            Ok(Command::OpenApp(asked)) => app_and_link(&asked).1.map(str::to_string),
+            _ => line.strip_prefix("type ").or_else(|| context::written(line)).map(str::to_string),
+        };
         let mut typed: Vec<String> =
             s.ledger.actions.iter().filter_map(|a| written(&a.what)).map(|t| t.trim_end_matches('…').to_string()).collect();
         for m in &s.history[from..] {
@@ -2243,13 +2247,17 @@ different way is left."
 
     /// If the system itself shows that everything sent from the newest image worked.
     fn is_confirmed(&self, exec: &Executor) -> bool {
-        let unseen = self.lock().unseen.clone();
+        let (unseen, turn) = {
+            let s = self.lock();
+            (s.unseen.clone(), s.turn_count)
+        };
         let Some(last) = unseen.last() else { return false };
         if last.evidence == Evidence::Focusing {
             return false;
         }
         for one in unseen.iter().filter(|u| u.evidence != Evidence::Focusing) {
-            if !exec.confirm(&one.evidence) {
+            let is_shown = matches!(one.evidence, Evidence::Shown(sent) if sent < turn);
+            if !is_shown && !exec.confirm(&one.evidence) {
                 return false;
             }
             self.lock().ledger.settle(one.action, ActionState::Verified);
@@ -3201,6 +3209,7 @@ have changed things since, so only the new image counts. Never repeat what was s
                     shown: stage.as_deref().map(|stage| stage.images()).unwrap_or_default(),
                     is_chosen: stage.as_deref().is_some_and(|stage| stage.is_chosen()),
                     open_at: stage.as_deref().and_then(|stage| stage.open_at(&s.open_on)),
+                    said: s.ledger.instructions.clone(),
                 },
             };
             self.command_cancel.store(false, Ordering::SeqCst);
@@ -3602,8 +3611,13 @@ fn log_command(
     if let Some(at) = exec.found_at.map(|at| frame.geometry.to_image(at)) {
         fields["at"] = json!([at.x.round(), at.y.round()]);
     }
-    if let Command::OpenApp(name) = &step.command {
+    if let Command::OpenApp(asked) = &step.command {
+        // What goes in a link is what the user has said: the number of somebody, or a message.
+        let (name, link) = app_and_link(asked);
         fields["app_asked"] = json!(name.chars().take(40).collect::<String>());
+        if link.is_some() {
+            fields["with_link"] = json!(true);
+        }
     }
     if matches!(step.command, Command::Wait { .. }) {
         fields["woke_early"] = json!(exec.woke_early);
