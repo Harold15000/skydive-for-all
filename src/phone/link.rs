@@ -581,6 +581,11 @@ fn encoded(text: &str) -> String {
     text.bytes().map(|b| if is_plain(b) { char::from(b).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
+/// Of an order that has been forgotten before it went out.
+fn unwanted() -> Trouble {
+    Trouble::Gone("nobody wants it any more".into())
+}
+
 fn is_slow(e: &io::Error) -> bool {
     matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock)
 }
@@ -698,7 +703,7 @@ impl Link {
         let scale = self.look().map_or_else(|| self.state().map(|state| state.look.scale), |look| Ok(look.scale))?;
         let seen = seen.map(|hash| format!("&seen={}", encoded(hash))).unwrap_or_default();
         let asked_at = now_ms();
-        let answer = self.exchange(&self.pictures, &Request::question(&format!("/v1/screen?quality={QUALITY}{seen}")), QUESTION, true)?;
+        let answer = self.exchange(&self.pictures, &Request::question(&format!("/v1/screen?quality={QUALITY}{seen}")), QUESTION, None)?;
         // Without having seen any, one that is the same is none.
         let shot = answer.shot(scale, asked_at).filter(|shot| shot.jpeg.is_some() || !seen.is_empty()).ok_or_else(odd)?;
         self.saw(asked_at, shot.look)?;
@@ -820,18 +825,19 @@ impl Link {
         }
         let (path, body, lasts) = order.spoken(self)?;
         if !is_wanted() {
-            return Err(Trouble::Gone("nobody wants it any more".into()));
+            return Err(unwanted());
         }
         let changes = || self.changed_at.store(now_ms().to_bits(), Ordering::SeqCst);
         changes();
-        let told = self.exchange(&self.orders, &Request::order(path, &body), ORDER + Duration::from_secs_f64(lasts / 1000.0), false);
+        let most = ORDER + Duration::from_secs_f64(lasts / 1000.0);
+        let told = self.exchange(&self.orders, &Request::order(path, &body), most, Some(is_wanted));
         changes();
         told.map(|_| ())
     }
 
     /// Asks the hand to keep this process, an app of the phone, from being suspended when it is not in front. To ask for it again does nothing else.
     pub fn keep_awake(&self, process: u32) -> Result<(), Trouble> {
-        self.exchange(&self.questions, &Request::order("/v1/awake", &json!({"process": process})), QUESTION, true).map(|_| ())
+        self.exchange(&self.questions, &Request::order("/v1/awake", &json!({"process": process})), QUESTION, None).map(|_| ())
     }
 
     fn saw(&self, at: f64, look: Look) -> Result<(), Trouble> {
@@ -864,11 +870,19 @@ impl Link {
     }
 
     fn ask(&self, what: &str) -> Result<Answer, Trouble> {
-        self.exchange(&self.questions, &Request::question(what), QUESTION, true)
+        self.exchange(&self.questions, &Request::question(what), QUESTION, None)
     }
 
-    /// `is_question`: it changes nothing, so that it can be asked again if the connection is cut off.
-    fn exchange(&self, wire: &Mutex<Wire>, request: &Request, patience: Duration, is_question: bool) -> Result<Answer, Trouble> {
+    /// `is_wanted`: only an order has one, and it is not sent if it is not wanted once there is a connection, which can take seconds. None: it is
+    /// a question, that changes nothing, so that it can be asked again if the connection is cut off.
+    fn exchange(
+        &self,
+        wire: &Mutex<Wire>,
+        request: &Request,
+        patience: Duration,
+        is_wanted: Option<&dyn Fn() -> bool>,
+    ) -> Result<Answer, Trouble> {
+        let is_question = is_wanted.is_none();
         let mut wire = lock(wire);
         if is_question && now_ms() < wire.left_alone {
             return Err(gone(&ErrorKind::TimedOut.into()));
@@ -883,6 +897,10 @@ impl Link {
                 // Nothing has been asked yet.
                 Err(_) if std::mem::take(&mut can_move) && self.has_moved_since(times) => continue,
                 Err(e) => e,
+                Ok(connection) if is_wanted.is_some_and(|is_wanted| !is_wanted()) => {
+                    wire.connection = Some(connection);
+                    return Err(unwanted());
+                }
                 Ok(mut connection) => match connection.exchange(&request.written(&address.token), until) {
                     // It does not even look at what comes with another token.
                     Ok(answer) if answer.status == 401 && std::mem::take(&mut can_move) && self.has_moved_since(times) => continue,
@@ -1251,6 +1269,31 @@ mod tests {
         assert_eq!(fake.done(), ["home"]);
         let apps = link.apps().unwrap();
         assert!(apps.iter().any(|a| a.id == "new") && apps.iter().all(|a| a.id != "old"), "{apps:?}");
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// To find the hand again, or to open the cable, takes a while, and the person can have said stop by then.
+    #[test]
+    fn an_order_that_nobody_wants_by_the_time_that_there_is_a_connection_never_goes_out() {
+        let folder = folder("stopped");
+        let fake = Fake::start();
+        let file = fake.link(&folder);
+        let gone = Err(unwanted());
+        // The first time.
+        let link = Link::with(&fake);
+        let looked = AtomicUsize::new(0);
+        assert_eq!(link.order_if(&Order::Home, || looked.fetch_add(1, Ordering::SeqCst) == 0), gone);
+        assert!(fake.orders().is_empty());
+        // The connection that there is by then is of use for the next one.
+        link.order(&Order::Home).unwrap();
+        assert_eq!((fake.done(), fake.connections()), (vec!["home".to_string()], 1));
+
+        // They say it while a hand of before answers that it does not know this token.
+        let (before, asked) = one_that_says(vec!["HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\n\r\n{}".into()]);
+        let place = before.known().0.place.clone();
+        let link = Link::new(Address { place, token: TOKEN.into(), apps: Vec::new(), file: Some(file) });
+        assert_eq!(link.order_if(&Order::Home, || asked.load(Ordering::SeqCst) == 0), gone);
+        assert_eq!((asked.load(Ordering::SeqCst), fake.orders().len()), (1, 1));
         std::fs::remove_dir_all(folder).unwrap();
     }
 
