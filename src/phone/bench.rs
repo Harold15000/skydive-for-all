@@ -86,7 +86,7 @@ fn seen(phone: &Phone, run: u64, turn: usize, after: f64) -> StepContext {
         windows: Arc::new(desktop.windows()),
         front: desktop.front_app().map(|app| app.pid),
         focus: desktop.focused_element(),
-        around: Around { in_front: desktop.front_window(), ..Around::default() },
+        around: Around { in_front: desktop.front_window(), asked_at: now_ms(), ..Around::default() },
     }
 }
 

@@ -150,6 +150,8 @@ struct Queue {
     doing: Option<Entry>,
     finished: Option<Asked>,
     failed: Option<Failed>,
+    /// A link was left halfway, because it was not wanted any more. The app can be in front all the same, with what it had.
+    has_left_link: bool,
     /// How many characters were not written since something was not done, and whether it is sure.
     lost: usize,
     is_unsure: bool,
@@ -178,6 +180,7 @@ impl Queue {
         finished.opens.take_if(|_| told.is_err());
         self.finished = Some(finished);
         let Err(trouble) = told else { return };
+        self.has_left_link |= done.is_forgotten && done.follows();
         // What the phone refuses it has not begun. Of the rest, nobody knows.
         let has_not_begun = !done.is_forgotten && matches!(trouble, Trouble::Refused { status: 400..500, .. });
         self.is_unsure |= done.characters() > 0 && !has_not_begun;
@@ -282,6 +285,7 @@ impl Hands {
             return;
         }
         (queue.lost, queue.is_unsure) = (0, false);
+        queue.has_left_link &= !entry.follows();
         if !queue.waiting.back_mut().is_some_and(|last| last.takes_in(&entry)) {
             queue.waiting.push_back(entry);
         }
@@ -293,6 +297,7 @@ impl Hands {
     pub fn forget(&self) {
         self.forgotten.set(now_ms());
         let mut queue = self.shared.queue();
+        queue.has_left_link |= queue.waiting.iter().any(Entry::follows);
         queue.drop_waiting();
         // Whoever asks for something from now on has nothing to do with it.
         queue.failed = None;
@@ -438,10 +443,20 @@ impl Hands {
         self.shared.queue().failed.take()
     }
 
-    /// Whether the last thing was not done, and it is only that: the phone is there, and not locked. Once.
-    pub fn take_refusal(&self) -> bool {
+    /// Some, once, if the last thing was not done, and it is only that: the phone is there, and not locked. Or if a link was left halfway. With whether
+    /// where it leads can come all the same: what the hand has asked the system for goes on when its time is over.
+    pub fn take_refusal(&self) -> Option<bool> {
         let is_only_that = |failed: &mut Failed| matches!(failed.trouble, Trouble::Refused { status: 400 | 404 | 500 | 504, .. });
-        self.shared.queue().failed.take_if(is_only_that).is_some()
+        let mut queue = self.shared.queue();
+        let was_left = std::mem::take(&mut queue.has_left_link);
+        let failed = queue.failed.take_if(is_only_that).map(|failed| matches!(failed.trouble, Trouble::Refused { status: 504, .. }));
+        failed.or(was_left.then_some(true))
+    }
+
+    /// Whether the phone still has to say if it has followed a link.
+    pub fn is_on_a_link(&self) -> bool {
+        let queue = self.shared.queue();
+        queue.doing.iter().chain(&queue.waiting).any(Entry::follows)
     }
 
     /// The core has the image that there is now.

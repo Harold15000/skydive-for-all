@@ -234,7 +234,8 @@ that is not in `/v1/apps` is tried all the same, and it is the system that says 
 With `"link": "https://maps.apple.com/search?query=toledo"`, that link is opened after it as if somebody had touched it in a page: iOS gives it to
 the app if its web says that it is for it, and the app goes where it says, if it knows it. Otherwise it opens in the browser, and `state` tells.
 Those are two things, so it can take three seconds more than another order, and with a 500 the app can be there and the link not have been
-opened. Once it has answered with a 504 it does not go on to open the link: nobody waits for it any more.
+opened. Once it has answered with a 504 it does not begin to open the link, since nobody waits for it any more, but if it had asked iOS for it already
+the app can still go there.
 Only links that begin with `https://`, written as the web does, without spaces or letters with accents: anything else is a 400. The hand does not
 know which ones an app takes, nor what it does with them: who asks for one has to (`src/phone/links.rs`).
 

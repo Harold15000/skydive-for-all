@@ -2084,9 +2084,15 @@ if it is still to be done, or end the task."
                         s.history.push(Message::user("Much of the screen changed while you replied. Look at the new image: is it done?"));
                         continue;
                     }
-                    if matches!(ending, Ending::Done(_)) && (!s.unseen.is_empty() || is_outdated) {
+                    let mut lost = None;
+                    if matches!(ending, Ending::Done(_)) && exec.is_led() {
                         drop(s);
-                        let confirmed = !is_outdated && self.is_confirmed(exec);
+                        lost = exec.lost_link();
+                        s = self.lock();
+                    }
+                    if matches!(ending, Ending::Done(_)) && (!s.unseen.is_empty() || is_outdated || lost.is_some()) {
+                        drop(s);
+                        let confirmed = !is_outdated && lost.is_none() && self.is_confirmed(exec);
                         s = self.lock();
                         if !confirmed {
                             if !is_new {
@@ -2103,6 +2109,7 @@ if it is still to be done, or end the task."
                             if let Ending::Done(said) = &ending
                                 && s.acted
                                 && s.mended == 0
+                                && lost.is_none()
                             {
                                 *remark.borrow_mut() = Some(said.clone().unwrap_or_else(|| "Done".into()));
                             }
@@ -2114,7 +2121,7 @@ if it is still to be done, or end the task."
                             let went = std::mem::take(&mut s.went);
                             s.gone.extend(went);
                             let sent: Vec<String> = s.unseen.iter().map(|u| u.what.clone()).filter(|w| !w.is_empty()).collect();
-                            s.history.push(Message::user(behind::check(&sent)));
+                            s.history.push(Message::user(lost.map_or_else(|| behind::check(&sent), |refusal| refusal.message)));
                             continue;
                         }
                     }
@@ -3207,6 +3214,7 @@ have changed things since, so only the new image counts. Never repeat what was s
                 around: Around {
                     in_front: in_front.clone(),
                     shown: stage.as_deref().map(|stage| stage.images()).unwrap_or_default(),
+                    asked_at: started,
                     is_chosen: stage.as_deref().is_some_and(|stage| stage.is_chosen()),
                     open_at: stage.as_deref().and_then(|stage| stage.open_at(&s.open_on)),
                     said: s.ledger.instructions.clone(),

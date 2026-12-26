@@ -70,6 +70,13 @@ pub struct StepContext {
     pub around: Around,
 }
 
+impl StepContext {
+    /// Up to when the model has seen the screen. It can take longer to answer than what the screen takes to change.
+    fn seen_at(&self) -> f64 {
+        self.frame.captured_at.max(self.around.asked_at)
+    }
+}
+
 /// What the model knew of what is around its image. Of the other monitors, nothing if there is only one.
 #[derive(Clone, Default)]
 pub struct Around {
@@ -77,6 +84,8 @@ pub struct Around {
     pub in_front: Option<WindowStamp>,
     /// The images it has in mind, one of each screen it saw, and when each one was sent.
     pub shown: Vec<(Arc<Frame>, f64)>,
+    /// When it was asked with its image, which was how the screen was then: one that has not changed since keeps the time of when it came. 0: nobody says.
+    pub asked_at: f64,
     /// It wrote `screen <n>`: the keys are for that one too.
     pub is_chosen: bool,
     /// Where an app opened now has to be. None: wherever it opens.
@@ -520,7 +529,7 @@ impl Executor {
         if let Some(led) = self.led.as_mut().filter(|led| led.is_late && led.turn != Some(ctx.turn)) {
             (led.at, led.is_late) = (led.at.max(ctx.frame.captured_at), false);
         }
-        let Some(led) = self.led.as_ref().filter(|led| now_ms() < led.at + LED_MS) else { return Ok(()) };
+        let Some(led) = self.led.as_ref().filter(|led| ctx.seen_at() < led.at + LED_MS) else { return Ok(()) };
         if led.turn == Some(ctx.turn) {
             return Err(unseen_link());
         }
@@ -537,18 +546,36 @@ impl Executor {
         self.check_followed()
     }
 
+    /// The link was not followed, as far as the phone knows. If it can come all the same, its page has the same time from now on.
+    fn keep_led(&mut self, can_come: bool) {
+        self.led = self.led.take().filter(|_| can_come).map(|led| Led { turn: None, at: now_ms(), ..led });
+    }
+
     /// With the app in front because it was already, it can be known late that the link was not followed: what there is then is the page of before.
     fn check_followed(&mut self) -> Result<(), Refusal> {
-        if self.led.is_none() || !self.desktop.has_lost_link() {
-            return Ok(());
-        }
-        self.led = None;
+        let Some(can_come) = self.led.as_ref().and_then(|_| self.desktop.lost_link()) else { return Ok(()) };
+        self.keep_led(can_come);
         let why = "the phone did not follow the link of before: what you see is what there was, and not where it leads; go on without it";
         Err(refuse("no_link", why, Rejection::Invalid))
     }
 
+    /// Whether an app was opened with a link, and it can still be on its way there.
+    pub fn is_led(&self) -> bool {
+        self.led.is_some()
+    }
+
+    /// Before it is said that it is done: only the phone knows whether it went where the link leads, and it can take a while to say so. What it is told,
+    /// if it did not.
+    pub fn lost_link(&mut self) -> Option<Refusal> {
+        let until = now_ms() + LED_MS;
+        while self.led.is_some() && self.desktop.is_on_a_link() && now_ms() < until && self.user().is_ok() {
+            sleep_ms(20.0);
+        }
+        self.check_followed().err()
+    }
+
     fn check_link(&self, ctx: &StepContext) -> Result<(), Refusal> {
-        if self.led.as_ref().is_none_or(|led| now_ms() >= led.at + LED_MS) {
+        if self.led.as_ref().is_none_or(|led| ctx.seen_at() >= led.at + LED_MS) {
             return Ok(());
         }
         let mut own: Vec<Rect> = ctx.windows.iter().filter(|w| w.is_own).map(|w| w.bounds).collect();
@@ -1802,8 +1829,8 @@ it is for that one",
         for _ in 0..150 {
             let is_up = self.has_come_up(&app)?;
             // It can be in front because it was already, and what is asked for is where the link leads.
-            if link.is_some() && self.desktop.has_lost_link() {
-                self.led = None;
+            if let Some(can_come) = link.and_then(|_| self.desktop.lost_link()) {
+                self.keep_led(can_come);
                 let why = format!("the phone did not follow that link; look at the new image, and go on in {short} without it");
                 return Err(refuse("no_link", &why, Rejection::Invalid));
             }

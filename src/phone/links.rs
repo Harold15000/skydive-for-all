@@ -188,11 +188,11 @@ en por con un una unos unas el la los las mi lo al de del y e que le les siguien
 diga digan ponga pon ponle ponme escribe escribele manda mandale envia enviale busca buscame buscar ver mira abre para algo cancion canciones musica pelicula \
 peli serie \
 sur par dans avec du des une le mon ce et dis dit lui leur disant qui qu ecris envoie mp mot texte cherche mets regarde chanson chansons musique \
-auf uber per bei im mit eine ein die der den das einen und sag sage sagt ihm ihr ihnen dass schreib schreibe schick nachricht such suche spiel zeig lied \
+auf uber per bei im mit nach eine ein die der den dem das einen und sag sage sagt ihm ihr ihnen dass schreib schreibe schick nachricht such suche spiel zeig lied \
 pelo pela pelos pelas em na com um uma o os as ao mensagem recado diz dizendo lhe escreve escreva procura toca filme \
 su tramite il gli messaggio testo digli dille di dicendo dica che scrivi scrivigli scrivile invia cerca metti canzone";
 /// And between the words and the app that comes after them: «cats on YouTube».
-const INTO: &str = "on in with using via through by the app en con por la el aplicacion sur dans avec l auf mit der su com pelo pela em o a al";
+const INTO: &str = "on in with using via through by the app en con por la el aplicacion sur dans avec l auf mit bei der su com pelo pela em na o a al";
 /// How they want to get there and for how much, which can also go there: «to the Prado by bus with Google Maps».
 const HOW: &str = "car bus train metro subway foot bike walking driving transit public transport coche autobus tren andando pie bici transporte publico \
 voiture pied velo zug auto bahn fuss fahrrad carro comboio onibus macchina treno piedi for less than under below up to maximum euros euro eur menos mas de \
@@ -206,6 +206,11 @@ condividi";
 const PLEASE: &str = "please por favor gracias thanks thank you bitte danke s il te vous plait merci per piacere grazie obrigado obrigada";
 /// After one of these and a «not», they say what not to say.
 const BUT: &str = "but pero mais aber ma mas";
+/// What begins what is said to somebody, and what goes before the one that it is for.
+const THAT: &str = "that que qu dass che";
+const TO: &str = "a al to for the el la le au an ao com con with arroba";
+const THE: &str = "the el la le der die das il lo this este ce cette diese questo";
+const NUMBER: &str = "number numero nummer";
 /// They ask for an app without its name.
 const VERBS: &[(&str, &str)] = &[
     ("com.atebits.Tweetie2", "tweet tuit tuitea tuitear twittea twittear tweete tweeter twittere twittern tuita tuitar twitta twittare"),
@@ -238,8 +243,8 @@ impl<'a> Sentence<'a> {
         match gap {
             Text => self.is_to_write(value, end),
             Search => self.is_to_look_for(value),
-            Number => numbers(self.said).any(|number| number == value),
-            User => users(self.said).iter().any(|user| user.eq_ignore_ascii_case(value)),
+            Number => numbers(self.said).any(|number| number == value) && !self.mentions(value).is_empty(),
+            User => users(self.said).iter().any(|user| user.eq_ignore_ascii_case(value)) && !self.mentions(value).is_empty(),
             Amount => amounts(self.said).any(|amount| amount == value),
             OneOf(_) => true,
         }
@@ -305,7 +310,20 @@ impl<'a> Sentence<'a> {
         })
     }
 
-    /// Where a number or a name of somebody is said, however it is parted.
+    /// Whether what is there is for whoever is named here: right before the app, or right after it. «Tell Ana on WhatsApp that +44 7700 900123 …» says
+    /// something of them to somebody else, and «not to @nobodycanhaveanameaslongasthisone», that it is not for them.
+    fn is_for(&self, (from, end): Place) -> bool {
+        let is_told = |word: &str| (is_one_of(LEADS, word) || is_one_of(TO, word) || is_one_of(NUMBER, word)) && !is_one_of(THAT, word);
+        let before = |but: &str| self.words[..from].iter().rev().find(|word| !is_one_of(NUMBER, word) && !is_one_of(but, word));
+        // «… on WhatsApp the number +44 7700 900123» is what is sent.
+        let is_what = before("").is_some_and(|word| is_one_of(THE, word));
+        let goes_with = |(start, its_end): &Place| {
+            !is_what && self.only_joins(*its_end, from, is_told) || self.only_joins(end, *start, |word| is_one_of(INTO, word))
+        };
+        before(TO).is_none_or(|word| !is_one_of(DENY, word) && !is_one_of(THAT, word)) && self.apps.iter().any(goes_with)
+    }
+
+    /// Where a number or a name of somebody is said, however it is parted, as the one that it is for.
     fn mentions(&self, one: &str) -> Vec<Place> {
         /// Digit by digit, with the two zeros of before its country.
         const LONGEST: usize = 17;
@@ -315,7 +333,8 @@ impl<'a> Sentence<'a> {
             all == one || all.strip_prefix("00") == Some(&one)
         };
         let ends = |from: usize| from + 1..=self.words.len().min(from + LONGEST);
-        (0..self.words.len()).flat_map(|from| ends(from).filter(move |end| is_it(from, *end)).map(move |end| (from, end))).collect()
+        let all = (0..self.words.len()).flat_map(|from| ends(from).filter(move |end| is_it(from, *end)).map(move |end| (from, end)));
+        all.filter(|place| self.is_for(*place)).collect()
     }
 }
 
@@ -582,8 +601,46 @@ mod tests {
             ("search amazon for a lamp for the table", AMAZON, "https://www.amazon.es/s?k=lamp table"),
             ("pon ac/dc en spotify", SPOTIFY, "https://open.spotify.com/search/AC/DC"),
             ("mándale un telegram a arroba nobodycanhaveanameaslongasthisone que ya voy", TELEGRAM, "https://t.me/nobodycanhaveanameaslongasthisone?text=ya voy"),
+            ("Suche bei Amazon nach Kopfhörern", AMAZON, "https://www.amazon.es/s?k=Kopfhörern"),
+            ("Suche nach Kopfhörern bei Amazon", AMAZON, "https://www.amazon.es/s?k=Kopfhörern"),
+            ("Suche bei Google nach dem Wetter in Berlin", "com.google.GoogleMobile", "https://www.google.com/search?q=Wetter in Berlin"),
+            ("Procura auscultadores na Amazon", AMAZON, "https://www.amazon.es/s?k=auscultadores"),
+            ("Procura Stranger Things na Netflix", "com.netflix.Netflix", "https://www.netflix.com/search?q=Stranger Things"),
         ] {
             assert!(asked(said, app, link).is_ok(), "{said}: {link}");
+        }
+    }
+
+    /// A chat with somebody else than the one that they want to write to, with the words written, is one touch away from being sent to them.
+    #[test]
+    fn a_link_goes_to_nobody_who_is_only_named() {
+        for (said, app, link) in [
+            // It is not for them.
+            ("Dile a Ana por Telegram, no a @nobodycanhaveanameaslongasthisone, que llego tarde", TELEGRAM, "https://t.me/nobodycanhaveanameaslongasthisone?text=llego tarde"),
+            ("Tell Ana on Telegram, not @nobodycanhaveanameaslongasthisone, that I am late", TELEGRAM, "https://t.me/nobodycanhaveanameaslongasthisone?text=I am late"),
+            ("Dis à Ana par Telegram, pas à @nobodycanhaveanameaslongasthisone, que je suis en retard", TELEGRAM, "https://t.me/nobodycanhaveanameaslongasthisone?text=je suis en retard"),
+            ("Sag Ana per Telegram, nicht @nobodycanhaveanameaslongasthisone, dass ich zu spät komme", TELEGRAM, "https://t.me/nobodycanhaveanameaslongasthisone?text=ich zu spät komme"),
+            ("Diz à Ana pelo Telegram, não ao @nobodycanhaveanameaslongasthisone, que estou atrasado", TELEGRAM, "https://t.me/nobodycanhaveanameaslongasthisone?text=estou atrasado"),
+            ("Dile a Ana por WhatsApp, no al +44 7700 900123, que llego tarde", WHATSAPP, "https://wa.me/447700900123?text=llego tarde"),
+            // It is about them.
+            ("Tell my mother on WhatsApp that +44 7700 900123 is a scammer", WHATSAPP, "https://wa.me/447700900123?text=is a scammer"),
+            ("Dile a mi madre por WhatsApp que el +44 7700 900123 es de un timador", WHATSAPP, "https://wa.me/447700900123?text=es de un timador"),
+            ("Dile a Ana por Telegram que @nobodycanhaveanameaslongasthisone me ha pedido dinero", TELEGRAM, "https://t.me/nobodycanhaveanameaslongasthisone?text=me ha pedido dinero"),
+            // It is what is sent.
+            ("Mándale a Ana por WhatsApp el número de mi jefe, +44 7700 900123", WHATSAPP, "https://wa.me/447700900123"),
+            ("Send Ana on WhatsApp the number +44 7700 900123", WHATSAPP, "https://wa.me/447700900123"),
+        ] {
+            assert!(asked(said, app, link).is_err(), "{said}: {link}");
+        }
+        // And these are for them.
+        for (said, app, link) in [
+            ("Dile por Telegram a @nobodycanhaveanameaslongasthisone que llego tarde", TELEGRAM, "https://t.me/nobodycanhaveanameaslongasthisone?text=llego tarde"),
+            ("Message @nobodycanhaveanameaslongasthisone on Telegram that I am late", TELEGRAM, "https://t.me/nobodycanhaveanameaslongasthisone?text=I am late"),
+            ("Escribe por WhatsApp al número +44 7700 900123: llego tarde", WHATSAPP, "https://wa.me/447700900123?text=llego tarde"),
+            ("Écris au +44 7700 900123 sur WhatsApp : je suis en retard", WHATSAPP, "https://wa.me/447700900123?text=je suis en retard"),
+            ("Schreib der Nummer +44 7700 900123 auf WhatsApp: ich komme später", WHATSAPP, "https://wa.me/447700900123?text=ich komme später"),
+        ] {
+            assert!(asked(said, app, link).is_ok(), "{said}: {link}: {:?}", asked(said, app, link));
         }
     }
 
@@ -952,6 +1009,78 @@ Google, Google Maps, Safari, Facebook, ChatGPT or YouTube, or delete everything"
         bench.looks();
         sleep_ms(1_000.0);
         assert_eq!(bench.run("click_when Send").code(), Some("no_link"));
+    }
+
+    /// They cough, or say one word more, while the phone opens the app: nobody waits for the link any more, and the hand does not open it. The app is
+    /// in front because it was, with the chat of somebody else.
+    #[test]
+    fn a_link_that_was_left_because_somebody_spoke_is_told_before_anything_is_touched() {
+        // What the hand takes to open the app. Here the link leads nowhere, as with one that sees that nobody waits.
+        let mut bench = writes(60_000.0, |phone| {
+            phone.open(WHATSAPP);
+            phone.confirms_ms = 1_500.0;
+        });
+        let gate = bench.gate.clone();
+        let speaks = std::thread::spawn(move || {
+            sleep_ms(500.0);
+            let held = gate.advance(true, false);
+            sleep_ms(300.0);
+            let run = gate.release_holding(held).unwrap();
+            assert!(gate.accept(run));
+            run
+        });
+        let first = bench.run(CHAT);
+        bench.ctx.run = speaks.join().unwrap();
+        bench.looks();
+        // Once it knows, it can touch what it sees.
+        if first.code() != Some("no_link") {
+            let then = bench.run("click 350 722");
+            assert_eq!(then.code(), Some("no_link"), "{first:?}");
+            assert!(!bench.done().iter().any(|done| done == "tap Send"), "{:?}", bench.done());
+        }
+    }
+
+    /// The hand had asked iOS for the link when its time was over: it says that it was not done, and the page comes.
+    #[test]
+    fn a_page_that_comes_after_the_hand_has_given_up_is_seen_before_it_is_touched() {
+        let mut bench = writes(60_000.0, |phone| {
+            phone.open(WHATSAPP);
+            phone.refuses_after_ms = 6_100.0;
+            phone.refuse_next(504, "timeout");
+            phone.later(6_900.0, |phone| phone.show(chat("+44 7700 900123")));
+        });
+        bench.run(CHAT);
+        bench.looks();
+        assert_eq!(bench.run("click 350 722").code(), Some("no_link"));
+        bench.looks();
+        assert!(bench.fake.phone().find("+44 7700 900123").is_none());
+        waits_for_the_page(&bench);
+        assert_eq!((bench.run("click 350 722").code(), bench.done()), (Some("unseen"), vec![]));
+    }
+
+    /// The model can take longer than all that is waited for, with an image of before the page came.
+    #[test]
+    fn a_page_that_came_while_a_slow_model_thought_is_seen_before_it_is_touched() {
+        let mut bench = writes(2_500.0, |phone| phone.open(WHATSAPP));
+        let asked = now_ms();
+        bench.does(CHAT);
+        bench.looks();
+        assert!(bench.fake.phone().find("+44 7700 900123").is_none());
+        sleep_ms(asked + 15_300.0 - now_ms());
+        assert_eq!((bench.run("click 350 722").code(), bench.done().len()), (Some("unseen"), 1));
+    }
+
+    /// Of a screen that does not change there is no newer image, but the model that is asked later has seen it as it is then.
+    #[test]
+    fn a_link_does_not_hold_for_ever_a_screen_that_stays_still() {
+        let mut bench = writes(200.0, |_| {});
+        let asked = now_ms();
+        bench.does(CHAT);
+        bench.looks();
+        sleep_ms(asked + 16_500.0 - now_ms());
+        bench.looks();
+        // There is nothing new with that name, but it is looked for.
+        assert_eq!(bench.run("click_when Send").code(), Some("not_there"));
     }
 
     /// The app is opened again without it, and there is no page to wait for.

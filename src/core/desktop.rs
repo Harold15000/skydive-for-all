@@ -155,8 +155,13 @@ pub trait Desktop: Send + Sync {
     fn with_link(&self, _app: AppLaunch, _link: &str, _said: &[String], _tested: &[String]) -> Result<AppLaunch, &'static str> {
         Err("this system has no links")
     }
-    /// Whether the link of the app that has just been opened could not be followed, once: whoever asks tells the model.
-    fn has_lost_link(&self) -> bool {
+    /// Some if the link of the app that has just been opened was not followed, once: whoever asks tells the model. With whether where it leads can
+    /// come all the same.
+    fn lost_link(&self) -> Option<bool> {
+        None
+    }
+    /// Whether it has not said yet if it was.
+    fn is_on_a_link(&self) -> bool {
         false
     }
     fn launch(&self, app: &AppLaunch) -> Result<(), String>;

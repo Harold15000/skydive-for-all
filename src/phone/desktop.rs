@@ -453,8 +453,12 @@ impl Desktop for PhoneDesktop {
         Ok(AppLaunch { launch: format!("{} {link}", app.launch), ..app })
     }
 
-    fn has_lost_link(&self) -> bool {
+    fn lost_link(&self) -> Option<bool> {
         self.hands.take_refusal()
+    }
+
+    fn is_on_a_link(&self) -> bool {
+        self.hands.is_on_a_link()
     }
 
     /// Not over something that was not done: the app would take away the screen where that can be seen, and the model would go on as if it

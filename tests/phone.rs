@@ -536,6 +536,40 @@ fn a_link_that_the_phone_refuses_late_is_told_before_anything_is_pressed() {
     });
 }
 
+/// They say one word more while the phone opens the app, before the link: the link is left, and the app is in front with the chat of somebody else.
+#[test]
+fn a_link_that_was_left_because_they_said_more_is_told_before_anything_is_pressed() {
+    const ASKED: &str = "Write to +44 7700 900123 on WhatsApp: on my way";
+    let mut app = Session::with_recipes(|phone| {
+        phone.install(WHATSAPP, "WhatsApp");
+        phone.open(WHATSAPP);
+        phone.show(vec![Item::text("Ana", [0.0, 60.0, 402.0, 560.0]), Item::button("Send", [340.0, 700.0, 44.0, 44.0])]);
+        // What the hand takes to open the app. The link leads nowhere here, as with a hand that sees that nobody waits for it.
+        phone.confirms_ms = 1_500.0;
+    });
+    app.begin_with(ASKED, "open_app WhatsApp https://wa.me/447700900123?text=on my way");
+    assert!(app.fake.wait_for_orders(1));
+    std::thread::sleep(Duration::from_millis(200));
+    app.asked(&format!("{ASKED}, please"), "click@ {Send}\n---\ndone");
+    assert!(!app.fake.done().iter().any(|done| done == "tap Send"), "{:?}", app.fake.done());
+}
+
+/// YouTube was in front with another video, and the phone says late that it did not follow the link: nothing has been done.
+#[test]
+fn a_link_that_was_not_followed_is_not_told_as_done() {
+    let mut app = Session::with_recipes(|phone| {
+        phone.install(YOUTUBE, "YouTube");
+        phone.open(YOUTUBE);
+        phone.show(vec![Item::text("Rain sounds", [0.0, 60.0, 402.0, 560.0])]);
+        phone.refuses_after_ms = 3_500.0;
+        phone.refuse_next(500, "failed");
+    });
+    let script = "open_app YouTube https://www.youtube.com/results?search_query=lofi\n---\ndone\n---\nanswer It could not be opened";
+    let end = app.asked("Play lofi on YouTube", script);
+    assert!(app.fake.done().is_empty());
+    assert_ne!(end["end"], "finished", "{end}");
+}
+
 /// That the app is there does not say that what was asked for is.
 #[test]
 fn what_a_link_brings_is_looked_at_before_it_is_said_that_it_is_done() {
