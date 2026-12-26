@@ -370,7 +370,7 @@ def corrected(record, bad, good):
         if not its:
             sys.exit(f"there is no run {name} in {record}")
         if name in bad:
-            its[-1].update(ok=False, check=False, looked="somebody saw that it was not done")
+            its[-1].update(ok=False, check=False, same=False, looked="somebody saw that it was not done")
         elif its[-1].get("same") and its[-1]["end"] in ("finished", "answered"):
             its[-1].update(ok=True, check=True, looked="somebody saw that it was done")
         else:

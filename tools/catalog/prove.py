@@ -210,7 +210,8 @@ def verdict(recipe, task, runs, where):
         return [r for r in runs if r["mark"] == marked and r["end"] != "not run" and same(r, where)]
 
     with_it = of(mark(recipe, task))
-    ours, now = summary(with_it), summary(of(mark(None, task)))
+    # One that nobody could tell says nothing of having none, until somebody looks at its picture.
+    ours, now = summary(with_it), summary([r for r in of(mark(None, task)) if r["ok"] or not r.get("same")])
     without = now if now["runs"] >= ENOUGH else known(recipe, task, where) or now
     enough = ours["runs"] >= ENOUGH
     missed = [r["text"] for r in with_it if recipe["name"] not in r["given"]]
@@ -871,10 +872,17 @@ class Bench:
 
 
 def made(folder):
-    """What is kept of the runs has pictures of the screen: that folder ignores itself, wherever it is, if nothing else is in it."""
+    """What is kept of the runs has pictures of the screen: git ignores it, wherever that folder is. The whole folder or, if there is
+    something of somebody in it, only what is from here."""
     folder.mkdir(parents=True, exist_ok=True)
-    if all(file.name in ("runs", "runs.jsonl") or file.name.startswith("lane") for file in folder.iterdir()):
-        (folder / ".gitignore").write_text("*\n", encoding="utf-8")
+    kept, ours = folder / ".gitignore", ("runs", "runs.jsonl", "missing.json")
+    was = kept.read_text(encoding="utf-8").splitlines() if kept.exists() else []
+    if all(file.name in ours or file.name.startswith("lane") for file in folder.iterdir()):
+        new = ["*"]
+    else:
+        new = [line for line in ("/runs/", "/runs.jsonl", "/missing.json", "/lane*/") if not {line, "*"} & set(was)]
+    if new:
+        kept.write_text("\n".join([*was, *new]) + "\n", encoding="utf-8")
 
 
 def own_key(file):

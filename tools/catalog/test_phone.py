@@ -633,6 +633,23 @@ class WhatComesOut(OnAPhone):
             with mock.patch.object(phone, "options", lambda args=self.options("--runs=0", f"--good={other}"): args):
                 phone.main()
 
+    def test_one_that_nobody_could_tell_without_it_does_not_prove_the_recipe(self):
+        # As many requests with it as without it: only that one makes it look better than having none.
+        self.write([RECIPE], say=[self.task(log=[{"event": "request_sent"}])["say"][0]])
+        bench = self.bench()
+        for with_it in (True, False):
+            for turn in range(3):
+                assert bench.run(RECIPE["name"], with_it, turn)["ok"]
+        record = self.work / "prove/runs.jsonl"
+        runs = [{**r, "seconds": 9} for r in prove.lines_of(record)]
+        runs[-1].update(ok=False, check=False, same=True, looked=phone.SAME)
+        record.write_text("".join(json.dumps(r) + "\n" for r in runs), encoding="utf-8")
+        said, _ = self.main("--runs=0", "--write")
+        self.assertRegex(said, r"\?      chat-message +tested 2 times without it, and it takes 3")
+        self.assertEqual(prove.load(self.catalog)["recipes"], [])
+        # Once somebody has seen that it was not done, it counts.
+        self.assertIn("proven chat-message", self.main("--runs=0", "--bad=chat-message-without-2")[0])
+
     def test_a_picture_of_nothing_is_said(self):
         self.three()
         with self.assertRaisesRegex(SystemExit, "chat-message-with-7"):

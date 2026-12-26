@@ -1151,10 +1151,20 @@ class ARun(unittest.TestCase):
         (self.work / "old/runs.jsonl").touch()
         prove.made(self.work / "old")
         self.assertTrue((self.work / "old/.gitignore").exists())
-        # One of somebody stays as it is.
-        (self.work / "of somebody").touch()
-        prove.made(self.work)
-        self.assertFalse((self.work / ".gitignore").exists())
+
+    def test_in_a_folder_of_somebody_only_what_is_kept_is_ignored(self):
+        (self.work / "notes.txt").touch()
+        (self.work / ".gitignore").write_text("*.key", encoding="utf-8")
+        for _ in range(2):
+            prove.made(self.work)
+        kept = ("runs/shop-search-with-0/last.jpg", "runs.jsonl", "missing.json", "lane47830/profile/of somebody")
+        for file in kept:
+            (self.work / file).parent.mkdir(parents=True, exist_ok=True)
+            (self.work / file).touch()
+        self.assertEqual((self.work / ".gitignore").read_text(encoding="utf-8").splitlines(), ["*.key", "/runs/", "/runs.jsonl", "/missing.json", "/lane*/"])
+        subprocess.run(["git", "init", "--quiet", self.work], check=True)
+        ignored = subprocess.run(["git", "-C", self.work, "check-ignore", *kept, "notes.txt"], capture_output=True, encoding="utf-8", check=False)
+        self.assertEqual(ignored.stdout.splitlines(), list(kept))
 
     def test_a_picture_of_what_is_not_of_the_test_is_not_kept(self):
         self.bench().run("open-files", True, 0)
