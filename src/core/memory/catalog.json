@@ -1359,7 +1359,21 @@
     "my subscriptions",
     "my history",
     "video down",
-    "pull down"
+    "pull down",
+    "in a folder",
+    "in the folder",
+    "en una carpeta",
+    "en la carpeta",
+    "a la carpeta",
+    "dans un dossier",
+    "dans le dossier",
+    "in einen ordner",
+    "in den ordner",
+    "numa pasta",
+    "em uma pasta",
+    "na pasta",
+    "in una cartella",
+    "nella cartella"
    ],
    "steps": [
     "key mod+t, type https://www.youtube.com/results?search_query={words+with+pluses}\\n, wait 5000",

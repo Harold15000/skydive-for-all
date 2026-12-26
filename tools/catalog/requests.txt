@@ -5247,6 +5247,7 @@ whatsapp-message|Dile a Alexa por WhatsApp que ponga música
 whatsapp-message|Ask Siri on WhatsApp
 whatsapp-message|Abre WhatsApp y dile a Siri que pare
 instagram-message|Write to customer support on Instagram
+youtube-play|Pon en YouTube cómo hacer una carpeta en el iPhone
 -|Manda un mail desde Gmail a Pablo con el resumen
 -|Hazme una nota en Google Docs con la lista de la compra
 -|Make me a note in Google Docs with the shopping list
@@ -5413,3 +5414,9 @@ instagram-message|Write to customer support on Instagram
 -|Zeig die Einstellungen auf Wallapop
 -|Mostra le impostazioni su Wallapop
 -|Mostra as definições no Wallapop
+-|Pon YouTube en la carpeta Vídeos
+-|Mets YouTube dans un dossier
+-|Metti YouTube in una cartella
+-|Põe o YouTube numa pasta
+-|Put YouTube in a folder
+-|Tu YouTube in einen Ordner
