@@ -8,7 +8,7 @@ use std::sync::{LazyLock, RwLock};
 use super::apps::{self, words};
 use super::hands::HOME;
 use super::link::{App, Element, Front, Look};
-use super::{OWN, is_here, is_own, pays};
+use super::{OWN, is_here, is_own, known, pays};
 use crate::core::os::Os;
 use crate::core::safety::is_blocked_app;
 
@@ -106,10 +106,11 @@ fn is_put(id: &str, name: &str) -> bool {
     crate::config::current().blocked_apps.iter().any(|line| calls(line, id, name))
 }
 
-/// By its name, its identifier or, if it is one of Apple, the name that it has in another language.
+/// By its name, its identifier or any of the names that open it: the ones of Apple in other languages, and the ones that people give to the rest.
 fn calls(line: &str, id: &str, name: &str) -> bool {
     let line_is = plain(line);
-    !line_is.is_empty() && (line_is == plain(name) || line_is == plain(id)) || apps::find(line, &[]).is_some_and(|its| its.id.eq_ignore_ascii_case(id))
+    let opens = || apps::find(line, &[]).is_some_and(|its| its.id.eq_ignore_ascii_case(id)) || known::is_also(&words(line), id);
+    !line_is.is_empty() && (line_is == plain(name) || line_is == plain(id)) || opens()
 }
 
 /// Without capitals, accents or spaces, unless there is nothing else.
@@ -350,10 +351,21 @@ mod tests {
             // The phone and its list of apps can be in two languages.
             ("Notas", "com.apple.mobilenotes", "Notes"),
             ("★", "com.example.star", "★"),
+            // It opens by any of its names, so any of them puts it off limits. Who only has the one of a business calls it as the other.
+            ("insta", "com.burbn.instagram", "Instagram"),
+            ("Twitter", "com.atebits.tweetie2", "X"),
+            ("WhatsApp", "net.whatsapp.whatsappsmb", "WA Business"),
         ] {
             assert!(calls(line, id, name), "{line}");
         }
-        for (line, id, name) in [("Caudal", "com.example.two", "Caudal Kids"), ("Notes", "cat.notes", "Notes de classe"), ("★", "com.example.two", ""), ("", "", "")] {
+        for (line, id, name) in [
+            ("Caudal", "com.example.two", "Caudal Kids"),
+            ("Notes", "cat.notes", "Notes de classe"),
+            ("YouTube", "com.google.ios.youtubemusic", "YT Music"),
+            ("WhatsApp Business", "net.whatsapp.whatsapp", "WhatsApp"),
+            ("★", "com.example.two", ""),
+            ("", "", ""),
+        ] {
             assert!(!calls(line, id, name), "{line}: {name}");
         }
     }

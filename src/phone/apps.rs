@@ -67,7 +67,7 @@ pub fn find(name: &str, installed: &[App]) -> Option<App> {
 
 /// The one that everybody calls so, whether it is there or not.
 fn called_so(asked: &[String]) -> Option<App> {
-    of_apple(asked).or_else(|| known::id_of(asked).map(|id| App { id: id.into(), name: asked.join(" ") }))
+    of_apple(asked).or_else(|| known::find(asked).map(|(id, name)| App { id: id.into(), name: name.into() }))
 }
 
 fn of_apple(asked: &[String]) -> Option<App> {

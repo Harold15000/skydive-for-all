@@ -93,11 +93,16 @@ pub fn is_also(asked: &[String], id: &str) -> bool {
     id_of(asked) == Some(WHATSAPP.0) && id.eq_ignore_ascii_case(WHATSAPP.1)
 }
 
-/// The identifier of the one that people call so, with its words apart or together.
-pub fn id_of(asked: &[String]) -> Option<&'static str> {
+/// The identifier of the one that people call so, with its words apart or together, and its usual name.
+pub fn find(asked: &[String]) -> Option<(&'static str, &'static str)> {
     let called = asked.concat();
     let is_it = |names: &str| names.split('|').any(|name| name.replace(' ', "") == called);
-    KNOWN.iter().find(|(_, names)| is_it(names)).map(|(id, _)| *id)
+    let (id, names) = KNOWN.iter().find(|(_, names)| is_it(names))?;
+    Some((id, names.split('|').next().unwrap_or_default()))
+}
+
+pub fn id_of(asked: &[String]) -> Option<&'static str> {
+    find(asked).map(|(id, _)| id)
 }
 
 /// Whether the one that is called so is surely not this one, however alike they are called: «YouTube Music» is not YouTube, and «Mapas de
@@ -109,7 +114,7 @@ pub fn is_another(asked: &[String], id: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::super::apps::{find, words};
+    use super::super::apps::{self, words};
     use super::super::guard;
     use super::super::link::App;
     use super::*;
@@ -149,7 +154,7 @@ mod tests {
     }
 
     fn opened(name: &str, installed: &[App]) -> Option<String> {
-        find(name, installed).map(|app| app.id)
+        apps::find(name, installed).map(|app| app.id)
     }
 
     #[test]
@@ -238,6 +243,14 @@ mod tests {
         let some = listed(&[("net.whatsapp.WhatsApp", "WhatsApp")]);
         assert_eq!(opened("Google Chrome", &some).as_deref(), Some("com.google.chrome.ios"));
         assert_eq!(opened("Spotify", &listed(ON_A_PHONE)), None, "that list is whole, and it is not in it");
+    }
+
+    /// The core refuses the ones that the person has put in `blocked_apps` by that name too.
+    #[test]
+    fn one_that_nobody_lists_goes_by_its_usual_name_whatever_it_was_asked_for_as() {
+        for (said, name) in [("insta", "instagram"), ("wasap", "whatsapp"), ("Twitter", "x"), ("Prime Video de Amazon", ""), ("yt music", "youtube music")] {
+            assert_eq!(apps::find(said, &[]).map(|app| app.name).unwrap_or_default(), name, "{said}");
+        }
     }
 
     #[test]
