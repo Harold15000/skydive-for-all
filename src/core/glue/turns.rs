@@ -932,6 +932,49 @@ fn a_mark_does_not_go_to_the_next_card_when_the_title_of_its_own_has_gone() {
     });
 }
 
+/// «Press here» in a shop, with the screen at 175 %: the wheel takes the button of a product under the bar of the browser, and the one of the
+/// product below, with another name and another price, is not that one.
+#[test]
+fn a_mark_does_not_go_to_the_next_product_when_its_own_goes_under_the_bar() {
+    const PER: f64 = 1.75;
+    const NAMES: [&str; 16] = [
+        "Garden plan", "Summer bill", "Letter notes", "Music Lisbon", "Rent form", "List recipe", "Bank photo", "Car report", "Trip year",
+        "School plan", "Bread bill", "Tax notes", "Garden Lisbon", "Summer form", "Letter recipe", "Music photo",
+    ];
+    let Ok(fonts) = Fonts::load() else { return };
+    let px = |r: Rect| Rect::new((r.x * PER).round(), (r.y * PER).round(), (r.w * PER).round(), (r.h * PER).round());
+    let button = |i: usize| Rect::new(34.0 + 310.0 * (i % 4) as f64, 277.0 + 260.0 * (i / 4) as f64, 98.0, 32.0);
+    let shop = |up: f64| {
+        let mut image = Bgra::filled(2240, 1260, 24, 24, 24);
+        let say = |image: &mut Bgra, x: f64, y: f64, em: f64, text: &str, ink: u8| {
+            let mut canvas = Canvas::over(2240, 1260, &mut image.data[..]);
+            fonts.say(&mut canvas, em * PER, Point::new((x * PER).round(), (y * PER).round()), text, [ink; 3]);
+        };
+        for (i, name) in NAMES.iter().enumerate() {
+            let (x, y) = (button(i).x, button(i).y - up);
+            fill(&mut image, px(Rect::new(x - 14.0, y - 200.0, 296.0, 246.0)), [36; 3]);
+            say(&mut image, x, y - 44.0, 14.0, name, 225);
+            say(&mut image, x, y - 18.0, 13.0, &format!("{}.95", 9 + (i * 7 + 9) % 80), 130);
+            fill(&mut image, px(Rect::new(x, y, 98.0, 32.0)), [190, 90, 30]);
+            say(&mut image, x + 15.0, y + 20.0, 13.0, "Download", 255);
+        }
+        fill(&mut image, px(Rect::new(0.0, 0.0, 1280.0, 57.0)), [48; 3]);
+        say(&mut image, 20.0, 34.0, 14.0, "https://shop.example/list?page=1        Home   Offers   Help", 225);
+        image
+    };
+    let mut desk = Desk::bare(shop(0.0));
+    let ids = [4, 5].map(|i| desk.draw(&format!("m{i}"), Shape::Box(button(i).inset(-6.0)), ""));
+    desk.run(1_000.0);
+    desk.board.await_user(UserStep::Click(Some(button(4))), desk.now, desk.now);
+    for i in 1..=5 {
+        desk.show(shop(100.0 * f64::from(i)));
+        desk.run(32.0);
+    }
+    desk.run(1_000.0);
+    let next = Point::new(button(8).middle().x, button(8).middle().y - 500.0);
+    assert_eq!(ids.map(|id| desk.at(id)), [None; 2], "a click on the next one is the step done: {}", is_step_done(&desk, next));
+}
+
 /// The page goes while the model thinks, and the button that it means is still in view, further up.
 #[test]
 fn a_mark_that_comes_late_is_not_for_the_same_button_of_another_card() {
@@ -1082,15 +1125,15 @@ fn a_mark_on_a_button_stays_in_its_row_whatever_changes_at_its_height() {
 }
 
 /// A window with a list over the desktop, with the screen at 150 %. `at`: where it is, in points. `name`: what is written in each row.
-fn window_with_a_list(fonts: &Fonts, at: Point, name: &dyn Fn(usize) -> String) -> Bgra {
-    const PER: f64 = 1.5;
-    let mut image = page(1920, 1080, 0, 77);
+fn window_with_a_list(fonts: &Fonts, per: f64, at: Point, name: &dyn Fn(usize) -> String) -> Bgra {
+    let (w, h) = ((1280.0 * per) as u32, (720.0 * per) as u32);
+    let mut image = page(w, h, 0, 77);
     let on = |image: &mut Bgra, r: Rect, color: [u8; 3]| {
-        fill(image, Rect::new((at.x + r.x) * PER, (at.y + r.y) * PER, r.w * PER, r.h * PER), color);
+        fill(image, Rect::new((at.x + r.x) * per, (at.y + r.y) * per, r.w * per, r.h * per), color);
     };
     let say = |image: &mut Bgra, (x, y): (f64, f64), em: f64, text: &str, ink: u8| {
-        let mut canvas = Canvas::over(1920, 1080, &mut image.data[..]);
-        fonts.say(&mut canvas, em * PER, Point::new((at.x + x) * PER, (at.y + y) * PER), text, [ink; 3]);
+        let mut canvas = Canvas::over(w as usize, h as usize, &mut image.data[..]);
+        fonts.say(&mut canvas, em * per, Point::new((at.x + x) * per, (at.y + y) * per), text, [ink; 3]);
     };
     on(&mut image, Rect::new(0.0, 0.0, 760.0, 560.0), [255; 3]);
     on(&mut image, Rect::new(0.0, 0.0, 760.0, 44.0), [225; 3]);
@@ -1124,18 +1167,19 @@ fn the_marks_on_a_list_go_with_its_window_when_it_is_dragged() {
         "Shopping list.txt",
     ];
     let Ok(fonts) = Fonts::load() else { return };
-    // How far from one image to the next one, in points, how many times, and how long each image stays.
+    // The scale of the screen, how far from one image to the next one, in points, how many times, and how long each image stays.
     let ways = [
         // The letters are not what they were.
-        ("between two pixels every other time", (14.0, 5.0), 12, 16.0),
-        ("by whole pixels", (14.0, 16.0 / 3.0), 12, 16.0),
-        ("by whole pixels, to the left and up", (-26.0 / 3.0, -4.0), 12, 16.0),
-        ("in bunches", (16.0, 38.0 / 3.0), 6, 60.0),
-        ("at once", (220.0, 152.0 / 3.0), 1, 16.0),
+        ("between two pixels every other time", 1.5, (14.0, 5.0), 12, 16.0),
+        ("by whole pixels", 1.5, (14.0, 16.0 / 3.0), 12, 16.0),
+        ("by whole pixels, to the left and up", 1.5, (-26.0 / 3.0, -4.0), 12, 16.0),
+        ("in bunches", 1.5, (16.0, 38.0 / 3.0), 6, 60.0),
+        ("at once", 1.5, (220.0, 152.0 / 3.0), 1, 16.0),
+        ("a little, between two pixels almost every time", 1.25, (5.0, 3.0), 12, 16.0),
     ];
-    each(ways, |(way, (x, y), steps, every)| {
+    each(ways, |(way, per, (x, y), steps, every)| {
         let at = |step: i32| Point::new(200.0 + x * f64::from(step), 60.0 + y * f64::from(step));
-        let window = |step: i32| window_with_a_list(&fonts, at(step), &|i| format!("{} {i}", NAMES[i * 5 % 7]));
+        let window = |step: i32| window_with_a_list(&fonts, per, at(step), &|i| format!("{} {i}", NAMES[i * 5 % 7]));
         let mut desk = Desk::bare(window(0));
         let on = |i: usize| Rect { x: at(0).x + button_of(i).x, y: at(0).y + button_of(i).y, ..button_of(i) };
         let ids = [4, 6, 8].map(|i| (i, desk.draw(&format!("m{i}"), Shape::Box(on(i).inset(-6.0)), "")));
@@ -1154,7 +1198,7 @@ fn the_marks_on_a_list_go_with_its_window_when_it_is_dragged() {
 #[test]
 fn with_the_same_words_in_every_row_a_window_has_not_gone_to_another_one() {
     let Ok(fonts) = Fonts::load() else { return };
-    let window = |at: Point| window_with_a_list(&fonts, at, &|_| "To be reviewed".into());
+    let window = |at: Point| window_with_a_list(&fonts, 1.5, at, &|_| "To be reviewed".into());
     let from = Point::new(200.0, 60.0);
     let before = window(from);
     // In pixels.
@@ -1177,13 +1221,29 @@ fn with_the_same_words_in_every_row_a_window_has_not_gone_to_another_one() {
     });
 }
 
+/// Where all the rows say the same, the button of another one can seem to have gone with the window as well: then, nobody knows.
+#[test]
+fn a_mark_does_not_go_with_a_window_if_it_can_be_on_another_row() {
+    let Ok(fonts) = Fonts::load() else { return };
+    let window = |x: f64| window_with_a_list(&fonts, 1.5, Point::new(x, 60.0), &|_| "To be reviewed".into());
+    let (before, after) = (window(200.0), window(400.0));
+    let went = [2, 4, 5, 6, 8].map(|row| {
+        let on = button_of(row);
+        let core = Rect::new((200.0 + on.x) * 1.5, (60.0 + on.y) * 1.5, on.w * 1.5, on.h * 1.5);
+        let print = Print::take(&before, core, 1.5, &|_, _| Some(1.0)).unwrap();
+        let looks = Cell::new(print::LOOKS);
+        print.anywhere(&after, Some(Before { image: &before, looks: &looks }), &[], (0, 0), (0, 0)).map(|place| place.by)
+    });
+    assert_eq!(went, [None; 5]);
+}
+
 /// With many marks on a list, there is no time between two images to look for each one in all the places where it could have gone: on one of
 /// ten rows there is for four of them, and of the next ones nothing is known by itself. They go where the first ones have gone.
 #[test]
 fn it_is_looked_only_in_so_many_places_for_what_has_gone_with_its_window() {
     let Ok(fonts) = Fonts::load() else { return };
     let words = |row: usize| "The quick brown fox jumps over the lazy dog ".chars().cycle().skip(7 * row).take(24).collect();
-    let window = |x: f64, y: f64| window_with_a_list(&fonts, Point::new(x / 1.5, y / 1.5), &words);
+    let window = |x: f64, y: f64| window_with_a_list(&fonts, 1.5, Point::new(x / 1.5, y / 1.5), &words);
     let (before, after) = (window(300.0, 90.0), window(630.0, 166.0));
     let on = |row: usize| Rect { x: 200.0 + button_of(row).x, y: 60.0 + button_of(row).y, ..button_of(row) };
     let core = Rect::new(on(4).x * 1.5, on(4).y * 1.5, on(4).w * 1.5, on(4).h * 1.5);

@@ -37,6 +37,8 @@ const RING_EDGES: usize = 80;
 /// With fewer, nobody can tell where it is, and with fewer than a few inside, there is nothing there.
 pub const FEWEST_EDGES: usize = 20;
 const A_FEW: usize = 8;
+/// With fewer that are clear right beside it, that says nothing.
+const A_COUPLE: usize = 4;
 /// Pixels that are looked at for the edges of an area, about.
 const SAMPLES: f64 = 60_000.0;
 /// What is around it, in points: more if there is little to see. But with nothing up to here, a thing is known by itself: what is
@@ -674,7 +676,8 @@ impl Print {
             places.filter(|place| place.like >= PERHAPS).filter_map(closely).for_each(|place| best.add(place));
         }
         let first = best.choice(guess)?;
-        if self.is_likely(image, coats, &first, last, guess) {
+        let is_beside = |p: &Place| self.is_beside_the_same(seen, before, last, p.by);
+        if self.is_likely(image, coats, &first, last, guess) && is_beside(&first) {
             return Some(first);
         }
         if let Some(place) = before.and_then(|before| self.with_its_window(&best.places, seen, before, last)) {
@@ -682,7 +685,28 @@ impl Print {
         }
         // There can be another one like it that is closer than it.
         best.places.retain(|p| self.is_likely(image, coats, p, last, guess));
-        best.choice(guess)
+        best.choice(guess).filter(is_beside)
+    }
+
+    /// What is right beside it, that `further` does not have, is there too: the name and the price of a product are over its button, and with
+    /// others there it is the button of another one. If some of it is missing, it has to have gone there from `last` with all the rest. Close to
+    /// there more can be missing: letters that fall between two pixels are not as they were.
+    fn is_beside_the_same(&self, seen: (&Bgra, &Coats), before: Option<Before>, last: By, by: By) -> bool {
+        let (image, coats) = seen;
+        let beside: Vec<Edge> = self.own.iter().filter(|e| !e.is_core && e.is_clear(CLEAR)).copied().collect();
+        let most = if self.is_far(by, last) { LOST } else { LOST_FAINT };
+        let is_there = |edges: &[Edge]| {
+            let all: Vec<&Edge> = edges.iter().filter(|e| is_in_view(e, image, by)).collect();
+            let gone = all.iter().filter(|e| ![by, last, (0, 0)].iter().any(|at| is_near(e, image, *at))).count();
+            all.len() < A_COUPLE || gone as f64 <= most * all.len() as f64
+        };
+        let is_all_there = || if coats.is_empty() { is_there(&beside) } else { coats.iter().any(|seen| is_there(&through(&beside, by, seen))) };
+        let has_gone = |before: Before| {
+            let core = Rect { x: self.core.x + f64::from(last.0), y: self.core.y + f64::from(last.1), ..self.core };
+            let window = || Window::beside(before.image, image, coats, core, self.scale);
+            self.core_at(before.image, &[], last).is_some_and(|like| like >= SURE) && window().went((by.0 - last.0, by.1 - last.1)).is_sure()
+        };
+        by == last || is_all_there() || before.is_some_and(has_gone)
     }
 
     /// What is further from it has gone there too, if it is far: the same line can be somewhere else in the page.

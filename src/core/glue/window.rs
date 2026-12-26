@@ -10,6 +10,8 @@ use crate::core::screen::Bgra;
 /// How far around it, in points, and how many edges: what says which one of a list it is can be at the other side of its window.
 const AROUND: f64 = 800.0;
 const EDGES: usize = 960;
+/// The same for what is right beside it, as the name of a product and its price.
+const BESIDE: f64 = 60.0;
 /// Of what would have gone with it, no more than this part is somewhere else when it is that one, as letters do that fall between two pixels.
 const ODD: f64 = 0.15;
 /// With any other one like it, there is at least this much more.
@@ -26,6 +28,8 @@ pub struct Window<'a> {
     coats: &'a Coats,
     core: Rect,
     scale: f64,
+    /// How far around it, in points.
+    far: f64,
     around: Vec<Edge>,
 }
 
@@ -51,7 +55,16 @@ impl Went {
 
 impl<'a> Window<'a> {
     pub fn of(before: &'a Bgra, image: &'a Bgra, coats: &'a Coats, core: Rect, scale: f64) -> Window<'a> {
-        Window { before, image, coats, core, scale, around: around(before, &core, scale) }
+        Window::within(AROUND, before, image, coats, core, scale)
+    }
+
+    /// Only with what is right beside it.
+    pub fn beside(before: &'a Bgra, image: &'a Bgra, coats: &'a Coats, core: Rect, scale: f64) -> Window<'a> {
+        Window::within(BESIDE, before, image, coats, core, scale)
+    }
+
+    fn within(far: f64, before: &'a Bgra, image: &'a Bgra, coats: &'a Coats, core: Rect, scale: f64) -> Window<'a> {
+        Window { before, image, coats, core, scale, far, around: around(before, &core, far * scale, scale) }
     }
 
     /// If it is `by` further now.
@@ -72,7 +85,7 @@ impl<'a> Window<'a> {
             return forth;
         }
         let there = Rect { x: self.core.x + f64::from(by.0), y: self.core.y + f64::from(by.1), ..self.core };
-        let come = around(self.image, &there, self.scale);
+        let come = around(self.image, &there, self.far * self.scale, self.scale);
         let back = goes(come.iter().filter(|e| is_seen(e, (0, 0))), self.before, &there, (-by.0, -by.1));
         Went { edges: forth.edges.min(back.edges), odd: forth.odd.max(back.odd) }
     }
@@ -85,9 +98,9 @@ pub fn agrees(known: &[Edge], image: &Bgra, coats: &Coats, core: &Rect, by: By) 
     goes(known.iter().filter(is_seen), image, core, by).is_sure()
 }
 
-/// Only what is clear: a window that is lit a bit more is still the same.
-fn around(image: &Bgra, core: &Rect, scale: f64) -> Vec<Edge> {
-    edges(image, &core.inset(-AROUND * scale), EDGES, reach(scale), |e| e.is_clear(CLEAR) && !core.contains(e.point()))
+/// Only what is clear: a window that is lit a bit more is still the same. `far`: in pixels.
+fn around(image: &Bgra, core: &Rect, far: f64, scale: f64) -> Vec<Edge> {
+    edges(image, &core.inset(-far), EDGES, reach(scale), |e| e.is_clear(CLEAR) && !core.contains(e.point()))
 }
 
 /// An edge, whether it has gone with it, and whether it is where it was.

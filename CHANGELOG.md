@@ -17,6 +17,8 @@
   whatever is under its icon.
 - **With the screen at 150 %, the marks in a list go with the window when you drag it.** In 0.4.0 they went away. With a very quick
   pull one of them still can and, on Linux, a spotlight.
+- **In a page of products, a mark goes less often to the same button of the next one** when you scroll and its own goes out of view. It
+  still can.
 
 ## 0.4.0
 
