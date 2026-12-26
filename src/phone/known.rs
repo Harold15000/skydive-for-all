@@ -85,6 +85,14 @@ const KNOWN: &[(&str, &str)] = &[
     ("com.apple.tv", "apple tv"),
 ];
 
+/// The one of a business, which whoever has no other calls as this one.
+const WHATSAPP: (&str, &str) = ("net.whatsapp.WhatsApp", "net.whatsapp.WhatsAppSMB");
+
+/// Whether the one that is called so may be this one, if there is no other.
+pub fn is_also(asked: &[String], id: &str) -> bool {
+    id_of(asked) == Some(WHATSAPP.0) && id.eq_ignore_ascii_case(WHATSAPP.1)
+}
+
 /// The identifier of the one that people call so, with its words apart or together.
 pub fn id_of(asked: &[String]) -> Option<&'static str> {
     let called = asked.concat();
@@ -205,6 +213,18 @@ mod tests {
             let phone = listed(ON_A_PHONE.iter().filter(|(its, _)| *its != id));
             assert_eq!(opened(said, &phone), None, "{said}");
         }
+    }
+
+    #[test]
+    fn who_only_has_the_whatsapp_of_a_business_calls_it_whatsapp() {
+        for name in ["WA Business", "WhatsApp Business"] {
+            let phone = listed(&[("com.apple.Preferences", "Settings"), ("net.whatsapp.WhatsAppSMB", name)]);
+            for said in ["WhatsApp", "wasap", "WhatsApp Business"] {
+                assert_eq!(opened(said, &phone).as_deref(), Some("net.whatsapp.WhatsAppSMB"), "{said}, with {name}");
+            }
+        }
+        // With both, each one is the one that it says.
+        assert_eq!(opened("WhatsApp", &listed(ON_A_PHONE)).as_deref(), Some("net.whatsapp.WhatsApp"));
     }
 
     #[test]

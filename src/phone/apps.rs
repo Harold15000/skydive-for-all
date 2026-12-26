@@ -85,6 +85,8 @@ fn likeness(asked: &[String], app: &App) -> Option<u32> {
         Some(4)
     } else if called_so(asked).is_some_and(|its| its.id.eq_ignore_ascii_case(&app.id)) {
         Some(3)
+    } else if known::is_also(asked, &app.id) {
+        Some(1)
     } else if known::is_another(asked, &app.id) {
         None
     } else if called.starts_with(asked) || asked.starts_with(&called) {
