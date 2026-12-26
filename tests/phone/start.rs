@@ -4,7 +4,6 @@
 use std::fs;
 use std::io::{Read, Write, copy};
 use std::net::{Ipv4Addr, Shutdown, TcpStream};
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -36,10 +35,11 @@ impl Mac {
         for folder in ["tools", "phone/ios"] {
             fs::create_dir_all(mac.path(folder)).expect("the folder of the tests can be written");
         }
-        for file in ["check.py", "ios/start", "ios/found.py"] {
-            let ours = Path::new(env!("CARGO_MANIFEST_DIR")).join("phone").join(file);
-            fs::copy(ours, mac.path("phone").join(file)).expect("the folder of the tests can be written");
+        let ours = |file: &str| Path::new(env!("CARGO_MANIFEST_DIR")).join("phone").join(file);
+        for file in ["check.py", "ios/found.py"] {
+            fs::copy(ours(file), mac.path("phone").join(file)).expect("the folder of the tests can be written");
         }
+        program(&mac.path("phone/ios/start"), &fs::read_to_string(ours("ios/start")).expect("it is in the repository"));
         let device = json!({"udid": IPHONE, "name": NAME, "deviceType": "iPhone", "transportType": "wired"});
         let apps = json!({"result": {"apps": [{"bundleIdentifier": BANK, "name": "Caudal"}]}});
         mac.tool("uname", "echo Darwin");
@@ -77,9 +77,7 @@ impl Mac {
     }
 
     fn tool(&self, name: &str, does: &str) {
-        let file = self.path("tools").join(name);
-        fs::write(&file, format!("#!/bin/bash\n{does}\n")).expect("the folder of the tests can be written");
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).expect("it is of this user");
+        program(&self.path("tools").join(name), &format!("#!/bin/bash\n{does}\n"));
     }
 
     /// Xcode does this to build the hand. Once it has started it, it stays there for as long as there is a test.
@@ -117,6 +115,13 @@ impl Mac {
         }
         found
     }
+}
+
+/// Puts a program there. It is another one who writes it: what another test starts meanwhile is born with all that is open here, and what is open to
+/// be written cannot be run.
+fn program(file: &Path, text: &str) {
+    let written = Command::new("bash").args(["-c", "printf %s \"$1\" >\"$0\" && chmod 755 \"$0\""]).arg(file).arg(text).status();
+    assert!(written.expect("there is a bash").success(), "the folder of the tests can be written");
 }
 
 /// The program of macOS that speaks with what is on a cable. It takes one question in each connection, and to open a port turns it into that port.
@@ -184,8 +189,8 @@ fn a_hand_that_was_started_from_here_ends_without_the_cable_too() {
 #[test]
 fn what_xcode_tells_of_the_iphone_does_not_stay_where_the_hand_is_built() {
     let mac = Mac::new();
-    // It is ready, it cannot be built, and the window is closed meanwhile.
-    for how in [BUILT, "exit 65", "kill -HUP $PPID"] {
+    // It is ready, it cannot be built, and it is ended meanwhile. Not as a window that closes does: whoever runs the tests may have had that ignored.
+    for how in [BUILT, "exit 65", "kill -TERM $PPID"] {
         mac.builds(how);
         let (is_done, said) = mac.start(&[]);
         assert!(is_done == (how == BUILT) && said.contains(&format!("Building it for {NAME}")), "{how}: {said}");
