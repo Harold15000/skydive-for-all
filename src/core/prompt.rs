@@ -14,7 +14,7 @@ pub const MOST_COMMANDS: usize = 12;
 /// with several numbers and says which one to put.
 fn edition(os: Os) -> Option<u32> {
     match os {
-        Os::Mac if is_phone() => Some(6250),
+        Os::Mac if is_phone() => Some(8580),
         Os::Windows => Some(1015),
         Os::Linux => Some(8491),
         Os::Mac => Some(8491),
