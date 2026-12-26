@@ -155,7 +155,8 @@ final class Gestures {
         try inTurn(request, lasts: link == nil ? 0 : Gestures.margin) { limit in
             try self.play(until: limit) {
                 guard try !self.phone.isLocked() else { throw Refusal.locked }
-                return { if let link { HandOpenLink(link, id, $0) } else { HandOpen(id, $0) } }
+                guard let link else { return { HandOpen(id, $0) } }
+                return { HandOpenLink(link, id, { DispatchTime.now() < limit && !request.isAbandoned() }, $0) }
             }
         }
     }

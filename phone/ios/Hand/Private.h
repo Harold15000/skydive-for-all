@@ -111,8 +111,9 @@ void HandButton(unsigned page, unsigned usage, double seconds, HandReply reply);
 void HandOpen(NSString *identifier, HandReply reply);
 
 /// Opens that app, and then this link of the web as if somebody had touched it: iOS gives it to the app if its web says that it is for it, and
-/// otherwise to the browser. The app decides what it does with it.
-void HandOpenLink(NSString *link, NSString *identifier, HandReply reply);
+/// otherwise to the browser. The app decides what it does with it. `isWanted`: whether somebody still waits for it, once the app is there. If
+/// nobody does, the link is not opened.
+void HandOpenLink(NSString *link, NSString *identifier, BOOL (^isWanted)(void), HandReply reply);
 
 /// Asks iOS not to stop the app of this process while it is not in front, for as long as this program runs. An error if it does not want to.
 void HandKeepAwake(int process, HandReply reply);

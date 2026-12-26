@@ -475,11 +475,16 @@ void HandOpen(NSString *identifier, HandReply reply) {
     });
 }
 
-void HandOpenLink(NSString *link, NSString *identifier, HandReply reply) {
+void HandOpenLink(NSString *link, NSString *identifier, BOOL (^isWanted)(void), HandReply reply) {
     // The app first: it is iOS that says that it is not there, and without it the link would open its page in the browser.
     HandOpen(identifier, ^(id done, NSError *error) {
         if (!done) {
             reply(nil, error);
+            return;
+        }
+        // Whoever asked for it knows by now that it was not done, and the phone can be on something else.
+        if (!isWanted()) {
+            reply(nil, problem(@"nobody waits for that link any more"));
             return;
         }
         // As when somebody touches it in a page. With `openURL:usingApplication:` the app gets it as an address to open, like the ones that
