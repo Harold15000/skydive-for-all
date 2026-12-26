@@ -329,7 +329,7 @@ class Written(unittest.TestCase):
         """Which ones it would run, and which recipes the tool would have for it."""
         asked = []
 
-        def play(args, recipes, tasks, jobs, record):
+        def play(args, recipes, tasks, jobs, record, bench):
             asked.append((sorted({name for name, _, _ in jobs}), [(r["name"], r["id"]) for r in recipes]))
 
         with mock.patch.object(prove, "play", play):
@@ -641,7 +641,7 @@ class ATask(unittest.TestCase):
 
 #: In the place of the app: what it is asked says what it has to answer, and what to leave in its files.
 APP = """#!{python}
-import http.server, json, os, pathlib, threading
+import http.server, json, os, pathlib, sys, threading, urllib.request
 home = pathlib.Path(os.environ["XDG_DATA_HOME"]) / "skydive-for-all"
 settings = dict(line.split(" = ", 1) for line in (home / "skydive-for-all.conf").read_text().splitlines())
 recipes = json.loads(pathlib.Path(os.environ["SKYDIVE_CATALOG"]).read_text())["recipes"]
@@ -683,6 +683,9 @@ class Door(http.server.BaseHTTPRequestHandler):
             told = {{"result": json.loads(os.environ["SEEN"])}}
         else:
             told = json.loads(asked["text"])
+        # What it does with a phone, which is another program.
+        for address, order in told.get("calls", []):
+            urllib.request.urlopen(urllib.request.Request(address, json.dumps(order).encode())).close()
         if stopped.wait(told.get("lasts", 0)):
             told["result"] = {{"end": "stopped", "reason": "cancelledByUser"}}
         found = [r["id"] for r in given if r["name"] == told.get("finds")]
@@ -696,10 +699,11 @@ class Door(http.server.BaseHTTPRequestHandler):
 
 # What is asked before anything else, to be quick after.
 note("spend.jsonl", {{"usd": 0.01}})
+note("started.jsonl", {{"with": sys.argv[1:]}})
 door = http.server.ThreadingHTTPServer(("127.0.0.1", int(settings["port"])), Door)
 (home / "token").write_text("t")
 door.serve_forever()
-""".replace("SYSTEM", prove.SYSTEM)
+"""
 
 
 class Page:
@@ -752,7 +756,7 @@ class ARun(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.work = pathlib.Path(folder.name)
         self.app = self.work / "app"
-        self.app.write_text(APP.format(python=sys.executable), encoding="utf-8")
+        self.app.write_text(APP.replace("SYSTEM", prove.SYSTEM).format(python=sys.executable), encoding="utf-8")
         self.app.chmod(0o755)
         self.said = io.StringIO()
         for patch in (mock.patch.object(prove, "Desk", lambda *_: prove.Here()), mock.patch.object(prove, "Browser", Page),

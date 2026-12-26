@@ -139,6 +139,7 @@
     "expect": "essai {code}"
    }
   ],
+  "public": "it is really published, in the account that the phone has: better one that nobody follows",
   "check": [{"app": "{app}", "shows": "{expect}"}]
  },
  "youtube-play": {
@@ -261,9 +262,9 @@
    },
    {
     "in": "en-US",
-    "text": "Ask Gemini how many legs a spider has.",
+    "text": "Ask Gemini what the capital of Australia is.",
     "app": "com.google.gemini",
-    "expect": "(eight|ocho|8)"
+    "expect": "canberra"
    },
    {
     "in": "fr-FR",
@@ -280,13 +281,13 @@
     "in": "es-ES",
     "text": "Dime cómo llegar a la Puerta del Sol con Google Maps.",
     "app": "com.google.Maps",
-    "expect": "puerta del sol"
+    "expect": "\\d+ ?(min|h)\\b"
    },
    {
     "in": "en-US",
     "text": "Get directions to the Prado Museum in Google Maps.",
     "app": "com.google.Maps",
-    "expect": "prado"
+    "expect": "\\d+ ?(min|h)\\b"
    },
    {"in": "fr-FR", "text": "Cherche la gare d'Atocha sur Waze.", "app": "com.waze.iphone", "expect": "atocha"}
   ],
@@ -329,15 +330,15 @@
     "in": "es-ES",
     "text": "Busca el horario de la biblioteca de Alcalá en Google.",
     "app": "com.google.GoogleMobile",
-    "expect": "alcal[aá]"
+    "expect": "abierto|cerrado|abre|cierra"
    },
    {
     "in": "en-US",
     "text": "Google the height of the Eiffel Tower.",
     "app": "com.google.GoogleMobile",
-    "expect": "(330|1,083|tower|torre)"
+    "expect": "33\\d ?m|1[,.]08\\d ?(ft|feet|pies)"
    },
-   {"in": "fr-FR", "text": "Cherche la météo à Lyon dans Chrome.", "app": "com.google.chrome.ios", "expect": "lyon"}
+   {"in": "fr-FR", "text": "Cherche la météo à Lyon dans Chrome.", "app": "com.google.chrome.ios", "expect": "\\d ?°"}
   ],
   "check": [{"app": "{app}", "shows": "{expect}"}]
  }

@@ -101,6 +101,34 @@ gives it the same shortcuts as the web copy, which is what is tested. When a rec
 proven, if the task is the same: the pages and the model are. If it is not better than that, it is not taken out: the tool asks
 for `--arms with,without`, because there it may take more without it too.
 
+## On an iPhone
+
+`src/phone/catalog.json` has the ones for an iPhone, `phone/pending.json` the ones that wait for one with those apps, and
+`phone.py` tests them, with the same rule. It needs the hand of the iPhone running, as the app does, and the apps with an account
+in them:
+
+    python3 tools/catalog/phone.py --app APP --key-file key.txt --pending --only shop-search,watch-search --budget 0.60
+    python3 tools/catalog/phone.py --app APP --pending --only shop-search,watch-search --runs 0 --write
+
+- Before: the app that drives the iPhone, closed; the iPhone without its lock, in Do Not Disturb, and each app opened once by hand,
+  past what it asks the first time. Nobody touches it meanwhile. The model sees what there is in those apps, as always.
+- It closes the app in the apps switcher before each run: where it was left would be the beginning of the next one. One that is
+  not on the phone leaves out its recipe, and nothing else.
+- The ones that write to somebody need to know to whom, with `--me "WhatsApp=NAME"`: whoever has the phone, as that app calls them,
+  or somebody who knows. That name is not written down. What everybody would see, as a post, is only done with its name in
+  `--only`.
+- Nothing is ordered or paid for: the app refuses the last button, and the recipes stop before it.
+- What is on the screen is read from the names that iOS gives, which do not say what is written in a field: what was not sent is not
+  there. But what was looked for can be also in a list of suggestions, and a song in a list that does not play. So look at `last.jpg`
+  in the folder of each run, in `prove/runs/`, before `--write`, which only goes with `--runs 0`. One that was not done is told with
+  `--bad shop-search-with-1`. Those pictures are of somebody's phone: delete the folder in the end.
+- A run costs about 0.03 USD, and a recipe that was never measured, from 6 to 12 of them.
+
+A recipe there is as the others, but for `systems`, which it does not have. Its steps are for a finger: `open_app` alone in its
+step, because that reply ends there, and what a button is called in English and in Spanish instead of shortcuts. Its task has, for
+each sentence, the `app` that has to be in front (its identifier) and what has to be seen in it, `expect`, a regular expression;
+`{code}` is another number each time, and `{me}`, who `--me` says for the app of `me`.
+
 ## A new recipe
 
 1. Write it in `pending.json`:
