@@ -3,7 +3,7 @@
 //! by seconds of audio when the server gives no tokens.
 
 use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufReader, ErrorKind, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
@@ -63,6 +63,20 @@ fn read(path: &Path) -> std::io::Result<f64> {
         }
     }
     Ok(total)
+}
+
+/// Whether what comes next starts a line. A power loss can leave the last one half written, and what went on from there would not count.
+/// Without knowing it, no: a line with nothing in it says nothing.
+fn ends_in_a_line(path: &Path) -> bool {
+    let last = || -> std::io::Result<[u8; 1]> {
+        let (mut file, mut last) = (File::open(path)?, *b"\n");
+        if file.metadata()?.len() > 0 {
+            file.seek(SeekFrom::End(-1))?;
+            file.read_exact(&mut last)?;
+        }
+        Ok(last)
+    };
+    last().is_ok_and(|last| last == *b"\n")
 }
 
 impl Spend {
@@ -125,7 +139,9 @@ impl Spend {
         entry["total_usd"] = json!((count.total * 1e6).round() / 1e6);
         if let Some(path) = &self.path {
             if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
-                let _ = writeln!(file, "{entry}");
+                let start = if ends_in_a_line(path) { "" } else { "\n" };
+                // All of it at once: whatever stops the app does not find it half way.
+                let _ = file.write_all(format!("{start}{entry}\n").as_bytes());
             }
         }
         count.total
@@ -261,6 +277,27 @@ mod tests {
         let lines: Vec<Value> = text.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
         let said: Vec<_> = lines.iter().map(|line| (&line["estimated"], &line["tier"], &line["usd"])).collect();
         assert_eq!(said, [(&json!(true), &Value::Null, &json!(0.06)), (&json!(true), &json!("standard"), &json!(0.03))]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A power loss leaves the last line half written, with no end of line, and the next one would go on from there.
+    #[test]
+    fn what_is_spent_after_a_line_was_cut_counts_in_the_next_session() {
+        let dir = std::env::temp_dir().join(format!("skydive-power-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("spend.jsonl");
+        // A million tokens, two dollars.
+        let usage = Usage { input: 1_000_000, ..Default::default() };
+        for (left, lines) in [("{\"usd\": 0.01}\n{\"at_ms\": 1, \"usd\": 0.0", 4), ("{\"usd\": 0.01}\n", 3), ("{\"usd\": 0.01}", 3)] {
+            std::fs::write(&path, left).unwrap();
+            let spend = Spend::open(path.clone(), 5.0);
+            assert!((spend.total() - 0.01).abs() < 1e-9);
+            spend.add("turn", "gpt-6.1-terra", &usage);
+            assert!((spend.add("turn", "gpt-6.1-terra", &usage) - 4.01).abs() < 1e-9);
+            let (next, text) = (Spend::open(path.clone(), 5.0).total(), std::fs::read_to_string(&path).unwrap());
+            assert!((next - 4.01).abs() < 1e-9, "the next session starts from {next}, with this in the file:\n{text}");
+            assert!(text.lines().count() == lines && text.ends_with("}\n"), "{text}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
