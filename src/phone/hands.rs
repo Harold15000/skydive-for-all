@@ -71,6 +71,8 @@ pub struct Failed {
     pub trouble: Trouble,
     /// It was to write, and not to touch something.
     pub writes: bool,
+    /// It was to go where a link leads. An image does not say that it is not that place.
+    is_of_a_link: bool,
     /// There has been an image of the screen as it was left.
     is_shown: bool,
     /// The core had that image when it asked whether it can go on.
@@ -102,8 +104,11 @@ impl Entry {
             Order::Away => Some(ANY_OTHER.into()),
             _ => None,
         };
-        let has_link = matches!(self.order, Order::Follow { .. });
-        Asked { at: self.at, done, opens, has_link, is_text: self.is_text(), is_on_focus: self.is_on_focus }
+        Asked { at: self.at, done, opens, has_link: self.follows(), is_text: self.is_text(), is_on_focus: self.is_on_focus }
+    }
+
+    fn follows(&self) -> bool {
+        matches!(self.order, Order::Follow { .. })
     }
 
     /// It writes more in the same place, and leaves the keyboard there. Return can take it somewhere else.
@@ -182,7 +187,7 @@ impl Queue {
             // What was behind it counted on it.
             self.drop_waiting();
             let writes = matches!(done.order, Order::Type { .. } | Order::Key { .. });
-            self.failed = Some(Failed { at, trouble, writes, is_shown: false, is_seen: false });
+            self.failed = Some(Failed { at, trouble, writes, is_of_a_link: done.follows(), is_shown: false, is_seen: false });
         }
     }
 }
@@ -446,9 +451,9 @@ impl Hands {
         }
     }
 
-    /// The core goes on with something else: what it saw that was not done is no news for it.
+    /// The core goes on with something else: what it saw that was not done is no news for it. A link is, until it is told.
     pub fn forget_seen_trouble(&self) {
-        self.shared.queue().failed.take_if(|failed| failed.is_seen);
+        self.shared.queue().failed.take_if(|failed| failed.is_seen && !failed.is_of_a_link);
     }
 }
 

@@ -914,6 +914,62 @@ Google, Google Maps, Safari, Facebook, ChatGPT or YouTube, or delete everything"
         }
     }
 
+    /// The hand can take six seconds to say it. Meanwhile the app is in front because it was, and the model has an image of the chat of before.
+    #[test]
+    fn a_link_that_the_phone_refuses_late_is_told_before_anything_is_touched() {
+        std::thread::scope(|all| {
+            for (status, late_ms) in [(500, 1_000.0), (500, 3_000.0), (500, 3_800.0), (404, 3_000.0), (504, 6_100.0)] {
+                for thinks_ms in [0.0, 600.0, 2_500.0] {
+                    all.spawn(move || {
+                        let mut bench = writes(60_000.0, |phone| {
+                            phone.open(WHATSAPP);
+                            phone.refuses_after_ms = late_ms;
+                            phone.refuse_next(status, "failed");
+                        });
+                        let first = bench.run(CHAT);
+                        if first.code() == Some("no_link") {
+                            return;
+                        }
+                        bench.looks();
+                        sleep_ms(thinks_ms);
+                        let then = bench.run("click 350 722");
+                        assert_eq!((then.code(), bench.done()), (Some("no_link"), vec![]), "{status} after {late_ms} ms, and it thinks for {thinks_ms}");
+                    });
+                }
+            }
+        });
+    }
+
+    /// Once it is known, it goes before any other reason not to touch.
+    #[test]
+    fn a_link_that_was_refused_meanwhile_is_told_whatever_is_asked_for() {
+        let mut bench = writes(60_000.0, |phone| {
+            phone.open(WHATSAPP);
+            phone.refuses_after_ms = 3_000.0;
+            phone.refuse_next(500, "failed");
+        });
+        bench.does(CHAT);
+        bench.looks();
+        sleep_ms(1_000.0);
+        assert_eq!(bench.run("click_when Send").code(), Some("no_link"));
+    }
+
+    /// The app is opened again without it, and there is no page to wait for.
+    #[test]
+    fn a_link_that_was_not_followed_holds_nothing() {
+        let mut bench = writes(60_000.0, |phone| {
+            phone.open(WHATSAPP);
+            phone.refuse_next(404, "failed");
+        });
+        assert_eq!(bench.run(CHAT).code(), Some("no_link"));
+        bench.looks();
+        bench.does("open_app WhatsApp");
+        bench.looks();
+        // There is nothing new with that name, but it is looked for.
+        assert_eq!(bench.run("click_when Send").code(), Some("not_there"));
+        bench.does("click 350 722");
+    }
+
     /// It is only for a while after one, and what is opened without a link is touched as always.
     #[test]
     fn without_a_link_nothing_else_is_waited_for() {

@@ -515,6 +515,7 @@ impl Executor {
     /// shows meanwhile the one that it had, with the same buttons in the same places. So it is given time, and if the page comes now the
     /// model has not seen it.
     fn wait_for_link(&mut self, command: &Command, ctx: &StepContext) -> Result<(), Refusal> {
+        self.check_followed()?;
         // One that starts takes its time to come, and its page has the same time from the first image of it on.
         if let Some(led) = self.led.as_mut().filter(|led| led.is_late && led.turn != Some(ctx.turn)) {
             (led.at, led.is_late) = (led.at.max(ctx.frame.captured_at), false);
@@ -527,12 +528,23 @@ impl Executor {
         if matches!(command, Command::ClickWhen(_)) {
             return Err(refuse("unseen", "right after a link nothing is clicked without having seen it; click what is in the image", Rejection::FocusChanged));
         }
-        while !matches!(command, Command::OpenApp(_)) && now_ms() < led.at + LANDS_MS {
+        let at = led.at;
+        while !matches!(command, Command::OpenApp(_)) && now_ms() < at + LANDS_MS {
             self.check_link(ctx)?;
             sleep_ms(20.0);
             self.user()?;
         }
-        Ok(())
+        self.check_followed()
+    }
+
+    /// With the app in front because it was already, it can be known late that the link was not followed: what there is then is the page of before.
+    fn check_followed(&mut self) -> Result<(), Refusal> {
+        if self.led.is_none() || !self.desktop.has_lost_link() {
+            return Ok(());
+        }
+        self.led = None;
+        let why = "the phone did not follow the link of before: what you see is what there was, and not where it leads; go on without it";
+        Err(refuse("no_link", why, Rejection::Invalid))
     }
 
     fn check_link(&self, ctx: &StepContext) -> Result<(), Refusal> {
@@ -1791,6 +1803,7 @@ it is for that one",
             let is_up = self.has_come_up(&app)?;
             // It can be in front because it was already, and what is asked for is where the link leads.
             if link.is_some() && self.desktop.has_lost_link() {
+                self.led = None;
                 let why = format!("the phone did not follow that link; look at the new image, and go on in {short} without it");
                 return Err(refuse("no_link", &why, Rejection::Invalid));
             }

@@ -515,6 +515,27 @@ fn the_page_of_before_is_not_touched_for_the_one_that_a_link_brings() {
     });
 }
 
+/// The hand can take six seconds to say that it did not follow it. Meanwhile the app is in front because it was, with the chat of somebody else.
+#[test]
+fn a_link_that_the_phone_refuses_late_is_told_before_anything_is_pressed() {
+    std::thread::scope(|all| {
+        for (status, late_ms) in [(500, 3_500.0), (504, 6_100.0)] {
+            all.spawn(move || {
+                let mut app = Session::with_recipes(|phone| {
+                    phone.install(WHATSAPP, "WhatsApp");
+                    phone.open(WHATSAPP);
+                    phone.show(vec![Item::text("Ana", [0.0, 60.0, 402.0, 560.0]), Item::button("Send", [340.0, 700.0, 44.0, 44.0])]);
+                    phone.refuses_after_ms = late_ms;
+                    phone.refuse_next(status, "failed");
+                });
+                let script = "open_app WhatsApp https://wa.me/447700900123?text=on my way\n---\nclick@ {Send}\n---\ndone";
+                app.asked("Write to +44 7700 900123 on WhatsApp: on my way", script);
+                assert_eq!((app.refusals(), app.fake.done()), (vec!["no_link".to_string()], vec![]), "{status} after {late_ms} ms");
+            });
+        }
+    });
+}
+
 /// That the app is there does not say that what was asked for is.
 #[test]
 fn what_a_link_brings_is_looked_at_before_it_is_said_that_it_is_done() {

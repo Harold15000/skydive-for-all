@@ -343,6 +343,8 @@ pub struct Phone {
     pub lands_ms: f64,
     /// From when a gesture ends until the phone says that it is done. In a real one, 235.
     pub confirms_ms: f64,
+    /// How long it takes to say no to what a test tells it to refuse.
+    pub refuses_after_ms: f64,
     /// How long it takes to write each letter. In a real one, 2.
     pub letter_ms: f64,
     /// How much more the first key of metal that an app gets takes: one with another held, an arrow, `escape` or `delete`. In a real one,
@@ -417,6 +419,7 @@ impl Phone {
             only_digits: false,
             lands_ms: 2.0,
             confirms_ms: 10.0,
+            refuses_after_ms: 0.0,
             letter_ms: 0.0,
             wakes_ms: 0.0,
             hides_ms: 0.0,
@@ -1941,6 +1944,9 @@ impl Hand {
             // It can have been waiting: what is under the finger is what there is now.
             lock(&self.orders)[n].words = phone.words(what);
             if let Some((status, code)) = phone.refusals.pop_front() {
+                let wait = phone.refuses_after_ms;
+                drop(phone);
+                sleep(wait);
                 return refusal(status, &code, "the test said so");
             }
         }
