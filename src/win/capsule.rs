@@ -335,7 +335,8 @@ fn layout(sh: &Shared) {
     let (side, top, bottom) = SHADE;
     let d = view.display;
     let mut face = sh.face();
-    face.look = look();
+    let before = std::mem::replace(&mut face.look, look());
+    let is_new_look = before != face.look;
     let (canvas, plan) = draw(&view, open, hints, face.look, s);
     let (w, high) = (canvas.w as i32, canvas.h as i32);
     let x = (d.x + (d.w - f64::from(w)) / 2.0).round() as i32;
@@ -373,6 +374,9 @@ fn layout(sh: &Shared) {
             let _ = SetWindowPos(boxed, Some(HWND_TOPMOST), box_x, box_y, box_w, box_h, SWP_NOACTIVATE);
             let edit = hwnd(sh.edit.load(Ordering::SeqCst));
             let _ = SetWindowPos(edit, None, 2 * pad, pad + px(2.0), box_w - 4 * pad, box_h - 2 * pad - px(2.0), SWP_NOACTIVATE);
+            if is_new_look {
+                let _ = InvalidateRect(Some(boxed), None, true);
+            }
             // What is written has the size of its box, also when it goes to a monitor with another scale.
             let mut old = sh.box_font.lock().unwrap_or_else(|e| e.into_inner());
             if old.0 != s {
