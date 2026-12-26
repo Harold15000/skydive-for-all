@@ -1370,6 +1370,24 @@ fn if_a_call_ends_hands_free_while_it_works_it_is_said_with_what_it_answers() {
     });
 }
 
+/// An answer can speak of a computer.
+#[test]
+fn what_the_model_says_is_not_changed_for_a_phone() {
+    alone("ios::tests::what_the_model_says_is_not_changed_for_a_phone", || {
+        let said = "The note says: wait for the green light before clicking on Start.";
+        let app = App::open(notes);
+        for (how, title) in [("answer", "Answer"), ("ask_user", "Question"), ("click@ 340 82\n---\ndone", "Done")] {
+            app.mark();
+            app.task(&format!("{how} {said}"));
+            assert_eq!(app.shows(title), said);
+        }
+        // Also where the app says something before it.
+        app.mark();
+        app.task(&format!("done {said}"));
+        assert_eq!(app.shows("No action taken"), format!("No action was taken. The model replied: “{said}”"));
+    });
+}
+
 #[test]
 fn only_the_ends_are_told_to_whoever_is_in_another_app() {
     let screen = |title: &str, detail: &str, are: &str| {

@@ -2,7 +2,7 @@
 //! a button, there are fingers, and the hand is started from a Mac. What the person says, what the model answers and the names of things never
 //! come here.
 
-use crate::app::Screen;
+use crate::app::{Screen, voice_lost};
 use crate::companion::GateState;
 use crate::locale::Locale;
 use crate::phone::link::Trouble;
@@ -135,9 +135,23 @@ pub fn is_an_end(was: &Value, is: &Value) -> bool {
     is["working"] != true && (is_over || was_talked_over || is_deaf && is_said)
 }
 
+/// Where the app stops talking of itself in the detail, and it is what somebody has said: the person, or the model, which can speak of a computer.
+fn said_from(screen: &Screen, text: &str, lang: Locale) -> usize {
+    let lost = if text.starts_with(voice_lost()) { voice_lost().len() } else { 0 };
+    let is_all_said = [("Done", "Hecho"), ("Answer", "Respuesta"), ("Question", "Pregunta")].iter().any(|(en, es)| screen.title == lang.text(en, es));
+    if is_all_said || is_quoted(text) {
+        return lost;
+    }
+    let replied = lang.text("The model replied:", "El modelo contestó:");
+    text.find(replied).map_or(text.len(), |at| at + replied.len())
+}
+
 /// What the app shows of what happens. What was heard and what was answered go as they are.
 pub fn shown(screen: &Screen, lang: Locale, key: &str) -> Value {
-    let detail = screen.detail.as_deref().map(|text| if is_quoted(text) { text.to_string() } else { of_the_phone(text, lang, key) });
+    let detail = screen.detail.as_deref().map(|text| {
+        let (ours, said) = text.split_at(said_from(screen, text, lang));
+        of_the_phone(ours, lang, key) + said
+    });
     json!({
         "title": screen.title,
         "detail": detail,
