@@ -56,9 +56,19 @@ impl<'a> Window<'a> {
 
     /// If it is `by` further now.
     pub fn went(&self, by: By) -> Went {
+        self.went_within(by, ODD + MORE)
+    }
+
+    /// It is not clear that it is where it would have gone as `sure`, and not `by` further.
+    pub fn may_be(&self, sure: &Went, by: By) -> bool {
+        sure.may_be(&self.went_within(by, sure.odd + MORE))
+    }
+
+    /// With more than `most` that is odd on the way there, nothing is looked at on the way back, which is the slow one.
+    fn went_within(&self, by: By, most: f64) -> Went {
         let is_seen = |e: &Edge, by: By| is_clean(e, self.coats, by);
         let forth = goes(self.around.iter().filter(|e| is_seen(e, (0, 0)) && is_seen(e, by)), self.image, &self.core, by);
-        if forth.odd > ODD + MORE {
+        if forth.odd > most {
             return forth;
         }
         let there = Rect { x: self.core.x + f64::from(by.0), y: self.core.y + f64::from(by.1), ..self.core };
@@ -66,6 +76,13 @@ impl<'a> Window<'a> {
         let back = goes(come.iter().filter(|e| is_seen(e, (0, 0))), self.before, &there, (-by.0, -by.1));
         Went { edges: forth.edges.min(back.edges), odd: forth.odd.max(back.odd) }
     }
+}
+
+/// If what is known since it was drawn, when it was at `core`, says too that it is `by` further from there. In the last image there may be
+/// nothing left of what says which one of a list it is: the title of a card goes out of view before its button.
+pub fn agrees(known: &[Edge], image: &Bgra, coats: &Coats, core: &Rect, by: By) -> bool {
+    let is_seen = |e: &&Edge| is_clean(e, coats, (0, 0)) && is_clean(e, coats, by);
+    goes(known.iter().filter(is_seen), image, core, by).is_sure()
 }
 
 /// Only what is clear: a window that is lit a bit more is still the same.

@@ -17,7 +17,7 @@ mod sheet;
 mod turns;
 mod window;
 
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
@@ -30,7 +30,7 @@ use super::screen::{Bgra, Eye, FrameSource, capture_at};
 use super::style::Stick;
 use hunt::{Hunt, Memory};
 use plain::{Plain, Step, moved};
-use print::{By, Coats, ENOUGH, Glimpse, Place, Print, SURE, THROUGH};
+use print::{Before, By, Coats, ENOUGH, Glimpse, Place, Print, SURE, THROUGH};
 
 /// How often the capture is asked to stay open.
 const STAY_OPEN_MS: f64 = 4_000.0;
@@ -451,6 +451,7 @@ struct Since<'a> {
     before: &'a Look,
     look: &'a Look,
     step: &'a OnceCell<Step>,
+    looks: &'a Cell<usize>,
     guess: By,
     scale: f64,
     seen: print::Seen<'a>,
@@ -478,7 +479,7 @@ fn see(held: &mut [Held], look: &Look, before: Option<&Look>, seen: print::Seen,
     let mut ways: Vec<By> = Vec::new();
     // The whole screen, once: it is the slow one.
     let mut can_search = true;
-    let (step, painted) = (OnceCell::new(), OnceCell::new());
+    let (step, painted, looks) = (OnceCell::new(), OnceCell::new(), Cell::new(print::LOOKS));
     let mut were = vec![((0, 0), false); held.len()];
     for (h, were) in held.iter_mut().zip(&mut were).filter(|(h, _)| h.display == look.display) {
         if let Some(before) = before {
@@ -488,7 +489,7 @@ fn see(held: &mut [Held], look: &Look, before: Option<&Look>, seen: print::Seen,
         *were = (h.by, h.is_sure());
         let (was, guess, scale) = (h.by, h.way(look.at), h.sharp);
         let before = before.filter(|b| b.monitor() == look.monitor());
-        let since = before.map(|before| Since { before, look, step: &step, guess, scale, seen });
+        let since = before.map(|before| Since { before, look, step: &step, looks: &looks, guess, scale, seen });
         h.look(look, since.as_ref(), &ways, &mut can_search, seen);
         if h.is_known() && h.lost.is_none() && h.by != was && !ways.contains(&h.by) {
             ways.push(h.by);
@@ -732,7 +733,8 @@ impl Held {
                 return held;
             }
             let ways: Vec<By> = others.iter().filter(|h| h.display == display && h.lost.is_none()).map(|h| h.by).collect();
-            let (coats, ways): (_, Ways) = (&*held.worn.coats, (&ways, &|_| false, Some(&seen.image)));
+            let (coats, looks) = (&*held.worn.coats, Cell::new(print::LOOKS));
+            let ways: Ways = (&ways, &|_| false, Some(Before { image: &seen.image, looks: &looks }));
             let place = held.print.as_ref().and_then(|p| find(p, (&look.image, coats), (0, 0), (0, 0), ways, 0.0, &mut true));
             if let Some(place) = place.filter(|p| p.like >= SURE) {
                 held.since = seen.at;
@@ -967,7 +969,7 @@ impl Held {
             let is_it = |way: By| (self.by.0 + way.0 - by.0).abs().max((self.by.1 + way.1 - by.1).abs()) <= 1;
             since.is_some_and(|s| s.step().ways().any(is_it))
         };
-        let before = since.map(|s| &*s.before.image);
+        let before = since.map(|s| Before { image: &s.before.image, looks: s.looks });
         let mut place = find(print, (&look.image, coats), self.by, guess, (ways, &has_gone, before), self.usual, &mut may_search);
         if can_all && !may_search {
             (self.searched_at, *can_search) = (look.at, false);
@@ -978,7 +980,8 @@ impl Held {
         if let Some(other) = place.filter(|p| (self.lost.is_none() || self.is_changed) && is_another(*p)) {
             let is_whole = print.core_at(&look.image, coats, self.by).is_some_and(|like| like >= print::WHOLE);
             if (is_whole || print.is_still(&look.image, coats, self.by)) && !has_gone(other.by) {
-                let by = || print.with_its_row((&look.image, coats), before, self.by, &has_gone).unwrap_or(self.by);
+                let was = before.map(|before| before.image);
+                let by = || print.with_its_row((&look.image, coats), was, self.by, &has_gone).unwrap_or(self.by);
                 place = is_whole.then(|| Place { by: by(), like: 1.0 });
                 self.is_changed = !is_whole;
             }
@@ -1069,7 +1072,7 @@ impl Held {
 }
 
 /// Where others have gone, if something that was where it was has gone to a place, and the image before this one.
-type Ways<'a> = (&'a [By], &'a dyn Fn(By) -> bool, Option<&'a Bgra>);
+type Ways<'a> = (&'a [By], &'a dyn Fn(By) -> bool, Option<Before<'a>>);
 
 /// Where it is now, in an image with what the app has painted in it: where it was, where it was going, where others have gone, or
 /// somewhere else. `usual`: how much of it is seen when it is there, or zero if nobody knows yet. `can_search`: also in the whole screen;
@@ -1081,7 +1084,7 @@ fn find(print: &Print, seen: (&Bgra, &Coats), last: By, guess: By, ways: Ways, u
     // There is one in its place, but it may be the one of another row.
     let of_its_row = |place: Place| {
         let is_here = place.by == last && place.like >= SURE;
-        let by = is_here.then(|| print.with_its_row(seen, before, last, has_gone)).flatten();
+        let by = is_here.then(|| print.with_its_row(seen, before.map(|before| before.image), last, has_gone)).flatten();
         by.map_or(place, |by| Place { by, like: 1.0 })
     };
     if here.as_ref().is_some_and(is_same) {

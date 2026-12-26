@@ -3,7 +3,9 @@
 //! part of it is covered or the whole is darker, and to look at them somewhere costs less than a microsecond: the screen can be
 //! searched between one image and the next.
 
-use super::window::Window;
+use std::cell::Cell;
+
+use super::window::{Window, agrees};
 use crate::core::geometry::{Point, Rect};
 use crate::core::screen::Bgra;
 
@@ -19,6 +21,13 @@ pub type Coats = [Box<dyn Fn(i32, i32) -> Option<f64>>];
 
 /// Which pixels are not of the screen, because of what the app draws.
 pub type Skips<'a> = &'a dyn Fn(i32, i32) -> bool;
+
+/// The image before another one, and how many more places can be looked at of the `LOOKS` that there are for all the marks.
+#[derive(Clone, Copy)]
+pub struct Before<'a> {
+    pub image: &'a Bgra,
+    pub looks: &'a Cell<usize>,
+}
 
 /// A brightness that changes less than this, of 255, may be noise.
 pub const LEAST_STEP: i32 = 14;
@@ -63,6 +72,9 @@ pub const SHRINK: i32 = 4;
 const PEAKS: usize = 48;
 /// The rows that a list can have on the screen.
 const MANY: usize = 80;
+/// To know if something has gone with its window, it is looked at in all the places where there is one like it. Between two images there is
+/// time for about this many places, for all the marks together: what is not looked at is not known.
+pub const LOOKS: usize = 40;
 
 /// How much of it there has to be in a place: where it was or where it was going, and anywhere else. In another page there is
 /// almost always less than half, and where it really is, nine tenths, unless something covers it.
@@ -642,7 +654,7 @@ impl Print {
     }
 
     /// Where it has gone. `before`: the image before that one, where it was at `last`.
-    pub fn near(&self, image: &Bgra, before: Option<&Bgra>, coats: &Coats, last: By, guess: By) -> Option<Place> {
+    pub fn near(&self, image: &Bgra, before: Option<Before>, coats: &Coats, last: By, guess: By) -> Option<Place> {
         let places = self.shades(coats, last).into_iter().flat_map(|shade| {
             let own: Vec<Edge> = self.own.iter().map(|e| e.through(shade)).collect();
             around(&own, &self.core, image, last, guess, 8).places
@@ -651,7 +663,7 @@ impl Print {
     }
 
     /// Where it is, among some places where it seems to be if it was all seen as well.
-    fn choice(&self, places: impl Iterator<Item = Place>, seen: (&Bgra, &Coats), before: Option<&Bgra>, last: By, guess: By) -> Option<Place> {
+    fn choice(&self, places: impl Iterator<Item = Place>, seen: (&Bgra, &Coats), before: Option<Before>, last: By, guess: By) -> Option<Place> {
         let (image, coats) = seen;
         let mut best = Best::new(8, 3);
         if coats.is_empty() {
@@ -690,19 +702,24 @@ impl Print {
 
     /// Where it has gone with its window, from where it was at `last` in the image `before`: some of what was around it is under it now. Only if
     /// it is clearly that place, and no other one where there is one like it.
-    fn with_its_window(&self, places: &[Place], seen: (&Bgra, &Coats), before: &Bgra, last: By) -> Option<Place> {
+    fn with_its_window(&self, places: &[Place], seen: (&Bgra, &Coats), before: Before, last: By) -> Option<Place> {
         let (image, coats) = seen;
-        let was_there = self.core_at(before, &[], last).is_some_and(|like| like >= SURE);
-        let mut alike = places.iter().filter(|p| was_there && p.like >= SURE).peekable();
+        let can_look = before.looks.get() > 0 && self.core_at(before.image, &[], last).is_some_and(|like| like >= SURE);
+        let is_it = |p: &&Place| can_look && p.like >= SURE && agrees(&self.further, image, coats, &self.core, p.by);
+        let mut alike = places.iter().filter(is_it).peekable();
         alike.peek()?;
         let core = Rect { x: self.core.x + f64::from(last.0), y: self.core.y + f64::from(last.1), ..self.core };
-        let window = Window::of(before, image, coats, core, self.scale);
-        let went = |p: &Place| window.went((p.by.0 - last.0, p.by.1 - last.1));
-        let (place, sure) = alike.map(|p| (p, went(p))).find(|(_, went)| went.is_sure())?;
+        let window = Window::of(before.image, image, coats, core, self.scale);
+        let further = |p: &Place| (p.by.0 - last.0, p.by.1 - last.1);
+        let (place, sure) = alike.map(|p| (p, window.went(further(p)))).find(|(_, went)| went.is_sure())?;
         let own: Vec<Edge> = self.own.iter().filter(|e| e.is_core).copied().collect();
         let along = around(&own, &self.core, image, place.by, place.by, MANY).places;
         let is_other = |p: &&Place| p.like >= SURE && (p.by.0 - place.by.0).abs().max((p.by.1 - place.by.1).abs()) > 3;
-        let may_be_other = along.iter().chain(places).filter(is_other).any(|p| sure.may_be(&went(p)));
+        let mut others: Vec<By> = along.iter().chain(places).filter(is_other).map(further).collect();
+        others.sort_unstable();
+        others.dedup();
+        before.looks.set(before.looks.get().saturating_sub(1 + others.len()));
+        let may_be_other = others.iter().any(|by| window.may_be(&sure, *by));
         (!may_be_other).then_some(*place)
     }
 
@@ -824,7 +841,7 @@ impl Print {
     }
 
     /// Where it is in the whole image: slower.
-    pub fn anywhere(&self, image: &Bgra, before: Option<&Bgra>, coats: &Coats, last: By, guess: By) -> Option<Place> {
+    pub fn anywhere(&self, image: &Bgra, before: Option<Before>, coats: &Coats, last: By, guess: By) -> Option<Place> {
         let small = Small::of(image);
         let places = self.shades(coats, last).into_iter().flat_map(|shade| self.all_over(image, &small, shade, 8).places);
         self.choice(places, (image, coats), before, last, guess)

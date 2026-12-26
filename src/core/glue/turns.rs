@@ -908,6 +908,30 @@ fn a_mark_does_not_go_to_the_same_button_of_another_card() {
     });
 }
 
+/// With the notches of a real wheel, what says which card it is has already gone out of view in the last image with its button, and the one
+/// of the next card comes in at once.
+#[test]
+fn a_mark_does_not_go_to_the_next_card_when_the_title_of_its_own_has_gone() {
+    let on = Rect::new(503.0, 522.0, 88.0, 33.0);
+    each([(100.0, 5), (120.0, 5), (170.0, 3)], |(notch, all)| {
+        let mut desk = Desk::bare(airy_cards(0.0));
+        let id = desk.draw("a", Shape::Box(on.inset(-6.0)), "");
+        desk.run(1_500.0);
+        desk.board.await_user(UserStep::Click(Some(on)), desk.now, desk.now);
+        for i in 1..=all {
+            desk.show(airy_cards(notch * f64::from(i)));
+            desk.run(32.0);
+        }
+        desk.run(1_500.0);
+        let next = Point::new(on.middle().x, on.middle().y + APART - notch * f64::from(all));
+        match desk.at(id) {
+            Some(at) => Err(format!("{all} notches of {notch}: it is still seen, at {at:?}")),
+            None if is_step_done(&desk, next) => Err(format!("{all} notches of {notch}: a click on the next one is the step done")),
+            None => Ok(()),
+        }
+    });
+}
+
 /// The page goes while the model thinks, and the button that it means is still in view, further up.
 #[test]
 fn a_mark_that_comes_late_is_not_for_the_same_button_of_another_card() {
@@ -1151,6 +1175,32 @@ fn with_the_same_words_in_every_row_a_window_has_not_gone_to_another_one() {
             if is_right { Ok(()) } else { Err(format!("row {i}, {by:?}: {its_own:?}, and clearly {wrong:?}")) }
         })
     });
+}
+
+/// With many marks on a list, there is no time between two images to look for each one in all the places where it could have gone: on one of
+/// ten rows there is for four of them, and of the next ones nothing is known by itself. They go where the first ones have gone.
+#[test]
+fn it_is_looked_only_in_so_many_places_for_what_has_gone_with_its_window() {
+    let Ok(fonts) = Fonts::load() else { return };
+    let words = |row: usize| "The quick brown fox jumps over the lazy dog ".chars().cycle().skip(7 * row).take(24).collect();
+    let window = |x: f64, y: f64| window_with_a_list(&fonts, Point::new(x / 1.5, y / 1.5), &words);
+    let (before, after) = (window(300.0, 90.0), window(630.0, 166.0));
+    let on = |row: usize| Rect { x: 200.0 + button_of(row).x, y: 60.0 + button_of(row).y, ..button_of(row) };
+    let core = Rect::new(on(4).x * 1.5, on(4).y * 1.5, on(4).w * 1.5, on(4).h * 1.5);
+    let print = Print::take(&before, core, 1.5, &|_, _| Some(1.0)).unwrap();
+    let looks = Cell::new(print::LOOKS);
+    let ask = |_| print.anywhere(&after, Some(Before { image: &before, looks: &looks }), &[], (0, 0), (0, 0)).map(|place| place.by);
+    let went: Vec<Option<By>> = (0..8).map(ask).collect();
+    assert_eq!(went, [[Some((330, 76)); 4], [None; 4]].concat());
+
+    let mut desk = Desk::bare(before);
+    let ids = [1, 2, 3, 4, 5, 6, 7, 8].map(|row| (row, desk.draw(&format!("m{row}"), Shape::Box(on(row).inset(-6.0)), "")));
+    desk.run(1_000.0);
+    desk.show(after);
+    desk.run(800.0);
+    for (row, id) in ids {
+        assert_eq!(is_about(format!("row {row}"), desk.at(id), (220, 51)), Ok(()));
+    }
 }
 
 /// The card of a mark is taken away while its page goes, and the one over it comes with the same button to where a window could have gone.
