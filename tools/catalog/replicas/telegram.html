@@ -1,0 +1,115 @@
+<!doctype html>
+<!-- A local stand-in for Telegram Web, to test recipes without an account: where things are, and the keyboard shortcuts that the
+     source code of its two versions has: /k/, where web.telegram.org goes
+     (https://github.com/morethanwords/tweb/blob/master/src/components/sidebarLeft/shortcuts.ts), and /a/
+     (https://github.com/Ajaxy/telegram-tt/blob/master/src/util/keyboardShortcuts/registry.ts). In both, Enter chooses nobody in
+     the search box. Nothing else is of the real one. What was sent is in window.lab.sent. -->
+<meta charset="utf-8">
+<title>Telegram Web</title>
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  body { height: 100vh; display: flex; overflow: hidden; font: 16px "Noto Sans", system-ui, sans-serif; color: #000; background: #a9c58d; }
+  button { border: 0; background: none; font: inherit; color: inherit; cursor: pointer; }
+  input { font: inherit; border: 0; outline: 0; background: none; width: 100%; }
+  #side { width: 26%; min-width: 400px; background: #fff; display: flex; flex-direction: column; }
+  .top { height: 58px; padding: 0 14px; display: flex; align-items: center; gap: 14px; font-size: 21px; color: #707579; }
+  .top label { flex: 1; display: flex; gap: 12px; padding: 8px 16px; border-radius: 22px; background: #f4f4f5; font-size: 16px; }
+  .list { flex: 1; overflow-y: auto; padding: 0 8px; }
+  .list h2 { padding: 12px 14px 6px; font-size: 15px; color: #707579; }
+  .row { display: flex; gap: 12px; padding: 9px 12px; align-items: center; width: 100%; text-align: left; border-radius: 12px; }
+  .row:hover { background: #f4f4f5; }
+  .row.on { background: #3390ec; color: #fff; }
+  .face { width: 50px; height: 50px; flex: none; border-radius: 50%; color: #fff; display: grid; place-items: center; font-weight: 700; font-size: 20px; }
+  .row small { display: block; color: #707579; font-size: 15px; }
+  .row.on small { color: #fff; }
+  .row time { margin-left: auto; color: #707579; font-size: 12px; align-self: flex-start; }
+  #main { flex: 1; display: flex; flex-direction: column; }
+  .bar { height: 58px; background: #fff; display: flex; align-items: center; gap: 14px; padding: 0 20px; font-weight: 600; }
+  .bar span:last-child { margin-left: auto; font-weight: 400; letter-spacing: 16px; color: #707579; }
+  .talk { flex: 1; width: 700px; margin: 0 auto; padding: 20px 0; display: flex; flex-direction: column; justify-content: flex-end; gap: 6px; }
+  .talk p { max-width: 70%; padding: 6px 12px; border-radius: 14px; background: #fff; align-self: flex-start; }
+  .talk p.mine { background: #eeffde; align-self: flex-end; }
+  .foot { width: 700px; margin: 0 auto 18px; display: flex; gap: 10px; align-items: center; }
+  .foot label { flex: 1; display: flex; gap: 14px; padding: 13px 16px; border-radius: 16px; background: #fff; color: #707579; }
+  .foot button { width: 54px; height: 54px; border-radius: 50%; background: #fff; color: #3390ec; font-size: 21px; }
+  .none { margin: auto; padding: 6px 14px; border-radius: 16px; background: #0003; color: #fff; }
+  #quick { position: fixed; inset: 0; background: #0005; display: grid; place-items: start center; padding-top: 12vh; }
+  #quick div { width: 420px; height: 560px; background: #fff; border-radius: 12px; display: flex; flex-direction: column; }
+</style>
+<body>
+<script>
+const T = {
+  en: { search: "Search", found: "Contacts and Chats", none: "No Results", write: "Message", pick: "Select a chat to start messaging", saved: "Saved Messages", close: "Close" },
+  es: { search: "Buscar", found: "Contactos y chats", none: "Sin resultados", write: "Mensaje", pick: "Elige un chat para empezar", saved: "Mensajes guardados", close: "Cerrar" },
+  fr: { search: "Rechercher", found: "Contacts et échanges", none: "Aucun résultat", write: "Message", pick: "Sélectionnez un échange pour commencer", saved: "Messages enregistrés", close: "Fermer" },
+}[navigator.language.slice(0, 2)] ?? {};
+const RECENT = [["Padel", "Iván: 20:30", "11:20"], ["Berta Ruiz", "👍", "10:47"], ["Building 7", "Sam: ok", "10:02"], ["Louise Faure", "Photo", "9:31"], ["News", "…", "8:15"], ["Dario Conti", "✔✔ 😂", "Fri"], ["Gloria Mas", "✔✔ OK", "Thu"],
+  ["Hiking", "Ana: 9:00", "Wed"], ["Peter Wells", "See you!", "Tue"]].map(([name, last, when]) => ({ name, last, when, talk: [last] }));
+const OTHERS = ["Alba Prieto", "Camille Roche", "Élodie Petit", "Emil Sørensen", "Nadia Benali", "Nuria Campos", "Núria Vidal", "Oliver Grant", "Olivia Stone", "Tomás Lago"].map(name => ({ name, talk: [] }));
+const saved = { name: T.saved, talk: [] };
+const people = [...RECENT, ...OTHERS, saved];
+const lab = window.lab = { sent: [] };
+const isA = location.pathname.startsWith("/a");
+let open = null;
+const $ = id => document.getElementById(id);
+const plain = s => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+const safe = s => s.replace(/[&<>"]/g, c => `&#${c.charCodeAt()};`);
+const face = p => `<span class="face" style="background:hsl(${p.name.length * 53 % 360} 55% 62%)">${p.name[0]}</span>`;
+const row = p => `<button class="row${p === open ? " on" : ""}" data-name="${safe(p.name)}">${face(p)}<span>${safe(p.name)}<small>${safe(p.talk.at(-1) ?? "")}</small></span><time>${p.when ?? ""}</time></button>`;
+
+function list(place, asked, then) {
+  const wanted = plain(asked.trim());
+  const with_it = p => plain(p.name).split(" ").some((_, i, w) => w.slice(i).join(" ").startsWith(wanted));
+  const shown = wanted ? people.filter(with_it) : people.filter(p => p.talk.length);
+  place.innerHTML = (wanted && shown.length ? `<h2>${T.found}</h2>` : "") + (shown.map(row).join("") || `<h2>${T.none}</h2>`);
+  for (const b of place.querySelectorAll(".row")) b.onclick = () => then(people.find(p => p.name === b.dataset.name));
+}
+function side() { list($("list"), $("q").value, chat); }
+function chat(p) {
+  open = p; $("q").value = ""; side();
+  $("main").innerHTML = `<div class="bar">${face(p)}<span>${safe(p.name)}</span><span>🔍📞⋮</span></div><div class="talk" id="talk"></div><div class="foot"><label>☺ <input id="x" autocomplete="off" placeholder="${T.write}"> 📎</label><button id="send">🎤</button></div>`;
+  const told = () => { $("talk").innerHTML = p.talk.map((t, i) => `<p class="${p.mine?.has(i) ? "mine" : ""}">${safe(t)}</p>`).join(""); };
+  const send = () => {
+    const said = $("x").value.trim();
+    if (!said) return;
+    lab.sent.push({ to: p.name, text: said });
+    (p.mine ??= new Set()).add(p.talk.push(said) - 1);
+    p.when = "11:32"; $("x").value = ""; $("send").textContent = "🎤"; told(); side();
+  };
+  told();
+  $("x").oninput = () => { $("send").textContent = $("x").value ? "➤" : "🎤"; };
+  $("x").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey) send(); };
+  $("send").onclick = send;
+  $("x").focus();
+}
+// The chat switcher of /a/: Enter opens the first one of the list.
+function quick() {
+  if ($("quick")) return $("who").focus();
+  document.body.insertAdjacentHTML("beforeend", `<div id="quick"><div><p class="top"><button id="close" title="${T.close}">✕</button><input id="who" autocomplete="off" placeholder="${T.search}"></p><section class="list" id="hits"></section></div></div>`);
+  const go = p => { $("quick").remove(); chat(p); };
+  const hits = () => list($("hits"), $("who").value, go);
+  $("who").oninput = hits;
+  $("who").onkeydown = e => { if (e.key === "Enter") $("hits").querySelector(".row")?.click(); };
+  $("close").onclick = () => $("quick").remove();
+  hits(); $("who").focus();
+}
+
+document.addEventListener("keydown", e => {
+  const key = e.key.toLowerCase(), mod = e.ctrlKey || e.metaKey, only = mod && !e.shiftKey && !e.altKey, shift = mod && e.shiftKey && !e.altKey;
+  const act = isA ? (only && key === "k" && quick) || (shift && key === "f" && (() => $("q").focus())) || (((shift && key === "s") || (e.ctrlKey && e.shiftKey && e.code === "Digit0")) && (() => chat(saved)))
+    : ((only || (e.altKey && !mod)) && key === "f" && (() => $("q").focus())) || (only && key === "0" && (() => chat(saved)));
+  if (act && $("q")) { e.preventDefault(); act(); }
+  else if (key === "escape" && $("quick")) $("quick").remove();
+  else if (key === "escape" && open) { open = null; $("q").value = ""; side(); $("main").innerHTML = `<p class="none">${T.pick}</p>`; }
+});
+
+if (!/^\/[ak]\//.test(location.pathname)) location.replace(location.pathname.startsWith("/a") ? "/a/" : "/k/");
+else {
+  document.body.innerHTML = `<p class="none">Telegram</p>`;
+  setTimeout(() => {
+    document.body.innerHTML = `<div id="side"><div class="top"><button title="Menu">☰</button><label>🔍 <input id="q" autocomplete="off" placeholder="${T.search}"></label></div><div class="list" id="list"></div></div><div id="main"><p class="none">${T.pick}</p></div>`;
+    $("q").oninput = side;
+    side();
+  }, 1200);
+}
+</script>

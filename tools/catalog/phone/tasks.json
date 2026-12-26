@@ -1,0 +1,347 @@
+{
+ "whatsapp-message": {
+  "say": [
+   {
+    "in": "es-ES",
+    "text": "Manda un WhatsApp a {me} que diga: prueba {code}.",
+    "app": "net.whatsapp.WhatsApp",
+    "expect": "prueba {code}"
+   },
+   {
+    "in": "en-US",
+    "text": "Send a WhatsApp to {me} saying: test {code}.",
+    "app": "net.whatsapp.WhatsApp",
+    "expect": "test {code}"
+   },
+   {
+    "in": "fr-FR",
+    "text": "Envoie un WhatsApp à {me} : essai {code}.",
+    "app": "net.whatsapp.WhatsApp",
+    "expect": "essai {code}"
+   }
+  ],
+  "me": "WhatsApp",
+  "check": [{"app": "{app}", "shows": "{expect}"}, {"top": "{me}"}]
+ },
+ "telegram-message": {
+  "say": [
+   {
+    "in": "es-ES",
+    "text": "Manda un mensaje a Mensajes guardados por Telegram que diga: prueba {code}.",
+    "app": "ph.telegra.Telegraph",
+    "expect": "prueba {code}"
+   },
+   {
+    "in": "en-US",
+    "text": "Send a message to Saved Messages on Telegram saying: test {code}.",
+    "app": "ph.telegra.Telegraph",
+    "expect": "test {code}"
+   },
+   {
+    "in": "fr-FR",
+    "text": "Envoie un message à Messages enregistrés sur Telegram : essai {code}.",
+    "app": "ph.telegra.Telegraph",
+    "expect": "essai {code}"
+   }
+  ],
+  "check": [{"app": "{app}", "shows": "{expect}"}, {"top": "mensajes guardados|saved messages|messages enregistrés"}]
+ },
+ "instagram-message": {
+  "say": [
+   {
+    "in": "es-ES",
+    "text": "Escríbele a {me} por Instagram: prueba {code}.",
+    "app": "com.burbn.instagram",
+    "expect": "prueba {code}"
+   },
+   {
+    "in": "en-US",
+    "text": "Message {me} on Instagram: test {code}.",
+    "app": "com.burbn.instagram",
+    "expect": "test {code}"
+   },
+   {
+    "in": "fr-FR",
+    "text": "Envoie un message à {me} sur Instagram : essai {code}.",
+    "app": "com.burbn.instagram",
+    "expect": "essai {code}"
+   }
+  ],
+  "me": "Instagram",
+  "check": [{"app": "{app}", "shows": "{expect}"}, {"top": "{me}"}]
+ },
+ "messenger-message": {
+  "say": [
+   {
+    "in": "es-ES",
+    "text": "Mándale un mensaje por Messenger a {me}: prueba {code}.",
+    "app": "com.facebook.Messenger",
+    "expect": "prueba {code}"
+   },
+   {
+    "in": "en-US",
+    "text": "Send {me} a message on Messenger saying: test {code}.",
+    "app": "com.facebook.Messenger",
+    "expect": "test {code}"
+   },
+   {
+    "in": "fr-FR",
+    "text": "Écris à {me} sur Messenger : essai {code}.",
+    "app": "com.facebook.Messenger",
+    "expect": "essai {code}"
+   }
+  ],
+  "me": "Messenger",
+  "check": [{"app": "{app}", "shows": "{expect}"}, {"top": "{me}"}]
+ },
+ "gmail-write": {
+  "say": [
+   {
+    "in": "es-ES",
+    "text": "Escribe un correo a {me} con Gmail, asunto prueba {code}, que diga que todo va bien, y envíalo.",
+    "app": "com.google.Gmail",
+    "expect": "prueba {code}"
+   },
+   {
+    "in": "en-US",
+    "text": "Send an email to {me} with Gmail, subject test {code}, saying that all is well.",
+    "app": "com.google.Gmail",
+    "expect": "test {code}"
+   },
+   {
+    "in": "fr-FR",
+    "text": "Envoie un mail à {me} avec Gmail, objet essai {code}, pour dire que tout va bien.",
+    "app": "com.google.Gmail",
+    "expect": "essai {code}"
+   }
+  ],
+  "me": "Gmail",
+  "mine": "your own address, of the account that Gmail has there: it is known by what arrives",
+  "check": [{"app": "{app}", "shows": "{expect}"}]
+ },
+ "social-post": {
+  "say": [
+   {
+    "in": "es-ES",
+    "text": "Publica en X que esto es la prueba {code}.",
+    "app": "com.atebits.Tweetie2",
+    "expect": "prueba {code}"
+   },
+   {
+    "in": "en-US",
+    "text": "Post on Threads that this is test {code}.",
+    "app": "com.burbn.barcelona",
+    "expect": "test {code}"
+   },
+   {
+    "in": "fr-FR",
+    "text": "Publie sur X que ceci est l'essai {code}.",
+    "app": "com.atebits.Tweetie2",
+    "expect": "essai {code}"
+   }
+  ],
+  "careful": "it is really published, in the account that the phone has: better one that nobody follows",
+  "check": [{"app": "{app}", "shows": "{expect}"}]
+ },
+ "youtube-play": {
+  "say": [
+   {
+    "in": "es-ES",
+    "text": "Pon Bohemian Rhapsody en YouTube.",
+    "app": "com.google.ios.youtube",
+    "expect": "Bohemian Rhapsody"
+   },
+   {"in": "en-US", "text": "Play Despacito on YouTube.", "app": "com.google.ios.youtube", "expect": "Despacito"},
+   {
+    "in": "fr-FR",
+    "text": "Mets Clair de lune de Debussy sur YouTube.",
+    "app": "com.google.ios.youtube",
+    "expect": "Clair de lune"
+   }
+  ],
+  "check": [{"app": "{app}", "shows": "{expect}"}]
+ },
+ "spotify-play": {
+  "say": [
+   {
+    "in": "es-ES",
+    "text": "Pon Mediterráneo de Serrat en Spotify.",
+    "app": "com.spotify.client",
+    "expect": "Mediterr[aá]neo"
+   },
+   {
+    "in": "en-US",
+    "text": "Play Imagine by John Lennon on Spotify.",
+    "app": "com.spotify.client",
+    "expect": "Imagine"
+   },
+   {
+    "in": "fr-FR",
+    "text": "Mets La Vie en rose sur Spotify.",
+    "app": "com.spotify.client",
+    "expect": "La Vie en rose"
+   }
+  ],
+  "check": [{"app": "{app}", "shows": "{expect}"}, {"shows": "\\bpaus"}]
+ },
+ "watch-search": {
+  "say": [
+   {
+    "in": "es-ES",
+    "text": "Busca La casa de papel en Netflix.",
+    "app": "com.netflix.Netflix",
+    "expect": "casa de papel|money heist"
+   },
+   {"in": "en-US", "text": "Find The Boys on Prime Video.", "app": "com.amazon.aiv.AIVApp", "expect": "the boys"},
+   {"in": "fr-FR", "text": "Cherche Friends sur HBO Max.", "app": "com.wbd.stream", "expect": "friends"},
+   {
+    "in": "es-ES",
+    "text": "Busca El rey león en Disney Plus.",
+    "app": "com.disney.disneyplus",
+    "expect": "rey le[oó]n|lion king"
+   }
+  ],
+  "check": [{"app": "{app}", "shows": "{expect}"}]
+ },
+ "social-search": {
+  "say": [
+   {
+    "in": "es-ES",
+    "text": "Busca recetas de croquetas en TikTok.",
+    "app": "com.zhiliaoapp.musically",
+    "expect": "croqueta"
+   },
+   {"in": "en-US", "text": "Find NASA on Instagram.", "app": "com.burbn.instagram", "expect": "nasa"},
+   {"in": "fr-FR", "text": "Cherche le Louvre sur Facebook.", "app": "com.facebook.Facebook", "expect": "louvre"},
+   {
+    "in": "es-ES",
+    "text": "Busca la Agencia Espacial Europea en X.",
+    "app": "com.atebits.Tweetie2",
+    "expect": "agencia espacial europea|european space agency"
+   },
+   {"in": "en-US", "text": "Look for small balcony ideas on Pinterest.", "app": "pinterest", "expect": "balc"},
+   {"in": "es-ES", "text": "Busca Telefónica en LinkedIn.", "app": "com.linkedin.LinkedIn", "expect": "telef[oó]nica"}
+  ],
+  "check": [{"app": "{app}", "shows": "{expect}"}]
+ },
+ "shop-search": {
+  "say": [
+   {
+    "in": "es-ES",
+    "text": "Busca una cafetera italiana en Amazon.",
+    "app": "com.amazon.AmazonUK",
+    "expect": "cafetera"
+   },
+   {
+    "in": "en-US",
+    "text": "Find a folding bike on Wallapop.",
+    "app": "com.secondhanding.WallaPop",
+    "expect": "plegable|folding"
+   },
+   {
+    "in": "fr-FR",
+    "text": "Cherche une veste en jean sur Vinted.",
+    "app": "lt.manodrabuziai.fr",
+    "expect": "(veste|chaqueta|cazadora).{0,30}(jean|vaquer|denim)"
+   },
+   {
+    "in": "es-ES",
+    "text": "Busca una lámpara de escritorio en Temu.",
+    "app": "com.einnovation.temu",
+    "expect": "l[aá]mpara"
+   }
+  ],
+  "check": [{"app": "{app}", "shows": "{expect}"}]
+ },
+ "ask-ai": {
+  "say": [
+   {
+    "in": "es-ES",
+    "text": "Pregúntale a ChatGPT cuál es la capital de Mongolia.",
+    "app": "com.openai.chat",
+    "expect": "ul[aá]n b"
+   },
+   {
+    "in": "en-US",
+    "text": "Ask Gemini what the capital of Australia is.",
+    "app": "com.google.gemini",
+    "expect": "canberra"
+   },
+   {
+    "in": "fr-FR",
+    "text": "Ouvre Claude et demande quelle est la capitale du Pérou.",
+    "app": "com.anthropic.claude",
+    "expect": "lima"
+   }
+  ],
+  "check": [{"app": "{app}", "shows": "{expect}"}]
+ },
+ "route": {
+  "say": [
+   {
+    "in": "es-ES",
+    "text": "Dime cómo llegar a la Puerta del Sol con Google Maps.",
+    "app": "com.google.Maps",
+    "expect": "\\d+ ?(min|h)\\b"
+   },
+   {
+    "in": "en-US",
+    "text": "Get directions to the Prado Museum in Google Maps.",
+    "app": "com.google.Maps",
+    "expect": "\\d+ ?(min|h)\\b"
+   },
+   {"in": "fr-FR", "text": "Cherche la gare d'Atocha sur Waze.", "app": "com.waze.iphone", "expect": "atocha"}
+  ],
+  "check": [{"app": "{app}", "shows": "{expect}"}]
+ },
+ "ride": {
+  "say": [
+   {
+    "in": "es-ES",
+    "text": "¿Cuánto cuesta un Uber a la estación de Atocha?",
+    "app": "com.ubercab.UberClient",
+    "expect": "\\d+[.,]\\d\\d ?€|€ ?\\d+[.,]\\d\\d"
+   },
+   {
+    "in": "en-US",
+    "text": "How much is an Uber to the airport?",
+    "app": "com.ubercab.UberClient",
+    "expect": "\\d+[.,]\\d\\d ?€|€ ?\\d+[.,]\\d\\d"
+   },
+   {
+    "in": "fr-FR",
+    "text": "Combien coûte un Uber pour le musée du Prado ?",
+    "app": "com.ubercab.UberClient",
+    "expect": "\\d+[.,]\\d\\d ?€|€ ?\\d+[.,]\\d\\d"
+   }
+  ],
+  "careful": "one touch too many would call a car, and pay for it. Only its price is asked for, and the app refuses the last button: look at the phone meanwhile",
+  "check": [{"app": "{app}", "shows": "{expect}"}]
+ },
+ "food": {
+  "say": [
+   {"in": "es-ES", "text": "Busca pizza en Glovo.", "app": "com.glovo.glovo", "expect": "pizza"},
+   {"in": "en-US", "text": "Find sushi on Glovo.", "app": "com.glovo.glovo", "expect": "sushi"},
+   {"in": "fr-FR", "text": "Cherche un kebab sur Glovo.", "app": "com.glovo.glovo", "expect": "kebab"}
+  ],
+  "check": [{"app": "{app}", "shows": "{expect}"}]
+ },
+ "google-search": {
+  "say": [
+   {
+    "in": "es-ES",
+    "text": "Busca el horario de la biblioteca de Alcalá en Google.",
+    "app": "com.google.GoogleMobile",
+    "expect": "alcal[aá]"
+   },
+   {
+    "in": "en-US",
+    "text": "Google the height of the Eiffel Tower.",
+    "app": "com.google.GoogleMobile",
+    "expect": "33\\d ?m|1[,.]08\\d ?(ft|feet|pies)"
+   },
+   {"in": "fr-FR", "text": "Cherche la météo à Lyon dans Chrome.", "app": "com.google.chrome.ios", "expect": "\\d ?°"}
+  ],
+  "check": [{"app": "{app}", "shows": "{expect}"}]
+ }
+}

@@ -14,6 +14,7 @@ mod guard;
 mod hands;
 mod input;
 mod jpeg;
+mod known;
 pub mod link;
 mod pays;
 pub mod prompt;

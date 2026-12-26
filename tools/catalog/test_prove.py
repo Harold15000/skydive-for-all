@@ -329,7 +329,7 @@ class Written(unittest.TestCase):
         """Which ones it would run, and which recipes the tool would have for it."""
         asked = []
 
-        def play(args, recipes, tasks, jobs, record):
+        def play(args, recipes, tasks, jobs, record, bench):
             asked.append((sorted({name for name, _, _ in jobs}), [(r["name"], r["id"]) for r in recipes]))
 
         with mock.patch.object(prove, "play", play):
@@ -641,7 +641,7 @@ class ATask(unittest.TestCase):
 
 #: In the place of the app: what it is asked says what it has to answer, and what to leave in its files.
 APP = """#!{python}
-import http.server, json, os, pathlib, threading
+import http.server, json, os, pathlib, sys, threading, urllib.request
 home = pathlib.Path(os.environ["XDG_DATA_HOME"]) / "skydive-for-all"
 settings = dict(line.split(" = ", 1) for line in (home / "skydive-for-all.conf").read_text().splitlines())
 recipes = json.loads(pathlib.Path(os.environ["SKYDIVE_CATALOG"]).read_text())["recipes"]
@@ -673,6 +673,7 @@ class Door(http.server.BaseHTTPRequestHandler):
             self.say({{"ok": True}})
             os._exit(0)
         if self.path == "/stop":
+            note("stopped.jsonl", {{"it": "was"}})
             stopped.set()
             return self.say({{"ok": True}})
         asked = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -683,23 +684,27 @@ class Door(http.server.BaseHTTPRequestHandler):
             told = {{"result": json.loads(os.environ["SEEN"])}}
         else:
             told = json.loads(asked["text"])
+        # What it does with a phone, which is another program.
+        for address, order in told.get("calls", []):
+            urllib.request.urlopen(urllib.request.Request(address, json.dumps(order).encode())).close()
         if stopped.wait(told.get("lasts", 0)):
             told["result"] = {{"end": "stopped", "reason": "cancelledByUser"}}
         found = [r["id"] for r in given if r["name"] == told.get("finds")]
         model = settings.get("model", "gpt-6.1-terra")
         note("logs/app.jsonl", {{"event": "session_started", "model": model, "version": "0.2.1"}},
              {{"event": "task_started", "t_ms": 1000}}, {{"event": "recipes_searched", "found": found}},
-             {{"event": "request_sent"}}, *told.get("log", []), {{"event": "task_ended", "t_ms": 42913.6}})
+             {{"event": "request_sent"}}, *told.get("log", []), {{"event": "task_ended", "t_ms": 42913.6, **told.get("ended", {{}})}})
         if told.get("closes"):
             os._exit(1)
         self.say(told.get("instead") or {{"ok": True, "result": told["result"]}})
 
 # What is asked before anything else, to be quick after.
 note("spend.jsonl", {{"usd": 0.01}})
+note("started.jsonl", {{"with": sys.argv[1:]}})
 door = http.server.ThreadingHTTPServer(("127.0.0.1", int(settings["port"])), Door)
 (home / "token").write_text("t")
 door.serve_forever()
-""".replace("SYSTEM", prove.SYSTEM)
+"""
 
 
 class Page:
@@ -752,7 +757,7 @@ class ARun(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.work = pathlib.Path(folder.name)
         self.app = self.work / "app"
-        self.app.write_text(APP.format(python=sys.executable), encoding="utf-8")
+        self.app.write_text(APP.replace("SYSTEM", prove.SYSTEM).format(python=sys.executable), encoding="utf-8")
         self.app.chmod(0o755)
         self.said = io.StringIO()
         for patch in (mock.patch.object(prove, "Desk", lambda *_: prove.Here()), mock.patch.object(prove, "Browser", Page),
@@ -1014,6 +1019,14 @@ class ARun(unittest.TestCase):
         self.assertEqual(run["end"], "not run")
         self.assertIn("the app did not start", run["note"])
 
+    def test_an_app_that_took_another_port_is_found(self):
+        # Any connection of the computer can have the one of its settings. The app says which one it took.
+        own, door = free_port(), '(home / "token")'
+        app = self.app.read_text(encoding="utf-8").replace('int(settings["port"])', str(own))
+        self.app.write_text(app.replace(door, f'(home / "port").write_text("{own}")\n{door}'), encoding="utf-8")
+        with mock.patch.object(prove, "TO_OPEN", 3):
+            self.assertEqual(self.bench().run("open-files", True, 0)["end"], "finished")
+
     def test_an_app_that_takes_long_to_open_is_not_waited_for_without_end(self):
         self.app.write_text("#!/bin/sh\nexec sleep 40\n", encoding="utf-8")
         with mock.patch.object(prove, "TO_OPEN", 0.3):
@@ -1117,12 +1130,31 @@ class ARun(unittest.TestCase):
     def test_what_is_on_the_screen_is_looked_at_before_paying(self):
         bench = self.bench()
         with mock.patch.dict(os.environ, {"SEEN": '{"end": "finished"}'}):
-            bench.look("open-files")
+            bench.look(["open-files"])
         self.assertEqual((bench.running, bench.lanes.qsize()), (0, 1))
         seen = '{"end": "failed", "reason": "foreignScreen", "note": "explorer (Shell_TrayWnd)"}'
         with mock.patch.dict(os.environ, {"SEEN": seen}), self.assertRaisesRegex(SystemExit, "Shell_TrayWnd"):
-            bench.look("open-files")
+            bench.look(["open-files", "other"])
         self.assertEqual(self.written(), [])
+        # A site that shows nothing to a robot says it only of its own recipe.
+        bench.tasks["other"] = {**bench.tasks["open-files"], "check": []}
+        Page.robot = [True, None]
+        with mock.patch.dict(os.environ, {"SEEN": '{"end": "finished"}'}):
+            bench.look(["open-files", "other"])
+        self.assertEqual(bench.shut, {"open-files"})
+
+    def test_what_is_kept_ignores_itself_in_a_folder_of_its_own(self):
+        prove.made(self.work / "new")
+        self.assertEqual((self.work / "new/.gitignore").read_text(encoding="utf-8"), "*\n")
+        # Also in one that began without it.
+        (self.work / "old/runs").mkdir(parents=True)
+        (self.work / "old/runs.jsonl").touch()
+        prove.made(self.work / "old")
+        self.assertTrue((self.work / "old/.gitignore").exists())
+        # One of somebody stays as it is.
+        (self.work / "of somebody").touch()
+        prove.made(self.work)
+        self.assertFalse((self.work / ".gitignore").exists())
 
     def test_a_picture_of_what_is_not_of_the_test_is_not_kept(self):
         self.bench().run("open-files", True, 0)
@@ -1208,6 +1240,9 @@ class SeveralRuns(unittest.TestCase):
                 go_on.wait(1)
                 if turns[turn] is not None:
                     raise turns[turn]
+
+            def interrupted(self):
+                self.stop = "Interrupted"
 
             def halt(self, why):
                 self.stop = why

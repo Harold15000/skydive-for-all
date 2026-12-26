@@ -354,7 +354,6 @@ pub fn is_known_to_pay(label: &str) -> bool {
     let are_together = |some: Words, others: Words| {
         asks.windows(2).any(|two| (some.contains(&two[0]) && others.contains(&two[1])) || (others.contains(&two[0]) && some.contains(&two[1])))
     };
-    let is_undone = rest.iter().any(|w| UNDONE.iter().any(|undo| w.starts_with(undo)));
     let pairs = [
         (ENDS, PURCHASES),
         (MAKES, PURCHASES),
@@ -366,7 +365,19 @@ pub fn is_known_to_pay(label: &str) -> bool {
         (CALLS, RIDES),
         (HAILS, RIDES),
     ];
-    !is_undone && pairs.into_iter().any(|(some, others)| are_together(some, others))
+    !is_undone(&rest) && pairs.into_iter().any(|(some, others)| are_together(some, others))
+}
+
+fn is_undone(words: &[&str]) -> bool {
+    words.iter().any(|w| UNDONE.iter().any(|undo| w.starts_with(undo)))
+}
+
+/// Whether it may call a car, in an app where one comes as soon as it is asked for: there, the last button of all may only say «Confirm», or
+/// «Request Comfort».
+pub fn is_to_call(label: &str) -> bool {
+    let all = said(label);
+    let all: Vec<&str> = all.iter().map(String::as_str).collect();
+    all.len() <= MOST_WORDS && !is_undone(&all) && all.iter().any(|w| CALLS.contains(w))
 }
 
 /// The same as `is_to_pay`, and it says nothing else: «Pay now» and not «Pay the rent», which can be what somebody has written.

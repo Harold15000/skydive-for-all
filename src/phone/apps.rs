@@ -1,5 +1,6 @@
 //! The apps by the names that people give them.
 
+use super::known;
 use super::link::App;
 
 /// Those of Apple, as they are called in the languages that the phone is not in: whoever has it in English also says «Ajustes».
@@ -61,7 +62,12 @@ pub fn find(name: &str, installed: &[App]) -> Option<App> {
     let asked = words(name);
     let best = installed.iter().filter_map(|app| Some((likeness(&asked, app)?, app))).reduce(|a, b| if b.0 > a.0 { b } else { a });
     let is_whole = || installed.iter().any(|app| app.id == ALWAYS_THERE);
-    best.map(|(_, app)| app.clone()).or_else(|| of_apple(&asked).filter(|_| !is_whole()))
+    best.map(|(_, app)| app.clone()).or_else(|| called_so(&asked).filter(|_| !is_whole()))
+}
+
+/// The one that everybody calls so, whether it is there or not.
+fn called_so(asked: &[String]) -> Option<App> {
+    of_apple(asked).or_else(|| known::id_of(asked).map(|id| App { id: id.into(), name: asked.join(" ") }))
 }
 
 fn of_apple(asked: &[String]) -> Option<App> {
@@ -75,10 +81,14 @@ fn likeness(asked: &[String], app: &App) -> Option<u32> {
     if asked.is_empty() || called.is_empty() {
         return None;
     }
-    if called == asked || words(&app.id) == asked {
+    if called.concat() == asked.concat() || words(&app.id) == asked {
         Some(4)
-    } else if of_apple(asked).is_some_and(|its| its.id.eq_ignore_ascii_case(&app.id)) {
+    } else if called_so(asked).is_some_and(|its| its.id.eq_ignore_ascii_case(&app.id)) {
         Some(3)
+    } else if known::is_also(asked, &app.id) {
+        Some(1)
+    } else if known::is_another(asked, &app.id) {
+        None
     } else if called.starts_with(asked) || asked.starts_with(&called) {
         // «WhatsApp Messenger» is WhatsApp, and «Outlook» is Microsoft Outlook, but less so.
         Some(2)
@@ -134,7 +144,7 @@ mod tests {
         let id = |name: &str| find(name, &some).map(|app| app.id);
         assert_eq!(id("Ajustes").as_deref(), Some("com.apple.Preferences"));
         assert_eq!(id("whatsapp").as_deref(), Some("net.whatsapp.WhatsApp"));
-        assert_eq!(id("Spotify"), None);
+        assert_eq!(id("Notability"), None, "nobody knows its identifier");
         assert_eq!(found("Camera"), None, "that list is whole, and it is not in it");
     }
 

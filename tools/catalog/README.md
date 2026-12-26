@@ -101,6 +101,45 @@ gives it the same shortcuts as the web copy, which is what is tested. When a rec
 proven, if the task is the same: the pages and the model are. If it is not better than that, it is not taken out: the tool asks
 for `--arms with,without`, because there it may take more without it too.
 
+## On an iPhone
+
+`src/phone/catalog.json` has the ones for an iPhone, `phone/pending.json` the ones that wait for one with those apps, and
+`phone.py` tests them, with the same rule. It needs the hand of the iPhone running, as the app does, and the apps with an account
+in them:
+
+    python3 tools/catalog/phone.py --app APP --pending --look
+    python3 tools/catalog/phone.py --app APP --key-file key.txt --pending --only shop-search,watch-search --budget 0.60
+    python3 tools/catalog/phone.py --app APP --pending --only shop-search,watch-search --runs 0 --write
+
+- Before: the app that drives the iPhone, closed; the iPhone without its lock, in Do Not Disturb, and each app opened once by hand,
+  past what it asks the first time. Nobody touches it meanwhile. The model sees what there is in those apps, as always.
+- It closes the app in the apps switcher before each run: where it was left would be the beginning of the next one. And it looks at
+  its first page: if what the run looks for is already there, as in a shop that shows what was looked for the last time, it has to
+  be seen in the end in something that was not there. An app that opens where it was left may end as it began: that run comes out
+  as `BAD` and says so, and if its picture shows that it was done, `--runs 0 --good google-search-with-2` corrects it.
+- Few people have every app of `watch-search`. A recipe is tested with the ones that are on the phone, and its proof says in
+  `missing` which ones were not; with none of them, nothing is paid for. `--look` opens and closes them all once, for free, and
+  says which ones are there.
+- The ones that write to somebody need to know to whom, with `--me "WhatsApp=NAME"`: whoever has the phone, as that app calls them,
+  or somebody who knows. That name has to be on top of the screen in the end, where a chat says who it is with, and it is not
+  written down, but it is in the pictures. In Gmail, your own address: it is known by what arrives. The ones with a `careful` in
+  their task, which says why, are only run with their name in `--only`: a post that everybody would see, and a car that would come.
+- Once something was asked for, it is never asked for again: if nobody can say what came out, that run does not count. Ctrl+C stops
+  at once what is being done in the phone.
+- Nothing is ordered or paid for: the recipes stop before the last button, and the app refuses it. Of a car, only its price is asked
+  for.
+- What is on the screen is read from the names that iOS gives, which do not say what is written in a field: what was not sent is not
+  there. But what was looked for can be also in a list of suggestions, and a song in a list that does not play. So look at `last.jpg`
+  in the folder of each run, in `prove/runs/`, before `--write`, which only goes with `--runs 0`. One that was not done is told with
+  `--bad shop-search-with-1`. Those pictures are of somebody's phone: git ignores the folder, and it is to be deleted in the end.
+- A run costs about 0.03 USD, and a recipe that was never measured, from 6 to 12 of them.
+
+A recipe there is as the others, but for `systems`, which it does not have. Its steps are for a finger: `open_app` alone in its
+step, because that reply ends there, and what a button is called in English and in Spanish instead of shortcuts. Its task has, for
+each sentence, the `app` that has to be in front (its identifier) and what has to be seen in it, `expect`, a regular expression;
+`{code}` is another number each time, and `{me}`, who `--me` says for the app of `me`. A check looks for something anywhere on the
+screen, `shows`, or only at its top, `top`.
+
 ## A new recipe
 
 1. Write it in `pending.json`:
@@ -111,7 +150,7 @@ for `--arms with,without`, because there it may take more without it too.
    | `systems` | `windows`, `mac`, `linux`; without it, all of them. The tool takes out the ones where it fails, and `not_on` says why |
    | `many` | `true` if it is for many tasks, as the keys of a player: what the user learned for one of them does not hide it for the others |
    | `when` | what it is for, in English: the model reads it |
-   | `said` | how people ask for it, in `en`, `es`, `fr`, `de`, `pt` and `it`. The first one is a sentence, with gaps for what changes: `play {song} on YouTube`. The others can be shorter and have several words for the same: `play\|put\|watch {song} on YouTube`, `write\|send … Gmail` |
+   | `said` | how people ask for it, in `en`, `es`, `fr`, `de`, `pt` and `it`. The first one is a sentence, with gaps for what changes: `play {song} on YouTube`. The others can be shorter and have several words for the same: `play\|put\|watch {song} on YouTube`, `write\|send … Gmail`. The small words, `on`, can be said or not, unless they have a `=`: one of `=on\|by` has to be there. `{=name}` is only what somebody can be called: `tell {=name} =on\|by WhatsApp` is not for «tell Ana that I saw it on WhatsApp» |
    | `not` | the words that say that it is another task, in any language: `full screen`, for the one that plays a song. They count in the order that asks for it; with `…` before them, `… as a draft`, in the whole request |
    | `app` | the app it is for, if it is only for one |
    | `steps`, `avoid` | for the model, in English: up to six and up to two. `mod+` is Cmd on a Mac and Ctrl elsewhere. Shortcuts and addresses before buttons: they do not depend on the language or the design |
@@ -121,8 +160,9 @@ for `--arms with,without`, because there it may take more without it too.
    an order begins, and nothing of `not` in it. `src/core/memory/asked.rs` says how it is.
 
 2. Write in `requests.txt` how anybody would ask for it, `NAME|request`, and what is close to it and it is not for, with `-`
-   in the place of the name. `cargo test` says which ones do not find it, and which ones find it and should not. What was
-   written to be found always is, so ask somebody else for some, and look at them only at the end.
+   in the place of the name. `cargo test what_anybody_asks -- --nocapture` says which ones do not find it, and it fails with
+   one that finds it and should not. What was written to be found always is, so ask somebody else for some, and look at them
+   only at the end.
 
 3. Write its task in `tasks.json`, with the same name:
 
@@ -155,7 +195,8 @@ each reply. So a step of a recipe is one reply:
 What the model already does well needs no recipe, and most of what looks useful turns out to be that. These were measured
 without one and are left out: a WhatsApp to a number, finding mail and marking it as read, clearing the history of the
 browser, the permissions of the sites, reopening closed tabs, counting the words of a document, a timer, looking for flights,
-the way to a place in Maps.
+the way to a place in Maps. And, once each, looking for something in Amazon, Vinted, Spotify or Prime Video and asking ChatGPT:
+it knows the addresses of their searches.
 
 The numbers (`f12`) are for ever: the app remembers with them what each user forgot. The tool gives them; `next` is the
 one that nobody has had. If a recipe takes the place of others, `replaces` has their numbers.

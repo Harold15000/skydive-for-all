@@ -224,6 +224,12 @@ const SELLS_NOTHING: &[&str] = &[
     "com.apple.mobileslideshow", "com.apple.mobiletimer", "com.apple.journal", "com.apple.freeform", "com.apple.voicememos",
 ];
 
+/// The ones where a car comes as soon as it is confirmed, and is paid for: there, no button that confirms or asks for something is pressed.
+const SEND_A_CAR: &[&str] = &[
+    "com.ubercab.uberclient", "com.cabify.iosrider", "ee.mtakso.client", "de.intelligentapps.ott.client", "com.zimride.instant",
+    "es.sooft.pidetaxi", "es.joinup.taxi.passenger", "id.ud.microtek.apptaxi", "ru.indriver-ru", "com.grabtaxi.iphone", "ru.yandex.yango",
+];
+
 fn is_row(e: &Element) -> bool {
     matches!(e.role.as_str(), "ListItem" | "Edit" | "CheckBox")
 }
@@ -254,7 +260,8 @@ pub fn is_only_for_the_user(lineage: &[Element], app: &str) -> bool {
 
 /// `is_doubt_enough`: whether what nobody can say what it does with its price is for the person too.
 fn is_theirs(lineage: &[Element], app: &str, is_doubt_enough: bool) -> bool {
-    if SELLS_NOTHING.contains(&app.to_lowercase().as_str()) {
+    let app = app.to_lowercase();
+    if SELLS_NOTHING.contains(&app.as_str()) {
         return false;
     }
     let is_pressed = |e: &&Element| matches!(e.role.as_str(), "Button" | "Hyperlink" | "MenuItem" | "Slider");
@@ -274,6 +281,9 @@ fn is_theirs(lineage: &[Element], app: &str, is_doubt_enough: bool) -> bool {
     let is_page = |e: &Element| matches!(e.role.as_str(), "Window" | "Document" | "Pane" | "List");
     let is_a_button = |e: &Element| matches!(e.role.as_str(), "Button" | "MenuItem" | "Slider");
     let sold = around.filter(|e| !is_page(e) && !is_a_button(e) && !pays::is_known_to_pay(&e.label));
+    if SEND_A_CAR.contains(&app.as_str()) && named.is_some_and(|e| pays::is_to_call(&e.label)) {
+        return true;
+    }
     sold.or(named).is_some_and(|e| match e.role.as_str() {
         "Text" | "Image" | "Group" => only_pays(&e.label),
         // Of one word, it is the name that somebody has given to a list: «Comprar».
@@ -557,6 +567,25 @@ Trabajo|Familia|Finanzas|Viajes|Juegos|Compras|Work|Travel|Family|Shopping|Finan
         }
         for (role, label) in [("Button", "Refill 25 EUR"), ("Text", "Pay $25"), ("Hyperlink", "Pagar 25 €")] {
             assert!(is_refused(&[at(role, label)]), "{role} {label}");
+        }
+    }
+
+    /// Its last button may not say what it does, and in another app the same word can be about anything.
+    #[test]
+    fn only_the_person_calls_a_car() {
+        const TAXIS: [&str; 4] = ["com.ubercab.UberClient", "com.cabify.iosrider", "ee.mtakso.client", "de.intelligentapps.ott.client"];
+        for app in TAXIS {
+            for label in ["Confirm", "Confirmar", "Request Comfort", "Pedir Green, 12,50 €", "Comfort bestellen", "Confirmer", "Book now"] {
+                for role in ["Button", "Text", "ListItem"] {
+                    assert!(is_only_for_the_user(&[at(role, label), at("Group", "")], app), "{app}: {role} {label}");
+                }
+            }
+            for label in ["Where to?", "¿A dónde vas?", "Choose Comfort", "Comfort, 12,50 €, 4 min", "Cancel request", "Back", ""] {
+                assert!(!is_only_for_the_user(&[at("Button", label)], app), "{app}: {label}");
+            }
+        }
+        for label in ["Confirm", "Request Comfort"] {
+            assert!(!is_only_for_the_user(&[at("Button", label)], SHOP), "{label}");
         }
     }
 
