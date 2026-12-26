@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use serde_json::{Value, json};
 
 use crate::app::Shell;
+use crate::companion::{self, GateState};
 use crate::core::lessons::Lessons;
 use crate::core::log::Log;
 use crate::core::memory::Memory;
@@ -39,12 +40,16 @@ const JSON: &str = "application/json; charset=utf-8";
 
 /// The page, with `{app}` where the name of the app goes, and its pieces. They say nothing of the app or of the user.
 const PAGE: &str = include_str!("page/index.html");
-const PIECES: [(&str, &str, &[u8]); 4] = [
+const PIECES: [(&str, &str, &[u8]); 3] = [
     ("/panel/page.css", "text/css; charset=utf-8", include_bytes!("page/page.css")),
     ("/panel/page.js", "text/javascript; charset=utf-8", include_bytes!("page/page.js")),
-    ("/panel/pilot.webp", "image/webp", include_bytes!("../../assets/pilot.webp")),
     ("/panel/icon.png", "image/png", include_bytes!("../../assets/icon.png")),
 ];
+
+/// The drop, by the name of its light. The app paints it, so that it is the one of the capsule, and the page only shows it.
+const DROP: &str = "/panel/drop/";
+/// As big as the page shows it, with a screen at 300 %.
+const DROP_SIDE: f64 = 3.0 * 104.0;
 
 /// The page runs only what comes from here, asks only here, and nobody can put it inside another one.
 const HEADERS: [(&str, &str); 7] = [
@@ -207,6 +212,9 @@ impl Panel {
             }
             if let Some((_, kind, bytes)) = PIECES.iter().find(|(at, ..)| *at == path) {
                 return Ok(Answer::Piece(kind, (*bytes).into()));
+            }
+            if let Some(state) = path.strip_prefix(DROP).and_then(GateState::of) {
+                return Ok(Answer::Piece("application/octet-stream", companion::picture(state, DROP_SIDE).into()));
             }
             if path == "/panel/texts" {
                 return Ok(Answer::Json(json!({"lang": ui().code(), "texts": ui().panel_texts()})));

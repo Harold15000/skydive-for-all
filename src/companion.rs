@@ -30,6 +30,33 @@ pub enum GateState {
 }
 
 impl GateState {
+    const ALL: [GateState; 7] = [
+        GateState::Idle,
+        GateState::Voice,
+        GateState::Thinking,
+        GateState::Working,
+        GateState::Happy,
+        GateState::Worried,
+        GateState::Resting,
+    ];
+
+    /// Its name for whoever draws it by itself: the page of the settings and the app of the phone.
+    pub fn word(self) -> &'static str {
+        match self {
+            GateState::Idle => "idle",
+            GateState::Voice => "listening",
+            GateState::Thinking => "thinking",
+            GateState::Working => "working",
+            GateState::Happy => "happy",
+            GateState::Worried => "worried",
+            GateState::Resting => "resting",
+        }
+    }
+
+    pub fn of(word: &str) -> Option<GateState> {
+        GateState::ALL.into_iter().find(|state| state.word() == word)
+    }
+
     /// Whether it is different from one moment to the next, `ms` after it began.
     fn moves(self, ms: f64) -> bool {
         match self {
@@ -346,13 +373,33 @@ impl Picture {
     }
 }
 
+/// What a picture has around the drop, as a part of what the drop takes: the furthest of its echoes.
+const ROOM: f64 = 0.16;
+
+/// The still light of a state, for whoever shows it as a picture: a square with red, green, blue and how opaque, with a drop of
+/// `side` pixels in the middle.
+pub fn picture(state: GateState, side: f64) -> Vec<u8> {
+    let at = side * ROOM;
+    let size = (side + 2.0 * at).round() as usize;
+    let painted = draw(&pose(state, 0.0, 0.0, true), at, at, side);
+    let mut out = vec![0; size * size * 4];
+    for (i, p) in painted.px.iter().enumerate().filter(|(_, p)| p[3] > 0.0) {
+        let (x, y) = (painted.left + (i % painted.size) as i32, painted.top + (i / painted.size) as i32);
+        if (0..size as i32).contains(&x) && (0..size as i32).contains(&y) {
+            let to = (y as usize * size + x as usize) * 4;
+            out[to..to + 4].copy_from_slice(&[byte(p[0] / p[3]), byte(p[1] / p[3]), byte(p[2] / p[3]), byte(p[3])]);
+        }
+    }
+    out
+}
+
 pub(crate) fn byte(v: f32) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
 /// The drop in the square of `side` pixels at `x`, `y`. What it throws around (its shadow and the voice) can go past that square.
 pub fn draw(p: &Pose, x: f64, y: f64, side: f64) -> Picture {
-    let margin = side * if p.echo > ECHO_SEEN { 0.16 } else { 0.04 };
+    let margin = side * if p.echo > ECHO_SEEN { ROOM } else { 0.04 };
     let (left, top) = ((x - margin).floor() as i32, (y - margin).floor() as i32);
     let size = (side + 2.0 * margin).ceil() as usize + 1;
     let mut picture = Picture { left, top, size, px: vec![[0.0; 4]; size * size] };
@@ -728,24 +775,29 @@ mod tests {
         assert_eq!(clock.pose(Resting, 5_000.0, true), pose(Resting, 0.0, 0.0, true));
     }
 
-    /// The states for the README, for `tools/pictures.py`: `DROP_STATES` names a folder that gets one raw RGBA file of 256×256
-    /// pixels for each one.
+    #[test]
+    fn a_picture_has_the_drop_in_the_middle_with_its_own_colours() {
+        for state in GateState::ALL {
+            assert_eq!(GateState::of(state.word()), Some(state));
+            let (side, all) = (132, picture(state, 100.0));
+            assert_eq!(all.len(), side * side * 4, "{state:?}");
+            let at = |x: usize, y: usize| <[u8; 4]>::try_from(&all[(y * side + x) * 4..][..4]).unwrap();
+            assert!(at(66, 66)[3] == 255 && at(0, 0)[3] == 0 && at(131, 131)[3] == 0, "{state:?}");
+            // At the edge of the drop the colour is not darker for being half there.
+            let edge: Vec<&[u8]> = all.chunks_exact(4).filter(|px| (100..230).contains(&px[3])).collect();
+            assert!(edge.len() > 20 && edge.iter().all(|px| px[2] > 110), "{state:?}: {edge:?}");
+        }
+        assert_eq!(GateState::of("asleep"), None);
+    }
+
+    /// The states for the README, for `tools/pictures.py`: `DROP_STATES` names a folder that gets one raw RGBA file for each one, a
+    /// square of 264×264 pixels.
     #[test]
     #[ignore]
     fn state_pictures() {
         let Ok(dir) = std::env::var("DROP_STATES") else { return };
-        for (i, name) in ["ready", "listening", "thinking", "checking", "done", "failed", "paused"].into_iter().enumerate() {
-            let (state, _, _) = probe_state(if name == "checking" { "working" } else { name }).unwrap();
-            let picture = draw(&pose(state, 0.0, 0.0, true), 48.0, 48.0, 160.0);
-            let mut out = vec![0u8; 256 * 256 * 4];
-            for (at, p) in picture.px.iter().enumerate() {
-                let (x, y) = (picture.left + (at % picture.size) as i32, picture.top + (at / picture.size) as i32);
-                if (0..256).contains(&x) && (0..256).contains(&y) {
-                    let plain = |v: f32| byte(if p[3] > 0.0 { v / p[3] } else { 0.0 });
-                    out[(y as usize * 256 + x as usize) * 4..][..4].copy_from_slice(&[plain(p[0]), plain(p[1]), plain(p[2]), byte(p[3])]);
-                }
-            }
-            std::fs::write(format!("{dir}/{i}-{name}.rgba"), out).unwrap();
+        for (i, state) in GateState::ALL.into_iter().enumerate() {
+            std::fs::write(format!("{dir}/{i}-{}.rgba", state.word()), picture(state, 200.0)).unwrap();
         }
     }
 

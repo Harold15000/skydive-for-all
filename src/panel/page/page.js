@@ -31,6 +31,8 @@ const late = new Set();
 let tab = '', updates = [], rows = 0;
 /** The lists that are asked for apart: what it has learned, and the screens. */
 let learned = null, monitors = null;
+/** The drop with the light of each state, as the app paints it. */
+const lights = {};
 
 const $ = id => document.getElementById(id);
 const pause = ms => new Promise(done => setTimeout(done, ms));
@@ -69,6 +71,34 @@ async function ask(path, body) {
     end(answer.status === 401 ? 'shut' : 'gone');
   } catch { /* Nobody is there. */ }
   return {status: 0};
+}
+
+/** The pixels of the drop with that light, asked for once. */
+async function pixels(face) {
+  try {
+    const answer = await fetch('/panel/drop/' + face, {cache: 'no-store'});
+    const all = new Uint8ClampedArray(await answer.arrayBuffer());
+    if (answer.ok) return new ImageData(all, Math.sqrt(all.length / 4));
+  } catch { /* Nobody is there. */ }
+  delete lights[face];
+}
+
+/** Puts that light in a drop. The one that was there goes little by little. */
+async function light(drop, face) {
+  if (drop.dataset.face === face) return;
+  drop.dataset.face = face;
+  const picture = await (lights[face] ??= pixels(face));
+  // Another one may have been asked for since.
+  if (!picture || drop.dataset.face !== face) return;
+  let shown = [...drop.children].find(one => one.dataset.of === face);
+  if (!shown) {
+    shown = el('canvas', {width: picture.width, height: picture.height, 'data-of': face});
+    shown.getContext('2d').putImageData(picture, 0, 0);
+    drop.append(shown);
+    // From nothing: without this, it would be there at once.
+    if (drop.children.length > 1) shown.getBoundingClientRect();
+  }
+  for (const one of drop.children) one.classList.toggle('on', one === shown);
 }
 
 /** Asks for a change and says in its row how it went. What the page shows afterwards is what the app answers. A `value` that
@@ -139,6 +169,8 @@ async function speak() {
 
 async function start() {
   const ticket = location.hash.slice(1);
+  // For when nobody is there any more to ask for it.
+  light($('alone-drop'), 'resting');
   // It is good only once, and there is no reason to leave it in sight.
   history.replaceState(null, '', location.pathname);
   await speak();
@@ -172,16 +204,19 @@ function end(why) {
 function build() {
   const focused = document.activeElement?.id;
   updates = [];
-  const tabs = el('div', {id: 'tabs', className: 'tabs', role: 'tablist', 'aria-label': t('settings'), onkeydown: move});
+  const tabs = el('div', {id: 'tabs', className: 'tabs', role: 'tablist', 'aria-orientation': 'vertical', 'aria-label': t('settings'), onkeydown: move});
   const sections = Object.entries(TABS).map(([name, [text, make]]) => {
+    const icon = $('icons').content.querySelector('.i-' + name).cloneNode(true);
+    icon.setAttribute('aria-hidden', true);
     tabs.append(el('button', {
-      id: 'tab-' + name, type: 'button', role: 'tab', 'aria-controls': 'panel-' + name, textContent: t(text), onclick: () => open(name),
-    }));
+      id: 'tab-' + name, type: 'button', role: 'tab', 'aria-controls': 'panel-' + name, onclick: () => open(name),
+    }, icon, t(text)));
     return el('section', {id: 'panel-' + name, role: 'tabpanel', 'aria-labelledby': 'tab-' + name}, ...make());
   });
   const busy = el('p', {className: 'busy', textContent: t('busy')});
   updates.push(state => { busy.hidden = !state.app.busy; });
-  $('set').replaceChildren(tabs, busy, ...sections);
+  $('nav').replaceChildren(tabs);
+  $('set').replaceChildren(busy, ...sections);
   $('side').setAttribute('aria-label', t('state'));
   updates.push(side, state => {
     // What the model writes while it uses the computer is not kept.
@@ -204,6 +239,8 @@ function begin(state) {
 }
 
 function open(name) {
+  // From its beginning, however far down the last one was.
+  if (tab !== name) scrollTo(0, 0);
   tab = name;
   for (const other of Object.keys(TABS)) {
     const [button, chosen] = [$('tab-' + other), other === name];
@@ -215,11 +252,11 @@ function open(name) {
   look();
 }
 
-/** The arrows go from one tab to the next. */
+/** The arrows go from one tab to the next, in a column or, with little room, in a row. */
 function move(event) {
   const shown = Object.keys(TABS).filter(name => !$('tab-' + name).hidden);
   const at = shown.indexOf(tab);
-  const to = {ArrowRight: at + 1, ArrowLeft: at - 1, Home: 0, End: shown.length - 1}[event.key];
+  const to = {ArrowDown: at + 1, ArrowRight: at + 1, ArrowUp: at - 1, ArrowLeft: at - 1, Home: 0, End: shown.length - 1}[event.key];
   if (to === undefined) return;
   event.preventDefault();
   const name = shown[(to + shown.length) % shown.length];
@@ -242,11 +279,12 @@ async function look() {
 function side(state) {
   const {app, voice} = state;
   const missing = state.key.is === 'none' && !app.paused;
-  const [title, how, name] = [$('state'), $('how'), voice.key_name];
+  const [title, how, button, name] = [$('state'), $('how'), $('main'), voice.key_name];
   const said = missing ? t('no_key_title') : app.title;
   // The same words again would be read out loud again.
   if (title.textContent !== said) title.textContent = said;
-  title.classList.toggle('long', said.length > 12);
+  title.classList.toggle('long', said.length > 18);
+  light($('drop'), missing ? 'resting' : app.face);
   // A part can take its time to stop, or to start: until it does, it is not said that it has.
   how.textContent = !state.settled ? t('settling')
     : app.paused ? t('on_hold')
@@ -255,14 +293,18 @@ function side(state) {
     : state.key.is === 'test' ? t('simulated_about')
     : voice.hands_free ? t('just_talk')
     : t('hold_and_talk', {key: name});
-  $('app').classList.toggle('off', app.paused);
-  $('main').textContent = app.paused ? t('resume') : missing ? t('key_add') : t('pause');
-  $('main').onclick = () => missing ? askForKey() : change('paused', !app.paused, {said: $('esc')});
-  // What went wrong with the last «Pause» stays there until it is read.
-  if ($('esc').wrong) return;
-  $('esc').textContent = !state.settled ? '' : app.paused ? t('key_is_free', {key: name}) : t('esc_stops');
+  // One button, with what makes sense now.
+  const stops = app.busy && !app.paused;
+  button.textContent = app.paused ? t('resume') : missing ? t('key_add') : stops ? t('stop') : t('pause');
+  button.classList.toggle('strong', app.paused || missing || stops);
+  button.classList.toggle('stops', stops && !missing);
   // What fails can be the keyboard, and then Esc stops nothing.
-  $('esc').className = !app.paused && app.trouble ? 'esc mute' : 'esc';
+  button.title = app.paused ? t('key_is_free', {key: name}) : missing || app.trouble ? '' : t('esc_stops');
+  button.onclick = () => missing ? askForKey() : stops ? change('stop', true, {said: $('esc')}) : change('paused', !app.paused, {said: $('esc')});
+  // What went wrong with it stays there until it is read.
+  if ($('esc').wrong) return;
+  $('esc').textContent = '';
+  $('esc').className = 'esc';
 }
 
 function askForKey() {
@@ -294,7 +336,7 @@ function say(row, text, wrong) {
   late.delete(row);
   clearTimeout(said.timer);
   if (said.id === 'esc') {
-    // The left side has no line of its own for this: only what goes wrong is worth it.
+    // On the left side only what goes wrong is worth a line.
     said.wrong = Boolean(wrong && text);
     if (said.wrong) {
       said.setAttribute('role', 'alert');
@@ -392,7 +434,11 @@ function screens() {
       Object.assign(screen.style, {
         left: `calc(${x * 100}% + 3px)`, top: `calc(${y * 100}% + 3px)`, width: `calc(${w * 100}% - 6px)`, height: `calc(${h * 100}% - 6px)`,
       });
-      if (m.pointer && m.seen) screen.append(face());
+      if (m.pointer && m.seen) {
+        const here = el('span', {className: 'drop', 'aria-hidden': true});
+        light(here, 'idle');
+        screen.append(here);
+      }
       return screen;
     }));
     if (focused?.startsWith('screen-')) $(focused)?.focus();
@@ -403,15 +449,6 @@ function screens() {
     return list;
   };
   return [...head(t('screens_title'), t('screens_about')), map, said, choice('open_on', t('open_on'), t('open_on_about'), places, s => s.open_on)];
-}
-
-/** Pilot, looking from the corner of the screen where the pointer is. */
-function face() {
-  const small = $('side').querySelector('.pilot').cloneNode(true);
-  small.setAttribute('viewBox', '0 330 768 420');
-  small.classList.remove('pilot');
-  small.querySelector('.asleep').remove();
-  return small;
 }
 
 function voice() {
@@ -472,7 +509,7 @@ function voice() {
 
 function drawing() {
   const sample = el('div', {className: 'draw'}, $('sample').content.cloneNode(true));
-  sample.querySelector('.on-ink').textContent = t('sample_button');
+  sample.querySelector('.on-thing').textContent = t('sample_button');
   sample.querySelector('.word').textContent = t('sample_mark');
 
   const colors = el('div', {className: 'colors', role: 'radiogroup'});
@@ -684,7 +721,7 @@ function general() {
       autostart.info.replaceChildren(before, el('code', {textContent: g.by_hand}), after);
     }
   });
-  const pilots = () => [['yes', t('pilot_moving')], ['still', t('pilot_still')], ['no', t('pilot_hidden')]];
+  const drops = () => [['yes', t('drop_moving')], ['still', t('drop_still')], ['no', t('drop_hidden')]];
   const cursor = toggle('cursor', t('cursor'), t('cursor_about'), s => s.general.cursor === true);
   updates.push(({general: g}) => { cursor.hidden = g.cursor === null; });
   // Each language with its own name, for whoever does not understand this one.
@@ -696,7 +733,7 @@ function general() {
   });
   return [
     el('h2', {textContent: t('general_title')}), about, autostart,
-    choice('pilot', t('pilot'), t('pilot_about'), pilots, s => s.general.pilot),
+    choice('drop', t('drop'), t('drop_about'), drops, s => s.general.drop),
     cursor,
     choice('steps', t('steps'), t('steps_about'), s => s.general.steps_choices, s => s.general.steps),
     tongue,

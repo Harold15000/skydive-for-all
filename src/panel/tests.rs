@@ -196,7 +196,8 @@ fn a_page_of_another_site_gets_nothing() {
             ("GET", "/panel/screens", ""),
             ("GET", "/panel/texts", ""),
             ("GET", "/panel/page.js", ""),
-            ("GET", "/panel/pilot.webp", ""),
+            ("GET", "/panel/icon.png", ""),
+            ("GET", "/panel/drop/idle", ""),
             ("POST", "/panel/change", raise),
             ("POST", "/panel/change", hold),
             ("POST", "/panel/enter", come_in.as_str()),
@@ -473,7 +474,7 @@ fn each_setting_counts_at_once() {
     assert!(!a.memory.is_enabled());
     assert_eq!(r.changed(&key, "memory", json!(true))["memory"]["on"], true);
     assert_eq!(r.changed(&key, "limit", json!("7,50"))["spending"], json!({"total": 0.0, "limit": 7.5}));
-    assert_eq!(r.changed(&key, "pilot", json!("still"))["general"]["pilot"], "still");
+    assert_eq!(r.changed(&key, "drop", json!("still"))["general"]["drop"], "still");
     assert_eq!(live.config().companion, Companion::Still);
     assert_eq!(r.changed(&key, "steps", json!(40))["general"]["steps"], 40);
     assert_eq!(a.session.run.max_turns(), 40);
@@ -583,7 +584,7 @@ fn nonsense_changes_nothing() {
         ("key", json!("sk- with spaces inside")),
         ("key", json!("x\r\nHost: evil")),
         ("key", json!("x".repeat(500))),
-        ("pilot", json!("maybe")),
+        ("drop", json!("maybe")),
         ("cursor", json!(true)),
         ("steps", json!(-1)),
         ("steps", json!(100000)),
@@ -602,6 +603,36 @@ fn nonsense_changes_nothing() {
     }
     assert_eq!((r.a.text(), r.a.live.config().cap_usd), (before, limit));
     assert!(!r.a.shell.is_paused() && r.a.news().is_empty());
+}
+
+/// The button of the page while it acts.
+#[test]
+fn the_page_stops_what_it_is_doing() {
+    let r = Room::new("stops", "voice_languages = es\n", Some("one"));
+    let key = r.enter();
+    let app = &r.state(&key)["app"];
+    assert_eq!((&app["busy"], &app["face"]), (&json!(false), &json!("idle")));
+    r.a.shell.submit("wait for me");
+    r.a.session.wait_for(EventKind::Command);
+    r.a.session.events.lock().unwrap().iter().for_each(|e| r.a.shell.event(e));
+    let app = &r.state(&key)["app"];
+    assert_eq!((&app["busy"], &app["face"]), (&json!(true), &json!("working")));
+    let app = &r.changed(&key, "stop", json!(true))["app"];
+    assert_eq!((&app["busy"], &app["paused"]), (&json!(false), &json!(false)));
+    r.a.session.wait_for(EventKind::Stopped);
+    assert_eq!(r.changed(&key, "paused", json!(true))["app"]["face"], "resting");
+}
+
+/// The page has no picture of the drop: it asks for each light.
+#[test]
+fn the_page_gets_the_drop_that_the_app_paints() {
+    let r = Room::new("drop", "", None);
+    for word in ["idle", "listening", "thinking", "working", "happy", "worried", "resting"] {
+        let answer = r.page("", "GET", &format!("/panel/drop/{word}"), "");
+        assert!(answer.status == 200 && answer.head.contains("application/octet-stream"), "{word}: {}", answer.head);
+    }
+    let key = r.enter();
+    assert_eq!(r.page(&key, "GET", "/panel/drop/asleep", "").status, 404);
 }
 
 /// The model sees this window like any other, and presses where it wants.

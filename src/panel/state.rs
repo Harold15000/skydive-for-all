@@ -53,7 +53,7 @@ impl Panel {
             "old": self.door.is_old(window),
             "lang": lang.code(),
             "version": env!("CARGO_PKG_VERSION"),
-            "app": {"title": app.title, "trouble": app.trouble, "busy": app.busy, "paused": app.paused},
+            "app": {"title": app.title, "face": app.gate.word(), "trouble": app.trouble, "busy": app.busy, "paused": app.paused},
             // Whether all that has been asked for is in place.
             "settled": live.wait(0.0),
             "key": {"is": key, "sealed": cfg!(windows)},
@@ -79,7 +79,7 @@ impl Panel {
             "general": {
                 "autostart": (self.startup.is_on)(),
                 "by_hand": (self.startup.by_hand)(),
-                "pilot": config.companion.word(),
+                "drop": config.companion.word(),
                 "cursor": app.cursor,
                 "steps": config.max_turns,
                 "steps_choices": steps.collect::<Vec<_>>(),

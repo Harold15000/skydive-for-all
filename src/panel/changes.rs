@@ -97,11 +97,11 @@ fn names(value: &Value, had: &[String]) -> Result<String, Wrong> {
 impl Panel {
     /// Changes one thing and waits until it is in place. It answers with a text to say, if there is something to say.
     ///
-    /// While the app is acting, only the pause and closing the microphone: the model sees this window like any other, and what
+    /// While the app is acting, only the pause, to stop it and closing the microphone: the model sees this window like any other, and what
     /// it reads on a page must not get it to raise its own limit or to listen. Neither with its last click, whose effect
     /// arrives when the task is over.
     pub(super) fn change(&self, what: &str, value: &Value) -> Result<Option<&'static str>, Wrong> {
-        let quiets = what == "paused" || (what == "hands_free" && *value == json!(false));
+        let quiets = ["paused", "stop"].contains(&what) || (what == "hands_free" && *value == json!(false));
         if !quiets && (self.shell.summary().busy || self.shell.has_just_acted()) {
             return Err(Wrong::say(409, "busy", "busy"));
         }
@@ -111,6 +111,7 @@ impl Panel {
         let mut said = None;
         match what {
             "paused" => self.shell.set_paused(is_on(value)?),
+            "stop" => self.shell.stop(),
             "hands_free" => {
                 let on = is_on(value)?;
                 match live.no_voice().filter(|_| on) {
@@ -185,7 +186,7 @@ impl Panel {
             }
             "key" => said = Some(self.another_key(value.as_str().unwrap_or(""))?),
             "autostart" => (self.startup.set)(is_on(value)?).map_err(|e| failed("autostart_failed", &e))?,
-            "pilot" => {
+            "drop" => {
                 let word = text(value)?;
                 let as_it_is = [Companion::Moving, Companion::Still, Companion::Hidden].into_iter().find(|c| c.word() == word);
                 keep("companion", as_it_is.ok_or_else(not_understood)?.word())?;

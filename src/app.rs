@@ -52,6 +52,8 @@ pub struct Screen {
 pub struct Summary {
     /// What it is doing, in the words of the capsule. Not how the last task ended, unless it failed.
     pub title: String,
+    /// What the light of the drop says of that.
+    pub gate: GateState,
     /// Why it does not work, if it does not.
     pub trouble: Option<String>,
     /// The model is using the computer.
@@ -655,8 +657,10 @@ impl Shell {
         let paused = self.is_paused();
         // How the last task ended is for the capsule, unless something does not work: that may be fixed in the panel.
         let failed = s.hud.has_failed();
+        let shown = (paused || failed || s.hud.is_active()).then(|| self.screen(&s));
         Summary {
-            title: if paused || failed || s.hud.is_active() { self.screen(&s).title } else { ui().ready().into() },
+            gate: shown.as_ref().map_or(GateState::Idle, |s| s.gate),
+            title: shown.map_or_else(|| ui().ready().into(), |s| s.title),
             trouble: match failed {
                 _ if paused => None,
                 true => s.hud.detail().map(str::to_string),

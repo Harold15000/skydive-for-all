@@ -42,8 +42,8 @@ const OTHERS: &[([&str; 2], [&str; 2])] = &[
     (["after clicking", "after tapping"], ["después de hacer clic", "después de tocar"]),
     (["holding the mouse button", "dragging"], ["arrastrar", "arrastrar"]),
     (["releasing the mouse button", "dragging"], ["arrastrar", "arrastrar"]),
-    (["It is working. Press Esc or “Pause”, and then change it.", "It is working. Stop it, and then change it."], [
-        "Está trabajando. Pulsa Esc o «Pausar» y entonces cámbialo.",
+    (["It is working. Press Esc or “Stop”, and then change it.", "It is working. Stop it, and then change it."], [
+        "Está trabajando. Pulsa Esc o «Parar» y entonces cámbialo.",
         "Está trabajando. Páralo y entonces cámbialo.",
     ]),
     (
@@ -136,15 +136,7 @@ pub fn shown(screen: &Screen, lang: Locale, key: &str) -> Value {
             Tone::Success => "success",
             Tone::Danger => "danger",
         },
-        "face": match screen.gate {
-            GateState::Idle => "idle",
-            GateState::Voice => "listening",
-            GateState::Thinking => "thinking",
-            GateState::Working => "working",
-            GateState::Happy => "happy",
-            GateState::Worried => "worried",
-            GateState::Resting => "resting",
-        },
+        "face": screen.gate.word(),
         "hands_free": screen.hands_free,
         "active": screen.active,
         "working": is_at_work(screen),
