@@ -38,7 +38,8 @@ struct SettingsView: View {
                     } header: {
                         Text("Memory")
                     } footer: {
-                        if !settings.memory.on { Text("It neither keeps new recipes nor uses any. The advice it gave itself still counts.") }
+                        // Also while it is on: whoever turns it off loses something, and has to know it before.
+                        Text("Turned off, it keeps nothing new and uses neither the recipes nor the advice it gave itself. What you had asked is deleted.")
                     }
                     Section {
                         NavigationLink {

@@ -361,16 +361,6 @@
         }
       }
     },
-    "It neither keeps new recipes nor uses any. The advice it gave itself still counts." : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ni guarda recetas nuevas ni usa ninguna. Los consejos que se ha dado siguen valiendo."
-          }
-        }
-      }
-    },
     "It only hears you while you hold the drop, in hands-free, or when you ask it to with a shortcut." : {
       "localizations" : {
         "es" : {
@@ -797,6 +787,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Para escuchar desde fuera de la app, necesita que le dejes mostrar lo que hace."
+          }
+        }
+      }
+    },
+    "Turned off, it keeps nothing new and uses neither the recipes nor the advice it gave itself. What you had asked is deleted." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apagado, no guarda nada nuevo ni usa las recetas ni los consejos que se ha dado. Lo que le habías pedido se borra."
           }
         }
       }
