@@ -113,14 +113,26 @@ pub fn is_at_work(screen: &Screen) -> bool {
     screen.said || (screen.active && matches!(screen.gate, GateState::Thinking | GateState::Working))
 }
 
-/// Whether this is an end that is told to whoever is in another app: the one of what it was doing, that nobody knows whether what it had told is
-/// so, or that it does not listen any more and it was not them who turned it off.
+/// What there is to show instead of that it is done, while it looks at whether it is.
+pub fn checking(done: &Screen, lang: Locale) -> Screen {
+    Screen {
+        title: lang.text("Checking", "Comprobando").into(),
+        detail: Some(lang.text("Making sure it worked", "Mirando si ha salido bien").into()),
+        tone: Tone::Accent,
+        active: true,
+        gate: GateState::Working,
+        ..done.clone()
+    }
+}
+
+/// Whether this is an end that is told to whoever is in another app: the one of what it was doing, the one of what they have talked over while it was
+/// being checked, or that it does not listen any more and it was not them who turned it off.
 pub fn is_an_end(was: &Value, is: &Value) -> bool {
-    let is_over = was["working"] == true;
-    let is_not_so = was["told"] == true && is["active"] != true && was["title"] != is["title"];
+    let is_over = was["working"] == true && is["told"] != true;
+    let was_talked_over = was["told"] == true && is["active"] != true && was["title"] != is["title"];
     let is_deaf = was["hands_free"] == true && is["hands_free"] != true && is["ready"] != true;
     let is_said = !is["detail"].is_null() && was["detail"] != is["detail"];
-    is["working"] != true && (is_over || is_not_so || is_deaf && is_said)
+    is["working"] != true && (is_over || was_talked_over || is_deaf && is_said)
 }
 
 /// What the app shows of what happens. What was heard and what was answered go as they are.

@@ -353,21 +353,107 @@ fn to_open_the_app_stops_what_it_does_and_it_can_go_on() {
     });
 }
 
-/// On a computer what it says is always there to be seen. Here it is not, and there is a notice at each end.
+/// It has done what it was asked, the screen has answered, and it looks at how it is. What it says then, on a phone.
+fn checks(app: &App) -> Value {
+    app.phone().when_touched("Done", |phone| {
+        phone.show(vec![Item::text("One moment", [16.0, 200.0, 370.0, 300.0]), Item::button("Send", [300.0, 60.0, 80.0, 44.0])]);
+    });
+    app.mark();
+    ask(json!({"what": "task", "text": "Press the button that says Done"}));
+    let now = app.until("the check", |told| told["told"] == true);
+    assert_eq!((app.logged("told_done").len(), app.logged("task_ended").len()), (1, 0), "a computer would have said it already");
+    now
+}
+
+fn titles(app: &App) -> Vec<String> {
+    app.told().iter().filter_map(|told| told["title"].as_str()).map(String::from).collect()
+}
+
+/// On a computer it says that it is done as soon as the screen answers, and whoever is there sees whether it goes on. Here they look at something
+/// else once they have been told, and there is a notice.
 #[test]
-fn if_what_it_told_is_not_so_it_is_told_again() {
-    alone("ios::tests::if_what_it_told_is_not_so_it_is_told_again", || {
-        let unsure = "finish unverified It says nothing";
-        let openai = openai_that(vec!["click 340 82\ndone", unsure, unsure], |_, _| Vec::new());
+fn it_says_that_it_is_done_once_it_has_been_checked() {
+    alone("ios::tests::it_says_that_it_is_done_once_it_has_been_checked", || {
+        let openai = openai_that(vec!["click 340 82\ndone It is sent", "done"], |_, _| Vec::new());
         let app = App::that_hears(&openai);
-        app.phone().when_touched("Done", |phone| phone.show(vec![Item::text("One moment", [16.0, 200.0, 370.0, 300.0])]));
-        ask(json!({"what": "task", "text": "Press the button that says Done"}));
-        let of = |title: &str| {
-            let told = app.until(title, |told| told["title"] == title);
-            (told["open"].clone(), told["ends"].clone())
-        };
-        assert_eq!(of("Done"), (json!(true), json!(1)), "it is still being checked");
-        assert_eq!(of("Sent · unverified"), (json!(false), json!(2)));
+        let now = checks(&app);
+        assert_eq!((&now["title"], &now["detail"], &now["face"]), (&json!("Checking"), &json!("Making sure it worked"), &json!("working")));
+        assert_eq!((&now["active"], &now["open"], &now["ends"]), (&json!(true), &json!(true), &json!(0)), "there is something to stop");
+        assert_eq!(app.shows("Done"), "It is sent");
+        assert_eq!(app.logged("task_ended").len(), 1);
+        let last = ask(json!({"what": "screen"}));
+        assert_eq!((&last["title"], &last["tone"], &last["open"], &last["ends"]), (&json!("Done"), &json!("success"), &json!(false), &json!(1)));
+    });
+}
+
+#[test]
+fn if_it_was_not_so_it_has_not_said_it() {
+    alone("ios::tests::if_it_was_not_so_it_has_not_said_it", || {
+        let unsure = "finish unverified It says nothing";
+        let openai = openai_that(vec!["click 340 82\ndone", "click 340 82\ndone", unsure, unsure], |_, _| Vec::new());
+        let app = App::that_hears(&openai);
+        checks(&app);
+        app.shows("Sent · unverified");
+        assert_eq!((app.fake.done(), app.logged("told_too_soon").len()), (vec!["app of before".into(), "tap Done".into(), "tap Send".into()], 1));
+        assert!(!titles(&app).contains(&"Done".into()), "{:?}", titles(&app));
+        assert_eq!(ask(json!({"what": "screen"}))["ends"], 1);
+    });
+}
+
+/// Nobody has seen how it was, and there is something newer to say.
+#[test]
+fn a_check_that_is_dropped_does_not_say_that_it_is_done() {
+    alone("ios::tests::a_check_that_is_dropped_does_not_say_that_it_is_done", || {
+        let openai = openai_that(vec!["click 340 82\ndone", "done", "wait 5000"], |_, _| Vec::new());
+        let app = App::that_hears(&openai);
+        ask(json!({"what": "listen", "is": true}));
+        checks(&app);
+        ask(json!({"what": "task", "text": "Wait a moment"}));
+        app.until("the other one", |told| told["detail"].as_str().is_some_and(|said| said.contains("Wait a moment")));
+        assert_eq!(app.logged("check_dropped").len(), 1);
+        assert_eq!((titles(&app).contains(&"Done".into()), &ask(json!({"what": "screen"}))["ends"]), (false, &json!(0)), "{:?}", titles(&app));
+    });
+}
+
+/// It says that it is checking, with a button to stop it.
+#[test]
+fn told_to_stop_while_it_checks_it_stops_that() {
+    alone("ios::tests::told_to_stop_while_it_checks_it_stops_that", || {
+        let openai = openai_that(vec!["click 340 82\ndone"], |_, _| Vec::new());
+        let app = App::that_hears(&openai);
+        ask(json!({"what": "listen", "is": true}));
+        checks(&app);
+        ask(json!({"what": "stop"}));
+        app.shows("Stopped");
+        std::thread::sleep(Duration::from_millis(500));
+        let last = ask(json!({"what": "screen"}));
+        assert_eq!((&last["title"], &last["ends"], &last["hands_free"]), (&json!("Stopped"), &json!(1), &json!(true)), "{last:#}");
+        assert!(!titles(&app).contains(&"Done".into()), "{:?}", titles(&app));
+    });
+}
+
+/// Nobody else is going to say how that one ended.
+#[test]
+fn if_nothing_is_said_over_a_check_it_says_that_it_is_done_afterwards() {
+    alone("ios::tests::if_nothing_is_said_over_a_check_it_says_that_it_is_done_afterwards", || {
+        let openai = openai_that(vec!["click 340 82\ndone It is sent"], |what, _| match what {
+            Sound::Comes => Vec::new(),
+            Sound::Ends => vec![closed(1), all(1, "")],
+        });
+        let app = App::that_hears(&openai);
+        checks(&app);
+        ask(json!({"what": "talk", "is": "pressed"}));
+        app.until("that it listens", |told| told["face"] == "listening");
+        // More than what it takes to check it.
+        std::thread::sleep(Duration::from_millis(1_200));
+        ask(json!({"what": "talk", "is": "released"}));
+        app.until("that nothing was heard", |told| told["title"] == "Ready" && told["open"] == true);
+        assert!(app.logged("task_ended").is_empty(), "it still checks it");
+        assert_eq!(app.shows("Done"), "It is sent");
+        assert_eq!((app.logged("task_ended").len(), app.logged("check_dropped").len()), (1, 0));
+        std::thread::sleep(Duration::from_millis(500));
+        let last = ask(json!({"what": "screen"}));
+        assert_eq!((&last["title"], &last["open"]), (&json!("Done"), &json!(false)), "it is what there is to read: {last:#}");
     });
 }
 
@@ -532,7 +618,7 @@ fn told_to_stop_it_does_not_wait_for_the_app_of_before() {
     });
 }
 
-/// It is told that it is done as soon as the screen answers, and it is still being checked with how the screen was until the person opened the app.
+/// It is still being checked, with how the screen was until the person opened the app.
 #[test]
 fn to_open_the_app_once_it_is_done_changes_nothing() {
     alone("ios::tests::to_open_the_app_once_it_is_done_changes_nothing", || {
@@ -544,7 +630,7 @@ fn to_open_the_app_once_it_is_done_changes_nothing() {
             phone.slide(2_000.0);
         });
         ask(json!({"what": "task", "text": "Press the button that says Done"}));
-        app.shows("Done");
+        app.until("the check", |told| told["told"] == true);
         std::thread::sleep(Duration::from_millis(500));
         assert_eq!((app.logged("told_done").len(), app.logged("task_ended").len()), (1, 0));
         app.mark();
@@ -1147,20 +1233,24 @@ fn only_the_ends_are_told_to_whoever_is_in_another_app() {
         all
     };
     let works = screen("Thinking", "", "active working");
-    let told = screen("Done", "Sent", "told");
+    let checks = screen("Checking", "Making sure it worked", "active working told");
     let hears = screen("Listening", "", "active hands_free");
+    let talks_over = screen("Listening", "", "told active hands_free");
     let ends = [
-        (&works, told.clone()),
         (&works, screen("Your turn", "Do what is marked", "active")),
-        (&told, screen("Sent · unverified", "", "")),
+        (&checks, screen("Done", "Sent", "")),
+        (&checks, screen("Sent · unverified", "", "")),
+        (&talks_over, screen("Done", "Sent", "hands_free")),
+        (&screen("Ready", "No words heard.", "told"), screen("Done", "Sent", "")),
         (&hears, screen("Ready", "Hands-free stopped.", "")),
     ];
     let others = [
         (&Value::Null, screen("Ready", "How to begin", "ready")),
         (&screen("Listening", "", "active"), screen("Ready", "No words heard.", "")),
-        (&told, screen("Done", "Sent", "")),
-        (&told, works.clone()),
-        (&told, screen("Listening", "", "told active hands_free")),
+        (&works, checks.clone()),
+        (&checks, works.clone()),
+        (&checks, talks_over.clone()),
+        (&talks_over, hears.clone()),
         (&hears, works.clone()),
         (&hears, screen("Ready", "How to begin", "ready")),
         (&screen("Done", "Sent", "hands_free"), screen("Done", "Sent", "")),
