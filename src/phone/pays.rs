@@ -6,7 +6,7 @@ use super::apps::words;
 type Words = &'static [&'static str];
 
 /// To pay, whatever goes with it: «Agree and pay», «Jetzt zahlen».
-const PAY: Words = &["pay", "pagar", "paga", "pague", "payer", "payez", "bezahlen", "zahlen", "pagare"];
+const PAY: Words = &["pay", "pagar", "paga", "pague", "payer", "payez", "bezahlen", "zahlen", "pagare", "prepay"];
 /// By law, a German button that pays says one of these.
 const BINDS: Words = &["zahlungspflichtig", "kostenpflichtig", "verbindlich"];
 /// To buy: alone, with how many, with what one pays, at once or for a price. «Buy milk» is a thing to do, and «Subscribe to» is what
@@ -39,7 +39,8 @@ const COST: Words = &[
     "confirma", "financiar", "liquidar", "saldar", "aportar", "aporta", "apadrinar", "apadrina", "colaborar", "colabora", "ampliar", "prorrogar",
     "aceitar", "apoiar", "donner", "donnez", "passer", "passez", "devenir", "devenez", "accepter", "valider", "validez", "confirmer", "confirmez",
     "obtenir", "prolonger", "financer", "souscrivez", "bestatigen", "freigeben", "begleichen", "verlangern", "losen", "finanzieren", "iscriviti",
-    "conferma", "autorizza", "accetta", "ottieni", "versa", "salda", "sostieni", "finanzia",
+    "conferma", "autorizza", "accetta", "ottieni", "versa", "salda", "sostieni", "finanzia", "refill", "boost", "checkout", "become", "hazte",
+    "extender", "prolongar", "desbloquea", "debloquer", "debloquez", "freischalten", "entsperren", "sblocca", "diventa", "seja",
 ];
 const NOW: Words = &["now", "ahora", "ya", "agora", "ja", "maintenant", "jetzt", "ora", "adesso", "subito"];
 
@@ -178,11 +179,15 @@ const PLACES: Words = &[
     "zug", "zimmer", "wohnung", "haus", "volo", "voli", "treno", "camera", "appartamento",
 ];
 
-/// Which one of them, before it is bought: the size of a drink or the class of a seat.
+/// Which one of them, before it is bought: the size of a drink, the class of a seat or who it is for. With another word it can be anything:
+/// «Go large for $2».
 const SIZES: Words = &[
     "small", "medium", "large", "regular", "xs", "xl", "xxl", "grande", "mediano", "mediana", "pequeno", "pequena", "chico", "chica", "medio", "media",
     "grand", "petit", "petite", "moyen", "moyenne", "gross", "groß", "klein", "mittel", "piccolo", "piccola", "economy", "economica", "economique",
-    "turista", "parking", "aparcamiento", "estacionamiento", "parkplatz", "parcheggio",
+    "turista", "parking", "aparcamiento", "estacionamiento", "parkplatz", "parcheggio", "standard", "estandar", "basic", "basico", "basica", "basique",
+    "business", "comfort", "confort", "uberx", "uberxl", "family", "familiar", "familiale", "familie", "famiglia", "child", "children", "kid", "kids",
+    "nino", "nina", "ninos", "infantil", "crianca", "enfant", "kind", "kinder", "bambino", "bambini", "student", "estudiante", "estudante",
+    "etudiant", "senior", "gb", "tb",
 ];
 
 const SYMBOLS: &[char] = &['$', '€', '£', '¥', '₹', '₩', '₽', '₺', '₴', '₪', '₫', '฿', '₱', '₦'];
@@ -202,13 +207,19 @@ fn is_number(word: &str) -> bool {
     word.starts_with(|c: char| c.is_ascii_digit())
 }
 
-/// Its words, with the numbers apart: «20EUR». «Pre-order» is one, and «Pre-pay» is to pay.
+/// Its words, with the numbers apart: «20EUR». «Pre-order» is one, and to «Pre-pay» is to pay.
 fn said(label: &str) -> Vec<String> {
     let mut all: Vec<String> = Vec::new();
     for word in words(&label.replace(['&', '+'], " and ")) {
-        if let Some(before) = all.last_mut().filter(|before| *before == "pre" && BUY.contains(&format!("pre{word}").as_str())) {
-            before.push_str(&word);
-            continue;
+        if let Some(before) = all.last_mut().filter(|before| *before == "pre") {
+            if PAY.contains(&word.as_str()) {
+                *before = word;
+                continue;
+            }
+            if BUY.contains(&format!("pre{word}").as_str()) {
+                before.push_str(&word);
+                continue;
+            }
         }
         let mut last = None;
         for c in word.chars() {
@@ -249,7 +260,7 @@ pub fn is_in_doubt(label: &str) -> bool {
     let all: Vec<&str> = all.iter().map(String::as_str).collect();
     let has = |list: Words| all.iter().any(|w| list.contains(w));
     let is_together = |phrase: &str| format!(" {} ", all.join(" ")).contains(&format!(" {phrase} "));
-    let tells = [ABOVE_OR_BELOW, LOOKS, SUMS, CARTS, MOVED, PLACES, SIZES].into_iter().any(has);
+    let tells = [ABOVE_OR_BELOW, LOOKS, SUMS, CARTS, MOVED, PLACES].into_iter().any(has);
     let tells = tells || ["plus de", "et plus", "ou plus"].into_iter().any(is_together);
     if !has_price(label, &all) || tells || is_moved(label) || is_apart(label) {
         return false;
@@ -257,14 +268,22 @@ pub fn is_in_doubt(label: &str) -> bool {
     let around = [SMALL, NOW, JOINS, WITH, EACH];
     let about = all.iter().filter(|w| !is_of_a_price(w) && !around.iter().any(|list| list.contains(w))).count();
     let is_exchanged = || all.windows(2).any(|two| FOR.contains(&two[0]) && is_of_a_price(two[1]));
-    about == 1 || (about == 2 && is_exchanged())
+    (about == 1 && !has(SIZES)) || (about == 2 && is_exchanged())
 }
 
-/// Whether something parts what it says: «Lamp, $25», «Lamp ($25)». Not what goes inside of a number.
+/// Whether something parts what it says: «Lamp, $25», «Lamp ($25)». Not what goes inside of a number, nor what goes on with it: «Go Premium –
+/// for $9.99». What somebody says next to who says it begins again: «Ana, For $25».
 fn is_apart(label: &str) -> bool {
     let letters: Vec<char> = label.chars().collect();
     let is_digit = |at: Option<usize>| at.and_then(|at| letters.get(at)).is_some_and(char::is_ascii_digit);
-    letters.iter().enumerate().any(|(at, c)| ",;:·•|(–—".contains(*c) && !(is_digit(at.checked_sub(1)) && is_digit(Some(at + 1))))
+    let goes_on = |at: usize| {
+        let next = letters[at + 1..].iter().skip_while(|c| !c.is_alphanumeric()).take_while(|c| c.is_alphanumeric());
+        FOR.contains(&next.collect::<String>().as_str())
+    };
+    letters.iter().enumerate().any(|(at, c)| {
+        let is_inside = is_digit(at.checked_sub(1)) && is_digit(Some(at + 1));
+        ",;:·•|(–—".contains(*c) && !is_inside && !goes_on(at)
+    })
 }
 
 /// An amount with its sign has gone from somewhere or has come: «Netflix −12,99 €».
@@ -419,6 +438,13 @@ Mamá, ayer, Por 25 €
 Ana, For $20
 Grande 5 €
 Medium $4
+Standard $5.99
+Business $450
+Básico 45 €
+Familiar 18,95 €
+Niño 8 €
+UberX $12.50
+128 GB $999
 Economy $199
 Turista 45 €
 Parking 2 €/h
@@ -756,6 +782,20 @@ Give $20
 Give now
 Reload $25
 Refill $20
+Refill · $20
+Checkout ($25)
+Débloquer · 4,99 €
+Freischalten · 4,99 €
+Sblocca · 4,99 €
+Hazte socio (10 €)
+Hazte socio, por 10 €
+Xyzzy plugh – for $9.99/month
+Extender parking por 5 €
+Prolongar aparcamiento por 2 €
+Add parking for $5
+Go large for $2
+Hazlo grande por 1 €
+Plan mediano por 9,99 €
 Boost for £3
 Go Premium for $4.99/month
 Extend for $5
@@ -767,6 +807,10 @@ Pre-order
 Pre-order now
 Pre-order, $59.99
 Pre-pay
+Pre-pay now
+Pre-pay with card
+Prepay
+Prepay now
 Reserve and pre-pay
 Pre-book now
 Pre-authorize payment

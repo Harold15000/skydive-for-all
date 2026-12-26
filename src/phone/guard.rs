@@ -267,12 +267,13 @@ fn is_theirs(lineage: &[Element], app: &str, is_doubt_enough: bool) -> bool {
         return true;
     }
     // In many apps, and in the pages, a button is only a text or a picture that can be touched. What something costs, in what says that and more, is
-    // of what it is in, unless that pays it or is the whole page.
+    // of what it is in, unless that pays it or is the whole page. A button can be the one that sells it, and it says so with a word that is not known.
     let named = lineage.iter().find(|e| !e.label.is_empty());
     let price = named.filter(|e| pays::is_a_price(&e.label));
     let around = price.and_then(|price| lineage.iter().find(|e| e.label != price.label && e.label.contains(&price.label)));
     let is_page = |e: &Element| matches!(e.role.as_str(), "Window" | "Document" | "Pane" | "List");
-    let sold = around.filter(|e| !is_page(e) && !pays::is_known_to_pay(&e.label));
+    let is_a_button = |e: &Element| matches!(e.role.as_str(), "Button" | "MenuItem" | "Slider");
+    let sold = around.filter(|e| !is_page(e) && !is_a_button(e) && !pays::is_known_to_pay(&e.label));
     sold.or(named).is_some_and(|e| match e.role.as_str() {
         "Text" | "Image" | "Group" => only_pays(&e.label),
         // Of one word, it is the name that somebody has given to a list: «Comprar».
@@ -536,6 +537,7 @@ Trabajo|Familia|Finanzas|Viajes|Juegos|Compras|Work|Travel|Family|Shopping|Finan
             &[at("Window", "A game, 6,99 €")],
             &[at("Group", "Total, 6,99 €, Pay")],
             &[at("ListItem", "Subscribe, 6,99 € per month, cancel anytime in the settings")],
+            &[at("Button", "Xyzzy, 6,99 €"), at("Group", "A game, 6,99 €")],
         ] {
             assert!(is_only_for_the_user(&[&[at("Text", "6,99 €")], around].concat(), SHOP), "{around:?}");
         }
