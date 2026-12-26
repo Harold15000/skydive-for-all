@@ -166,9 +166,10 @@ The hand listens only on the phone itself and on nothing without the key that it
 Mac in a file that only you can read and, for the app of the iPhone, in its own folder. If another app of the phone finds the hand, it
 gets nothing.
 
-It writes nothing of yours in any log, but iOS does. While the hand works, the part of iOS that tests apps notes in the log of the phone
-what it is asked for: the names of what is on the screen and what is written in the field with the keyboard. Of a password, only dots.
-That log does not leave the phone by itself, and whoever connects the phone to a computer that it trusts can read it.
+It writes nothing that you say, type or see in any log, but iOS does. While the hand works, the part of iOS that tests apps notes in
+the log of the phone what it is asked for: the names of what is on the screen and what is written in the field with the keyboard. Of a
+password, only dots. That log does not leave the phone by itself, and whoever connects the phone to a computer that it trusts can read
+it.
 
 On the Mac, Xcode would note in `phone/ios/build` every key that is pressed and the title of every page. The hand stops that before it listens,
 and does not start if it cannot. What is left there is how it was started, with its key of that time.
