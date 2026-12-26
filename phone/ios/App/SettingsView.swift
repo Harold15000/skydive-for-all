@@ -88,7 +88,7 @@ struct SettingsView: View {
         } header: {
             Text("Voice")
         } footer: {
-            Text("It only hears you while you hold the drop, except in hands-free.")
+            Text("It only hears you while you hold the drop, in hands-free, or when you ask it to with a shortcut.")
         }
     }
 
@@ -417,6 +417,7 @@ private struct AboutView: View {
         List {
             Section("How it works") {
                 Text("It goes back to the app that you were in or, on an iPhone with a home button, to the home screen. There it looks at the screen and touches it as you would. To stop it, open this app: to touch its activity, at the top of the screen, is enough.")
+                Text("Without opening this app, it listens with the Action button, with two taps on the back of the iPhone or with Siri. In the settings of the iPhone, give them the shortcut “Talk to Skydive”.")
                 Text("What touches the screen is the hand, another app that you start from your Mac. When the iPhone restarts, start it again.")
                 Text("What is on the screen, except what is said below, goes to OpenAI with your key, and nowhere else.")
             }

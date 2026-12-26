@@ -89,6 +89,7 @@ struct Home: View {
         } else if let why = engine.hand.why, !(engine.hand.ready && engine.doing.handsFree) {
             Notice(icon: engine.hand.ready ? "moon.zzz" : "cable.connector", text: why)
         }
+        if let news = engine.news { Notice(icon: "info.circle", text: news) }
         if engine.settings?.key.is == Settings.Key.Kind.none { fix("Add the key", "key.fill") { page = .key } }
         // In the settings of iOS, on the page of the app.
         if engine.canListen, engine.isHeard == false { fix("Let it listen", "mic.slash.fill") { openURL(.systemSettings) } }

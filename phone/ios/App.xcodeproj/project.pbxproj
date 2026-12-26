@@ -72,7 +72,7 @@
 				"INFOPLIST_FILE[sdk=iphoneos*]" = App/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Skydive;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.productivity";
-				INFOPLIST_KEY_NSMicrophoneUsageDescription = "To hear what you ask it, only while you hold the drop or with hands-free on. It goes to OpenAI, with your key.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "To hear what you ask it, only while you hold the drop, with hands-free on or when you ask it to with a shortcut. It goes to OpenAI, with your key.";
 				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;

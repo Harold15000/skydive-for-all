@@ -13,14 +13,18 @@ final class Engine {
     private(set) var settings: Settings?
     /// Why it has not started, if it has not.
     private(set) var trouble: String?
-    /// The button to talk is held.
+    /// A finger is on the drop.
     private(set) var isHeld = false
+    /// It listens to somebody who has asked for it from outside of the app, and who holds nothing: it says by itself when they have finished.
+    private(set) var isCalled = false
     /// Whether the person lets it hear them. Null: they have not been asked yet.
     private(set) var isHeard = Sound.isAllowed
     /// Whether they let it show what it does while another app is in front.
     private(set) var isSeen = Live.isAllowed
     /// Why what they have just asked for cannot be.
     var refused: String?
+    /// Why what they had asked for from outside of the app has ended up in it. It is only said until they do something.
+    private(set) var news: String?
 
     /// Who touches the phone for it.
     struct Hand: Decodable, Equatable {
@@ -32,6 +36,9 @@ final class Engine {
     }
 
     @ObservationIgnored private let live = Live()
+    @ObservationIgnored private var isInFront = false
+    /// How many times it has been asked to listen from outside of the app.
+    @ObservationIgnored private var times = 0
     /// What is asked for goes in its turn, and what can take seconds in another line: to stop never waits for a change in the settings.
     @ObservationIgnored private let orders = DispatchQueue(label: "skydive.orders", qos: .userInitiated)
     @ObservationIgnored private let changes = DispatchQueue(label: "skydive.changes", qos: .userInitiated)
@@ -79,6 +86,8 @@ final class Engine {
             let said = why.map { String(cString: $0) }
             DispatchQueue.main.async {
                 self.trouble = said
+                // iOS has started it for a button, and nobody sees it.
+                if !self.isInFront { self.order(["what": "front", "is": false]) }
                 self.read()
             }
         }
@@ -88,8 +97,12 @@ final class Engine {
 
     /// They have opened the app, or have left it.
     func front(_ isIt: Bool) {
-        // Out of sight there is no finger on the button.
-        if !isIt { release(isCancelled: true) }
+        isInFront = isIt
+        Sound.isInFront.store(isIt, ordering: .relaxed)
+        // Whoever opens it takes the phone back, and out of sight there is no finger on the drop.
+        release(isCancelled: true)
+        hang(isCancelled: true)
+        if !isIt { news = nil }
         order(["what": "front", "is": isIt])
         live.front(isIt)
         guard isIt else { return }
@@ -97,16 +110,20 @@ final class Engine {
         read()
     }
 
-    func send(_ task: String) { order(["what": "task", "text": task]) }
+    func send(_ task: String) {
+        news = nil
+        order(["what": "task", "text": task])
+    }
 
-    /// The finger is on the button. The first time iOS asks the person whether it can hear them, and takes it away.
+    /// The finger is on the drop. The first time iOS asks the person whether it can hear them, and takes it away.
     func press() {
         guard !isHeld else { return }
         guard isHeard != nil else {
             Task { await askToHear() }
             return
         }
-        isHeld = true
+        hang(isCancelled: true)
+        (isHeld, news) = (true, nil)
         order(["what": "talk", "is": "pressed"])
     }
 
@@ -117,15 +134,17 @@ final class Engine {
         order(["what": "talk", "is": isCancelled ? "cancelled" : "released"])
     }
 
-    /// Also what is being said, if the button is held by another finger or by VoiceOver.
+    /// Also what is being said, if the drop is held by another finger or by VoiceOver, or nobody holds it.
     func stop() {
         release(isCancelled: true)
+        hang(isCancelled: true)
         order(["what": "stop"])
     }
 
     /// iOS has given the microphone to something else, such as a call. Nobody has turned it off, and whoever is in another app is told.
     func deafen() {
         release(isCancelled: true)
+        hang(isCancelled: true)
         order(["what": "deafened"])
     }
 
@@ -142,6 +161,109 @@ final class Engine {
         isHeard = Sound.isAllowed
     }
 
+    // MARK: From outside of the app
+
+    /// With a button of the phone or with Siri. It listens in the app that they are in, until they have finished talking or until they ask for it again.
+    /// If it cannot be there, why not: it has to be in the app.
+    func call() async -> String? {
+        if isCalled {
+            hang(isCancelled: false)
+            return nil
+        }
+        if doing.handsFree {
+            await listen(false)
+            return nil
+        }
+        guard !isHeld else { return nil }
+        if let why = await lacks(toHear: true) { return why }
+        let here = String(localized: "iOS does not let it listen from outside of the app. Here it can: talk.")
+        // First what there is to see of it: iOS takes the sound away from who listens there without it.
+        live.call(true)
+        guard live.isThere || isInFront, await Sound.isGiven() else {
+            live.call(false)
+            return here
+        }
+        isCalled = true
+        if let why = await answer(["what": "talk", "is": "pressed"]).why {
+            isCalled = false
+            live.call(false)
+            return why
+        }
+        guard await follow() else {
+            hang(isCancelled: true)
+            return here
+        }
+        return nil
+    }
+
+    /// What they have said to Siri, or written in a shortcut. Why it cannot be, if it cannot.
+    func ask(_ task: String) async -> String? {
+        if let why = await lacks(toHear: false) { return why }
+        live.call(true)
+        let why = await answer(["what": "task", "text": task]).why
+        // Until the engine says that it has something to do, nothing else keeps there what there is to see of it.
+        if why == nil { await wait(2) { self.doing.open } }
+        live.call(false)
+        return why
+    }
+
+    /// In the app what could not be out of it. It is said why, unless it can do nothing: that is there already. It listens until it is turned off.
+    func open(toHear: Bool, because why: String) async {
+        news = canAct ? why : nil
+        if toHear, canListen { await listen(true) }
+    }
+
+    /// They have finished, or what they were saying does not count.
+    private func hang(isCancelled: Bool) {
+        guard isCalled else { return }
+        isCalled = false
+        order(["what": "talk", "is": isCancelled ? "cancelled" : "released"])
+        live.call(false)
+    }
+
+    /// Hears when they have finished. It comes back once it is known whether iOS lets it listen here.
+    private func follow() async -> Bool {
+        times += 1
+        let this = times
+        await wait(2) { self.doing.face == .listening || !self.isCalled }
+        // The engine says at once that it listens and, if the microphone does not open, right after that it does not.
+        await wait(1) { self.doing.face != .listening || skydive_level() > 0 }
+        guard isCalled else { return true }
+        guard doing.face == .listening || doing.active else { return false }
+        Task {
+            let began = Date.now
+            var ear = Ear()
+            while isCalled, times == this {
+                // With nothing heard it is also the engine who says so.
+                if ear.hear(skydive_level(), doing.quoted, at: Date.now.timeIntervalSince(began)) != .more { return hang(isCancelled: false) }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+        }
+        return true
+    }
+
+    /// So many seconds at most.
+    private func wait(_ most: Double, until isSo: () -> Bool) async {
+        let began = Date.now
+        while !isSo(), Date.now.timeIntervalSince(began) < most { try? await Task.sleep(for: .milliseconds(20)) }
+    }
+
+    /// What it lacks to do something while another app is in front. iOS may have just started this one for that, and then nobody has looked for the hand.
+    private func lacks(toHear: Bool) async -> String? {
+        let told = await withCheckedContinuation { done in
+            // After it has started. The hand can take seconds to answer, or not to.
+            orders.async { [changes] in changes.async { done.resume(returning: (Engine.ask(["what": "hand"]), Engine.ask(["what": "settings"]))) } }
+        }
+        if let hand = try? Engine.decoder.decode(Hand.self, from: told.0) { self.hand = hand }
+        if let settings = try? Engine.decoder.decode(Settings.self, from: told.1) { self.settings = settings }
+        if let trouble { return trouble }
+        if !hand.ready || !goesOn { return hand.why ?? String(localized: "It did not work. Try again.") }
+        if toHear ? !key.isReal : key == .none { return String(localized: "It needs your OpenAI API key.") }
+        if toHear, Sound.isAllowed != true { return String(localized: "It needs you to let it listen.") }
+        if toHear, !Live.isAllowed { return String(localized: "To listen from outside of the app, it needs you to let it show what it does.") }
+        return nil
+    }
+
     // MARK: The settings
 
     /// Something could not be, and what there is to say of it.
@@ -149,10 +271,13 @@ final class Engine {
         let errorDescription: String?
     }
 
-    private struct Answer: Decodable {
+    private struct Answer: Decodable, Sendable {
         var wrong: String?
         var message: String?
         var settings: Settings?
+
+        /// Why it could not be, if it could not. Empty if there is nothing to say of it.
+        var why: String? { wrong == nil ? nil : message ?? "" }
     }
 
     func read() {
@@ -203,10 +328,19 @@ final class Engine {
     private func order(_ asked: [String: Any]) {
         let asked = Engine.written(asked)
         orders.async {
-            let answer = try? Engine.decoder.decode(Answer.self, from: Engine.ask(asked))
-            guard let answer, answer.wrong != nil, let why = answer.message, !why.isEmpty else { return }
+            guard let why = Engine.answered(asked).why, !why.isEmpty else { return }
             DispatchQueue.main.async { self.refused = why }
         }
+    }
+
+    /// The same, for whoever has to know how it was.
+    private func answer(_ asked: [String: Any]) async -> Answer {
+        let asked = Engine.written(asked)
+        return await withCheckedContinuation { done in orders.async { done.resume(returning: Engine.answered(asked)) } }
+    }
+
+    nonisolated private static func answered(_ asked: String) -> Answer {
+        (try? decoder.decode(Answer.self, from: ask(asked))) ?? Answer()
     }
 
     nonisolated private static func written(_ what: [String: Any]) -> String {

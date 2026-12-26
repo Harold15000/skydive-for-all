@@ -8,6 +8,10 @@ final class Live {
     /// What the engine said last.
     private var doing = Doing()
     private var isInFront = false
+    /// The person has just asked for something from another app.
+    private var isCalled = false
+    /// And nothing has come of it yet.
+    private var isAwaited = false
     private var activity: Activity<DoingAttributes>?
     /// The one before, that stays on the locked screen for whoever has not seen how it ended.
     private var over: Activity<DoingAttributes>?
@@ -46,23 +50,40 @@ final class Live {
     func front(_ isIt: Bool) {
         isInFront = isIt
         guard isIt else { return }
-        // They see it in the app. Without this, there would be one more for each task.
+        // They see it in the app.
+        isAwaited = false
+        forget()
+        show()
+    }
+
+    /// The one of before is not news any more. Without this, there would be one more for each task.
+    private func forget() {
         if let over { then { await over.end(nil, dismissalPolicy: .immediate) } }
         over = nil
+    }
+
+    /// With a button of the phone or with Siri. Then iOS lets it begin from outside of the app, and there has to be one for it to listen there.
+    func call(_ isIt: Bool) {
+        isCalled = isIt
+        if isIt {
+            isAwaited = true
+            forget()
+        }
         show()
     }
 
     func follow(_ now: Doing) {
         let now = now.short
         guard now != doing else { return }
-        // Whoever is in another app learns how it ended.
-        let alert = now.ends != doing.ends && !isInFront ? Live.alert(now) : nil
+        // Whoever is in another app learns how it ended or, if they have asked for it from there, that it did not even begin: nothing was heard.
+        let isOver = now.ends != doing.ends || isAwaited && !now.active && !now.ready
         doing = now
-        show(alert)
+        if !now.active { isAwaited = false }
+        show(isOver && !isInFront ? Live.alert(now) : nil)
     }
 
     private func show(_ alert: AlertConfiguration? = nil) {
-        if doing.open {
+        if doing.open || isCalled {
             if isThere { tell(alert) } else { begin() }
             wait(Live.isTrueFor / 3, andAgain: true) { self.show() }
         } else if isInFront || doing.ready {
@@ -74,11 +95,11 @@ final class Live {
     }
 
     /// The person can take it away, and iOS does after some hours.
-    private var isThere: Bool { activity?.activityState == .active || activity?.activityState == .stale }
+    var isThere: Bool { activity?.activityState == .active || activity?.activityState == .stale }
 
-    /// iOS only lets it begin while the app is in front.
+    /// iOS only lets it begin while the app is in front, or when something is asked of it from outside.
     private func begin() {
-        guard isInFront, Live.isAllowed else { return }
+        guard isInFront || isCalled, Live.isAllowed else { return }
         activity = try? Activity.request(attributes: DoingAttributes(), content: content)
     }
 

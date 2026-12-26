@@ -1,7 +1,11 @@
 import AVFAudio
+import Synchronization
 
 /// The sound of the phone, that the engine asks for when it is going to listen. It records by itself (`src/mac/audio.rs`).
 enum Sound {
+    /// Whether the app is.
+    static let isInFront = Atomic(false)
+
     /// Null: the person has not been asked yet.
     static var isAllowed: Bool? {
         switch AVAudioApplication.shared.recordPermission {
@@ -13,6 +17,16 @@ enum Sound {
 
     static func ask() async { _ = await AVAudioApplication.requestRecordPermission() }
 
+    /// Whether iOS gives it now, for whoever has to know before the engine does. It can take a moment.
+    static func isGiven() async -> Bool {
+        #if targetEnvironment(simulator)
+        // The microphone there is that of the computer, and it is not opened just to know.
+        return isAllowed == true
+        #else
+        return await withCheckedContinuation { done in DispatchQueue.global(qos: .userInitiated).async { done.resume(returning: take(true)) } }
+        #endif
+    }
+
     /// From here on it is for the engine, or no longer. False if iOS does not give it: the person has not allowed it, or a call has it.
     static func take(_ isOn: Bool) -> Bool {
         let session = AVAudioSession.sharedInstance()
@@ -23,8 +37,11 @@ enum Sound {
                 return true
             }
             guard isAllowed == true else { return false }
-            // Music goes on, and it also listens through headphones.
-            try session.setCategory(.playAndRecord, options: [.mixWithOthers, .allowBluetoothHFP, .defaultToSpeaker])
+            // It also listens through headphones. Music goes on, but not if it is asked to listen from another app: iOS lets nobody begin there over
+            // what others play.
+            var how: AVAudioSession.CategoryOptions = [.allowBluetoothHFP, .defaultToSpeaker]
+            if isInFront.load(ordering: .relaxed) { how.insert(.mixWithOthers) }
+            try session.setCategory(.playAndRecord, options: how)
             try session.setActive(true)
             return true
         } catch {

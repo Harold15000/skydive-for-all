@@ -616,6 +616,34 @@ fn without_a_hand_it_says_so_and_finds_it_once_it_is_there() {
     });
 }
 
+/// With a button of the phone or with Siri. iOS starts the app for it, and nobody sees it.
+#[test]
+fn it_can_be_told_something_without_having_been_opened() {
+    alone("ios::tests::it_can_be_told_something_without_having_been_opened", || {
+        let app = App::closed("model = simulated\nmemory = no\n", notes);
+        app.phone().open(NOTES);
+        app.start();
+        let hand = ask(json!({"what": "hand"}));
+        assert_eq!((&hand["ready"], &hand["awake"]), (&json!(false), &json!(false)), "{hand}");
+        assert!(hand["why"].as_str().is_some_and(|why| !why.is_empty()), "{hand}");
+
+        app.fake.link(&app.folder);
+        let hand = ask(json!({"what": "hand"}));
+        assert_eq!((&hand["ready"], &hand["awake"], &hand["why"]), (&json!(true), &json!(true), &Value::Null));
+        assert_eq!(app.phone().kept_awake, [std::process::id()]);
+        app.task(PRESS_DONE);
+        app.shows("Done");
+        assert_eq!(app.fake.done(), ["tap Done"], "there is no app to take away from the front");
+
+        // The hand can have started again since then, and it does not know the app.
+        ask(json!({"what": "hand"}));
+        assert_eq!(app.phone().kept_awake, [std::process::id(); 2]);
+        app.phone().keeps_none = true;
+        assert_eq!(ask(json!({"what": "hand"}))["why"], SUSPENDED);
+        assert_eq!(ask(json!({"what": "task", "text": "Press it again"}))["wrong"], "awake");
+    });
+}
+
 const SUSPENDED: &str = "iOS does not let it go on when you leave the app. With Hands-free on, it can.";
 
 #[test]
@@ -1177,7 +1205,11 @@ fn quoted(code: &str) -> Vec<String> {
                     text.push(c);
                 } else if letters.next() == Some('(') {
                     let what: String = letters.by_ref().take_while(|c| *c != ')').collect();
-                    text += if what == ".applicationName" { "${applicationName}" } else { "%@" };
+                    // What is asked for in a shortcut goes by its name, and so does the app.
+                    text += &match what.strip_prefix("\\.$").or_else(|| what.strip_prefix('.')) {
+                        Some(name) => format!("${{{name}}}"),
+                        None => "%@".into(),
+                    };
                 }
             }
             all.push(text);
@@ -1210,5 +1242,12 @@ fn what_the_app_says_by_itself_is_in_both_languages() {
         let said = [texts(part), texts("Shared")].concat().into_iter().filter(is_read).collect();
         assert_eq!(in_order(said), in_order(catalogs.iter().flat_map(|name| kept(name)).collect()), "{part}");
     }
-    assert_eq!(kept("App/InfoPlist").count(), 1);
+    // What iOS says when it asks the person to let the app do something. In English it is also in the project, which is where it takes it from.
+    let project = std::fs::read_to_string(ios.join("App.xcodeproj/project.pbxproj")).unwrap();
+    let asks: Value = serde_json::from_str(&std::fs::read_to_string(ios.join("App/InfoPlist.xcstrings")).unwrap()).unwrap();
+    assert_eq!(kept("App/InfoPlist").count(), project.matches("UsageDescription = ").count());
+    for (what, why) in asks["strings"].as_object().unwrap() {
+        let line = format!("INFOPLIST_KEY_{what} = {};", why["localizations"]["en"]["stringUnit"]["value"]);
+        assert!(project.contains(&line), "{line}");
+    }
 }

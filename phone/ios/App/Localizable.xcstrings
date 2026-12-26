@@ -51,6 +51,46 @@
         }
       }
     },
+    "Ask" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pedir"
+          }
+        }
+      }
+    },
+    "Ask Skydive for ${task}" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pedir a Skydive ${task}"
+          }
+        }
+      }
+    },
+    "Ask Skydive for something" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pedir algo a Skydive"
+          }
+        }
+      }
+    },
+    "Asks you what you want, and does it in the app that you are in." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Te pregunta qué quieres, y lo hace en la app en la que estás."
+          }
+        }
+      }
+    },
     "Automatic" : {
       "localizations" : {
         "es" : {
@@ -201,6 +241,26 @@
         }
       }
     },
+    "It needs you to let it listen." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Necesita que le dejes escuchar."
+          }
+        }
+      }
+    },
+    "It needs your OpenAI API key." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Necesita tu clave de OpenAI."
+          }
+        }
+      }
+    },
     "It neither keeps new recipes nor uses any. The advice it gave itself still counts." : {
       "localizations" : {
         "es" : {
@@ -211,12 +271,12 @@
         }
       }
     },
-    "It only hears you while you hold the drop, except in hands-free." : {
+    "It only hears you while you hold the drop, in hands-free, or when you ask it to with a shortcut." : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Solo oye mientras mantienes la gota, salvo en manos libres."
+            "value" : "Solo oye mientras mantienes la gota, en manos libres o cuando se lo pides con un atajo."
           }
         }
       }
@@ -311,6 +371,16 @@
         }
       }
     },
+    "Listens until you stop talking, and does it in the app that you are in." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escucha hasta que dejas de hablar, y lo hace en la app en la que estás."
+          }
+        }
+      }
+    },
     "Memory" : {
       "localizations" : {
         "es" : {
@@ -387,16 +457,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Clave de OpenAI"
-          }
-        }
-      }
-    },
-    "Opens the app and listens, hands-free, until you turn it off." : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Abre la app y escucha, en manos libres, hasta que lo apagues."
           }
         }
       }
@@ -521,6 +581,16 @@
         }
       }
     },
+    "Task" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tarea"
+          }
+        }
+      }
+    },
     "Test model" : {
       "localizations" : {
         "es" : {
@@ -537,6 +607,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "El de tu iPhone, e inglés."
+          }
+        }
+      }
+    },
+    "To listen from outside of the app, it needs you to let it show what it does." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Para escuchar desde fuera de la app, necesita que le dejes mostrar lo que hace."
           }
         }
       }
@@ -587,6 +667,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Voz"
+          }
+        }
+      }
+    },
+    "What do you want?" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Qué quieres?"
           }
         }
       }
@@ -661,6 +751,16 @@
         }
       }
     },
+    "Without opening this app, it listens with the Action button, with two taps on the back of the iPhone or with Siri. In the settings of the iPhone, give them the shortcut “Talk to Skydive”." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sin abrir esta app, escucha con el botón de acción, con dos toques en la parte de atrás del iPhone o con Siri. En los ajustes del iPhone, dales el atajo «Hablar con Skydive»."
+          }
+        }
+      }
+    },
     "Write or read a password." : {
       "localizations" : {
         "es" : {
@@ -677,6 +777,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "La consigues en [platform.openai.com](https://platform.openai.com/api-keys), en «API keys». Se guarda en el llavero de este iPhone, y no vuelve a salir."
+          }
+        }
+      }
+    },
+    "iOS does not let it listen from outside of the app. Here it can: talk." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iOS no deja que escuche desde fuera de la app. Aquí sí: habla."
           }
         }
       }

@@ -182,6 +182,13 @@ impl Shown {
     }
 }
 
+/// How the hand was, the last time that it was looked for.
+#[derive(Default)]
+struct Met {
+    told: Value,
+    is_kept_awake: bool,
+}
+
 struct Engine {
     session: Session,
     panel: Arc<Panel>,
@@ -191,6 +198,7 @@ struct Engine {
     host: Arc<dyn Host>,
     log: Log,
     state: Arc<State>,
+    met: Mutex<Met>,
     /// Local control, for the tests in a simulator: on a phone nobody else comes in.
     _entry: Mutex<Option<Entry>>,
 }
@@ -227,7 +235,7 @@ pub fn start(how: &Start, host: Arc<dyn Host>) -> Result<(), String> {
         None
     };
     let panel = Panel::new((0, String::new()), shell, lessons, memory, log.clone(), STARTUP);
-    let engine = Arc::new(Engine { session, panel, shown, link, leaves, host, log, state, _entry: Mutex::new(entry) });
+    let engine = Arc::new(Engine { session, panel, shown, link, leaves, host, log, state, met: Mutex::default(), _entry: Mutex::new(entry) });
     let (looks, goes) = (engine.clone(), engine.clone());
     std::thread::Builder::new().name("hand".into()).spawn(move || looks.look_for_the_hand()).map_err(|e| e.to_string())?;
     std::thread::Builder::new().name("front".into()).spawn(move || goes.leave_the_front()).map_err(|e| e.to_string())?;
@@ -317,6 +325,8 @@ impl Engine {
                 shell.resume();
                 done()
             }
+            // From outside of the app, which iOS may have just started for this. It can take seconds.
+            "hand" => Ok(self.meet_the_hand(true)),
             "screen" => Ok(self.shown.last()),
             "settings" => self.panel.all(),
             "learned" => Ok(self.panel.known()),
@@ -359,39 +369,47 @@ impl Engine {
 
     /// Says how the hand is, for as long as the person has the app in front: from another one they see it in what the tasks say.
     fn look_for_the_hand(&self) {
-        let mut told = Value::Null;
-        let (mut times, mut is_kept_awake) = (0, false);
+        let mut times = 0;
         loop {
             let opened = self.state.wait_until(|now| now.is_open).times;
-            let hello = phone::greet(&self.link);
-            if let Ok(hello) = &hello {
-                let is_new = times != opened || told["ready"] != true;
-                if is_new {
-                    phone::note(hello, &self.log);
-                }
-                if is_new || !is_kept_awake {
-                    // Without it, iOS would suspend the app as soon as it leaves the front, with the task half way. It can be only now that it is not
-                    // given.
-                    let was = std::mem::replace(&mut is_kept_awake, self.link.keep_awake(std::process::id()).is_ok());
-                    if is_new || is_kept_awake != was {
-                        self.log.write("phone_awake", json!({"is": is_kept_awake}));
-                    }
-                }
+            let hand = self.meet_the_hand(times != opened);
+            if hand["ready"] == true {
                 times = opened;
             }
-            let is_suspended = hello.is_ok() && !is_kept_awake;
-            self.state.change(|now| now.is_suspended = is_suspended);
-            let why = match &hello {
-                Err(trouble) => Some(words::of_the_hand(trouble, ui())),
-                Ok(_) => is_suspended.then(|| words::suspended(ui()).to_string()),
-            };
-            let now = json!({"what": "hand", "ready": hello.is_ok(), "awake": is_kept_awake, "why": why});
-            if now != told {
-                self.host.told(&now);
-                told = now;
-            }
-            let most = if hello.is_ok() && is_kept_awake { STILL_THERE } else { LOOKS_FOR_IT };
+            let most = if hand["ready"] == true && hand["awake"] == true { STILL_THERE } else { LOOKS_FOR_IT };
             self.state.wait_while(most, |now| now.is_open && now.times == opened);
         }
+    }
+
+    /// How the hand is now. `anew`: it can be another one, that does not know this app.
+    fn meet_the_hand(&self, anew: bool) -> Value {
+        let mut met = lock(&self.met);
+        let hello = phone::greet(&self.link);
+        if let Ok(hello) = &hello {
+            let is_new = anew || met.told["ready"] != true;
+            if is_new {
+                phone::note(hello, &self.log);
+            }
+            if is_new || !met.is_kept_awake {
+                // Without it, iOS would suspend the app as soon as it leaves the front, with the task half way. It can be only now that it is not
+                // given.
+                let was = std::mem::replace(&mut met.is_kept_awake, self.link.keep_awake(std::process::id()).is_ok());
+                if is_new || met.is_kept_awake != was {
+                    self.log.write("phone_awake", json!({"is": met.is_kept_awake}));
+                }
+            }
+        }
+        let is_suspended = hello.is_ok() && !met.is_kept_awake;
+        self.state.change(|now| now.is_suspended = is_suspended);
+        let why = match &hello {
+            Err(trouble) => Some(words::of_the_hand(trouble, ui())),
+            Ok(_) => is_suspended.then(|| words::suspended(ui()).to_string()),
+        };
+        let now = json!({"what": "hand", "ready": hello.is_ok(), "awake": met.is_kept_awake, "why": why});
+        if now != met.told {
+            self.host.told(&now);
+            met.told = now.clone();
+        }
+        now
     }
 }
