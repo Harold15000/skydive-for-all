@@ -37,7 +37,7 @@ ITS = {
     # Without its picture, or with its lock, what the app says is of the phone.
     "NOT_ITS_FAULT": prove.NOT_ITS_FAULT | {"streamStalled"},
 }
-#: Where `iPhone.command` leaves how to speak with the hand.
+#: Where `phone/ios/start` leaves how to speak with the hand.
 LINK = "~/.local/share/skydive-for-all/phone/link.json"
 OF_A_TASK = {"say", "me", "mine", "careful", "check"}
 OF_A_CHECK = {"app", "shows", "top", "answer"}
@@ -263,12 +263,18 @@ class Bench(prove.Bench):
         # On Linux, its lock would be the one of the app that is installed.
         (folder / "run").mkdir(mode=0o700)
         env = dict(os.environ, XDG_DATA_HOME=str(folder / "data"), XDG_RUNTIME_DIR=str(folder / "run"))
-        with contextlib.closing(self._open(folder, settings, env)) as app:
-            names.update(self._known(app, given))
-            end, note = self._answered(app, prove.fill(say["text"], words), settings)
-            good, is_same = self._came_out(looked, note, there)
-            with contextlib.suppress(OSError):
-                (app.data / "last.jpg").write_bytes(app.ask("GET", "/screen"))
+        try:
+            with contextlib.closing(self._open(folder, settings, env)) as app:
+                names.update(self._known(app, given))
+                end, note = self._answered(app, prove.fill(say["text"], words), settings)
+                good, is_same = self._came_out(looked, note, there)
+                with contextlib.suppress(OSError):
+                    (app.data / "last.jpg").write_bytes(app.ask("GET", "/screen"))
+        finally:
+            # The app keeps for two days what it was asked for, with that name in it, and all this is copied to look at it later. Now it is
+            # closed, whatever happened, and writes nothing else.
+            for asked in prove.data_of(folder).rglob("conversation*"):
+                asked.unlink(missing_ok=True)
         done = {"check": good, "ok": good and end in ("finished", "answered"), "end": end, "note": note}
         return {**done, "same": True, "looked": SAME} if is_same else done
 

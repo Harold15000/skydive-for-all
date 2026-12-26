@@ -680,6 +680,8 @@ class Door(http.server.BaseHTTPRequestHandler):
         if self.path == "/memory":
             note("memory.jsonl", asked)
             return self.say({{"ok": True}})
+        # As the app does, for a few days.
+        note("conversation.json", asked)
         if settings.get("model") == "simulated":
             told = {{"result": json.loads(os.environ["SEEN"])}}
         else:

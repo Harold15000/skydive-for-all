@@ -234,7 +234,12 @@ class ARun(OnAPhone):
             self.assertRegex(text, r"^to Laura Gil, test \d{4}$")
         # In the record, and in the reason that could go to the repository, the sentence is as it is in its file.
         self.assertIn("to {me}, test {code}", runs[0]["text"])
-        self.assertNotIn("Laura", (self.work / "prove/runs.jsonl").read_text(encoding="utf-8"))
+        # Nor in what the app writes, that is kept to look at it later. Also when nobody can say how it ended.
+        with mock.patch.object(prove.Bench, "_answered", side_effect=prove.NotRun("stopped")):
+            self.bench().run(RECIPE["name"], True, 2)
+        files = [file for file in (self.work / "prove").rglob("*") if file.is_file()]
+        self.assertIn(self.work / f"prove/runs/{RECIPE['name']}-with-0/last.jpg", files)
+        self.assertEqual([str(file) for file in files if b"Laura" in file.read_bytes()], [])
 
     def test_what_was_not_sent_is_not_done(self):
         self.write([RECIPE], say=self.task(calls=[[self.fake.url("/v1/open"), {"id": CHAT}]])["say"])
