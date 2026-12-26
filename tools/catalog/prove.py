@@ -661,7 +661,8 @@ class Bench:
             answer = app.call("POST", "/task", {"text": text, "wait": True, "max_s": 150}, seconds=170)
             if "result" not in answer:
                 # It takes too long and nobody waits for it any more: what it goes on doing would be with the next one.
-                app.call("POST", "/stop", seconds=5)
+                with contextlib.suppress(OSError, ValueError):
+                    app.call("POST", "/stop", seconds=5)
             return answer
         finally:
             with self.turn:

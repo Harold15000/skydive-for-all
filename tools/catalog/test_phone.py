@@ -273,7 +273,7 @@ class ARun(OnAPhone):
         self.assertEqual(self.fake.pages, {})
 
     def test_whoever_wants_the_phone_back_does_not_wait_for_what_goes_before(self):
-        self.fake.late, before = 9999, len(threading.enumerate())
+        self.fake.late = 9999
         bench, runs = self.bench(), []
         with mock.patch.object(phone, "TO_MOVE", 20):
             lane = threading.Thread(target=lambda: runs.append(bench.run(RECIPE["name"], True, 0)))
