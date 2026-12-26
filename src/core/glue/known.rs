@@ -319,6 +319,13 @@ impl Patch {
         all.get(all.len() * 9 / 10).copied().unwrap_or(0)
     }
 
+    /// All that has changed in it is a bit brighter now, or a bit darker, as the gap between two buttons in a row that gets another ground.
+    pub(super) fn is_only_lit(&self, image: &impl Light) -> bool {
+        let step = |i: usize| self.now(image, i, (0, 0)).map_or(0, |is| is - i32::from(self.px[i]));
+        let mut steps = self.changed(image, (0, 0), 0).map(step);
+        steps.next().is_none_or(|first| first.abs() <= LIT && steps.all(|step| step * first > 0 && step.abs() <= LIT))
+    }
+
     /// It is there, pixel by pixel, `by` further than it was. The row under the pointer has another ground, and then a pixel can change
     /// as much as the ground does: no more than what is written in it.
     pub(super) fn is_at(&self, image: &impl Light, by: By) -> bool {
