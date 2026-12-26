@@ -139,6 +139,11 @@ impl Step {
         self.went.iter().map(|went| went.was).chain(self.other()).any(is_around)
     }
 
+    /// All that has gone went that way, and what there is around that place is not something else.
+    pub fn is_the_way(&self, way: By, place: Rect) -> bool {
+        self.went.iter().all(|went| went.way == way) && self.other().is_none_or(|area| !area.contains(place.middle()))
+    }
+
     /// What was in a place has gone out of view with its page.
     pub fn takes_out(&self, place: Rect, before: &Bgra, image: &Bgra, seen: Seen) -> bool {
         self.went.iter().any(|went| went.takes_out(place, before, image, seen))

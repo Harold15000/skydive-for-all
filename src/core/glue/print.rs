@@ -51,6 +51,11 @@ const LOST_FAINT: f64 = 0.3;
 const CLEAR: i32 = 40;
 /// If more than this was not there a moment before, it was the page that was going.
 const STAYED: f64 = 0.5;
+/// What is at its height, to both sides, says which row of a list it is, also far away. If this part of what is not there any more is at
+/// the height of another one like it, that is all there, it has gone with it.
+const ROW_EDGES: usize = 600;
+const GOES: f64 = 0.75;
+pub const WHOLE: f64 = 0.9;
 /// The whole image is searched this many times smaller.
 pub const SHRINK: i32 = 4;
 /// The places of the small image that are looked at in the big one.
@@ -407,8 +412,13 @@ pub struct Print {
     small: Vec<Edge>,
     /// The ones of what is further.
     wide: Vec<Edge>,
-    /// The same, many more, to know if it is another one like it: the ones that have been there each time that it was seen.
+    /// The same, many more, to know if it is another one like it, and the ones of those that have been there each time that it was seen.
     further: Vec<Edge>,
+    steady: Vec<Edge>,
+    /// The ones of what is at its height.
+    row: Vec<Edge>,
+    /// It has gone out of view with its page since it was last seen.
+    pub is_out: bool,
     /// What it is about, in the image it comes from.
     core: Rect,
     scale: f64,
@@ -472,6 +482,8 @@ impl Print {
         back(&mut print.small, (by.0 / SHRINK, by.1 / SHRINK));
         back(&mut print.wide, by);
         back(&mut print.further, by);
+        back(&mut print.steady, by);
+        back(&mut print.row, by);
         print.core = core;
         Some(print)
     }
@@ -491,7 +503,7 @@ impl Print {
             e.back((-far(n).0, -far(n).1)).shade(n, seen).is_some_and(|shade| !is_at(&e.through(shade)))
         };
         let mut print = self.clone();
-        for edges in [&mut print.own, &mut print.wide, &mut print.further] {
+        for edges in [&mut print.own, &mut print.wide, &mut print.further, &mut print.steady, &mut print.row] {
             edges.retain(|e| is_gone(e, 1, &|e| e.is_at(image, by)));
         }
         print.small.retain(|e| is_gone(e, SHRINK, &|e| e.is_at(&small, far(SHRINK))));
@@ -534,12 +546,14 @@ impl Print {
         let wide = edges(image, &far, WIDE_EDGES, reach, |e| !is_alone && !is_in(&around, e) && counts(e));
         let is_clear = |e: &Edge| e.step.abs() >= CLEAR && !is_alone && !is_in(&around, e);
         let further = edges(image, &far, FURTHER_EDGES, reach, |e| is_clear(e) && counts(e));
-        Some(Print { own: mixed(own), small: mixed(small), wide, further, core, scale })
+        let row = edges(image, &Rect { x: 0.0, w: whole.w, ..core }, ROW_EDGES, reach, |e| !is_in(&core, e) && counts(e));
+        Some(Print { own: mixed(own), small: mixed(small), wide, steady: further.clone(), further, row, is_out: false, core, scale })
     }
 
     /// As it is with nothing over it, from how it was seen through what the app had painted.
     fn bare(mut self, seen: Seen) -> Print {
-        for (edges, n) in [(&mut self.own, 1), (&mut self.wide, 1), (&mut self.further, 1), (&mut self.small, SHRINK)] {
+        let further = [&mut self.further, &mut self.steady, &mut self.row].map(|edges| (edges, 1));
+        for (edges, n) in [(&mut self.own, 1), (&mut self.wide, 1), (&mut self.small, SHRINK)].into_iter().chain(further) {
             edges.iter_mut().for_each(|e| *e = e.through(1.0 / e.shade(n, seen).unwrap_or(1.0)));
         }
         self
@@ -640,54 +654,84 @@ impl Print {
             let closely = |place: Place| self.close(image, coats, place.by, 1);
             places.filter(|place| place.like >= PERHAPS).filter_map(closely).for_each(|place| best.add(place));
         }
-        best.choice(guess).filter(|p| self.is_likely(image, coats, p, last, guess))
+        let first = best.choice(guess)?;
+        if self.is_likely(image, coats, &first, last, guess) {
+            return Some(first);
+        }
+        // There can be another one like it that is closer than it.
+        best.places.retain(|p| self.is_likely(image, coats, p, last, guess));
+        best.choice(guess)
     }
 
     /// What is further from it has gone there too, if it is far: the same line can be somewhere else in the page.
     fn is_likely(&self, image: &Bgra, coats: &Coats, place: &Place, last: By, guess: By) -> bool {
-        let is_far = |from: By| f64::from((place.by.0 - from.0).abs().max((place.by.1 - from.1).abs())) > FAR * self.scale;
-        if !is_far(last) || !is_far(guess) {
-            return true;
+        if place.by == last {
+            return self.can_be(image, coats, last);
         }
+        let is_far = self.is_far(place.by, last) && self.is_far(place.by, guess);
         let least = if place.like >= 0.9 { AGREES_EXACT } else { AGREES };
-        let agrees = |wide: &[Edge]| wide.len() < FEWEST_EDGES || likeness(wide, image, place.by, 0.0).is_none_or(|like| like >= least);
-        if coats.is_empty() { agrees(&self.wide) } else { coats.iter().any(|seen| agrees(&through(&self.wide, place.by, seen))) }
+        let is_there = |wide: &[Edge]| !is_far || likeness(wide, image, place.by, 0.0).is_none_or(|like| like >= least);
+        let agrees = |wide: &[Edge]| wide.len() < FEWEST_EDGES || is_there(wide);
+        let all_agrees =
+            if coats.is_empty() { agrees(&self.wide) } else { coats.iter().any(|seen| agrees(&through(&self.wide, place.by, seen))) };
+        let around = if is_far { &self.further } else { &self.steady };
+        all_agrees && self.is_with_it(around, image, coats, place.by, &[last, (0, 0)])
     }
 
-    /// Of what is further, what would be seen there, and whether it is there or in any of the `other` places.
-    fn found(&self, image: &Bgra, coats: &Coats, by: By, other: &[By]) -> Option<Found> {
+    /// What was around it is there too, or it has gone, or stayed, in one of the `other` places.
+    pub fn can_go(&self, image: &Bgra, coats: &Coats, by: By, other: &[By]) -> bool {
+        self.is_with_it(&self.steady, image, coats, by, other)
+    }
+
+    /// The two places are not one close to the other.
+    fn is_far(&self, a: By, b: By) -> bool {
+        f64::from((a.0 - b.0).abs().max((a.1 - b.1).abs())) > FAR * self.scale
+    }
+
+    /// Of those edges of what is further, the ones that would be seen there, and whether they are there or in any of the `other` places.
+    fn found(edges: &[Edge], image: &Bgra, coats: &Coats, by: By, other: &[By]) -> Option<Found> {
         // Something that is under the bar of a browser can look like what was there before. Without the other places, it is under the bar.
         let of = |edges: &[Edge]| fullest([found(edges, image, by, other)?, found(edges, image, by, &[])?]);
-        if coats.is_empty() {
-            return of(&self.further);
-        }
-        fullest(coats.iter().filter_map(|seen| of(&through(&self.further, by, seen))))
+        if coats.is_empty() { of(edges) } else { fullest(coats.iter().filter_map(|seen| of(&through(edges, by, seen)))) }
     }
 
-    /// How much of it is not. None if there is too little to say.
-    fn missing(&self, image: &Bgra, coats: &Coats, by: By, other: &[By]) -> Option<f64> {
-        self.found(image, coats, by, other).map(|found| missing(&found))
+    /// There is not much of it that is neither there nor in any of the `other` places. If almost nothing of what was around it would be in
+    /// view there, nothing says that it is that one.
+    fn is_with_it(&self, of: &[Edge], image: &Bgra, coats: &Coats, by: By, other: &[By]) -> bool {
+        Print::found(of, image, coats, by, other).map_or(self.further.len() < FEWEST_EDGES, |found| missing(&found) <= LOST)
     }
 
     /// The one that is `by` further is another one like it, from what is around it: that is neither there nor where it was.
     pub fn is_another_at(&self, image: &Bgra, by: By) -> bool {
         let close = || self.own.iter().filter(|e| !e.is_core).chain(&self.wide);
         let is_lost = || lost(close(), image, by, &[(0, 0)]).is_some_and(|lost| lost > LOST_FAINT);
-        self.missing(image, &[], by, &[(0, 0)]).map_or_else(is_lost, |missing| missing > LOST)
+        Print::found(&self.steady, image, &[], by, &[(0, 0)]).map_or_else(is_lost, |found| missing(&found) > LOST)
     }
 
-    /// It is there. What is not there any more of what is around it, as what there was in a film, will not say where it is.
+    /// What is around it has not gone anywhere.
+    pub fn is_still(&self, image: &Bgra, coats: &Coats, by: By) -> bool {
+        Print::found(&self.steady, image, coats, by, &[]).is_some_and(|found| missing(&found) <= LOST)
+    }
+
+    /// Once it has gone out of view with its page, another one like it can go by where it was last seen.
+    pub fn can_be(&self, image: &Bgra, coats: &Coats, by: By) -> bool {
+        !self.is_out || self.is_with_it(&self.further, image, coats, by, &[(0, 0)])
+    }
+
+    /// It is there. What is not there any more of what is around it, as what there was in a film, will not say where it goes.
     pub fn is_seen(&mut self, image: &Bgra, coats: &Coats, by: By) {
-        let found = self.found(image, coats, by, &[(0, 0)]).unwrap_or_default();
-        let gone: Vec<[(i32, i32); 2]> = found.iter().filter(|(_, is_there)| !is_there).map(|(e, _)| e.sides()).collect();
+        self.is_out = false;
+        let found = Print::found(&self.steady, image, coats, by, &[(0, 0)]).unwrap_or_default();
+        let gone: Vec<[(i32, i32); 2]> = uncovered(&found).iter().filter(|(_, is_there)| !is_there).map(|(e, _)| e.sides()).collect();
         if !gone.is_empty() {
-            self.further.retain(|e| !gone.contains(&e.sides()));
+            self.steady.retain(|e| !gone.contains(&e.sides()));
         }
+        self.row.retain(|e| !is_clean(e, coats, by) || is_near(e, image, by) || !is_in_view(e, image, by));
     }
 
     /// The same with an image from a moment before, unless most of it was not there: then, it was the page that was going.
     pub fn was_seen(&mut self, image: &Bgra) {
-        if self.missing(image, &[], (0, 0), &[]).is_some_and(|missing| missing <= STAYED) {
+        if Print::found(&self.steady, image, &[], (0, 0), &[]).is_some_and(|found| missing(&found) <= STAYED) {
             self.is_seen(image, &[], (0, 0));
         }
     }
@@ -705,6 +749,29 @@ impl Print {
     pub fn rest_at(&self, image: &Bgra, by: By) -> Option<f64> {
         let rest: Vec<Edge> = self.own.iter().filter(|e| !e.is_core).chain(&self.wide).copied().collect();
         (rest.len() >= FEWEST_EDGES).then(|| likeness(&rest, image, by, 0.0)).flatten()
+    }
+
+    /// The same button can be in every row of a list, and then it does not say by itself which one it is. If what was at its height is not
+    /// there any more, and it is at the height of another one like it, that is the one. `has_gone`: something that was here went there.
+    pub fn with_its_row(&self, image: &Bgra, coats: &Coats, last: By, has_gone: &dyn Fn(By) -> bool) -> Option<By> {
+        let row = self.row.iter().filter(|e| is_clean(e, coats, last)).map(|e| (e, is_near(e, image, last)));
+        let row: Vec<(&Edge, bool)> = row.collect();
+        if row.iter().filter(|(_, is_here)| !is_here).count() < A_FEW {
+            return None;
+        }
+        let is_its_row = |by: &By| {
+            let known = row.iter().filter(|(e, _)| is_in_view(e, image, *by) && is_clean(e, coats, *by));
+            let both: Vec<(bool, bool)> = known.map(|(e, is_here)| (*is_here, is_near(e, image, *by))).collect();
+            let count = |here: bool, there: bool| both.iter().filter(|both| **both == (here, there)).count();
+            let (went, neither, stays) = (count(false, true), count(false, false), count(true, false));
+            // What is beside the list stays, as a menu. But if nothing has gone there, it is its name that stays, and only its state has
+            // changed.
+            went >= A_FEW && went as f64 >= GOES * (went + neither) as f64 && (stays < A_FEW || has_gone(*by))
+        };
+        let core: Vec<Edge> = self.own.iter().filter(|e| e.is_core).copied().collect();
+        let along = around(&core, &self.core, image, last, last, MANY).places.into_iter().map(|place| place.by);
+        let is_all_in = |by: &By| self.core_at(image, coats, *by).is_some_and(|like| like >= WHOLE);
+        along.filter(|by| *by != last && is_all_in(by) && self.can_go(image, coats, *by, &[last, (0, 0)])).find(is_its_row)
     }
 
     /// Where it is in the whole image: slower.
@@ -735,32 +802,43 @@ impl Print {
     }
 }
 
-/// How many of those edges, of the ones that would be in view `by` further, are neither there nor in any of the `other` places where
-/// they can have stayed, in parts of them. A pixel more or less is the same place: rows can have any height.
-fn lost<'a>(edges: impl Iterator<Item = &'a Edge>, image: &Bgra, by: By, other: &[By]) -> Option<f64> {
+fn is_in_view(e: &Edge, image: &Bgra, by: By) -> bool {
     let (w, h) = Light::size(image);
-    let is_in = |e: &&Edge| (0..w).contains(&(e.x + by.0)) && (0..h).contains(&(e.y + by.1));
-    let seen: Vec<&Edge> = edges.filter(is_in).collect();
-    let is_near = |e: &Edge, at: By| (-1..=1).any(|up| e.is_at(image, (at.0, at.1 + up)));
-    let gone = seen.iter().filter(|e| !std::iter::once(&by).chain(other).any(|at| is_near(e, *at))).count();
+    (0..w).contains(&(e.x + by.0)) && (0..h).contains(&(e.y + by.1))
+}
+
+/// A pixel more or less is the same place: rows can have any height.
+fn is_near(e: &Edge, image: &Bgra, by: By) -> bool {
+    (-1..=1).any(|up| e.is_at(image, (by.0, by.1 + up)))
+}
+
+/// The app itself covers nothing of it there: of what it does, nothing is known.
+fn is_clean(e: &Edge, coats: &Coats, by: By) -> bool {
+    coats.iter().all(|seen| e.back((-by.0, -by.1)).shade(1, seen) == Some(1.0))
+}
+
+/// How many of those edges, of the ones that would be in view `by` further, are neither there nor in any of the `other` places where
+/// they can have stayed, in parts of them.
+fn lost<'a>(edges: impl Iterator<Item = &'a Edge>, image: &Bgra, by: By, other: &[By]) -> Option<f64> {
+    let seen: Vec<&Edge> = edges.filter(|e| is_in_view(e, image, by)).collect();
+    let gone = seen.iter().filter(|e| !std::iter::once(&by).chain(other).any(|at| is_near(e, image, *at))).count();
     (seen.len() >= FEWEST_EDGES).then(|| gone as f64 / seen.len() as f64)
 }
 
 /// Some edges, and whether each one is there.
 type Found = Vec<(Edge, bool)>;
 
-/// The edges that would be in view `by` further, and whether each one is there or in any of the `other` places. Without the ones that are
-/// under something that stays at the top of the screen or at the bottom, as the bar of a browser: all that goes there is missing.
+/// The edges that would be in view `by` further, from the top, and whether each one is there or in any of the `other` places.
 fn found(edges: &[Edge], image: &Bgra, by: By, other: &[By]) -> Option<Found> {
-    let (w, h) = Light::size(image);
-    let is_in = |e: &&Edge| (0..w).contains(&(e.x + by.0)) && (0..h).contains(&(e.y + by.1));
-    let is_near = |e: &Edge, at: By| (-1..=1).any(|up| e.is_at(image, (at.0, at.1 + up)));
-    let is_there = |e: &Edge| std::iter::once(&by).chain(other).any(|at| is_near(e, *at));
-    let mut seen: Found = edges.iter().filter(is_in).map(|e| (*e, is_there(e))).collect();
-    if seen.len() < FEWEST_EDGES {
-        return None;
-    }
+    let is_there = |e: &Edge| std::iter::once(&by).chain(other).any(|at| is_near(e, image, *at));
+    let mut seen: Found = edges.iter().filter(|e| is_in_view(e, image, by)).map(|e| (*e, is_there(e))).collect();
     seen.sort_unstable_by_key(|(e, is_there)| (e.y, *is_there));
+    (seen.len() >= FEWEST_EDGES).then_some(seen)
+}
+
+/// The ones that are not under something that stays at the top of the screen or at the bottom, as the bar of a browser: all that goes there
+/// is missing. If that is a lot, it is not that.
+fn uncovered(found: &[(Edge, bool)]) -> &[(Edge, bool)] {
     let under = |edges: &mut dyn Iterator<Item = &(Edge, bool)>| {
         let (mut all, mut gone, mut under) = (0, 0, 0);
         for (_, is_there) in edges {
@@ -771,16 +849,13 @@ fn found(edges: &[Edge], image: &Bgra, by: By, other: &[By]) -> Option<Found> {
         }
         under
     };
-    let (top, bottom) = (under(&mut seen.iter()), under(&mut seen.iter().rev()));
-    if 3 * (top + bottom) <= seen.len() {
-        seen.truncate(seen.len() - bottom);
-        seen.drain(..top);
-    }
-    Some(seen)
+    let (top, bottom) = (under(&mut found.iter()), under(&mut found.iter().rev()));
+    if 3 * (top + bottom) <= found.len() { &found[top..found.len() - bottom] } else { found }
 }
 
 /// The part of them that is not there.
 fn missing(found: &[(Edge, bool)]) -> f64 {
+    let found = uncovered(found);
     found.iter().filter(|(_, is_there)| !is_there).count() as f64 / found.len() as f64
 }
 

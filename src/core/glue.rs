@@ -624,6 +624,8 @@ struct Held {
     /// Where what it is about was last seen, besides what is around it. If it has gone on without it, it is behind something.
     bare_at: By,
     is_hidden: bool,
+    /// It looks another way and nothing has gone from there: where there is another one like it, it is not it.
+    is_changed: bool,
     /// How much of what it is about was seen there in the last image: all of it, if there is too little to say.
     whole: f64,
     /// What the app had painted in the last image, and if that hid it.
@@ -683,6 +685,7 @@ impl Held {
             sure_at: look.at,
             bare_at: (0, 0),
             is_hidden: false,
+            is_changed: false,
             whole: 1.0,
             worn: Worn { coats: coats(last.clone(), look), is_moving: false },
             is_blind: false,
@@ -728,8 +731,8 @@ impl Held {
                 return held;
             }
             let ways: Vec<By> = others.iter().filter(|h| h.display == display && h.lost.is_none()).map(|h| h.by).collect();
-            let coats = &*held.worn.coats;
-            let place = held.print.as_ref().and_then(|p| find(p, (&look.image, coats), (0, 0), (0, 0), &ways, 0.0, &mut true));
+            let (coats, ways): (_, Ways) = (&*held.worn.coats, (&ways, &|_| false));
+            let place = held.print.as_ref().and_then(|p| find(p, (&look.image, coats), (0, 0), (0, 0), ways, 0.0, &mut true));
             if let Some(place) = place.filter(|p| p.like >= SURE) {
                 held.since = seen.at;
                 held.found(place, look);
@@ -890,7 +893,10 @@ impl Held {
             self.usual = if place.like > self.usual { place.like } else { self.usual * 0.9 + place.like * 0.1 };
             self.sure_at = at;
         }
-        (self.lost, self.is_on_video) = (None, false);
+        (self.lost, self.is_on_video, self.is_changed) = (None, false, false);
+        if let Some(print) = &mut self.print {
+            print.is_seen(&look.image, &self.worn.coats, place.by);
+        }
         let core = self.print.as_ref().and_then(|p| p.core_at(&look.image, &self.worn.coats, self.by));
         self.whole = core.unwrap_or(1.0);
         self.is_hidden = match core {
@@ -956,9 +962,24 @@ impl Held {
         // In the first image too: there may be no other one.
         let can_all = *can_search && look.at - self.searched_at >= SEARCH_MS;
         let mut may_search = can_all;
-        let mut place = find(print, (&look.image, coats), self.by, guess, ways, self.usual, &mut may_search);
+        let has_gone = |by: By| {
+            let is_it = |way: By| (self.by.0 + way.0 - by.0).abs().max((self.by.1 + way.1 - by.1).abs()) <= 1;
+            since.is_some_and(|s| s.step().ways().any(is_it))
+        };
+        let mut place = find(print, (&look.image, coats), self.by, guess, (ways, &has_gone), self.usual, &mut may_search);
         if can_all && !may_search {
             (self.searched_at, *can_search) = (look.at, false);
+        }
+        // Nothing has gone from there to that one: it is the one of another row. What has changed is what is around it, as in a row that is
+        // lit under the pointer, or how it looks itself, and then nobody knows.
+        let is_another = |p: Place| (p.by.0 - self.by.0).abs().max((p.by.1 - self.by.1).abs()) > 1;
+        if let Some(other) = place.filter(|p| (self.lost.is_none() || self.is_changed) && is_another(*p)) {
+            let is_whole = print.core_at(&look.image, coats, self.by).is_some_and(|like| like >= print::WHOLE);
+            if (is_whole || print.is_still(&look.image, coats, self.by)) && !has_gone(other.by) {
+                let by = || print.with_its_row(&look.image, coats, self.by, &has_gone).unwrap_or(self.by);
+                place = is_whole.then(|| Place { by: by(), like: 1.0 });
+                self.is_changed = !is_whole;
+            }
         }
         // What is around it may stay when it goes, as what is always over a page does: then, what it is about says where it is. It has to
         // have been all there in the last image, that is where it is known from: one half way to another page is of no use.
@@ -970,8 +991,14 @@ impl Held {
             if is_all_in(&self.by) {
                 return self.found(Place { by: self.by, like: 1.0 }, look);
             }
-            let mut ways = since.into_iter().flat_map(|s| s.step().ways()).map(|way| (self.by.0 + way.0, self.by.1 + way.1));
-            if let Some(by) = ways.find(is_all_in) {
+            let ways: Vec<By> = since.into_iter().flat_map(|s| s.step().ways()).collect();
+            let further = |way: &By| (self.by.0 + way.0, self.by.1 + way.1);
+            // In a page of cards, the button of the next one can seem to be this one: then, what was around it has gone nowhere. Unless it
+            // is a film that has just begun, and all the rest goes the same way.
+            let all: Vec<By> = ways.iter().map(further).chain([self.by, (0, 0)]).collect();
+            let is_the_way = |way: By| since.is_some_and(|s| s.step().is_the_way(way, moved(self.core, self.by)));
+            let goes = |way: &&By| print.can_go(&look.image, coats, further(way), &all) || is_the_way(**way);
+            if let Some(by) = ways.iter().filter(|way| is_all_in(&further(way))).find(goes).map(further) {
                 self.print = left().or(self.print.take());
                 return self.found(Place { by, like: 1.0 }, look);
             }
@@ -1001,6 +1028,7 @@ impl Held {
                 let was_moving = look.at - self.moved_at < MOVING_MS;
                 let is_out = was_moving || since.is_some_and(|s| s.takes_out(moved(self.core, self.by)));
                 self.lost = Some(Lost { since: look.at, was_moving, is_out, glimpse, changed_at: look.at, changes: 0 });
+                self.print.iter_mut().for_each(|print| print.is_out = is_out);
             }
             Some(lost) if lost.glimpse.is_another(&glimpse) => {
                 (lost.glimpse, lost.changed_at, lost.changes) = (glimpse, look.at, lost.changes + 1);
@@ -1038,15 +1066,24 @@ impl Held {
     }
 }
 
+/// Where others have gone, and if something that was where it was has gone to a place.
+type Ways<'a> = (&'a [By], &'a dyn Fn(By) -> bool);
+
 /// Where it is now, in an image with what the app has painted in it: where it was, where it was going, where others have gone, or
 /// somewhere else. `usual`: how much of it is seen when it is there, or zero if nobody knows yet. `can_search`: also in the whole screen;
 /// if it does, it says so by leaving it as false.
-fn find(print: &Print, seen: (&Bgra, &Coats), last: By, guess: By, ways: &[By], usual: f64, can_search: &mut bool) -> Option<Place> {
-    let (image, coats) = seen;
+fn find(print: &Print, seen: (&Bgra, &Coats), last: By, guess: By, ways: Ways, usual: f64, can_search: &mut bool) -> Option<Place> {
+    let ((image, coats), (ways, has_gone)) = (seen, ways);
     let is_same = |p: &Place| p.like >= SURE && p.like >= SAME * usual && usual > 0.0;
-    let here = print.close(image, coats, last, 1);
+    let here = print.close(image, coats, last, 1).filter(|p| print.can_be(image, coats, p.by));
+    // There is one in its place, but it may be the one of another row.
+    let of_its_row = |place: Place| {
+        let is_here = place.by == last && place.like >= SURE;
+        let by = is_here.then(|| print.with_its_row(image, coats, last, has_gone)).flatten();
+        by.map_or(place, |by| Place { by, like: 1.0 })
+    };
     if here.as_ref().is_some_and(is_same) {
-        return here;
+        return here.map(of_its_row);
     }
     // Where it was going it can be half hidden already, and where it was, it may have changed; anywhere else, it has to look like
     // it.
@@ -1059,6 +1096,7 @@ fn find(print: &Print, seen: (&Bgra, &Coats), last: By, guess: By, ways: &[By], 
         places.extend(print.close(image, coats, *way, 2).filter(|p| p.like >= sure));
     }
     let best = |places: &[Place]| places.iter().copied().max_by(|a, b| a.like.total_cmp(&b.like));
+    places.retain(|p| print.can_be(image, coats, p.by));
     if let Some(place) = best(&places).filter(is_same) {
         return Some(place);
     }
@@ -1066,7 +1104,7 @@ fn find(print: &Print, seen: (&Bgra, &Coats), last: By, guess: By, ways: &[By], 
     if places.is_empty() && std::mem::replace(can_search, false) {
         places.extend(print.anywhere(image, coats, last, guess).filter(|p| p.like >= sure));
     }
-    best(&places)
+    best(&places).map(of_its_row)
 }
 
 #[cfg(test)]

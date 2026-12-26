@@ -10,7 +10,7 @@ use super::object::tests::{around, scene};
 use super::print::tests::{blank, fill, page, paint};
 use super::tests::{Paper, is_around};
 use super::*;
-use crate::core::marks::{COPIED_MS, Extra, Seen, Shape, Shown, UserStep, out_of_date};
+use crate::core::marks::{COPIED_MS, Extra, Progress, Seen, Shape, Shown, UserStep, out_of_date};
 use crate::core::screen::Frame;
 use crate::core::style::Style;
 use crate::overlay::Fonts;
@@ -776,6 +776,18 @@ fn a_mark_on_something_little_goes_away_with_it() {
     });
 }
 
+/// It is there, or a pixel from there: the side of something flat looks the same one pixel further.
+fn is_about(what: String, at: Option<(i32, i32)>, (x, y): (i32, i32)) -> Result<(), String> {
+    let is_near = |at: (i32, i32)| (at.0 - x).abs() <= 1 && (at.1 - y).abs() <= 1;
+    is(what, if at.is_some_and(is_near) { Some((x, y)) } else { at }, (x, y))
+}
+
+/// The step was a click on that place, and they have clicked there.
+fn is_step_done(desk: &Desk, at: Point) -> bool {
+    desk.board.user_clicked(Some(at), desk.now);
+    desk.board.user_done(desk.now) == Some(Progress::Clicked)
+}
+
 /// Some letters, 9 pixels each one, other ones for each number.
 fn written(image: &mut Bgra, (x, y): (f64, f64), letters: u32, what: u32, ink: u8) {
     for letter in 0..letters {
@@ -815,4 +827,289 @@ pub(super) fn cards(up: f64, wide: f64, first: u32) -> Bgra {
 /// The last button of the first card, if the page is not up.
 pub(super) fn last_button(wide: f64) -> Rect {
     Rect::new(600.0, 496.0, wide, 32.0)
+}
+
+/// The bar of the browser, that is always over the page.
+fn browser(mut image: Bgra) -> Bgra {
+    fill(&mut image, Rect::new(0.0, 0.0, 1280.0, 57.0), [255; 3]);
+    written(&mut image, (16.0, 22.0), 118, 5, 40);
+    image
+}
+
+/// The same with almost all of it white, as in many pages: a title and two lines at the top of each card, a smooth picture, and the
+/// buttons, far from what says which one it is.
+fn airy_cards(up: f64) -> Bgra {
+    let mut image = Bgra::filled(1280, 720, 236, 236, 236);
+    for card in 0..4 {
+        let y = 86.0 + APART * f64::from(card) - up;
+        fill(&mut image, Rect::new(293.0, y, 680.0, 520.0), [255; 3]);
+        for (line, letters) in [(22, 20), (55, 68), (79, 46)] {
+            written(&mut image, (313.0, y + f64::from(line)), letters, 10 * card + line, 30);
+        }
+        for i in 0..160 {
+            let light = (50 + 25 * (card % 3) + 3 * i / 4) as u8;
+            fill(&mut image, Rect::new(313.0 + 4.0 * f64::from(i), y + 180.0, 4.0, 210.0), [light; 3]);
+        }
+        written(&mut image, (313.0, y + 404.0), 25, 3, 120);
+        for (x, w, ground, ink) in [(313.0, 73.0, [243; 3], 30), (400.0, 89.0, [243; 3], 30), (503.0, 88.0, [40, 40, 198], 255)] {
+            fill(&mut image, Rect::new(x, y + 436.0, w, 33.0), [180; 3]);
+            fill(&mut image, Rect::new(x + 1.0, y + 437.0, w - 2.0, 31.0), ground);
+            written(&mut image, (x + 14.0, y + 447.0), (w as u32 - 28) / 9, x as u32, ink);
+        }
+    }
+    browser(image)
+}
+
+/// Where a mark is from where the model drew it, if the screen was as `then` in the image that it saw, and by the time that it draws it is
+/// as `now`.
+fn late(then: Bgra, now: Bgra, on: Rect) -> Option<(i32, i32)> {
+    let mut desk = Desk::bare(then.clone());
+    desk.run(200.0);
+    let seen = Seen { image: Arc::new(then), at: desk.now, display: DISPLAY, cover: None };
+    desk.run(500.0);
+    desk.show(now);
+    desk.run(1_500.0);
+    let style = Style { stay: Some(600_000.0), ..Style::default() };
+    let id = desk.board.draw(Some("a"), Shape::Box(on.inset(-6.0)), Extra { style, seen: Some(seen), ..Extra::default() }, desk.now);
+    desk.run(1_500.0);
+    desk.at(id)
+}
+
+/// «Press here», and they turn the wheel: the button goes out of view, and the one of the next card comes in. A click on that one is not
+/// the step done.
+#[test]
+fn a_mark_does_not_go_to_the_same_button_of_another_card() {
+    type Page = fn(f64) -> Bgra;
+    let pages: [(&str, Page, Rect); 3] = [
+        ("a little button", |up| cards(up, 80.0, 0), last_button(80.0)),
+        ("a big button", |up| cards(up, 160.0, 0), last_button(160.0)),
+        ("a lot of white", airy_cards, Rect::new(503.0, 522.0, 88.0, 33.0)),
+    ];
+    // At once, the next one can come very close to where this one was.
+    let at_once = [494.0, 520.0, 545.0, 580.0, 600.0].map(|all| ("at once", all, all));
+    let ways = [("the wheel, softly", 24.0, 600.0), ("notches of the wheel", 60.0, 600.0)].into_iter().chain(at_once);
+    each(ways.flat_map(|way| pages.iter().map(move |page| (page, way))), |((name, page, on), (way, notch, all))| {
+        let mut desk = Desk::bare(page(0.0));
+        let id = desk.draw("a", Shape::Box(on.inset(-6.0)), "");
+        desk.run(1_500.0);
+        desk.board.await_user(UserStep::Click(Some(*on)), desk.now, desk.now);
+        for i in 1..=(all / notch) as i32 {
+            desk.show(page(notch * f64::from(i)));
+            desk.run(32.0);
+        }
+        desk.run(1_500.0);
+        let name = format!("{name}, {all} {way}");
+        // Some of it can still be in view, at the top.
+        desk.at(id).map_or(Ok(()), |at| is_about(name.clone(), Some(at), (0, -all as i32)))?;
+        let another = Point::new(on.middle().x, on.middle().y + APART - all);
+        let is_done = !on.inset(-6.0).contains(another) && is_step_done(&desk, another);
+        if is_done { Err(format!("{name}: a click on the one of another card is the step done")) } else { Ok(()) }
+    });
+}
+
+/// The page goes while the model thinks, and the button that it means is still in view, further up.
+#[test]
+fn a_mark_that_comes_late_is_not_for_the_same_button_of_another_card() {
+    let cases = [
+        ("a little button", cards(0.0, 80.0, 0), cards(400.0, 80.0, 0), last_button(80.0)),
+        ("a big button", cards(0.0, 160.0, 0), cards(400.0, 160.0, 0), last_button(160.0)),
+        ("a lot of white", airy_cards(0.0), airy_cards(400.0), Rect::new(503.0, 522.0, 88.0, 33.0)),
+    ];
+    each(cases, |(name, then, now, on)| is_about(name.into(), late(then, now, on), (0, -400)));
+}
+
+/// A list where each one has its name at the left and, far from it, a button that is the same in all of them.
+fn table(numbers: std::ops::Range<u32>) -> Bgra {
+    let mut image = blank(1280, 720);
+    for (i, number) in (0..).zip(numbers) {
+        let y = 40.0 + 48.0 * f64::from(i);
+        paint(&mut image, Rect::new(300.0, y, 420.0, 40.0), (290, y as i32 + 12), number);
+        fill(&mut image, Rect::new(860.0, y + 8.0, 80.0, 28.0), [60, 60, 210]);
+        fill(&mut image, Rect::new(876.0, y + 18.0, 48.0, 8.0), [250; 3]);
+    }
+    image
+}
+
+/// The same in all the width of a page: from the name to the button there are 750 pixels.
+fn airy_table(numbers: std::ops::Range<u32>) -> Bgra {
+    let mut image = Bgra::filled(1280, 720, 255, 255, 255);
+    for (i, number) in (0..).zip(numbers) {
+        let y = 56.0 + 53.0 * f64::from(i);
+        written(&mut image, (60.0, y + 20.0), 12 + number % 5, number, 30);
+        fill(&mut image, Rect::new(0.0, y + 52.0, 1280.0, 1.0), [225; 3]);
+        fill(&mut image, Rect::new(974.0, y + 12.0, 86.0, 29.0), [40, 40, 198]);
+        written(&mut image, (986.0, y + 20.0), 7, 52, 255);
+    }
+    browser(image)
+}
+
+/// «Press here» on the button of the fourth one. Another one comes in at the top, or the first one goes, and in its place there is the
+/// button of another one.
+#[test]
+fn a_mark_on_a_button_goes_with_its_row_when_another_one_comes_in_above() {
+    type List = fn(std::ops::Range<u32>) -> Bgra;
+    let lists: [(&str, List, Rect, i32); 2] = [
+        ("its name is close", table, Rect::new(860.0, 192.0, 80.0, 28.0), 48),
+        ("its name is at the other side", airy_table, Rect::new(974.0, 227.0, 86.0, 29.0), 53),
+    ];
+    let ways = [("one comes in", 1..13, 1), ("the first one goes", 3..15, -1)];
+    each(lists.iter().flat_map(|list| ways.iter().map(move |way| (list, way))), |((name, list, on, high), (way, now, down))| {
+        let (name, its) = (format!("{name}, {way}"), (0, high * down));
+        let mut desk = Desk::bare(list(2..14));
+        let id = desk.draw("a", Shape::Box(on.inset(-6.0)), "");
+        desk.run(1_500.0);
+        desk.board.await_user(UserStep::Click(Some(*on)), desk.now, desk.now);
+        desk.show(list(now.clone()));
+        desk.run(1_500.0);
+        is_about(name.clone(), desk.at(id), its)?;
+        if is_step_done(&desk, on.middle()) {
+            return Err(format!("{name}: a click on the one of another row is the step done"));
+        }
+        is_about(format!("{name}, while the model thinks"), late(list(2..14), list(now.clone()), *on), its)
+    });
+}
+
+/// The same button is in all the rows, and what changes at its side is not that another row has come: the mark stays on it.
+#[test]
+fn a_mark_on_a_button_stays_in_its_row_whatever_changes_at_its_height() {
+    let lit = |image: &mut Bgra, at: Rect, is_chosen: bool| {
+        for y in at.y as usize..at.max_y() as usize {
+            for p in image.data[4 * 1280 * y..][..4 * 1080].chunks_exact_mut(4) {
+                if is_chosen {
+                    p[..3].iter_mut().for_each(|c| *c = 255 - *c);
+                } else if p[0].min(p[1]).min(p[2]) > 235 {
+                    p[..3].copy_from_slice(&[250, 238, 226]);
+                }
+            }
+        }
+    };
+    let film = |image: &mut Bgra, step: i32| paint(image, Rect::new(1090.0, 100.0, 180.0, 260.0), (900 - 7 * step, 100), 100 + step as u32);
+    type Change<'a> = (&'a str, &'a (dyn Fn(&mut Bgra, Rect, i32) + Sync));
+    let changes: [Change; 6] = [
+        ("a film", &|image, _, step| film(image, step)),
+        ("a film that begins later", &|image, _, step| {
+            if step > 9 {
+                film(image, step);
+            }
+        }),
+        ("its row is lit", &|image, row, step| {
+            if (10..60).contains(&step) {
+                lit(image, row, false);
+            }
+        }),
+        ("its row is chosen", &|image, row, step| {
+            if (10..60).contains(&step) {
+                lit(image, row, true);
+            }
+        }),
+        ("each row is lit in its turn", &|image, row, step| {
+            lit(image, Rect { y: row.y + row.h * f64::from(step / 6 % 5 - 2), ..row }, false);
+        }),
+        // It was as in the other ones, and now it is another one.
+        ("its state changes", &|image, row, step| {
+            for i in 0..12 {
+                let is_done = i == 3 && step > 9;
+                written(image, (760.0, row.y + row.h * f64::from(i - 3) + 18.0), 8, 3 + u32::from(is_done), 30);
+            }
+        }),
+    ];
+    type List = fn(std::ops::Range<u32>) -> Bgra;
+    let lists: [(&str, List, Rect, Rect); 2] = [
+        ("its name is close", table, Rect::new(860.0, 192.0, 80.0, 28.0), Rect::new(0.0, 182.0, 1080.0, 48.0)),
+        ("its name is at the other side", airy_table, Rect::new(974.0, 227.0, 86.0, 29.0), Rect::new(0.0, 215.0, 1080.0, 53.0)),
+    ];
+    each(lists.iter().flat_map(|list| changes.iter().map(move |change| (list, change))), |((name, list, on, row), (what, change))| {
+        let at = |step: i32| {
+            let mut image = list(2..14);
+            change(&mut image, *row, step);
+            // Something always changes.
+            written(&mut image, (1_180.0, 690.0), 5, step as u32, 30);
+            image
+        };
+        let mut desk = Desk::bare(at(0));
+        let id = desk.draw("a", Shape::Box(on.inset(-6.0)), "");
+        for step in 1..=90 {
+            desk.show(at(step));
+            desk.run(32.0);
+            // If the button itself looks another way, it may not be known.
+            let is_away = desk.at(id).is_none() && *what == "its row is chosen";
+            if !is_away {
+                is_about(format!("{name}, {what}, image {step}"), desk.at(id), (0, 0))?;
+            }
+        }
+        Ok(())
+    });
+}
+
+/// What there is around a button changes, and it is still that one: the mark on it goes with its page.
+#[test]
+fn a_mark_goes_with_the_button_of_its_card_whatever_changes_around_it() {
+    // Another picture in each image, that big.
+    let film = |image: &mut Bgra, at: Rect, step: i32| {
+        if let Some(seen) = at.intersection(&DISPLAY) {
+            paint(image, seen, (at.x as i32 - 40 - 7 * step, at.y as i32), 100 + step as u32);
+        }
+    };
+    let menu = |image: &mut Bgra, at: Rect| {
+        fill(image, at.inset(-1.0), [190; 3]);
+        paint(image, at, (at.x as i32 - 30, at.y as i32), 40);
+    };
+    let up = |step: i32| f64::from(20 * (step - 4).clamp(0, 10));
+    type Change<'a> = (&'a str, &'a (dyn Fn(&mut Bgra, i32) + Sync));
+    let changes: [Change; 9] = [
+        ("nothing", &|_, _| {}),
+        ("a film beside the page", &|image, step| film(image, Rect::new(1000.0, 60.0, 270.0, 600.0), step)),
+        ("a film in the card", &|image, step| film(image, Rect::new(320.0, 46.0 - up(step), 640.0, 380.0), step)),
+        ("a film that begins as the page goes", &|image, step| {
+            if step > 4 {
+                film(image, Rect::new(320.0, 46.0 - up(step), 640.0, 380.0), step);
+            }
+        }),
+        ("the page stops between two pixels", &|image, step| {
+            if step > 4 {
+                let next = cards(up(step) + 1.0, 160.0, 0);
+                image.data.iter_mut().zip(&next.data).for_each(|(a, b)| *a = u8::midpoint(*a, *b));
+            }
+        }),
+        ("another card comes in later", &|image, step| {
+            if step > 20 {
+                fill(image, Rect::new(0.0, 0.0, 290.0, 720.0), [200; 3]);
+            }
+        }),
+        ("a menu opens beside it", &|image, step| {
+            if step > 16 {
+                menu(image, Rect::new(700.0, 200.0, 260.0, 300.0));
+            }
+        }),
+        ("what is under the pointer is lit", &|image, step| {
+            let y = 496.0 - up(step);
+            if step > 6 {
+                fill(image, Rect::new(460.0, y, 110.0, 3.0), [200, 120, 40]);
+            }
+        }),
+        ("a notice comes out", &|image, step| {
+            if step > 7 {
+                menu(image, Rect::new(960.0, 560.0, 300.0, 120.0));
+            }
+        }),
+    ];
+    let looks = [("light", false), ("dark", true)];
+    each(changes.iter().flat_map(|change| looks.iter().map(move |look| (change, look))), |((name, change), (look, is_dark))| {
+        let at = |step: i32| {
+            let mut image = cards(up(step), 160.0, 0);
+            change(&mut image, step);
+            if *is_dark {
+                image.data.chunks_exact_mut(4).for_each(|p| p[..3].iter_mut().for_each(|c| *c = 255 - *c));
+            }
+            image
+        };
+        let mut desk = Desk::bare(at(0));
+        let id = desk.draw("a", Shape::Box(last_button(160.0).inset(-6.0)), "");
+        for step in 1..=30 {
+            desk.show(at(step));
+            desk.run(32.0);
+        }
+        desk.run(500.0);
+        is_about(format!("{name}, {look}"), desk.at(id), (0, -200))
+    });
 }
