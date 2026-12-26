@@ -25,19 +25,20 @@ const SMALL: &[&str] = &[
     "into", "as", "so", "or", "it", "its", "i", "me", "my", "you", "your", "we", "us", "our", "their", "him", "her", "them", "all",
     "here", "there", "now", "just", "also", "please", "can", "could", "would", "will", "want", "need", "have", "like", "let", "lets",
     "do", "not", "don", "dont", "hey", "hi", "hello", "ok", "okay", "ll", "d", "m", "s", "t", "ve", "re", "first", "help", "try", "go",
-    "ahead", "thanks", "thank", "up", "uh", "erm", "hmm", "eh", "ah", "oh", "well", "maybe", "quickly", "moment", "sec",
+    "ahead", "thanks", "thank", "up", "uh", "erm", "hmm", "eh", "ah", "oh", "well", "maybe", "quickly", "moment", "sec", "wanna", "gotta",
     // Spanish
     "el", "la", "lo", "los", "las", "un", "una", "uno", "unos", "unas", "de", "del", "al", "en", "con", "por", "para", "que", "se", "le",
     "les", "te", "mi", "mis", "tu", "tus", "su", "sus", "nos", "os", "ya", "si", "no", "este", "esta", "esto", "ese", "esa", "eso", "estos",
     "estas", "aqui", "ahi", "alli", "ahora", "favor", "porfa", "porfavor", "puedes", "puede", "podrias", "podria", "quiero", "quisiera",
     "querria", "necesito", "gustaria", "hace", "falta", "mismo", "tengo", "hay", "vamos", "ve", "vete", "dame", "oye", "hola", "vale", "venga", "bueno", "ayudame",
     "ayudas", "tambien", "primero", "gracias", "o", "u", "pues", "entonces", "necesitaria", "momento", "momentito", "ratito",
+    "desde", "apetece",
     // French
     "une", "des", "du", "au", "aux", "ce", "cet", "cette", "ces", "l", "j", "n", "c", "qu", "je", "il", "elle", "vous", "ne",
     "nous", "moi", "toi", "lui", "ma", "mes", "mon", "ta", "ton", "tes", "sa", "ses", "leur", "dans", "sur", "sous", "avec", "pour",
     "par", "chez", "vers", "est", "ai", "ou", "plait", "stp", "svp", "peux", "pourrais", "pouvez", "pourriez", "veux", "voudrais",
     "aimerais", "faut", "besoin", "aide", "aides", "va", "vas", "maintenant", "alors", "aussi", "abord", "salut", "bonjour", "merci",
-    "euh", "bah", "bon", "hein", "aurais", "aurait", "faudrait",
+    "euh", "bah", "bon", "hein", "aurais", "aurait", "faudrait", "depuis",
     // German
     "der", "die", "das", "den", "dem", "ein", "eine", "einen", "einem", "einer", "dies", "diese", "dieses", "diesen", "diesem", "dieser",
     "ich", "er", "es", "sie", "wir", "ihr", "uns", "mich", "mir", "dich", "dir", "mein", "meine", "meinen", "meinem", "meiner", "im", "am",
@@ -77,8 +78,6 @@ const HEARD: &[(&str, &str)] = &[
     (" tik tok", " tiktok"),
     (" chat gpt", " chatgpt"),
     (" linked in", " linkedin"),
-    // Without its dots, «über» is one of the small words of German, and it would not count.
-    (" uber", " appuber"),
 ];
 
 /// Who does not know something does not say what not to do: «it went dark, I don't know how». Nor what to do.
@@ -124,12 +123,12 @@ const NOT_YET: &[&[&str]] = &[
 
 /// Where something is written down, or how somebody asks to be told later: what they say with it is not for now.
 const NOTED: &[&str] = &[
-    "on my to do list", "on the to do list", "to my to do list", "on my list", "in my notes", "in the notes", "remind me",
-    "en las notas", "en mis notas", "en el bloc de notas", "a mi lista", "en mi lista", "recuérdame",
-    "dans mes notes", "dans les notes", "à ma liste", "sur ma liste", "dans ma liste", "rappelle moi",
-    "in meine Notizen", "in die Notizen", "auf meine Liste", "auf die Liste", "auf meine To do Liste", "erinnere mich",
+    "on my to do list", "on the to do list", "to my to do list", "on my list", "in my notes", "in the notes", "remind me", "make me a note",
+    "en las notas", "en mis notas", "en el bloc de notas", "a mi lista", "en mi lista", "recuérdame", "hazme una nota",
+    "dans mes notes", "dans les notes", "à ma liste", "sur ma liste", "dans ma liste", "rappelle moi", "fais moi une note",
+    "in meine Notizen", "in die Notizen", "auf meine Liste", "auf die Liste", "auf meine To do Liste", "erinnere mich", "mach mir eine Notiz",
     "nas notas", "nas minhas notas", "no bloco de notas", "à minha lista", "na minha lista", "lembra me", "me lembra", "me lembre",
-    "nelle note", "nelle mie note", "alla mia lista", "nella mia lista", "ricordami",
+    "faz me uma nota", "nelle note", "nelle mie note", "alla mia lista", "nella mia lista", "ricordami", "fammi una nota",
 ];
 
 /// Before one of these, «no» is Portuguese: on YouTube, and not without it.
@@ -211,7 +210,12 @@ impl Said {
     pub fn new(text: &str) -> Said {
         static IS_SMALL: LazyLock<HashSet<&str>> = LazyLock::new(|| SMALL.iter().copied().collect());
         // Without their accents, the Portuguese verb is a small word, «it is» joins two orders and «no sé» is «no se».
+        // And with no dots «über», which is one of the small ones in German, is a car.
         let text = format!(" {}", text.to_lowercase()).replace("pôr", "põe").replace(" é ", " est ").replace(" è ", " est ");
+        let text = text.replace(" uber", " appuber");
+        // «A ver, ponle…» only draws the attention to it, and «a ver qué hay…» wants to see something.
+        let is_seen = |rest: &str| !rest.starts_with(' ') || [" qu", " si ", " cua", " cuá"].iter().any(|what| rest.starts_with(what));
+        let text = text.strip_prefix(" a ver").filter(|rest| !is_seen(rest)).map_or(text.clone(), str::to_string);
         let text = text.replace("'è ", " est ").replace("’è ", " est ").replace(" no sé ", " know ").replace(" non so ", " know ");
         // A word with its accents apart is the same one.
         let plain = marked(&text).chars().filter(|c| !('\u{300}'..='\u{36f}').contains(c)).map(fold).collect::<String>();
@@ -1076,7 +1080,9 @@ mod tests {
         for request in [
             "Put this on my to-do list, create a folder", "Apunta en las notas, hacer una carpeta", "Ajoute à ma liste de choses à faire, créer un dossier",
             "Schreib auf meine Liste, erstellen einen Ordner", "Anota no bloco de notas, criar uma pasta", "Scrivi nelle note, creare una cartella",
-            "Remind me tomorrow, create a folder", "Recuérdame mañana, crea una carpeta",
+            "Remind me tomorrow, create a folder", "Recuérdame mañana, crea una carpeta", "I have to create a folder, make me a note",
+            "Hazme una nota, crear una carpeta", "Fais-moi une note, créer un dossier", "Mach mir eine Notiz, erstellen einen Ordner",
+            "Faz-me uma nota, criar uma pasta", "Fammi una nota, creare una cartella",
         ] {
             assert!(!asks(&folder, &[], request), "{request}");
         }
@@ -1161,6 +1167,31 @@ mod tests {
         }
         assert!(asks(&["read mail"], &[], "Reading mail"));
         assert!(!asks(&["… Gmail"], &[], "I was reading mail"));
+        // One is a car, and the other a German «about» or «through».
+        assert!(asks(&["ein Uber zu {Ort}"], &[], "Ein Uber zum Bahnhof"));
+        for request in ["Über Telegram bitte an Svenja, ich steh unten", "über das Wetter in Kiel", "ÜBER Slack an alle"] {
+            assert!(!asks(&["ein Uber zu {Ort}"], &[], request), "{request}");
+        }
+        assert!(asks(&["frag {Name} Telegram"], &[], "Frag Ana über Telegram"));
+        assert!(!asks(&["frag {Name} Telegram"], &[], "Frag über Telegram"), "it is nobody's name");
+    }
+
+    #[test]
+    fn who_feels_like_something_asks_for_it() {
+        for (phrase, request) in [
+            ("watch {title} on Netflix", "I wanna watch Paddington 2 on Netflix"),
+            ("message {name} on Instagram", "Hey, I gotta message Kofi on Instagram"),
+            ("escucha en Spotify {canción}", "Me apetece escuchar en Spotify el último de Rosalía"),
+            ("un Gmail escribe|escríbele", "Desde Gmail escríbele a Beatriz que sí"),
+            ("un Gmail écris", "Depuis Gmail écris à Claire que c'est bon"),
+            // And who only draws the attention to it.
+            ("ponle {nombre} por WhatsApp", "A ver ponle a Fina por WhatsApp que gracias"),
+        ] {
+            assert!(asks(&[phrase], &[], request), "{request}");
+        }
+        for request in ["Vamos a ver Dark en Netflix", "A ver qué pelis hay en Netflix", "A ver si está Dark en Netflix"] {
+            assert!(asks(&["ver {título} en Netflix"], &[], request), "here it is what they want: {request}");
+        }
     }
 
     #[test]
