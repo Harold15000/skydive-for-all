@@ -1255,6 +1255,67 @@ fn if_the_microphone_is_taken_away_it_says_so_too() {
     });
 }
 
+/// They have not said how it ended, and half of it is not what they want. What they had asked for before goes on.
+#[test]
+fn what_a_call_cuts_off_half_said_is_not_an_order() {
+    alone("ios::tests::what_a_call_cuts_off_half_said_is_not_an_order", || {
+        let openai = openai_that(vec!["click 340 82"], |what, times| match what {
+            Sound::Comes if times == 10 => vec![begins(1), some(1, "Press the button")],
+            Sound::Comes => Vec::new(),
+            Sound::Ends => vec![closed(1), all(1, "Press the button")],
+        });
+        let app = App::that_hears(&openai);
+        ask(json!({"what": "listen", "is": true}));
+        app.until("half of it", |told| told["detail"].as_str().is_some_and(|heard| heard.contains("Press the button")));
+        app.phone().open(NOTES);
+        assert_eq!(ask(json!({"what": "deafened"})), json!({}));
+        std::thread::sleep(Duration::from_millis(3_000));
+        assert!(!app.fake.done().iter().any(|done| done.starts_with("tap")), "{:?}", app.fake.done());
+        let last = ask(json!({"what": "screen"}));
+        assert_eq!((&last["hands_free"], &last["working"], &last["open"]), (&json!(false), &json!(false), &json!(false)), "{last:#}");
+    });
+}
+
+#[test]
+fn what_they_had_asked_for_goes_on_after_a_call_that_cuts_them_off() {
+    alone("ios::tests::what_they_had_asked_for_goes_on_after_a_call_that_cuts_them_off", || {
+        let talks = Arc::new(AtomicUsize::new(0));
+        let its = talks.clone();
+        let openai = openai_that(vec!["wait 3000", "click 340 82"], move |what, _| match what {
+            Sound::Comes if its.compare_exchange(1, 2, Ordering::SeqCst, Ordering::SeqCst).is_ok() => vec![begins(1)],
+            _ => Vec::new(),
+        });
+        let app = App::that_hears(&openai);
+        ask(json!({"what": "listen", "is": true}));
+        ask(json!({"what": "task", "text": "Press the button that says Done"}));
+        app.shows("Checking");
+        talks.store(1, Ordering::SeqCst);
+        app.until("that they talk", |told| told["title"] == "Listening");
+        assert_eq!(ask(json!({"what": "deafened"})), json!({}));
+        app.shows("Done");
+        assert_eq!(app.fake.done().last().map(String::as_str), Some("tap Done"));
+    });
+}
+
+/// Of that one they said the end, and it was only being written down.
+#[test]
+fn what_they_had_finished_saying_before_the_call_is_done() {
+    alone("ios::tests::what_they_had_finished_saying_before_the_call_is_done", || {
+        let openai = openai_that(vec!["click 340 82"], |what, times| match what {
+            Sound::Comes if times == 10 => vec![begins(1), closed(1), takes(1_000), all(1, "Press the button that says Done")],
+            _ => Vec::new(),
+        });
+        let app = App::that_hears(&openai);
+        ask(json!({"what": "listen", "is": true}));
+        app.until("that they talk", |told| told["title"] == "Listening" && told["hands_free"] == true);
+        std::thread::sleep(Duration::from_millis(700));
+        app.phone().open(NOTES);
+        assert_eq!(ask(json!({"what": "deafened"})), json!({}));
+        app.shows("Done");
+        assert_eq!(app.fake.done().last().map(String::as_str), Some("tap Done"));
+    });
+}
+
 #[test]
 fn only_the_ends_are_told_to_whoever_is_in_another_app() {
     let screen = |title: &str, detail: &str, are: &str| {

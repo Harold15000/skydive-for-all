@@ -900,7 +900,7 @@ impl Shell {
     }
 
     /// The system has given the microphone of hands-free to something else. It is told as when the voice is lost: it is not the
-    /// user who turns it off.
+    /// user who turns it off, and what they were saying has no end.
     pub fn lose_hands_free(&self) {
         let Some(run) = self.run() else { return };
         let request = {
@@ -911,7 +911,7 @@ impl Shell {
             s.hands_request
         };
         self.hands_free_status(VoiceStatus::Failed, request);
-        run.stop_voice();
+        run.lose_voice();
     }
 
     /// Turns hands-free on or off. With the app on hold, or before its voice is back, it listens to nothing: it is for when

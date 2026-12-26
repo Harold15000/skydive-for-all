@@ -671,14 +671,32 @@ impl Engine {
             }
             return self.set_status(&mut s, VoiceStatus::Transcribing);
         }
-        s.is_ending = true;
         self.close_microphone(&mut s);
-        (s.recent, s.recent_bytes) = (vec![], 0);
         self.end_open_turn(&mut s);
-        if !s.utterances.is_empty() {
-            self.set_status(&mut s, VoiceStatus::Transcribing);
+        self.deliver_the_rest(&mut s);
+    }
+
+    /// Hands-free loses its microphone: it delivers what they had finished saying and closes, but not the sentence that was being spoken, since nobody
+    /// will say how it ends. The ticket of that one, which the target does not hear of any more.
+    pub fn cut_off(&self) -> Option<u64> {
+        let mut s = self.lock();
+        if s.is_over || s.is_ending || !self.continuous {
+            return None;
         }
-        self.drain(&mut s);
+        self.close_microphone(&mut s);
+        self.drop_open(&mut s);
+        let cut = s.utterances.pop_if(|u| u.dropped).and_then(|u| u.ticket);
+        self.deliver_the_rest(&mut s);
+        cut
+    }
+
+    fn deliver_the_rest(&self, s: &mut State) {
+        s.is_ending = true;
+        (s.recent, s.recent_bytes) = (vec![], 0);
+        if !s.utterances.is_empty() {
+            self.set_status(s, VoiceStatus::Transcribing);
+        }
+        self.drain(s);
     }
 
     fn commit_or_drop(&self, s: &mut State) {
@@ -1632,6 +1650,16 @@ impl VoiceInput {
             c.is_aborted |= c.engine.is_none();
         }
         self.finish();
+    }
+
+    /// The same when the microphone is taken away: what was being said is not delivered, and this is its ticket.
+    pub fn cut_off(&self) -> Option<u64> {
+        let engine = {
+            let mut c = self.lock();
+            c.is_aborted |= c.engine.is_none();
+            c.engine.clone()
+        };
+        engine.and_then(|engine| engine.cut_off())
     }
 
     pub fn cancel_speaking(&self) {

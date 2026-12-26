@@ -71,6 +71,17 @@ struct Hands {
     ears: Vec<(Arc<VoiceInput>, Arc<Ear>)>,
 }
 
+/// What becomes of what was being said to hands-free when it closes.
+#[derive(Clone, Copy, PartialEq)]
+enum Closing {
+    /// It ends there, and is delivered.
+    Finishing,
+    /// It has no end, and is not. What they had finished saying is.
+    CutOff,
+    /// Nothing said counts from here, and every microphone closes right away.
+    Dropping,
+}
+
 impl Hands {
     fn ear_of(&mut self, input: &Arc<VoiceInput>) -> Option<Arc<Ear>> {
         let i = self.ears.iter().position(|(v, _)| Arc::ptr_eq(v, input))?;
@@ -214,7 +225,7 @@ impl Run {
             // The key first: closed, it opens nothing when hands-free gives it the microphone back.
             old.hold.close();
         }
-        self.close_voice(false);
+        self.close_voice(Closing::Dropping);
         let closing = self.hands().closing.take();
         if let Some(closing) = closing {
             let _ = closing.join();
@@ -306,7 +317,7 @@ impl Run {
     /// With a reason that is a pause, the task can go on later.
     pub fn interrupt(&self, reason: Rejection) {
         self.bridge.talk(TalkGesture::Cancelled);
-        self.close_voice(false);
+        self.close_voice(Closing::Dropping);
         self.end(reason);
     }
 
@@ -431,12 +442,18 @@ impl Run {
     /// Turning off hands-free closes its microphone immediately. A phrase said before, or one currently being said,
     /// is delivered as usual; nothing said after is heard. It returns what `start_voice` needs to open another one.
     pub fn stop_voice(&self) -> u64 {
-        self.close_voice(true)
+        self.close_voice(Closing::Finishing)
     }
 
-    /// `finishing: false`: nothing said counts from here, and every microphone closes right away. Nobody waits for that here:
-    /// one that is still opening can take seconds.
-    fn close_voice(&self, finishing: bool) -> u64 {
+    /// The microphone of hands-free has been taken away, and nobody has turned it off. A phrase said before is delivered as usual, but not one currently
+    /// being said.
+    pub fn lose_voice(&self) {
+        self.close_voice(Closing::CutOff);
+    }
+
+    /// Nobody waits here for the microphone to close: one that is still opening can take seconds.
+    fn close_voice(&self, how: Closing) -> u64 {
+        let finishing = how != Closing::Dropping;
         if !finishing {
             self.bridge.set_hearing(false);
         }
@@ -467,8 +484,15 @@ impl Run {
                 if let Some(earlier) = earlier {
                     let _ = earlier.join();
                 }
-                if let Some(input) = &input {
-                    if finishing { input.finish_for_good() } else { input.abort() }
+                match (&input, how) {
+                    (None, _) => {}
+                    (Some(input), Closing::Finishing) => input.finish_for_good(),
+                    (Some(input), Closing::Dropping) => input.abort(),
+                    (Some(input), Closing::CutOff) => {
+                        if let (Some(ticket), Some(run)) = (input.cut_off(), me.upgrade()) {
+                            run.bridge.cut_off(ticket);
+                        }
+                    }
                 }
                 // The talk key may have the microphone back before the last transcription arrives.
                 if let Some(hold) = hold {

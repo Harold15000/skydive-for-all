@@ -158,6 +158,16 @@ impl Bridge {
         }
     }
 
+    /// The same, and what was said of it does not count. What it held back goes on, but not what was already acting on its first words: half of what
+    /// they want can be the opposite.
+    pub fn cut_off(&self, ticket: u64) {
+        if self.gate.is_live(ticket) {
+            self.stop_losing(Some(ticket), true);
+        } else {
+            self.heard_nothing(Some(ticket), true);
+        }
+    }
+
     /// The user takes over, or the watcher is lost. With nothing said or in progress, there is nothing to take.
     pub fn stop(&self, reason: Rejection) {
         self.brain(|b| b.touched(reason));
