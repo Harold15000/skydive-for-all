@@ -18,7 +18,7 @@ use std::time::{Instant, SystemTime};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::commands::unescaped;
+use super::commands::unescaped_bytes;
 use super::conversation::Conversation;
 use super::os::{IPHONE, Os, is_phone};
 
@@ -954,8 +954,9 @@ fn url_parts(token: &str) -> (&str, &str) {
     (place.split_once('/').map_or("", |(_, path)| path), query)
 }
 
+/// What is kept of a long one can end in the middle of a letter: up to there, it is read.
 fn as_read(part: &str) -> String {
-    unescaped(part).unwrap_or_else(|| part.to_string())
+    String::from_utf8_lossy(&unescaped_bytes(part)).into_owned()
 }
 
 /// The names, in an address, of what some pages want to be told of themselves: which part of them it is, or in which language.
@@ -1352,6 +1353,16 @@ mod tests {
         // With words that do not ask for it, there is none in whose place it is.
         assert!(m.tested_steps(&learned, "abre WhatsApp").is_empty());
         assert!(m.tested_steps(&[], SAID).is_empty());
+    }
+
+    /// Of a long task only the beginning of each thing it did is left, and a link can end there in the middle of a letter.
+    #[test]
+    fn a_link_cut_inside_a_letter_still_keeps_its_words_out_of_what_is_learned() {
+        let link = "https://www.google.com/search?q=Perfil%20Marta%20%C3%91and%C3%BA%E2%82%AC";
+        for end in link.find("%20%C3").unwrap()..=link.len() {
+            let private = private_words(&[link[..end].to_string()], "búscala en Google");
+            assert_eq!(check_text("click the profile of Marta", &private), Err("typed_text"), "{}: {private:?}", &link[..end]);
+        }
     }
 
     /// It is in the address because the page wants it, and without it the recipe leads somewhere else.

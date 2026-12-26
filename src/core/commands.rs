@@ -270,6 +270,10 @@ fn bare_link(asked: &str) -> Option<usize> {
 /// A part of a link as it is read, with what goes as a number in it. A `%` that begins none is a `%`: the model writes them too. None if
 /// that is no text.
 pub fn unescaped(part: &str) -> Option<String> {
+    String::from_utf8(unescaped_bytes(part)).ok()
+}
+
+pub fn unescaped_bytes(part: &str) -> Vec<u8> {
     let (bytes, mut found) = (part.as_bytes(), Vec::with_capacity(part.len()));
     let mut at = 0;
     while at < bytes.len() {
@@ -278,7 +282,7 @@ pub fn unescaped(part: &str) -> Option<String> {
         found.push(byte.unwrap_or(bytes[at]));
         at += if byte.is_some() { 3 } else { 1 };
     }
-    String::from_utf8(found).ok()
+    found
 }
 
 pub fn is_newline(c: char) -> bool {
