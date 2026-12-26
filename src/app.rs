@@ -219,12 +219,15 @@ fn is_of_the_voice(notice: &str) -> bool {
 }
 
 /// Nothing is heard any more. It is told as it is of a task, and not that this one can be typed. The one that is under way tells it by
-/// itself, when it asks for more.
+/// itself, when it asks for more. What has just been answered is paid for as well, and can be what reaches the limit: nobody has read it
+/// yet when hands-free finds out. Whoever presses the key wants something else.
 fn tell_the_limit(s: &mut State, e: &ModelError) {
     let why = ui().message(&e.hint);
-    (s.heard, s.hands_free) = (None, false);
+    let was_hands_free = std::mem::take(&mut s.hands_free);
+    s.heard = None;
     s.hud.voice(false);
-    if s.hud.is_active() { s.notice = Some(why.into()) } else { s.hud.fail(why) }
+    let is_to_be_read = was_hands_free && s.hud.has_ended();
+    if s.hud.is_active() || is_to_be_read { s.notice = Some(why.into()) } else { s.hud.fail(why) }
 }
 
 /// How a task ended, for whoever sent it from outside.
@@ -1640,6 +1643,28 @@ mod tests {
             assert!(last(&seen).active && last(&seen).lost.is_none());
             s.event(&end);
             assert_eq!((last(&seen).detail, last(&seen).lost.as_deref()), (Some(detail), Some(why)));
+        }
+        // What has just ended has not been read yet, and it is paid for as well.
+        for end in [
+            Event::new(EventKind::Answered, 1).note("It is ten"),
+            Event::new(EventKind::Asked, 1).note("Which one?"),
+            Event::new(EventKind::Told, 1).note("Calculator open"),
+            Event::new(EventKind::Finished, 1).note("Calculator open"),
+            Event::new(EventKind::FinishedUnverified, 1).note("Nothing changed"),
+            Event::new(EventKind::Failed, 1).reason(Rejection::StaleTarget),
+            Event::new(EventKind::Stopped, 1).reason(Rejection::TakeoverMove),
+        ] {
+            let (s, seen) = shell(true);
+            let voice = listening(&s);
+            s.event(&Event::new(EventKind::Instruction, 1).note("what time is it"));
+            s.event(&end);
+            let before = last(&seen);
+            s.voice_event(&VoiceEvent::Failed(spent()));
+            voice(VoiceStatus::Failed);
+            let shown = last(&seen);
+            assert_eq!((&shown.title, shown.resumable, shown.hands_free), (&before.title, before.resumable, false), "{end:?}");
+            assert_eq!(shown.detail, before.detail.map(|read| format!("{why}\n{read}")).or(Some(why.into())), "{end:?}");
+            assert_eq!(shown.lost.as_deref(), Some(why), "{end:?}");
         }
         // With nobody who listened, it is only of the task.
         let (s, seen) = shell(true);

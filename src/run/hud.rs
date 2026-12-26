@@ -373,6 +373,11 @@ impl Hud {
         self.of_the_app = true;
     }
 
+    /// It says how a task ended, or where it was left: there is something to read there.
+    pub fn has_ended(&self) -> bool {
+        !self.is_active() && self.phase != Phase::Ready && !(self.phase == Phase::Failed && self.of_the_app)
+    }
+
     /// Why it failed, if it was not a task but the app.
     pub fn own_failure(&self) -> Option<&str> {
         self.detail().filter(|_| self.phase == Phase::Failed && self.of_the_app)
