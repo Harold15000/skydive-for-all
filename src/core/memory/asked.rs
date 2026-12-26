@@ -129,19 +129,39 @@ const TAKEN_BACK: &[&[&str]] = &[
     &["non", "attends"], &["non", "plutot"], &["nein", "warte"], &["nein", "lieber"], &["no", "make", "that"],
 ];
 
-/// The same, or that it is not for now, when there is nothing else in what they say then: «cancela», but not «cancela la cita».
+/// The same, when there is nothing else in what they say then: «cancela», but not «cancela la cita».
 const GIVEN_UP: &[&[&str]] = &[
-    &["cancel"], &["cancel", "it"], &["cancel", "that"], &["stop"], &["wait"], &["nevermind"], &["never", "mind"], &["forget", "it"],
-    &["forget", "about", "it"], &["leave", "it"], &["don", "t"], &["on", "second", "thoughts"], &["on", "second", "thought", "no"],
-    &["not", "yet"], &["not", "now"], &["i", "changed", "my", "mind"], &["i", "d", "rather", "not"], // English
-    &["cancela"], &["cancelalo"], &["para"], &["espera"], &["dejalo"], &["olvidalo"], &["mejor", "no"], &["ya", "no"], &["da", "igual"],
-    &["no", "lo", "hagas"], &["todavia", "no"], &["aun", "no"], &["mas", "tarde"], // Spanish
-    &["annule"], &["oublie"], &["laisse", "tomber"], &["finalement", "non"], &["attends"], &["pas", "encore"], &["pas", "maintenant"], // French
-    &["vergiss", "es"], &["lass", "es"], &["ach", "nein"], &["doch", "nicht"], &["lieber", "nicht"], &["warte"], &["noch", "nicht"],
-    &["nicht", "jetzt"], // German
-    &["esquece"], &["afinal", "nao"], &["deixa", "pra", "la"], &["melhor", "nao"], &["ainda", "nao"], &["agora", "nao"], // Portuguese
-    &["annulla"], &["aspetta"], &["lascia", "stare"], &["lascia", "perdere"], &["anzi", "no"], &["meglio", "di", "no"],
-    &["non", "ancora"], &["non", "adesso"], // Italian
+    &["cancel"], &["cancel", "it"], &["cancel", "that"], &["stop"], &["stop", "stop"], &["wait"], &["wait", "wait"], &["hold", "on"], &["hang", "on"],
+    &["nevermind"], &["never", "mind"], &["forget", "it"], &["forget", "that"], &["forget", "about", "it"], &["forget", "about", "that"], &["leave", "it"],
+    &["don", "t"], &["actually", "don", "t"], &["don", "t", "do", "anything"], &["let", "s", "not"], &["maybe", "not"], &["i", "d", "rather", "not"],
+    &["on", "second", "thoughts"], &["on", "second", "thought", "no"], &["i", "changed", "my", "mind"], &["i", "ve", "changed", "my", "mind"],
+    &["i", "take", "that", "back"], &["delete", "that"], &["undo", "that"], &["oh", "no"], &["no", "no"], &["no", "no", "no"], // English
+    &["cancela"], &["cancelalo"], &["para"], &["para", "para"], &["espera"], &["espera", "espera"], &["quieto"], &["dejalo"], &["deja", "eso"],
+    &["olvidalo"], &["olvida", "eso"], &["mejor", "no"], &["ya", "no"], &["al", "final", "no"], &["ay", "no"], &["uy", "no"], &["perdon", "no"],
+    &["da", "igual"], &["no", "lo", "hagas"], &["no", "hagas", "nada"], &["borra", "eso"], &["quita", "eso"], &["retira", "lo", "dicho"],
+    &["he", "cambiado", "de", "idea"], &["he", "cambiado", "de", "opinion"], &["cambie", "de", "idea"], &["cambie", "de", "opinion"],
+    &["me", "lo", "he", "pensado", "mejor"], &["me", "he", "arrepentido"], &["me", "arrepenti"], // Spanish
+    &["annule"], &["annule", "ca"], &["oublie"], &["oublie", "ca"], &["laisse"], &["laisse", "tomber"], &["finalement", "non"], &["en", "fait", "non"],
+    &["reflexion", "faite", "non"], &["attends"], &["attends", "attends"], &["arrete"], &["oh", "non"], &["ah", "non"], &["non", "non"],
+    &["non", "non", "non"], &["vaut", "mieux", "pas"], &["peut", "etre", "pas"], &["fais", "rien"], &["ne", "fais", "rien"], &["efface", "ca"],
+    &["supprime", "ca"], &["enleve", "ca"], &["j", "ai", "change", "d", "avis"], &["je", "retire", "ce", "que", "j", "ai", "dit"], // French
+    &["vergiss", "es"], &["vergiss", "das"], &["lass", "es"], &["lass", "das"], &["ach", "lass"], &["ach", "nein"], &["oh", "nein"], &["nein", "nein"],
+    &["nein", "nein", "nein"], &["doch", "nicht"], &["lieber", "nicht"], &["besser", "nicht"], &["vielleicht", "nicht"], &["warte"], &["warte", "mal"],
+    &["stopp"], &["halt"], &["brich", "ab"], &["abbrechen"], &["mach", "nichts"], &["losch", "das"], &["mach", "das", "weg"],
+    &["ich", "nehm", "das", "zuruck"], &["ich", "nehme", "das", "zuruck"], &["ich", "hab", "s", "mir", "anders", "uberlegt"],
+    &["ich", "habe", "es", "mir", "anders", "uberlegt"], // German
+    &["esquece"], &["esquece", "isso"], &["afinal", "nao"], &["pensando", "bem", "nao"], &["deixa"], &["deixa", "pra", "la"], &["deixa", "estar"], &["melhor", "nao"],
+    &["talvez", "nao"], &["ai", "nao"], &["ah", "nao"], &["nao", "nao"], &["nao", "nao", "nao"], &["espera", "ai"], &["pare"], &["cancela", "isso"],
+    &["apaga", "isso"], &["tira", "isso"], &["nao", "facas", "nada"], &["mudei", "de", "ideia"], &["mudei", "de", "ideias"], &["retiro", "o", "que", "disse"], // Portuguese
+    &["annulla"], &["annulla", "tutto"], &["cancella"], &["aspetta"], &["aspetta", "aspetta"], &["fermo"], &["ferma"], &["lascia"], &["lascia", "stare"],
+    &["lascia", "perdere"], &["dimentica"], &["anzi", "no"], &["ripensandoci", "no"], &["ah", "no"], &["forse", "no"], &["meglio", "di", "no"],
+    &["non", "fare", "niente"], &["toglilo"], &["come", "non", "detto"], &["ho", "cambiato", "idea"], &["ritiro", "quello", "che", "ho", "detto"], // Italian
+];
+
+/// The same way, that it is not for now. It may be for later.
+const PUT_OFF: &[&[&str]] = &[
+    &["not", "yet"], &["not", "now"], &["todavia", "no"], &["aun", "no"], &["ahora", "no"], &["mas", "tarde"], &["pas", "encore"], &["pas", "maintenant"],
+    &["noch", "nicht"], &["nicht", "jetzt"], &["jetzt", "nicht"], &["ainda", "nao"], &["agora", "nao"], &["non", "ancora"], &["non", "adesso"],
 ];
 
 /// When something is to be sent, if it is not now. `#` is a number, and `*lo` any word that ends so.
@@ -150,20 +170,20 @@ const ANOTHER_TIME: &[&str] = &[
     // English
     "tomorrow", "tonight", "later", "this evening|afternoon|weekend", "on|next|by monday|tuesday|wednesday|thursday|friday|saturday|sunday",
     "next week|month|year", "at|around|by|after|before #", "at half|quarter past|to", "at one|noon|midnight|night|lunchtime",
-    "in a|an|one|half|# half|an|minute|minutes|hour|hours|day|days|week|weeks|while|bit",
+    "in a|an|one|half|# half|an|minute|minutes|hour|hours|day|days|week|weeks|while|bit", "first thing",
     // Spanish
     "manana", "mas tarde", "esta noche|tarde", "a la una", "a las #", "a mediodia|medianoche", "al mediodia", "dentro de", "a eso de",
     "en un|una|media|# minuto|minutos|hora|horas|rato|ratito|dia|dias|semana|semanas", "el lunes|martes|miercoles|jueves|viernes|sabado|domingo",
     "la semana que", "la proxima semana", "el mes que", "el proximo",
     // French
     "demain", "ce soir|midi|week", "cet apres|aprem", "plus tard", "tout a l heure", "a|vers une|# heure|heures", "a|vers #h", "a midi|minuit",
-    "dans un|une|# minute|minutes|heure|heures|jour|jours|semaine|semaines|moment", "lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche", "la semaine prochaine",
+    "dans un|une|# minute|minutes|heure|heures|jour|jours|semaine|semaines|moment", "dans une demi", "lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche", "la semaine prochaine",
     // German
     "morgen", "ubermorgen", "heute abend|nacht|nachmittag|mittag", "spater", "um eins|mitternacht|halb|viertel|#", "gegen #",
-    "in einer|einem|# minute|minuten|stunde|stunden|tag|tagen|woche|wochen", "am montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonntag|abend|wochenende",
+    "in einer|einem|# minute|minuten|stunde|stunden|tag|tagen|woche|wochen", "in einer halben", "in ein paar", "am montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonntag|abend|wochenende",
     "nachste woche",
     // Portuguese
-    "amanha", "hoje a noite|tarde", "logo a|mais", "mais tarde", "a uma hora|da|e", "as #", "ao meio dia", "a meia noite", "daqui a",
+    "amanha", "hoje a noite|tarde", "logo a|mais", "mais tarde|logo", "a uma hora|da|e", "as #", "ao meio dia", "a meia noite", "daqui a",
     "em uma|um|meia|# minuto|minutos|hora|horas|dia|dias|semana|semanas", "na segunda|terca|quarta|quinta|sexta", "no sabado|domingo",
     "na proxima semana",
     // Italian
@@ -185,12 +205,12 @@ const OF_A_TIME: &[&str] = &[
     "hora", "horas", "rato", "ratito", "dia", "dias", "semana", "semanas", "el", "lunes", "martes", "miercoles", "jueves", "viernes", "sabado", "domingo", "que", "viene", "proxima", "proximo",
     "primera", "y", "cuarto", "punto", "favor", "mes", "madrugada", // Spanish
     "demain", "ce", "soir", "midi", "cet", "apres", "aprem", "plus", "tard", "tout", "l", "heure", "heures", "matin", "minuit", "dans", "jour", "jours", "semaine", "semaines", "moment", "lundi",
-    "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche", "prochaine", "prochain", "et", "demie", "du", "vers", // French
-    "morgen", "ubermorgen", "heute", "abend", "nacht", "nachmittag", "mittag", "spater", "um", "eins", "mitternacht", "halb", "gegen", "einer", "einem", "stunde", "stunden", "tag", "tagen",
+    "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche", "prochaine", "prochain", "premiere", "et", "demie", "demi", "du", "vers", // French
+    "morgen", "ubermorgen", "heute", "abend", "nacht", "nachmittag", "mittag", "spater", "um", "eins", "mitternacht", "halb", "gegen", "einer", "einem", "ein", "paar", "halben", "stunde", "stunden", "tag", "tagen",
     "woche", "wochen", "am", "montag", "dienstag", "mittwoch", "donnerstag", "freitag", "samstag", "sonntag", "wochenende", "nachste", "uhr", "fruh", "vormittag", "nach", "bitte", "viertel", // German
-    "amanha", "hoje", "logo", "mais", "ao", "meio", "meia", "noite", "daqui", "em", "uma", "na", "no", "segunda", "terca", "quarta", "quinta", "sexta", "as", "feira", "manha", "pela", "tarde", // Portuguese
+    "amanha", "hoje", "logo", "mais", "ao", "meio", "meia", "noite", "daqui", "em", "uma", "na", "no", "segunda", "terca", "quarta", "quinta", "sexta", "as", "feira", "manha", "pela", "tarde", "primeira", // Portuguese
     "domani", "dopodomani", "stasera", "stanotte", "questa", "sera", "notte", "piu", "tardi", "all", "alle", "mezzogiorno", "mezzanotte", "tra", "fra", "mezz", "ora", "ore", "minuti", "giorno",
-    "giorni", "settimana", "settimane", "po", "lunedi", "martedi", "mercoledi", "giovedi", "venerdi", "sabato", "domenica", "prossima", "mattina", "mattino", "pomeriggio", "di", "del", "un", "e", // Italian
+    "giorni", "settimana", "settimane", "po", "lunedi", "martedi", "mercoledi", "giovedi", "venerdi", "sabato", "domenica", "prossima", "prima", "mattina", "mattino", "mattinata", "pomeriggio", "di", "del", "un", "e", // Italian
 ];
 
 /// Or only once something happens. The ones that ask somebody when, or if, are not here: «ask Ana on WhatsApp when she comes». Nor the
@@ -198,21 +218,24 @@ const OF_A_TIME: &[&str] = &[
 const ONCE: &[&str] = &[
     "when|once|until|till|after|if|unless i|we", "until|till you", "as soon as", // English
     "cuando yo|te|llegue|acabe|termine|salga|pueda|sea", "en cuanto", "hasta que", // Spanish
-    "quand je|j|on|nous", "des que", "jusqu a", "si je|j", // French
+    "quand je|j|on|nous", "des que", "une fois que", "jusqu a", "si je|j", // French
     "wenn ich|wir|es", "sobald", // German
     "quando eu|for|chegar|acabar|sair", "assim que", "logo que", "se eu", "ate que|eu", // Portuguese
-    "quando io|te|arrivo|finisco|torno|esco", "appena", "finche", "se io", // Italian
+    "quando io|te|ti|arrivo|finisco|torno|esco", "appena", "finche", "se io", // Italian
 ];
 
 /// After a «but», or where they add something else, these say so too: «but not until six», «aber erst um acht», «pero luego».
 const NOT_NOW: &[&str] = &[
     "wait", "hold", "not until|before|yet|now|till", "when|once|until|till|after|if|unless|as", // English
-    "espera|esperate", "todavia|aun no", "no hasta|antes", "cuando|si|hasta|luego|despues|tras", // Spanish
+    "espera|esperate", "todavia|aun no", "no hasta|antes|ahora", "cuando|si|hasta|luego|despues|tras", // Spanish
     "attends", "pas avant|encore|tout|maintenant", "quand|si|apres|lorsque|une", // French
     "warte", "noch nicht", "nicht vor|jetzt|sofort", "wenn|falls|sobald|nach|nachher|dann|danach|bis", // German
     "ainda nao", "nao antes|ja|agora", "quando|se|depois|assim|logo", // Portuguese
     "aspetta", "non ancora|prima|subito|adesso", "quando|appena|dopo|poi", // Italian
 ];
+
+/// What is done last with anything that is sent, whatever it was asked for with: «publica en X que …, mándalo a las ocho».
+const SEND: &[&str] = &["send", "manda", "envia", "sube", "envoie", "schick", "sende", "invia"];
 
 /// Before when it is to be done: «but only after lunch».
 const ONLY: &[&str] = &["only", "just", "solo", "solamente", "seulement", "uniquement", "erst", "nur", "so", "apenas", "somente", "soltanto"];
@@ -221,25 +244,43 @@ const ONLY: &[&str] = &["only", "just", "solo", "solamente", "seulement", "uniqu
 const THEIRS: &[&str] = &[
     // English
     "myself", "i ll|will press|hit|click|tap|push|send|post|publish|tweet|do|text|message|finish", "i m posting|sending|texting",
-    "let me post|send|press|publish|tweet|text|message|read|see|check|review|look|edit|approve|do", "i want to read|see|check|review", "i d like to read|see|check|review",
-    "show me", "show it|them to", "don|not t|to hit|press|click|tap|push", "wait for my|me", "leave it|them ready|written|there|open|unsent",
-    "have|get|keep it ready", "a draft",
+    "let me post|send|press|publish|tweet|text|message|read|see|check|review|look|edit|approve|do|hit|click|tap", "i want to read|see|check|review",
+    "i d like to read|see|check|review", "i want to send|post|publish it", "show me", "show it|them to", "don|not t|to hit|press|click|tap|push",
+    "wait for my|me", "leave it|them ready|written|there|open|unsent", "have|get|keep it ready", "a draft", "ask|tell me before|first",
+    "check with me", "read it|them back|to", "first ask|tell|read|show me", "run it by|past me", "tell me how it", "just|only write|type it",
+    "press|hit|push|tap the button", "don t send|post|publish|tweet it|this|that|yet",
     // Spanish
     "yo mismo|misma", "lo|la|le|los|las *o|doy yo", "*r lo|la hago|mando|envio|publico yo", "yo lo|la|le|los|las *o|doy",
     "dejalo|dejala|dejamelo|dejamela escrito|escrita|puesto|puesta|listo|lista|preparado|preparada|ahi|abierto|sin", "dejame *r|*rlo|*rla",
-    "quiero verlo|verla|leerlo|leerla|revisarlo|revisarla|repasarlo|repasarla", "ensename|ensenamelo|ensenamela|muestrame|muestramelo|muestramela|leemelo|leemela",
-    "no pulses|aprietes", "no le des", "sin darle|pulsar|tocar", "espera a que", "un borrador",
+    "quiero verlo|verla|leerlo|leerla|revisarlo|revisarla|repasarlo|repasarla", "lo|la quiero leer|revisar|repasar",
+    "ensename|ensenamelo|ensenamela|muestrame|muestramelo|muestramela|leemelo|leemela", "no pulses|aprietes", "no le des", "sin darle|pulsar|tocar",
+    "espera a que", "un borrador", "preguntame|consultame|avisame antes|primero", "antes|primero preguntame|consultame|avisame|dime|leemelo|leemela",
+    "dime como|que queda|tal", "me lo|la lees|ensenas", "solo escribelo|escribela|redactalo", "el boton lo",
+    "no lo|la mandes|envies|subas|publiques|cuelgues|mande|envie|suba|publique", "lo|la repase|revise|relea",
     // French
-    "moi meme", "laisse moi", "montre le|la|moi", "c est moi qui", "n appuie|clique", "attends que|mon|ma", "un brouillon",
+    "moi meme", "laisse moi", "montre le|la|moi", "c est moi qui", "n appuie|clique", "attends que|mon|ma", "un brouillon", "demande moi avant|d",
+    "dis moi d|avant|ce", "relis|lis le|la moi", "je l|le|la envoie|publie|poste moi", "le bouton c", "ecris|redige le|la seulement|juste",
+    "j appuie", "appuie sur rien", "laisse le|la la|pret|prete|ecrit|ecrite|juste", "je veux verifier", "ne l envoie|envoyez", "l envoie pas",
+    "envoie le|la pas", "ne le publie|publiez|poste|postez", "je veux le|la lire|relire|verifier",
     // German
-    "selbst|selber", "lass mich", "lass es|ihn|sie|das mich", "zeig es|ihn|sie|das|mir", "druck|drucke|klick|klicke|tippe nicht",
-    "warte auf|bis", "ohne es|sie|ihn|das", "nicht ab|abschicken|abzuschicken|senden|posten", "einen|ein|als entwurf",
+    "selbst|selber", "lass mich", "lass es|ihn|sie|das mich", "zeig es|ihn|sie|das|mir", "druck|drucke|klick|klicke|tippe nicht", "warte auf|bis",
+    "ohne es|sie|ihn|das", "nicht ab|abschicken|abzuschicken|senden|posten", "einen|ein|als entwurf", "frag mich",
+    "schick|schicke|sende|poste es|sie|ihn|das nicht|noch", "sag mir erst|vorher|zuerst", "lies|les sie|es|ihn mir",
+    "knopf|absenden|abschicken|senden drucke|druck|tu|tue|mach|mache ich", "schreib|schreibe es|sie|ihn nur",
     // Portuguese
-    "eu mesmo|mesma|proprio|propria", "eu e que", "deixa me|eu", "deixa o|a pronto|pronta|escrito|escrita", "mostra mo|ma|me", "me mostra|mostre",
-    "nao carregues|cliques|aperte|aperta|clique", "um rascunho", "espera que|eu",
+    "eu mesmo|mesma|proprio|propria", "eu e|est que", "deixa que eu", "quero ser eu", "quero ver|ler|reler", "deixa me|eu",
+    "deixa o|a pronto|pronta|escrito|escrita", "deixa ai|so|pronto|pronta|escrito|escrita", "le me|mo|ma primeiro|antes", "mostra mo|ma|me",
+    "me mostra|mostre", "nao carregues|cliques|aperte|aperta|clique", "um rascunho", "espera que|eu", "pergunta me antes|primeiro",
+    "me pergunta antes|primeiro", "primeiro diz|mostra|pergunta|le me|ma|mo", "antes diz|mostra|pergunta me|ma|mo", "diz me primeiro|como",
+    "carrego|mando|envio|publico|posto|aperto eu", "so escreve|escreva", "nao o|a mandes|envies|publiques|mande|envie|publique",
+    "nao mandes|envies|publiques", "escreve|escreva so",
     // Italian
     "io stesso|stessa", "lo|la|li|le *o io", "fammelo|fammela|fammi vedere|leggere|controllare", "mostramelo|mostramela|mostrami",
     "non premere|cliccare|toccare|schiacciare", "aspetta il|la|che", "una bozza", "lascialo|lasciala pronto|pronta|scritto|scritta|li",
+    "chiedimi prima", "prima chiedimi|dimmi|leggimelo|leggimela|leggimi", "dimmi prima|come", "leggimelo|leggimela",
+    "scrivilo|scrivila soltanto|solo|e", "premo|mando|invio|pubblico io", "non mandarlo|mandarla|inviarlo|inviarla|pubblicarlo",
+    "non lo|la mandare|inviare|pubblicare", "lascialo|lasciala solo|soltanto", "lascia che lo|la", "lo|la voglio leggere|controllare",
+    "voglio controllarlo|leggerlo|rileggerlo",
 ];
 
 /// Before the verb, or with it, these say that nobody is asking for it: it is a question, or what others do.
@@ -323,7 +364,7 @@ const NOTED: &[&str] = &[
     "on my to do list", "on the to do list", "to my to do list", "on my list", "in my notes", "in the notes", "remind me",
     "en las notas", "en mis notas", "en el bloc de notas", "a mi lista", "en mi lista", "recuérdame",
     "dans mes notes", "dans les notes", "à ma liste", "sur ma liste", "dans ma liste", "rappelle moi",
-    "in meine Notizen", "in die Notizen", "auf meine Liste", "auf die Liste", "auf meine To do Liste", "erinnere mich",
+    "in meine Notizen", "in die Notizen", "auf meine Liste", "auf die Liste", "auf meine To do Liste", "erinnere mich", "erinner mich",
     "nas notas", "nas minhas notas", "no bloco de notas", "à minha lista", "na minha lista", "lembra me", "me lembra", "me lembre",
     "nelle note", "nelle mie note", "alla mia lista", "nella mia lista", "ricordami",
 ];
@@ -423,6 +464,8 @@ pub struct Said {
     accented: Vec<usize>,
     /// Where they take back what they said before.
     back: Vec<usize>,
+    /// Where they say that it is not for now.
+    put_off: Vec<usize>,
     /// Where each German «not» is, if it is not in what is dictated.
     nicht: Vec<usize>,
     /// Where something else begins.
@@ -505,11 +548,12 @@ impl Said {
             NICHT.contains(&said.all[at].as_str()) && !is_how_much && !said.all[said.begins(at)..at].iter().any(|w| SAYING.contains(&w.as_str()))
         };
         said.nicht = (0..said.all.len()).filter(turns).collect();
-        let is_back = |&at: &usize| {
-            let is_all = |n: &&[&str]| starts(&said.all[at..], n) && (at + n.len() == said.all.len() || said.ends.contains(&(at + n.len())));
-            said.is_added(at) && (TAKEN_BACK.iter().any(|n| starts(&said.all[at..], n)) || GIVEN_UP.iter().any(is_all))
-        };
-        said.back = (0..said.all.len()).filter(is_back).collect();
+        let is_all = |at: usize, n: &[&str]| starts(&said.all[at..], n) && (at + n.len() == said.all.len() || said.ends.contains(&(at + n.len())));
+        let is_back = |at: usize| TAKEN_BACK.iter().any(|n| starts(&said.all[at..], n)) || GIVEN_UP.iter().any(|n| is_all(at, n));
+        let added: Vec<usize> = (0..said.all.len()).filter(|&at| said.is_added(at)).collect();
+        let back = added.iter().copied().filter(|&at| is_back(at)).collect();
+        let put_off = added.into_iter().filter(|&at| PUT_OFF.iter().any(|n| is_all(at, n))).collect();
+        (said.back, said.put_off) = (back, put_off);
         said
     }
 
@@ -523,12 +567,30 @@ impl Said {
             against: first(&self.against),
             accented: first(&self.accented),
             back: first(&self.back),
+            put_off: first(&self.put_off),
             nicht: first(&self.nicht),
             ends: first(&self.ends),
             dictated: self.dictated.filter(|&place| place < end),
             is_portuguese: self.is_portuguese,
             counted,
         }
+    }
+
+    /// The same, as if they had not said when: «not yet» after it does not take it back, and with no comma an order can also begin after a time,
+    /// «a las ocho publica en X que…», or anywhere after a «when»: «cuando llegue publica en X que…».
+    fn at_any_time(&self) -> Said {
+        let mut said = self.until(self.all.len());
+        said.put_off.clear();
+        let nth = |place: usize| self.counted.partition_point(|&at| at < place);
+        let begin = match self.all.iter().position(|word| !is_of_a_time(word)) {
+            Some(first) if is_time(&self.all) => nth(first)..nth(first) + 1,
+            _ if is_once(&self.all) => 0..nth(self.ends.iter().copied().find(|&end| end > 0).unwrap_or(self.all.len())),
+            _ => 0..0,
+        };
+        let begin = begin.filter(|nth| !self.orders.iter().any(|order| order.1 == *nth));
+        said.orders.extend(begin.filter_map(|nth| Some((*self.counted.get(nth)?, nth))));
+        said.orders.sort_unstable();
+        said
     }
 
     /// The words that count.
@@ -591,22 +653,26 @@ impl Said {
         (BUT.contains(&self.all[at].as_str()) && !is_later) || self.all[at] == "ma"
     }
 
-    /// Whether they take back what they asked for up to this place. What they dictate after a colon can say anything.
+    /// Whether they take back what they asked for up to this place, or say that it is not for now. What they dictate after a colon can say
+    /// anything.
     fn is_taken_back(&self, last: usize) -> bool {
-        self.back.iter().any(|&at| at > last && self.dictated.is_none_or(|place| at < place))
+        self.back.iter().chain(&self.put_off).any(|&at| at > last && self.dictated.is_none_or(|place| at < place))
     }
 
     /// Whether what goes from one place to another, which sends something, is not for now or not for the app to do it all. In the order
     /// itself, anything that says so does. Past what somebody is told, only what they add: «…, but I'll send it myself».
     fn is_left(&self, first: usize, last: usize, verbs: &HashSet<String>) -> bool {
-        static ALL: LazyLock<[Vec<Few>; 6]> =
-            LazyLock::new(|| [ANOTHER_TIME, ONCE, NOT_NOW, THEIRS, NOT_AN_ORDER, NEXT_TO_IT].map(|some| some.iter().map(|few| Few::new(few)).collect()));
-        let [time, once, not_now, theirs, no_order, next_to_it] = &*ALL;
+        static ALL: LazyLock<[Vec<Few>; 4]> =
+            LazyLock::new(|| [NOT_NOW, THEIRS, NOT_AN_ORDER, NEXT_TO_IT].map(|some| some.iter().map(|few| Few::new(few)).collect()));
+        let [not_now, theirs, no_order, next_to_it] = &*ALL;
         let says = |what: &[Few], at: usize| what.iter().any(|few| few.begins(&self.all[at..]));
         let is_one = |some: &[&str], at: usize| self.all.get(at).is_some_and(|word| some.contains(&word.as_str()));
         let is_verb = |at: usize| self.all.get(at).is_some_and(|word| verbs.iter().any(|verb| same_verb(verb, word)));
         // «Tomorrow at eight», but not «tomorrow I'm not coming».
-        let is_time = |at: usize, to: usize| says(time, at) && self.all[at..to].iter().all(|word| OF_A_TIME.contains(&word.as_str()) || is_number(word));
+        let is_only_time = |at: usize, to: usize| {
+            let is_wished = at > 0 && is_one(&["guten"], at - 1);
+            is_time(&self.all[at..]) && self.all[at..to].iter().all(|word| is_of_a_time(word)) && !is_wished
+        };
         let mut starts: Vec<usize> = (0..self.all.len()).filter(|&at| at == 0 || self.is_but(at)).chain(self.ends.iter().copied()).collect();
         starts.sort_unstable();
         starts.dedup();
@@ -617,7 +683,10 @@ impl Said {
         // «Open X and I'll post it», in the languages where it is said as an order: «ouvre X et je publie».
         let is_by_them = |at: usize| is_one(FIRST_PERSON, at) && is_verb(at + 1) && (self.begins(at) == at || is_one(AND, at - 1));
         let is_of_it = |at: usize| (at > 0 && is_one(OF_WHEN, at - 1)) || is_one(&["s"], at + 1);
-        let is_in = |at: usize| (says(time, at) && !is_of_it(at)) || says(once, at) || says(theirs, at) || (at <= first && says(no_order, at)) || is_by_them(at);
+        let is_in = |at: usize| {
+            let is_later = (is_time(&self.all[at..]) && !is_of_it(at)) || is_once(&self.all[at..]);
+            is_later || says(theirs, at) || (at <= first && says(no_order, at)) || is_by_them(at)
+        };
         if (self.begins(first)..told.min(last + 1)).any(is_in) {
             return true;
         }
@@ -626,7 +695,9 @@ impl Said {
         let is_counted = |at: usize| self.counted.binary_search(&at).is_ok();
         let is_named_next = is_verb(last) && !is_one(PLACES, last);
         let is_next = |&at: &usize| at < told || at == last + 1 || (is_named_next && (last + 1..at).all(is_counted));
-        if (last + 1..up_to).take_while(is_next).any(|at| is_time(at, up_to) || says(once, at) || says(theirs, at)) {
+        // «Text Ana on WhatsApp I'll do it myself»: with nothing else to write, it is that.
+        let is_written = |at: usize| at == told && is_one(FIRST_PERSON, at);
+        if (last + 1..up_to).take_while(is_next).any(|at| is_only_time(at, up_to) || is_once(&self.all[at..]) || (says(theirs, at) && !is_written(at))) {
             return true;
         }
 
@@ -634,22 +705,28 @@ impl Said {
         starts.iter().filter(|&&at| self.dictated.is_none_or(|place| at < place) && !(self.begins(first)..=last).contains(&at)).any(|&at| {
             let end = end(at);
             let from = (at..end).find(|&it| !self.is_but(it) && !is_one(AND, it)).unwrap_or(end);
-            if from == end || is_one(SAYING, from) {
+            let is_after = at > last;
+            if from == end {
+                // «…, pero luego».
+                return is_after && end > at && self.is_but(at - 1);
+            }
+            if is_one(SAYING, from) && !says(theirs, from) {
                 return false;
             }
-            let is_after = at > last;
             // «Send it to her at eight», of what they have already said. Not «tell them I want somebody round tomorrow».
-            let is_it = is_verb(from) || is_one(&["do", "hazlo", "fais", "mach", "faz", "fallo"], from);
+            let is_it = is_verb(from) || is_sent(&self.all[from]) || is_one(&["do", "hazlo", "fais", "mach", "faz", "fallo"], from);
             let next = self.counted.iter().copied().find(|&it| it > from).unwrap_or(end);
-            let up_to = (from..end).find(|&it| is_one(SAYING, it) || is_one(WHETHER, it)).unwrap_or(end);
+            let up_to = (from..end).find(|&it| (it > from && is_one(SAYING, it)) || is_one(WHETHER, it)).unwrap_or(end);
             let only = from + usize::from(is_one(ONLY, from));
             let is_limit = only < end && (only > from || (at..from).any(|it| self.is_but(it)));
-            is_time(from, end)
-                || says(once, from)
+            let is_for = is_one(&["for", "para", "pour", "fur", "per"], from) && is_only_time(from + 1, end);
+            is_only_time(from, end)
+                || is_for
+                || is_once(&self.all[from..])
                 || says(next_to_it, from)
                 || (from..up_to).any(|it| says(theirs, it))
-                || is_after && is_limit && (says(time, only) || says(once, only) || says(not_now, only))
-                || is_after && is_it && (from + 1..up_to.min(next + 1)).any(|it| is_time(it, end))
+                || is_after && is_limit && (is_time(&self.all[only..]) || is_once(&self.all[only..]) || says(not_now, only))
+                || is_after && is_it && (from + 1..up_to.min(next + 1)).any(|it| is_only_time(it, end) || is_once(&self.all[it..]))
         })
     }
 
@@ -674,8 +751,25 @@ impl Said {
         is_app && (self.is_portuguese || !(is_after && is_all && self.counted.first().is_some_and(|&first| first < at)))
     }
 
-    /// Whether, in any place of it, they ask not to do one of these things, or not yet.
-    fn refuses(&self, verbs: &HashSet<String>) -> bool {
+    /// Whether the «no» in this place is of what somebody is told, which can say anything: «dile que no se lo diga a nadie». In German it does
+    /// not have to go right after the «that».
+    fn is_told_not(&self, at: usize) -> bool {
+        let says = |word: &String| SAYING.contains(&word.as_str()) || ["qu", "de", "di", "we", "they"].contains(&word.as_str());
+        if NICHT.contains(&self.all[at].as_str()) {
+            return (self.begins(at)..at).rev().take_while(|&it| !self.is_but(it)).any(|it| says(&self.all[it]));
+        }
+        let before = |at: usize| self.counted[..self.counted.partition_point(|&place| place < at)].last().copied();
+        let is_told = |at: usize| {
+            let after = before(at).map_or(0, |place| place + 1);
+            after < at && self.is_together(after..=at) && self.all[after..at].iter().any(says)
+        };
+        // «Qu'elle ne l'envoie pas».
+        is_told(at) || (["pas", "jamais"].contains(&self.all[at].as_str()) && before(at).is_some_and(is_told))
+    }
+
+    /// Whether, in any place of it, they ask not to do one of these things, or not yet. What somebody is told not to do counts too, or not: with
+    /// no comma, nobody knows who it is said to.
+    fn refuses(&self, verbs: &HashSet<String>, is_told_too: bool) -> bool {
         let is_verb = |place: usize| verbs.iter().any(|v| same_verb(v, &self.all[place]));
         (0..self.all.len()).any(|at| {
             let words = &self.all[at..];
@@ -683,14 +777,22 @@ impl Said {
             if !is_no && !NOT_YET.iter().any(|n| starts(words, n)) {
                 return false;
             }
-            // «Schick sie nicht ab», «envoie pas».
-            let goes_after = ["pas", "jamais"].contains(&words[0].as_str()) || self.nicht.contains(&at);
-            // «Play Don't Look Back in Anger», but not «write to Ana on Instagram don't send it».
-            let is_first = |place: usize| self.orders.iter().any(|order| self.counted[order.1] == place);
-            if is_no && !goes_after && at > 0 && self.is_together(at..=at) && is_first(at - 1) && is_verb(at - 1) {
+            // «Tell Ana on WhatsApp not to tell anyone», but not «write to her, and not to send it».
+            if is_no && ((!is_told_too && self.is_told_not(at)) || (starts(words, &["not", "to"]) && !self.is_added(at))) {
                 return false;
             }
+            // «Schick sie nicht ab», «envoie pas».
+            let goes_after = ["pas", "jamais"].contains(&words[0].as_str()) || self.nicht.contains(&at);
             let next = self.counted.partition_point(|&place| place <= at);
+            // «Play Don't Look Back in Anger», «tell mum on WhatsApp don't send the parcel», but not «write to Ana on Instagram don't send it».
+            let is_first = |place: usize| self.orders.iter().any(|order| self.counted[order.1] == place);
+            let is_another = || {
+                let Some([the, what, ..]) = self.counted.get(next).map(|&next| &self.all[next + 1..]) else { return false };
+                ["the", "a", "an", "any"].contains(&the.as_str()) && !["message", "text", "email", "mail", "post", "tweet", "dm", "whatsapp"].contains(&what.as_str())
+            };
+            if is_no && !goes_after && at > 0 && self.is_together(at..=at) && is_verb(at - 1) && (is_first(at - 1) || is_another()) {
+                return false;
+            }
             let before = self.counted[..next].iter().rfind(|&&place| place < at && goes_after);
             let is_dictated = |it: usize| self.all[it..at].iter().any(|w| SAYING.contains(&w.as_str()));
             // «Écris à Julie sur Gmail de ne pas venir».
@@ -765,6 +867,26 @@ impl Few {
         };
         words.len() >= self.0.len() && self.0.iter().zip(words).all(is_one)
     }
+}
+
+fn is_sent(word: &str) -> bool {
+    SEND.iter().any(|verb| same_verb(verb, word))
+}
+
+/// Whether what they say from here on begins with when, if it is not now.
+fn is_time(words: &[String]) -> bool {
+    static TIMES: LazyLock<Vec<Few>> = LazyLock::new(|| ANOTHER_TIME.iter().map(|few| Few::new(few)).collect());
+    TIMES.iter().any(|few| few.begins(words))
+}
+
+/// Whether it begins with what has to happen first.
+fn is_once(words: &[String]) -> bool {
+    static ONCES: LazyLock<Vec<Few>> = LazyLock::new(|| ONCE.iter().map(|few| Few::new(few)).collect());
+    ONCES.iter().any(|few| few.begins(words))
+}
+
+fn is_of_a_time(word: &str) -> bool {
+    OF_A_TIME.contains(&word) || is_number(word)
 }
 
 fn is_number(word: &str) -> bool {
@@ -867,6 +989,8 @@ enum Part {
 pub struct Ways {
     phrases: Vec<Phrase>,
     not: Vec<Not>,
+    /// How many of those do not only say when.
+    others: usize,
     /// What its phrases begin with.
     verbs: HashSet<String>,
     /// It ends by sending something to somebody, or by publishing it.
@@ -878,28 +1002,46 @@ impl Ways {
         // One word is not a way to ask for anything.
         let phrases: Vec<Phrase> = phrases.map(|p| Phrase::new(p)).filter(|p| p.length() > 1).collect();
         let verbs = phrases.iter().flat_map(Phrase::verbs).cloned().collect();
-        Ways { phrases, not: not.iter().map(|n| Not::new(n)).collect(), verbs, sends }
+        let mut not: Vec<Not> = not.iter().map(|n| Not::new(n)).collect();
+        let is_when = |n: &Not| is_time(&n.words) && n.words.iter().all(|word| is_of_a_time(word));
+        not.sort_by_key(is_when);
+        let others = not.partition_point(|n| !is_when(n));
+        Ways { phrases, not, others, verbs, sends }
     }
 
     /// Where the words that ask for it are in what was said; none, if it does not. What is dictated, if the recipe writes it,
     /// can have the words of other tasks.
     pub fn asked(&self, said: &Said, dictated: bool) -> HashSet<usize> {
+        self.found(said, dictated, true)
+    }
+
+    /// The same, if what somebody is told not to do is `against` it, or not.
+    fn found(&self, said: &Said, dictated: bool, against: bool) -> HashSet<usize> {
         let is_for_them = |taken: &Vec<usize>| !(self.sends && said.is_left(taken[0], taken[taken.len() - 1], &self.verbs));
         let asked: HashSet<usize> = self.phrases.iter().filter_map(|p| p.asked(said, &self.not, dictated).filter(is_for_them)).flatten().collect();
-        let is_for_now = |(&first, &last): (&usize, &usize)| !said.is_noted(first, last) && !said.refuses(&self.verbs);
+        let is_for_now = |(&first, &last): (&usize, &usize)| !said.is_noted(first, last) && !said.refuses(&self.verbs, against);
         if asked.iter().min().zip(asked.iter().max()).is_some_and(is_for_now) { asked } else { HashSet::new() }
     }
 
     /// Whether they ask for it, and it sends something, but by what they say it may not be for now, or not for the app to do it all.
     pub fn is_held(&self, said: &Said, dictated: bool) -> bool {
-        self.sends && self.asked(said, dictated).is_empty() && self.phrases.iter().any(|p| p.asked(said, &self.not, dictated).is_some())
+        // «Dile a Ana que no se lo diga a nadie» is for now.
+        if !self.sends || !self.found(said, dictated, false).is_empty() {
+            return false;
+        }
+        let said = said.at_any_time();
+        self.phrases.iter().any(|p| {
+            // «Publica mañana en X que …», but not «publica en X mañana cerramos», which is what they want written.
+            let is_when = |taken: Vec<usize>| said.is_left(taken[0], taken[taken.len() - 1], &self.verbs);
+            p.asked(&said, &self.not, dictated).is_some() || p.asked(&said, &self.not[..self.others], dictated).is_some_and(is_when)
+        })
     }
 
     /// Whether some of the first things that were said ask for it, and nothing after them is against it. Whoever adds something else
     /// to do, or to be reminded of, still wants the first one.
     pub fn first_asked(&self, said: &Said, dictated: bool) -> bool {
         let is_other = self.not.iter().any(|n| n.anywhere && n.is_in(&said.all));
-        if is_other || said.refuses(&self.verbs) {
+        if is_other || said.refuses(&self.verbs, true) {
             return false;
         }
         // Up to where an order is looked for.

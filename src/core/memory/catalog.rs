@@ -1741,6 +1741,12 @@ mod tests {
             "Scrivi a Giulia su Instagram che arrivo tardi, no aspetta", "Scrivi a Giulia su Instagram che arrivo tardi, lascia stare",
             "Manda un correo a ana@example.com con Gmail diciendo que voy. Uy, cancela",
             "Send an email to ana@example.com with Gmail saying that I'm coming, no wait",
+            "Publica en X que cerramos el lunes, he cambiado de idea", "Publica en X que cerramos el lunes, borra eso", "Tweet that we're closed on Monday, hold on",
+            "Post on X that we're closed on Monday, I've changed my mind", "Text Ana on WhatsApp that I'm late. Oh no. Delete that.",
+            "Écris à Julie sur WhatsApp que je suis en retard, j'ai changé d'avis", "Publie sur X que nous sommes fermés lundi, en fait non",
+            "Schreib Lena auf WhatsApp, dass ich zu spät komme, warte mal", "Poste auf X, dass wir am Montag zu haben, ach lass",
+            "Escreve à Rita no WhatsApp que chego tarde, mudei de ideias", "Publica no X que fechamos na segunda, deixa estar",
+            "Scrivi a Giulia su WhatsApp che arrivo tardi, ho cambiato idea", "Pubblica su X che lunedì siamo chiusi, come non detto",
         ]), NOTHING);
     }
 
@@ -1771,6 +1777,9 @@ mod tests {
             "Écris à Julie sur Instagram que je suis en retard, mais seulement quand je serai parti",
             "Schreib Lena auf Instagram, dass ich zu spät komme, aber erst um acht",
             "Manda un correo a ana@example.com con Gmail el lunes a primera hora diciendo que voy",
+            "Publica en X que cerramos el lunes, mándalo a las ocho", "Post on X that we're closed on Monday, first thing tomorrow",
+            "Publica en X que cerramos el lunes, pero luego", "Post on X that we're closed on Monday, for tomorrow",
+            "Écris à Julie sur WhatsApp que je suis en retard, envoie-le quand je te le dis",
         ]), NOTHING);
     }
 
@@ -1802,6 +1811,12 @@ mod tests {
             "Escreve um rascunho para a Rita no Instagram", "Scrivi una bozza a Giulia su Instagram",
             "Escribe un correo a ana@example.com con Gmail diciendo que voy, pero la envío yo",
             "Write an email to ana@example.com with Gmail saying that I'm coming and leave it open, I'll press send",
+            "Publica en X que cerramos el lunes, no lo mandes", "Post on X that we're closed on Monday, don't send it", "Publie sur X que nous sommes fermés, ne l'envoie pas",
+            "Publica en X que cerramos el lunes, pregúntame antes", "Post on X that we're closed on Monday and ask me first",
+            "Text Ana on WhatsApp that I'm late, but read it to me before", "Post on X that we're closed on Monday, just write it",
+            "Écris à Julie sur WhatsApp que je suis en retard, mais relis-le-moi", "Poste auf X, dass wir zu haben, aber frag mich vorher",
+            "Schreib Lena auf WhatsApp, dass ich zu spät komme, den Knopf drücke ich", "Escreve à Rita no WhatsApp que chego tarde, mas pergunta-me primeiro",
+            "Scrivi a Giulia su WhatsApp che arrivo tardi, ma prima leggimelo",
         ]), NOTHING);
     }
 
@@ -1817,6 +1832,7 @@ mod tests {
             "O que publica a Rita no X?", "È pubblica la mia pagina su X?", "Ana will auf X posten, dass sie zu haben, schau mal nach",
             "Mein Chef hat gesagt, ich soll auf X posten, dass wir zu haben", "Sag Lena, sie soll auf X posten, dass wir zu haben",
             "Bevor wir auf X posten, lass uns das Datum prüfen", "Hör auf, auf X zu posten", "Notiere: auf X posten, dass wir am Montag zu haben",
+            "Erinner mich schreib Lena auf WhatsApp, dass ich zu spät komme",
             "Trag in den Kalender ein: auf X posten",
             "publique ayer en X que cerramos borralo", "publique en X que cerramos el lunes mira cuantos likes tiene", "We tweet every Friday, open the last one",
             "Je publie sur X tous les matins, ouvre-le", "Wir posten jeden Freitag auf X, mach es auf",
@@ -1882,6 +1898,13 @@ mod tests {
             "Schreib Lena per WhatsApp, dass ich morgen später komme",
             "Escreve à Rita no WhatsApp que chego às oito",
             "Scrivi a Giulia su WhatsApp che arrivo alle otto",
+            "Tell Ana on WhatsApp not to tell anyone",
+            "Text Ana on WhatsApp not to send the parcel yet",
+            "Tell mum on WhatsApp don't send the parcel yet",
+            "Text Ana on WhatsApp I'll do it myself",
+            "Text Ana on WhatsApp I'll text you later",
+            "I want to send Ana a WhatsApp to thank her for dinner",
+            "Écris à Julie sur WhatsApp, je veux la voir demain",
         ]), NOTHING);
         assert_eq!(lost("gmail-write", &[
             "Mañana mi hijo tiene médico, escribe un correo a ana@example.com con Gmail para avisarla",
@@ -1893,6 +1916,11 @@ mod tests {
             "Publica en X que esta noche hay fuegos artificiales",
             "Publica en Threads: mañana, a las ocho, en la plaza",
             "Tweet that I'll do it myself",
+            "Tweet I'm posting the results tonight",
+            "I want to post on Threads that we open tonight",
+            "Publica en X que no enviamos pedidos hasta el lunes",
+            "Publica en X que la tienda no envía a Canarias",
+            "Publica en X que la luz no sube este mes",
         ]), NOTHING);
     }
 
@@ -1947,11 +1975,24 @@ mod tests {
             "Publica en X que cerramos y déjamelo escrito", "Escribe a Ana por Instagram que llego tarde y mándalo a las ocho",
             "Text Ana on WhatsApp that I'm late but let me read it first", "Write an email to ana@example.com with Gmail, I'll press send",
             "Escribe a Ana por Messenger no lo mandes aún",
+            // It is not taken back: there may be a later. With no comma after it, a time or a «when» is not what the order begins with.
+            "Publica en X que cerramos en enero, pero aún no", "Post on X that we are moving, but not now", "Poste auf X, dass wir umziehen, noch nicht",
+            "A las diez de la noche publica en X que mañana no hay pan", "Tomorrow morning post on X that the match is off",
+            "Ce soir publie sur X que le concert est annulé", "Heute Abend poste auf X, dass wir live sind", "Publica mañana en X que abrimos",
+            "Cuando llegue a casa manda un WhatsApp a Ana que ya estoy", "When I tell you text Ana on WhatsApp that I'm here",
+            "In einer halben Stunde schreib Lena auf WhatsApp, dass ich losfahre", "Quando ti dico pubblica su X che siamo in diretta",
         ];
         assert_eq!(held.iter().filter(|words| !is_held(words)).collect::<Vec<_>>(), Vec::<&&str>::new());
         let not_held = [
             "Publica en X que cerramos el lunes", "Text Ana on WhatsApp that I'll be there tomorrow at eight", "Open YouTube tonight",
             "Recuérdame mañana llamar a Ana", "Pon música y luego baja el volumen", "Crea un documento de Google mañana",
+            // What somebody is told not to do, or what is published about tomorrow, is for now.
+            "Dile a Ana por WhatsApp que no se lo diga a nadie", "Manda un WhatsApp a Ana diciendo que no mande el paquete todavía",
+            "Tell Ana on WhatsApp not to tell anyone", "Text Ana on WhatsApp that she's not to write to me", "Post on X we don't post prices",
+            "Dis à Julie sur WhatsApp de ne pas m'écrire", "Écris à Julie sur WhatsApp qu'elle n'envoie pas le colis",
+            "Schreib Lena auf WhatsApp, dass sie das Geld nicht schicken soll", "Diz à Rita no WhatsApp que não diga nada à mãe",
+            "Scrivi a Giulia su WhatsApp che non mi scriva oggi", "Publica en X mañana cerramos", "Post on X tomorrow we're closed",
+            "Poste auf X morgen haben wir zu", "Mañana llamo a Ana, abre WhatsApp", "Twittere guten Morgen an alle",
         ];
         assert_eq!(not_held.iter().filter(|words| is_held(words)).collect::<Vec<_>>(), Vec::<&&str>::new());
         let text = held_text();
