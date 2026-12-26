@@ -1,6 +1,7 @@
 //! What the phone is never used for, whatever the model writes: password managers, banks, wallets and what the person says are neither seen nor
 //! touched, and paying, buying or moving money is only for the person.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashSet};
 use std::sync::{LazyLock, RwLock};
 
@@ -167,10 +168,10 @@ pub fn finds_apps(field: &Element, app: &str) -> bool {
     app.eq_ignore_ascii_case(SEARCH) || (field.is_search && app.eq_ignore_ascii_case(HOME))
 }
 
-/// Whether Return, in the search of the phone, could open an app that is off limits. It opens the first thing that is found, and the phone does not
-/// say which one that is: it can be the one at the top, or one that is called as what is written. The rest are only there. `all`: what can
-/// be touched. `field`: where it is written.
-pub fn is_found_by_return(written: &str, field: &Element, all: &[Element], apps: &[App]) -> bool {
+/// Whether Return, in a search of the phone, could open an app that is off limits. It opens the first thing that is found, and the phone does not
+/// say which one that is: it can be one that is called as what is written or, where what is seen is of the search and not the icons behind it,
+/// the one at the top. The rest are only there. `all`: what can be touched. `field`: where it is written. `app`: the one in front.
+pub fn is_found_by_return(written: &str, field: &Element, app: &str, all: &[Element], apps: &[App]) -> bool {
     let asked = words(written).join(" ");
     if asked.is_empty() {
         return false;
@@ -179,16 +180,18 @@ pub fn is_found_by_return(written: &str, field: &Element, all: &[Element], apps:
         let called = words(label.split(", ").next().unwrap_or_default());
         (0..called.len()).any(|at| called[at..].join(" ").starts_with(&asked))
     };
-    let is_found = |e: &&Element| !e.label.is_empty() && e.id != field.id && !matches!(e.role.as_str(), "Key" | "Keyboard" | "Edit" | "List" | "Pane");
+    let is_found = |e: &&Element| {
+        let is_another = matches!(e.role.as_str(), "Key" | "Keyboard" | "Edit" | "List" | "Pane" | "Text");
+        !is_another && !e.label.is_empty() && e.id != field.id
+    };
     let found: Vec<&Element> = all.iter().filter(is_found).collect();
     let place = |e: &Element| (e.frame.y, e.frame.x);
-    let first = found.iter().copied().min_by(|a, b| place(a).partial_cmp(&place(b)).unwrap_or(std::cmp::Ordering::Equal));
-    // What is written and sent at once has found nothing yet.
-    let is_one_asked = || apps.iter().any(|app| is_asked(&app.name) && is_off_limits(&app.id, &app.name));
+    let first = found.iter().filter(|_| app.eq_ignore_ascii_case(SEARCH)).min_by(|a, b| place(a).partial_cmp(&place(b)).unwrap_or(Ordering::Equal));
     is_the_icon_of_one(written, apps)
         || first.is_some_and(|e| is_the_icon_of_one(&e.label, apps))
         || found.iter().any(|e| is_asked(&e.label) && is_the_icon_of_one(&e.label, apps))
-        || is_one_asked()
+        // What is written and sent at once has found nothing yet.
+        || apps.iter().any(|app| is_asked(&app.name) && is_off_limits(&app.id, &app.name))
 }
 
 /// Whether a touch would reach the island at the top of the screen, where the system shows what is being done. It goes by its place, since the

@@ -743,7 +743,7 @@ impl Link {
             // What the order writes before it is not there yet.
             let more = if let Order::Type { text, .. } = order { text.split('\n').next().unwrap_or_default() } else { "" };
             let written = self.value(&field.id)? + more;
-            let is_one = guard::is_found_by_return(&written, field, &self.every_control()?, &self.apps().unwrap_or_default());
+            let is_one = guard::is_found_by_return(&written, field, &state.app.id, &self.every_control()?, &self.apps().unwrap_or_default());
             return Ok(is_one.then_some("Return could open an app that is off limits"));
         }
         if field.is_some_and(|field| field.is_search || field.takes_lines) {

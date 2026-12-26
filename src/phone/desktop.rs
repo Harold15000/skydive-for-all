@@ -976,38 +976,42 @@ mod with_a_phone {
         bench.does("click 233 442");
     }
 
-    /// There Return opens the first thing that is found, and it is not touched by its icon either. What the phone proposes besides is only there.
+    /// There Return opens the first thing that is found, and it is not touched by its icon either. What the phone proposes besides is only there,
+    /// and so are the icons of the home screen, that can be what is told of when the search is over it.
     #[test]
     fn return_in_the_search_of_the_phone_does_not_open_what_is_off_limits() {
         const SEARCH: &str = "com.apple.Spotlight";
         const FIRST: [f64; 4] = [30.0, 200.0, 66.0, 84.0];
         const SECOND: [f64; 4] = [130.0, 200.0, 66.0, 84.0];
         const BOTTOM: [f64; 4] = [16.0, 440.0, 370.0, 44.0];
-        for (written, found, can_be) in [
-            ("chase", ["Chase", "Notes"], false),
-            ("Cart", ["Cartera", "Notes"], false),
-            // By another name, as it has it at the top; and as it is called, wherever it is.
-            ("money", ["Mine", "Notes"], false),
-            ("min", ["Notes", "Mine"], false),
-            ("not", ["Notes", "Wallet"], true),
-            ("notes", ["Notes", "Chase"], true),
+        for (app, written, found, can_be) in [
+            (SEARCH, "chase", ["Chase", "Notes"], false),
+            (HOME, "Cart", ["Notes", "Cartera"], false),
+            // As the list of apps calls it, though it is not seen.
+            (HOME, "min", ["Notes", "Clock"], false),
+            // By another name, as it is at the top.
+            (SEARCH, "money", ["Mine", "Notes"], false),
+            (HOME, "money", ["Mine", "Notes"], true),
+            (SEARCH, "not", ["Notes", "Wallet"], true),
+            (HOME, "notes", ["Wallet", "Notes"], true),
         ] {
-            for is_at_once in [false, true] {
+            // With the text, with the key, and touching the one on the screen.
+            for how in ["type {}\\n", "key return", "click 335 843"] {
                 let mut bench = bench_with(|phone| {
                     phone.install("com.example.santander", "Mine");
                     phone.install(SEARCH, "");
-                    phone.open(SEARCH);
-                    phone.show(vec![Item::button(found[0], FIRST), Item::button(found[1], SECOND), Item::search("Search", BOTTOM)]);
+                    phone.open(app);
+                    let title = Item::text("Top hit", [16.0, 160.0, 200.0, 20.0]);
+                    let icons = [Item::button(found[0], FIRST), Item::button(found[1], SECOND)];
+                    phone.show([title].into_iter().chain(icons).chain([Item::search("Search", BOTTOM)]).collect());
                     phone.keyboard_to("Search");
                 });
-                if is_at_once {
-                    bench.run(&format!("type {written}\\n"));
-                } else {
+                if !how.starts_with("type") {
                     bench.does(&format!("type {written}"));
-                    bench.run("key return");
                 }
-                let has_returned = bench.done().iter().any(|done| done == "key return" || done.contains('\n'));
-                assert_eq!(has_returned, can_be, "{written} {is_at_once} {:?}", bench.fake.done());
+                bench.run(&how.replace("{}", written));
+                let has_returned = bench.done().iter().any(|done| ["key return", "tap return"].contains(&done.as_str()) || done.contains('\n'));
+                assert_eq!(has_returned, can_be, "{app} {written} {how} {:?}", bench.fake.done());
             }
         }
     }
