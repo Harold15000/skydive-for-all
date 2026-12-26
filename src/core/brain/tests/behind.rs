@@ -609,42 +609,45 @@ fn the_check_does_not_look_at_what_the_user_does_where_nobody_hears_them() {
 }
 
 /// On Linux what is drawn shows in the captures, so it is taken away for the image of the check. What there was until the user
-/// went to their mail has it, and what there is without it is the mail. Or another tab of the same window.
+/// went to their mail has it, and the model is told so; what there is without it is the mail. Or another tab of the same window.
 #[test]
 fn with_a_mark_the_check_does_not_look_at_where_the_user_went_either() {
-    for goes_to in ["another window", "another tab", "another tab, and nobody hears it"] {
+    for goes_to in ["another window", "another tab", "another tab, and nobody hears it", "nowhere"] {
         with_a_mark_the_user_goes_to(goes_to);
     }
 }
 
 fn with_a_mark_the_user_goes_to(goes_to: &str) {
+    // The clock starts with the tests, and the marks count as hidden for a moment then.
+    sleep_ms(200.0 - now_ms());
     let looked = Arc::new(Mutex::new(vec![]));
     let seen = looked.clone();
     let mut model = ScriptedModel::new(move |r| {
         if !is_check(r) {
             return vec!["click 100 50".into(), "circle 60 140 20".into(), "done".into()];
         }
-        seen.lock().unwrap().push((r.frame.signature[0], r.frame.signature[SIGNATURE_CELLS - 1]));
+        let can_have_it = r.focus.contains("this image can have them");
+        seen.lock().unwrap().push((r.frame.signature[0], r.frame.signature[SIGNATURE_CELLS - 1], can_have_it));
         vec!["done".into()]
     });
     model.line_ms = 5.0;
     let (s, screen) = quiet(model);
     s.drawn.captured.store(true, Ordering::SeqCst);
-    s.desktop.is_deaf.store(goes_to != "another tab", Ordering::SeqCst);
+    s.desktop.is_deaf.store(!["another tab", "nowhere"].contains(&goes_to), Ordering::SeqCst);
     s.brain.submit("pulsa el botón y rodéame el otro");
     until("the click", || !s.sent().is_empty());
     screen.show(Screen::with(60));
     until("told", || s.has(EventKind::Told));
     if goes_to == "another window" {
         goes_elsewhere(&s, &screen);
-    } else {
+    } else if goes_to != "nowhere" {
         if goes_to == "another tab" {
             s.brain.user_input(Rejection::TakeoverClick, true);
         }
         screen.show(Arc::new(Frame::from_image(Bgra::filled(400, 200, 5, 5, 5), DISPLAY, now_ms())));
     }
     assert_eq!(s.ending().kind, EventKind::Finished, "{goes_to}: {:?}", s.kinds());
-    assert_eq!(*looked.lock().unwrap(), [(200, 60)], "{goes_to}");
+    assert_eq!(*looked.lock().unwrap(), [(200, 60, goes_to != "nowhere")], "{goes_to}");
     s.brain.shutdown();
 }
 

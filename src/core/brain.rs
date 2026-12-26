@@ -2455,6 +2455,7 @@ have changed things since, so only the new image counts. Never repeat what was s
         let blocked = is_blocked_app(options.os, app.as_deref());
         let is_check = self.lock().verifying;
         let has_reacted = is_check && exec.has_reacted();
+        let is_theirs = is_check && self.is_theirs();
         self.lessons.context.wait_found();
 
         let mut s = self.lock();
@@ -2552,6 +2553,11 @@ have changed things since, so only the new image counts. Never repeat what was s
         };
         if let Some(marks) = marks {
             focus_text += &marks;
+        }
+        // With the user at something of theirs, the check has the image that there was, and nobody hid them for it.
+        let are_there = || !self.marks.were_aside(frame.captured_at) && !self.marks.visible(now_ms()).is_empty();
+        if is_theirs && self.marks.in_captures() && are_there() {
+            focus_text += " Your marks could not be hidden this time: this image can have them.";
         }
         focus_text += &self.ink_since(&s, stage.as_deref(), &frame);
         focus_text += &context::drawn_outside(&self.marks);
