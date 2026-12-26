@@ -143,7 +143,8 @@ struct Home: View {
                 .padding(.leading, 20)
                 .padding(.vertical, 15)
             Group {
-                if engine.doing.active, !isWriting || task.isEmpty {
+                // What is written waits for a task to end, but not for whoever only listens.
+                if engine.doing.active, task.isEmpty || !isWriting && engine.doing.face != .listening {
                     round("Stop", "stop.fill", isThere: true) { engine.stop() }
                 } else {
                     round("Send", "arrow.up", isThere: canSend, act: send)
