@@ -431,6 +431,13 @@ impl Shell {
         self.show(&mut s);
     }
 
+    /// The spending limit is another one: that the voice stopped at the one before is not news any more.
+    pub fn another_limit(&self) {
+        for code in OF_THE_LIMIT {
+            self.take_back(ui().message(&error(code).hint));
+        }
+    }
+
     /// What the user asked is forgotten: the capsule does not offer to go on with a task that cannot.
     pub fn forgotten(&self) {
         // Outside the lock: the brain tells what it does from inside its own.

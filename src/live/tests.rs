@@ -113,6 +113,28 @@ impl Drop for App {
 const RIGHT: &str = if cfg!(target_os = "macos") { "right_cmd" } else { "right_ctrl" };
 const OTHER: (&str, &str) = if cfg!(target_os = "macos") { ("right_option", "Right Option") } else { ("f13", "F13") };
 
+/// With a task under way the voice tells it as a notice, and the settings would go on asking for what has just been done there.
+#[test]
+fn with_another_limit_nothing_says_that_the_one_before_is_reached() {
+    use crate::core::event::Event;
+    use crate::run::hold::TalkKeyEvent;
+
+    let a = app("limit", "budget_usd = 2\n", Some("one"));
+    for (run, code, turns, cap) in [(1_000, "budget_spent", "41", "3"), (1_001, "spend_unreadable", "42", "0")] {
+        let e = crate::openai::reply::error(code);
+        let why = locale::ui().message(&e.hint).to_string();
+        a.shell.event(&Event::new(EventKind::Instruction, run).note("show me how"));
+        a.shell.talk_key(TalkKeyEvent::Failed(e));
+        // Another setting does not fix it.
+        a.live.keep("max_steps", turns).unwrap();
+        assert!(a.live.wait(5_000.0));
+        assert_eq!(a.shell.summary().trouble, Some(why));
+        a.live.keep("budget_usd", cap).unwrap();
+        assert!(a.live.wait(5_000.0));
+        assert_eq!(a.shell.summary().trouble, None);
+    }
+}
+
 #[test]
 fn a_change_counts_at_once_and_only_where_it_differs() {
     let a = app("changes", "# mine\nvoice_languages = es\nwords = Pixel\nbudget_usd = 2\nmystery = 7\n", Some("one"));

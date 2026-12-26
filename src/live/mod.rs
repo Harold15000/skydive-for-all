@@ -443,6 +443,7 @@ impl Live {
         }
         if now.cap != was.cap {
             self.spend.set_cap(now.cap);
+            self.shell.another_limit();
         }
         if now.turns != was.turns {
             self.shell.set_max_turns(now.turns);
