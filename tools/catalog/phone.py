@@ -95,19 +95,24 @@ class Phone:
         name = self._open(app)["app"]["name"]
         if not name:
             raise prove.NotRun(f"the iPhone does not say what {app} is called, and it could not be closed")
+        # Opened from an app, the switcher has the one before it in the middle, and the home button goes back to that app.
+        self._go_home()
         width, height = self._state()["size"]
         middle = width / 2
-        # From the edge to the middle, and there for a while: the switcher, with that app in front of the others.
+        # From the edge to the middle, and there for a while: the switcher, with the last app that was open in the middle.
         self._touch([middle, height - 2, 0], [middle, height * 0.6, 400], [middle, height * 0.6, 1300])
         self._until(lambda state: (state["under"] or {}).get("id") == "*", "the apps switcher did not open")
         time.sleep(A_MOMENT)
-        was_there = self._is_a_card(name)
-        self._touch([middle, height / 2, 0], [middle, height * 0.05, 250])
-        time.sleep(A_MOMENT)
-        # That one: others take its place.
-        is_there = self._is_a_card(name)
+        was_there = is_there = self._is_the_card(name, middle, height / 2)
+        if was_there:
+            self._touch([middle, height / 2, 0], [middle, height * 0.05, 250])
+            time.sleep(A_MOMENT)
+            # That one: another one takes its place.
+            is_there = self._is_the_card(name, middle, height / 2)
         self._go_home()
-        if is_there or not was_there:
+        if not was_there:
+            raise prove.NotRun(f"{app} was not in the middle of the apps switcher, and nothing was closed")
+        if is_there:
             raise prove.NotRun(f"{app} did not close in the apps switcher")
         if looked:
             self._open(app)
@@ -135,9 +140,9 @@ class Phone:
         self.hand.order("/v1/button", button="home")
         self._until(lambda state: state["app"]["id"] == check.HOME and not state["under"], "the home screen did not come")
 
-    def _is_a_card(self, name):
-        # Google is not Google Maps.
-        return any(e["label"] == name or e["label"].startswith(f"{name},") for e in self._asked(self.hand.controls))
+    def _is_the_card(self, name, x, y):
+        # By what is there: iOS does not say that the cards can be touched. And Google is not Google Maps.
+        return any(e["label"] == name or e["label"].startswith(f"{name},") for e in self._asked(lambda: self.hand.at(x, y)))
 
     def _touch(self, *points):
         self.go_on()

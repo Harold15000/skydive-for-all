@@ -36,13 +36,17 @@ RECIPE = {
 
 
 class Fake:
-    """In the place of an iPhone and of its hand. An app goes on with the page that it had until somebody closes it."""
+    """In the place of an iPhone and of its hand. An app goes on with the page that it had until somebody closes it. The switcher is as
+    in iOS 27: `controls` finds nothing in it, in its middle there is the last app that was open or, if it was opened from an app, the
+    one before it, and from there the home button goes back to that app."""
 
     SIZE = [400, 800]
     NAMES = {CHAT: "Chat", SHOP: "Shop"}
 
     def __init__(self, *apps):
-        self.apps, self.pages, self.front, self.switcher, self.locked = {HOME, *apps}, {}, HOME, False, False
+        #: What each app that is open shows, the last one first; and the app that the switcher was opened from, if it is.
+        self.apps, self.pages, self.front, self.switcher, self.locked = {HOME, *apps}, {}, HOME, None, False
+        self.cards = {}
         #: How many times a card of the switcher stays where it is, the texts that no finger can touch, and what an app always shows.
         self.stuck, self.only_read, self.always = 0, False, {}
         #: How many questions have no answer after each order, and how many the home screen takes to come.
@@ -87,12 +91,18 @@ class Fake:
     def url(self, path):
         return f"http://127.0.0.1:{self.link['port']}{path}"
 
+    def in_the_middle(self):
+        """The app whose card is there in the switcher."""
+        return next(iter([*self.pages][self.switcher != HOME:] or self.pages), None)
+
+    @staticmethod
+    def element(n, role, label, frame):
+        return {"id": f"1.{n}", "role": role, "label": label, "frame": frame, "enabled": True, "selected": False, "secure": False,
+                "lines": False, "search": False}
+
     def elements(self):
-        # Two cards fit in the switcher, and the first one is of the app that was in front.
-        cards = [self.NAMES.get(app, app) for app in sorted(self.pages, key=lambda app: app != self.front)][:2]
-        shown = cards if self.switcher else [*self.always.get(self.front, []), *self.pages.get(self.front, [])]
-        return [{"id": f"1.{n}", "role": "Button", "label": label, "frame": [0, 100 + 40 * n, 400, 40], "enabled": True,
-                 "selected": False, "secure": False, "lines": False, "search": False} for n, label in enumerate(shown)]
+        shown = [*self.always.get(self.front, []), *self.pages.get(self.front, [])]
+        return [self.element(n, "Button", label, [0, 100 + 40 * n, 400, 40]) for n, label in enumerate(shown)]
 
     def asked(self, path, query):
         if path == "/v1/state":
@@ -101,8 +111,12 @@ class Fake:
             return {"app": {"id": self.front, "name": self.NAMES.get(self.front, ""), "pid": 1}, "under": under, "size": self.SIZE, "scale": 3, "turn": 1,
                     "locked": self.locked, "focus": None}
         if path == "/v1/controls":
-            return {"controls": [] if self.only_read else [e for e in self.elements() if query.get("name", "") in e["label"]]}
+            shown = [] if self.only_read or self.switcher else self.elements()
+            return {"controls": [e for e in shown if query.get("name", "") in e["label"]]}
         y = float(query["y"])
+        if self.switcher:
+            app = self.in_the_middle()
+            return {"lineage": [self.element(0, "Group", self.cards.get(app, self.NAMES.get(app, "")), [60, 130, 280, 600])] if app else []}
         return {"lineage": [e for e in self.elements() if e["frame"][1] <= y < e["frame"][1] + 40]}
 
     def told(self, path, body):
@@ -112,22 +126,21 @@ class Fake:
         if path == "/v1/open":
             if body["id"] not in self.apps:
                 return "no_app"
-            self.front, self.switcher = body["id"], False
-            self.pages.setdefault(self.front, ["New message"])
+            self.front, self.switcher = body["id"], None
+            if self.front != HOME:
+                self.pages = {self.front: self.pages.pop(self.front, ["New message"]), **self.pages}
         elif path == "/v1/button":
-            self.leaving, self.front, self.switcher = self.late, HOME, False
+            self.leaving, self.front, self.switcher = self.late, self.switcher if self.switcher in self.pages else HOME, None
         elif path == "/v1/type":
             self.pages[self.front].append(body["text"])
         elif path == "/v1/touch":
             (_, start, _), *_, (_, end, _) = body["fingers"][0]
             if start > self.SIZE[1] - 10 and end > 200:
-                self.switcher = True
+                self.front, self.switcher = HOME, self.front
             elif self.switcher and end < 100 and self.stuck:
                 self.stuck -= 1
             elif self.switcher and end < 100:
-                # The one that was in front the last time is the first of all.
-                self.pages.pop(self.front, None)
-                self.front = HOME
+                self.pages.pop(self.in_the_middle(), None)
 
 
 class OnAPhone(unittest.TestCase):
@@ -254,6 +267,13 @@ class ARun(OnAPhone):
             self.fake.apps.add(app)
             self.fake.told("/v1/open", {"id": app})
         self.assertTrue(self.bench().run(RECIPE["name"], True, 0)["ok"])
+
+    def test_nothing_is_closed_if_its_card_is_not_the_one_in_the_middle(self):
+        self.fake.told("/v1/open", {"id": SHOP})
+        self.fake.cards = {CHAT: "Shop"}
+        with self.assertRaisesRegex(prove.NotRun, "not in the middle"):
+            phone.Phone(self.link).begin(CHAT)
+        self.assertEqual((set(self.fake.pages), self.fake.front, self.fake.switcher), ({CHAT, SHOP}, HOME, None))
 
     def test_one_whose_name_begins_as_its_name_is_another(self):
         self.fake.NAMES = {CHAT: "Chat", SHOP: "Chat Maps"}
@@ -423,7 +443,7 @@ class TheLook(OnAPhone):
         self.assertEqual(said.splitlines(), [f"{CHAT}: it opens and closes", "com.example.nobody is not on this iPhone"])
         self.assertEqual(code, 0)
         # Each one once, whichever the recipes that need it.
-        self.assertEqual([path for path, _ in self.fake.did], ["/v1/open", "/v1/touch", "/v1/touch", "/v1/button", "/v1/open"])
+        self.assertEqual([path for path, _ in self.fake.did], ["/v1/open", "/v1/button", "/v1/touch", "/v1/touch", "/v1/button", "/v1/open"])
         self.assertFalse((self.work / "prove").exists())
 
     def test_a_hand_that_does_not_answer_does_not_go_well(self):
