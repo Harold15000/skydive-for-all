@@ -15,8 +15,10 @@
   wallets and the password managers that it knows, and the button that pays is yours: it knows it by its words, in six languages, or
   by its price. [Drive an iPhone](docs/IPHONE.md).
 - **Tasks end sooner.** The app says that it is done as soon as the screen answers to the last command, and checks the result
-  behind you. If something is missing, it fixes it or tells you. If you have gone on with something else, it touches nothing. The
-  app of the iPhone says it once it has checked. In 20 everyday tasks on Windows, half took 3.5 s or less, against 4.9 s with 0.3.0.
+  behind you. If something is missing, it fixes it or tells you. If you have gone on with something else, it touches nothing. Where
+  it could not know that, as with an iPhone driven from a computer, it says it a little later and only tells you what is missing.
+  The app of the iPhone says it once it has checked. In 20 everyday tasks on Windows, half took 3.5 s or less, against 4.9 s with
+  0.3.0.
 - **On Windows and on a Mac, it opens a menu and picks from it in one go**, when it knows the name of the entry. It types three
   times as fast, wherever we have seen every letter arrive, and it fills in a whole form with a single look at the screen.
 - **On Linux, everything it types gets to Chrome, Chromium and the apps made with them.** In their Wayland windows, accented
