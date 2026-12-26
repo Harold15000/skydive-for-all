@@ -433,7 +433,9 @@ impl Sentence {
     fn keep(&mut self) {
         self.looks.clear();
         for Closing { turn, seen, there, near, .. } in std::mem::take(&mut self.closing) {
-            let same = self.turns.iter().position(|k| shared(&k.turn.area, &turn.area) >= SAME);
+            // The page may have moved in between, and then it is another thing in the same place.
+            let is_same_thing = |k: &Kept| k.what.as_ref().zip(seen.as_ref()).is_none_or(|(what, (now, _))| what.is_still_in(now));
+            let same = self.turns.iter().rposition(|k| shared(&k.turn.area, &turn.area) >= SAME && is_same_thing(k));
             if same.is_none() && self.turns.len() == MOST {
                 continue;
             }
@@ -1003,6 +1005,28 @@ mod tests {
         hand.rest(300.0);
         assert_eq!(hand.ink.told(1, 0, false, &image), None);
         assert_eq!(hand.ink.pointer(1, &[hand.at], 0, false, &image), Pointer::Itself);
+    }
+
+    /// «Delete this… no, this one»: they turn the wheel between one and the other, and both are in the same place of the screen.
+    #[test]
+    fn what_is_gone_round_once_the_page_has_moved_is_another_thing_in_the_same_place() {
+        const LINE: Rect = Rect::new(60.0, 292.0, 400.0, 28.0);
+        for up in [0, 48, 240, 480] {
+            let mut hand = Hand::at(LINE.max_x(), LINE.middle().y);
+            hand.screen = Some(Box::new(|_| page(1280, 720, 0, 1)));
+            hand.round(LINE, 0.0, 1.0, 1_000.0);
+            hand.go(900.0, 600.0, 900.0);
+            hand.screen = Some(Box::new(move |_| page(1280, 720, up, 1)));
+            hand.round(LINE, 0.0, 1.0, 1_000.0);
+            hand.rest(300.0);
+            let told = hand.ink.told(1, 0, false, &next(page(1280, 720, up, 1), &mut 9_000.0)).unwrap();
+            let all = told.split_once("with the pointer: ").unwrap().1.split_once(".)").unwrap().0;
+            let areas: Vec<f64> = all.split("; ").map(|area| area.split(' ').nth(1).unwrap().parse().unwrap()).collect();
+            // The first one, wherever it is now if it is in view, and the last one, where they have just gone round it.
+            let expected: Vec<f64> = [292.0 - f64::from(up), 292.0].into_iter().filter(|y| *y > 0.0).skip(usize::from(up == 0)).collect();
+            let is_right = areas.len() == expected.len() && areas.iter().zip(&expected).all(|(a, b)| (a - b).abs() < 14.0);
+            assert!(is_right, "{up} up: {told}");
+        }
     }
 
     #[test]

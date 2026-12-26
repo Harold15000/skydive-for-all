@@ -775,3 +775,44 @@ fn a_mark_on_something_little_goes_away_with_it() {
         Ok(())
     });
 }
+
+/// Some letters, 9 pixels each one, other ones for each number.
+fn written(image: &mut Bgra, (x, y): (f64, f64), letters: u32, what: u32, ink: u8) {
+    for letter in 0..letters {
+        let bits = (what * 977 + letter).wrapping_mul(0x9E37_79B1) >> 20;
+        for part in (0..9).filter(|part| bits >> part & 1 == 1) {
+            let (across, down) = (f64::from(part % 3), f64::from(part / 3));
+            fill(image, Rect::new(x + 9.0 * f64::from(letter) + 2.0 * across, y + 4.0 * down, 2.0, 4.0), [ink; 3]);
+        }
+    }
+}
+
+/// How far each card of a page is from the next one: two of them do not fit on the screen.
+pub(super) const APART: f64 = 560.0;
+
+/// A page of cards, as those of a shop or a wall of posts, that far up. Each one has its own name and text, and the same buttons as the
+/// others. `wide`: how wide the last one is. `first`: which card is at the top.
+pub(super) fn cards(up: f64, wide: f64, first: u32) -> Bgra {
+    let mut image = Bgra::filled(1280, 720, 236, 236, 236);
+    let text = |image: &mut Bgra, r: Rect, seed: u32| {
+        if let Some(seen) = r.intersection(&DISPLAY) {
+            paint(image, seen, (290, r.y as i32), seed);
+        }
+    };
+    for card in 0..4 {
+        let y = 30.0 + APART * f64::from(card) - up;
+        fill(&mut image, Rect::new(300.0, y, 680.0, 520.0), [250; 3]);
+        text(&mut image, Rect::new(320.0, y + 16.0, 640.0, 380.0), 10 + first + card);
+        text(&mut image, Rect::new(320.0, y + 400.0, 220.0, 48.0), 3);
+        for (x, w, ground, ink) in [(320.0, 90.0, [225; 3], 40), (460.0, 110.0, [225; 3], 40), (600.0, wide, [60, 60, 210], 255)] {
+            fill(&mut image, Rect::new(x, y + 466.0, w, 32.0), ground);
+            written(&mut image, (x + 14.0, y + 476.0), (w as u32 - 28) / 9, x as u32, ink);
+        }
+    }
+    image
+}
+
+/// The last button of the first card, if the page is not up.
+pub(super) fn last_button(wide: f64) -> Rect {
+    Rect::new(600.0, 496.0, wide, 32.0)
+}

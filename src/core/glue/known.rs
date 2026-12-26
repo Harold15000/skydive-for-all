@@ -84,7 +84,8 @@ impl Known {
             let at = Point::new(display.x + f64::from(x) / scale, display.y + f64::from(y) / scale);
             [Some(seen), before].into_iter().flatten().filter_map(|s| s.cover.as_ref()).any(|c| c.seen(at) != Some(1.0))
         };
-        let own = Own::of(&seen.image, core_of(area, display, scale), sharp, &is_drawn);
+        let mut own = Own::of(&seen.image, core_of(area, display, scale), sharp, &is_drawn);
+        own.print.iter_mut().zip(before).for_each(|(print, before)| print.was_seen(&before.image));
         // Some words do, and a picture. But a button can be the same in other rows, or only show in the one that is under the pointer.
         let is_small = !own.is_only || own.area.w.max(own.area.h) <= NEXT * sharp;
         let line = Rect::new(0.0, own.area.y, f64::from(size.0), own.area.h);
@@ -108,26 +109,38 @@ impl Known {
 
     /// Where it is in `frame`.
     pub fn place_in(&self, frame: &Frame) -> Whereabouts {
-        let image = pixels(frame);
-        if frame.captured_at == self.at || frame.geometry.display != self.display || (image.width, image.height) != self.size {
+        self.place_at(&pixels(frame), frame.captured_at, frame.geometry.display)
+    }
+
+    /// What is in that place in another image is the same thing.
+    pub fn is_still_in(&self, seen: &Seen) -> bool {
+        self.place_at(&seen.image, seen.at, seen.display) == Whereabouts::There
+    }
+
+    fn place_at(&self, image: &Bgra, at: f64, display: Rect) -> Whereabouts {
+        if at == self.at || display != self.display || (image.width, image.height) != self.size {
             return Whereabouts::There;
         }
         // The same around it, if this much brighter or darker is still the same.
         let is_around = |now: &Small, lit: i32| self.around(now, FAINT + lit, 0.0, AROUND * self.point).into_iter().all(|part| part < SOME);
-        if self.own.inside.is_at(&*image, (0, 0)) {
+        let print = self.own.print.as_ref();
+        if self.own.inside.is_at(image, (0, 0)) {
+            // The page may have gone as far as from one card to the next one.
+            if print.is_some_and(|print| print.is_another_at(image, (0, 0))) {
+                return Whereabouts::Changed;
+            }
             let Some(row) = &self.row else { return Whereabouts::There };
             // Which one it is, the rest of its row says, and what is around it.
-            let lit = self.own.inside.lit(&*image, (0, 0));
-            let is_row = row.columns_changed(&image, lit) as f64 <= CARET * self.point;
-            return if is_row && is_around(&Small::of(&image), lit) { Whereabouts::There } else { Whereabouts::Changed };
+            let lit = self.own.inside.lit(image, (0, 0));
+            let is_row = row.columns_changed(image, lit) as f64 <= CARET * self.point;
+            return if is_row && is_around(&Small::of(image), lit) { Whereabouts::There } else { Whereabouts::Changed };
         }
-        let now = Small::of(&image);
-        let print = self.own.print.as_ref();
-        let rest = print.and_then(|print| print.rest_at(&image, (0, 0)));
-        if let Some((x, y)) = print.and_then(|print| self.find(print, &image, &now, rest)) {
+        let now = Small::of(image);
+        let rest = print.and_then(|print| print.rest_at(image, (0, 0)));
+        if let Some((x, y)) = print.and_then(|print| self.find(print, image, &now, rest)) {
             return Whereabouts::Moved(Point::new(f64::from(x) / self.scale, f64::from(y) / self.scale));
         }
-        let is_empty = || print.is_some_and(Print::has_core) && edges(&*image, &self.own.area, 1, 2, |_| true).is_empty();
+        let is_empty = || print.is_some_and(Print::has_core) && edges(image, &self.own.area, 1, 2, |_| true).is_empty();
         if self.is_alive {
             // Or it was only there for a while, or on its way, as what shows under the pointer and a page that slides.
             return if is_around(&now, 0) && !is_empty() { Whereabouts::There } else { Whereabouts::Changed };
@@ -138,7 +151,7 @@ impl Known {
         // Something may have come out at one side of it, or gone, and there it is, in other colours or underlined.
         let is_beside = || {
             let [above, below, ..] = self.around(&now, FAINT, 0.0, AROUND * self.point);
-            above.min(below) < SOME && self.own.inside.written(&*image) >= WRITTEN
+            above.min(below) < SOME && self.own.inside.written(image) >= WRITTEN
         };
         let has_moved = up.max(down) >= SOME && rest.is_none_or(|like| like < STILL) && !is_beside();
         if is_empty() || print.is_some() && has_moved { Whereabouts::Gone } else { Whereabouts::Changed }
@@ -151,7 +164,7 @@ impl Known {
         let is_with_the_rest = |by: By| print.rest_at(image, by).is_none_or(|like| goes_too(by, like));
         let is_there = |by: By| by != (0, 0) && self.own.inside.is_at(image, by);
         // What only shows in the row where the pointer is now is another one.
-        let is_it = |by: &By| is_there(*by) && self.has_more_gone(now, *by) && is_with_the_rest(*by);
+        let is_it = |by: &By| is_there(*by) && self.has_more_gone(now, *by) && is_with_the_rest(*by) && !print.is_another_at(image, *by);
         print.places(image).filter(|_| self.own.is_only).find(is_it)
     }
 
@@ -416,6 +429,7 @@ impl Patch {
 #[cfg(test)]
 mod tests {
     use super::super::print::tests::{fill, page, paint};
+    use super::super::turns::{APART, cards, last_button};
     use super::*;
 
     const DISPLAY: Rect = Rect::new(0.0, 0.0, 1280.0, 720.0);
@@ -672,6 +686,49 @@ mod tests {
         let cover = Cover { area: ours, px, across };
         let known = Known::of(LINE, &seen(&at(then, 1.0), Some(cover)), None);
         assert_eq!(known.place_in(&at(page(1280, 720, 48, 1), 2.0)), Whereabouts::Moved(Point::new(0.0, -48.0)));
+    }
+
+    /// It is that far up, or a pixel from there: things go to the closest one.
+    fn is_up(place: Whereabouts, up: f64) -> bool {
+        matches!(place, Whereabouts::Moved(by) if by.x == 0.0 && (by.y + up).abs() <= 1.0)
+    }
+
+    /// The button of a card, that is the same in the next one, and the page goes, or a new card comes in above.
+    #[test]
+    fn the_same_button_of_another_card_is_not_it() {
+        let mut wrong = Vec::new();
+        for wide in [80.0, 160.0] {
+            let goes = |then: Bgra, now: Bgra| {
+                let area = last_button(wide).inset(-6.0);
+                Known::of(area, &seen(&at(then, 1.0), None), None).place_in(&at(now, 2.0))
+            };
+            for up in [100.0, 300.0, 400.0, 460.0, 600.0, 700.0, APART] {
+                let place = goes(cards(0.0, wide, 0), cards(up, wide, 0));
+                if !is_up(place, up) && !matches!(place, Whereabouts::Gone | Whereabouts::Changed) {
+                    wrong.push(format!("{wide} wide, {up} up: {place:?}"));
+                }
+            }
+            let place = goes(cards(0.0, wide, 1), cards(0.0, wide, 0));
+            if !matches!(place, Whereabouts::Gone | Whereabouts::Changed) {
+                wrong.push(format!("{wide} wide, a new one comes in: {place:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// A film beside it was already changing when they went round it: it is still that one, and so it is once the page goes.
+    #[test]
+    fn a_film_beside_it_does_not_say_that_it_is_another_one() {
+        let area = last_button(160.0).inset(-6.0);
+        let with = |up: f64, moment: u32| {
+            let mut image = cards(up, 160.0, 0);
+            paint(&mut image, Rect::new(1000.0, 200.0, 270.0, 420.0), (960, 200), 100 + moment);
+            image
+        };
+        let [before, now] = [(1.0, 1), (500.0, 2)].map(|(when, moment)| seen(&at(with(0.0, moment), when), None));
+        let known = Known::of(area, &now, Some(&before));
+        assert_eq!(known.place_in(&at(with(0.0, 3), 900.0)), Whereabouts::There);
+        assert!(is_up(known.place_in(&at(with(120.0, 3), 900.0)), 120.0));
     }
 
     /// The card with what there is behind a link, or a menu, over the page.
