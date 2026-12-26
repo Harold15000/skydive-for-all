@@ -120,6 +120,8 @@ things open, without sending any of that to the model.
 | `lessons.md` | Short lessons the model wrote for itself. You can edit it while the app is running. |
 | `recipes.json` | Learned recipes and facts about apps. You can edit it too. |
 | `catalog.json` | How the recipes that come with the app did on this computer: uses, successes, the ones you deleted and the ones that a recipe of yours corrects. Delete it with the app closed, and they are all as they came. The recipes themselves go inside the executable. |
-| `conversation.json` | What you asked in the last two days, what the app sent, how each task ended and its notes, so that a new order can go on from there. Only your user can read it. Delete it, or use `skydive-for-all ctl forget`, and it is forgotten, also while the app is open. |
+| `conversation.json` | What you asked in the last two days, what the app sent, how each task ended and its notes, so that a new order can go on from there. Only your user can read it. Delete it, or use `skydive-for-all ctl forget`, and it is forgotten, also while the app is open. That command also forgets what you asked of an iPhone. |
+| `phone/` | What it learns and what you ask with an [iPhone](IPHONE.md), in files with the names of these ones, and `link.json`: where the iPhone is and the secret to use it. |
 | `spend.jsonl` | What each request cost, by the estimate of the app. Delete it to start the budget again. While it cannot be read, nothing is asked for, unless `budget_usd` is 0. |
+| `idle.json` (Windows) | When you last touched the mouse or the keyboard, so that the app still knows it when it opens again. |
 | `logs/` | Technical logs: times, sizes, fixed names and positions on the screen. They never contain what you say, type or see. |
