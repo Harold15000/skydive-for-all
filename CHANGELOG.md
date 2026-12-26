@@ -8,11 +8,12 @@
 - **On an iPhone, it finds an app by what people call it**, such as Google Photos or Twitter, whatever is under its icon. The steps
   for thirty of the apps that people use most are written, but the app does not have them yet: they wait to be proven on a real
   iPhone, with `tools/catalog/phone.py`.
-- **On an iPhone, it can open an app right at a search, a chat or a route**, in sixteen of them, with a link. Only if you have named
-  the app, and only with what you have said. None of those links sends, calls or buys anything, and after one it looks at the
-  screen before it touches it. It is new too, and only tried on the simulator. [Which ones](docs/IPHONE.md#each-time).
-- **On an iPhone, the button that calls a car is yours**, in Uber, Cabify, Bolt and others like them, also when it only says
-  *Confirm*. And an app that you put off limits is so by any of the names that open it.
+- **With those steps, an iPhone will go straight to a search, a chat, a route or a new post** in sixteen of those apps, with a
+  link. Not before: it only opens one if the steps for what you ask have it, you have named the app and you have said what goes in
+  it. None of those links sends, calls or buys anything, and after one it looks at the screen before it touches it. They are only
+  tried on the simulator. [Which ones](docs/IPHONE.md#each-time).
+- **On an iPhone, the button that calls a car is yours**, in Uber, Cabify, Bolt and eight more, also when it only says *Confirm*.
+  And you can put an app off limits by its usual name too, such as *Google Photos*, whatever is under its icon.
 - **With the screen at 150 %, the marks in a list go with the window when you drag it.** In 0.4.0 they went away. With a very quick
   pull one of them still can.
 
