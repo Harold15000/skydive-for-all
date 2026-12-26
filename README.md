@@ -161,10 +161,11 @@ while you said them, and what the app has learned that applies. If the model ask
 those that are open or, on an iPhone, of those that it has. Each order starts with one image of every monitor and goes
 on with the one it works on. In the settings you choose which ones it may see: it never captures the others. So that it can
 go on from there, it also receives your orders of the last two days with how they ended: what the app answered and, of the
-newest, what it typed and noted. While you hold the talk key it also receives your voice; in hands-free mode, the microphone
-stays open until you turn it off. The requests to the model ask OpenAI not to store them. On hold, nothing leaves. If you
-give it files or a service of your own, OpenAI also receives what they say. There is no other server, no telemetry and no
-automatic update.
+newest, what it typed and noted. Once a task of several steps is over, it receives again what was said and done in it, with a
+small image of what was clicked, to learn the short way: not with `memory = no`. While you hold the talk key it also receives
+your voice; in hands-free mode, the microphone stays open until you turn it off. The requests to the model ask OpenAI not to
+store them. On hold, nothing leaves. If you give it files or a service of your own, OpenAI also receives what they say. There is
+no other server, no telemetry and no automatic update.
 
 **What stays.** Your API key, your settings, what it learned and those orders of the last two days are in one folder.
 `skydive-for-all ctl forget` deletes the orders, and with `memory = no` they are never on the disk. Logs have times, sizes, positions
