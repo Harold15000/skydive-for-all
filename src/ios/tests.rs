@@ -1475,6 +1475,17 @@ fn nothing_that_it_says_is_of_a_computer() {
     assert_eq!(words::of_the_phone("Hiciste clic.", Locale::Es, ""), "Volviste a la app.");
 }
 
+/// iOS shows this one, and the app shows the one of the engine that it has inside.
+#[test]
+fn the_app_and_the_hand_are_of_the_version_of_the_engine() {
+    for project in ["App", "Hand"] {
+        let file = format!("{}/phone/ios/{project}.xcodeproj/project.pbxproj", env!("CARGO_MANIFEST_DIR"));
+        let text = std::fs::read_to_string(file).unwrap();
+        let versions: Vec<&str> = text.lines().filter_map(|line| line.trim().strip_prefix("MARKETING_VERSION = ")).collect();
+        assert_eq!(versions, [concat!(env!("CARGO_PKG_VERSION"), ";")], "{project}");
+    }
+}
+
 /// The texts between quotes of a file of Swift. What is put in one of them is as its catalogues write it.
 fn quoted(code: &str) -> Vec<String> {
     let mut all = Vec::new();
