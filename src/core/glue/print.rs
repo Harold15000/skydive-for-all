@@ -765,6 +765,14 @@ impl Print {
         self.is_with_it(&self.steady, image, coats, by, other)
     }
 
+    /// How much of what was around it, near and far, is there too, `by` further, from 0 to 1. Of what the app covers there, nobody knows.
+    pub fn share(&self, image: &Bgra, coats: &Coats, by: By) -> f64 {
+        let around = [&self.own, &self.wide, &self.further, &self.row].into_iter().flatten();
+        let around = around.filter(|e| !e.is_core && is_in_view(e, image, by) && is_clean(e, coats, by));
+        let (there, all) = around.fold((0, 0), |(there, all), e| (there + usize::from(is_near(e, image, by)), all + 1));
+        if all == 0 { 0.0 } else { f64::from(there as u32) / f64::from(all as u32) }
+    }
+
     /// The two places are not one close to the other.
     fn is_far(&self, a: By, b: By) -> bool {
         f64::from((a.0 - b.0).abs().max((a.1 - b.1).abs())) > FAR * self.scale

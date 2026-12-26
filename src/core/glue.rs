@@ -984,7 +984,10 @@ impl Held {
                 let is_whole = print.core_at(&look.image, coats, *by).is_some_and(|like| like >= print::WHOLE);
                 is_whole && print.can_go(&look.image, coats, *by, &[self.by, (0, 0)])
             };
-            let gone = since.step().ways().map(|way| (self.by.0 + way.0, self.by.1 + way.1)).find(is_it);
+            // Where all the rows are as far apart, a page can also look as if it had gone to the next one: then, less of what is around is there.
+            let share = |by: By| print.share(&look.image, coats, by);
+            let is_as_near = |by: &By| place.is_none_or(|p| share(*by) >= share(p.by) - 0.05);
+            let gone = since.step().ways().map(|way| (self.by.0 + way.0, self.by.1 + way.1)).find(is_it).filter(is_as_near);
             place = gone.map(|by| Place { by, like: 1.0 }).or(place);
         }
         if let Some(other) = place.filter(|p| (self.lost.is_none() || self.is_changed) && is_another(*p)) {

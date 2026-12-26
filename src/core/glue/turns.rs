@@ -1286,6 +1286,25 @@ fn a_mark_does_not_go_to_the_button_of_the_next_row_while_its_own_is_in_view() {
     });
 }
 
+/// Between two images of a list with all its rows as far apart, the page can also look as if it had gone to the next row.
+#[test]
+fn a_page_that_goes_down_and_comes_back_leaves_each_mark_on_the_button_of_its_row() {
+    let Ok(fonts) = Fonts::load() else { return };
+    each([36, 78, 120, 156, 162, 198, 240, 246, 318, 402], |up| {
+        let mut desk = Desk::bare(with_the_title_above(&fonts, 0));
+        desk.run(200.0);
+        let on = |row: f64| Shape::Box(Rect::new(1084.0, 90.0 + 84.0 * row + 36.0, 122.0, 42.0));
+        let ids = [1.0, 4.0, 6.0].map(|row| (row, desk.draw(&format!("row {row}"), on(row), "")));
+        desk.run(700.0);
+        for step in [up, 0] {
+            desk.show(with_the_title_above(&fonts, step));
+            desk.run(200.0);
+        }
+        desk.run(800.0);
+        ids.into_iter().try_for_each(|(row, id)| is(format!("{up} pixels, row {row}"), desk.at(id), (0, 0)))
+    });
+}
+
 /// Where nothing in the rows says which one is which, no other one can be clearly the one that has gone with its window.
 #[test]
 fn with_the_same_words_in_every_row_a_window_has_not_gone_to_another_one() {
