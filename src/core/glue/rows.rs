@@ -120,13 +120,14 @@ fn have_moved(then: &Frame, now: &Frame, at: Point, window: Option<Rect>, pointe
     let own: Vec<Rect> = SIDES.into_iter().filter_map(|side| pieces(0, side).next()).filter(|p| !patch(was, *p).is_plain()).collect();
     let next = own.iter().filter_map(|piece| rows.next_like(*piece)).min();
     let far = next.map_or(ROW, |next| (f64::from(next) / point - 2.0 * OWN).min(ABOVE));
-    // A list moves above and below a row of its own. What has no other like it and is as it was on one of the two is what goes under a chat or
-    // over a log: the box to write in and its button.
+    // A list moves above and below a row of its own. What has no other like it, neither then nor now, and is as it was on one of the two is what
+    // goes under a chat or over a log: the box to write in and its button.
     let beyond = |way: f64| {
         let [from, to] = [OWN, ABOVE].map(|away| y + way * away * point);
         Rect { y: from.min(to), h: (ABOVE - OWN) * point, ..window }.intersection(&window)
     };
-    if next.is_none() && SIDES.into_iter().any(|way| beyond(way).is_none_or(|there| rows.is_still(there))) {
+    let is_beside_it = || SIDES.into_iter().any(|way| beyond(way).is_none_or(|there| rows.is_still(there)));
+    if next.is_none() && is_beside_it() && !own.iter().any(|piece| rows.has_come(*piece)) {
         return false;
     }
     let says = |line: i32| SIDES.map(|side| look(line, side, &mut { UNKNOWN }));
@@ -211,9 +212,14 @@ impl Rows<'_> {
         (area.y as usize..area.max_y() as usize).all(|y| self.was.data[of(self.was, y)] == self.is.data[of(self.is, y)])
     }
 
-    /// No other row has that piece.
+    /// No other row has that piece, and no other one has it now either: that could be the one that had it.
     fn is_only(&self, piece: Rect) -> bool {
-        patch(self.was, piece).places(self.was, &self.lines, self.least).next().is_none()
+        self.next_like(piece).is_none() && !self.has_come(piece)
+    }
+
+    /// There is one like that piece now in another place.
+    fn has_come(&self, piece: Rect) -> bool {
+        patch(self.was, piece).places(self.is, &self.lines, self.least).next().is_some()
     }
 
     /// How far the next row that has that piece is.
@@ -526,6 +532,39 @@ mod tests {
                 for pointer in [FAR, Some(Point::new(500.0, UNDER)), Some(Point::new(x, UNDER)), None] {
                     if have_moved(&then, &now, Point::new(x * k, UNDER * k), None, || pointer) {
                         wrong.push(format!("{on}, {pointer:?}: lines of {high}, {gap} over it, {more} more"));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// Only the last message asks for something, and it has its two buttons. Then another one comes in that asks for something else.
+    #[test]
+    fn the_button_of_a_message_is_not_that_of_the_next_one() {
+        let mut wrong = Vec::new();
+        for high in [104.0, 120.0, 140.0] {
+            let button = |x: f64, i: i32| Rect::new(x, UNDER - 82.0 - high * f64::from(i), 100.0, 32.0);
+            let chat = |messages: std::ops::Range<i32>| {
+                let mut image = Bgra::filled(1280, 720, 250, 250, 250);
+                for (i, message) in (0..).zip(messages.rev()) {
+                    let y = button(0.0, i).y;
+                    letters(&mut image, (340.0, y - 48.0), 120.0, message);
+                    letters(&mut image, (340.0, y - 24.0), 300.0, 100 + message);
+                    for (x, says) in [(340.0, 77), (452.0, 78)].into_iter().filter(|_| message > 3) {
+                        image.fill_rect(button(x, i), 225, 225, 225);
+                        letters(&mut image, (x + 20.0, y + 10.0), 60.0, says);
+                    }
+                }
+                letters(&mut image, (340.0, UNDER - 6.0), 180.0, 500);
+                image
+            };
+            let [then, now] = [1..5, 1..6].map(|messages| Frame::from_capture(chat(messages), DISPLAY, 1.0));
+            let k = f64::from(then.image.width) / DISPLAY.w;
+            for on in [button(340.0, 0), button(452.0, 0)].map(|button| button.middle()) {
+                for pointer in [None, Some(on), FAR] {
+                    if !have_moved(&then, &now, Point::new(on.x * k, on.y * k), None, || pointer) {
+                        wrong.push(format!("messages of {high}, {on:?}, {pointer:?}"));
                     }
                 }
             }
