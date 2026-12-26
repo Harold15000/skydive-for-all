@@ -156,8 +156,9 @@ With the simulator of that Mac, `ssh -N -L 47630:127.0.0.1:47630 mac` is enough,
   the phone, does not touch them and, with one in front, the model gets a grey picture. So it does with the apps switcher, which shows
   pages of any of them. The list is `src/phone/off_limits.txt`, and one that is not in it is known only if its name says what it is. If
   yours is missing, add it: on the iPhone itself, in the settings of the app, under *Apps it stays out of*, by the whole name under its
-  icon or by its identifier; to drive the iPhone from the computer, put its identifier in [`blocked_apps`](CONFIGURATION.md#safety). One
-  that you have installed since the hand started may open by its icon, but then the picture is grey too, and nothing in it is touched.
+  icon or by its identifier; to drive the iPhone from the computer, put its identifier in [`blocked_apps`](CONFIGURATION.md#safety). A
+  link or a widget can still open one, and so can the icon of one that you have installed since the hand started, but then the picture is
+  grey too, and nothing in it is touched.
 - **Pay, buy, subscribe, order or move money.** It gets things ready up to the last button, and that one is yours. Where there is
   one, it does not press Return in a form either, since that could press it. It knows those buttons by the words in them, in English,
   Spanish, Portuguese, French, German and Italian, or by a price next to a word that it does not know. When in doubt it leaves them to
