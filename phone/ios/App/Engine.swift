@@ -260,7 +260,10 @@ final class Engine {
     func ask(_ task: String) async -> Missed? {
         let (isBusy, turn) = (doing.open, stops)
         let lacking = await lacks(toHear: false)
-        guard turn == stops else { return nil }
+        guard turn == stops else {
+            // Whoever has opened the app in the meantime has taken the phone back, and there they are told that it has not begun.
+            return isInFront ? Missed(why: String(localized: "It did not work. Try again."), isHeard: false) : nil
+        }
         if let lacking { return Missed(why: lacking, isHeard: false, isBusy: isBusy) }
         live.call(Doing(title: String(localized: "One moment…"), face: .thinking, active: true, open: true))
         let why = await answer(["what": "task", "text": task]).why
@@ -453,7 +456,9 @@ final class Engine {
     private func order(_ asked: [String: Any]) {
         let asked = Engine.written(asked)
         orders.async {
-            guard let why = Engine.answered(asked).why, !why.isEmpty else { return }
+            let answer = Engine.answered(asked)
+            // The one of what can be spent is on the screen already, where what they said would be.
+            guard let why = answer.why, !why.isEmpty, answer.wrong != "limit" else { return }
             DispatchQueue.main.async { self.refused = why }
         }
     }
