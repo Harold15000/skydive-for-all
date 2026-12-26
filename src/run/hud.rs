@@ -74,6 +74,8 @@ pub struct Hud {
     told: Option<u64>,
     /// That check has just ended without having seen whether it was so.
     is_unseen: bool,
+    /// There is nothing to say since the last task: nor how to begin.
+    after_done: bool,
 }
 
 impl Default for Hud {
@@ -90,6 +92,7 @@ impl Default for Hud {
             of_the_app: false,
             told: None,
             is_unseen: false,
+            after_done: false,
         }
     }
 }
@@ -337,6 +340,18 @@ impl Hud {
         self.hears = true;
     }
 
+    /// That a task is done was for a moment, and it is over.
+    pub fn put_done_away(&mut self) {
+        if self.phase == Phase::Done {
+            self.set(if self.hears { Phase::Listening } else { Phase::Ready }, None);
+            self.after_done = true;
+        }
+    }
+
+    pub fn is_after_done(&self) -> bool {
+        self.after_done
+    }
+
     /// The full phrase of what started acting with its first words: if the capsule still shows the command, show the
     /// full phrase.
     pub fn whole_words(&mut self, text: &str) {
@@ -401,7 +416,7 @@ impl Hud {
     }
 
     fn put(&mut self, card: Card) {
-        self.covered = None;
+        (self.covered, self.after_done) = (None, false);
         (self.phase, self.detail) = (card.phase, card.detail);
         (self.left_half_way, self.mended, self.of_the_app) = (card.left_half_way, card.mended, card.of_the_app);
     }

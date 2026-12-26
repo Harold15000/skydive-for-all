@@ -168,6 +168,8 @@ struct State {
     talk_key: &'static str,
     /// When the app last clicked or typed.
     acted_at: f64,
+    /// When it last said that a task was done.
+    done_at: f64,
     /// Counts what has been shown, so that the panel knows when to look again.
     shown: u64,
 }
@@ -312,6 +314,7 @@ impl Shell {
                 no_voice,
                 talk_key,
                 acted_at: f64::NEG_INFINITY,
+                done_at: f64::NEG_INFINITY,
                 shown: 0,
             }),
             quit: Condvar::new(),
@@ -640,6 +643,7 @@ impl Shell {
             (None, None, Phase::Listening) if s.holding => {
                 Some(format!("{} {}", lang.text("While you hold", "Mientras mantienes"), lang.talk_key(s.talk_key)))
             }
+            (None, None, Phase::Ready) if s.hud.is_after_done() && !s.unheard && s.no_voice.is_none() => None,
             (None, None, Phase::Ready) => hint,
             _ => None,
         };
@@ -668,6 +672,10 @@ impl Shell {
     }
 
     fn show(&self, s: &mut State) {
+        // The capsule of a computer has taken it away by itself, and what comes now is about something else. In a phone it stays.
+        if now_ms() - s.done_at >= crate::capsule::DONE_MS && !crate::phone::is_here() {
+            s.hud.put_done_away();
+        }
         s.shown += 1;
         self.changed.notify_all();
         (self.render)(self.screen(s));
@@ -735,7 +743,12 @@ impl Shell {
         }
         let close_voice = {
             let mut s = self.lock();
+            // The end of its check says nothing new.
+            let was_told = s.hud.is_told();
             s.hud.apply(e);
+            if s.hud.phase() == Phase::Done && !was_told {
+                s.done_at = now_ms();
+            }
             s.last_run = s.last_run.max(e.run);
             if e.kind == EventKind::Posted {
                 s.acted_at = now_ms();
@@ -1541,6 +1554,35 @@ mod tests {
         s.event(&Event::new(EventKind::Finished, 1).note("Notepad open"));
         assert_eq!(last(&seen).detail.as_deref(), Some("Notepad open"), "first there is something to read");
         assert_eq!(five_seconds_later(last(&seen)), before);
+    }
+
+    /// The capsule has taken it away by itself after a while. A setting says nothing of the last task, and still less «Forget it all».
+    #[test]
+    fn what_was_said_of_a_task_does_not_come_back_with_a_setting() {
+        use crate::capsule::{DONE_MS, Said, View};
+        use crate::core::geometry::Rect;
+        let display = Rect::new(0.0, 0.0, 1920.0, 1080.0);
+        let settings: [(&str, fn(&Shell)); 3] =
+            [("the steps of a task", |s| s.set_max_turns(20)), ("forget it all", |s| s.forgotten()), ("the drop", |s| s.set_companion(Companion::Still, None))];
+        for (name, set) in settings {
+            for hands_free in [false, true] {
+                let (s, seen) = shell(true);
+                let _voice = hands_free.then(|| listening(&s));
+                s.event(&Event::new(EventKind::Instruction, 1).note("how much is there in the account"));
+                s.event(&Event::new(EventKind::Finished, 1).note("There are 1,234 euros"));
+                // Before that it is still being read.
+                s.refresh();
+                assert_eq!(last(&seen).detail.as_deref(), Some("There are 1,234 euros"), "{name}");
+                let mut said = Said::new(View::of(last(&seen), display), 0.0);
+                said.say(View::back_to_ready, DONE_MS);
+                s.lock().done_at -= DONE_MS;
+                set(&s);
+                said.say(|view| *view = View::of(last(&seen), display), 60_000.0);
+                let title = if hands_free { ui().text("Listening", "Escuchando") } else { ui().ready() };
+                let is_open = said.is_open(60_000.0);
+                assert_eq!((said.view.title.as_str(), said.view.detail, is_open), (title, None, hands_free), "{name}, hands-free: {hands_free}");
+            }
+        }
     }
 
     /// Neither typing nor talking again gets round it.
